@@ -286,3 +286,9 @@ The five open questions of the earlier draft are answered and worked into the te
 
 The owner also confirmed that this gate is the standard and that the older pieces are to
 be cleaned up and organised around it.
+
+## Corrections after planning, 2026-11-21
+
+1. Removal of `herdr_engineering/review_gate/` is not one PR. The package is shared by other features (see the removal plan's design facts), so it has its own plan, `docs/superpowers/plans/2026-11-21-review-gate-removal.md`, which is not approved and not scheduled.
+2. `docs/specs/herdr-lineage-assistant-integration-20261028-20261029T034105Z/traceability.md:10` does not support "not enabled anywhere": the row is about the CI repair -> merge gate (spec 10.4), not the gateway service. Whether any host runs the service is unknown until it is checked (removal plan, Task 1).
+3. The owner's sentence, verbatim: "our herdr-eng should contain everything for reviews and so. Custom CLAUDE.md stuff should be gone" `(owner, coordinator's reading)`. It replaces the section "Written rule for all tools" and the agent-rules row of the table: the rule lives in herdr-eng (a skill it installs, plus the SessionStart reminder), and the review lines in the owner's custom rule files are deleted after the owner's go (plan `2026-11-21-opus-review-gate.md`, Tasks 13 and 15).

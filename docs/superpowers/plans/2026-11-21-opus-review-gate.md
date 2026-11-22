@@ -4,18 +4,32 @@
 
 **Goal:** Nothing merges until an independent Opus review of exactly that head commit has come back with no findings, enforced by one command, a local merge block, and (where GitHub allows) a required status.
 
-**Architecture:** A new package `herdr_engineering/opus_gate/` holds the shared verdict format, the reviewer runner (Opus, Codex only on a usage limit), the status rules and the `herdr-eng review-gate request|prompt|enroll` commands. The server script `deploy/ci-review/always-on-review.py` (stdlib-only, imports nothing from the package today) loads `opus_gate/verdict.py` by path, so both posters share one parser. `workflow_guard.py` gains a merge check that fails closed. The old `review_gate/` package is removed in its own PR after its shared GitHub client is extracted.
+**Architecture:** A new package `herdr_engineering/opus_gate/` holds the shared verdict format, the reviewer runner (Opus, Codex only on a usage limit), the status rules and the new `herdr-eng review-gate request|prompt|enroll` commands. They are added next to the existing `review-gate` subcommands `worker`, `pool` and `check-skips` (`cli.py:999-1012`, R), which stay. The server script `deploy/ci-review/always-on-review.py` (stdlib-only, imports nothing from the package today) loads `opus_gate/verdict.py` by path, so both posters share one parser. `workflow_guard.py` gains a merge check that fails closed. herdr-engineering is the single home of the pre-merge review rule and mechanism: the command, the merge block, the reminder hook and a skill (`review-gate`) that carries the rule to every agent tool. The old `herdr_engineering/review_gate/` package stays for now; its removal is a separate plan, `docs/superpowers/plans/2026-11-21-review-gate-removal.md`, which is not approved and not scheduled.
 
 **Tech Stack:** Python 3.12, pytest, ruff, argparse (`herdr_engineering/cli.py`), real `git`, real `gh`.
 
 **Spec:** `docs/superpowers/specs/2026-11-21-opus-review-gate-design.md` (read it first; `(owner)` and `(call)` tags below refer to it).
 
-**Delivery:** seven parts, one PR each, in this order. Tasks 1-6 = Part 1, 7-8 = Part 2, 9-11 = Part 3, 12-15 = Part 4, 16 = Part 5, 17 = Part 6, 18-19 = Part 7 (other repos). Do not start a part before the previous one is merged. 19 tasks.
+**Delivery:** six parts, one PR each (Part 6 is edits outside this repository, owner-gated), in this order. Tasks 1-6 = Part 1, 7-8 = Part 2, 9-11 = Part 3, 12-13 = Part 4 (documents, reminder, skill), 14 = Part 5 (`enroll`), 15-16 = Part 6 (other repositories and the owner's files). Do not start a part before the previous one is merged. 16 tasks. The removal of `herdr_engineering/review_gate/` is not part of this plan.
+
+## Owner decision and calls
+
+**Owner decision, 2026-11-21**, the owner's only direct answer so far, verbatim: "our herdr-eng should contain everything for reviews and so. Custom CLAUDE.md stuff should be gone".
+
+`(owner, coordinator's reading)`: herdr-eng is the single home of the pre-merge review rule and mechanism (command, merge block, reminder hook, and a skill shipped by herdr-eng that carries the rule to every agent tool). The owner's custom rule files get no new review prose, and their existing review and merge lines are deleted. This replaces the design section "Written rule for all tools" and the agent-rules row of its table (Tasks 13, 15).
+
+The following are the coordinator's recommendations; none is decided until the owner answers:
+
+- `(call, awaiting owner)` The removal of `herdr_engineering/review_gate/` is split into its own plan (see Architecture).
+- `(call, awaiting owner)` Tests for the reviewer CLIs: stand-in executables for the fast tests, one real-`claude` test marked `integration`, no real-`codex` test while the fallback is off (Task 3, Task 4, Open point 1).
+- `(call, awaiting owner)` `--skip-review` is removed from `gw:merge-it`, not kept (Task 16, Open point 5).
+
+Nothing in this plan or in these calls is approved. Only the lines the design marks `(owner)` and the sentence above are owner decisions.
 
 ## Global Constraints
 
 - Python 3.12 package, pytest, ruff (`ruff check`, line length 100). Verify with `python -m pytest <path> -q` and `ruff check herdr_engineering tests`.
-- No mocks, stubs or fakes in new tests: real git repos, real subprocesses, the real `gh` CLI. Exception, the one decision for the owner (Open point 1): `claude` and `codex` have no real offline form, so tests put stand-in executables on PATH, the same way `tests/ci_review/test_always_on_review.py` does (`Env`, `FAKE_REVIEWER`). They only emit JSON; every decision under test runs in real code.
+- No mocks, stubs or fakes in new tests: real git repos, real subprocesses, the real `gh` CLI. Exception `(call, awaiting owner)`, Open point 1: `claude` and `codex` have no real offline form, so the fast tests put stand-in executables on PATH, the same way `tests/ci_review/test_always_on_review.py` does (`Env`, `FAKE_REVIEWER`). They only emit JSON; every decision under test runs in real code. One real-`claude` test (`tests/opus_gate/test_real_claude.py`, Task 3) covers the real CLI and is deselected by default.
 - Work in a git worktree under `~/.local/share/worktrees/`; never commit to main; never push or open a pull request unless the owner asks in that message; nothing under `/tmp` (use pytest `tmp_path`, and `$XDG_CACHE_HOME/herdr-engineering/review-gate/` at run time).
 - Status name, verbatim: `Opus agent review` (matched by name; ruleset 25691548 on `berlinguyinca/herdr-engineering`).
 - Codex fallback marking, verbatim: status description `Codex fallback: Opus out of usage`; the same words in the first line of the report and PR comment; verdict field `reviewer: codex-fallback`. A Codex approval counts as an approval.
@@ -76,34 +90,43 @@ Most likely first; each is pinned by a named test in the owning task.
 ### Task 3: Reviewer runner (Opus, read-only, clean copy)
 
 **Files:**
-- Create: `herdr_engineering/opus_gate/reviewer.py`, `tests/opus_gate/test_reviewer.py`
+- Create: `herdr_engineering/opus_gate/reviewer.py`, `tests/opus_gate/test_reviewer.py`, `tests/opus_gate/test_real_claude.py`
 
 **Interfaces:**
 - Consumes: `review_instructions`, `VERDICT_SCHEMA`, `parse_verdict` (Task 2).
 - Produces: `class ReviewerOutcome` (frozen dataclass: `kind: Literal["verdict","usage_limit","error"]`, `verdict: Verdict | None`, `detail: str`); `claude_argv(model: str, max_turns: int) -> list[str]`; `run_claude(workdir: Path, head_sha: str, timeout_s: int, env: Mapping[str,str]) -> ReviewerOutcome`; `clean_copy(repo: Path, head_sha: str) -> contextlib.AbstractContextManager[Path]`.
 
 - [ ] **Step 1: Write the failing tests** (stand-in `claude` from Task 1): `test_argv_is_read_only` (argv has `--model opus`, `--tools Read,Grep,Glob`, `--permission-mode dontAsk`, `--setting-sources ""`, `--no-session-persistence`, and no `Edit`/`Write`/`Bash` tool); `test_runs_in_clean_copy_of_the_commit` (logged cwd is not the session's working tree, `HEAD` there equals the pinned sha, porcelain empty, and a modified-but-uncommitted file in the session tree is absent from the copy); `test_clean_copy_removed_afterwards` (path gone, `git worktree list` of the session repo has no extra entry); `test_clean_copy_not_under_tmp` (path starts with `$XDG_CACHE_HOME`, set by the test to `tmp_path`); `test_environment_is_scrubbed` (stand-in logs env: no `GH_TOKEN`, no `GITHUB_TOKEN`); `test_good_json_gives_verdict`; `test_timeout_gives_error_not_verdict`.
-- [ ] **Step 2:** Run `python -m pytest tests/opus_gate/test_reviewer.py -q`. Expected: FAIL.
-- [ ] **Step 3:** Implement. `claude_argv` follows `always-on-review.py:862-873`. `clean_copy` uses `git worktree add --detach <dir> <sha>` and `git worktree remove --force` in `finally` (reason: shares objects, so it is fast, and needs no network). `run_claude` is a scrubbed-env subprocess with a timeout like `run_reviewer` (script, near line 880); parse the `--output-format json` envelope (`is_error`, `structured_output`).
-- [ ] **Step 4:** Run the same command. Expected: PASS.
-- [ ] **Step 5:** Commit `feat: read-only Opus reviewer in a clean copy`.
+- [ ] **Step 2: Write the real-CLI test** `test_real_claude_review_of_a_fixture_commit` in `tests/opus_gate/test_real_claude.py` `(call, awaiting owner)`. Mechanism, R: `pyproject.toml:51` sets `addopts = "--import-mode=importlib -m 'not e2e and not integration and not herdr_live'"` and `pyproject.toml:54` declares the marker `integration: needs an external dependency (a live Postgres via PA_PG_DSN, or a real CLI such as claude); deselected by default, opt in with -m integration`. It is already used as `@pytest.mark.integration` in `tests/test_cargo_target_storage.py:345` and `tests/test_scratch_reaper.py:630,971`, and `scripts/ci/pytest-parallel.sh:96-97` repeats the deselection for CI. Use that marker; add no new one. The test:
+  - is decorated `@pytest.mark.integration`;
+  - skips with a visible reason (`pytest.skip("claude not on PATH")`) when `shutil.which("claude")` is None, and with `pytest.skip("claude is not logged in: <detail>")` when a one-line probe call through the real CLI (`claude -p --model opus --output-format json`, a prompt that asks for the word `ok`) exits non-zero or reports `is_error` (the builder confirms the probe with `claude --help` and records it; I: no cheaper login check was read);
+  - builds a tiny real git repository in `tmp_path` (two small files, two commits, no remote), sets `XDG_CACHE_HOME` to `tmp_path / "cache"`, records the tree hash (`git rev-parse HEAD^{tree}`), the bytes of every file and `git status --porcelain` before the run;
+  - calls `clean_copy(repo, head_sha)` and `run_claude(workdir, head_sha, timeout_s=300, env=os.environ)` with the real `claude`, no stand-in on PATH;
+  - asserts `outcome.kind == "verdict"`, that `outcome.verdict.head_sha` equals the fixture's head sha, and that `outcome.verdict.verdict` is `approve` or `block` (it does not assert which: the model's judgement is not deterministic);
+  - asserts afterwards that the fixture tree hash, file bytes and porcelain output are unchanged, the clean copy is gone and `git worktree list` shows one entry.
+- [ ] **Step 3:** Run the fast tests: `python -m pytest tests/opus_gate/test_reviewer.py -q`. Expected: FAIL. Also run `python -m pytest tests/opus_gate/test_real_claude.py -q`. Expected: the default run deselects it (`1 deselected`), so it neither passes nor fails here.
+- [ ] **Step 4:** Implement. `claude_argv` follows `always-on-review.py:862-873`. `clean_copy` uses `git worktree add --detach <dir> <sha>` and `git worktree remove --force` in `finally` (reason: shares objects, so it is fast, and needs no network). `run_claude` is a scrubbed-env subprocess with a timeout like `run_reviewer` (script, near line 880); parse the `--output-format json` envelope (`is_error`, `structured_output`).
+- [ ] **Step 5:** Run the fast tests again: `python -m pytest tests/opus_gate/test_reviewer.py -q`. Expected: PASS.
+- [ ] **Step 6:** Run the real-CLI test on purpose, on a host where `claude` is logged in: `python -m pytest tests/opus_gate/test_real_claude.py -m integration -q -rs`. Expected: PASS, or SKIPPED with the reason printed by `-rs` when `claude` is missing or not logged in. A command-line `-m` replaces the `-m` from `addopts` (R: `pyproject.toml:51` and its comment "opt in with -m integration"). Put the output in the PR description; CI never runs this test.
+- [ ] **Step 7:** Commit `feat: read-only Opus reviewer in a clean copy`.
 
 ### Task 4: Usage-limit signal and Codex fallback
 
 **Files:**
-- Create: `herdr_engineering/opus_gate/limit_signal.py` (stdlib-only: `is_usage_limit`, `codex_argv`; the server script loads it by path in Task 11), `docs/operations/claude-usage-limit-signal.md` (the measurement record, kept short), `tests/opus_gate/test_usage_limit.py`
+- Create: `herdr_engineering/opus_gate/limit_signal.py` (stdlib-only: `is_usage_limit`, `codex_argv`; the server script loads it by path in Task 11), `docs/operations/claude-usage-limit-signal.md` (the measurement record, kept short), `tests/opus_gate/test_usage_limit.py`; `tests/opus_gate/test_real_codex.py` only in the conditional step 6
 - Modify: `herdr_engineering/opus_gate/reviewer.py`
 
 **Interfaces:**
 - Consumes: `ReviewerOutcome`, `run_claude` (Task 3).
 - Produces: in `limit_signal.py` `is_usage_limit(exit_code: int, stdout: str, stderr: str) -> bool` and `codex_argv() -> list[str]`; in `reviewer.py` `run_codex(workdir: Path, head_sha: str, timeout_s: int, env: Mapping[str,str]) -> ReviewerOutcome` (verdict carries `reviewer="codex-fallback"`); `review_with_fallback(workdir: Path, head_sha: str, timeout_s: int, env: Mapping[str,str]) -> ReviewerOutcome`.
 
-- [ ] **Step 1: Measure the signal live. Do not guess.** On a host with `claude` logged in, record in `docs/operations/claude-usage-limit-signal.md`: (a) `claude --version`; (b) `claude -p --model opus --output-format stream-json --verbose "reply ok" > <scratch>/ok.jsonl; echo $?` and note every field of any `rate_limit_event` line (status, type, reset time) and the final `result` line (`is_error`, `subtype`, `api_error_status`, `result` text); (c) search past evidence of a real limit hit: `grep -rIl -i "usage limit\|rate_limit\|hit your limit" ~/.claude/projects ~/.config/herdr-engineering 2>/dev/null | head`, and `grep -h -i "limit" <host reviews.jsonl>` on the review host; copy the exact text, exit code and JSON of one real limit hit. (d) If no real hit can be found, stop this task, set the fallback off (`review_with_fallback` returns the Opus outcome unchanged), and report Open point 2 to the coordinator; do not infer a signal. Record each field as measured, with date and command.
+- [ ] **Step 1: Measure the signal live. Do not guess.** On a host with `claude` logged in, record in `docs/operations/claude-usage-limit-signal.md`: (a) `claude --version`; (b) `measure_dir="${XDG_CACHE_HOME:-$HOME/.cache}/herdr-engineering/review-gate/measure"; mkdir -p "$measure_dir"`, then `claude -p --model opus --output-format stream-json --verbose "reply ok" > "$measure_dir/ok.jsonl"; echo $?` (the directory is created by this step and is not under `/tmp`) and note every field of any `rate_limit_event` line (status, type, reset time) and the final `result` line (`is_error`, `subtype`, `api_error_status`, `result` text); (c) search past evidence of a real limit hit: `grep -rIl -i "usage limit\|rate_limit\|hit your limit" ~/.claude/projects ~/.config/herdr-engineering 2>/dev/null | head`, and `grep -h -i "limit" ~/.local/state/herdr-review/reviews.jsonl` on the review host (R: `deploy/ci-review/herdr-review-pane.example.sh:5` names that path as the state-dir form; the real `state_dir` is set in the host's review config, I); copy the exact text, exit code and JSON of one real limit hit. (d) If no real hit can be found, stop this task, set the fallback off (`review_with_fallback` returns the Opus outcome unchanged), and report Open point 2 to the coordinator; do not infer a signal. Record each field as measured, with date and command.
 - [ ] **Step 2: Write the failing tests** using the measured text as fixtures: `test_measured_limit_output_is_usage_limit` (the recorded stdout/exit code); `test_timeout_is_not_usage_limit`; `test_garbage_json_is_not_usage_limit`; `test_ordinary_api_error_is_not_usage_limit` (a measured or documented non-limit `is_error`); `test_limit_runs_codex_once_with_marking` (stand-in `claude` emits the limit, stand-in `codex` approves; result `reviewer == "codex-fallback"`, `codex` called once, codex cwd is the clean copy, porcelain empty); `test_non_limit_failure_never_falls_back` (Review Focus 3: stand-in `claude` times out or emits garbage; `codex` log is empty; outcome kind is `error`); `test_codex_also_unavailable_reports` (limit then `codex` missing from PATH: outcome kind `error`, detail names both).
 - [ ] **Step 3:** Run `python -m pytest tests/opus_gate/test_usage_limit.py -q`. Expected: FAIL.
-- [ ] **Step 4:** Implement the signatures. `codex_argv`: use the read-only form `codex exec --sandbox read-only --skip-git-repo-check --output-schema <schema file> -` after confirming it with `codex exec --help` and recording the help excerpt in the signal doc (reason: the spec leaves the invocation to the builder; the sandbox flag is what makes it read-only).
+- [ ] **Step 4:** Implement the signatures. `codex_argv`: use the read-only form `codex exec --sandbox read-only --skip-git-repo-check --output-schema` with the verdict schema written to a file next to the prompt, and the prompt on stdin after confirming it with `codex exec --help` and recording the help excerpt in the signal doc (reason: the spec leaves the invocation to the builder; the sandbox flag is what makes it read-only).
 - [ ] **Step 5:** Run the same command. Expected: PASS.
-- [ ] **Step 6:** Commit `feat: Codex fallback only on a measured usage limit`.
+- [ ] **Step 6 (conditional):** Only if step 1 measured a real usage-limit signal and the fallback is therefore enabled `(call, awaiting owner)`: add `tests/opus_gate/test_real_codex.py`, the same kind of test as `tests/opus_gate/test_real_claude.py` (Task 3, step 2) for `codex`: `@pytest.mark.integration`, skip with a visible reason when `codex` is not on PATH or not logged in, a tiny real git repository, `run_codex` through the real CLI, assert a `Verdict` naming the head sha with `reviewer == "codex-fallback"` and an unchanged fixture tree. Run it on purpose with `python -m pytest tests/opus_gate/test_real_codex.py -m integration -q -rs`. If step 1 (d) applied and the fallback ships off, add no real-`codex` test and say so in the PR description.
+- [ ] **Step 7:** Commit `feat: Codex fallback only on a measured usage limit`.
 
 ### Task 5: Status, comment and round rules
 
@@ -217,83 +240,44 @@ Most likely first; each is pinned by a named test in the owning task.
 - [ ] **Step 4:** Run `python -m pytest tests/ci_review tests/opus_gate -q`. Expected: PASS.
 - [ ] **Step 5:** Commit `feat: server script Codex fallback on usage limit`.
 
-## Part 4: Remove `herdr_engineering/review_gate/` (own PR)
+## Part 4: Documents, reminder, skill
 
-This is not a package delete (see "Design facts that did not hold"). It is four tasks in one PR; Task 12 needs the owner and stops the part until answered.
-
-### Task 12: Reference inventory and host check (owner-gated, no code)
+### Task 12: Bring the descriptions in line
 
 **Files:**
-- Create: `docs/superpowers/plans/2026-11-21-review-gate-removal-inventory.md` (the list, with the owner's decisions)
-
-- [ ] **Step 1:** Regenerate the reference list: `git grep -n -i "review_gate\|review-gate\|herdr/review-gate\|ReviewGate" -- . ':!docs/superpowers' ':!uv.lock'` and sort by path into: delete outright, extract first, edit, historical (leave). Start from the paths in "Reference paths" at the end of this plan.
-- [ ] **Step 2:** Confirm no host runs the service. For each host in the fleet config, run `systemctl --user list-units --all | grep -i review-gate`, `ps aux | grep -i "review-gate\|review_gate"` and `herdr-eng fleet status` (or the equivalent in `deploy/control-plane/README.md:530-549`); record host, command and output. Check `fleet-config.example.yaml:280` keys in the real fleet config of every host.
-- [ ] **Step 3:** Ask the owner (through the coordinator): do the gate-only features go with the package? These are `graph_merge_gate`, `graph_evidence_writer`, `repair_gate`, `intel_*` gate callers, the dashboard Review Gate page and API routes, and the `review_gate_v1` capability. Record the answer in the inventory. Do not start Task 13 before it.
-- [ ] **Step 4:** Commit the inventory `docs: review gate removal inventory`.
-
-### Task 13: Extract the shared GitHub client
-
-**Files:**
-- Create: `herdr_engineering/github_app_client.py` (moved from `review_gate/github_app.py`: `GitHubAppClient`, `commit_status`, `check_runs`, open-PR listing; not `merge_pr_sha`)
-- Modify: `herdr_engineering/control_plane/assistant_hub/preconditions.py:271`, `herdr_engineering/control_plane/project_intelligence_api.py` (`github_app_fn`, `open_prs`), `herdr_engineering/control_plane/api.py` (imports), and every other importer found in Task 12
-- Test: the existing tests of those modules, unchanged except imports
-
-**Interfaces:**
-- Produces: `herdr_engineering.github_app_client.GitHubAppClient` with the same public methods and signatures as today (read them in `review_gate/github_app.py` first and copy them exactly).
-
-- [ ] **Step 1:** Run the existing tests of the importers: `python -m pytest tests/control_plane/test_assistant_hub_preconditions.py tests/control_plane/test_assistant_hub_*.py tests/test_github_auth.py -q`. Expected: PASS; this is the baseline.
-- [ ] **Step 2:** Move the client; leave `review_gate/github_app.py` importing from the new module so nothing breaks mid-PR.
-- [ ] **Step 3:** Repoint every importer outside `review_gate/` to the new module.
-- [ ] **Step 4:** Rerun step 1's command plus `python -m pytest tests/control_plane -q -x`. Expected: PASS.
-- [ ] **Step 5:** Commit `refactor: GitHub App client leaves the review gate package`.
-
-### Task 14: Remove the gate-only dependents (as the owner decided in Task 12)
-
-**Files:**
-- Modify or delete, per the inventory: `control_plane/graph_merge_gate.py`, `graph_evidence_writer.py`, `repair_gate.py`, `repair_policy.py`, `ingest.py:19,349` (`RESERVED_ENTITY_PREFIXES`), `control_plane/api.py` (`_start_review_gate` 1424-1500, builders 1485-1579, capability `review_gate_v1` 1738, routes), `fleet_config.py:146-150`, `fleet_config_cli.py:1515`, `settings_catalog.py:37`, `github_auth.py` (capability `review_gate` at 92 and 295), `packages/app.js`, `packages/review-gate-view.js`, `packages/service-catalog.js:13`, `packages/service-catalog.test.js:17`, `tests/playwright/*review-gate*`
-- Keep the `review-gate` extra in `pyproject.toml:15` until Task 15 (it supplies PyJWT/cryptography, which `github_auth` and federation signing need: rename it to `jwt` in Task 15, do not delete).
-
-- [ ] **Step 1: Write the failing tests:** `test_catalog_matches_js` (`tests/test_settings_cli.py`) is the existing parity test and must stay green after removing the service from both `settings_catalog.py` and `service-catalog.js`; add `test_fleet_config_rejects_review_gate_key_with_message` (a removed key in YAML fails with one line, as in Task 10 reason).
-- [ ] **Step 2:** Run `python -m pytest tests/test_settings_cli.py tests/test_central_config_servers.py tests/control_plane/test_service_capabilities.py -q`. Expected: baseline PASS; after step 1's new test, FAIL.
-- [ ] **Step 3:** Remove in the order: UI and Playwright, API routes and capability, dependents, config keys. Run the matching tests after each group. Anything the owner said to keep stays and keeps its import from `github_app_client`.
-- [ ] **Step 4:** Run `python -m pytest tests -q -x --deselect tests/review_gate` and `npm test` (the JS tests in `packages/`) if present. Expected: PASS.
-- [ ] **Step 5:** Commit `refactor: remove gate-only control-plane features`.
-
-### Task 15: Delete the package, its command, tests and documents
-
-**Files:**
-- Delete: `herdr_engineering/review_gate/` (18 files), `tests/review_gate/` (21 files), `docs/review-gate.md`, `deploy/fabric-stack/Dockerfile:34` line, `docs/design/dashboard-refresh` review-gate images if unreferenced
-- Modify: `herdr_engineering/cli.py` (remove `worker`, `pool`, `check-skips` at 999-1012 and handlers 4075-4150, `_require_durable_review_gate` 4929-4942 and its call 5150; keep `request`, `prompt`), `pyproject.toml:15` (rename the extra `review-gate` to `jwt`), `.github/workflows/agent-communications.yml`, `build-metrics.yml`, `cargo-host.yml`, `scripts/ci/unit-gates.sh:55` (extra name), `uv.lock` (regenerate with `uv lock`), `deploy/control-plane/README.md`, `deploy/control-plane/fleet-config.example.yaml:280`, `README.md:677`, `docs/operations/*` and `docs/contracts/*` mentions found in Task 12, `CHANGELOG.md`
-- Leave untouched: historical `docs/specs/**` and `docs/superpowers/plans/2026-1*/*review-gate*` files (listed in the inventory; flagged, Open point 5)
-
-**Interfaces:**
-- Produces: `git grep -n "herdr/review-gate\|herdr_engineering.review_gate\|review_gate_v1"` returns only the historical files and the CHANGELOG entry.
-
-- [ ] **Step 1: Write the failing test** `test_no_review_gate_package_references` in `tests/test_review_gate_removed.py`: runs `git grep -l` for `herdr_engineering.review_gate` and `herdr/review-gate` over tracked files minus an explicit allowlist (historical docs, the CHANGELOG, this test) and asserts the result is empty; plus `test_removed_subcommands_are_gone` (`herdr-eng review-gate worker` exits 2 with argparse's invalid choice; `request` still parses).
-- [ ] **Step 2:** Run `python -m pytest tests/test_review_gate_removed.py -q`. Expected: FAIL.
-- [ ] **Step 3:** Delete and edit as listed. Remove `merge_pr_sha` with the package (read-in-code: only `review_gate/service.py:513` and the tests call it). Add the CHANGELOG entry under `## [Unreleased]` in the file's own style (`### Refactor: removed the gateway review service`, bullets: what went, that `Opus agent review` is the one gate, link to the spec).
-- [ ] **Step 4:** Run `python -m pytest tests -q -x`, `ruff check herdr_engineering tests`, `uv lock --check`, and the Playwright suite the repo runs for UI changes (`npx playwright test tests/playwright`). Expected: all PASS.
-- [ ] **Step 5:** Commit `refactor: remove herdr_engineering/review_gate`.
-
-## Part 5: Documents, reminder, changelog
-
-### Task 16: Bring the descriptions in line
-
-**Files:**
-- Modify: `herdr_engineering/workflow_hooks.py:37` (REMINDER), `tests/test_workflow_hooks.py:101` (and the 15-line test at `test_session_start_reminder_is_short_and_covers_defaults`), `docs/operations/workflow-hooks.md` (row 13; the statements "never uses the network", "fails open", "never returns `ask`" now need the merge exception), `docs/operations/independent-ai-review.md` (line 16), `docs/ci-and-reviews.md` (line 30 and the "Merges are made with `gh pr merge --auto --squash`" paragraph), `docs/operations/per-pr-opus-review.md`, `deploy/ci-review/README.md`, `CHANGELOG.md` (line 329 entry and a new `### Feat:` entry for the gate)
+- Modify: `herdr_engineering/workflow_hooks.py` (REMINDER lines 37 and 39), `tests/test_workflow_hooks.py` (`test_session_start_reminder_is_short_and_covers_defaults`), `docs/operations/workflow-hooks.md` (row 13; the statements "never uses the network", "fails open", "never returns `ask`" now need the merge exception), `docs/operations/independent-ai-review.md` (line 16), `docs/ci-and-reviews.md` (line 30 and the "Merges are made with `gh pr merge --auto --squash`" paragraph), `docs/review-gate.md`, `docs/operations/per-pr-opus-review.md`, `deploy/ci-review/README.md`, `CHANGELOG.md` (line 329 entry and a new `### Feat:` entry for the gate)
 
 **Interfaces:**
 - Consumes: the final command names from Task 6.
 
-- [ ] **Step 1: Write the failing tests:** in `tests/test_workflow_hooks.py` change the sonnet assertion to a new one: `test_reminder_says_pre_merge_review_is_opus` (context contains `Opus` and `review-gate request`; still `len(splitlines()) <= 15`, and the other needles `verify`, `never push herdr-engineering`, `/tmp`, `woodpecker`, `/handoff` remain). Implementation subagents stay on Sonnet, so reword the bullet at line 37 to: delegate work to sonnet subagents, but the review before every merge is Opus via `herdr-eng review-gate request` (reason: the reminder is already at the 15-line cap, so the text replaces the bullet, it does not add one).
+- [ ] **Step 1: Write the failing tests:** in `tests/test_workflow_hooks.py` add `test_reminder_says_pre_merge_review_is_opus` (context contains `Opus` and `review-gate request`; `len(splitlines()) <= 15` still holds; the needles `sonnet`, `verify`, `never push herdr-engineering`, `/tmp`, `woodpecker`, `/handoff` remain). Keep line 37 ("delegate ... to sonnet subagents") as it is, because the test asserts `sonnet`. Reword the Ship bullet at line 39 from "Ship via branch -> PR -> review -> CI green -> ready; never commit to main." to: "Ship via branch -> PR -> Opus review (`herdr-eng review-gate request`) -> CI green -> ready; never commit to main." R: the reminder is 11 lines today (counted), so the reworded bullet fits under the cap of 15 without removing a line.
 - [ ] **Step 2:** Run `python -m pytest tests/test_workflow_hooks.py -q`. Expected: FAIL.
-- [ ] **Step 3:** Edit the reminder and docs. `independent-ai-review.md:16` becomes: the status is posted only by `herdr-eng review-gate request` or the server script, never by a bare `gh api` call. `docs/ci-and-reviews.md`: add the loop, the round limit 5, the Codex fallback and "local only" repositories, and note that `--auto` merges rely on the required status at GitHub (this repo does) and are otherwise checked by the guard.
-- [ ] **Step 4:** Run `python -m pytest tests/test_workflow_hooks.py tests/test_workflow_guard.py -q` and `grep -rn "sonnet subagents" herdr_engineering docs/operations`. Expected: PASS; no stale review wording.
+- [ ] **Step 3:** Edit the reminder and docs. `independent-ai-review.md:16` becomes: the status is posted only by `herdr-eng review-gate request` or the server script, never by a bare `gh api` call. `docs/ci-and-reviews.md`: add the loop, the round limit 5, the Codex fallback and "local only" repositories, and note that `--auto` merges rely on the required status at GitHub (this repo does) and are otherwise checked by the guard. Write this line into both `docs/review-gate.md` and `docs/ci-and-reviews.md`: "The gateway review service (`herdr_engineering/review_gate/`) is not the merge authority. `herdr/review-gate` is not a required status. Its removal is planned separately in `docs/superpowers/plans/2026-11-21-review-gate-removal.md`." (Reason: both documents describe the old service as if it decides merges, and the owner's standard is the `Opus agent review` status.)
+- [ ] **Step 4:** Run `python -m pytest tests/test_workflow_hooks.py tests/test_workflow_guard.py -q` and `grep -rn "Review risky\|sonnet subagents" herdr_engineering docs/operations`. Expected: PASS; no stale review wording.
 - [ ] **Step 5:** Commit `docs: one description of the pre-merge Opus review`.
 
-## Part 6: `review-gate enroll`
+### Task 13: The `review-gate` skill, shipped by herdr-eng
 
-### Task 17: Show and add the ruleset requirement
+The owner's standard puts the written rule in herdr-eng, not in custom CLAUDE.md files. The rule ships as a skill that herdr-eng installs for each harness, plus the reminder line from Task 12. This task follows the install mechanism that `summary`, `handoff` and `herdr-join` already use. No instruction-file activation block is used (the way `herdr-open` does it), because that writes rule prose into custom files.
+
+**Files:**
+- Create: `herdr_engineering/skill_data/review-gate/SKILL.md` (canonical source), `herdr_engineering/skill_data/review-gate/adapters/opencode-review-gate.md`, the symlink `skills/review-gate` -> `../herdr_engineering/skill_data/review-gate` (R: `skills/summary`, `skills/handoff`, `skills/herdr-join` are symlinks of this form; the repo-root path matches the owner's `skills/review-gate/SKILL.md`, the canonical copy sits in `skill_data` so the wheel carries it)
+- Modify: `herdr_engineering/session_summary.py` (`SKILLS` at line 27, `_source()` at lines 31-37; R: it is an if/else on the skill name and needs a branch), `herdr_engineering/cli.py` (the `summary` command's `--skill` choices around lines 655-675 and the help text; handler `_cmd_summary_manage` around line 1863), `pyproject.toml` (package-data entries at lines 69-72), `tests/test_session_summary.py`, `tests/test_handoff_skill_install.py`, `tests/test_herdr_join_skill.py` (line 46 asserts `"herdr-join" in ss.SKILLS` and iterates `ss.SKILLS`), `docs/operations/` page for the summary skills if it lists them (I: not checked)
+
+**Interfaces:**
+- Consumes: `herdr-eng review-gate request|prompt` (Task 6).
+- Install: `herdr-eng summary install [--skill review-gate]` links `~/.local/share/herdr-engineering/skills/review-gate` into `~/.claude/skills/`, `~/.codex/skills/`, `~/.pi/agent/skills/` and `~/.config/opencode/skills/`, and writes the OpenCode command `~/.config/opencode/commands/review-gate.md` (R: all from `session_summary.py`). It never overwrites foreign files and records sha256 values (R). The fleet converges through `ansible/tasks/summary-skill.yml`, which runs `summary install` with the default `--skill all` (R: included by `ansible/playbooks/fleet-sync.yml:65` and `site.yml:173`; `scripts/install.sh:191` runs it too), so no ansible change is needed (I: not run).
+- `SKILL.md` content, in this order: (1) before every merge run `herdr-eng review-gate request`; (2) in a Claude session start a Claude Opus subagent with the output of `herdr-eng review-gate prompt` and no edit tools, then hand its verdict to `request --verdict-file`; in other tools `request` runs `claude -p` itself; (3) fix every finding, then ask again with a fresh review; (4) after 5 rounds stop and report; (5) use Codex only when Opus is out of usage, and say so in the final message; (6) the pre-merge Opus reviewer needs no asking, other Opus use still does; (7) a repository without a PR or not on GitHub: stop and report, never merge. No `--skip-review` and no other way around it.
+
+- [ ] **Step 1: Write the failing tests:** in `tests/test_session_summary.py`: `review-gate` is in `SKILLS`; install, verify and uninstall for `skill="review-gate"` create and remove the links in the four harness directories and the OpenCode command; a foreign file at the target is not overwritten. In `tests/test_herdr_join_skill.py` the default-install test that iterates `ss.SKILLS` must now include it. New test `test_review_gate_skill_text_names_the_commands`: `SKILL.md` contains `review-gate request`, `review-gate prompt`, `--verdict-file`, `5 rounds`, and does not contain `skip-review`; `len(body) < 4000` (no duplicate logic of the command). New test that `skills/review-gate` is a symlink to `skill_data/review-gate`.
+- [ ] **Step 2:** Run `python -m pytest tests/test_session_summary.py tests/test_handoff_skill_install.py tests/test_herdr_join_skill.py -q`. Expected: FAIL.
+- [ ] **Step 3:** Implement: write `SKILL.md` and the OpenCode adapter (R: `_sources()` requires the opencode adapter; only `summary` has a Pi prompt, so none for this skill), add the symlink, add `review-gate` to `SKILLS`, add its source branch in `_source()`, the `--skill` choices and help text in `cli.py`, and the package-data entries.
+- [ ] **Step 4:** Run the same command and `python -m pytest tests/test_session_summary.py -q -k wheel`. Expected: PASS (the wheel test proves a pip-installed herdr-eng carries the skill).
+- [ ] **Step 5:** Commit `feat: review-gate skill installed for every harness`. Do not run `summary install` against the real home directory from this task; use a scratch `--home` under the worktree.
+
+## Part 5: `review-gate enroll`
+
+### Task 14: Show and add the ruleset requirement
 
 **Files:**
 - Create: `herdr_engineering/opus_gate/enroll.py`, `tests/opus_gate/test_enroll.py`
@@ -308,69 +292,85 @@ This is not a package delete (see "Design facts that did not hold"). It is four 
 - [ ] **Step 4:** Run the same command. Expected: PASS.
 - [ ] **Step 5:** Commit `feat: review-gate enroll`. Do not run `enroll --apply` on any repository from this task; the first real enrolment (`berlinguyinca/herdr-engineering`, already required) needs the owner's go.
 
-## Part 7: Separate repositories
+## Part 6: The owner's files and other repositories
 
-### Task 18: Agent rules (`berlinguyinca/agent-rules`, own PR there)
+### Task 15: Delete review and merge prose from the owner's custom rule files (owner-gated)
+
+The owner's decision: "our herdr-eng should contain everything for reviews and so. Custom CLAUDE.md stuff should be gone" `(owner, coordinator's reading)`. This task writes the proposed diffs. Nothing is edited until the owner says go for each file, and not before the skill (Task 13) and the reminder (Task 12) are released and installed on the hosts, so there is no window with no written rule. These files are in the owner's home directory, not in this repository.
+
+**Files (lines R, read in this session):**
+- `~/.claude/CLAUDE.md`: line 5 ("Delegate multi-file changes, refactors, debugging, reviews and research to subagents; ..."), line 6 ("Implementation subagents run on sonnet. Ask before using Opus or Fable subagents, or max/ultra effort."), line 7 ("Review risky changes (deploys, gateway, migrations, security) with `/code-review`; verify claims with evidence before saying work is done."), line 22 ("Ship via `/gw:merge-it` (branch, PR, review, fix, merge)"). Line 23 (the CI line) stays. Lines 64-74 mention `autospec-review` and `peer-review` inside tool-managed blocks; not touched.
+- `~/.agent-rules/CLAUDE.md`: line 6 ("Delegate ... reviews ..."), line 7 ("Ask before using Opus or Fable subagents ..."), line 8 ("Review risky changes with `/code-review`."), line 13 ("Ship via `/gw:merge-it`.").
+- `~/.agent-rules/AGENTS.md`: line 8 ("Ship via branch, PR, review, fix, merge."), line 15 ("Review risky changes (deploys, gateway, migrations, security) before merge."). Line 9 (CI must pass before merge) stays.
+
+**Tracking (R):**
+- `~/.claude/CLAUDE.md` is tracked: `~/.claude` is a git repository (branch `main`, origin `git@github.com:berlinguyinca/claude-global.git`, `.gitignore` is `*` with `!CLAUDE.md`, `!settings.json` and others). The file is a regular file, and it is currently modified and not committed (diff stat 133 insertions, 121 deletions), so the owner's own pending changes sit in the same file; history shows automatic "sync: auto-update claude config" commits. `commands/gw/merge-it.md` and `skills/` are ignored there.
+- `~/.agent-rules` is a checkout of `git@github.com:berlinguyinca/agent-rules.git` on a detached HEAD (8a92a22), clean; branches are `main` and `origin/chore/default-workflow-rules`. `~/.codex/AGENTS.md`, `~/.config/opencode/AGENTS.md` and `~/.pi/agent/AGENTS.md` are symlinks to `~/.agent-rules/AGENTS.md`, so one edit there reaches all three tools.
+
+**Conflict:** `~/.claude/CLAUDE.md` line 6 and `~/.agent-rules/CLAUDE.md` line 7 say "Ask before using Opus or Fable subagents". The pre-merge Opus reviewer is an Opus subagent. Option A (recommended): delete that sentence in both files; reason: option B adds review prose to a custom file, which the owner's sentence rules out. Option B: the smallest exception, "(the pre-merge Opus reviewer needs no asking)". The owner chooses.
+
+**Proposed diffs (one per file, applied only after the owner's go):**
+- `~/.claude/CLAUDE.md`: line 5 drops ", reviews"; line 6 per option A (becomes "Implementation subagents run on sonnet.") or B; line 7 becomes "- Verify claims with evidence before saying work is done." (the review part goes); line 22 is deleted.
+- `~/.agent-rules/CLAUDE.md`: line 6 drops ", reviews"; line 7 per option A or B; lines 8 and 13 are deleted.
+- `~/.agent-rules/AGENTS.md`: lines 8 and 15 are deleted.
+
+- [ ] **Step 1:** Re-read the three files and confirm the line numbers above still match (`grep -n "review\|Opus" <file>`); stop if they moved.
+- [ ] **Step 2:** Present the three diffs and the option A/B question to the owner. Wait for the go per file.
+- [ ] **Step 3:** After the go and after Task 13's skill is installed on the host: apply the diff for `~/.claude/CLAUDE.md` on top of the owner's uncommitted changes without committing them (leave the commit to the owner or the sync job), and apply the `~/.agent-rules` diffs in a branch `docs/review-rules-to-herdr-eng` of a worktree under `~/.local/share/worktrees/` (the checkout is on a detached HEAD; do not edit it in place). Do not push; the owner asks for the PR.
+- [ ] **Step 4:** Check: `grep -n "review\|Opus" <each file>` shows only the lines the owner kept. Start a fresh Claude session and confirm the SessionStart reminder names the Opus review.
+
+### Task 16: Ship skills
 
 **Files:**
-- Modify in the agent-rules checkout (`~/.agent-rules`, remote `git@github.com:berlinguyinca/agent-rules.git`): `AGENTS.md` lines 8 and 15 ("Ship via branch, PR, review, fix, merge." and "Review risky changes ... before merge."), `CLAUDE.md` Delegation lines (6 and 8: "Review risky changes with `/code-review`")
-- Check: `~/.claude/CLAUDE.md` holds the "Ask before using Opus or Fable subagents" line and the "Review risky changes" line; it is not in the agent-rules repo (read-in-code), see Open point 4.
-
-- [ ] **Step 1:** Create a worktree of agent-rules under `~/.local/share/worktrees/` and a branch `docs/opus-review-gate`.
-- [ ] **Step 2:** Write the replacement text as a test first: if the repo has a lint or install test (read its `install.sh` and any `tests/`), add the check that `AGENTS.md` contains `review-gate request` and not `Review risky changes`; if it has none, say so in the PR and skip.
-- [ ] **Step 3:** Edit: before every merge, run `herdr-eng review-gate request`, fix every finding, ask again with a fresh review, after 5 rounds stop and report; the pre-merge Opus reviewer needs no asking, other Opus use still does; Codex reviews only when Opus is out of usage and the final message must say so.
-- [ ] **Step 4:** Run the repo's own checks (install in a scratch `HOME` under the worktree: `HOME=<worktree>/home bash install.sh`).
-- [ ] **Step 5:** Commit `docs: Opus review before every merge`. Do not push; the owner asks for the PR.
-
-### Task 19: Ship skills
-
-**Files:**
-- Modify: `~/.claude/commands/gw/merge-it.md` (Step 4 "Review the PR" at line 140, flag `--skip-review` at lines 4, 24, 44-46; and Steps 5-7a that act on the review), `~/.claude/commands/gw/_shared/auto-pr.md`, `~/.claude/commands/gw/_shared/review-recommendations.md`, and the `gh pr merge` callers in `~/.claude/skills/autospec-run/SKILL.md`, `autospec-split`, `autospec-explore`, `autospec-compose-normalize`, plus their copies under `~/.agents/skills/`
+- Modify: `~/.claude/commands/gw/merge-it.md`, `~/.claude/commands/gw/_shared/auto-pr.md`, `~/.claude/commands/gw/_shared/review-recommendations.md`, and the merge and review steps in `~/.claude/skills/autospec-run/SKILL.md`, `autospec-split`, `autospec-explore`, `autospec-compose-normalize`, plus their copies under `~/.agents/skills/`
 - Inventory first: `grep -rln "gh pr merge\|merge-it" ~/.claude/commands ~/.claude/skills ~/.agents/skills ~/.codex ~/.config/opencode 2>/dev/null`, one line per file with the review step it carries
 
-- [ ] **Step 1:** Run the inventory command and record the list in the PR description; decide per file: replace the review step by `herdr-eng review-gate request`, or leave it (pure merge call that runs after a gate).
-- [ ] **Step 2:** For `merge-it.md`, replace Step 4's in-session review with: push, run `herdr-eng review-gate request` (Claude session: start an Opus subagent with the output of `herdr-eng review-gate prompt`, no edit tools, hand its verdict to `request --verdict-file`), fix all findings, repeat; stop at 5 rounds. `--skip-review` stays an explicit owner flag and the merge step still runs `gh pr merge --match-head-commit <sha>`, which the guard (Task 8) blocks without an approval, so the flag cannot bypass the gate in Claude sessions (reason: Open point 6).
-- [ ] **Step 3:** Apply the decisions to the other files with the same text; where a skill is synced from a repo (`sync` skill / `ai-sync`), edit the source repo, not the installed copy.
-- [ ] **Step 4:** Check: run `grep -rn "Review risky\|review-gate request" <each file>`; each edited file names the command, none still says review only for risky changes.
-- [ ] **Step 5:** Commit in each source repo. Do not push; the owner asks.
+`--skip-review` is removed, not kept `(call, awaiting owner)`. Reason: the owner decided a merge without approval must be impossible; a flag that skips the review contradicts that. Where a repository cannot be reviewed, the session stops and reports.
+
+**`merge-it.md` lines (R, `~/.claude/commands/gw/merge-it.md`, 325 lines):** line 3 (description "branch, PR, review, fix, present, merge"), line 4 (`argument-hint` includes `[--skip-review]`), line 24 (`If --skip-review is present, set SKIP_REVIEW=true`), lines 44 and 46 (routing rows for `--skip-review` and `--skip-review --skip-presentation`), line 64 (intro text), line 140 (`### Step 4: Review the PR`), line 142 (the `SKIP_REVIEW` skip text), lines 145-168 (the in-session review), Step 5 at 169 (fix plan), Step 6 at 176 (approval gate), Step 7 at 188 (execute fixes and present), Step 8 at 255 (`gh pr merge`, line 258). Step 6 stops and waits for the owner, which conflicts with "fix every finding, no stopping"; the replacement drops it. R: the file is not in any repository I found (`~/.claude` ignores `commands/`), so the sync source is unknown (I).
+
+- [ ] **Step 1:** Run the inventory command and record the list in the PR description or the owner report; decide per file: replace the review step by `herdr-eng review-gate request`, or leave it (a pure merge call that runs after a gate).
+- [ ] **Step 2:** For `merge-it.md`: replace Step 4 (lines 140-168) with: push, run `herdr-eng review-gate request` (Claude session: start an Opus subagent with the output of `herdr-eng review-gate prompt`, no edit tools, hand its verdict to `request --verdict-file`), fix all findings, repeat; stop at 5 rounds. Remove Steps 5 and 6 and the review part of Step 7. Remove `--skip-review` from lines 4, 24, 44, 46 and 142. Step 8 keeps `gh pr merge --match-head-commit <sha>`, which the guard (Task 8) blocks without an approval. The command carries no review logic of its own.
+- [ ] **Step 3:** Apply the decisions to the other files with the same text. R: `autospec-run/SKILL.md` has its own review logic (an LGTM self-review subagent near line 329 and `autospec-guarded-merge.sh` near line 856), and `autospec-split/SKILL.md:243` calls `autospec-guarded-merge.sh`; these are inventoried and reported, not rewritten, until the owner decides (Open point 8). Where a skill is synced from a repository (`sync` skill / `ai-sync`), edit the source repository, not the installed copy.
+- [ ] **Step 4:** Check: `grep -rn "skip-review\|SKIP_REVIEW" ~/.claude/commands ~/.agents/skills` prints nothing; each edited file names `review-gate request`.
+- [ ] **Step 5:** Commit in each source repository, if one exists. Do not push; the owner asks.
 
 ---
 
 ## Spec trace
 
-Every tagged line maps to a task. `(owner)`: standard, one mechanism, remove the old pieces -> 15, 16, 18, 19; session starts review (Claude: Opus subagent via `prompt` + `--verdict-file`; other tools: `claude -p`) -> 3, 6; Codex only when out of usage -> 4, 11; fix every finding, no stopping -> 18 (rule text) and the 5-round stop in 6; GitHub refuses unapproved merge, per repo -> 17; local block in Claude sessions -> 7, 8; no plan bought, local only, `enroll` changes nothing there -> 8, 17; Codex approval marked -> 2, 4, 6, 11; risky-path second review dropped -> 10; `review_gate` removed in its own PR -> 12-15; severity information only, any finding blocks -> 2, 9. `(call)`: single command -> 6; two-poster rules -> 5, 6; no PR or non-GitHub stop -> 5, 6; logic moves into the package, shared with the script -> 2, 9; round limit 5 and comment counting -> 5, 6; one answer to a wrong finding, reviewer told comments are claims -> 2 (`instructions`) and 18; evidence rule kept as instruction, no downgrade -> 2, 9; Codex marking wording -> 2; `enroll` last, refuses without `request`, no bypass -> 17; enrolment order -> Open point 3; `--auto` rule -> 8; guard fails closed for merge only -> 8; docs and reminder -> 16; ship skills -> 19; builder-left items: command names (decided: `review-gate request|prompt|enroll`), report storage (decided in 6), usage signal (4), clean copy (3), ruleset availability (17), order of delivery (the parts above).
+Every tagged line maps to a task or to the removal plan (`docs/superpowers/plans/2026-11-21-review-gate-removal.md`, called "removal plan" here). `(owner)`: standard, one mechanism, remove the old pieces -> 12, 13, 15, 16, removal plan; session starts review (Claude: Opus subagent via `prompt` + `--verdict-file`; other tools: `claude -p`) -> 3, 6; Codex only when out of usage -> 4, 11; fix every finding, no stopping -> 13 (rule text) and the 5-round stop in 6; GitHub refuses unapproved merge, per repo -> 14; local block in Claude sessions -> 7, 8; no plan bought, local only, `enroll` changes nothing there -> 8, 14; Codex approval marked -> 2, 4, 6, 11; risky-path second review dropped -> 10; `review_gate` removed in its own PR -> removal plan (Tasks 1-4); severity information only, any finding blocks -> 2, 9. `(owner, coordinator's reading)`: herdr-eng contains everything for reviews, custom CLAUDE.md prose gone -> 12, 13, 15. `(call)`: single command -> 6; two-poster rules -> 5, 6; no PR or non-GitHub stop -> 5, 6; logic moves into the package, shared with the script -> 2, 9; round limit 5 and comment counting -> 5, 6; one answer to a wrong finding, reviewer told comments are claims -> 2 (`instructions`) and 13; evidence rule kept as instruction, no downgrade -> 2, 9; Codex marking wording -> 2; `enroll` last, refuses without `request`, no bypass -> 14; enrolment order -> Open point 3; `--auto` rule -> 8; guard fails closed for merge only -> 8; docs and reminder -> 12; ship skills -> 16; the written rule for all tools and the agent-rules row of the design table -> replaced by 13 and 15 (see "Corrections after planning" in the design); builder-left items: command names (decided: `review-gate request|prompt|enroll`), report storage (decided in 6), usage signal (4), clean copy (3), ruleset availability (14), order of delivery (the parts above).
 
 ## Design facts that did not hold
 
 Each is marked R (read in the code) or I (inferred).
 
 1. R: `workflow_guard.py` `_parse_push` is defined at line 171; line 305 is only its call site inside `_guard_argvs`. The merge check goes at the call site; the parser goes beside line 171.
-2. R: `merge_pr_sha` (`review_gate/github_app.py:503`) is not shared; only `review_gate/service.py:513` and tests call it. It is removed with the package.
-3. R: the package is shared far more than the spec says. `GitHubAppClient` is used live by `control_plane/assistant_hub/preconditions.py:271` and project intelligence (`github_app_fn`, `open_prs`); `graph_merge_gate.py:23-24`, `graph_evidence_writer.py:35`, `repair_gate.py`, `ingest.py:19,349`, `fleet_config.py:146-150`, `settings_catalog.py:37`, `github_auth.py` (capability `review_gate`) and the dashboard page depend on it. Removal needs the extraction in Task 13 and an owner decision in Task 12.
-4. R: the `review-gate` extra in `pyproject.toml:15` supplies PyJWT and cryptography that `github_auth` and federation signing need; it is renamed, not deleted.
+2. R: the package `review_gate` is shared far more than the design says (`GitHubAppClient`, `graph_merge_gate`, `repair_gate`, the dashboard page, and others). The details and the owner decision are in the removal plan, Task 1; nothing of it is removed here.
+3. R: `merge_pr_sha` (`review_gate/github_app.py:503`) is not shared; only `review_gate/service.py:513` and tests call it. It goes with the package (removal plan).
+4. R: the `review-gate` extra in `pyproject.toml:15` supplies PyJWT and cryptography that `github_auth` and federation signing need; the removal plan renames it, it does not delete it.
 5. R: the server script imports nothing from the package, so "the logic moves into the package" needs a path-relative load (Task 9), and the new shared module must be stdlib-only.
-6. R: the script's verdict is richer than the spec's: categories, `how_it_fails`, `checked_items`, `tier1_checks`, and severities `blocking`/`note`. Tier 1 feeds `tier1_checks` into tier 2 and keeps the old format.
-7. R: the guard docstring and `docs/operations/workflow-hooks.md` say "no network, fails open, never returns `ask`"; the merge check contradicts all three (Task 8, 16).
-8. R: a `review-gate` subcommand family already exists (`worker`, `pool`, `check-skips`, `cli.py:999-1012`), and `herdr-eng review` is Plannotator. The new commands live under `review-gate`; the old three go in Task 15.
-9. R: the design's removal list omits `docs/review-gate.md` (28 mentions of the gate), the dashboard Review Gate page, and 21 test files in `tests/review_gate/` plus about 16 more tests elsewhere.
+6. R: the script's verdict is richer than the design's: categories, `how_it_fails`, `checked_items`, `tier1_checks`, and severities `blocking`/`note`. Tier 1 feeds `tier1_checks` into tier 2 and keeps the old format.
+7. R: the guard docstring and `docs/operations/workflow-hooks.md` say "no network, fails open, never returns `ask`"; the merge check contradicts all three (Tasks 8 and 12).
+8. R: a `review-gate` subcommand family already exists (`worker`, `pool`, `check-skips`, `cli.py:999-1012`), and `herdr-eng review` is Plannotator. The new commands live under `review-gate` next to the old three, which stay (removal plan decides their fate).
+9. R: the design's removal list omits `docs/review-gate.md` (28 mentions), the dashboard Review Gate page, and the 21 test files in `tests/review_gate/` plus about 16 more tests elsewhere (removal plan).
 10. R: `review_prompt.py:225-242` has the "PASS requires an empty findings list" semantics but its vocabulary is `PASS`/`FAIL`, not `approve`/`block`; the semantics hold, the words do not.
-11. R: the "not enabled anywhere" support cited as `docs/specs/.../traceability.md:10` says "the section is not enabled anywhere" about a different section (the evidence writer); it does not clearly say the gateway service is off. Task 12 checks hosts.
-12. R: `~/.agent-rules/AGENTS.md:8,15` hold, but `CLAUDE.md` lines are 6 and 8, not 7, 8, 13, and the "ask before using Opus or Fable subagents" line is in `~/.claude/CLAUDE.md`, not in agent-rules.
-13. R: `docs/ci-and-reviews.md:30` says merges are made with `gh pr merge --auto --squash`; under the spec's `--auto` rule this is allowed in this repository only because the ruleset requires the status.
-14. R: `gw:merge-it` is a command file, `~/.claude/commands/gw/merge-it.md` (not a skill directory), with a `--skip-review` flag the spec does not mention (Task 19).
+11. R: the "not enabled anywhere" support cited as `docs/specs/.../traceability.md:10` is about the CI repair -> merge gate (spec 10.4), not about the gateway service. Whether any host runs the service is unknown until the removal plan's Task 1 checks (I).
+12. R: the written rule did not live only in agent-rules. `~/.agent-rules/AGENTS.md:8,15` and `~/.agent-rules/CLAUDE.md:6,7,8,13` hold review and merge prose, and so do `~/.claude/CLAUDE.md:5,6,7,22`. The owner's decision moves the rule into herdr-eng (skill, Task 13; reminder, Task 12) and removes those lines (Task 15). `~/.claude/CLAUDE.md` is tracked in `berlinguyinca/claude-global`; `~/.agent-rules` is a detached-HEAD checkout of `berlinguyinca/agent-rules`.
+13. R: `docs/ci-and-reviews.md:30` says merges are made with `gh pr merge --auto --squash`; under the design's `--auto` rule this is allowed in this repository only because the ruleset requires the status.
+14. R: `gw:merge-it` is a command file, `~/.claude/commands/gw/merge-it.md` (not a skill directory), with a `--skip-review` flag the design does not mention (removed in Task 16).
 15. R, held: `claude_argv` 862-873, `post_status` 737-749, `SEVERITIES` line 67, `needs_review` 1823, `service.py:114`, `queue.py:198`, `CHANGELOG.md:329`, `independent-ai-review.md:5,16`. The evidence downgrade is at about 620-623 inside `apply_evidence` (starts about 605); the risky-path Codex call is at 2224-2236.
+16. R: the SessionStart reminder (`workflow_hooks.py:35-47`) is 11 lines, not at the 15-line cap; an earlier draft of this plan said it was. The test needles include `sonnet`, so line 37 stays.
 
 ## Open points for the coordinator
 
-1. Stand-in `claude` and `codex` executables conflict with "no fakes". R: this is how every test in `tests/ci_review/` works today (`Env`, `FAKE_REVIEWER`), and there is no offline real form. `gh` and git are real. Needs the owner's yes, or an `integration`-marked test with the real CLIs (pyproject deselects those by default).
+1. Real-CLI tests `(call, awaiting owner)`. R: every test in `tests/ci_review/` uses stand-in `claude` and `codex` executables (`Env`, `FAKE_REVIEWER`); `gh` and git are real. The plan keeps the stand-ins for the fast tests and adds a real-`claude` integration test (Task 3) and, only if a usage signal is measured, a real-`codex` test (Task 4, step 6). R: the `integration` marker exists (`pyproject.toml:54`, deselected by default at line 51, also in `scripts/ci/pytest-parallel.sh:96-97`), so the real tests run only with `-m integration`. I: the login probe the skip logic uses is not verified. Owner to confirm.
 2. The "Opus out of usage" signal can only be measured if a real limit hit can be found or caused (Task 4, step 1). If none exists, the fallback ships off and the owner decides how to provoke one. I.
-3. Enrolment order beyond `berlinguyinca/herdr-engineering` is unnamed by the owner; each needs an explicit go (Task 17 adds no automatic enrolment).
-4. `~/.claude/CLAUDE.md` is outside the repos the spec lists; it carries "ask before Opus" and "review risky changes". Who edits it, and in which repo does it live?
-5. Historical `docs/specs/**` and old plans mention the gate (about 17 files). The plan leaves them untouched.
-6. `--skip-review` in `gw:merge-it`: keep as an owner-only flag. Under Task 8 the guard still blocks the merge in Claude sessions without an approval, so the flag skips the loop, not the gate. Owner to confirm. I.
-7. Task 14 depends on the owner's answer whether the graph merge gate, repair gate, evidence writer and dashboard page go with the package.
-8. The installed `herdr-eng` is a released copy: Parts 1-2 reach sessions only after a release and reinstall, and `enroll` (Task 17) refuses before that.
-
-## Reference paths (`review_gate`, read-in-code via `git grep`, `docs/superpowers` excluded)
-
-Package: `herdr_engineering/review_gate/` (`__init__`, `config`, `coordinator`, `decision`, `entities`, `fingerprint`, `github_app`, `main_verify`, `models`, `notifier`, `pool`, `queue`, `registry`, `review_prompt`, `service`, `skips`, `store`, `trigger`, `worker`). Source importers: `cli.py`, `control_plane/api.py`, `assistant_hub/preconditions.py`, `dashboard_proxy.py`, `federation_sign.py`, `graph_evidence_writer.py`, `graph_merge_gate.py`, `ingest.py`, `intel_assistant.py`, `intel_bridge.py`, `intel_incidents.py`, `intel_webhook.py`, `project_intelligence_api.py`, `repair_gate.py`, `repair_policy.py`, `request_metrics.py`, `fleet_config.py`, `fleet_config_cli.py`, `github_auth.py`, `settings_catalog.py`. Build and CI: `pyproject.toml`, `uv.lock`, `scripts/ci/unit-gates.sh`, `.github/workflows/{agent-communications,build-metrics,cargo-host}.yml`, `deploy/fabric-stack/Dockerfile`, `deploy/control-plane/{README.md,fleet-config.example.yaml}`. Frontend: `packages/{app.js,review-gate-view.js,service-catalog.js,service-catalog.test.js}`, `packages/herdr-web-components/review-gate.test.js`, `tests/playwright/{fabric-routes,motion-hosts,nav-availability,nav-groups,review-gate-page,settings}`. Tests: `tests/review_gate/*` (21), `tests/control_plane/{test_review_gate_api,test_review_gate_reviewer_api,test_ci_repair_rereview_gate,test_repair_gate,test_graph_merge_gate,test_graph_evidence_writer,test_graph_evidence_liveness,test_assistant_hub_preconditions,test_ci_pr_merged,test_ingest,test_intel_incidents,test_repair_policy,test_api,test_service_capabilities,test_t16_herdr_gaps,test_t16_security}.py`, `tests/architecture/test_overlays.py`, `tests/{test_central_config_servers,test_github_auth,test_settings_cli}.py`. Docs: `CHANGELOG.md`, `README.md:677`, `docs/review-gate.md`, `docs/adr/ADR-0008-independent-server-federation.md`, `docs/contracts/{federation-export,lineage-events}.md`, `docs/design/dashboard-refresh/{index,proposal}.html` and two jpgs, `docs/operations/{collaboration-network,lineage-continuity-runbook,lineage-release-checklist}.md`. Historical, left alone: `docs/specs/**` files (about 17) and `docs/superpowers/plans/*review-gate*`.
+3. Enrolment order beyond `berlinguyinca/herdr-engineering` is unnamed by the owner; each needs an explicit go (Task 14 adds no automatic enrolment).
+4. R: `~/.claude/CLAUDE.md` is tracked in `berlinguyinca/claude-global` and currently has uncommitted changes by the owner (133 insertions, 121 deletions). Task 15 edits it only after the owner's go and does not commit the owner's other changes.
+5. `--skip-review` is removed from `gw:merge-it` (Task 16) `(call, awaiting owner)`: a merge without approval must be impossible, so a skip flag contradicts the owner's decision; a repository that cannot be reviewed makes the session stop and report.
+6. R: install mechanisms differ per skill. `summary`, `handoff` and `herdr-join` use `session_summary.py` (Task 13 follows it); `herdr-open` uses `scripts/install-open-skill.py` with an instruction-file block; I found no installer in this repository for `build-gate`, `fleet-sync` and `pi-recovery`, and `herdr-artifact` comes from a separate repository via `scripts/install.sh`. The skill's canonical copy is in `skill_data/review-gate` with `skills/review-gate` as a symlink, which differs from a plain `skills/review-gate/SKILL.md`. Unknown otherwise (I). Owner to confirm the location.
+7. R: Codex, pi and OpenCode have no instruction-file hook other than `herdr-open`'s activation block. With the written prose removed, the rule reaches them only when the harness matches the skill's description. The owner's sentence rules out prose in custom files, so Task 13 uses no activation. I: whether each tool loads the skill at the right moment is not tested.
+8. I: autospec merges go through `autospec-guarded-merge.sh`, so the local guard sees `bash autospec-guarded-merge.sh`, not `gh pr merge`, and would not block it. Autospec also has its own review logic (LGTM subagent, review-quorum wrapper). Task 16 inventories it; the owner decides whether it moves to `review-gate request`.
+9. The installed `herdr-eng` is a released copy: Parts 1-2 reach sessions only after a release and reinstall, and `enroll` (Task 14) refuses before that. The skill (Task 13) and the rule-file deletion (Task 15) follow the same order.
+10. Historical `docs/specs/**` and old plans mention the gate (about 17 files). The plan leaves them untouched.
