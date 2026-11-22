@@ -1,6 +1,7 @@
 # Opus review gate before every merge: design
 
-Date: 2026-11-21. Status: draft for owner approval. Nothing here is built yet.
+Date: 2026-11-21. Status: owner's answers worked in; awaiting owner approval. Nothing
+here is built yet.
 
 Lines marked **(owner)** are decisions the owner made in conversation. Lines marked
 **(call)** are the design author's choices and may be overruled. Facts about existing
@@ -14,8 +15,10 @@ wants one rule that holds in every repository and every agent tool: nothing merg
 an independent Claude Opus review of exactly that commit has come back with nothing left
 to fix. The session that did the work runs this loop on its own, without stopping to ask.
 
-This design is the reference. Every older piece that performs or describes pre-merge
-review is brought in line with it (section "Existing pieces to correct").
+**(owner)** This design is the standard. Too many older review pieces are floating
+around; every one that performs or describes pre-merge review is brought in line with it
+or removed, so that one mechanism and one description remain (section "Existing pieces to
+correct or remove").
 
 ## Goals
 
@@ -25,11 +28,16 @@ review is brought in line with it (section "Existing pieces to correct").
 2. **(owner)** Codex reviews instead of Opus only when Opus is out of usage.
 3. **(owner)** The session fixes every finding, small ones included, then asks for a fresh
    review of the new commit. It does this without stopping for the owner.
-4. **(owner)** A merge without an approval is not possible: GitHub refuses it until an
-   approval is posted for the exact head commit. This is set per repository.
+4. **(owner)** Where GitHub can enforce it, a merge without an approval is not possible:
+   GitHub refuses it until an approval is posted for the exact head commit. This is set
+   per repository.
 5. **(owner)** In Claude sessions a local block refuses the merge command early, as a
    faster warning on top of the GitHub block.
-6. **(owner)** Existing implementations of pre-merge review are corrected to match.
+6. **(owner)** No GitHub plan is bought for this. In a repository where GitHub cannot
+   enforce a required status, the written rule and the local block in Claude sessions
+   are what holds ("local only").
+7. **(owner)** Existing implementations of pre-merge review are corrected to match, and
+   the ones this gate replaces are removed.
 
 ## Non-goals
 
@@ -38,8 +46,10 @@ review is brought in line with it (section "Existing pieces to correct").
   access (`docs/operations/independent-ai-review.md:19`). Tightening the poster identity
   (GitHub App, ruleset restriction) is a later project.
 - A local hard block in Codex, pi or OpenCode. They have no hook that can refuse a
-  command; for them the GitHub block is the block.
-- Rewriting the gateway-based `herdr_engineering/review_gate/` service (see below).
+  command; for them the GitHub block is the block, and in a local-only repository only
+  the written rule binds them. The owner accepted this.
+- Removing the trust placed in a Claude session that hands its own subagent's verdict to
+  the command. The owner chose to keep the subagent path (see "Claude sessions").
 
 ## Anti-goals
 
@@ -57,9 +67,9 @@ review is brought in line with it (section "Existing pieces to correct").
 A pull request may merge only when the commit status `Opus agent review` is `success` on
 its head commit. The status name already exists and is already required on
 `berlinguyinca/herdr-engineering` (ruleset 25691548,
-`docs/operations/independent-ai-review.md:5`). **(call)** The same name is kept
-everywhere, also when Codex was the fallback reviewer; the status description and the
-report say which reviewer approved.
+`docs/operations/independent-ai-review.md:5`). The same name is kept everywhere, because
+a required status is matched by name. **(owner)** A Codex approval is marked as a Codex
+fallback (section "Codex as fallback").
 
 ### The loop a session runs
 
@@ -116,10 +126,13 @@ schema with `head_sha`; `post_status` at 737-749 refuses `success` unless the ve
 commit matches). **(call)** That logic moves into the package so the command and the
 server-side script share one implementation.
 
-**Claude sessions (owner: as a subagent).** The session starts an Opus subagent with the
-same instructions and the same verdict format, then hands the verdict file to the command
-(`... request --verdict-file <file>` or a sibling `record` subcommand), which applies the
-same checks and posts the status. The subagent gets no edit tools.
+**Claude sessions (owner: as a subagent, confirmed).** The session starts an Opus
+subagent with the same instructions and the same verdict format, then hands the verdict
+file to the command (`... request --verdict-file <file>` or a sibling `record`
+subcommand), which applies the same checks and posts the status. The subagent gets no
+edit tools. The command can check that the verdict names the head commit, not that an
+Opus subagent really wrote it; the approval here rests on the session following the
+rule. The owner was shown this gap and kept the subagent path.
 
 **Other tools (owner: the `claude` terminal command).** The command runs `claude -p`
 itself, as above.
@@ -147,6 +160,14 @@ other failure (timeout, bad output, crash) leaves the status `pending`, is repor
 may be retried; it never falls back and never turns green. If Codex is also unavailable,
 the session stops and reports.
 
+**(owner)** A Codex approval is marked as a Codex fallback. **(call)** How: the status
+keeps the name `Opus agent review` (GitHub matches the required status by name), its
+description reads "Codex fallback: Opus out of usage", the report and the pull request
+comment carry the same words in their first line, and the verdict records
+`reviewer: codex-fallback`. It counts as an approval for the merge and for the local
+block. The session names the fallback in its final message to the owner, so a merge that
+Opus never saw is visible without opening the pull request.
+
 ### The GitHub block
 
 Per repository, a ruleset on the default branch requires the status `Opus agent review`.
@@ -162,36 +183,63 @@ repository admin, can switch the ruleset off by hand if the gate itself breaks.
 
 Measured 2026-11-21: `codingsandmore/sectordrive` is private in an organisation on the
 free plan, and GitHub answers the rulesets API with 403 "Upgrade to GitHub Pro or make
-this repository public". GitHub cannot block merges there today (open question 2).
+this repository public". GitHub cannot block merges there.
+
+**(owner)** No plan is bought. Such a repository is local only: the loop and the command
+work the same and the status is still posted, but nothing at GitHub refuses the merge.
+`enroll` on such a repository changes nothing and says so in one line.
+
+**(call)** Enrolment order, since the owner named none: `berlinguyinca/herdr-engineering`
+first (it already requires the status), then other repositories one at a time on the
+owner's go, each only where the rulesets API accepts it.
 
 ### The local block in Claude sessions
 
 `herdr_engineering/workflow_guard.py` already refuses pushes to main; it does not look at
 merges. It gains a check next to `_parse_push` (around line 305): a `gh pr merge`, or a
 `gh api` call to a pull request's `/merge`, is refused unless the pull request's head
-commit has a `success` status `Opus agent review`. `--auto` merges are let through
-**(call)**, because GitHub itself holds them until the status is green. The guard already
-fails open on errors and is documented as a speed bump
-(`docs/operations/workflow-hooks.md`); that stays, since GitHub is the real block.
+commit has a `success` status `Opus agent review`. **(call)** `--auto` merges are let through only when the repository requires the status
+at GitHub, because only then does GitHub hold them until the status is green; in a
+local-only repository they are checked like any other merge.
+
+The guard today fails open on errors and is documented as a speed bump
+(`docs/operations/workflow-hooks.md`). **(call)** For the merge check this changes: when
+the status cannot be read (no network, `gh` not logged in), the merge is refused with the
+reason. In a local-only repository this check is the only block there is, so it must not
+let a merge through because a lookup failed. The push check keeps its current behaviour.
 
 ### Written rule for all tools
 
 The rule goes into the shared agent rules (`berlinguyinca/agent-rules`, installed to
 Codex, pi, OpenCode and Claude by its `install.sh`), replacing the lines it contradicts.
 
-## Existing pieces to correct
+## Existing pieces to correct or remove
 
 | Piece | Today | Change |
 |---|---|---|
 | `herdr_engineering/workflow_hooks.py:37` reminder; `docs/operations/workflow-hooks.md:13`; `tests/test_workflow_hooks.py:101` | "delegate ... reviews ... to sonnet subagents" | Reviews before merge are Opus, via the new command |
 | `herdr_engineering/workflow_guard.py` | no merge detection | add the local block; tests in `tests/test_workflow_guard.py` |
 | `deploy/ci-review/always-on-review.py` | severities `blocking`/`note` (line 67); notes never block; blockers without quoted evidence are downgraded to notes (616-624) | shared verdict format; any finding gives `failure`; downgraded findings still block |
-| same | no usage-limit handling; Codex is a second reviewer on risky paths (2171-2236) | Codex becomes the usage fallback **(call: the risky-path second review is removed; owner may keep it)** |
+| same | no usage-limit handling; Codex is a second reviewer on risky paths (2171-2236) | Codex becomes the usage fallback, marked as such; **(owner)** the risky-path second review is removed |
 | `docs/operations/independent-ai-review.md:16` ("never post the status by hand") and `CHANGELOG.md:329` (says a Claude session posts it) | contradict each other | status is posted only by the command or the server script, never by a bare `gh api` call |
 | `docs/ci-and-reviews.md:30` | merge path with no review step | describe the loop |
 | `~/.agent-rules/AGENTS.md:8,15`, `CLAUDE.md:7,8,13` | review only for risky changes; "ask before using Opus subagents"; `/code-review`, `/gw:merge-it` | review before every merge; the pre-merge Opus reviewer needs no asking; other Opus use still does |
-| `herdr_engineering/review_gate/` (gateway model reviewer, status `herdr/review-gate`, merges by itself, `service.py:114,513`; excludes the author's model, `queue.py:198`) | a second review authority; not enabled anywhere per `docs/specs/.../traceability.md:10` | **(call)** not rewritten; documented as not the merge authority and not to be enabled alongside this gate. Owner may ask for its removal or conversion instead |
+| `herdr_engineering/review_gate/` (gateway model reviewer, status `herdr/review-gate`, merges by itself, `service.py:114,513`; excludes the author's model, `queue.py:198`) | a second review authority; not enabled anywhere per `docs/specs/.../traceability.md:10` | **(owner)** removed: the package, its tests, its command and configuration entries, its documents and the `herdr/review-gate` status name. See "Removing the gateway review service" |
 | `/gw:merge-it` skill and any other ship skills on the machines | own review step | **(call)** call the new command instead; exact files for the builder to find |
+
+### Removing the gateway review service
+
+**(owner)** `herdr_engineering/review_gate/` is removed as too complicated. **(call)** It
+goes in its own pull request, separate from the new command, so the deletion can be read
+and reverted on its own. Before deleting, the builder lists every reference to the
+package (imports, command entry points, configuration keys, deploy files, documents,
+tests) and confirms on the hosts that no service runs it; the "not enabled anywhere"
+claim comes from one document and has not been checked on a host. Code the service
+shares with other features stays: for example `merge_pr_sha` (`github_app.py:503`) is
+removed only if nothing else calls it. A `CHANGELOG.md` entry names the removal and
+points to this design.
+
+### Server-side review
 
 The server-side per-pull-request review (Woodpecker `.woodpecker/opus-review.yaml`) stays
 for repositories that have it. With the shared verdict rules, it and a session-run review
@@ -222,19 +270,19 @@ terminal status on a head is not reviewed twice (`needs_review`, line 1823).
   (private repositories in other organisations may differ), and what `enroll` does when
   they are not.
 - Order of delivery. Suggested: shared verdict code and command; guard; server script
-  alignment; docs and reminder; agent rules; enroll.
+  alignment; removal of the gateway review service; docs and reminder; agent rules;
+  enroll.
 
-## Open questions for the owner
+## Owner answers, 2026-11-21
 
-1. In a Claude session the Opus subagent's verdict is handed to the command by the same
-   session that wants to merge, so the approval rests on that session's honesty. Running
-   `claude -p` from the command in Claude sessions too would remove that. Keep the
-   subagent path as decided, or use the command path everywhere?
-2. Which repositories are enrolled first, and what should hold in a repository where
-   GitHub cannot block merges (sectordrive today): pay for the plan, or accept the
-   written rule plus the Claude-only local block there?
-3. When Codex stood in for Opus, its approval is posted under the same status name
-   `Opus agent review` and counts the same (current call). Acceptable, or should a
-   Codex approval be marked or treated differently?
-4. Keep or drop the second Codex review on risky paths in the server script?
-5. Leave, convert or remove the gateway-based `review_gate` service?
+The five open questions of the earlier draft are answered and worked into the text above.
+
+1. Claude sessions keep the Opus subagent path.
+2. No GitHub plan is bought; where GitHub cannot block, the gate is local only. The
+   owner named no enrolment order; the order above is a call.
+3. A Codex approval is marked as a Codex fallback.
+4. The second Codex review on risky paths is dropped.
+5. The gateway-based `review_gate` service is dropped.
+
+The owner also confirmed that this gate is the standard and that the older pieces are to
+be cleaned up and organised around it.
