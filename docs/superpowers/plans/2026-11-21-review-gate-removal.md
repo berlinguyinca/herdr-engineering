@@ -28,7 +28,7 @@
 
 ## Part 1: Remove `herdr_engineering/review_gate/` (own PR)
 
-This is not a package delete (see "Design facts that did not hold"). It is four tasks in one PR; Task 1 needs the owner and stops the part until answered.
+This is not a package delete (see "Design facts that did not hold"). It is four tasks; Task 1 needs the owner and stops the part until answered.
 
 ### Task 1: Reference inventory and host check (owner-gated, no code)
 
