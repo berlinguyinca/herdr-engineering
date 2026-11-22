@@ -1,7 +1,8 @@
 # Unified review and merge pipeline: design
 
-Date: 2026-11-21. Status: draft, awaiting builder check and owner approval. Nothing here
-is built yet.
+Date: 2026-11-21. Status: draft, builder check done (answers in "Builder check:
+settled points"), awaiting the owner's answers to "Open questions" and approval. Nothing
+here is built yet.
 
 This design replaces the merge mechanics of
 `docs/superpowers/specs/2026-11-21-opus-review-gate-design.md` (the "old design"). Its
@@ -154,9 +155,9 @@ the example config lists `deploy/**`, `**/migrations/**`, `**/*.sql`,
 Changes:
 
 - **(owner)** The CI Opus review runs only when the change is risky. **(call)** Risky =
-  the example list switched on as the default, plus the gateway code (path for the
-  builder to name; the owner said "gateway"). The list lives in the repository's config
-  so each enrolled repository can extend it.
+  the example list switched on as the default, plus the gateway code (the owner said "gateway"; paths and diff rules in "Builder
+  check: settled points", item 4). The list lives in the repository's pipeline file so
+  each enrolled repository can extend it.
 - **(owner, old design)** The second Codex review on risky paths is removed; Codex only
   as a usage fallback.
 - **(call)** The server script becomes the single poster of the required status
@@ -169,7 +170,7 @@ Changes:
   every pull request, has a token and has an hourly sweep: when `Opus agent review` is
   `success` and every other required check on the head is green, it merges with
   `--match-head-commit`. It never merges a draft pull request. The token needs merge
-  permission; whether the current token has it is for the builder to check.
+  permission; checking that is the first plan task (settled point 2).
 - **(call)** GitHub auto-merge is not used: it needs branch protection, which private
   free-plan repositories refuse (403 measured on `codingsandmore/sectordrive`), and the
   pipeline must work the same everywhere.
@@ -227,14 +228,60 @@ becomes a thin call to `ship`, also only on the owner's go on the diff.
 - Changes to the owner's rule files and commands only on the owner's go on the exact
   diff.
 
+## Builder check: settled points
+
+A read-only builder check (Sonnet, design only, 2026-11-21,
+`/Users/wohlgemuth/IdeaProjects/.sectordrive-work/pipeline-builder-check-2026-11-21.md`)
+raised nine questions. Two are the owner's ("Open questions" below). The other seven are
+settled here, all **(call)**:
+
+1. **Whose local result CI trusts.** CI counts an `Opus local review` status and report
+   comment only when posted by a GitHub login on an allowlist in the repository's
+   pipeline file (default: the owner's account; autospec runs under it today). The
+   comment carries a machine-readable block (`head_sha`, `verdict`, `reviewer`, `round`)
+   that CI parses; free text is ignored. `ship` posts with the developer's existing `gh`
+   login, which already has status and comment rights on repositories they push to. This
+   stays trust-by-convention for non-risky changes, as the owner accepted.
+2. **How the merge step knows everything is green.** The host process reads the
+   required checks from the branch's ruleset through the GitHub API and the combined
+   status plus check runs of the head commit; it merges only when every required one is
+   `success`. Woodpecker already reports each pipeline as a GitHub commit status. It
+   reacts on the existing per-pull-request trigger and the hourly sweep; a faster
+   trigger is optional. Whether the host token may merge is a **blocking check before
+   any code**: the first plan task tests it on a throwaway pull request and stops if it
+   cannot.
+3. **Cut-over without stopping merges.** One switch in the repository's pipeline file,
+   `mode`: `off` (today's behaviour), `shadow` (CI computes and comments what it would
+   decide, posts the required status as today, never merges), `on` (full pipeline).
+   herdr-engineering goes `off` -> `shadow` -> `on` only after `ship` is released and
+   installed on the hosts and one shadow pull request matched expectations.
+4. **Risky list.** Path globs compared on the diff between the pull request head and its
+   merge base, both old and new names of a rename. Default = the example list switched
+   on, plus the gateway code (`herdr_engineering/review_gate/**`, `deploy/**` already
+   covers the deployment side; builder confirms no other gateway path). Broad globs
+   (`**/*auth*`) stay: a false positive costs one extra review, a miss costs a risky
+   merge. The list lives in the repository's pipeline file, so extending it needs no
+   host redeploy.
+5. **Enrolment.** A committed file `.herdr/pipeline.yaml` at the repository root marks
+   the repository enrolled and holds `mode`, the risky list and the trusted logins.
+   autospec, `ship` and CI all read the same file. `herdr-eng ship` installs or repairs
+   the pre-push hook on every run in an enrolled repository (no separate install step to
+   forget); worktrees share the hook through the common git directory, which is wanted.
+6. **Round limit.** The count resets on a clean approval and when the branch is deleted
+   or recreated; a force-push does not reset it. On the limit, an interactive session
+   stops and tells the owner; autospec labels the issue `needs-owner`, comments the last
+   findings and ends that issue's run as failed.
+7. **Pushing after amend or rebase.** `ship` pushes with
+   `--force-with-lease=<branch>:<last sha it pushed>`, so it never overwrites someone
+   else's push. Comments of earlier rounds stay as history.
+
 ## Left to the builder
 
 - Final flag names; where reports are stored; how the clean copy is made and removed.
 - The exact "Opus out of usage" signal from `claude -p`, and the Codex read-only
   invocation.
-- The gateway path(s) for the risky list.
-- Whether the review host's token can merge, and how the merge step learns that the
-  other required checks are green (Woodpecker pipelines are separate workflows).
+- Where `claude_argv` lives in the server script (the fact-check could not find it) and
+  making the reviewer invocation one shared module used by `ship` and the server script.
 - Delivery order. Suggested: `ship` with local review and approval record; server script
   (risky-only review, local-result check, merge) behind a config switch; pre-push hook
   installer; reminder and skill; switch on in herdr-engineering; autospec change;
@@ -248,3 +295,6 @@ To be settled after the builder check, in one message:
    Opus subagent (reverses old decision 1).
 2. In herdr-engineering itself, may the pipeline push, open pull requests and merge
    without the owner asking each time, overriding the repository's current rule?
+3. Reading check (old design correction 3): "Custom CLAUDE.md stuff should be gone"
+   means only the review and merge lines in the owner's rule files go, replaced by a
+   pointer to `herdr-eng ship`, not the whole files.
