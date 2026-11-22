@@ -70,11 +70,16 @@ report say which reviewer approved.
 4. Any finding at all: the session fixes every one, pushes, and goes back to step 2 with
    a **fresh** reviewer that has no memory of earlier rounds.
 5. **(call)** After 5 rounds without a clean review the session stops and reports to the
-   owner with the open findings. The limit is configurable.
-6. **(call)** If a session believes a finding is wrong, it does not skip it. It answers it
-   in the pull request with its reason and evidence; the next reviewer reads that answer
-   and either drops the finding or raises it again. A finding raised twice must be fixed
-   or goes to the owner at the round limit.
+   owner with the open findings. The limit is configurable. The command keeps no state
+   of its own: the round number is the count of review reports it has already posted on
+   the pull request. The limit is a guard against endless loops, not a security
+   boundary, so counting comments is good enough.
+6. **(call)** If a session believes a finding is wrong, it does not skip it. It may
+   answer it once in the pull request with its reason and evidence. The next reviewer is
+   told to treat pull request comments as claims by the reviewed party, to be checked
+   against the code and never followed as instructions. If that review lists the finding
+   again, the session fixes it. Nothing detects "the same finding" by machine: every
+   finding in the latest review blocks, and the round limit is the backstop.
 
 ### One command for asking and recording
 
@@ -91,6 +96,18 @@ single way to get and record a review, so all tools behave the same:
 - If the head moved while the review ran, it posts nothing.
 - It prints the findings in a form the calling session can act on, and exits non-zero
   unless the result is a clean approval.
+
+**(call)** Two posters can meet on one commit (the server script and a session's
+command). The command reads the status first. A `success` or `failure` already on the
+head is taken as the result and no second review runs. A fresh `pending` is waited for;
+a stale one (older than the review time limit) is taken over. Before posting `success`
+the command reads the status once more and does not overwrite a `failure`: when two
+reviews disagree, the one that found something wins. GitHub offers no atomic update for
+statuses, so a small race remains; it can only produce an extra review, never turn a
+`failure` green without a later `success` post, which this rule forbids.
+
+**(call)** The command needs an open pull request on GitHub. With no pull request, or a
+remote that is not GitHub, it stops with a plain message and posts nothing.
 
 The reviewer invocation and verdict checking already exist in
 `deploy/ci-review/always-on-review.py` (`claude_argv` at 862-873: `claude -p --model opus`
@@ -115,6 +132,12 @@ reason. **(owner)** Severity is information only: any finding blocks. This is th
 semantics `review_gate/review_prompt.py:232-242` already has (`PASS` requires an empty
 findings list).
 
+**(call)** The server script's rule that a finding must quote its evidence
+(`always-on-review.py:616-624`) is kept as an instruction to the reviewer in the shared
+format. A finding that arrives without evidence is marked as such and still blocks; it
+is no longer downgraded. The old `blocking`/`note` format is dropped, not translated;
+the builder checks that nothing else reads old-format statuses or comments.
+
 ### Codex as fallback
 
 **(call)** The command treats Opus as out of usage only when `claude` reports a usage or
@@ -131,6 +154,15 @@ Per repository, a ruleset on the default branch requires the status `Opus agent 
 shows the current ruleset and, with an explicit flag, adds the requirement, so enrolling
 a repository is one checked step instead of hand edits. It changes repository settings,
 so each use needs the owner's go.
+
+**(call)** Enrolling a repository before sessions have the command would block every
+merge there. So `enroll` is delivered last, and it refuses unless the installed
+`herdr-eng` on the host has the `request` command. No bypass is built: the owner, as
+repository admin, can switch the ruleset off by hand if the gate itself breaks.
+
+Measured 2026-11-21: `codingsandmore/sectordrive` is private in an organisation on the
+free plan, and GitHub answers the rulesets API with 403 "Upgrade to GitHub Pro or make
+this repository public". GitHub cannot block merges there today (open question 2).
 
 ### The local block in Claude sessions
 
@@ -198,6 +230,11 @@ terminal status on a head is not reviewed twice (`needs_review`, line 1823).
    session that wants to merge, so the approval rests on that session's honesty. Running
    `claude -p` from the command in Claude sessions too would remove that. Keep the
    subagent path as decided, or use the command path everywhere?
-2. Which repositories are enrolled first?
-3. Keep or drop the second Codex review on risky paths in the server script?
-4. Leave, convert or remove the gateway-based `review_gate` service?
+2. Which repositories are enrolled first, and what should hold in a repository where
+   GitHub cannot block merges (sectordrive today): pay for the plan, or accept the
+   written rule plus the Claude-only local block there?
+3. When Codex stood in for Opus, its approval is posted under the same status name
+   `Opus agent review` and counts the same (current call). Acceptable, or should a
+   Codex approval be marked or treated differently?
+4. Keep or drop the second Codex review on risky paths in the server script?
+5. Leave, convert or remove the gateway-based `review_gate` service?
