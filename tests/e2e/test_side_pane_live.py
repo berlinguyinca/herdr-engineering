@@ -9,8 +9,9 @@ with its working directory in a throwaway git repository under ``.herdr-test/sid
 real bare remote). It starts a real interactive Claude session there and submits two short prompts, then lets the
 handoff controller (this process, one ``run_once`` per tick, restricted to that one pane) type the drain order and hand
 the session to a successor: this SPENDS MODEL TOKENS, twice over (a session and its successor per test). Afterwards
-it opens the side pane in that tab with ``side_pane.placement.ensure`` (the controller does not place it yet) running
-this checkout's viewer against the throwaway store and state directories, and reads it with ``herdr pane read``. The
+the controller has placed the side pane in that tab against the throwaway store and state directories; the test finds it
+with ``side_pane.placement.ensure`` (which opens it, running this checkout's viewer, only if it is missing) and reads it
+with ``herdr pane read``. The
 store is ``.herdr-test/side-pane-live/<test>/store`` and the state directory ``.../state``, so the user's real handoff
 store, dismissals and markers are untouched. Every tab, and with it every pane the test opened, is closed in
 ``finally``; a tab that will not close fails the test. Claude asks to trust a folder it has not seen: the test never
@@ -144,12 +145,13 @@ def _run_chain(name: str, branch: str | None, second_prompt: str, tabs: list[Tab
 
 
 def _open_side_pane(tab: Tab, store: Path, state: Path) -> str:
-    """Place the side pane like the controller will, running this checkout's viewer on the throwaway store and state."""
+    """The tab's side pane: the one the controller placed on the throwaway store and state, else one opened here running
+    this checkout's viewer on them."""
     runner = (f"exec env PYTHONPATH={_REPO} HERDR_HANDOFF_STORE={store} HERDR_ENGINEERING_STATE={state} "
               f"{sys.executable} -m herdr_engineering.cli side-pane run")
     env = {**os.environ, "HERDR_ENGINEERING_STATE": str(state)}
     result = ensure(tab.tab_id, env=env, command=runner)
-    assert result.outcome is Outcome.CREATED and result.pane_id, f"the side pane was not opened: {result}"
+    assert result.outcome in (Outcome.EXISTS, Outcome.CREATED) and result.pane_id, f"no side pane: {result}"
     return result.pane_id
 
 
