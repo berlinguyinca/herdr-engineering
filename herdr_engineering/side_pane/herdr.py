@@ -147,13 +147,17 @@ class SideHerdr(HerdrCli):
     def _forget_lists(self) -> None:
         """After this process changed something, the lists it cached no longer say what Herdr has."""
         for args in _LISTS:
-            (self._cache_dir() / f"{self._cache_key(args)}.json").unlink(missing_ok=True)
+            try:
+                (self._cache_dir() / f"{self._cache_key(args)}.json").unlink(missing_ok=True)
+            except OSError:  # no cache to forget; the change itself already happened
+                pass
 
     def _shared_list(self, args: list[str], timeout_s: float) -> subprocess.CompletedProcess[str] | None:
         """`agent list` / `pane list` through the machine-wide cache: one process refreshes a stale entry under a
         per-key flock and the others wait and read it. A failed fetch is held for the same window (callers see None, never
-        a success), so a dead or slow Herdr is asked once per window and not once per side pane. Any file that cannot be
-        read or written means a direct fetch."""
+        a success), so a dead or slow Herdr is asked once per window and not once per side pane. A timeout on a budget
+        shorter than `_QUICK_S` (this caller's deadline, its wait for the lock or its own short timeout) says nothing about
+        Herdr and is not held. Any file that cannot be read or written means a direct fetch."""
         started = time.monotonic()
         root, key = self._cache_dir(), self._cache_key(args)
         entry = root / f"{key}.json"
@@ -180,11 +184,15 @@ class SideHerdr(HerdrCli):
             if hit is not None:
                 return hit[0]
             fetched = time.monotonic()
-            done = super()._run(args, max(timeout_s - (fetched - started), 0.1))
+            budget = max(timeout_s - (fetched - started), 0.1)
+            done = super()._run(args, budget)
             took = time.monotonic() - fetched
+            ok = done is not None and done.returncode == 0
+            if not ok and budget < _QUICK_S and took >= budget - 0.05:
+                return done  # timed out on this caller's own short budget
             hold = min(took, _MAX_HOLD_S) if took > _SLOW_S else LIST_CACHE_TTL_S
             body = {"at": time.time(), "hold": max(hold, LIST_CACHE_TTL_S),
-                    "ok": done is not None and done.returncode == 0, "stdout": done.stdout if done else ""}
+                    "ok": ok, "stdout": done.stdout if done else ""}
             tmp = entry.with_name(f".{entry.name}.{os.getpid()}.tmp")
             try:
                 tmp.write_text(json.dumps(body), encoding="utf-8")

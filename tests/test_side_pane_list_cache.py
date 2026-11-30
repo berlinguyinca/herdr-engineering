@@ -180,3 +180,39 @@ def test_a_relative_socket_path_names_one_server_per_directory(tmp_path: Path) -
     assert SideHerdr(str(binary), env, tmp_path / "d1").agents() and SideHerdr(str(binary), env, tmp_path / "d1").agents()
     assert SideHerdr(str(binary), env, tmp_path / "d2").agents()
     assert len(calls(log)) == 2
+
+
+def test_a_failure_caused_by_a_short_budget_is_not_shared(tmp_path: Path) -> None:
+    binary, log = fake_herdr(tmp_path, sleep_s=1.0)
+    short = side(tmp_path, binary)
+    short.deadline = time.monotonic() + 0.3  # this caller's budget times its fetch out, Herdr itself is fine
+    assert short.agents() is None
+    assert not cache_files(tmp_path)
+    assert [a.pane_id for a in side(tmp_path, binary).agents() or []] == ["p1"]  # a caller with its own time still asks
+    assert calls(log)[-1:] == ["agent list"]  # the short caller may be killed before it logs
+
+
+def test_a_mutation_with_an_unwritable_state_dir_still_answers(tmp_path: Path) -> None:
+    binary, log = fake_herdr(tmp_path)
+    blocker = tmp_path / "blocked"
+    blocker.write_text("a file where the directory should be")
+    s = SideHerdr(str(binary), {"PATH": os.environ["PATH"], "HERDR_ENGINEERING_STATE": str(blocker)})
+    assert s.close("p1") is True
+    assert calls(log) == ["pane close p1"]
+
+
+def test_a_mutation_with_an_unreachable_cache_still_answers(tmp_path: Path) -> None:
+    binary, log = fake_herdr(tmp_path)
+    blocker = tmp_path / "blocked"
+    blocker.write_text("a file where the directory should be")
+    s = SideHerdr(str(binary), {"PATH": os.environ["PATH"], "HERDR_ENGINEERING_STATE": str(blocker)})
+    assert s.close("p1") is True
+    assert calls(log) == ["pane close p1"]
+
+
+def test_a_timeout_on_a_short_call_timeout_is_not_shared(tmp_path: Path) -> None:
+    binary, log = fake_herdr(tmp_path, sleep_s=1.0)
+    s = side(tmp_path, binary)
+    assert s._run(["agent", "list"], 0.2) is None  # this caller's own budget ran out
+    assert not cache_files(tmp_path)
+    assert s.agents()  # another caller with the usual budget still gets an answer
