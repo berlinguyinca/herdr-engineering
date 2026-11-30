@@ -239,11 +239,8 @@ install_for_jobs_container() {
   install_spawn_timer
 }
 
-install_timer() {
-  local u="$HOME/.config/systemd/user" bin="$HOME/.local/share/herdr-engineering/collab-sync.sh"
-  mkdir -p "$u"; install -m 0755 "$0" "$bin"   # stable copy: deploy.sh runs from a temporary worktree
-  install -m 0755 "$(dirname "$0")/collab-provision.py" "$HOME/.local/share/herdr-engineering/collab-provision.py"
-  if [ "$JOBS_CONTAINER" = 1 ]; then install_for_jobs_container; return; fi
+write_sync_service() {
+  local u="$1" bin="$2"
   cat > "$u/herdr-collab-sync.service" <<UNIT
 [Unit]
 Description=Refresh collab Cognito membership and keys
@@ -251,6 +248,15 @@ Description=Refresh collab Cognito membership and keys
 Type=oneshot
 ExecStart="$bin" once --config "$CONFIG" --dir "$DIR" --data-dir "$DATA_DIR" --cert-dir "$CERT_DIR" --cert-src "$CERT_SRC"${SHARE_HOST:+ --share-host "$SHARE_HOST"}${MEMBER_HOST:+ --member-host "$MEMBER_HOST"}
 UNIT
+}
+
+install_timer() {
+  local u="$HOME/.config/systemd/user" bin="$HOME/.local/share/herdr-engineering/collab-sync.sh"
+  mkdir -p "$u"; install -m 0755 "$0" "$bin"   # stable copy: deploy.sh runs from a temporary worktree
+  install -m 0755 "$(dirname "$0")/collab-provision.py" "$HOME/.local/share/herdr-engineering/collab-provision.py"
+  # the service unit is written in both modes (no timer drives it in the container mode: a manual `systemctl --user start` fallback)
+  if [ "$JOBS_CONTAINER" = 1 ]; then write_sync_service "$u" "$bin"; install_for_jobs_container; return; fi
+  write_sync_service "$u" "$bin"
   cat > "$u/herdr-collab-sync.timer" <<UNIT
 [Unit]
 Description=Refresh collab Cognito membership every minute

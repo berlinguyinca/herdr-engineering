@@ -2062,7 +2062,9 @@ def test_deploy_creates_the_pipelines_dir_mounts_it_and_installs_the_sync_timer(
     log = env["log"].read_text()
     lines = [ln for ln in log.splitlines() if ln.startswith("pipelinesdir=")]
     assert lines and all(ln == f"pipelinesdir={d}" for ln in lines)
-    assert "systemctl --user enable --now herdr-pipelines-sync.timer" in log
+    # the sync runs in the herdr-jobs container now: no native timer is enabled, a leftover one is retired
+    assert "systemctl --user enable --now herdr-pipelines-sync.timer" not in log
+    assert "systemctl --user disable --now herdr-pipelines-sync.timer" in log
     share = env["home"] / ".local/share/herdr-engineering"
     assert (share / "pipelines-sync.sh").exists()
     assert (share / "pipelines-validator/deployment_definitions.py").exists()
