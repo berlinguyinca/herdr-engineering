@@ -3,6 +3,7 @@ on PATH (nothing real is ever built, started or contacted)."""
 import json
 import os
 import re
+import socket
 import stat
 import subprocess
 import sys
@@ -158,6 +159,7 @@ if [ "$1" = compose ]; then
       if [ -f {log}.migrated ]; then echo "${{STUB_AH_SCHEMA_AFTER:-3}}"; else echo "${{STUB_AH_SCHEMA_BEFORE:-3}}"; fi ;; esac
     exit 0 ;; esac
   echo "composeenv fleetdir=${{HERDR_CP_FLEET_DIR:-}} tag=${{HERDR_CP_IMAGE_TAG:-}} collabdir=${{HERDR_COLLAB_CONFIG_DIR:-}} llmdir=${{HERDR_LLM_SLICE_DIR:-}} githubappdir=${{HERDR_CP_GITHUB_APP_DIR:-}}" >> {log}
+  echo "jobsenv uid=${{HERDR_JOBS_UID:-}} gid=${{HERDR_JOBS_GID:-}} home=${{HERDR_JOBS_HOME:-}} dockergid=${{HERDR_JOBS_DOCKER_GID:-}}" >> {log}
   if [ -n "${{HERDR_LLM_SLICE_DIR:-}}" ]; then echo "llmslice $(cat "$HERDR_LLM_SLICE_DIR/llm-config.json" | tr -d '\n')" >> {log}; fi
   prev=""; files=""; up=0; pins=""
   for a in "$@"; do
@@ -270,6 +272,12 @@ esac
             del e[k]
     e.update(HERDR_CP_HEALTH_URL="http://stub.invalid/api/v1/health", HERDR_CP_HEALTH_TRIES="2",
              HERDR_CP_HEALTH_INTERVAL="0", STUB_FLEET_DIR=str(central.parent))
+    # deploy.sh reads the herdr-jobs docker gid from the docker socket's group and refuses a host with no socket (CI hosts may
+    # have none): HERDR_JOBS_DOCKER_SOCK points it at a REAL unix socket file the test user owns (a bound socket stays on disk)
+    sock = tmp_path / "docker.sock"
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as srv:
+        srv.bind(str(sock))
+    e["HERDR_JOBS_DOCKER_SOCK"] = str(sock)
     return {"home": home, "central": central, "log": log, "env": e, "secrets": secrets,
             "ref": candidate_ref,
             "tmp": tmp_path}
@@ -401,7 +409,7 @@ def test_deploy_recreates_web_worker_and_proxy_on_one_tag(env):
     deploy(env)
     log = env["log"].read_text().splitlines()
     up = [ln for ln in log if ln.startswith("docker compose") and " up " in ln]
-    assert up and up[0].endswith("up -d --no-deps --no-build control-plane-web control-plane-worker llm-proxy fabric-gateway herdr-web")
+    assert up and up[0].endswith("up -d --no-deps --no-build control-plane-web control-plane-worker llm-proxy fabric-gateway herdr-web herdr-jobs")
     sha = _head()
     assert any(ln.startswith("composeenv ") and f" tag={sha} " in ln for ln in log)
     assert any(ln.startswith("docker build") and f"herdr-engineering:{sha}" in ln for ln in log)
@@ -1761,7 +1769,10 @@ def test_deploy_holds_the_collab_lock_across_compose_and_rollback_and_releases_i
     assert (env["home"] / ".local/share/herdr-engineering/collab-sync/jwks.json").is_file()
     unit = (env["home"] / ".config/systemd/user/herdr-collab-sync.service")
     assert path != "succeeded" or "--lock-held" not in unit.read_text()
-    assert not any(" stop " in ln or " disable " in ln for ln in log if ln.startswith("systemctl"))
+    # (deploy.sh retires only the three superseded herdr-jobs timers, and only after a healthy forward deploy; nothing else)
+    superseded = ("herdr-gateway-monitor.timer", "herdr-hindsight-backup.timer", "herdr-controlplane-backup.timer")
+    assert not any((" stop " in ln or " disable " in ln) and not ln.endswith(superseded)
+                   for ln in log if ln.startswith("systemctl"))
     assert _lock_is_free(env)
 
 
@@ -1901,7 +1912,7 @@ def test_changed_slice_recreates_collab_public_exactly_once_and_reloads_the_edge
     assert len(ups) == 1 and "--force-recreate collab-public" in ups[0]
     rest = [ln for ln in env["log"].read_text().splitlines()
             if ln.startswith("docker compose") and " up " in ln and ln not in ups]
-    assert len(rest) == 1 and rest[0].endswith("control-plane-web control-plane-worker llm-proxy fabric-gateway herdr-web collab-edge")
+    assert len(rest) == 1 and rest[0].endswith("control-plane-web control-plane-worker llm-proxy fabric-gateway herdr-web herdr-jobs collab-edge")
     assert "docker exec herdr-collab-edge nginx -s reload" in env["log"].read_text()
 
 

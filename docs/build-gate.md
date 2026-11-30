@@ -83,8 +83,10 @@ fleet scale of 14+ concurrent full-workspace cargo builds, starve the CPU.
 - `scripts/monitor-fabric-gateway.sh` reports gateway health/CPU, lease-store
   size + active/expired counts, host load/core, and build-gate slot/contention
   usage (`--json`, `--alerts`).
-- `scripts/herdr-gateway-monitor.{service,timer}`: systemd user timer (every
-  5m) appending JSON to `~/.local/share/herdr-engineering/gateway-monitor.log`.
+- The `herdr-jobs` container (`deploy/control-plane/jobs/crontab`) runs the monitor
+  every 5m with `--json`; output goes to `docker logs herdr-jobs`, no log file.
+  `scripts/herdr-gateway-monitor.{service,timer}` (systemd user timer, appending to
+  `~/.local/share/herdr-engineering/gateway-monitor.log`) remain for hosts without it.
 - The gate appends a `contention` line to
   `state/build-gates/telemetry.jsonl` whenever a build has to wait (ts/slots/
   max_load/load_core/busy_pids), so `--slots`/`--max-load` can be tuned from

@@ -4,7 +4,7 @@ Two roles, both read-only, both honest:
 
 * BACKEND host (``~/.local/state/herdr-engineering/memory/deployed.json`` exists, written by
   ``deploy.sh --with-memory`` on success): container health of ``herdr-hindsight`` and ``herdr-hindsight-db``,
-  the loopback ``/health``, the age of the newest backup, and the backup timer.
+  the loopback ``/health``, the age of the newest backup, and its scheduler (the ``herdr-jobs`` container's crontab on the headnode, else the user timer).
 * CLIENT host (a herdr-memory config with a ``url``, or the fleet slice's ``memory.url``): the endpoint must be
   https (or loopback) and ``<url>/health`` is probed.
 
@@ -29,6 +29,8 @@ import urllib.request
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+
+from .jobs_container import CONTAINER, HINDSIGHT_BACKUP, JobsContainer, inspect_jobs_container
 
 DB_CONTAINER = "herdr-hindsight-db"
 API_CONTAINER = "herdr-hindsight"
@@ -180,19 +182,43 @@ def _backup(home: Path, now: float) -> dict[str, Any]:
     return _check("memory_backup", "ok", f"newest backup is {hours} h old", age_seconds=age)
 
 
-def _timer(run: Callable, which: Callable) -> dict[str, Any]:
+def _systemd_timer(run: Callable, which: Callable) -> str:
+    """``active`` | ``inactive`` | ``failed`` | ``no-systemctl`` | ``no-answer`` | ``unreachable``."""
     if not which("systemctl"):
-        return _check("memory_backup_timer", "unknown", "systemctl not available")
+        return "no-systemctl"
     try:
         proc = run(["systemctl", "--user", "is-active", BACKUP_TIMER], capture_output=True, text=True, timeout=10)
     except (OSError, subprocess.SubprocessError):
-        return _check("memory_backup_timer", "unknown", "systemctl did not answer")
+        return "no-answer"
     out = (proc.stdout or "").strip()
-    if out == "active":
-        return _check("memory_backup_timer", "ok", "timer active")
-    if out in ("inactive", "failed"):
-        return _check("memory_backup_timer", "warn", f"timer is {out}")
-    return _check("memory_backup_timer", "unknown", "user systemd not reachable")
+    return out if out in ("active", "inactive", "failed") else "unreachable"
+
+
+def timer_verdict(jobs: JobsContainer, systemd: str) -> dict[str, Any]:
+    """The backup scheduler's check. The headnode schedules the backup in the herdr-jobs container (supercronic): a running
+    container whose crontab names this job is the scheduler. An active user timer is one too, so a rollback that stops the
+    container and re-enables the timer is ok. Otherwise a stopped container is named, and an unreachable docker is
+    ``unknown`` in its own words, never the timer's verdict."""
+    name = "memory_backup_timer"
+    if jobs.schedules(HINDSIGHT_BACKUP):
+        return _check(name, "ok", f"backup scheduled by the {CONTAINER} container")
+    if systemd == "active":
+        return _check(name, "ok", "timer active")
+    if jobs.state == "unknown":
+        return _check(name, "unknown", f"cannot tell whether the {CONTAINER} container schedules the backup ({jobs.detail}); timer is {systemd}")
+    if jobs.state == "down" and HINDSIGHT_BACKUP in jobs.jobs:
+        return _check(name, "warn", f"the {CONTAINER} container that schedules the backup is {jobs.detail}")
+    if systemd == "no-systemctl":
+        return _check(name, "unknown", "systemctl not available")
+    if systemd == "no-answer":
+        return _check(name, "unknown", "systemctl did not answer")
+    if systemd in ("inactive", "failed"):
+        return _check(name, "warn", f"timer is {systemd}")
+    return _check(name, "unknown", "user systemd not reachable")
+
+
+def _timer(run: Callable, which: Callable) -> dict[str, Any]:
+    return timer_verdict(inspect_jobs_container(run, which), _systemd_timer(run, which))
 
 
 def check_memory_backend(home: Path | None = None, *, run: Callable | None = None, which: Callable | None = None,

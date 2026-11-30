@@ -2,7 +2,10 @@
 # Back up (and restore-test) a Postgres database of the control-plane project: the Hindsight memory database (default)
 # or, with `--target control-plane`, the main control-plane database and its object store.
 #
-#   memory-backup.sh backup        [--target T] [--dest DIR] [--container NAME] [--keep N] [--keep-objects N] [--prefix P] [--no-objects]
+# On the headnode the herdr-jobs container (deploy/control-plane/jobs/crontab) runs `backup` for both targets; `install` and the
+# systemd units are for hosts without it (deploy.sh installs no timer when the container overlay exists).
+#
+#   memory-backup.sh backup        [--target T] [--dest DIR] [--container NAME] [--keep N] [--keep-objects N] [--prefix P] [--no-objects] [--if-present]
 #   memory-backup.sh restore-test  [--target T] [--dest DIR] [--container NAME] [--prefix P]
 #   memory-backup.sh install       [--target T]   # stable script copy + the two user units, enable the timer
 #   memory-backup.sh age           [--target T] [--dest DIR] [--prefix P]   # seconds since the newest dump (exit 1: none)
@@ -17,6 +20,13 @@
 #                     `tar -t`; --no-objects skips that (deploy.sh takes a database-only dump before a migration).
 #                     The object copy is taken from a running store, so it is crash-consistent per object, not a
 #                     point-in-time snapshot; a failed object copy fails the run but leaves the good database dump.
+#
+# --if-present: when the database container does not exist on this host (a headnode deployed without --with-memory), log one line
+# and exit 0 instead of failing every night; any other docker failure still fails loudly.
+#
+# Interruption: a deploy recreates the herdr-jobs container, and the crontab's `timeout` can fire. SIGTERM/SIGINT stop the running
+# child, remove this run's own `.partial-*` file(s) and exit 128+signal; `backup` also deletes `.partial-*` files older than a day
+# (left by a SIGKILL) before it starts. A partial younger than a day is left alone: it may belong to a run in progress.
 #
 # Same algorithm as the herdr-memory candidate's `herdr-memory-backup` (deploy/systemd there): `pg_dump -Fc` of the
 # WHOLE database (every tenant schema, not just public) inside the database container into an owner-only partial file,
@@ -40,7 +50,7 @@ set -euo pipefail
 umask 077
 
 ACTION="${1:-}"; [ $# -gt 0 ] && shift
-TARGET=memory; DEST=""; CONTAINER=""; KEEP=14; KEEP_OBJECTS=3; PREFIX=""; OBJECTS=1
+TARGET=memory; DEST=""; CONTAINER=""; KEEP=14; KEEP_OBJECTS=3; PREFIX=""; OBJECTS=1; IF_PRESENT=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --target) TARGET="${2:?--target needs a value}"; shift 2 ;;
@@ -50,6 +60,7 @@ while [ $# -gt 0 ]; do
     --keep-objects) KEEP_OBJECTS="${2:?--keep-objects needs a value}"; shift 2 ;;
     --prefix) PREFIX="${2:?--prefix needs a value}"; shift 2 ;;
     --no-objects) OBJECTS=0; shift ;;
+    --if-present) IF_PRESENT=1; shift ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -67,6 +78,22 @@ esac
 DEST="${DEST:-$D_DEST}"; CONTAINER="${CONTAINER:-$D_CONTAINER}"; PREFIX="${PREFIX:-$D_PREFIX}"
 [[ "$PREFIX" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "--prefix must be letters, digits, _ or -" >&2; exit 2; }
 OBJ_PATH=/data
+
+# partial files this run created, removed on any exit; long children run in the background and are waited for, so a trapped
+# signal is handled at once instead of after the child (bash defers traps while a foreground command runs)
+PARTIALS=(); CHILD=""
+cleanup() { [ "${#PARTIALS[@]}" -eq 0 ] || rm -f -- "${PARTIALS[@]}"; }
+on_signal() {
+  trap '' TERM INT
+  if [ -n "$CHILD" ]; then kill "$CHILD" 2>/dev/null || true; wait "$CHILD" 2>/dev/null || true; fi
+  exit "$1"
+}
+trap cleanup EXIT
+trap 'on_signal 143' TERM
+trap 'on_signal 130' INT
+# run_child CMD...: run CMD like a foreground command (same redirections, stdin kept) but interruptible
+run_child() { "$@" <&0 & CHILD=$!; local rc=0; wait "$CHILD" || rc=$?; CHILD=""; return "$rc"; }
+new_partial() { part="$(mktemp "$DEST/.partial-XXXXXX")"; PARTIALS+=("$part"); }   # sets $part (no subshell: the trap must see it)
 
 private_dest() {
   [ ! -L "$DEST" ] || { echo "backup directory cannot be a symlink" >&2; return 1; }
@@ -88,7 +115,7 @@ resolve_user() {
 }
 
 backup_objects() {
-  local part final stamp sum store free_kb
+  local final stamp sum store free_kb part
   # size check first: a full tar of the store, KEEP_OBJECTS copies deep, lives on the disk it protects
   store="$(docker exec "$OBJ_CONTAINER" du -sb "$OBJ_PATH" 2>/dev/null | cut -f1 || true)"
   if ! [[ "$store" =~ ^[0-9]+$ ]]; then
@@ -101,8 +128,8 @@ backup_objects() {
       "$store" "$((free_kb * 1024))" "$DEST"
     return 1
   fi
-  part="$(mktemp "$DEST/.partial-XXXXXX")"
-  if ! docker cp "$OBJ_CONTAINER:$OBJ_PATH" - > "$part" 2>/dev/null || ! tar -tf "$part" >/dev/null 2>&1 || [ ! -s "$part" ]; then
+  new_partial
+  if ! run_child docker cp "$OBJ_CONTAINER:$OBJ_PATH" - > "$part" 2>/dev/null || ! tar -tf "$part" >/dev/null 2>&1 || [ ! -s "$part" ]; then
     rm -f "$part"
     echo '{"error":"Object store copy failed or the archive is unreadable; the database dump above is still valid"}'
     return 1
@@ -128,12 +155,16 @@ prune() {
 }
 
 backup() {
+  local part final stamp sum gone
+  if [ "$IF_PRESENT" = 1 ] && ! gone="$(docker inspect "$CONTAINER" 2>&1 >/dev/null)" && [[ "$gone" == *[Nn]"o such"* ]]; then
+    echo "$CONTAINER does not exist on this host; backup skipped"; return 0
+  fi
   private_dest || return 1
+  find "$DEST" -maxdepth 1 -type f -name '.partial-*' -mmin +1440 -delete 2>/dev/null || true
   resolve_user || return 1
-  local part final stamp sum
-  part="$(mktemp "$DEST/.partial-XXXXXX")"
-  if ! docker exec "$CONTAINER" pg_dump -U "$DB_USER" -d "$DB_NAME" --format=custom --no-password > "$part" 2>/dev/null \
-      || ! docker exec -i "$CONTAINER" pg_restore --list < "$part" >/dev/null 2>&1; then
+  new_partial
+  if ! run_child docker exec "$CONTAINER" pg_dump -U "$DB_USER" -d "$DB_NAME" --format=custom --no-password > "$part" 2>/dev/null \
+      || ! run_child docker exec -i "$CONTAINER" pg_restore --list < "$part" >/dev/null 2>&1; then
     rm -f "$part"
     echo '{"error":"Database backup or archive verification failed; inspect database availability and destination permissions"}'
     return 1

@@ -1,0 +1,23 @@
+# herdr-jobs: every periodic herdr job on the headnode, scheduled by supercronic (the container's entrypoint).
+# Replaces the user timers herdr-gateway-monitor, herdr-hindsight-backup and herdr-controlplane-backup; see
+# deploy/control-plane/README.md ("The herdr-jobs container"). Times are local to the container's TZ (America/Los_Angeles,
+# set in the image and in compose.jobs.yaml). Supercronic starts a job again only when its previous run has finished
+# (its default; the -overlapping flag would change that and is not used), so a slow backup never doubles up.
+# Check after editing: `supercronic -test deploy/control-plane/jobs/crontab` (tests/test_jobs_container.py does, in the image).
+# Add a job: one line here, its script COPY'd (and chmod'ed) in the Dockerfile, its id in jobs_container.py and the
+# `herdr.jobs` label of compose.jobs.yaml (a test keeps the four in step).
+# Output goes to `docker logs herdr-jobs`, each line tagged with its job. The gateway monitor no longer appends to
+# ~/.local/share/herdr-engineering/gateway-monitor.log (nothing reads that file).
+# Jobs run with the container's environment (HOME and TZ only) and these limits: a hung job gets SIGTERM from `timeout`
+# (memory-backup.sh removes its partial file on it) and SIGKILL 30 s later. compose.jobs.yaml's stop_grace_period must exceed the longest
+# timeout + 30 s, so a deploy (which recreates the container) lets a running backup finish; a test keeps them in step.
+# `--if-present`: a host deployed without --with-memory has no herdr-hindsight-db; the job then logs one line and exits 0.
+
+# gateway monitor: one JSON line per run; exits 1 (supercronic logs the job as failed) when the gateway is degraded
+*/5 * * * * timeout -k 30 120 /opt/herdr-jobs/monitor-fabric-gateway.sh --json
+
+# Hindsight memory database backup (owner-only dump in ~/.local/share/herdr-memory/backups; memory-backup.sh sets umask 077)
+17 3 * * * timeout -k 30 1800 /opt/herdr-jobs/memory-backup.sh backup --if-present
+
+# control-plane database + object store backup (~/.local/share/herdr-engineering/backups/control-plane)
+47 3 * * * timeout -k 30 3600 /opt/herdr-jobs/memory-backup.sh backup --target control-plane

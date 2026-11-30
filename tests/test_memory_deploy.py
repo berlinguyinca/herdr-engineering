@@ -364,3 +364,18 @@ def test_memory_lib_is_executable_syntax_clean_and_has_no_inline_secrets():
     r = subprocess.run(["bash", "-n", str(LIB)], capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
     assert r.returncode == 0 and not re.search(r"HINDSIGHT_API_TENANT_USERS=\S", LIB.read_text())
+
+
+def test_with_the_jobs_container_the_memory_step_installs_no_backup_timer(mem):
+    """JOBS=1 (deploy.sh found the herdr-jobs overlay): supercronic runs the Hindsight backup; a systemd timer would run it twice."""
+    r = mem.run('JOBS=1; memory_preflight; memory_phase')
+    assert r.returncode == 0, r.all
+    assert "ok: memory running" in r.stdout
+    assert "backup-install" not in r.log
+    assert "herdr-jobs container" in r.stdout
+
+
+def test_without_the_jobs_container_the_memory_step_still_installs_the_backup_timer(mem):
+    r = mem.run('JOBS=0; memory_preflight; memory_phase')
+    assert r.returncode == 0, r.all
+    assert "backup-install" in r.log
