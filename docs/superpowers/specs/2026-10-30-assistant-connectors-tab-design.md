@@ -47,9 +47,7 @@ everything the assistant is connected to.
 ## Non-goals (for this version)
 
 - Sending email. (Designed for; not built.)
-- The phone app. The Rakazo app has not been forked yet; native Connectors/Drafts screens are a separate future spec
-  (`future/2026-10-30-phone-app-fork-connectors-and-drafts.md`). The connector service must be a plain HTTP service the
-  fork can later call.
+- The phone app. It is retired; native Connectors/Drafts screens are not planned.
 - Family members connecting accounts through the dashboard (see "The one hard limit" below).
 - Deleting or editing mail, changing or deleting existing events, sharing calendars.
 - Hosting a third party's tokens (Composio and similar). Tokens stay on the operator's machine.

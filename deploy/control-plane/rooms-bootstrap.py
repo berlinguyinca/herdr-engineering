@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Make the Rakazo Rooms path work end to end, idempotently: two operator-owned collab agents and one room holding them.
+"""Make the collab Rooms path work end to end, idempotently: two operator-owned collab agents and one room holding them.
 
 Talks to the collab service's OPERATOR listener (``<url>/api/v1/collab/...``, acts as the operator, no token) with the
 same routes ``HttpCollab`` uses: GET /me, /agents, /rooms, /rooms/{id}/agents, /rooms/{id}/events/tail;
@@ -31,7 +31,7 @@ import uuid
 from collections.abc import Callable
 from typing import Any
 
-SUMMARY = ("Make the Rakazo Rooms path work end to end, idempotently: two operator-owned collab agents and one room "
+SUMMARY = ("Make the collab Rooms path work end to end, idempotently: two operator-owned collab agents and one room "
            "holding them. --check-only creates nothing but still posts a smoke message to the room unless --no-post.")
 DEFAULT_OPERATOR_URL = "http://127.0.0.1:9482"
 DEFAULT_BRIDGE_URL = "http://127.0.0.1"

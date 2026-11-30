@@ -38,7 +38,6 @@ from .artifact_acl import is_agent_collaborator
 from .artifact_uploads import MAX_UPLOAD_BYTES
 from .artifacts import ArtifactConflict, ArtifactError
 from .browser_guard import browser_write_refusal, host_ok
-from .rakazo_bridge import RakazoBridge
 from .envelope import EnvelopeConflict
 from .events import SequenceCollision
 from .federation import kind_for_role
@@ -60,8 +59,6 @@ class TombstoneUnavailable(Exception):
 _SUMMARY_FIX = re.compile(r"^/api/v1/sessions/[^/]+/summary/(?:fix|report)$")
 # The per-host worker that runs full /summary reports where the session records live (ingest role).
 _HOST_REPORT = re.compile(r"^/api/v1/host/(?:summary-reports/(?:claim|result|publish)|build-cache/report)$")
-# Terminal broker, host side: the relay's output POST (per-host token like the fleet routes, never an API key).
-_HOST_TERMINAL_OUT = re.compile(r"^/api/v1/host/terminal/[^/]+/output$")
 # Terminal button: builds (never runs) the viewer-side attach command; same guard as summary fix.
 _TERMINAL_ATTACH = re.compile(r"^/api/v1/sessions/[^/]+/terminal$")
 _AGENT_POST = re.compile(r"^/api/v1/(?:llm/keys|reviews|llm/keys/[^/]+/revoke"
@@ -336,7 +333,7 @@ class ControlPlaneServer:
                  assistant_service=None, assistant_config=None, assistant_delegation_adapter=None,
                  fabric_resolver=None, fabric_services=None, fabric_names=None,
                  scheduler_admission=False, scheduler_limits=None, skill_registry=None, build_cache=None,
-                 memory_adapter=None, memory_config=None, unified_workspace_config=None, work_center_config=None, agent_ops_config=None, rakazo_bridge=None, rakazo_bridge_dsn=None, assistant_apps_dsn=None,
+                 memory_adapter=None, memory_config=None, unified_workspace_config=None, work_center_config=None, agent_ops_config=None, assistant_apps_dsn=None,
                  share_store=None, shares_root=None, share_settings=None, annotation_store=None, member_admin=None, library=None,
                  member_directory=None,
                  artifact_delete_owners=frozenset(), artifact_delete_allow_keyless_owner: bool = False,
@@ -569,38 +566,8 @@ class ControlPlaneServer:
         self.assistant_workers = assistant_workers
         self.assistant_slack = assistant_slack       # SlackRuntime | None; None: the status route reports it off
         self.assistant_judge = assistant_judge       # JudgeRuntime | None; None: the activation gate refuses
-        # control_plane.rakazo_bridge (off by default: nothing is constructed and /rpc/* + /api/auth/* answer 404).
-        # A bad section raises here, so an enabled but malformed bridge stops startup instead of running open.
-        from .rakazo_artifacts import RegistryBackend
-        from .rakazo_bridge import (
-            PostgresPrefsPersistence,
-            PostgresSpacePersistence,
-            PostgresTokenPersistence,
-            RakazoBridge,
-            rakazo_bridge_config,
-        )
-        from .rakazo_push import PostgresPushPersistence
-        _bridge_cfg = rakazo_bridge_config(rakazo_bridge)
-        if _bridge_cfg["enabled"]:       # the assistant user ids the bridge accounts act as (hashes, no email), for ci_watch.users
-            log.info("rakazo bridge assistant users: %s", ", ".join(a.principal_id for a in _bridge_cfg["accounts"]))
-        from .collab_http import HttpCollab
-        self.rakazo = (RakazoBridge(_bridge_cfg, self.assistant, version=__version__,
-                                    persistence=PostgresTokenPersistence(rakazo_bridge_dsn) if rakazo_bridge_dsn else None,
-                                    space_persistence=PostgresSpacePersistence(rakazo_bridge_dsn) if rakazo_bridge_dsn else None,
-                                    prefs_persistence=PostgresPrefsPersistence(rakazo_bridge_dsn) if rakazo_bridge_dsn else None,
-                                    push_persistence=PostgresPushPersistence(rakazo_bridge_dsn) if rakazo_bridge_dsn else None,
-                                    collab=collab if collab is not None else (HttpCollab(collab_operator_url.rstrip("/"))
-                                                      if collab_operator_url else None),
-                                    artifacts_fn=lambda: RegistryBackend(self))
-                       if _bridge_cfg["enabled"] else None)
         self._build_assistant_apps(assistant_apps_dsn)
-        if self.rakazo is not None:
-            self.rakazo.single_operator_fn = lambda: self.single_operator
-            # the split deployment has no operator_user here; the collab service names its own operator (HTTP mode only)
-            self.rakazo.operator_user_fn = lambda: self.operator_user or (
-                self.rakazo.collab.operator_user() if isinstance(self.rakazo.collab, HttpCollab) else None)
         self._build_reminders(assistant_apps_dsn)
-        self.assistant.canonical_person = self._canonical_person
         from .ingest import IngestService
         # operator YAML: {api key: {rooms: [...], missions: [...]}} -> principal ids (the key itself is never kept)
         scopes = {}
@@ -798,13 +765,6 @@ class ControlPlaneServer:
         from .intel_github import SharedCredentialPrLister
         self._pr_lister = SharedCredentialPrLister()
         self.intelligence.single_operator_fn = lambda: self.single_operator
-        if self.rakazo is not None:
-            self.rakazo.agents.repo = self.repo
-            self.rakazo.apps_fn = lambda: self.apps
-            self.rakazo.terminal.repo = self.repo
-            self.rakazo.desk.routes = self.intelligence      # board proposals as phone cards (scope: assistant_viewers)
-            self.intelligence.board.on_new = self.rakazo.notify_proposal      # and as push notifications
-            self.intelligence.push_status_fn = lambda: dict(self.rakazo.push.counters, enabled=self.rakazo.push.enabled)
         self.intelligence.github_app_fn = lambda: getattr(self, "gate_app", None) or self._pr_lister
         self.intelligence.poll_status_fn = lambda: {"client": "review_gate" if getattr(self, "gate_app", None) else "shared",
                                                     "last_error": self._pr_lister.last_error}
@@ -818,8 +778,8 @@ class ControlPlaneServer:
                 self.apps.on_change = _gw.invalidate
                 self.apps.on_client_change = _gw.invalidate_all
                 # Single-operator rule: map the data key (never the approval actor) through the bridge when there is one.
-                self.assistant.google_read = lambda t, u, tool, payload: _gw.run(*self._canonical_person(t, u), tool, payload)
-                self.assistant.google_write = lambda t, u, tool, payload: _gw.write(*self._canonical_person(t, u), tool, payload)
+                self.assistant.google_read = lambda t, u, tool, payload: _gw.run(t, u, tool, payload)
+                self.assistant.google_write = lambda t, u, tool, payload: _gw.write(t, u, tool, payload)
                 self.google = _gw
             from .assistant_lineage import LineageReader, principal_resolver
             self.assistant.lineage_read = LineageReader(repo.graph, principal_resolver(self._keys)).read
@@ -835,7 +795,7 @@ class ControlPlaneServer:
                 if self.collab is not None:
                     self.collab.assistant_briefs_source = lambda: self.assistant.config["team_briefs"]
                 if getattr(self, "google", None) is not None and self.assistant.mail_source is None:
-                    self.assistant.mail_source = lambda t, u, mid: self.google.get_raw_message(*self._canonical_person(t, u), mid)
+                    self.assistant.mail_source = lambda t, u, mid: self.google.get_raw_message(t, u, mid)
             if self.assistant.config["external_actions"]["enabled"]:
                 # team collaboration slice 5: the same rule, wired ONLY when the flag is on
                 from .assistant_adapters import ExternalActionsBridge, wire_external_providers
@@ -1642,11 +1602,6 @@ class ControlPlaneServer:
         confirm_recipient(record, delivery)
         return delivery
 
-    def _canonical_person(self, tenant, user):
-        """Single-operator rule (RakazoBridge.canonical_person); identity when there is no bridge."""
-        rakazo = getattr(self, "rakazo", None)
-        return rakazo.canonical_person(tenant, user) if rakazo is not None else (tenant, user)
-
     def _build_reminders(self, dsn):
         """Reminders need an assistant and nothing else (no Google). Without an assistant there is no store and no scheduler."""
         from .reminders import PostgresReminderPersistence, ReminderScheduler, ReminderStore
@@ -1658,28 +1613,20 @@ class ControlPlaneServer:
         self.reminder_scheduler = ReminderScheduler(self.reminders, self._deliver_reminder)
 
     def _deliver_reminder(self, reminder, late):
-        """Push to the person's phones and add the reminder to their chat. Either may fail alone; the text is never logged."""
+        """Add the reminder to the person's chat; the text is never logged."""
         from datetime import UTC
-        title = "Reminder"
-        body = reminder.text
         chat = "Reminder: " + reminder.text
         if late:
             when = reminder.fire_at.astimezone(UTC).strftime("%Y-%m-%d %H:%M UTC")
-            body = "(late, was due " + when + ") " + body
             chat += "\n(This was due at " + when + "; it fired late.)"
-        pushed = 0
-        if self.rakazo is not None:
-            pushed = self.rakazo.notify_person(reminder.tenant, reminder.user, title, body,
-                                               priority="urgent", key=f"reminder:{reminder.id}")
         chatted = False
         try:
             chatted = self.assistant.post_reminder_message(tenant_id=reminder.tenant, user_id=reminder.user, content=chat,
                                                            provenance=f"reminder:{reminder.id}")
         except Exception:  # noqa: BLE001
             log.warning("reminders: the chat message could not be added")
-        if not pushed and not chatted:
-            log.warning("reminders: a fired reminder reached neither a phone nor the chat")
-        return pushed
+        if not chatted:
+            log.warning("reminders: a fired reminder could not be added to the chat")
 
     def _build_assistant_apps(self, dsn):
         """personal_assistant.apps -> self.apps (an AppsService) or None. Never raises: without a usable key file the
@@ -1994,8 +1941,6 @@ class ControlPlaneServer:
 
     def shutdown(self):
         self.learning_trails.close()            # no new sweep starts; a running background one is waited for briefly
-        if self.rakazo is not None:
-            self.rakazo.close()                 # ends open event streams
         self._maintenance_stop.set()
         self._summary_stop.set()
         with self._lifecycle_lock:
@@ -2229,10 +2174,6 @@ def _make_handler(server, public=False, operator=False, fabric=False):
             method (``writes``) also refuses cross-origin / cross-site browser requests and non-JSON browser
             bodies. Agents and the CLI send no Origin, so they only need a Host the operator listed."""
             path = self._path_only()
-            if server.rakazo is None and RakazoBridge.handles(self.path):
-                # Bridge off: its routes do not exist, whoever asks (a phone app sends Origin: rakazo://).
-                self._send_json(404, {"error": "not found"})
-                return True
             if path in _BROWSER_GUARD_EXEMPT or path in _DEPLOYMENT_ACTION_PATHS:
                 # Deployment actions run their own audited Host/Origin refusal (the audit row and counter).
                 return False
@@ -2253,8 +2194,7 @@ def _make_handler(server, public=False, operator=False, fabric=False):
         def _host_token_route(self, path):
             return (path == _FLEET_CONFIG_PATH or path in (_FLEET_CONFIG_PATH + "/applied", _FLEET_CONFIG_PATH + "/telemetry")
                     or path in _DEPLOYMENT_HOST_GET_PATHS or path in _DEPLOYMENT_EVENTS_PATHS
-                    or _DEPLOYMENT_REQUEST_PATH.match(path) is not None   # DELETE: the host clears a picked-up request
-                    or path.startswith("/api/v1/host/terminal/"))
+                    or _DEPLOYMENT_REQUEST_PATH.match(path) is not None)   # DELETE: the host clears a picked-up request
 
         def _valid_api_key(self):
             """True when the request carries one of the configured API keys (never on an open listener)."""
@@ -2733,8 +2673,6 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                 return self._public()
             if self._is_federation_path():
                 return self._federation()
-            if server.rakazo is not None and server.rakazo.handles(self.path):
-                return self._rakazo()
             if self._is_collab_path():
                 return self._collab()
             if self._main_listener_guard(writes=False):
@@ -2743,8 +2681,6 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                 return self._fleet_config_get()
             if self._path_only() in _DEPLOYMENT_HOST_GET_PATHS:      # host token, not X-API-Key
                 return self._deployment_host_get(_DEPLOYMENT_HOST_GET_PATHS[self._path_only()])
-            if self._path_only() == "/api/v1/host/terminal/wait":      # host token, not X-API-Key
-                return self._host_terminal(None)
             if self._path_only() == "/api/v1/health" and "probe" in parse_qs(urlsplit(self.path).query):
                 # Cheap liveness+capability probe (?probe=1): O(1), no repo counters,
                 # no inspector O(total-events) scan, no metrics snapshot. Used by
@@ -2783,8 +2719,6 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                 return self._public()
             if self._is_federation_path():
                 return self._federation()        # read-only: answers the same 404 as everything else
-            if server.rakazo is not None and server.rakazo.handles(self.path):
-                return self._rakazo()
             # Unambiguous framing, as on the public/operator listeners: this server reads
             # only Content-Length, so a chunked or doubly-sized body would be parsed as
             # the next request on a keep-alive connection. Applies to collab paths too.
@@ -2821,12 +2755,10 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                                     "assistant-external-actions"}
                     or (res == "graph" and len(segs) > 4 and segs[4] == "work")
                     or (res in {"ci", "review-gate"} and len(segs) > 4) or _SUMMARY_FIX.match(dpath)
-                    or _TERMINAL_ATTACH.match(dpath) or _HOST_TERMINAL_OUT.match(dpath) or _STEER_ACK.match(dpath)
+                    or _TERMINAL_ATTACH.match(dpath) or _STEER_ACK.match(dpath)
                     or _is_rereview(path)):
                 if self.headers.get("Content-Type", "").split(";", 1)[0].strip() != "application/json":
                     return self._deny(415, "integration mutations require application/json")
-            if _HOST_TERMINAL_OUT.match(dpath):      # host token, not X-API-Key (like the fleet routes above)
-                return self._host_terminal(unquote(dpath.split("/")[5]), post=True)
             min_role = ("ingest" if path == "/api/v1/ingest" or _STEER_ACK.match(path) or _is_rereview(path)
                         or _HOST_REPORT.match(path)
                        else "operator")
@@ -2840,50 +2772,6 @@ def _make_handler(server, public=False, operator=False, fabric=False):
             if self.path.startswith("/api/v1/"):
                 return self._route_api()
             return self._send_json(404, {"error": "not found"})
-
-        def _rakazo(self):
-            """``/rpc/*`` and ``/api/auth/*`` for the Rakazo mobile app (only when control_plane.rakazo_bridge is on).
-            Auth is the bridge's own bearer token, not X-API-Key; the request body is never logged."""
-            lengths = self.headers.get_all("Content-Length") or []
-            if len(lengths) > 1 or "Transfer-Encoding" in self.headers:
-                return self._deny(400, "ambiguous request framing")
-            try:
-                length = int(lengths[0]) if lengths else 0
-            except ValueError:
-                return self._deny(400, "bad length")
-            headers = {k.lower(): v for k, v in self.headers.items()}
-            if len(self.headers.get_all("X-Forwarded-For") or []) > 1:
-                return self._deny(400, "ambiguous forwarded-for chain")   # never guess a client: a loopback proxy would win
-            if length < 0 or length > server.rakazo.body_limit(self.path, headers):
-                self.close_connection = True              # the unread body would otherwise be parsed as the next request
-                return self._deny(413, "body too large")
-            body = self.rfile.read(length) if length else b""
-            response = server.rakazo.handle(self.command, self.path, headers, body, self.client_address[0])
-            if response is None:
-                return self._send_json(404, {"error": "not found"})
-            try:
-                self.send_response(response.status)
-                for name, value in response.headers.items():
-                    self.send_header(name, value)
-                if response.frames is None:
-                    self.send_header("Content-Length", str(len(response.body)))
-                    self.end_headers()
-                    self.wfile.write(response.body)
-                    return None
-                self.end_headers()
-                self.close_connection = True
-                try:
-                    self.connection.settimeout(30)          # a client that stops reading cannot hold this thread
-                except OSError:
-                    pass
-                for frame in response.frames:
-                    self.wfile.write(frame)
-                    self.wfile.flush()
-            except (BrokenPipeError, ConnectionResetError, TimeoutError, OSError):
-                self.close_connection = True
-            finally:
-                response.close()
-            return None
 
         def _intelligence_webhook(self):
             # HMAC-authenticated (no API key); 404 while unconfigured. Body is bounded before it is read.
@@ -4953,7 +4841,6 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                 return self._json({"error": "rate_limited"}, 429)
             if store is None:
                 return self._json({"error": "not_set_up"}, 409)
-            tenant, user = server._canonical_person(tenant, user)
             tz = zone(server.assistant.config["notifications"]["timezone"])
             if self.command == "GET" and len(parts) == 4:
                 return self._json({"reminders": [r.as_dict(tz) for r in store.list(tenant, user)], "timezone": str(tz)})
@@ -4975,7 +4862,6 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                 server.assistant.check_rate_limit(key=f"{tenant}:{user}")
             except RateLimited:
                 return self._json({"error": "rate_limited"}, 429)
-            tenant, user = server._canonical_person(tenant, user)
             apps, command = server.apps, self.command
             tail = parts[4:]
             if tail == [] and command == "GET":
@@ -5958,60 +5844,6 @@ def _make_handler(server, public=False, operator=False, fabric=False):
             if bound is not None:
                 return host_id in bound
             return not (server.architecture_require_host_binding and role == "agent")
-
-        def _host_terminal(self, terminal_id, post=False):
-            """Terminal broker, host side. ``GET /api/v1/host/terminal/wait?timeout=&after=`` long-polls for commands (``after``
-            acknowledges up to that command id); ``POST /api/v1/host/terminal/<id>/output`` pushes screen frames. The only
-            credential is the per-host ``X-Host-Token`` of the fleet file (what ``herdr-eng fleet join`` puts in host.json),
-            checked like the other host routes, so it works in open mode and needs no control-plane configuration. The
-            host id comes from the TOKEN; a ``host_id`` in the query or body is never trusted and must equal it. API keys
-            of every role are refused, and so is the open listener without a token."""
-            from ..fleet_config import FleetConfigError
-            from .rakazo_terminal import HostError
-            broker = server.rakazo.terminal if server.rakazo is not None else None
-            if broker is None:
-                return self._deny(404, "not found")
-            tokens = self.headers.get_all("X-Host-Token") or []
-            host = None
-            if len(tokens) == 1 and server.fleet_config is not None:
-                try:
-                    host = self._fleet_host(server.fleet_config.current())
-                except FleetConfigError:
-                    host = None
-            if host is None:
-                return self._deny(403, "the terminal relay needs a host token")
-            given = _q(self.path, "host_id")
-            body = None
-            if post:
-                try:
-                    body = self._read_json() or {}
-                except ValueError as exc:
-                    return self._json({"error": str(exc)}, 400)
-                if given is None and isinstance(body, dict):
-                    given = body.get("host_id")
-            if given is not None and given != host:
-                return self._json({"error": "this host token is not for that host"}, 403)
-            try:
-                if not post:
-                    try:
-                        timeout = float(_q(self.path, "timeout") or 25)
-                    except ValueError:
-                        timeout = -1
-                    after = _q(self.path, "after")
-                    if not 0 <= timeout < float("inf"):
-                        return self._json({"error": "timeout must be a number of seconds"}, 400)
-                    if after is not None and not re.fullmatch(r"[0-9a-f]{8}-\d{1,20}-[A-Za-z0-9_-]{1,64}", after):
-                        return self._json({"error": "after must be a command id"}, 400)
-                    commands = broker.wait_commands(host, timeout, after)
-                    # Serialised here, not by _json's redaction pass: that one rewrites strings that look like credentials,
-                    # and a corrupted base64 input would type the wrong keys.
-                    return self._json(None, payload=json.dumps({"commands": commands}).encode())
-                if not isinstance(body, dict):
-                    return self._json({"error": "body must be an object"}, 400)
-                broker.accept_frames(host, terminal_id, body.get("frames"))
-                return self._json({"ok": True})
-            except HostError as exc:
-                return self._json({"error": exc.message}, exc.status, headers=exc.headers)
 
         def _steering(self, parts, body=None):
             """T12 delivery to the emitter that owns a steering target (keyed API; no browser, no HCN credential).

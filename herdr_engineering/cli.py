@@ -274,13 +274,6 @@ def _build_parser() -> argparse.ArgumentParser:
     fp.add_argument("--tailscaled-socket", action="append", default=[],
                     help="tailscaled LocalAPI socket (default: /var/run/tailscale/tailscaled.sock, /run/tailscale/tailscaled.sock)")
     fp.set_defaults(func=_cmd_fabric_whois_proxy)
-    # bridge ---------------------------------------------------------------
-    p = sub.add_parser("bridge", help="Rakazo mobile bridge helpers (control_plane.rakazo_bridge)")
-    bsub = p.add_subparsers(dest="bridge_command", required=True)
-    bsub.add_parser("hash-password", help="read a password from the terminal (or stdin) and print the scrypt hash "
-                    "for control_plane.rakazo_bridge.accounts[].password_scrypt; the password is never an argument"
-                    ).set_defaults(func=_cmd_bridge_hash_password)
-
     # corrections ----------------------------------------------------------
     from .corrections_cli import register as _register_corrections
     _register_corrections(sub)
@@ -1050,14 +1043,6 @@ def _build_parser() -> argparse.ArgumentParser:
     from .architecture import command as _architecture_command
     _architecture_command.register(sub)
 
-    # host agents ----------------------------------------------------------
-    p = sub.add_parser("host", help="agents that run as services on a fleet host")
-    hsub = p.add_subparsers(dest="host_command", required=True)
-    p2 = hsub.add_parser("terminal-relay", help="relay herdr panes to the Shepherd terminal (outbound only)")
-    p2.add_argument("--once-for-test", action="store_true",
-                    help="run a single long-poll and exit (for tests and smoke checks)")
-    p2.set_defaults(func=_cmd_host_terminal_relay)
-
     # control-plane --------------------------------------------------------
     p = sub.add_parser("control-plane",
                        help="HerdR Dev Fabric Control Plane (spec 0190)")
@@ -1454,50 +1439,6 @@ def _cmd_cp_mission_feed(args) -> int:
                     control_dir=Path(args.control_dir) if args.control_dir else None,
                     interval=args.interval, once=args.once, refresher=refresher,
                     follow_url=not args.control_plane)
-
-
-def _cmd_host_terminal_relay(args) -> int:
-    """Exit status: 0 stopped by a signal (or --once-for-test), 1 restartable failure (another relay holds the lock,
-    the control plane could not be reached for the first configuration), 2 only when restarting cannot help (host.json
-    missing or incomplete, token revoked). argparse usage errors also exit 2, but never under a unit file."""
-    from .herdr_pane_client import HerdrPaneClient
-    from .host_config import (
-        ConfigRefresher,
-        HostConfigUnavailable,
-        exit_unavailable,
-        host_config,
-        host_token,
-    )
-    from .terminal_relay import (
-        ControlPlaneHttp,
-        RelayLocked,
-        TerminalRelay,
-        install_signal_handlers,
-    )
-
-    def unavailable(exc):
-        if exc.permanent:
-            return exit_unavailable(exc)
-        print(f"herdr-eng: {exc}", file=sys.stderr)
-        return 1
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")   # journald / launchd log
-    try:
-        cfg = host_config()
-        refresher = None if args.once_for_test else ConfigRefresher(cfg)
-        relay = TerminalRelay(cfg, HerdrPaneClient(), ControlPlaneHttp(cfg, host_token()), refresher=refresher)
-    except HostConfigUnavailable as exc:
-        return unavailable(exc)
-    restore = install_signal_handlers(relay)
-    try:
-        relay.run_forever(once=args.once_for_test)
-    except RelayLocked as exc:
-        print(f"herdr-eng: {exc}", file=sys.stderr)
-        return 1
-    except HostConfigUnavailable as exc:   # the control plane revoked this host's token
-        return unavailable(exc)
-    finally:
-        restore()
-    return 0
 
 
 def _cmd_cp_llm_proxy(args) -> int:
@@ -5678,14 +5619,11 @@ def _cmd_cp_web(args) -> int:
     fabric_listen = None
     if collab is not None and collab.fabric_trust.get("listen_host"):      # slice 6a: startup-only, a restart applies a change
         fabric_listen = (collab.fabric_trust["listen_host"], collab.fabric_trust["listen_port"])
-    from .control_plane.rakazo_bridge import rakazo_bridge_config
-    try:
-        rakazo_bridge_config(cp.get("rakazo_bridge"))      # an enabled but malformed bridge stops startup here, clearly
-    except ValueError as exc:
-        raise SystemExit(f"fleet config {exc}") from None
+    if cp.get("rakazo_bridge") is not None:
+        print("herdr-eng: control_plane.rakazo_bridge is ignored; the Shepherd phone bridge was removed", file=sys.stderr)
     member_web = _member_web(cp, collab, args)
     svr = ControlPlaneServer(repo, api_keys=api_keys, lineage_key_scopes=lineage_key_scopes,
-                             rakazo_bridge=cp.get("rakazo_bridge"), rakazo_bridge_dsn=dsn, assistant_apps_dsn=dsn,
+                             assistant_apps_dsn=dsn,
                              federation_source=federation_source,
                              system_graph=system_graph,
                              host=args.host, port=args.port, source=source,
@@ -6320,26 +6258,6 @@ def _cmd_fabric_whois_proxy(args):
     from .fabric_access import DEFAULT_SOCKETS
     from .fabric_whois_proxy import serve
     serve(args.listen_socket, tuple(args.tailscaled_socket) or DEFAULT_SOCKETS)
-    return 0
-
-
-def _cmd_bridge_hash_password(args):
-    """Print ``scrypt$N$r$p$salt$hash`` for a password read from a TTY prompt (asked twice) or from stdin. Nothing but the
-    hash reaches stdout; the password is never an argument, an environment variable or a file."""
-    import getpass
-
-    from .control_plane.rakazo_bridge import hash_password
-    if sys.stdin.isatty():
-        password = getpass.getpass("Password: ")
-        if getpass.getpass("Repeat password: ") != password:
-            print("the passwords differ", file=sys.stderr)
-            return 1
-    else:
-        password = sys.stdin.readline().rstrip("\r\n")
-    if len(password) < 12:
-        print("use a password of at least 12 characters", file=sys.stderr)
-        return 1
-    print(hash_password(password))
     return 0
 
 
