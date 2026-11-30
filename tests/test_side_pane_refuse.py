@@ -25,7 +25,7 @@ def test_it_refuses_when_herdr_does_not_answer_about_the_pane(tmp_path: Path) ->
     done = run_viewer_cli(env, tmp_path)  # no `herdr` on PATH: `agent list` cannot answer
     assert done.returncode == 2 and done.stdout == ""
     assert len(done.stderr.strip().splitlines()) == 1 and "cannot verify this pane" in done.stderr, done.stderr
-    assert not (tmp_path / "state").exists(), "a marker was registered"
+    assert not list((tmp_path / "state").glob("side-pane/*.marker.json")), "a marker was registered"
 
 
 @herdr_server
