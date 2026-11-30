@@ -258,14 +258,15 @@ def _shim_dir(tmp_path: Path, **scripts: str) -> dict[str, str]:
     return {"PATH": f"{d}:{os.environ['PATH']}", "HOME": str(tmp_path)}
 
 
-def test_pipelines_sync_install_with_jobs_container_writes_no_unit_and_no_timer(tmp_path: Path) -> None:
+def test_pipelines_sync_install_with_jobs_container_writes_no_timer_and_enables_nothing(tmp_path: Path) -> None:
     e = _shim_dir(tmp_path, systemctl='echo "systemctl $*" >> "$HOME/calls"')
     run = subprocess.run(["bash", str(CP / "pipelines-sync.sh"), "install", "--jobs-container"], env=e,
                          capture_output=True, text=True, timeout=30)  # fmt: skip
     assert run.returncode == 0, run.stderr
     assert "scheduled by the herdr-jobs container" in run.stdout
-    assert not (tmp_path / "calls").exists()
-    assert not (tmp_path / ".config/systemd").exists()
+    assert not (tmp_path / "calls").exists()   # no daemon-reload, no enable
+    assert not list((tmp_path / ".config/systemd/user").glob("*.timer"))
+    assert (tmp_path / ".config/systemd/user/herdr-pipelines-sync.service").is_file()   # manual fallback only
 
 
 def test_pipelines_sync_install_without_the_flag_still_installs_the_timer(tmp_path: Path) -> None:
@@ -398,7 +399,7 @@ def test_no_pipelines_or_collab_timer_is_installed_when_the_jobs_container_runs_
     assert not any(u in ln for ln in enables for u in ("pipelines-sync", "collab-sync", "collab-cert-renew")), enables
     units = env["home"] / ".config/systemd/user"
     if units.exists():
-        assert not list(units.glob("herdr-pipelines-sync.*"))
+        assert not list(units.glob("herdr-*-sync.timer")) and not list(units.glob("herdr-collab-cert-renew.timer"))
 
 
 def test_the_placeholders_and_private_directories_exist_after_a_real_deploy(env) -> None:
