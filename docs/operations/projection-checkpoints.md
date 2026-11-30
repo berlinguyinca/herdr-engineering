@@ -60,6 +60,9 @@ with the list-based algorithm):
 - inspector rows are never held: a key-only pass stores 28 bytes per row, then rows are fetched in batches
   of 5000 in replay order and hydrated into a bounded store.
 
+The stored inspector snapshot is not consulted on this path (the streamed replay re-hydrates every inspector
+row); that trades CPU for bounded memory and is a known follow-up.
+
 Resident memory is the retained non-inspector rows (about 2% of the journal), 28 B per inspector row
 (about 0.6 GB at 21.6M rows) and one batch. It is bounded by those, not independent of table size. The
 journal is scanned three times. `checkpoint-prewarm.log` shows `checkpoint replay phase=... rows=N elapsed_s=
@@ -71,7 +74,8 @@ The prewarm container runs with `--init`, `--memory` (and equal `--memory-swap`)
 `deploy.sh --checkpoint-memory LIMIT` (default `24g`) and `--checkpoint-timeout SECONDS` (default 3600).
 The limit is enforced by polling the backgrounded `docker run` (bash defers signals while waiting on a
 foreground child, so `timeout` could not stop it), then `docker kill`. Exceeding either limit takes the
-normal `prewarm_failed` path: the worker is resumed and no host file or service changes.
+normal `prewarm_failed` path: the worker is resumed and no host file or service changes. An interrupt
+(INT/TERM/HUP) of deploy.sh also kills the named prewarm container.
 
 When a stored candidate is rejected, the server log line
 `projection checkpoint candidate rejected: CheckpointInvalid: <reason>` carries

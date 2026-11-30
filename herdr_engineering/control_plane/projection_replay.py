@@ -124,13 +124,14 @@ async def _hydrate_inspector(conn, store, progress: Progress, batch: int) -> int
     return total
 
 
-async def stream_complete_replay(conn, make_inspector, make_ledger, *, batch: int = BATCH) -> dict:
+async def stream_complete_replay(conn, make_inspector, make_ledger, *, batch: int | None = None) -> dict:
     """Read the whole journal inside the caller's snapshot.
 
     Returns ``rows`` (every non-inspector row, still to be sorted by the caller), ``ledger`` (a hydrated source ledger),
     ``inspector`` (an exported checkpoint of the hydrated store) and ``preferences`` (the global inspector preference
     events), plus ``raw_rows`` and ``public_rows`` over the whole journal."""
     from .projection_recovery import feed_visible
+    batch = batch or BATCH
     progress = Progress()
     ledger = make_ledger()
     ledger.clear_replay()

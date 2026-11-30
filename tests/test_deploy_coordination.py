@@ -665,6 +665,51 @@ exec '{original}' "$@"
         assert not (env["home"] / path).exists()
 
 
+def test_an_interrupted_deploy_kills_the_prewarm_container(env):
+    """The prewarm is a background job (SIGINT ignored, not the foreground), so an interrupt must stop it explicitly
+    rather than leave it migrating the live database after the deploy lock is released."""
+    import signal
+    import time
+    _seed_previous(env, _layout_commit())
+    docker = env["tmp"] / "bin/docker"
+    original = docker.with_suffix(".interrupt-original")
+    docker.rename(original)
+    killed = env["tmp"] / "prewarm-killed"
+    docker.write_text(f'''#!/usr/bin/env bash
+case "$1" in
+  run)
+    echo "prewarm-run $*" >> '{env["log"]}'
+    while [ ! -e '{killed}' ]; do sleep 0.1; done
+    exit 137 ;;
+  kill)
+    echo "prewarm-kill $*" >> '{env["log"]}'
+    touch '{killed}'; exit 0 ;;
+esac
+exec '{original}' "$@"
+''')
+    docker.chmod(0o755)
+    proc = subprocess.Popen(command(env), cwd=ROOT, env=env["env"], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            text=True)
+    try:
+        deadline = time.monotonic() + DEPLOY_TIMEOUT
+        while time.monotonic() < deadline:
+            if env["log"].exists() and "prewarm-run" in env["log"].read_text():
+                break
+            time.sleep(0.2)
+        else:
+            raise AssertionError("the prewarm never started")
+        proc.send_signal(signal.SIGTERM)
+        proc.communicate(timeout=60)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+    lines = env["log"].read_text().splitlines()
+    run = next(line for line in lines if line.startswith("prewarm-run "))
+    name = run.split("--name ")[1].split()[0]
+    assert proc.returncode == 143
+    assert f"prewarm-kill kill {name}" in lines and killed.exists()
+
+
 def test_prewarm_limits_are_validated_and_shown_in_the_dry_run(env):
     _seed_previous(env, _layout_commit())
     bad = subprocess.run(command(env) + ["--checkpoint-timeout", "soon"], cwd=ROOT, env=env["env"],

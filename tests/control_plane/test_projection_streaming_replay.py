@@ -167,6 +167,28 @@ def test_streamed_replay_matches_the_list_based_replay(journal):
     assert streamed._checkpoint_inspector_preferences == reference._checkpoint_inspector_preferences != []
 
 
+def test_streamed_replay_is_exact_across_many_sorted_runs_and_batches(journal, monkeypatch):
+    """Production crosses thousands of sorted runs and batches, with shared fabric sequences straddling batch edges.
+    A batch of 7 puts the same 600 rows through ~86 runs, the run merge and the (sequence, tie) lookup."""
+    conn, run, source = journal
+    monkeypatch.setattr(projection_replay, "BATCH", 7)
+    rows = stream(600, seed=11)
+    for n, row in enumerate(rows[:-1]):
+        if n % 7 == 0:
+            row["payload"]["_received_at"] = T0 + (n * 37) % 1500
+        if n % 3 == 0:
+            row["sequence"] = rows[n + 1]["sequence"]                       # runs of rows sharing one sequence
+    for n, row in enumerate(rows):
+        row["event_id"] = f"i{n}"
+    run(seed_unique(conn, rows))
+    reference, coverage = reference_replay(conn, run)
+    streamed = streamed_replay(source())
+    want = capture_projection(reference, reference._checkpoint_event_core, coverage=coverage)
+    got = capture_projection(streamed, streamed._checkpoint_event_core, coverage=streamed._checkpoint_coverage)
+    assert want["inspector"]["sessions"]
+    assert canon(got) == canon(want)
+
+
 def test_streamed_replay_is_order_exact_with_out_of_order_receive_times(journal):
     """Rows whose receive time order differs from their fabric order, ties on the fabric sequence across sessions,
     and a payload clock that is missing, non-numeric or in the future all exercise the key and the batch seams."""

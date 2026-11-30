@@ -143,7 +143,7 @@ set -euo pipefail
 
 REF="origin/main"; DRY=0; FETCH=1; ALLOW_DIVERGENT=0; COLLAB_LOCK_WAIT=300; DEPLOY_LOCK_WAIT=600
 CHECKPOINT_LOCK_WAIT=420; PAUSE_WORKER=0; WORKER_PAUSED=0
-CHECKPOINT_TIMEOUT=3600; CHECKPOINT_MEMORY=24g
+CHECKPOINT_TIMEOUT=3600; CHECKPOINT_MEMORY=24g; PREWARM_NAME=
 MEMORY_PRIVATE_EGRESS=auto; MEMORY_PRIVATE_EGRESS_RECOVER=""
 MEMORY_PRIVATE_EGRESS_CIDR="172.31.252.32/29"; MEMORY_PRIVATE_EGRESS_CIDR_SET=0
 MEMORY_PRIVATE_EGRESS_GATEWAY="${HERDR_CP_MEMORY_PRIVATE_EGRESS_GATEWAY:-}"
@@ -394,6 +394,9 @@ finish() {
   # Repeated interrupts must not cut short recovery or release ownership early.
   trap '' INT TERM HUP
   trap - EXIT
+  # The backgrounded prewarm has SIGINT ignored and is not the shell's foreground job, so an interrupt would otherwise
+  # leave the container migrating the live database after the deploy lock is released.
+  [ -z "$PREWARM_NAME" ] || docker kill "$PREWARM_NAME" >/dev/null 2>&1 || true
   resume_worker
   if [ "$HOST_MUTATED" = 1 ] && [ "$DEPLOY_FINISHED" = 0 ]; then
     rollback || rollback_status=$?
@@ -1013,6 +1016,7 @@ if [ -n "$PREVIOUS_IMAGE" ] && grep -q '^def _cmd_cp_checkpoint(' "$WORK/herdr_e
   done
   PREWARM_RC=0
   wait "$PREWARM_PID" || PREWARM_RC=$?
+  PREWARM_NAME=
   if [ "$PREWARM_TIMED_OUT" = 1 ] || [ "$PREWARM_RC" != 0 ]; then
     resume_worker
     "$PY" "$STATE_HELPER" outcome "$ATTEMPT" prewarm_failed
