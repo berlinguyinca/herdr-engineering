@@ -42,6 +42,7 @@ from .policy import (
     activate_grant,
     create_standing_grant,
     current_judge_version,
+    display_complete,
     in_shadow,
     record_owner_decision,
 )
@@ -181,6 +182,14 @@ def slack_text(value: str, limit: int = _TEXT_MAX) -> str:
     return out
 
 
+def fully_shown(display: str) -> bool:
+    """True when ``slack_text(display)`` prints every character of ``display``.  The request row keeps only a
+    truncated rendering of a long command (marked ``...(+N chars)``), and Slack cuts at 300 characters again; a tap
+    approves the WHOLE command, so an approval is only offered for text the owner can read in full."""
+    return display_complete(display) and not slack_text(display, _TEXT_MAX + 1).endswith("\u2026") \
+        and len(slack_text(display, _TEXT_MAX + 1)) <= _TEXT_MAX
+
+
 _QUESTION_TEXT = 1500
 _ANSWER_BYTES = 4096
 _ANSWER_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u2028\u2029]+")
@@ -228,6 +237,7 @@ class _Queued:
     queued_at: datetime
     ask: SlackAsk | None = None
     urgent: bool = False             # goes to the head of the queue and is never the one dropped on overflow
+    approvable: bool = True          # False: the owner can only deny it (over the cap, or a mask hid part of it)
     kind: str = "action"             # action | question | summary (their asks are created up front) | outcome (a deploy
                                      # check id in ``request_id``)
 
@@ -427,7 +437,8 @@ class SlackRuntime:
             if not self._cfg().get("enabled"):
                 return
             self._enqueue(_Queued(row.tenant_id, row.user_id, row.request_id, row.worker_id, row.task_id, display,
-                                  why, project, as_utc(self._now())))
+                                  why, project, as_utc(self._now()),
+                                  approvable=display_complete(display) or bool(row.display_full)))
         except Exception as exc:
             _log.warning("slack notify failed: %s", type(exc).__name__)
 
@@ -599,7 +610,8 @@ class SlackRuntime:
                     self.store.put_slack_ask(orphan)
             with self._qcond:
                 self._queue.append(_Queued(row.tenant_id, row.user_id, rid, row.worker_id, row.task_id, row.display,
-                                           row.reason, "", now))
+                                           row.reason, "", now,
+                                           approvable=display_complete(row.display) or bool(row.display_full)))
                 self._qcond.notify()
             queued += 1
         return queued + self._sweep_questions(now) + self._sweep_outcomes(now)
@@ -992,7 +1004,15 @@ class SlackRuntime:
         lines = [f"*Approval needed* from worker `{slack_text(item.worker_id)}`"]
         if item.project:
             lines.append(f"Project: {slack_text(item.project)}")
+        shown = fully_shown(item.display)
         lines.append("```" + slack_text(item.display) + "```")
+        if not shown:
+            if not item.approvable:
+                lines.append("*It is too long to show in full and cannot be approved at all.* Deny it, or have the worker "
+                             "request it differently.")
+            else:
+                lines.append("*Too long for Slack: it cannot be approved here.* Deny it, or read it in full and "
+                             "approve it with `herdr-eng control-plane assistant-action approve` (or the REST API).")
         lines.append(f"Why: {slack_text(item.why)}")
         value = button_value(ask)
 
@@ -1003,10 +1023,11 @@ class SlackRuntime:
                 out["style"] = style
             return out
 
+        buttons = ([button("Approve", "ask_approve", "primary")] if shown else []) + [button("Deny", "ask_deny", "danger")]
+        if shown:
+            buttons.append(button("Approve and remember", "ask_remember"))
         return [{"type": "section", "text": {"type": "mrkdwn", "text": "\n".join(lines)}},
-                {"type": "actions", "elements": [button("Approve", "ask_approve", "primary"),
-                                                 button("Deny", "ask_deny", "danger"),
-                                                 button("Approve and remember", "ask_remember")]}]
+                {"type": "actions", "elements": buttons}]
 
     def _batch(self, item: _Queued, key: tuple[str, str, str, str, str], cfg: dict[str, Any], now: datetime,
                scope: str = "task") -> bool:
@@ -1096,6 +1117,8 @@ class SlackRuntime:
         if row.status != "pending":
             return self._close_stale(ask, row.display, row.status, uid)
         approve, remember = ASK_ACTIONS[action_id]
+        if approve and not fully_shown(row.display):          # never approve text the owner could not read
+            return self._refuse("not_fully_shown", ask, uid)
         try:
             record_owner_decision(self.store, self.service.config["grants"], now, ask.tenant_id, ask.user_id,
                                   ask.request_id, approve, f"slack:{uid}", provenance="owner_slack",

@@ -226,6 +226,14 @@ def run_doctor(config: dict[str, Any] | None = None,
     except Exception as exc:  # doctor must never crash on an optional section
         report.add("handoff-autopilot", "warn", f"autopilot check failed: {type(exc).__name__}")
 
+    # the automatic-handoff controller: without a linked plugin or a running controller no session is handed off at all
+    from .handoff_controller_state import controller_findings
+    controller, side_pane = controller_findings(os.environ, herdr_bin=herdr_bin)
+    for name, finding in (("handoff_controller", controller), ("handoff_side_pane", side_pane)):
+        ok = finding.state.value in ("running", "switched_off", "linked")
+        report.add(name, "ok" if ok else ("fail" if strict and finding.blocking else "warn"),
+                   finding.detail + (f"; fix: {finding.fix}" if finding.fix else ""), {"state": finding.state.value})
+
     # herdr-memory managed adapters (only when opted in; never fake healthy)
     try:
         from .memory_install import MemoryInstaller
@@ -246,6 +254,14 @@ def run_doctor(config: dict[str, Any] | None = None,
             report.add(chk["name"], chk["status"], chk["detail"], chk["data"])
     except Exception as exc:  # doctor must never crash on an optional section
         report.add("memory_hindsight", "warn", f"memory backend checks failed: {type(exc).__name__}")
+
+    # control-plane database backup age (a "not applicable" result on a host that does not run the control plane)
+    try:
+        from .control_plane_backup_status import check_control_plane_backup
+        for chk in check_control_plane_backup():
+            report.add(chk["name"], chk["status"], chk["detail"], chk["data"])
+    except Exception as exc:  # doctor must never crash on an optional section
+        report.add("control_plane_backup", "warn", f"control-plane backup check failed: {type(exc).__name__}")
 
     _add_build_cache_toolchain(report)
     _add_build_hygiene(report, config or {})
