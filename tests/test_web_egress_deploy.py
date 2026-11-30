@@ -61,7 +61,7 @@ WORK="{current.parent}"; PREV_WORK="{previous.parent}"; ENV_DIR="{tmp_path}/env"
 ATTEMPT="{tmp_path}/attempt"; STATE_DIR="{tmp_path}"; STATE_HELPER="{state}"; PY=python3; ARTIFACT_HOST=0; PREV_AH=0; AH_MIGRATED=0; AH_MANUAL=0; NEW_AH=""
 REPO="$WORK"; HERE="{ROOT}/deploy/control-plane"; DEPLOY_LOCK_FD=7
 SHA=new; TAG=new; REF=candidate; MEMORY={int(health_result == "outage-unchanged")}; PREV_COMMIT=old; PREV_SHA=old; PREV_TAG=old; PREVIOUS_IMAGE=old
-COLLAB=0; SHARE=0; NEW_SHARE=""; COLLAB_HASH=""; PREV_COLLAB_HASH=""
+COLLAB=0; SHARE=0; NEW_SHARE=""; COLLAB_HASH=""; PREV_COLLAB_HASH=""; JOBS=0
 ENV_FILE=unused; FLEET_DIR=unused; LLM_DIR=unused; NEW_LLM=unused
 HOST_MUTATED=0; DEPLOY_FINISHED=0; WEB_EGRESS_MANAGED=1
 WEB_EGRESS_CURRENT="{tmp_path}/current.json"
@@ -76,7 +76,7 @@ MEMORY_CLIENT_PREVIOUS="{old}"; MEMORY_CLIENT_CANDIDATE="{new}"; MEMORY_CLIENT_C
 web_egress_cmd() {{
   local action="$1"; shift
   if [ "$action" = selector ]; then
-    printf '%s\\n' '{{"enabled":true,"cidr":"172.31.252.0/29","generation":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","activation_changed":{str(health_result != "outage-unchanged").lower()}}}'
+    printf '%s\\n' '{{"enabled":true,"cidr":"172.31.252.32/29","generation":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","activation_changed":{str(health_result != "outage-unchanged").lower()}}}'
   else
     echo "egress:$action $*" >> "{log}"
     if [ "$action" = before ] && [ "{int(delete_fails)}" = 1 ]; then return 1; fi
@@ -152,6 +152,6 @@ status=0
     else:
         assert connectivity == []
     assert str(old if direction == "rollback" else new) in events[profile]
-    assert "selector=1 cidr=172.31.252.0/29" in events[compose]
+    assert "selector=1 cidr=172.31.252.32/29" in events[compose]
     commit = next(i for i, line in enumerate(events) if line.startswith("egress:commit"))
     assert grant < commit

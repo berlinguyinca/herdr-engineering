@@ -1,0 +1,18 @@
+{
+  "Labels": {
+    "herdr.jobs": "gateway-monitor,hindsight-backup,controlplane-backup"
+  },
+  "State": {
+    "Dead": false,
+    "Error": "",
+    "ExitCode": 0,
+    "FinishedAt": "2026-11-30T18:24:10.426626209Z",
+    "OOMKilled": false,
+    "Paused": false,
+    "Pid": 0,
+    "Restarting": false,
+    "Running": false,
+    "StartedAt": "2026-11-30T18:24:10.28146579Z",
+    "Status": "exited"
+  }
+}

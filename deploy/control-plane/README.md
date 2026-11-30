@@ -40,6 +40,30 @@ Compose project (spec 0190). It is the structured-state backbone the unified
   claimants may still open its content for up to 60 s. The owner's own deletes
   take effect immediately.
 
+## Periodic jobs: the `herdr-jobs` container
+
+`compose.jobs.yaml` + `jobs/Dockerfile` + `jobs/crontab` run the headnode's periodic jobs in ONE container under supercronic
+(pinned, sha256-verified): gateway monitor every 5 min, Hindsight backup 03:17, control-plane backup 03:47 (container TZ
+`America/Los_Angeles`). `deploy.sh` builds `herdr-jobs:$TAG` on `herdr-engineering:$TAG` from the same commit, so every deploy
+updates it, and installs no systemd backup timer while the overlay exists. It runs as the deploying user (`HERDR_JOBS_UID/GID`,
+plus the docker socket's group), read-only root, no capabilities, `network_mode: none`; the docker socket is mounted (root-equivalent
+on the host, as the systemd jobs already were). Bind mounts use identical paths so `$HOME/...` resolves the same inside and
+out: the state dir read-only, and the two backup directories. Logs: `docker logs herdr-jobs`.
+
+Cutover is automatic: once `herdr-jobs` is up and healthy (the deploy's readiness check), `deploy.sh` runs
+`systemctl --user disable --now` on `herdr-gateway-monitor.timer`, `herdr-hindsight-backup.timer` and
+`herdr-controlplane-backup.timer` where they exist (absent units are ignored, no other unit is touched, each one is logged as
+`disabled superseded timer: ...`, and a failure only warns). `--with-memory` no longer installs the Hindsight timer when the
+container exists, and `deploy.sh` never installs the control-plane one. A deploy that fails or rolls back never reaches that step,
+so the old timers keep running. Verify with `docker logs herdr-jobs` and `herdr-eng doctor`. Deploys need `/var/run/docker.sock` to
+be a socket (the container's docker group comes from it); without one the deploy stops before starting anything.
+Rolling back to a release without the overlay removes the `herdr-jobs` container (stopped gracefully first) so the two schedulers
+never overlap; the timers an earlier deploy disabled are NOT re-enabled: run
+`systemctl --user enable --now herdr-gateway-monitor.timer herdr-hindsight-backup.timer herdr-controlplane-backup.timer` (the
+doctor reports a missing scheduler). A deploy replaces the container, so it is stopped with a 3700 s grace: a backup in flight
+finishes first. An interrupted backup removes its own partial file, and `.partial-*` files older than a day are pruned at the next run.
+The Hindsight backup is a no-op (one log line, exit 0) on a host deployed without `--with-memory`.
+
 ## Configuration and deploy
 
 All configuration, secrets included, lives in the **central fleet config**,
@@ -196,6 +220,19 @@ same-origin reverse proxy for browser traffic that adds the key server-side:
   write actions; `*` = one path segment, trailing `**` = the rest). Anything else is 403
   at the proxy. No `operator_key_file` = read-only dashboard.
 - A client-supplied `X-API-Key` / `X-Forwarded-*` is dropped; the browser never sees a key.
+- A browser write (a mutation carrying `Origin`) must be same-origin with the proxy: the `Origin` must equal the
+  `Host` the proxy receives (or name a `public_hosts` entry), and `Sec-Fetch-Site`, when sent, must not be
+  cross-site; otherwise 403 before the operator key is attached. `X-Forwarded-Host` is not trusted. The operator key
+  is also only attached with a proxy-made upstream `Origin`. A browser write with a body must say
+  `application/json` (415 otherwise). Every request (read or write) whose `Host` is not an IP literal, `localhost` or
+  listed in `public_hosts` is 403 (DNS rebinding), so **reaching the dashboard by a DNS name needs `public_hosts`**;
+  by IP literal or `localhost` nothing needs configuring.
+- `public_hosts` lists the names the browser uses as `host[:port]`. An entry without a port matches any port; `:80` /
+  `:443` are the same as no port for an `http` / `https` Origin. An `Origin` naming a listed entry is accepted even if a front rewrote `Host`. A front that
+  rewrites `Host` (nginx without `proxy_set_header Host $http_host`, an ingress) sends its own upstream name
+  (e.g. `dashboard-proxy:8081`): list that too, or the whole dashboard is 403. `public_scheme: https` additionally
+  requires the scheme of an `Origin` that names a listed entry to match (set it when TLS is terminated in front of the
+  proxy); a direct `http` access by an IP or `localhost` that is not itself listed is not affected. An `Origin` on another port than the listed entry (or than the `Host`) is refused. An entry that does not parse (for example `dash.example:99999`) stops the proxy at start (exit 2).
 
 ```yaml
 control_plane:
