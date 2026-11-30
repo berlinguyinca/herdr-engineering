@@ -596,13 +596,15 @@ def test_a_failed_pre_migration_dump_stops_the_deploy_before_the_migration(env):
     assert metadata["outcome"] == "backup_failed"        # nothing ran in the prewarm: not recorded as a prewarm failure
 
 
-def test_a_real_deploy_installs_the_control_plane_backup_timer_and_a_first_deploy_dumps_nothing(env):
+def test_a_real_deploy_leaves_the_control_plane_backup_to_the_jobs_container_and_a_first_deploy_dumps_nothing(env):
     result = deploy(env)
     assert result.returncode == 0, result.stdout + result.stderr
     log = env["log"].read_text()
     assert "pg_dump" not in log                    # nothing to dump before the first database exists
-    assert "systemctl --user enable --now herdr-controlplane-backup.timer" in log
-    assert (env["home"] / ".config/systemd/user/herdr-controlplane-backup.timer").is_file()
+    # herdr-jobs (supercronic) schedules the backup: no systemd timer may be installed beside it
+    assert "herdr-controlplane-backup" not in log
+    assert not (env["home"] / ".config/systemd/user/herdr-controlplane-backup.timer").exists()
+    assert "scheduled by the herdr-jobs container" in result.stdout
 
 
 def test_initially_absent_web_skips_prewarm_network_and_is_recreated(env):

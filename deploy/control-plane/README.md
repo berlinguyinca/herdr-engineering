@@ -40,6 +40,22 @@ Compose project (spec 0190). It is the structured-state backbone the unified
   claimants may still open its content for up to 60 s. The owner's own deletes
   take effect immediately.
 
+## Periodic jobs: the `herdr-jobs` container
+
+`compose.jobs.yaml` + `jobs/Dockerfile` + `jobs/crontab` run the headnode's periodic jobs in ONE container under supercronic
+(pinned, sha256-verified): gateway monitor every 5 min, Hindsight backup 03:17, control-plane backup 03:47 (container TZ
+`America/Los_Angeles`). `deploy.sh` builds `herdr-jobs:$TAG` on `herdr-engineering:$TAG` from the same commit, so every deploy
+updates it, and installs no systemd backup timer while the overlay exists. It runs as the deploying user (`HERDR_JOBS_UID/GID`,
+plus the docker socket's group), read-only root, no capabilities, `network_mode: none`; the docker socket is mounted (root-equivalent
+on the host, as the systemd jobs already were). Bind mounts use identical paths so `$HOME/...` resolves the same inside and
+out: the state dir read-only, and the two backup directories. Logs: `docker logs herdr-jobs`.
+
+Cutover (manual, once, after the first deploy that has the container; this PR does not do it):
+`systemctl --user disable --now herdr-gateway-monitor.timer herdr-hindsight-backup.timer`, and never install
+`herdr-controlplane-backup.timer` (an existing one: `systemctl --user disable --now herdr-controlplane-backup.timer`).
+Verify with `docker logs herdr-jobs` and `herdr-eng doctor`. Rollback to a release without the overlay drops the service from
+the rollback but leaves the running container; `docker stop herdr-jobs` it before re-enabling the old timers.
+
 ## Configuration and deploy
 
 All configuration, secrets included, lives in the **central fleet config**,

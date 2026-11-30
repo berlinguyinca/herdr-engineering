@@ -200,3 +200,42 @@ def test_doctor_includes_memory_checks_and_never_crashes_on_them(monkeypatch):
     monkeypatch.setattr(ms, "check_memory_backend", lambda: 1 / 0)
     rep = doctor.run_doctor(config={}).to_dict()
     assert next(c for c in rep["checks"] if c["name"] == "memory_hindsight")["status"] == "warn"
+
+
+JOBS_ALL = "running false healthy gateway-monitor,hindsight-backup,controlplane-backup\n"
+
+
+def test_the_jobs_container_scheduling_the_backup_replaces_the_systemd_timer(home):
+    # the headnode: no user timer at all, the herdr-jobs container is running and its label names the job
+    docker = Docker(systemctl=proc(4, "inactive\n"), **{"herdr-jobs": proc(0, JOBS_ALL)})
+    c = run_checks(home, docker)["memory_backup_timer"]
+    assert c["status"] == "ok" and "herdr-jobs" in c["detail"]
+
+
+def test_a_jobs_container_that_does_not_schedule_this_job_falls_back_to_the_timer(home):
+    other = "running false healthy gateway-monitor\n"
+    assert run_checks(home, Docker(systemctl=proc(0, "active\n"), **{"herdr-jobs": proc(0, other)}))[
+        "memory_backup_timer"]["status"] == "ok"
+    assert run_checks(home, Docker(systemctl=proc(3, "inactive\n"), **{"herdr-jobs": proc(0, other)}))[
+        "memory_backup_timer"]["status"] == "warn"
+
+
+def test_a_stopped_jobs_container_is_a_warning_not_a_scheduler(home):
+    docker = Docker(systemctl=proc(3, "inactive\n"), **{"herdr-jobs": proc(0, "exited false none gateway-monitor,hindsight-backup\n")})
+    c = run_checks(home, docker)["memory_backup_timer"]
+    assert c["status"] == "warn" and "herdr-jobs" in c["detail"] and "exited" in c["detail"]
+
+
+def test_an_unhealthy_or_restarting_jobs_container_is_a_warning(home):
+    for out in ("running false unhealthy hindsight-backup\n", "running true none hindsight-backup\n"):
+        docker = Docker(systemctl=proc(3, "inactive\n"), **{"herdr-jobs": proc(0, out)})
+        assert run_checks(home, docker)["memory_backup_timer"]["status"] == "warn"
+
+
+def test_an_unreachable_docker_never_reports_the_scheduler_ok(home):
+    gone = proc(1, "", "Error: No such object: herdr-jobs")
+    denied = proc(1, "", "permission denied while trying to connect to the docker daemon")
+    assert run_checks(home, Docker(systemctl=proc(3, "inactive\n"), **{"herdr-jobs": gone}))[
+        "memory_backup_timer"]["status"] == "warn"
+    assert run_checks(home, Docker(systemctl=proc(1, ""), **{"herdr-jobs": denied}))[
+        "memory_backup_timer"]["status"] == "unknown"

@@ -14,9 +14,15 @@ Steps marked **untested** have not been run against a real control-plane host; s
 
 | what | files | made by | kept |
 |---|---|---|---|
-| database, daily | `controlplane-<UTC>.dump` | `herdr-controlplane-backup.timer` (daily, `Persistent=true`, 15 min jitter) | newest 14 |
+| database, daily | `controlplane-<UTC>.dump` | the `herdr-jobs` container (supercronic, daily 03:47 in `America/Los_Angeles`); `herdr-controlplane-backup.timer` only on a host without that container | newest 14 |
 | object store, daily | `controlplane-objects-<UTC>.tar` | the same run | newest 14 |
 | database, before a migration | `predeploy-controlplane-<UTC>.dump` | every `deploy.sh` that has a previous release, before the checkpoint prewarm applies migrations; a failed dump stops the deploy | newest 5 |
+
+The `herdr-jobs` container is part of the control-plane compose stack and is built from the same commit as the rest, so
+every `deploy.sh` updates it; `deploy.sh` installs NO systemd backup timer when the overlay exists (two schedulers would run the
+backup twice). Supercronic does not overlap runs of one job, and the run goes to `docker logs herdr-jobs`. A missed run (host or
+container down at 03:47) is not caught up: unlike `Persistent=true`, the next run is the next day. `herdr-eng doctor` reports
+`control_plane_backup_scheduler` (running container whose crontab has the job) beside the age check.
 
 All files are in `~/.local/share/herdr-engineering/backups/control-plane/` (directory 0700, files 0600). Dumps are
 `pg_dump -Fc` of the whole database, checked with `pg_restore --list`, written to a `.partial-*` name and renamed. They stay

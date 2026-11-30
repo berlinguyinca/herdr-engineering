@@ -686,11 +686,30 @@ fi
 if [ "$ARTIFACT_HOST" = 1 ] && [ -f "$WORK/deploy/control-plane/compose.artifact-host.yaml" ]; then
   COMPOSE_FILES+=(-f "$WORK/deploy/control-plane/compose.artifact-host.yaml")
 fi
+# The herdr-jobs container (compose.jobs.yaml: gateway monitor and both backups under supercronic) replaces the headnode's
+# systemd timers. Older commits (a rollback target, a pinned --ref) lack the overlay: no jobs container then.
+JOBS=0
+if [ -f "$WORK/deploy/control-plane/compose.jobs.yaml" ] && [ -f "$WORK/deploy/control-plane/jobs/Dockerfile" ]; then
+  JOBS=1
+  COMPOSE_FILES+=(-f "$WORK/deploy/control-plane/compose.jobs.yaml")
+  # Non-secret facts about the deploying user, substituted by compose (never written to the rendered env file): the
+  # container runs as this user (so the backups it writes stay theirs), with the docker socket's group.
+  JOBS_DOCKER_GID="$(stat -c %g /var/run/docker.sock 2>/dev/null || getent group docker | cut -d: -f3)"
+  if ! [[ "${JOBS_DOCKER_GID:-}" =~ ^[0-9]+$ ]]; then
+    echo "cannot find the group of /var/run/docker.sock (or the docker group) for the herdr-jobs container" >&2
+    exit 1
+  fi
+  HERDR_JOBS_UID="$(id -u)"; HERDR_JOBS_GID="$(id -g)"
+  export HERDR_JOBS_UID HERDR_JOBS_GID HERDR_JOBS_HOME="$HOME" HERDR_JOBS_DOCKER_GID="$JOBS_DOCKER_GID"
+fi
 export HERDR_CP_WEB_EGRESS_CIDR="$MEMORY_PRIVATE_EGRESS_CIDR"
 export HERDR_CP_WEB_EGRESS_GENERATION="$WEB_EGRESS_GENERATION"
 # Every service of ours that runs the herdr-engineering image and reads the fleet
 # config: rolled forward (and back) together on one tag.
 APP_SERVICES=(control-plane-web control-plane-worker llm-proxy fabric-gateway herdr-web)
+# herdr-jobs runs its own image, built from the same commit on top of herdr-engineering:$TAG; it rolls forward and back
+# with the rest (rollback_services drops it for a release that predates it).
+[ "$JOBS" = 0 ] || APP_SERVICES+=(herdr-jobs)
 
 if [ "$DRY" = 1 ]; then
   echo "[dry-run] rendered the compose variables to a 0600 file in a 0700 temp dir (removed on exit)"
@@ -745,6 +764,9 @@ if [ "$DRY" = 1 ]; then
   fi
   if [ "$ARTIFACT_HOST" = 1 ]; then
     echo "[dry-run] artifact host enabled: rendered its configuration to a temp dir (would install it in a 0700 $AH_DIR), the edge conf gains its server block and /mcp/artifacts, would build herdr-artifact-host:$TAG, create the database roles, back the database up, run migrate, and bring up project $AH_PROJECT (db, public, internal, relay) healthy BEFORE the control plane's compose up"
+  fi
+  if [ "$JOBS" = 1 ]; then
+    echo "[dry-run] herdr-jobs: would build herdr-jobs:$TAG on herdr-engineering:$TAG (gateway monitor + both backups under supercronic, running as uid $HERDR_JOBS_UID with docker gid $HERDR_JOBS_DOCKER_GID), create its bind-mounted directories, and install NO systemd backup timer"
   fi
   echo "[dry-run] would prewarm the target image checkpoint on an existing deployment when its CLI supports it, before host or service changes (waiting up to ${CHECKPOINT_LOCK_WAIT}s for the worker's materializer lock$([ "$PAUSE_WORKER" = 1 ] && echo '; --pause-worker: herdr-cp-worker is stopped for the prewarm and started again after'))"
   echo "[dry-run] would build herdr-engineering:$TAG and recreate ${APP_SERVICES[*]} ${EDGE_SERVICE[*]}${SHARE_SERVICE[*]:+ ${SHARE_SERVICE[*]}}"
@@ -854,6 +876,11 @@ deploy_lock_phase build
 memory_client_build || exit 1
 docker build -q -f "$WORK/deploy/fabric-stack/Dockerfile" --build-arg "GIT_COMMIT=$SHA" \
   "${MEMORY_CLIENT_BUILD_ARGS[@]}" -t "herdr-engineering:$TAG" "$WORK" >/dev/null
+# The jobs image is the same commit's scheduler and job scripts on top of the image just built.
+if [ "$JOBS" = 1 ]; then
+  docker build -q -f "$WORK/deploy/control-plane/jobs/Dockerfile" --build-arg "BASE_IMAGE=herdr-engineering:$TAG" \
+    -t "herdr-jobs:$TAG" "$WORK" >/dev/null
+fi
 # The host's image comes from the same commit (only the standalone herdr_artifact_host package goes into it).
 if [ "$ARTIFACT_HOST" = 1 ]; then
   docker build -q -f "$WORK/deploy/artifact-host/Dockerfile" --build-arg "GIT_COMMIT=$SHA" \
@@ -1081,6 +1108,9 @@ compose_run() {
   if [ "$ARTIFACT_HOST" = 1 ] && [ -f "$tree/deploy/control-plane/compose.artifact-host.yaml" ]; then
     files+=(-f "$tree/deploy/control-plane/compose.artifact-host.yaml")
   fi
+  if [ "$JOBS" = 1 ] && [ -f "$tree/deploy/control-plane/compose.jobs.yaml" ]; then
+    files+=(-f "$tree/deploy/control-plane/compose.jobs.yaml")
+  fi
   if [ "$WEB_EGRESS_COMPOSE_ENABLED" = 1 ]; then files+=(-f "$WEB_EGRESS_OVERLAY"); fi
   if [ -n "$ROLLBACK_IMAGES" ]; then files+=(-f "$ROLLBACK_IMAGES"); fi
   # TRANSITION: a rollback to the release BEFORE the apps mount builds that release's compose.yaml, which still
@@ -1276,6 +1306,14 @@ forward() {
   mkdir -p "$HERDR_COLLAB_MIRROR_DIR" "$HERDR_COLLAB_OUTBOX_DIR" "$HERDR_COLLAB_SPOOL_DIR" \
     && chmod 755 "$HERDR_COLLAB_MIRROR_DIR" "$HERDR_COLLAB_OUTBOX_DIR" && chmod 700 "$HERDR_COLLAB_SPOOL_DIR" \
     || return 1
+  # herdr-jobs bind mounts: created here as the deploying user (docker would create a missing source as root, and the
+  # backup scripts refuse a directory that is not theirs). The backup directories are private; state is only read.
+  if [ "$JOBS" = 1 ]; then
+    mkdir -p "$HOME/.local/share/herdr-engineering/state" "$HOME/.local/share/herdr-engineering/backups/control-plane" \
+        "$HOME/.local/share/herdr-memory/backups" \
+      && chmod 700 "$HOME/.local/share/herdr-engineering/backups/control-plane" "$HOME/.local/share/herdr-memory/backups" \
+      || return 1
+  fi
   if [ "$SHARE" = 1 ]; then install_private "$NEW_SHARE" "$SHARE_CONFIG" || return 1; fi
   if [ "$ARTIFACT_HOST" = 1 ]; then install_artifact_host_files || return 1; fi
   # the deploy/pipelines refresh timer; its first run is the timer's (a fetch never fails a deploy)
@@ -1359,6 +1397,14 @@ forward() {
 # the failed forward deploy started (it is an orphan there: nothing of that checkout talks to it).
 rollback_services() {
   local svc kept=()
+  # A release without the jobs overlay cannot name herdr-jobs (compose fails "no such service"): drop it for the whole
+  # rollback. The container the failed deploy started keeps running (it only reads and backs up; stop it with
+  # `docker stop herdr-jobs` if the old release's systemd timers are re-enabled).
+  if [ "$JOBS" = 1 ] && [ ! -f "$PREV_WORK/deploy/control-plane/compose.jobs.yaml" ]; then
+    for svc in "${APP_SERVICES[@]}"; do [ "$svc" = herdr-jobs ] || kept+=("$svc"); done
+    APP_SERVICES=("${kept[@]}"); kept=()
+    JOBS=0
+  fi
   FABRIC_SERVICE_ORPHAN=0
   [ "$FABRIC" = 1 ] || return 0
   [ ! -f "$PREV_WORK/deploy/control-plane/compose.collab-fabric.yaml" ] || return 0
@@ -1537,9 +1583,14 @@ if forward; then
     [ "$mprobe" = 404 ] || echo "WARNING: probe of https://$MPROBE_HOST/s/probe/ answered '${mprobe:-no response}', expected 404:" \
       "check DNS, the SNI route to the edge and the certificate for the member host" >&2
   fi
-  # the daily control-plane backup (database + object store); idempotent, loud but never fatal
-  { [ -n "${BACKUP_SCRIPT:-}" ] && "$BACKUP_SCRIPT" install --target control-plane >/dev/null; } \
-    || echo "WARNING: could not install the control-plane backup timer; run deploy/control-plane/memory-backup.sh install --target control-plane" >&2
+  # the daily control-plane backup (database + object store); idempotent, loud but never fatal. With the herdr-jobs container
+  # (supercronic runs it) NO systemd timer is installed: two schedulers would run the same backup twice.
+  if [ "$JOBS" = 1 ]; then
+    echo "control-plane backup: scheduled by the herdr-jobs container (daily 03:47); no systemd timer installed"
+  else
+    { [ -n "${BACKUP_SCRIPT:-}" ] && "$BACKUP_SCRIPT" install --target control-plane >/dev/null; } \
+      || echo "WARNING: could not install the control-plane backup timer; run deploy/control-plane/memory-backup.sh install --target control-plane" >&2
+  fi
   if [ "$MEMORY" = 1 ]; then memory_phase || exit 4; fi
   exit 0
 fi

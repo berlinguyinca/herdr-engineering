@@ -27,8 +27,12 @@ def host(tmp_path):
     return tmp_path
 
 
+def no_docker(_name):
+    return None
+
+
 def one(home):
-    (check,) = cb.check_control_plane_backup(home, now=lambda: NOW)
+    (check,) = cb.check_control_plane_backup(home, now=lambda: NOW, which=no_docker)
     return check
 
 
@@ -96,3 +100,41 @@ def test_doctor_reports_the_check_without_crashing(monkeypatch, tmp_path):
     monkeypatch.setenv("HOME", str(tmp_path))
     checks = {c["name"]: c for c in run_doctor(config=dict(DEFAULTS)).to_dict()["checks"]}
     assert checks["control_plane_backup"]["detail"].startswith("not applicable")
+
+
+class Jobs:
+    """What `docker inspect herdr-jobs` prints, as the doctor's run hook sees it."""
+
+    def __init__(self, out="", rc=0, err=""):
+        self.out, self.rc, self.err = out, rc, err
+
+    def __call__(self, cmd, **kw):
+        from types import SimpleNamespace
+
+        assert cmd[:2] == ["docker", "inspect"] and cmd[-1] == "herdr-jobs"
+        return SimpleNamespace(returncode=self.rc, stdout=self.out, stderr=self.err)
+
+
+def with_jobs(home, jobs):
+    dump(home, "controlplane-20261101T000000.000000Z.dump", 3 * HOUR)
+    dump(home, "controlplane-objects-20261101T000000.000000Z.tar", 3 * HOUR)
+    return cb.check_control_plane_backup(home, now=lambda: NOW, run=jobs, which=lambda n: "/usr/bin/" + n)
+
+
+def test_a_running_jobs_container_that_schedules_the_backup_adds_an_ok_scheduler_check(host):
+    backup, scheduler = with_jobs(host, Jobs("running false healthy gateway-monitor,hindsight-backup,controlplane-backup\n"))
+    assert backup["status"] == "ok"
+    assert scheduler["name"] == "control_plane_backup_scheduler" and scheduler["status"] == "ok"
+    assert "herdr-jobs" in scheduler["detail"]
+
+
+def test_a_jobs_container_that_is_down_or_lacks_the_job_warns(host):
+    for out in ("exited false none controlplane-backup\n", "running false healthy gateway-monitor\n"):
+        _backup, scheduler = with_jobs(host, Jobs(out))
+        assert scheduler["status"] == "warn" and "herdr-jobs" in scheduler["detail"]
+
+
+def test_no_jobs_container_leaves_the_result_unchanged(host):
+    for jobs in (Jobs(rc=1, err="Error: No such object: herdr-jobs"), Jobs(rc=1, err="permission denied")):
+        (only,) = with_jobs(host, jobs)
+        assert only["name"] == "control_plane_backup" and only["status"] == "ok"

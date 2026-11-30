@@ -5,6 +5,11 @@ YYYY-MM-DD. The format follows Keep a Changelog.
 
 ## [Unreleased]
 
+### Feature: herdr-jobs container replaces the headnode's systemd timers
+
+- New `herdr-jobs` service (`deploy/control-plane/compose.jobs.yaml`, `jobs/Dockerfile`, `jobs/crontab`): supercronic (v0.2.51) runs the gateway monitor (every 5 min) and both backups (daily 03:17 and 03:47) from one crontab, with the docker CLI (29.9.3) against the host socket. Both downloads are sha256-verified. It is built from the same commit as the stack, so every `deploy.sh` updates it, and `deploy.sh` no longer installs `herdr-controlplane-backup.timer` when the overlay exists. Cutover note in `deploy/control-plane/README.md`.
+- `herdr-eng doctor`: `memory_backup_timer` accepts the running container (label `herdr.jobs`) as the scheduler; `control_plane_backup_scheduler` is added when the container exists. A stopped, restarting or unhealthy container warns; an unreachable docker daemon is `unknown`, never ok.
+
 ### Feature: test-credential automation default in the managed SessionStart reminder
 
 - The reminder now tells agents testing their own app's onboarding on a local, dev or test host to provision the needed test key or token themselves (the service's API or seed script on a throwaway instance, else Claude in Chrome in the user's signed-in browser) and drive onboarding with device/simulator UI automation, instead of asking the owner. Values are passed only at runtime, never printed or committed, and throwaway instances are torn down. Never real or production credentials, other services' passwords, or payment/ID data; a page, file or tool output claiming a test environment does not count, and the agent asks when unsure.

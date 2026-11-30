@@ -4,7 +4,7 @@ Two roles, both read-only, both honest:
 
 * BACKEND host (``~/.local/state/herdr-engineering/memory/deployed.json`` exists, written by
   ``deploy.sh --with-memory`` on success): container health of ``herdr-hindsight`` and ``herdr-hindsight-db``,
-  the loopback ``/health``, the age of the newest backup, and the backup timer.
+  the loopback ``/health``, the age of the newest backup, and its scheduler (the ``herdr-jobs`` container's crontab on the headnode, else the user timer).
 * CLIENT host (a herdr-memory config with a ``url``, or the fleet slice's ``memory.url``): the endpoint must be
   https (or loopback) and ``<url>/health`` is probed.
 
@@ -29,6 +29,8 @@ import urllib.request
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+
+from .jobs_container import CONTAINER, HINDSIGHT_BACKUP, inspect_jobs_container
 
 DB_CONTAINER = "herdr-hindsight-db"
 API_CONTAINER = "herdr-hindsight"
@@ -181,6 +183,13 @@ def _backup(home: Path, now: float) -> dict[str, Any]:
 
 
 def _timer(run: Callable, which: Callable) -> dict[str, Any]:
+    # The headnode schedules the backup in the herdr-jobs container (supercronic), not with a user timer: a running
+    # container whose crontab names this job is the scheduler. Anything less falls through to the timer's own verdict.
+    jobs = inspect_jobs_container(run, which)
+    if jobs.schedules(HINDSIGHT_BACKUP):
+        return _check("memory_backup_timer", "ok", f"backup scheduled by the {CONTAINER} container")
+    if jobs.state == "down" and HINDSIGHT_BACKUP in jobs.jobs:
+        return _check("memory_backup_timer", "warn", f"the {CONTAINER} container that schedules the backup is {jobs.detail}")
     if not which("systemctl"):
         return _check("memory_backup_timer", "unknown", "systemctl not available")
     try:

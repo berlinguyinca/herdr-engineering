@@ -1,0 +1,65 @@
+# The herdr-jobs overlay: every periodic herdr job of the headnode in ONE container, scheduled by supercronic from
+# deploy/control-plane/jobs/crontab. deploy.sh layers it on whenever the checkout has this file (older commits do not), builds
+# herdr-jobs:<tag> from the SAME commit right after herdr-engineering:<tag> and recreates the service with the rest, so every
+# deploy updates the jobs. Replaces the user timers herdr-gateway-monitor, herdr-hindsight-backup and herdr-controlplane-backup.
+#
+#   gateway monitor   */5 min      scripts/monitor-fabric-gateway.sh --json
+#   hindsight backup  daily 03:17  memory-backup.sh backup
+#   control-plane     daily 03:47  memory-backup.sh backup --target control-plane
+#
+# The variables are non-secret and exported by deploy.sh from the deploying user: HERDR_JOBS_UID / _GID (the user's ids),
+# HERDR_JOBS_HOME ($HOME), HERDR_JOBS_DOCKER_GID (group of /var/run/docker.sock). No secret is configured here.
+#
+# Isolation model
+#   * The jobs drive their sibling containers with the docker CLI (`docker exec|cp|inspect|stats`), so the host docker socket is
+#     mounted. That is root-equivalent on the host, exactly what the systemd user timers had (the user is in the docker group);
+#     nothing is gained or lost, but it is the reason for the rest of this list.
+#   * Runs as the deploying host user (the backups it writes stay that user's, 0700/0600) plus the socket's group; every
+#     capability dropped, no-new-privileges, read-only root filesystem, no network at all (network_mode none: the jobs only
+#     talk to the socket), resource limits.
+#   * Only the directories the jobs need are bind-mounted, at the IDENTICAL absolute path as on the host, so the scripts'
+#     $HOME/... paths mean the same inside and out. deploy.sh creates them first (docker would create missing sources as root):
+#       state (read-only)      the build-gate slots and telemetry the gateway monitor counts
+#       backups/control-plane  control-plane dumps and object-store archives
+#       herdr-memory/backups   Hindsight dumps
+#   * Logs: `docker logs herdr-jobs`, each line tagged with its job.
+# `herdr-eng doctor` reads the `herdr.jobs` label and the container's state to know the schedules are alive.
+name: herdr-control-plane
+
+services:
+  herdr-jobs:
+    image: herdr-jobs:${HERDR_CP_IMAGE_TAG:?run deploy.sh}
+    container_name: herdr-jobs
+    restart: unless-stopped
+    user: "${HERDR_JOBS_UID:?run deploy.sh}:${HERDR_JOBS_GID:?run deploy.sh}"
+    group_add: ["${HERDR_JOBS_DOCKER_GID:?run deploy.sh}"]   # the host's `docker` group: access to the socket
+    environment:
+      HOME: "${HERDR_JOBS_HOME:?run deploy.sh}"
+      TZ: "America/Los_Angeles"
+    labels:
+      # The jobs the crontab schedules (jobs_container.py names them; a test keeps this, the crontab and the Dockerfile in step).
+      herdr.jobs: "gateway-monitor,hindsight-backup,controlplane-backup"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ${HERDR_JOBS_HOME:?run deploy.sh}/.local/share/herdr-engineering/state:${HERDR_JOBS_HOME:?run deploy.sh}/.local/share/herdr-engineering/state:ro
+      - ${HERDR_JOBS_HOME:?run deploy.sh}/.local/share/herdr-engineering/backups/control-plane:${HERDR_JOBS_HOME:?run deploy.sh}/.local/share/herdr-engineering/backups/control-plane
+      - ${HERDR_JOBS_HOME:?run deploy.sh}/.local/share/herdr-memory/backups:${HERDR_JOBS_HOME:?run deploy.sh}/.local/share/herdr-memory/backups
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    network_mode: none
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 128
+    mem_limit: 256m
+    cpus: 1.0
+    healthcheck:
+      # Supercronic's own metrics listener (loopback, see the Dockerfile): it answers while the scheduler loop is alive.
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:9746/metrics"]
+      interval: 60s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}

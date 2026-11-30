@@ -176,7 +176,7 @@ availability or authentication; runtime unavailable/degraded states remain truth
 
 ## Backups
 
-`herdr-hindsight-backup.timer` (installed and enabled by `deploy.sh --with-memory`, daily, `Persistent=true`) runs
+The daily backup runs in the `herdr-jobs` container (supercronic, 03:17; see `deploy/control-plane/README.md`); on a host without it, `herdr-hindsight-backup.timer` (installed and enabled by `deploy.sh --with-memory`, daily, `Persistent=true`) runs
 `~/.local/share/herdr-engineering/memory-backup.sh backup`: `pg_dump -Fc` of the **whole** database (every tenant
 schema) inside `herdr-hindsight-db` into an owner-only partial file, `pg_restore --list` verifies it, then it is renamed
 to `~/.local/share/herdr-memory/backups/memory-<UTC>.dump` and its sha256 is reported (same algorithm and directory as
@@ -207,7 +207,7 @@ fleet `memory.url`):
 | `memory_container:herdr-hindsight` / `…-db` | docker state + health: running/healthy ok, starting warn, unhealthy/crash loop/exited/missing fail |
 | `memory_health` | loopback `GET /health` |
 | `memory_backup` | newest dump age: ok ≤ 36 h, warn > 36 h or none yet, fail > 7 d |
-| `memory_backup_timer` | `systemctl --user is-active herdr-hindsight-backup.timer` |
+| `memory_backup_timer` | ok when the running `herdr-jobs` container's label names `hindsight-backup`; warn when that container exists but is stopped/restarting/unhealthy; otherwise `systemctl --user is-active herdr-hindsight-backup.timer` |
 | `memory_endpoint` | client side: https only (plain http off loopback = fail, never probed), then `GET <url>/health` |
 
 `unknown` means it could not find out (no docker, daemon unreachable, host unreachable, directory unreadable); it is

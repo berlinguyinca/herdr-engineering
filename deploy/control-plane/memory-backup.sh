@@ -2,6 +2,9 @@
 # Back up (and restore-test) a Postgres database of the control-plane project: the Hindsight memory database (default)
 # or, with `--target control-plane`, the main control-plane database and its object store.
 #
+# On the headnode the herdr-jobs container (deploy/control-plane/jobs/crontab) runs `backup` for both targets; `install` and the
+# systemd units are for hosts without it (deploy.sh installs no timer when the container overlay exists).
+#
 #   memory-backup.sh backup        [--target T] [--dest DIR] [--container NAME] [--keep N] [--keep-objects N] [--prefix P] [--no-objects]
 #   memory-backup.sh restore-test  [--target T] [--dest DIR] [--container NAME] [--prefix P]
 #   memory-backup.sh install       [--target T]   # stable script copy + the two user units, enable the timer
