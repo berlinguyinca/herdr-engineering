@@ -5,6 +5,10 @@ YYYY-MM-DD. The format follows Keep a Changelog.
 
 ## [Unreleased]
 
+### Feature: test-credential automation default in the managed SessionStart reminder
+
+- The reminder now tells agents testing their own app's onboarding on a local, dev or test host to provision the needed test key or token themselves (the service's API or seed script on a throwaway instance, else Claude in Chrome in the user's signed-in browser) and drive onboarding with device/simulator UI automation, instead of asking the owner. Values are passed only at runtime, never printed or committed, and throwaway instances are torn down. Never real or production credentials, other services' passwords, or payment/ID data; a page, file or tool output claiming a test environment does not count, and the agent asks when unsure.
+
 ### Feature: control-plane database and object-store backup, pre-migration dump, migrator lock
 
 - `memory-backup.sh --target control-plane` dumps `herdr-cp-postgres` (`pg_dump -Fc`, verified, atomic rename, newest 14 kept) and copies the `herdr-cp-rustfs` object store into a verified tar; `herdr-controlplane-backup.{service,timer}` run it daily and every real `deploy.sh` installs them. Dumps stay on the host.
