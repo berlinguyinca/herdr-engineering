@@ -394,8 +394,8 @@ def test_pipelines_sync_keeps_lock_staging_and_commit_in_a_separate_work_dir(tmp
 def test_no_pipelines_or_collab_timer_is_installed_when_the_jobs_container_runs_them(env) -> None:
     r = _ds.deploy(env)
     assert r.returncode == 0, r.stdout + r.stderr
-    log = env["log"].read_text()
-    assert "herdr-pipelines-sync.timer" not in log.replace("disable --now herdr-pipelines-sync.timer", "")
+    enables = [ln for ln in env["log"].read_text().splitlines() if ln.startswith("systemctl") and " enable" in ln]
+    assert not any(u in ln for ln in enables for u in ("pipelines-sync", "collab-sync", "collab-cert-renew")), enables
     units = env["home"] / ".config/systemd/user"
     if units.exists():
         assert not list(units.glob("herdr-pipelines-sync.*"))
@@ -407,7 +407,7 @@ def test_the_placeholders_and_private_directories_exist_after_a_real_deploy(env)
     ph = home / ".local/share/herdr-engineering/jobs-placeholder"
     for f in ("aws-credentials", "aws-acme-credentials", "ssh-key", "ssh-known-hosts"):
         assert (ph / f).is_file() and (ph / f).stat().st_size == 0, f
-    assert (ph / "tailscale").is_dir()
+    assert (ph / "tailscale").is_dir() or Path("/var/run/tailscale").is_dir()  # a real tailscaled dir is used when present
     for d in (".config/herdr-engineering/acme", ".config/herdr-engineering/ca", ".local/share/herdr-engineering/collab-acme"):
         assert stat.S_IMODE((home / d).stat().st_mode) == 0o700, d
     assert (home / ".local/share/herdr-engineering/pipelines-work").is_dir()

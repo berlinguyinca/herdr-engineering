@@ -48,18 +48,33 @@ Compose project (spec 0190). It is the structured-state backbone the unified
 updates it, and installs no systemd backup timer while the overlay exists. It runs as the deploying user (`HERDR_JOBS_UID/GID`,
 plus the docker socket's group), read-only root, no capabilities, `network_mode: none`; the docker socket is mounted (root-equivalent
 on the host, as the systemd jobs already were). Bind mounts use identical paths so `$HOME/...` resolves the same inside and
-out: the state dir read-only, and the two backup directories. Logs: `docker logs herdr-jobs`.
+out: the state dir read-only, and the directories each job writes (the two backup directories, the fabric `acme`/`ca`/`tailnet-cert`
+directories, `collab-acme`, the collab sync/data/edge-certificate directories and the sync lock file, the pipelines directory, its
+work directory and the clone). Credentials are mounted as read-only FILES (`~/.aws/credentials`, `aws-acme-credentials`,
+`~/.ssh/id_ed25519`, `known_hosts`), never as environment values. Logs: `docker logs herdr-jobs`.
+
+The container also runs `fabric-certs` (hourly: `certs-sync.sh renew`: Let's Encrypt via Route 53 with the dedicated key, `tailscale cert`
+over the mounted tailscaled socket directory, the private-CA leaf), `collab-cert-renew` (03:00 and 15:00: `certbot renew` of the collab
+edge lineage, umask 077), `collab-sync` (every minute: Cognito membership and keys, edge certificate hand-over, `docker exec
+herdr-collab-edge nginx -s reload`) and `pipelines-sync` (every 5 min: InferWeave `deploy/pipelines` over ssh, 10 min cap). Each wrapper
+exits 0 with one log line on a host where its feature is not deployed. `herdr-collab-spawn.timer` stays native. Network: its own bridge
+`herdr-jobs` (outbound NAT only, no published port, no other container, not the host's network); `tailscale cert` needs only the socket.
+`collab-sync.sh install --jobs-container` (what `deploy.sh` passes) writes the job's flags to `~/.config/herdr-engineering/collab-jobs/jobs.env`
+(the slice directory itself must hold only the slice: collab-public mounts it whole). Single-file mounts follow the host file's inode: after
+rotating `~/.ssh/id_ed25519` or the AWS credentials, `docker restart herdr-jobs` (every deploy recreates it anyway). Pins and where they were
+verified are in `jobs/Dockerfile`'s header; certbot and its plugin come from `jobs/constraints.txt` (`uv export`, checked by a test).
 
 Cutover is automatic: once `herdr-jobs` is up and healthy (the deploy's readiness check), `deploy.sh` runs
-`systemctl --user disable --now` on `herdr-gateway-monitor.timer`, `herdr-hindsight-backup.timer` and
-`herdr-controlplane-backup.timer` where they exist (absent units are ignored, no other unit is touched, each one is logged as
+`systemctl --user disable --now` on `herdr-gateway-monitor.timer`, `herdr-hindsight-backup.timer`,
+`herdr-controlplane-backup.timer`, `herdr-fabric-certs.timer`, `herdr-collab-cert-renew.timer`, `herdr-collab-sync.timer` and
+`herdr-pipelines-sync.timer` where they exist (absent units are ignored, no other unit is touched, each one is logged as
 `disabled superseded timer: ...`, and a failure only warns). `--with-memory` no longer installs the Hindsight timer when the
 container exists, and `deploy.sh` never installs the control-plane one. A deploy that fails or rolls back never reaches that step,
 so the old timers keep running. Verify with `docker logs herdr-jobs` and `herdr-eng doctor`. Deploys need `/var/run/docker.sock` to
 be a socket (the container's docker group comes from it); without one the deploy stops before starting anything.
 Rolling back to a release without the overlay removes the `herdr-jobs` container (stopped gracefully first) so the two schedulers
 never overlap; the timers an earlier deploy disabled are NOT re-enabled: run
-`systemctl --user enable --now herdr-gateway-monitor.timer herdr-hindsight-backup.timer herdr-controlplane-backup.timer` (the
+`systemctl --user enable --now herdr-gateway-monitor.timer herdr-hindsight-backup.timer herdr-controlplane-backup.timer herdr-fabric-certs.timer herdr-collab-cert-renew.timer herdr-collab-sync.timer herdr-pipelines-sync.timer` (the
 doctor reports a missing scheduler). A deploy replaces the container, so it is stopped with a 3700 s grace: a backup in flight
 finishes first. An interrupted backup removes its own partial file, and `.partial-*` files older than a day are pruned at the next run.
 The Hindsight backup is a no-op (one log line, exit 0) on a host deployed without `--with-memory`.
