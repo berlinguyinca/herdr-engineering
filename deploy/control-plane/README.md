@@ -50,11 +50,19 @@ plus the docker socket's group), read-only root, no capabilities, `network_mode:
 on the host, as the systemd jobs already were). Bind mounts use identical paths so `$HOME/...` resolves the same inside and
 out: the state dir read-only, and the two backup directories. Logs: `docker logs herdr-jobs`.
 
-Cutover (manual, once, after the first deploy that has the container; this PR does not do it):
-`systemctl --user disable --now herdr-gateway-monitor.timer herdr-hindsight-backup.timer`, and never install
-`herdr-controlplane-backup.timer` (an existing one: `systemctl --user disable --now herdr-controlplane-backup.timer`).
-Verify with `docker logs herdr-jobs` and `herdr-eng doctor`. Rollback to a release without the overlay drops the service from
-the rollback but leaves the running container; `docker stop herdr-jobs` it before re-enabling the old timers.
+Cutover is automatic: once `herdr-jobs` is up and healthy (the deploy's readiness check), `deploy.sh` runs
+`systemctl --user disable --now` on `herdr-gateway-monitor.timer`, `herdr-hindsight-backup.timer` and
+`herdr-controlplane-backup.timer` where they exist (absent units are ignored, no other unit is touched, each one is logged as
+`disabled superseded timer: ...`, and a failure only warns). `--with-memory` no longer installs the Hindsight timer when the
+container exists, and `deploy.sh` never installs the control-plane one. A deploy that fails or rolls back never reaches that step,
+so the old timers keep running. Verify with `docker logs herdr-jobs` and `herdr-eng doctor`. Deploys need `/var/run/docker.sock` to
+be a socket (the container's docker group comes from it); without one the deploy stops before starting anything.
+Rolling back to a release without the overlay removes the `herdr-jobs` container (stopped gracefully first) so the two schedulers
+never overlap; the timers an earlier deploy disabled are NOT re-enabled: run
+`systemctl --user enable --now herdr-gateway-monitor.timer herdr-hindsight-backup.timer herdr-controlplane-backup.timer` (the
+doctor reports a missing scheduler). A deploy replaces the container, so it is stopped with a 3700 s grace: a backup in flight
+finishes first. An interrupted backup removes its own partial file, and `.partial-*` files older than a day are pruned at the next run.
+The Hindsight backup is a no-op (one log line, exit 0) on a host deployed without `--with-memory`.
 
 ## Configuration and deploy
 

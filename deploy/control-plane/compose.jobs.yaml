@@ -31,6 +31,9 @@ services:
     image: herdr-jobs:${HERDR_CP_IMAGE_TAG:?run deploy.sh}
     container_name: herdr-jobs
     restart: unless-stopped
+    # Every deploy recreates this container. supercronic (PID 1) stops on SIGTERM only after the job in flight ends, so give the
+    # longest job (control-plane backup: timeout 3600 + 30 s kill-after, see jobs/crontab) time to finish before docker's SIGKILL.
+    stop_grace_period: 3700s
     user: "${HERDR_JOBS_UID:?run deploy.sh}:${HERDR_JOBS_GID:?run deploy.sh}"
     group_add: ["${HERDR_JOBS_DOCKER_GID:?run deploy.sh}"]   # the host's `docker` group: access to the socket
     environment:

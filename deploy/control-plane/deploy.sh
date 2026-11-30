@@ -694,9 +694,17 @@ if [ -f "$WORK/deploy/control-plane/compose.jobs.yaml" ] && [ -f "$WORK/deploy/c
   COMPOSE_FILES+=(-f "$WORK/deploy/control-plane/compose.jobs.yaml")
   # Non-secret facts about the deploying user, substituted by compose (never written to the rendered env file): the
   # container runs as this user (so the backups it writes stay theirs), with the docker socket's group.
-  JOBS_DOCKER_GID="$(stat -c %g /var/run/docker.sock 2>/dev/null || getent group docker | cut -d: -f3)"
+  # The gid comes from the socket ONLY: with no socket, compose would create the bind-mount source /var/run/docker.sock as a
+  # root-owned directory, and a guessed `docker` group would hide that. (HERDR_JOBS_DOCKER_SOCK is a test seam for the check;
+  # the compose mount is always /var/run/docker.sock.)
+  JOBS_DOCKER_SOCK="${HERDR_JOBS_DOCKER_SOCK:-/var/run/docker.sock}"
+  if [ ! -S "$JOBS_DOCKER_SOCK" ]; then
+    echo "the herdr-jobs container needs the host docker socket, but $JOBS_DOCKER_SOCK is not a socket (is docker running here?); not deploying" >&2
+    exit 1
+  fi
+  JOBS_DOCKER_GID="$(stat -c %g "$JOBS_DOCKER_SOCK")"
   if ! [[ "${JOBS_DOCKER_GID:-}" =~ ^[0-9]+$ ]]; then
-    echo "cannot find the group of /var/run/docker.sock (or the docker group) for the herdr-jobs container" >&2
+    echo "cannot read the group of the docker socket $JOBS_DOCKER_SOCK for the herdr-jobs container" >&2
     exit 1
   fi
   HERDR_JOBS_UID="$(id -u)"; HERDR_JOBS_GID="$(id -g)"
@@ -747,14 +755,18 @@ if [ "$DRY" = 1 ]; then
     fi
     echo "[dry-run] memory: amd64 host, control_plane.memory complete, pin $MEM_PIN found in $MEM_CK"
     echo "[dry-run] memory: after the control plane is verified, would build herdr-memory-hindsight:$MEM_TAG from the pinned checkout and recreate ONLY hindsight-db and hindsight-api (loopback port $MEM_PORT); a failure exits 4 and never touches the control plane"
-    echo "[dry-run] memory: would install the backup timer (herdr-hindsight-backup.timer) and record ~/.local/state/herdr-engineering/memory/deployed.json"
+    if [ "$JOBS" = 1 ]; then
+      echo "[dry-run] memory: the Hindsight backup is scheduled by the herdr-jobs container (NO herdr-hindsight-backup.timer installed); would record ~/.local/state/herdr-engineering/memory/deployed.json"
+    else
+      echo "[dry-run] memory: would install the backup timer (herdr-hindsight-backup.timer) and record ~/.local/state/herdr-engineering/memory/deployed.json"
+    fi
   fi
   echo "[dry-run] would run: herdr-eng fleet config render-compose --path <central> --out <file>"
   echo "[dry-run] control-plane-web and worker mount $FLEET_DIR read-only; the file is $MOUNT_TARGET"
   echo "[dry-run] control-plane-web mounts $GITHUB_APP_DIR read-only at /etc/herdr/github-app$([ -d "$GITHUB_APP_DIR" ] || echo ' (would create it empty, 0700)')"
   echo "[dry-run] control-plane-web mounts $APPS_DIR read-only at /etc/herdr/apps$([ -d "$APPS_DIR" ] || echo ' (missing: a real deploy makes it empty, 0700; the operator adds apps.key)')"
   echo "[dry-run] control-plane-web mounts $PIPELINES_DIR read-only at /etc/herdr/pipelines$([ -d "$PIPELINES_DIR" ] || echo ' (missing: a real deploy creates it empty, 0755)'); after the build would install the herdr-pipelines-sync timer"
-  echo "[dry-run] would dump the control-plane database before the migration (predeploy-controlplane-*.dump, newest 5) and, after the deploy, install the herdr-controlplane-backup timer"
+  echo "[dry-run] would dump the control-plane database before the migration (predeploy-controlplane-*.dump, newest 5)$([ "$JOBS" = 0 ] && echo ' and, after the deploy, install the herdr-controlplane-backup timer')"
   echo "[dry-run] llm-proxy mounts only the llm slice (rendered to a temp dir; would install it at ~/.config/herdr-engineering/llm-proxy/)"
   if [ "$COLLAB" = 1 ]; then
     echo "[dry-run] rendered control_plane.collab to a temp slice; after the build would install it at ~/.config/herdr-engineering/collab/, the edge nginx.conf, and the collab-sync timer"
@@ -766,7 +778,7 @@ if [ "$DRY" = 1 ]; then
     echo "[dry-run] artifact host enabled: rendered its configuration to a temp dir (would install it in a 0700 $AH_DIR), the edge conf gains its server block and /mcp/artifacts, would build herdr-artifact-host:$TAG, create the database roles, back the database up, run migrate, and bring up project $AH_PROJECT (db, public, internal, relay) healthy BEFORE the control plane's compose up"
   fi
   if [ "$JOBS" = 1 ]; then
-    echo "[dry-run] herdr-jobs: would build herdr-jobs:$TAG on herdr-engineering:$TAG (gateway monitor + both backups under supercronic, running as uid $HERDR_JOBS_UID with docker gid $HERDR_JOBS_DOCKER_GID), create its bind-mounted directories, and install NO systemd backup timer"
+    echo "[dry-run] herdr-jobs: would build herdr-jobs:$TAG on herdr-engineering:$TAG (gateway monitor + both backups under supercronic, running as uid $HERDR_JOBS_UID with docker gid $HERDR_JOBS_DOCKER_GID), create its bind-mounted directories, and install NO systemd backup timer; once it is healthy would disable the superseded user timers herdr-gateway-monitor.timer, herdr-hindsight-backup.timer and herdr-controlplane-backup.timer if present"
   fi
   echo "[dry-run] would prewarm the target image checkpoint on an existing deployment when its CLI supports it, before host or service changes (waiting up to ${CHECKPOINT_LOCK_WAIT}s for the worker's materializer lock$([ "$PAUSE_WORKER" = 1 ] && echo '; --pause-worker: herdr-cp-worker is stopped for the prewarm and started again after'))"
   echo "[dry-run] would build herdr-engineering:$TAG and recreate ${APP_SERVICES[*]} ${EDGE_SERVICE[*]}${SHARE_SERVICE[*]:+ ${SHARE_SERVICE[*]}}"
@@ -1392,18 +1404,40 @@ forward() {
   memory_client_promote
 }
 
+# retire_superseded_timers: the herdr-jobs container (up and healthy, services_settled proved it) now runs what these three user
+# timers ran; left enabled they would run every job twice. Disables exactly those three (ignoring absent units, touching no other
+# unit) and logs each; a failure only warns. The rollback path never gets here, so a rolled-back deploy keeps the timers.
+retire_superseded_timers() {
+  local unit
+  command -v systemctl >/dev/null 2>&1 || return 0
+  for unit in herdr-gateway-monitor.timer herdr-hindsight-backup.timer herdr-controlplane-backup.timer; do
+    systemctl --user cat "$unit" >/dev/null 2>&1 || continue
+    if systemctl --user disable --now "$unit" >/dev/null 2>&1; then
+      echo "disabled superseded timer: $unit (its job now runs in the herdr-jobs container)"
+    else
+      echo "WARNING: could not disable $unit; run: systemctl --user disable --now $unit (the herdr-jobs container already runs its job)" >&2
+    fi
+  done
+}
+
 # rollback_services: the service list for the checkout being rolled back to. A checkout without the fabric overlay
 # cannot name fabric-whois (compose fails "no such service"), so drop it for the whole rollback and stop the sidecar
 # the failed forward deploy started (it is an orphan there: nothing of that checkout talks to it).
 rollback_services() {
   local svc kept=()
   # A release without the jobs overlay cannot name herdr-jobs (compose fails "no such service"): drop it for the whole
-  # rollback. The container the failed deploy started keeps running (it only reads and backs up; stop it with
-  # `docker stop herdr-jobs` if the old release's systemd timers are re-enabled).
+  # rollback AND remove the container the failed deploy started (stopped gracefully first, so a backup in flight finishes):
+  # that release schedules the jobs with the systemd timers, and two schedulers would run each job twice. Never fatal.
   if [ "$JOBS" = 1 ] && [ ! -f "$PREV_WORK/deploy/control-plane/compose.jobs.yaml" ]; then
     for svc in "${APP_SERVICES[@]}"; do [ "$svc" = herdr-jobs ] || kept+=("$svc"); done
     APP_SERVICES=("${kept[@]}"); kept=()
     JOBS=0
+    if docker inspect --type container herdr-jobs >/dev/null 2>&1; then
+      docker stop -t 3700 herdr-jobs >/dev/null 2>&1 || true
+      docker rm herdr-jobs >/dev/null 2>&1 \
+        || echo "WARNING: could not remove the herdr-jobs container; run: docker rm -f herdr-jobs (the rolled-back release schedules its jobs with systemd timers)" >&2
+      echo "rollback: removed the herdr-jobs container (the previous release has none; re-enable its systemd timers if they were disabled)"
+    fi
   fi
   FABRIC_SERVICE_ORPHAN=0
   [ "$FABRIC" = 1 ] || return 0
@@ -1587,6 +1621,7 @@ if forward; then
   # (supercronic runs it) NO systemd timer is installed: two schedulers would run the same backup twice.
   if [ "$JOBS" = 1 ]; then
     echo "control-plane backup: scheduled by the herdr-jobs container (daily 03:47); no systemd timer installed"
+    retire_superseded_timers
   else
     { [ -n "${BACKUP_SCRIPT:-}" ] && "$BACKUP_SCRIPT" install --target control-plane >/dev/null; } \
       || echo "WARNING: could not install the control-plane backup timer; run deploy/control-plane/memory-backup.sh install --target control-plane" >&2

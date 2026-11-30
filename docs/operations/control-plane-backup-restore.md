@@ -22,7 +22,7 @@ The `herdr-jobs` container is part of the control-plane compose stack and is bui
 every `deploy.sh` updates it; `deploy.sh` installs NO systemd backup timer when the overlay exists (two schedulers would run the
 backup twice). Supercronic does not overlap runs of one job, and the run goes to `docker logs herdr-jobs`. A missed run (host or
 container down at 03:47) is not caught up: unlike `Persistent=true`, the next run is the next day. `herdr-eng doctor` reports
-`control_plane_backup_scheduler` (running container whose crontab has the job) beside the age check.
+`control_plane_backup_scheduler` (running container whose crontab has the job) beside the age check. A deploy stops the container with a 3700 s grace so a backup in flight finishes; a backup that is interrupted anyway deletes its `.partial-*` file, and `.partial-*` files older than a day are pruned when the next backup starts.
 
 All files are in `~/.local/share/herdr-engineering/backups/control-plane/` (directory 0700, files 0600). Dumps are
 `pg_dump -Fc` of the whole database, checked with `pg_restore --list`, written to a `.partial-*` name and renamed. They stay

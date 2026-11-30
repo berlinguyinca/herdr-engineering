@@ -3,6 +3,7 @@ on PATH (nothing real is ever built, started or contacted)."""
 import json
 import os
 import re
+import socket
 import stat
 import subprocess
 import sys
@@ -271,6 +272,12 @@ esac
             del e[k]
     e.update(HERDR_CP_HEALTH_URL="http://stub.invalid/api/v1/health", HERDR_CP_HEALTH_TRIES="2",
              HERDR_CP_HEALTH_INTERVAL="0", STUB_FLEET_DIR=str(central.parent))
+    # deploy.sh reads the herdr-jobs docker gid from the docker socket's group and refuses a host with no socket (CI hosts may
+    # have none): HERDR_JOBS_DOCKER_SOCK points it at a REAL unix socket file the test user owns (a bound socket stays on disk)
+    sock = tmp_path / "docker.sock"
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as srv:
+        srv.bind(str(sock))
+    e["HERDR_JOBS_DOCKER_SOCK"] = str(sock)
     return {"home": home, "central": central, "log": log, "env": e, "secrets": secrets,
             "ref": candidate_ref,
             "tmp": tmp_path}
@@ -1762,7 +1769,10 @@ def test_deploy_holds_the_collab_lock_across_compose_and_rollback_and_releases_i
     assert (env["home"] / ".local/share/herdr-engineering/collab-sync/jwks.json").is_file()
     unit = (env["home"] / ".config/systemd/user/herdr-collab-sync.service")
     assert path != "succeeded" or "--lock-held" not in unit.read_text()
-    assert not any(" stop " in ln or " disable " in ln for ln in log if ln.startswith("systemctl"))
+    # (deploy.sh retires only the three superseded herdr-jobs timers, and only after a healthy forward deploy; nothing else)
+    superseded = ("herdr-gateway-monitor.timer", "herdr-hindsight-backup.timer", "herdr-controlplane-backup.timer")
+    assert not any((" stop " in ln or " disable " in ln) and not ln.endswith(superseded)
+                   for ln in log if ln.startswith("systemctl"))
     assert _lock_is_free(env)
 
 

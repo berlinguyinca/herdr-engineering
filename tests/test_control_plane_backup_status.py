@@ -102,39 +102,31 @@ def test_doctor_reports_the_check_without_crashing(monkeypatch, tmp_path):
     assert checks["control_plane_backup"]["detail"].startswith("not applicable")
 
 
-class Jobs:
-    """What `docker inspect herdr-jobs` prints, as the doctor's run hook sees it."""
+# --- the scheduler verdict: pure, over a real JobsContainer value -------------------------------------------------------------
+from herdr_engineering.jobs_container import JobsContainer  # noqa: E402
+from herdr_engineering.control_plane_backup_status import scheduler_verdict  # noqa: E402
 
-    def __init__(self, out="", rc=0, err=""):
-        self.out, self.rc, self.err = out, rc, err
-
-    def __call__(self, cmd, **kw):
-        from types import SimpleNamespace
-
-        assert cmd[:2] == ["docker", "inspect"] and cmd[-1] == "herdr-jobs"
-        return SimpleNamespace(returncode=self.rc, stdout=self.out, stderr=self.err)
+ALL_JOBS = frozenset({"gateway-monitor", "hindsight-backup", "controlplane-backup"})
 
 
-def with_jobs(home, jobs):
-    dump(home, "controlplane-20261101T000000.000000Z.dump", 3 * HOUR)
-    dump(home, "controlplane-objects-20261101T000000.000000Z.tar", 3 * HOUR)
-    return cb.check_control_plane_backup(home, now=lambda: NOW, run=jobs, which=lambda n: "/usr/bin/" + n)
+def test_a_running_container_with_the_job_is_an_ok_scheduler():
+    row = scheduler_verdict(JobsContainer("running", ALL_JOBS), True, False)
+    assert row["name"] == "control_plane_backup_scheduler" and row["status"] == "ok" and "herdr-jobs" in row["detail"]
 
 
-def test_a_running_jobs_container_that_schedules_the_backup_adds_an_ok_scheduler_check(host):
-    backup, scheduler = with_jobs(host, Jobs("running false healthy gateway-monitor,hindsight-backup,controlplane-backup\n"))
-    assert backup["status"] == "ok"
-    assert scheduler["name"] == "control_plane_backup_scheduler" and scheduler["status"] == "ok"
-    assert "herdr-jobs" in scheduler["detail"]
+def test_a_container_that_is_down_or_lacks_the_job_warns_unless_the_timer_is_active():
+    for jobs in (JobsContainer("down", ALL_JOBS, "exited"), JobsContainer("running", frozenset({"gateway-monitor"}))):
+        row = scheduler_verdict(jobs, True, False)
+        assert row["status"] == "warn" and "herdr-jobs" in row["detail"]
+        assert scheduler_verdict(jobs, True, True)["status"] == "ok"      # the documented rollback re-enabled the timer
 
 
-def test_a_jobs_container_that_is_down_or_lacks_the_job_warns(host):
-    for out in ("exited false none controlplane-backup\n", "running false healthy gateway-monitor\n"):
-        _backup, scheduler = with_jobs(host, Jobs(out))
-        assert scheduler["status"] == "warn" and "herdr-jobs" in scheduler["detail"]
+def test_an_unreachable_docker_on_a_control_plane_host_is_unknown_never_ok():
+    unreachable = JobsContainer("unknown", detail="docker daemon not reachable")
+    assert scheduler_verdict(unreachable, True, False)["status"] == "unknown"
+    assert scheduler_verdict(unreachable, False, False) is None          # not a control-plane host: nothing to say
 
 
-def test_no_jobs_container_leaves_the_result_unchanged(host):
-    for jobs in (Jobs(rc=1, err="Error: No such object: herdr-jobs"), Jobs(rc=1, err="permission denied")):
-        (only,) = with_jobs(host, jobs)
-        assert only["name"] == "control_plane_backup" and only["status"] == "ok"
+def test_no_container_and_no_docker_say_nothing():
+    assert scheduler_verdict(JobsContainer("absent"), True, False) is None
+    assert scheduler_verdict(JobsContainer("nodocker"), True, False) is None

@@ -7,10 +7,12 @@ does (they skip when no daemon is reachable, and FAIL under CI or HERDR_REQUIRE_
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
 import subprocess
+import time
 import uuid
 from pathlib import Path
 
@@ -128,9 +130,28 @@ def test_the_crontab_schedules_the_three_jobs() -> None:
     assert len(jobs) == 3
 
 
-def test_the_backups_are_bounded_in_time() -> None:
+def _timeout_seconds(cmd: str) -> int:
+    m = re.match(r"timeout -k (\d+) (\d+) ", cmd)
+    assert m, f"{cmd}: expected `timeout -k <kill-after> <seconds>`"
+    return int(m.group(1)) + int(m.group(2))
+
+
+def test_the_jobs_are_bounded_in_time_and_terminated_before_they_are_killed() -> None:
     for _sched, cmd in _jobs():
-        assert cmd.startswith("timeout "), cmd
+        _timeout_seconds(cmd)  # -k: TERM first (memory-backup.sh cleans up on it), KILL only after the grace
+
+
+def test_a_deploy_stop_waits_longer_than_the_longest_job_can_run() -> None:
+    """A deploy recreates the container; the default 10 s grace would kill a running pg_dump / docker cp mid-write."""
+    grace = _service()["stop_grace_period"]
+    assert re.fullmatch(r"\d+s", grace), grace
+    assert int(grace[:-1]) > max(_timeout_seconds(cmd) for _s, cmd in _jobs())
+
+
+def test_the_hindsight_backup_is_a_no_op_on_a_host_without_the_memory_database() -> None:
+    hind = next(c for _s, c in _jobs() if "memory-backup.sh backup" in c and "--target" not in c)
+    assert "--if-present" in hind
+    assert "--if-present" not in next(c for _s, c in _jobs() if "--target control-plane" in c)
 
 
 def test_every_scripted_path_is_copied_into_the_image_and_made_executable() -> None:
@@ -241,6 +262,33 @@ def test_the_container_user_reaches_the_host_docker_through_the_mounted_socket(j
     )  # fmt: skip
     client, server = run.stdout.split()
     assert client and server
+
+
+def test_stopping_the_container_lets_a_running_job_finish_and_exits_cleanly(jobs_image: str, tmp_path: Path) -> None:
+    """supercronic is PID 1: on SIGTERM it must wait for the job in flight (a deploy stops the container mid-backup)."""
+    out = tmp_path / "out"
+    out.mkdir()
+    out.chmod(0o777)
+    cron = tmp_path / "crontab"
+    cron.write_text("* * * * * * * sh -c 'echo started >> /out/log; sleep 6; echo finished >> /out/log'\n", encoding="utf-8")
+    name = f"herdr-jobs-grace-{uuid.uuid4().hex[:8]}"
+    _docker(
+        "run", "-d", "--name", name, "--read-only", "--network", "none", "--user", f"{os.getuid()}:{os.getgid()}",
+        "--tmpfs", "/tmp", "-v", f"{out}:/out", "-v", f"{cron}:/etc/test-crontab:ro",
+        "--entrypoint", "/usr/local/bin/supercronic", jobs_image, "/etc/test-crontab",
+    )  # fmt: skip
+    try:
+        for _ in range(60):
+            if (out / "log").exists():
+                break
+            time.sleep(0.25)
+        assert (out / "log").exists(), "the test job never started"
+        _docker("stop", "-t", "30", name)
+        assert "finished" in (out / "log").read_text(encoding="utf-8").split(), "stop killed the job in flight"
+        state = json.loads(_docker("inspect", "-f", "{{json .State}}", name).stdout)
+        assert state["ExitCode"] == 0, state
+    finally:
+        _docker("rm", "-f", name, check=False)
 
 
 def test_the_scheduler_answers_its_healthcheck_url(jobs_image: str) -> None:

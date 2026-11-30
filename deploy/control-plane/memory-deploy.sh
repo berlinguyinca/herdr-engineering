@@ -152,9 +152,14 @@ fd = os.open(path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
 with os.fdopen(fd, "w") as fh: json.dump(data, fh)
 os.replace(path + ".tmp", path)
 PY
-    # backups are a requirement of a real deploy: the timer is installed (idempotent); a failure is loud, not fatal
-    "$WORK/deploy/control-plane/memory-backup.sh" install >/dev/null \
-      || echo "WARNING: could not install the memory backup timer; run deploy/control-plane/memory-backup.sh install" >&2
+    # backups are a requirement of a real deploy. With the herdr-jobs container (JOBS=1, set by deploy.sh) supercronic runs the
+    # Hindsight backup and a systemd timer would run it twice; otherwise the timer is installed (idempotent), loud but not fatal
+    if [ "${JOBS:-0}" = 1 ]; then
+      echo "memory backup: scheduled by the herdr-jobs container (daily 03:17); no systemd timer installed"
+    else
+      "$WORK/deploy/control-plane/memory-backup.sh" install >/dev/null \
+        || echo "WARNING: could not install the memory backup timer; run deploy/control-plane/memory-backup.sh install" >&2
+    fi
     echo "ok: memory running (hindsight-db, hindsight-api on 127.0.0.1:$MEM_PORT; image $MEM_TAG)"
     return 0
   fi

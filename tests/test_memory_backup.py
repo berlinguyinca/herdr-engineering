@@ -3,8 +3,10 @@ must follow the repo's unit conventions. Nothing real is contacted. `--target co
 control-plane database and its object store with the same script."""
 import json
 import os
+import signal
 import stat
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -28,7 +30,9 @@ def b(tmp_path):
     docker.write_text(f'''#!/bin/bash
 echo "docker $*" >> {log}
 case "$*" in
-  *pg_dump*) [ -z "${{FAIL_DUMP:-}}" ] || exit 1; [ -z "${{EMPTY_DUMP:-}}" ] && printf 'PGDMP-synthetic' || true ;;
+  "inspect "*) [ -z "${{INSPECT_MISSING:-}}" ] || {{ echo "Error: No such object: $2" >&2; exit 1; }}
+              [ -z "${{INSPECT_DENIED:-}}" ] || {{ echo "permission denied while trying to connect to the docker daemon" >&2; exit 1; }} ;;
+  *pg_dump*) [ -z "${{SLOW_DUMP:-}}" ] || exec sleep 60; [ -z "${{FAIL_DUMP:-}}" ] || exit 1; [ -z "${{EMPTY_DUMP:-}}" ] && printf 'PGDMP-synthetic' || true ;;
   *"pg_restore --list"*) cat >/dev/null; [ -z "${{FAIL_LIST:-}}" ] || exit 1 ;;
   *"pg_restore -U"*) cat >/dev/null; [ -z "${{FAIL_RESTORE:-}}" ] || exit 1 ;;
   *"select count"*) echo "${{TABLES:-7}}" ;;
@@ -315,3 +319,53 @@ def test_the_control_plane_units_follow_the_repo_conventions():
     assert not [ln for ln in svc.splitlines() if ln.startswith(("Environment", "EnvironmentFile"))]
     assert "OnCalendar=daily" in tmr and "Persistent=true" in tmr and "WantedBy=timers.target" in tmr
     assert "Unit=herdr-controlplane-backup.service" in tmr
+
+
+# ---- interruption and leftovers: a deploy recreates the jobs container, a `timeout` can fire --------------------------------
+
+def _partials(dest):
+    return sorted(p.name for p in dest.glob(".partial-*"))
+
+
+def test_a_partial_older_than_a_day_is_pruned_at_the_start_of_a_backup_and_a_recent_one_is_not(b):
+    b.dest.mkdir(mode=0o700)
+    old, fresh = b.dest / ".partial-OLD111", b.dest / ".partial-NEW222"
+    old.write_text("x")
+    fresh.write_text("y")
+    two_days = time.time() - 2 * 86400
+    os.utime(old, (two_days, two_days))
+    r = b.run("backup", "--dest", str(b.dest))
+    assert r.returncode == 0, r.stderr
+    assert _partials(b.dest) == [".partial-NEW222"]          # a recent partial may belong to a run in progress
+
+
+@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGINT])
+def test_a_signalled_backup_removes_its_own_partial_file_and_exits_promptly(b, sig):
+    proc = subprocess.Popen(["bash", str(SCRIPT), "backup", "--dest", str(b.dest)], env=dict(b.env, SLOW_DUMP="1"),
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        deadline = time.time() + 20
+        while time.time() < deadline and not (b.dest.is_dir() and _partials(b.dest)):
+            time.sleep(0.05)
+        assert _partials(b.dest), "the dump never started"
+        proc.send_signal(sig)
+        proc.wait(timeout=10)                                 # not after the 60 s the stub dump would take
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+    assert proc.returncode == 128 + sig
+    assert _partials(b.dest) == []
+
+
+def test_if_present_is_a_clean_no_op_when_the_database_container_does_not_exist(b):
+    r = b.run("backup", "--if-present", "--dest", str(b.dest), INSPECT_MISSING="1")
+    assert r.returncode == 0, r.stderr
+    assert "herdr-hindsight-db" in r.stdout and "skipped" in r.stdout
+    assert not any(b.dest.glob("memory-*")) and "pg_dump" not in b.log.read_text()
+
+
+def test_if_present_still_backs_up_when_the_container_exists_and_still_fails_loudly_when_docker_is_unreachable(b):
+    assert b.run("backup", "--if-present", "--dest", str(b.dest)).returncode == 0
+    assert any(b.dest.glob("memory-*.dump"))
+    r = b.run("backup", "--if-present", "--dest", str(b.dest / "x"), INSPECT_DENIED="1", FAIL_DUMP="1")
+    assert r.returncode != 0 and "error" in r.stdout          # not "absent": the real failure is not hidden

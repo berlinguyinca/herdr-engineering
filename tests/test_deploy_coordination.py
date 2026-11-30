@@ -602,7 +602,7 @@ def test_a_real_deploy_leaves_the_control_plane_backup_to_the_jobs_container_and
     log = env["log"].read_text()
     assert "pg_dump" not in log                    # nothing to dump before the first database exists
     # herdr-jobs (supercronic) schedules the backup: no systemd timer may be installed beside it
-    assert "herdr-controlplane-backup" not in log
+    assert not any("enable" in ln and "herdr-controlplane-backup" in ln for ln in log.splitlines())
     assert not (env["home"] / ".config/systemd/user/herdr-controlplane-backup.timer").exists()
     assert "scheduled by the herdr-jobs container" in result.stdout
 

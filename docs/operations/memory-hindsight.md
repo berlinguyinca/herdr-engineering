@@ -176,7 +176,7 @@ availability or authentication; runtime unavailable/degraded states remain truth
 
 ## Backups
 
-The daily backup runs in the `herdr-jobs` container (supercronic, 03:17; see `deploy/control-plane/README.md`); on a host without it, `herdr-hindsight-backup.timer` (installed and enabled by `deploy.sh --with-memory`, daily, `Persistent=true`) runs
+The daily backup runs in the `herdr-jobs` container (supercronic, 03:17; see `deploy/control-plane/README.md`); on a host without it, `herdr-hindsight-backup.timer` (installed and enabled by `deploy.sh --with-memory` only when the container overlay is absent; with the container, the deploy disables that timer; daily, `Persistent=true`) runs
 `~/.local/share/herdr-engineering/memory-backup.sh backup`: `pg_dump -Fc` of the **whole** database (every tenant
 schema) inside `herdr-hindsight-db` into an owner-only partial file, `pg_restore --list` verifies it, then it is renamed
 to `~/.local/share/herdr-memory/backups/memory-<UTC>.dump` and its sha256 is reported (same algorithm and directory as

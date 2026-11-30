@@ -2,15 +2,17 @@
 
 On the headnode every periodic herdr job runs in one long-lived container under supercronic instead of as systemd user
 timers. ``herdr-eng doctor`` therefore accepts "the container is running and its ``herdr.jobs`` label names this job" as the
-scheduler being present. Only ``docker inspect`` of that one container is used; nothing is executed in it and no value of its
-environment is read.
+scheduler being present. Only ``docker inspect`` of that one container is used, with a format that prints just its state and
+labels (never its environment); nothing is executed in it.
 
-``state`` is one of: ``running`` (running, not restarting, not unhealthy), ``down`` (exists but is not running, is restarting
-or reports unhealthy), ``absent`` (docker answered: no such container), ``unknown`` (could not find out: no docker CLI, daemon
-not reachable, unexpected output). ``unknown`` is never treated as "scheduled".
+``classify_inspect`` is pure: it turns that JSON into a ``JobsContainer``. ``inspect_jobs_container`` runs docker and maps
+its failures. ``state`` is one of: ``running`` (running, not restarting, not unhealthy), ``down`` (exists but is not running, is
+restarting or reports unhealthy), ``absent`` (docker answered: no such container), ``nodocker`` (no docker CLI on this host),
+``unknown`` (could not find out: daemon not reachable, unexpected output). Only ``running`` ever counts as scheduled.
 """
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
 from collections.abc import Callable
@@ -22,7 +24,8 @@ GATEWAY_MONITOR = "gateway-monitor"
 HINDSIGHT_BACKUP = "hindsight-backup"
 CONTROLPLANE_BACKUP = "controlplane-backup"
 
-_FMT = '{{.State.Status}} {{.State.Restarting}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} {{index .Config.Labels "' + LABEL + '"}}'
+# state and labels only: the container's environment never leaves docker
+INSPECT_FORMAT = '{"State":{{json .State}},"Labels":{{json .Config.Labels}}}'
 
 
 @dataclass(frozen=True)
@@ -36,25 +39,33 @@ class JobsContainer:
         return self.state == "running" and job in self.jobs
 
 
-def inspect_jobs_container(run: Callable | None = None, which: Callable | None = None) -> JobsContainer:
+def classify_inspect(raw: str) -> JobsContainer:
+    """``docker inspect -f INSPECT_FORMAT herdr-jobs`` output -> what the container is."""
+    try:
+        doc = json.loads(raw)
+        state, labels = doc["State"], doc.get("Labels") or {}
+        status, restarting = str(state["Status"]), bool(state.get("Restarting"))
+        health = str((state.get("Health") or {}).get("Status", "none"))
+        jobs = frozenset(j for j in str(labels.get(LABEL, "")).split(",") if j)
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return JobsContainer("unknown", detail="unexpected docker output")
+    if status != "running" or restarting or health == "unhealthy":
+        why = "restarting" if restarting else ("unhealthy" if status == "running" else status)
+        return JobsContainer("down", jobs, why)
+    return JobsContainer("running", jobs)
+
+
+def inspect_jobs_container(run: Callable | None = None, which: Callable | None = None, container: str = CONTAINER) -> JobsContainer:
     run = run or subprocess.run
     which = which or shutil.which
     if not which("docker"):
-        return JobsContainer("unknown", detail="docker not available")
+        return JobsContainer("nodocker", detail="docker not available")
     try:
-        proc = run(["docker", "inspect", "-f", _FMT, CONTAINER], capture_output=True, text=True, timeout=10)
+        proc = run(["docker", "inspect", "-f", INSPECT_FORMAT, container], capture_output=True, text=True, timeout=10)
     except (OSError, subprocess.SubprocessError):
         return JobsContainer("unknown", detail="docker did not answer")
     if proc.returncode != 0:
         if "no such" in (proc.stderr or "").lower():
             return JobsContainer("absent")
         return JobsContainer("unknown", detail="docker daemon not reachable (permissions or not running)")
-    parts = (proc.stdout or "").split()
-    if len(parts) < 3:
-        return JobsContainer("unknown", detail="unexpected docker output")
-    status, restarting, health = parts[0], parts[1] == "true", parts[2]
-    jobs = frozenset(parts[3].split(",")) if len(parts) > 3 else frozenset()
-    if status != "running" or restarting or health == "unhealthy":
-        why = "restarting" if restarting else ("unhealthy" if status == "running" else status)
-        return JobsContainer("down", jobs, why)
-    return JobsContainer("running", jobs)
+    return classify_inspect(proc.stdout or "")
