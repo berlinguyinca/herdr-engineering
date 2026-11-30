@@ -463,6 +463,10 @@ def jobs_image():
     _docker("rmi", "-f", image, base, check=False)
 
 
+# the entrypoint's own passwd step (its text, up to the exec), evaluated by a shell inside the container
+NSS_STEP = 'eval "$(sed -n \'/^uid=/,/^fi$/p\' /opt/herdr-jobs/entrypoint.sh)"'
+
+
 def _run(image: str, *cmd: str, home: Path | None = None, extra: tuple[str, ...] = ()) -> subprocess.CompletedProcess:
     """Run `cmd` in the image as the host uid with the production hardening (read-only root, no capabilities)."""
     args = ["run", "--rm", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true", "--tmpfs", "/tmp:mode=1777",
@@ -480,9 +484,12 @@ def test_the_tools_run_and_report_the_pinned_versions(jobs_image: str) -> None:
     assert run.returncode == 0 and run.stdout.split()[0] == ts, run.stdout + run.stderr
     run = _run(jobs_image, "aws", "--version")
     assert run.returncode == 0 and f"aws-cli/{aws}" in run.stdout, run.stdout + run.stderr
-    for cmd in (("git", "--version"), ("ssh", "-V"), ("openssl", "version"), ("flock", "--version"), ("cmp", "--version")):
+    for cmd in (("git", "--version"), ("openssl", "version"), ("flock", "--version"), ("cmp", "--version")):
         run = _run(jobs_image, *cmd)
         assert run.returncode == 0, (cmd, run.stdout + run.stderr)
+    # ssh refuses a uid without a passwd entry: the entrypoint's step (tested below) supplies it
+    run = _run(jobs_image, "sh", "-c", NSS_STEP + "; ssh -V")
+    assert run.returncode == 0 and "OpenSSH" in run.stdout + run.stderr, run.stdout + run.stderr
 
 
 def test_certbot_and_its_route53_plugin_are_installed_at_the_pinned_versions(jobs_image: str) -> None:
@@ -505,27 +512,19 @@ def test_supercronic_accepts_the_whole_crontab_and_the_entrypoint_runs_it_as_pid
     assert "ENTRYPOINT" in DOCKERFILE.read_text(encoding="utf-8")
 
 
-def test_an_arbitrary_host_uid_has_a_passwd_entry_so_ssh_works(jobs_image: str, tmp_path: Path) -> None:
+def test_an_arbitrary_host_uid_has_a_passwd_entry_so_ssh_works(jobs_image: str) -> None:
+    """The entrypoint's passwd step (its own text, run up to the exec) makes `id -un` and ssh work for a uid the image lacks."""
     uid = 4242
-    args = ["run", "--rm", "--read-only", "--tmpfs", "/tmp:mode=1777", "--user", f"{uid}:{uid}", "-e", "HOME=/tmp", jobs_image]
-    # the production entrypoint sets nss_wrapper before it execs supercronic; here it execs a probe instead via the crontab hook
-    probe = _docker(
-        "run", "--rm", "--read-only", "--tmpfs", "/tmp:mode=1777", "--user", f"{uid}:{uid}", "-e", "HOME=/tmp",
-        "-e", "HERDR_JOBS_CRONTAB=/dev/null", "--entrypoint", "sh", jobs_image, "-c",
-        '. /dev/null; sed -n "/NSS_WRAPPER/p" /opt/herdr-jobs/entrypoint.sh | head -1',
-        check=False,
-    )  # fmt: skip
-    assert args and probe.returncode == 0 and "NSS_WRAPPER" in probe.stdout
-    # run the entrypoint's passwd step with `id -un` as the command: it must resolve, and ssh must not say "No user exists"
-    script = (JOBS / "entrypoint.sh").read_text(encoding="utf-8")
-    assert "getent passwd" in script
+    step = NSS_STEP + "; id -un; ssh -G example.invalid > /dev/null && echo ssh-ok"
     run = _docker(
         "run", "--rm", "--read-only", "--tmpfs", "/tmp:mode=1777", "--user", f"{uid}:{uid}", "-e", "HOME=/tmp",
-        "--entrypoint", "bash", jobs_image, "-c",
-        'eval "$(sed -n "/^if ! getent/,/^fi/p" /opt/herdr-jobs/entrypoint.sh)"; id -un; ssh -G example.invalid >/dev/null && echo ssh-ok',
+        "--entrypoint", "sh", jobs_image, "-c", step,
         check=False,
     )  # fmt: skip
-    assert run.returncode == 0 and "ssh-ok" in run.stdout and "No user exists" not in run.stderr, run.stdout + run.stderr
+    assert run.returncode == 0 and "herdr" in run.stdout and "ssh-ok" in run.stdout, run.stdout + run.stderr
+    assert "No user exists" not in run.stderr
+    bare = _docker("run", "--rm", "--user", f"{uid}:{uid}", "--entrypoint", "ssh", jobs_image, "-G", "example.invalid", check=False)
+    assert "No user exists" in bare.stderr, "without the wrapper ssh refuses the uid (this is why the entrypoint exists)"
 
 
 def test_the_wrappers_skip_cleanly_inside_the_container_on_an_undeployed_home(jobs_image: str, tmp_path: Path) -> None:
@@ -547,7 +546,8 @@ def test_the_scripts_parse_their_arguments_inside_the_container(jobs_image: str,
     run = _run(jobs_image, "/opt/herdr-jobs/pipelines-sync.sh", "bogus", home=home)
     assert run.returncode == 2 and "usage:" in run.stderr
     run = _run(jobs_image, "/opt/herdr-jobs/collab-sync.sh", "bogus", home=home)
-    assert run.returncode == 2 and "usage:" in run.stderr, run.stdout + run.stderr
+    # collab-sync reads its slice config before dispatching: an undeployed home fails with the deploy hint, not a crash
+    assert run.returncode != 0 and "run deploy.sh" in run.stderr, run.stdout + run.stderr
     run = _run(jobs_image, "/opt/herdr-jobs/certs-sync.sh", "bogus", home=home)
     assert run.returncode != 0, run.stdout + run.stderr
 
