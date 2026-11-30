@@ -24,6 +24,7 @@ _LISTS = (["agent", "list"], ["pane", "list"])  # the only calls the shared cach
 _READS = {"list", "get", "layout", "neighbor", "read", "wait"}  # a call with another verb may change what the lists say
 _SLOW_S = 2.0  # a fetch slower than this holds its entry for as long as it took (at most `_MAX_HOLD_S`)
 _MAX_HOLD_S = 15.0
+_BUDGET_SLACK_S = 0.5  # what the cache steps before a fetch may take off a full budget, which still counts as full
 _SERVER_ENV = ("HOME", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME")  # with HERDR_*SOCKET*/SESSION*/CONFIG*: what picks the server
 
 
@@ -155,9 +156,9 @@ class SideHerdr(HerdrCli):
     def _shared_list(self, args: list[str], timeout_s: float) -> subprocess.CompletedProcess[str] | None:
         """`agent list` / `pane list` through the machine-wide cache: one process refreshes a stale entry under a
         per-key flock and the others wait and read it. A failed fetch is held for the same window (callers see None, never
-        a success), so a dead or slow Herdr is asked once per window and not once per side pane. A timeout on a budget
-        shorter than `_QUICK_S` (this caller's deadline, its wait for the lock or its own short timeout) says nothing about
-        Herdr and is not held. Any file that cannot be read or written means a direct fetch."""
+        a success), so a dead or slow Herdr is asked once per window and not once per side pane. A timeout on a budget more
+        than `_BUDGET_SLACK_S` short of `_QUICK_S` (this caller's deadline, its wait for the lock or its own short timeout)
+        says nothing about Herdr and is not held. Any file that cannot be read or written means a direct fetch."""
         started = time.monotonic()
         root, key = self._cache_dir(), self._cache_key(args)
         entry = root / f"{key}.json"
@@ -188,7 +189,7 @@ class SideHerdr(HerdrCli):
             done = super()._run(args, budget)
             took = time.monotonic() - fetched
             ok = done is not None and done.returncode == 0
-            if not ok and budget < _QUICK_S and took >= budget - 0.05:
+            if not ok and budget < _QUICK_S - _BUDGET_SLACK_S and took >= budget - 0.05:
                 return done  # timed out on this caller's own short budget
             hold = min(took, _MAX_HOLD_S) if took > _SLOW_S else LIST_CACHE_TTL_S
             body = {"at": time.time(), "hold": max(hold, LIST_CACHE_TTL_S),

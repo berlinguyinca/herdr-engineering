@@ -216,3 +216,13 @@ def test_a_timeout_on_a_short_call_timeout_is_not_shared(tmp_path: Path) -> None
     assert s._run(["agent", "list"], 0.2) is None  # this caller's own budget ran out
     assert not cache_files(tmp_path)
     assert s.agents()  # another caller with the usual budget still gets an answer
+
+
+def test_a_timeout_on_the_full_budget_is_shared(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(herdr_mod, "_QUICK_S", 1.0)  # the full budget, shrunk so a hung Herdr times out quickly
+    binary, log = fake_herdr(tmp_path, sleep_s=3.0)
+    assert side(tmp_path, binary).panes() is None  # Herdr hangs past the whole budget
+    (entry,) = cache_files(tmp_path)
+    assert json.loads(entry.read_text())["ok"] is False
+    assert side(tmp_path, binary).panes() is None  # the next side pane reads the held failure
+    assert len(calls(log)) == 1
