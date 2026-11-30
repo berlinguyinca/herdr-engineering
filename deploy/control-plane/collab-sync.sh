@@ -160,9 +160,8 @@ certs() {
 # Renews ONLY this lineage. The old bender-failover renew timer was stopped when that TLS front was
 # retired, and its deploy hook execs into that stopped container, so nothing renewed this cert.
 # No deploy hook is needed: the minute timer above copies a renewed cert to the edge and reloads it.
-install_renew_timer() {
-  local u="$HOME/.config/systemd/user"
-  [ -x "$CERTBOT" ] || { echo "certbot not found at $CERTBOT (pass --certbot or --acme-dir)" >&2; return 1; }
+write_renew_service() {
+  local u="$1"
   cat > "$u/herdr-collab-cert-renew.service" <<UNIT
 [Unit]
 Description=Renew the collab edge TLS certificate
@@ -173,6 +172,12 @@ UMask=0077
 TimeoutStartSec=15min
 ExecStart="$CERTBOT" renew --non-interactive --cert-name "$CERT_NAME" --config-dir "$ACME/config" --work-dir "$ACME/work" --logs-dir "$ACME/logs"
 UNIT
+}
+
+install_renew_timer() {
+  local u="$HOME/.config/systemd/user"
+  [ -x "$CERTBOT" ] || { echo "certbot not found at $CERTBOT (pass --certbot or --acme-dir)" >&2; return 1; }
+  write_renew_service "$u"
   cat > "$u/herdr-collab-cert-renew.timer" <<UNIT
 [Unit]
 Description=Check collab edge certificate renewal twice daily
@@ -255,7 +260,11 @@ install_timer() {
   mkdir -p "$u"; install -m 0755 "$0" "$bin"   # stable copy: deploy.sh runs from a temporary worktree
   install -m 0755 "$(dirname "$0")/collab-provision.py" "$HOME/.local/share/herdr-engineering/collab-provision.py"
   # the service unit is written in both modes (no timer drives it in the container mode: a manual `systemctl --user start` fallback)
-  if [ "$JOBS_CONTAINER" = 1 ]; then write_sync_service "$u" "$bin"; install_for_jobs_container; return; fi
+  if [ "$JOBS_CONTAINER" = 1 ]; then
+    write_sync_service "$u" "$bin"
+    [ -x "$CERTBOT" ] && write_renew_service "$u"
+    install_for_jobs_container; return
+  fi
   write_sync_service "$u" "$bin"
   cat > "$u/herdr-collab-sync.timer" <<UNIT
 [Unit]

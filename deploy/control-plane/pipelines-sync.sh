@@ -177,16 +177,12 @@ PY
 }
 
 install_timer() {
-  if [ "$JOBS_CONTAINER" = 1 ]; then
-    echo "pipelines sync: scheduled by the herdr-jobs container (every 5 minutes); no systemd timer installed"
-    return 0
-  fi
   local u="$HOME/.config/systemd/user" bin="$SHARE/pipelines-sync.sh"
   local here; here="$(cd "$(dirname "$0")" && pwd)"
   local src="$here/../../herdr_engineering/control_plane/deployment_definitions.py"
   [ -r "$src" ] || { echo "validator source not found: $src" >&2; return 1; }
   mkdir -p "$u" "$SHARE" "$(dirname "$VALIDATOR")"
-  install -m 0755 "$0" "$bin"                  # stable copies: deploy.sh runs from a temporary worktree
+  install -m 0755 "$0" "$bin"                  # stable copies: deploy.sh runs from a temporary worktree (the container mounts these)
   install -m 0644 "$src" "$VALIDATOR"
   cat > "$u/herdr-pipelines-sync.service" <<UNIT
 [Unit]
@@ -197,6 +193,10 @@ Type=oneshot
 TimeoutStartSec=10min
 ExecStart="$bin" once --remote "$REMOTE" --clone "$CLONE" --dir "$DIR" --branch "$BRANCH" --validator "$VALIDATOR"
 UNIT
+  if [ "$JOBS_CONTAINER" = 1 ]; then   # the unit stays as a manual fallback; no timer drives it
+    echo "pipelines sync: scheduled by the herdr-jobs container (every 5 minutes); no systemd timer installed"
+    return 0
+  fi
   cat > "$u/herdr-pipelines-sync.timer" <<UNIT
 [Unit]
 Description=Refresh InferWeave deploy/pipelines definitions every 5 minutes

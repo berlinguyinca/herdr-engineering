@@ -1767,8 +1767,9 @@ def test_deploy_holds_the_collab_lock_across_compose_and_rollback_and_releases_i
     assert (env["home"] / ".local/share/herdr-engineering/collab-sync/jwks.json").is_file()
     unit = (env["home"] / ".config/systemd/user/herdr-collab-sync.service")
     assert path != "succeeded" or "--lock-held" not in unit.read_text()
-    # (deploy.sh retires only the three superseded herdr-jobs timers, and only after a healthy forward deploy; nothing else)
-    superseded = ("herdr-gateway-monitor.timer", "herdr-hindsight-backup.timer", "herdr-controlplane-backup.timer")
+    # (deploy.sh retires only the seven superseded herdr-jobs timers, and only after a healthy forward deploy; nothing else)
+    superseded = ("herdr-gateway-monitor.timer", "herdr-hindsight-backup.timer", "herdr-controlplane-backup.timer",
+                  "herdr-fabric-certs.timer", "herdr-collab-cert-renew.timer", "herdr-collab-sync.timer", "herdr-pipelines-sync.timer")
     assert not any((" stop " in ln or " disable " in ln) and not ln.endswith(superseded)
                    for ln in log if ln.startswith("systemctl"))
     assert _lock_is_free(env)
