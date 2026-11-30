@@ -3,7 +3,7 @@
 # = /etc/herdr/pipelines) equal to InferWeave's deploy/pipelines/*.yaml on origin/main.
 #
 #   pipelines-sync.sh once|install [--remote URL] [--clone DIR] [--dir DIR] [--branch NAME]
-#                                  [--validator FILE]
+#                                  [--validator FILE] [--work-dir DIR] [--jobs-container]
 #
 # once     fetch BRANCH into a dedicated bare, blob-less clone (--clone; never a working
 #          checkout), extract ONLY the regular *.yaml files directly under deploy/pipelines/
@@ -16,13 +16,17 @@
 #          worktree) and install the user units herdr-pipelines-sync.{service,timer}: first run
 #          ~20 s after the timer starts, then every 5 minutes. It does not fetch itself.
 #
+# --work-dir DIR (default: the parent of --dir) holds the run's lock, staging and commit marker. The herdr-jobs container
+# (deploy/control-plane/jobs) bind-mounts --dir and its own work directory separately, so nothing is renamed ACROSS them: files
+# enter --dir through a hidden temporary beside their final name. --jobs-container (install): that container runs `once` every 5
+# minutes, so install does nothing (no stable copies, no timer).
 # --dir is the bind source of the web container's read-only /etc/herdr/pipelines mount, so it
 # is never replaced as a whole (a bind mount pins the directory inode); its files are.
 # Authentication: ssh as the running user (the default remote is git@github.com:...; no token
 # is used or stored). The user's ~/.gitconfig may rewrite https GitHub URLs to ssh anyway.
 # Paths are flags (no environment): install writes every flag into the unit's ExecStart.
 set -euo pipefail
-USAGE="usage: $0 once|install [--remote URL] [--clone DIR] [--dir DIR] [--branch NAME] [--validator FILE]"
+USAGE="usage: $0 once|install [--remote URL] [--clone DIR] [--dir DIR] [--branch NAME] [--validator FILE] [--work-dir DIR] [--jobs-container]"
 ACTION="${1:-once}"; [ $# -gt 0 ] && shift
 SHARE="$HOME/.local/share/herdr-engineering"
 REMOTE="git@github.com:InferWeave/inferweave.git"
@@ -30,6 +34,8 @@ CLONE="$SHARE/inferweave-pipelines.git"
 DIR="$SHARE/pipelines"
 BRANCH="main"
 VALIDATOR="$SHARE/pipelines-validator/deployment_definitions.py"
+WORK=""
+JOBS_CONTAINER=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --remote) REMOTE="${2:?--remote needs a value}"; shift 2 ;;
@@ -37,10 +43,14 @@ while [ $# -gt 0 ]; do
     --dir) DIR="${2:?--dir needs a value}"; shift 2 ;;
     --branch) BRANCH="${2:?--branch needs a value}"; shift 2 ;;
     --validator) VALIDATOR="${2:?--validator needs a value}"; shift 2 ;;
+    --work-dir) WORK="${2:?--work-dir needs a value}"; shift 2 ;;
+    --jobs-container) JOBS_CONTAINER=1; shift ;;
     *) echo "$USAGE" >&2; exit 2 ;;
   esac
 done
 DIR="${DIR%/}"
+WORK="${WORK:-$(dirname "$DIR")}"; WORK="${WORK%/}"
+LOCK="$WORK/$(basename "$DIR").lock"; COMMIT_FILE="$WORK/$(basename "$DIR").commit"
 # The loader's own bounds (deployment_definitions.MAX_FILE_BYTES / MAX_FILES).
 MAX_BYTES=65536
 MAX_FILES=256
@@ -78,6 +88,7 @@ check_dest() {   # --dir: a real directory of ours holding only regular *.yaml f
     echo "$DIR must be owned by uid $(id -u)" >&2; return 1
   fi
   chmod 755 "$DIR"
+  rm -f "$DIR"/.*.new.tmp 2>/dev/null || true   # a run that died between its copy and rename
   local bad
   bad="$(find "$DIR" -mindepth 1 -maxdepth 1 \( ! -type f -o ! -name '*.yaml' \) -printf '%f ' 2>/dev/null || true)"
   if [ -n "$bad" ]; then
@@ -87,8 +98,8 @@ check_dest() {   # --dir: a real directory of ours holding only regular *.yaml f
 }
 
 once() {
-  mkdir -p "$(dirname "$DIR")"
-  exec 9>"$DIR.lock"; flock -n 9 || { echo "another pipelines-sync is running" >&2; return 0; }   # no overlapping runs
+  mkdir -p "$(dirname "$DIR")" "$WORK"
+  exec 9>"$LOCK"; flock -n 9 || { echo "another pipelines-sync is running" >&2; return 0; }   # no overlapping runs
   check_dest
   [ -r "$VALIDATOR" ] || { echo "validator not found: $VALIDATOR (run deploy.sh, or pass --validator)" >&2; return 1; }
   ensure_clone
@@ -97,9 +108,9 @@ once() {
     || { echo "fetch of $BRANCH from $REMOTE failed; keeping the previous definitions" >&2; return 1; }
   local commit; commit="$(g rev-parse --verify "refs/remotes/origin/$BRANCH^{commit}")"
 
-  # Staging is a sibling on the same filesystem (renames into DIR are atomic per file), never
-  # inside DIR, where the loader and deploy.sh's checks would see it.
-  STAGE="$(mktemp -d "$(dirname "$DIR")/.pipelines-staging.XXXXXX")"   # removed on exit
+  # Staging is in the work directory, never inside DIR, where the loader and deploy.sh's checks would see it. Each file
+  # enters DIR through a hidden temporary in DIR itself, so the final rename is atomic whatever filesystem staging is on.
+  STAGE="$(mktemp -d "$WORK/.pipelines-staging.XXXXXX")"   # removed on exit
   local stage="$STAGE" listing="$STAGE.ls"
   chmod 755 "$stage"
   local entry meta path mode type oid name size n=0
@@ -152,18 +163,24 @@ PY
   keep=" $(cd "$stage" && printf '%s ' *.yaml)"
   for f in "$stage"/*.yaml; do
     base="${f##*/}"
-    if ! cmp -s "$f" "$DIR/$base"; then mv -f "$f" "$DIR/$base"; changed=$((changed + 1)); fi
+    if ! cmp -s "$f" "$DIR/$base"; then
+      install -m 644 "$f" "$DIR/.$base.new.tmp" && mv -f "$DIR/.$base.new.tmp" "$DIR/$base"; changed=$((changed + 1))
+    fi
   done
   for f in "$DIR"/*.yaml; do
     [ -e "$f" ] || continue
     base="${f##*/}"
     case "$keep" in *" $base "*) ;; *) rm -f "$f"; removed=$((removed + 1)) ;; esac
   done
-  printf '%s\n' "$commit" > "$DIR.commit.tmp" && mv -f "$DIR.commit.tmp" "$DIR.commit"
+  printf '%s\n' "$commit" > "$COMMIT_FILE.tmp" && mv -f "$COMMIT_FILE.tmp" "$COMMIT_FILE"
   echo "pipelines: ${commit:0:12} $n definitions, $changed changed, $removed removed"
 }
 
 install_timer() {
+  if [ "$JOBS_CONTAINER" = 1 ]; then
+    echo "pipelines sync: scheduled by the herdr-jobs container (every 5 minutes); no systemd timer installed"
+    return 0
+  fi
   local u="$HOME/.config/systemd/user" bin="$SHARE/pipelines-sync.sh"
   local here; here="$(cd "$(dirname "$0")" && pwd)"
   local src="$here/../../herdr_engineering/control_plane/deployment_definitions.py"

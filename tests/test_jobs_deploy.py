@@ -117,7 +117,15 @@ def test_the_timer_text_is_printed_only_when_there_is_no_jobs_container() -> Non
 
 # ------------------------------------------------------------------------------------- retiring the superseded timers (finding 9)
 
-UNITS = ("herdr-gateway-monitor.timer", "herdr-hindsight-backup.timer", "herdr-controlplane-backup.timer")
+UNITS = (
+    "herdr-gateway-monitor.timer",
+    "herdr-hindsight-backup.timer",
+    "herdr-controlplane-backup.timer",
+    "herdr-fabric-certs.timer",
+    "herdr-collab-cert-renew.timer",
+    "herdr-collab-sync.timer",
+    "herdr-pipelines-sync.timer",
+)
 
 
 def _systemctl(env, present: tuple[str, ...], fail_disable: bool = False) -> None:
@@ -148,7 +156,7 @@ def test_the_superseded_timers_are_disabled_after_the_container_is_up_and_health
         assert f"disabled superseded timer: {u}" in r.stdout
 
 
-def test_only_the_three_timers_that_exist_are_touched(env) -> None:
+def test_only_the_superseded_timers_that_exist_are_touched(env) -> None:
     _systemctl(env, ("herdr-hindsight-backup.timer",))
     r = _ds.deploy(env)
     assert r.returncode == 0, r.stdout + r.stderr

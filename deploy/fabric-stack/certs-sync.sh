@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Host-side certificate upkeep for the fabric gateway's HTTPS on 443.
-#   install   create the private CA (dev.lan), obtain missing certificates, install the hourly user timer
+#   install   create the private CA (dev.lan), obtain missing certificates, install the hourly user timer (not when the
+#             herdr-jobs container schedules `fabric-certs`: it runs `renew` hourly from deploy/control-plane/jobs/crontab)
 #   renew     renew whatever is due (public Let's Encrypt cert via Route 53, this node's ts.net cert)
 # The gateway container only reads the files (it has no certbot / tailscale CLI) and reloads them when they change.
 # Needs: herdr-eng with the [acme] extra on PATH (or HERDR_ENG=...), AWS credentials able to change
@@ -36,7 +37,17 @@ renew() {
   if "$ENG" devfabric ca status | grep -q '"renewal_due": true'; then "$ENG" devfabric ca issue >/dev/null; fi
 }
 
+# Is the herdr-jobs container (deploy/control-plane/compose.jobs.yaml) running this job? Then a user timer would renew twice.
+jobs_container_schedules() {
+  command -v docker >/dev/null 2>&1 || return 1
+  docker inspect -f '{{index .Config.Labels "herdr.jobs"}}' herdr-jobs 2>/dev/null | tr ',' '\n' | grep -qx fabric-certs
+}
+
 install_timer() {
+  if jobs_container_schedules; then
+    echo "fabric certificate renewal: scheduled by the herdr-jobs container (hourly); no systemd timer installed"
+    return 0
+  fi
   local u="$HOME/.config/systemd/user"; mkdir -p "$u"
   cat > "$u/herdr-fabric-certs.service" <<UNIT
 [Unit]

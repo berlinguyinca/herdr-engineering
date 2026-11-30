@@ -739,6 +739,38 @@ if [ -f "$WORK/deploy/control-plane/compose.jobs.yaml" ] && [ -f "$WORK/deploy/c
   fi
   HERDR_JOBS_UID="$(id -u)"; HERDR_JOBS_GID="$(id -g)"
   export HERDR_JOBS_UID HERDR_JOBS_GID HERDR_JOBS_HOME="$HOME" HERDR_JOBS_DOCKER_GID="$JOBS_DOCKER_GID"
+  # Sources of the mounts that vary by host (compose.jobs.yaml). Each is the real path when this host has the feature and an
+  # empty placeholder under JOBS_PLACEHOLDERS otherwise (docker would create a missing source as a root-owned directory, and a
+  # directory where a file is expected breaks the mount). A caller may pre-set any HERDR_JOBS_* to point elsewhere.
+  JOBS_PLACEHOLDERS="$HOME/.local/share/herdr-engineering/jobs-placeholder"
+  JOBS_PH_DIRS=(); JOBS_PH_FILES=()
+  jobs_source() {   # jobs_source <var> <kind: d|f> <real path> <placeholder name>
+    local var="$1" kind="$2" real="$3" name="$4" cur="${!1:-}"
+    if [ -n "$cur" ]; then :
+    elif [ "$DRY" = 1 ]; then cur="$real"
+    elif [ "$kind" = d ] && [ -d "$real" ]; then cur="$real"
+    elif [ "$kind" = f ] && [ -f "$real" ]; then cur="$real"
+    else
+      cur="$JOBS_PLACEHOLDERS/$name"
+      if [ "$kind" = d ]; then JOBS_PH_DIRS+=("$cur"); else JOBS_PH_FILES+=("$cur"); fi
+    fi
+    export "$var=$cur"
+  }
+  # collab: the real directories when collab is deployed here (the deploy lock is the SAME file collab-sync takes)
+  if [ "$COLLAB" = 1 ]; then
+    export HERDR_JOBS_COLLAB_SYNC_DIR="$HERDR_COLLAB_SYNC_DIR" HERDR_JOBS_COLLAB_DATA_DIR="$HERDR_COLLAB_DATA_DIR" \
+      HERDR_JOBS_COLLAB_CERT_DIR="${CERT_DIR_VALUE:-$ENV_DIR/collab-edge-certs}"
+  else
+    export HERDR_JOBS_COLLAB_SYNC_DIR="$JOBS_PLACEHOLDERS/collab-sync" HERDR_JOBS_COLLAB_DATA_DIR="$JOBS_PLACEHOLDERS/collab" \
+      HERDR_JOBS_COLLAB_CERT_DIR="$JOBS_PLACEHOLDERS/collab-edge-certs"
+    JOBS_PH_DIRS+=("$JOBS_PLACEHOLDERS/collab-sync" "$JOBS_PLACEHOLDERS/collab" "$JOBS_PLACEHOLDERS/collab-edge-certs")
+    JOBS_PH_FILES+=("$JOBS_PLACEHOLDERS/collab-sync.lock")
+  fi
+  jobs_source HERDR_JOBS_AWS_CREDENTIALS f "$HOME/.aws/credentials" aws-credentials
+  jobs_source HERDR_JOBS_ACME_CREDENTIALS f "$HOME/.config/herdr-engineering/aws-acme-credentials" aws-acme-credentials
+  jobs_source HERDR_JOBS_SSH_KEY f "$HOME/.ssh/id_ed25519" ssh-key
+  jobs_source HERDR_JOBS_SSH_KNOWN_HOSTS f "$HOME/.ssh/known_hosts" ssh-known-hosts
+  jobs_source HERDR_JOBS_TAILSCALE_DIR d /var/run/tailscale tailscale
 fi
 export HERDR_CP_WEB_EGRESS_CIDR="$MEMORY_PRIVATE_EGRESS_CIDR"
 export HERDR_CP_WEB_EGRESS_GENERATION="$WEB_EGRESS_GENERATION"
@@ -808,7 +840,7 @@ if [ "$DRY" = 1 ]; then
     echo "[dry-run] artifact host enabled: rendered its configuration to a temp dir (would install it in a 0700 $AH_DIR), the edge conf gains its server block and /mcp/artifacts, would build herdr-artifact-host:$TAG, create the database roles, back the database up, run migrate, and bring up project $AH_PROJECT (db, public, internal, relay) healthy BEFORE the control plane's compose up"
   fi
   if [ "$JOBS" = 1 ]; then
-    echo "[dry-run] herdr-jobs: would build herdr-jobs:$TAG on herdr-engineering:$TAG (gateway monitor + both backups under supercronic, running as uid $HERDR_JOBS_UID with docker gid $HERDR_JOBS_DOCKER_GID), create its bind-mounted directories, and install NO systemd backup timer; once it is healthy would disable the superseded user timers herdr-gateway-monitor.timer, herdr-hindsight-backup.timer and herdr-controlplane-backup.timer if present"
+    echo "[dry-run] herdr-jobs: would build herdr-jobs:$TAG on herdr-engineering:$TAG (gateway monitor, both backups, fabric and collab certificates, collab sync and pipelines sync under supercronic, running as uid $HERDR_JOBS_UID with docker gid $HERDR_JOBS_DOCKER_GID), create its bind-mounted directories, and install NO systemd backup timer; once it is healthy would disable the superseded user timers herdr-gateway-monitor.timer, herdr-hindsight-backup.timer, herdr-controlplane-backup.timer, herdr-fabric-certs.timer, herdr-collab-cert-renew.timer, herdr-collab-sync.timer and herdr-pipelines-sync.timer if present; herdr-collab-spawn stays native"
   fi
   echo "[dry-run] would prewarm the target image checkpoint on an existing deployment when its CLI supports it, before host or service changes (waiting up to ${CHECKPOINT_LOCK_WAIT}s for the worker's materializer lock; stopped after ${CHECKPOINT_TIMEOUT}s or at ${CHECKPOINT_MEMORY} of memory$([ "$PAUSE_WORKER" = 1 ] && echo '; --pause-worker: herdr-cp-worker is stopped for the prewarm and started again after'))"
   echo "[dry-run] would build herdr-engineering:$TAG and recreate ${APP_SERVICES[*]} ${EDGE_SERVICE[*]}${SHARE_SERVICE[*]:+ ${SHARE_SERVICE[*]}}"
@@ -1144,6 +1176,7 @@ if [ "$COLLAB" = 1 ]; then
   backup_file "$COLLAB_CONFIG"
   backup_file "$HERDR_COLLAB_EDGE_CONF"
   backup_file "$SYNC_STABLE"
+  backup_file "$HOME/.config/herdr-engineering/collab-jobs/jobs.env"
   for u in "${SYNC_UNITS[@]}"; do backup_file "$UNIT_DIR/$u"; done
 fi
 if [ "$SHARE" = 1 ]; then backup_file "$SHARE_CONFIG"; fi
@@ -1394,12 +1427,22 @@ forward() {
         "$HOME/.local/share/herdr-memory/backups" \
       && chmod 700 "$HOME/.local/share/herdr-engineering/backups/control-plane" "$HOME/.local/share/herdr-memory/backups" \
       || return 1
+    # the certificate, collab and pipelines jobs' directories (private: they hold keys and certificates)
+    local cfg="$HOME/.config/herdr-engineering" shr="$HOME/.local/share/herdr-engineering" d
+    for d in "$cfg/acme" "$cfg/ca" "$cfg/tailnet-cert" "$cfg/collab" "$cfg/collab-jobs" "$shr/collab-acme"; do
+      [ -d "$d" ] || mkdir -p -m 700 "$d" || return 1
+    done
+    for d in "$shr/pipelines-work" "$shr/inferweave-pipelines.git"; do mkdir -p "$d" || return 1; done
+    for d in "${JOBS_PH_DIRS[@]}"; do mkdir -p "$d" || return 1; done
+    for d in "${JOBS_PH_FILES[@]}"; do mkdir -p "$(dirname "$d")" && : >> "$d" || return 1; done
   fi
   if [ "$SHARE" = 1 ]; then install_private "$NEW_SHARE" "$SHARE_CONFIG" || return 1; fi
   if [ "$ARTIFACT_HOST" = 1 ]; then install_artifact_host_files || return 1; fi
   # the deploy/pipelines refresh timer; its first run is the timer's (a fetch never fails a deploy)
   if [ -f "$PIPELINES_SYNC" ]; then
-    "$PIPELINES_SYNC" install --dir "$PIPELINES_DIR" || return 1
+    local pj=()   # the jobs container runs the sync: install writes no unit (an older candidate's script lacks the flag)
+    if [ "$JOBS" = 1 ] && grep -q -- '--jobs-container' "$PIPELINES_SYNC"; then pj=(--jobs-container); fi
+    "$PIPELINES_SYNC" install --dir "$PIPELINES_DIR" "${pj[@]}" || return 1
   fi
   if [ "$COLLAB" = 1 ]; then
     install_private "$NEW_COLLAB" "$COLLAB_CONFIG" || return 1
@@ -1431,9 +1474,11 @@ forward() {
         || { echo "cannot read the share member host from $SHARE_CONFIG" >&2; return 1; }
       [ -z "${SHARE_MEMBER_HOST:-}" ] || share_host+=(--member-host "$SHARE_MEMBER_HOST")
     fi
+    local cj=()   # the jobs container runs the sync and the certificate renewal: no systemd timer for them
+    if [ "$JOBS" = 1 ] && grep -q -- '--jobs-container' "$WORK/deploy/control-plane/collab-sync.sh"; then cj=(--jobs-container); fi
     "$WORK/deploy/control-plane/collab-sync.sh" install --config "$COLLAB_CONFIG" \
       --dir "$HERDR_COLLAB_SYNC_DIR" --data-dir "$HERDR_COLLAB_DATA_DIR" --cert-dir "$CERT_DIR_VALUE" \
-      "${share_host[@]}" "${held[@]}" || return 1
+      "${share_host[@]}" "${held[@]}" "${cj[@]}" || return 1
     if [ "$SHARE" = 1 ] || [ "$ARTIFACT_HOST" = 1 ]; then
       "$WORK/deploy/control-plane/collab-sync.sh" cert-host --config "$COLLAB_CONFIG" --cert-dir "$CERT_DIR_VALUE" \
         "${share_host[@]}" || return 1
@@ -1473,13 +1518,14 @@ forward() {
   memory_client_promote
 }
 
-# retire_superseded_timers: the herdr-jobs container (up and healthy, services_settled proved it) now runs what these three user
-# timers ran; left enabled they would run every job twice. Disables exactly those three (ignoring absent units, touching no other
-# unit) and logs each; a failure only warns. The rollback path never gets here, so a rolled-back deploy keeps the timers.
+# retire_superseded_timers: the herdr-jobs container (up and healthy, services_settled proved it) now runs what these user
+# timers ran; left enabled they would run every job twice. Disables exactly these seven (ignoring absent units, touching no other
+# unit; herdr-collab-spawn.timer stays: it runs host harnesses) and logs each; a failure only warns. The rollback path never gets here, so a rolled-back deploy keeps the timers.
 retire_superseded_timers() {
   local unit
   command -v systemctl >/dev/null 2>&1 || return 0
-  for unit in herdr-gateway-monitor.timer herdr-hindsight-backup.timer herdr-controlplane-backup.timer; do
+  for unit in herdr-gateway-monitor.timer herdr-hindsight-backup.timer herdr-controlplane-backup.timer \
+      herdr-fabric-certs.timer herdr-collab-cert-renew.timer herdr-collab-sync.timer herdr-pipelines-sync.timer; do
     systemctl --user cat "$unit" >/dev/null 2>&1 || continue
     if systemctl --user disable --now "$unit" >/dev/null 2>&1; then
       echo "disabled superseded timer: $unit (its job now runs in the herdr-jobs container)"
