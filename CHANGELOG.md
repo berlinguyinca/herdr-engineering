@@ -5,6 +5,13 @@ YYYY-MM-DD. The format follows Keep a Changelog.
 
 ## [Unreleased]
 
+### Fix: `handoff autopilot status` names both state roots, labelled (#934)
+
+- `status` returns `state_roots`: `trigger_ledger` (path, `moves_with: XDG_STATE_HOME`, what it holds) and `controller_state` (path, `moves_with: HERDR_ENGINEERING_STATE`, what it holds), and its `summary` says the two do not move each other. The output used to carry one unlabelled `installed.state_path`, which read as "the state root": a probe that redirected `HERDR_ENGINEERING_STATE` to a scratch directory, expecting to sandbox itself, spent a real automatic trigger against a session that never happened and wrote it into the operator's live ledger - which `uninstall` deliberately keeps (#933 pinned the resolution split; this makes the split visible at a glance).
+- The controller root is reported through `handoff_subagent_registry.state_root`, the accessor the controller itself resolves through, rather than a second copy of the default path: two copies drift, and they drift silently, with `status` naming a directory nothing writes. A test pins the two accessors together for the default root and a redirected one.
+- `installed.state_path` and `ledger.path` stay as aliases for one release for scripts already reading them, documented as replaced by `state_roots`.
+- `docs/automatic-handoffs.md` no longer describes the retired `handoff context-hook` marker directory as live state (#943 deleted the hook and nothing writes `$HERDR_ENGINEERING_STATE/handoff-context/<session>.fired` any more); the second root is now documented as the controller state, with a note that old marker directories are inert.
+
 ### Feature: herdr-jobs container replaces the headnode's systemd timers
 
 - New `herdr-jobs` service (`deploy/control-plane/compose.jobs.yaml`, `jobs/Dockerfile`, `jobs/crontab`): supercronic (v0.2.51) runs the gateway monitor (every 5 min) and both backups (daily 03:17 and 03:47) from one crontab, with the docker CLI (29.9.3) against the host socket. Both downloads are sha256-verified. It is built from the same commit as the stack, so every `deploy.sh` updates it, and `deploy.sh` no longer installs `herdr-controlplane-backup.timer` when the overlay exists. Cutover note in `deploy/control-plane/README.md`.
