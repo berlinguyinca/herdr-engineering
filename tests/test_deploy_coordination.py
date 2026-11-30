@@ -621,6 +621,64 @@ def test_initially_absent_web_skips_prewarm_network_and_is_recreated(env):
     assert not (state(env) / "rollout-owner.json").exists()
 
 
+def test_a_runaway_prewarm_is_stopped_by_the_wall_clock_limit_without_touching_the_host(env):
+    """2026-11-30: a prewarm ran 2.5 h to 139 GiB and only a hand kill stopped it. The container now runs with an init and
+    a memory ceiling, and deploy.sh enforces the time limit itself, so a prewarm that never returns fails into
+    prewarm_failed like any other, with no host file or service changed."""
+    _seed_previous(env, _layout_commit())
+    docker = env["tmp"] / "bin/docker"
+    original = docker.with_suffix(".runaway-original")
+    docker.rename(original)
+    killed = env["tmp"] / "prewarm-killed"
+    docker.write_text(f'''#!/usr/bin/env bash
+case "$1" in
+  run)
+    for path in "$HOME/.config/herdr-engineering/github-app" "$HOME/.config/herdr-engineering/apps" "$HOME/.local/share/herdr-engineering/pipelines"; do
+      [ ! -e "$path" ] || exit 98
+    done
+    echo "prewarm-run $*" >> '{env["log"]}'
+    # never finishes by itself, and ignores SIGTERM like a process wedged in a foreground child
+    trap '' TERM
+    while [ ! -e '{killed}' ]; do sleep 0.1; done
+    exit 137 ;;
+  kill)
+    echo "prewarm-kill $*" >> '{env["log"]}'
+    touch '{killed}'; exit 0 ;;
+esac
+exec '{original}' "$@"
+''')
+    docker.chmod(0o755)
+    result = subprocess.run(command(env) + ["--checkpoint-timeout", "2", "--checkpoint-memory", "3g"], cwd=ROOT,
+                            env=env["env"], capture_output=True, text=True, timeout=DEPLOY_TIMEOUT)
+    assert result.returncode == 1, result.stdout + result.stderr
+    lines = env["log"].read_text().splitlines()
+    run = next(line for line in lines if line.startswith("prewarm-run "))
+    assert " --init " in run and "--memory 3g" in run and "--memory-swap 3g" in run
+    name = run.split("--name ")[1].split()[0]
+    assert name.startswith("herdr-cp-prewarm-") and f"prewarm-kill kill {name}" in lines
+    assert "wall-clock limit" in result.stderr and "--checkpoint-timeout" in result.stderr
+    metadata = json.loads(next(state(env).glob("attempt-*/metadata.json")).read_text())
+    assert metadata["outcome"] == "prewarm_failed"
+    assert not any(" up " in line for line in lines)
+    for path in (".config/herdr-engineering/github-app", ".config/herdr-engineering/apps",
+                 ".local/share/herdr-engineering/pipelines"):
+        assert not (env["home"] / path).exists()
+
+
+def test_prewarm_limits_are_validated_and_shown_in_the_dry_run(env):
+    _seed_previous(env, _layout_commit())
+    bad = subprocess.run(command(env) + ["--checkpoint-timeout", "soon"], cwd=ROOT, env=env["env"],
+                         capture_output=True, text=True, timeout=DEPLOY_TIMEOUT)
+    assert bad.returncode == 2 and "--checkpoint-timeout needs a whole number" in bad.stderr
+    bad = subprocess.run(command(env) + ["--checkpoint-memory", "lots"], cwd=ROOT, env=env["env"],
+                         capture_output=True, text=True, timeout=DEPLOY_TIMEOUT)
+    assert bad.returncode == 2 and "--checkpoint-memory needs a docker memory limit" in bad.stderr
+    dry = subprocess.run(command(env) + ["--dry-run", "--checkpoint-timeout", "90", "--checkpoint-memory", "8g"],
+                         cwd=ROOT, env=env["env"], capture_output=True, text=True, timeout=DEPLOY_TIMEOUT)
+    assert dry.returncode == 0, dry.stdout + dry.stderr
+    assert "stopped after 90s or at 8g of memory" in dry.stdout
+
+
 @pytest.mark.parametrize("fail", [False, True])
 @pytest.mark.parametrize("pause", [False, True])
 def test_prewarm_waits_for_lock_and_optionally_pauses_worker(env, fail, pause):

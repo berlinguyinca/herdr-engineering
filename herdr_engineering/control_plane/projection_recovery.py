@@ -98,14 +98,10 @@ def feed_visible(row):
 
 
 async def _rows(conn, sql, *args, maximum=None, explain=None):
-    import json
+    from .projection_replay import decode_row
     result = []
     async for row in conn.cursor(sql, *args, prefetch=1000):
-        item = dict(row)
-        for field in ('payload','actor','evidence_refs'):
-            if isinstance(item.get(field), str):
-                item[field] = json.loads(item[field])
-        result.append(item)
+        result.append(decode_row(row))
         if maximum is not None and len(result) > maximum:
             described = explain() if explain else None
             if hasattr(described, '__await__'):
@@ -341,11 +337,7 @@ async def _read_prepared_once(source, code, policy):
                     scanned=refolded+len(raw_tail))
             except (CheckpointInvalid, KeyError, TypeError, ValueError) as exc:
                 log.warning('projection checkpoint candidate rejected: %s%s',type(exc).__name__,_rejection_detail(exc))
-        raw = await _rows(conn, 'SELECT * FROM fabric_events ORDER BY '
-            '(projection_position IS NOT NULL),projection_position NULLS FIRST,ingest_timestamp,sequence,event_id')
-        return dict(checkpoint=None,rows=raw,structured=structured,
-                    coverage={**point,'raw_rows':len(raw),'public_rows':sum(feed_visible(row) for row in raw)},
-                    schema=schema,scanned=len(raw))
+        return await _read_complete(source, conn, point, structured, schema)
 
 
 MAX_REASON_CHARS = 2000
@@ -414,6 +406,9 @@ def _recover_repository(repo, source):
     from .bridge import _load_full_into
     start = time.monotonic()
     source._checkpoint_inspector_clock = repo.inspector._clock
+    source._checkpoint_inspector_factory = lambda: InspectorStore(
+        limits=repo.inspector.limits, clock=repo.inspector._clock, store_reasoning=repo.inspector.store_reasoning)
+    source._checkpoint_ledger_factory = lambda: SourceLedger(now=repo._now)
     code,policy = code_fingerprint(),policy_fingerprint(repo)
     prepared = source._run(_read_prepared(source,code,policy))
     if prepared is None:
@@ -436,16 +431,16 @@ def _recover_repository(repo, source):
             checkpoint=None
     if checkpoint is None:
         rows = prepared.pop('rows')
-        ledger = SourceLedger(now=repo._now)
-        ledger.hydrate(rows,preserve_order=True)
-        # Admission order is authoritative for the ledger. Business reducers
+        replay = prepared.pop('replay')
+        # Admission order is authoritative for the ledger, which the replay fed in that order. Business reducers
         # retain the legacy deterministic ingest/sequence/event-ID ordering,
         # including equal-sequence rows admitted by different principals.
         rows.sort(key=lambda row: (row['ingest_timestamp'].isoformat(), row['sequence'],
                                   row['event_id'], str((row.get('actor') or {}).get('id') or '')))
         counts = _load_full_into(repo,PreparedSource(prepared['structured'],rows,
-            source_ledger=ledger.export_checkpoint(),
-            inspector_snapshot=source._run(_read_inspector_snapshot(source))),capture_event_core=True)
+            source_ledger=replay['ledger'].export_checkpoint()),capture_event_core=True)
+        repo.inspector.restore_checkpoint(replay['inspector'])
+        repo._checkpoint_inspector_preferences = replay['preferences']
         mode='full_replay'
     coverage=prepared['coverage']
     counts.update(events=coverage['raw_rows'])
@@ -476,20 +471,14 @@ def _recover_repository(repo, source):
     return counts
 
 
-async def _read_inspector_snapshot(source):
-    """The stored inspector snapshot for a complete replay, or None when disabled, absent or unreadable.
-
-    The repo verifies it against the rows it loaded and replays every inspector event on any doubt, so a complete
-    replay (checkpoint missing or rejected) no longer re-runs ~all stored inspector rows through redaction."""
-    if not getattr(source,'_inspector_snapshots',False):
-        return None
-    try:
-        row=await source._conn.fetchrow('SELECT schema_version, fingerprint, watermark, event_count, body '
-                                        'FROM inspector_snapshots WHERE id = 1')
-    except Exception as exc:  # noqa: BLE001 - an optimisation; never block a boot
-        log.warning('inspector snapshot unavailable (%s); replaying every inspector event',type(exc).__name__)
-        return None
-    return dict(row) if row is not None else None
+async def _read_complete(source, conn, point, structured, schema):
+    """A complete replay of the journal, streamed: memory does not grow with the inspector rows (see projection_replay)."""
+    from .projection_replay import stream_complete_replay
+    replay = await stream_complete_replay(conn, source._checkpoint_inspector_factory, source._checkpoint_ledger_factory)
+    rows = replay.pop('rows')
+    return dict(checkpoint=None, rows=rows, replay=replay, structured=structured, schema=schema,
+                coverage={**point, 'raw_rows': replay['raw_rows'], 'public_rows': replay['public_rows']},
+                scanned=replay['raw_rows'])
 
 
 async def _read_full_prepared(source):
@@ -497,7 +486,4 @@ async def _read_full_prepared(source):
         conn=source._conn
         structured={name:[dict(r) for r in await conn.fetch(f'SELECT * FROM {name}')]
                     for name in ('missions','sessions','services','hosts')}
-        rows=await _rows(conn,'SELECT * FROM fabric_events ORDER BY '
-            '(projection_position IS NOT NULL),projection_position NULLS FIRST,ingest_timestamp,sequence,event_id')
-        return dict(rows=rows,structured=structured,schema=await conn.fetchval('SELECT current_schema()'),
-            coverage={**point,'raw_rows':len(rows),'public_rows':sum(feed_visible(r) for r in rows)},scanned=len(rows))
+        return await _read_complete(source, conn, point, structured, await conn.fetchval('SELECT current_schema()'))

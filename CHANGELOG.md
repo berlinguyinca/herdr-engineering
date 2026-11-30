@@ -5,6 +5,11 @@ YYYY-MM-DD. The format follows Keep a Changelog.
 
 ## [Unreleased]
 
+### Fix: checkpoint prewarm no longer holds the whole journal in memory
+
+- A complete replay (no compatible checkpoint) read all of `fabric_events` into one list; on 2026-11-30 the bender prewarm reached 139 GiB in 2.5 h. It now streams the journal (`control_plane/projection_replay.py`), keeps only non-inspector rows plus 28 B per inspector row, and logs progress lines (rows, elapsed, RSS).
+- `deploy.sh` runs the prewarm with `--init`, a memory limit (`--checkpoint-memory`, default 24g) and a wall-clock limit (`--checkpoint-timeout`, default 3600s) that it enforces itself; either fails into `prewarm_failed`, changing no host file or service.
+
 ### Feature: herdr-jobs container replaces the headnode's systemd timers
 
 - New `herdr-jobs` service (`deploy/control-plane/compose.jobs.yaml`, `jobs/Dockerfile`, `jobs/crontab`): supercronic (v0.2.51) runs the gateway monitor (every 5 min) and both backups (daily 03:17 and 03:47) from one crontab, with the docker CLI (29.9.3) against the host socket. Both downloads are sha256-verified. It is built from the same commit as the stack, so every `deploy.sh` updates it, and `deploy.sh` no longer installs `herdr-controlplane-backup.timer` when the overlay exists. Cutover note in `deploy/control-plane/README.md`.

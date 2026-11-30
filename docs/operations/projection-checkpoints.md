@@ -47,6 +47,32 @@ two ways:
   time. A worker that is not running is left alone. The following service
   recreation replaces the worker container anyway.
 
+### Complete replay memory and progress
+
+When no stored checkpoint is compatible (any change to `control_plane/*.py` changes the code
+fingerprint), the prewarm replays the whole `fabric_events` journal. It used to read every row into one
+Python list: on 2026-11-30 a 21.6M-row journal (97% `inspector` detail rows) grew the prewarm to 139 GiB
+in 2.5 h without finishing. `control_plane/projection_replay.py` now streams it inside the repeatable-read
+snapshot (output is the same capsule; `tests/control_plane/test_projection_streaming_replay.py` compares it
+with the list-based algorithm):
+
+- one pass in position order feeds the source ledger row by row and keeps only non-inspector rows;
+- inspector rows are never held: a key-only pass stores 28 bytes per row, then rows are fetched in batches
+  of 5000 in replay order and hydrated into a bounded store.
+
+Resident memory is the retained non-inspector rows (about 2% of the journal), 28 B per inspector row
+(about 0.6 GB at 21.6M rows) and one batch. It is bounded by those, not independent of table size. The
+journal is scanned three times. `checkpoint-prewarm.log` shows `checkpoint replay phase=... rows=N elapsed_s=
+rss_mb=` every 500,000 rows or 30 s.
+
+### Prewarm limits in deploy.sh
+
+The prewarm container runs with `--init`, `--memory` (and equal `--memory-swap`) and a wall-clock limit:
+`deploy.sh --checkpoint-memory LIMIT` (default `24g`) and `--checkpoint-timeout SECONDS` (default 3600).
+The limit is enforced by polling the backgrounded `docker run` (bash defers signals while waiting on a
+foreground child, so `timeout` could not stop it), then `docker kill`. Exceeding either limit takes the
+normal `prewarm_failed` path: the worker is resumed and no host file or service changes.
+
 When a stored candidate is rejected, the server log line
 `projection checkpoint candidate rejected: CheckpointInvalid: <reason>` carries
 the validation reason (at most 200 printable characters; only our own
