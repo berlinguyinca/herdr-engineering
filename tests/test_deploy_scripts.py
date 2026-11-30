@@ -3,8 +3,10 @@ on PATH (nothing real is ever built, started or contacted)."""
 import json
 import os
 import re
+import socket
 import stat
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -76,6 +78,16 @@ def env(tmp_path, candidate_ref, monkeypatch):
     # the tag as "running" (what the stub curl's health answer reports).
     stub.write_text(f"""#!/usr/bin/env bash
 echo "docker $*" >> {log}
+# the control-plane database backup (memory-backup.sh): the user comes from the container's environment, pg_dump
+# prints a synthetic archive and pg_restore --list accepts it; STUB_FAIL_CP_DUMP=1 makes the dump fail
+if [ "$1 $2" = "exec herdr-cp-postgres" ] || [ "$1 $2 $3" = "exec -i herdr-cp-postgres" ]; then
+  case "$*" in
+    *printenv*) echo cpadmin ;;
+    *pg_dump*) [ -z "${{STUB_FAIL_CP_DUMP:-}}" ] || exit 1; printf PGDMP-synthetic ;;
+    *pg_restore*) cat >/dev/null ;;
+  esac
+  exit 0
+fi
 # deploy-state.py asks for `inspect --type container NAME`: answer it like `inspect NAME`
 if [ "$1 ${{2:-}} ${{3:-}}" = "inspect --type container" ] && [ "$#" = 4 ]; then set -- inspect "$4"; fi
 is_missing() {{ case " $(cat {missing} 2>/dev/null) " in *" $1 "*) return 0 ;; esac; return 1; }}
@@ -147,6 +159,7 @@ if [ "$1" = compose ]; then
       if [ -f {log}.migrated ]; then echo "${{STUB_AH_SCHEMA_AFTER:-3}}"; else echo "${{STUB_AH_SCHEMA_BEFORE:-3}}"; fi ;; esac
     exit 0 ;; esac
   echo "composeenv fleetdir=${{HERDR_CP_FLEET_DIR:-}} tag=${{HERDR_CP_IMAGE_TAG:-}} collabdir=${{HERDR_COLLAB_CONFIG_DIR:-}} llmdir=${{HERDR_LLM_SLICE_DIR:-}} githubappdir=${{HERDR_CP_GITHUB_APP_DIR:-}}" >> {log}
+  echo "jobsenv uid=${{HERDR_JOBS_UID:-}} gid=${{HERDR_JOBS_GID:-}} home=${{HERDR_JOBS_HOME:-}} dockergid=${{HERDR_JOBS_DOCKER_GID:-}}" >> {log}
   if [ -n "${{HERDR_LLM_SLICE_DIR:-}}" ]; then echo "llmslice $(cat "$HERDR_LLM_SLICE_DIR/llm-config.json" | tr -d '\n')" >> {log}; fi
   prev=""; files=""; up=0; pins=""
   for a in "$@"; do
@@ -259,6 +272,12 @@ esac
             del e[k]
     e.update(HERDR_CP_HEALTH_URL="http://stub.invalid/api/v1/health", HERDR_CP_HEALTH_TRIES="2",
              HERDR_CP_HEALTH_INTERVAL="0", STUB_FLEET_DIR=str(central.parent))
+    # deploy.sh reads the herdr-jobs docker gid from the docker socket's group and refuses a host with no socket (CI hosts may
+    # have none): HERDR_JOBS_DOCKER_SOCK points it at a REAL unix socket file the test user owns (a bound socket stays on disk)
+    sock = tmp_path / "docker.sock"
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as srv:
+        srv.bind(str(sock))
+    e["HERDR_JOBS_DOCKER_SOCK"] = str(sock)
     return {"home": home, "central": central, "log": log, "env": e, "secrets": secrets,
             "ref": candidate_ref,
             "tmp": tmp_path}
@@ -390,7 +409,7 @@ def test_deploy_recreates_web_worker_and_proxy_on_one_tag(env):
     deploy(env)
     log = env["log"].read_text().splitlines()
     up = [ln for ln in log if ln.startswith("docker compose") and " up " in ln]
-    assert up and up[0].endswith("up -d --no-deps --no-build control-plane-web control-plane-worker llm-proxy fabric-gateway herdr-web")
+    assert up and up[0].endswith("up -d --no-deps --no-build control-plane-web control-plane-worker llm-proxy fabric-gateway herdr-web herdr-jobs")
     sha = _head()
     assert any(ln.startswith("composeenv ") and f" tag={sha} " in ln for ln in log)
     assert any(ln.startswith("docker build") and f"herdr-engineering:{sha}" in ln for ln in log)
@@ -459,7 +478,11 @@ def test_collab_overlay_reads_only_the_collab_slice():
     wcmd = web["command"]
     i = wcmd.index("--collab-operator-url")
     assert wcmd[:i] + wcmd[i + 2:] == base["services"]["control-plane-web"]["command"]
-    assert not any(a.startswith("--collab-") for a in wcmd[:i] + wcmd[i + 2:])
+    # --collab-dashboard-host carries the shipped Host names (dev.lan, control-plane-web) the DNS-rebinding guard
+    # accepts; it is part of the BASE command, not a collab setting, so it is the one collab-prefixed flag allowed here
+    rest = wcmd[:i] + wcmd[i + 2:]
+    assert not any(a.startswith("--collab-") and a != "--collab-dashboard-host" for a in rest)
+    assert rest.count("--collab-dashboard-host") == base["services"]["control-plane-web"]["command"].count("--collab-dashboard-host")
     pub = doc["services"]["collab-public"]
     cmd = pub["command"]
     assert "--collab-only" in cmd
@@ -1448,12 +1471,21 @@ def test_link_remote_refuses_a_url_as_first_argument(env):
     assert not (ROOT / "http:").exists() and not list(env["home"].rglob("*cp.example.test*"))
 
 
+def _app_services_from_deploy_sh():
+    m = re.search(r"^APP_SERVICES=\(([^)]*)\)", (ROOT / "deploy/control-plane/deploy.sh").read_text(), re.M)
+    assert m, "APP_SERVICES not found in deploy.sh"
+    return m.group(1).split()
+
+
 def test_recreated_services_have_no_relative_bind_mounts():
     """deploy.sh runs compose from a temporary worktree: a relative bind source would
-    dangle (and be re-created empty by docker) after the worktree is removed."""
+    dangle (and be re-created empty by docker) after the worktree is removed.
+    Covers every service deploy.sh recreates (APP_SERVICES, read from deploy.sh) plus the collab services."""
     doc = yaml.safe_load((ROOT / "deploy/control-plane/compose.yaml").read_text())
     collab = yaml.safe_load((ROOT / "deploy/control-plane/compose.collab.yaml").read_text())
-    services = {n: doc["services"][n] for n in ("control-plane-web", "control-plane-worker", "llm-proxy")}
+    app = _app_services_from_deploy_sh()
+    assert {"fabric-gateway", "herdr-web"} <= set(app)
+    services = {n: doc["services"][n] for n in app}
     services.update(collab["services"])
     for name, svc in services.items():
         for vol in svc.get("volumes") or []:
@@ -1465,6 +1497,8 @@ def test_recreated_services_have_no_relative_bind_mounts():
     dockerfile = (ROOT / "deploy/fabric-stack/Dockerfile").read_text()
     assert "COPY deploy/control-plane/migrations/ ./control-plane/migrations/" in dockerfile
     assert "COPY deploy/control-plane/config.yaml ./control-plane/config.yaml" in dockerfile
+    # fabric-gateway and herdr-web read /app/config.yaml: it ships in the image, not a bind mount.
+    assert "COPY deploy/fabric-stack/config.yaml ./config.yaml" in dockerfile
 
 
 
@@ -1735,7 +1769,10 @@ def test_deploy_holds_the_collab_lock_across_compose_and_rollback_and_releases_i
     assert (env["home"] / ".local/share/herdr-engineering/collab-sync/jwks.json").is_file()
     unit = (env["home"] / ".config/systemd/user/herdr-collab-sync.service")
     assert path != "succeeded" or "--lock-held" not in unit.read_text()
-    assert not any(" stop " in ln or " disable " in ln for ln in log if ln.startswith("systemctl"))
+    # (deploy.sh retires only the three superseded herdr-jobs timers, and only after a healthy forward deploy; nothing else)
+    superseded = ("herdr-gateway-monitor.timer", "herdr-hindsight-backup.timer", "herdr-controlplane-backup.timer")
+    assert not any((" stop " in ln or " disable " in ln) and not ln.endswith(superseded)
+                   for ln in log if ln.startswith("systemctl"))
     assert _lock_is_free(env)
 
 
@@ -1875,7 +1912,7 @@ def test_changed_slice_recreates_collab_public_exactly_once_and_reloads_the_edge
     assert len(ups) == 1 and "--force-recreate collab-public" in ups[0]
     rest = [ln for ln in env["log"].read_text().splitlines()
             if ln.startswith("docker compose") and " up " in ln and ln not in ups]
-    assert len(rest) == 1 and rest[0].endswith("control-plane-web control-plane-worker llm-proxy fabric-gateway herdr-web collab-edge")
+    assert len(rest) == 1 and rest[0].endswith("control-plane-web control-plane-worker llm-proxy fabric-gateway herdr-web herdr-jobs collab-edge")
     assert "docker exec herdr-collab-edge nginx -s reload" in env["log"].read_text()
 
 
@@ -2305,7 +2342,7 @@ def test_explicit_permission_recovery_uses_existing_lock_and_no_fleet_or_compose
     state=env['home']/'.local/state/herdr-engineering/deploys'
     state.mkdir(parents=True,mode=0o700)
     attempt=state/'attempt-recovery'
-    record=make_record('172.31.252.0/29','100.64.8.6/32','a'*32)
+    record=make_record('172.31.252.32/29','100.64.8.6/32','a'*32)
     record['network_id']='c'*64
     record['rule_may_exist']=True
     private_json(attempt/'web-egress/candidate.json',record)
@@ -2317,8 +2354,8 @@ def test_explicit_permission_recovery_uses_existing_lock_and_no_fleet_or_compose
 case "$*" in
   "-n -- /usr/sbin/ufw status") echo 'Status: inactive'; exit 0 ;;
   "-n -- /usr/sbin/ufw show added")
-    echo 'ufw allow in on br-herdr-cp-eg proto tcp from 172.31.252.0/29 to 100.64.8.6 port 443 comment herdr-cp-web-egress-v1'; exit 0 ;;
-  "-n -- /usr/sbin/ufw --force delete allow in on br-herdr-cp-eg proto tcp from 172.31.252.0/29 to 100.64.8.6/32 port 443 comment herdr-cp-web-egress-v1")
+    echo 'ufw allow in on br-herdr-cp-eg proto tcp from 172.31.252.32/29 to 100.64.8.6 port 443 comment herdr-cp-web-egress-v1'; exit 0 ;;
+  "-n -- /usr/sbin/ufw --force delete allow in on br-herdr-cp-eg proto tcp from 172.31.252.32/29 to 100.64.8.6/32 port 443 comment herdr-cp-web-egress-v1")
     echo owned-root-delete >> "{env['log']}"; exit 0 ;;
 esac
 exit 99
@@ -2382,6 +2419,26 @@ def test_ordinary_deploy_preserves_last_owned_egress_selection_without_flags(env
     assert current.read_bytes()==before
 
 
+def test_enabling_egress_on_an_existing_host_keeps_its_current_subnet_unless_asked(env):
+    """A host already on an older default subnet re-runs the documented enable command and stays where it is:
+    the default CIDR is only for hosts with no approved network (the CHANGELOG names this command)."""
+    current=_approved_private_egress(env)
+    before=current.read_bytes()
+    result=deploy(env,'--dry-run','--memory-private-egress','--memory-private-egress-gateway','100.71.1.7/32')
+    assert result.returncode==0,result.stderr
+    assert 'egress-env:172.30.254.0/29:' in env['log'].read_text()
+    assert current.read_bytes()==before
+
+
+def test_an_explicit_different_egress_cidr_on_an_existing_host_is_refused_until_disabled(env):
+    """Moving subnets is disable-then-enable: an explicit different CIDR must not silently re-plumb a live network."""
+    _approved_private_egress(env)
+    result=deploy(env,'--dry-run','--memory-private-egress','--memory-private-egress-gateway','100.71.1.7/32',
+                  '--memory-private-egress-cidr','172.30.254.8/29')
+    assert result.returncode!=0
+    assert 'Private egress transaction failed' in result.stderr
+
+
 def test_explicit_no_egress_removes_selector_and_accepts_inactive_cleanup(env):
     current=_approved_private_egress(env)
     before=current.read_bytes()
@@ -2393,3 +2450,115 @@ def test_explicit_no_egress_removes_selector_and_accepts_inactive_cleanup(env):
     assert 'root-read-status' in calls
     assert 'ROOT-EXECUTOR-FORBIDDEN' not in calls
     assert current.read_bytes()==before  # dry-run never revokes or rewrites policy
+
+
+# ------------------------- fixed docker subnets must never overlap
+
+def test_fixed_docker_subnets_are_pairwise_disjoint_and_egress_default_is_single_sourced():
+    """The artifact host's edge (/28) contained the private web-egress default (/29), so the documented
+    --memory-private-egress default could never be enabled beside the artifact host."""
+    import ipaddress
+
+    from herdr_engineering import web_egress
+
+    def default(path, anchor):
+        text = (ROOT / path).read_text()
+        m = re.search(anchor + r"[^\n]*?(\d+\.\d+\.\d+\.\d+/\d+)", text, re.M)
+        assert m, (path, anchor)
+        return m.group(1)
+
+    egress = {
+        "web_egress.py": web_egress.CIDR,
+        "deploy.sh": default("deploy/control-plane/deploy.sh", r"^MEMORY_PRIVATE_EGRESS_CIDR="),
+        "compose.web-egress.yaml": default("deploy/control-plane/compose.web-egress.yaml", r"HERDR_CP_WEB_EGRESS_CIDR"),
+    }
+    assert len(set(egress.values())) == 1, egress
+    nets = {
+        "artifact-edge": default("deploy/artifact-host/compose.yaml", r"HERDR_ARTIFACT_EDGE_SUBNET"),
+        "artifact-internal": default("deploy/artifact-host/compose.yaml", r"HERDR_ARTIFACT_INTERNAL_SUBNET"),
+        "collab-share": default("deploy/control-plane/compose.collab.yaml", r"- subnet:"),
+        "collab-fabric": default("deploy/control-plane/compose.collab-fabric.yaml", r"- subnet:"),
+        "web-egress": web_egress.CIDR,
+    }
+    parsed = {k: ipaddress.ip_network(v) for k, v in nets.items()}
+    names = sorted(parsed)
+    for i, a in enumerate(names):
+        for b in names[i + 1:]:
+            assert not parsed[a].overlaps(parsed[b]), (a, str(parsed[a]), b, str(parsed[b]))
+
+
+# ------------------------- reproducible image builds: pinned bases and dependencies
+
+def test_runtime_image_bases_are_pinned_by_digest():
+    """A mutable tag rebuilt a different image on different days. Every third-party image the control plane
+    runs or builds from carries a sha256 digest (the minio tag is the one documented exception: its digest
+    cannot be resolved from Docker Hub, where the project stopped publishing)."""
+    compose = yaml.safe_load((ROOT / "deploy/control-plane/compose.yaml").read_text())
+    images = {n: s["image"] for n, s in compose["services"].items() if "image" in s}
+    third_party = {n: i for n, i in images.items() if not i.startswith("herdr-")}
+    third_party.pop("rustfs")
+    assert {"postgres", "coredns"} <= set(third_party)
+    for name, image in third_party.items():
+        assert re.search(r"@sha256:[0-9a-f]{64}$", image), (name, image)
+    assert re.search(r"^ARG RUNTIME_BASE=\S+@sha256:[0-9a-f]{64}$",
+                     (ROOT / "deploy/fabric-stack/Dockerfile").read_text(), re.M)
+    assert re.search(r"^FROM \S+@sha256:[0-9a-f]{64}$",
+                     (ROOT / "deploy/control-plane/Dockerfile.memory-client").read_text(), re.M)
+
+
+def test_runtime_image_installs_from_the_exported_lock_constraints():
+    """pip must not resolve ranges at build time: the image installs under constraints exported from uv.lock,
+    and the committed file must equal a fresh export (so a dependency bump cannot skip it)."""
+    dockerfile = (ROOT / "deploy/fabric-stack/Dockerfile").read_text()
+    assert "COPY deploy/fabric-stack/constraints.txt" in dockerfile
+    assert re.search(r"pip install --no-cache-dir -c \S*constraints\.txt \".\[collab,review-gate,share\]\"", dockerfile)
+    import importlib.util
+    if importlib.util.find_spec("uv") is None and not os.environ.get("CI"):
+        pytest.skip("uv lives in the ci-tools extra (installed by scripts/ci/unit-gates.sh); CI never skips this")
+    # uv comes from the ci-tools extra (pinned) and runs as a module of this interpreter: CI builds a pip venv and has
+    # no uv on PATH, and a test that skips there would protect nothing. --locked fails when uv.lock no longer
+    # matches pyproject.toml, so a pin bumped only in pyproject cannot pass here and break the image build.
+    fresh = subprocess.run(
+        [sys.executable, "-m", "uv", "export", "--locked", "--no-dev", "--extra", "collab", "--extra", "review-gate",
+         "--extra", "share", "--no-emit-project", "--no-hashes", "--no-header", "--no-annotate"],
+        cwd=ROOT, capture_output=True, text=True)
+    assert fresh.returncode == 0, fresh.stderr
+
+    def pins(text):
+        return [line for line in text.splitlines() if line.strip() and not line.startswith("#")]
+
+    assert pins((ROOT / "deploy/fabric-stack/constraints.txt").read_text()) == pins(fresh.stdout)
+
+
+def test_deploy_creates_the_fabric_local_dir_as_the_deploying_user(env):
+    env["env"]["FAIL_COMPOSE"] = "1"
+    d = env["home"] / ".config/herdr-engineering/fabric"
+    assert not d.exists()
+    deploy(env)
+    assert d.is_dir() and d.stat().st_uid == os.getuid()
+
+
+def test_deploy_refuses_a_fabric_local_path_that_is_not_a_directory(env):
+    d = env["home"] / ".config/herdr-engineering/fabric"
+    d.parent.mkdir(parents=True)
+    d.write_text("x")
+    r = deploy(env)
+    assert r.returncode == 1 and "must be a real directory" in r.stderr
+
+
+def test_deploy_creates_the_fabric_token_dir_0700_before_compose_and_dry_run_does_not(env):
+    d = env["home"] / ".config/herdr-engineering/fabric-gateway"
+    assert deploy(env, "--dry-run").returncode == 0
+    assert not d.exists()
+    env["env"]["FAIL_COMPOSE"] = "1"
+    deploy(env)
+    assert d.is_dir() and (d.stat().st_mode & 0o777) == 0o700 and not list(d.iterdir())
+
+
+def test_deploy_refuses_a_fabric_token_dir_that_is_not_private(env):
+    d = env["home"] / ".config/herdr-engineering/fabric-gateway"
+    d.mkdir(parents=True)
+    d.chmod(0o755)
+    r = deploy(env)
+    assert r.returncode != 0 and "fabric-gateway token mount" in r.stderr and "0700" in r.stderr
+    assert " up " not in env["log"].read_text()

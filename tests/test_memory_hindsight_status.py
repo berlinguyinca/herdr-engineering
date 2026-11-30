@@ -26,6 +26,8 @@ class Docker:
         self.calls.append(cmd)
         if cmd[0] == "systemctl":
             return self.by_name.get("systemctl", proc(0, "active\n"))
+        if cmd[-1] == "herdr-jobs":      # these tests are about hosts without the jobs container
+            return self.by_name.get("herdr-jobs", proc(1, "", "Error: No such object: herdr-jobs"))
         return self.by_name.get(cmd[-1], proc(0, "running false healthy\n"))
 
 
@@ -200,3 +202,40 @@ def test_doctor_includes_memory_checks_and_never_crashes_on_them(monkeypatch):
     monkeypatch.setattr(ms, "check_memory_backend", lambda: 1 / 0)
     rep = doctor.run_doctor(config={}).to_dict()
     assert next(c for c in rep["checks"] if c["name"] == "memory_hindsight")["status"] == "warn"
+
+
+# --- the scheduler verdict: pure, over a real JobsContainer value and the systemd answer ---------------------------------------
+from herdr_engineering.jobs_container import JobsContainer  # noqa: E402
+from herdr_engineering.memory_hindsight_status import timer_verdict  # noqa: E402
+
+ALL_JOBS = frozenset({"gateway-monitor", "hindsight-backup", "controlplane-backup"})
+
+
+def test_a_running_container_that_schedules_the_backup_is_the_scheduler_whatever_systemd_says():
+    for systemd in ("inactive", "no-systemctl", "unreachable"):
+        c = timer_verdict(JobsContainer("running", ALL_JOBS), systemd)
+        assert c["status"] == "ok" and "herdr-jobs" in c["detail"]
+
+
+def test_an_active_timer_is_ok_when_the_container_is_down_absent_or_does_not_name_the_job():
+    # the documented rollback: docker stop herdr-jobs, then the old timers come back
+    for jobs in (JobsContainer("down", ALL_JOBS, "exited"), JobsContainer("absent"),
+                 JobsContainer("running", frozenset({"gateway-monitor"}))):
+        assert timer_verdict(jobs, "active") == {"name": "memory_backup_timer", "status": "ok", "detail": "timer active", "data": {}}
+
+
+def test_a_stopped_container_with_no_active_timer_is_a_warning_that_names_it():
+    c = timer_verdict(JobsContainer("down", ALL_JOBS, "exited"), "inactive")
+    assert c["status"] == "warn" and "herdr-jobs" in c["detail"] and "exited" in c["detail"]
+
+
+def test_without_a_container_the_timer_decides_as_before():
+    assert timer_verdict(JobsContainer("absent"), "inactive")["status"] == "warn"
+    assert timer_verdict(JobsContainer("nodocker"), "failed")["status"] == "warn"
+    assert timer_verdict(JobsContainer("absent"), "unreachable")["status"] == "unknown"
+    assert timer_verdict(JobsContainer("absent"), "no-systemctl")["status"] == "unknown"
+
+
+def test_an_unreachable_docker_is_unknown_in_its_own_words_never_the_timers_verdict():
+    c = timer_verdict(JobsContainer("unknown", detail="docker daemon not reachable"), "inactive")
+    assert c["status"] == "unknown" and "herdr-jobs" in c["detail"] and "not reachable" in c["detail"]

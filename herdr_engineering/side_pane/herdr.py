@@ -5,15 +5,27 @@ only shape its JSON. No method raises: None or False means Herdr did not answer 
 """
 from __future__ import annotations
 
+import fcntl
+import hashlib
 import json
+import os
 import subprocess
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
+from pathlib import Path
 
 from ..handoff_controller.herdr_cli import HerdrCli, _text
+from .schedule import LIST_CACHE_TTL_S
+from .state import state_dir
 
 _QUICK_S = 15.0
+_LISTS = (["agent", "list"], ["pane", "list"])  # the only calls the shared cache answers
+_READS = {"list", "get", "layout", "neighbor", "read", "wait"}  # a call with another verb may change what the lists say
+_SLOW_S = 2.0  # a fetch slower than this holds its entry for as long as it took (at most `_MAX_HOLD_S`)
+_MAX_HOLD_S = 15.0
+_BUDGET_SLACK_S = 0.5  # what the cache steps before a fetch may take off a full budget, which still counts as full
+_SERVER_ENV = ("HOME", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME")  # with HERDR_*SOCKET*/SESSION*/CONFIG*: what picks the server
 
 
 @dataclass(frozen=True)
@@ -89,6 +101,19 @@ def parse_layout(text: str) -> Layout | None:
     return Layout(str(raw["tab_id"]), _text(raw.get("focused_pane_id")), rects)
 
 
+def _fresh(entry: Path) -> tuple[subprocess.CompletedProcess[str] | None] | None:
+    """The cached answer of `entry` when it is still inside its window: a 1-tuple (None for a held failure), else None.
+    An entry that is missing, unreadable or malformed counts as stale. A clock set back counts as stale too."""
+    try:
+        body = json.loads(entry.read_text(encoding="utf-8"))
+        age, hold, ok, stdout = time.time() - body["at"], body["hold"], body["ok"], body["stdout"]
+        if not (isinstance(hold, (int, float)) and isinstance(ok, bool) and isinstance(stdout, str) and 0 <= age < hold):
+            return None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return (subprocess.CompletedProcess([], 0, stdout, ""),) if ok else (None,)
+
+
 class SideHerdr(HerdrCli):
     """With `deadline` set (a `time.monotonic()` value), every call gets at most the time left and an expired budget answers
     None without starting a process; `hard_deadline` is where `release_reserve` moves it, for cleanup after the work ran out."""
@@ -100,7 +125,82 @@ class SideHerdr(HerdrCli):
             timeout_s = min(timeout_s, self.deadline - time.monotonic())
             if timeout_s <= 0:
                 return None
-        return super()._run(args, timeout_s)
+        if args in _LISTS:
+            return self._shared_list(args, timeout_s)
+        done = super()._run(args, timeout_s)
+        if args[1:2] and args[1] not in _READS:
+            self._forget_lists()
+        return done
+
+    def _cache_dir(self) -> Path:
+        return state_dir(self._env if self._env is not None else os.environ) / "list-cache"
+
+    def _cache_key(self, args: list[str]) -> str:
+        """Names the entry by the call and by whatever selects the server, so two servers never share one."""
+        env = self._env if self._env is not None else os.environ
+        picks = {k: v for k, v in sorted(env.items())
+                 if k in _SERVER_ENV or (k.startswith("HERDR_") and any(w in k for w in ("SOCKET", "SESSION", "CONFIG")))}
+        if "HERDR_SOCKET_PATH" in picks:  # a relative path means the same server from the same directory only
+            picks["HERDR_SOCKET_PATH"] = str(Path(self._cwd or Path.cwd(), picks["HERDR_SOCKET_PATH"]))
+        ident = json.dumps([picks, args])
+        return hashlib.sha256(ident.encode()).hexdigest()[:24]
+
+    def _forget_lists(self) -> None:
+        """After this process changed something, the lists it cached no longer say what Herdr has."""
+        for args in _LISTS:
+            try:
+                (self._cache_dir() / f"{self._cache_key(args)}.json").unlink(missing_ok=True)
+            except OSError:  # no cache to forget; the change itself already happened
+                pass
+
+    def _shared_list(self, args: list[str], timeout_s: float) -> subprocess.CompletedProcess[str] | None:
+        """`agent list` / `pane list` through the machine-wide cache: one process refreshes a stale entry under a
+        per-key flock and the others wait and read it. A failed fetch is held for the same window (callers see None, never
+        a success), so a dead or slow Herdr is asked once per window and not once per side pane. A timeout on a budget more
+        than `_BUDGET_SLACK_S` short of `_QUICK_S` (this caller's deadline, its wait for the lock or its own short timeout)
+        says nothing about Herdr and is not held. Any file that cannot be read or written means a direct fetch."""
+        started = time.monotonic()
+        root, key = self._cache_dir(), self._cache_key(args)
+        entry = root / f"{key}.json"
+        hit = _fresh(entry)
+        if hit is not None:
+            return hit[0]
+        try:
+            root.mkdir(parents=True, exist_ok=True)
+            lock = open(root / f"{key}.lock", "a")  # noqa: SIM115 - closed below, after the fetch
+        except OSError:
+            return super()._run(args, timeout_s)
+        with lock:
+            while True:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() - started >= timeout_s:
+                        return None
+                    time.sleep(0.02)
+                except OSError:
+                    return super()._run(args, timeout_s)
+            hit = _fresh(entry)  # another process may have refreshed it while this one waited
+            if hit is not None:
+                return hit[0]
+            fetched = time.monotonic()
+            budget = max(timeout_s - (fetched - started), 0.1)
+            done = super()._run(args, budget)
+            took = time.monotonic() - fetched
+            ok = done is not None and done.returncode == 0
+            if not ok and budget < _QUICK_S - _BUDGET_SLACK_S and took >= budget - 0.05:
+                return done  # timed out on this caller's own short budget
+            hold = min(took, _MAX_HOLD_S) if took > _SLOW_S else LIST_CACHE_TTL_S
+            body = {"at": time.time(), "hold": max(hold, LIST_CACHE_TTL_S),
+                    "ok": ok, "stdout": done.stdout if done else ""}
+            tmp = entry.with_name(f".{entry.name}.{os.getpid()}.tmp")
+            try:
+                tmp.write_text(json.dumps(body), encoding="utf-8")
+                os.replace(tmp, entry)
+            except OSError:
+                tmp.unlink(missing_ok=True)
+            return done
 
     def allow(self, seconds: float) -> None:
         """Give the calls that follow `seconds` of their own, whatever the budget did: cleanup of what the work left behind."""

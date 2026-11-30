@@ -47,7 +47,6 @@ from urllib.parse import urlsplit
 
 from . import placement, slurm_placement
 from .assistant_briefs import TeamBriefRecord, TeamBriefService, team_briefs_config
-from .external_actions import EXTERNAL_KINDS, ExternalActionService, external_actions_config
 from .assistant_hub.actiongrants import ActionEvidence, ActionGrant, ActionRequestRow, as_utc
 from .assistant_hub.deploycheck import FINAL as DEPLOY_FINAL
 from .assistant_hub.deploycheck import DeployCheck, sanitize_check
@@ -57,6 +56,7 @@ from .assistant_hub.slack_asks import SlackAsk
 from .assistant_hub.verbs import Verb
 from .assistant_hub.vetoes import FIXED_VETOES
 from .assistant_hub.workers import Enrollment, Worker
+from .external_actions import EXTERNAL_KINDS, ExternalActionService, external_actions_config
 from .inference_models import RETRY_CODES, ModelResolver
 from .reminders import REMINDER_TOOLS, ReminderError
 from .reminders import run_tool as run_reminder_tool
@@ -2064,12 +2064,18 @@ def _urllib_transport(url: str, method: str, headers: dict[str, str],
         return {"status": resp.status, "body": resp.read().decode(errors="replace")}
 
 
+class StoreLoadError(RuntimeError):
+    """The stored snapshot could not be read. Not the same as "no snapshot yet": running on regardless would let the
+    next mutation overwrite the real data with an empty store."""
+
+
 class StoreBackend:
     """Durable persistence for the assistant store snapshot."""
     def persist(self, snapshot: dict[str, Any]) -> None:
         raise NotImplementedError
 
     def load(self) -> dict[str, Any] | None:
+        """The stored snapshot, None when there is none; raise ``StoreLoadError`` when it cannot be read."""
         raise NotImplementedError
 
     def persist_required(self, snapshot: dict[str, Any]) -> None:
@@ -2117,6 +2123,8 @@ class PostgresStoreBackend(StoreBackend):
             conn.close()
 
     def load(self) -> dict[str, Any] | None:
+        """The stored snapshot, or None when there is no row yet. An unreadable snapshot raises ``StoreLoadError``:
+        it must never look like "no snapshot", or the next mutation would overwrite the real data."""
         try:
             conn = self._open()
             try:
@@ -2130,8 +2138,8 @@ class PostgresStoreBackend(StoreBackend):
                 return data if isinstance(data, (dict, list)) else json.loads(data)
             finally:
                 conn.close()
-        except Exception:  # noqa: BLE001
-            return None
+        except Exception as exc:  # noqa: BLE001
+            raise StoreLoadError(f"assistant snapshot could not be read ({type(exc).__name__})") from None
 
 
 class ConnectorAdapter:
@@ -2305,13 +2313,31 @@ class AssistantStore:
         self.audit_sink: Callable[[dict[str, Any]], None] | None = None
         self.audit_key: bytes = b""           # optional HMAC key (read from a file named in YAML by the service)
         self._lock = threading.RLock()
+        # Backend writes are serialized and ordered: each snapshot gets a sequence number under ``_lock``, and a write
+        # whose snapshot is older than one already written is dropped (the newer one contains its change).
+        self._persist_gate = threading.Lock()
+        self._persist_seq = 0
+        self._persisted_seq = 0
 
     # -- durable snapshots (R1) ----------------------------------------------
+    def _numbered_snapshot(self) -> tuple[int, dict[str, Any]]:
+        with self._lock:
+            self._persist_seq += 1
+            return self._persist_seq, self.snapshot()
+
+    def _write_ordered(self, write: Callable[[dict[str, Any]], None]) -> None:
+        seq, snap = self._numbered_snapshot()
+        with self._persist_gate:
+            if seq < self._persisted_seq:
+                return
+            write(snap)
+            self._persisted_seq = seq
+
     def _after_mutation(self) -> None:
         if self._persist_path:
             self.persist()
         if self._persist_backend is not None:
-            self._persist_backend.persist(self.snapshot())
+            self._write_ordered(self._persist_backend.persist)
 
     @staticmethod
     def _e_to_dict(e: Any) -> dict[str, Any]:
@@ -2797,7 +2823,7 @@ class AssistantStore:
             self.persist()
             return
         if self._persist_backend is not None:
-            self._persist_backend.persist_required(self.snapshot())
+            self._write_ordered(self._persist_backend.persist_required)
             return
         raise RuntimeError("acknowledged assistant persistence is required")
 
@@ -2921,10 +2947,11 @@ class AssistantStore:
         return a
 
     def list_assistants(self, *, tenant_id: str, user_id: str) -> list[Assistant]:
-        return sorted(
-            [a for a in self.assistants.values()
-             if a.tenant_id == tenant_id and a.user_id == user_id],
-            key=lambda a: a.created_at)
+        with self._lock:
+            return sorted(
+                [a for a in self.assistants.values()
+                 if a.tenant_id == tenant_id and a.user_id == user_id],
+                key=lambda a: a.created_at)
 
     # -- threads --------------------------------------------------------------
     def put_thread(self, t: AssistantThread) -> None:
@@ -2940,11 +2967,12 @@ class AssistantStore:
 
     def list_threads(self, *, tenant_id: str, user_id: str,
                      assistant_id: str | None = None) -> list[AssistantThread]:
-        return sorted(
-            [t for t in self.threads.values()
-             if t.tenant_id == tenant_id and t.user_id == user_id
-             and (assistant_id is None or t.assistant_id == assistant_id)],
-            key=lambda t: t.last_activity_at, reverse=True)
+        with self._lock:
+            return sorted(
+                [t for t in self.threads.values()
+                 if t.tenant_id == tenant_id and t.user_id == user_id
+                 and (assistant_id is None or t.assistant_id == assistant_id)],
+                key=lambda t: t.last_activity_at, reverse=True)
 
     # -- messages --------------------------------------------------------------
     def put_message(self, m: AssistantMessage) -> None:
@@ -2954,9 +2982,10 @@ class AssistantStore:
 
     def list_messages(self, thread_id: str, *, tenant_id: str, user_id: str) -> list[AssistantMessage]:
         t = self.get_thread(thread_id, tenant_id=tenant_id, user_id=user_id)
-        return sorted(
-            [m for m in self.messages.values() if m.thread_id == t.thread_id],
-            key=lambda m: m.created_at)
+        with self._lock:
+            return sorted(
+                [m for m in self.messages.values() if m.thread_id == t.thread_id],
+                key=lambda m: m.created_at)
 
     # -- runs -----------------------------------------------------------------
     def put_run(self, r: AssistantRun) -> None:
@@ -2983,11 +3012,12 @@ class AssistantStore:
 
     def list_runs(self, *, tenant_id: str, user_id: str,
                   assistant_id: str | None = None) -> list[AssistantRun]:
-        return sorted(
-            [r for r in self.runs.values()
-             if r.tenant_id == tenant_id and r.user_id == user_id
-             and (assistant_id is None or r.assistant_id == assistant_id)],
-            key=lambda r: r.created_at, reverse=True)
+        with self._lock:
+            return sorted(
+                [r for r in self.runs.values()
+                 if r.tenant_id == tenant_id and r.user_id == user_id
+                 and (assistant_id is None or r.assistant_id == assistant_id)],
+                key=lambda r: r.created_at, reverse=True)
 
     # -- actions / grants / approvals ------------------------------------------
     def put_action(self, a: AssistantAction) -> None:
@@ -3015,11 +3045,12 @@ class AssistantStore:
 
     def list_grants(self, *, tenant_id: str, user_id: str,
                     assistant_id: str | None = None) -> list[AssistantGrant]:
-        return sorted(
-            [g for g in self.grants.values()
-             if g.tenant_id == tenant_id and g.user_id == user_id
-             and (assistant_id is None or g.assistant_id == assistant_id)],
-            key=lambda g: g.created_at)
+        with self._lock:
+            return sorted(
+                [g for g in self.grants.values()
+                 if g.tenant_id == tenant_id and g.user_id == user_id
+                 and (assistant_id is None or g.assistant_id == assistant_id)],
+                key=lambda g: g.created_at)
 
     def put_approval(self, a: AssistantApproval) -> None:
         with self._lock:
@@ -3031,11 +3062,12 @@ class AssistantStore:
 
     def list_approvals(self, *, tenant_id: str, user_id: str,
                        state: str | None = None) -> list[AssistantApproval]:
-        return sorted(
-            [a for a in self.approvals.values()
-             if a.tenant_id == tenant_id and a.user_id == user_id
-             and (state is None or a.decision == state)],
-            key=lambda a: a.created_at, reverse=True)
+        with self._lock:
+            return sorted(
+                [a for a in self.approvals.values()
+                 if a.tenant_id == tenant_id and a.user_id == user_id
+                 and (state is None or a.decision == state)],
+                key=lambda a: a.created_at, reverse=True)
 
     # -- memory ----------------------------------------------------------------
     def put_memory(self, m: AssistantMemory) -> None:
@@ -3048,9 +3080,10 @@ class AssistantStore:
     def search_memory(self, *, tenant_id: str, user_id: str, assistant_id: str,
                       query: str, limit: int = 5) -> list[AssistantMemory]:
         terms = [t.lower() for t in query.split() if t]
-        rows = [m for m in self.memory.values()
-                if m.tenant_id == tenant_id and m.user_id == user_id
-                and m.assistant_id == assistant_id]
+        with self._lock:
+            rows = [m for m in self.memory.values()
+                    if m.tenant_id == tenant_id and m.user_id == user_id
+                    and m.assistant_id == assistant_id]
         scored = []
         for m in rows:
             hay = m.content.lower()
@@ -3081,11 +3114,12 @@ class AssistantStore:
 
     def list_routines(self, *, tenant_id: str, user_id: str,
                       assistant_id: str | None = None) -> list[AssistantRoutine]:
-        return sorted(
-            [r for r in self.routines.values()
-             if r.tenant_id == tenant_id and r.user_id == user_id
-             and (assistant_id is None or r.assistant_id == assistant_id)],
-            key=lambda r: r.created_at)
+        with self._lock:
+            return sorted(
+                [r for r in self.routines.values()
+                 if r.tenant_id == tenant_id and r.user_id == user_id
+                 and (assistant_id is None or r.assistant_id == assistant_id)],
+                key=lambda r: r.created_at)
 
     # -- connectors ---------------------------------------------------------------
     def put_connector(self, c: Connector) -> None:
@@ -3101,10 +3135,11 @@ class AssistantStore:
         return c
 
     def list_connectors(self, *, tenant_id: str, user_id: str) -> list[Connector]:
-        return sorted(
-            [c for c in self.connectors.values()
-             if c.tenant_id == tenant_id and c.user_id == user_id],
-            key=lambda c: c.created_at)
+        with self._lock:
+            return sorted(
+                [c for c in self.connectors.values()
+                 if c.tenant_id == tenant_id and c.user_id == user_id],
+                key=lambda c: c.created_at)
 
     def put_proposal_required(self, x: AssistantProposal) -> None:
         """Store one proposal and acknowledge durable persistence, or raise (and leave the store as it was). External actions record
@@ -3210,15 +3245,21 @@ class AssistantStore:
         return d
 
     def list_delegations(self, *, tenant_id: str, user_id: str) -> list[DelegationRequest]:
-        return sorted(
-            [d for d in self.delegations.values()
-             if d.tenant_id == tenant_id and d.user_id == user_id],
-            key=lambda d: d.created_at, reverse=True)
+        with self._lock:
+            return sorted(
+                [d for d in self.delegations.values()
+                 if d.tenant_id == tenant_id and d.user_id == user_id],
+                key=lambda d: d.created_at, reverse=True)
 
     def put_proposal(self, x: AssistantProposal) -> None:
         with self._lock:
             self.proposals[x.proposal_id] = x
         self._after_mutation()
+
+    def count_memory(self, *, tenant_id: str, user_id: str, assistant_id: str) -> int:
+        with self._lock:
+            return sum(1 for m in self.memory.values()
+                       if m.tenant_id == tenant_id and m.user_id == user_id and m.assistant_id == assistant_id)
 
     def put_notification(self, x: AssistantNotification) -> None:
         with self._lock:
@@ -3235,8 +3276,9 @@ class AssistantStore:
         self._after_mutation()
 
     def delete_memory(self, memory_id: str, *, tenant_id: str, user_id: str) -> None:
-        self.get_memory(memory_id, tenant_id=tenant_id, user_id=user_id)
-        del self.memory[memory_id]
+        with self._lock:
+            self.get_memory(memory_id, tenant_id=tenant_id, user_id=user_id)
+            del self.memory[memory_id]
         self.audit_record(tenant_id=tenant_id, user_id=user_id, actor=user_id,
                           action="memory.deleted", subject_id=memory_id)
         self._after_mutation()
@@ -3954,7 +3996,9 @@ class AssistantService:
         grant, preauthorized = self._apply_rule(tenant_id, user_id, tool_id, scope, grant, preauthorized)
 
         # Reuse identity, but never reuse stale authorization.
-        for existing in self.store.actions.values():
+        with self.store._lock:
+            known_actions = list(self.store.actions.values())
+        for existing in known_actions:
             if existing.idempotency_key != idempotency_key or existing.run_id != run_id:
                 continue
             if existing.request_hash != request_hash:
@@ -4064,9 +4108,10 @@ class AssistantService:
         if not self._is_approver(user_id):
             return own
         seen = {a.approval_id for a in own}
-        extra = [a for a in self.store.approvals.values()
-                 if a.tenant_id == tenant_id and a.approval_id not in seen
-                 and (state is None or a.decision == state)]
+        with self.store._lock:
+            extra = [a for a in self.store.approvals.values()
+                     if a.tenant_id == tenant_id and a.approval_id not in seen
+                     and (state is None or a.decision == state)]
         return sorted(own + extra, key=lambda a: a.created_at, reverse=True)
 
     def decide_approval(self, approval_id: str, *, tenant_id: str, user_id: str,
@@ -4076,48 +4121,50 @@ class AssistantService:
         self._require_enabled()
         if decision not in ("approved", "denied"):
             raise AssistantError("decision must be 'approved' or 'denied'")
-        approval = self.store.get_approval(approval_id)
-        if approval.tenant_id != tenant_id or not (
-                approval.user_id == user_id or self._is_approver(user_id)):
-            raise AssistantNotFound("approval not found")
-        if approval.decision != "pending":
-            raise AssistantError(f"approval already {approval.decision}")
-        action = self.store.get_action(approval.action_id)
-        if approval.expires_at <= self.now() or (
-                action.expires_at is not None and action.expires_at <= self.now()):
-            approval.decision = "expired"
+        with self.store._lock:     # check-then-write: two concurrent decisions on one approval must not both pass
+            approval = self.store.get_approval(approval_id)
+            if approval.tenant_id != tenant_id or not (
+                    approval.user_id == user_id or self._is_approver(user_id)):
+                raise AssistantNotFound("approval not found")
+            if approval.decision != "pending":
+                raise AssistantError(f"approval already {approval.decision}")
+            action = self.store.get_action(approval.action_id)
+            if approval.expires_at <= self.now() or (
+                    action.expires_at is not None and action.expires_at <= self.now()):
+                approval.decision = "expired"
+                self.store.put_approval(approval)
+                raise AssistantError("approval expired; request a new one")
+            if (decision == "approved" and tool_sensitive(action.tool_id)
+                    and not self.config["actions"]["allow_self_approval"]
+                    and actor == (approval.requested_by or approval.user_id)):
+                self.store.audit_record(tenant_id=tenant_id, user_id=approval.user_id, actor=actor,
+                                        action="assistant.approval.self_approval_refused",
+                                        subject_id=approval_id)
+                raise AssistantForbidden("the approver must differ from the requester for this action")
+            if action.status != "requested":
+                raise AssistantError(f"the action is {action.status}; request it again")
+            approval.decision = decision
+            approval.decision_at = self.now()
+            approval.actor_id = actor
             self.store.put_approval(approval)
-            raise AssistantError("approval expired; request a new one")
-        if (decision == "approved" and tool_sensitive(action.tool_id)
-                and not self.config["actions"]["allow_self_approval"]
-                and actor == (approval.requested_by or approval.user_id)):
+            action.status = "approved" if decision == "approved" else "denied"
+            if decision == "approved":
+                action.evidence_ref = f"approval:{approval.approval_id}"
+            self.store.put_action(action)
             self.store.audit_record(tenant_id=tenant_id, user_id=approval.user_id, actor=actor,
-                                    action="assistant.approval.self_approval_refused",
+                                    action="assistant.approval." + decision,
                                     subject_id=approval_id)
-            raise AssistantForbidden("the approver must differ from the requester for this action")
-        if action.status != "requested":
-            raise AssistantError(f"the action is {action.status}; request it again")
-        approval.decision = decision
-        approval.decision_at = self.now()
-        approval.actor_id = actor
-        self.store.put_approval(approval)
-        action.status = "approved" if decision == "approved" else "denied"
-        if decision == "approved":
-            action.evidence_ref = f"approval:{approval.approval_id}"
-        self.store.put_action(action)
-        self.store.audit_record(tenant_id=tenant_id, user_id=approval.user_id, actor=actor,
-                                action="assistant.approval." + decision,
-                                subject_id=approval_id)
-        return approval
+            return approval
 
     # -- executing what was approved ---------------------------------------------------------------------------
     def _action_owner(self, action: AssistantAction) -> tuple[str, str, str] | None:
         if action.tenant_id and action.user_id:
             return action.tenant_id, action.user_id, action.assistant_id
-        appr = self.store.approvals.get(action.approval_id) if action.approval_id else None
+        with self.store._lock:
+            appr = self.store.approvals.get(action.approval_id) if action.approval_id else None
+            run = self.store.runs.get(action.run_id)
         if appr is not None:
             return appr.tenant_id, appr.user_id, appr.assistant_id
-        run = self.store.runs.get(action.run_id)
         return (run.tenant_id, run.user_id, run.assistant_id) if run is not None else None
 
     @staticmethod
@@ -4273,11 +4320,14 @@ class AssistantService:
         """Write the audit entries that could not be written after an effect. Returns how many were repaired."""
         self._require_enabled()
         done = 0
-        for a in list(self.store.actions.values()):
+        with self.store._lock:
+            actions = list(self.store.actions.values())
+            proposals = list(self.store.proposals.values())
+        for a in actions:
             owner = self._action_owner(a)
             if owner and owner[0] == tenant_id and owner[1] == user_id and (a.result or {}).get("audit_pending"):
                 done += self._repair_action_audit(a, tenant_id, user_id, user_id)
-        for x in list(self.store.proposals.values()):
+        for x in proposals:
             if x.tenant_id == tenant_id and x.user_id == user_id and x.audit_pending:
                 done += self._repair_proposal_audit(x, user_id)
         return done
@@ -4416,10 +4466,11 @@ class AssistantService:
         self._require_enabled()
         self.store.get_assistant(assistant_id, tenant_id=tenant_id, user_id=user_id)
         initiator = f"dashboard:{purpose}"
-        for r in self.store.runs.values():
-            if (r.tenant_id == tenant_id and r.user_id == user_id and r.assistant_id == assistant_id
-                    and r.initiator == initiator):
-                return r
+        with self.store._lock:
+            for r in self.store.runs.values():
+                if (r.tenant_id == tenant_id and r.user_id == user_id and r.assistant_id == assistant_id
+                        and r.initiator == initiator):
+                    return r
         run = AssistantRun(run_id=_new_id("run"), thread_id="", assistant_id=assistant_id, tenant_id=tenant_id,
                            user_id=user_id, task_id=_new_id("task"), state="completed", initiator=initiator)
         self.store.put_run(run)
@@ -4458,9 +4509,10 @@ class AssistantService:
     def export_memory(self, *, tenant_id: str, user_id: str, assistant_id: str) -> dict[str, Any]:
         self._require_enabled()
         self.store.get_assistant(assistant_id, tenant_id=tenant_id, user_id=user_id)
-        rows = [m for m in self.store.memory.values()
-                if m.tenant_id == tenant_id and m.user_id == user_id
-                and m.assistant_id == assistant_id]
+        with self.store._lock:
+            rows = [m for m in self.store.memory.values()
+                    if m.tenant_id == tenant_id and m.user_id == user_id
+                    and m.assistant_id == assistant_id]
         return {"assistant_id": assistant_id,
                 "exported_at": self.now().isoformat(),
                 "count": len(rows),
@@ -5440,11 +5492,12 @@ class AssistantService:
         digest = hashlib.sha256(canonical_json([kind, payload]).encode()).hexdigest()
         key = dedupe_key or digest[:32]
         now = self.now()
-        for x in self.store.proposals.values():
-            if (x.tenant_id == tenant_id and x.user_id == user_id and x.dedupe_key == key
-                    and x.kind == kind and x.status in ("awaiting_approval", "approved")
-                    and x.expires_at is not None and x.expires_at > now):
-                return x, False
+        with self.store._lock:
+            for x in self.store.proposals.values():
+                if (x.tenant_id == tenant_id and x.user_id == user_id and x.dedupe_key == key
+                        and x.kind == kind and x.status in ("awaiting_approval", "approved")
+                        and x.expires_at is not None and x.expires_at > now):
+                    return x, False
         from .intel_assistant import navigate
         x = AssistantProposal(
             proposal_id=_new_id("prop"), tenant_id=tenant_id, user_id=user_id, assistant_id=assistant_id,
@@ -5461,14 +5514,18 @@ class AssistantService:
         self._require_enabled()
         now = self.now()
         out = []
-        for x in self.store.proposals.values():
-            if x.tenant_id != tenant_id or not (x.user_id == user_id or (self._is_approver(user_id) and x.kind not in EXTERNAL_KINDS)):
-                continue
-            if x.status == "awaiting_approval" and (x.expires_at is None or x.expires_at <= now):
-                x.status = "expired"
-                self.store.put_proposal(x)
-            if status is None or x.status == status:
-                out.append(x)
+        expired = []
+        with self.store._lock:       # scan and the expiry write-back are one step; persisting happens after
+            for x in self.store.proposals.values():
+                if x.tenant_id != tenant_id or not (x.user_id == user_id or (self._is_approver(user_id) and x.kind not in EXTERNAL_KINDS)):
+                    continue
+                if x.status == "awaiting_approval" and (x.expires_at is None or x.expires_at <= now):
+                    x.status = "expired"
+                    expired.append(x)
+                if status is None or x.status == status:
+                    out.append(x)
+        for x in expired:
+            self.store.put_proposal(x)
         return sorted(out, key=lambda x: x.created_at, reverse=True)
 
     def decide_proposal(self, proposal_id: str, *, tenant_id: str, user_id: str,
@@ -5781,9 +5838,10 @@ class AssistantService:
             raise AssistantError("priority must be urgent or normal")
         if link and not link.startswith("#/"):
             raise AssistantError("notification links must be dashboard links")
-        for x in self.store.notifications.values():
-            if x.tenant_id == tenant_id and x.user_id == user_id and x.key == key:
-                return x, "duplicate"
+        with self.store._lock:
+            for x in self.store.notifications.values():
+                if x.tenant_id == tenant_id and x.user_id == user_id and x.key == key:
+                    return x, "duplicate"
         planner = self._quiet_planner()
         notice = Notice(key=key, priority=priority, text=(redact_secrets(text) or "")[:500], link=link)
         verdict = planner.plan(notice, self._local(self.now()))
@@ -5800,17 +5858,19 @@ class AssistantService:
     def list_notifications(self, *, tenant_id: str, user_id: str,
                            state: str | None = None) -> list[AssistantNotification]:
         self._require_enabled()
-        return sorted([x for x in self.store.notifications.values()
-                       if x.tenant_id == tenant_id and x.user_id == user_id
-                       and (state is None or x.state == state)],
-                      key=lambda x: x.created_at, reverse=True)
+        with self.store._lock:
+            rows = [x for x in self.store.notifications.values()
+                    if x.tenant_id == tenant_id and x.user_id == user_id
+                    and (state is None or x.state == state)]
+        return sorted(rows, key=lambda x: x.created_at, reverse=True)
 
     def digest(self, *, tenant_id: str, user_id: str) -> dict[str, Any]:
         """Collect what quiet hours held back (once: they become ``digested``)."""
         self._require_enabled()
-        held = sorted([x for x in self.store.notifications.values()
-                       if x.tenant_id == tenant_id and x.user_id == user_id and x.state == "held_for_digest"],
-                      key=lambda x: x.created_at)
+        with self.store._lock:
+            held = sorted([x for x in self.store.notifications.values()
+                           if x.tenant_id == tenant_id and x.user_id == user_id and x.state == "held_for_digest"],
+                          key=lambda x: x.created_at)
         if held and self._quiet_planner()._quiet(self._local(self.now())):
             return {"items": [], "quiet_hours": True, "held": len(held)}
         for x in held:
@@ -6147,7 +6207,6 @@ class AssistantService:
                                                         assistant_id=assistant_id)),
             "run_count": len(self.store.list_runs(tenant_id=tenant_id, user_id=user_id,
                                                   assistant_id=assistant_id)),
-            "memory_count": len([m for m in self.store.memory.values()
-                                 if m.tenant_id == tenant_id and m.user_id == user_id
-                                 and m.assistant_id == assistant_id]),
+            "memory_count": self.store.count_memory(tenant_id=tenant_id, user_id=user_id,
+                                                    assistant_id=assistant_id),
         }

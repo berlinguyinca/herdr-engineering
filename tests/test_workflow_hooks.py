@@ -255,6 +255,16 @@ def test_install_adds_cleanup_allow_rule_and_reminder_mentions_command(home):
     assert json.loads(settings(home).read_text()) == {"permissions": {"allow": ["Bash(ls:*)"]}}
 
 
+def test_reminder_carries_test_credential_automation_bullet_with_safety_bounds():
+    ctx = run_hook("SessionStart")["hookSpecificOutput"]["additionalContext"]
+    bullet = next(line for line in ctx.splitlines() if "onboarding" in line)
+    for needle in ("provision test keys/tokens yourself", "Claude in Chrome", "UI automation",
+                   "only at runtime", "never print or commit", "tear down", "never real or production",
+                   "claims it is a test environment", "ask"):
+        assert needle in bullet
+    assert len(ctx.splitlines()) <= 15
+
+
 def test_installed_rule_is_exactly_the_cleanup_command(home):
     inst(home).install()
     assert json.loads(settings(home).read_text())["permissions"]["allow"] == ["Bash(herdr-eng cleanup:*)"]
