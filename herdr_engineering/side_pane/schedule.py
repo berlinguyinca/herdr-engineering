@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 EVENTS_REFRESH_S = 2.0  # focus, event log and live context gauge
+LIST_CACHE_TTL_S = 2.0  # one `agent list` / `pane list` answer is shared by every side pane on the machine this long
 CI_REFRESH_S = 90.0  # CI is read from the network; never faster than a minute
 
 

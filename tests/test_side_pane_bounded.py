@@ -211,7 +211,7 @@ def test_a_session_in_a_quiet_tab_costs_few_herdr_calls(tmp_path: Path) -> None:
         for n in range(1, 6):  # five more refreshes inside ten seconds
             view.refresh(now + n * 2.0)
         calls = log.read_text().splitlines() if log.exists() else []
-        assert sum(c.startswith("agent list") for c in calls) == 5
+        assert sum(c.startswith("agent list") for c in calls) <= 1, calls  # the shared list cache answers the rest
         assert not any(c.startswith("pane layout") for c in calls), calls  # one session: focus cannot matter
         assert sum(c.startswith("pane list") for c in calls) <= 1, calls
         assert pane
