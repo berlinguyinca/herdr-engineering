@@ -118,13 +118,6 @@ module-level `pytestmark` or a class decorator would hide a whole file, so it ne
 Past its expiry date an entry stops quarantining and the test fails the gate again, so fix it or renew the date deliberately.
 The plugin is `scripts/ci/herdr_flaky_plugin.py`.
 
-## Known-flaky gates
-
-`tests/control_plane/test_assistant_hub_slack_questions.py` is timing-coupled and reddens `unit-gates` intermittently on more than
-one test (issue #703). A single red `unit-gates` on a pull request whose diff cannot reach that file should be re-checked rather
-than assumed to be caused by the diff - and note that `structural-gates` failing is never in that category, because it reads only
-tracked data files.
-
 ## Rust-toolchain module gates
 
 `scripts/ci/module-gates.sh` (shard 1) runs the scratch-retention and cargo-host coverage gates only with a real `cargo` and `rustc`. `scripts/ci/require-cargo.sh` decides: toolchain present runs them; absent on a local run skips with a NOTICE; absent in CI (`CI` or `CI_PIPELINE_EVENT` set) **fails** the gate, unless the runner is known to have no Rust and sets `HERDR_ALLOW_NO_CARGO=1`, which skips with a logged NOTICE. Tested by `tests/test_ci_require_cargo.py`.

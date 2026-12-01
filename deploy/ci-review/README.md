@@ -183,6 +183,26 @@ github.com URL, as before), else a bare clone the script creates itself under `s
 and `reviews.jsonl` are keyed by `OWNER/NAME#N`. Enrollment (`repos:`, the backfill cutoff) only matters to `poll`; a
 `review` of a named PR needs none.
 
+### Statuses posted as a GitHub App
+
+By default the tier statuses are posted with the operator's `gh` login. To let branch protection require "Opus agent
+review" from a GitHub App (so nobody with write access can post it by hand), set:
+
+```yaml
+status_app:
+  app_id: 5532935
+  private_key_file: ~/.config/herdr-engineering/github-app/github-app.pem
+```
+
+Both keys are required and nothing else is accepted. For each status the script signs an RS256 JWT (`iat` 60 s back,
+10 minutes at most) with `openssl dgst -sha256 -sign` (the script stays stdlib-only; `openssl` must be on PATH), reads
+`GET /repos/{owner}/{repo}/installation`, and mints `POST /app/installations/{id}/access_tokens` with only
+`{"permissions": {"statuses": "write"}, "repositories": ["<repo>"]}`. Tokens are cached per installation and repo until
+5 minutes before they expire. The App needs the Commit statuses (write) permission and an installation on every
+reviewed repo. It fails closed: when no token can be had the status is not posted, never posted with the `gh` login
+instead, and the review fails with a `status_app:` message (the status stays pending). Dry runs mint nothing. PR
+comments and all reads (including the statuses that `needs_review` reads, whoever posted them) keep using `gh`.
+
 ### Choosing a pi model or alias
 
 pi "aliases" are the gateway aliases listed as model entries under a provider in `~/.pi/agent/models.json` (for

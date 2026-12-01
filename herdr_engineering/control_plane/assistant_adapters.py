@@ -221,10 +221,10 @@ class _MappedWorkspace:
         self._server = server
 
     def create_draft(self, tenant, user, *args, **kwargs):
-        return self._server.google.create_draft(*self._server._canonical_person(tenant, user), *args, **kwargs)
+        return self._server.google.create_draft(tenant, user, *args, **kwargs)
 
     def find_draft_by_key(self, tenant, user, key):
-        return self._server.google.find_draft_by_key(*self._server._canonical_person(tenant, user), key)
+        return self._server.google.find_draft_by_key(tenant, user, key)
 
 
 def wire_external_providers(server) -> None:

@@ -22,7 +22,6 @@ from herdr_engineering.control_plane.reminders import (
     parse_when,
 )
 from tests.control_plane.test_assistant_apps_api import KEY, OTHER, VIEWER, _serve, call
-from tests.control_plane.test_rakazo_push import TOKEN, make_server_p, rig, wait_for  # noqa: F401
 
 NOW = datetime(2026, 10, 30, 12, 0, tzinfo=UTC)
 LA = ZoneInfo("America/Los_Angeles")
@@ -90,29 +89,6 @@ def test_cancel_only_by_the_owner():
     got = []
     ReminderScheduler(store, lambda rem, late: got.append(rem), Clock(NOW + timedelta(hours=2))).tick()
     assert got == []                                             # a cancelled reminder never fires
-
-
-def test_reminders_are_delivered_even_in_quiet_hours(make_server_p):  # noqa: F811
-    svr, api, token, bot, sender = rig(make_server_p)
-    api.ok("notifications/registerPush", {"token": TOKEN}, token)
-    svr.rakazo.push._quiet = (0, 24)                             # always quiet hours
-    user = svr.rakazo.accounts[0].principal_id
-    tenant = svr.assistant.tenant_for(user)
-    assert svr.rakazo.push.notify(svr.rakazo.accounts[0].account_id, "n", "t", "b", priority="normal") is False
-    r = svr.reminders.add(tenant, user, "take the cake out", NOW)
-    svr._deliver_reminder(r, False)
-    assert wait_for(lambda: sender.sent)
-    [msg] = sender.sent[0]
-    assert msg["title"] == "Reminder" and msg["body"] == "take the cake out" and msg["data"]["kind"] == "reminder"
-    assistant = svr.assistant.list_assistants(tenant_id=tenant, user_id=user)[0]
-    thread = svr.assistant.list_threads(tenant_id=tenant, user_id=user, assistant_id=assistant.assistant_id)[0]
-    texts = [m.content for m in svr.assistant.store.list_messages(thread.thread_id, tenant_id=tenant, user_id=user)]
-    assert "Reminder: take the cake out" in texts
-    svr._deliver_reminder(r, False)                              # the same reminder is never pushed twice
-    r2 = svr.reminders.add(tenant, user, "second", NOW)
-    svr._deliver_reminder(r2, True)                              # a late one says so
-    assert wait_for(lambda: len(sender.sent) == 2)
-    assert sender.sent[1][0]["body"].startswith("(late, was due 2026-10-30 12:00 UTC)")
 
 
 def test_no_google_connection_needed():
@@ -436,17 +412,16 @@ def test_invalid_timezone_warns_once_and_falls_back(caplog):
     assert caplog.text.count("not valid") == 1 and "Mars" not in caplog.text
 
 
-def test_push_collapse_id_is_per_reminder_and_unreachable_reminders_are_logged(make_server_p, caplog):  # noqa: F811
-    svr, api, token, bot, sender = rig(make_server_p)
-    api.ok("notifications/registerPush", {"token": TOKEN}, token)
-    user = svr.rakazo.accounts[0].principal_id
-    tenant = svr.assistant.tenant_for(user)
-    r1, r2 = (svr.reminders.add(tenant, user, t, NOW) for t in ("one", "two"))
-    svr._deliver_reminder(r1, False)
-    svr._deliver_reminder(r2, False)
-    assert wait_for(lambda: len(sender.sent) == 2)
-    assert sender.sent[0][0]["collapseId"] != sender.sent[1][0]["collapseId"]
-    lost = svr.reminders.add("t", "nobody", "TOPSECRET", NOW)
+def test_a_fired_reminder_lands_in_the_chat_and_an_unreachable_one_is_logged_without_its_text(server, caplog):
+    tenant, user = "t", "u"
+    server.assistant.create_assistant(tenant_id=tenant, user_id=user, name="Fleet PA")
+    r = server.reminders.add(tenant, user, "take the cake out", NOW)
+    server._deliver_reminder(r, True)
+    assistant = server.assistant.list_assistants(tenant_id=tenant, user_id=user)[0]
+    thread = server.assistant.list_threads(tenant_id=tenant, user_id=user, assistant_id=assistant.assistant_id)[0]
+    texts = [m.content for m in server.assistant.store.list_messages(thread.thread_id, tenant_id=tenant, user_id=user)]
+    assert any(t.startswith("Reminder: take the cake out\n(This was due at 2026-10-30 12:00 UTC") for t in texts)
+    lost = server.reminders.add("t", "nobody", "TOPSECRET", NOW)
     with caplog.at_level("WARNING"):
-        svr._deliver_reminder(lost, True)
-    assert "neither a phone nor the chat" in caplog.text and "TOPSECRET" not in caplog.text
+        server._deliver_reminder(lost, True)
+    assert "could not be added to the chat" in caplog.text and "TOPSECRET" not in caplog.text

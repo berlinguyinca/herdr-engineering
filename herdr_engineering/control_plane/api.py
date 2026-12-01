@@ -38,7 +38,6 @@ from .artifact_acl import is_agent_collaborator
 from .artifact_uploads import MAX_UPLOAD_BYTES
 from .artifacts import ArtifactConflict, ArtifactError
 from .browser_guard import browser_write_refusal, host_ok
-from .rakazo_bridge import RakazoBridge
 from .envelope import EnvelopeConflict
 from .events import SequenceCollision
 from .federation import kind_for_role
@@ -60,8 +59,6 @@ class TombstoneUnavailable(Exception):
 _SUMMARY_FIX = re.compile(r"^/api/v1/sessions/[^/]+/summary/(?:fix|report)$")
 # The per-host worker that runs full /summary reports where the session records live (ingest role).
 _HOST_REPORT = re.compile(r"^/api/v1/host/(?:summary-reports/(?:claim|result|publish)|build-cache/report)$")
-# Terminal broker, host side: the relay's output POST (per-host token like the fleet routes, never an API key).
-_HOST_TERMINAL_OUT = re.compile(r"^/api/v1/host/terminal/[^/]+/output$")
 # Terminal button: builds (never runs) the viewer-side attach command; same guard as summary fix.
 _TERMINAL_ATTACH = re.compile(r"^/api/v1/sessions/[^/]+/terminal$")
 _AGENT_POST = re.compile(r"^/api/v1/(?:llm/keys|reviews|llm/keys/[^/]+/revoke"
@@ -336,12 +333,12 @@ class ControlPlaneServer:
                  assistant_service=None, assistant_config=None, assistant_delegation_adapter=None,
                  fabric_resolver=None, fabric_services=None, fabric_names=None,
                  scheduler_admission=False, scheduler_limits=None, skill_registry=None, build_cache=None,
-                 memory_adapter=None, memory_config=None, unified_workspace_config=None, work_center_config=None, agent_ops_config=None, rakazo_bridge=None, rakazo_bridge_dsn=None, assistant_apps_dsn=None,
+                 memory_adapter=None, memory_config=None, unified_workspace_config=None, work_center_config=None, agent_ops_config=None, assistant_apps_dsn=None,
                  share_store=None, shares_root=None, share_settings=None, annotation_store=None, member_admin=None, library=None,
                  member_directory=None,
                  artifact_delete_owners=frozenset(), artifact_delete_allow_keyless_owner: bool = False,
                  collab_grant_store=None, collab_artifacts_enabled: bool = False,
-                 assistant_workers=None, assistant_judge=None, assistant_slack=None, member_web=None,
+                 member_web=None,
                  fabric_listen=None, fabric_bind_host=None, fabric_allow_any_host: bool = False):
         """
         Auth (Spec §104): either a single `api_key` (all-access) or a mapping
@@ -564,43 +561,8 @@ class ControlPlaneServer:
                 delegation_adapter_resolver=_resolver)
         else:
             self.assistant = assistant_service
-        # The tailnet hub's WorkerRegistry (ONE instance, shared with the HubServer); None while the hub is off.
-        # The owner routes /api/v1/assistant-workers read it at request time, so it may be attached after startup.
-        self.assistant_workers = assistant_workers
-        self.assistant_slack = assistant_slack       # SlackRuntime | None; None: the status route reports it off
-        self.assistant_judge = assistant_judge       # JudgeRuntime | None; None: the activation gate refuses
-        # control_plane.rakazo_bridge (off by default: nothing is constructed and /rpc/* + /api/auth/* answer 404).
-        # A bad section raises here, so an enabled but malformed bridge stops startup instead of running open.
-        from .rakazo_artifacts import RegistryBackend
-        from .rakazo_bridge import (
-            PostgresPrefsPersistence,
-            PostgresSpacePersistence,
-            PostgresTokenPersistence,
-            RakazoBridge,
-            rakazo_bridge_config,
-        )
-        from .rakazo_push import PostgresPushPersistence
-        _bridge_cfg = rakazo_bridge_config(rakazo_bridge)
-        if _bridge_cfg["enabled"]:       # the assistant user ids the bridge accounts act as (hashes, no email), for ci_watch.users
-            log.info("rakazo bridge assistant users: %s", ", ".join(a.principal_id for a in _bridge_cfg["accounts"]))
-        from .collab_http import HttpCollab
-        self.rakazo = (RakazoBridge(_bridge_cfg, self.assistant, version=__version__,
-                                    persistence=PostgresTokenPersistence(rakazo_bridge_dsn) if rakazo_bridge_dsn else None,
-                                    space_persistence=PostgresSpacePersistence(rakazo_bridge_dsn) if rakazo_bridge_dsn else None,
-                                    prefs_persistence=PostgresPrefsPersistence(rakazo_bridge_dsn) if rakazo_bridge_dsn else None,
-                                    push_persistence=PostgresPushPersistence(rakazo_bridge_dsn) if rakazo_bridge_dsn else None,
-                                    collab=collab if collab is not None else (HttpCollab(collab_operator_url.rstrip("/"))
-                                                      if collab_operator_url else None),
-                                    artifacts_fn=lambda: RegistryBackend(self))
-                       if _bridge_cfg["enabled"] else None)
         self._build_assistant_apps(assistant_apps_dsn)
-        if self.rakazo is not None:
-            self.rakazo.single_operator_fn = lambda: self.single_operator
-            # the split deployment has no operator_user here; the collab service names its own operator (HTTP mode only)
-            self.rakazo.operator_user_fn = lambda: self.operator_user or (
-                self.rakazo.collab.operator_user() if isinstance(self.rakazo.collab, HttpCollab) else None)
         self._build_reminders(assistant_apps_dsn)
-        self.assistant.canonical_person = self._canonical_person
         from .ingest import IngestService
         # operator YAML: {api key: {rooms: [...], missions: [...]}} -> principal ids (the key itself is never kept)
         scopes = {}
@@ -798,13 +760,6 @@ class ControlPlaneServer:
         from .intel_github import SharedCredentialPrLister
         self._pr_lister = SharedCredentialPrLister()
         self.intelligence.single_operator_fn = lambda: self.single_operator
-        if self.rakazo is not None:
-            self.rakazo.agents.repo = self.repo
-            self.rakazo.apps_fn = lambda: self.apps
-            self.rakazo.terminal.repo = self.repo
-            self.rakazo.desk.routes = self.intelligence      # board proposals as phone cards (scope: assistant_viewers)
-            self.intelligence.board.on_new = self.rakazo.notify_proposal      # and as push notifications
-            self.intelligence.push_status_fn = lambda: dict(self.rakazo.push.counters, enabled=self.rakazo.push.enabled)
         self.intelligence.github_app_fn = lambda: getattr(self, "gate_app", None) or self._pr_lister
         self.intelligence.poll_status_fn = lambda: {"client": "review_gate" if getattr(self, "gate_app", None) else "shared",
                                                     "last_error": self._pr_lister.last_error}
@@ -818,8 +773,8 @@ class ControlPlaneServer:
                 self.apps.on_change = _gw.invalidate
                 self.apps.on_client_change = _gw.invalidate_all
                 # Single-operator rule: map the data key (never the approval actor) through the bridge when there is one.
-                self.assistant.google_read = lambda t, u, tool, payload: _gw.run(*self._canonical_person(t, u), tool, payload)
-                self.assistant.google_write = lambda t, u, tool, payload: _gw.write(*self._canonical_person(t, u), tool, payload)
+                self.assistant.google_read = lambda t, u, tool, payload: _gw.run(t, u, tool, payload)
+                self.assistant.google_write = lambda t, u, tool, payload: _gw.write(t, u, tool, payload)
                 self.google = _gw
             from .assistant_lineage import LineageReader, principal_resolver
             self.assistant.lineage_read = LineageReader(repo.graph, principal_resolver(self._keys)).read
@@ -835,7 +790,7 @@ class ControlPlaneServer:
                 if self.collab is not None:
                     self.collab.assistant_briefs_source = lambda: self.assistant.config["team_briefs"]
                 if getattr(self, "google", None) is not None and self.assistant.mail_source is None:
-                    self.assistant.mail_source = lambda t, u, mid: self.google.get_raw_message(*self._canonical_person(t, u), mid)
+                    self.assistant.mail_source = lambda t, u, mid: self.google.get_raw_message(t, u, mid)
             if self.assistant.config["external_actions"]["enabled"]:
                 # team collaboration slice 5: the same rule, wired ONLY when the flag is on
                 from .assistant_adapters import ExternalActionsBridge, wire_external_providers
@@ -1642,11 +1597,6 @@ class ControlPlaneServer:
         confirm_recipient(record, delivery)
         return delivery
 
-    def _canonical_person(self, tenant, user):
-        """Single-operator rule (RakazoBridge.canonical_person); identity when there is no bridge."""
-        rakazo = getattr(self, "rakazo", None)
-        return rakazo.canonical_person(tenant, user) if rakazo is not None else (tenant, user)
-
     def _build_reminders(self, dsn):
         """Reminders need an assistant and nothing else (no Google). Without an assistant there is no store and no scheduler."""
         from .reminders import PostgresReminderPersistence, ReminderScheduler, ReminderStore
@@ -1658,28 +1608,20 @@ class ControlPlaneServer:
         self.reminder_scheduler = ReminderScheduler(self.reminders, self._deliver_reminder)
 
     def _deliver_reminder(self, reminder, late):
-        """Push to the person's phones and add the reminder to their chat. Either may fail alone; the text is never logged."""
+        """Add the reminder to the person's chat; the text is never logged."""
         from datetime import UTC
-        title = "Reminder"
-        body = reminder.text
         chat = "Reminder: " + reminder.text
         if late:
             when = reminder.fire_at.astimezone(UTC).strftime("%Y-%m-%d %H:%M UTC")
-            body = "(late, was due " + when + ") " + body
             chat += "\n(This was due at " + when + "; it fired late.)"
-        pushed = 0
-        if self.rakazo is not None:
-            pushed = self.rakazo.notify_person(reminder.tenant, reminder.user, title, body,
-                                               priority="urgent", key=f"reminder:{reminder.id}")
         chatted = False
         try:
             chatted = self.assistant.post_reminder_message(tenant_id=reminder.tenant, user_id=reminder.user, content=chat,
                                                            provenance=f"reminder:{reminder.id}")
         except Exception:  # noqa: BLE001
             log.warning("reminders: the chat message could not be added")
-        if not pushed and not chatted:
-            log.warning("reminders: a fired reminder reached neither a phone nor the chat")
-        return pushed
+        if not chatted:
+            log.warning("reminders: a fired reminder could not be added to the chat")
 
     def _build_assistant_apps(self, dsn):
         """personal_assistant.apps -> self.apps (an AppsService) or None. Never raises: without a usable key file the
@@ -1994,8 +1936,6 @@ class ControlPlaneServer:
 
     def shutdown(self):
         self.learning_trails.close()            # no new sweep starts; a running background one is waited for briefly
-        if self.rakazo is not None:
-            self.rakazo.close()                 # ends open event streams
         self._maintenance_stop.set()
         self._summary_stop.set()
         with self._lifecycle_lock:
@@ -2229,10 +2169,6 @@ def _make_handler(server, public=False, operator=False, fabric=False):
             method (``writes``) also refuses cross-origin / cross-site browser requests and non-JSON browser
             bodies. Agents and the CLI send no Origin, so they only need a Host the operator listed."""
             path = self._path_only()
-            if server.rakazo is None and RakazoBridge.handles(self.path):
-                # Bridge off: its routes do not exist, whoever asks (a phone app sends Origin: rakazo://).
-                self._send_json(404, {"error": "not found"})
-                return True
             if path in _BROWSER_GUARD_EXEMPT or path in _DEPLOYMENT_ACTION_PATHS:
                 # Deployment actions run their own audited Host/Origin refusal (the audit row and counter).
                 return False
@@ -2253,8 +2189,7 @@ def _make_handler(server, public=False, operator=False, fabric=False):
         def _host_token_route(self, path):
             return (path == _FLEET_CONFIG_PATH or path in (_FLEET_CONFIG_PATH + "/applied", _FLEET_CONFIG_PATH + "/telemetry")
                     or path in _DEPLOYMENT_HOST_GET_PATHS or path in _DEPLOYMENT_EVENTS_PATHS
-                    or _DEPLOYMENT_REQUEST_PATH.match(path) is not None   # DELETE: the host clears a picked-up request
-                    or path.startswith("/api/v1/host/terminal/"))
+                    or _DEPLOYMENT_REQUEST_PATH.match(path) is not None)   # DELETE: the host clears a picked-up request
 
         def _valid_api_key(self):
             """True when the request carries one of the configured API keys (never on an open listener)."""
@@ -2733,8 +2668,6 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                 return self._public()
             if self._is_federation_path():
                 return self._federation()
-            if server.rakazo is not None and server.rakazo.handles(self.path):
-                return self._rakazo()
             if self._is_collab_path():
                 return self._collab()
             if self._main_listener_guard(writes=False):
@@ -2743,8 +2676,6 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                 return self._fleet_config_get()
             if self._path_only() in _DEPLOYMENT_HOST_GET_PATHS:      # host token, not X-API-Key
                 return self._deployment_host_get(_DEPLOYMENT_HOST_GET_PATHS[self._path_only()])
-            if self._path_only() == "/api/v1/host/terminal/wait":      # host token, not X-API-Key
-                return self._host_terminal(None)
             if self._path_only() == "/api/v1/health" and "probe" in parse_qs(urlsplit(self.path).query):
                 # Cheap liveness+capability probe (?probe=1): O(1), no repo counters,
                 # no inspector O(total-events) scan, no metrics snapshot. Used by
@@ -2783,8 +2714,6 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                 return self._public()
             if self._is_federation_path():
                 return self._federation()        # read-only: answers the same 404 as everything else
-            if server.rakazo is not None and server.rakazo.handles(self.path):
-                return self._rakazo()
             # Unambiguous framing, as on the public/operator listeners: this server reads
             # only Content-Length, so a chunked or doubly-sized body would be parsed as
             # the next request on a keep-alive connection. Applies to collab paths too.
@@ -2815,18 +2744,14 @@ def _make_handler(server, public=False, operator=False, fabric=False):
             # segment (the router keeps ``a/b`` as ONE part), so it is masked and ``[^/]+`` still matches it.
             dpath = "/".join(seg.replace("/", "\x00") for seg in segs)
             res = segs[3] if len(segs) > 3 and segs[:3] == ["", "api", "v1"] else ""
-            if (res.startswith("reviews") or res in {"attention", "architecture", "scheduler", "assistant-apps", "assistant-workers",
-                                    "assistant-action-requests", "assistant-grants", "assistant-judges",
-                                    "assistant-slack", "assistant-deploys", "assistant-team-briefs",
+            if (res.startswith("reviews") or res in {"attention", "architecture", "scheduler", "assistant-apps", "assistant-team-briefs",
                                     "assistant-external-actions"}
                     or (res == "graph" and len(segs) > 4 and segs[4] == "work")
                     or (res in {"ci", "review-gate"} and len(segs) > 4) or _SUMMARY_FIX.match(dpath)
-                    or _TERMINAL_ATTACH.match(dpath) or _HOST_TERMINAL_OUT.match(dpath) or _STEER_ACK.match(dpath)
+                    or _TERMINAL_ATTACH.match(dpath) or _STEER_ACK.match(dpath)
                     or _is_rereview(path)):
                 if self.headers.get("Content-Type", "").split(";", 1)[0].strip() != "application/json":
                     return self._deny(415, "integration mutations require application/json")
-            if _HOST_TERMINAL_OUT.match(dpath):      # host token, not X-API-Key (like the fleet routes above)
-                return self._host_terminal(unquote(dpath.split("/")[5]), post=True)
             min_role = ("ingest" if path == "/api/v1/ingest" or _STEER_ACK.match(path) or _is_rereview(path)
                         or _HOST_REPORT.match(path)
                        else "operator")
@@ -2840,50 +2765,6 @@ def _make_handler(server, public=False, operator=False, fabric=False):
             if self.path.startswith("/api/v1/"):
                 return self._route_api()
             return self._send_json(404, {"error": "not found"})
-
-        def _rakazo(self):
-            """``/rpc/*`` and ``/api/auth/*`` for the Rakazo mobile app (only when control_plane.rakazo_bridge is on).
-            Auth is the bridge's own bearer token, not X-API-Key; the request body is never logged."""
-            lengths = self.headers.get_all("Content-Length") or []
-            if len(lengths) > 1 or "Transfer-Encoding" in self.headers:
-                return self._deny(400, "ambiguous request framing")
-            try:
-                length = int(lengths[0]) if lengths else 0
-            except ValueError:
-                return self._deny(400, "bad length")
-            headers = {k.lower(): v for k, v in self.headers.items()}
-            if len(self.headers.get_all("X-Forwarded-For") or []) > 1:
-                return self._deny(400, "ambiguous forwarded-for chain")   # never guess a client: a loopback proxy would win
-            if length < 0 or length > server.rakazo.body_limit(self.path, headers):
-                self.close_connection = True              # the unread body would otherwise be parsed as the next request
-                return self._deny(413, "body too large")
-            body = self.rfile.read(length) if length else b""
-            response = server.rakazo.handle(self.command, self.path, headers, body, self.client_address[0])
-            if response is None:
-                return self._send_json(404, {"error": "not found"})
-            try:
-                self.send_response(response.status)
-                for name, value in response.headers.items():
-                    self.send_header(name, value)
-                if response.frames is None:
-                    self.send_header("Content-Length", str(len(response.body)))
-                    self.end_headers()
-                    self.wfile.write(response.body)
-                    return None
-                self.end_headers()
-                self.close_connection = True
-                try:
-                    self.connection.settimeout(30)          # a client that stops reading cannot hold this thread
-                except OSError:
-                    pass
-                for frame in response.frames:
-                    self.wfile.write(frame)
-                    self.wfile.flush()
-            except (BrokenPipeError, ConnectionResetError, TimeoutError, OSError):
-                self.close_connection = True
-            finally:
-                response.close()
-            return None
 
         def _intelligence_webhook(self):
             # HMAC-authenticated (no API key); 404 while unconfigured. Body is bounded before it is read.
@@ -2922,9 +2803,7 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                                         "assistant-routines", "assistant-connectors",
                                         "assistant-delegations", "assistant-proposals",
                                         "assistant-notifications", "assistant-apps",
-                                        "assistant-reminders", "assistant-workers",
-                                        "assistant-action-requests", "assistant-grants", "assistant-judges",
-                                        "assistant-slack", "assistant-deploys"}
+                                        "assistant-reminders"}
 
         def _mutate_verb(self):
             if fabric:
@@ -2959,9 +2838,7 @@ def _make_handler(server, public=False, operator=False, fabric=False):
             err = self._require("operator")
             if err:
                 return err
-            if resource in ("assistant-apps", "assistant-reminders", "assistant-workers",
-                            "assistant-action-requests", "assistant-grants", "assistant-judges",
-                            "assistant-slack", "assistant-deploys"):
+            if resource in ("assistant-apps", "assistant-reminders"):
                 if self.command == "PUT" and self.headers.get("Content-Type", "").split(";", 1)[0].strip() != "application/json":
                     return self._deny(415, "app connection mutations require application/json")
             return self._route_api()
@@ -4376,16 +4253,6 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                 return self._assistant_apps(parts, None)
             if resource == "assistant-reminders":
                 return self._assistant_reminders(parts)
-            if resource == "assistant-workers":
-                return self._assistant_workers(parts)
-            if resource in ("assistant-action-requests", "assistant-grants"):
-                return self._assistant_hub_owner(parts, resource)
-            if resource == "assistant-judges":
-                return self._assistant_judges(parts)
-            if resource == "assistant-slack":
-                return self._assistant_slack(parts)
-            if resource == "assistant-deploys":
-                return self._assistant_deploys(parts)
             if resource in ("assistant-team-briefs", "assistant-references"):
                 return self._assistant_briefs(parts, resource, None)
             if resource == "assistant-external-actions":
@@ -4863,14 +4730,6 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                 return self._assistant_apps(parts, body)
             if resource == "assistant-reminders":
                 return self._assistant_reminders(parts)
-            if resource == "assistant-workers":
-                return self._assistant_workers(parts, body)     # body was read above; never read it twice
-            if resource in ("assistant-action-requests", "assistant-grants"):
-                return self._assistant_hub_owner(parts, resource, body)
-            if resource == "assistant-judges":
-                return self._assistant_judges(parts, body)
-            if resource == "assistant-deploys":
-                return self._assistant_deploys(parts, body)
             if resource == "assistant-team-briefs":
                 return self._assistant_briefs(parts, resource, body)
             if resource == "assistant-external-actions":
@@ -4953,7 +4812,6 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                 return self._json({"error": "rate_limited"}, 429)
             if store is None:
                 return self._json({"error": "not_set_up"}, 409)
-            tenant, user = server._canonical_person(tenant, user)
             tz = zone(server.assistant.config["notifications"]["timezone"])
             if self.command == "GET" and len(parts) == 4:
                 return self._json({"reminders": [r.as_dict(tz) for r in store.list(tenant, user)], "timezone": str(tz)})
@@ -4975,7 +4833,6 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                 server.assistant.check_rate_limit(key=f"{tenant}:{user}")
             except RateLimited:
                 return self._json({"error": "rate_limited"}, 429)
-            tenant, user = server._canonical_person(tenant, user)
             apps, command = server.apps, self.command
             tail = parts[4:]
             if tail == [] and command == "GET":
@@ -5055,356 +4912,6 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                 status = {"not_connected": 409, "needs_attention": 409, "reconnect_needed": 409, "not_set_up": 409, "bad_request": 400,
                           "not_found": 404, "rate_limited": 429}.get(exc.reason, 502)
                 return self._json({"error": exc.reason if exc.reason in {"not_connected", "needs_attention", "reconnect_needed", "not_set_up", "bad_request", "not_found", "rate_limited"} else "unavailable"}, status)
-
-        _SETUP_SUPPORTED = frozenset({"claude"})        # harnesses with a connection snippet in Phase 1
-
-        @staticmethod
-        def _worker_hub_host(hub):
-            """(host, is_placeholder): a host a worker's device can reach, safe to paste into a shell. Every candidate is
-            normalised like the hub's Host check (port stripped, junk skipped); wildcard/loopback results are unusable,
-            so the first usable ``allowed_hosts`` entry is used, else the literal <HUB_HOST>. IPv6 is bracketed."""
-            import ipaddress
-            import re
-
-            from .assistant_hub.netguard import normalize_host_entry
-
-            def usable(entry):
-                host = normalize_host_entry(entry) if isinstance(entry, str) else None
-                if not host:
-                    return None
-                try:
-                    ip = ipaddress.ip_address(host)
-                except ValueError:
-                    if host == "localhost" or not re.fullmatch(r"[a-z0-9.-]+", host):
-                        return None
-                    return host
-                if ip.is_unspecified or ip.is_loopback:
-                    return None
-                return f"[{ip}]" if ip.version == 6 else str(ip)
-
-            for candidate in [hub.get("host"), *(hub.get("allowed_hosts") or [])]:
-                found = usable(candidate)
-                if found:
-                    return found, False
-            return "<HUB_HOST>", True
-
-        def _worker_setup(self, harness):
-            """The harness-specific connection snippet. Placeholders stay literal; the one-time code is never in it."""
-            if harness not in self._SETUP_SUPPORTED:
-                return {"supported": False, "harness": harness}
-            hub = server.assistant.config.get("hub") or {}
-            host, placeholder = self._worker_hub_host(hub)
-            url = f"http://{host}:{hub.get('port')}/assistant/mcp"
-            return {"supported": True, "harness": "claude", "host_is_placeholder": placeholder,
-                    "redeem": {"method": "POST", "path": "/assistant/enroll",
-                               "body": {"code": "<CODE>", "device_id": "<DEVICE>"}},
-                    "mcp_add": f'claude mcp add --transport http herdr-assistant {url} '
-                               '--header "Authorization: Worker <CREDENTIAL>" --header "X-Herdr-Device: <DEVICE>"'}
-
-        def _assistant_workers(self, parts, body=None):
-            """Owner-only enrollment of hub workers: POST creates a one-time code, GET lists, DELETE/<id> revokes.
-            Operator API key only (a Worker credential is not one); the registry is the hub's own instance."""
-            from .assistant import AssistantNotFound, AssistantUnavailable
-            if self._require("operator"):
-                return None
-            try:
-                registry = server.assistant_workers
-                server.assistant._require_enabled()
-                if registry is None:
-                    raise AssistantUnavailable("the assistant hub is not enabled")
-                tenant_id, user_id = self._assistant_scope()
-                if len(parts) == 4 and self.command == "GET":
-                    return self._json({"workers": [w.as_dict() for w in
-                                                   registry.list_workers(tenant_id=tenant_id, user_id=user_id)]})
-                if len(parts) == 4 and self.command == "POST":
-                    body = body or {}
-                    if not isinstance(body, dict):
-                        return self._json({"error": "body must be a JSON object"}, 400)
-                    name, harness = body.get("name"), body.get("harness")
-                    if not isinstance(name, str) or not isinstance(harness, str):
-                        return self._json({"error": "name and harness are required strings"}, 400)
-                    from .assistant_dispatch import HARNESSES
-                    if harness not in HARNESSES:
-                        return self._json({"error": f"unknown harness: {harness!r}"}, 400)
-                    enrollment, code = registry.create_enrollment(tenant_id=tenant_id, user_id=user_id,
-                                                                  name=name, harness=harness,
-                                                                  scopes=body.get("scopes"))
-                    return self._json({"enrollment_id": enrollment.enrollment_id, "code": code,
-                                       "expires_at": enrollment.expires_at.isoformat(),
-                                       "scopes": list(enrollment.scopes),
-                                       "setup": self._worker_setup(harness)}, 201)
-                if len(parts) == 6 and parts[5] == "scopes" and self.command == "POST":
-                    if not isinstance(body, dict) or set(body) != {"scopes"}:
-                        return self._json({"error": 'body must be exactly {"scopes": [...]}'}, 400)
-                    return self._json(registry.set_scopes(tenant_id, user_id, parts[4], body["scopes"]).as_dict())
-                if len(parts) == 5 and self.command == "DELETE":
-                    return self._json(registry.revoke(parts[4], tenant_id=tenant_id, user_id=user_id).as_dict())
-                return self._json({"error": "not found"}, 404)
-            except AssistantUnavailable as exc:
-                return self._json({"error": str(exc), "code": "unavailable"}, 503)
-            except (KeyError, AssistantNotFound):
-                return self._json({"error": "not found"}, 404)
-            except ValueError as exc:
-                return self._json({"error": str(exc)}, 400)
-
-        @staticmethod
-        def _iso(value):
-            return value.isoformat() if value is not None else None
-
-        def _assistant_hub_owner(self, parts, resource, body=None):
-            """Owner-only views and decisions over the hub's action requests and grants (operator API key only; a
-            Worker credential is not one). ``display`` is returned here and nowhere a worker can read."""
-            from .assistant import AssistantNotFound, AssistantUnavailable
-            from .assistant_hub.policy import (
-                ActivationRefused,
-                TruncatedDisplay,
-                activate_grant,
-                current_judge_version,
-                display_complete,
-                record_owner_decision,
-                revoke_action_grant,
-            )
-            if self._require("operator"):
-                return None
-            iso = self._iso
-            try:
-                server.assistant._require_enabled()
-                if server.assistant_workers is None:
-                    raise AssistantUnavailable("the assistant hub is not enabled")
-                tenant_id, user_id = self._assistant_scope()
-                svc, store = server.assistant, server.assistant.store
-                cfg = svc.config["grants"]
-                version = current_judge_version(server.assistant_judge)
-
-                def request_view(r, full=False):
-                    view = {"request_id": r.request_id, "worker_id": r.worker_id, "session_id": r.session_id,
-                            "task_id": r.task_id, "verb": r.verb, "risk_class": r.risk_class, "status": r.status,
-                            "reason": r.reason, "display": r.display,
-                            "display_complete": display_complete(r.display),
-                            "approvable": display_complete(r.display) or bool(r.display_full),
-                            "created_at": iso(r.created_at),
-                            "decided_at": iso(r.decided_at), "decided_by": r.decided_by, "key_id": r.key_id}
-                    if full:                        # the whole text only on the single-request view, never in the list
-                        view["display_full"] = r.display_full or r.display
-                    return view
-
-                def grant_view(g):
-                    return {"grant_id": g.grant_id, "worker_id": g.worker_id, "verb": g.verb,
-                            "resource_scope": g.resource_scope, "key_id": g.key_id,
-                            "state": g.effective_state(svc.now(), int(cfg["policy_version"]), version).value,
-                            "policy_version": g.policy_version, "judge_version": g.judge_version, "created_at": iso(g.created_at),
-                            "proposed_at": iso(g.proposed_at), "activated_at": iso(g.activated_at),
-                            "expires_at": iso(g.expires_at), "revoked_at": iso(g.revoked_at),
-                            "confirmed_by": g.confirmed_by}
-
-                def exact(keys):
-                    return isinstance(body, dict) and set(body) == keys
-
-                if resource == "assistant-action-requests":
-                    if len(parts) == 4 and self.command == "GET":
-                        status = _q(self.path, "status")
-                        if status not in (None, "", "pending", "approved", "denied", "vetoed"):
-                            return self._json({"error": "status must be pending, approved, denied or vetoed"}, 400)
-                        rows = store.list_action_requests(tenant_id, user_id, status or None)
-                        return self._json({"requests": [request_view(r) for r in rows]})
-                    if len(parts) == 5 and self.command == "GET":
-                        row = store.get_action_request(parts[4], tenant_id=tenant_id, user_id=user_id)
-                        if row is None:
-                            return self._json({"error": "not found"}, 404)
-                        return self._json(request_view(row, full=True))
-                    if len(parts) == 6 and parts[5] == "decision" and self.command == "POST":
-                        if not (exact({"approve"}) or exact({"approve", "display_sha256"})) \
-                                or not isinstance(body["approve"], bool) \
-                                or not (("display_sha256" not in body)
-                                        or (isinstance(body["display_sha256"], str)
-                                            and re.fullmatch(r"[0-9a-fA-F]{64}", body["display_sha256"]))):
-                            return self._json({"error": 'body must be {"approve": true|false} (plus "display_sha256", '
-                                                        '64 hex characters, to approve a command whose display was '
-                                                        'cut)'}, 400)
-                        try:
-                            row = record_owner_decision(store, cfg, svc.now(), tenant_id, user_id, parts[4],
-                                                        body["approve"], decided_by=user_id,
-                                                        judge_version=version,
-                                                        display_sha256=body.get("display_sha256", "").lower())
-                        except TruncatedDisplay as exc:  # the owner saw only part of the command: deny only
-                            return self._json({"error": str(exc), "code": "truncated_display"}, 409)
-                        except ValueError as exc:       # already decided, or vetoed (a veto is final)
-                            return self._json({"error": str(exc), "code": "conflict"}, 409)
-                        return self._json(request_view(row))
-                else:
-                    if len(parts) == 4 and self.command == "GET":
-                        return self._json({"grants": [grant_view(g) for g in store.list_action_grants(tenant_id, user_id)]})
-                    if len(parts) == 5 and self.command == "DELETE":
-                        return self._json(grant_view(revoke_action_grant(store, svc.now(), tenant_id, user_id,
-                                                                          parts[4], revoked_by=user_id,
-                                                                          policy_version=int(cfg["policy_version"]),
-                                                                          judge_version=version)))
-                    if len(parts) == 6 and parts[5] == "activate" and self.command == "POST":
-                        if not exact({"confirm"}) or body["confirm"] is not True:
-                            return self._json({"error": 'body must be exactly {"confirm": true}'}, 400)
-                        try:
-                            # The real gate: calibration report from the store, owner flag, false-negative bound.
-                            grant = activate_grant(store, cfg, svc.now(), tenant_id, user_id, parts[4],
-                                                   confirmed_by=user_id, judge=server.assistant_judge)
-                        except ActivationRefused as exc:
-                            if exc.code == "not_found":
-                                return self._json({"error": "not found"}, 404)
-                            return self._json({"error": str(exc), "code": exc.code}, 409)
-                        return self._json(grant_view(grant))
-                return self._json({"error": "not found"}, 404)
-            except AssistantUnavailable as exc:
-                return self._json({"error": str(exc), "code": "unavailable"}, 503)
-            except (KeyError, AssistantNotFound):
-                return self._json({"error": "not found"}, 404)
-            except ValueError as exc:
-                return self._json({"error": str(exc)}, 400)
-
-        def _assistant_judges(self, parts, body=None):
-            """Owner-only judge status and a one-shot connectivity check. Same tenant/user scope as the grants routes;
-            the endpoint is shown as a host only and no key material or key path ever leaves here."""
-            from .assistant import AssistantNotFound, AssistantUnavailable, RateLimited
-            from .assistant_hub.judge_admin import check_view, status_view
-            if self._require("operator"):
-                return None
-            try:
-                server.assistant._require_enabled()
-                tenant_id, user_id = self._assistant_scope()
-                svc = server.assistant
-                svc.check_rate_limit(key=f"{tenant_id}:{user_id}")
-                judge = server.assistant_judge
-                fallback = svc.config.get("judge") or {}
-                if len(parts) == 4 and self.command == "GET":
-                    return self._json(status_view(svc.store, judge, fallback, tenant_id, user_id, svc.now()))
-                if len(parts) == 5 and parts[4] == "check" and self.command == "POST":
-                    if body not in (None, {}):
-                        return self._json({"error": "body must be empty"}, 400)
-                    return self._json(check_view(judge, fallback))
-                return self._json({"error": "not found"}, 404)
-            except AssistantUnavailable as exc:
-                return self._json({"error": str(exc), "code": "unavailable"}, 503)
-            except RateLimited as exc:
-                return self._json({"error": str(exc), "code": "rate_limited"}, 429)
-            except (KeyError, AssistantNotFound):
-                return self._json({"error": "not found"}, 404)
-
-        def _assistant_deploys(self, parts, body=None):
-            """Owner-only deploy permission per project and scope.
-
-            GET    /api/v1/assistant-deploys                              configured projects/scopes, live standing grants
-            POST   /api/v1/assistant-deploys/<project>/<scope>/auto       {"worker_id", "confirm": true}: ASKS in Slack
-            DELETE /api/v1/assistant-deploys/<project>/<scope>/auto?worker_id=...   revokes the standing grant
-
-            The POST only posts a confirmation to the owner's Slack; the standing grant is created by the owner's
-            verified Confirm tap and by nothing else.  No token, token path or secret is ever returned."""
-            from .assistant import AssistantNotFound, AssistantUnavailable, RateLimited
-            from .assistant_hub.actiongrants import GrantState
-            from .assistant_hub.deploy import DeployMatch, scope_key
-            from .assistant_hub.policy import STANDING, current_judge_version, revoke_action_grant
-            from .assistant_hub.slack import SlackError
-            if self._require("operator"):
-                return None
-            try:
-                svc = server.assistant
-                svc._require_enabled()
-                tenant_id, user_id = self._assistant_scope()
-                svc.check_rate_limit(key=f"{tenant_id}:{user_id}")
-                projects = (svc.config.get("deploy") or {}).get("projects") or {}
-                policy, now = int(svc.config["grants"]["policy_version"]), svc.now()
-                version = current_judge_version(server.assistant_judge)
-
-                def standing(match):
-                    key_id = scope_key(match).key_id()
-                    return [g for g in svc.store.list_action_grants(tenant_id, user_id)
-                            if g.key_id == key_id and g.source == STANDING
-                            and g.effective_state(now, policy, version) is GrantState.ACTIVE]
-
-                if len(parts) == 4 and self.command == "GET":
-                    out = []
-                    for pid, proj in projects.items():
-                        scopes = []
-                        for sid, scope in proj["scopes"].items():
-                            workers = sorted({g.worker_id for g in standing(DeployMatch(pid, sid, proj["repo"], "", ""))})
-                            scopes.append({"scope": sid, "mode": scope["mode"], "command": scope["command"],
-                                           "require": list(scope["require"]), "standing_grant": bool(workers),
-                                           "workers": workers})
-                        out.append({"project": pid, "repo": proj["repo"], "scopes": scopes})
-                    return self._json({"projects": out})
-                if len(parts) != 7 or parts[6] != "auto" or self.command not in ("POST", "DELETE"):
-                    return self._json({"error": "not found"}, 404)
-                proj = projects.get(parts[4])
-                if proj is None or parts[5] not in proj["scopes"]:
-                    return self._json({"error": "not found"}, 404)
-                project, scope = parts[4], parts[5]
-                if self.command == "POST" and proj["scopes"][scope]["mode"] != "auto":
-                    return self._json({"error": "this scope is not set to mode: auto in the config, so auto-deploy "
-                                                "cannot be confirmed", "code": "mode_not_auto"}, 409)
-
-                def active_worker(worker_id):
-                    w = svc.store.workers.get(worker_id) if isinstance(worker_id, str) else None
-                    return (w is not None and w.status == "active"
-                            and (w.tenant_id, w.user_id) == (tenant_id, user_id))
-
-                runtime = server.assistant_slack
-                if self.command == "POST":
-                    if (not isinstance(body, dict) or set(body) != {"worker_id", "confirm"} or body["confirm"] is not True
-                            or not isinstance(body["worker_id"], str)
-                            or not re.fullmatch(r"[A-Za-z0-9_.\-]{1,64}", body["worker_id"])):
-                        return self._json({"error": 'body must be exactly {"worker_id": "...", "confirm": true}'}, 400)
-                    if not active_worker(body["worker_id"]):
-                        return self._json({"error": "not found"}, 404)
-                    if runtime is None or not runtime.is_enabled():
-                        return self._json({"error": "Slack is not enabled, so the confirmation cannot be asked",
-                                           "code": "unavailable"}, 503)
-                    try:
-                        ask = runtime.ask_deploy_auto(tenant_id, user_id, project, scope, body["worker_id"])
-                    except SlackError as exc:
-                        return self._json({"error": "the confirmation could not be posted to Slack",
-                                           "code": exc.code}, 502)
-                    return self._json({"status": "awaiting_confirmation", "ask_id": ask.ask_id,
-                                       "expires_at": self._iso(ask.expires_at)}, 202)
-                from urllib.parse import parse_qs, urlsplit
-                worker_id = _q(self.path, "worker_id")
-                if (set(parse_qs(urlsplit(self.path).query)) != {"worker_id"} or not worker_id
-                        or not re.fullmatch(r"[A-Za-z0-9_.\-]{1,64}", worker_id)):
-                    return self._json({"error": "exactly one query parameter, worker_id, is required"}, 400)
-                if runtime is not None:
-                    runtime.retire_deploy_asks(tenant_id, user_id, project, scope, worker_id)
-                live = [g for g in standing(DeployMatch(project, scope, proj["repo"], "", "")) if g.worker_id == worker_id]
-                if not live:
-                    return self._json({"error": "no standing grant"}, 404)
-                for g in live:
-                    revoke_action_grant(svc.store, now, tenant_id, user_id, g.grant_id, revoked_by=user_id,
-                                        policy_version=policy, judge_version=version)
-                return self._json({"revoked": len(live)})
-            except AssistantUnavailable as exc:
-                return self._json({"error": str(exc), "code": "unavailable"}, 503)
-            except RateLimited as exc:
-                return self._json({"error": str(exc), "code": "rate_limited"}, 429)
-            except (KeyError, AssistantNotFound):
-                return self._json({"error": "not found"}, 404)
-
-        def _assistant_slack(self, parts):
-            """Owner-only Slack front door status: whether it is on and connected, when it last heard from Slack and
-            how many asks are open.  Read-only; no token, token path or message text ever leaves here."""
-            from .assistant import AssistantNotFound, AssistantUnavailable, RateLimited
-            if self._require("operator"):
-                return None
-            try:
-                server.assistant._require_enabled()
-                tenant_id, user_id = self._assistant_scope()
-                server.assistant.check_rate_limit(key=f"{tenant_id}:{user_id}")
-                if len(parts) != 4 or self.command != "GET":
-                    return self._json({"error": "not found"}, 404)
-                runtime = server.assistant_slack
-                if runtime is None:
-                    return self._json({"enabled": False, "connected": False, "last_event_at": None, "open_asks": 0})
-                return self._json(runtime.status(tenant_id, user_id))
-            except AssistantUnavailable as exc:
-                return self._json({"error": str(exc), "code": "unavailable"}, 503)
-            except RateLimited as exc:
-                return self._json({"error": str(exc), "code": "rate_limited"}, 429)
-            except (KeyError, AssistantNotFound):
-                return self._json({"error": "not found"}, 404)
 
         def _assistant_briefs(self, parts, resource, body):
             """Team collaboration slice 4 (assistant_briefs.py): the operator's assistant offers a team a derived brief.
@@ -5583,24 +5090,6 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                                                                           assistant_id=parts[4])]})
                     if len(parts) == 7 and parts[5] == "routines":
                         return self._json(svc.get_routine(parts[6], tenant_id=tenant_id, user_id=user_id).as_dict())
-                if resource == "assistant-audit" and len(parts) == 5 and parts[4] in ("head", "check"):
-                    svc._require_enabled()
-                    if not svc._is_approver(user_id):           # the anchor tooling is an operator task, not any caller's
-                        return self._json({"error": "forbidden: anchoring needs a configured approver of the tenant",
-                                           "code": "forbidden"}, 403)
-                if resource == "assistant-audit" and len(parts) == 5 and parts[4] == "head":
-                    from datetime import UTC, datetime
-                    return self._json({"tenant_id": tenant_id, "head": svc.store.audit_head(tenant_id),
-                                       "chain_intact": svc.store.verify_audit(tenant_id),
-                                       "time": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")})
-                if resource == "assistant-audit" and len(parts) == 5 and parts[4] == "check":
-                    from .audit_anchor import check_chain
-                    try:
-                        seq = int(_q(self.path, "seq") or "")
-                    except ValueError:
-                        return self._json({"error": "seq must be an integer"}, 400)
-                    return self._json({"tenant_id": tenant_id, **check_chain(
-                        svc.store, tenant_id, seq, _q(self.path, "sha256") or "")})
                 if resource == "assistant-audit" and len(parts) == 4:
                     # read only: there is no POST/PATCH/DELETE route for the audit log
                     repaired = svc.repair_pending_audits(tenant_id=tenant_id, user_id=user_id)
@@ -5958,60 +5447,6 @@ def _make_handler(server, public=False, operator=False, fabric=False):
             if bound is not None:
                 return host_id in bound
             return not (server.architecture_require_host_binding and role == "agent")
-
-        def _host_terminal(self, terminal_id, post=False):
-            """Terminal broker, host side. ``GET /api/v1/host/terminal/wait?timeout=&after=`` long-polls for commands (``after``
-            acknowledges up to that command id); ``POST /api/v1/host/terminal/<id>/output`` pushes screen frames. The only
-            credential is the per-host ``X-Host-Token`` of the fleet file (what ``herdr-eng fleet join`` puts in host.json),
-            checked like the other host routes, so it works in open mode and needs no control-plane configuration. The
-            host id comes from the TOKEN; a ``host_id`` in the query or body is never trusted and must equal it. API keys
-            of every role are refused, and so is the open listener without a token."""
-            from ..fleet_config import FleetConfigError
-            from .rakazo_terminal import HostError
-            broker = server.rakazo.terminal if server.rakazo is not None else None
-            if broker is None:
-                return self._deny(404, "not found")
-            tokens = self.headers.get_all("X-Host-Token") or []
-            host = None
-            if len(tokens) == 1 and server.fleet_config is not None:
-                try:
-                    host = self._fleet_host(server.fleet_config.current())
-                except FleetConfigError:
-                    host = None
-            if host is None:
-                return self._deny(403, "the terminal relay needs a host token")
-            given = _q(self.path, "host_id")
-            body = None
-            if post:
-                try:
-                    body = self._read_json() or {}
-                except ValueError as exc:
-                    return self._json({"error": str(exc)}, 400)
-                if given is None and isinstance(body, dict):
-                    given = body.get("host_id")
-            if given is not None and given != host:
-                return self._json({"error": "this host token is not for that host"}, 403)
-            try:
-                if not post:
-                    try:
-                        timeout = float(_q(self.path, "timeout") or 25)
-                    except ValueError:
-                        timeout = -1
-                    after = _q(self.path, "after")
-                    if not 0 <= timeout < float("inf"):
-                        return self._json({"error": "timeout must be a number of seconds"}, 400)
-                    if after is not None and not re.fullmatch(r"[0-9a-f]{8}-\d{1,20}-[A-Za-z0-9_-]{1,64}", after):
-                        return self._json({"error": "after must be a command id"}, 400)
-                    commands = broker.wait_commands(host, timeout, after)
-                    # Serialised here, not by _json's redaction pass: that one rewrites strings that look like credentials,
-                    # and a corrupted base64 input would type the wrong keys.
-                    return self._json(None, payload=json.dumps({"commands": commands}).encode())
-                if not isinstance(body, dict):
-                    return self._json({"error": "body must be an object"}, 400)
-                broker.accept_frames(host, terminal_id, body.get("frames"))
-                return self._json({"ok": True})
-            except HostError as exc:
-                return self._json({"error": exc.message}, exc.status, headers=exc.headers)
 
         def _steering(self, parts, body=None):
             """T12 delivery to the emitter that owns a steering target (keyed API; no browser, no HCN credential).

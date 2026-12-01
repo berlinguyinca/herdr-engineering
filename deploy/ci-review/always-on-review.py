@@ -21,6 +21,7 @@ Exit codes as ai-review.py: 0 done (or nothing to do), 1 a review failed, 2 refu
 from __future__ import annotations
 
 import argparse
+import base64
 import concurrent.futures
 import contextlib
 import dataclasses
@@ -28,7 +29,9 @@ import difflib
 import fcntl
 import http.client
 import ipaddress
+import urllib.error
 import urllib.parse
+import urllib.request
 import hashlib
 import datetime as dt
 import importlib.util
@@ -85,6 +88,7 @@ DEFAULTS: dict = {
     "backfill": False,                  # False: a repo's first poll records its enrollment time and PRs not updated since
                                         # are left alone; True restores reviewing every open PR of a newly listed repo
     "max_comments_per_hour": None,      # None = no cap; else PR comments this script posts per rolling hour
+    "status_app": None,                 # {app_id, private_key_file}: post statuses as this GitHub App (else the gh login)
     "post": False,                      # with the --post flag, the second of the two keys that allow any posting
     "host_lock_wait_s": 0,              # seconds a review waits for the host's one review slot (0: skip when taken);
                                         # set per run by `review --host-lock-wait`, not a YAML key
@@ -250,6 +254,15 @@ def _check_prompt(cfg: dict, base: Path) -> None:
         p["checklist"] = load_checklist(f if f.is_absolute() else base / f)
 
 
+def _check_status_app(sa: object) -> None:
+    if sa is None:
+        return
+    if (not isinstance(sa, dict) or sorted(sa) != ["app_id", "private_key_file"] or isinstance(sa["app_id"], bool)
+            or not isinstance(sa["app_id"], int) or sa["app_id"] < 1 or not isinstance(sa["private_key_file"], str)
+            or not sa["private_key_file"].strip()):
+        raise Refused("config: status_app must be {app_id: positive integer, private_key_file: path} (or unset)")
+
+
 def _check_passes_and_replay(cfg: dict) -> None:
     passes = cfg["tiers"]["tier2"]["passes"]
     names = []
@@ -299,6 +312,7 @@ def _check_scope(cfg: dict) -> None:
     if not isinstance(after, str) or (after and parse_when(after) is None):
         raise Refused("config: only_prs_updated_after must be an ISO date or datetime, e.g. 2026-11-17 or "
                       "2026-11-17T09:00:00Z (quote it in YAML)")
+    _check_status_app(cfg["status_app"])
     cap = cfg["max_comments_per_hour"]
     if cap is not None and (isinstance(cap, bool) or not isinstance(cap, int) or cap < 0):
         raise Refused("config: max_comments_per_hour must be a non-negative integer (or unset for no cap)")
@@ -751,7 +765,93 @@ def assert_not_replaying(what: str) -> None:
         raise Refused(f"replay never posts: refusing {what}")
 
 
-def post_status(gh, repo: str, sha: str, context: str, decision: Decision, target_url: str | None = None) -> None:
+class StatusApp:
+    """Posts commit statuses as a GitHub App, so branch protection can require a status only the App can set.
+
+    Stdlib only (the script runs under the system python3): the RS256 JWT is signed with `openssl dgst -sha256 -sign`.
+    The installation token asks for `statuses: write` on the one repository and is cached until 5 minutes before it
+    expires. Any failure raises ReviewFailed: there is deliberately NO fallback to the gh login, which would let the
+    status be posted by a person again. No key, JWT or token is ever logged or put in an error."""
+
+    REFRESH_MARGIN_S = 300
+    TIMEOUT_S = 20
+
+    def __init__(self, app_id: int, private_key_file: str, api: str = "https://api.github.com"):
+        self.app_id, self.key_file, self.api = app_id, Path(private_key_file).expanduser(), api.rstrip("/")
+        self.installations: dict[str, int] = {}
+        self.tokens: dict[tuple[int, str], tuple[str, float]] = {}
+
+    def jwt(self, now: float | None = None) -> str:
+        iat = int(time.time() if now is None else now) - 60
+        def b64(raw: bytes) -> str:
+            return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+
+        head = b64(json.dumps({"alg": "RS256", "typ": "JWT"}, separators=(",", ":")).encode())
+        claims = b64(json.dumps({"iat": iat, "exp": iat + 600 - 5, "iss": self.app_id}, separators=(",", ":")).encode())
+        try:
+            if not self.key_file.is_file():
+                raise OSError("not a regular file")
+            p = subprocess.run(["openssl", "dgst", "-sha256", "-sign", str(self.key_file)],
+                               input=f"{head}.{claims}".encode(), capture_output=True, timeout=30)
+        except (OSError, subprocess.SubprocessError) as e:
+            raise ReviewFailed(f"status_app: cannot sign with {self.key_file} ({type(e).__name__})") from None
+        if p.returncode != 0 or not p.stdout:
+            raise ReviewFailed(f"status_app: openssl could not sign with {self.key_file}")
+        return f"{head}.{claims}.{b64(p.stdout)}"
+
+    def call(self, method: str, path: str, bearer: str, body: dict | None = None) -> dict:
+        req = urllib.request.Request(
+            self.api + path, method=method, data=None if body is None else json.dumps(body).encode(),
+            headers={"Authorization": f"Bearer {bearer}", "Accept": "application/vnd.github+json",
+                     "User-Agent": "herdr-always-on-review", "X-GitHub-Api-Version": "2022-11-28",
+                     **({"Content-Type": "application/json"} if body is not None else {})})
+        try:
+            with urllib.request.urlopen(req, timeout=self.TIMEOUT_S) as r:
+                out = json.loads(r.read(4_000_000) or b"{}")
+        except urllib.error.HTTPError as e:
+            raise ReviewFailed(f"status_app: {method} {path} answered HTTP {e.code}") from None
+        except (OSError, ValueError) as e:
+            raise ReviewFailed(f"status_app: {method} {path} failed ({type(e).__name__})") from None
+        if not isinstance(out, dict):
+            raise ReviewFailed(f"status_app: {method} {path} answered something unexpected")
+        return out
+
+    def token(self, repo: str, now: float | None = None) -> str:
+        now = time.time() if now is None else now
+        cached = self.tokens.get(self.cache_key(repo))
+        if cached and cached[1] - self.REFRESH_MARGIN_S > now:
+            return cached[0]
+        jwt = self.jwt(now)
+        inst = self.installations.get(repo)
+        if inst is None:
+            found = self.call("GET", f"/repos/{repo}/installation", jwt).get("id")
+            if isinstance(found, bool) or not isinstance(found, int):
+                raise ReviewFailed(f"status_app: app {self.app_id} has no installation on {repo}")
+            inst = self.installations[repo] = found
+        got = self.call("POST", f"/app/installations/{inst}/access_tokens", jwt,
+                        {"permissions": {"statuses": "write"}, "repositories": [repo.split("/", 1)[1]]})
+        tok, exp = got.get("token"), parse_when(str(got.get("expires_at", "")))
+        if not isinstance(tok, str) or not tok or exp is None:
+            raise ReviewFailed(f"status_app: no usable installation token for {repo}")
+        if got.get("permissions", {}).get("statuses") != "write":
+            raise ReviewFailed(f"status_app: the installation token for {repo} lacks statuses: write")
+        self.tokens[(inst, repo)] = (tok, exp.timestamp())
+        return tok
+
+    def cache_key(self, repo: str) -> tuple[int, str]:
+        return (self.installations.get(repo, 0), repo)
+
+    def post(self, repo: str, sha: str, body: dict, now: float | None = None) -> None:
+        self.call("POST", f"/repos/{repo}/statuses/{sha}", self.token(repo, now), body)
+
+
+def status_app_from(cfg: dict) -> StatusApp | None:
+    sa = cfg.get("status_app")
+    return StatusApp(sa["app_id"], sa["private_key_file"]) if sa else None
+
+
+def post_status(gh, repo: str, sha: str, context: str, decision: Decision, target_url: str | None = None,
+                app: StatusApp | None = None) -> None:
     """The only place a terminal state is posted. Success needs a Verdict that parsed under the schema for this SHA."""
     assert_not_replaying("a status")
     if decision.state not in ("success", "failure"):
@@ -762,7 +862,12 @@ def post_status(gh, repo: str, sha: str, context: str, decision: Decision, targe
     body = {"state": decision.state, "context": context, "description": ai.fit(decision.description)}
     if target_url and target_url.startswith("https://"):
         body["target_url"] = target_url
-    gh.write("POST", f"repos/{repo}/statuses/{sha}", json.loads(ai.redact(json.dumps(body))))
+    body = json.loads(ai.redact(json.dumps(body)))
+    if app is not None and not gh.dry_run:
+        app.post(repo, sha, body)           # fails closed: never falls back to the gh login
+        gh.posted.append({"method": "POST", "path": f"repos/{repo}/statuses/{sha}", "body": body, "as": "app"})
+        return
+    gh.write("POST", f"repos/{repo}/statuses/{sha}", body)
 
 
 # ---------------- backends ----------------
@@ -2415,7 +2520,7 @@ def _run(cfg, gh, pr, repo, n, sha, tier_name, tier, backend, post_on, state, ke
                 record_comment(state)
         else:
             ai.say(f"{key} @ {sha[:12]}: max_comments_per_hour reached; comment skipped, status still posted")
-    post_status(gh, repo, sha, context, decision, url)
+    post_status(gh, repo, sha, context, decision, url, status_app_from(cfg))
     state.put(key, failures=0, opus_approved=None, limit_sha=None, **({} if post_on else {"dry_sha": sha}))
     LAST_RESULT = {"repo": repo, "pr": n, "sha": sha, "tier": tier_name, "state": decision.state,
                    "description": decision.description, "blocking": list(decision.blocking),

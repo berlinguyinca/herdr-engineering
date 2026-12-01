@@ -146,7 +146,7 @@ services:
     container_name: herdr-cp-web
     restart: unless-stopped
     # init reaps children and forwards signals; the web command also handles SIGTERM itself (clean shutdown of
-    # the stores and the assistant hub), so `docker stop` ends it well inside the grace period.
+    # the stores), so `docker stop` ends it well inside the grace period.
     init: true
     stop_grace_period: 30s
     # Passes while the process answers /api/v1/health at all: curl without -f, so a degraded (non-2xx) answer

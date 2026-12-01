@@ -26,6 +26,16 @@ clone: ~/IdeaProjects/herdr-engineering  # a clone with `origin` = GitHub; claud
 #   - {repo: berlinguyinca/other, path: ~/clones/other.git}
 # clone_url: https://github.com/{repo}.git   # otherwise a bare clone is made here under state_dir/clones/ on first use
 
+# Optional: post the tier statuses (notably "Opus agent review") AS A GITHUB APP instead of with the gh login, so branch
+# protection can require that status from the App and a person with write access cannot post it. Absent = the gh login.
+# Per repo the script mints an RS256 JWT, finds the App's installation on that repo and asks for a token limited to
+# `statuses: write` on that one repo. If no token can be had (App not installed there, permission missing, network, key
+# unreadable) the status is NOT posted and NOT posted with the gh login either: the review fails and stays pending.
+# PR comments and every read still use the gh login. Needs `openssl` on PATH (no Python package).
+# status_app:
+#   app_id: 5532935
+#   private_key_file: ~/.config/herdr-engineering/github-app/github-app.pem   # chmod 600
+
 # By default tier 2 reviews a head without waiting for its checks. Set wait_for_green: true to restore the
 # green-only gate: tier 2 then runs only on a head whose gates are green on that exact SHA (commit status context
 # or check-run name). required/when_present are read only when wait_for_green is true.

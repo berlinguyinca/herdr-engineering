@@ -489,13 +489,10 @@ def test_the_real_sync_script_output_drives_disabled_revocation(migrated_dsn, tm
     work.mkdir()
     (work / "users.json").write_text(json.dumps(["alice", "bob", "carol"]))
     (work / "disabled.json").write_text(json.dumps(["alice"]))
-    (work / "rakazo.json").write_text("[]")
     argv = {
         "$tmp/users.json": str(work / "users.json"),
         "$tmp/members.json": str(work / "members.json"),
         "$GROUP": GROUP,
-        "$tmp/rakazo.json": str(work / "rakazo.json"),
-        "$RAKAZO_GROUP": "",
         "$tmp/disabled.json": str(work / "disabled.json"),
     }
     words = [argv[w.strip('"')] for w in match.group(1).split()]
