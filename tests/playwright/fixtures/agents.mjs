@@ -112,42 +112,6 @@ function summary(ago) {
   };
 }
 
-function evolution(id, ago) {
-  const rec = (value, reason = '') => ({ value, reason });
-  return {
-    session_id: id,
-    sources: { sessions: 'ok', handoffs: 'ok', events: 'ok', github: 'ok', reviews: 'ok', usage: 'unknown' },
-    phases: [
-      { key: 'assigned', title: 'Assigned', state: 'recorded', reason: '', omitted: 0, items: [
-        { kind: 'session_record', at: ago(7200), name: 'Gateway rollout lead', role: 'lead', runtime: 'standard-pi', model: 'claude-sonnet-5-5', host_id: 'zapp', mission_id: 'M-301', repository: 'org/repo', branch: 'feat/gateway-scheduling-image', rule: 'session_record' },
-        { kind: 'handoff_in', at: ago(7000), from: { harness: 'pi', agent_id: 'a-2', session_id: 's-102' }, to: { harness: 'claude', agent_id: 'a-1', session_id: 's-101' }, state: 'accepted',
-          goal: 'Take over the rollout', completed: ['image built'], remaining: ['canary', 'promote'], decisions: ['10% canary'], time_to_accept_s: 42, problem: '', rule: 'session_record' }] },
-      { key: 'worked', title: 'Worked', state: 'recorded', reason: '', omitted: 0, items: [
-        { kind: 'run', started_at: ago(6800), calls: 38, failed: 4, running: false, tools: [{ tool: 'bash', calls: 22 }, { tool: 'edit', calls: 12 }], idle_before_s: 0, tools_omitted: 0 },
-        { kind: 'status', at: ago(6000), from: 'active', to: 'failed', restart: false },
-        { kind: 'status', at: ago(5900), from: 'failed', to: 'active', restart: true }] },
-      { key: 'handed_off', title: 'Handed off', state: 'none', reason: 'No handoff out is recorded for this agent.', omitted: 0, items: [] },
-      { key: 'produced', title: 'Produced', state: 'recorded', reason: '', omitted: 0, items: [
-        { kind: 'commit', at: ago(5000), sha: '3f9c2a1b7d10', run_number: 412, ci_url: 'https://ci.example/runs/412', branch: 'feat/gateway-scheduling-image' },
-        { kind: 'pull_request', at: ago(4800), number: 7, status: 'open', url: 'https://github.com/org/repo/pull/7', trail: '#/pr/org/repo/7' },
-        { kind: 'ci_run', at: ago(4700), run_number: 412, ci_url: 'https://ci.example/runs/412', state: 'success' }] },
-      { key: 'verified', title: 'Verified', state: 'recorded', reason: '', omitted: 0, items: [
-        { kind: 'review', at: ago(4000), review_kind: 'code', verdict: 'changes_requested', reviewer: 'codex', changes_requested: 2 },
-        { kind: 'pull_request_outcome', ref: 'org/repo#7', status: 'open', caveat: 'Signals cover every agent on the pull request', signals: ['ci success', '2 changes requested'] }] },
-      { key: 'outcome', title: 'Outcome', state: 'recorded', reason: '', omitted: 0, items: [
-        { kind: 'status', at: ago(60), value: 'active', last_reported_status: 'active', stale: false }] },
-      { key: 'cost', title: 'Cost', state: 'unknown', reason: 'No usage record is linked to this agent.', omitted: 0, items: [] },
-    ],
-    learning_record: {
-      outcome: rec('active'), duration_s: rec(7200), tool_calls: rec({ total: 38, failed: 4, retried: 2 }), handoffs_in: rec(1),
-      handoffs_out: rec({ total: 0, rejected: 0 }), prs: rec(1), cost_usd_estimate: rec(null, 'No usage record is linked to this agent.'),
-    },
-    hints: { mission_id: 'M-301', same_mission_sessions: [{ session_id: 's-102', name: 'Bender image builder' }], note: 'Agents that share this mission are a hint only; they feed no number.' },
-    derived: { retries: 'A call whose agent, tool and arguments equal an earlier call that ended in an error.', restarts: 'A move from a terminal status to a non-terminal one.' },
-    restarts: { value: 1, reason: '' },
-  };
-}
-
 function story(key, ago) {
   const m = missionRecord(key, ago);
   const failed = key === 'M-302';
@@ -226,11 +190,9 @@ export function answer(pathname, method, params, ctx) {
     if (!rec) return undefined;
     if (sub === '') return rec;
     if (sub === '/summary') return summary(ago);
-    if (sub === '/evolution') return evolution(id, ago);
     if (sub === '/inspector') return inspector(id, params.get('view') || 'all', ago);
     const ev = sub.match(/^\/inspector\/events\/(\d+)$/);
     if (ev) return inspector(id, 'all', ago).events.find((e) => e.seq === Number(ev[1]));
-    if (sub === '/inspector/preferences') return { preferences: { view: 'all', follow: true } };
     if (sub === '/commits') return { state: 'linked', repository_id: 'org/repo', omitted: 0, commits: [
       { sha: '3f9c2a1b7d10aa', at: ago(5000), pull_request: 7, run_number: 412, state: 'success', match: 'commit', ci_url: 'https://ci.example/runs/412' },
       { sha: '9be01c44d2f3aa', at: ago(3200), pull_request: 0, run_number: 415, state: 'failed', match: 'branch', ci_url: 'https://ci.example/runs/415' }],

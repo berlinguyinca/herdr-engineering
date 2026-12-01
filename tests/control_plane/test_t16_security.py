@@ -1129,14 +1129,6 @@ def test_the_insights_reader_names_the_evidence_writers_to_the_graph(fx):
     assert seen and "key:op" in seen[0] and f"collab:room:{f.room}" in seen[0]
 
 
-def test_the_fork_evidence_reader_names_the_evidence_writers_to_the_graph(monkeypatch):
-    from herdr_engineering.control_plane import forks
-    readers = []
-    monkeypatch.setattr(forks, "_get", lambda graph, reader, nid, kind: readers.append(reader) or None)
-    forks._evidence(object(), {"id": "user:bob"}, "approach:x", "a" * 40, None, {"evidence_writers": ["key:w1"]})
-    assert readers and all(r["keep_writers"] == frozenset({"key:w1"}) for r in readers)
-
-
 # ======================================================================== L1 round 2
 def test_an_open_listener_may_not_write_inside_a_service_namespace():
     svc = IngestService(ControlPlaneRepo())

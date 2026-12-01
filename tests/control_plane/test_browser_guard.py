@@ -124,14 +124,6 @@ def test_the_bound_name_is_accepted():
         svr.shutdown()
 
 
-def test_the_github_webhook_is_exempt_by_name(server):
-    # Authenticated by its HMAC signature, called by GitHub (no browser, any content type, its own Host).
-    for headers in ({"Content-Type": "text/plain", "Host": "hooks.example"},
-                    {"Content-Type": "application/x-www-form-urlencoded", "Origin": "https://github.com"}):
-        status, body = call(server, "POST", "/api/v1/intelligence/webhooks/github", headers)
-        assert not refused(status, body), (status, body)
-
-
 def test_an_origin_must_match_the_host_port_not_just_the_name(server):
     # dev.lan is configured, but only as a bare name (default port): another port is another origin.
     status, body = call(server, "POST", "/api/v1/llm/keys",

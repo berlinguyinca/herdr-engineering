@@ -68,8 +68,7 @@ def test_the_scan_sees_the_files_it_is_supposed_to_see():
     for expected in ("packages/artifact-share-panel.js", "packages/artifact-feedback-panel.js",
                      "herdr_engineering/control_plane/share_static/annotate.js",
                      "herdr_engineering/control_plane/share_static/view.html",
-                     "herdr_engineering/control_plane/share_render.py",
-                     "herdr_engineering/control_plane/intel_attachments.py"):
+                     "herdr_engineering/control_plane/share_render.py"):
         assert expected in names, expected
     assert not any("/vendor/" in n or "node_modules" in n or n.endswith(".test.js") for n in names)
 
@@ -252,7 +251,7 @@ def test_the_detectors_do_match_what_they_are_for():
     for sample in ("document.createElement('" + "iframe')", 'createElement("' + 'object")', "el." + "srcdoc = x",
                    "<div " + 'srcdoc="x">', "parent." + "postMessage(1, '*')"):
         assert API.search(sample), sample
-    # prose without angle brackets, and the detector byte string in intel_attachments.py, are not tags
+    # prose without angle brackets is not a tag
     for sample in ("an " + "iframe in prose", "<frames-are-not-tags>", 'b"<' + 'iframe"', "a < iframeless"):
         assert not TAG.search(sample), sample
 
