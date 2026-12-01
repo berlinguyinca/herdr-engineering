@@ -1,5 +1,6 @@
 # herdr-jobs: every periodic herdr job on the headnode, scheduled by supercronic (the container's entrypoint).
-# Replaces the user timers herdr-gateway-monitor, herdr-hindsight-backup and herdr-controlplane-backup; see
+# Replaces the user timers herdr-gateway-monitor, herdr-hindsight-backup, herdr-controlplane-backup, herdr-fabric-certs,
+# herdr-collab-cert-renew, herdr-collab-sync and herdr-pipelines-sync (herdr-collab-spawn stays native); see
 # deploy/control-plane/README.md ("The herdr-jobs container"). Times are local to the container's TZ (America/Los_Angeles,
 # set in the image and in compose.jobs.yaml). Supercronic starts a job again only when its previous run has finished
 # (its default; the -overlapping flag would change that and is not used), so a slow backup never doubles up.
@@ -8,7 +9,7 @@
 # `herdr.jobs` label of compose.jobs.yaml (a test keeps the four in step).
 # Output goes to `docker logs herdr-jobs`, each line tagged with its job. The gateway monitor no longer appends to
 # ~/.local/share/herdr-engineering/gateway-monitor.log (nothing reads that file).
-# Jobs run with the container's environment (HOME and TZ only) and these limits: a hung job gets SIGTERM from `timeout`
+# Jobs run with the container's environment (HOME and TZ only; the wrappers set what their unit set) and these limits: a hung job gets SIGTERM from `timeout`
 # (memory-backup.sh removes its partial file on it) and SIGKILL 30 s later. compose.jobs.yaml's stop_grace_period must exceed the longest
 # timeout + 30 s, so a deploy (which recreates the container) lets a running backup finish; a test keeps them in step.
 # `--if-present`: a host deployed without --with-memory has no herdr-hindsight-db; the job then logs one line and exits 0.
@@ -21,3 +22,16 @@
 
 # control-plane database + object store backup (~/.local/share/herdr-engineering/backups/control-plane)
 47 3 * * * timeout -k 30 3600 /opt/herdr-jobs/memory-backup.sh backup --target control-plane
+
+# fabric gateway certificates: Let's Encrypt via Route 53 (dedicated key), `tailscale cert`, the private-CA leaf. The unit was
+# hourly with 5 min of random delay; a fixed minute is enough. Skips itself on a host without the private CA.
+23 * * * * timeout -k 30 1800 /opt/herdr-jobs/fabric-certs.sh
+
+# collab edge certificate (certbot renew, DNS-01 via Route 53). umask 077 as the unit had it; twice a day, at the unit's hours.
+0 3,15 * * * umask 077 && timeout -k 30 900 /opt/herdr-jobs/collab-cert-renew.sh
+
+# collab membership + key refresh, every minute as the unit was (supercronic never overlaps a run with the previous one)
+* * * * * timeout -k 10 300 /opt/herdr-jobs/collab-sync-job.sh
+
+# InferWeave pipeline definitions over ssh: every 5 minutes, 10 minute cap as the unit had
+*/5 * * * * timeout -k 30 600 /opt/herdr-jobs/pipelines-sync.sh once --dir "$HOME/.local/share/herdr-engineering/pipelines" --clone "$HOME/.local/share/herdr-engineering/inferweave-pipelines.git" --work-dir "$HOME/.local/share/herdr-engineering/pipelines-work" --validator /opt/herdr-jobs/deployment_definitions.py

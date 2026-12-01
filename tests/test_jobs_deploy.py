@@ -117,12 +117,22 @@ def test_the_timer_text_is_printed_only_when_there_is_no_jobs_container() -> Non
 
 # ------------------------------------------------------------------------------------- retiring the superseded timers (finding 9)
 
-UNITS = ("herdr-gateway-monitor.timer", "herdr-hindsight-backup.timer", "herdr-controlplane-backup.timer")
+UNITS = (
+    "herdr-gateway-monitor.timer",
+    "herdr-hindsight-backup.timer",
+    "herdr-controlplane-backup.timer",
+    "herdr-fabric-certs.timer",
+    "herdr-collab-cert-renew.timer",
+    "herdr-collab-sync.timer",
+    "herdr-pipelines-sync.timer",
+)
 
 
 def _systemctl(env, present: tuple[str, ...], fail_disable: bool = False) -> None:
     """A systemctl shim (a stub executable, like the other deploy tests use): logs each call; `cat UNIT` succeeds for `present`."""
     log = env["log"]
+    (env["home"] / ".ssh").mkdir(exist_ok=True)   # with a key the container can run the pipelines sync, so its host timer is retired
+    (env["home"] / ".ssh/id_ed25519").write_text("k")
     body = f"""echo "systemctl $*" >> {log}
 case "$*" in
   "--user cat "*) case " {' '.join(present)} " in *" $3 "*) exit 0 ;; *) echo "No files found for $3." >&2; exit 1 ;; esac ;;
@@ -148,7 +158,17 @@ def test_the_superseded_timers_are_disabled_after_the_container_is_up_and_health
         assert f"disabled superseded timer: {u}" in r.stdout
 
 
-def test_only_the_three_timers_that_exist_are_touched(env) -> None:
+def test_the_pipelines_timer_is_kept_when_the_container_has_no_ssh_key(env) -> None:
+    _systemctl(env, UNITS)
+    (env["home"] / ".ssh/id_ed25519").unlink()
+    r = _ds.deploy(env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "herdr-pipelines-sync.timer" not in _disables(env)
+    assert "keeping herdr-pipelines-sync.timer enabled" in r.stderr
+    assert len(_disables(env)) == 6
+
+
+def test_only_the_superseded_timers_that_exist_are_touched(env) -> None:
     _systemctl(env, ("herdr-hindsight-backup.timer",))
     r = _ds.deploy(env)
     assert r.returncode == 0, r.stdout + r.stderr

@@ -1767,8 +1767,9 @@ def test_deploy_holds_the_collab_lock_across_compose_and_rollback_and_releases_i
     assert (env["home"] / ".local/share/herdr-engineering/collab-sync/jwks.json").is_file()
     unit = (env["home"] / ".config/systemd/user/herdr-collab-sync.service")
     assert path != "succeeded" or "--lock-held" not in unit.read_text()
-    # (deploy.sh retires only the three superseded herdr-jobs timers, and only after a healthy forward deploy; nothing else)
-    superseded = ("herdr-gateway-monitor.timer", "herdr-hindsight-backup.timer", "herdr-controlplane-backup.timer")
+    # (deploy.sh retires only the seven superseded herdr-jobs timers, and only after a healthy forward deploy; nothing else)
+    superseded = ("herdr-gateway-monitor.timer", "herdr-hindsight-backup.timer", "herdr-controlplane-backup.timer",
+                  "herdr-fabric-certs.timer", "herdr-collab-cert-renew.timer", "herdr-collab-sync.timer", "herdr-pipelines-sync.timer")
     assert not any((" stop " in ln or " disable " in ln) and not ln.endswith(superseded)
                    for ln in log if ln.startswith("systemctl"))
     assert _lock_is_free(env)
@@ -2054,6 +2055,8 @@ def test_dry_run_reports_the_pipelines_mount_and_creates_nothing(env):
 
 def test_deploy_creates_the_pipelines_dir_mounts_it_and_installs_the_sync_timer(env):
     _log_compose_env(env)
+    (env["home"] / ".ssh").mkdir(exist_ok=True)   # the jobs container needs a key before the host timer is retired
+    (env["home"] / ".ssh/id_ed25519").write_text("k")
     # a full successful first deploy (health + settle checks): slower than the failing ones
     r = run(DEPLOY, env, "--no-fetch", "--ref", env["ref"], "--fleet-config", str(env["central"]), timeout=300)
     assert r.returncode == 0, r.stderr
@@ -2062,7 +2065,9 @@ def test_deploy_creates_the_pipelines_dir_mounts_it_and_installs_the_sync_timer(
     log = env["log"].read_text()
     lines = [ln for ln in log.splitlines() if ln.startswith("pipelinesdir=")]
     assert lines and all(ln == f"pipelinesdir={d}" for ln in lines)
-    assert "systemctl --user enable --now herdr-pipelines-sync.timer" in log
+    # the sync runs in the herdr-jobs container now: no native timer is enabled, a leftover one is retired
+    assert "systemctl --user enable --now herdr-pipelines-sync.timer" not in log
+    assert "systemctl --user disable --now herdr-pipelines-sync.timer" in log
     share = env["home"] / ".local/share/herdr-engineering"
     assert (share / "pipelines-sync.sh").exists()
     assert (share / "pipelines-validator/deployment_definitions.py").exists()
