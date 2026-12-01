@@ -18,7 +18,10 @@
 #   tailscale    https://pkgs.tailscale.com/stable/tailscale_1.104.7_{amd64,arm64}.tgz  (the digests Tailscale publishes next to
 #                each tarball as <file>.sha256, fetched 2026-11-30; the same version as the host's tailscaled)
 #   AWS CLI v2   https://awscli.amazonaws.com/awscli-exe-linux-{x86_64,aarch64}-2.42.7.zip  (AWS publishes only a PGP signature;
-#                sha256 computed from the download over https, 2026-11-30)
+#                sha256 computed from the download over https, 2026-11-30; both zips also verified on 2026-11-30 with gpg against
+#                the AWS PGP signature (the .sig beside each zip), key AWS CLI Team FB5D B77F D5C1 18B8 0511 ADA8 A631 0ACC 4672 475C:
+#                "Good signature". Caveat: the copy of that key on keyserver.ubuntu.com is marked expired (2026-07-07) although the
+#                signatures were made 2026-11-29, so it is a good signature by an expired key copy, not a clean verification)
 # Bump deliberately: change the version and all its sums together.
 ARG BASE_IMAGE
 FROM ${BASE_IMAGE}
