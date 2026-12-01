@@ -22,13 +22,12 @@
 # Unless --certbot is explicit, Certbot is read from the ACME directory's sibling DIR-venv.
 # --jobs-container (install): the herdr-jobs container (deploy/control-plane/jobs) runs the refresh and the certificate renewal
 # instead of systemd timers, so `install` installs neither herdr-collab-sync.timer nor herdr-collab-cert-renew.timer (only the
-# spawn timer, which runs host harnesses) and writes the flags the container's job needs to jobs.env in the collab-jobs directory beside --config's directory (the slice's own directory is mounted whole into collab-public and may hold nothing else). --rakazo-group
-# NAME (jobs.env passes it) replaces the lookup in the central fleet config, which the container does not mount.
+# spawn timer, which runs host harnesses) and writes the flags the container's job needs to jobs.env in the collab-jobs directory beside --config's directory (the slice's own directory is mounted whole into collab-public and may hold nothing else).
 # --lock-held: the caller (deploy.sh) already holds SYNC_DIR.lock for its whole container work,
 # which is what keeps the minute timer's run out of a deploy; without the flag this run would
 # see that lock and skip its own refresh. Never written into a unit.
 set -euo pipefail
-USAGE="usage: $0 once|install|renew-check|cert-host [--config SLICE] [--dir SYNC_DIR] [--data-dir DIR] [--cert-dir DIR] [--cert-src LIVE_DIR] [--acme-dir DIR] [--certbot BIN] [--cert-name NAME] [--share-host HOST] [--member-host HOST] [--rakazo-group NAME] [--jobs-container] [--lock-held]"
+USAGE="usage: $0 once|install|renew-check|cert-host [--config SLICE] [--dir SYNC_DIR] [--data-dir DIR] [--cert-dir DIR] [--cert-src LIVE_DIR] [--acme-dir DIR] [--certbot BIN] [--cert-name NAME] [--share-host HOST] [--member-host HOST] [--jobs-container] [--lock-held]"
 ACTION="${1:-once}"; [ $# -gt 0 ] && shift
 CONFIG="$HOME/.config/herdr-engineering/collab/collab-config.json"
 FLEET="$HOME/.config/herdr-engineering/fleet/fleet-config.yaml"
@@ -43,8 +42,6 @@ LOCK_HELD=0
 SHARE_HOST=""
 MEMBER_HOST=""
 JOBS_CONTAINER=0
-RAKAZO_OVERRIDE=0
-RAKAZO_GROUP=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --config) CONFIG="${2:?--config needs a value}"; shift 2 ;;
@@ -58,7 +55,6 @@ while [ $# -gt 0 ]; do
     --cert-name) CERT_NAME="${2:?--cert-name needs a value}"; shift 2 ;;
     --share-host) SHARE_HOST="${2:?--share-host needs a value}"; shift 2 ;;
     --member-host) MEMBER_HOST="${2:?--member-host needs a value}"; shift 2 ;;
-    --rakazo-group) RAKAZO_GROUP="${2-}"; RAKAZO_OVERRIDE=1; [ $# -ge 2 ] || { echo "$USAGE" >&2; exit 2; }; shift 2 ;;
     --jobs-container) JOBS_CONTAINER=1; shift ;;
     --lock-held) LOCK_HELD=1; shift ;;
     *) echo "$USAGE" >&2; exit 2 ;;
@@ -237,8 +233,8 @@ install_for_jobs_container() {
   local d f; d="$(dirname "$(dirname "$CONFIG")")/collab-jobs"; f="$d/jobs.env"
   mkdir -p "$d" && chmod 700 "$d" || return 1
   ( umask 077
-    printf 'SYNC_DIR=%s\nDATA_DIR=%s\nCERT_DIR=%s\nCERT_SRC=%s\nRAKAZO_GROUP=%s\nSHARE_HOST=%s\nMEMBER_HOST=%s\n' \
-      "$DIR" "$DATA_DIR" "$CERT_DIR" "$CERT_SRC" "$RAKAZO_GROUP" "$SHARE_HOST" "$MEMBER_HOST" > "$f.tmp" ) \
+    printf 'SYNC_DIR=%s\nDATA_DIR=%s\nCERT_DIR=%s\nCERT_SRC=%s\nSHARE_HOST=%s\nMEMBER_HOST=%s\n' \
+      "$DIR" "$DATA_DIR" "$CERT_DIR" "$CERT_SRC" "$SHARE_HOST" "$MEMBER_HOST" > "$f.tmp" ) \
     && mv -f "$f.tmp" "$f"
   echo "collab sync and certificate renewal: scheduled by the herdr-jobs container; no systemd timer installed"
   install_spawn_timer

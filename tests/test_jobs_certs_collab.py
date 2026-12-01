@@ -226,7 +226,7 @@ def test_collab_sync_job_translates_jobs_env_into_flags_without_sourcing_it(tmp_
     (conf / "collab-jobs").mkdir()
     (conf / "collab/collab-config.json").write_text("{}")
     (conf / "collab-jobs/jobs.env").write_text(
-        "SYNC_DIR=/s\nDATA_DIR=/d\nCERT_DIR=/c\nCERT_SRC=/src\nRAKAZO_GROUP=\nSHARE_HOST=share.example\nMEMBER_HOST=\n$(touch PWNED)=x\n"
+        "SYNC_DIR=/s\nDATA_DIR=/d\nCERT_DIR=/c\nCERT_SRC=/src\nSHARE_HOST=share.example\nMEMBER_HOST=\n$(touch PWNED)=x\n"
     )
     fake = tmp_path / "bin"
     fake.mkdir()
@@ -242,7 +242,7 @@ def test_collab_sync_job_translates_jobs_env_into_flags_without_sourcing_it(tmp_
     pairs = dict(zip(args[1::2], args[2::2], strict=False))
     assert pairs["--dir"] == "/s" and pairs["--data-dir"] == "/d" and pairs["--cert-dir"] == "/c"
     assert pairs["--cert-src"] == "/src" and pairs["--share-host"] == "share.example"
-    assert pairs["--rakazo-group"] == "" and "--member-host" not in pairs
+    assert "--member-host" not in pairs and "--rakazo-group" not in pairs
     assert not (tmp_path / "PWNED").exists()
 
 
@@ -326,13 +326,13 @@ def test_collab_sync_install_for_the_jobs_container_writes_jobs_env_and_no_sync_
     assert fn
     script = (
         "set -euo pipefail\n"
-        f'CONFIG="{conf}/collab-config.json"; DIR=/s; DATA_DIR=/d; CERT_DIR=/c; CERT_SRC=/src; RAKAZO_GROUP=rk; SHARE_HOST=h.example; MEMBER_HOST=\n'
+        f'CONFIG="{conf}/collab-config.json"; DIR=/s; DATA_DIR=/d; CERT_DIR=/c; CERT_SRC=/src; SHARE_HOST=h.example; MEMBER_HOST=\n'
         f"{spawn}\n{fn.group(0)}\ninstall_for_jobs_container\n"
     )
     run = subprocess.run(["bash", "-c", script], env=e, capture_output=True, text=True, timeout=30)
     assert run.returncode == 0, run.stderr
     jobs_env = home / ".config/herdr-engineering/collab-jobs/jobs.env"
-    assert jobs_env.read_text() == "SYNC_DIR=/s\nDATA_DIR=/d\nCERT_DIR=/c\nCERT_SRC=/src\nRAKAZO_GROUP=rk\nSHARE_HOST=h.example\nMEMBER_HOST=\n"
+    assert jobs_env.read_text() == "SYNC_DIR=/s\nDATA_DIR=/d\nCERT_DIR=/c\nCERT_SRC=/src\nSHARE_HOST=h.example\nMEMBER_HOST=\n"
     assert stat.S_IMODE(jobs_env.stat().st_mode) == 0o600 and stat.S_IMODE(jobs_env.parent.stat().st_mode) == 0o700
     assert "scheduled by the herdr-jobs container" in run.stdout and "spawn-timer-installed" in run.stdout
     assert not (home / ".config/systemd/user/herdr-collab-sync.timer").exists()
@@ -579,3 +579,8 @@ def test_pipelines_sync_runs_against_a_local_bare_repository_inside_the_containe
     assert run.returncode == 0, run.stdout + run.stderr
     assert sorted(p.name for p in (home / "pipelines").iterdir()) == ["a-x.yaml"]
     assert (home / "pipelines/a-x.yaml").stat().st_uid == os.getuid()
+
+
+def test_no_rakazo_option_remains_in_the_collab_sync_job_path() -> None:
+    for path in (CP / "collab-sync.sh", CP / "jobs/collab-sync-job.sh"):
+        assert "rakazo" not in path.read_text(encoding="utf-8").lower(), path

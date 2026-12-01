@@ -16,7 +16,6 @@ while IFS='=' read -r k v; do
     DATA_DIR) args+=(--data-dir "$v") ;;
     CERT_DIR) args+=(--cert-dir "$v") ;;
     CERT_SRC) args+=(--cert-src "$v") ;;
-    RAKAZO_GROUP) args+=(--rakazo-group "$v") ;;
     SHARE_HOST) [ -z "$v" ] || args+=(--share-host "$v") ;;
     MEMBER_HOST) [ -z "$v" ] || args+=(--member-host "$v") ;;
   esac
