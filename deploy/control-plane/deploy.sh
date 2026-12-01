@@ -396,7 +396,7 @@ finish() {
   trap - EXIT
   # The backgrounded prewarm has SIGINT ignored and is not the shell's foreground job, so an interrupt would otherwise
   # leave the container migrating the live database after the deploy lock is released.
-  [ -z "$PREWARM_NAME" ] || docker kill "$PREWARM_NAME" >/dev/null 2>&1 || true
+  [ -z "${PREWARM_NAME:-}" ] || docker kill "$PREWARM_NAME" >/dev/null 2>&1 || true
   resume_worker
   if [ "$HOST_MUTATED" = 1 ] && [ "$DEPLOY_FINISHED" = 0 ]; then
     rollback || rollback_status=$?
