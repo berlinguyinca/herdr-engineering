@@ -5,6 +5,11 @@ YYYY-MM-DD. The format follows Keep a Changelog.
 
 ## [Unreleased]
 
+### Fix: checkpoint prewarm no longer holds the whole journal in memory
+
+- A complete replay (no compatible checkpoint) read all of `fabric_events` into one list; on 2026-11-30 the bender prewarm reached 139 GiB in 2.5 h. It now streams the journal (`control_plane/projection_replay.py`), keeps only non-inspector rows plus 28 B per inspector row, and logs progress lines (rows, elapsed, RSS).
+- The stored inspector snapshot is still used on the streamed path (loaded, then only rows above its watermark hydrated; fresh store from live rows plus the archive when it is unusable), because it is the only copy of rows `inspector_archive` moved out of `fabric_events`. Global preferences and per-session order match the old algorithm; residual ties are in `docs/operations/projection-checkpoints.md`. The first revision skipped the snapshot and lost archived rows; that was a bug, not a CPU trade-off.
+- `deploy.sh` runs the prewarm with `--init`, a memory limit (`--checkpoint-memory`, default 24g) and a wall-clock limit (`--checkpoint-timeout`, default 3600s) that it enforces itself; either fails into `prewarm_failed`, changing no host file or service. The container is killed and removed by name on every failure and on interrupt, and an OOM exit names `--checkpoint-memory`.
 ### Fix: `handoff autopilot status` names both state roots, labelled (#934)
 
 - `status` returns `state_roots`: `trigger_ledger` (path, `moves_with: XDG_STATE_HOME`, what it holds) and `controller_state` (path, `moves_with: HERDR_ENGINEERING_STATE`, what it holds), and its `summary` says the two do not move each other. The output used to carry one unlabelled `installed.state_path`, which read as "the state root": a probe that redirected `HERDR_ENGINEERING_STATE` to a scratch directory, expecting to sandbox itself, spent a real automatic trigger against a session that never happened and wrote it into the operator's live ledger - which `uninstall` deliberately keeps (#933 pinned the resolution split; this makes the split visible at a glance).

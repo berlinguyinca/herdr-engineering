@@ -5,6 +5,7 @@
 #                                  [--fleet-config PATH] [--collab-lock-wait SECONDS]
 #                                  [--deploy-lock-wait SECONDS]
 #                                  [--checkpoint-lock-wait SECONDS] [--pause-worker]
+#                                  [--checkpoint-timeout SECONDS] [--checkpoint-memory LIMIT]
 #                                  [--with-memory [--memory-checkout PATH]]
 #                                  [--memory-client-config PATH]
 #                                  [--memory-private-egress --memory-private-egress-gateway IPV4/32]
@@ -83,6 +84,13 @@
 # success, failure or interrupt; the worker's jobs (artifacts, collab bridge) idle for
 # that time. See docs/operations/projection-checkpoints.md.
 #
+# The prewarm container is bounded: `docker run --init` (reaped, so it can be stopped), a
+# memory ceiling (--checkpoint-memory, default 24g, swap off) and a wall-clock limit
+# (--checkpoint-timeout, default 3600s) enforced by polling, which bash honours where it
+# defers a signal while waiting on a foreground child. Either limit fails into the same
+# prewarm_failed outcome, with no host file or service changed. 2026-11-30: an unbounded
+# prewarm grew to 139 GiB in 2.5 h and could only be killed by hand.
+#
 # One deploy at a time: every real deploy holds STATE_DIR/deploy.lock from before it
 # changes anything until it exits (rollback included), waiting --deploy-lock-wait
 # seconds (default 600) for another deploy to finish, else failing untouched.
@@ -135,6 +143,7 @@ set -euo pipefail
 
 REF="origin/main"; DRY=0; FETCH=1; ALLOW_DIVERGENT=0; COLLAB_LOCK_WAIT=300; DEPLOY_LOCK_WAIT=600
 CHECKPOINT_LOCK_WAIT=420; PAUSE_WORKER=0; WORKER_PAUSED=0
+CHECKPOINT_TIMEOUT=3600; CHECKPOINT_MEMORY=24g; PREWARM_NAME=; PREWARM_PID=
 MEMORY_PRIVATE_EGRESS=auto; MEMORY_PRIVATE_EGRESS_RECOVER=""
 MEMORY_PRIVATE_EGRESS_CIDR="172.31.252.32/29"; MEMORY_PRIVATE_EGRESS_CIDR_SET=0
 MEMORY_PRIVATE_EGRESS_GATEWAY="${HERDR_CP_MEMORY_PRIVATE_EGRESS_GATEWAY:-}"
@@ -151,6 +160,8 @@ while [ $# -gt 0 ]; do
     --collab-lock-wait) COLLAB_LOCK_WAIT="${2:?--collab-lock-wait needs a value}"; shift 2 ;;
     --deploy-lock-wait) DEPLOY_LOCK_WAIT="${2:?--deploy-lock-wait needs a value}"; shift 2 ;;
     --checkpoint-lock-wait) CHECKPOINT_LOCK_WAIT="${2:?--checkpoint-lock-wait needs a value}"; shift 2 ;;
+    --checkpoint-timeout) CHECKPOINT_TIMEOUT="${2:?--checkpoint-timeout needs a value}"; shift 2 ;;
+    --checkpoint-memory) CHECKPOINT_MEMORY="${2:?--checkpoint-memory needs a value}"; shift 2 ;;
     --pause-worker) PAUSE_WORKER=1; shift ;;
     --memory-private-egress-recover) MEMORY_PRIVATE_EGRESS_RECOVER="${2:?needs the saved deploy attempt}"; shift 2 ;;
     --memory-private-egress) MEMORY_PRIVATE_EGRESS=1; shift ;;
@@ -166,6 +177,8 @@ while [ $# -gt 0 ]; do
 done
 [[ "$COLLAB_LOCK_WAIT" =~ ^[0-9]+$ ]] || { echo "--collab-lock-wait needs a whole number of seconds" >&2; exit 2; }
 [[ "$CHECKPOINT_LOCK_WAIT" =~ ^[0-9]+$ ]] || { echo "--checkpoint-lock-wait needs a whole number of seconds" >&2; exit 2; }
+[[ "$CHECKPOINT_TIMEOUT" =~ ^[1-9][0-9]*$ ]] || { echo "--checkpoint-timeout needs a whole number of seconds" >&2; exit 2; }
+[[ "$CHECKPOINT_MEMORY" =~ ^[1-9][0-9]*[bkmg]?$ ]] || { echo "--checkpoint-memory needs a docker memory limit such as 24g" >&2; exit 2; }
 [[ "$DEPLOY_LOCK_WAIT" =~ ^[0-9]+$ ]] || { echo "--deploy-lock-wait needs a whole number of seconds" >&2; exit 2; }
 if [ -n "$MEMORY_CLIENT_CONFIG" ]; then
   MEMORY_CLIENT_CONFIG="$(python3 -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).expanduser().absolute())' "$MEMORY_CLIENT_CONFIG")"
@@ -381,6 +394,23 @@ finish() {
   # Repeated interrupts must not cut short recovery or release ownership early.
   trap '' INT TERM HUP
   trap - EXIT
+  # The backgrounded prewarm has SIGINT ignored and is not the shell's foreground job, so an interrupt would otherwise
+  # leave the container migrating the live database after the deploy lock is released. The `docker run` client must go
+  # too: an interrupt that lands before the daemon has created the container would otherwise let the client start it
+  # after the kill, so the client is stopped and reaped first and the name is cleared once more afterwards.
+  if [ -n "${PREWARM_NAME:-}" ]; then
+    docker kill "$PREWARM_NAME" >/dev/null 2>&1 || true
+    local prewarm_pids="${PREWARM_PID:-}"
+    [ -n "$prewarm_pids" ] || prewarm_pids=$(jobs -p 2>/dev/null || true)
+    if [ -n "$prewarm_pids" ]; then
+      # shellcheck disable=SC2086
+      kill $prewarm_pids 2>/dev/null || true
+      # shellcheck disable=SC2086
+      wait $prewarm_pids 2>/dev/null || true
+    fi
+    docker kill "$PREWARM_NAME" >/dev/null 2>&1 || true
+    docker rm -f "$PREWARM_NAME" >/dev/null 2>&1 || true
+  fi
   resume_worker
   if [ "$HOST_MUTATED" = 1 ] && [ "$DEPLOY_FINISHED" = 0 ]; then
     rollback || rollback_status=$?
@@ -780,7 +810,7 @@ if [ "$DRY" = 1 ]; then
   if [ "$JOBS" = 1 ]; then
     echo "[dry-run] herdr-jobs: would build herdr-jobs:$TAG on herdr-engineering:$TAG (gateway monitor + both backups under supercronic, running as uid $HERDR_JOBS_UID with docker gid $HERDR_JOBS_DOCKER_GID), create its bind-mounted directories, and install NO systemd backup timer; once it is healthy would disable the superseded user timers herdr-gateway-monitor.timer, herdr-hindsight-backup.timer and herdr-controlplane-backup.timer if present"
   fi
-  echo "[dry-run] would prewarm the target image checkpoint on an existing deployment when its CLI supports it, before host or service changes (waiting up to ${CHECKPOINT_LOCK_WAIT}s for the worker's materializer lock$([ "$PAUSE_WORKER" = 1 ] && echo '; --pause-worker: herdr-cp-worker is stopped for the prewarm and started again after'))"
+  echo "[dry-run] would prewarm the target image checkpoint on an existing deployment when its CLI supports it, before host or service changes (waiting up to ${CHECKPOINT_LOCK_WAIT}s for the worker's materializer lock; stopped after ${CHECKPOINT_TIMEOUT}s or at ${CHECKPOINT_MEMORY} of memory$([ "$PAUSE_WORKER" = 1 ] && echo '; --pause-worker: herdr-cp-worker is stopped for the prewarm and started again after'))"
   echo "[dry-run] would build herdr-engineering:$TAG and recreate ${APP_SERVICES[*]} ${EDGE_SERVICE[*]}${SHARE_SERVICE[*]:+ ${SHARE_SERVICE[*]}}"
   exit 0
 fi
@@ -972,14 +1002,53 @@ if [ -n "$PREVIOUS_IMAGE" ] && grep -q '^def _cmd_cp_checkpoint(' "$WORK/herdr_e
       echo "herdr-cp-worker is not running; nothing to pause"
     fi
   fi
-  if ! docker run --rm --network container:herdr-cp-web \
+  # The prewarm runs in the background and is waited on by polling: bash defers a trap or SIGTERM while it waits on a
+  # foreground child, so a plain `timeout docker run` cannot stop a runaway container. --init reaps it (a container
+  # without an init left a zombie that `docker stop` could not clear) and --memory makes the kernel stop it at a ceiling
+  # instead of letting it take the host. Either limit fails into the prewarm_failed path below.
+  PREWARM_NAME="herdr-cp-prewarm-$(basename "$ATTEMPT")"
+  PREWARM_TIMED_OUT=0
+  # No --rm: the exit state is read below (was it the memory limit?) before the container is removed.
+  docker run --init --name "$PREWARM_NAME" \
+      --memory "$CHECKPOINT_MEMORY" --memory-swap "$CHECKPOINT_MEMORY" \
+      --network container:herdr-cp-web \
       --mount "type=bind,src=$ATTEMPT/candidate,dst=/etc/herdr/fleet,readonly" \
       --entrypoint herdr-eng "$CANDIDATE_IMAGE_ID" \
       control-plane checkpoint --fleet-config "$MOUNT_TARGET" \
       --migrations /app/control-plane/migrations \
-      --lock-wait "$CHECKPOINT_LOCK_WAIT" >"$PREWARM_LOG" 2>&1; then
+      --lock-wait "$CHECKPOINT_LOCK_WAIT" >"$PREWARM_LOG" 2>&1 &
+  PREWARM_PID=$!
+  PREWARM_DEADLINE=$((SECONDS + CHECKPOINT_TIMEOUT))
+  while kill -0 "$PREWARM_PID" 2>/dev/null; do
+    if [ "$SECONDS" -ge "$PREWARM_DEADLINE" ]; then
+      PREWARM_TIMED_OUT=1
+      echo "checkpoint prewarm exceeded --checkpoint-timeout ${CHECKPOINT_TIMEOUT}s; killing $PREWARM_NAME" | tee -a "$PREWARM_LOG" >&2
+      docker kill "$PREWARM_NAME" >/dev/null 2>&1 || true
+      kill "$PREWARM_PID" 2>/dev/null || true
+      break
+    fi
+    sleep 1
+  done
+  PREWARM_RC=0
+  wait "$PREWARM_PID" || PREWARM_RC=$?
+  PREWARM_OOM=$(docker inspect --format '{{.State.OOMKilled}}' "$PREWARM_NAME" 2>/dev/null || true)
+  # A prewarm that failed must not keep migrating after the lock is released (a stuck client can exit early), so kill it
+  # by name; "no such container" is the usual answer and not an error.
+  [ "$PREWARM_RC" = 0 ] && [ "$PREWARM_TIMED_OUT" = 0 ] || docker kill "$PREWARM_NAME" >/dev/null 2>&1 || true
+  docker rm -f "$PREWARM_NAME" >/dev/null 2>&1 || true
+  PREWARM_NAME=
+  PREWARM_PID=
+  if [ "$PREWARM_TIMED_OUT" = 1 ] || [ "$PREWARM_RC" != 0 ]; then
     resume_worker
     "$PY" "$STATE_HELPER" outcome "$ATTEMPT" prewarm_failed
+    [ "$PREWARM_TIMED_OUT" = 0 ] || echo "the prewarm was stopped at the ${CHECKPOINT_TIMEOUT}s wall-clock limit (--checkpoint-timeout; memory limit ${CHECKPOINT_MEMORY}, --checkpoint-memory)" >&2
+    if [ "$PREWARM_TIMED_OUT" = 0 ] && { [ "$PREWARM_OOM" = true ] || { [ "$PREWARM_RC" = 137 ] && [ "$PREWARM_OOM" != false ]; }; }; then
+      if [ "$PREWARM_OOM" = true ]; then
+        echo "the prewarm was killed for exceeding its memory limit of ${CHECKPOINT_MEMORY} (docker reports OOMKilled); raise it with --checkpoint-memory" >&2
+      else
+        echo "the prewarm exited 137 (killed), most likely for exceeding its memory limit of ${CHECKPOINT_MEMORY}; docker did not report OOMKilled, so this is inferred from the exit status. Raise it with --checkpoint-memory" >&2
+      fi
+    fi
     echo "target projection checkpoint prewarm failed. Host files and services were not changed, but the prewarm applies migrations to the live database, so the database schema may have changed." >&2
     echo "pre-migration dump: ${CP_BACKUP_FILE:-none taken (legacy ref)} (restore: docs/operations/control-plane-backup-restore.md). Reason and output saved in private log: $PREWARM_LOG" >&2
     exit 1
