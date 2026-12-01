@@ -52,13 +52,6 @@ sections:
       #   prices:
       #     - {model: "claude-sonnet-*", input: 0.0, output: 0.0, cached: 0.0}   # REPLACE the zeros with your real prices
       #     - {model: "qwen*", input: 0, output: 0}                              # self-hosted: say so with an explicit zero
-      # OPTIONAL: the Evolution tab's staleness limit (docs/agent-evolution.md) and the learning export
-      # (docs/learning-trails.md: records per merged PR, GET /api/v1/learning/trails). Both work with these defaults.
-      # evolution:
-      #   stale_after_minutes: 120
-      # learning:
-      #   enabled: true
-      #   require_role: operator          # operator | viewer; the export is fleet-wide
       # OPTIONAL: absolute path (as the web container sees it) to a checkout of InferWeave's
       # deploy/pipelines/*.yaml. Read live. Absent: no definitions, and any host token may report
       # deployment events for any component (the Deployments snapshot then carries a warning).

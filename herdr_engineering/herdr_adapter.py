@@ -28,9 +28,125 @@ class NativeDeliveryUnconfirmed(InvalidError):
     """The native invocation ended without proof of delivery or refusal."""
 
 
+def normalize_party(value: object) -> dict[str, object]:
+    """Keep usable identity hints; nullable/new native fields must not poison audit."""
+    if not isinstance(value, dict):
+        return {}
+    result: dict[str, object] = {
+        key: item
+        for key in ("pane_id", "terminal_id", "agent", "name", "session_id")
+        if isinstance(item := value.get(key), str) and 0 < len(item) <= 1000
+    }
+    session = value.get("agent_session")
+    if isinstance(session, dict):
+        clean = {
+            key: item
+            for key in ("source", "agent", "kind", "value")
+            if isinstance(item := session.get(key), str) and 0 < len(item) <= 1000
+        }
+        if len(clean) == 4 and clean["kind"] in {"id", "path"}:
+            result["agent_session"] = clean
+    return result
+
+
+def parse_prompt(args: list[str]) -> tuple[list[str], str, str] | None:
+    """Recognize only native agent prompt; never reinterpret other commands."""
+    i = 0
+    routing = {"--session", "--machine", "--remote", "--remote-keybindings"}
+    while i < len(args) and args[i].startswith("-"):
+        if args[i] in routing:
+            if i + 1 >= len(args):
+                return None
+            i += 2
+        elif args[i].split("=", 1)[0] in routing and "=" in args[i]:
+            i += 1
+        elif args[i] == "--handoff":
+            i += 1
+        else:
+            return None
+    if args[i : i + 2] != ["agent", "prompt"]:
+        return None
+    tail = args[i + 2 :]
+    positions: list[str] = []
+    literal = False
+    while tail:
+        value, *tail = tail
+        # Native 0.9.1 consumes the text immediately after the target literally,
+        # including a leading hyphen. Do not silently bypass capture for it.
+        if len(positions) == 1:
+            positions.append(value)
+        elif value == "--" and not literal:
+            literal = True
+        elif not literal and value == "--wait":
+            continue
+        elif not literal and value in {"--until", "--timeout"}:
+            if not tail:
+                return None
+            tail = tail[1:]
+        elif not literal and value.startswith(("--until=", "--timeout=")):
+            continue
+        elif not literal and value.startswith("-"):
+            return None
+        else:
+            positions.append(value)
+    if len(positions) != 2:
+        return None
+    return args[:i], positions[0], positions[1]
+
+
+def delivery_status(code: int, output: bytes, errors: bytes = b"") -> str:
+    """Report transport evidence, not merely the exit status of --wait."""
+    refusal = False
+    for raw in (output, errors):
+        try:
+            body = json.loads(raw)
+        except (ValueError, UnicodeError):
+            continue
+        if not isinstance(body, dict):
+            continue
+        result = body.get("result")
+        if (
+            body.get("ok") is not False
+            and isinstance(result, dict)
+            and (
+                result.get("type") == "agent_prompted"
+                and isinstance(result.get("agent"), dict)
+                or body.get("ok") is True
+                and result.get("submitted") is True
+            )
+        ):
+            return "delivered"
+        error = body.get("error")
+        if isinstance(error, dict) and error.get("code") in {
+            "agent_not_found",
+            "agent_blocked",
+            "pane_not_found",
+            "invalid_request",
+            "unauthorized",
+            "permission_denied",
+            "agent_not_ready",
+        }:
+            refusal = True
+    if refusal:  # Never infer nondelivery from an exit status alone.
+        return "failed"
+    return "unknown"
+
+
+def receipt_recipient(output: bytes) -> dict[str, object]:
+    """Recipient from the acknowledged delivery, not a possibly stale preflight."""
+    try:
+        body = json.loads(output)
+        result = body.get("result", {}) if isinstance(body, dict) else {}
+        agent = result.get("agent", {}) if isinstance(result, dict) else {}
+        if isinstance(agent, dict):
+            return normalize_party(agent)
+    except (ValueError, UnicodeError):
+        pass
+    return {}
+
+
 def confirm_recipient(expected: dict[str, object], delivery: dict[str, object]) -> None:
     """Native 0.9.1 has no atomic expected-conversation prompt selector."""
-    from .communications import receipt_recipient
     actual = receipt_recipient(json.dumps(delivery.get("receipt", {})).encode())
     conversation = expected.get("agent_session")
     terminal = expected.get("terminal_id")
@@ -316,7 +432,6 @@ class NativeHerdrAdapter:
         environment = {"HERDR_COMMUNICATION_OPERATION_ID": operation_id} if operation_id else None
         raw = self._run(self._routing(machine, session)
                         + ["agent", "prompt", target, text], environment=environment)
-        from .communications import delivery_status
         status = delivery_status(0, raw.encode())
         if status == "unknown":
             raise NativeDeliveryUnconfirmed("native prompt did not acknowledge delivery")
@@ -338,7 +453,6 @@ class _SubprocessRunner:
             [self.herdr_bin] + args, capture_output=True, text=True, timeout=timeout,
             env={**os.environ, **environment} if environment else None)
         if proc.returncode != 0:
-            from .communications import delivery_status, parse_prompt
             if parse_prompt(args) is not None:
                 status = delivery_status(proc.returncode, proc.stdout.encode(), proc.stderr.encode())
                 if status == "delivered":

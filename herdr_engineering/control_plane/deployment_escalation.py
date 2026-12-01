@@ -27,7 +27,7 @@ component a ``Halt`` names, the escalation:
 4. **Escalates**, once per ``component:release`` (idempotent across ticks and restarts):
 
    * software finding: a GitHub issue through an injectable ``create_issue(repo, title,
-     body, key, *, timeout=None)`` sink (the signature ``intel_executor`` expects), only
+     body, key, *, timeout=None)`` sink, only
      with ``control_plane.deployment_escalation.issues: true`` (default off). The claim
      is persisted durably before GitHub is called; a claim found without a result after a
      restart is ``unknown`` and is never filed again. The body is redacted, mentions are

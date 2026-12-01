@@ -215,7 +215,6 @@ class ControlPlaneRepo:
         reported; every read presents the canonical name."""
         self._host_aliases = {str(k): str(v) for k, v in (host_aliases or {}).items() if k and v and k != v}
         self._command_lock = threading.RLock()
-        self._communication_lock = threading.RLock()
         self._event_lock = threading.RLock()
         self._usage_row_lock = threading.RLock()  # request_id dedupe + write must be atomic
         self._agent_projection_lock = threading.RLock()
@@ -749,8 +748,6 @@ class ControlPlaneRepo:
             except Exception:
                 result.update(status="failed", error="receipt_persistence_failed")
                 return result
-            from .communications import record_command_safely
-            record_command_safely(self, session, result)
             if dispatcher is None:
                 return result
             try:
@@ -760,8 +757,10 @@ class ControlPlaneRepo:
                 result["status"] = "delivered"
                 result["delivery"] = redact_payload(delivery)
             except Exception as exc:
-                from .communications import command_failure_status
-                result.update(status=command_failure_status(exc), error="transport_error",
+                from ..errors import TimeoutError_Engineering
+                from ..herdr_adapter import NativeDeliveryUnconfirmed
+                unconfirmed = isinstance(exc, (TimeoutError_Engineering, NativeDeliveryUnconfirmed))
+                result.update(status="unknown" if unconfirmed else "failed", error="transport_error",
                               detail=redact_payload(str(exc)))
                 details = getattr(exc, "details", None)
                 if isinstance(details, dict) and isinstance(details.get("delivery"), dict):
@@ -773,7 +772,6 @@ class ControlPlaneRepo:
                 # The durable queued receipt prevents resending after restart.
                 result.update(status="queued", error="receipt_settlement_unknown")
                 return result
-            record_command_safely(self, session, result)
             if result["status"] == "delivered":
                 session["messages"] += 1
                 session["updated_at"] = self._stamp()
@@ -3622,17 +3620,7 @@ class ControlPlaneRepo:
         return {"keys": [{"key_id": k["key_id"], "project": k["project"],
                           "key_hash": k["key_hash"], "label": k.get("label", "")}
                          for k in self._llm_keys() if not k.get("revoked")],
-                "custom_models": list(self.list_custom_models().values()),
-                "egress": self._egress_config()}
-
-    egress_fn = None   # set by the API: () -> operator YAML egress routes (project_intelligence.egress)
-
-    def _egress_config(self):
-        try:
-            value = self.egress_fn() if self.egress_fn else {}
-        except Exception:
-            return {}
-        return value if isinstance(value, dict) else {}
+                "custom_models": list(self.list_custom_models().values())}
 
     # ------------------------------------------------------------- analytics
     def mission_analytics(self):

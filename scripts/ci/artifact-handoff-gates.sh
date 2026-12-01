@@ -11,4 +11,4 @@ python3 -m venv .venv-artifact-ci
   tests/control_plane/test_scheduler_persistence.py tests/control_plane/test_rustfs_streaming.py
 npm ci --no-audit --no-fund
 node --check packages/app.js
-node --test packages/handoffs-view.test.js packages/scheduler-view.test.js
+node --test packages/handoffs-view.test.js

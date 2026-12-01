@@ -65,7 +65,6 @@ _AGENT_POST = re.compile(r"^/api/v1/(?:llm/keys|reviews|llm/keys/[^/]+/revoke"
                         r"|reviews/[^/]+/(?:heartbeat|result|failure)"
                         # Usage reporters (llm-proxy, llm-gateway-usage): an agent key may report tokens, nothing wider.
                         r"|token-usage"
-                        r"|architecture/(?:snapshots|analyses|analyses/claim)"
                         # CI fix runner: claim, report state, report result. Never create or cancel.
                         r"|ci/fix/claim|ci/fix/[^/]+/(?:state|result))$")
 # Report mutations have their own artifact owner/edit/review checks after this
@@ -155,26 +154,9 @@ _MAX_JSON_BODY = 4 * 1024 * 1024
 # had no cap, so the cap is the registry's own ceiling (the resumable path's MAX_UPLOAD_BYTES): nothing the registry could
 # store is refused here.
 _MAX_LEGACY_UPLOAD_BYTES = MAX_UPLOAD_BYTES
-_MAX_ATTACHMENT_JSON = 36 * 1024 * 1024        # a 25 MiB attachment is ~33.4 MiB of base64 plus its mail envelope
 
 
-class _SyncStoreShim:
-    """Async face of the sync registry adapter for ``attach_to_artifact`` (which awaits its store). Each call runs in a
-    worker thread, so the request thread's own event loop never blocks the adapter's loop."""
-
-    def __init__(self, call, rustfs):
-        self._call, self._rf = call, rustfs
-
-    async def register_logical(self, **kwargs):
-        import asyncio
-        return await asyncio.to_thread(self._call, "register_logical", **kwargs)
-
-    async def commit_version(self, artifact_id, **kwargs):
-        import asyncio
-        return await asyncio.to_thread(self._call, "commit_version", artifact_id, **kwargs)
-_MAX_ARCHITECTURE_BODY = 64 * 1024 * 1024  # a published graph snapshot; validated by the service
-_ARCHITECTURE_KEYS = frozenset({"enabled", "explain", "cache", "request_ttl_seconds", "agent_hosts",
-                                "require_host_binding"})
+_HOST_BINDING_ID = re.compile(r"[A-Za-z0-9._-]{1,64}")
 _MAX_SSE_SECONDS = 3600
 _SSE_IDLE_SECONDS = 10  # keep-alive comment cadence while the stream is idle
 
@@ -234,11 +216,7 @@ class _DaemonThreadingServerV6(_DaemonThreadingServer):
 
 # Main-listener routes the browser defences do NOT apply to, by exact path. Each is called by something that is not a
 # browser and authenticates itself, so a browser-oriented check would only break it.
-_BROWSER_GUARD_EXEMPT = frozenset({
-    # GitHub posts here: no Origin, its own Host (the public webhook name) and a content type the operator picked
-    # in the GitHub settings. It is authenticated by the HMAC signature of the body, so rebinding is moot.
-    "/api/v1/intelligence/webhooks/github",
-})
+_BROWSER_GUARD_EXEMPT = frozenset()
 
 
 def _is_wildcard_bind(host):
@@ -327,11 +305,11 @@ class ControlPlaneServer:
                  operator_port=None, operator_user=None, operator_email=None,
                  operator_hosts=(), collab_operator_url=None, collab_dashboard_hosts=(),
                  summary_config=None, summary_client=None, summary_report_config=None, usage_retention=None, lineage_key_scopes=None,
-                 review_quorum=None, system_graph: bool = False, evolution=None, learning=None, attention=None, ci_fix=None, missions=None, github_pg_dsn=None, ci_log_tests=None, usage_prices=None,
-                 architecture_enabled=None, architecture_explain=None, architecture_options=None,
+                 review_quorum=None, system_graph: bool = False, attention=None, ci_fix=None, missions=None, github_pg_dsn=None, ci_log_tests=None, usage_prices=None,
+                 host_binding_options=None,
                  request_workers=128, request_queue=256, single_operator=False,
                  fabric_resolver=None, fabric_services=None, fabric_names=None,
-                 scheduler_admission=False, scheduler_limits=None, skill_registry=None, build_cache=None,
+                 scheduler_admission=False, scheduler_limits=None, build_cache=None,
                  memory_adapter=None, memory_config=None, unified_workspace_config=None, work_center_config=None, agent_ops_config=None,
                  share_store=None, shares_root=None, share_settings=None, annotation_store=None, member_admin=None, library=None,
                  member_directory=None,
@@ -361,17 +339,6 @@ class ControlPlaneServer:
         self.usage_retention = usage_retention_config(usage_retention)
         # control_plane.usage.prices (validated by the caller; empty = no estimate).
         self.usage_prices = list(usage_prices or [])
-        # control_plane.evolution (validated; None = defaults): how old a non-terminal status may be and still count as an outcome.
-        from .agent_evolution import evolution_config
-        self.evolution = evolution_config(evolution)
-        # control_plane.learning (validated; None = defaults): durable pull-request trail records and their export.
-        from .learning_trails import TrailRecords, learning_config
-        self.learning = learning_config(learning)
-        self.learning_trails = TrailRecords(
-            repo, self.learning,
-            trail_for=lambda host, owner, name, number: _pull_trail(self, repo, owner, name, number, host, gated=True),
-            evolution_for=lambda session_id: _evolution_body(self, repo, session_id),
-            ci_configured=lambda: self.ci_monitor.configured())
         # control_plane.ci_fix (validated; None = defaults, which are disabled: the routes then 404).
         from .ci_fix import CIFixService, ci_fix_config
         self.ci_fix_config = ci_fix_config(ci_fix)
@@ -508,7 +475,6 @@ class ControlPlaneServer:
         # Collaborator grants (control_plane.collab_artifacts.enabled): both, or the collaborator routes answer 503.
         self.collab_grant_store = collab_grant_store
         self.collab_artifacts_enabled = collab_artifacts_enabled
-        self.attachment_dedupe: dict = {}      # redelivery guard for the email-attachment route; lost on restart
         from .artifact_scope import install_gate
         self.artifact_graph_gate = install_gate(repo.graph, artifact_acl)   # None without an ACL: nodes stay private
         # Persistent Work Graph (unified workspace P02). Only with control_plane.unified_workspace.enabled; without
@@ -529,11 +495,6 @@ class ControlPlaneServer:
             self.work_graph = WorkGraphService(
                 github_pg_dsn, artifact_ok=(lambda principal, aid: bool(_gate(principal, _ArtifactRef(f"artifact:{aid}"))))
                 if _gate is not None else (lambda principal, aid: False))
-        # control_plane.skill_registry (flag off by default: nothing is constructed and the routes answer 404).
-        from .skill_routes import build_skill_registry
-        self.skills, self.skill_transfer = build_skill_registry(
-            skill_registry, artifact_store=artifact_store, rustfs=rustfs, acl=artifact_acl,
-            record_event=repo.record_event)
         # control_plane.build_cache (flag off by default: nothing is constructed and the routes answer 404).
         from .build_cache_routes import build_build_cache
         self.build_cache = build_build_cache(build_cache, record_event=repo.record_event)
@@ -698,62 +659,23 @@ class ControlPlaneServer:
         self.gate_service = self.gate_store = self.gate_queue = self.gate_main = None
         self.gate_coordinator = self.gate_reviewer_config = None
         self._start_review_gate(repo, fleet_config)
-        from ..architecture.service import ArchitectureService
-        arch_opts = self._architecture_options(fleet_config, architecture_options)
-        self.architecture = ArchitectureService(
-            repo, enabled=self._architecture_enabled(fleet_config, architecture_enabled),
-            cache_graphs=arch_opts["cache_graphs"], cache_bytes=arch_opts["cache_bytes"],
-            request_ttl=arch_opts["request_ttl"])
         # control_plane.architecture.agent_hosts: {api key: [host ids]} -> principal id -> allowed host ids.
-        # An agent key listed there may publish / claim / report only for those hosts; an agent key NOT listed
-        # is trusted to name any host_id (keys carry a role only; there is no per-host enrollment) -- unless
+        # (The key keeps its historical home although the architecture explorer is gone: build-cache ingest uses it.)
+        # An agent key listed there may report only for those hosts; an agent key NOT listed is trusted to name any
+        # host_id (keys carry a role only; there is no per-host enrollment) -- unless
         # control_plane.architecture.require_host_binding is true (the recommended production setting): then an
-        # unlisted agent key is refused on every architecture POST.
-        self.architecture_require_host_binding = arch_opts["require_host_binding"]
-        self.architecture_agent_hosts = {}
-        for key, hosts in arch_opts["agent_hosts"].items():
+        # unlisted agent key is refused for host-scoped reports.
+        binding = self._host_binding_options(fleet_config, host_binding_options)
+        self.require_host_binding = binding["require_host_binding"]
+        self.agent_host_bindings = {}
+        for key, hosts in binding["agent_hosts"].items():
             if self._keys.get(key) not in ("agent", "ingest"):
                 raise ValueError("control_plane.architecture.agent_hosts: each entry must name a configured "
                                  "api key with the agent or ingest role")
             digest = hashlib.sha256(key.encode()).hexdigest()[:12]
-            self.architecture_agent_hosts[f"key:{digest}"] = frozenset(hosts)
-        self.architecture.gate_store_fn = lambda: self.gate_store
-        from .intel_bridge import install as install_intelligence
-        self.intelligence, self.intelligence_bridge = install_intelligence(
-            repo, lambda: self._intelligence_section(fleet_config), github_pg_dsn)
-        repo.egress_fn = lambda: self._intelligence_section(fleet_config).get("egress") or {}
-        self.intelligence.metrics_fn = self._intelligence_metrics
-        # The review gate's client when the gate is on, else the shared credential (github.app, then github.token).
-        from .intel_github import SharedCredentialPrLister
-        self._pr_lister = SharedCredentialPrLister()
-        self.intelligence.single_operator_fn = lambda: self.single_operator
-        self.intelligence.github_app_fn = lambda: getattr(self, "gate_app", None) or self._pr_lister
-        self.intelligence.poll_status_fn = lambda: {"client": "review_gate" if getattr(self, "gate_app", None) else "shared",
-                                                    "last_error": self._pr_lister.last_error}
-        self.intelligence.ci_repair_fn = self._intelligence_ci_repair
-        self.intelligence.ci_rerun_fn = self._intelligence_ci_rerun
-        self._configure_architecture_explain(fleet_config, architecture_explain)
-        if collab is not None:
-            collab.architecture = self.architecture
+            self.agent_host_bindings[f"key:{digest}"] = frozenset(hosts)
         # live stream (Spec §52)
         repo.subscribe(self._broadcast)
-
-    def _intelligence_ci_repair(self, repository, run, operation_id, actor):
-        """Executor hook for an approved ``request_ci_repair``: the existing CI-fix request, idempotent on the proposal id."""
-        if self.ci_fix is None:
-            raise ValueError("CI fix agents are not enabled (control_plane.ci_fix)")
-        return self.ci_fix.request(self.ci_monitor, repository, run, operation_id, actor=actor)
-
-    def _intelligence_ci_rerun(self, repository, run):
-        """Executor hook for an approved ``ci_rerun``: the monitor's own retry, so ``control_plane.ci_actions`` and
-        Woodpecker's ``can_retry`` both still apply."""
-        return self.ci_monitor.action(repository, run, "retry")
-
-    def _intelligence_metrics(self) -> dict:
-        from collections import Counter
-        bridge = self.intelligence_bridge
-        return {"bridge": dict(bridge.stats), "queue_depth": bridge._q.qsize(),
-                "incidents": dict(Counter(i["state"] for i in bridge.board.summary()))}
 
     @property
     def allowed_hosts(self):
@@ -1161,43 +1083,10 @@ class ControlPlaneServer:
         return done
 
     @staticmethod
-    def _intelligence_section(fleet_config):
-        """`control_plane.project_intelligence` read on every request (hot kill switch); {} when absent."""
-        if fleet_config is None:
-            return {}
-        from ..fleet_config import FleetConfigError
-        try:
-            section = fleet_config.current().section("control_plane")
-        except FleetConfigError:
-            return {}
-        value = (section or {}).get("project_intelligence")
-        return value if isinstance(value, dict) else {}
-
-    @staticmethod
-    def _architecture_enabled(fleet_config, override):
-        """`control_plane.architecture.enabled` in the central fleet config; off unless set."""
-        if override is not None:
-            return bool(override)
-        if fleet_config is None:
-            return False
-        from ..fleet_config import FleetConfigError
-        try:
-            section = fleet_config.current().section("control_plane")
-        except FleetConfigError:
-            return False
-        arch = (section or {}).get("architecture") or {}
-        unknown = set(arch) - _ARCHITECTURE_KEYS
-        if unknown:
-            raise ValueError(f"control_plane.architecture: unknown key(s) {sorted(unknown)}")
-        if not isinstance(arch.get("enabled", False), bool):
-            raise ValueError("control_plane.architecture.enabled must be a boolean")
-        return arch.get("enabled", False)
-
-    @staticmethod
-    def _architecture_options(fleet_config, override):
-        """Validated cache / request-expiry / agent-host settings of `control_plane.architecture` (read once at
-        startup: a change needs a restart). A bad value fails startup with the offending key named."""
-        from ..architecture import service as svc
+    def _host_binding_options(fleet_config, override):
+        """Validated ``agent_hosts`` / ``require_host_binding`` of `control_plane.architecture` (read once at startup: a change
+        needs a restart). Every other key of that section is ignored with a warning (cli.py). A bad value fails startup with the
+        offending key named."""
         section = {}
         if fleet_config is not None:
             from ..fleet_config import FleetConfigError
@@ -1206,50 +1095,15 @@ class ControlPlaneServer:
             except FleetConfigError:
                 section = {}
         section.update(override or {})
-        unknown = set(section) - _ARCHITECTURE_KEYS
-        if unknown:
-            raise ValueError(f"control_plane.architecture: unknown key(s) {sorted(unknown)}")
-
-        def whole(value, name, low, high):
-            if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
-                raise ValueError(f"control_plane.architecture.{name} must be an integer in [{low}, {high}]")
-            return value
-        cache = section.get("cache") or {}
-        if not isinstance(cache, dict) or set(cache) - {"max_graphs", "max_bytes"}:
-            raise ValueError("control_plane.architecture.cache takes only max_graphs and max_bytes")
         hosts = section.get("agent_hosts") or {}
         if not isinstance(hosts, dict) or not all(
-                isinstance(v, list) and v and all(isinstance(h, str) and svc._HOST_ID.fullmatch(h) for h in v)
+                isinstance(v, list) and v and all(isinstance(h, str) and _HOST_BINDING_ID.fullmatch(h) for h in v)
                 for v in hosts.values()):
             raise ValueError("control_plane.architecture.agent_hosts must map an api key to a non-empty list of host ids")
         binding = section.get("require_host_binding", False)
         if not isinstance(binding, bool):
             raise ValueError("control_plane.architecture.require_host_binding must be a boolean")
-        return {"require_host_binding": binding,
-                "cache_graphs": whole(cache.get("max_graphs", svc.DEFAULT_CACHE_GRAPHS), "cache.max_graphs", 1, 1000),
-                "cache_bytes": whole(cache.get("max_bytes", svc.DEFAULT_CACHE_BYTES), "cache.max_bytes",
-                                     1024 * 1024, 64 * 1024 ** 3),
-                "request_ttl": whole(section.get("request_ttl_seconds", svc.DEFAULT_REQUEST_TTL),
-                                     "request_ttl_seconds", 60, 7 * 86400),
-                "agent_hosts": {str(k): list(v) for k, v in hosts.items()}}
-
-    def _configure_architecture_explain(self, fleet_config, override):
-        """Optional LLM explanations: only from an explicit, validated `architecture.explain` section."""
-        from ..architecture import explain as ex
-        section = override
-        if section is None and fleet_config is not None:
-            from ..fleet_config import FleetConfigError
-            try:
-                section = ((fleet_config.current().section("control_plane") or {}).get("architecture") or {}).get("explain")
-            except FleetConfigError:
-                section = None
-        cfg = ex.parse_config(section)
-        self.architecture.explain_config = cfg
-        if cfg and cfg.get("api_key_file"):
-            try:
-                self.architecture.explain_key = Path(cfg["api_key_file"]).expanduser().read_text().strip()
-            except OSError as exc:
-                raise ValueError(f"control_plane.architecture.explain.api_key_file is unreadable: {exc.strerror}") from exc
+        return {"require_host_binding": binding, "agent_hosts": {str(k): list(v) for k, v in hosts.items()}}
 
     def _wire_room_artifact_access(self, collab, artifact_store, artifact_acl, config) -> None:
         """P03 room-derived read access: people in a room read the artifacts linked to it, as ordinary read grants
@@ -1353,7 +1207,6 @@ class ControlPlaneServer:
             ci_snapshot=lambda: self.ci_monitor.snapshot(start=False),
             notifier=notifier,
             main_verifier=self.gate_main,
-            repair_gate=self._build_repair_gate(app, fleet_config, repo, registry),
             graph_gate=self._build_graph_gate(fleet_config),
             evidence_hook=self._build_evidence_hook(fleet_config),
         )
@@ -1408,47 +1261,6 @@ class ControlPlaneServer:
         return make_graph_gate(graph_fn=lambda: self.repo.graph, section_fn=section,
                                quorum_fn=lambda: self.review_quorum)
 
-    def _build_repair_gate(self, app, fleet_config, repo=None, registry=None):
-        """Inert unless ``project_intelligence.repair.enabled``; read on every PR so the kill switch is hot.
-
-        Once repair has been seen enabled, an unreadable central config means "kill switch on" (reject), never
-        "policy absent" (which would let merges proceed unchecked).
-        """
-        from ..fleet_config import FleetConfigError
-        from . import repair_policy as rp
-        from .repair_gate import make_repair_gate, policy_from_section
-        seen = {"enabled": False}
-
-        def policy():
-            if fleet_config is None:
-                return None
-            try:
-                section = fleet_config.current().section("control_plane")
-            except FleetConfigError:
-                return rp.RepairPolicy(kill_switch=True) if seen["enabled"] else None
-            value = ((section or {}).get("project_intelligence") or {})
-            result = policy_from_section(value.get("repair") if isinstance(value, dict) else None)
-            seen["enabled"] = seen["enabled"] or result is not None
-            return result
-
-        def families():
-            value = self._intelligence_section(fleet_config).get("repair")
-            fam = value.get("model_families") if isinstance(value, dict) else None
-            return fam if isinstance(fam, dict) else {}
-
-        facts = None
-        if repo is not None and registry is not None:
-            from .repair_gate import make_facts_fn
-            facts = make_facts_fn(app=app, repo=repo, registry=registry, families_fn=families,
-                                  board_lookup=lambda k: self.intelligence_bridge.board._pr.get(k))
-        extra = {"facts_fn": facts} if facts else {}
-        if repo is not None:
-            from .repair_gate import make_counters
-            # looked up per call: the gate is built before project intelligence is installed
-            attempt, open_prs = make_counters(app=app, repo=repo, board_lookup=lambda k: self.intelligence_bridge.board._pr.get(k))
-            extra.update(attempt_fn=attempt, open_repair_prs_fn=open_prs)
-        return make_repair_gate(app=app, policy_fn=policy, **extra)
-
     def _dispatch_native_message(self, record, message, artifact_ids):
         from ..errors import InvalidError
         from ..herdr_adapter import NativeHerdrAdapter, confirm_recipient
@@ -1495,8 +1307,6 @@ class ControlPlaneServer:
         caps = ["mission_activity_v1", "ci_v1", "plannotator_reviews_v1", "github_v1"]
         if self.collab is not None:
             caps.append("collab_v1")
-        if getattr(self, "intelligence", None) is not None and self.intelligence._cfg()[0]["enabled"]:
-            caps.append("project_intelligence_v1")
         if getattr(self, "memory", None) is not None and self.memory.enabled():
             caps.append("memory_v1")
         if getattr(self, "unified_workspace_enabled", False):
@@ -1505,8 +1315,6 @@ class ControlPlaneServer:
             caps.append("work_center_v1")
         if getattr(self, "agent_ops_enabled", False):
             caps.append("agent_ops_v1")
-        if getattr(self, "skills", None) is not None:
-            caps.append("skill_registry_v1")
         if getattr(self, "build_cache", None) is not None:
             caps.append("build_cache_v1")
         try:
@@ -1514,10 +1322,6 @@ class ControlPlaneServer:
                 caps.append("deployments_v1")     # the read-only Deployments page
         except Exception:  # noqa: BLE001 - health must answer even if the definitions cannot be read
             pass
-        if self.architecture.enabled:
-            caps.append("architecture_v1")
-            if self.architecture.explain_config:
-                caps.append("architecture_explain_v1")
         caps.extend(self._service_capabilities())
         return caps
 
@@ -1707,10 +1511,6 @@ class ControlPlaneServer:
             sweep_token_usage(self.repo, raw_retention_days=self.usage_retention["raw_retention_days"])
         except Exception as exc:
             log.warning("token_usage retention sweep failed: %s", type(exc).__name__)
-        try:
-            self.learning_trails.sweep()
-        except Exception as exc:
-            log.warning("learning trail sweep failed: %s", type(exc).__name__)
 
     def _link_flush_loop(self, interval=30):
         """T14: tell the lineage graph what it missed about cross-workspace links (a retraction the graph was down
@@ -1751,7 +1551,6 @@ class ControlPlaneServer:
         return True
 
     def shutdown(self):
-        self.learning_trails.close()            # no new sweep starts; a running background one is waited for briefly
         self._maintenance_stop.set()
         self._summary_stop.set()
         with self._lifecycle_lock:
@@ -2533,8 +2332,6 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                 return
             if self._path_only() == _FLEET_CONFIG_PATH + "/applied":
                 return self._fleet_config_applied()
-            if self._path_only() == "/api/v1/intelligence/webhooks/github":
-                return self._intelligence_webhook()
             if self._path_only() == _FLEET_CONFIG_PATH + "/telemetry":
                 return self._fleet_resource_telemetry()
             if self._path_only() in _DEPLOYMENT_EVENTS_PATHS:
@@ -2551,7 +2348,7 @@ def _make_handler(server, public=False, operator=False, fabric=False):
             # segment (the router keeps ``a/b`` as ONE part), so it is masked and ``[^/]+`` still matches it.
             dpath = "/".join(seg.replace("/", "\x00") for seg in segs)
             res = segs[3] if len(segs) > 3 and segs[:3] == ["", "api", "v1"] else ""
-            if (res.startswith("reviews") or res in {"attention", "architecture", "scheduler"}
+            if (res.startswith("reviews") or res in {"attention", "scheduler"}
                     or (res == "graph" and len(segs) > 4 and segs[4] == "work")
                     or (res in {"ci", "review-gate"} and len(segs) > 4) or _SUMMARY_FIX.match(dpath)
                     or _TERMINAL_ATTACH.match(dpath) or _STEER_ACK.match(dpath)
@@ -2571,17 +2368,6 @@ def _make_handler(server, public=False, operator=False, fabric=False):
             if self.path.startswith("/api/v1/"):
                 return self._route_api()
             return self._send_json(404, {"error": "not found"})
-
-        def _intelligence_webhook(self):
-            # HMAC-authenticated (no API key); 404 while unconfigured. Body is bounded before it is read.
-            try:
-                length = int(self.headers.get("Content-Length", "0"))
-            except ValueError:
-                return self._deny(400, "bad length")
-            if length < 0 or length > 1_000_000:
-                return self._send_json(413, {"error": "body too large"})
-            status, body = server.intelligence.post_webhook(self.headers, self.rfile.read(length))
-            return self._send_json(status, body)
 
         def do_PATCH(self):
             # PATCH/DELETE reach only the listener-specific handlers (collab and friends). Every /api/v1 resource
@@ -3115,9 +2901,6 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                 from .artifact_registry_api import route_registry
                 if route_registry(self, server, parts, resource):
                     return None
-                from .skill_routes import route_skills
-                if route_skills(self, server, parts, resource):
-                    return None
                 from .build_cache_routes import route_build_cache
                 if route_build_cache(self, server, parts, resource):
                     return None
@@ -3140,10 +2923,6 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                 return self._send_json(403, {"error": "not permitted to modify this lineage object",
                                              "reason": "lineage_forbidden"})
             except ValueError as exc:
-                if resource == "ingest":
-                    from .communications import InvalidObservation
-                    if isinstance(exc, InvalidObservation):
-                        return self._send_json(400, {"error": str(exc), "code": "invalid_communication_observation"})
                 if getattr(exc, "code", None) == "not_found":
                     return self._send_json(404, {"error": "not found"})
                 message = "Invalid GitHub query." if resource == "github" else str(exc)
@@ -3237,107 +3016,6 @@ def _make_handler(server, public=False, operator=False, fabric=False):
             if not resumed:
                 return self._json({"error": "pull request is not escalated"}, 409)
             return self._json(_gate_pr(store.snapshot(key)))
-
-        def _architecture_get(self, parts):
-            """/api/v1/architecture/... — read-only, bounded queries over immutable snapshots."""
-            svc = server.architecture
-            if not svc.enabled:
-                return self._json({"error": "not found"}, 404)
-            q = lambda k: _q(self.path, k) or None  # noqa: E731
-            try:
-                rest = parts[4:]
-                if rest == ["snapshots"]:
-                    return self._json(svc.list_snapshots(q("repository_id"), q("commit_sha"), q("host_id"),
-                                                         q("cursor"), q("limit")))
-                if rest == ["analyses"]:
-                    return self._json(svc.analyses(_qint(self.path, "limit", 50)))
-                if len(rest) == 2 and rest[0] == "analyses":
-                    return self._json(svc.analyses(analysis_id=rest[1]))
-                if len(rest) == 3 and rest[0] == "sessions" and rest[2] == "changes":
-                    return self._json(svc.session_changes(rest[1], _qint(self.path, "limit", 200)))
-                if rest == ["timeline"]:
-                    return self._json(svc.timeline(q("repository_id") or "", _qint(self.path, "limit", 200)))
-                if rest == ["cross-repo"]:
-                    qs = parse_qs(urlsplit(self.path).query)
-                    maps = []
-                    for item in qs.get("map", [])[:50]:
-                        bits = item.split("|")
-                        if len(bits) != 3:
-                            raise ValueError("map must be importer|package|provider")
-                        maps.append(dict(zip(("importer", "package", "provider"), bits)))
-                    return self._json(svc.cross_repo(qs.get("snapshot", [])[:20], maps))
-                if rest == ["diff"]:
-                    if not (q("base") and q("head")):
-                        raise ValueError("base and head are required")
-                    return self._json(svc.diff(q("base"), q("head"), q("cursor"), q("limit")))
-                if len(rest) >= 2 and rest[0] == "snapshots":
-                    sid, tail = rest[1], rest[2:]
-                    if not tail:
-                        return self._json(svc.get_snapshot(sid))
-                    if tail == ["children"]:
-                        return self._json(svc.children(sid, q("parent"), q("cursor"), q("limit")))
-                    if tail == ["base"]:
-                        return self._json(svc.pr_base(sid))
-                    if tail == ["overlays"]:
-                        return self._json(svc.overlays(sid))
-                    if tail == ["correlations"]:
-                        return self._json(svc.correlations(sid, q("node"), q("cursor"), q("limit")))
-                    if tail == ["nodes"]:
-                        return self._json(svc.search(sid, q("q") or "", q("kind"), q("cursor"), q("limit")))
-                    if len(tail) == 2 and tail[0] == "nodes":
-                        return self._json(svc.node(sid, tail[1]))
-                    if len(tail) == 3 and tail[0] == "nodes" and tail[2] == "rooms":
-                        if tail[1] not in svc._load(sid).nodes:
-                            raise KeyError(tail[1])
-                        return self._json(svc.node_rooms(sid, tail[1], reveal=self._role() == "operator"))
-                    if len(tail) == 3 and tail[0] == "nodes" and tail[2] == "edges":
-                        return self._json(svc.expand(sid, tail[1], q("direction") or "both", q("kind"),
-                                                     q("cursor"), q("limit")))
-            except KeyError:
-                return self._json({"error": "not found"}, 404)
-            except Exception as exc:
-                from ..architecture.service import ArchitectureError
-                if isinstance(exc, ArchitectureError):
-                    return self._json({"error": str(exc)}, exc.status)
-                raise
-            return self._json({"error": "not found"}, 404)
-
-        def _architecture_post(self, parts):
-            svc = server.architecture
-            if not svc.enabled:
-                return self._json({"error": "not found"}, 404)
-            from ..architecture.service import ArchitectureError
-            # An agent key bound in control_plane.architecture.agent_hosts acts only for its hosts.
-            hosts = (server.architecture_agent_hosts.get(self._principal()["id"])
-                     if self._role() == "agent" else None)
-            if self._role() == "agent" and hosts is None and server.architecture_require_host_binding:
-                # Body left unread: _deny closes the connection so it cannot be parsed as a next request.
-                return self._deny(403, "this API key is not bound to any host (control_plane.architecture.agent_hosts)")
-            try:
-                body = self._read_json(_MAX_ARCHITECTURE_BODY) or {}
-                if parts[4:] == ["snapshots"]:
-                    out = svc.publish(body, allowed_hosts=hosts)
-                    return self._json(out, 200 if out["duplicate"] else 201)
-                if parts[4:] == ["analyses"]:
-                    return self._json(svc.record_analysis(body, allowed_hosts=hosts), 201)
-                if len(parts) == 9 and parts[4] == "snapshots" and parts[6] == "nodes" and parts[8] == "explain":
-                    return self._json(svc.explain(parts[5], parts[7]))
-                if parts[4:] == ["analyses", "claim"]:
-                    return self._json(svc.claim_analysis(body, allowed_hosts=hosts))
-                if len(parts) == 7 and parts[4] == "analyses" and parts[6] == "cancel":
-                    if self._role() != "operator":
-                        return self._json({"error": "operator role required"}, 403)
-                    return self._json(svc.cancel_analysis(parts[5]))
-                if parts[4:] == ["analyses", "request"]:
-                    if self._role() not in ("operator",):
-                        return self._json({"error": "operator role required"}, 403)
-                    out = svc.request_analysis(body)
-                    return self._json(out, 200 if out["deduplicated"] else 201)
-            except ArchitectureError as exc:
-                return self._json({"error": str(exc)}, exc.status)
-            except KeyError:
-                return self._json({"error": "not found"}, 404)
-            return self._json({"error": "not found"}, 404)
 
         def _reviewer_body(self, cap, fields):
             """Read a reviewer route's JSON object body: ``(body, None)`` or ``(None, (status, error))``.
@@ -3480,15 +3158,8 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                 return self._json({"error": "not found"}, 404)
             if resource == "health":
                 return self._json(server._health())
-            if resource == "architecture":
-                return self._architecture_get(parts)
             if resource == "memory":
                 status, body = server.memory.get(
-                    parts[4:], {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()},
-                    self._principal(), self._role())
-                return self._json(body, status)
-            if resource == "intelligence":
-                status, body = server.intelligence.get(
                     parts[4:], {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()},
                     self._principal(), self._role())
                 return self._json(body, status)
@@ -3571,8 +3242,6 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                     return self._json({"error": "agent not found"}, 404)
                 view = server.ci_monitor.snapshot(start=False) if server.ci_monitor is not None else {}
                 return self._json(session_commits(session, r.list_sessions(), view, pull_requests=r.list_pull_requests()))
-            if resource == "learning" and len(parts) == 5 and parts[4] in ("trails", "trails.jsonl"):
-                return self._learning_trails(server, parts[4].endswith(".jsonl"))
             if resource == "pull-requests" and len(parts) == 8 and parts[7] == "trail":
                 import re as _re
                 host = _q(self.path, "host") or None
@@ -3581,8 +3250,6 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                     return self._json({"error": "invalid pull request"}, 400)
                 trail = self._pull_trail(server, r, parts[4], parts[5], int(parts[6]), host)
                 return self._json(trail) if trail is not None else self._json({"error": "pull request not found"}, 404)
-            if resource == "sessions" and len(parts) == 6 and parts[5] == "evolution":
-                return self._agent_evolution(server, r, parts[4])
             if resource == "sessions" and len(parts) == 6 and parts[5] == "summary":
                 if r.get_session(parts[4]) is None:
                     return self._json({"error": "agent not found"}, 404)
@@ -3698,9 +3365,6 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                     return self._etag_json(h) if h else self._json(
                         {"error": "not found"}, 404)
                 return self._etag_json({"hosts": r.list_hosts()})
-            if resource == "communications" and len(parts) == 4:
-                from .communications import communication_page
-                return self._json(communication_page(r, limit=_qint(self.path, "limit", 50), before=_q(self.path, "before")))
             if resource == "activity":
                 evs = [_redact_event(e) for e in r.recent_events(limit=_qint(self.path, "limit", 50))
                        if self._sse_readable(e)]        # artifact events only for callers who may read that artifact
@@ -4063,15 +3727,6 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                 if r.get_session(parts[4]) is None and not r.inspector.has_session(parts[4]):
                     return self._json({"error": "session not found"}, 404)
                 return self._inspector_set_prefs(parts[4])
-            if resource == "architecture":
-                return self._architecture_post(parts)
-            if resource == "intelligence":
-                payload = self._read_json() or {}
-                key = self.headers.get("Idempotency-Key")
-                if isinstance(payload, dict) and key and "idempotency_key" not in payload:
-                    payload["idempotency_key"] = key
-                status, body = server.intelligence.post(parts[4:], payload, self._principal(), self._role())
-                return self._json(body, status)
             # artifact upload carries raw bytes, not JSON — handle first
             if resource == "artifacts" and len(parts) == 4:
                 return self._upload_artifact(r, parts)
@@ -4101,9 +3756,6 @@ def _make_handler(server, public=False, operator=False, fabric=False):
             if resource == "artifacts" and server.artifact_graph_gate is not None and len(parts) == 7 \
                     and parts[5] == "lineage" and parts[6] == "backfill":
                 return self._artifact_backfill(parts[4])
-            if resource == "artifacts" and server.artifact_graph_gate is not None and server.rustfs is not None \
-                    and server.artifact_store is not None and len(parts) == 5 and parts[4] == "email-attachments":
-                return self._artifact_email_attachment()
             if resource == "artifact-jobs" and server.artifact_graph_gate is not None \
                     and server.artifact_store is not None and len(parts) == 6 and parts[5] == "lineage":
                 return self._artifact_job_lineage(parts[4])
@@ -4506,11 +4158,11 @@ def _make_handler(server, public=False, operator=False, fabric=False):
             except an unbound ``agent`` key under require_host_binding. (The terminal relay does not use this: it
             authenticates with the per-host token.)"""
             role = self._role()
-            bound = (server.architecture_agent_hosts.get(self._principal()["id"])
+            bound = (server.agent_host_bindings.get(self._principal()["id"])
                      if role in ("agent", "ingest") else None)
             if bound is not None:
                 return host_id in bound
-            return not (server.architecture_require_host_binding and role == "agent")
+            return not (server.require_host_binding and role == "agent")
 
         def _steering(self, parts, body=None):
             """T12 delivery to the emitter that owns a steering target (keyed API; no browser, no HCN credential).
@@ -4804,57 +4456,8 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                 return self._json({"prefs": store.get_prefs(), "defaults": _defaults()})
             return self._json({"error": "not found"}, 404)
 
-        def _learning_trails(self, server, jsonl):
-            """The durable pull-request trail records, a page at a time: JSON, or one JSON object per line. The cursor of the next page is
-            the ``cursor`` of the last record (``X-Next-Cursor`` on the line form)."""
-            import re as _re
-            trails = server.learning_trails
-            if not trails.enabled:
-                return self._json({"error": "learning trails are disabled"}, 404)
-            # The export is fleet-wide (the control plane has no per-project key scope): it needs control_plane.learning.require_role.
-            if server.learning["require_role"] == "operator" and self._role() != "operator":
-                return self._json({"error": "operator role required"}, 403)
-            query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)     # a blank value is a bad value, not an absent one
-            raw_limit = query.get("limit", [None])[0]
-            if raw_limit is not None and not _re.fullmatch(r"[0-9]{1,6}", raw_limit):
-                return self._json({"error": "limit must be a whole number"}, 400)
-            try:
-                page = trails.export(since=query.get("since", [None])[0], cursor=query.get("cursor", [None])[0],
-                                     ended_after=query.get("ended_after", [None])[0],
-                                     limit=int(raw_limit) if raw_limit is not None else None)
-            except ValueError as exc:
-                return self._json({"error": str(exc)}, 400)
-            trails.trigger_sweep()         # bounded and in the background: a read never waits for a trail build
-            # Records were redacted once, when written; neither form is redacted again, so both carry the same content.
-            if not jsonl:
-                return self._json(page, payload=json.dumps(page).encode())
-            payload = "".join(json.dumps(rec, separators=(",", ":")) + "\n" for rec in page["records"]).encode()
-            self.send_response(200)
-            self.send_header("Content-Type", "application/x-ndjson")
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("Content-Length", str(len(payload)))
-            self.send_header("X-Has-More", "true" if page["has_more"] else "false")
-            if page["truncated_before"]:
-                self.send_header("X-Truncated-Before", page["truncated_before"])
-            self.send_header("X-Cursor-Truncated", "true" if page["cursor_truncated"] else "false")
-            self.send_header("X-Unbuildable-Count", str(page["unbuildable"]["count"]))
-            self.send_header("X-Skipped-By-Horizon", str(page["skipped_by_horizon"]))
-            if page["next_cursor"]:
-                self.send_header("X-Next-Cursor", page["next_cursor"])
-            if self.close_connection:
-                self.send_header("Connection", "close")
-            self.end_headers()
-            self.wfile.write(payload)
-            return None
-
         def _pull_trail(self, server, r, owner, name, number, host, gated=False):
             return _pull_trail(server, r, owner, name, number, host, gated=gated)
-
-        def _agent_evolution(self, server, r, session_id):
-            session = r.get_session(session_id)
-            if session is None:
-                return self._json({"error": "agent not found"}, 404)
-            return self._json(_evolution_body(server, r, session_id, session))
 
         def _inspector_get(self, parts):
             store = server.repo.inspector
@@ -5367,55 +4970,6 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                                           scope=visibility_fields(gated=True))
             return self._json(result, 502 if result["error"] else 200)
 
-        def _artifact_email_attachment(self):
-            """POST /api/v1/artifacts/email-attachments: store one accepted mail attachment as a versioned, ACL-scoped
-            artifact linked into the graph (intel_attachment_artifact). The owner is the authenticated caller."""
-            import asyncio
-            import base64
-            import binascii
-            body = self._read_json(limit=_MAX_ATTACHMENT_JSON) or {}
-            allowed = {"message", "part_path", "data_base64", "account", "audience", "previous"}
-            if not isinstance(body, dict) or set(body) - allowed:
-                return self._json({"error": "unknown field: the owner is always the authenticated caller"}, 400)
-            message, part_path, account = body.get("message"), body.get("part_path"), body.get("account")
-            audience = body.get("audience") or []
-            previous = body.get("previous")
-            if (not isinstance(message, dict) or not isinstance(part_path, str) or not isinstance(account, str)
-                    or not account or not isinstance(body.get("data_base64"), str)
-                    or not isinstance(audience, list) or len(audience) > 64
-                    or not all(isinstance(a, str) and a for a in audience)
-                    or not isinstance(message.get("id"), str) or not isinstance(message.get("threadId"), str)
-                    or (previous is not None and not (isinstance(previous, dict)
-                                                      and set(previous) == {"artifact_id", "version_id"}))):
-                return self._json({"error": "message{id,threadId,payload}, part_path, account, data_base64 and "
-                                            "an audience list of principal ids are required"}, 400)
-            try:
-                data = base64.b64decode(body["data_base64"], validate=True)
-            except (binascii.Error, ValueError):
-                return self._json({"error": "data_base64 is not valid base64"}, 400)
-            from . import intel_attachments as att
-            from .intel_attachment_artifact import attach_to_artifact
-            if len(data) > att.MAX_BYTES:
-                return self._json({"error": "attachment over the size limit"}, 413)
-            intelligence = viewer = None
-            try:
-                cfg, raw = server.intelligence._cfg()
-                if cfg["enabled"]:
-                    viewer = server.intelligence.viewer_for(self._principal(), self._role(), raw)
-                    intelligence = server.intelligence.store if viewer is not None else None
-            except Exception:                              # noqa: BLE001 - issue links are optional evidence
-                intelligence = viewer = None
-            if previous and server.artifact_graph_gate.artifact_retracted(previous["artifact_id"]):
-                return self._json({"error": "artifact is retracted"}, 409)
-            shim = _SyncStoreShim(lambda method, *a, **k: self._artifact_call(method, *a, **k), server.rustfs)
-            out = asyncio.run(attach_to_artifact(
-                store=shim, acl=server.artifact_acl, ingest=server.ingest, principal=self._principal(), msg=message,
-                part_path=part_path, data=data, account=account, owner=self._resource_principal(),
-                audience=tuple(audience), previous=previous, intelligence=intelligence, viewer=viewer, gated=True,
-                dedupe=server.attachment_dedupe))
-            status = {"accept": 201, "duplicate": 200, "forbidden": 403, "audience_widened": 409}.get(out["verdict"], 422)
-            return self._json(out, status)
-
         def _artifact_call(self, method, *args, **kwargs):
             store = server.artifact_store
             runner = getattr(store, "sync_call", None) or (store if callable(store) else None)
@@ -5707,40 +5261,6 @@ def _build_pull_trail(server, r, owner, name, number, host, build_pr_trail):
         handoffs=handoff_rows, handoffs_truncated=handoff_rows is not None and len(handoff_rows) >= 1000, host=host,
         reviews=read(r.list_reviews), plan_reviews=read(ReviewService(r).list_reviews), prices=bool(server.usage_prices),
         spend=lambda sid: read(lambda: r.llm_spend("30d", server.usage_prices, session=sid)))
-
-
-def _evolution_body(server, r, session_id, session=None):
-    """The cached evolution body of one agent, or ``None`` when the agent is unknown."""
-    from .agent_evolution import TOOL_LIMIT, TTLCache
-    from .agent_evolution import build as build_evolution
-    from .reviews import ReviewService
-    session = session or r.get_session(session_id)
-    if session is None:
-        return None
-    cache = server.__dict__.setdefault("_agent_evolution_cache", TTLCache(ttl=5.0, size=64))
-    body = cache.get(session_id)
-    if body is None:
-        read = _read_source
-        view = server.ci_monitor.snapshot(start=False) if server.ci_monitor is not None else {}
-        handoff_rows = read(lambda: server.handoffs.list(limit=1000))
-
-        def tools():
-            try:
-                return r.inspector.query(session_id, "viewer", view="tools", limit=TOOL_LIMIT)
-            except KeyError:            # the buffer holds nothing for this session; that is not proof it did nothing
-                return {"events": [], "has_more": False, "dropped": 0, "absent": True}
-
-        def trail_for(host, owner, name, number):
-            return read(lambda: _pull_trail(server, r, owner, name, number, host, gated=True))
-        body = build_evolution(
-            session, sessions=r.list_sessions(), view=view, pull_requests=r.list_pull_requests(),
-            handoffs=handoff_rows, handoffs_truncated=handoff_rows is not None and len(handoff_rows) >= 1000,
-            reviews=read(r.list_reviews), plan_reviews=read(ReviewService(r).list_reviews),
-            stream=read(lambda: r.stream("session", session_id)), tools=read(tools),
-            prices=bool(server.usage_prices), spend=lambda sid: read(lambda: r.llm_spend("30d", server.usage_prices, session=sid)),
-            trail_for=trail_for, stale_after_minutes=server.evolution["stale_after_minutes"])
-        cache.put(session_id, body)
-    return body
 
 
 def _q(path, key):
