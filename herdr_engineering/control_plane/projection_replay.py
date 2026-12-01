@@ -139,6 +139,7 @@ async def _hydrate_inspector(conn, make_inspector, progress: Progress, batch: in
                 raise SnapshotStale('snapshot row and body disagree')
             store.load_state(state)
             await _hydrate(conn, store, progress, batch, watermark, store.hydrate_delta)
+            log.info('boot inspector replay: snapshot (%d events)', store.replay_count)
             return store
         except (SnapshotStale, OSError, EOFError, ValueError, TypeError, KeyError) as exc:
             log.warning('stored inspector snapshot ignored: %s; replaying every inspector event', exc)
