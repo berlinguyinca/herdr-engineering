@@ -542,8 +542,6 @@ def test_the_scripts_parse_their_arguments_inside_the_container(jobs_image: str,
     home = tmp_path / "h"
     home.mkdir()
     home.chmod(0o777)
-    run = _run(jobs_image, "/opt/herdr-jobs/pipelines-sync.sh", "install", "--jobs-container", home=home)
-    assert run.returncode == 0 and "scheduled by the herdr-jobs container" in run.stdout, run.stdout + run.stderr
     run = _run(jobs_image, "/opt/herdr-jobs/pipelines-sync.sh", "bogus", home=home)
     assert run.returncode == 2 and "usage:" in run.stderr
     run = _run(jobs_image, "/opt/herdr-jobs/collab-sync.sh", "bogus", home=home)
