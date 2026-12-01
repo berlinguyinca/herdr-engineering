@@ -18,7 +18,6 @@ Start with `ONE_SHOT_PROMPT.md`. Read all files in `docs/` before implementation
 - berlinguyinca/herdr-handoff — `/herdr::toClaude`, `/herdr::toPi`, `/herdr::toCodex`, `/herdr::handoff`, `/herdr::review`, `/herdr::verify`
 - berlinguyinca/herdr-artifacts — cross-harness artifact contract
 - berlinguyinca/herdr-fleet — host provisioning and drift
-- berlinguyinca/herdr-shepherd — inspect current code and scope, do not infer from repo name
 - berlinguyinca/pi-engineering — Pi integration
 - alexeyw/lot-map — visual reference
 - Deemer15/command-mesh — multi-provider reference

@@ -1,4 +1,4 @@
-# Lineage / assistant integration: release checklist
+# Lineage integration: release checklist
 
 Tick each line with evidence (command output or link). Nothing here is automatic; merging and deploying are manual.
 
@@ -11,7 +11,6 @@ Tick each line with evidence (command output or link). Nothing here is automatic
 - [ ] Independent review of the diff by someone other than the author.
 
 ## Before enabling for users
-- [ ] `personal_assistant.enabled` stays false until the isolation tests pass on the target build.
 - [ ] `artifact_acl` is configured on the control plane (otherwise artifact nodes are `private`, committer only).
 - [ ] Artifact smoke: commit a version with key A; key B (no grant) gets 404 on `/api/v1/graph/nodes/artifact:<id>`; grant B `read` -> 200;
       revoke -> 404; restart the control plane and repeat.
@@ -24,4 +23,4 @@ Tick each line with evidence (command output or link). Nothing here is automatic
 
 ## Not covered by this release (do not claim)
 Email-attachment ingestion has no route or scheduler; retraction has no HTTP route; the render worker process cannot reach the
-ingest channel; the assistant tool does not read metrics; no connected-UI screenshots exist for any of this.
+ingest channel; no connected-UI screenshots exist for any of this.
