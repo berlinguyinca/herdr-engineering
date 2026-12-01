@@ -13,7 +13,6 @@ from pathlib import Path
 
 import pytest
 
-from herdr_engineering.agent_ops_tui import visible_width
 from herdr_engineering.handoff_adapters.claude import ClaudeAdapter
 from herdr_engineering.handoff_controller.events import EventLog
 from herdr_engineering.side_pane import app, state
@@ -23,6 +22,7 @@ from herdr_engineering.side_pane.herdr import SideHerdr
 from herdr_engineering.side_pane.model import EMPTY, SidePaneModel, build_model
 from herdr_engineering.side_pane.render import Tab
 from herdr_engineering.side_pane.schedule import CI_REFRESH_S
+from herdr_engineering.side_pane.terminal import visible_width
 from tests.handoff_controller_herdr import IsolatedHerdr, isolated_herdr, wait_for
 from tests.side_pane_support import focus_pane
 from tests.test_side_pane_model import (

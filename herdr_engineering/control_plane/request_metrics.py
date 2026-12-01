@@ -23,7 +23,7 @@ class RequestMetrics:
         # Keep resource identity and depth, never arbitrary path segments.
         resource = parts[2]
         if resource not in {'missions', 'sessions', 'hosts', 'services', 'health', 'ingest',
-                            'mission-activity', 'activity', 'events', 'analytics', 'ci',
+                            'activity', 'events', 'analytics', 'ci',
                             'github', 'fleet', 'reviews', 'artifacts', 'publications',
                             'scheduler', 'handoffs', 'llm', 'collab',
                             'attention', 'review-gate', 'graph', 'mission-outcomes'}:

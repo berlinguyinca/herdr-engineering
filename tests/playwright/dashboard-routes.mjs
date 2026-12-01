@@ -38,7 +38,6 @@ export const ROUTE_NOTES = {
   '/fabric-services': { title: 'Services (fabric)', fixture: { status: 'fixture', reason: '' }, proof: 'table.fabric-services', surfaces: [{ slug: 'dashboard-fabric-services', hash: '/fabric-services' }] },
   '/local-services': { title: 'Services (local)', fixture: { status: 'fixture', reason: '' }, proof: '.sc-row', surfaces: [{ slug: 'dashboard-local-services', hash: '/local-services' }] },
   '/system-services': { title: 'Services (system)', fixture: { status: 'fixture', reason: '' }, proof: '.sc-row', surfaces: [{ slug: 'dashboard-system-services', hash: '/system-services' }] },
-  '/agent-ops': { title: 'Agent Operations', proof: '#agent-ops', fixture: { status: 'pending', reason: '' }, surfaces: [{ slug: 'dashboard-agent-ops', hash: '/agent-ops' }] },
   '/build-cache': { title: 'Build cache', proof: '#build-cache', fixture: { status: 'pending', reason: '' }, surfaces: [{ slug: 'dashboard-build-cache', hash: '/build-cache' }] },
   '/build-cache/:id': { title: 'Build', proof: '#build-cache', fixture: { status: 'pending', reason: '' }, params: { id: { example: 'b-1', how: 'a build id from the build cache list' } }, surfaces: [{ slug: 'dashboard-build-detail', hash: '/build-cache/b-1' }] },
   '/library': { title: 'Library', proof: '#artifact-library', fixture: { status: 'pending', reason: '' }, surfaces: [{ slug: 'dashboard-library', hash: '/library' }] },

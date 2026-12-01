@@ -12,7 +12,6 @@ UNITS = sorted(set(UNITS) | set((ROOT / "deploy").rglob("*.service")) | set((ROO
 LEGACY_ENVIRONMENT = frozenset({
     "deploy/control-plane/herdr-ci-report-relay.service",   # PYTHONPATH + optional key env file (ci_report_relay)
     "deploy/herdr-cp-feed-plugin/herdr-cp-sessions.service",
-    "deploy/mission-feed/herdr-eng-mission-feed.service",
     "deploy/mission-feed/herdr-service-metadata.service",
     "scripts/herdr-eng-build-cleanup.service",
     "scripts/herdr-eng-fleet-update.service",

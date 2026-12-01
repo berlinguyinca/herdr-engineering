@@ -12,12 +12,12 @@ from pathlib import Path
 
 import pytest
 
-from herdr_engineering.agent_ops_tui import RenderOpts
 from herdr_engineering.ci import WoodpeckerProvider
 from herdr_engineering.handoff_controller.events import EventLog
 from herdr_engineering.side_pane.ci_fetch import CiSchedule, CiWorker, branches_to_read
 from herdr_engineering.side_pane.ci_tab import CiCard, CiState, build_cards, ci_attention, lines
 from herdr_engineering.side_pane.model import build_model, chain_branches
+from herdr_engineering.side_pane.terminal import RenderOpts
 from tests.test_side_pane_ci import REPO, ROUTES, Served, serve
 from tests.test_side_pane_model import NOW, ago, event, session_ref, write_record
 

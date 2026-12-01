@@ -76,7 +76,6 @@ export function mountSessionContext(host, client, session, {signal, onLinked = (
   host.innerHTML = renderSessionContext(null);
   const read = (key, call) => call().then(value => ({key, value}), () => ({key, value: null, failed: true}));
   Promise.all([
-    read('projections', () => client.listMissionActivity({signal})),
     read('missions', () => client.listMissions(undefined, {signal})),
     read('sessions', () => client.listSessions(undefined, {signal})),
   ]).then(results => {

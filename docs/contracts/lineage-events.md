@@ -877,7 +877,7 @@ Pi's ledger and mission adapter already supply the nodes this reads. The client 
 Fixes for the T16 security audit. Each has a regression test in `tests/control_plane/test_t16_security.py`.
 
 * **Ingest is an allow-list (H1, M1, M5).** `POST /api/v1/ingest` accepts only `lineage`, `host`, `session`, `mission`, `service`,
-  `inspector`, `mission_activity` (each has a handler) and the plain activity types `task`, `note`, `workspace` and Pi's `ledger`, `platform`, `lifecycle` streams. Everything else
+  `inspector` (each has a handler) and the plain activity types `task`, `note`, `workspace` and Pi's `ledger`, `platform`, `lifecycle` streams. Everything else
   (`collab`, `ci_observation`, `ci_report`, `ci_telemetry`, `plannotator_review`, `agent_identity`, `token_usage`, ...) belongs to a dedicated
   adapter and answers 400. The session receipts `SessionCommandQueued` / `SessionCommandSettled` are server-owned event names and also answer 400.
   Adding a type to `INGEST_ENTITY_TYPES` is a security decision.

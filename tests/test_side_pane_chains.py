@@ -5,11 +5,11 @@ from pathlib import Path
 
 import pytest
 
-from herdr_engineering.agent_ops_tui import RenderOpts
 from herdr_engineering.handoff_controller.events import Colour, EventLog, Phase, StuckReason
 from herdr_engineering.side_pane.handoffs_tab import lines
 from herdr_engineering.side_pane.model import build_model
 from herdr_engineering.side_pane.reasons import phase_label, phrase
+from herdr_engineering.side_pane.terminal import RenderOpts
 from tests.test_side_pane_model import NOW, ago, event, session_ref
 
 

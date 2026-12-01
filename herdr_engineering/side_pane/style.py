@@ -1,6 +1,6 @@
 """Text lines for the side pane: coloured segments cut to a width with an ellipsis, never wrapped.
 
-Colour and cell widths come from `agent_ops_tui` (`sgr`, `RESET`, `fit`, `cell_width`), the helpers `pane_viewer`'s
+Colour and cell widths come from `terminal` (`sgr`, `RESET`, `fit`, `cell_width`), the helpers `pane_viewer`'s
 neighbours already use; a line that fits is returned whole, escape codes included, so `pane_viewer` never has to cut it.
 """
 from __future__ import annotations
@@ -9,11 +9,11 @@ import re
 from collections.abc import Sequence
 from enum import StrEnum
 
-from ..agent_ops_tui import _ASCII, RESET, RenderOpts, _drop, cell_width, fit, sgr
+from .terminal import _ASCII, RESET, RenderOpts, _drop, cell_width, fit, sgr
 
 
 class Style(StrEnum):
-    """The colours and weights a segment can have; the values are the names `agent_ops_tui.sgr` takes."""
+    """The colours and weights a segment can have; the values are the names `terminal.sgr` takes."""
     BOLD = "bold"
     DIM = "dim"
     RED = "red"

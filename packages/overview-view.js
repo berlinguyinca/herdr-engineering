@@ -421,7 +421,7 @@ export function mountOverview(container, client, { freshness = () => null, workC
   let preferences;
   try { preferences=sanitizeOverviewPreferences(JSON.parse(localStorage.getItem(PREFERENCES_KEY) || 'null'),CARDS); } catch { preferences=sanitizeOverviewPreferences(undefined,CARDS); }
   const sources={
-    projections:signal=>client.listMissionActivity({signal}),
+    projections:async()=>({activities:[]}),
     missions:signal=>client.listMissions(undefined,{signal}),
     sessions:signal=>client.listSessions(undefined,{signal}),
     services:signal=>client.listServices({signal}),

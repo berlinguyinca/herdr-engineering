@@ -8,7 +8,6 @@ import pytest
 from herdr_engineering.control_plane.envelope import EnvelopeConflict, SourceLedger
 from herdr_engineering.control_plane.host_metrics_store import HostMetricsStore
 from herdr_engineering.control_plane.inspector import InspectorStore
-from herdr_engineering.control_plane.mission_activity import MissionActivityStore
 
 T0 = 1_800_000_000.0
 
@@ -123,29 +122,7 @@ def test_host_metrics_roundtrip_open_bucket_and_ttl_without_writes():
     assert calls == []
 
 
-def activity_payload():
-    return dict(contract_version=1, host_id='h', instance_id='i', session_id='s',
-                mission_revision=1, connection='connected', observed_at=stamp(),
-                snapshot_at=stamp(), mission={'id': 'm', 'revision': 1}, activity={'progress': 12})
-
-
-def test_activity_roundtrip_keeps_receive_clock_order_and_expiry():
-    clock = [T0]
-    source = MissionActivityStore(now=lambda: clock[0])
-    assert source.ingest('pi:m', activity_payload(), source='pi')['accepted']
-    state = roundtrip(source)
-    clock[0] += 40
-    target = MissionActivityStore(now=lambda: clock[0])
-    for _ in range(2):
-        target.restore_checkpoint(state)
-        assert target.get('pi:m') == source.get('pi:m')
-        assert target.get('pi:m')['freshness']['state'] == 'stale'
-    clock[0] += 86400
-    target.restore_checkpoint(state)
-    assert target.get('pi:m') is None
-
-
-@pytest.mark.parametrize('factory', [SourceLedger, InspectorStore, HostMetricsStore, MissionActivityStore])
+@pytest.mark.parametrize('factory', [SourceLedger, InspectorStore, HostMetricsStore])
 @pytest.mark.parametrize('mutation', [lambda s: s.update(version=2), lambda s: s.update(version=True),
                                      lambda s: s.update(domain='wrong'), lambda s: s.update(extra=1)])
 def test_invalid_header_rejected_atomically(factory, mutation):
@@ -166,12 +143,9 @@ def populated(factory):
     elif factory is InspectorStore:
         store = factory(clock=lambda: T0)
         populate_inspector(store)
-    elif factory is HostMetricsStore:
-        store = factory(now=lambda: T0)
-        store.record('h', {'cpu': 42})
     else:
         store = factory(now=lambda: T0)
-        store.ingest('pi:m', activity_payload(), source='pi')
+        store.record('h', {'cpu': 42})
     return store
 
 
@@ -187,9 +161,6 @@ def populated(factory):
     (HostMetricsStore, lambda s: s['raw']['h'][0].update(ts='bad')),
     (HostMetricsStore, lambda s: s['open']['h'].update(points={})),
     (HostMetricsStore, lambda s: s.update(sequence=True)),
-    (MissionActivityStore, lambda s: s['entries'][0][1].update(received_epoch=T0+1)),
-    (MissionActivityStore, lambda s: s['entries'][0][1]['value'].update(source='other')),
-    (MissionActivityStore, lambda s: s['entries'][0][1]['value']['activity'].update(prompt='private')),
 ])
 def test_nested_malformed_state_is_rejected_without_partial_replacement(factory, corrupt):
     store = populated(factory)
@@ -201,7 +172,7 @@ def test_nested_malformed_state_is_rejected_without_partial_replacement(factory,
     assert roundtrip(store) == baseline
 
 
-@pytest.mark.parametrize('factory', [SourceLedger, InspectorStore, HostMetricsStore, MissionActivityStore])
+@pytest.mark.parametrize('factory', [SourceLedger, InspectorStore, HostMetricsStore])
 def test_replaces_stale_state_owns_json_and_recreates_lock(factory):
     store = populated(factory)
     empty = factory()
@@ -276,15 +247,6 @@ def test_schema_errors_are_value_errors(factory, corrupt):
         store.restore_checkpoint(state)
 
 
-def test_activity_roundtrip_accepts_submicrosecond_server_clock():
-    clock = T0 + .1234567
-    store = MissionActivityStore(now=lambda: clock)
-    store.ingest('pi:m', activity_payload(), source='pi')
-    restored = MissionActivityStore(now=lambda: clock)
-    restored.restore_checkpoint(roundtrip(store))
-    assert restored.get('pi:m') == store.get('pi:m')
-
-
 def test_restore_applies_current_domain_budgets():
     source = populated(SourceLedger)
     target = SourceLedger(max_events=1, now=lambda: T0)
@@ -294,14 +256,6 @@ def test_restore_applies_current_domain_budgets():
     inspector = InspectorStore(clock=lambda: T0, limits={'max_events_per_session': 2})
     inspector.restore_checkpoint(roundtrip(populated(InspectorStore)))
     assert len(inspector.query('w1:p1')['events']) == 2
-    activity = populated(MissionActivityStore)
-    payload = activity_payload()
-    payload['mission']['id'] = 'other'
-    activity.ingest('pi:other', payload, source='pi')
-    limited = MissionActivityStore(now=lambda: T0, max_missions=1)
-    limited.restore_checkpoint(roundtrip(activity))
-    assert limited.get('pi:m') is None
-    assert limited.get('pi:other') is not None
 
 
 def test_inspector_restore_retains_current_auth_policy_and_hides_sensitive_search():
@@ -317,7 +271,7 @@ def test_inspector_restore_retains_current_auth_policy_and_hides_sensitive_searc
     assert target.query('s', 'operator')['events'][0]['data']['output'] == 'private-result'
 
 
-@pytest.mark.parametrize('factory', [SourceLedger, InspectorStore, HostMetricsStore, MissionActivityStore])
+@pytest.mark.parametrize('factory', [SourceLedger, InspectorStore, HostMetricsStore])
 @pytest.mark.parametrize('bad', [None, [], {}, {'version': 1},
                                {'version': 1, 'domain': 'x', 'bad': (1, 2)}])
 def test_incomplete_or_non_json_schemas_raise_value_error(factory, bad):
@@ -325,7 +279,7 @@ def test_incomplete_or_non_json_schemas_raise_value_error(factory, bad):
         factory().restore_checkpoint(bad)
 
 
-@pytest.mark.parametrize('factory', [SourceLedger, InspectorStore, HostMetricsStore, MissionActivityStore])
+@pytest.mark.parametrize('factory', [SourceLedger, InspectorStore, HostMetricsStore])
 def test_mutating_export_and_restore_inputs_cannot_mutate_store(factory):
     source = populated(factory)
     expected = roundtrip(source)

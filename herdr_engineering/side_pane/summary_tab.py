@@ -4,9 +4,9 @@ from __future__ import annotations
 import textwrap
 from collections.abc import Sequence
 
-from ..agent_ops_tui import RenderOpts
 from .model import SidePaneModel
 from .style import BOLD_CYAN, Seg, Style, clean, line
+from .terminal import RenderOpts
 
 _ITEM_LINES = 3  # a longer item is cut with an ellipsis after this many lines
 

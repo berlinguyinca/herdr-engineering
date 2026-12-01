@@ -104,7 +104,6 @@ def capture_projection(repo, event_core, *, coverage):
             'inspector': repo.inspector.export_checkpoint(),
             'host_metrics': repo.host_metrics.export_checkpoint(),
             'host_projection': copy.deepcopy(getattr(repo, '_checkpoint_host_projection', {})),
-            'mission_activity': repo.mission_activity.export_checkpoint(),
             'inspector_preferences': copy.deepcopy(getattr(repo, '_checkpoint_inspector_preferences', [])),
             'core_cursors': copy.deepcopy(getattr(repo, '_checkpoint_core_cursors', {})),
             'operator_policies': copy.deepcopy(getattr(repo, '_checkpoint_operator_policies', {})),
@@ -299,7 +298,6 @@ def restore_projection(repo, checkpoint, *, full_streams, tail_rows, structured,
     repo._checkpoint_core_cursors = cursors
     repo._checkpoint_operator_policies = policies
     repo.host_metrics.restore_checkpoint(metrics)
-    repo.mission_activity.restore_checkpoint(checkpoint['mission_activity'])
     repo._checkpoint_host_projection = host_projection
     for identity, view in host_projection.items():
         if identity in repo._hosts:

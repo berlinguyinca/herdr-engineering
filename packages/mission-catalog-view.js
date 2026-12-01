@@ -314,22 +314,9 @@ export function mountMissionCatalog(container, client, {tab = 'current', status 
       if(!disposed&&(!controller.signal.aborted||timedOut)){chip.fail('recorded', `Recorded missions: ${timedOut?'timed out':error?.message||'request failed'}`);recordedError='Recorded history could not refresh; keeping the last received records.';draw();tick();}
     } finally {clearTimeout(deadline);if(recordedController===controller)recordedController=null;}
   }
-  async function poll() {
-    if(disposed||document.hidden||liveController)return;
-    const controller=new AbortController();liveController=controller;let timedOut=false;
-    const deadline=setTimeout(()=>{timedOut=true;controller.abort();},15000);
-    try {
-      const response=await client.listMissionActivity({signal:controller.signal});
-      if(disposed||controller.signal.aborted)return;
-      projections=records(response.activities);received=Date.now();liveLoaded=true;failures=0;liveError='';chip.ok('live');draw();tick();
-    } catch (error) {
-      if(disposed||(controller.signal.aborted&&!timedOut))return;
-      chip.fail('live',`Live activity: ${timedOut?'timed out':error?.message||'request failed'}`);
-      failures++;liveError='Activity connection interrupted · showing last known data; retrying automatically.';draw();tick();
-    } finally {
-      clearTimeout(deadline);liveController=null;
-      if(!disposed&&!document.hidden)pollTimer=setTimeout(poll,Math.min(30000,5000*2**Math.min(failures,3)));
-    }
+  function poll() {
+    if(disposed||liveLoaded)return;
+    liveLoaded=true;chip.ok('live');draw();tick();
   }
   const visibility=()=>{
     clearTimeout(pollTimer);clearInterval(clockTimer);clearInterval(recordedTimer);

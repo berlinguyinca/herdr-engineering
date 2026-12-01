@@ -1,9 +1,7 @@
 # Pi mission snapshot publication
 
 `control-plane feed-pi` publishes recorded mission state from one explicit Pi
-snapshot. The existing `mission-feed` collector separately supplies live worker
-activity and validates ownership through local sockets. Install both when recorded
-history and live inspection are required.
+snapshot.
 
 Stage a published checkout under
 `~/.local/share/herdr-engineering/pi-snapshot-feed/releases/<full-commit>` and

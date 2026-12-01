@@ -13,10 +13,10 @@ from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import Protocol
 
-from ..agent_ops_tui import RenderOpts
 from ..ci import PipelineView
 from ..errors import HerdrEngineeringError
 from .style import Seg, Style, clean, duration, line
+from .terminal import RenderOpts
 
 
 class CiProvider(Protocol):

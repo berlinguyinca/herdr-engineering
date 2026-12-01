@@ -3,10 +3,10 @@ from __future__ import annotations
 
 from enum import StrEnum
 
-from ..agent_ops_tui import RenderOpts
 from . import ci_tab, handoffs_tab, summary_tab
 from .model import SidePaneModel
 from .style import BOLD_CYAN, Style, line
+from .terminal import RenderOpts
 
 
 class Tab(StrEnum):

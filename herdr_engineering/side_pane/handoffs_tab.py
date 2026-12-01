@@ -1,11 +1,11 @@
 """The Handoffs tab: totals, then the chain as a small vertical tree, live session highlighted."""
 from __future__ import annotations
 
-from ..agent_ops_tui import RenderOpts, context_bar, ctx_level_style
 from ..handoff_controller.events import Colour
 from .model import ChainRow, SidePaneModel
 from .reasons import phrase
 from .style import BOLD_WHITE, Seg, Style, duration, line
+from .terminal import RenderOpts, context_bar, ctx_level_style
 
 _COLOUR = {Colour.GREEN: Style.GREEN, Colour.ORANGE: Style.YELLOW, Colour.RED: Style.RED}  # yellow is the 256-colour orange
 _OUTCOME = {Colour.GREEN: "handed off", Colour.ORANGE: "failed, continued in compaction", Colour.RED: "stuck"}
