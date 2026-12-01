@@ -34,11 +34,7 @@ component a ``Halt`` names, the escalation:
      neutralised, and a model-produced summary is labelled as model output. A pull
      request is not generated: ``pr`` stays null (a fix goes through normal CI/review);
    * host finding: a full report (what changed, evidence, what was tried, current state,
-     suggested next step) stored on the record, and a Personal Assistant notification
-     with ``dedupe_key = component:release`` through an injectable ``assistant_sink``,
-     only with ``assistant: true`` (default off). The assistant has no notification API
-     yet (its contracts are proposed: ``AssistantNotification{..., dedupe_key}``), so the
-     default is the fallback;
+     suggested next step) stored on the record;
    * always (the fallback, internal only): a herdr notification - an attention-inbox item
      derived from the open escalations (``alerts``) - and one shared-feed event per key
      carrying validated fields only (component, release, kind, source, attempt).
@@ -100,7 +96,6 @@ _REPO_PART = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}"
 _REPO = re.compile(_REPO_PART + "/" + _REPO_PART)
 _SOURCE = re.compile(r"pattern:[a-z0-9-]{1,40}|model|fallback")
 _ISSUE_STATES = ("claimed", "filed", "failed", "unknown")
-_ASSIST_STATES = ("claimed", "delivered", "failed", "unknown")
 
 
 def issue_url_ok(url, repo) -> bool:
@@ -117,16 +112,14 @@ class EscalationConfig:
     """``control_plane.deployment_escalation`` (YAML). Everything with an external side
     effect is off by default."""
     issues: bool = False
-    assistant: bool = False
     #: Wall-clock budget for one tick's escalation (model and GitHub calls are clamped to it);
     #: at most ``MAX_BUDGET_S``, so permits stay fresh.
     budget_s: float = 40
     issue_timeout_s: float = 15
 
     def __post_init__(self):
-        for name in ("issues", "assistant"):
-            if not isinstance(getattr(self, name), bool):
-                raise ValueError(f"deployment_escalation.{name} must be a boolean")
+        if not isinstance(self.issues, bool):
+            raise ValueError("deployment_escalation.issues must be a boolean")
         for name, lo, hi in (("budget_s", 5, MAX_BUDGET_S), ("issue_timeout_s", 1, 30)):
             v = getattr(self, name)
             if type(v) not in (int, float) or not lo <= v <= hi:
@@ -138,6 +131,7 @@ class EscalationConfig:
             return cls()
         if not isinstance(mapping, dict):
             raise ValueError("deployment_escalation must be a mapping")
+        mapping = {k: v for k, v in mapping.items() if k != "assistant"}   # retired key: still accepted, ignored
         unknown = set(mapping) - {f.name for f in dataclasses.fields(cls)}
         if unknown:
             raise ValueError(f"deployment_escalation has unknown keys: {sorted(unknown)[:5]}")
@@ -202,7 +196,7 @@ class EscalationLedger:
 
     Each change persists the WHOLE record (latest by sequence wins on replay) through the
     repo's private sink. ``persist_required`` (durable, raises) guards what must not be
-    lost: a new repair round and an issue/assistant claim."""
+    lost: a new repair round and an issue claim."""
 
     def __init__(self, *, persist=None, persist_required=None):
         self._persist = persist
@@ -292,10 +286,9 @@ class EscalationLedger:
                 if rec is None:
                     continue
                 # A claim without its result: the call may or may not have happened. Never again.
-                for name in ("issue", "assistant"):
-                    if (rec.get(name) or {}).get("state") == "claimed":
-                        rec[name] = {**rec[name], "state": "unknown",
-                                     "reason": "interrupted by a restart; check before filing by hand"}
+                if (rec.get("issue") or {}).get("state") == "claimed":
+                    rec["issue"] = {**rec["issue"], "state": "unknown",
+                                    "reason": "interrupted by a restart; check before filing by hand"}
                 key = self.key(rec["component"], rec["release"])
                 self._records[key] = rec
                 self._records.move_to_end(key)
@@ -362,7 +355,7 @@ def _valid_record(rec):
     out = {"component": comp, "release": release, "repo": repo, "rounds": rounds,
            "stage": rec.get("stage") if isinstance(rec.get("stage"), int) else None,
            "host": rec.get("host") if _str(rec.get("host"), 64) else None,
-           "report": None, "issue": None, "assistant": None, "pr": None,
+           "report": None, "issue": None, "pr": None,
            "alerted": rec.get("alerted") is True}
     report = rec.get("report")
     if isinstance(report, dict):
@@ -381,10 +374,6 @@ def _valid_record(rec):
                         "url": url if issue_url_ok(url, repo) else None,
                         "number": issue.get("number") if isinstance(issue.get("number"), int) else None,
                         "reason": _line(issue.get("reason") or "", MAX_REASON) or None}
-    assistant = rec.get("assistant")
-    if isinstance(assistant, dict) and assistant.get("state") in _ASSIST_STATES:
-        out["assistant"] = {"state": assistant["state"],
-                            "reason": _line(assistant.get("reason") or "", MAX_REASON) or None}
     return out
 
 
@@ -434,7 +423,7 @@ class DeploymentEscalation:
     run and fail closed to the defaults (everything off)."""
 
     def __init__(self, *, ledger, state, monitor, config=None, diagnosis_config=None,
-                 diagnose_fn=None, issue_sink=None, assistant_sink=None, alert=None,
+                 diagnose_fn=None, issue_sink=None, alert=None,
                  now=None, clock=None):
         self._ledger = ledger
         self._state = state
@@ -443,7 +432,6 @@ class DeploymentEscalation:
         self._diagnosis_config = diagnosis_config or DiagnosisConfig
         self._diagnose = diagnose_fn or diagnose
         self.issue_sink = issue_sink
-        self.assistant_sink = assistant_sink
         self._alert = alert
         self._now = now or time.time
         self._clock = clock or time.monotonic
@@ -467,7 +455,7 @@ class DeploymentEscalation:
 
         ``evidence`` is the tick's ``{track: ReleaseEvidence}``. Only a track whose target that
         tick confirmed (published commit matches, on main) is escalated: no diagnosis, ledger
-        round, issue, assistant call or feed event for an unconfirmed release. Its open alerts
+        round, issue or feed event for an unconfirmed release. Its open alerts
         stay as they were."""
         from .deployment_coordinator import Halt, ReleaseEvidence
         cfg, dcfg = self._configs()
@@ -477,7 +465,7 @@ class DeploymentEscalation:
             components = self._monitor().snapshot()["components"]
         except Exception:  # noqa: BLE001 - evidence then falls back to the slot alone
             components = {}
-        stats = {"rounds": 0, "folded": 0, "deferred": 0, "issues": 0, "assistant": 0}
+        stats = {"rounds": 0, "folded": 0, "deferred": 0, "issues": 0}
         open_keys, skipped = set(), set()
         for track, actions in sorted((results or {}).items()):
             last = actions[-1] if actions else None
@@ -571,7 +559,7 @@ class DeploymentEscalation:
         new_rec = copy.deepcopy(rec) if rec is not None else {
             "component": name, "release": target, "repo": d.track[0] if _REPO.fullmatch(d.track[0]) else None,
             "stage": d.stage, "host": d.host, "rounds": [], "report": None, "issue": None,
-            "assistant": None, "pr": None, "alerted": False}
+            "pr": None, "alerted": False}
         new_rec["rounds"] = rounds + [round_]
         new_rec["report"] = self._report(new_rec, d, evidence, halt)
         ledger.put(new_rec, required=True)   # raises: no round, no repair exposed
@@ -608,8 +596,6 @@ class DeploymentEscalation:
             self._feed_alert(rec, ledger)
         if kind == "software" and rec.get("issue") is None and cfg.issues and self.issue_sink is not None:
             self._file_issue(rec, cfg, deadline, stats, ledger)
-        if kind == "host" and rec.get("assistant") is None and cfg.assistant and self.assistant_sink is not None:
-            self._notify_assistant(rec, cfg, deadline, stats, ledger)
 
     def _feed_alert(self, rec, ledger):
         rec = copy.deepcopy(rec)
@@ -652,26 +638,6 @@ class DeploymentEscalation:
             rec["issue"] = {"state": "unknown", "url": None, "number": None,
                             "reason": "the issue call failed; check before filing by hand"}
         stats["issues"] += 1
-        ledger.put(rec)
-
-    def _notify_assistant(self, rec, cfg, deadline, stats, ledger):
-        remaining = self._remaining(deadline)
-        if remaining < 1:
-            return
-        dedupe_key = EscalationLedger.key(rec["component"], rec["release"])
-        rec = copy.deepcopy(rec)
-        rec["assistant"] = {"state": "claimed", "reason": None}
-        ledger.put(rec, required=True)
-        report = copy.deepcopy(rec["report"])
-        try:
-            _bounded(lambda: self.assistant_sink(dedupe_key=dedupe_key, report=report),
-                     min(15.0, max(1.0, remaining - 0.5)))
-            rec["assistant"] = {"state": "delivered", "reason": None}
-        except TimeoutError:
-            rec["assistant"] = {"state": "unknown", "reason": "the assistant did not answer in time"}
-        except Exception:  # noqa: BLE001
-            rec["assistant"] = {"state": "failed", "reason": "the assistant refused or failed"}
-        stats["assistant"] += 1
         ledger.put(rec)
 
     # ---------------------------------------------------------- permit

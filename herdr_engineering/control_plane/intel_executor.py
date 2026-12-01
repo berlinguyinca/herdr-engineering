@@ -1,4 +1,4 @@
-"""Executes an APPROVED assistant proposal, once, for exactly the payload that was approved.
+"""Executes an APPROVED proposal, once, for exactly the payload that was approved.
 
 Consent is the approval of one payload hash by someone other than the requester. This module adds the rest of
 the contract: it runs only when the ``execute`` flag is on and the kill switch is off, claims the proposal
@@ -13,7 +13,7 @@ import threading
 from collections.abc import Callable
 
 from . import project_intelligence as pi
-from .intel_assistant import ActionBoard, Proposal, payload_hash
+from .intel_actions import ActionBoard, Proposal, payload_hash
 
 _REF = re.compile(r"[A-Za-z0-9:_./#@\-]{1,200}")
 _OWNER_NAME = re.compile(r"[A-Za-z0-9_.\-]{1,100}/[A-Za-z0-9_.\-]{1,100}")

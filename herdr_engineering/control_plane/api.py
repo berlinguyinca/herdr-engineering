@@ -330,10 +330,9 @@ class ControlPlaneServer:
                  review_quorum=None, system_graph: bool = False, evolution=None, learning=None, attention=None, ci_fix=None, missions=None, github_pg_dsn=None, ci_log_tests=None, usage_prices=None,
                  architecture_enabled=None, architecture_explain=None, architecture_options=None,
                  request_workers=128, request_queue=256, single_operator=False,
-                 assistant_service=None, assistant_config=None, assistant_delegation_adapter=None,
                  fabric_resolver=None, fabric_services=None, fabric_names=None,
                  scheduler_admission=False, scheduler_limits=None, skill_registry=None, build_cache=None,
-                 memory_adapter=None, memory_config=None, unified_workspace_config=None, work_center_config=None, agent_ops_config=None, assistant_apps_dsn=None,
+                 memory_adapter=None, memory_config=None, unified_workspace_config=None, work_center_config=None, agent_ops_config=None,
                  share_store=None, shares_root=None, share_settings=None, annotation_store=None, member_admin=None, library=None,
                  member_directory=None,
                  artifact_delete_owners=frozenset(), artifact_delete_allow_keyless_owner: bool = False,
@@ -420,8 +419,7 @@ class ControlPlaneServer:
         self._deployment_refusals = RefusalCounter()
         # Task 8: diagnosis, the repair ledger and escalation, run after each tick. The issue
         # sink exists only with control_plane.deployment_escalation.issues: true (read per run);
-        # the Personal Assistant has no notification API yet, so its sink stays None and host
-        # findings take the fallback (stored report + attention item + feed event).
+        # host findings take the fallback (stored report + attention item + feed event).
         from .deployment_escalation import DeploymentEscalation, GitHubIssueSink
         self.deployment_escalation = DeploymentEscalation(
             ledger=lambda: self.repo.deployment_escalations, state=lambda: self.repo.deployment_plans,
@@ -544,25 +542,6 @@ class ControlPlaneServer:
         from .scheduler_service import SchedulerService
         self.scheduler_admission = scheduler_admission is True
         self.scheduler = SchedulerService(repo, **(scheduler_limits or {}))
-        # Herdr Personal Assistant (Rakazo integration, P1/P2). Canonical owner;
-        # feature-flag gated (off by default) and inert until enabled.
-        if assistant_service is None:
-            from .assistant import AssistantService
-            from .assistant import assistant_config as _build_assistant_config
-            _cfg = _build_assistant_config(assistant_config or {})
-            _resolver = None
-            if _cfg["delegation"]["pi_bindings"]:
-                if assistant_delegation_adapter is not None:
-                    raise ValueError("configure a delegation adapter or pi_bindings, not both")
-                from ..assistant_pi_delegate import build_pi_delegation_resolver
-                _resolver = build_pi_delegation_resolver(_cfg["delegation"]["pi_bindings"])
-            self.assistant = AssistantService(
-                config=_cfg, repo=repo, delegation_adapter=assistant_delegation_adapter,
-                delegation_adapter_resolver=_resolver)
-        else:
-            self.assistant = assistant_service
-        self._build_assistant_apps(assistant_apps_dsn)
-        self._build_reminders(assistant_apps_dsn)
         from .ingest import IngestService
         # operator YAML: {api key: {rooms: [...], missions: [...]}} -> principal ids (the key itself is never kept)
         scopes = {}
@@ -590,8 +569,7 @@ class ControlPlaneServer:
             self._keys[api_key] = "operator"
         self.api_key = api_key  # kept for backward compat / introspection
         self.allow_open = allow_open
-        # One person on a private tailnet: the open listener's caller is trusted as the operator for the assistant's
-        # preauthorized grants and for approving proposals (including their own). Off by default; incompatible with
+        # One person on a private tailnet: the open listener's caller is trusted as the operator for approving proposals (including their own). Off by default; incompatible with
         # API keys, because with keys there are real identities and the normal rules apply.
         self.single_operator = bool(single_operator)
         if self.single_operator and self._keys:
@@ -630,9 +608,6 @@ class ControlPlaneServer:
         self.collab = collab
         from .agent_ops import AgentOpsService
         self.agent_ops = AgentOpsService(repo, handoffs=self.handoffs, collab_source=lambda: self.collab)
-        if self.assistant.host_candidates is None:       # looked up per call: `collab` may be swapped after startup
-            self.assistant.host_candidates = lambda: (
-                self.collab.assistant_runtime_host_candidates() if self.collab is not None else [])
         self.collab_require_https = collab_require_https
         self.member_web = member_web          # member_web.MemberWeb or None: the member host's web API (Task 11)
         # ADR-0008 P2: signed read-only export endpoints (/api/v1/federation/*). Inert unless the hot YAML switches
@@ -672,14 +647,6 @@ class ControlPlaneServer:
         self.operator_port, self.operator_user = operator_port, operator_user
         self.operator_email = operator_email
         self.operator_hosts = frozenset(h.lower() for h in operator_hosts)
-        # Rakazo sets specialists up for the dashboard's one owner, acting as the collaboration operator the dashboard
-        # already uses for rooms. Without that operator (or collaboration) nothing is wired and setup answers 400.
-        if self.collab is not None and self.operator_user and self.single_operator and self.assistant.self_setup is None:
-            from ..assistant_self_setup import SelfSetup
-            _owner_tenant = self.assistant.tenant_for("open-listener")
-            self.assistant.attach_self_setup(
-                SelfSetup(self.collab, self.operator_user),
-                lambda tenant, user: (tenant, user) == (_owner_tenant, "open-listener"))
         self._operator_httpd = None
         # Dashboard side: forward /api/v1/collab/* to the operator listener of the isolated
         # collab service, so the local owner needs no sign-in.
@@ -765,81 +732,6 @@ class ControlPlaneServer:
                                                     "last_error": self._pr_lister.last_error}
         self.intelligence.ci_repair_fn = self._intelligence_ci_repair
         self.intelligence.ci_rerun_fn = self._intelligence_ci_rerun
-        if getattr(self, "assistant", None) is not None:
-            self.assistant.intelligence_read = self.intelligence.assistant_read
-            if getattr(self, "apps", None) is not None:      # per-person Gmail + Calendar through the Connectors tab
-                from .google_workspace import GoogleWorkspace
-                _gw = GoogleWorkspace(apps=self.apps)
-                self.apps.on_change = _gw.invalidate
-                self.apps.on_client_change = _gw.invalidate_all
-                # Single-operator rule: map the data key (never the approval actor) through the bridge when there is one.
-                self.assistant.google_read = lambda t, u, tool, payload: _gw.run(t, u, tool, payload)
-                self.assistant.google_write = lambda t, u, tool, payload: _gw.write(t, u, tool, payload)
-                self.google = _gw
-            from .assistant_lineage import LineageReader, principal_resolver
-            self.assistant.lineage_read = LineageReader(repo.graph, principal_resolver(self._keys)).read
-            from .assistant_adapters import comment_hook, draft_writer_hook, rereview_hook
-            from .assistant_lineage import ActionLineageEmitter
-            self.assistant.lineage_emit = ActionLineageEmitter(self.ingest, principal_resolver(self._keys)).emit
-            self.assistant.review_rereview = rereview_hook(self)
-            self.assistant.comment_poster = comment_hook(self)
-            if self.assistant.config["team_briefs"]["enabled"]:
-                # team collaboration slice 4: wired ONLY when the flag is on, so a deployment that never sets it has no hook at all
-                from .assistant_adapters import brief_hook
-                self.assistant.brief_submitter = brief_hook(self)
-                if self.collab is not None:
-                    self.collab.assistant_briefs_source = lambda: self.assistant.config["team_briefs"]
-                if getattr(self, "google", None) is not None and self.assistant.mail_source is None:
-                    self.assistant.mail_source = lambda t, u, mid: self.google.get_raw_message(t, u, mid)
-            if self.assistant.config["external_actions"]["enabled"]:
-                # team collaboration slice 5: the same rule, wired ONLY when the flag is on
-                from .assistant_adapters import ExternalActionsBridge, wire_external_providers
-                if self.collab is not None:
-                    self.collab.external_actions_hook = ExternalActionsBridge(self)
-                    self.collab.external_actions_source = lambda: self.assistant.config["external_actions"]
-                wire_external_providers(self)
-            self.assistant.artifact_writer = draft_writer_hook(self)
-            self.assistant.ci_board_request = self.intelligence.assistant_ci_repair
-            self.assistant.ci_rerun_request = self.intelligence.assistant_ci_rerun
-            self.assistant.ci_repo_scope = self.intelligence.assistant_repo_in_scope
-            self.assistant.ci_snapshot = lambda: self.ci_monitor.snapshot(start=False)   # cache read, no provider call
-            from .assistant import ci_watch_config
-            from .ci_watch import CIWatchRunner
-            _cw = self.assistant.config.get("ci_watch") or ci_watch_config(None)
-            self.ci_watch = CIWatchRunner(self.assistant, self.intelligence.assistant_scope_state, _cw)
-            if _cw["enabled"]:
-                self.intelligence.ci_watch_status_fn = self.ci_watch.status
-                for _u in _cw["users"]:
-                    if _u["tenant_id"] != self.assistant.tenant_for(_u["user_id"]):
-                        log.warning("ci_watch: user %s is in tenant %s per personal_assistant.tenancy, not %s; "
-                                    "the watch will find no assistant for it", _u["user_id"],
-                                    self.assistant.tenant_for(_u["user_id"]), _u["tenant_id"])
-            from .assistant import inbox_watch_config
-            from .inbox_watch import InboxWatchRunner
-            _iw = self.assistant.config.get("inbox_watch") or inbox_watch_config(None)
-            self.inbox_watch = InboxWatchRunner(self.assistant, lambda: getattr(self, "google", None), _iw)
-            for _u in (_iw["users"] if _iw["enabled"] else []):
-                if _u["tenant_id"] != self.assistant.tenant_for(_u["user_id"]):
-                    log.warning("inbox_watch: user %s is in tenant %s per personal_assistant.tenancy, not %s; "
-                                "the watch will find no assistant for it", _u["user_id"],
-                                self.assistant.tenant_for(_u["user_id"]), _u["tenant_id"])
-            from .assistant_dispatch import DelegationConsumer
-            self.delegation_consumer = DelegationConsumer(
-                self.assistant, self.handoffs,
-                source_harness=self.assistant.config["delegation_consumer"]["source_harness"])
-
-            # The audit log is append-only in the repo event store: durable before it is visible, and read back here
-            # after a restart. A failed write raises, so an operation that cannot be audited does not complete.
-            def _audit_append(entry):
-                repo.record_event("assistant_audit", str(entry.get("tenant_id") or "default"),
-                                  "AssistantAuditAppended", entry, require_durable=True, publish=False, feed=False)
-            def _audit_read():
-                # only what this module wrote: the right event type and no ingest envelope (ingest cannot reach this
-                # entity type, and the read-back would ignore such an event anyway)
-                return [dict(e.get("payload") or {}) for e in repo.events_of_type("assistant_audit")
-                        if e.get("event_type") == "AssistantAuditAppended"
-                        and "_envelope" not in (e.get("payload") or {})]
-            self.assistant.attach_audit_log(_audit_append, _audit_read)
         self._configure_architecture_explain(fleet_config, architecture_explain)
         if collab is not None:
             collab.architecture = self.architecture
@@ -1597,71 +1489,12 @@ class ControlPlaneServer:
         confirm_recipient(record, delivery)
         return delivery
 
-    def _build_reminders(self, dsn):
-        """Reminders need an assistant and nothing else (no Google). Without an assistant there is no store and no scheduler."""
-        from .reminders import PostgresReminderPersistence, ReminderScheduler, ReminderStore
-        self.reminders, self.reminder_scheduler = None, None
-        if getattr(self, "assistant", None) is None or not getattr(self.assistant, "config", {}).get("enabled"):
-            return
-        self.reminders = ReminderStore(PostgresReminderPersistence(dsn) if dsn else None)
-        self.assistant.reminders = self.reminders
-        self.reminder_scheduler = ReminderScheduler(self.reminders, self._deliver_reminder)
-
-    def _deliver_reminder(self, reminder, late):
-        """Add the reminder to the person's chat; the text is never logged."""
-        from datetime import UTC
-        chat = "Reminder: " + reminder.text
-        if late:
-            when = reminder.fire_at.astimezone(UTC).strftime("%Y-%m-%d %H:%M UTC")
-            chat += "\n(This was due at " + when + "; it fired late.)"
-        chatted = False
-        try:
-            chatted = self.assistant.post_reminder_message(tenant_id=reminder.tenant, user_id=reminder.user, content=chat,
-                                                           provenance=f"reminder:{reminder.id}")
-        except Exception:  # noqa: BLE001
-            log.warning("reminders: the chat message could not be added")
-        if not chatted:
-            log.warning("reminders: a fired reminder could not be added to the chat")
-
-    def _build_assistant_apps(self, dsn):
-        """personal_assistant.apps -> self.apps (an AppsService) or None. Never raises: without a usable key file the
-        feature is simply "not set up" (reads say ready:false, writes answer 409)."""
-        from .app_credentials import CredentialStore, PostgresCredentialPersistence, SecretBox
-        from .assistant_apps import CALLBACK_PATH, AppsService
-        cfg = (getattr(self.assistant, "config", None) or {}).get("apps") or {}
-        self.apps, self.apps_redirect_uri = None, ""
-        base = cfg.get("redirect_base")
-        if base:
-            self.apps_redirect_uri = base + CALLBACK_PATH
-        if not (cfg.get("present") and cfg.get("key_file") and base):
-            return
-        box = SecretBox(cfg["key_file"])
-        if not box.available:
-            log.warning("assistant apps: the key file is missing or unusable; app connections are not set up")
-            return
-
-        def github_status():
-            from .. import github_auth
-            kind = type(github_auth.credentials()).__name__
-            if kind == "NoCredentials":
-                return {"connected": False, "status": "not_connected"}
-            return {"connected": True, "status": "connected", "account": "GitHub App" if kind == "GitHubAppTokens" else "token"}
-
-        self.apps = AppsService(CredentialStore(box, PostgresCredentialPersistence(dsn) if dsn else None),
-                                redirect_base=base, github_status_fn=github_status)
-
     def _capabilities(self):
         """Advertised feature flags. Cheap: reads in-memory config only, never the repo,
         the inspector's per-session scan, or the request-metrics snapshot."""
         caps = ["mission_activity_v1", "ci_v1", "plannotator_reviews_v1", "github_v1"]
         if self.collab is not None:
             caps.append("collab_v1")
-        if getattr(self, "assistant", None) is not None and self.assistant.config.get("enabled"):
-            caps.append("assistant_v1")
-            if self.assistant.team_briefs.enabled():
-                caps.append("assistant_team_briefs")
-            if self.assistant.external_actions.enabled():
-                caps.append("assistant_external_actions")
         if getattr(self, "intelligence", None) is not None and self.intelligence._cfg()[0]["enabled"]:
             caps.append("project_intelligence_v1")
         if getattr(self, "memory", None) is not None and self.memory.enabled():
@@ -1835,12 +1668,6 @@ class ControlPlaneServer:
         self._start_background_thread(self._sweep_loop)
         self._start_background_thread(self._team_roles_loop)
         self._start_background_thread(self._deployments_loop)
-        if getattr(self, "ci_watch", None) is not None and self.ci_watch.config["enabled"]:
-            self._start_background_thread(self.ci_watch.run)
-        if getattr(self, "inbox_watch", None) is not None and self.inbox_watch.config["enabled"]:
-            self._start_background_thread(self.inbox_watch.run)
-        if getattr(self, "reminder_scheduler", None) is not None:
-            self.reminder_scheduler.start()
         if self.collab is not None and self.collab.lineage_sink is not None:
             self._start_background_thread(self._link_flush_loop)
         self._ready.set()
@@ -1876,12 +1703,6 @@ class ControlPlaneServer:
             self.repo.inspector.sweep()
         except Exception:
             pass
-        consumer = getattr(self, "delegation_consumer", None)
-        if consumer is not None:
-            try:
-                consumer.sweep()
-            except Exception as exc:
-                log.warning("assistant delegation sweep failed: %s", type(exc).__name__)
         try:
             sweep_token_usage(self.repo, raw_retention_days=self.usage_retention["raw_retention_days"])
         except Exception as exc:
@@ -1890,11 +1711,6 @@ class ControlPlaneServer:
             self.learning_trails.sweep()
         except Exception as exc:
             log.warning("learning trail sweep failed: %s", type(exc).__name__)
-        try:
-            if self.assistant.config.get("enabled"):
-                self.assistant.maintain_delegations()
-        except Exception as exc:
-            log.warning("assistant delegation maintenance failed: %s", type(exc).__name__)
 
     def _link_flush_loop(self, interval=30):
         """T14: tell the lineage graph what it missed about cross-workspace links (a retraction the graph was down
@@ -1946,12 +1762,6 @@ class ControlPlaneServer:
         if self.gate_service is not None:
             self.gate_service.stop()
         self._deployments_stop.set()
-        if getattr(self, "ci_watch", None) is not None:
-            self.ci_watch.stop()
-        if getattr(self, "inbox_watch", None) is not None:
-            self.inbox_watch.stop()
-        if getattr(self, "reminder_scheduler", None) is not None:
-            self.reminder_scheduler.stop()
         if self._summary_scanner and self._summary_scanner.ident is not None:
             self._summary_scanner.join(timeout=2)
         if self.agent_summaries:
@@ -2688,9 +2498,6 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                 # check needs status + commit), no counters, sources or capabilities.
                 h = server._health()
                 return self._json({k: h.get(k) for k in ("status", "version", "commit")})
-            if self._path_only() == "/api/v1/assistant-apps/google/callback":
-                # Google redirects the person's browser here with no API key: the one-time state is the credential.
-                return self._assistant_apps_callback()
             err = self._require("viewer")
             if err:
                 return err
@@ -2744,8 +2551,7 @@ def _make_handler(server, public=False, operator=False, fabric=False):
             # segment (the router keeps ``a/b`` as ONE part), so it is masked and ``[^/]+`` still matches it.
             dpath = "/".join(seg.replace("/", "\x00") for seg in segs)
             res = segs[3] if len(segs) > 3 and segs[:3] == ["", "api", "v1"] else ""
-            if (res.startswith("reviews") or res in {"attention", "architecture", "scheduler", "assistant-apps", "assistant-team-briefs",
-                                    "assistant-external-actions"}
+            if (res.startswith("reviews") or res in {"attention", "architecture", "scheduler"}
                     or (res == "graph" and len(segs) > 4 and segs[4] == "work")
                     or (res in {"ci", "review-gate"} and len(segs) > 4) or _SUMMARY_FIX.match(dpath)
                     or _TERMINAL_ATTACH.match(dpath) or _STEER_ACK.match(dpath)
@@ -2778,32 +2584,22 @@ def _make_handler(server, public=False, operator=False, fabric=False):
             return self._send_json(status, body)
 
         def do_PATCH(self):
-            # PATCH/DELETE are enabled ONLY for the assistant resource family.
-            # Every other /api/v1 resource keeps its prior 501 behavior: their
-            # _api_post branches do not gate on self.command, so routing an
-            # arbitrary PATCH/DELETE there could trigger an unintended mutation
-            # (e.g. DELETE /api/v1/handoffs must not create a handoff).
+            # PATCH/DELETE reach only the listener-specific handlers (collab and friends). Every /api/v1 resource
+            # keeps its 501: their _api_post branches do not gate on self.command, so routing an arbitrary
+            # PATCH/DELETE there could trigger an unintended mutation (e.g. DELETE /api/v1/handoffs must not
+            # create a handoff).
             return self._timed_request(self._mutate_verb)
 
         def do_DELETE(self):
             return self._timed_request(self._mutate_verb)
 
         def do_PUT(self):
-            # PUT exists only for assistant-apps (client credentials, blocked calendars); everything else keeps its flat
-            # 501, decided before any listener-specific handler (operator/public/federation/collab) sees the request.
+            # PUT is a flat 501, decided before any listener-specific handler (operator/public/federation/collab)
+            # sees the request, except the member run upload.
             if public and server.member_web is not None and self.path.startswith("/api/member/"):
                 return self._timed_request(self._public)      # the member run upload (only on the member host)
-            if operator or public or fabric or not self.path.startswith(("/api/v1/assistant-apps/",)):
-                self.close_connection = True  # the unread body would otherwise be parsed as the next request
-                return self._timed_request(lambda: self._send_json(501, {"error": "not implemented"}))
-            return self._timed_request(self._mutate_verb)
-
-        _ASSISTANT_MUTABLE_RESOURCES = {"assistants", "assistant-runs",
-                                        "assistant-approvals", "assistant-memory",
-                                        "assistant-routines", "assistant-connectors",
-                                        "assistant-delegations", "assistant-proposals",
-                                        "assistant-notifications", "assistant-apps",
-                                        "assistant-reminders"}
+            self.close_connection = True  # the unread body would otherwise be parsed as the next request
+            return self._timed_request(lambda: self._send_json(501, {"error": "not implemented"}))
 
         def _mutate_verb(self):
             if fabric:
@@ -2826,22 +2622,9 @@ def _make_handler(server, public=False, operator=False, fabric=False):
             cleared = _DEPLOYMENT_REQUEST_PATH.match(self._path_only())
             if cleared and self.command == "DELETE":                # host token, not X-API-Key
                 return self._deployment_request_clear(cleared.group(1))
-            path = self.path.split("?")[0]
-            segs = path.split("/")
-            resource = unquote(segs[3]) if (len(segs) > 3 and segs[:3] == ["", "api", "v1"]
-                                            and path.startswith("/api/v1/")) else ""
-            if resource not in self._ASSISTANT_MUTABLE_RESOURCES or (
-                    self.command == "PUT" and resource != "assistant-apps"):
-                # preserve the pre-existing 501 for PATCH/DELETE elsewhere
-                self.close_connection = True  # the unread body would otherwise be parsed as the next request
-                return self._send_json(501, {"error": "not implemented"})
-            err = self._require("operator")
-            if err:
-                return err
-            if resource in ("assistant-apps", "assistant-reminders"):
-                if self.command == "PUT" and self.headers.get("Content-Type", "").split(";", 1)[0].strip() != "application/json":
-                    return self._deny(415, "app connection mutations require application/json")
-            return self._route_api()
+            # preserve the pre-existing 501 for PATCH/DELETE elsewhere
+            self.close_connection = True  # the unread body would otherwise be parsed as the next request
+            return self._send_json(501, {"error": "not implemented"})
 
         # ------------------------------------------------ fleet config (hosts)
         def _path_only(self):
@@ -4249,17 +4032,6 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                                    "offset": offset, "checked_at": r._stamp()})
             if resource == "review-gate":
                 return self._review_gate_get(parts)
-            if resource == "assistant-apps":
-                return self._assistant_apps(parts, None)
-            if resource == "assistant-reminders":
-                return self._assistant_reminders(parts)
-            if resource in ("assistant-team-briefs", "assistant-references"):
-                return self._assistant_briefs(parts, resource, None)
-            if resource == "assistant-external-actions":
-                return self._assistant_external(parts, None)
-            if resource in ("assistants", "assistant-runs", "assistant-approvals", "assistant-memory", "assistant-routines", "assistant-connectors", "assistant-delegations", "assistant-graph", "assistant-types", "assistant-placement", "assistant-route",
-                            "assistant-proposals", "assistant-notifications", "assistant-audit"):
-                return self._assistant_get(parts, resource)
             if resource == "tests":
                 return self._json(_tests_view())
             return self._json({"error": "not found"}, 404)
@@ -4726,715 +4498,7 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                     if changed and r.get_session(sid) is not None:
                         server.agent_summaries.request(sid)
                 return self._json({"ok": True, "entity": entity})
-            if resource == "assistant-apps":
-                return self._assistant_apps(parts, body)
-            if resource == "assistant-reminders":
-                return self._assistant_reminders(parts)
-            if resource == "assistant-team-briefs":
-                return self._assistant_briefs(parts, resource, body)
-            if resource == "assistant-external-actions":
-                return self._assistant_external(parts, body)
-            if resource in ("assistants", "assistant-runs", "assistant-approvals", "assistant-memory", "assistant-routines", "assistant-connectors", "assistant-delegations",
-                            "assistant-proposals", "assistant-notifications"):
-                # the body is already read above (line ~2170) into the local
-                # ``body``; pass it in rather than re-reading (keep-alive safety)
-                return self._assistant_post(parts, resource, body)
             return self._json({"error": "not found"}, 404)
-
-        # ------------------------------------------------------------ assistant
-        # Herdr Personal Assistant (P1/P2). Canonical owner: server.assistant.
-        # Assistant ownership follows the server-authenticated API-key principal.
-        # Legacy open listeners share one operator identity; neither that identity
-        # nor client-supplied identity headers establish human approval authority.
-        # Collaboration Bearer/Agent authentication belongs to its own dispatch.
-        def _assistant_scope(self):
-            # The tenant is the authenticated principal's, from the operator's YAML (personal_assistant.tenancy);
-            # nothing the client sends (headers included) can choose it.
-            principal_id = self._principal()["id"]
-            return server.assistant.tenant_for(principal_id), principal_id
-
-        @staticmethod
-        def _execute_action_view(svc, action_id, tenant_id, user_id):
-            """Run an approved action and describe the outcome. A refusal is reported, never raised: the approval
-            itself stands, and a person can see why nothing ran."""
-            from .assistant import AssistantError, AssistantNotFound
-            try:
-                action = svc.execute_approved_action(action_id, tenant_id=tenant_id, user_id=user_id, actor=user_id)
-            except AssistantNotFound:
-                raise
-            except AssistantError as exc:
-                return {"status": "not_executed", "error": str(exc)}
-            except Exception:  # noqa: BLE001 - e.g. the audit store refused the pre-execution entry: nothing ran
-                logging.getLogger(__name__).exception("assistant action %s was not executed", action_id)
-                return {"status": "not_executed", "error": "the action could not be started (the audit store refused the "
-                                                    "pre-execution entry); nothing was run"}
-            return {"status": action.status, "result": action.result or {},
-                    "executed_at": action.executed_at.isoformat() if action.executed_at else None}
-
-        _APPS_REASONS = frozenset({"bad_state", "expired", "denied", "no_client", "exchange_failed", "unexpected_scope",
-                                   "no_refresh_token", "not_set_up", "unknown_provider", "unavailable"})
-
-        def _assistant_apps_callback(self):
-            """Browser landing of the Google sign-in. Always a 302 back to the dashboard; the Location carries only a
-            fixed reason string, never provider text, the code or the state."""
-            from .app_credentials import AppsError
-            if self._rate_limit():
-                return None
-            params = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items() if v}
-            result = "connected=google"
-            try:
-                if server.apps is None:
-                    raise AppsError("not_set_up")
-                server.apps.connect_callback("google", params)
-            except AppsError as exc:
-                result = "error=" + (exc.reason if exc.reason in self._APPS_REASONS else "failed")
-            except Exception:  # noqa: BLE001 - never a 500, never provider text in the redirect or the log
-                logging.getLogger(__name__).warning("assistant apps: sign-in callback failed")
-                result = "error=failed"
-            self.send_response(302)
-            self.send_header("Location", "/#/personal-assistant?" + result)
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("Referrer-Policy", "no-referrer")
-            self.send_header("Content-Length", "0")
-            self.send_header("Connection", "close")
-            self.end_headers()
-            return None
-
-        def _assistant_reminders(self, parts):
-            """GET /api/v1/assistant-reminders: the calling person's reminders. DELETE .../<id>: cancel one of theirs."""
-            from .assistant import RateLimited
-            from .reminders import REMINDER_ID, zone
-            store = server.reminders
-            try:
-                tenant, user = self._assistant_scope()
-                server.assistant.check_rate_limit(key=f"{tenant}:{user}")
-            except RateLimited:
-                return self._json({"error": "rate_limited"}, 429)
-            if store is None:
-                return self._json({"error": "not_set_up"}, 409)
-            tz = zone(server.assistant.config["notifications"]["timezone"])
-            if self.command == "GET" and len(parts) == 4:
-                return self._json({"reminders": [r.as_dict(tz) for r in store.list(tenant, user)], "timezone": str(tz)})
-            if self.command == "DELETE" and len(parts) == 5:
-                if not REMINDER_ID.fullmatch(parts[4]):
-                    return self._json({"error": "bad_id"}, 400)
-                if not store.cancel(parts[4], tenant, user):
-                    return self._json({"error": "not found"}, 404)
-                return self._json({"ok": True, "id": parts[4]})
-            return self._json({"error": "not found"}, 404)
-
-        def _assistant_apps(self, parts, body):
-            """/api/v1/assistant-apps[...]: list, client credentials, connect, disconnect, blocked calendars. The
-            callback is routed separately (it has no API key)."""
-            from .app_credentials import AppsError
-            from .assistant import RateLimited
-            try:
-                tenant, user = self._assistant_scope()
-                server.assistant.check_rate_limit(key=f"{tenant}:{user}")
-            except RateLimited:
-                return self._json({"error": "rate_limited"}, 429)
-            apps, command = server.apps, self.command
-            tail = parts[4:]
-            if tail == [] and command == "GET":
-                if apps is None:
-                    return self._json({"ready": False, "redirect_uri": server.apps_redirect_uri,
-                                       "providers": [], "blocked_calendars": []})
-                try:
-                    blocked = apps.blocked_calendars(tenant, user)
-                except AppsError:
-                    blocked = []      # the saved list could not be read: providers() reports "unavailable" and Save is refused
-                return self._json({"ready": True, "redirect_uri": server.apps_redirect_uri,
-                                   "providers": apps.providers(tenant, user), "blocked_calendars": blocked})
-            if tail == ["google", "calendars"] and command == "GET":
-                return self._google_calendars(tenant, user)
-            if tail[:2] == ["google", "drafts"] and len(tail) <= 3 and command in ("GET", "DELETE") and (len(tail) == 2) == (command == "GET"):
-                return self._google_drafts(tenant, user, tail)
-            known = {("PUT", ("google", "client")), ("POST", ("google", "connect")), ("DELETE", ("google",)),
-                     ("GET", ("google", "blocked-calendars")), ("PUT", ("google", "blocked-calendars"))}
-            if (command, tuple(tail)) not in known:
-                return self._json({"error": "not found"}, 404)
-            if apps is None:
-                return self._json({"error": "not_set_up"}, 409)
-            body = body if isinstance(body, dict) else {}
-            try:
-                if tail == ["google", "client"]:
-                    # One GLOBAL Google OAuth client for the whole deployment (not per person); operator-only by design.
-                    apps.save_client("google", body.get("client_id"), body.get("client_secret"))
-                    return self._json({"ok": True})
-                if tail == ["google", "connect"]:
-                    return self._json({"url": apps.connect_start(tenant, user, "google")})
-                if tail == ["google"]:
-                    apps.disconnect(tenant, user, "google")
-                    return self._json({"ok": True})
-                if command == "GET":
-                    return self._json({"ids": apps.blocked_calendars(tenant, user)})
-                ids = body.get("ids")
-                if (not isinstance(ids, list) or len(ids) > 200
-                        or not all(isinstance(i, str) and 0 < len(i) <= 300 for i in ids)):
-                    return self._json({"error": "bad_ids"}, 400)
-                apps.set_blocked_calendars(tenant, user, ids)
-                return self._json({"ids": apps.blocked_calendars(tenant, user)})
-            except AppsError as exc:
-                status = {"not_set_up": 409, "no_client": 409, "unknown_provider": 404, "unavailable": 503}.get(exc.reason, 400)
-                return self._json({"error": exc.reason if exc.reason in self._APPS_REASONS | {"bad_client"} else "failed"}, status)
-
-        def _google_calendars(self, tenant, user):
-            """GET .../google/calendars: the calling person's calendars for the blocked-calendars picker. Blocked ones are
-            listed too, flagged ``blocked``: this is the owner's own screen, never a model-facing result."""
-            from .google_workspace import GoogleError
-            if self._require("operator"):      # it names calendars the person has blocked: operator role, like the other apps routes
-                return None
-            gw = getattr(server, "google", None)
-            if gw is None:
-                return self._json({"error": "not_set_up"}, 409)
-            try:
-                return self._json({"calendars": gw.list_calendars_for_owner_ui(tenant, user)})
-            except GoogleError as exc:
-                status = {"not_connected": 409, "needs_attention": 409, "reconnect_needed": 409, "not_set_up": 409, "rate_limited": 429}.get(exc.reason, 502)
-                return self._json({"error": exc.reason if exc.reason in {"not_connected", "needs_attention", "reconnect_needed", "not_set_up", "rate_limited"} else "unavailable"}, status)
-
-        def _google_drafts(self, tenant, user, tail):
-            """GET lists the calling person's Gmail drafts; DELETE discards one. Both use only that person's connection."""
-            from .google_workspace import DRAFT_ID, GoogleError
-            gw = getattr(server, "google", None)
-            if gw is None:
-                return self._json({"error": "not_set_up"}, 409)
-            try:
-                if self.command == "GET":
-                    return self._json({"drafts": gw.list_drafts(tenant, user)})
-                if not DRAFT_ID.fullmatch(tail[2]):
-                    return self._json({"error": "bad_id"}, 400)
-                out = gw.delete_draft(tenant, user, tail[2])
-                server.assistant.store.audit_record(tenant_id=tenant, user_id=user, actor=user,
-                                                    action="assistant.google.draft.discarded", subject_id=out["id"], detail="gmail draft")
-                return self._json({"ok": True, "id": out["id"]})
-            except GoogleError as exc:
-                status = {"not_connected": 409, "needs_attention": 409, "reconnect_needed": 409, "not_set_up": 409, "bad_request": 400,
-                          "not_found": 404, "rate_limited": 429}.get(exc.reason, 502)
-                return self._json({"error": exc.reason if exc.reason in {"not_connected", "needs_attention", "reconnect_needed", "not_set_up", "bad_request", "not_found", "rate_limited"} else "unavailable"}, status)
-
-        def _assistant_briefs(self, parts, resource, body):
-            """Team collaboration slice 4 (assistant_briefs.py): the operator's assistant offers a team a derived brief.
-
-            POST /api/v1/assistant-team-briefs  {room_id, team_id, message_ref[, assistant_id, target_agent_id]}
-            GET  /api/v1/assistant-team-briefs  the caller's own briefs (no mail pointers)
-            GET  /api/v1/assistant-references/<id>  the caller's own reference, resolved. Anyone else, or a wrong id, is one 404.
-
-            The scope is the authenticated API-key principal's own ``(tenant, user)``; collaboration credentials do not
-            authenticate here. Off (the flag, or the assistant) answers like a route that does not exist."""
-            from .assistant import (
-                AssistantError,
-                AssistantForbidden,
-                AssistantNotFound,
-                AssistantUnavailable,
-                RateLimited,
-            )
-            from .assistant_briefs import TeamBriefError
-            try:
-                tenant_id, user_id = self._assistant_scope()
-                svc = server.assistant
-                svc._require_enabled()
-                briefs = svc.team_briefs
-                briefs._require_enabled()
-                svc.check_rate_limit(key=f"{tenant_id}:{user_id}")
-                if resource == "assistant-references" and len(parts) == 5 and self.command == "GET":
-                    return self._json(briefs.reference(parts[4], tenant_id=tenant_id, user_id=user_id))
-                if resource == "assistant-team-briefs" and len(parts) == 4 and self.command == "GET":
-                    return self._json({"briefs": briefs.list(tenant_id=tenant_id, user_id=user_id)})
-                if resource == "assistant-team-briefs" and len(parts) == 4 and self.command == "POST":
-                    body = body if isinstance(body, dict) else {}
-                    if set(body) - {"room_id", "team_id", "message_ref", "assistant_id", "target_agent_id"}:
-                        return self._json({"error": "unknown field"}, 400)
-                    for key in ("room_id", "team_id", "message_ref"):
-                        if not isinstance(body.get(key), str) or not body[key]:
-                            return self._json({"error": f"{key} is required"}, 400)
-                    for key in ("assistant_id", "target_agent_id"):
-                        if body.get(key) is not None and not isinstance(body[key], str):
-                            return self._json({"error": f"{key} must be a string"}, 400)
-                    assistant_id = body.get("assistant_id") or next(
-                        (a.assistant_id for a in svc.store.list_assistants(tenant_id=tenant_id, user_id=user_id) if a.enabled), "")
-                    brief = briefs.process_message(
-                        tenant_id=tenant_id, user_id=user_id, assistant_id=assistant_id, message_ref=body["message_ref"],
-                        room_id=body["room_id"], team_id=body["team_id"], target_agent_id=body.get("target_agent_id"))
-                    if brief is None:
-                        return self._json({"brief": None, "result": "no_topic"})
-                    return self._json({"brief": brief}, 200 if brief["replayed"] else 201)
-                return self._json({"error": "not found"}, 404)
-            except AssistantUnavailable as exc:
-                return self._json({"error": str(exc), "code": "unavailable"}, 503)
-            except RateLimited as exc:
-                return self._json({"error": str(exc), "code": "rate_limited"}, 429)
-            except AssistantForbidden:
-                return self._json({"error": "forbidden"}, 403)
-            except TeamBriefError as exc:
-                return self._json({"error": str(exc)}, exc.status)
-            except (KeyError, AssistantNotFound):
-                return self._json({"error": "not found"}, 404)
-            except (AssistantError, ValueError) as exc:
-                return self._json({"error": str(exc)}, 400)
-
-        def _assistant_external(self, parts, body):
-            """Team collaboration slice 5 (external_actions.py): the operator's own door onto approval-gated external actions.
-
-            GET  /api/v1/assistant-external-actions[?state=]           the caller's actions, with the full card
-            GET  /api/v1/assistant-external-actions/<id>                one action
-            POST /api/v1/assistant-external-actions                     {kind, room_id, reference[, title, labels, body]}
-            POST /api/v1/assistant-external-actions/<id>/decision       {decision, expected_sha256}
-            POST /api/v1/assistant-external-actions/<id>/retry          {expected_sha256}
-
-            The scope is the authenticated API-key principal's own ``(tenant, user)``; collaboration credentials do not
-            authenticate here. Filing, deciding and retrying go through the collaboration service (the same authorisation and
-            audit as the collab door); that mapping needs ``actions.collab_users``. Off answers like a route that does not exist."""
-            from .assistant import (
-                AssistantError,
-                AssistantNotFound,
-                AssistantUnavailable,
-                RateLimited,
-            )
-            from .assistant_adapters import ExternalActionsBridge
-            from .collab import CollabError, Principal
-            try:
-                tenant_id, user_id = self._assistant_scope()
-                svc = server.assistant
-                svc._require_enabled()
-                ext = svc.external_actions
-                ext._require_enabled()
-                svc.check_rate_limit(key=f"{tenant_id}:{user_id}")
-                collab, n = server.collab, len(parts)
-                collab_user = svc.config["actions"]["collab_users"].get(user_id)
-                if n == 4 and self.command == "GET":
-                    return self._json({"actions": ext.list(tenant_id=tenant_id, user_id=user_id, state=_q(self.path, "state"))})
-                if n == 5 and self.command == "GET":
-                    return self._json(ext.get(parts[4], tenant_id=tenant_id, user_id=user_id))
-                if collab is None or not collab_user or not collab.auth.exists(collab_user):
-                    raise AssistantNotFound("not found")
-                owner = Principal("user", collab_user, collab_user)
-                body = body if isinstance(body, dict) else {}
-                if n == 4 and self.command == "POST":
-                    room_id = body.get("room_id")
-                    if not isinstance(room_id, str) or not room_id:
-                        return self._json({"error": "room_id is required"}, 400)
-                    status, out = collab.file_external_action(owner, room_id, {k: v for k, v in body.items() if k != "room_id"},
-                                                              via="assistant")
-                    return self._json({**out, "card": ext.get(out["action_id"], tenant_id=tenant_id, user_id=user_id)["card"]}, status)
-                if n == 6 and self.command == "POST" and parts[5] in ("decision", "retry"):
-                    row = ext.get(parts[4], tenant_id=tenant_id, user_id=user_id)
-                    return self._json(collab.decide_external_action(owner, row["room_id"], parts[4], body, parts[5]))
-                return self._json({"error": "not found"}, 404)
-            except CollabError as exc:
-                return self._json({"error": exc.message}, exc.status)
-            except AssistantUnavailable as exc:
-                return self._json({"error": str(exc), "code": "unavailable"}, 503)
-            except RateLimited as exc:
-                return self._json({"error": str(exc), "code": "rate_limited"}, 429)
-            except (KeyError, AssistantNotFound):
-                return self._json({"error": "not found"}, 404)
-            except (AssistantError, ValueError) as exc:
-                try:
-                    mapped = ExternalActionsBridge.error(exc)
-                except Exception:                                  # noqa: BLE001
-                    return self._json({"error": str(exc)}, 400)
-                return self._json({"error": mapped.message}, mapped.status)
-
-        def _assistant_get(self, parts, resource):
-            from .assistant import (
-                AssistantError,
-                AssistantNotFound,
-                AssistantUnavailable,
-                RateLimited,
-            )
-            try:
-                tenant_id, user_id = self._assistant_scope()
-                svc = server.assistant
-                svc.check_rate_limit(key=f"{tenant_id}:{user_id}")
-                if resource == "assistants":
-                    if len(parts) == 4:
-                        return self._json({"assistants": [a.as_dict() for a in
-                                                           svc.list_assistants(tenant_id=tenant_id, user_id=user_id)]})
-                    if len(parts) == 5:
-                        return self._json(svc.get_assistant(parts[4], tenant_id=tenant_id, user_id=user_id).as_dict())
-                    if len(parts) == 6 and parts[5] == "threads":
-                        return self._json({"threads": [t.as_dict() for t in
-                                                        svc.list_threads(tenant_id=tenant_id, user_id=user_id,
-                                                                         assistant_id=parts[4])]})
-                    if len(parts) == 7 and parts[5] == "threads":
-                        thread = svc.get_thread(parts[6], tenant_id=tenant_id, user_id=user_id)
-                        messages = [m.as_dict() for m in
-                                    svc.store.list_messages(thread.thread_id, tenant_id=tenant_id, user_id=user_id)]
-                        return self._json({"thread": thread.as_dict(), "messages": messages})
-                    if len(parts) == 6 and parts[5] == "permissions":
-                        return self._json({"grants": [g.as_dict() for g in
-                                                       svc.store.list_grants(tenant_id=tenant_id, user_id=user_id,
-                                                                             assistant_id=parts[4])],
-                                          "tools": svc.list_tools(tenant_id=tenant_id, user_id=user_id,
-                                                                  assistant_id=parts[4])})
-                    if len(parts) == 6 and parts[5] == "tools":
-                        return self._json({"tools": svc.list_tools(tenant_id=tenant_id, user_id=user_id,
-                                                                   assistant_id=parts[4])})
-                    if len(parts) == 6 and parts[5] == "memory":
-                        query = _q(self.path, "q") or ""
-                        return self._json({"memory": [m.as_dict() for m in
-                                                       svc.search_memory(tenant_id=tenant_id, user_id=user_id,
-                                                                         assistant_id=parts[4], query=query)]})
-                    if len(parts) == 6 and parts[5] == "diagnostics":
-                        return self._json(svc.diagnostics(tenant_id=tenant_id, user_id=user_id,
-                                                          assistant_id=parts[4]))
-                    if len(parts) == 6 and parts[5] == "routines":
-                        return self._json({"routines": [r.as_dict() for r in
-                                                         svc.list_routines(tenant_id=tenant_id, user_id=user_id,
-                                                                           assistant_id=parts[4])]})
-                    if len(parts) == 7 and parts[5] == "routines" and parts[6] == "due":
-                        # before the generic {routine_id} match, which would otherwise swallow "due"
-                        return self._json({"routines": [r.as_dict() for r in
-                                                         svc.due_routines(tenant_id=tenant_id, user_id=user_id,
-                                                                          assistant_id=parts[4])]})
-                    if len(parts) == 7 and parts[5] == "routines":
-                        return self._json(svc.get_routine(parts[6], tenant_id=tenant_id, user_id=user_id).as_dict())
-                if resource == "assistant-audit" and len(parts) == 4:
-                    # read only: there is no POST/PATCH/DELETE route for the audit log
-                    repaired = svc.repair_pending_audits(tenant_id=tenant_id, user_id=user_id)
-                    return self._json({"audit": svc.audit_log(tenant_id=tenant_id, user_id=user_id,
-                                                              limit=int(_q(self.path, "limit") or 200)),
-                                       "chain_intact": svc.store.verify_audit(tenant_id),
-                                       "head": svc.store.audit_head(tenant_id), "repaired": repaired})
-                if resource == "assistant-proposals" and len(parts) == 6 and parts[5] == "preview":
-                    return self._json(svc.preview_proposal(parts[4], tenant_id=tenant_id, user_id=user_id))
-                if resource == "assistant-proposals" and len(parts) == 4:
-                    return self._json({"proposals": [x.as_dict() for x in svc.list_proposals(
-                        tenant_id=tenant_id, user_id=user_id, status=_q(self.path, "status"))]})
-                if resource == "assistant-notifications" and len(parts) == 4:
-                    return self._json({"notifications": [x.as_dict() for x in svc.list_notifications(
-                        tenant_id=tenant_id, user_id=user_id, state=_q(self.path, "state"))]})
-                if resource == "assistant-notifications" and len(parts) == 5 and parts[4] == "digest":
-                    return self._json(svc.digest(tenant_id=tenant_id, user_id=user_id))
-                if resource == "assistant-routines" and len(parts) == 4:
-                    return self._json({"routines": [r.as_dict() for r in
-                                                     svc.store.list_routines(tenant_id=tenant_id, user_id=user_id)]})
-                if resource == "assistant-routines" and len(parts) == 5:
-                    return self._json(svc.get_routine(parts[4], tenant_id=tenant_id, user_id=user_id).as_dict())
-                if resource == "assistant-runs" and len(parts) == 5:
-                    return self._json(svc.get_run(parts[4], tenant_id=tenant_id, user_id=user_id).as_dict())
-                if resource == "assistant-approvals" and len(parts) == 4:
-                    state = _q(self.path, "state")
-                    return self._json({"approvals": [svc.approval_view(a) for a in
-                                                      svc.list_approvals(tenant_id=tenant_id, user_id=user_id,
-                                                                         state=state)]})
-                if resource == "assistant-memory" and len(parts) == 5:
-                    return self._json(svc.store.get_memory(parts[4], tenant_id=tenant_id, user_id=user_id).as_dict())
-                if resource == "assistant-connectors" and len(parts) == 4:
-                    return self._json({"connectors": [c.as_dict() for c in
-                                                        svc.list_connectors(tenant_id=tenant_id, user_id=user_id)]})
-                if resource == "assistant-connectors" and len(parts) == 5:
-                    return self._json(svc.get_connector(parts[4], tenant_id=tenant_id, user_id=user_id).as_dict())
-                if resource == "assistant-types" and len(parts) == 4:
-                    svc._require_enabled()
-                    return self._json({"types": svc.assistant_types()})
-                if resource == "assistant-placement" and len(parts) == 4:
-                    query = parse_qs(urlsplit(self.path).query)
-                    extra = [c for raw in query.get("require", []) for c in raw.split(",") if c]
-                    kind = (query.get("type") or [""])[0]
-                    svc._require_enabled()
-                    return self._json(svc.resolve_placement(kind, require=extra))
-                if resource == "assistant-route" and len(parts) == 4:
-                    query = parse_qs(urlsplit(self.path).query)
-                    svc._require_enabled()
-                    return self._json(svc.route_delegation(
-                        (query.get("task") or [""])[0][:8000], tenant_id=tenant_id, user_id=user_id,
-                        hint=(query.get("target") or [None])[0]))
-                if resource == "assistant-graph" and len(parts) == 4:
-                    return self._json(svc.assistant_graph(tenant_id=tenant_id, user_id=user_id))
-                if resource == "assistant-delegations" and len(parts) == 4:
-                    return self._json({"delegations": [d.as_dict() for d in
-                                                         svc.list_delegations(tenant_id=tenant_id, user_id=user_id)]})
-                if resource == "assistant-delegations" and len(parts) == 5:
-                    return self._json(svc.get_delegation(parts[4], tenant_id=tenant_id, user_id=user_id).as_dict())
-                return self._json({"error": "not found"}, 404)
-            except AssistantUnavailable as exc:
-                return self._json({"error": str(exc), "code": "unavailable"}, 503)
-            except RateLimited as exc:
-                return self._json({"error": str(exc), "code": "rate_limited"}, 429)
-            except (KeyError, AssistantNotFound):
-                return self._json({"error": "not found"}, 404)
-            except (AssistantError, ValueError) as exc:         # a refused request (for example an unknown capability)
-                return self._json({"error": str(exc)}, 400)
-
-        def _assistant_post(self, parts, resource, body):
-            from .assistant import (
-                ApprovalRequired,
-                AssistantError,
-                AssistantForbidden,
-                AssistantNotFound,
-                AssistantUnavailable,
-                RateLimited,
-            )
-            try:
-                tenant_id, user_id = self._assistant_scope()
-                svc = server.assistant
-                svc.check_rate_limit(key=f"{tenant_id}:{user_id}")
-                body = body or {}
-                if resource == "assistants":
-                    if len(parts) == 4 and self.command == "POST":
-                        created = svc.create_assistant(
-                            tenant_id=tenant_id, user_id=user_id,
-                            name=body.get("name", "Personal Assistant"),
-                            persona=body.get("persona", "helpful"),
-                            instructions=body.get("instructions", ""),
-                            model_policy=body.get("model_policy", "auto"),
-                            enabled=bool(body.get("enabled", True)),
-                            type=body.get("type", "rakazo"), parent_id=body.get("parent_id"),
-                            idempotency_key=body.get("idempotency_key", ""))
-                        return self._json(created.as_dict(), 201)
-                    if len(parts) == 6 and parts[5] == "link" and self.command == "POST":
-                        return self._json(svc.link_assistant(
-                            parts[4], tenant_id=tenant_id, user_id=user_id,
-                            parent_id=str(body.get("parent_id", ""))).as_dict())
-                    if len(parts) == 6 and parts[5] == "delete" and self.command == "POST":
-                        return self._json({"removed": svc.delete_assistant(
-                            parts[4], tenant_id=tenant_id, user_id=user_id,
-                            confirm_name=str(body.get("confirm_name", "")))})
-                    if len(parts) == 6 and parts[5] == "setup" and self.command == "POST":
-                        return self._json(svc.setup_specialist(parts[4], tenant_id=tenant_id, user_id=user_id))
-                    if len(parts) == 6 and parts[5] == "unlink" and self.command == "POST":
-                        return self._json(svc.unlink_assistant(
-                            parts[4], tenant_id=tenant_id, user_id=user_id).as_dict())
-                    if len(parts) == 5 and self.command in ("PATCH", "POST"):
-                        if body.get("archive"):
-                            svc.archive_assistant(parts[4], tenant_id=tenant_id, user_id=user_id)
-                            return self._json({"ok": True})
-                        updated = svc.update_assistant(parts[4], tenant_id=tenant_id, user_id=user_id, patch=body)
-                        return self._json(updated.as_dict())
-                    if len(parts) == 5 and self.command == "DELETE":
-                        svc.archive_assistant(parts[4], tenant_id=tenant_id, user_id=user_id)
-                        return self._json({"ok": True})
-                    if len(parts) == 6 and parts[5] == "threads" and self.command == "POST":
-                        thread = svc.create_thread(tenant_id=tenant_id, user_id=user_id,
-                                                  assistant_id=parts[4],
-                                                  title=body.get("title", "New conversation"))
-                        return self._json(thread.as_dict(), 201)
-                    if len(parts) == 8 and parts[5] == "threads" and parts[7] == "messages":
-                        run = svc.send_message(tenant_id=tenant_id, user_id=user_id,
-                                               assistant_id=parts[4], thread_id=parts[6],
-                                               content=body.get("content", ""))
-                        return self._json({"run": run.as_dict()}, 202)
-                    if len(parts) == 6 and parts[5] == "permissions" and self.command == "POST":
-                        grant = svc.grant_tool(tenant_id=tenant_id, user_id=user_id,
-                                               assistant_id=parts[4],
-                                               tool_id=body.get("tool_id", ""),
-                                               scope=body.get("scope", "*"),
-                                               ttl_seconds=body.get("ttl_seconds"),
-                                               preauthorized=bool(body.get("preauthorized", False)),
-                                               principal=self._principal(), single_operator=server.single_operator)
-                        return self._json(grant.as_dict(), 201)
-                    if len(parts) == 7 and parts[5] == "permissions" and parts[6] == "revoke":
-                        svc.revoke_grant(body.get("grant_id", parts[5]), tenant_id=tenant_id, user_id=user_id)
-                        return self._json({"ok": True})
-                    if len(parts) == 6 and parts[5] == "memory" and self.command == "POST":
-                        memo = svc.store_memory(tenant_id=tenant_id, user_id=user_id,
-                                                assistant_id=parts[4],
-                                                content=body.get("content", ""),
-                                                namespace=body.get("namespace", "private"),
-                                                source_ref=body.get("source_ref", ""),
-                                                classification=body.get("classification", "general"))
-                        return self._json(memo.as_dict(), 201)
-                    if len(parts) == 6 and parts[5] == "ci-watch" and self.command == "POST":
-                        return self._json(svc.watch_ci(tenant_id=tenant_id, user_id=user_id,
-                                                       assistant_id=parts[4], actor=user_id,
-                                                       refresh=bool(body.get("refresh", False))))
-                    if len(parts) == 7 and parts[5] == "memory" and parts[6] == "export":
-                        return self._json(svc.export_memory(tenant_id=tenant_id, user_id=user_id,
-                                                            assistant_id=parts[4]))
-                if resource == "assistant-runs" and len(parts) == 6 and parts[5] == "cancel":
-                    return self._json(svc.cancel_run(parts[4], tenant_id=tenant_id, user_id=user_id).as_dict())
-                if resource == "assistant-runs" and len(parts) == 6 and parts[5] == "tool":
-                    # the assistant is derived from the run (never trusted from the body)
-                    _run = svc.get_run(parts[4], tenant_id=tenant_id, user_id=user_id)
-                    if body.get("dry_run"):
-                        return self._json(svc.dry_run_tool_action(
-                            tenant_id=tenant_id, user_id=user_id, assistant_id=_run.assistant_id,
-                            tool_id=body.get("tool_id", ""), scope=body.get("scope", "*"),
-                            request_payload=body.get("payload") or {}))
-                    action = svc.request_tool_action(
-                        tenant_id=tenant_id, user_id=user_id,
-                        assistant_id=_run.assistant_id,
-                        tool_id=body.get("tool_id", ""), scope=body.get("scope", "*"),
-                        run_id=parts[4], idempotency_key=body.get("idempotency_key", ""),
-                        request_payload=body.get("payload") or {}, actor=user_id)
-                    return self._json(action.as_dict())
-                if resource == "assistant-approvals" and len(parts) == 6 and parts[5] == "decision":
-                    decision = svc.decide_approval(parts[4], tenant_id=tenant_id, user_id=user_id,
-                                                   decision=body.get("decision", ""),
-                                                   actor=user_id)
-                    execution = None
-                    if decision.decision == "approved" and svc.config["actions"]["auto_execute"]:
-                        execution = self._execute_action_view(svc, decision.action_id, tenant_id, user_id)
-                    view = svc.approval_view(decision)
-                    if execution is not None:
-                        view["execution"] = execution
-                    return self._json(view)
-                if resource == "assistant-approvals" and len(parts) == 6 and parts[5] == "execute":
-                    approval = svc.store.approvals.get(parts[4])
-                    if approval is None or approval.tenant_id != tenant_id:
-                        raise AssistantNotFound("approval not found")
-                    view = self._execute_action_view(svc, approval.action_id, tenant_id, user_id)
-                    return self._json(view, 200 if view["status"] == "completed" else 409)
-                if resource == "assistant-memory" and len(parts) == 5 and self.command == "DELETE":
-                    svc.forget_memory(parts[4], tenant_id=tenant_id, user_id=user_id)
-                    return self._json({"ok": True})
-                if resource == "assistant-memory" and len(parts) == 5 and self.command == "PATCH":
-                    memo = svc.correct_memory(parts[4], tenant_id=tenant_id, user_id=user_id,
-                                              new_content=body.get("content", ""),
-                                              source_ref=body.get("source_ref", "correction"))
-                    return self._json(memo.as_dict())
-                if resource == "assistant-routines" and len(parts) == 4 and self.command == "POST":
-                    routine = svc.create_routine(
-                        tenant_id=tenant_id, user_id=user_id,
-                        assistant_id=body.get("assistant_id", ""),
-                        name=body.get("name", "Routine"),
-                        trigger_type=body.get("trigger_type", "interval"),
-                        trigger_spec=body.get("trigger_spec") or {},
-                        timezone=body.get("timezone", "UTC"),
-                        quiet_hours=body.get("quiet_hours"),
-                        enabled=bool(body.get("enabled", True)))
-                    return self._json(routine.as_dict(), 201)
-                if resource == "assistant-routines" and len(parts) == 6 and parts[5] == "trigger":
-                    return self._json(svc.trigger(parts[4], tenant_id=tenant_id, user_id=user_id).as_dict())
-                if resource == "assistant-routines" and len(parts) == 5 and self.command == "DELETE":
-                    svc.archive_routine(parts[4], tenant_id=tenant_id, user_id=user_id)
-                    return self._json({"ok": True})
-                if resource == "assistant-connectors" and len(parts) == 4 and self.command == "POST":
-                    conn = svc.register_connector(
-                        tenant_id=tenant_id, user_id=user_id,
-                        name=body.get("name", "Connector"),
-                        kind=body.get("kind", "http"),
-                        base_url=body.get("base_url", ""),
-                        auth=body.get("auth") or {})
-                    return self._json(conn.as_dict(), 201)
-                if resource == "assistant-connectors" and len(parts) == 5 and self.command == "DELETE":
-                    svc.archive_connector(parts[4], tenant_id=tenant_id, user_id=user_id)
-                    return self._json({"ok": True})
-                if resource == "assistant-connectors" and len(parts) == 6 and parts[5] in ("request", "test"):
-                    # Same gate as every other tool: an assistant run, a grant scoped to THIS connector (from the
-                    # path, never the body), a fail-closed approval, an idempotency key and a TTL.
-                    # ``test`` is the dashboard's way in: it opens (or reuses) a bookkeeping run for the named
-                    # assistant, so the button needs no chat, and then takes exactly the ``request`` path below.
-                    if parts[5] == "test":
-                        if not isinstance(body.get("assistant_id"), str) or not body["assistant_id"]:
-                            return self._json({"error": "assistant_id is required"}, 400)
-                        _tr = svc.open_tool_run(tenant_id=tenant_id, user_id=user_id,
-                                                assistant_id=body["assistant_id"], purpose="connector-test")
-                        # a click while a check for this connector still waits for approval asks again about the SAME
-                        # action (same key), so repeated clicks never pile up approvals
-                        _open = next((x.idempotency_key for x in svc.store.actions.values()
-                                      if x.run_id == _tr.run_id and x.scope == parts[4] and x.status == "requested"
-                                      and x.idempotency_key.startswith("test-") and x.expires_at is not None
-                                      and x.expires_at > svc.now()), None)
-                        body = {"run_id": _tr.run_id,
-                                "idempotency_key": body.get("idempotency_key") or _open or f"test-{parts[4]}-{secrets.token_hex(8)}",
-                                "method": "GET", "path": "/", "dry_run": bool(body.get("dry_run"))}
-                    run_id, idem = body.get("run_id"), body.get("idempotency_key")
-                    if not isinstance(run_id, str) or not run_id or not isinstance(idem, str) or not idem:
-                        return self._json({"error": "run_id and idempotency_key are required: connector calls "
-                                                    "go through an assistant run's tool gate"}, 400)
-                    _run = svc.get_run(run_id, tenant_id=tenant_id, user_id=user_id)
-                    call = {"connector_id": parts[4], "method": body.get("method", "GET"),
-                            "path": body.get("path", "/"), "body": body.get("body") or {}}
-                    if body.get("dry_run"):
-                        return self._json(svc.dry_run_tool_action(
-                            tenant_id=tenant_id, user_id=user_id, assistant_id=_run.assistant_id,
-                            tool_id="connector_request", scope=parts[4], request_payload=call))
-                    action = svc.request_tool_action(
-                        tenant_id=tenant_id, user_id=user_id, assistant_id=_run.assistant_id,
-                        tool_id="connector_request", scope=parts[4], run_id=run_id,
-                        idempotency_key=idem, request_payload=call, actor=user_id)
-                    if action.status == "completed":
-                        return self._json({"replayed": True, "action": action.as_dict()})
-                    if action.status in ("executing", "failed"):
-                        return self._json({"error": f"this connector call is {action.status}; use a new key",
-                                           "action": action.as_dict()}, 409)
-                    if not svc.action_executable(action):
-                        return self._json({"error": "connector call is not authorized",
-                                           "action": action.as_dict()}, 403)
-                    if not svc.claim_action(action):          # a concurrent request with this key won the claim
-                        return self._json({"error": "this connector call is already running"}, 409)
-                    try:
-                        result = svc.connector_request(
-                            tenant_id=tenant_id, user_id=user_id, connector_id=parts[4],
-                            method=call["method"], path=call["path"], body=call["body"], actor=user_id)
-                    except Exception:
-                        svc.fail_action(action)
-                        raise
-                    action.result = svc._result_summary(result)
-                    action.executed_by, action.executed_at = user_id, svc.now()
-                    svc.complete_action(action)
-                    return self._json(result)
-                if resource == "assistant-proposals" and len(parts) == 6 and parts[5] == "decision":
-                    x = svc.decide_proposal(parts[4], tenant_id=tenant_id, user_id=user_id,
-                                            decision=body.get("decision", ""), actor=user_id)
-                    out, run_error = None, None
-                    if (x.status == "approved" and svc.config["actions"]["auto_execute"]
-                            and x.kind in ("propose_branch", "request_mission")):
-                        # the decision is already committed: an execution problem is reported next to it, never as
-                        # a failed request
-                        try:
-                            x = svc.execute_approved_proposal(x.proposal_id, tenant_id=tenant_id, user_id=user_id,
-                                                              actor=user_id)
-                        except AssistantNotFound:
-                            raise
-                        except AssistantError as exc:
-                            run_error = str(exc)
-                        except Exception:  # noqa: BLE001
-                            logging.getLogger(__name__).exception("proposal %s was not executed", x.proposal_id)
-                            run_error = "the proposal could not be started; nothing was handed off"
-                    out = x.as_dict()
-                    if run_error:
-                        out["execution_error"] = out.get("execution_error") or run_error
-                    return self._json(out)
-                if resource == "assistant-proposals" and len(parts) == 6 and parts[5] == "execute":
-                    x = svc.execute_approved_proposal(parts[4], tenant_id=tenant_id, user_id=user_id, actor=user_id)
-                    return self._json(x.as_dict(), 200 if x.execution == "executed" else 409)
-                if resource == "assistant-delegations" and len(parts) == 6 and parts[5] == "dispatch":
-                    if not svc.config["delegation_consumer"]["enabled"]:
-                        raise AssistantUnavailable("delegation dispatch is not enabled (personal_assistant.delegation_consumer)")
-                    d = server.delegation_consumer.dispatch(parts[4], tenant_id=tenant_id, user_id=user_id,
-                                                            actor=user_id)
-                    handed = ((d.correlation or {}).get("dispatch") or {}).get("state") == "handed_off"
-                    return self._json(d.as_dict(), 200 if handed else 409)
-                if resource == "assistant-notifications" and len(parts) == 6 and parts[5] == "ack":
-                    return self._json(svc.ack_notification(
-                        parts[4], tenant_id=tenant_id, user_id=user_id).as_dict())
-                if resource == "assistant-delegations" and len(parts) == 4 and self.command == "POST":
-                    d = svc.delegate(tenant_id=tenant_id, user_id=user_id,
-                                     assistant_id=body.get("assistant_id", ""),
-                                     task=body.get("task", ""),
-                                     target_system=body.get("target_system", "pi"),
-                                     context=body.get("context"),
-                                     source_refs=body.get("source_refs"),
-                                     idempotency_key=body.get("idempotency_key", ""),
-                                     actor=user_id)
-                    return self._json(d.as_dict(), 201)
-                if resource == "assistant-delegations" and len(parts) == 6 and parts[5] == "cancel":
-                    return self._json(svc.cancel_delegation(parts[4], tenant_id=tenant_id,
-                                                            user_id=user_id).as_dict())
-                if resource == "assistant-delegations" and len(parts) == 6 and parts[5] == "artifact":
-                    return self._json(svc.register_delegation_artifact(
-                        parts[4], tenant_id=tenant_id, user_id=user_id,
-                        artifact_ref=body.get("artifact_ref", "")).as_dict())
-                return self._json({"error": "not found"}, 404)
-            except ApprovalRequired as exc:
-                return self._json({"error": str(exc), "code": "approval_needed",
-                                   "approval_id": exc.approval_id, "dry_run": exc.dry_run}, 403)
-            except AssistantUnavailable as exc:
-                return self._json({"error": str(exc), "code": "unavailable"}, 503)
-            except RateLimited as exc:
-                return self._json({"error": str(exc), "code": "rate_limited"}, 429)
-            except AssistantForbidden as exc:
-                return self._json({"error": str(exc), "code": "forbidden"}, 403)
-            except (KeyError, AssistantNotFound):       # before AssistantError, which NotFound subclasses
-                return self._json({"error": "not found"}, 404)
-            except AssistantError as exc:
-                return self._json({"error": str(exc)}, 400)
-            except (KeyError, AssistantNotFound):
-                return self._json({"error": "not found"}, 404)
 
         def _host_key_allowed(self, host_id):
             """May this key act for ``host_id``? A key bound in control_plane.architecture.agent_hosts acts only for its own

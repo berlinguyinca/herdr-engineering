@@ -5,7 +5,7 @@ Fail-closed rules (DECISIONS D3/D9):
 * Off unless ``control_plane.project_intelligence.enabled``; a disabled feature answers 404.
 * The viewer comes from the authenticated API-key principal mapped in YAML
   (``control_plane.project_intelligence.viewers: {"key:<digest>": {org_id, projects, clearance}}``).
-  The assistant's trusted ``X-Herdr-User`` header is never consulted. An unmapped principal sees
+  The ``X-Herdr-User`` header is never consulted. An unmapped principal sees
   nothing, except the open loopback listener's operator, which sees ``default_org_id``.
 * Only ``viewer`` and ``operator`` keys read. Ingest/agent/reviewer keys get 404.
 * Unknown and not-visible resources are indistinguishable (404).
@@ -39,7 +39,7 @@ class IntelligenceRoutes:
         """``store_fn`` builds the store lazily (only once the feature is enabled); ``store`` is for tests/embedding."""
         self._store, self._store_fn = store, store_fn
         self._section = section_fn
-        from .intel_assistant import ActionBoard
+        from .intel_actions import ActionBoard
         self.board = ActionBoard()   # proposals live 30 minutes by design, so they are not persisted
         self.github_app_fn = None   # set by the API glue: () -> review-gate GitHub client or None
         self.metrics_fn = None      # set by the API glue: () -> dict of bridge counters and incident states
@@ -47,7 +47,6 @@ class IntelligenceRoutes:
         self.ci_rerun_fn = None     # set by the API glue: (repository, run) -> restarts that CI run
         self.poll_status_fn = None  # set by the API glue: () -> {client, last_error} for the PR poller
         self.single_operator_fn = lambda: False   # set by the API glue: the server runs in single-operator mode
-        self.ci_watch_status_fn = None            # set by the server: the scheduled CI watch's last-run summary
         self.last_reconcile: dict | None = None   # counters of the latest pass; a reason when it could not run
         self._executor = None
         from .intel_ledger import Ledger
@@ -156,92 +155,6 @@ class IntelligenceRoutes:
                 "expires_at": p.expires_at.isoformat(), "approver": p.approver, "history": list(p.history),
                 "rollback_available": p.rollback_available}
 
-    def assistant_read(self, tenant_id: str, user_id: str, payload: dict) -> dict:
-        """Assistant tool entry: scope comes only from YAML ``assistant_viewers: {"<tenant>/<user>": {...}}``."""
-        from .intel_assistant import ReadTools, execute_read
-        cfg, raw = self._cfg()
-        if not cfg["enabled"]:
-            raise pi.NotFound("project intelligence is not enabled")
-        entry = (raw.get("assistant_viewers") or {}).get(f"{tenant_id}/{user_id}")
-        viewer = self._viewer_from_entry(entry) if isinstance(entry, dict) else None
-        return execute_read(ReadTools(self.store), viewer, payload)
-
-    def assistant_scope_state(self, tenant_id: str, user_id: str) -> str:
-        """Why the assistant CI watch can or cannot act for this user, as a fixed reason: ``ok``,
-        ``intelligence_disabled``, ``kill_switch`` or ``no_scope``. Reads configuration only."""
-        cfg, raw = self._cfg()
-        if not cfg["enabled"]:
-            return "intelligence_disabled"
-        if cfg["kill_switch"]:
-            return "kill_switch"
-        entry = (raw.get("assistant_viewers") or {}).get(f"{tenant_id}/{user_id}")
-        return "ok" if isinstance(entry, dict) and self._viewer_from_entry(entry) is not None else "no_scope"
-
-    def assistant_repo_in_scope(self, tenant_id: str, user_id: str, repo: str) -> bool:
-        """Would ``assistant_ci_repair`` accept this repository for this user? (Same rule, no side effect.)"""
-        cfg, raw = self._cfg()
-        entry = (raw.get("assistant_viewers") or {}).get(f"{tenant_id}/{user_id}")
-        viewer = self._viewer_from_entry(entry) if isinstance(entry, dict) else None
-        mapped = (raw.get("webhook_projects") or {}).get(repo) if isinstance(repo, str) else None
-        return bool(cfg["enabled"] and viewer is not None and isinstance(mapped, list) and mapped
-                    and (viewer.project_ids is None or set(mapped) <= viewer.project_ids))
-
-    def assistant_ci_rerun(self, tenant_id: str, user_id: str, payload: dict, idempotency_key: str) -> dict:
-        """Same scope rules as ``assistant_ci_repair``, queuing a ``ci_rerun`` proposal (restart that CI run)."""
-        return self.assistant_ci_repair(tenant_id, user_id, payload, idempotency_key, action="ci_rerun")
-
-    def assistant_ci_repair(self, tenant_id: str, user_id: str, payload: dict, idempotency_key: str,
-                            action: str = "request_ci_repair") -> dict:
-        """Assistant CI watch entry: queue a ``request_ci_repair`` PROPOSAL on the existing board. Scope comes only
-        from YAML ``assistant_viewers`` (as for reads). The requester is the user, so the board's own refusal of
-        self-approval applies. Executing an approved proposal stays with the existing executor and its policy."""
-        cfg, raw = self._cfg()
-        if not cfg["enabled"]:
-            raise pi.NotFound("project intelligence is not enabled")
-        entry = (raw.get("assistant_viewers") or {}).get(f"{tenant_id}/{user_id}")
-        viewer = self._viewer_from_entry(entry) if isinstance(entry, dict) else None
-        if viewer is None:
-            raise pi.NotFound("no project-intelligence scope is configured for this user")
-        repo = payload.get("repo")
-        mapped = (raw.get("webhook_projects") or {}).get(repo) if isinstance(repo, str) else None
-        if not (isinstance(mapped, list) and mapped) or (
-                viewer.project_ids is not None and not set(mapped) <= viewer.project_ids):
-            raise pi.NotFound("the repository is outside this user's project scope")
-        p = self.board.request(org_id=viewer.org_id, requester=user_id, action=action,
-                               payload=dict(payload), resource_version=1, idempotency_key=idempotency_key[:64])
-        if action == "ci_rerun" and repo and self._auto_ok(raw, cfg, action, repo):
-            self._auto_run(p, viewer)
-        return {"id": p.id, "expires_at": p.expires_at.isoformat(), "state": p.state,
-                "payload_sha256": p.payload_sha256}
-
-    def _auto_ok(self, raw: dict, cfg: dict, action: str, repo: str) -> bool:
-        return (cfg["execute"] and cfg["suggest"] and not cfg["kill_switch"]
-                and self.ledger.effective(raw, action, repo) == "auto" and self.ledger.may_auto_now(action, repo))
-
-    def _auto_run(self, p, viewer) -> None:
-        """Approve and run one proposal under the operator's standing YAML policy. Same exact-payload approval and
-        executor as a human decision; the approver is recorded as ``ledger:auto`` and the outcome feeds the ledger."""
-        if p.state != "awaiting_approval":
-            return
-        try:
-            with self._decide_lock:
-                self.board.approve(p.id, approver="ledger:auto", org_id=viewer.org_id, payload_sha256=p.payload_sha256,
-                                   resource_version=p.resource_version, allow_self=True)
-                self.store.record_audit({"action": "proposal_approved", "id": p.id, "actor": "ledger:auto"})
-            done = self.executor.execute(p.id, viewer.org_id)
-        except (pi.IntelligenceError, pi.Conflict, pi.NotFound):
-            return                       # stays a proposal for a human; nothing ran
-        self.ledger.record(done.action, str(done.payload.get("repo")), done.state, auto=True)
-
-    def assistant_viewer(self, tenant_id: str, user_id: str) -> pi.Viewer | None:
-        """The scope of an assistant user: only YAML ``assistant_viewers: {"<tenant>/<user>": {...}}``. None when the
-        feature is off or the user has no (valid) entry: fail closed, never a default org."""
-        cfg, raw = self._cfg()
-        if not cfg["enabled"]:
-            return None
-        entry = (raw.get("assistant_viewers") or {}).get(f"{tenant_id}/{user_id}")
-        return self._viewer_from_entry(entry) if isinstance(entry, dict) else None
-
     def visible_proposals(self, viewer: pi.Viewer) -> list:
         return [p for p in self.board.pending(viewer.org_id) if proposal_visible(viewer, p)]
 
@@ -333,8 +246,6 @@ class IntelligenceRoutes:
                         poller.update(self.poll_status_fn())  # fixed reason strings (permission, not_configured ...)
                     out["poller"] = poller
                     out["ledger"] = self.ledger.status(raw)
-                    if self.ci_watch_status_fn is not None:
-                        out["ci_watch"] = self.ci_watch_status_fn()   # counts and fixed reasons only
                 return 200, out
             if parts in (["projects"], ["investigations"]):
                 kind = parts[0][:-1] if parts[0] == "projects" else "investigation"
