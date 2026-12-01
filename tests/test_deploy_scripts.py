@@ -2055,6 +2055,8 @@ def test_dry_run_reports_the_pipelines_mount_and_creates_nothing(env):
 
 def test_deploy_creates_the_pipelines_dir_mounts_it_and_installs_the_sync_timer(env):
     _log_compose_env(env)
+    (env["home"] / ".ssh").mkdir(exist_ok=True)   # the jobs container needs a key before the host timer is retired
+    (env["home"] / ".ssh/id_ed25519").write_text("k")
     # a full successful first deploy (health + settle checks): slower than the failing ones
     r = run(DEPLOY, env, "--no-fetch", "--ref", env["ref"], "--fleet-config", str(env["central"]), timeout=300)
     assert r.returncode == 0, r.stderr

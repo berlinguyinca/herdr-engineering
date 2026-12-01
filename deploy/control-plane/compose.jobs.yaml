@@ -15,7 +15,7 @@
 #
 # The variables are non-secret and exported by deploy.sh from the deploying user: HERDR_JOBS_UID / _GID (the user's ids),
 # HERDR_JOBS_HOME ($HOME), HERDR_JOBS_DOCKER_GID (group of /var/run/docker.sock), plus the SOURCE PATHS of the mounts whose
-# location varies (HERDR_JOBS_COLLAB_*_DIR, HERDR_JOBS_SSH_*, HERDR_JOBS_AWS_CREDENTIALS, HERDR_JOBS_ACME_CREDENTIALS,
+# location varies (HERDR_JOBS_COLLAB_*_DIR, HERDR_JOBS_SSH_*, HERDR_JOBS_AWS_*, HERDR_JOBS_ACME_CREDENTIALS,
 # HERDR_JOBS_TAILSCALE_DIR; an absent source becomes an empty placeholder). No secret VALUE is configured here: credentials
 # reach the jobs only as read-only files.
 #
@@ -38,12 +38,14 @@
 #       acme, ca, tailnet-cert fabric gateway certificates (~/.config/herdr-engineering; written by certs-sync.sh)
 #       aws-acme-credentials   (read-only) the dedicated least-privilege Route 53 key of the fabric renewal
 #       collab-acme            certbot's config/work/logs of the collab edge lineage
+#       collab-provision       the invite provisioner's ledger (collab-provision.py writes ledger.jsonl there)
 #       collab-sync, collab, collab-edge-certs   what collab-sync.sh writes; the edge's certificate directory; plus the lock
 #                              FILE beside the sync dir, which is the one deploy.sh holds
 #       ~/.config/.../collab, collab-jobs   (read-only) the collab slice; jobs.env, the flags collab-sync.sh install wrote for the job
 #       pipelines, pipelines-work, inferweave-pipelines.git   the definitions the web container reads, staging, the clone
-#       ~/.aws/credentials     (read-only) the default profile: Cognito (collab-sync) and the collab certificate's Route 53 plugin
-#       ~/.ssh/id_ed25519, known_hosts   (read-only files) git over ssh for pipelines-sync
+#       ~/.aws/credentials, ~/.aws/config   (read-only) the default profile (and its region): Cognito (collab-sync) and the collab
+#                              certificate's Route 53 plugin
+#       ~/.ssh/id_ed25519, known_hosts, config   (read-only files) git over ssh for pipelines-sync (config: the operator's host aliases)
 #       /var/run/tailscale     (read-only directory) tailscaled's socket, for `tailscale cert` and `status`
 #     Single FILES are bind-mounted by inode: if one is replaced, `docker restart herdr-jobs` (every deploy recreates it anyway).
 #   * Logs: `docker logs herdr-jobs`, each line tagged with its job.
@@ -79,6 +81,8 @@ services:
       - ${HERDR_JOBS_TAILSCALE_DIR:?run deploy.sh}:/var/run/tailscale:ro
       # collab: edge certificate lineage, membership/key files, the slice (read-only), the sync lock
       - ${HERDR_JOBS_HOME:?run deploy.sh}/.local/share/herdr-engineering/collab-acme:${HERDR_JOBS_HOME:?run deploy.sh}/.local/share/herdr-engineering/collab-acme
+      # the invite provisioner's ledger (collab-provision.py: cap, retries, take-back); the root is read-only, so it needs its mount
+      - ${HERDR_JOBS_HOME:?run deploy.sh}/.local/share/herdr-engineering/collab-provision:${HERDR_JOBS_HOME:?run deploy.sh}/.local/share/herdr-engineering/collab-provision
       - ${HERDR_JOBS_COLLAB_SYNC_DIR:?run deploy.sh}:${HERDR_JOBS_COLLAB_SYNC_DIR:?run deploy.sh}
       - ${HERDR_JOBS_COLLAB_DATA_DIR:?run deploy.sh}:${HERDR_JOBS_COLLAB_DATA_DIR:?run deploy.sh}
       - ${HERDR_JOBS_COLLAB_CERT_DIR:?run deploy.sh}:${HERDR_JOBS_COLLAB_CERT_DIR:?run deploy.sh}
@@ -86,12 +90,14 @@ services:
       - ${HERDR_JOBS_HOME:?run deploy.sh}/.config/herdr-engineering/collab:${HERDR_JOBS_HOME:?run deploy.sh}/.config/herdr-engineering/collab:ro
       - ${HERDR_JOBS_HOME:?run deploy.sh}/.config/herdr-engineering/collab-jobs:${HERDR_JOBS_HOME:?run deploy.sh}/.config/herdr-engineering/collab-jobs:ro
       - ${HERDR_JOBS_AWS_CREDENTIALS:?run deploy.sh}:${HERDR_JOBS_HOME:?run deploy.sh}/.aws/credentials:ro
+      - ${HERDR_JOBS_AWS_CONFIG:?run deploy.sh}:${HERDR_JOBS_HOME:?run deploy.sh}/.aws/config:ro   # the region and profile settings
       # pipelines sync: git over ssh
       - ${HERDR_JOBS_HOME:?run deploy.sh}/.local/share/herdr-engineering/pipelines:${HERDR_JOBS_HOME:?run deploy.sh}/.local/share/herdr-engineering/pipelines
       - ${HERDR_JOBS_HOME:?run deploy.sh}/.local/share/herdr-engineering/pipelines-work:${HERDR_JOBS_HOME:?run deploy.sh}/.local/share/herdr-engineering/pipelines-work
       - ${HERDR_JOBS_HOME:?run deploy.sh}/.local/share/herdr-engineering/inferweave-pipelines.git:${HERDR_JOBS_HOME:?run deploy.sh}/.local/share/herdr-engineering/inferweave-pipelines.git
       - ${HERDR_JOBS_SSH_KEY:?run deploy.sh}:${HERDR_JOBS_HOME:?run deploy.sh}/.ssh/id_ed25519:ro
       - ${HERDR_JOBS_SSH_KNOWN_HOSTS:?run deploy.sh}:${HERDR_JOBS_HOME:?run deploy.sh}/.ssh/known_hosts:ro
+      - ${HERDR_JOBS_SSH_CONFIG:?run deploy.sh}:${HERDR_JOBS_HOME:?run deploy.sh}/.ssh/config:ro   # the host's ssh options (host aliases, ProxyJump); ssh needs it owned by the uid
     read_only: true
     tmpfs:
       - /tmp:size=16m,mode=1777

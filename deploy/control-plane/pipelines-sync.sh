@@ -19,7 +19,10 @@
 # --work-dir DIR (default: the parent of --dir) holds the run's lock, staging and commit marker. The herdr-jobs container
 # (deploy/control-plane/jobs) bind-mounts --dir and its own work directory separately, so nothing is renamed ACROSS them: files
 # enter --dir through a hidden temporary beside their final name. --jobs-container (install): that container runs `once` every 5
-# minutes, so install does nothing (no stable copies, no timer).
+# minutes, so install writes NO timer and enables nothing; it still copies the script and validator to their stable paths (the
+# container mounts none of them, but a manual run uses them) and writes the .service unit as a manual fallback. That unit passes the
+# container's own --work-dir (~/.local/share/herdr-engineering/pipelines-work), so a manual run takes the SAME lock
+# (pipelines-work/pipelines.lock) and writes the SAME commit marker (pipelines-work/pipelines.commit) as the container.
 # --dir is the bind source of the web container's read-only /etc/herdr/pipelines mount, so it
 # is never replaced as a whole (a bind mount pins the directory inode); its files are.
 # Authentication: ssh as the running user (the default remote is git@github.com:...; no token
@@ -35,6 +38,7 @@ DIR="$SHARE/pipelines"
 BRANCH="main"
 VALIDATOR="$SHARE/pipelines-validator/deployment_definitions.py"
 WORK=""
+WORK_FLAG=""
 JOBS_CONTAINER=0
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -43,7 +47,7 @@ while [ $# -gt 0 ]; do
     --dir) DIR="${2:?--dir needs a value}"; shift 2 ;;
     --branch) BRANCH="${2:?--branch needs a value}"; shift 2 ;;
     --validator) VALIDATOR="${2:?--validator needs a value}"; shift 2 ;;
-    --work-dir) WORK="${2:?--work-dir needs a value}"; shift 2 ;;
+    --work-dir) WORK="${2:?--work-dir needs a value}"; WORK_FLAG="$WORK"; shift 2 ;;
     --jobs-container) JOBS_CONTAINER=1; shift ;;
     *) echo "$USAGE" >&2; exit 2 ;;
   esac
@@ -180,6 +184,8 @@ install_timer() {
   local u="$HOME/.config/systemd/user" bin="$SHARE/pipelines-sync.sh"
   local here; here="$(cd "$(dirname "$0")" && pwd)"
   local src="$here/../../herdr_engineering/control_plane/deployment_definitions.py"
+  # the work directory the herdr-jobs container uses (jobs/crontab): one lock and one commit marker for every way of running this
+  local UNIT_WORK="${WORK_FLAG:-$SHARE/pipelines-work}"
   [ -r "$src" ] || { echo "validator source not found: $src" >&2; return 1; }
   mkdir -p "$u" "$SHARE" "$(dirname "$VALIDATOR")"
   install -m 0755 "$0" "$bin"                  # stable copies: deploy.sh runs from a temporary worktree (the container mounts these)
@@ -191,7 +197,7 @@ After=network-online.target
 [Service]
 Type=oneshot
 TimeoutStartSec=10min
-ExecStart="$bin" once --remote "$REMOTE" --clone "$CLONE" --dir "$DIR" --branch "$BRANCH" --validator "$VALIDATOR"
+ExecStart="$bin" once --remote "$REMOTE" --clone "$CLONE" --dir "$DIR" --branch "$BRANCH" --validator "$VALIDATOR" --work-dir "$UNIT_WORK"
 UNIT
   if [ "$JOBS_CONTAINER" = 1 ]; then   # the unit stays as a manual fallback; no timer drives it
     echo "pipelines sync: scheduled by the herdr-jobs container (every 5 minutes); no systemd timer installed"

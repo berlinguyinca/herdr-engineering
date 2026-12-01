@@ -233,8 +233,8 @@ install_for_jobs_container() {
   local d f; d="$(dirname "$(dirname "$CONFIG")")/collab-jobs"; f="$d/jobs.env"
   mkdir -p "$d" && chmod 700 "$d" || return 1
   ( umask 077
-    printf 'SYNC_DIR=%s\nDATA_DIR=%s\nCERT_DIR=%s\nCERT_SRC=%s\nSHARE_HOST=%s\nMEMBER_HOST=%s\n' \
-      "$DIR" "$DATA_DIR" "$CERT_DIR" "$CERT_SRC" "$SHARE_HOST" "$MEMBER_HOST" > "$f.tmp" ) \
+    printf 'SYNC_DIR=%s\nDATA_DIR=%s\nCERT_DIR=%s\nCERT_SRC=%s\nSHARE_HOST=%s\nMEMBER_HOST=%s\nCERT_NAME=%s\nACME_DIR=%s\n' \
+      "$DIR" "$DATA_DIR" "$CERT_DIR" "$CERT_SRC" "$SHARE_HOST" "$MEMBER_HOST" "$CERT_NAME" "$ACME" > "$f.tmp" ) \
     && mv -f "$f.tmp" "$f"
   echo "collab sync and certificate renewal: scheduled by the herdr-jobs container; no systemd timer installed"
   install_spawn_timer

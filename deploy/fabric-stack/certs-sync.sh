@@ -18,7 +18,7 @@ BASE="$HOME/.config/herdr-engineering"
 say() { printf '\033[1;34m%s\033[0m\n' "$*"; }
 
 renew() {
-  if [ -r "$ACME_AWS_CREDS" ]; then
+  if [ -s "$ACME_AWS_CREDS" ]; then   # non-empty: the herdr-jobs container mounts an empty placeholder when the operator has none
     AWS_SHARED_CREDENTIALS_FILE="$ACME_AWS_CREDS" AWS_CONFIG_FILE=/dev/null AWS_DEFAULT_REGION=us-east-1 \
       "$ENG" devfabric cert renew --domain "$DOMAIN"
   elif [ "${FABRIC_ACME_ALLOW_AMBIENT_AWS:-0}" = 1 ]; then
