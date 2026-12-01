@@ -589,7 +589,7 @@ API. Neither feature exists in `collab_only` mode (no graph there): the routes a
   trail records `comment.add/edit/retract` but not the text.
 
 ### Steering (explicit, typed, two-step)
-Closed set of actions: `pause`, `resume`, `stop_after_step`, `redirect` (free text, `instruction` <= 1000 chars, required; a `fork` may carry the same bounded, redacted `instruction` optionally: the changed requirement for the new attempt, delivered as untrusted text),
+Closed set of actions: `pause`, `resume`, `stop_after_step`, `redirect` (free text, `instruction` <= 1000 chars, required),
 `approve`, `reject`. There is no command, shell, argv or terminal field anywhere; unknown fields are 400.
 - **Targets.** Control actions: `attempt`, `agent`, `task` or `mission` nodes. `approve`/`reject`: `gate` nodes only, and only with
   `expected_digest` equal to a digest/commit the gate carries. **`plan` and `review` nodes are refused: plan decisions belong to
@@ -712,7 +712,7 @@ neighborhood, subgraph, `edge`). **Revoking a link and cancelling a question alw
 is not behind the collab switch. If the central fleet file is deleted or unparseable AFTER having been valid, `collab.contextual`
 and `collab.steering` (the hot-reloaded switches) fail CLOSED (feature off, error logged once); `control_plane.config_failure_mode: last_good`
 is the explicit opt-in to keep the last good value instead. `delegation_enabled` is read once at start, so it cannot change under a bad file;
-any future hot-reloaded switch (forks) must read through `FleetConfigStore.secure_section`.
+any future hot-reloaded switch must read through `FleetConfigStore.secure_section`.
 
 ### 1. Context references in chat
 `POST /api/v1/collab/rooms/{room}/messages` accepts one optional `context`, exactly one of
@@ -804,62 +804,6 @@ Remote agents use MCP `consult_inbox` / `consult_answer` (listed only while the 
 - Endpoint workspaces come from the node's scope label: a node whose events name no workspace (or several) cannot be a link endpoint.
 - The kill switch hides links in every collab graph read; the keyed operator/ingest graph API is not behind it. Only the combined server (graph + lineage sink) offers these routes; a `--collab-only` process answers 409/404.
 - Operators can write `cross_link` (trusted, like every other write). No Pi change is needed or made; Pi emitters cannot write the kind.
-
-## Forks and promotion (T13)
-
-Alternative implementations reuse the existing vocabulary; there is no second store.
-
-- A fork is an OWNED node `approach:<id>` (written by the Pi emitter) plus a `fork` edge from the origin
-  (`attempt`, `agent`, `task` or another `approach`) to it. Siblings are approaches that share an origin.
-- A decision is a `supersession` edge winner -> loser. Nothing is ever deleted; the loser is only marked
-  `superseded`, the winner `selected`.
-- Approach attrs (all self-reported by the fork's own emitter, shown as `source: approach_owner, verified: false`
-  and never used to gate anything): `approach_id, origin_id, mission_id, task_id, base_sha, head_sha, branch, repo,
-  worktree_id, files_changed, insertions, deletions, touched_paths, elapsed_s, cost_usd, tokens, pr, pushed_head`.
-- Fork and promote are steering actions (T12 flow: propose, a different member confirms, keyed delivery to the
-  node owner's key, ack). They are not in the default `actions`; both the `actions` list and
-  `control_plane.collab.steering.forks.enabled: true` must opt in. YAML under `steering.forks`:
-  `enabled`, `max_forks_per_origin` (5), `max_open_forks_per_room` (20), `require_validation` (true),
-  `min_reviews` (0), `evidence_writers` (principals trusted to write validation/review evidence), `max_compared` (10).
-- `fork` needs a `base_sha` that the graph shows for the origin. `promote` needs a live, non-superseded approach
-  with a full `head_sha` and `expected_head`; readiness is re-checked at propose, confirm and delivery.
-- Evidence that counts: `validated` / `reviewed` (verdict `lgtm`) edges bound to the exact head, not stale or removed,
-  written by an `evidence_writers` principal. A `blocked` edge from such a writer blocks promotion.
-- Promotion race: the earliest confirmation wins, an acked-applied promotion closes the group, and Pi holds a
-  cross-process claim per origin. Pi pushes exactly the confirmed sha (never forced), opens a DRAFT PR, links it
-  (T05) and acks `applied` only after all three. It never merges.
-- `GET /api/v1/collab/rooms/{id}/forks?node_id=` returns the comparison read model (403 `forks_disabled` when off).
-
-| Threat | Control | Tests (`tests/control_plane/test_forks.py` unless noted) |
-|---|---|---|
-| Fork flood, disk | per-origin and per-room caps on both sides, free-disk floor on Pi | `test_fork_flood_is_capped_per_origin_and_per_room`, `test_a_fork_is_refused_at_confirmation_when_the_limit_filled_meanwhile`; Pi `flood and disk limits` |
-| Fork of a node the actor cannot see | target resolved through room visibility | `test_who_may_fork_and_what_they_cannot_see`, `test_comparison_hides_what_the_reader_cannot_see_and_is_bounded` |
-| Stale, superseded or unvalidated promotion | `promotion_check` at propose, confirm, delivery; Pi re-checks the head | `test_promotion_is_refused_until_trusted_head_bound_validation_exists`, `test_promote_needs_the_exact_head_the_person_saw`, `test_only_approaches_can_be_promoted_and_a_losing_fork_cannot`, `test_stale_head_after_confirmation_never_reaches_the_pusher`, `test_revoked_evidence_between_confirmation_and_delivery_blocks_delivery`, `test_trusted_evidence_removed_after_proposal_blocks_confirmation` |
-| Comparison forged by the fork's agent | self-reported labels; only operator-listed writers count | `test_comparison_shows_every_sibling_with_provenance_and_never_trusts_the_forks_own_numbers`, `test_the_forks_own_agent_cannot_forge_evidence`, `test_no_trusted_writers_configured_means_nothing_can_ever_validate` |
-| Promotion race | `_promotion_conflict` (earliest confirmation wins) plus Pi registry claim | `test_promotion_race_only_one_sibling_can_be_confirmed_and_delivered`, `test_an_applied_promotion_closes_the_group_even_if_the_state_is_not_reported_yet`, `test_a_refused_or_stale_promotion_does_not_block_the_next_one`; Pi `only one promotion per origin`, `two processes sharing a state dir` (two registry instances in one process, not separate processes) |
-| Branch or path injection | Pi derives every name from the steering id; params are shas and a cleaned label | `test_nothing_in_a_fork_or_promote_delivery_is_a_command`, `test_hostile_text_in_a_fork_is_neutralised`; Pi `derives every name itself`, `fork parameters are typed and strict`, wire-fixture test |
-| Closing siblings destroys work | siblings only marked; branches and worktrees kept; no delete in `CliForkGit` | Pi `pushes exactly the confirmed commit, opens a DRAFT PR...`, `refuses rather than delete` |
-| Confused deputy across rooms | room checked on propose, delivery and on Pi | `test_http_routes`, `test_self_confirmation_and_replay_are_refused_like_any_steering`; Pi `never promotes from another room` |
-
-Unmet or partial against the spec, stated plainly: a fork prepares an isolated worktree and records it but does not
-start an agent in it; "invalidates stale reviews" is done by binding evidence to the exact head (a moved head makes
-evidence stale at read time and blocks promotion) and, since the fork decision, by the decision itself: a `reviewed` /
-`validated` edge is `stale` for a reader when its subject is, or transitively depends on (`dependency`, at most 6 hops
-and 200 nodes), a node that a live, visible `supersession` edge from an `approach:` node replaced AFTER the evidence was
-admitted (the walk is breadth-first and examines at most 5000 edge keys per subject; past that it under-marks rather than
-guess). Gates on unrelated subjects, evidence admitted after the decision, the winner's own evidence (a winner that is part
-of the subject's dependency closure is what the subject rests on) and plain retries (a supersession whose winner is not an
-approach) are untouched; a hidden decision or dependency edge changes nothing for a reader who cannot see it. Who may write
-the decision is the graph's usual rule (a writer of the winner, or an operator). Because progress and promotion count only
-non-stale evidence, a task validated before the decision drops out of those counts until it is validated again.
-It is derived at read time, so no gate node or edge is rewritten and undoing the decision (removing the edge) restores
-the evidence. Promotion is unreachable until the
-operator lists `evidence_writers` and something writes `validated` edges for the fork head.
-
-Limitations: the T06 review quorum is per pull request head and not per approach (comparison reports `quorum: unavailable`); independent
-evidence writers must be keys that can see room-scoped nodes, i.e. operator keys; an older Pi ignores the new actions
-and Herdr re-offers up to 5 times.
-
 
 ## Attention inbox, evidence-based progress and analytics (T15)
 
@@ -1063,12 +1007,6 @@ supersessions, head changes after review), `review_findings` (total, open, sever
 `usage.tokens` / `usage.cost_usd` (summed only from nodes whose emitter reported `tokens`/`tokens_in`/`tokens_out`/`cost_usd`,
 otherwise `status: "unknown"`, never estimated). Rates, durations and usage over fewer than `min_group_size` items are `suppressed`.
 Times are server receipt times. No per-person or per-agent breakdown. Nothing is written.
-
-### Email attachment artifacts (control-plane function, not yet routed)
-`intel_attachment_artifact.attach_to_artifact` triages the bytes (`intel_attachments.triage`), stores an accepted attachment as a new
-version of a (new or given) logical artifact, grants `read` to the named mail audience only, records original message metadata as
-artifact provenance (inside the ACL boundary), writes a private `thread:` node plus a `produced` edge to the artifact, and writes an
-`issue_link` only for a project-intelligence relationship that a person confirmed (`confirmed` and `human_verified`).
 
 ### Assistant `read_lineage` operation `task` (2026-10-30)
 

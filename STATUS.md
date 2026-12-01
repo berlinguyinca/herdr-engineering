@@ -43,7 +43,6 @@ collection warnings. Real command + live-fleet snapshots are captured under
 | 0020 Upstream audit & compatibility | COMPLETE | `HERDR_COMPATIBILITY.md`, `lock/upstreams.yaml`, `docs/evidence/0020/` |
 | 0030 Native Herdr contracts | COMPLETE | `herdr_adapter.py`, `herdr-eng capabilities`, adapter tests |
 | 0040 Fleet bootstrap & Ansible | COMPLETE (impl); live-converged + idempotent: `mac`, `beast`, `bender`; `fry` BLOCKED (not on the tailnet) | `ansible/playbooks/site.yml`, linux+macos roles, `ansible/README.md` |
-| 0050 Powerpack distribution & lifecycle | COMPLETE | `powerpack.py`, `herdr-eng powerpack`, doctor tests |
 | 0060 Web/mobile control surface | COMPLETE (impl); live tailnet `BLOCKED_EXTERNAL` | `web.py`, `herdr-eng web`, web tests |
 | 0070 Browser preview & Plannotator | COMPLETE (impl); live Chromium `BLOCKED_EXTERNAL` | `browser.py`, `herdr-eng browser`, `herdr-eng review` |
 | 0080 Shared artifact workspace | COMPLETE | `artifacts.py`, `herdr-eng artifacts`, artifact tests |
@@ -94,7 +93,6 @@ with a one-time warning naming it), then `$HERDR_ENGINEERING_CONFIG` (machine co
 - **Doctor** — `herdr-eng doctor --json` reports config, lock, herdr
   capabilities (`machines=True snapshot=True plugins=True worktrees=False`),
   public-listener scan, tailscale, artifact workspace.
-- **Powerpack** — `herdr-eng powerpack status|enable|disable|snapshot|preflight|rollback`.
 - **Web** — `herdr-eng web --port 8787` private-by-default mobile-first UI.
 - **Contracts** — five typed dataclasses (ActivityEvent, ArtifactRef,
   DevServiceLease, TestEvent, CIEvent) in `herdr_engineering/contracts.py`.

@@ -18,6 +18,5 @@ For GitHub, send the pull request's `merged_at` and `closed_at` as they are. The
 - `ended_source` is set by the server only. An envelope cannot supply it; the durable event log carries it so a restart keeps
   an observed time observed.
 
-The repository itself does not send these envelopes today: GitHub's webhook intake (`intel_webhook.py`) feeds the project
-intelligence store, not these records, and is not reachable until the webhook secret and URL are provided. Whatever agent or
+The repository itself does not send these envelopes today: no GitHub webhook intake feeds these records either. Whatever agent or
 hook posts `pull_request` envelopes has to include `merged_at` and `closed_at` for the times to be `reported`.
