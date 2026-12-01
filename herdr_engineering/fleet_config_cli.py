@@ -1535,11 +1535,6 @@ def validate_config(path: Path) -> dict:
     cfg = load_fleet_config(_expand(path))
     compose_env(cfg)
     check_credentials_consistent(cfg)
-    from .control_plane.graph_merge_gate import validate_section
-    try:
-        validate_section((cfg.section("control_plane") or {}).get("graph_merge_gate"))
-    except ValueError as exc:
-        raise FleetConfigError(str(exc)) from None
     check_artifact_library(cfg)
     artifact_host_slices(cfg)   # names the missing or weak key when the host is enabled but incomplete
     return {"revision": cfg.revision, "hosts": len(cfg.status()["hosts"])}

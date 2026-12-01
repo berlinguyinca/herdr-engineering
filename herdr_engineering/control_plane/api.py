@@ -1207,8 +1207,6 @@ class ControlPlaneServer:
             ci_snapshot=lambda: self.ci_monitor.snapshot(start=False),
             notifier=notifier,
             main_verifier=self.gate_main,
-            graph_gate=self._build_graph_gate(fleet_config),
-            evidence_hook=self._build_evidence_hook(fleet_config),
         )
         self.gate_reviewer_config = config.reviewer
         self.gate_coordinator = ReviewCoordinator(
@@ -1222,44 +1220,6 @@ class ControlPlaneServer:
         # starts the poller, so the server starts the shared monitor itself.
         self.ci_monitor.start()
         self.gate_service.start()
-
-    def _build_evidence_hook(self, fleet_config):
-        """``control_plane.graph_merge_gate.evidence_source`` (YAML, read on every PR; off unless ``enabled: true``). An
-        unreadable central config just means nothing is written; the gate then waits, it never passes."""
-        from ..fleet_config import FleetConfigError
-        from .graph_evidence_writer import GraphEvidenceWriter
-
-        def section():
-            if fleet_config is None:
-                return None
-            try:
-                return (fleet_config.current().section("control_plane") or {}).get("graph_merge_gate")
-            except FleetConfigError:
-                return None
-        self.graph_evidence_writer = GraphEvidenceWriter(ingest=self.ingest, section_fn=section,
-                                                      graph_fn=lambda: self.repo.graph)
-        return self.graph_evidence_writer.observe
-
-    def _build_graph_gate(self, fleet_config):
-        """``control_plane.graph_merge_gate`` (YAML, read on every PR so ``enabled: false`` is a hot kill switch). Once it
-        has been seen enabled, an unreadable central config raises, which the gate turns into ``wait`` (never "absent")."""
-        from ..fleet_config import FleetConfigError
-        from .graph_merge_gate import make_graph_gate
-        seen = {"enabled": False}
-
-        def section():
-            if fleet_config is None:
-                return None
-            try:
-                value = (fleet_config.current().section("control_plane") or {}).get("graph_merge_gate")
-            except FleetConfigError:
-                if seen["enabled"]:
-                    raise
-                return None
-            seen["enabled"] = seen["enabled"] or (isinstance(value, dict) and value.get("enabled") is True)
-            return value
-        return make_graph_gate(graph_fn=lambda: self.repo.graph, section_fn=section,
-                               quorum_fn=lambda: self.review_quorum)
 
     def _dispatch_native_message(self, record, message, artifact_ids):
         from ..errors import InvalidError
@@ -3242,14 +3202,6 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                     return self._json({"error": "agent not found"}, 404)
                 view = server.ci_monitor.snapshot(start=False) if server.ci_monitor is not None else {}
                 return self._json(session_commits(session, r.list_sessions(), view, pull_requests=r.list_pull_requests()))
-            if resource == "pull-requests" and len(parts) == 8 and parts[7] == "trail":
-                import re as _re
-                host = _q(self.path, "host") or None
-                if not (_re.fullmatch(r"[A-Za-z0-9_.-]{1,100}", parts[4]) and _re.fullmatch(r"[A-Za-z0-9_.-]{1,100}", parts[5])
-                        and _re.fullmatch(r"[1-9][0-9]{0,9}", parts[6]) and (host is None or _re.fullmatch(r"[A-Za-z0-9.-]{1,253}", host))):
-                    return self._json({"error": "invalid pull request"}, 400)
-                trail = self._pull_trail(server, r, parts[4], parts[5], int(parts[6]), host)
-                return self._json(trail) if trail is not None else self._json({"error": "pull request not found"}, 404)
             if resource == "sessions" and len(parts) == 6 and parts[5] == "summary":
                 if r.get_session(parts[4]) is None:
                     return self._json({"error": "agent not found"}, 404)
@@ -4456,9 +4408,6 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                 return self._json({"prefs": store.get_prefs(), "defaults": _defaults()})
             return self._json({"error": "not found"}, 404)
 
-        def _pull_trail(self, server, r, owner, name, number, host, gated=False):
-            return _pull_trail(server, r, owner, name, number, host, gated=gated)
-
         def _inspector_get(self, parts):
             store = server.repo.inspector
             sid = parts[4]
@@ -5220,47 +5169,6 @@ def _ci_observability_query(path, route):
     if 'provider_url' in filters:
         filters['provider_url'] = normalize_provider_url(filters['provider_url'])
     return filters
-
-
-def _read_source(read):
-    try:
-        return read()
-    except Exception:    # a source that cannot be read is reported as unavailable, never as empty
-        return None
-
-
-def _pull_trail(server, r, owner, name, number, host, gated=False):
-    """The cached PR trail for ``owner/name#number`` (or ``None`` when unknown); shared by the trail, agent evolution and learning endpoints.
-    ``gated`` bounds uncached builds: at most two run at once and a caller waits two seconds for a slot, then reports the trail unreadable."""
-    from .pr_trail import TTLCache
-    from .pr_trail import build as build_pr_trail
-    cache = server.__dict__.setdefault("_pr_trail_cache", TTLCache(ttl=5.0, size=64))
-    cache_key = (owner.lower(), name.lower(), number, (host or "").lower())
-    trail = cache.get(cache_key)
-    if trail is None:
-        gate = server.__dict__.setdefault("_trail_gate", threading.BoundedSemaphore(2)) if gated else None
-        if gate is not None and not gate.acquire(timeout=2.0):
-            return None
-        try:
-            trail = _build_pull_trail(server, r, owner, name, number, host, build_pr_trail)
-        finally:
-            if gate is not None:
-                gate.release()
-        if trail is not None:
-            cache.put(cache_key, trail)
-    return trail
-
-
-def _build_pull_trail(server, r, owner, name, number, host, build_pr_trail):
-    from .reviews import ReviewService
-    read = _read_source
-    view = server.ci_monitor.snapshot(start=False) if server.ci_monitor is not None else {}
-    handoff_rows = read(lambda: server.handoffs.list(limit=1000))
-    return build_pr_trail(
-        owner, name, number, pull_requests=r.list_pull_requests(), sessions=r.list_sessions(), view=view,
-        handoffs=handoff_rows, handoffs_truncated=handoff_rows is not None and len(handoff_rows) >= 1000, host=host,
-        reviews=read(r.list_reviews), plan_reviews=read(ReviewService(r).list_reviews), prices=bool(server.usage_prices),
-        spend=lambda sid: read(lambda: r.llm_spend("30d", server.usage_prices, session=sid)))
 
 
 def _q(path, key):

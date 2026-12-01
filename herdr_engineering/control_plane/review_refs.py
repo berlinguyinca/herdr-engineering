@@ -23,7 +23,7 @@ def pull_request_number(value):
 def repository(value):
     """``None`` stays ``None``; otherwise ``owner/name`` or ``host/owner/name`` or ``ValueError``.
 
-    A value with a forge host must be one ``canonical_repository`` understands (the same reading the PR trail uses), so what is stored
+    A value with a forge host must be one ``canonical_repository`` understands , so what is stored
     compares the same way later. A value without a host is exactly ``owner/name``: no ``:`` and no extra segments.
     """
     if value is None:
@@ -43,10 +43,25 @@ def repository(value):
     return value
 
 
+def _key(value):
+    """(host or None, path) for a repository identity; a value without a forge host keeps only its path."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    from .project_links import canonical_repository
+    canon = canonical_repository(value)
+    text = (canon or value).strip().lower().removesuffix(".git").strip("/")
+    first, _, rest = text.partition("/")
+    if canon and rest:
+        return first, rest
+    return None, text
+
+
 def same_repository(a, b):
-    """Whether two repository identities name the same repository, compared exactly as the PR trail compares them."""
-    from .pr_trail import same_repository as trail_same
-    return trail_same(a, b)
+    """Equal identities; when one side has no forge host the owner/name path alone decides."""
+    ka, kb = _key(a), _key(b)
+    if not ka or not kb or ka[1] != kb[1]:
+        return False
+    return not (ka[0] and kb[0] and ka[0] != kb[0])
 
 
 def keep_reference(stored_repository, stored_number, repository_in, number_in):

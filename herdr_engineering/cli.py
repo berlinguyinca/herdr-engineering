@@ -4648,7 +4648,6 @@ def _cmd_cp_web(args) -> int:
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")   # boot phase timings
     fleet_store, cp = _load_cp_fleet_config(getattr(args, "fleet_config", None))
-    _validate_graph_merge_gate(cp)
     from .control_plane import stall_watch
     try:
         gc_tuning = stall_watch.parse_gc_config(cp.get("gc"))     # a bad control_plane.gc stops startup before anything binds
@@ -5438,15 +5437,6 @@ def _review_quorum_config(cp):
     from .control_plane.review_quorum import parse_config
     try:
         return parse_config(cp.get("review_quorum"))
-    except ValueError as exc:
-        raise SystemExit(f"--fleet-config: {exc}") from None
-
-
-def _validate_graph_merge_gate(cp):
-    """Refuse to start on an enabled-but-invalid ``control_plane.graph_merge_gate`` (never enables anything)."""
-    from .control_plane.graph_merge_gate import validate_section
-    try:
-        validate_section((cp or {}).get("graph_merge_gate"))
     except ValueError as exc:
         raise SystemExit(f"--fleet-config: {exc}") from None
 

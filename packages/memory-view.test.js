@@ -44,7 +44,7 @@ test('paging buttons reflect offset and has_more', () => {
 test('links only for ids present in provenance; commit stays text; no edges invented', () => {
   const links = provenanceLinks(mem());
   assert.deepEqual(links.map((l) => [l.label, l.href]), [['Mission', '#/missions/mis-1'], ['Session', '#/herd/session/s-1'],
-    ['Pull request', '#/pr/o/r/12'], ['Commit', null], ['Handoff', '#/handoffs?open=h-9']]);
+    ['Pull request', '#/reviews?search=o%2Fr%2312'], ['Commit', null], ['Handoff', '#/handoffs?open=h-9']]);
   assert.deepEqual(provenanceLinks(mem({ provenance: {} })), []);
   assert.match(renderDrawer({ phase: 'ok', memory: mem({ provenance: {} }), retrieval_history: {} }), /No linked sessions/);
 });

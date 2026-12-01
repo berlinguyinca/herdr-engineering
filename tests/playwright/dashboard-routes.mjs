@@ -61,8 +61,6 @@ export const ROUTE_NOTES = {
   '/github': { title: 'Issues', proof: '[data-gh-issue]', fixture: { status: 'fixture', reason: '' }, surfaces: [{ slug: 'dashboard-github', hash: '/github' }] },
   '/github/projects': { title: 'Boards', proof: '.ghp-column', fixture: { status: 'fixture', reason: '' }, subviews: [{ id: 'board', label: 'Board layout', via: { hash: '/github/projects' } }, { id: 'list', label: 'Flat list layout', via: { hash: '/github/projects?layout=list' } }],
     surfaces: [{ slug: 'dashboard-github-projects', hash: '/github/projects' }] },
-  '/pr/:owner/:repo/:number': { title: 'How this pull request got here', proof: '#pr-trail li', fixture: { status: 'fixture', reason: '' }, params: { owner: { example: 'org', how: 'repository owner' }, repo: { example: 'repo', how: 'repository name' }, number: { example: '7', how: 'pull request number' } },
-    surfaces: [{ slug: 'dashboard-pr-trail', hash: '/pr/org/repo/7' }] },
   '/artifacts': { title: 'Artifacts', proof: '#artifact-registry tbody tr', fixture: { status: 'fixture', reason: '' }, surfaces: [{ slug: 'dashboard-artifacts', hash: '/artifacts' }] },
   '/artifacts/:id': { title: 'Artifact', proof: '#artifact-detail', fixture: { status: 'fixture', reason: '' }, params: { id: { example: 'art-1', how: 'an artifact_id from GET /api/v1/artifacts' } }, query: { version: 'a version id' }, surfaces: [{ slug: 'dashboard-artifact-detail', hash: '/artifacts/art-1' }] },
   '/publications': { title: 'Publications', proof: '#publication-registry tbody tr', fixture: { status: 'fixture', reason: '' }, surfaces: [{ slug: 'dashboard-publications', hash: '/publications' }] },

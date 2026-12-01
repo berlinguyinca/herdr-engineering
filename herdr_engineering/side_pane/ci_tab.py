@@ -4,8 +4,7 @@ The data comes from `WoodpeckerProvider.public_pipelines` / `public_workflows` (
 the rows of `gh pr list --json number,title,headRefName,state,mergedAt,url,statusCheckRollup`, which the caller has already
 fetched: every check of a rollup (GitHub Actions, review bots, GitGuardian, Woodpecker contexts) is one chip, the
 Woodpecker contexts being left out where the public API already gave the richer per-workflow chip. The
-control plane's `pr_trail.build` is not used: it joins server-side session and review records a local pane does not have,
-and the card only needs to know whether a PR is merged.
+card only needs to know whether a PR is merged.
 """
 from __future__ import annotations
 
