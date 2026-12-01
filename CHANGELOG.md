@@ -8,8 +8,8 @@ YYYY-MM-DD. The format follows Keep a Changelog.
 ### Fix: checkpoint prewarm no longer holds the whole journal in memory
 
 - A complete replay (no compatible checkpoint) read all of `fabric_events` into one list; on 2026-11-30 the bender prewarm reached 139 GiB in 2.5 h. It now streams the journal (`control_plane/projection_replay.py`), keeps only non-inspector rows plus 28 B per inspector row, and logs progress lines (rows, elapsed, RSS).
-- Behaviour change: the stored inspector snapshot (`inspector_snapshots`) is no longer consulted on the complete-replay fallback; every inspector row is re-hydrated in bounded batches instead. Memory is bounded, boot CPU is higher where the snapshot used to apply. Restoring snapshot use on the streamed path is a follow-up.
-- `deploy.sh` runs the prewarm with `--init`, a memory limit (`--checkpoint-memory`, default 24g) and a wall-clock limit (`--checkpoint-timeout`, default 3600s) that it enforces itself; either fails into `prewarm_failed`, changing no host file or service.
+- The stored inspector snapshot is still used on the streamed path (loaded, then only rows above its watermark hydrated; fresh store from live rows plus the archive when it is unusable), because it is the only copy of rows `inspector_archive` moved out of `fabric_events`. Global preferences and per-session order match the old algorithm; residual ties are in `docs/operations/projection-checkpoints.md`. The first revision skipped the snapshot and lost archived rows; that was a bug, not a CPU trade-off.
+- `deploy.sh` runs the prewarm with `--init`, a memory limit (`--checkpoint-memory`, default 24g) and a wall-clock limit (`--checkpoint-timeout`, default 3600s) that it enforces itself; either fails into `prewarm_failed`, changing no host file or service. The container is killed and removed by name on every failure and on interrupt, and an OOM exit names `--checkpoint-memory`.
 
 ### Feature: herdr-jobs container replaces the headnode's systemd timers
 

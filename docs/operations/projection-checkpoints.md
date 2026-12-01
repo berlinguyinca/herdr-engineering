@@ -60,8 +60,19 @@ with the list-based algorithm):
 - inspector rows are never held: a key-only pass stores 28 bytes per row, then rows are fetched in batches
   of 5000 in replay order and hydrated into a bounded store.
 
-The stored inspector snapshot is not consulted on this path (the streamed replay re-hydrates every inspector
-row); that trades CPU for bounded memory and is a known follow-up.
+The stored inspector snapshot is used exactly as on the list-based path, because it is the only copy of the
+inspector rows that `inspector_archive` / `fabric_compaction` moved out of `fabric_events`. When
+`inspector_snapshots` is on and the snapshot covers the live rows up to its watermark plus the archived count,
+the replay loads it and hydrates only the rows above the watermark. If the snapshot is absent, stale or
+unreadable it falls back to a fresh store fed from the live journal plus `fabric_events_archive`, so no archived
+row is dropped (an earlier revision of this change skipped the snapshot and did lose them; the equality test
+`test_archived_inspector_rows_are_not_lost_when_the_snapshot_covers_them` covers it).
+
+Ordering matches the old path: global preference rows are sorted by (ingest time, sequence, event id, actor id),
+and inspector rows are fed in per-session streams in order of first appearance. Two residual differences, both
+only for rows that tie completely on the old sort keys: the streamed lookup identifies a row by (sequence,
+event id) as the snapshot writer always did, so two actors sharing both are not told apart; and within one
+session, rows with the same fabric sequence but different ingest times order by event id, not by ingest time.
 
 Resident memory is the retained non-inspector rows (about 2% of the journal), 28 B per inspector row
 (about 0.6 GB at 21.6M rows) and one batch. It is bounded by those, not independent of table size. The
@@ -75,7 +86,12 @@ The prewarm container runs with `--init`, `--memory` (and equal `--memory-swap`)
 The limit is enforced by polling the backgrounded `docker run` (bash defers signals while waiting on a
 foreground child, so `timeout` could not stop it), then `docker kill`. Exceeding either limit takes the
 normal `prewarm_failed` path: the worker is resumed and no host file or service changes. An interrupt
-(INT/TERM/HUP) of deploy.sh also kills the named prewarm container.
+(INT/TERM/HUP) of deploy.sh also kills the named prewarm container and waits for its client. The container is
+started without `--rm` so deploy.sh can read `docker inspect` `State.OOMKilled` before it removes it; a prewarm
+that exits 137 or is reported OOMKilled prints a message naming `--checkpoint-memory`. A non-zero exit always
+`docker kill`s the container by name before the name is cleared. `tests/test_deploy_coordination.py` runs
+these paths against real docker (`test_real_docker_*`); they skip where docker or `python:3.13-slim` is missing,
+which includes the Woodpecker exec agents (no docker there), so CI only runs the stubbed variants.
 
 When a stored candidate is rejected, the server log line
 `projection checkpoint candidate rejected: CheckpointInvalid: <reason>` carries
