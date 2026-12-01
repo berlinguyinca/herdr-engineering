@@ -4916,10 +4916,18 @@ def _cmd_cp_web(args) -> int:
     if collab is not None and collab.fabric_trust.get("listen_host"):      # slice 6a: startup-only, a restart applies a change
         fabric_listen = (collab.fabric_trust["listen_host"], collab.fabric_trust["listen_port"])
     for key, what in (("rakazo_bridge", "the Shepherd phone bridge"), ("personal_assistant", "the personal assistant"),
-                      ("project_intelligence", "project intelligence"), ("skill_registry", "the skill registry"),
+                      ("skill_registry", "the skill registry"),
                       ("learning", "learning trails"), ("evolution", "agent evolution")):
         if cp.get(key) is not None:
             print(f"herdr-eng: control_plane.{key} is ignored; {what} was removed", file=sys.stderr)
+    intel = cp.get("project_intelligence")
+    if intel is not None:
+        if isinstance(intel, dict) and "repair" in intel:
+            print("herdr-eng: control_plane.project_intelligence.repair is deprecated; move it to review_gate.repair",
+                  file=sys.stderr)
+        if not isinstance(intel, dict) or set(intel) - {"repair"}:
+            print("herdr-eng: control_plane.project_intelligence is ignored except repair; project intelligence was removed",
+                  file=sys.stderr)
     arch = cp.get("architecture")
     if isinstance(arch, dict) and set(arch) - {"agent_hosts", "require_host_binding"}:
         print("herdr-eng: control_plane.architecture is ignored except agent_hosts and require_host_binding; "

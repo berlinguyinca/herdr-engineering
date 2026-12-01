@@ -345,6 +345,32 @@ same head is then reviewed again. A non-escalated PR answers 409, an unknown PR
 queue review; push a commit" means the current head cannot be queued again;
 push a new commit.
 
+### Repair PRs (`herdr-ci-fix/`)
+
+PRs from `herdr-ci-fix/` branches pass one more check after the usual gates, configured as `control_plane.review_gate.repair`
+(read on every PR, so changes apply within seconds). Absent or `enabled: false` leaves merges exactly as before.
+
+```yaml
+control_plane:
+  review_gate:
+    repair:
+      enabled: true
+      kill_switch: false            # true rejects every repair merge
+      auto_merge_enabled: false     # start here and watch the "repair policy:" statuses
+      allowed_repositories: [owner/repo]
+      allowed_branches: [main]
+      auto_merge_risks: [low]
+      max_patch_lines: 200
+      require_human_approval: true
+      model_families: {claude: anthropic, gpt: openai}   # model-name prefix -> family; unlisted = unknown = wait
+```
+
+Auto-merge needs, per PR: a person's approval of the exact head, every commit signature verified by GitHub, a known author
+session, and reviewer and author models from different listed families. Anything missing makes the gate wait for a human.
+Bad config fails closed (`wait`); if repair was enabled and the central config becomes unreadable the gate rejects.
+`control_plane.project_intelligence.repair` is a deprecated alias: it is still honoured and logs a startup warning; if both
+keys are set and differ the gate waits until one is removed.
+
 ### Dashboard
 
 The dashboard has a **Review gate** page (`#/review-gate`, after Reviews in the
