@@ -191,12 +191,14 @@ def discover_target() -> dict:
     return discover()
 
 
-def _destination(target: str | None) -> str:
+def _destination(target: str | None) -> tuple[str, str | None]:
+    """The SSH target and the host-key alias to verify it under (None: ssh's own name)."""
+    from .open_client_discovery import host_key_alias
     if target:
-        return target
+        return target, (None if target == '@local' else host_key_alias(target))
     result = discover_target()
     if result.get('target'):
-        return result['target']
+        return result['target'], result.get('host_key_alias')
     raise ValueError('operator target could not be discovered automatically; '
                      + result.get('error', result.get('reason', 'no active viewing client')))
 
@@ -222,16 +224,21 @@ def open_file(path: Path, *, target: str | None = None) -> dict:
         raise ValueError('unsupported preview file type')
     root = path.parent.resolve()
     content = _read(root, path.name)
-    target = _destination(target)
-    return {'target': target, **remote_request(target, _file_payload(root, path.name, content))}
+    target, alias = _destination(target)
+    return {'target': target, **_send(target, _file_payload(root, path.name, content), alias)}
 
 
-def remote_request(target: str, payload: dict) -> dict:
+def _send(target: str, payload: dict, alias: str | None) -> dict:
+    return remote_request(target, payload, host_key_alias=alias) if alias else remote_request(target, payload)
+
+
+def remote_request(target: str, payload: dict, host_key_alias: str | None = None) -> dict:
     if target != '@local' and (not target or not re.fullmatch(r'(?:[A-Za-z0-9_][A-Za-z0-9_.-]*@)?[A-Za-z0-9_][A-Za-z0-9_.-]*', target)):
         raise ValueError('target must be an explicit SSH host or user@host')
+    from .open_client_discovery import ssh_options
     from .open_client_remote import REMOTE_SCRIPT
     command = ([sys.executable, '-c', REMOTE_SCRIPT] if target == '@local' else
-               ['ssh', '-oBatchMode=yes', '-oConnectTimeout=10', target,
+               ['ssh', '-oBatchMode=yes', '-oConnectTimeout=10', *ssh_options(host_key_alias), target,
                 'python3 -c ' + shlex.quote(REMOTE_SCRIPT)])
     result = subprocess.run(
         command,
@@ -247,7 +254,7 @@ def remote_request(target: str, payload: dict) -> dict:
 def show(state: Path, selected: list[str], *, target: str | None = None) -> dict:
     state = Path(state)
     data = _load(state)
-    target = _destination(target)
+    target, alias = _destination(target)
     keys = list(data['pending']) if selected == ['all'] else list(dict.fromkeys(selected))
     if not keys or any(key not in data['pending'] for key in keys):
         raise ValueError('selection must contain pending file or link IDs or all')
@@ -268,7 +275,7 @@ def show(state: Path, selected: list[str], *, target: str | None = None) -> dict
     _save(state, data)
     results = []
     for key, payload in prepared:
-        receipt = remote_request(target, payload)
+        receipt = _send(target, payload, alias)
         results.append({'id': key, 'target': target, **receipt})
         if receipt.get('dispatch') == 'requested':
             data['pending'].pop(key, None)
@@ -301,7 +308,8 @@ def _check_url(url: str) -> None:
 
 def open_url(url: str, *, target: str | None = None) -> dict:
     _check_url(url)
-    return remote_request(_destination(target), {'url': url})
+    target, alias = _destination(target)
+    return _send(target, {'url': url}, alias)
 
 
 def register_parser(sub) -> None:
