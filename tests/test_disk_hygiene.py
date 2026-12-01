@@ -334,3 +334,101 @@ def test_installer_dry_run_renders_both_jobs_on_this_platform(tmp_path: Path) ->
         import plistlib
         plist = out.split("== ", 2)[1].split("\n", 1)[1]
         assert plistlib.loads(plist.encode())["StartInterval"] == 6 * 3600
+
+
+# --- PR merge-check checkouts: detached HEAD + local merge of main, PR squash-merged on GitHub ---------------------
+# Real git end to end (bare origin, a PR head ref, a squash commit on main, a detached worktree with a local merge
+# commit). Only the GitHub PR *state* is supplied through the reaper's ``pr_lookup`` seam, because a temp repo has no
+# GitHub; the decision itself is git reachability.
+
+def _pr_checkout(env: Env, name: str = "wt-pr1-m") -> tuple[Path, str]:
+    """PR #1 (two commits) squash-merged onto origin/main; its branch never pushed, only refs/pull/1/head."""
+    other = env.base / f"pr-author-{time.time_ns()}"
+    subprocess.run(["git", "clone", "-q", str(env.origin), str(other)], check=True, capture_output=True)
+    git(other, "checkout", "-q", "-b", "feature")
+    for n in ("one.txt", "two.txt"):
+        env.commit(other, n)
+    pr_oid = git(other, "rev-parse", "HEAD").strip()
+    git(other, "push", "-q", "origin", "HEAD:refs/pull/1/head")
+    git(other, "checkout", "-q", "-b", "squash", "origin/main")
+    for n in ("one.txt", "two.txt"):
+        (other / n).write_text("x\n")
+    git(other, "add", ".")
+    git(other, "commit", "-qm", "feature (#1)")
+    git(other, "push", "-q", "origin", "HEAD:main")
+    git(env.repo, "fetch", "-q", "origin")
+    git(env.repo, "fetch", "-q", "origin", "refs/pull/1/head")
+    wt = env.roots[0] / name
+    git(env.repo, "worktree", "add", "-q", "--detach", str(wt), pr_oid)
+    git(wt, "merge", "-q", "--no-edit", "origin/main")
+    assert not git(wt, "rev-list", "HEAD", "--not", "--remotes").strip() == ""  # the starting point: "unpushed"
+    return wt, pr_oid
+
+
+def _lookup(env: Env, pr_oid: str, state: str):  # noqa: ANN202
+    owner = str(Path(git(env.repo, "remote", "get-url", "origin").strip()).parent.name).lower()
+
+    def lookup(wt: Path, key: str | int) -> list[dict] | None:
+        if key in (1, pr_oid):
+            return [{"number": 1, "state": state, "headRefOid": pr_oid, "headRepositoryOwner": {"login": owner}}]
+        return []
+    return lookup
+
+
+def _reap_gh(env: Env, lookup, ahead_days: float = 0) -> dict:  # noqa: ANN001
+    out = reap_worktrees(policy(pr_source="gh"), extra_repos=[env.repo], extra_roots=[str(env.roots[0])],
+                         now=time.time() + ahead_days * DAY, pr_lookup=lookup)
+    return {Path(w["path"]).name: w for r in out["repos"] for w in r["worktrees"]}
+
+
+@pytest.mark.parametrize("state", ["MERGED", "CLOSED"])
+def test_merge_check_checkout_of_a_finished_pr_is_reaped(env: Env, state: str) -> None:
+    wt, pr_oid = _pr_checkout(env)
+    rows = _reap_gh(env, _lookup(env, pr_oid, state))
+    assert rows["wt-pr1-m"]["action"] == "removed"
+    assert not wt.exists()
+
+
+def test_merge_check_checkout_with_unique_commit_is_kept(env: Env) -> None:
+    wt, pr_oid = _pr_checkout(env)
+    env.commit(wt, "mine.txt")
+    rows = _reap_gh(env, _lookup(env, pr_oid, "MERGED"), ahead_days=30)  # past the orphan TTL
+    assert rows["wt-pr1-m"]["action"] == "kept" and rows["wt-pr1-m"]["reason"] == "unpushed_commits"
+    assert wt.is_dir()
+
+
+def test_merge_check_checkout_of_an_open_pr_is_kept(env: Env) -> None:
+    wt, pr_oid = _pr_checkout(env)
+    rows = _reap_gh(env, _lookup(env, pr_oid, "OPEN"))
+    assert rows["wt-pr1-m"]["action"] == "kept" and wt.is_dir()
+
+
+def test_merge_check_checkout_dirty_is_kept(env: Env) -> None:
+    wt, pr_oid = _pr_checkout(env)
+    (wt / "wip.txt").write_text("unsaved")
+    rows = _reap_gh(env, _lookup(env, pr_oid, "MERGED"))
+    assert rows["wt-pr1-m"]["action"] == "kept" and rows["wt-pr1-m"]["reason"] == "dirty"
+
+
+def test_merge_check_checkout_with_unknown_pr_state_is_kept(env: Env) -> None:
+    wt, _ = _pr_checkout(env)
+    rows = _reap_gh(env, lambda _wt, _key: None)
+    assert rows["wt-pr1-m"]["action"] == "kept" and wt.is_dir()
+
+
+def test_pr_name_alone_never_decides(env: Env) -> None:
+    """A PR number in the directory name nominates PR 1, but its head must really contain the commits."""
+    wt, pr_oid = _pr_checkout(env, "wt-pr1-x")
+    git(wt, "reset", "-q", "--hard", "origin/main")  # unrelated local history
+    env.commit(wt, "unrelated.txt")
+    rows = _reap_gh(env, _lookup(env, pr_oid, "MERGED"))
+    assert rows["wt-pr1-x"]["action"] == "kept" and wt.is_dir()
+
+
+def test_checkout_at_main_tip_of_a_merged_pr_keeps_the_orphan_ttl(env: Env) -> None:
+    """A fresh worktree on the squash commit of merged PR #1 contains no PR head: it is no merge-check checkout."""
+    wt, pr_oid = _pr_checkout(env)
+    git(wt, "checkout", "-q", "--detach", "origin/main")
+    rows = _reap_gh(env, _lookup(env, pr_oid, "MERGED"))
+    assert rows["wt-pr1-m"]["action"] == "kept" and rows["wt-pr1-m"]["reason"] == "orphan_within_ttl"
+    assert wt.is_dir()

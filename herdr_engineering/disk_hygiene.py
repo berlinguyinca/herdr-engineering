@@ -4,6 +4,9 @@ The reaper never decides by path. For each repository it lists ``git worktree li
 worktree (its in-tree ``target`` goes with it) only when git and PR state agree it is finished:
 
 * PR merged or closed, tree clean, nothing unpushed; or
+* a merge-check checkout (detached or ``orch/pr<N>``) whose every non-merge commit that is on no
+  remote is reachable from a MERGED/CLOSED PR's ``refs/pull/<N>/head`` (git decides, names only
+  nominate; gh unknown keeps it); or
 * no PR at all, idle for ``worktree_ttl_days`` (default 7), tree clean, fully pushed.
 
 An open PR, an unknown PR state (gh missing, offline), recent activity, a running process, a
@@ -38,8 +41,10 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import Path
@@ -274,8 +279,75 @@ def unpushed_ok(state: PrState) -> bool:
     return state is PrState.MERGED
 
 
+PrLookup = Callable[[Path, "str | int"], "list[dict[str, Any]] | None"]
+_PR_FIELDS = "number,state,headRefOid,headRepositoryOwner"
+_FIRST_PARENT_DEPTH = 20
+_PR_NAME = re.compile(r"(?:^|/)(?:wt-)?pr[-_/]?(\d+)(?![0-9])")
+
+
+def gh_pr_lookup(wt: Path, key: str | int) -> list[dict[str, Any]] | None:
+    """PRs from a real ``gh`` call: by number (``int``) or by a commit that is a PR head (``str``).
+    None means unknown (gh missing, offline, failing): callers keep the worktree."""
+    if shutil.which("gh") is None:
+        return None
+    args = (["pr", "view", str(key)] if isinstance(key, int)
+            else ["pr", "list", "--state", "all", "--search", f"{key} is:pr", "--limit", "10"])
+    try:
+        proc = subprocess.run(["gh", *args, "--json", _PR_FIELDS], cwd=wt, capture_output=True,
+                              text=True, timeout=45, check=False,
+                              env={**os.environ, "GH_PROMPT_DISABLED": "1"})
+        if proc.returncode != 0:
+            return None
+        data = json.loads(proc.stdout)
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return None
+    return [data] if isinstance(data, dict) else data if isinstance(data, list) else None
+
+
+def _candidate_keys(wt: Path, branch: str, head: str) -> list[str | int]:
+    """Where a PR head could be: a PR number in the branch or directory name, then HEAD and its
+    first-parent chain (a merge-check checkout is the PR head plus a local merge of main). Names
+    only nominate; ``checkout_covered_by_pr`` decides by git reachability."""
+    keys: list[str | int] = []
+    for name in (branch, wt.name):
+        if match := _PR_NAME.search(name):
+            keys.append(int(match.group(1)))
+    chain = _git(wt, "rev-list", "--first-parent", f"--max-count={_FIRST_PARENT_DEPTH}", head)
+    keys += chain.stdout.split() if chain.returncode == 0 else [head]
+    return list(dict.fromkeys(keys))
+
+
+def checkout_covered_by_pr(wt: Path, branch: str, head: str, lookup: PrLookup) -> bool:
+    """True when every non-merge commit of HEAD that is on no remote branch is reachable from the
+    head of a MERGED or CLOSED PR of this repository (``refs/pull/<N>/head``, fetched on demand,
+    equal to the oid GitHub reports and an ancestor of HEAD), and HEAD has local-only commits at
+    all (otherwise it is an ordinary checkout and the orphan TTL applies). Only merge commits (the local ``merge origin/main``) may be
+    unique. Unknown PR state, a failed fetch or an unreadable graph all answer False."""
+    owner = _origin_owner(wt)
+    oids: list[str] = []
+    for key in _candidate_keys(wt, branch, head):
+        for pr in lookup(wt, key) or []:
+            number = pr.get("number")
+            if (str(pr.get("state", "")).upper() not in ("MERGED", "CLOSED") or not owner
+                    or str((pr.get("headRepositoryOwner") or {}).get("login", "")).lower() != owner
+                    or not isinstance(number, int) or pr.get("headRefOid") in oids):
+                continue
+            fetched = _git(wt, "fetch", "-q", "--no-tags", "origin", f"refs/pull/{number}/head", timeout=120)
+            tip = _git(wt, "rev-parse", "FETCH_HEAD").stdout.strip()
+            if (fetched.returncode == 0 and tip and tip == pr.get("headRefOid")
+                    and _git(wt, "merge-base", "--is-ancestor", tip, head).returncode == 0):
+                oids.append(tip)  # HEAD really contains this PR's head
+    if not oids:
+        return False
+    if _git(wt, "rev-list", "-n1", head, "--not", "--remotes").stdout.strip() == "":
+        return False  # nothing local-only: an ordinary pushed checkout keeps the TTL rule
+    unique = _git(wt, "rev-list", "--no-merges", head, "--not", "--remotes", *oids)
+    return unique.returncode == 0 and not unique.stdout.split()
+
+
 def reap_repo(repo: Path, policy: Policy, roots: list[Path], *, dry_run: bool, now: float,
-              temp_worktree_parents: list[Path] | None = None) -> dict[str, Any]:
+              temp_worktree_parents: list[Path] | None = None,
+              pr_lookup: PrLookup = gh_pr_lookup) -> dict[str, Any]:
     result: dict[str, Any] = {"repo": str(repo), "worktrees": []}
     entries = list_worktrees(repo)
     for item in entries[1:]:  # the first entry is the main checkout
@@ -296,6 +368,9 @@ def reap_repo(repo: Path, policy: Policy, roots: list[Path], *, dry_run: bool, n
                 continue
             facts = worktree_quick_facts(path, policy.rebuildable)  # every local refusal, before any network call
             state = pr_state(repo, path, item["branch"], facts["head"], policy.pr_source)
+            if (state is PrState.NONE and policy.pr_source == PrSource.GH and facts["head"]
+                    and checkout_covered_by_pr(path, item["branch"], facts["head"], pr_lookup)):
+                state = PrState.MERGED  # merge-check checkout of a finished PR: nothing unique here
             row["pr"] = state.value
             if state in (PrState.OPEN, PrState.UNKNOWN):
                 row.update(action="kept", reason=f"pr_{state}")
@@ -322,7 +397,8 @@ def reap_repo(repo: Path, policy: Policy, roots: list[Path], *, dry_run: bool, n
 def reap_worktrees(policy: Policy, *, dry_run: bool = False, extra_repos: list[Path] | None = None,
                    extra_roots: list[str] | None = None, now: float | None = None,
                    temp_worktree_parents: list[Path] | None = None,
-                   scratch_root: Path | None = None) -> dict[str, Any]:
+                   scratch_root: Path | None = None,
+                   pr_lookup: PrLookup = gh_pr_lookup) -> dict[str, Any]:
     roots = configured_roots([*policy.roots, *(extra_roots or [])], scratch=scratch_root)
     parents = default_temp_worktree_parents() if temp_worktree_parents is None else temp_worktree_parents
     repos = [*policy.repos, *(extra_repos or [])] or find_repos(roots, parents)
@@ -331,7 +407,7 @@ def reap_worktrees(policy: Policy, *, dry_run: bool = False, extra_repos: list[P
     for repo in repos:
         try:
             report["repos"].append(reap_repo(Path(repo), policy, roots, dry_run=dry_run, now=now,
-                                             temp_worktree_parents=parents))
+                                             temp_worktree_parents=parents, pr_lookup=pr_lookup))
         except (Refusal, OSError, subprocess.SubprocessError) as exc:
             report["repos"].append({"repo": str(repo), "worktrees": [], "error": str(exc)})
     rows = [w for r in report["repos"] for w in r["worktrees"]]
