@@ -6590,6 +6590,7 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
                         return 200, self.attach_team(pr, rid, parts[3], body)
                     if n == 5 and parts[2] == "teams" and parts[4] == "detach":
                         return 200, self.detach_team(pr, rid, parts[3])
+                    if n == 5 and parts[2] == "direct-tasks" and parts[4] == "cancel":
                         return 200, self.cancel_direct_task(pr, rid, parts[3])
                     if parts[2:] == ["direct-guests"]:
                         return 200, self.set_direct_guest(pr, rid, body)
