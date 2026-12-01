@@ -423,3 +423,12 @@ def test_pr_name_alone_never_decides(env: Env) -> None:
     env.commit(wt, "unrelated.txt")
     rows = _reap_gh(env, _lookup(env, pr_oid, "MERGED"))
     assert rows["wt-pr1-x"]["action"] == "kept" and wt.is_dir()
+
+
+def test_checkout_at_main_tip_of_a_merged_pr_keeps_the_orphan_ttl(env: Env) -> None:
+    """A fresh worktree on the squash commit of merged PR #1 contains no PR head: it is no merge-check checkout."""
+    wt, pr_oid = _pr_checkout(env)
+    git(wt, "checkout", "-q", "--detach", "origin/main")
+    rows = _reap_gh(env, _lookup(env, pr_oid, "MERGED"))
+    assert rows["wt-pr1-m"]["action"] == "kept" and rows["wt-pr1-m"]["reason"] == "orphan_within_ttl"
+    assert wt.is_dir()

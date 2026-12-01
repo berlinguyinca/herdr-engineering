@@ -319,8 +319,9 @@ def _candidate_keys(wt: Path, branch: str, head: str) -> list[str | int]:
 
 def checkout_covered_by_pr(wt: Path, branch: str, head: str, lookup: PrLookup) -> bool:
     """True when every non-merge commit of HEAD that is on no remote branch is reachable from the
-    head of a MERGED or CLOSED PR of this repository (``refs/pull/<N>/head``, fetched on demand and
-    equal to the oid GitHub reports). Only merge commits (the local ``merge origin/main``) may be
+    head of a MERGED or CLOSED PR of this repository (``refs/pull/<N>/head``, fetched on demand,
+    equal to the oid GitHub reports and an ancestor of HEAD), and HEAD has local-only commits at
+    all (otherwise it is an ordinary checkout and the orphan TTL applies). Only merge commits (the local ``merge origin/main``) may be
     unique. Unknown PR state, a failed fetch or an unreadable graph all answer False."""
     owner = _origin_owner(wt)
     oids: list[str] = []
@@ -333,10 +334,13 @@ def checkout_covered_by_pr(wt: Path, branch: str, head: str, lookup: PrLookup) -
                 continue
             fetched = _git(wt, "fetch", "-q", "--no-tags", "origin", f"refs/pull/{number}/head", timeout=120)
             tip = _git(wt, "rev-parse", "FETCH_HEAD").stdout.strip()
-            if fetched.returncode == 0 and tip and tip == pr.get("headRefOid"):
-                oids.append(tip)
+            if (fetched.returncode == 0 and tip and tip == pr.get("headRefOid")
+                    and _git(wt, "merge-base", "--is-ancestor", tip, head).returncode == 0):
+                oids.append(tip)  # HEAD really contains this PR's head
     if not oids:
         return False
+    if _git(wt, "rev-list", "-n1", head, "--not", "--remotes").stdout.strip() == "":
+        return False  # nothing local-only: an ordinary pushed checkout keeps the TTL rule
     unique = _git(wt, "rev-list", "--no-merges", head, "--not", "--remotes", *oids)
     return unique.returncode == 0 and not unique.stdout.split()
 
