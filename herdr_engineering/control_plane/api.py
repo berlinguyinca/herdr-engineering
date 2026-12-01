@@ -1193,6 +1193,7 @@ class ControlPlaneServer:
             ci_snapshot=lambda: self.ci_monitor.snapshot(start=False),
             notifier=notifier,
             main_verifier=self.gate_main,
+            repair_gate=self._build_repair_gate(app, fleet_config, repo, registry),
         )
         self.gate_reviewer_config = config.reviewer
         self.gate_coordinator = ReviewCoordinator(
@@ -1206,6 +1207,50 @@ class ControlPlaneServer:
         # starts the poller, so the server starts the shared monitor itself.
         self.ci_monitor.start()
         self.gate_service.start()
+
+    def _build_repair_gate(self, app, fleet_config, repo=None, registry=None):
+        """Inert unless ``review_gate.repair.enabled``; read on every PR so the kill switch is hot.
+
+        Once repair has been seen enabled, an unreadable central config means "kill switch on" (reject), never
+        "policy absent" (which would let merges proceed unchecked). A conflicting legacy and current section raises,
+        which the gate turns into ``wait``.
+        """
+        from ..fleet_config import FleetConfigError
+        from . import repair_policy as rp
+        from .repair_gate import make_repair_gate, policy_from_section, repair_section
+        seen = {"enabled": False}
+
+        def raw():
+            return repair_section(fleet_config.current().section("control_plane"))
+
+        def policy():
+            if fleet_config is None:
+                return None
+            try:
+                result = policy_from_section(raw())
+            except FleetConfigError:
+                return rp.RepairPolicy(kill_switch=True) if seen["enabled"] else None
+            seen["enabled"] = seen["enabled"] or result is not None
+            return result
+
+        def families():
+            try:
+                value = raw()
+            except (FleetConfigError, ValueError):
+                return {}
+            fam = value.get("model_families") if isinstance(value, dict) else None
+            return fam if isinstance(fam, dict) else {}
+
+        extra = {}
+        if repo is not None and registry is not None:
+            from .repair_gate import make_facts_fn
+            extra["facts_fn"] = make_facts_fn(app=app, repo=repo, registry=registry, families_fn=families)
+        if repo is not None:
+            from .repair_gate import make_counters
+            attempt, open_prs = make_counters(app=app, repo=repo)
+            extra.update(attempt_fn=attempt, open_repair_prs_fn=open_prs)
+        return make_repair_gate(app=app, policy_fn=policy, **extra)
+
 
     def _dispatch_native_message(self, record, message, artifact_ids):
         from ..errors import InvalidError
