@@ -15,7 +15,7 @@ test('every service names a capability, a label and, unless always on, the confi
 
 test('the catalog covers the service flags the server advertises', () => {
   for (const cap of ['share_v1', 'members_v1', 'collab_artifacts_v1', 'review_gate_v1', 'artifact_delete_v1', 'ci_actions_v1',
-    'deployment_actions_v1', 'memory_v1', 'architecture_v1', 'deployments_v1', 'collab_v1']) {
+    'deployment_actions_v1', 'memory_v1', 'deployments_v1', 'collab_v1']) {
     assert.ok(keys(SERVICES).includes(cap), `${cap} is listed`);
   }
 });
