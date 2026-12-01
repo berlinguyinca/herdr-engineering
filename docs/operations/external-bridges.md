@@ -2,8 +2,7 @@
 
 A bridge is a small outbound-only process that joins ONE collaboration room as an external agent (`external-agents.md`) and
 relays chat between that room and an outside system. It holds any provider secret itself; the control plane stores none and
-has no provider code. In the Rakazo app the bridge shows up as an agent bot (tagged "external", running while its heartbeat is
-fresh) and as a messaging installation that can be listed and revoked.
+has no provider code.
 
 No provider adapter ships yet. What exists is the generic part, in `herdr_engineering/external_bridge/`:
 - `client.py`: `BridgeClient` joins with the invite code, sends heartbeats, reads room chat from a cursor, posts

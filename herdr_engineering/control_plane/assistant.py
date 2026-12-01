@@ -3376,7 +3376,7 @@ class AssistantService:
         self.google_write = None      # (tenant, user, tool_id, payload) -> dict; runs ONLY an approved Google draft/event
         self._setup_owner: Callable[[str, str], bool] = lambda tenant, user: False
         self.self_setup = None      # assistant_self_setup.SelfSetup once api.py has a collaboration operator, else None
-        self.canonical_person = lambda tenant, user: (tenant, user)   # single-operator rule hook (see RakazoBridge.canonical_person); identity until api.py wires it
+        self.canonical_person = lambda tenant, user: (tenant, user)   # single-operator rule hook; identity
         self.reminders = None         # ReminderStore, set by the server; reminders need no Google account
         self.google_read = None       # (tenant, user, tool_id, payload) -> dict; set when personal_assistant.apps is set up
         self.lineage_read = None
@@ -3442,7 +3442,7 @@ class AssistantService:
         self._delegation_locks: dict[str, threading.RLock] = {}
         self._delegation_locks_guard = threading.Lock()
         self._approval_ttl = timedelta(seconds=self.config["approval_ttl_seconds"])
-        # optional (tenant, user, tool, scope) -> "deny" | "always_allow" | None, set by the Rakazo bridge from the person's own
+        # optional (tenant, user, tool, scope) -> "deny" | "always_allow" | None, from the person's own
         # approval rules. A rule can only tighten (deny) or skip the approval prompt for a tool that already has a grant.
         self.rule_policy: Callable[[str, str, str, str], str | None] | None = None
 
