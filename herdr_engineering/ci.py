@@ -245,7 +245,7 @@ class WoodpeckerProvider:
         self.token = token or host_value("ci.token") or None
         self._client = client or urllib.request.build_opener(_NoRedirect())
         self._repo_id_cache: dict[str, str] = {}
-        # Tokenless public reads (used by the assistant hub): https only, plain http to loopback only when a test says so.
+        # Tokenless public reads: https only, plain http to loopback only when a test says so.
         self._allow_loopback_http = allow_loopback_http
         self.public_timeout = 8.0
 
