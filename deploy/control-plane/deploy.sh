@@ -143,7 +143,7 @@ set -euo pipefail
 
 REF="origin/main"; DRY=0; FETCH=1; ALLOW_DIVERGENT=0; COLLAB_LOCK_WAIT=300; DEPLOY_LOCK_WAIT=600
 CHECKPOINT_LOCK_WAIT=420; PAUSE_WORKER=0; WORKER_PAUSED=0
-CHECKPOINT_TIMEOUT=3600; CHECKPOINT_MEMORY=24g; PREWARM_NAME=
+CHECKPOINT_TIMEOUT=3600; CHECKPOINT_MEMORY=24g; PREWARM_NAME=; PREWARM_PID=
 MEMORY_PRIVATE_EGRESS=auto; MEMORY_PRIVATE_EGRESS_RECOVER=""
 MEMORY_PRIVATE_EGRESS_CIDR="172.31.252.32/29"; MEMORY_PRIVATE_EGRESS_CIDR_SET=0
 MEMORY_PRIVATE_EGRESS_GATEWAY="${HERDR_CP_MEMORY_PRIVATE_EGRESS_GATEWAY:-}"
@@ -395,8 +395,22 @@ finish() {
   trap '' INT TERM HUP
   trap - EXIT
   # The backgrounded prewarm has SIGINT ignored and is not the shell's foreground job, so an interrupt would otherwise
-  # leave the container migrating the live database after the deploy lock is released.
-  [ -z "${PREWARM_NAME:-}" ] || docker kill "$PREWARM_NAME" >/dev/null 2>&1 || true
+  # leave the container migrating the live database after the deploy lock is released. The `docker run` client must go
+  # too: an interrupt that lands before the daemon has created the container would otherwise let the client start it
+  # after the kill, so the client is stopped and reaped first and the name is cleared once more afterwards.
+  if [ -n "${PREWARM_NAME:-}" ]; then
+    docker kill "$PREWARM_NAME" >/dev/null 2>&1 || true
+    local prewarm_pids="${PREWARM_PID:-}"
+    [ -n "$prewarm_pids" ] || prewarm_pids=$(jobs -p 2>/dev/null || true)
+    if [ -n "$prewarm_pids" ]; then
+      # shellcheck disable=SC2086
+      kill $prewarm_pids 2>/dev/null || true
+      # shellcheck disable=SC2086
+      wait $prewarm_pids 2>/dev/null || true
+    fi
+    docker kill "$PREWARM_NAME" >/dev/null 2>&1 || true
+    docker rm -f "$PREWARM_NAME" >/dev/null 2>&1 || true
+  fi
   resume_worker
   if [ "$HOST_MUTATED" = 1 ] && [ "$DEPLOY_FINISHED" = 0 ]; then
     rollback || rollback_status=$?
@@ -994,7 +1008,8 @@ if [ -n "$PREVIOUS_IMAGE" ] && grep -q '^def _cmd_cp_checkpoint(' "$WORK/herdr_e
   # instead of letting it take the host. Either limit fails into the prewarm_failed path below.
   PREWARM_NAME="herdr-cp-prewarm-$(basename "$ATTEMPT")"
   PREWARM_TIMED_OUT=0
-  docker run --rm --init --name "$PREWARM_NAME" \
+  # No --rm: the exit state is read below (was it the memory limit?) before the container is removed.
+  docker run --init --name "$PREWARM_NAME" \
       --memory "$CHECKPOINT_MEMORY" --memory-swap "$CHECKPOINT_MEMORY" \
       --network container:herdr-cp-web \
       --mount "type=bind,src=$ATTEMPT/candidate,dst=/etc/herdr/fleet,readonly" \
@@ -1016,11 +1031,24 @@ if [ -n "$PREVIOUS_IMAGE" ] && grep -q '^def _cmd_cp_checkpoint(' "$WORK/herdr_e
   done
   PREWARM_RC=0
   wait "$PREWARM_PID" || PREWARM_RC=$?
+  PREWARM_OOM=$(docker inspect --format '{{.State.OOMKilled}}' "$PREWARM_NAME" 2>/dev/null || true)
+  # A prewarm that failed must not keep migrating after the lock is released (a stuck client can exit early), so kill it
+  # by name; "no such container" is the usual answer and not an error.
+  [ "$PREWARM_RC" = 0 ] && [ "$PREWARM_TIMED_OUT" = 0 ] || docker kill "$PREWARM_NAME" >/dev/null 2>&1 || true
+  docker rm -f "$PREWARM_NAME" >/dev/null 2>&1 || true
   PREWARM_NAME=
+  PREWARM_PID=
   if [ "$PREWARM_TIMED_OUT" = 1 ] || [ "$PREWARM_RC" != 0 ]; then
     resume_worker
     "$PY" "$STATE_HELPER" outcome "$ATTEMPT" prewarm_failed
     [ "$PREWARM_TIMED_OUT" = 0 ] || echo "the prewarm was stopped at the ${CHECKPOINT_TIMEOUT}s wall-clock limit (--checkpoint-timeout; memory limit ${CHECKPOINT_MEMORY}, --checkpoint-memory)" >&2
+    if [ "$PREWARM_TIMED_OUT" = 0 ] && { [ "$PREWARM_OOM" = true ] || { [ "$PREWARM_RC" = 137 ] && [ "$PREWARM_OOM" != false ]; }; }; then
+      if [ "$PREWARM_OOM" = true ]; then
+        echo "the prewarm was killed for exceeding its memory limit of ${CHECKPOINT_MEMORY} (docker reports OOMKilled); raise it with --checkpoint-memory" >&2
+      else
+        echo "the prewarm exited 137 (killed), most likely for exceeding its memory limit of ${CHECKPOINT_MEMORY}; docker did not report OOMKilled, so this is inferred from the exit status. Raise it with --checkpoint-memory" >&2
+      fi
+    fi
     echo "target projection checkpoint prewarm failed. Host files and services were not changed, but the prewarm applies migrations to the live database, so the database schema may have changed." >&2
     echo "pre-migration dump: ${CP_BACKUP_FILE:-none taken (legacy ref)} (restore: docs/operations/control-plane-backup-restore.md). Reason and output saved in private log: $PREWARM_LOG" >&2
     exit 1

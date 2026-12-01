@@ -474,7 +474,8 @@ def _recover_repository(repo, source):
 async def _read_complete(source, conn, point, structured, schema):
     """A complete replay of the journal, streamed: memory does not grow with the inspector rows (see projection_replay)."""
     from .projection_replay import stream_complete_replay
-    replay = await stream_complete_replay(conn, source._checkpoint_inspector_factory, source._checkpoint_ledger_factory)
+    replay = await stream_complete_replay(conn, source._checkpoint_inspector_factory, source._checkpoint_ledger_factory,
+                                          snapshots=bool(getattr(source, '_inspector_snapshots', False)))
     rows = replay.pop('rows')
     return dict(checkpoint=None, rows=rows, replay=replay, structured=structured, schema=schema,
                 coverage={**point, 'raw_rows': replay['raw_rows'], 'public_rows': replay['public_rows']},

@@ -54,7 +54,7 @@ async def _source(conn, archived: bool) -> str:
 _SETTLED_BY_AGE = "ingest_timestamp < now() - make_interval(secs => $3)"
 _SETTLED_AT = "ingest_timestamp < $3"
 # What the order-key pass reads of a row: the fields ``InspectorStore._replay_order`` looks at, not the payload.
-_KEY_COLUMNS = ("sequence, event_id, source_timestamp, ingest_timestamp, "
+_KEY_COLUMNS = ("sequence, event_id, entity_id, source_timestamp, ingest_timestamp, "
                 "CASE WHEN jsonb_typeof(payload->'_received_at') = 'number' THEN payload->>'_received_at' END AS ra, "
                 "CASE WHEN jsonb_typeof(payload->'_sequence') = 'number' THEN payload->>'_sequence' END AS sq")
 
@@ -71,10 +71,11 @@ def _page_sql(columns: str, source: str, settled: str) -> str:
             "ORDER BY sequence, event_id LIMIT $4")
 
 
-def _lookup_sql(source: str) -> str:
-    """The rows of a set of fabric sequences (``$1``), settled before the cutoff ``$2``, in (sequence, event_id) order."""
-    return (f"SELECT {_COLUMNS} FROM {source} WHERE {_VALID} AND sequence = ANY($1::bigint[]) AND ingest_timestamp < $2 "
-            "ORDER BY sequence, event_id")
+def _lookup_sql(source: str, settled: str) -> str:
+    """The rows of a set of fabric sequences (``$1``) that ``settled`` (written with ``$3``, bound here as ``$2``) keeps, in
+    (sequence, event_id) order."""
+    return (f"SELECT {_COLUMNS} FROM {source} WHERE {_VALID} AND sequence = ANY($1::bigint[]) "
+            f"AND {settled.replace('$3', '$2')} ORDER BY sequence, event_id")
 
 
 def _first_of_each(rows):
@@ -93,23 +94,24 @@ class _OrderKeys:
     and an event_id string: about 200 bytes), in sorted runs of ``run_size`` rows that :meth:`merged` merges lazily.
 
     A key is (receive time, per-session sequence, fabric sequence, tie): ``tie`` is the row's rank among the rows that share
-    its fabric sequence, in event_id order, which identifies a row without keeping its event_id."""
+    its fabric sequence, in event_id order, which identifies a row without keeping its event_id. ``grouped`` puts a 4-byte
+    ``group`` between the per-session sequence and the fabric sequence, to break a tie of the first two by it."""
 
-    def __init__(self, run_size: int):
+    def __init__(self, run_size: int, *, grouped: bool = False):
         self._run_size = run_size
+        self._codes = ("d", "d") + (("I",) if grouped else ()) + ("q", "I")
         self._pending: list[tuple] = []
         self._runs: list[tuple] = []
 
-    def add(self, recv: float, seq: float, sequence: int, tie: int) -> None:
-        self._pending.append((recv, seq, sequence, tie))
+    def add(self, *key) -> None:
+        self._pending.append(key)
         if len(self._pending) >= self._run_size:
             self._flush()
 
     def _flush(self) -> None:
         if self._pending:
             self._pending.sort()
-            cols = list(zip(*self._pending))
-            self._runs.append((array("d", cols[0]), array("d", cols[1]), array("q", cols[2]), array("I", cols[3])))
+            self._runs.append(tuple(array(code, col) for code, col in zip(self._codes, zip(*self._pending))))
             self._pending = []
 
     def merged(self):
@@ -119,6 +121,73 @@ class _OrderKeys:
     @property
     def nbytes(self) -> int:
         return sum(a.itemsize * len(a) for run in self._runs for a in run) + 100 * len(self._pending)
+
+
+UNGROUPED = 2 ** 32 - 1     # the group of a row whose entity the caller's ``groups`` does not know
+
+
+async def hydrate_in_key_order(conn, store: InspectorStore, *, source: str, settled: str, arg, page: int,
+                               apply=None, groups: dict | None = None, progress=None, on_page=None) -> tuple[int, int]:
+    """Hydrate ``store`` from the inspector rows of ``source`` that ``settled`` keeps, in the order ``store.hydrate`` would
+    sort the whole list into, holding about 28 bytes a row.
+
+    The order is the store's own Python key (``_replay_order``: a clamped receive time with a timestamp fallback), which SQL
+    cannot reproduce exactly, so the sort stays in Python. One pass reads only each row's key fields and keeps a packed key
+    (:class:`_OrderKeys`), then the rows are fetched ``page`` at a time in key order by fabric sequence and hydrated off the
+    event loop. ``settled`` is a SQL condition written with ``$3`` bound to ``arg`` (the same condition in both passes, so
+    they see the same log). Ties on the key keep (sequence, event_id) order, or, when ``groups`` maps an entity id to a
+    rank, the entity's rank first. ``apply`` takes the batches (default ``store.hydrate``), ``on_page(sequence, event_id)``
+    follows the key pass, and ``progress`` (``start(phase, total)`` / ``tick(n)``) reports both. Returns (rows hydrated,
+    rows seen by the key pass)."""
+    apply = apply or store.hydrate
+    keys = _OrderKeys(page, grouped=groups is not None)
+    if progress:
+        progress.start("inspector order keys")
+    last, last_id, previous, tie, seen = 0, "", None, 0, 0
+    while True:
+        rows = await conn.fetch(_page_sql(_KEY_COLUMNS, source, settled), last, last_id, arg, page)
+        for r in _first_of_each(rows):
+            probe = {"sequence": int(r["sequence"]), "source_timestamp": r["source_timestamp"],
+                     "ingest_timestamp": r["ingest_timestamp"],
+                     "payload": {"_received_at": float(r["ra"]) if r["ra"] is not None else None,
+                                 "_sequence": float(r["sq"]) if r["sq"] is not None else None}}
+            recv, seq = store._replay_order(probe)
+            tie = tie + 1 if probe["sequence"] == previous else 0
+            previous = probe["sequence"]
+            group = (groups.get(r["entity_id"], UNGROUPED),) if groups is not None else ()
+            keys.add(recv, float(seq), *group, probe["sequence"], tie)
+            seen += 1
+        if rows:
+            last, last_id = int(rows[-1]["sequence"]), rows[-1]["event_id"]
+            if on_page:
+                on_page(last, last_id)
+            if progress:
+                progress.tick(len(rows))
+        if len(rows) < page:
+            break
+    if progress:
+        progress.start("inspector hydrate", seen)
+    replayed = 0
+    ordered = keys.merged()
+    while wanted := [(k[-2], k[-1]) for k in itertools.islice(ordered, page)]:
+        rows = await conn.fetch(_lookup_sql(source, settled), sorted({w[0] for w in wanted}), arg)
+        ties: dict = {}
+        previous, tie = None, 0
+        distinct = []
+        for r in _first_of_each(rows):
+            tie = tie + 1 if r["sequence"] == previous else 0
+            previous = r["sequence"]
+            ties[(r["sequence"], r["event_id"])] = tie
+            distinct.append(dict(r))
+        streams, _ = _rebuild_events(distinct)
+        by_key = {(e["sequence"], ties[(e["sequence"], e["event_id"])]): e
+                  for stream in streams.values() for e in stream}
+        batch = [by_key[w] for w in wanted if w in by_key]
+        await asyncio.to_thread(apply, batch)
+        replayed += len(batch)
+        if progress:
+            progress.tick(len(wanted))
+    return replayed, seen
 
 
 def parse_inspector_snapshots(raw) -> dict:
@@ -321,44 +390,14 @@ class SnapshotWriter:
         was 2-3 GB), then the rows are fetched ``_PAGE`` at a time in key order by fabric sequence and hydrated. Both passes
         read the rows settled before one cutoff, so they see the same log. Ties on the key keep (sequence, event_id) order.
         Returns the rows replayed and that cutoff, which the caller counts the log with."""
-        keys = _OrderKeys(_PAGE)
         source = await _source(conn, True)
         cutoff = await conn.fetchval("SELECT now() - make_interval(secs => $1)", self.settle)
-        last, last_id, previous, tie = 0, "", None, 0
-        while True:
-            page = await conn.fetch(_page_sql(_KEY_COLUMNS, source, _SETTLED_AT), last, last_id, cutoff, _PAGE)
-            for r in _first_of_each(page):
-                probe = {"sequence": int(r["sequence"]), "source_timestamp": r["source_timestamp"],
-                         "ingest_timestamp": r["ingest_timestamp"],
-                         "payload": {"_received_at": float(r["ra"]) if r["ra"] is not None else None,
-                                     "_sequence": float(r["sq"]) if r["sq"] is not None else None}}
-                recv, seq = shadow._replay_order(probe)
-                tie = tie + 1 if probe["sequence"] == previous else 0
-                previous = probe["sequence"]
-                keys.add(recv, float(seq), probe["sequence"], tie)
-            if page:
-                last, last_id = int(page[-1]["sequence"]), page[-1]["event_id"]
-                self._cursor = (last, last_id)
-            if len(page) < _PAGE:
-                break
-        replayed = 0
-        ordered = keys.merged()
-        while wanted := [(k[2], k[3]) for k in itertools.islice(ordered, _PAGE)]:
-            rows = await conn.fetch(_lookup_sql(source), sorted({w[0] for w in wanted}), cutoff)
-            ties: dict = {}
-            previous, tie = None, 0
-            distinct = []
-            for r in _first_of_each(rows):
-                tie = tie + 1 if r["sequence"] == previous else 0
-                previous = r["sequence"]
-                ties[(r["sequence"], r["event_id"])] = tie
-                distinct.append(dict(r))
-            streams, _ = _rebuild_events(distinct)
-            by_key = {(e["sequence"], ties[(e["sequence"], e["event_id"])]): e
-                      for stream in streams.values() for e in stream}
-            batch = [by_key[w] for w in wanted if w in by_key]
-            await asyncio.to_thread(shadow.hydrate, batch)
-            replayed += len(batch)
+
+        def follow(sequence: int, event_id: str) -> None:
+            self._cursor = (sequence, event_id)
+
+        replayed, _ = await hydrate_in_key_order(conn, shadow, source=source, settled=_SETTLED_AT, arg=cutoff,
+                                                 page=_PAGE, on_page=follow)
         return replayed, cutoff
 
     async def _row_pages(self, conn, after: int, archived: bool = False, cursor: tuple[int, str] | None = None):

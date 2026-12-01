@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from herdr_engineering.control_plane import inspector_snapshot as snap
 from herdr_engineering.control_plane import projection_replay
 from herdr_engineering.control_plane.bridge import (
     PostgresSource,
@@ -59,8 +60,8 @@ def journal(database):
     conn = runner.run(connect())
     sources = []
 
-    def source():
-        found = PostgresSource(conn, dsn=database, run=runner.run)
+    def source(**kw):
+        found = PostgresSource(conn, dsn=database, run=runner.run, **kw)
         sources.append(found)
         return found
 
@@ -274,3 +275,117 @@ def test_progress_lines_report_rows_elapsed_and_rss(journal, monkeypatch, caplog
     assert any("phase=inspector order keys rows=" in line for line in lines)
     assert any("phase=inspector hydrate rows=" in line and "/302" in line for line in lines)
     assert projection_replay.rss_bytes() > 0
+
+
+async def archive_inspector(conn, upto):
+    """What ``inspector_archive`` does to old rows: one statement deletes them and inserts them into the archive."""
+    columns = ", ".join(f'"{r["name"]}"' for r in await conn.fetch(
+        "SELECT a.attname AS name FROM pg_attribute a WHERE a.attrelid = 'fabric_events'::regclass "
+        "AND a.attnum > 0 AND NOT a.attisdropped"))
+    return await conn.fetchval(
+        f"WITH moved AS (DELETE FROM fabric_events WHERE sequence <= $1 AND entity_type = 'inspector' RETURNING *), "
+        f"ins AS (INSERT INTO fabric_events_archive ({columns}, archived_at) SELECT {columns}, now() FROM moved "
+        f"RETURNING 1) SELECT count(*) FROM ins", upto)
+
+
+def compare(journal_run, conn, found):
+    reference, coverage = reference_replay(conn, journal_run)
+    streamed = streamed_replay(found)
+    want = capture_projection(reference, reference._checkpoint_event_core, coverage=coverage)
+    got = capture_projection(streamed, streamed._checkpoint_event_core, coverage=streamed._checkpoint_coverage)
+    return reference, streamed, want, got
+
+
+def test_archived_inspector_rows_are_not_lost_when_the_snapshot_covers_them(journal, monkeypatch, caplog):
+    """``inspector_archive`` moves old rows into ``fabric_events_archive``; the snapshot is then their only cover. A
+    complete replay must keep them: it may not read ``fabric_events`` alone, or the published capsule loses them."""
+    conn, run, source = journal
+    rows = stream(500, seed=5)
+    for n, row in enumerate(rows):
+        row["event_id"] = f"i{n}"
+    run(seed_unique(conn, rows[:460]))
+    writer = snap.SnapshotWriter(inspector_factory, interval=0, settle=-10**9)
+    assert run(writer.tick(conn)).startswith("written")
+    run(seed_unique(conn, rows[460:]))                    # rows the snapshot has not seen: the delta
+    reference, coverage = reference_replay(conn, run)
+    assert run(archive_inspector(conn, 300)) == 300
+    want = capture_projection(reference, reference._checkpoint_event_core, coverage=coverage)
+    assert want["inspector"]["sessions"]
+    monkeypatch.setattr(projection_replay, "PROGRESS_ROWS", 10)
+    for enabled in (True, False):
+        caplog.clear()
+        with caplog.at_level(logging.INFO, logger=projection_replay.log.name):
+            streamed = streamed_replay(source(inspector_snapshots=enabled))
+        totals = {line.rsplit("/", 1)[1].split()[0] for line in (r.getMessage() for r in caplog.records)
+                  if "phase=inspector hydrate rows=" in line}
+        assert totals == ({"41"} if enabled else {"501"}), "the snapshot must stand in for the 300 archived rows"
+        got = capture_projection(streamed, streamed._checkpoint_event_core, coverage=streamed._checkpoint_coverage)
+        got["coverage"] = want["coverage"]
+        assert canon(got) == canon(want), f"inspector_snapshots={enabled}"
+        assert streamed.inspector.replay_count == reference.inspector.replay_count == 501
+
+
+def test_a_snapshot_refused_midway_still_replays_the_archive(journal):
+    """A snapshot written under other limits is refused; the replay starts over from the live journal and the archive."""
+    conn, run, source = journal
+    rows = stream(300, seed=9)
+    for n, row in enumerate(rows):
+        row["event_id"] = f"i{n}"
+    run(seed_unique(conn, rows))
+    assert run(snap.SnapshotWriter(lambda: InspectorStore(limits={"max_events_per_session": 5}, clock=lambda: NOW),
+                                   interval=0, settle=-10**9).tick(conn)).startswith("written")
+    reference, coverage = reference_replay(conn, run)
+    assert run(archive_inspector(conn, 150)) == 150
+    streamed = streamed_replay(source(inspector_snapshots=True))
+    assert streamed.inspector.replay_count == reference.inspector.replay_count
+
+
+def test_global_preferences_reach_the_repo_in_the_old_order(journal):
+    """The list-based path sorted rows by (ingest, sequence, event_id, actor) before folding them. Several global
+    preference rows with NULL and set projection positions and an ingest order unlike the journal's must come out so."""
+    conn, run, source = journal
+    stamp = datetime.fromtimestamp(T0, UTC)
+    records = []
+    for n, (sid, ingest) in enumerate([("s2", 40), ("s0", 10), ("s1", 30), ("s2", 20), ("s0", 50), ("s3", 5)]):
+        records.append((f"pref-{n}", 10 + n, "inspector.preferences", "inspector", sid,
+                        json.dumps({"scope": "global", "prefs": {"max_events_per_session": 10 + n}, "_received_at": T0 + ingest}),
+                        None, None, None, stamp, datetime.fromtimestamp(T0 + ingest, UTC)))
+    run(conn.executemany(INSERT, records))
+    run(conn.execute("UPDATE fabric_events SET projection_position = NULL WHERE event_id IN ('pref-1', 'pref-4')"))
+    run(conn.execute("UPDATE fabric_events SET projection_position = 1000 - sequence WHERE event_id IN ('pref-0', 'pref-5')"))
+    reference, streamed, want, got = compare(run, conn, source())
+    assert len(reference._checkpoint_inspector_preferences) == 6
+    assert [p["event_id"] for p in streamed._checkpoint_inspector_preferences] == \
+           [p["event_id"] for p in reference._checkpoint_inspector_preferences]
+    assert canon(got) == canon(want)
+
+
+def test_ties_between_sessions_replay_in_the_old_order(journal):
+    """Rows with no receive time, one shared ingest time and the same per-session sequence tie on the replay key. The
+    old hydrate kept the list order: sessions by first appearance, then ingest order. LRU order, eviction and
+    ``last_event`` all depend on it."""
+    conn, run, source = journal
+    base = datetime.fromtimestamp(T0, UTC)
+    shared = datetime.fromtimestamp(T0 + 100, UTC)
+    records, seq = [], 0
+
+    def add(event_id, sid, ingest, text, **extra):
+        nonlocal seq
+        seq += 1
+        records.append((event_id, seq, "inspector.message", "inspector", sid,
+                        json.dumps({"kind": "message", "role": "user", "text": text, **extra}),
+                        None, None, None, base, ingest))
+
+    for n, sid in enumerate(["sC", "sB", "sA", "sD", "sE", "sF"]):       # first appearance: C, B, A, D, E, F
+        add(f"early-{n}", sid, datetime.fromtimestamp(T0 + n, UTC), f"early {sid}", _received_at=T0 + n, _sequence=1)
+    for n, sid in enumerate(["sA", "sB", "sC", "sF", "sE", "sD"]):       # fabric order: A, B, C, F, E, D
+        add(f"tie-{n}", sid, shared, f"tie {sid}", _sequence=7)
+    for n, sid in enumerate(["sB", "sA", "sB", "sA"]):
+        add(f"again-{n}", sid, shared, f"again {sid} {n}", _sequence=8)
+    run(conn.executemany(INSERT, records))
+    reference, streamed, want, got = compare(run, conn, source())
+    order = [s["session_id"] for s in want["inspector"]["sessions"]]
+    assert sorted(order) == ["sA", "sB", "sC", "sD", "sE", "sF"]
+    assert [s["session_id"] for s in got["inspector"]["sessions"]] == order
+    assert canon(got) == canon(want)
+    assert order != sorted(order, key=lambda sid: "ABCDEF".index(sid[1])), "the tie must change the LRU order"
