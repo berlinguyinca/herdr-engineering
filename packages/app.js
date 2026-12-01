@@ -23,7 +23,6 @@ import { refsFromMissionOutcomes } from './board-links.js';
 import { mountReviewGate } from './review-gate-view.js';
 import { mountTopology } from './topology-view.js';
 import { mountArchitecture } from './architecture-view.js';
-import { mountPersonalAssistant } from './personal-assistant-view.js';
 import { mountProjectIntelligence } from './project-intelligence-view.js';
 import { visibleNav } from './nav-capabilities.js';
 import { mountSettings } from './settings-view.js';
@@ -88,7 +87,6 @@ const NAV = [
   { group: 'Monitor', path: '/attention', label: 'Attention', match: ['/activity'] },
   { group: 'Agents', path: '/herd', label: 'Agents', match: ['/missions', '/handoffs', '/topology', '/communications'] },
   { group: 'Agents', path: '/collab', label: 'Collaboration', capability: 'collab_v1' },
-  { group: 'Agents', path: '/personal-assistant', label: 'Assistant', capability: 'assistant_v1' },
   { group: 'Agents', path: '/teams', label: 'Your teams', capability: 'unified_workspace_v1' },
   { group: 'Agents', path: '/team-map', label: 'Team map', capability: 'unified_workspace_v1' },
   { group: 'Agents', path: '/agent-ops', label: 'Agent Operations', capability: 'agent_ops_v1' },
@@ -252,7 +250,6 @@ const ROUTES = {
   '/services/:id': viewService,
   '/hosts': viewHosts,
   '/diagnostics': viewDiagnostics,
-  '/personal-assistant': viewPersonalAssistant,
   '/intelligence': viewIntelligence,
   '/hosts/:id': viewHost,
   '/activity': viewActivity,
@@ -304,13 +301,6 @@ function matchRoute(parts) {
     if (rp.length !== parts.length) return false;
     return rp.every((rpseg, i) => rpseg.startsWith(':') || rpseg === parts[i]);
   }) || '/overview';
-}
-
-async function viewPersonalAssistant() {
-  root.innerHTML = `${liveHead('<h1>Personal Assistant</h1>')}<div id="personal-assistant"></div>`;
-  const chip = root.querySelector('herdr-freshness');
-  return { dispose: mountPersonalAssistant(root.querySelector('#personal-assistant'), client,
-    { onFreshness: (ok, message) => chip.touch(ok, message) }) };
 }
 
 async function viewIntelligence() {

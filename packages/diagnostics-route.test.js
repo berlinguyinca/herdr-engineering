@@ -13,7 +13,7 @@ const APP = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
 const NAV_AT = APP.indexOf('const NAV = [');
 const navPaths = [...APP.slice(NAV_AT, APP.indexOf('];', NAV_AT)).matchAll(/\bpath:\s*'([^']+)'/g)].map((m) => m[1]);
 // Every page the sidebar listed before the diagnostics route existed; the delta adds no sidebar row and rewrites nothing.
-const BEFORE = ['/overview', '/attention', '/herd', '/collab', '/personal-assistant', '/teams', '/team-map', '/hosts', '/services',
+const BEFORE = ['/overview', '/attention', '/herd', '/collab', '/teams', '/team-map', '/hosts', '/services',
   '/llm', '/ci', '/reviews', '/github', '/architecture', '/artifacts', '/memory', '/intelligence'];
 // Pages main gained between H07 being written and this series landing. They are named rather than tolerated:
 // the assertion stays "nothing was added, dropped, renamed or moved out of NAV" and only grows deliberately.
@@ -27,7 +27,7 @@ const feed = (value) => { const calls = []; return { calls, fn: async () => { ca
 const mount = async (source) => { const el = { innerHTML: '' }; const returned = await mountDiagnostics(el, { source }); return { html: el.innerHTML, returned }; };
 
 // The sidebar is in EVERY dashboard screenshot the ui-gates compare (docs/operations/ui-gates.md): the five
-// captured surfaces are full-page captures of #/missions and #/personal-assistant, so one new sidebar row
+// captured surfaces are full-page captures of dashboard pages such as #/missions, so one new sidebar row
 // re-baselines all of them at desktop light and dark, and the row count is already tight enough that a
 // content change on Missions overflows a phone (pipeline 1243). Diagnostics describes hosts, so it is a tab
 // of the Hosts section instead: one click from every Hosts page, highlighted in the sidebar with them, and
