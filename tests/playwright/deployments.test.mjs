@@ -151,7 +151,6 @@ test('hostile strings in every server field render inert',async()=>withPage(asyn
    coordinator:{error:H('tick_error'),stale:true,evidence:'unknown'},
    escalations:[{component:H('component'),release:H('release'),open:true,pr:H('pr'),
     issue:{state:H('issue_state'),number:H('issue_number'),url:'javascript:alert(1)',reason:H('issue_reason')},
-    assistant:{state:H('assistant_state')},
     rounds:[{index:H('index'),attempt:H('attempt'),finding:{kind:H('kind'),source:'model',summary:H('esc_summary')},repair:{action:H('action'),reason:H('esc_reason'),rollback_to:H('rollback_to')}}],
     report:{finding_source:'model',what_changed:H('what_changed'),current_state:H('current_state'),tried:[H('tried')],next_step:H('next_step'),evidence:H('report_evidence')}}]}).replace('"__proto__X"','"__proto__"'));
   const root=document.createElement('div');document.body.append(root);

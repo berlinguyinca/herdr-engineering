@@ -70,7 +70,7 @@ class Monitor:
 
 class World:
     def __init__(self, *, defs=None, cfg=None, dcfg=None, diagnose_fn=None, issue_sink=None,
-                 assistant_sink=None, persist_required=None, clock=None, now=None):
+                 persist_required=None, clock=None, now=None):
         self.defs = defs or {"hive-nodes": _defn()}
         self.mon = Monitor()
         self.state = CoordinatorState()
@@ -82,7 +82,7 @@ class World:
         self.esc = DeploymentEscalation(
             ledger=lambda: self.ledger, state=lambda: self.state, monitor=lambda: self.mon,
             config=lambda: cfg or EscalationConfig(), diagnosis_config=lambda: dcfg or DiagnosisConfig(),
-            diagnose_fn=diagnose_fn, issue_sink=issue_sink, assistant_sink=assistant_sink,
+            diagnose_fn=diagnose_fn, issue_sink=issue_sink,
             alert=lambda c, r, p: self.alerts.append((c, r, p)), now=lambda: self.t[0],
             clock=clock)
 
@@ -313,13 +313,13 @@ def _software(w, evidence=FOLLOW):
 
 
 def test_flags_off_means_no_external_calls():
-    sink, assistant = Sink(), Sink()
-    w = World(issue_sink=sink, assistant_sink=assistant)
+    sink = Sink()
+    w = World(issue_sink=sink)
     _software(w)
     w.mon.add("hive-gateway", "failed", evidence=GPU)
     w.defs["hive-gateway"] = _defn("hive-gateway", order=0, restart="gateway-cycle")
     w.tick(components=("hive-nodes", "hive-gateway"))
-    assert sink.calls == [] and assistant.calls == []
+    assert sink.calls == []
     assert w.ledger.get("hive-nodes", C1)["issue"] is None
 
 
@@ -415,9 +415,8 @@ def test_issue_url_ok():
 
 
 # ---------------------------------------------------------------- host findings
-def test_a_host_finding_stores_a_full_report_and_takes_the_fallback():
-    assistant = Sink()
-    w = World(assistant_sink=assistant)
+def test_a_host_finding_stores_a_full_report():
+    w = World()
     w.mon.add("hive-nodes", "failed", evidence=f"{GPU}\npassword={SECRET}")
     w.tick()
     rec = w.ledger.get("hive-nodes", C1)
@@ -426,7 +425,6 @@ def test_a_host_finding_stores_a_full_report_and_takes_the_fallback():
     assert C1 in report["what_changed"] and C0 in report["what_changed"]
     assert "not a card of this host" in report["evidence"] and SECRET not in json.dumps(rec)
     assert report["tried"] and "halted" in report["current_state"]
-    assert assistant.calls == [] and rec["assistant"] is None
     # the herdr notification: an attention item and one validated feed event
     [item] = de.attention_items(w.ledger, _item)
     assert item["kind"] == "deployment_escalation" and item["severity"] == "critical"
@@ -434,20 +432,6 @@ def test_a_host_finding_stores_a_full_report_and_takes_the_fallback():
     [(comp, rel, payload)] = w.alerts
     assert (comp, rel) == ("hive-nodes", C1)
     assert set(payload) == {"component", "release", "kind", "source", "repair", "attempt"}
-
-
-def test_the_assistant_gets_one_notification_with_the_dedupe_key():
-    calls = []
-
-    def assistant(*, dedupe_key, report):
-        calls.append((dedupe_key, report))
-
-    w = World(assistant_sink=assistant, cfg=EscalationConfig(assistant=True))
-    w.mon.add("hive-nodes", "failed", evidence=GPU)
-    for _ in range(3):
-        w.tick()
-    assert [k for k, _ in calls] == [f"hive-nodes:{C1}"]
-    assert w.ledger.get("hive-nodes", C1)["assistant"]["state"] == "delivered"
 
 
 def test_the_alert_closes_when_the_component_stops_failing():
@@ -477,7 +461,8 @@ def test_one_component_failing_does_not_stop_the_others():
 # ---------------------------------------------------------------- config
 def test_config_defaults_off_and_validates():
     cfg = EscalationConfig.from_mapping(None)
-    assert cfg.issues is False and cfg.assistant is False
+    assert cfg.issues is False
+    assert EscalationConfig.from_mapping({"assistant": True}).issues is False   # retired key is ignored
     for bad in ({"issues": "yes"}, {"budget_s": 600}, {"unknown": 1}, ["x"]):
         with pytest.raises(ValueError):
             EscalationConfig.from_mapping(bad)
@@ -733,13 +718,12 @@ def test_model_text_is_labelled_in_the_host_report():
                                       {TRACK: ReleaseEvidence(C1, None)},
                                       {TRACK: ReleaseEvidence(C0, True)}])
 def test_an_unconfirmed_release_is_never_escalated(evidence):
-    diag, sink, assistant = Counting(RETRY), Sink(), Sink()
-    w = World(diagnose_fn=diag, issue_sink=sink, assistant_sink=assistant,
-              cfg=EscalationConfig(issues=True, assistant=True))
+    diag, sink = Counting(RETRY), Sink()
+    w = World(diagnose_fn=diag, issue_sink=sink, cfg=EscalationConfig(issues=True))
     w.mon.add("hive-nodes", "failed", evidence=FOLLOW)
     stats = w.tick(evidence=evidence)
     assert stats["unconfirmed"] == 1
-    assert diag.calls == [] and sink.calls == [] and assistant.calls == []
+    assert diag.calls == [] and sink.calls == []
     assert w.rounds() == [] and w.alerts == [] and w.rows == []
 
 

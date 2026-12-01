@@ -1,7 +1,7 @@
 // Every dashboard screen the capture matrix takes, built from the route notes (dashboard-routes.mjs, the source of docs/dashboard-sitemap.json).
 // A surface is { slug, route, hash, proof, steps?, fixtureStatus }; `proof` must appear or the capture is a failure, never a pass.
 import { ROUTE_NOTES } from './dashboard-routes.mjs';
-import { DASHBOARD_SURFACES, assistantTab } from './visual-dashboard.mjs';
+import { DASHBOARD_SURFACES } from './visual-dashboard.mjs';
 
 const KNOWN = new Map(DASHBOARD_SURFACES.map((s) => [s.slug, s]));
 const settle = (page) => page.evaluate(() => document.activeElement?.blur());
@@ -10,7 +10,6 @@ const settle = (page) => page.evaluate(() => document.activeElement?.blur());
 export const STEPS = {
   missions: KNOWN.get('dashboard-missions').steps,
   'memory-open': async (page) => { await page.locator('[data-memory="mem-1"]').click(); await page.locator('[data-mem-drawer]:not([hidden]) .mem-drawer__head').waitFor(); await page.locator('[data-mem-drawer]:not([hidden]) .mem-text').waitFor(); await page.locator('[data-mem-drawer] [aria-busy="true"]').waitFor({ state: 'detached' }); await settle(page); },
-  'assistant-tab': (name) => KNOWN.get(`dashboard-assistant-${name.toLowerCase()}`)?.steps || assistantTab(name, null),
 };
 function stepFor(ref) {
   if (!ref) return async (page) => { await settle(page); };

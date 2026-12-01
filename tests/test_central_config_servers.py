@@ -204,14 +204,14 @@ def test_web_refuses_invalid_gc_block(tmp_path, monkeypatch, old_env, capsys):
         _run_web(monkeypatch, make_file(tmp_path, gc={"gen2": 0}))
 
 
-def test_web_wires_personal_assistant_from_fleet_config(tmp_path, monkeypatch, old_env, capsys):
-    # enabled section is passed through to the server as assistant_config
+def test_web_ignores_the_removed_personal_assistant_block_with_one_stderr_line(tmp_path, monkeypatch, old_env, capsys):
     p1 = make_file(tmp_path / "pa", personal_assistant={"enabled": True, "inference": {"endpoint": "x"}})
     seen = _run_web(monkeypatch, p1)
-    assert seen["server_kw"]["assistant_config"] == {"personal_assistant": {"enabled": True, "inference": {"endpoint": "x"}}}
-    # absent section stays disabled (None -> feature flag off)
-    seen = _run_web(monkeypatch, make_file(tmp_path / "none"))
-    assert seen["server_kw"]["assistant_config"] is None
+    assert "assistant_config" not in seen["server_kw"]
+    lines = [ln for ln in capsys.readouterr().err.splitlines() if "personal_assistant" in ln]
+    assert lines == ["herdr-eng: control_plane.personal_assistant is ignored; the personal assistant was removed"]
+    _run_web(monkeypatch, make_file(tmp_path / "none"))
+    assert "personal_assistant" not in capsys.readouterr().err
 
 
 def test_web_reads_usage_retention_from_llm_proxy_section(tmp_path, monkeypatch, old_env, capsys):
