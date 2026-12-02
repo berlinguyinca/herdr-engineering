@@ -5,6 +5,9 @@ YYYY-MM-DD. The format follows Keep a Changelog.
 
 ## [Unreleased]
 
+### Fix: bare /api/v1/collab on the collab edge returns 404, not a 301 to the internal port
+
+- nginx answers the bare path of a `proxy_pass` prefix location (`/api/v1/collab/`) with an automatic 301 whose `Location` carries the operator listener's internal port (8082), which no client can reach; the dashboard saw it as a 502. The operator listener now has `location = /api/v1/collab { return 404; }`. Verified against a real nginx: 301 before, 404 after; `/api/v1/collab/...` still proxies. Test: `tests/test_collab_edge_bare_path.py`.
 ### Perf: the checkpoint prewarm can use the stored inspector snapshot, guarded against stale fold code and the clock
 
 - `refresh_checkpoint` (the deploy prewarm `herdr-eng control-plane checkpoint`, the worker's compaction/archive publishers and `ProjectionRefresh`) built its `PostgresSource` without `inspector_snapshots`, so every complete replay hydrated all inspector rows even when a valid snapshot sat in `inspector_snapshots`. It now takes `inspector_snapshots`, default off, and every caller in `cli.py` passes `control_plane.inspector_snapshots.enabled`: the same switch the web host honours. Leaving it off was an omission, not a design choice (the flag was only ever wired into the web host). With it on, a verified snapshot is loaded and only the rows above its watermark are hydrated.
