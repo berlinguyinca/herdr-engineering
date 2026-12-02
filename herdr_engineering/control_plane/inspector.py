@@ -292,6 +292,13 @@ class Subscriber:
             self._cv.notify_all()
 
 
+# Bump when a change alters what hydrating stored rows produces (the ingest/hydrate/eviction/redaction code, the row-to-event
+# step in bridge.py, V2_COLUMNS). A stored snapshot is the fold of the code that wrote it, so a snapshot from another fold version
+# is refused and every row is hydrated. ``tests/control_plane/test_inspector_fold_version.py`` pins a digest of that code and
+# fails, naming this constant, when the digest moves.
+FOLD_VERSION = 1
+
+
 class InspectorStore:
     def __init__(self, *, limits: dict | None = None, persist=None,
                  reasoning_roles: str = "operator",
@@ -309,6 +316,11 @@ class InspectorStore:
         self._min_sensitive = ROLE_RANK.get(sensitive_roles, 1)
         self.store_reasoning = store_reasoning
         self._clock = clock
+        # Whole-session evictions (session cap or total bytes) and the oldest receive time ever folded. What those pick depends
+        # on what retention had already dropped, i.e. on the clock, so a snapshot with any of either that retention could now
+        # act on cannot be proven equal to a replay run later; see clock_sensitive().
+        self.global_evictions = 0
+        self._oldest_recv: float | None = None
         self._sessions: OrderedDict[str, _Session] = OrderedDict()
         # Sum of ``sess.bytes`` over ``_sessions``, kept as events come and go so the global limit is a comparison, not a
         # scan of every session per event. ``None`` = not known (a swap of ``_sessions``): ``_enforce_global`` sums once.
@@ -514,6 +526,12 @@ class InspectorStore:
             reasoning_roles=str(config.get("reasoning_role", "operator")),
             sensitive_roles=str(config.get("sensitive_role", "operator")),
             store_reasoning=config.get("store_reasoning", True) is not False, **kw)
+
+    def empty_like(self) -> InspectorStore:
+        """A new empty store with this one's limits, roles, reasoning policy and clock (what a replay builds into)."""
+        store = InspectorStore(limits=self.limits, clock=self._clock, store_reasoning=self.store_reasoning)
+        store._min_reasoning, store._min_sensitive = self._min_reasoning, self._min_sensitive
+        return store
 
     # ----------------------------------------------------------- preferences
     def get_prefs(self, session_id: str | None = None) -> dict:
@@ -1173,6 +1191,7 @@ class InspectorStore:
             victim = victim or first
             if victim is None:
                 break
+            self.global_evictions += 1
             self._total_bytes -= victim.bytes
             del self._sessions[victim.session_id]
             self.stats["evicted_sessions"] += 1
@@ -1525,12 +1544,12 @@ class InspectorStore:
     # --- replay snapshots ---------------------------------------------------
     def snapshot_fingerprint(self) -> str:
         """Everything besides the events that decides what replay produces. A different value means the snapshot
-        was built under other limits, roles or redaction rules and must not be reused."""
+        was built under other limits, roles, redaction rules or fold version and must not be reused."""
         import hashlib
         import json
         doc = {"version": SNAPSHOT_VERSION, "limits": self.limits, "min_reasoning": self._min_reasoning,
                "min_sensitive": self._min_sensitive, "store_reasoning": self.store_reasoning,
-               "redaction": rules_fingerprint()}
+               "redaction": rules_fingerprint(), "fold_version": FOLD_VERSION}
         return hashlib.sha256(json.dumps(doc, sort_keys=True).encode()).hexdigest()
 
     @property
@@ -1565,6 +1584,8 @@ class InspectorStore:
             return {"version": SNAPSHOT_VERSION, "fingerprint": self.snapshot_fingerprint(),
                     "watermark": self._replay_watermark, "count": self._replay_count,
                     "key": list(self._replay_key) if self._replay_key is not None else None,
+                    "global_evictions": self.global_evictions,
+                    "oldest_recv": self._oldest_recv,
                     "global_prefs": copy.deepcopy(self._global_prefs), "stats": dict(self.stats),
                     "sessions": sessions}
 
@@ -1575,7 +1596,7 @@ class InspectorStore:
             if state.get("version") != SNAPSHOT_VERSION:
                 raise SnapshotStale("snapshot version differs")
             if state.get("fingerprint") != self.snapshot_fingerprint():
-                raise SnapshotStale("limits, roles or redaction rules changed since the snapshot")
+                raise SnapshotStale("limits, roles, redaction rules or fold version (FOLD_VERSION) changed since the snapshot")
             sessions: OrderedDict[str, _Session] = OrderedDict()
             for row in state["sessions"]:
                 sess = _Session(row["session_id"])
@@ -1599,6 +1620,8 @@ class InspectorStore:
                 sess.tests = {rid: sess.by_seq[seq] for rid, seq in row["tests"].items()}
                 sessions[sess.session_id] = sess
             key = state.get("key")
+            global_evictions = int(state["global_evictions"])
+            oldest_recv = None if state["oldest_recv"] is None else float(state["oldest_recv"])
             watermark, count = int(state["watermark"]), int(state["count"])
             global_prefs, stats = dict(state["global_prefs"]), dict(state["stats"])
         except SnapshotStale:
@@ -1609,6 +1632,7 @@ class InspectorStore:
             self._sessions, self._global_prefs, self.stats = sessions, global_prefs, {**self.stats, **stats}
             self._total_bytes = None
             self._replay_key = tuple(key) if key is not None else None
+            self.global_evictions, self._oldest_recv = global_evictions, oldest_recv
             self._replay_watermark, self._replay_count = watermark, count
             self.sweep()          # retention is relative to now, exactly as a full replay at this moment would apply it
 
@@ -1620,6 +1644,25 @@ class InspectorStore:
             self._global_prefs = {}
             self.stats = {"accepted": 0, "duplicates": 0, "rejected": 0, "evicted_events": 0, "evicted_sessions": 0}
             self._replay_key, self._replay_watermark, self._replay_count = None, -1, 0
+            self.global_evictions, self._oldest_recv = 0, None
+
+    def clock_sensitive(self) -> str | None:
+        """Why this store's content could differ from a full replay run at the current clock, else None.
+
+        A snapshot is a fold at the time it was written. Retention drops events relative to now, so a replay run later
+        drops events the snapshot kept (and counts them differently); a whole-session eviction picks its victims by what
+        retention had left. Both are exact only when retention can drop nothing: no event older than the shortest
+        retention in force, and no session ever evicted."""
+        if self.global_evictions:
+            return f"{self.global_evictions} sessions were evicted for the session or byte limit"
+        if self._oldest_recv is None:
+            return None
+        hours = min([self.limits["retention_hours"], DEFAULT_PREFS["retention_hours"],
+                     *(p["retention_hours"] for p in (self._global_prefs, *(s.prefs for s in self._sessions.values()))
+                       if "retention_hours" in p)])
+        if self._oldest_recv < self._clock() - hours * 3600:
+            return f"events older than the {hours}h retention exist"
+        return None
 
     def hydrate_delta(self, events: list[dict]) -> int:
         """Replay events that came AFTER the loaded snapshot. Equivalent to a full replay only when none of them
@@ -1640,6 +1683,8 @@ class InspectorStore:
             if isinstance(fabric_seq, int) and fabric_seq > self._replay_watermark:
                 self._replay_watermark = fabric_seq
             self._replay_count += 1
+            if self._oldest_recv is None or key[0] < self._oldest_recv:
+                self._oldest_recv = key[0]
             p = ev.get("payload") or {}
             if not isinstance(p, dict):
                 continue

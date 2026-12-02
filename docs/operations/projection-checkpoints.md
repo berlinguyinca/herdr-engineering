@@ -68,6 +68,30 @@ unreadable it falls back to a fresh store fed from the live journal plus `fabric
 row is dropped (an earlier revision of this change skipped the snapshot and did lose them; the equality test
 `test_archived_inspector_rows_are_not_lost_when_the_snapshot_covers_them` covers it).
 
+#### The prewarm and the snapshot
+
+`refresh_checkpoint` (the prewarm, the worker's compaction and archive publishers, `ProjectionRefresh`) takes
+`inspector_snapshots`, off by default; `cli.py` passes `control_plane.inspector_snapshots.enabled`, the switch the web host
+already honours. With it on, a complete replay with a usable stored snapshot hydrates only the rows above its watermark
+instead of every inspector row. The capsule is the one a snapshot-free replay publishes. The snapshot is used only when all
+of these hold; otherwise every row is hydrated from the journal plus the archive:
+
+- the live rows at or below the watermark plus the archived count equal the snapshot's event count;
+- the snapshot version, limits, roles (`reasoning_role`, `sensitive_role`), `store_reasoning`, redaction rules and
+  `FOLD_VERSION` match the store being built;
+- the snapshot row and body agree and the delta orders after the snapshot's cursor;
+- the result cannot depend on the clock (`InspectorStore.clock_sensitive()` is empty after loading and after the delta): no
+  session was evicted for the session cap or total bytes, and no event is older than the shortest retention in force
+  (24 h by default). Retention and those evictions are relative to the clock of the pass that folds, so a snapshot loaded
+  later would differ from a replay run then. A log older than the retention window therefore always takes the full hydrate.
+
+`FOLD_VERSION` (in `inspector.py`) is bumped by hand when a change alters what hydrating stored rows produces.
+`tests/control_plane/test_inspector_fold_version.py` pins a digest of the fold code (`inspector.py`, `redact.py`,
+`events.V2_COLUMNS` and the row-to-event functions of `bridge.py`) and fails, naming the constant, when it moves: bump
+`FOLD_VERSION` if the output changed, then update the pinned digest. A bump makes every older snapshot unusable (one full
+hydrate, then the worker rewrites it). No prewarm timing has been measured for this change; read it from the production
+prewarm log (`checkpoint replay phase=inspector hydrate rows=`).
+
 Ordering matches the old path: global preference rows are sorted by (ingest time, sequence, event id, actor id),
 and inspector rows are fed in per-session streams in order of first appearance. Two residual differences, both
 only for rows that tie completely on the old sort keys: the streamed lookup identifies a row by (sequence,

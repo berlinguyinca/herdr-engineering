@@ -4517,6 +4517,7 @@ def _cmd_cp_checkpoint(args) -> int:
         result = refresh_checkpoint(dsn, host_aliases=_host_aliases_from(cp),
                                     inspector_limits=cp.get("inspector_limits") or {},
                                     checkpoint_budgets=_checkpoint_budgets_from(cp),
+                                    inspector_snapshots=_inspector_snapshot_settings(cp)[0],
                                     lock_wait=max(0.0, getattr(args, "lock_wait", 0.0) or 0.0))
     except (Exception, SystemExit) as exc:
         error = {"ok": False, "error": type(exc).__name__, "stage": stage}
@@ -5762,10 +5763,11 @@ def _worker_fabric_compactor(fleet_config_path):
         from .control_plane.projection_refresh import refresh_checkpoint
         dsn, aliases, limits = cp["pg_dsn"], _host_aliases_from(cp), cp.get("inspector_limits") or {}
         budgets = _checkpoint_budgets_from(cp)
+        snapshots = _inspector_snapshot_settings(cp)[0]
 
         def publisher(lock_wait):
             return refresh_checkpoint(dsn, host_aliases=aliases, inspector_limits=limits, lock_wait=lock_wait,
-                                      checkpoint_budgets=budgets)
+                                      checkpoint_budgets=budgets, inspector_snapshots=snapshots)
     return FabricCompactor(settings, projection_publisher=publisher)
 
 
@@ -5791,10 +5793,11 @@ def _worker_inspector_archiver(fleet_config_path):
         from .control_plane.projection_refresh import refresh_checkpoint
         dsn, aliases, limits = cp["pg_dsn"], _host_aliases_from(cp), cp.get("inspector_limits") or {}
         budgets = _checkpoint_budgets_from(cp)
+        snapshots = _inspector_snapshot_settings(cp)[0]
 
         def publisher(lock_wait):
             return refresh_checkpoint(dsn, host_aliases=aliases, inspector_limits=limits, lock_wait=lock_wait,
-                                      checkpoint_budgets=budgets)
+                                      checkpoint_budgets=budgets, inspector_snapshots=snapshots)
     return InspectorArchiver(settings, projection_publisher=publisher)
 
 
@@ -6147,7 +6150,8 @@ def _cmd_cp_worker(args) -> int:
                         fleet_cp["pg_dsn"], host_aliases=_host_aliases_from(fleet_cp),
                         inspector_limits=fleet_cp.get("inspector_limits") or {},
                         checkpoint_budgets=_checkpoint_budgets_from(fleet_cp),
-                        heap_release=_heap_release_enabled(fleet_cp))
+                        heap_release=_heap_release_enabled(fleet_cp),
+                        inspector_snapshots=_inspector_snapshot_settings(fleet_cp)[0])
                     refresh.start()
                 await run_worker(conn, interval=args.interval, stop=stop, worker_id=worker_id,
                                  connect=connect, rebind=rebind,
