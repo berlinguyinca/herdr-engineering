@@ -669,3 +669,32 @@ def test_pruning_cannot_cause_a_full_fleet_reroll(checkout, monkeypatch, tmp_pat
     with patch.object(fleet_rollout, "inventory_targets", return_value=inventory):
         second = fleet_autoupdate._drain_pinned_rollout(checkout, store, PIN)
     assert second["status"] == "skipped"
+
+
+ANSIBLE_OUT = (
+    "TASK [Create dir] ****\nok: [mac]\nok: [beast]\n\n"
+    "TASK [Install/enable the agent service from the refreshed checkout] ****\n"
+    'fatal: [mac]: FAILED! => {"msg": "The command exited with a non-zero return code.", "rc": 1}\n'
+    "changed: [beast]\n\nPLAY RECAP ****\nmac : ok=11 changed=2 failed=1\nbeast : ok=77 failed=0\n"
+)
+
+
+def test_failed_ansible_tasks_survive_a_long_run_and_name_host_and_task():
+    from herdr_engineering.fleet import failed_ansible_tasks
+
+    long_out = "ok: [beast]\n" * 2000 + ANSIBLE_OUT + "ok: [beast]\n" * 2000
+    assert failed_ansible_tasks(long_out) == [
+        "mac: Install/enable the agent service from the refreshed checkout: "
+        "The command exited with a non-zero return code."]
+    assert failed_ansible_tasks("ok: [beast]\n") == []
+
+
+def test_a_fleet_sync_failure_is_reported_as_fleet_sync_not_parity():
+    from herdr_engineering.fleet_autoupdate import failure_reason
+
+    report = {"ok": False, "steps": {
+        "fleet_sync": {"ok": False, "rc": 2, "failed_tasks": ["mac: Install agent: boom"]},
+        "revision_parity": {"ok": True}}}
+    assert failure_reason(report) == "fleet sync failed: mac: Install agent: boom"
+    report["steps"]["fleet_sync"].pop("failed_tasks")
+    assert failure_reason(report) == "fleet sync failed (ansible rc=2, no failed task recorded)"

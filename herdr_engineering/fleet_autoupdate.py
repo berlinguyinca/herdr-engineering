@@ -355,6 +355,12 @@ def failure_reason(report: dict) -> str | None:
         rollout = report.get("pi_rollout") or {}
         if rollout.get("status") == "error" and rollout.get("error"):
             return f"pi rollout step failed: {rollout['error']}"
+        sync = (report.get("steps") or {}).get("fleet_sync") or {}
+        if sync.get("ok") is False:
+            failed = sync.get("failed_tasks") or []
+            if failed:
+                return f"fleet sync failed: {'; '.join(failed)}"
+            return f"fleet sync failed (ansible rc={sync.get('rc')}, no failed task recorded)"
         parity = (report.get("steps") or {}).get("revision_parity") or {}
         for key in ("missing_hosts", "mismatched_hosts", "invalid_hosts",
                     "unexpected_hosts", "duplicate_hosts"):
