@@ -169,8 +169,10 @@ async def hydrate_in_key_order(conn, store: InspectorStore, *, source: str, sett
         progress.start("inspector hydrate", seen)
     replayed = 0
     ordered = keys.merged()
-    while wanted := [(k[-2], k[-1]) for k in itertools.islice(ordered, page)]:
-        rows = await conn.fetch(_lookup_sql(source, settled), sorted({w[0] for w in wanted}), arg)
+    lookup = _lookup_sql(source, settled)
+
+    async def read(wanted):
+        rows = await conn.fetch(lookup, sorted({w[0] for w in wanted}), arg)
         ties: dict = {}
         previous, tie = None, 0
         distinct = []
@@ -182,11 +184,26 @@ async def hydrate_in_key_order(conn, store: InspectorStore, *, source: str, sett
         streams, _ = _rebuild_events(distinct)
         by_key = {(e["sequence"], ties[(e["sequence"], e["event_id"])]): e
                   for stream in streams.values() for e in stream}
-        batch = [by_key[w] for w in wanted if w in by_key]
-        await asyncio.to_thread(apply, batch)
-        replayed += len(batch)
-        if progress:
-            progress.tick(len(wanted))
+        return [by_key[w] for w in wanted if w in by_key]
+
+    # The next batch is read while this one is applied off the loop: the database wait and the hydrate no longer queue.
+    # Only one statement is ever in flight on ``conn``; ``apply`` runs the batches strictly in key order.
+    wanted = [(k[-2], k[-1]) for k in itertools.islice(ordered, page)]
+    reading = asyncio.ensure_future(read(wanted)) if wanted else None
+    try:
+        while wanted:
+            batch = await reading
+            reading, applied = None, wanted
+            wanted = [(k[-2], k[-1]) for k in itertools.islice(ordered, page)]
+            reading = asyncio.ensure_future(read(wanted)) if wanted else None
+            await asyncio.to_thread(apply, batch)
+            replayed += len(batch)
+            if progress:
+                progress.tick(len(applied))
+    finally:
+        if reading is not None:
+            reading.cancel()
+            await asyncio.gather(reading, return_exceptions=True)
     return replayed, seen
 
 

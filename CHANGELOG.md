@@ -5,11 +5,16 @@ YYYY-MM-DD. The format follows Keep a Changelog.
 
 ## [Unreleased]
 
+### Perf: faster complete checkpoint replay, progress lines in the prewarm log, 6 h prewarm timeout
+
+- `checkpoint` now installs a stderr log handler when none exists, so the `checkpoint replay phase=... rows=... elapsed_s= rss_mb=` lines reach `checkpoint-prewarm.log` (they were dropped at INFO before). Tested through the CLI.
+- Inspector hydrate: running byte total instead of an O(sessions) recount per event, one victim scan, replay-order key computed once per event, pipelined batch lookup (the next batch is read while the previous one is applied), cheaper redaction literal prefilter, and the journal pass no longer detoasts payloads the ledger skips. Output is unchanged (reference-replay equality tests pass). On a synthetic 3M-row journal (97% inspector) CPU fell 228 s to 189 s (-17%); with large payloads the hydrate phase fell 50 s to 39 s (-22%).
+- `deploy.sh --checkpoint-timeout` defaults to 21600 s (was 3600). Production took 11,157 s for 24.4M rows; scaled by the measured speedup that is about 9,700 s, so 6 h leaves roughly 2x headroom as the journal grows. The flag is kept.
 ### Fix: checkpoint prewarm no longer holds the whole journal in memory
 
 - A complete replay (no compatible checkpoint) read all of `fabric_events` into one list; on 2026-11-30 the bender prewarm reached 139 GiB in 2.5 h. It now streams the journal (`control_plane/projection_replay.py`), keeps only non-inspector rows plus 28 B per inspector row, and logs progress lines (rows, elapsed, RSS).
 - The stored inspector snapshot is still used on the streamed path (loaded, then only rows above its watermark hydrated; fresh store from live rows plus the archive when it is unusable), because it is the only copy of rows `inspector_archive` moved out of `fabric_events`. Global preferences and per-session order match the old algorithm; residual ties are in `docs/operations/projection-checkpoints.md`. The first revision skipped the snapshot and lost archived rows; that was a bug, not a CPU trade-off.
-- `deploy.sh` runs the prewarm with `--init`, a memory limit (`--checkpoint-memory`, default 24g) and a wall-clock limit (`--checkpoint-timeout`, default 3600s) that it enforces itself; either fails into `prewarm_failed`, changing no host file or service. The container is killed and removed by name on every failure and on interrupt, and an OOM exit names `--checkpoint-memory`.
+- `deploy.sh` runs the prewarm with `--init`, a memory limit (`--checkpoint-memory`, default 24g) and a wall-clock limit (`--checkpoint-timeout`, default 21600s) that it enforces itself; either fails into `prewarm_failed`, changing no host file or service. The container is killed and removed by name on every failure and on interrupt, and an OOM exit names `--checkpoint-memory`.
 ### Fix: review findings on the herdr-jobs certificate, collab and pipelines jobs
 
 - The invite provisioner's ledger (`~/.local/share/herdr-engineering/collab-provision`, created 0700 by `deploy.sh`) is mounted read-write; on the read-only root its cap, retries and take-back never ran and the invite was re-provisioned every minute.

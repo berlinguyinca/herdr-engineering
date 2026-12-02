@@ -4488,6 +4488,9 @@ def _cmd_cp_checkpoint(args) -> int:
     from .control_plane.projection_refresh import _safe_message, refresh_checkpoint
     from .control_plane.projection_store import CheckpointInvalid, ProjectionStore
 
+    # deploy.sh captures stderr into the prewarm log; without a handler the replay's progress lines (INFO) are dropped.
+    if not logging.getLogger().handlers:
+        logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     stage = 'configuration'
     try:
         _, cp = _load_cp_fleet_config(args.fleet_config)
