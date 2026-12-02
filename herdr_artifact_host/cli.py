@@ -72,6 +72,8 @@ def public_config(cfg: HostConfig) -> PublicConfig:
         cognito_domain=cfg.cognito_domain,
         member_signing_secret=cfg.session_secret,
         member_group=cfg.group,
+        access_dir=Path(cfg.access_dir),
+        access_enforce=cfg.access_enforce,
     )
 
 

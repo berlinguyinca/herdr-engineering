@@ -218,6 +218,11 @@ class PublicConfig:
     member_group_sync_required: bool = True
     member_limits: MemberLimits = field(default_factory=MemberLimits)
     member_static_dir: Path | None = None
+    # The operator's access registry (``access.json`` in this directory).  With ``access_enforce`` the member web admits a
+    # member only on an ADMIT verdict (a missing or stale snapshot refuses everyone); off, no registry is built at all.
+    access_dir: Path | None = None
+    access_enforce: bool = False
+    access_cache_seconds: float = 15.0
 
     def __post_init__(self) -> None:
         if self.public_host is not None and not valid_public_host(self.public_host):
@@ -543,6 +548,8 @@ class PublicSurface:
                 else DEFAULT_MEMBER_STATIC_DIR,
                 share_static=Path(c.static_dir) if c.static_dir else DEFAULT_STATIC_DIR,
                 limits=c.member_limits,
+                access_dir=Path(c.access_dir) if c.access_enforce and c.access_dir else None,
+                access_cache_seconds=c.access_cache_seconds,
             )
         except (ValueError, OSError):
             return None

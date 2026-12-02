@@ -99,6 +99,8 @@ services:
       # collab-sync.sh's output directory (jwks.json + members.json, replaced atomically per file): a DIRECTORY mount,
       # read-only, so a rename-replace is seen. Only the public role reads it (sign-in and the housekeeping sweep).
       - ${HERDR_COLLAB_SYNC_DIR:?run deploy.sh}:/sync:ro
+      # the operator's access registry (access.json, written by collab-public): a DIRECTORY mount, read-only, public role only
+      - ${HERDR_ACCESS_DIR:?run deploy.sh}:/access:ro
     networks: [artifact-host, artifact-edge]
     healthcheck:
       test: ["CMD", "herdr-artifact-host", "healthcheck", "public", "--config", "/run/secrets/artifact-host-config"]

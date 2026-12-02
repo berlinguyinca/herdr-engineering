@@ -58,6 +58,7 @@ from urllib.parse import parse_qs
 import asyncpg
 from aiohttp import web
 
+from .access_registry import AccessRegistry, Verdict
 from .agent_tokens import TOKEN_ID_RE, AgentTokenStore, TokenError
 from .blobs import BlobCorrupt, BlobMissing, BlobStore
 from .cognito import CognitoAuthenticator, DirectorySnapshot, SyncedDirectory
@@ -244,6 +245,10 @@ class MemberSettings:
     member_host: str | None = None
     member_origin: str | None = None
     member_page_csp: str = ""
+    # The operator's access registry; None unless enforcement is on (then behaviour is exactly as before it existed).
+    access: AccessRegistry | None = None
+    # Group names for a verdict (the directory's, else none); only read when ``access`` is set.
+    verdict_groups: Callable[[str], list[str]] = lambda user: []
 
 
 def synced_lookup(directory: SyncedDirectory, required: bool) -> Callable[[str], list[str] | None]:
@@ -1992,6 +1997,8 @@ class MemberSurface:
         if got is None:
             raise _unauthorized()
         user, token_exp, email, groups, capped = got
+        if not await self._admitted(user, groups):
+            raise _unauthorized()
         now = self.now()
         exp = min(now + self.s.session_seconds, token_exp)
         if self.s.claim_fallback and not await asyncio.to_thread(self.s.directory_present):
@@ -2008,6 +2015,20 @@ class MemberSurface:
         await self.svc.record_sign_in(user, email, recorded, exp)
         return self._json(200, {"session": session, "expires_at": int(exp), "member_id": user})
 
+    async def _admitted(self, user: str, token_groups: list[str] | None = None) -> bool:
+        """The operator's registry, when enforced: only an ADMIT verdict gets in (pending, blocked and an unreadable or
+        stale snapshot are all refused).  Not enforced: always True.  Groups come from the synced directory, and at
+        sign-in fall back to the verified token's own."""
+        registry = self.s.access
+        if registry is None:
+            return True
+
+        def decide() -> bool:
+            groups = self.s.verdict_groups(user) or list(token_groups or [])
+            return registry.verdict(user, groups) is Verdict.ADMIT
+
+        return await asyncio.to_thread(decide)
+
     async def _authenticate(self, request: web.Request) -> Actor:
         auth = self._single(request, "Authorization", 1024)
         scheme, _, token = auth.partition(" ")
@@ -2019,6 +2040,8 @@ class MemberSurface:
         identity = got["identity"]
         # the group directory decides on EVERY request, so removing a member ends their access within a minute
         if not await asyncio.to_thread(self.s.authenticator.exists, identity):
+            raise _unauthorized()
+        if not await self._admitted(identity):
             raise _unauthorized()
         # a sign-out voids every session issued before it (a session without an issue time cannot be proven newer)
         valid_after = await self.svc.sessions_valid_after(identity)
@@ -2462,14 +2485,24 @@ def build_member_settings(
     share_static: Path,
     limits: MemberLimits,
     member_host: str | None = None,
+    access_dir: Path | None = None,
+    access_cache_seconds: float = 15.0,
 ) -> MemberSettings:
     directory = SyncedDirectory(str(sync_dir), group)
+    lookup = synced_lookup(directory, sync_required)
+
+    def verdict_groups(user: str) -> list[str]:
+        try:
+            return list(lookup(user) or [])
+        except (OSError, ValueError, KeyError, TypeError, RuntimeError):
+            return []
+
     authenticator = CognitoAuthenticator(
         pool_id=pool_id,
         client_ids=client_ids,
         required_group=group,
         jwks_fetch=directory.jwks,
-        group_lookup=synced_lookup(directory, sync_required),
+        group_lookup=lookup,
     )
     files = {
         "/": (member_static / "member.html", _HTML),
@@ -2521,4 +2554,8 @@ def build_member_settings(
         directory_present=lambda: (Path(sync_dir) / "members.json").is_file(),
         listed_members=lambda: _fresh_members(directory),
         directory_snapshot=lambda: _fresh_snapshot(directory),
+        access=AccessRegistry(access_dir / "access.json", cache_seconds=access_cache_seconds)
+        if access_dir is not None
+        else None,
+        verdict_groups=verdict_groups,
     )

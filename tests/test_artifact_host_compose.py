@@ -253,6 +253,42 @@ def test_the_internal_role_cannot_write_the_blobs_and_only_the_public_role_sees_
     assert not any("/sync" in v for v in internal)
 
 
+def test_only_the_public_role_mounts_the_access_registry_read_only(host: dict) -> None:
+    for name, service in host["services"].items():
+        mounts = [v for v in service.get("volumes", []) if "/access" in str(v)]
+        if name == "artifact-host-public":
+            assert mounts == ["${HERDR_ACCESS_DIR:?run deploy.sh}:/access:ro"]
+        else:
+            assert mounts == [], name
+
+
+def test_the_slice_carries_the_access_block_from_the_fleet_config(tmp_path: Path) -> None:
+    central = _central(tmp_path, host_section=_host_section())
+    out = tmp_path / "ah-off"
+    fcc.render_artifact_host(load_fleet_config(central), out)
+    off = json.loads((out / "public.json").read_text())
+    assert off["access"] == {"dir": "/access", "enforce": False}
+    assert host_config.parse(off).access_enforce is False
+    on_central = _central(
+        tmp_path / "on", host_section=_host_section(), collab_extra={"access_enforce": True}
+    )
+    out_on = tmp_path / "ah-on"
+    fcc.render_artifact_host(load_fleet_config(on_central), out_on)
+    on = json.loads((out_on / "public.json").read_text())
+    assert on["access"] == {"dir": "/access", "enforce": True}
+    cfg = host_config.parse(on)
+    assert cfg.access_enforce is True and cfg.access_dir == "/access"
+    assert "access" not in json.loads((out_on / "internal.json").read_text())
+
+
+def test_the_host_parser_refuses_a_malformed_access_block(tmp_path: Path) -> None:
+    _, data = _render(tmp_path)
+    for bad in ({"dir": "/access"}, {"dir": "access", "enforce": True},
+                {"dir": "/access", "enforce": "yes"}, {"dir": "/access", "enforce": True, "x": 1}, "on"):
+        with pytest.raises(ValueError, match="access"):
+            host_config.parse({**data["public"], "access": bad})
+
+
 def test_each_role_mounts_only_its_own_slice_at_the_same_path(host: dict) -> None:
     assert set(host["secrets"]) == {
         "artifact-host-public-config",
@@ -312,6 +348,7 @@ def _central(
     share: dict | None = None,
     library_key: str | None = "k" * 40,
     library_url: str | None = fcc.ARTIFACT_HOST_RELAY_URL,
+    collab_extra: dict | None = None,
 ):
     import importlib.util
 
@@ -335,6 +372,7 @@ def _central(
         "cognito_domain": "https://pool.auth.us-west-2.amazoncognito.com",
         "public_url": f"https://{MCP_HOST}/",
         "operator_user": "owner-test",
+        **(collab_extra or {}),
     }
     if share is not None:
         cpv["share"] = share
@@ -1005,6 +1043,8 @@ class _Stack:
         sync.mkdir()
         (sync / "jwks.json").write_text("{}")
         (sync / "members.json").write_text(json.dumps({"updated": 0, "groups": {}, "disabled": []}))
+        access = tmp / "access"
+        access.mkdir()
         self.section = _host_section()
         central = _central(tmp / "fleet", host_section=self.section, library_key=_DASHBOARD_KEY)
         self.dir = tmp / "ah"
@@ -1025,6 +1065,7 @@ class _Stack:
             "HERDR_ARTIFACT_INTERNAL_IP": _TEST_INTERNAL_IP,
             "HERDR_ARTIFACT_HOST_DIR": str(self.dir),
             "HERDR_COLLAB_SYNC_DIR": str(sync),
+            "HERDR_ACCESS_DIR": str(access),
         }
 
     def host(self, *args: str, check: bool = True, input: str | None = None) -> subprocess.CompletedProcess:  # noqa: A002

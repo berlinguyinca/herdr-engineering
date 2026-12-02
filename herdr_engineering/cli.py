@@ -1152,6 +1152,9 @@ def _build_parser() -> argparse.ArgumentParser:
                          "internet-facing proxy here, never at the main port")
     p2.add_argument("--collab-public-host", default=None,
                     help="bind address for --collab-public-port (default: --host)")
+    p2.add_argument("--collab-access-enforce", action="store_true",
+                    help="the artifact host's member web (rendered into its slice) obeys the access registry; "
+                         "read from the fleet config, accepted here so the key round-trips")
     p2.add_argument("--collab-access-dir", default=None,
                     help="directory (mounted read-write) where collab-public publishes access.json and reads the lab "
                          "doors' request files (requests/<door>/*.json); needs --collab-operator-user")
@@ -5246,6 +5249,7 @@ COLLAB_CONFIG_KEYS = {
     "cognito_web_client": ("collab_cognito_web_client", str),
     "cognito_domain": ("collab_cognito_domain", str),
     "public_url": ("collab_public_url", str),
+    "access_enforce": ("collab_access_enforce", bool),     # the artifact host's member web obeys the registry; default false
     "access_dir": ("collab_access_dir", str),              # container path of the access registry (/access); optional
     "operator_user": ("collab_operator_user", str),
     "operator_email": ("collab_operator_email", str),

@@ -13,6 +13,9 @@
   lose their pending and live shares, their active agent tokens and their cached group list.  Sharing switched off by
   the operator revokes shares with no directory at all.  Cached groups also lapse ``groups_ttl`` seconds after the
   member last signed in.
+* **registry_shares**: when the operator's access registry is enforced and its snapshot is available, a member it marks
+  ``revoked`` loses their pending and live shares (reason ``access_revoked``).  Never added to the "out" set: their
+  artifacts stay.  Disabled, kicked and denied keep their shares.  No snapshot, no evidence, nothing revoked.
 * **staging**: ``MemberService.sweep_staging``.
 * **blobs**: blob files with no ``artifact_blobs`` row and no manifest reference, older than ``blob_grace``, are
   deleted under the per-sha advisory lock publish holds (try-lock: a sha being published is skipped).
@@ -40,6 +43,7 @@ from typing import TYPE_CHECKING, Final
 
 import asyncpg
 
+from .access_registry import AccessSnapshot
 from .blobs import BlobStore
 from .cognito import DirectorySnapshot
 from .db import LOCK_NS_BLOB, LOCK_NS_HOUSEKEEPING
@@ -121,9 +125,11 @@ class Housekeeper:
         *,
         group: str,
         config: HousekeepingConfig = HousekeepingConfig(),
+        registry_snapshot: Callable[[], AccessSnapshot | None] | None = None,
     ) -> None:
         self.pool, self.blobs, self.service, self._snapshot = pool, blobs, service, snapshot
         self.group, self.config = group, config
+        self._registry_snapshot = registry_snapshot
         self._last_blob_gc: datetime | None = None
 
     @property
@@ -138,7 +144,15 @@ class Housekeeper:
     def for_member_surface(
         cls, pool: asyncpg.Pool, blobs: BlobStore, member: MemberSurface
     ) -> Housekeeper:
-        return cls(pool, blobs, member.svc, member.s.directory_snapshot, group=member.s.group)
+        access = member.s.access
+        return cls(
+            pool,
+            blobs,
+            member.svc,
+            member.s.directory_snapshot,
+            group=member.s.group,
+            registry_snapshot=access.snapshot if access is not None else None,
+        )
 
     # -- the pass
 
@@ -195,6 +209,9 @@ class Housekeeper:
         await duty("expiry", "shares_expired", self._expire_shares(now))
         await duty("directory", "groups_cleared", evaluate())
         await duty("removed_shares", "shares_revoked", self._revoke_shares(now, out))
+        await duty(
+            "registry_shares", "shares_revoked", self._revoke_registry_shares(now)
+        )  # never feeds ``out``: artifacts stay
         await duty("agent_tokens", "tokens_revoked", self._revoke_tokens(now, out))
         await duty("agent_tokens", "tokens_pruned", self.service.tokens.prune())
         await duty("groups", "groups_cleared", self._lapse_groups(now, out))
@@ -280,6 +297,37 @@ class Housekeeper:
             "SELECT share_id, 'revoked', 'housekeeping', '{\"reason\": \"member_out_or_sharing_off\"}'::jsonb, $2 "
             "FROM r RETURNING share_id",
             sorted(out),
+            now,
+        )
+        return len(rows)
+
+    async def _registry_revoked(self) -> set[str]:
+        """Members the operator's registry marks ``revoked``, from an available snapshot only (none: no evidence, empty).
+        Disabled, kicked and denied are NOT here: those stop access but keep shares."""
+        if self._registry_snapshot is None:
+            return set()
+        try:
+            snap = await asyncio.to_thread(self._registry_snapshot)
+        except Exception:  # the reader never raises; a foreign one must not stop the sweep
+            return set()
+        if snap is None:
+            return set()
+        return {user for user, status in snap.people.items() if status == "revoked"}
+
+    async def _revoke_registry_shares(self, now: datetime) -> int:
+        """Revoke the shares a registry-revoked member created.  The creator id is the bare member id, or ``member:<id>``
+        for rows written by the control plane before import; both forms are matched.  Artifacts are left alone."""
+        revoked = await self._registry_revoked()
+        if not revoked:
+            return 0
+        creators = sorted(revoked | {f"member:{u}" for u in revoked})
+        rows = await self.pool.fetch(
+            "WITH r AS (UPDATE shares SET state='revoked', revoked_at=$2 "
+            "WHERE state IN ('pending','live') AND created_by = ANY($1) RETURNING share_id) "
+            "INSERT INTO share_events (share_id, kind, actor, detail, at) "
+            "SELECT share_id, 'revoked', 'housekeeping', '{\"reason\": \"access_revoked\"}'::jsonb, $2 "
+            "FROM r RETURNING share_id",
+            creators,
             now,
         )
         return len(rows)
