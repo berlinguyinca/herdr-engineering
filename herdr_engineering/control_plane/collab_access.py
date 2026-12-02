@@ -7,10 +7,12 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import re
+import stat
 import tempfile
-from collections.abc import Iterable, Mapping
+from collections.abc import Container, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -69,49 +71,114 @@ def _opt_str(value: object) -> str | None:
     return value if isinstance(value, str) and len(value) <= 200 else None
 
 
-def _read_one(path: Path, door: str) -> AccessRequest | None:
+def _opt_at(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
     try:
-        st = path.lstat()
-        if not path.is_file() or path.is_symlink():
-            return None
-        if st.st_size > MAX_REQUEST_BYTES:
-            log.warning("access request skipping %s: larger than %d bytes", path.name, MAX_REQUEST_BYTES)
-            return None
-        data = json.loads(path.read_bytes()[:MAX_REQUEST_BYTES + 1].decode("utf-8"))
-    except (OSError, ValueError):
-        log.warning("access request skipping %s: unreadable", path.name)
+        at = float(value)
+    except (OverflowError, ValueError):
         return None
-    user, email = (data.get("user"), data.get("email")) if isinstance(data, dict) else (None, None)
-    if not (isinstance(user, str) and 0 < len(user) <= 128 and isinstance(email, str) and _EMAIL.match(email)):
-        log.warning("access request skipping %s: not a request", path.name)
+    return at if math.isfinite(at) else None
+
+
+def _read_bounded(path: Path) -> bytes | None:
+    """At most MAX_REQUEST_BYTES of a regular file, opened without following a symlink or blocking on a FIFO."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    fd = os.open(path, flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_REQUEST_BYTES:
+            return None
+        raw = os.read(fd, MAX_REQUEST_BYTES + 1)
+    finally:
+        os.close(fd)
+    return None if len(raw) > MAX_REQUEST_BYTES else raw
+
+
+def _read_one(path: Path, door: str, mtime_ns: int) -> AccessRequest | None:
+    try:
+        raw = _read_bounded(path)
+        if raw is None:
+            log.warning("access request skipping %s: not a regular file of at most %d bytes", path.name,
+                        MAX_REQUEST_BYTES)
+            return None
+        data = json.loads(raw.decode("utf-8"))
+        user, email = (data.get("user"), data.get("email")) if isinstance(data, dict) else (None, None)
+        if not (isinstance(user, str) and 0 < len(user) <= 128 and isinstance(email, str) and _EMAIL.match(email)):
+            log.warning("access request skipping %s: not a request", path.name)
+            return None
+        return AccessRequest(user=user, email=email, door=door, share_id=_opt_str(data.get("share_id")),
+                             invited_by=_opt_str(data.get("invited_by")), at=_opt_at(data.get("at")),
+                             key=(str(path), mtime_ns))
+    except Exception as e:  # one bad file must never abort the pass for every door
+        log.warning("access request skipping %s: unreadable (%s)", path.name, type(e).__name__)
         return None
-    at = data.get("at")
-    return AccessRequest(user=user, email=email, door=door, share_id=_opt_str(data.get("share_id")),
-                         invited_by=_opt_str(data.get("invited_by")),
-                         at=float(at) if isinstance(at, (int, float)) and not isinstance(at, bool) else None,
-                         key=(str(path), st.st_mtime_ns))
+
+
+@dataclass(frozen=True)
+class SpoolScan:
+    requests: list[AccessRequest]
+    rejected: list[tuple[str, int]]        # keys of files that are not requests
+    present: set[tuple[str, int]]          # keys of every file looked at
+    complete_doors: frozenset[str]         # doors listed to the end (their absent keys are really gone)
+
+
+def scan_requests(access_dir: Path, seen: Container[tuple[str, int]] = frozenset()) -> SpoolScan:
+    """Read the spool. Per door, at most MAX_FILES_PER_READ files not already in ``seen`` are read, so one door
+    cannot starve another and handled files never use the budget. A bad file is logged and reported, never raised."""
+    requests: list[AccessRequest] = []
+    rejected: list[tuple[str, int]] = []
+    present: set[tuple[str, int]] = set()
+    complete: set[str] = set()
+    root = Path(access_dir) / "requests"
+    try:
+        with os.scandir(root) as it:
+            doors = sorted(e.name for e in it if e.is_dir(follow_symlinks=False))
+    except OSError:
+        return SpoolScan(requests, rejected, present, frozenset())
+    for door in doors:
+        fresh = visited = 0
+        truncated = False
+        try:
+            with os.scandir(root / door) as it:
+                for entry in it:
+                    if not entry.name.endswith(".json"):
+                        continue
+                    visited += 1
+                    if fresh >= MAX_FILES_PER_READ or visited > MAX_FILES_PER_READ * 4:
+                        truncated = True
+                        break
+                    try:
+                        key = (entry.path, entry.stat(follow_symlinks=False).st_mtime_ns)
+                    except OSError:
+                        continue
+                    present.add(key)
+                    if key in seen:
+                        continue
+                    fresh += 1
+                    req = _read_one(Path(entry.path), door, key[1])
+                    if req is None:
+                        rejected.append(key)
+                    else:
+                        requests.append(req)
+        except OSError:
+            continue
+        if truncated:
+            log.warning("access requests: more than %d files in %s, the rest wait for a later tick",
+                        MAX_FILES_PER_READ, door)
+        else:
+            complete.add(str(root / door))
+    return SpoolScan(requests, rejected, present, frozenset(complete))
 
 
 def read_requests(access_dir: Path) -> list[AccessRequest]:
-    """Every valid request file, oldest name first. A bad file is skipped with a log line, never raised."""
-    out: list[AccessRequest] = []
-    seen = 0
-    root = Path(access_dir) / "requests"
+    """Every valid request file (up to the per-door cap). A bad file is skipped with a log line, never raised."""
+    return scan_requests(access_dir).requests
+
+
+def discard_request(key: tuple[str, int]) -> None:
+    """Best effort: collab-public may not be allowed to delete in a door-owned directory."""
     try:
-        doors = sorted(p for p in root.iterdir() if p.is_dir() and not p.is_symlink())
+        os.unlink(key[0])
     except OSError:
-        return out
-    for door in doors:
-        try:
-            files = sorted(door.glob("*.json"))
-        except OSError:
-            continue
-        for path in files:
-            if seen >= MAX_FILES_PER_READ:
-                log.warning("access requests: more than %d files, the rest wait for a later tick", MAX_FILES_PER_READ)
-                return out
-            seen += 1
-            req = _read_one(path, door.name)
-            if req is not None:
-                out.append(req)
-    return out
+        pass

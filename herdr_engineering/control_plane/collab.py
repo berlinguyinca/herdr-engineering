@@ -2208,10 +2208,19 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
         if self.access_dir is None or self.approval is None:
             return 0
         done = 0
-        reqs = collab_access.read_requests(self.access_dir)
-        self._access_seen &= {r.key for r in reqs}            # forget files that are gone
-        for req in reqs:
+        scan = collab_access.scan_requests(self.access_dir, self._access_seen)
+        # forget files that are gone (only in doors listed to the end)
+        self._access_seen = {k for k in self._access_seen
+                             if k in scan.present or str(Path(k[0]).parent) not in scan.complete_doors}
+        for key in scan.rejected:
+            self._access_seen.add(key)
+            collab_access.discard_request(key)
+        for req in scan.requests:
             if req.key in self._access_seen:
+                continue
+            if req.user == self._access_operator:
+                self._access_seen.add(req.key)               # the operator is never a pending user
+                collab_access.discard_request(req.key)
                 continue
             try:
                 with self._lock:
@@ -2231,12 +2240,14 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
                         done += 1
                     elif not (u.get("requested_via") and not self._user_email.get(req.user)):
                         self._access_seen.add(req.key)
+                        collab_access.discard_request(req.key)
                         continue                     # known: left alone (only a half-ingested one gets its email)
                     # an interrupted earlier pass registered them but did not link the email: never overwrite one
                     if not self._user_email.get(req.user):
                         self._commit("identity_linked", {"actor_user_id": req.user, "actor_agent_id": None,
                                                          "user_id": req.user, "email": req.email})
                 self._access_seen.add(req.key)
+                collab_access.discard_request(req.key)
             except CollabError as exc:
                 _log.warning("access request not registered: %s", exc.message)
         self._flush_access()

@@ -201,3 +201,30 @@ def test_status_set_matches_collab():
     from herdr_engineering import access_registry
     from herdr_engineering.control_plane.collab import USER_STATUSES
     assert set(access_registry._STATUSES) == set(USER_STATUSES)
+
+
+def test_replace_with_same_mtime_and_new_inode_is_seen_at_once(tmp_path, clock):
+    import os
+    p = write(tmp_path / "access.json", people={"bob": "approved"})
+    r = reg(p, clock, cache_seconds=60)
+    assert r.verdict("bob", []) is Verdict.ADMIT
+    st = os.stat(p)
+    new = write(tmp_path / "new.json", people={"bob": "denied"})
+    os.utime(new, ns=(st.st_atime_ns, st.st_mtime_ns))
+    os.replace(new, p)
+    assert os.stat(p).st_mtime_ns == st.st_mtime_ns
+    assert r.verdict("bob", []) is Verdict.BLOCKED
+
+
+def test_empty_operator_snapshot_is_rejected(tmp_path):
+    for op in ("", "   "):
+        with pytest.raises(ValueError):
+            parse_snapshot(json.dumps({"version": 1, "written": T0, "operator": op,
+                                       "trusted_groups": [], "people": {}}).encode())
+
+
+def test_empty_user_is_blocked(tmp_path, clock):
+    p = write(tmp_path / "access.json")
+    r = reg(p, clock)
+    assert r.verdict("", []) is Verdict.BLOCKED
+    assert r.verdict("  ", ["g"]) is Verdict.BLOCKED

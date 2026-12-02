@@ -57,7 +57,7 @@ def parse_snapshot(raw: bytes) -> AccessSnapshot:
     if isinstance(written, bool) or not isinstance(written, (int, float)) or not math.isfinite(written):
         raise ValueError("bad written")
     operator = doc.get("operator")
-    if not isinstance(operator, str):
+    if not isinstance(operator, str) or not operator.strip():
         raise ValueError("bad operator")
     groups = doc.get("trusted_groups")
     if not isinstance(groups, list) or not all(isinstance(g, str) for g in groups):
@@ -82,7 +82,7 @@ class AccessRegistry:
         self._now = now
         self._lock = threading.Lock()
         self._loaded_at: float | None = None
-        self._mtime_ns: int | None = None
+        self._sig: tuple[int, int, int] | None = None
         self._parsed: AccessSnapshot | None = None
         self._logged: str | None = None
 
@@ -91,8 +91,8 @@ class AccessRegistry:
             self._logged = reason
             log.warning("access snapshot %s unusable: %s", self._path, reason)
 
-    def _load(self, now: float, mtime_ns: int | None) -> None:
-        self._loaded_at, self._mtime_ns, self._parsed = now, mtime_ns, None
+    def _load(self, now: float, sig: tuple[int, int, int] | None) -> None:
+        self._loaded_at, self._sig, self._parsed = now, sig, None
         try:
             with open(self._path, "rb") as f:
                 raw = f.read(MAX_SNAPSHOT_BYTES + 1)
@@ -109,13 +109,14 @@ class AccessRegistry:
         try:
             now = self._now()
             try:
-                mtime_ns: int | None = os.stat(self._path).st_mtime_ns
+                st = os.stat(self._path)
+                sig: tuple[int, int, int] | None = (st.st_ino, st.st_mtime_ns, st.st_size)
             except OSError:
-                mtime_ns = None
+                sig = None
             with self._lock:
                 if (self._loaded_at is None or now - self._loaded_at >= self._cache_seconds
-                        or now < self._loaded_at or mtime_ns != self._mtime_ns):
-                    self._load(now, mtime_ns)
+                        or now < self._loaded_at or sig != self._sig):
+                    self._load(now, sig)
                 snap = self._parsed
             if snap is None:
                 return None
@@ -138,6 +139,8 @@ class AccessRegistry:
         snap = self.snapshot()
         if snap is None:
             return Verdict.UNAVAILABLE
+        if not user or not user.strip():
+            return Verdict.BLOCKED
         if user == snap.operator:
             return Verdict.ADMIT
         state = snap.people.get(user)

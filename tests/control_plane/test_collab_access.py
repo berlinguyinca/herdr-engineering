@@ -181,8 +181,12 @@ def test_an_existing_email_is_never_overwritten_by_a_request(s, access):
 
 def test_seen_keys_are_forgotten_when_files_go(s, access):
     p = spool(access, "lab-cp", "gone")
-    s.ingest_access_requests()
-    assert s._access_seen
+    p.parent.chmod(0o555)                                      # the door's file stays: we cannot delete it
+    try:
+        s.ingest_access_requests()
+    finally:
+        p.parent.chmod(0o755)
+    assert s._access_seen and p.exists()
     p.unlink()
     s.ingest_access_requests()
     assert not s._access_seen
@@ -251,3 +255,94 @@ def test_access_loop_survives_a_failing_team_sweep(tmp_path, access):
     finally:
         srv.shutdown()
         t.join(timeout=5)
+
+
+# ---- PR #1012 merge-review fixes ----
+
+def _put(d, name, text):
+    d.mkdir(parents=True, exist_ok=True)
+    (d / name).write_text(text)
+
+
+def test_huge_int_at_does_not_abort_the_pass(s, access):
+    d = access / "requests" / "lab-cp"
+    _put(d, "a.json", '{"user": "huge", "email": "huge@example.org", "at": ' + "9" * 400 + "}")
+    spool(access, "lab-cp", "fine")
+    got = {r.user: r for r in read_requests(access)}
+    assert "fine" in got and got["fine"].at == 1.0
+    assert got.get("huge") is None or got["huge"].at is None
+    assert s.ingest_access_requests() >= 1
+    assert "fine" in s._users
+
+
+def test_nonfinite_at_is_dropped(access):
+    d = access / "requests" / "lab-cp"
+    _put(d, "a.json", '{"user": "nan", "email": "nan@example.org", "at": NaN}')
+    assert [r.at for r in read_requests(access)] == [None]
+
+
+def test_junk_in_one_door_does_not_starve_another(s, access):
+    d = access / "requests" / "lab-cp"
+    d.mkdir(parents=True)
+    for n in range(1000):
+        (d / f"junk{n}.json").write_text("{nope")
+    spool(access, "lab-host", "reach")
+    assert [r.user for r in read_requests(access)] == ["reach"]
+    assert s.ingest_access_requests() == 1
+
+
+def test_seen_files_do_not_consume_the_cap(s, access, monkeypatch):
+    from herdr_engineering.control_plane import collab_access
+    monkeypatch.setattr(collab_access, "MAX_FILES_PER_READ", 2)
+    for n in range(3):
+        spool(access, "lab-cp", f"u{n}")
+    (access / "requests" / "lab-cp").chmod(0o555)  # files cannot be deleted: only the seen-set may skip them
+    try:
+        done = s.ingest_access_requests() + s.ingest_access_requests() + s.ingest_access_requests()
+    finally:
+        (access / "requests" / "lab-cp").chmod(0o755)
+    assert done == 3
+    assert {"u0", "u1", "u2"} <= set(s._users)
+
+
+def test_handled_and_invalid_files_are_unlinked(s, access):
+    ok = spool(access, "lab-cp", "gone")
+    bad = access / "requests" / "lab-cp" / "bad.json"
+    bad.write_text("{nope")
+    known = spool(access, "lab-cp", "bob")
+    who(s, "bob")
+    s.ingest_access_requests()
+    assert not ok.exists() and not bad.exists() and not known.exists()
+    assert "gone" in s._users
+
+
+def test_unlink_failure_is_ignored_and_file_is_not_reprocessed(s, access):
+    p = spool(access, "lab-cp", "stuck")
+    d = p.parent
+    d.chmod(0o555)
+    try:
+        assert s.ingest_access_requests() == 1
+        assert p.exists()                                      # could not delete
+        assert s.ingest_access_requests() == 0
+    finally:
+        d.chmod(0o755)
+
+
+def test_fifo_symlink_and_oversized_files_are_skipped(access):
+    import os
+    d = access / "requests" / "lab-cp"
+    d.mkdir(parents=True)
+    os.mkfifo(d / "fifo.json")
+    (d / "big.json").write_text(json.dumps({"user": "big", "email": "big@example.org", "pad": "x" * 5000}))
+    (d / "zero.json").symlink_to("/dev/zero")
+    spool(access, "lab-cp", "ok")
+    assert [r.user for r in read_requests(access)] == ["ok"]
+
+
+def test_request_naming_the_operator_is_not_registered(s, access):
+    spool(access, "lab-cp", "op")
+    p = spool(access, "lab-cp", "other")
+    assert s.ingest_access_requests() == 1
+    assert "op" not in s._users or s._users["op"]["status"] == "approved"
+    assert not any(e["event_type"] == "user_registered" and e["payload"]["user_id"] == "op" for e in s._log)
+    assert not p.exists()
