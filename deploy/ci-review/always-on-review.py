@@ -64,6 +64,8 @@ def _load_ai():
 
 ai = _load_ai()
 _reviewer = ai.load_ship_module("reviewer")
+_pipeline = ai.load_ship_module("pipeline_config")
+Mode, PipelineConfig, PipelineConfigError = _pipeline.Mode, _pipeline.PipelineConfig, _pipeline.PipelineConfigError
 OK, FAILED, REFUSED, MOVED, SKIPPED = ai.OK, ai.FAILED, ai.REFUSED, ai.MOVED, ai.SKIPPED
 Refused, ReviewFailed, HeadMoved = ai.Refused, ai.ReviewFailed, ai.HeadMoved
 
@@ -1453,37 +1455,53 @@ def _run_tier1(cfg, gh, pr, repo, n, sha, tier, state, key, started, post_on) ->
 # ---------------- risky paths and the Codex second reviewer ----------------
 
 def glob_regex(glob: str) -> re.Pattern[str]:
-    """`**/` = any directories (or none), `**` = anything, `*` = anything but `/`, `?` = one non-`/` character.
-    A trailing `/` means everything below: `deploy/` is `deploy/**`.
-    Case-insensitive: a path that only differs in case still counts as risky."""
-    if glob.endswith("/"):
-        glob = glob.rstrip("/") + "/**"
-    out, i = "", 0
-    while i < len(glob):
-        if glob.startswith("**/", i):
-            out, i = out + "(?:.*/)?", i + 3
-        elif glob.startswith("**", i):
-            out, i = out + ".*", i + 2
-        elif glob[i] == "*":
-            out, i = out + "[^/]*", i + 1
-        elif glob[i] == "?":
-            out, i = out + "[^/]", i + 1
-        else:
-            out, i = out + re.escape(glob[i]), i + 1
-    return re.compile(out, re.I)
+    """The shared matcher (herdr_engineering/ship/pipeline_config.py): `**/` = any directories (or none), `**` = anything,
+    `*` = anything but `/`, `?` = one non-`/` character; a trailing `/` means everything below. Case-insensitive."""
+    return _pipeline.glob_regex(glob)
 
 
 def risky_paths(cfg: dict, files: list[ai.FileDiff]) -> list[str]:
     """The changed paths that match risky.globs. A rename or move counts by both its old and its new path (moving a
     file out of deploy/ is a change to deploy/)."""
-    pats = [glob_regex(g) for g in cfg["risky"]["globs"]]
     hits = []
     for f in files:
-        for p in dict.fromkeys(x for x in (f.path, f.old_path) if x):
-            if any(r.fullmatch(p) for r in pats):
-                hits.append(p)
-                break
+        paths = list(dict.fromkeys(x for x in (f.path, f.old_path) if x))
+        if _pipeline.risky_paths(cfg["risky"]["globs"], paths):
+            hits.append(next(p for p in paths if _pipeline.risky_paths(cfg["risky"]["globs"], [p])))
     return hits
+
+
+def pipeline_for(cfg: dict, gh, repo: str, base_ref: str) -> PipelineConfig | None:
+    """The repository's `.herdr/pipeline.yaml` as it is on the BASE branch, read through the contents API; None = not
+    enrolled (the file is absent: a 404), which is today's behaviour. Never the head and never the clone: a PR can
+    rewrite the file in its own head to switch the pipeline off, empty the risky list or trust its own author.
+    An invalid file, or any API error but a 404, raises Refused: a failed read must not read as "not enrolled"."""
+    q = urllib.parse.quote(_pipeline.PIPELINE_FILE, safe="/")
+    try:
+        payload = gh.json(["api", f"repos/{repo}/contents/{q}?ref={urllib.parse.quote(base_ref, safe='/')}"])
+    except ReviewFailed as e:
+        if "HTTP 404" in str(e):
+            return None
+        raise Refused(f"cannot read {_pipeline.PIPELINE_FILE} on {base_ref}: {e}") from e
+    try:
+        if (not isinstance(payload, dict) or payload.get("type") != "file" or payload.get("encoding") != "base64"
+                or not isinstance(payload.get("content"), str)):
+            raise PipelineConfigError(f"{_pipeline.PIPELINE_FILE} on {base_ref} is not a readable file")
+        try:
+            text = base64.b64decode(payload["content"]).decode("utf-8")
+        except (ValueError, UnicodeDecodeError) as e:
+            raise PipelineConfigError(f"{_pipeline.PIPELINE_FILE} on {base_ref} is not UTF-8 text") from e
+        return _pipeline.parse_pipeline_config(text)
+    except PipelineConfigError as e:
+        raise Refused(f"pipeline file on {base_ref} is invalid: {e}") from e
+
+
+def with_pipeline_globs(cfg: dict, pipeline: PipelineConfig | None) -> dict:
+    """The config a review runs under: a repository enrolled at shadow or on takes its risky globs from the base-branch
+    pipeline file; off, absent or invalid keep the host's `risky.globs`."""
+    if pipeline is None or pipeline.mode is Mode.OFF:
+        return cfg
+    return {**cfg, "risky": {**cfg["risky"], "globs": list(pipeline.risky_globs)}}
 
 
 def codex_cost_usd(ccfg: dict, usage: dict) -> float | None:
@@ -2047,6 +2065,10 @@ def review_tier(cfg: dict, repo: str, n: int, tier_name: str, post_flag: bool, f
             raise ReviewFailed("no head SHA")
         if (pr.get("isDraft") and cfg["skip_drafts"]) or str(pr.get("state", "OPEN")).upper() != "OPEN":
             return SKIPPED
+        pipeline = pipeline_for(cfg, gh, repo, str(pr.get("baseRefName") or "main"))
+        if pipeline is not None:
+            ai.say(f"{key}: pipeline mode={pipeline.mode.value} (read from base {pr.get('baseRefName') or 'main'})")
+        cfg = with_pipeline_globs(cfg, pipeline)
         ensemble = tier_name == "tier1" and bool(tier["reviewers"])
         if ensemble:                                    # no status of its own: the local state says what is done
             if not force and state.get(key).get("done_sha") == sha:

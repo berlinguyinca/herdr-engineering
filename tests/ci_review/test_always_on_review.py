@@ -87,6 +87,14 @@ elif argv[0] == "api":
         elif argv[i] in ("--input", "-H"): i += 2
         else: rest.append(argv[i]); i += 1
     parts = rest[0].split("?")[0].split("/")
+    if method == "GET" and parts[3] == "contents":
+        import base64, urllib.parse
+        ref = urllib.parse.unquote(rest[0].split("?ref=")[1]) if "?ref=" in rest[0] else ""
+        key = ref + ":" + "/".join(parts[4:])
+        found = st.get("contents", {}).get(key)
+        if found is None or isinstance(found, dict):
+            sys.stderr.write("gh: " + (found["error"] if found else "Not Found (HTTP 404)")); sys.exit(1)
+        out({"type": "file", "encoding": "base64", "content": base64.encodebytes(found.encode()).decode()}); sys.exit(0)
     if method == "POST" and parts[3] == "statuses":
         import datetime
         now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
