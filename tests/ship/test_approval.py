@@ -5,9 +5,12 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from herdr_engineering.ship.approval import (
     MAX_ROUNDS,
     Approval,
+    ApprovalStoreError,
     read_approval,
     read_pushed,
     record_round,
@@ -116,3 +119,67 @@ def test_force_push_style_rewrite_does_not_reset(tmp_path: Path) -> None:
     )
     assert rounds_used(repo, "feat/x") == 2
     assert record_round(repo, "feat/x") == 3
+
+
+def test_corrupt_or_mismatched_approval_file_is_absent(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path / "r")
+    sha = git(repo, "rev-parse", "HEAD")
+    write_approval(repo, approval(sha))
+    path = store_dir(repo) / f"{sha}.json"
+    path.write_text('{"sha": "abc", "verd')
+    assert read_approval(repo, sha) is None
+    other = approval("f" * 40)
+    write_approval(repo, other)
+    (store_dir(repo) / f"{sha}.json").write_text((store_dir(repo) / f"{'f' * 40}.json").read_text())
+    assert read_approval(repo, sha) is None
+
+
+def test_corrupt_rounds_file_raises_and_is_not_overwritten(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path / "r")
+    record_round(repo, "feat/x")
+    path = store_dir(repo) / "rounds.json"
+    path.write_text("{truncated")
+    with pytest.raises(ApprovalStoreError):
+        rounds_used(repo, "feat/x")
+    with pytest.raises(ApprovalStoreError):
+        record_round(repo, "feat/x")
+    assert path.read_text() == "{truncated"
+    path.write_text('{"feat/x": {"count": "many"}}')
+    with pytest.raises(ApprovalStoreError):
+        rounds_used(repo, "feat/x")
+    (store_dir(repo) / "pushed.json").write_text("[1]")
+    with pytest.raises(ApprovalStoreError):
+        read_pushed(repo, "feat/x")
+
+
+def test_no_reflog_resets_only_on_clean_approval(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path / "r")
+    record_round(repo, "feat/x")
+    log = Path(git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+    (log / "logs" / "refs" / "heads" / "feat" / "x").unlink()
+    git(repo, "checkout", "-q", "-b", "other")
+    git(repo, "branch", "-D", "feat/x")
+    git(repo, "checkout", "-q", "-b", "feat/x")
+    (log / "logs" / "refs" / "heads" / "feat" / "x").unlink()
+    assert rounds_used(repo, "feat/x") == 1
+    assert record_round(repo, "feat/x") == 2
+    reset_rounds(repo, "feat/x")
+    assert rounds_used(repo, "feat/x") == 0
+
+
+def test_reads_create_nothing(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path / "r")
+    sha = git(repo, "rev-parse", "HEAD")
+    assert read_approval(repo, sha) is None
+    assert rounds_used(repo, "feat/x") == 0
+    assert read_pushed(repo, "feat/x") is None
+    assert not store_dir(repo).exists()
+
+
+def test_concurrent_record_round_loses_no_update(tmp_path: Path) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    repo = make_repo(tmp_path / "r")
+    with ThreadPoolExecutor(8) as pool:
+        list(pool.map(lambda _: record_round(repo, "feat/x"), range(8)))
+    assert rounds_used(repo, "feat/x") == 8
