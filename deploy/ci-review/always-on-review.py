@@ -1510,7 +1510,7 @@ def with_pipeline_globs(cfg: dict, pipeline: PipelineConfig | None) -> dict:
     pipeline file. Shadow, off and no file keep the host's `risky.globs`, so the decision and the status are today's."""
     if pipeline is None or pipeline.mode is not Mode.ON:
         return cfg
-    return {**cfg, "risky": {**cfg["risky"], "globs": list(pipeline.risky_globs)}, "strict_decide": True}
+    return {**cfg, "risky": {**cfg["risky"], "globs": list(pipeline.risky_globs)}, "strict_decide": True, "pipeline_on": True}
 
 
 def codex_cost_usd(ccfg: dict, usage: dict) -> float | None:
@@ -1557,8 +1557,9 @@ class CodexBackend:
     login is used), so a stale config.toml cannot break or widen a review."""
     name, needs_worktree = "codex", True
 
-    def __init__(self, ccfg: dict):
+    def __init__(self, ccfg: dict, fallback: bool = False):
         self.ccfg = ccfg
+        self.fallback = fallback            # True: Codex stands in for Opus (out of usage), it is not a second reviewer
 
     def argv(self, schema: Path, out: Path, worktree: Path) -> list[str]:
         c = self.ccfg
@@ -1571,8 +1572,11 @@ class CodexBackend:
 
     def prompt(self, req: ReviewRequest) -> str:
         fence = "=====UNTRUSTED-" + secrets.token_hex(8) + "====="
-        tools = ("You are the SECOND reviewer of a change to risky paths (deploy, migrations, security). Another "
-                 "model has already approved it; assume nothing it said. Your sandbox is read-only: you may read the "
+        role = ("You are the reviewer of a change to risky paths (deploy, migrations, security), standing in "
+                "because Opus is out of usage. Nobody has reviewed it in CI yet. " if self.fallback else
+                "You are the SECOND reviewer of a change to risky paths (deploy, migrations, security). Another "
+                "model has already approved it; assume nothing it said. ")
+        tools = (role + "Your sandbox is read-only: you may read the "
                  "checked-out PR head in the current directory (callers, tests, migrations, config). The diff and "
                  "commit log are in the message.\n")
         return instructions(req, fence, tools) + "\n" + untrusted(req, fence, self.ccfg["diff_bytes"])
@@ -1621,9 +1625,9 @@ def codex_budget_left(cfg: dict) -> str | None:
     return None
 
 
-def codex_review(cfg: dict, req: ReviewRequest, tier_name: str, post_on: bool, started: float
-                 ) -> tuple[Verdict, dict, str, int]:
-    """The second review of a risky PR. Returns (verdict, usage, model, downgraded). Anything that stops it from
+def codex_review(cfg: dict, req: ReviewRequest, tier_name: str, post_on: bool, started: float,
+                 fallback: bool = False) -> tuple[Verdict, dict, str, int]:
+    """The second review of a risky PR (or, with `fallback`, the only one: pipeline mode on, Opus out of usage). Returns (verdict, usage, model, downgraded). Anything that stops it from
     producing a verified verdict (budget, cannot start, time cap, bad exit, malformed answer, a block whose blockers
     all failed the evidence rule, spend that cannot be accounted for) raises ReviewFailed: the caller then leaves the
     status pending. Every attempt that ran is logged with tier "codex" so its cost counts toward the budget."""
@@ -1639,7 +1643,7 @@ def codex_review(cfg: dict, req: ReviewRequest, tier_name: str, post_on: bool, s
                  duration_s=round(time.monotonic() - started, 1), dry_run=not post_on, for_tier=tier_name, **kv)
 
     try:
-        raw = CodexBackend(c).review(req, c["time_cap_s"])
+        raw = CodexBackend(c, fallback).review(req, c["time_cap_s"])
     except ReviewFailed as e:
         spent = getattr(e, "usage", None)
         log("not-run", why=str(e)[:200], **({"usage": spent} if spent else {"usage_unknown": True}))
@@ -2060,10 +2064,11 @@ class PassCtx:
     started: float
 
 
-def local_gate(p: PassCtx, pipeline: PipelineConfig) -> int | None:
+def local_gate(p: PassCtx, pipeline: PipelineConfig, risky: bool | None = None) -> int | None:
     """Pipeline mode shadow/on, tier 2. Returns an exit code when the local result decided this pass, None to go on
     to the review. Shadow only comments what it would post. On: ok posts success (a risky head falls through to the
-    review, since only a review of its own may approve it), invalid posts failure, missing posts nothing."""
+    review, since only a review of its own may approve it), invalid posts failure, missing posts nothing. `risky`, when
+    the caller already knows it (a diff GitHub would not serve, read from the worktree), replaces the diff check."""
     cfg, gh, repo, n, sha, tier, post_on, state, key, started = (
         p.cfg, p.gh, p.repo, p.n, p.sha, p.tier, p.post_on, p.state, p.key, p.started)
     if pipeline.mode is Mode.SHADOW:                    # a report only: an error here must never break today's flow
@@ -2081,9 +2086,11 @@ def local_gate(p: PassCtx, pipeline: PipelineConfig) -> int | None:
     if outcome == LOCAL_STATE_MISSING:
         return SKIPPED
     if outcome == LOCAL_STATE_OK:
-        diff = github_diff(gh, repo, n)
-        files = ai.parse_diff(diff) if diff is not None else None
-        if files is None or not files or risky_paths(cfg, files):
+        if risky is None:
+            diff = github_diff(gh, repo, n)
+            files = ai.parse_diff(diff) if diff is not None else None
+            risky = files is None or not files or bool(risky_paths(cfg, files))
+        if risky:
             ai.say(f"{key} @ {sha[:12]}: risky or unreadable diff; the local result alone does not approve it")
             return None
     if gh.head(repo, n) != sha:
@@ -2227,7 +2234,7 @@ def review_tier(cfg: dict, repo: str, n: int, tier_name: str, post_flag: bool, f
             if ensemble:
                 return _run_tier1(cfg, gh, pr, repo, n, sha, tier, state, key, started, post_on)
             return _run(cfg, gh, pr, repo, n, sha, tier_name, tier, backend, post_on, state, key, started, force,
-                        codex_blocked)
+                        codex_blocked, pipeline)
         except (ReviewFailed, Refused) as e:
             if isinstance(e, UsageLimit):               # out of quota is nobody's strike; just retry next time
                 state.put(key, limit_sha=sha)
@@ -2367,9 +2374,22 @@ def local_diff(wt: Worktree) -> str:
     return git(["diff", "--no-color", "--no-ext-diff", wt.base_sha, wt.sha], wt.path) + "\n"
 
 
+def codex_in_place_of_opus(cfg, req, tier_name, tier, post_on, started, e: UsageLimit) -> PassesResult:
+    """Pipeline mode on: Opus is out of usage, so Codex reviews instead (the only time it runs there). The result is
+    labelled so the status says so; if Codex cannot produce a verified verdict either, ReviewFailed leaves it pending."""
+    log_line(cfg, repo=req.repo, pr=req.pr, sha=req.sha, tier=tier_name, state="not-run", model=tier["model"],
+             duration_s=round(time.monotonic() - started, 1), dry_run=not post_on, why=str(e)[:200])
+    v, usage, _model, down = codex_review(cfg, req, tier_name, post_on, started, fallback=True)
+    return PassesResult(v, CODEX_FALLBACK_LABEL, usage, [], down)
+
+
+CODEX_FALLBACK_LABEL = "Codex fallback: Opus out of usage"
+
+
 def _run(cfg, gh, pr, repo, n, sha, tier_name, tier, backend, post_on, state, key, started, force=False,
-         codex_blocked=False) -> int:
+         codex_blocked=False, pipeline: PipelineConfig | None = None) -> int:
     global LAST_RESULT
+    on = bool(cfg.get("pipeline_on"))                # mode on: no second Codex review; Codex only stands in for Opus
     context = tier["context"]
     diff = github_diff(gh, repo, n)                  # None: too large for GitHub; read it from the worktree instead
     if gh.head(repo, n) != sha:
@@ -2379,7 +2399,7 @@ def _run(cfg, gh, pr, repo, n, sha, tier_name, tier, backend, post_on, state, ke
         raise ReviewFailed("the diff is empty")
     index = {f.path: f for f in files}
     risky = tier_name == "tier2" and bool(risky_paths(cfg, files))
-    if risky and (why := codex_budget_left(cfg) or ("codex is out of quota for this poll run" if codex_blocked
+    if risky and not on and (why := codex_budget_left(cfg) or ("codex is out of quota for this poll run" if codex_blocked
                                                      else None)):
         ai.say(f"{key} @ {sha[:12]}: {why}; review skipped, status unchanged")
         return SKIPPED
@@ -2404,20 +2424,31 @@ def _run(cfg, gh, pr, repo, n, sha, tier_name, tier, backend, post_on, state, ke
                 index = {f.path: f for f in files}
                 req.files = sorted(index)
                 risky = tier_name == "tier2" and bool(risky_paths(cfg, files))
-                if risky and codex_blocked:
+                if risky and codex_blocked and not on:
                     ai.say(f"{key} @ {sha[:12]}: codex is out of quota for this poll run; review skipped")
                     return SKIPPED
+                if on and not risky and pipeline is not None:
+                    # only the worktree diff showed this head is not risky: the local result alone decides it
+                    done = local_gate(PassCtx(cfg, gh, repo, n, sha, tier, post_on, state, key, started), pipeline,
+                                      risky=False)
+                    return SKIPPED if done is None else done
                 ai.say(f"{repo}#{n}: the diff is over GitHub's limit; reviewing the local diff of {len(files)} files")
             req.worktree, req.base_sha = wt.path, wt.base_sha
             req.log = git(["log", "--format=%h %s", f"{wt.base_sha}..{sha}"], wt.path)
-            result = None if (force or not risky) else remembered_opus(state, key, sha, wt.base_sha, tier)
+            result = None if (force or not risky or on) else remembered_opus(state, key, sha, wt.base_sha, tier)
             if result is not None:
                 ai.say(f"{key} @ {sha[:12]}: Opus already approved this head; running Codex only")
             else:
-                result = run_passes(cfg, tier, backend, req, wt.path if backend.needs_worktree else None)
+                try:
+                    result = run_passes(cfg, tier, backend, req, wt.path if backend.needs_worktree else None)
+                except UsageLimit as e:
+                    if not (on and risky):
+                        raise
+                    ai.say(f"{key} @ {sha[:12]}: Opus is out of usage; Codex reviews in its place")
+                    result = codex_in_place_of_opus(cfg, req, tier_name, tier, post_on, started, e)
             # Risky paths: Opus must have approved cleanly first (a block already decides failure, and an incomplete
             # review stays pending), then Codex reviews the same head and its verdict is merged in.
-            if risky and not result.partial and not result.unverified and decide(
+            if risky and not on and not result.partial and not result.unverified and decide(
                     result.verdict, index, "", result.downgraded, cfg.get("strict_decide", False)).state == "success":
                 try:
                     codex = codex_review(cfg, req, tier_name, post_on, started)

@@ -106,6 +106,13 @@ green-only gate. Set `gates.wait_for_green: true` in the YAML to restore it: Woo
 must then be green, and a `gates.when_present` check such as `ui-gates` only if it exists). Both are configured in YAML only; see `deploy/ci-review/README.md` for backends, pi alias selection and the
 security posture.
 
+Pipeline mode on (`.herdr/pipeline.yaml` on the base branch, see `herdr-eng ship`): CI reviews only risky changes.
+A head that touches none of the file's `risky_globs` never starts a reviewer; the trusted local review result
+approves it. A risky head needs both that local result and CI's own Opus approval, and any finding from CI's review
+blocks it (the findings go in a PR comment). The second Codex review is gone: Codex reviews only in place of Opus when
+Opus is out of usage, and the status says `Codex fallback: Opus out of usage`. Modes off and shadow keep the old path,
+including the second Codex review.
+
 Operating rules:
 
 - A diff over GitHub's 20,000-line limit (`gh pr diff` fails with HTTP 406) is read locally from the review worktree

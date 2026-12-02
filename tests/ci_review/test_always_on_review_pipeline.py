@@ -83,7 +83,7 @@ def test_pipeline_file_is_read_from_base_not_head(env, capsys):
     add_status(env), add_comment(env)                       # mode on: a trusted local result lets the review proceed
     env.config(post=True)                                   # the host has no risky globs: only the base file adds one
     assert env.review("tier2", post=True) == env.mod.OK
-    assert [c["tool"] for c in env.reviewer_calls()] == ["claude", "codex"]     # risky under the BASE file's globs
+    assert [c["tool"] for c in env.reviewer_calls()] == ["claude"]     # risky under the BASE file's globs
     assert states(env) == ["pending", "success"]
     assert "pipeline mode=on" in capsys.readouterr().err
     assert contents_calls(env) == [f"repos/{REPO}/contents/{FILE}?ref=main"]    # the base ref, never the head
@@ -148,7 +148,7 @@ def test_a_slashed_base_branch_is_read_through_the_contents_api(env):
     env.config(post=True)
     assert env.review("tier2", post=True) == env.mod.OK
     assert contents_calls(env) == [f"repos/{REPO}/contents/{FILE}?ref=release/1.0"]
-    assert [c["tool"] for c in env.reviewer_calls()] == ["claude", "codex"]    # the file was found under that ref
+    assert [c["tool"] for c in env.reviewer_calls()] == ["claude"]    # the file was found under that ref
 
 
 def test_pipeline_for_url_quotes_the_base_ref(env):
@@ -277,9 +277,9 @@ NOTE = {"head_sha": "@HEAD", "verdict": "approve", "checked": ["code"],
                       "evidence": "", "how_it_fails": ""}]}
 
 
-def make_deploy_head(env):
+def make_deploy_head(env, body="echo hi\n"):
     (env.clone / "deploy").mkdir()
-    (env.clone / "deploy/x.sh").write_text("echo hi\n")
+    (env.clone / "deploy/x.sh").write_text(body)
     sh("git", "add", ".", cwd=env.clone)
     sh("git", "commit", "-qm", "deploy", cwd=env.clone)
     sh("git", "push", "-q", "origin", "HEAD:refs/pull/7/head", "--force", cwd=env.clone)
@@ -386,3 +386,112 @@ def test_a_github_error_in_shadow_never_breaks_todays_flow(env, capsys):
     assert env.review("tier2", post=True) == env.mod.OK
     assert [s["state"] for s in agent_writes(env)] == ["pending", "success"]
     assert "shadow report skipped" in capsys.readouterr().err
+
+
+# ---- Task 10: mode on reviews only risky changes and drops the second Codex review ----
+
+def tools(env) -> list[str]:
+    return [c["tool"] for c in env.reviewer_calls()]
+
+
+def test_non_risky_head_never_starts_a_reviewer(env):
+    on_env(env)
+    add_status(env), add_comment(env)
+    assert env.review("tier2", post=True) == env.mod.OK
+    assert [s["state"] for s in agent_writes(env)] == ["success"]
+    assert tools(env) == []
+
+
+def test_risky_head_needs_both_local_result_and_own_approval(env):
+    make_deploy_head(env)
+    on_env(env)
+    env.reviewer("claude", answer=B.APPROVE)
+    assert env.review("tier2", post=True) == env.mod.SKIPPED        # no local result: CI's own review does not run
+    assert tools(env) == [] and agent_writes(env) == []
+    add_status(env), add_comment(env)
+    assert env.review("tier2", post=True) == env.mod.OK             # local ok AND its own approval
+    assert tools(env) == ["claude"]
+    assert [s["state"] for s in agent_writes(env)] == ["pending", "success"]
+
+
+def test_risky_head_own_review_blocks_with_findings_in_a_pr_comment(env):
+    make_deploy_head(env)
+    on_env(env)
+    add_status(env), add_comment(env)
+    env.reviewer("claude", answer=B.block("deploy/x.sh", 1, why="rm -rf in deploy"))
+    assert env.review("tier2", post=True) == env.mod.OK
+    assert [s["state"] for s in agent_writes(env)] == ["pending", "failure"]
+    assert any("rm -rf in deploy" in c for c in comment_writes(env))
+    assert tools(env) == ["claude"]
+
+
+def test_rename_out_of_deploy_is_risky(env):
+    (env.clone / "tools").mkdir()
+    (env.clone / "tools/run.sh").write_text("echo hi\n")
+    sh("git", "add", ".", cwd=env.clone)
+    sh("git", "commit", "-qm", "moved", cwd=env.clone)
+    sh("git", "push", "-q", "origin", "HEAD:refs/pull/7/head", "--force", cwd=env.clone)
+    head = sh("git", "rev-parse", "HEAD", cwd=env.clone)
+    diff = ("diff --git a/deploy/run.sh b/tools/run.sh\nsimilarity index 100%\nrename from deploy/run.sh\n"
+            "rename to tools/run.sh\n")
+    st = env.gh_state()
+    st["prs"]["7"].update(head=head, diff=diff)
+    st["statuses"][head] = st["statuses"].pop(env.head)
+    st["check_runs"][head] = st["check_runs"].pop(env.head)
+    env.write_gh(st)
+    env.head = head
+    on_env(env)
+    add_status(env), add_comment(env)
+    env.reviewer("claude", answer={**B.APPROVE, "findings": []})
+    env.review("tier2", post=True)
+    assert tools(env)[:1] == ["claude"]                              # a rename out of deploy/ still needs a review
+
+
+def test_no_second_codex_review_on_risky_paths(env):
+    make_deploy_head(env)
+    on_env(env)
+    add_status(env), add_comment(env)
+    env.reviewer("claude", answer=B.APPROVE)
+    env.reviewer("codex", answer=B.APPROVE)
+    assert env.review("tier2", post=True) == env.mod.OK
+    assert tools(env) == ["claude"]
+    assert not any(c["tool"] == "codex" for c in env.reviewer_calls())
+    got = agent_writes(env)
+    assert [s["state"] for s in got] == ["pending", "success"] and "codex" not in got[-1]["description"].lower()
+
+
+def test_codex_only_replaces_opus_on_usage_limit_and_is_marked(env):
+    make_deploy_head(env)
+    on_env(env)
+    add_status(env), add_comment(env)
+    env.reviewer("claude", answer=B.APPROVE, exit=1, fail_stdout=B.LIMIT_MSG)
+    env.reviewer("codex", answer=B.APPROVE)
+    assert env.review("tier2", post=True) == env.mod.OK
+    assert tools(env) == ["claude", "codex"]
+    got = agent_writes(env)
+    assert [s["state"] for s in got] == ["pending", "success"]
+    assert "Codex fallback: Opus out of usage" in got[-1]["description"]
+
+
+def test_codex_fallback_that_blocks_posts_failure(env):
+    make_deploy_head(env, "rm -rf /var/lib/everything --no-preserve-root\n")
+    on_env(env)
+    add_status(env), add_comment(env)
+    env.reviewer("claude", answer=B.APPROVE, exit=1, fail_stdout=B.LIMIT_MSG)
+    blocked = B.block("deploy/x.sh", 1, why="codex says no")
+    blocked["findings"][0]["evidence"] = "rm -rf /var/lib/everything --no-preserve-root"
+    env.reviewer("codex", answer=blocked)
+    assert env.review("tier2", post=True) == env.mod.OK
+    assert [s["state"] for s in agent_writes(env)] == ["pending", "failure"]
+    assert any("codex says no" in c for c in comment_writes(env))
+
+
+def test_an_ordinary_opus_failure_does_not_fall_back_to_codex(env):
+    make_deploy_head(env)
+    on_env(env)
+    add_status(env), add_comment(env)
+    env.reviewer("claude", answer=B.APPROVE, exit=1, fail_stdout="Something broke")
+    env.reviewer("codex", answer=B.APPROVE)
+    assert env.review("tier2", post=True) == env.mod.FAILED
+    assert tools(env) == ["claude"]
+    assert [s["state"] for s in agent_writes(env)] == ["pending"]
