@@ -1,8 +1,8 @@
 # Unified review and merge pipeline: design
 
 Date: 2026-11-21. Status: draft, builder check done (answers in "Builder check:
-settled points"), awaiting the owner's answers to "Open questions" and approval. Nothing
-here is built yet.
+settled points"), owner's answers folded in 2026-12-02 ("Owner answers"), awaiting the
+owner's approval of the design as written. Nothing here is built yet.
 
 This design replaces the merge mechanics of
 `docs/superpowers/specs/2026-11-21-opus-review-gate-design.md` (the "old design"). Its
@@ -99,10 +99,10 @@ autospec-run, any ship skill) call it and keep no review or merge logic of their
 - Reviewer: `claude -p --model opus` with read-only tools, the same invocation the server
   reviewer already uses (`deploy/ci-review/always-on-review.py`, `claude_argv`, about
   lines 862-873 per the old scout; the fact-check could not locate it, the builder
-  confirms). **(call)** This is the reviewer in every harness, Claude Code included. It
-  reverses old owner decision 1 (Claude sessions used an Opus subagent): one invocation
-  everywhere means one behaviour, and the verdict comes from a process the session does
-  not write. This needs the owner's confirmation (see "Open questions").
+  confirms). **(owner, 2026-12-02)** This is the reviewer in every harness, Claude Code
+  included. It reverses old owner decision 1 (Claude sessions used an Opus subagent): one
+  invocation everywhere means one behaviour, and the verdict comes from a process the
+  session does not write.
 - Verdict format as in the old design: `verdict` (`approve`/`block`), `head_sha`,
   `findings` (severity `blocker`/`major`/`minor`, place, reason, quoted evidence),
   `checked`. Any finding blocks (owner, old design).
@@ -193,10 +193,11 @@ a change in the autospec repository, its own pull request.
 
 The rule lives in herdr-eng: a herdr-eng-shipped skill describing `ship` for every
 harness, and the SessionStart reminder in `herdr_engineering/workflow_hooks.py`, which
-today says to delegate reviews to Sonnet subagents (line 37). Review and merge lines in
+today says to delegate reviews to Sonnet subagents (line 37). **(owner, 2026-12-02)**
+Only the review and merge lines in
 `~/.claude/CLAUDE.md`, `~/.agent-rules/CLAUDE.md` and `~/.agent-rules/AGENTS.md` are
-replaced by a pointer to `herdr-eng ship`, with the exact diff shown to the owner before
-any of those files changes (standing owner rule). `~/.claude/commands/gw/merge-it.md`
+replaced by a pointer to `herdr-eng ship`; the files themselves stay. The exact diff is
+shown to the owner before any of those files changes (standing owner rule). `~/.claude/commands/gw/merge-it.md`
 becomes a thin call to `ship`, also only on the owner's go on the diff.
 
 ## Existing pieces and what happens to them
@@ -220,8 +221,12 @@ becomes a thin call to `ship`, also only on the owner's go on the diff.
 - herdr-engineering rules: worktree under `~/.local/share/worktrees/`, never commit to
   main, nothing under `/tmp`. Its `AGENTS.md` says never push or open a pull request
   unless the owner asks in that message, and `workflow_guard.py` enforces a one-shot
-  allow-push token. That rule and an autonomous pipeline in that same repository collide
-  (see "Open questions").
+  allow-push token. **(owner, 2026-12-02)** The pipeline may push, open pull requests and
+  merge in herdr-engineering without the owner asking each time; CI is the only merger.
+  **(call)** The repository's `AGENTS.md` no-push line is narrowed to "outside
+  `herdr-eng ship`", and `workflow_guard.py` lets `ship` push the exact approved head of a
+  non-default branch without the one-shot token; every other push still needs it, and
+  pushes to main stay blocked. That `AGENTS.md` change is part of the plan's diff.
 - The installed `herdr-eng` is a released copy: `ship` reaches sessions only after a
   release and reinstall. CI must not start requiring a local result before `ship` is
   installed on the hosts, or every merge stops.
@@ -232,7 +237,7 @@ becomes a thin call to `ship`, also only on the owner's go on the diff.
 
 A read-only builder check (Sonnet, design only, 2026-11-21,
 `/Users/wohlgemuth/IdeaProjects/.sectordrive-work/pipeline-builder-check-2026-11-21.md`)
-raised nine questions. Two are the owner's ("Open questions" below). The other seven are
+raised nine questions. Two went to the owner (answered, see "Owner answers"). The other seven are
 settled here, all **(call)**:
 
 1. **Whose local result CI trusts.** CI counts an `Opus local review` status and report
@@ -287,14 +292,15 @@ settled here, all **(call)**:
   installer; reminder and skill; switch on in herdr-engineering; autospec change;
   owner-gated rule-file and `/gw:merge-it` diffs.
 
-## Open questions for the owner
+## Owner answers
 
-To be settled after the builder check, in one message:
+Asked after the builder check in one message, answered 2026-12-02 ("1: yes 2: yes
+3: right"):
 
 1. Claude Code sessions review with `claude -p` like every other tool, instead of an
-   Opus subagent (reverses old decision 1).
-2. In herdr-engineering itself, may the pipeline push, open pull requests and merge
-   without the owner asking each time, overriding the repository's current rule?
+   Opus subagent (reverses old decision 1): **yes**.
+2. In herdr-engineering itself, the pipeline may push, open pull requests and merge
+   without the owner asking each time, overriding the repository's current rule: **yes**.
 3. Reading check (old design correction 3): "Custom CLAUDE.md stuff should be gone"
    means only the review and merge lines in the owner's rule files go, replaced by a
-   pointer to `herdr-eng ship`, not the whole files.
+   pointer to `herdr-eng ship`, not the whole files: **right**.
