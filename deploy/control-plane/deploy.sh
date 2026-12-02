@@ -825,15 +825,23 @@ if [ "$DRY" = 1 ]; then
       echo "[dry-run] memory: would install the backup timer (herdr-hindsight-backup.timer) and record ~/.local/state/herdr-engineering/memory/deployed.json"
     fi
   fi
+  # the same checks the real install makes (JOBS=1 AND the candidate's script knows --jobs-container) decide the wording
+  DRY_PIPES_UNIT="timer"; DRY_COLLAB_UNITS="the collab-sync, collab-cert-renew and collab-spawn timers"
+  if [ "$JOBS" = 1 ] && grep -q -- '--jobs-container' "$WORK/deploy/control-plane/pipelines-sync.sh" 2>/dev/null; then
+    DRY_PIPES_UNIT="fallback service unit and NO timer (the herdr-jobs container runs the sync; an existing herdr-pipelines-sync.timer is disabled once the container is healthy, but kept while ${HERDR_JOBS_SSH_KEY:-$HOME/.ssh/id_ed25519} is missing or empty)"
+  fi
+  if [ "$JOBS" = 1 ] && grep -q -- '--jobs-container' "$WORK/deploy/control-plane/collab-sync.sh" 2>/dev/null; then
+    DRY_COLLAB_UNITS="the collab-sync and collab-cert-renew fallback service units but NOT their timers (the herdr-jobs container runs both), plus the herdr-collab-spawn timer, which stays native"
+  fi
   echo "[dry-run] would run: herdr-eng fleet config render-compose --path <central> --out <file>"
   echo "[dry-run] control-plane-web and worker mount $FLEET_DIR read-only; the file is $MOUNT_TARGET"
   echo "[dry-run] control-plane-web mounts $GITHUB_APP_DIR read-only at /etc/herdr/github-app$([ -d "$GITHUB_APP_DIR" ] || echo ' (would create it empty, 0700)')"
   echo "[dry-run] control-plane-web mounts $APPS_DIR read-only at /etc/herdr/apps$([ -d "$APPS_DIR" ] || echo ' (missing: a real deploy makes it empty, 0700; the operator adds apps.key)')"
-  echo "[dry-run] control-plane-web mounts $PIPELINES_DIR read-only at /etc/herdr/pipelines$([ -d "$PIPELINES_DIR" ] || echo ' (missing: a real deploy creates it empty, 0755)'); after the build would install the herdr-pipelines-sync timer"
+  echo "[dry-run] control-plane-web mounts $PIPELINES_DIR read-only at /etc/herdr/pipelines$([ -d "$PIPELINES_DIR" ] || echo ' (missing: a real deploy creates it empty, 0755)'); after the build would install the herdr-pipelines-sync ${DRY_PIPES_UNIT}"
   echo "[dry-run] would dump the control-plane database before the migration (predeploy-controlplane-*.dump, newest 5)$([ "$JOBS" = 0 ] && echo ' and, after the deploy, install the herdr-controlplane-backup timer')"
   echo "[dry-run] llm-proxy mounts only the llm slice (rendered to a temp dir; would install it at ~/.config/herdr-engineering/llm-proxy/)"
   if [ "$COLLAB" = 1 ]; then
-    echo "[dry-run] rendered control_plane.collab to a temp slice; after the build would install it at ~/.config/herdr-engineering/collab/, the edge nginx.conf, and the collab-sync timer"
+    echo "[dry-run] rendered control_plane.collab to a temp slice; after the build would install it at ~/.config/herdr-engineering/collab/, the edge nginx.conf, and ${DRY_COLLAB_UNITS}"
   fi
   if [ "$SHARE" = 1 ]; then
     echo "[dry-run] share links enabled: rendered the share slice to a temp dir (would install it at ~/.config/herdr-engineering/share/), the edge conf gains the share host's server block, the edge certificate must name that host, share-public would be force-recreated before the edge"

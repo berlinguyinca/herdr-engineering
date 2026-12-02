@@ -22,6 +22,10 @@
 #                the AWS PGP signature (the .sig beside each zip), key AWS CLI Team FB5D B77F D5C1 18B8 0511 ADA8 A631 0ACC 4672 475C:
 #                "Good signature". Caveat: the copy of that key on keyserver.ubuntu.com is marked expired (2026-07-07) although the
 #                signatures were made 2026-11-29, so it is a good signature by an expired key copy, not a clean verification)
+# Every curl retries transient failures (plain --retry covers DNS resolution failures (exit 6, checked against curl 8.5), timeouts and
+# HTTP 408/429/5xx; --retry-connrefused adds refused connections) but NOT 403/404, so a wrong URL fails at once; --connect-timeout and
+# --max-time bound a stalled attempt so the retry can start. The sha256 checks still gate each download. RUN uses sh, so the
+# retry flags are one word-split variable, not an array.
 # Bump deliberately: change the version and all its sums together.
 ARG BASE_IMAGE
 FROM ${BASE_IMAGE}
@@ -52,18 +56,19 @@ RUN set -eu; \
       *) echo "unsupported architecture: $(dpkg --print-architecture)" >&2; exit 1 ;; \
     esac; \
     tmp="$(mktemp -d)"; \
-    curl -fsSL -o "$tmp/supercronic" "https://github.com/aptible/supercronic/releases/download/${SUPERCRONIC_VERSION}/supercronic-linux-${sc}"; \
+    retry="--retry 5 --retry-delay 3 --retry-connrefused --connect-timeout 20 --max-time 600"; \
+    curl $retry -fsSL -o "$tmp/supercronic" "https://github.com/aptible/supercronic/releases/download/${SUPERCRONIC_VERSION}/supercronic-linux-${sc}"; \
     echo "${sc_sum}  $tmp/supercronic" | sha256sum -c -; \
     install -m 0755 "$tmp/supercronic" /usr/local/bin/supercronic; \
-    curl -fsSL -o "$tmp/docker.tgz" "https://download.docker.com/linux/static/stable/${dk}/docker-${DOCKER_CLI_VERSION}.tgz"; \
+    curl $retry -fsSL -o "$tmp/docker.tgz" "https://download.docker.com/linux/static/stable/${dk}/docker-${DOCKER_CLI_VERSION}.tgz"; \
     echo "${dk_sum}  $tmp/docker.tgz" | sha256sum -c -; \
     tar -xzf "$tmp/docker.tgz" -C "$tmp" docker/docker; \
     install -m 0755 "$tmp/docker/docker" /usr/local/bin/docker; \
-    curl -fsSL -o "$tmp/tailscale.tgz" "https://pkgs.tailscale.com/stable/tailscale_${TAILSCALE_VERSION}_${ts}.tgz"; \
+    curl $retry -fsSL -o "$tmp/tailscale.tgz" "https://pkgs.tailscale.com/stable/tailscale_${TAILSCALE_VERSION}_${ts}.tgz"; \
     echo "${ts_sum}  $tmp/tailscale.tgz" | sha256sum -c -; \
     tar -xzf "$tmp/tailscale.tgz" -C "$tmp" "tailscale_${TAILSCALE_VERSION}_${ts}/tailscale"; \
     install -m 0755 "$tmp/tailscale_${TAILSCALE_VERSION}_${ts}/tailscale" /usr/local/bin/tailscale; \
-    curl -fsSL -o "$tmp/awscli.zip" "https://awscli.amazonaws.com/awscli-exe-linux-${aw}-${AWS_CLI_VERSION}.zip"; \
+    curl $retry -fsSL -o "$tmp/awscli.zip" "https://awscli.amazonaws.com/awscli-exe-linux-${aw}-${AWS_CLI_VERSION}.zip"; \
     echo "${aw_sum}  $tmp/awscli.zip" | sha256sum -c -; \
     unzip -q "$tmp/awscli.zip" -d "$tmp"; \
     "$tmp/aws/install" -i /usr/local/aws-cli -b /usr/local/bin; \

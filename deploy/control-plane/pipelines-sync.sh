@@ -62,10 +62,29 @@ SRC="deploy/pipelines"
 NAME_RE='^[A-Za-z0-9][A-Za-z0-9._-]*\.yaml$'
 # Never prompt (a timer has no terminal), fail fast on a dead network.
 export GIT_TERMINAL_PROMPT=0
-export GIT_SSH_COMMAND="ssh -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4"
+# Never multiplex. The user's ~/.ssh/config (mounted read-only into the herdr-jobs container) has `Host * ControlMaster auto` with a
+# ControlPath in a directory the container lacks, and its root is read-only: "unix_listener: cannot bind". A command-line -o would
+# not reach the second ssh that a ProxyJump/ProxyCommand starts, but -F does (ssh passes `-F <file>` to the jump hop). So ssh runs with
+# a generated config whose first lines force the multiplexing off (ssh keeps the FIRST value it obtains for a keyword) and which then
+# includes the user's own config (aliases, ProxyJump, identities all stay effective) and the system one (-F skips it otherwise).
+# Host-key checking is NOT touched: known_hosts and StrictHostKeyChecking stay as the user's config and ssh's defaults have them.
+SSH_CFG_DIR="$(mktemp -d "${TMPDIR:-/tmp}/pipelines-sync-ssh.XXXXXX")"
+SSH_CFG="$SSH_CFG_DIR/config"
+cat > "$SSH_CFG" <<CFG
+Host *
+  ControlMaster no
+  ControlPath none
+  ControlPersist no
+  BatchMode yes
+  ConnectTimeout 20
+Include $HOME/.ssh/config
+Include /etc/ssh/ssh_config
+CFG
+chmod 600 "$SSH_CFG"
+export GIT_SSH_COMMAND="ssh -F '$SSH_CFG' -o ControlMaster=no -o ControlPath=none -o ControlPersist=no -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4"
 
 STAGE=""
-trap '[ -z "$STAGE" ] || rm -rf "$STAGE" "$STAGE.ls"' EXIT
+trap 'rm -rf "$SSH_CFG_DIR"; [ -z "$STAGE" ] || rm -rf "$STAGE" "$STAGE.ls"' EXIT
 g() { git -C "$CLONE" "$@"; }
 
 ensure_clone() {
