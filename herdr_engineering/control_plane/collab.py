@@ -39,6 +39,8 @@ from . import collab_external as ext
 from . import collab_mentions as mentions
 from . import collab_access, collab_models, ids, logfile_lock, placement
 from .collab_attention import AttentionMixin
+from .collab_cognito import USER_ID_RE as _USER_RE
+from .collab_cognito import members_stale
 from .collab_context import ContextMixin
 from .collab_coordinators import CoordinatorsMixin
 from .collab_direct import DirectMixin
@@ -2168,35 +2170,51 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
         try:
             with open(self._roster_path, "rb") as fh:
                 doc = json.loads(fh.read(8 * 1024 * 1024))
-            members, disabled = doc["groups"][self._roster_group], doc.get("disabled", [])
+            members, disabled, updated = doc["groups"][self._roster_group], doc.get("disabled", []), doc["updated"]
         except (OSError, ValueError, KeyError, TypeError, RecursionError):
             raise unavailable from None
-        if not (isinstance(members, list) and isinstance(disabled, list)
-                and all(isinstance(u, str) and u for u in members) and all(isinstance(u, str) for u in disabled)):
+        if not (isinstance(members, list) and members and isinstance(disabled, list)
+                and all(isinstance(u, str) for u in members) and all(isinstance(u, str) for u in disabled)):
+            raise unavailable                                  # an empty listing is a failed sync, not an empty group
+        if members_stale(updated, self._now()):                # the same freshness rule every members.json reader uses
             raise unavailable
         return list(dict.fromkeys(members)), set(disabled)
 
-    def go_live(self, pr: Principal, apply: bool) -> dict:
+    @staticmethod
+    def _go_live_digest(approve: list[str], register: list[str]) -> str:
+        return hashlib.sha256(json.dumps({"approve": sorted(approve), "register": sorted(register)},
+                                         separators=(",", ":")).encode()).hexdigest()
+
+    def go_live(self, pr: Principal, apply: bool, digest: str | None = None) -> dict:
         """Operator only. Grandfather everyone who has access today: pending users and members of the configured
         group who are not in the registry become approved (decided_by "go-live"). Kicked, denied, disabled and revoked
-        users, Cognito-disabled accounts, the operator and the already approved are left alone. A dry run changes nothing."""
+        users, Cognito-disabled accounts, the operator and the already approved are left alone. A dry run changes
+        nothing and returns a ``digest`` of the two lists; apply commits only when it is given that digest and the
+        lists still match, so the operator applies exactly what they reviewed."""
         self._require_user(pr)
         if self.approval is None or not pr.admin:
             raise CollabError(404, "not found")
         members, account_disabled = self._read_roster()
+        invalid = sum(1 for u in members if not _USER_RE.fullmatch(u))
+        members = [u for u in members if _USER_RE.fullmatch(u)]
         with self._lock:
             skip = {pr.id, self._access_operator}
             approve = sorted(u for u, row in self._users.items()
                              if row["status"] == "pending" and u not in account_disabled and u not in skip)
-            register = [u for u in members if u not in self._users and u not in account_disabled and u not in skip]
+            register = sorted(u for u in members if u not in self._users and u not in account_disabled and u not in skip)
+            no_email = [u for u in approve if not self._user_email.get(u)]
             unchanged: dict[str, list[str]] = {k: sorted(u for u, row in self._users.items() if row["status"] == k)
                                                for k in ("kicked", "denied", "disabled", "revoked")}
+            unchanged["invalid_id"] = invalid
             unchanged["account_disabled"] = sorted(
                 {u for u in members if u in account_disabled}
                 | {u for u, row in self._users.items() if row["status"] == "pending" and u in account_disabled})
             if len(self._users) + len(register) > MAX_USERS:        # the dry run says what apply will do
                 raise CollabError(409, "too many people to register; nothing was changed")
+            now_digest = self._go_live_digest(approve, register)
             if apply:
+                if digest != now_digest:
+                    raise CollabError(409, "the list changed since the dry run; run it again")
                 for uid in register:
                     self._commit("user_registered", self._actor(
                         pr, user_id=uid, at=self._iso(), status="approved", decided_by="go-live",
@@ -2208,11 +2226,15 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
                         reason=self.GO_LIVE_REASON, action="user.approve", outcome="allowed",
                         project_ids=[], resource_id=uid))
                     if self._user_email.get(uid):
-                        self._deliver_pending(uid, self._user_email[uid])
+                        try:
+                            self._deliver_pending(uid, self._user_email[uid])
+                        except Exception:              # noqa: BLE001 - the approval stands; the invite arrives at their next sign-in
+                            self.stats["go_live_invite_errors"] += 1
         if apply:
             self._flush_access()
             self._refresh_agent_feed()
-        return {"approve": approve, "register": register, "unchanged": unchanged, "applied": apply}
+        return {"approve": approve, "approve_without_email": no_email, "register": register, "unchanged": unchanged,
+                "applied": apply, "digest": now_digest}
 
     # -- people: link email at sign-in, invite by email
     def me(self, pr: Principal) -> dict:
@@ -7209,7 +7231,10 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
                     apply = body.get("apply", False)
                     if not isinstance(apply, bool):
                         raise CollabError(400, "apply must be true or false")
-                    return 200, self.go_live(pr, apply)
+                    digest = body.get("digest")
+                    if apply and not isinstance(digest, str):
+                        raise CollabError(400, "apply needs the digest from the dry run")
+                    return 200, self.go_live(pr, apply, digest)
                 if method == "POST" and n == 4:
                     return 200, self.decide_user(pr, parts[2], parts[3], body)
                 raise CollabError(404, "not found")

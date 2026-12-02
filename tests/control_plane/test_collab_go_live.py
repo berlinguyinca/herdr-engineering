@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import time
 
 import pytest
 
@@ -20,8 +21,11 @@ GROUP = "local.dev"
 MEMBERS = ["op", "lab", "m1", "m2", "denied1", "kicked1", "gone"]
 
 
-def write_members(path, members=MEMBERS, disabled=("gone",), group=GROUP):
-    path.write_text(json.dumps({"updated": 1.0, "groups": {group: list(members)}, "disabled": list(disabled)}))
+NOW = Clock().t
+
+
+def write_members(path, members=MEMBERS, disabled=("gone",), group=GROUP, updated=NOW - 5):
+    path.write_text(json.dumps({"updated": updated, "groups": {group: list(members)}, "disabled": list(disabled)}))
     return path
 
 
@@ -48,8 +52,18 @@ def s(tmp_path, access, members):
     return make(tmp_path, access, members)
 
 
-def go(s, apply=False, name=None, operator="op"):
-    return call(s, "POST", ["admin", "users", "go-live"], name, {"apply": apply}, operator=operator)
+def go(s, apply=False, name=None, operator="op", digest="auto"):
+    """A dry run, or an apply carrying the digest of a fresh dry run (what the CLI does)."""
+    body = {"apply": apply}
+    if apply:
+        if digest == "auto":
+            st, review = go(s, name=name, operator=operator)
+            if st != 200:
+                return st, review
+            digest = review["digest"]
+        if digest is not None:
+            body["digest"] = digest
+    return call(s, "POST", ["admin", "users", "go-live"], name, body, operator=operator)
 
 
 def statuses(s):
@@ -71,10 +85,13 @@ def seed(s):
 def test_go_live_dry_run_changes_nothing(s, access):
     seed(s)
     before, log = statuses(s), len(s._log)
+    snap = access / "access.json"
+    snap_bytes, snap_mtime = snap.read_bytes(), snap.stat().st_mtime_ns
     st, out = go(s)
     assert st == 200 and out["applied"] is False
     assert sorted(out["approve"]) == ["bob", "carol"] and sorted(out["register"]) == ["m1", "m2"]
     assert statuses(s) == before and len(s._log) == log
+    assert snap.read_bytes() == snap_bytes and snap.stat().st_mtime_ns == snap_mtime
 
 
 def test_go_live_approves_pending_and_registers_local_dev_members(s, access):
@@ -146,6 +163,66 @@ def test_go_live_rejects_a_non_boolean_apply(s):
     assert "m1" not in s._users
 
 
+def test_go_live_refuses_a_stale_future_or_empty_member_list(tmp_path, access):
+    cases = {"stale": dict(updated=NOW - 601), "future": dict(updated=NOW + 61), "empty": dict(members=[]),
+             "no_stamp": dict(updated="soon")}
+    for i, (name, kw) in enumerate(cases.items()):
+        d = tmp_path / name
+        d.mkdir()
+        s = make(d, access, write_members(d / "members.json", **kw))
+        for apply in (False, True):
+            st, out = go(s, apply=apply, digest="0" * 64)
+            assert st == 409 and "member list is unavailable" in out["error"], name
+        assert "m1" not in s._users
+
+
+def test_go_live_apply_needs_the_reviewed_digest(s):
+    seed(s)
+    st, review = go(s)
+    assert len(review["digest"]) == 64
+    assert go(s, apply=True, digest=None)[0] == 400
+    assert go(s, apply=True, digest="0" * 64)[0] == 409
+    assert "m1" not in s._users
+    assert go(s, apply=True, digest=review["digest"])[0] == 200
+
+
+def test_go_live_apply_refuses_when_the_list_changed_since_the_dry_run(s):
+    seed(s)
+    st, review = go(s)
+    who(s, "mal")                                              # becomes pending after the review
+    log = len(s._log)
+    st, out = go(s, apply=True, digest=review["digest"])
+    assert st == 409 and "changed since the dry run" in out["error"]
+    assert len(s._log) == log and s._users["mal"]["status"] == "pending" and "m1" not in s._users
+
+
+def test_go_live_flags_pending_users_without_a_verified_email(s):
+    who(s, "bob")                                                   # who() links an email
+    s._commit("user_registered", {"actor_user_id": "noemail", "actor_agent_id": None, "user_id": "noemail",
+                                  "at": "t", "status": "pending", "decided_by": None, "action": "user.register",
+                                  "outcome": "allowed", "project_ids": [], "resource_id": "noemail"})
+    st, out = go(s)
+    assert "noemail" in out["approve"] and out["approve_without_email"] == ["noemail"]
+
+
+def test_go_live_skips_invalid_ids_and_only_counts_them(tmp_path, access):
+    bad = ["bad id", "x" * 200, "ctl\x1b[31m", ""]
+    s = make(tmp_path, access, write_members(tmp_path / "members.json", ["m1", *bad], disabled=[]))
+    st, out = go(s, apply=True)
+    assert out["register"] == ["m1"] and out["unchanged"]["invalid_id"] == 4
+    assert "m1" in s._users and "bad id" not in s._users and "" not in s._users
+
+
+def test_go_live_a_failed_invite_delivery_still_flushes_and_can_be_retried(s, access, monkeypatch):
+    seed(s)
+    def boom(*a, **k):
+        raise RuntimeError("delivery down")
+    monkeypatch.setattr(s, "_deliver_pending", boom)
+    st, out = go(s, apply=True)
+    assert st == 200 and s._users["bob"]["status"] == "approved"
+    assert json.loads((access / "access.json").read_text())["people"]["bob"] == "approved"
+
+
 def test_go_live_idempotent(s):
     seed(s)
     go(s, apply=True)
@@ -197,7 +274,7 @@ def test_go_live_service_raises_for_non_operator(s):
 # ---- the CLI, against the real operator listener
 @pytest.fixture
 def stack(tmp_path):
-    members = write_members(tmp_path / "members.json", ["alice", "m1", "m2"], disabled=[])
+    members = write_members(tmp_path / "members.json", ["alice", "m1", "m2"], disabled=[], updated=time.time())
     yield from _stack(tmp_path, approval=ApprovalPolicy(auto_groups=[GROUP]), roster_path=members, roster_group=GROUP)
 
 
@@ -210,6 +287,19 @@ def test_cli_dry_run_then_apply_prints_ids_and_actions_only(stack, capsys):
     assert "m1" in out and "applied" in out and "@" not in out
     assert access_cli.main(["go-live", "--apply", "--operator-url", stack.url]) == 0
     assert "m1" not in capsys.readouterr().out                      # idempotent: nothing left to do
+
+
+def test_cli_strips_control_characters_and_hides_ids_with_an_at_sign(tmp_path, capsys):
+    members = write_members(tmp_path / "m.json", ["alice", "m1", "ann@example.org"], disabled=[], updated=time.time())
+    gen = _stack(tmp_path, approval=ApprovalPolicy(auto_groups=[GROUP]), roster_path=members, roster_group=GROUP)
+    st = next(gen)
+    try:
+        assert access_cli.main(["go-live", "--apply", "--operator-url", st.url]) == 0
+        out = capsys.readouterr().out
+        assert "m1" in out and "@" not in out and "example.org" not in out
+        assert "\x1b" not in access_cli.clean("a\x1b[31mb\n")
+    finally:
+        gen.close()
 
 
 def test_cli_reports_409_when_the_member_list_is_unavailable(tmp_path, capsys):

@@ -4,6 +4,7 @@ Talks to the collab OPERATOR listener like `collab agents`. Prints user ids and 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import os
 import sys
 
@@ -12,17 +13,43 @@ from .collab_agents_client import DEFAULT_OPERATOR_URL, AgentsError, _call
 ACTIONS = {"approve": "approve (pending)", "register": "register and approve"}
 
 
-def _cmd_go_live(args) -> int:
-    out = _call(args.operator_url, "POST", "/admin/users/go-live", body={"apply": bool(args.apply)})
-    done = bool(out.get("applied"))
-    rows = [(u, ACTIONS[k]) for k in ("approve", "register") for u in out.get(k) or []]
-    rows += [(u, f"unchanged ({k.replace('_', ' ')})") for k, users in sorted((out.get("unchanged") or {}).items())
-             for u in users]
+def clean(text) -> str:
+    """Printable ASCII only: control characters (terminal escapes) and anything odd never reach the terminal."""
+    return "".join(c if " " <= c < "\x7f" else "?" for c in str(text))
+
+
+def shown(uid) -> str:
+    """The id as printed. A Cognito username may be an email address, and this table never prints emails."""
+    if "@" in str(uid):
+        return "<id-hidden " + hashlib.sha256(str(uid).encode()).hexdigest()[:8] + ">"
+    return clean(uid)
+
+
+def _print(out) -> None:
+    no_email = set(out.get("approve_without_email") or [])
+    rows = [(u, ACTIONS[k] + (" [no verified email yet]" if u in no_email else ""))
+            for k in ("approve", "register") for u in out.get(k) or []]
+    for k, users in sorted((out.get("unchanged") or {}).items()):
+        label = f"unchanged ({clean(k).replace('_', ' ')})"
+        if isinstance(users, int):                    # a count, never the raw ids
+            rows += [("-", f"{label}: {users} skipped")] if users else []
+        else:
+            rows += [(u, label) for u in users]
     print("user id  action")
     for uid, action in rows:
-        print(f"{uid}  {action}")
-    print("applied" if done else "dry run: nothing changed; pass --apply to commit")
-    return 0
+        print(f"{shown(uid)}  {action}")
+
+
+def _cmd_go_live(args) -> int:
+    url, path = args.operator_url, "/admin/users/go-live"
+    review = _call(url, "POST", path, body={"apply": False})
+    _print(review)
+    if not args.apply:
+        print("dry run: nothing changed; pass --apply to commit")
+        return 0
+    out = _call(url, "POST", path, body={"apply": True, "digest": review.get("digest")})   # exactly what was just shown
+    print("applied")
+    return 0 if out.get("applied") else 1
 
 
 def run_command(args) -> int:
