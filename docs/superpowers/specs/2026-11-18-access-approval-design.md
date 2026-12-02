@@ -1,6 +1,6 @@
 # Access approval and the Access page
 
-Status: design, awaiting operator approval. Date: 2026-11-18.
+Status: approved by the operator 2026-12-02. Date: 2026-11-18.
 
 ## Why
 
