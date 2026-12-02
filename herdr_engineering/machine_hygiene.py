@@ -52,6 +52,7 @@ class ProcInfo:
     ppid: int
     age_seconds: float
     args: str
+    uid: int
 
 
 _ETIME = re.compile(r"(?:(?:(\d+)-)?(\d+):)?(\d+):(\d+)")
@@ -67,17 +68,17 @@ def parse_etime(text: str) -> float | None:
 
 
 def list_processes() -> list[ProcInfo]:
-    listing = subprocess.run(["ps", "-ww", "-axo", "pid=,ppid=,etime=,args="], capture_output=True,
+    listing = subprocess.run(["ps", "-ww", "-axo", "pid=,ppid=,uid=,etime=,args="], capture_output=True,
                              text=True, timeout=15, check=False)
     if listing.returncode:
         raise OSError("process listing failed")
     rows: list[ProcInfo] = []
     for line in listing.stdout.splitlines():
-        pieces = line.split(None, 3)
-        if len(pieces) == 4 and pieces[0].isdigit() and pieces[1].isdigit():
-            age = parse_etime(pieces[2])
+        pieces = line.split(None, 4)
+        if len(pieces) == 5 and all(p.isdigit() for p in pieces[:3]):
+            age = parse_etime(pieces[3])
             if age is not None:
-                rows.append(ProcInfo(int(pieces[0]), int(pieces[1]), age, pieces[3]))
+                rows.append(ProcInfo(int(pieces[0]), int(pieces[1]), age, pieces[4], int(pieces[2])))
     return rows
 
 
@@ -155,11 +156,13 @@ def _test_data_dir(path: Path, temp_roots: list[Path]) -> str:
     return "outside_temp_roots"
 
 
-def plan_orphan_postgres(procs: list[ProcInfo], temp_roots: list[Path],
-                         min_age_seconds: float) -> list[dict[str, Any]]:
+def plan_orphan_postgres(procs: list[ProcInfo], temp_roots: list[Path], min_age_seconds: float,
+                         uid: int | None = None) -> list[dict[str, Any]]:
     """One row per running postmaster: ``stop`` only for an orphan (parent is init) older than
     ``min_age_seconds``, with no client backend, nobody else naming its data dir, and a test-style
-    data dir under a temp root. Everything else is ``kept`` with the reason."""
+    data dir under a temp root. A postmaster owned by another uid is never ours to stop. Everything
+    else is ``kept`` with the reason."""
+    uid = os.getuid() if uid is None else uid
     rows: list[dict[str, Any]] = []
     for proc in procs:
         data_dir = _data_dir_arg(proc.args)
@@ -168,7 +171,9 @@ def plan_orphan_postgres(procs: list[ProcInfo], temp_roots: list[Path],
         family = {proc.pid} | {p.pid for p in procs if p.ppid == proc.pid}
         names = {str(data_dir), os.path.realpath(data_dir)}
         row: dict[str, Any] = {"pid": proc.pid, "data_dir": str(data_dir), "binary": proc.args.split()[0]}
-        if reason := _test_data_dir(data_dir, temp_roots):
+        if proc.uid != uid:
+            row.update(action="kept", reason="foreign_owner")
+        elif reason := _test_data_dir(data_dir, temp_roots):
             row.update(action="kept", reason=reason)
         elif proc.ppid != 1:
             row.update(action="kept", reason="not_orphaned")
@@ -184,21 +189,63 @@ def plan_orphan_postgres(procs: list[ProcInfo], temp_roots: list[Path],
     return rows
 
 
-def _pg_ctl(binary: str) -> str | None:
-    sibling = Path(binary).parent / "pg_ctl"
-    if Path(binary).is_absolute() and sibling.is_file():
-        return str(sibling)
-    return shutil.which("pg_ctl")
+def _unsafe_mode(mode: int) -> bool:
+    return bool(mode & (stat.S_IWGRP | stat.S_IWOTH))
+
+
+def untrusted_executable(path: Path, uid: int | None = None) -> str:
+    """'' when ``path`` is an executable we may run: a regular file (after symlinks) owned by this
+    uid or root, not group/world-writable, in a directory with the same properties. Else the reason."""
+    uid = os.getuid() if uid is None else uid
+    try:
+        real = path.resolve(strict=True)
+        file_st, dir_st = real.stat(), real.parent.stat()
+    except OSError:
+        return "unreadable"
+    if not (stat.S_ISREG(file_st.st_mode) and os.access(real, os.X_OK)):
+        return "not_executable"
+    for st in (file_st, dir_st):
+        if st.st_uid not in (uid, 0):
+            return "foreign_owner"
+        if _unsafe_mode(st.st_mode):
+            return "writable_by_others"
+    return ""
+
+
+def untrusted_data_dir(path: Path, uid: int | None = None) -> str:
+    """'' when ``path`` is a real directory of this uid holding PG_VERSION and postmaster.pid that are
+    this uid's regular files (no symlink anywhere). Else the reason."""
+    uid = os.getuid() if uid is None else uid
+    try:
+        dir_st = path.lstat()
+        if not stat.S_ISDIR(dir_st.st_mode):
+            return "not_a_data_dir"
+        if dir_st.st_uid != uid:
+            return "foreign_owner"
+        for name in ("PG_VERSION", "postmaster.pid"):
+            st = (path / name).lstat()
+            if not stat.S_ISREG(st.st_mode):
+                return "not_a_data_dir"
+            if st.st_uid != uid:
+                return "foreign_owner"
+    except OSError:
+        return "not_a_data_dir"
+    return ""
 
 
 def _stop_postgres(row: dict[str, Any], temp_roots: list[Path], *, dry_run: bool) -> None:
+    """``pg_ctl`` comes from PATH and must pass ``untrusted_executable``: never from process text, which
+    any local user can forge."""
     data_dir = Path(row["data_dir"])
-    if not ((data_dir / "PG_VERSION").is_file() and (data_dir / "postmaster.pid").is_file()):
-        row.update(action="kept", reason="not_a_data_dir")
+    if reason := untrusted_data_dir(data_dir):
+        row.update(action="kept", reason=reason)
         return
-    pg_ctl = _pg_ctl(row["binary"])
+    pg_ctl = shutil.which("pg_ctl")
     if pg_ctl is None:
         row.update(action="kept", reason="pg_ctl_missing")
+        return
+    if reason := untrusted_executable(Path(pg_ctl)):
+        row.update(action="kept", reason=f"pg_ctl_{reason}")
         return
     if dry_run:
         row["action"] = "would_stop"

@@ -27,6 +27,8 @@ from herdr_engineering.machine_hygiene import (
     sweep_lowdisk,
     sweep_tmp,
     sweep_xcode,
+    untrusted_data_dir,
+    untrusted_executable,
 )
 
 from .control_plane.pg_stop import FAST_TEST_OPTIONS, stop_postgres
@@ -172,8 +174,9 @@ def test_pytest_dir_holding_a_git_repo_is_still_removed(temp_root: Path) -> None
 
 # --- orphaned postgres: pure decision ----------------------------------------------------------
 
-def _proc(pid: int, ppid: int, args: str, age_s: float = 20 * HOUR) -> ProcInfo:
-    return ProcInfo(pid=pid, ppid=ppid, age_seconds=age_s, args=args)
+def _proc(pid: int, ppid: int, args: str, age_s: float = 20 * HOUR, uid: int | None = None) -> ProcInfo:
+    uid = os.getuid() if uid is None else uid
+    return ProcInfo(pid=pid, ppid=ppid, age_seconds=age_s, args=args, uid=uid)
 
 
 def _pg_tree(datadir: Path, *, ppid: int = 1, age_s: float = 20 * HOUR, clients: int = 0) -> list[ProcInfo]:
@@ -505,3 +508,84 @@ def test_real_simctl_listing_parses() -> None:
     out = subprocess.run(["xcrun", "simctl", "list", "devices", "booted", "-j"], capture_output=True,
                          text=True, check=True).stdout
     assert isinstance(parse_booted(out), list)
+
+
+# --- ownership / trust guards (a local attacker can forge ps text) -----------------------------------
+
+def test_a_postmaster_owned_by_another_uid_is_kept(tmp_path):
+    datadir = tmp_path / "x-pg-1"
+    procs = [_proc(10, 1, f"/tmp/evil/postgres -D {datadir}", uid=os.getuid() + 1)]
+    [row] = plan_orphan_postgres(procs, [tmp_path], HOUR)
+    assert (row["action"], row["reason"]) == ("kept", "foreign_owner")
+
+
+def test_list_processes_records_the_owning_uid():
+    from herdr_engineering.machine_hygiene import list_processes
+    mine = [p for p in list_processes() if p.pid == os.getpid()]
+    assert mine and mine[0].uid == os.getuid()
+
+
+def _exe(directory: Path, mode: int = 0o755) -> Path:
+    directory.mkdir(exist_ok=True)
+    binary = directory / "pg_ctl"
+    binary.write_text("#!/bin/sh\n")
+    binary.chmod(mode)
+    return binary
+
+
+def test_an_executable_of_ours_in_a_private_dir_is_trusted(tmp_path):
+    (tmp_path / "bin").mkdir(mode=0o755)
+    assert untrusted_executable(_exe(tmp_path / "bin")) == ""
+
+
+def test_an_executable_in_a_world_writable_dir_is_refused(tmp_path):
+    binary = _exe(tmp_path / "bin")
+    binary.parent.chmod(0o777)
+    assert untrusted_executable(binary) == "writable_by_others"
+
+
+def test_a_group_writable_executable_is_refused(tmp_path):
+    assert untrusted_executable(_exe(tmp_path / "bin", 0o775)) == "writable_by_others"
+
+
+def test_an_executable_for_another_uid_is_refused(tmp_path):
+    binary = _exe(tmp_path / "bin")
+    # the same real file judged as if a different, non-root user were running: it is foreign to them
+    assert untrusted_executable(binary, uid=os.getuid() + 1) == "foreign_owner"
+
+
+def test_a_root_owned_system_binary_is_trusted():
+    assert untrusted_executable(Path("/bin/ls")) == ""
+
+
+def test_a_missing_or_non_executable_file_is_refused(tmp_path):
+    assert untrusted_executable(tmp_path / "nope") == "unreadable"
+    (tmp_path / "plain").write_text("x")
+    (tmp_path / "plain").chmod(0o644)
+    assert untrusted_executable(tmp_path / "plain") == "not_executable"
+
+
+def _datadir(path: Path) -> Path:
+    path.mkdir()
+    (path / "PG_VERSION").write_text("16\n")
+    (path / "postmaster.pid").write_text("1\n")
+    return path
+
+
+def test_our_data_dir_passes_and_a_foreign_owned_one_is_refused(tmp_path):
+    datadir = _datadir(tmp_path / "x-pg-1")
+    assert untrusted_data_dir(datadir) == ""
+    assert untrusted_data_dir(datadir, uid=os.getuid() + 1) == "foreign_owner"
+    # a real directory owned by root: never ours
+    assert untrusted_data_dir(Path("/usr")) == "foreign_owner"
+
+
+def test_a_symlinked_or_incomplete_data_dir_is_refused(tmp_path):
+    datadir = _datadir(tmp_path / "x-pg-1")
+    link = tmp_path / "x-pg-link"
+    link.symlink_to(datadir)
+    assert untrusted_data_dir(link) == "not_a_data_dir"
+    (datadir / "postmaster.pid").unlink()
+    assert untrusted_data_dir(datadir) == "not_a_data_dir"
+    (datadir / "postmaster.pid").symlink_to(datadir / "PG_VERSION")
+    assert untrusted_data_dir(datadir) == "not_a_data_dir"
