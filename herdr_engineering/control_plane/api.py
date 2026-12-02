@@ -51,29 +51,6 @@ from .work_graph_service import handle as work_graph_handle
 log = logging.getLogger(__name__)
 
 
-
-def collab_maintenance_tick(collab) -> float:
-    """One pass of the collab clock; returns seconds to wait. The access tick has its own try so a persistent team
-    sweep failure can never starve it (a stale access.json makes every door fail closed)."""
-    interval = 30
-    if collab is None:
-        return interval
-    try:
-        collab.sweep_team_roles()
-        collab.sweep_coordinators()
-        collab.sweep_direct()
-        interval = collab.team_roles_cfg()["sweep_interval_seconds"]
-    except Exception as exc:                        # noqa: BLE001 - a sweep failure must never stop the loop
-        log.warning("team roles sweep failed: %s", type(exc).__name__)
-    try:
-        collab.access_tick()
-        if collab.access_dir is not None:
-            interval = min(interval, 30)
-    except Exception as exc:                        # noqa: BLE001
-        log.warning("access tick failed: %s", type(exc).__name__)
-        interval = min(interval, 30)
-    return interval
-
 class TombstoneUnavailable(Exception):
     """The tombstone cache could not be refreshed within its staleness window: the request answers the fixed 503."""
 
@@ -1838,6 +1815,7 @@ class ControlPlaneServer:
                 self._start_background_thread(self._operator_httpd.serve_forever)
                 self._serving_listeners.add(self._operator_httpd)
             self._start_fabric_listener()
+            self._start_access_loop()
             self._ready.set()
             return self._httpd
         self._httpd = _DaemonThreadingServer(
@@ -1866,14 +1844,40 @@ class ControlPlaneServer:
             self.reminder_scheduler.start()
         if self.collab is not None and self.collab.lineage_sink is not None:
             self._start_background_thread(self._link_flush_loop)
+        self._start_access_loop()
         self._ready.set()
         return self._httpd
+
+    access_interval = 30.0      # seconds between access snapshot refreshes / request ingestion (tests shorten it)
+
+    def _start_access_loop(self):
+        """Own clock for the access registry, in collab-only mode too (no other loop runs there): a stale access.json makes
+        every door fail closed, so nothing else's failure may starve it."""
+        if self.collab is not None and getattr(self.collab, "access_dir", None) is not None:
+            self._start_background_thread(self._access_loop)
+
+    def _access_loop(self):
+        while not self._maintenance_stop.is_set():
+            try:
+                self.collab.access_tick()
+            except Exception as exc:                        # noqa: BLE001 - never stop the loop
+                log.warning("access tick failed: %s", type(exc).__name__)
+            self._maintenance_stop.wait(self.access_interval)
 
     def _team_roles_loop(self):
         """Team collaboration slice 2: the server-side clock for tasks held by people. It evaluates leases whether or not the
         assignee ever polls; the sweep is idempotent, crash-safe (state is replayed from the log) and a no-op while the flag is off."""
         while not self._maintenance_stop.is_set():
-            interval = collab_maintenance_tick(self.collab)
+            interval = 30
+            collab = self.collab
+            if collab is not None:
+                try:
+                    collab.sweep_team_roles()
+                    collab.sweep_coordinators()
+                    collab.sweep_direct()
+                    interval = collab.team_roles_cfg()["sweep_interval_seconds"]
+                except Exception as exc:                        # noqa: BLE001 - a sweep failure must never stop the loop
+                    log.warning("team roles sweep failed: %s", type(exc).__name__)
             self._maintenance_stop.wait(interval)
 
     def _sweep_loop(self, interval=300):

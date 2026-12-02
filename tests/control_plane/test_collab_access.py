@@ -198,18 +198,56 @@ def test_file_count_per_read_is_capped(access, monkeypatch, caplog):
     assert "more than" in caplog.text
 
 
-def test_access_tick_survives_a_failing_team_sweep(tmp_path, access):
-    from herdr_engineering.control_plane.api import collab_maintenance_tick
+def _serve_collab_only(svc, access):
+    import threading
+    import time
 
+    from herdr_engineering.control_plane.api import ControlPlaneServer
+    from herdr_engineering.control_plane.repo import ControlPlaneRepo
+    srv = ControlPlaneServer(ControlPlaneRepo(), host="127.0.0.1", port=0, collab=svc, allow_open=True,
+                             public_port=0, public_host="127.0.0.1", collab_only=True, collab_require_https=True)
+    srv.access_interval = 0.05
+    t = threading.Thread(target=srv.serve, daemon=True)
+    t.start()
+    srv.wait_until_ready()
+    return srv, t, time
+
+
+def _until(time, check, secs=5.0):
+    end = time.time() + secs
+    while time.time() < end:
+        if check():
+            return True
+        time.sleep(0.02)
+    return False
+
+
+def test_collab_only_server_runs_the_access_loop_without_any_request(s, access):
+    srv, t, time = _serve_collab_only(s, access)
+    try:
+        assert _until(time, lambda: (access / "access.json").exists())
+        first = snap(access)["written"]
+        s._now.t += 5                                         # the service clock is the test Clock
+        assert _until(time, lambda: snap(access)["written"] > first)
+        spool(access, "lab-cp", "newbie")
+        assert _until(time, lambda: snap(access)["people"].get("newbie") == "pending")
+        assert s._user_email["newbie"] == "newbie@example.org"
+    finally:
+        srv.shutdown()
+        t.join(timeout=5)
+
+
+def test_access_loop_survives_a_failing_team_sweep(tmp_path, access):
+    """The access work has its own loop, so a persistent team-sweep failure cannot make access.json stale."""
     class Broken(CollabService):
         def sweep_team_roles(self):
             raise RuntimeError("persistent")
 
-    clock = Clock()
-    svc = Broken(OpenAuth(), sink=FileEventLog(str(tmp_path / "log")), now=clock,
+    svc = Broken(OpenAuth(), sink=FileEventLog(str(tmp_path / "log")), now=Clock(),
                  approval=ApprovalPolicy(auto_groups=["local.dev"]), access_dir=access, access_operator="op")
-    assert collab_maintenance_tick(svc) <= 30
-    first = snap(access)["written"]
-    clock.t += 31
-    collab_maintenance_tick(svc)
-    assert snap(access)["written"] == first + 31
+    srv, t, time = _serve_collab_only(svc, access)
+    try:
+        assert _until(time, lambda: (access / "access.json").exists())
+    finally:
+        srv.shutdown()
+        t.join(timeout=5)
