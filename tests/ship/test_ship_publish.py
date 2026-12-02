@@ -1,77 +1,15 @@
-# ruff: noqa: F811
-"""`herdr-eng ship` publish half: a real bare origin behind the GitHub-URL rewrite, and a stand-in `gh` script
-(owner-approved) that keeps GitHub state in a JSON file and logs every call."""
+"""`herdr-eng ship` publish half: a real bare origin behind the GitHub-URL rewrite and the recording `gh`
+stand-in (owner-approved) from shiphelp."""
 
 from __future__ import annotations
 
-import json
-import os
-import stat
-import subprocess
-import sys
 from pathlib import Path
-
-import pytest
 
 from herdr_engineering.ship import approval
 from herdr_engineering.ship.command import ShipExit, push_approved
 from herdr_engineering.ship.local_result import parse_block
-from tests.ship.test_github_client import STAND_IN
-from tests.ship.test_review import commit, git, make_stand_in, note, verdict
-from tests.ship.test_ship_command import ROOT, repo  # noqa: F401  (fixture)
-
-
-class Gh:
-    def __init__(self, tmp_path: Path) -> None:
-        tmp_path.mkdir(exist_ok=True)
-        self.script = tmp_path / "gh-stand-in"
-        self.script.write_text(STAND_IN.replace("__PY__", sys.executable).replace("'acme'", "'o'"))
-        self.script.chmod(self.script.stat().st_mode | stat.S_IXUSR)
-        self.state = tmp_path / "gh-state.json"
-        self.state.write_text(
-            json.dumps({"login": "dev", "statuses": {}, "prs": [], "comments": []})
-        )
-        self.log = tmp_path / "gh-log.jsonl"
-        self.env = {"STAND_IN_STATE": str(self.state), "STAND_IN_LOG": str(self.log)}
-
-    def calls(self) -> list[dict]:
-        return (
-            [json.loads(x) for x in self.log.read_text().splitlines()] if self.log.exists() else []
-        )
-
-    def data(self) -> dict:
-        return json.loads(self.state.read_text())
-
-
-@pytest.fixture
-def gh(tmp_path: Path) -> Gh:
-    return Gh(tmp_path)
-
-
-def ship(repo: Path, claude: Path, gh: Gh, *extra: str, env: dict | None = None):
-    argv = [
-        sys.executable,
-        "-m",
-        "herdr_engineering.cli",
-        "ship",
-        "--claude-cmd",
-        str(claude),
-        "--gh-cmd",
-        str(gh.script),
-        *extra,
-    ]
-    return subprocess.run(
-        argv,
-        cwd=repo,
-        capture_output=True,
-        text=True,
-        timeout=120,
-        env={**os.environ, "PYTHONPATH": str(ROOT), **gh.env, **(env or {})},
-    )
-
-
-def origin_tip(repo: Path, branch: str = "feat/x") -> str:
-    return git(repo.parent / "origin.git", "rev-parse", f"refs/heads/{branch}")
+from tests.ship.shiphelp import Gh, origin_tip, ship
+from tests.ship.test_review import commit, git, log_of, make_stand_in, note, verdict
 
 
 def test_later_commit_does_not_ride_along(repo: Path) -> None:
@@ -99,7 +37,8 @@ def test_amend_pushes_with_lease_and_never_overwrites_a_foreign_push(
     good2, _ = make_stand_in(tmp_path, "good2", {"answer": verdict()})
     done = ship(repo, good2, gh)
     assert done.returncode == ShipExit.PUBLISH_FAILED, done.stdout
-    assert "push" in done.stderr
+    assert "ship failed: git push of" in done.stderr and "to feat/x failed:" in done.stderr
+    assert "stale info" in done.stderr or "rejected" in done.stderr
     assert origin_tip(repo) == foreign
 
 
@@ -162,7 +101,8 @@ def test_gh_failure_exits_5(tmp_path: Path, repo: Path, gh: Gh) -> None:
     good, _ = make_stand_in(tmp_path, "good", {"answer": verdict()})
     done = ship(repo, good, gh, env={"STAND_IN_FAIL": "user"})
     assert done.returncode == ShipExit.PUBLISH_FAILED
-    assert "stand-in gh" in done.stderr or "gh" in done.stderr
+    assert "ship failed: publishing to GitHub failed:" in done.stderr
+    assert "stand-in gh: refused" in done.stderr
 
 
 def test_findings_post_nothing_and_push_nothing(tmp_path: Path, repo: Path, gh: Gh) -> None:
@@ -172,3 +112,83 @@ def test_findings_post_nothing_and_push_nothing(tmp_path: Path, repo: Path, gh: 
     assert not gh.log.exists()
     ls = git(repo, "ls-remote", "origin", "refs/heads/feat/x")
     assert ls == ""
+
+
+def test_amend_then_ship_again_pushes_with_the_lease(tmp_path: Path, repo: Path, gh: Gh) -> None:
+    good, _ = make_stand_in(tmp_path, "good", {"answer": verdict()})
+    assert ship(repo, good, gh).returncode == ShipExit.OK
+    first = git(repo, "rev-parse", "HEAD")
+    git(repo, "commit", "-q", "--amend", "-m", "amended")
+    new = git(repo, "rev-parse", "HEAD")
+    assert new != first
+    trace = tmp_path / "trace.txt"
+    good2, _ = make_stand_in(tmp_path, "good2", {"answer": verdict()})
+    done = ship(repo, good2, gh, env={"GIT_TRACE": str(trace)})
+    assert done.returncode == ShipExit.OK, done.stderr
+    assert origin_tip(repo) == new
+    pushes = [x for x in trace.read_text().splitlines() if " push " in x and "built-in" in x]
+    assert any(f"--force-with-lease=refs/heads/feat/x:{first}" in x for x in pushes), pushes
+    assert len(gh.data()["prs"]) == 1  # the second ship updated the PR
+
+
+def test_second_ship_of_a_new_head_updates_the_existing_pr(
+    tmp_path: Path, repo: Path, gh: Gh
+) -> None:
+    good, _ = make_stand_in(tmp_path, "good", {"answer": verdict()})
+    assert ship(repo, good, gh).returncode == ShipExit.OK
+    commit(repo, "c.txt")
+    good2, _ = make_stand_in(tmp_path, "good2", {"answer": verdict()})
+    assert ship(repo, good2, gh).returncode == ShipExit.OK
+    assert len(gh.data()["prs"]) == 1
+    methods = [c["argv"][2] for c in gh.calls() if "-X" in c["argv"] and "pulls" in c["argv"][3]]
+    assert methods == ["POST", "PATCH"]
+
+
+def test_rerun_after_a_gh_failure_publishes_without_another_review(
+    tmp_path: Path, repo: Path, gh: Gh
+) -> None:
+    good, log = make_stand_in(tmp_path, "good", {"answer": verdict()})
+    failed = ship(repo, good, gh, env={"STAND_IN_FAIL": "user"})
+    assert failed.returncode == ShipExit.PUBLISH_FAILED
+    assert len(log_of(log)) == 1
+    again = ship(repo, good, gh)
+    assert again.returncode == ShipExit.OK, again.stderr
+    assert len(log_of(log)) == 1  # no second reviewer run
+    sha = git(repo, "rev-parse", "HEAD")
+    assert {s["state"] for s in gh.data()["statuses"][sha]} == {"success"}
+    assert len(gh.data()["comments"]) == 1
+
+
+def test_a_stale_wip_variable_does_not_leak_into_a_reviewed_push(
+    tmp_path: Path, repo: Path, gh: Gh
+) -> None:
+    seen = tmp_path / "hook-env"
+    hooks = repo / ".git" / "hooks"
+    hooks.mkdir(exist_ok=True)
+    (hooks / "pre-push").write_text(f'#!/bin/sh\necho "[$HERDR_SHIP_WIP]" > {seen}\n')
+    (hooks / "pre-push").chmod(0o755)
+    good, _ = make_stand_in(tmp_path, "good", {"answer": verdict()})
+    done = ship(repo, good, gh, env={"HERDR_SHIP_WIP": "1"})
+    assert done.returncode == ShipExit.OK, done.stderr
+    assert seen.read_text().strip() == "[]"
+
+
+def test_wip_ignores_the_round_limit(tmp_path: Path, repo: Path, gh: Gh) -> None:
+    bad, _ = make_stand_in(tmp_path, "bad", {"answer": verdict(verdict="block", findings=[note()])})
+    for _ in range(approval.MAX_ROUNDS):
+        assert ship(repo, bad, gh).returncode == ShipExit.FINDINGS
+    assert ship(repo, bad, gh).returncode == ShipExit.ROUND_LIMIT
+    done = ship(repo, bad, gh, "--wip")
+    assert done.returncode == ShipExit.OK, done.stderr
+    assert origin_tip(repo) == git(repo, "rev-parse", "HEAD")
+
+
+def test_an_approval_whose_report_is_gone_is_reviewed_again(
+    tmp_path: Path, repo: Path, gh: Gh
+) -> None:
+    good, _ = make_stand_in(tmp_path, "good", {"answer": verdict()})
+    assert ship(repo, good, gh, env={"STAND_IN_FAIL": "user"}).returncode == ShipExit.PUBLISH_FAILED
+    sha = git(repo, "rev-parse", "HEAD")
+    (approval.store_dir(repo) / "reports" / f"{sha}.md").unlink()
+    done = ship(repo, good, gh)  # the approval's report is gone: review again, then publish
+    assert done.returncode == ShipExit.OK, done.stderr
