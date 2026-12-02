@@ -178,7 +178,7 @@ def test_cli_rejects_successful_load_without_publication(monkeypatch, capsys, re
 
     class Source:
         def __init__(self, **kwargs):
-            assert kwargs == {'dsn': 'postgres://secret', 'checkpoint_publish': True,
+            assert kwargs == {'dsn': 'postgres://secret', 'checkpoint_publish': True, 'inspector_snapshots': True,
                               'checkpoint_budgets': CheckpointBudgets(100_000, 600_000, 2_000_000, 500_000)}
             self.recovery_info = recovery_info
 

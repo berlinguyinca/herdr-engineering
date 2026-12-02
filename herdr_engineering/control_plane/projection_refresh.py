@@ -27,13 +27,18 @@ class CheckpointNotPublished(RuntimeError):
 
 
 def refresh_checkpoint(dsn, *, host_aliases=None, inspector_limits=None, lock_wait=0.0,
-                       checkpoint_budgets=None):
-    """Build the same projection policy as the web host; always release the source."""
+                       checkpoint_budgets=None, inspector_snapshots=True):
+    """Build the same projection policy as the web host; always release the source.
+
+    A complete replay may stand the stored inspector snapshot in for the rows below its watermark (the deploy prewarm
+    spent ~80% of 3 h hydrating 23M inspector rows without it). The snapshot is only used when it is verified against
+    the log and the inspector's fold code (``fold_code_fingerprint``); otherwise every row is hydrated. It is
+    independent of ``control_plane.inspector_snapshots.enabled``, which only governs whether the worker writes one."""
     repo = ControlPlaneRepo(host_aliases=host_aliases, inspector_limits=inspector_limits)
     options = {'checkpoint_lock_wait': lock_wait} if lock_wait else {}
     if checkpoint_budgets is not None:
         options['checkpoint_budgets'] = checkpoint_budgets
-    source = bridge.PostgresSource(dsn=dsn, checkpoint_publish=True, **options)
+    source = bridge.PostgresSource(dsn=dsn, checkpoint_publish=True, inspector_snapshots=inspector_snapshots, **options)
     try:
         counts = bridge.load_into(repo, source)
         # Only known modes and numeric counters cross the CLI/log boundary.

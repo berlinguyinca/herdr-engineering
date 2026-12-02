@@ -5,6 +5,13 @@ YYYY-MM-DD. The format follows Keep a Changelog.
 
 ## [Unreleased]
 
+### Perf: the checkpoint prewarm uses the stored inspector snapshot, guarded by the inspector fold code
+
+- `refresh_checkpoint` (the deploy prewarm `herdr-eng control-plane checkpoint`, the worker's compaction/archive publishers and `ProjectionRefresh`) built its `PostgresSource` without `inspector_snapshots`, so every complete replay hydrated all inspector rows even when a valid snapshot sat in `inspector_snapshots`. It now passes `inspector_snapshots=True`: a verified snapshot is loaded and only the rows above its watermark are hydrated. It was an omission, not a design choice: the flag was only ever wired from `control_plane.inspector_snapshots.enabled` (the worker's writer switch) into the web host, and the checkpoint CLI never read it. The prewarm now works whether or not the writer is enabled; a missing or invalid snapshot just means the full hydrate.
+- New guard: `InspectorStore.snapshot_fingerprint()` includes `fold_code_fingerprint()`, a digest of the code that folds rows into the projection (`inspector.py`, `redact.py`, `admission.py`, `envelope.py`, `inspector_snapshot.py`, `projection_replay.py` and the `_rebuild_events` row-to-event functions in `bridge.py`). A snapshot written by different fold code is refused (`limits, roles, redaction rules or fold code changed`) and the replay hydrates every row from the journal plus archive. Other `control_plane/*.py` changes, which do change the checkpoint's own code fingerprint, keep the snapshot usable. This also hardens the boot path. One-time cost: snapshots written before this change are refused once, then the writer rebuilds them.
+- `_stored_snapshot` reads inside a savepoint, so a missing `inspector_snapshots` table cannot abort the replay's snapshot transaction.
+- Tests in `tests/control_plane/test_projection_streaming_replay.py` run the refresh path on real Postgres: snapshot used (only the delta hydrated) and the published capsule equals a snapshot-free run; a snapshot written under other fold code falls back to the full hydrate. Timings on a synthetic journal are in `docs/operations/projection-checkpoints.md`.
+
 ### Perf: faster complete checkpoint replay, progress lines in the prewarm log, 6 h prewarm timeout
 
 - `checkpoint` now installs a stderr log handler when none exists, so the `checkpoint replay phase=... rows=... elapsed_s= rss_mb=` lines reach `checkpoint-prewarm.log` (they were dropped at INFO before). Tested through the CLI.

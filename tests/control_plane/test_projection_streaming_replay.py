@@ -6,6 +6,7 @@ complete replay used before it streamed: read every row into one list, hydrate t
 """
 import json
 import logging
+import time
 import tracemalloc
 from datetime import UTC, datetime
 from pathlib import Path
@@ -389,3 +390,93 @@ def test_ties_between_sessions_replay_in_the_old_order(journal):
     assert [s["session_id"] for s in got["inspector"]["sessions"]] == order
     assert canon(got) == canon(want)
     assert order != sorted(order, key=lambda sid: "ABCDEF".index(sid[1])), "the tie must change the LRU order"
+
+
+# --- the checkpoint prewarm (refresh_checkpoint) uses the stored inspector snapshot ------------------------------------
+
+def published_capsule(conn, run):
+    """The capsule the last checkpoint pass published; the checkpoint table is emptied so the next pass replays again."""
+    from herdr_engineering.control_plane.projection_store import decode_checkpoint
+
+    async def take():
+        row = await conn.fetchrow("SELECT state, checksum FROM projection_checkpoints ORDER BY created_at DESC LIMIT 1")
+        await conn.execute("DELETE FROM projection_checkpoints")
+        capsule = decode_checkpoint(row["state"], row["checksum"])
+        capsule["coverage"].pop("replay_floor")           # control-table state that a first pass moves, not a projection
+        for sess in capsule["inspector"]["sessions"]:     # a tool call's start is the clock of the pass that folded it
+            for event in sess["events"]:
+                event.pop("t0", None)
+                event["data"].pop("duration_ms", None)
+        return capsule
+
+    return run(take())
+
+
+def hydrate_totals(caplog):
+    return {line.rsplit("/", 1)[1].split()[0] for line in (r.getMessage() for r in caplog.records)
+            if "phase=inspector hydrate rows=" in line}
+
+
+def prewarm(database, caplog, **options):
+    from herdr_engineering.control_plane.projection_refresh import refresh_checkpoint
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger=projection_replay.log.name):
+        result = refresh_checkpoint(database, inspector_limits={"max_events": 25, "max_bytes": 6000}, **options)
+    assert result["recovery_info"]["mode"] == "full_replay"
+    return result
+
+
+def seed_with_snapshot(conn, run, *, total=500, covered=460):
+    rows = stream(total, seed=5)
+    back = T0 - (time.time() - 5000)            # the prewarm reads the real clock: no row may be ahead of it
+    for n, row in enumerate(rows):
+        row["event_id"] = f"i{n}"
+        row["source_timestamp"] = iso(datetime.fromisoformat(row["source_timestamp"]).timestamp() - back)
+        row["ingest_timestamp"] = iso(datetime.fromisoformat(row["ingest_timestamp"]).timestamp() - back)
+        row["payload"]["_received_at"] -= back
+    run(seed_unique(conn, rows[:covered]))
+    writer = snap.SnapshotWriter(lambda: InspectorStore(limits=LIMITS), interval=0, settle=-10**9)
+    assert run(writer.tick(conn)).startswith("written")
+    run(seed_unique(conn, rows[covered:]))             # rows above the snapshot's watermark: the delta
+
+
+def test_prewarm_uses_the_stored_snapshot_and_publishes_the_same_capsule(journal, database, monkeypatch, caplog):
+    conn, run, _ = journal
+    monkeypatch.setattr(projection_replay, "PROGRESS_ROWS", 10)
+    seed_with_snapshot(conn, run)
+    prewarm(database, caplog)
+    assert hydrate_totals(caplog) == {"41"}, "only the rows above the snapshot watermark may be hydrated"
+    assert any("boot inspector replay: snapshot" in r.getMessage() for r in caplog.records)
+    with_snapshot = published_capsule(conn, run)
+    prewarm(database, caplog, inspector_snapshots=False)
+    assert hydrate_totals(caplog) == {"501"}
+    without = published_capsule(conn, run)
+    assert with_snapshot["inspector"]["sessions"]
+    assert canon(with_snapshot) == canon(without)
+
+
+def test_prewarm_falls_back_to_a_full_hydrate_when_the_fold_code_changed(journal, database, monkeypatch, caplog):
+    """A snapshot is only the fold of the code that wrote it. Written under another fold-code fingerprint it must not
+    be reused: the prewarm hydrates every row and publishes what a snapshot-free run does."""
+    from herdr_engineering.control_plane import inspector
+    conn, run, _ = journal
+    monkeypatch.setattr(projection_replay, "PROGRESS_ROWS", 10)
+    with monkeypatch.context() as old_code:
+        old_code.setattr(inspector, "fold_code_fingerprint", lambda: "an-older-fold")
+        seed_with_snapshot(conn, run)
+    prewarm(database, caplog)
+    assert hydrate_totals(caplog) == {"501"}
+    assert any("stored inspector snapshot ignored" in r.getMessage() for r in caplog.records)
+    fallback = published_capsule(conn, run)
+    prewarm(database, caplog, inspector_snapshots=False)
+    assert canon(fallback) == canon(published_capsule(conn, run))
+
+
+def test_snapshot_fingerprint_tracks_the_fold_code():
+    from herdr_engineering.control_plane import inspector
+    fold = inspector.fold_code_fingerprint()
+    assert len(fold) == 64 and fold == inspector.fold_code_fingerprint()
+    before = inspector.InspectorStore(limits=LIMITS).snapshot_fingerprint()
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(inspector, "fold_code_fingerprint", lambda: "changed")
+        assert inspector.InspectorStore(limits=LIMITS).snapshot_fingerprint() != before

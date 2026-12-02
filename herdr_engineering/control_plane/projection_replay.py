@@ -112,17 +112,18 @@ async def _stored_snapshot(conn):
 
     Same test as a boot's: the live rows at or below the watermark plus the archived ones are the snapshot's count."""
     try:
-        row = await conn.fetchrow('SELECT schema_version, fingerprint, watermark, event_count, body '
-                                  'FROM inspector_snapshots WHERE id = 1')
-        if row is None:
-            return None
-        watermark = int(row['watermark'])
-        covered = await conn.fetchval(f'SELECT count(*) FROM fabric_events WHERE {_VALID} AND sequence <= $1', watermark)
-        archived = await archived_inspector_count(conn, watermark)
-        if int(covered) + archived != int(row['event_count']):
-            log.warning('inspector snapshot ignored: the log below its watermark is not the one it consumed')
-            return None
-        return dict(row)
+        async with conn.transaction():         # a savepoint: a missing table must not abort the replay's snapshot transaction
+            row = await conn.fetchrow('SELECT schema_version, fingerprint, watermark, event_count, body '
+                                      'FROM inspector_snapshots WHERE id = 1')
+            if row is None:
+                return None
+            watermark = int(row['watermark'])
+            covered = await conn.fetchval(f'SELECT count(*) FROM fabric_events WHERE {_VALID} AND sequence <= $1', watermark)
+            archived = await archived_inspector_count(conn, watermark)
+            if int(covered) + archived != int(row['event_count']):
+                log.warning('inspector snapshot ignored: the log below its watermark is not the one it consumed')
+                return None
+            return dict(row)
     except Exception as exc:  # noqa: BLE001 - an optimisation; never block a replay
         log.warning('inspector snapshot unavailable (%s); replaying every inspector event', type(exc).__name__)
         return None

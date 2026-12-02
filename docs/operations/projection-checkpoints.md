@@ -68,6 +68,25 @@ unreadable it falls back to a fresh store fed from the live journal plus `fabric
 row is dropped (an earlier revision of this change skipped the snapshot and did lose them; the equality test
 `test_archived_inspector_rows_are_not_lost_when_the_snapshot_covers_them` covers it).
 
+#### The prewarm uses the snapshot
+
+`refresh_checkpoint` (the prewarm, the worker's compaction and archive publishers, `ProjectionRefresh`) passes
+`inspector_snapshots=True`, so a complete replay with a valid stored snapshot hydrates only the rows above its watermark
+(23M of 24M inspector rows on bender were re-hydrated on every prewarm before; that hydrate was ~80% of the time). It does
+not depend on `control_plane.inspector_snapshots.enabled`, which only decides whether the worker writes snapshots. The
+capsule is the one a snapshot-free replay publishes, and the snapshot is used only when all of these hold; otherwise every
+row is hydrated from the journal plus the archive:
+
+- the live rows at or below the watermark plus the archived count equal the snapshot's event count;
+- the snapshot version, limits, roles, redaction rules and `fold_code_fingerprint()` match the store being built;
+- the snapshot row and body agree and the delta orders after the snapshot's cursor.
+
+`fold_code_fingerprint()` hashes `inspector.py`, `redact.py`, `admission.py`, `envelope.py`, `inspector_snapshot.py`,
+`projection_replay.py` and the `_rebuild_events`/`_ev_payload`/`_iso`/`_v2_value` functions of `bridge.py`. A change to
+any of them makes every older snapshot unusable (one full hydrate, then the worker rewrites it); a change elsewhere in
+`control_plane/` changes the checkpoint fingerprint but not the snapshot's. If you add a module that affects how a row
+becomes an inspector event, add it to `_FOLD_MODULES` in `inspector.py`.
+
 Ordering matches the old path: global preference rows are sorted by (ingest time, sequence, event id, actor id),
 and inspector rows are fed in per-session streams in order of first appearance. Two residual differences, both
 only for rows that tie completely on the old sort keys: the streamed lookup identifies a row by (sequence,

@@ -15,6 +15,7 @@ a reasoning capability, and it is never synthesised.
 """
 from __future__ import annotations
 
+import functools
 import json
 import math
 import re
@@ -290,6 +291,32 @@ class Subscriber:
         with self._cv:
             self.closed = True
             self._cv.notify_all()
+
+
+# Modules whose source decides what a row folds into: the store and its redaction, admission and envelope helpers, the
+# snapshot writer (which also owns the in-order hydrate) and the complete replay's row decoding.
+_FOLD_MODULES = ("inspector.py", "redact.py", "admission.py", "envelope.py", "inspector_snapshot.py", "projection_replay.py")
+_FOLD_BRIDGE_FUNCTIONS = ("_rebuild_events", "_ev_payload", "_iso", "_v2_value")   # the row -> event step both paths share
+
+
+@functools.cache
+def fold_code_fingerprint() -> str:
+    """Digest of the code that folds stored rows into the projection.
+
+    A stored snapshot is the fold of the code that wrote it; if that code changed, hydrating the delta on top of it is not
+    what a full hydrate produces. Keyed on this, a fold change forces the full hydrate while other control-plane changes
+    (which do move the checkpoint's own code fingerprint) keep the snapshot usable."""
+    import hashlib
+    import inspect
+    from pathlib import Path
+
+    from . import bridge
+    digest = hashlib.sha256()
+    for name in _FOLD_MODULES:
+        digest.update(name.encode() + b"\0" + (Path(__file__).parent / name).read_bytes())
+    for name in _FOLD_BRIDGE_FUNCTIONS:
+        digest.update(name.encode() + b"\0" + inspect.getsource(getattr(bridge, name)).encode())
+    return digest.hexdigest()
 
 
 class InspectorStore:
@@ -1525,12 +1552,12 @@ class InspectorStore:
     # --- replay snapshots ---------------------------------------------------
     def snapshot_fingerprint(self) -> str:
         """Everything besides the events that decides what replay produces. A different value means the snapshot
-        was built under other limits, roles or redaction rules and must not be reused."""
+        was built under other limits, roles, redaction rules or fold code and must not be reused."""
         import hashlib
         import json
         doc = {"version": SNAPSHOT_VERSION, "limits": self.limits, "min_reasoning": self._min_reasoning,
                "min_sensitive": self._min_sensitive, "store_reasoning": self.store_reasoning,
-               "redaction": rules_fingerprint()}
+               "redaction": rules_fingerprint(), "fold_code": fold_code_fingerprint()}
         return hashlib.sha256(json.dumps(doc, sort_keys=True).encode()).hexdigest()
 
     @property
