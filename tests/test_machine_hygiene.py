@@ -416,6 +416,19 @@ def test_repo_local_derived_data_dirs_removed_source_untouched(tmp_path: Path) -
     assert out["removed"] == 5
 
 
+def test_a_relative_repo_base_is_resolved_not_a_crash(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # `--repo .` and relative `disk_hygiene.repos` entries reach sweep_xcode as relative paths
+    repo = tmp_path / "app"
+    repo.mkdir()
+    git(repo, "init", "-q")
+    dead = tree(repo / ".dd")
+    age(dead, 5 * DAY)
+    monkeypatch.chdir(repo)
+    out = sweep_xcode(derived_data_root=tmp_path / "none", bases=[Path(".")], min_idle_seconds=2 * DAY,
+                      dry_run=False, platform="darwin")
+    assert not dead.exists() and out["removed"] == 1
+
+
 def test_tracked_local_derived_data_is_kept(tmp_path: Path) -> None:
     repo = tmp_path / "app"
     repo.mkdir()
