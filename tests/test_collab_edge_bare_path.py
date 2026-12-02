@@ -1,5 +1,6 @@
 """The collab edge must not answer the bare /api/v1/collab path with nginx's automatic redirect, whose Location
 carries the internal operator port. Run against a real nginx (docker); skipped when docker is unavailable."""
+import os
 import shutil
 import subprocess
 import time
@@ -32,8 +33,15 @@ def _status(path: str) -> int:
         return err.code
 
 
-@pytest.mark.skipif(shutil.which("docker") is None, reason="needs docker for a real nginx")
+def _require_docker() -> None:
+    if os.environ.get("HERDR_SKIP_DOCKER") == "1":
+        pytest.skip("HERDR_SKIP_DOCKER=1")
+    if shutil.which("docker") is None or subprocess.run(["docker", "info"], capture_output=True, timeout=60).returncode != 0:
+        pytest.skip("no docker daemon is reachable")
+
+
 def test_bare_collab_path_is_404_not_a_redirect_to_the_internal_port(tmp_path):
+    _require_docker()
     block = _operator_block()
     conf = tmp_path / "nginx.conf"
     conf.write_text(
