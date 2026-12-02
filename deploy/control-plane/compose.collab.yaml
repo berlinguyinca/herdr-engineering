@@ -110,6 +110,8 @@ services:
       - ${HERDR_COLLAB_MIRROR_DIR:?run deploy.sh}:/collab-mirror:ro
       - ${HERDR_COLLAB_OUTBOX_DIR:?run deploy.sh}:/collab-outbox
       - ${HERDR_COLLAB_SYNC_DIR:?run deploy.sh}:/sync:ro   # Cognito keys + members, written by collab-sync.sh
+      # Access registry: collab-public writes access.json and reads requests/<door>/ (each door mounts /access read-only and only its own requests/<door> writable).
+      - ${HERDR_ACCESS_DIR:?run deploy.sh}:/access
       - ${HERDR_COLLAB_CONFIG_DIR:?run deploy.sh}:/etc/herdr/collab:ro   # holds only the control_plane.collab slice
     # Internal network: no route out at all (keys and group membership arrive as files), and not on
     # the control-plane network, so it cannot reach postgres/rustfs.

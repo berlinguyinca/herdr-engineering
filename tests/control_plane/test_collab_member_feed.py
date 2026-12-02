@@ -64,7 +64,7 @@ class Net:
         return pr
 
     def approve(self, name):
-        call(self.s, "POST", ["admin", "users", name, "approve"], "adm")
+        call(self.s, "POST", ["admin", "users", name, "approve"], None, operator="op")
 
     def agent(self, name, **body):
         info = self.s.connect_agent(self.people[name], {"harness_type": "claude-code", **body})
@@ -86,7 +86,7 @@ def test_the_directory_lists_group_users_with_email_and_marks_others_removed(net
     net.bridge.write_agents_feed()
     doc = directory(net.outbox)
     assert doc["group"] == GROUP and doc["updated"] == net.s._now()
-    assert set(doc["users"]) == {"op", "lab", "mal", "adm"}       # bob has no groups claim: no evidence, not listed
+    assert set(doc["users"]) == {"op", "lab", "mal"}       # bob has no groups claim: no evidence, not listed
     assert doc["users"]["mal"] == {"email": None, "display_name": "mal", "status": "removed", "groups": ["Users"],
                                   "removed_since": net.s._now()}
     assert doc["users"]["op"] == {"email": "op@example.org", "display_name": "op", "status": "approved",

@@ -1152,6 +1152,9 @@ def _build_parser() -> argparse.ArgumentParser:
                          "internet-facing proxy here, never at the main port")
     p2.add_argument("--collab-public-host", default=None,
                     help="bind address for --collab-public-port (default: --host)")
+    p2.add_argument("--collab-access-dir", default=None,
+                    help="directory (mounted read-write) where collab-public publishes access.json and reads the lab "
+                         "doors' request files (requests/<door>/*.json); needs --collab-operator-user")
     p2.add_argument("--collab-sync-dir", default=None,
                     help="read Cognito JWKS (jwks.json) and group members (members.json) from this "
                          "directory, refreshed by a host job, instead of calling AWS: the "
@@ -1308,6 +1311,16 @@ def _build_parser() -> argparse.ArgumentParser:
 # --------------------------------------------------------------------------
 # Command handlers
 # --------------------------------------------------------------------------
+def collab_approval_policy(args):
+    """Approval mode (open sign-up): the pool group and ``approver_groups`` are trusted, so approved on
+    sight; neither may approve anyone. Only the operator decides (see CollabService.decide_user)."""
+    if not args.collab_open_signup:
+        return None
+    from .control_plane.collab import ApprovalPolicy
+    return ApprovalPolicy(auto_groups={args.collab_cognito_group, *(args.collab_approver_group or ())},
+                          approver_groups=())
+
+
 def _cmd_cp_feed_pi(args) -> int:
     import math
     import time
@@ -4943,12 +4956,12 @@ def _cmd_cp_web(args) -> int:
         if sink is not None and source is None and not args.collab_only:   # the file log is hydrated below
             raise SystemExit("collaboration with a durable sink requires the source to load "
                              "existing state; refusing to start empty over an existing log")
-        approval = None
-        if args.collab_open_signup:
-            from .control_plane.collab import ApprovalPolicy
-            approval = ApprovalPolicy(auto_groups=[args.collab_cognito_group],
-                                      approver_groups=args.collab_approver_group)
+        approval = collab_approval_policy(args)
+        access_dir = getattr(args, "collab_access_dir", None)
+        if access_dir and not args.collab_operator_user:
+            raise SystemExit("--collab-access-dir requires --collab-operator-user")
         collab = CollabService(auth, sink=sink, public_config=public, approval=approval,
+                               access_dir=access_dir or None, access_operator=args.collab_operator_user,
                                delegation_enabled=_delegation_switch(args, cp),
                                summary_fix=getattr(args, "collab_summary_fix", None),
                                **_collab_member_kwargs(cp, state_dir=(
@@ -5233,6 +5246,7 @@ COLLAB_CONFIG_KEYS = {
     "cognito_web_client": ("collab_cognito_web_client", str),
     "cognito_domain": ("collab_cognito_domain", str),
     "public_url": ("collab_public_url", str),
+    "access_dir": ("collab_access_dir", str),              # container path of the access registry (/access); optional
     "operator_user": ("collab_operator_user", str),
     "operator_email": ("collab_operator_email", str),
     "open_signup": ("collab_open_signup", bool),

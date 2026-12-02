@@ -1067,7 +1067,7 @@ class CollabArtifactBridge:
     def _feed(self) -> dict:
         """The feed body, snapshotted under the service lock. Only non-revoked agents are listed (a missing agent
         is not active to the worker), which keeps the feed bounded; an agent whose owner may not use the network
-        (disabled, kicked, denied) is listed ``disabled``."""
+        (disabled, kicked, revoked, denied) is listed ``disabled``."""
         svc = self.service
         with svc._lock:
             join_ids = {digest: jid for jid, digest in svc._joins_by_id.items()}

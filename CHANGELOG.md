@@ -1826,6 +1826,10 @@ Key files must be mode 0600 and are refused otherwise; the key is never printed.
 ### Fix: controller side pane uses the controller's own state
 
 - The handoff controller's default side-pane hooks (`default_ensure_side_pane`, `default_is_side_pane`) now pass the controller's `env` to `herdr_engineering.side_pane`, so a controller built with its own `HERDR_ENGINEERING_STATE` and `HERDR_HANDOFF_STORE` writes and reads the side-pane marker in that state dir and starts the runner on that store, instead of the process environment's.
+### Fix: a failed fleet sync is reported as one, with the failing host task
+
+- `herdr_engineering/fleet_autoupdate.py` `failure_reason`: when the `fleet_sync` step failed, the reason now says `fleet sync failed: <host>: <task>: <msg>` instead of `revision parity failed (no host detail recorded)`, which blamed the parity check for an ansible failure.
+- `herdr_engineering/fleet.py`: the `fleet_sync` step records `failed_tasks` parsed from the whole ansible output; the 4000-character stdout tail dropped the failing task on a long run.
 
 ## [0.1.0] - 2026-09-24
 
