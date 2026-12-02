@@ -90,7 +90,7 @@ def test_rendered_env_validates_with_the_collab_overlay(tmp_path):
     slice_ = tmp_path / "collab" / "collab-config.json"
     fcc.render_collab(load_fleet_config(central), slice_)
     extra = {"HERDR_COLLAB_CONFIG_DIR": str(slice_.parent), "HERDR_COLLAB_DATA_DIR": str(tmp_path / "data"),
-             "HERDR_COLLAB_SYNC_DIR": str(tmp_path / "sync"),
+             "HERDR_COLLAB_SYNC_DIR": str(tmp_path / "sync"), "HERDR_ACCESS_DIR": str(tmp_path / "access"),
              "HERDR_SHARE_CONFIG_DIR": str(tmp_path / "share"),
              "HERDR_COLLAB_EDGE_CONF": str(CP / "collab-edge" / "nginx.conf")}
     r = _config(central, envfile, "compose.yaml", "compose.collab.yaml", extra_env=extra)
@@ -128,7 +128,7 @@ def _collab_model(tmp_path):
     slice_ = tmp_path / "collab" / "collab-config.json"
     fcc.render_collab(load_fleet_config(central), slice_)
     extra = {"HERDR_COLLAB_CONFIG_DIR": str(slice_.parent), "HERDR_COLLAB_DATA_DIR": str(tmp_path / "data"),
-             "HERDR_COLLAB_SYNC_DIR": str(tmp_path / "sync"), "HERDR_SHARE_CONFIG_DIR": str(tmp_path / "share"),
+             "HERDR_COLLAB_SYNC_DIR": str(tmp_path / "sync"), "HERDR_ACCESS_DIR": str(tmp_path / "access"), "HERDR_SHARE_CONFIG_DIR": str(tmp_path / "share"),
              "HERDR_COLLAB_EDGE_CONF": str(CP / "collab-edge" / "nginx.conf")}
     r = _config(central, envfile, "compose.yaml", "compose.collab.yaml", fmt="json", extra_env=extra)
     assert r.returncode == 0, r.stderr

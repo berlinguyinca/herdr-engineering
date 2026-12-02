@@ -140,7 +140,7 @@ test('a graph with more pages to load offers Load more, whatever the reason', as
   });
 });
 
-// The People page (approvals): reached only by an operator or an approver, so the real-server gates never see it. Its filter chips are
+// The People page (approvals): reached only by the operator, so the real-server gates never see it. Its filter chips are
 // the one place that has its own focus ring, its own padding and its own role (a tab list that needs a name).
 const USERS = [['pending', 'new@example.test'], ['pending', 'second@example.test'], ['approved', 'one@example.test'], ['approved', 'two@example.test'], ['approved', 'three@example.test'], ['disabled', 'off@example.test'], ['revoked', 'gone@example.test']]
   .map(([status, email], i) => ({ user_id: `u${i}`, email, status, since: T, decided_by: 'owner', decided_at: T, rooms: 1, agents: 1 }));

@@ -1152,6 +1152,9 @@ def _build_parser() -> argparse.ArgumentParser:
                          "internet-facing proxy here, never at the main port")
     p2.add_argument("--collab-public-host", default=None,
                     help="bind address for --collab-public-port (default: --host)")
+    p2.add_argument("--collab-access-dir", default=None,
+                    help="directory (mounted read-write) where collab-public publishes access.json and reads the lab "
+                         "doors' request files (requests/<door>/*.json); needs --collab-operator-user")
     p2.add_argument("--collab-sync-dir", default=None,
                     help="read Cognito JWKS (jwks.json) and group members (members.json) from this "
                          "directory, refreshed by a host job, instead of calling AWS: the "
@@ -4954,7 +4957,11 @@ def _cmd_cp_web(args) -> int:
             raise SystemExit("collaboration with a durable sink requires the source to load "
                              "existing state; refusing to start empty over an existing log")
         approval = collab_approval_policy(args)
+        access_dir = getattr(args, "collab_access_dir", None)
+        if access_dir and not args.collab_operator_user:
+            raise SystemExit("--collab-access-dir requires --collab-operator-user")
         collab = CollabService(auth, sink=sink, public_config=public, approval=approval,
+                               access_dir=access_dir or None, access_operator=args.collab_operator_user,
                                delegation_enabled=_delegation_switch(args, cp),
                                summary_fix=getattr(args, "collab_summary_fix", None),
                                **_collab_member_kwargs(cp, state_dir=(
@@ -5239,6 +5246,7 @@ COLLAB_CONFIG_KEYS = {
     "cognito_web_client": ("collab_cognito_web_client", str),
     "cognito_domain": ("collab_cognito_domain", str),
     "public_url": ("collab_public_url", str),
+    "access_dir": ("collab_access_dir", str),              # container path of the access registry (/access); optional
     "operator_user": ("collab_operator_user", str),
     "operator_email": ("collab_operator_email", str),
     "open_signup": ("collab_open_signup", bool),

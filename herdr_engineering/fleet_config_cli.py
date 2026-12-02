@@ -200,6 +200,7 @@ COLLAB_KEYS = frozenset({"cognito_pool", "cognito_clients", "cognito_group", "co
                          "skills",
                          "summary_fix",   # summary_fix: ids of the operator's summary-fix room and agent, no secret
                          "delegation_enabled",
+                         "access_dir",    # container path of the access registry directory (/access); no secret
                          "members",       # plan 5 member web: carries session_secret (the slice is 0600, collab-public only)
                          "task_lease_seconds"})   # a number of seconds, no secret
 
@@ -227,6 +228,9 @@ def collab_values(cfg: FleetConfig) -> dict:
     if not isinstance(user, str) or not user:
         raise FleetConfigError("control_plane.collab.operator_user is required (the Cognito username "
                                "the dashboard's no-sign-in collaboration acts as)")
+    access_dir = collab.get("access_dir")
+    if access_dir is not None and (not isinstance(access_dir, str) or not access_dir.startswith("/")):
+        raise FleetConfigError("control_plane.collab.access_dir must be an absolute path (inside the container: /access)")
     lease = collab.get("task_lease_seconds")
     if lease is not None and (isinstance(lease, bool) or not isinstance(lease, (int, float)) or not 60 <= lease <= 7 * 86400):
         raise FleetConfigError("control_plane.collab.task_lease_seconds must be a number of seconds, 60 to 604800")
