@@ -38,10 +38,16 @@ from herdr_engineering.handoff_adapters import adapter_for
 from herdr_engineering.handoff_adapters.base import Harness
 from herdr_engineering.handoff_adapters.screen import strip_ansi
 from herdr_engineering.handoff_controller.config import ControllerConfig
-from herdr_engineering.handoff_controller.events import Colour, HandoffEvent, chain_colour
+from herdr_engineering.handoff_controller.events import (
+    Colour,
+    HandoffEvent,
+    StuckReason,
+    chain_colour,
+)
 from herdr_engineering.handoff_controller.herdr_cli import HerdrCli
 from herdr_engineering.handoff_controller.run import build_controller, default_locate, run_once
 from herdr_engineering.side_pane.placement import Outcome, ensure
+from herdr_engineering.side_pane.reasons import REASON_PHRASES
 from tests.e2e.test_handoff_controller_live import (
     _CHAIN_TIMEOUT_S,
     _FIRST_PROMPT,
@@ -231,13 +237,13 @@ def test_after_a_stuck_chain_the_side_pane_shows_a_red_row_and_its_reason(tabs: 
     _preconditions()
     tab, store, state, events = _run_chain("red", None, _FEATURE_PROMPT, tabs)  # on main, README.md changed
     assert chain_colour(events) == Colour.RED and events[-1].event == "handoff.stuck", [e.event for e in events]
-    assert events[-1].reason == "on_main_with_changes", events[-1]
+    assert (events[-1].reason or "").partition(":")[0] == StuckReason.ON_MAIN_WITH_CHANGES.value, events[-1]  # `name: detail`
     session_panes = _pane_ids_of(tab.tab_id)
     assert session_panes, "the stuck session's pane is gone"
 
     side = _open_side_pane(tab, store, state)
     _show(side, "2")
     frame = _wait_for_text(side, "stuck")
-    assert "on_main_with_changes" in frame, f"the reason is not shown:\n{frame}"
+    assert REASON_PHRASES[StuckReason.ON_MAIN_WITH_CHANGES] in frame, f"the reason is not shown:\n{frame}"
     assert f"Handoffs{_DOT}" in frame.splitlines()[0], f"no attention dot after a red chain:\n{frame}"
     _assert_one_side_pane_on_the_right(tab, side, [p for p in session_panes if p != side])
