@@ -33,11 +33,22 @@ def test_spool_writes_the_format_collab_public_reads(tmp_path: Path) -> None:
     f = d / name
     assert json.loads(f.read_text()) == {"user": "alice", "email": "alice@lab.example", "door": "lab-cp",
                                           "share_id": "shr-1", "invited_by": "member:abc", "at": NOW}
-    assert stat.S_IMODE(f.stat().st_mode) == 0o644
+    assert stat.S_IMODE(f.stat().st_mode) == 0o640       # holds a verified email: not world-readable
     got = read_requests(d.parent.parent)
     assert [(r.user, r.email, r.door, r.share_id, r.invited_by, r.at) for r in got] == [
         ("alice", "alice@lab.example", "lab-cp", "shr-1", "member:abc", NOW)]
     assert [p.name for p in d.iterdir()] == [name]       # no temp file left behind
+
+
+def test_a_group_shared_spool_gets_group_and_other_readable_files(tmp_path: Path) -> None:
+    """lab-host: the door's uid owns the file, collab-public is neither that uid nor (necessarily) in its group, and
+    the setgid 2770 directory is what keeps everyone else out."""
+    d = _spool(tmp_path)
+    os.chown(d, -1, os.getgid())          # the kernel drops setgid on a directory of a group we are not in
+    os.chmod(d, 0o2770)
+    assert _put(d, "alice") is True
+    [f] = d.iterdir()
+    assert stat.S_IMODE(f.stat().st_mode) == 0o644
 
 
 def test_spool_overwrites_per_user(tmp_path: Path) -> None:

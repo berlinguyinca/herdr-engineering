@@ -1467,11 +1467,11 @@ forward() {
     # reads requests/<door>/; the lab doors only read it. Created before any container mounts it (docker would make
     # it root-owned, which collab-public could not write).
     mkdir -p "$HERDR_ACCESS_DIR/requests/lab-cp" "$HERDR_ACCESS_DIR/requests/lab-host" \
-      && chmod 755 "$HERDR_ACCESS_DIR" "$HERDR_ACCESS_DIR/requests" "$HERDR_ACCESS_DIR/requests/lab-cp" \
-        "$HERDR_ACCESS_DIR/requests/lab-host" || return 1
+      && chmod 755 "$HERDR_ACCESS_DIR" \
+      && chmod 750 "$HERDR_ACCESS_DIR/requests" "$HERDR_ACCESS_DIR/requests/lab-cp" || return 1   # emails: owner and group only
     # Each lab door WRITES only its own spool directory (its /access-requests mount; /access stays read-only for both),
     # and collab-public (uid $WANT_UID = HERDR_COLLAB_CERT_UID) READS and DELETES the handled files in both:
-    #   requests/lab-cp   share-public runs as that same uid: plain 755, owned by it, no shared group needed;
+    #   requests/lab-cp   share-public runs as that same uid: plain 750, owned by it, no shared group needed;
     #   requests/lab-host artifact-host-public runs as uid 10001 (the image's USER and the compose `user:`), a different
     #     uid: the directory is shared by GROUP (setgid 2770, owner $WANT_UID = collab-public, group HERDR_ACCESS_GID),
     #     and compose gives artifact-host-public that gid through group_add. Never sticky: collab-public must be able
@@ -1480,7 +1480,7 @@ forward() {
       HERDR_ACCESS_GID=10001
       # collab-public (uid $WANT_UID) writes access.json in the top directory, so it must own it (a root-owned 0755
       # directory would refuse the write); the lab doors only read it.
-      chown "$WANT_UID:$WANT_UID" "$HERDR_ACCESS_DIR" "$HERDR_ACCESS_DIR/requests/lab-cp" || return 1
+      chown "$WANT_UID:$WANT_UID" "$HERDR_ACCESS_DIR" "$HERDR_ACCESS_DIR/requests" "$HERDR_ACCESS_DIR/requests/lab-cp" || return 1
       chown "$WANT_UID:$HERDR_ACCESS_GID" "$HERDR_ACCESS_DIR/requests/lab-host" || return 1
     else
       HERDR_ACCESS_GID="$(id -g)"      # a group this user may chgrp to (its own); the door joins it via group_add
