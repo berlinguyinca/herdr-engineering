@@ -89,11 +89,11 @@ def test_a_trusted_member_sees_and_decides_nothing_only_the_operator_does(s):
     assert call(s, "GET", ["admin", "users"], "adm")[0] == 404 and call(s, "GET", ["admin", "users"], "lab")[0] == 404
     assert call(s, "GET", ["admin", "users"], "bob")[0] == 403
     for action in ("approve", "deny", "disable", "kick", "revoke"):
-        assert call(s, "POST", ["admin", "users", "bob", action], "adm")[0] == 403, action
+        assert call(s, "POST", ["admin", "users", "bob", action], "adm")[0] == 404, action
     assert who(s, "bob").status == "pending"
     st, out = call(s, "POST", ["admin", "users", "bob", "approve"], None, {"reason": "joins the MS team"}, operator="op")
     assert st == 200 and out["status"] == "approved" and out["decided_by"] == "op"
-    assert call(s, "POST", ["admin", "users", "adm", "approve"], "adm")[0] == 403
+    assert call(s, "POST", ["admin", "users", "adm", "approve"], "adm")[0] == 404
 
 
 def test_an_ordinary_member_cannot_approve_anyone(s):
@@ -131,7 +131,7 @@ def test_the_operator_disables_enables_and_kicks(s):
     assert "carol" not in s._rooms[room]["members"]
     assert not s.still_valid(agent)
     # only the operator can bring them back
-    assert call(s, "POST", ["admin", "users", "carol", "approve"], "adm")[0] == 403
+    assert call(s, "POST", ["admin", "users", "carol", "approve"], "adm")[0] == 404
     call(s, "POST", ["admin", "users", "carol", "approve"], None, operator="op")
     assert who(s, "carol").status == "approved"
 
@@ -140,7 +140,7 @@ def test_a_declined_person_stays_out_until_the_operator_changes_it(s):
     who(s, "mal")
     call(s, "POST", ["admin", "users", "mal", "deny"], None, operator="op")
     assert code(s.authenticate, "Bearer t-mal", None) == 403
-    assert call(s, "POST", ["admin", "users", "mal", "approve"], "mgr")[0] == 403
+    assert call(s, "POST", ["admin", "users", "mal", "approve"], "mgr")[0] == 404
     call(s, "POST", ["admin", "users", "mal", "approve"], None, operator="op")
     assert who(s, "mal").status == "approved"
 
@@ -244,7 +244,7 @@ def test_trusted_member_cannot_approve_others(trusted):
     assert mgr.status == "approved"
     with pytest.raises(CollabError) as e:
         s.decide_user(mgr, "bob", "approve", {})
-    assert e.value.status == 403 and str(e.value) == "only the operator can do this"
+    assert e.value.status == 404
     assert code(s.list_users, mgr) == 404
     assert who(s, "bob").status == "pending"
 

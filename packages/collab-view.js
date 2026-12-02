@@ -296,7 +296,7 @@ export function mountCollab(root, { fabricSessions = null, onFreshness = () => {
     };
   }
 
-  const canManagePeople = () => operator || Boolean(me && (me.approver || me.admin));
+  const canManagePeople = () => operator || Boolean(me && me.admin);
   const when = (iso) => (iso ? String(iso).replace('T', ' ').slice(0, 16) : '');
 
   async function showPeople(filter = 'pending', showLog = false) {
@@ -309,7 +309,7 @@ export function mountCollab(root, { fabricSessions = null, onFreshness = () => {
     const rows = data.users.filter((u) => filter === 'all' || u.status === filter);
     const buttons = (u) => peopleButtons(u, manage);
     frame('/people', `<div class="cx-head"><div><h1>People</h1>
-      <p class="cx-sub">${manage ? 'Everyone who has signed in. Nobody can use rooms or agents until approved; you can disable or remove anyone at any time.' : 'People waiting to join. Approve the ones you know; they get access straight away.'}</p></div></div>
+      <p class="cx-sub">Everyone who has signed in. Nobody can use rooms or agents until you approve them; you can disable, revoke or remove anyone at any time.</p></div></div>
       <div class="cx-chips" role="tablist" aria-label="Filter people">${chips.map((c) => `<button type="button" class="cx-chip" role="tab" data-filter="${c}" aria-selected="${c === filter}">${c === 'all' ? 'Everyone' : userPill(c)[0]}${c !== 'all' && counts[c] ? ` · ${counts[c]}` : ''}</button>`).join('')}</div>
       <label class="cx-field">Note for the log (optional)<input id="hcn-user-note" maxlength="200" placeholder="e.g. joins the MS team"></label>
       ${rows.length ? `<ul class="cx-list" id="hcn-users">${rows.map((u) => `<li>

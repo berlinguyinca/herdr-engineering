@@ -1699,7 +1699,7 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
             self.stats["policy_denied"] += 1
             raise CollabError(403, self._REFUSED[status])
         pr.status = status
-        pr.approver = bool(groups & pol.approver_groups)
+        pr.approver = False            # trusted groups are auto-approved only; nobody but the operator decides
 
     def _ensure_operator(self, uid: str) -> None:
         """The tailnet-only dashboard owner is always approved: nobody else can lock them out."""
@@ -2046,7 +2046,7 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
             for u in self._users.values():
                 counts[u["status"]] += 1
         order = {"pending": 0, "denied": 1, "revoked": 2, "kicked": 3, "disabled": 4, "approved": 5}
-        rows.sort(key=lambda r: (order[r["status"]], r["since"] or "", r["user_id"]))
+        rows.sort(key=lambda r: (order.get(r["status"], len(order)), r["since"] or "", r["user_id"]))
         return {"users": rows[:500], "counts": dict(counts), "can_manage": pr.admin}
 
     def user_log(self, pr: Principal) -> dict:
@@ -2073,10 +2073,8 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
         """Operator only: approve / deny / disable / enable / kick / revoke.
         Every decision is a logged event with who made it."""
         self._require_user(pr)
-        if self.approval is None:
-            raise CollabError(404, "not found")
-        if not pr.admin:
-            raise CollabError(403, "only the operator can do this")
+        if self.approval is None or not pr.admin:
+            raise CollabError(404, "not found")       # same answer as list_users: non-operators cannot probe the mode
         if action not in USER_ACTIONS:
             raise CollabError(404, "not found")
         reason = body.get("reason")
