@@ -1,9 +1,10 @@
-"""`herdr-eng ship`, review half: refuse unsafe states, run the local Opus review of the exact HEAD, record the round
-or the approval, and write a report. Pushing and the PR are a later step; `gh` is accepted for it and unused here.
-"""
+"""`herdr-eng ship`: refuse unsafe states, run the local Opus review of the exact HEAD, record the round or the
+approval, write a report, then push that SHA, open or update the PR and post the local result. `--wip` skips the
+review and only pushes."""
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import sys
@@ -13,9 +14,13 @@ from pathlib import Path
 from typing import TextIO
 
 from herdr_engineering.ship import approval, review
+from herdr_engineering.ship.github import GhClient, GhError
+from herdr_engineering.ship.local_result import LOCAL_CONTEXT, LocalResult
 
 GIT_TIMEOUT = 30
 GITHUB_URL = re.compile(r"github\.com[:/][^/\s]+/[^/\s]+")
+PUSH_TIMEOUT = 120
+REPO_SLUG = re.compile(r"github\.com[:/]([^/\s]+/[^/\s]+?)(?:\.git)?/?$")
 CODEX_NOTE = "Codex fallback: Opus out of usage; this review was done by Codex."
 
 
@@ -118,6 +123,67 @@ def _write_report(repo: Path, sha: str, text: str) -> Path:
     return path
 
 
+def push_approved(
+    repo: Path, branch: str, sha: str, last_pushed: str | None, *, wip: bool = False
+) -> None:
+    """Push exactly `sha` to the branch. With `last_pushed` set, only overwrite that value (a lease), so a push by
+    someone else is never lost. Raises PushFailed."""
+    argv = ["git", "-C", str(repo), "push"]
+    if last_pushed:
+        argv.append(f"--force-with-lease=refs/heads/{branch}:{last_pushed}")
+    argv += ["origin", f"{sha}:refs/heads/{branch}"]
+    env = {**os.environ, "HERDR_SHIP_WIP": "1"} if wip else None
+    try:
+        done = subprocess.run(
+            argv, capture_output=True, text=True, timeout=PUSH_TIMEOUT, check=False, env=env
+        )
+    except subprocess.TimeoutExpired as e:
+        raise PushFailed(f"git push timed out after {PUSH_TIMEOUT}s") from e
+    if done.returncode != 0:
+        raise PushFailed(
+            (done.stderr or done.stdout).strip() or f"git push exited {done.returncode}"
+        )
+
+
+class PushFailed(RuntimeError):
+    pass
+
+
+def _push(repo: Path, branch: str, sha: str, *, wip: bool, err: TextIO) -> bool:
+    try:
+        push_approved(repo, branch, sha, approval.read_pushed(repo, branch), wip=wip)
+        approval.write_pushed(repo, branch, sha)
+    except PushFailed as e:
+        print(f"ship failed: git push of {sha} to {branch} failed: {e}", file=err)
+        return False
+    return True
+
+
+def _publish(
+    repo: Path, branch: str, base: str | None, gh: Sequence[str], a: approval.Approval, err: TextIO
+) -> bool:
+    url = _git(repo, "config", "remote.origin.url").stdout.strip()
+    slug = REPO_SLUG.search(url)
+    if not slug:
+        print(f"ship failed: cannot read owner/repo from remote origin {url}", file=err)
+        return False
+    base_branch = base.removeprefix("origin/") if base else (_default_branch(repo) or "main")
+    report = Path(a.report_path).read_text(encoding="utf-8")
+    title = _git(repo, "log", "-1", "--format=%s", a.sha).stdout.strip() or branch
+    body = f"Local review of {a.sha} by {a.reviewer} (round {a.round}); the full report is in the first comment."
+    client = GhClient(slug.group(1), gh)
+    try:
+        pr = client.open_or_update_pr(branch, base_branch, title, body)
+        client.post_status(
+            a.sha, LOCAL_CONTEXT, "success", f"approved by {a.reviewer}, round {a.round}"
+        )
+        client.post_report_comment(pr, LocalResult(a.sha, "approve", a.reviewer, a.round), report)
+    except (GhError, OSError) as e:
+        print(f"ship failed: publishing to GitHub failed: {e}", file=err)
+        return False
+    return True
+
+
 def run_ship(
     repo: Path,
     *,
@@ -143,6 +209,11 @@ def run_ship(
         )
         return ShipExit.ROUND_LIMIT
     sha = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    if wip:
+        if not _push(repo, branch, sha, wip=True, err=err):
+            return ShipExit.PUBLISH_FAILED
+        print(f"Pushed {sha} to {branch} without review (--wip).", file=out)
+        return ShipExit.OK
     try:
         outcome = review.review_commit(repo, sha, _base(repo, base), claude=claude, codex=codex)
     except review.ReviewerFailed as e:
@@ -159,10 +230,14 @@ def run_ship(
             print(f"- {_location(f)}: {f['why']}", file=out)
         print(f"Report: {report}", file=out)
         return ShipExit.FINDINGS
-    approval.write_approval(
-        repo, approval.Approval(sha, "approve", outcome.reviewer, round_no, str(report))
-    )
+    recorded = approval.Approval(sha, "approve", outcome.reviewer, round_no, str(report))
+    approval.write_approval(repo, recorded)
     approval.reset_rounds(repo, branch)
     print(f"Review of {sha}: approved by {outcome.reviewer}.", file=out)
     print(f"Report: {report}", file=out)
+    if not _push(repo, branch, sha, wip=False, err=err):
+        return ShipExit.PUBLISH_FAILED
+    if not _publish(repo, branch, base, gh, recorded, err):
+        return ShipExit.PUBLISH_FAILED
+    print(f"Pushed {sha} to {branch} and posted the local review result.", file=out)
     return ShipExit.OK

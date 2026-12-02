@@ -35,11 +35,15 @@ def repo(tmp_path: Path) -> Path:
 
 
 def ship(repo: Path, claude: Path, codex: Path | None = None) -> subprocess.CompletedProcess[str]:
-    argv = [sys.executable, "-m", "herdr_engineering.cli", "ship", "--claude-cmd", str(claude)]
+    from tests.ship.test_ship_publish import Gh
+
+    gh = Gh(repo.parent / "gh-dir")
+    argv = [sys.executable, "-m", "herdr_engineering.cli", "ship", "--claude-cmd", str(claude),
+            "--gh-cmd", str(gh.script)]
     if codex is not None:
         argv += ["--codex-cmd", str(codex)]
     return subprocess.run(
-        argv, cwd=repo, capture_output=True, text=True, timeout=120, env=_env()
+        argv, cwd=repo, capture_output=True, text=True, timeout=120, env={**_env(), **gh.env}
     )
 
 
