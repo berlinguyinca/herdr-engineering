@@ -655,10 +655,12 @@ if [ "$COLLAB" = 1 ]; then
     export HERDR_COLLAB_EDGE_CONF="$NEW_EDGE"
     export HERDR_COLLAB_DATA_DIR="$ENV_DIR/collab-data"
     export HERDR_COLLAB_SYNC_DIR="$ENV_DIR/collab-sync"
+    export HERDR_ACCESS_DIR="$ENV_DIR/access"
   else
     export HERDR_COLLAB_EDGE_CONF="$HOME/.config/herdr-engineering/collab-edge/nginx.conf"
     export HERDR_COLLAB_DATA_DIR="$HOME/.local/share/herdr-engineering/collab"
     export HERDR_COLLAB_SYNC_DIR="$HOME/.local/share/herdr-engineering/collab-sync"
+    export HERDR_ACCESS_DIR="$HOME/.local/share/herdr-engineering/access"
     # The edge mounts control_plane.compose.HERDR_COLLAB_CERT_DIR; collab-sync copies the
     # certificate there (the timer has no environment, so it gets the path as a flag).
     CERT_DIR_VALUE="$(grep -E '^HERDR_COLLAB_CERT_DIR=' "$ENV_FILE" | cut -d= -f2- | tr -d "'\"")"
@@ -1461,6 +1463,12 @@ forward() {
   if [ "$COLLAB" = 1 ]; then
     install_private "$NEW_COLLAB" "$COLLAB_CONFIG" || return 1
     mkdir -p "$HERDR_COLLAB_DATA_DIR" && chmod 700 "$HERDR_COLLAB_DATA_DIR" || return 1
+    # The access registry directory: collab-public (the deploying uid, like the data dir) writes access.json here and
+    # reads requests/<door>/; the lab doors only read it. Created before any container mounts it (docker would make
+    # it root-owned, which collab-public could not write).
+    mkdir -p "$HERDR_ACCESS_DIR/requests/lab-cp" "$HERDR_ACCESS_DIR/requests/lab-host" \
+      && chmod 755 "$HERDR_ACCESS_DIR" "$HERDR_ACCESS_DIR/requests" "$HERDR_ACCESS_DIR/requests/lab-cp" \
+        "$HERDR_ACCESS_DIR/requests/lab-host" || return 1
     if [ "$FABRIC" = 1 ]; then   # the sidecar's socket directory: created before any container mounts it (collab-public, control-plane-web)
       mkdir -p "$HERDR_COLLAB_FABRIC_WHOIS_DIR" && chmod 700 "$HERDR_COLLAB_FABRIC_WHOIS_DIR" || return 1
     fi

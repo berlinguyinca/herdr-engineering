@@ -19,6 +19,7 @@ import copy
 import hashlib
 import ipaddress
 import json
+import logging
 import math
 import os
 import re
@@ -28,6 +29,7 @@ import threading
 import time
 from collections import defaultdict
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any, NamedTuple, Protocol
 from urllib.parse import urlparse
 
@@ -35,7 +37,7 @@ from ..assistant_packages import ManifestError, agent_package_record
 from . import collab_delegation as dlg
 from . import collab_external as ext
 from . import collab_mentions as mentions
-from . import collab_models, ids, logfile_lock, placement
+from . import collab_access, collab_models, ids, logfile_lock, placement
 from .collab_attention import AttentionMixin
 from .collab_context import ContextMixin
 from .collab_coordinators import CoordinatorsMixin
@@ -128,6 +130,10 @@ MAX_PENDING_USERS = 200          # waiting for approval: beyond this, new sign-i
 USER_STATUSES = frozenset({"pending", "approved", "denied", "disabled", "kicked", "revoked"})
 USER_ACTIONS = {"approve": "approved", "deny": "denied", "disable": "disabled", "enable": "approved", "kick": "kicked",
                 "revoke": "revoked"}
+
+
+_log = logging.getLogger(__name__)
+_ACCESS_EVENTS = frozenset({"user_registered", "user_decided", "identity_linked"})
 
 
 class ApprovalPolicy:
@@ -440,8 +446,19 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
                  default_grant_ttl: float = 30 * 24 * 3600.0,
                  approval: ApprovalPolicy | None = None, delegation_enabled: bool = False,
                  summary_fix: dict | None = None, member_group: str | None = None,
-                 member_groups_ttl: float = 24 * 3600.0, member_groups_path: Any = None):
+                 member_groups_ttl: float = 24 * 3600.0, member_groups_path: Any = None,
+                 access_dir: Any = None, access_operator: str | None = None):
         self.auth = authenticator
+        # The access registry's door-facing files (collab_access): access.json out, requests/<door>/*.json in.
+        # None = off, nothing is written or read.
+        if access_dir is not None and not access_operator:
+            raise ValueError("access_dir needs access_operator (the operator's user id)")
+        self.access_dir = None if access_dir is None else Path(access_dir)
+        self._access_operator = access_operator
+        self._access_dirty = access_dir is not None
+        self._access_io = threading.Lock()
+        self._access_written_seq = -1
+        self._access_seen: set[tuple[str, int]] = set()
         # Member-owned artifacts (plan 5): the Cognito group whose people own artifacts as ``member:<user_id>``.
         # None = feature off here. Group claims are only seen at sign-in, so the last claims per user are kept in
         # memory (never logged) and forgotten after ``member_groups_ttl`` seconds without a sign-in.
@@ -767,6 +784,8 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
             if event_type in COUNT_EVENTS or event_type in REVOCABLE_CREATE:
                 self._outstanding_key = None
             self._apply(ev)
+            if event_type in _ACCESS_EVENTS:
+                self._access_dirty = True        # published by _flush_access, outside the lock
             self._touch_rooms(payload, ev["sequence"], event_type)
             if event_type in AGENT_FEED_EVENTS and self.artifact_bridge is not None:
                 self.artifact_bridge.agents_changed()      # wakes its feed thread; no I/O under the lock
@@ -888,6 +907,8 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
         elif t == "user_registered":
             self._users[p["user_id"]] = {"status": p["status"], "since": p["at"], "decided_by": p.get("decided_by"),
                                          "decided_at": p["at"] if p["status"] != "pending" else None, "reason": None}
+            if isinstance(p.get("requested_via"), dict):
+                self._users[p["user_id"]]["requested_via"] = dict(p["requested_via"])
         elif t == "user_decided":
             u = self._users.setdefault(p["user_id"], {"since": p["at"]})
             u.update(status=p["status"], decided_by=p["decided_by"], decided_at=p["at"], reason=p.get("reason"))
@@ -1695,6 +1716,7 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
                     "status": "approved", "decided_by": "auto:group", "reason": None,
                     "action": "user.approve", "outcome": "allowed", "project_ids": [], "resource_id": uid})
             status = self._users[uid]["status"]
+        self._flush_access()
         if status in self._REFUSED:
             self.stats["policy_denied"] += 1
             raise CollabError(403, self._REFUSED[status])
@@ -1709,6 +1731,7 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
                     "actor_user_id": uid, "actor_agent_id": None, "user_id": uid, "at": self._iso(),
                     "status": "approved", "decided_by": "operator", "reason": None,
                     "action": "user.approve", "outcome": "allowed", "project_ids": [], "resource_id": uid})
+        self._flush_access()
 
     def still_valid(self, pr: Principal) -> bool:
         """Re-check a long-lived stream's principal (revocation / expiry / owner loss)."""
@@ -2030,7 +2053,7 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
         agents = sum(1 for aid in self._agents_by_owner.get(uid, ()) if self._agents[aid]["status"] == "active")
         return {"user_id": uid, "email": self._user_email.get(uid), "status": u["status"], "since": u.get("since"),
                 "decided_by": u.get("decided_by"), "decided_at": u.get("decided_at"), "reason": u.get("reason"),
-                "rooms": rooms, "agents": agents}
+                "requested_via": u.get("requested_via"), "rooms": rooms, "agents": agents}
 
     def list_users(self, pr: Principal, status: str | None = None) -> dict:
         """Only the operator sees the registry."""
@@ -2124,6 +2147,7 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
             elif action in ("approve", "enable") and self._user_email.get(uid):
                 self._deliver_pending(uid, self._user_email[uid])
             row = self._user_row(uid, self._users[uid])
+        self._flush_access()
         self._refresh_agent_feed()          # disable / kick / enable change which agents may act
         return row
 
@@ -2149,10 +2173,74 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
                                                  "user_id": pr.id, "email": email})
             if self._approved(pr.id):                  # invitations wait for approval, then arrive
                 self._deliver_pending(pr.id, email)
+        self._flush_access()
         out = {"user_id": pr.id, "email": email}
         if self.approval is not None:
             out.update(status=pr.status, approver=pr.approver, admin=pr.admin)
         return out
+
+    def _flush_access(self, *, force: bool = False) -> None:
+        """Publish access.json when people changed (or ``force``, to refresh ``written``). The snapshot is built from a
+        copy taken under the lock; the file I/O happens outside it, in order (an older snapshot never lands late)."""
+        if self.access_dir is None:
+            return
+        with self._lock:
+            if self.degraded or not (self._access_dirty or force):
+                return
+            self._access_dirty = False
+            seq = self._seq
+            users = {uid: {"status": u["status"]} for uid, u in self._users.items()}
+            trusted = self.approval.auto_groups if self.approval is not None else ()
+            snap = collab_access.build_snapshot(users, self._access_operator, trusted, self._now())
+        with self._access_io:
+            if seq < self._access_written_seq:
+                return
+            try:
+                collab_access.write_snapshot(self.access_dir, snap)
+                self._access_written_seq = seq
+            except OSError as exc:
+                self._access_dirty = True            # retried by the next tick
+                _log.warning("access snapshot not written: %s", type(exc).__name__)
+
+    def ingest_access_requests(self) -> int:
+        """Register each person a lab door asked for, as pending with their verified email. Known people are left
+        alone; a request file already handled (same path and mtime) is skipped. Returns the number registered."""
+        if self.access_dir is None or self.approval is None:
+            return 0
+        done = 0
+        for req in collab_access.read_requests(self.access_dir):
+            if req.key in self._access_seen:
+                continue
+            try:
+                with self._lock:
+                    if self.degraded:
+                        return done
+                    if req.user not in self._users:
+                        if len(self._users) >= MAX_USERS or sum(
+                                1 for x in self._users.values() if x["status"] == "pending") >= MAX_PENDING_USERS:
+                            continue                 # full: try again on a later tick
+                        self._commit("user_registered", {
+                            "actor_user_id": req.user, "actor_agent_id": None, "user_id": req.user, "at": self._iso(),
+                            "status": "pending", "decided_by": None, "action": "user.register", "outcome": "allowed",
+                            "project_ids": [], "resource_id": req.user,
+                            "requested_via": {"door": req.door, "share_id": req.share_id,
+                                              "invited_by": req.invited_by}})
+                        if self._user_email.get(req.user) != req.email:
+                            self._commit("identity_linked", {"actor_user_id": req.user, "actor_agent_id": None,
+                                                             "user_id": req.user, "email": req.email})
+                        done += 1
+                self._access_seen.add(req.key)
+            except CollabError as exc:
+                _log.warning("access request not registered: %s", exc.message)
+        self._flush_access()
+        return done
+
+    def access_tick(self) -> None:
+        """Every ~30 s from the server's background loop: refresh ``written``, then take new requests."""
+        if self.access_dir is None:
+            return
+        self._flush_access(force=True)
+        self.ingest_access_requests()
 
     def _deliver_pending(self, user: str, email: str) -> None:
         for iid, inv in list(self._invites.items()):

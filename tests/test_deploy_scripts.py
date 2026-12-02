@@ -523,6 +523,9 @@ def test_bridge_mounts_and_static_flags_in_the_compose_files():
     assert pub["/collab-mirror"] == ("${HERDR_COLLAB_MIRROR_DIR:?run deploy.sh}", ["ro"])
     assert pub["/collab-outbox"] == ("${HERDR_COLLAB_OUTBOX_DIR:?run deploy.sh}", [])
     assert "/collab-spool" not in pub and not any("SPOOL" in v for v in pub_svc["volumes"])
+    assert pub["/access"] == ("${HERDR_ACCESS_DIR:?run deploy.sh}", [])       # read-write: access.json out, requests in
+    deploy = (ROOT / "deploy/control-plane/deploy.sh").read_text()
+    assert 'mkdir -p "$HERDR_ACCESS_DIR/requests/lab-cp" "$HERDR_ACCESS_DIR/requests/lab-host"' in deploy
     assert "user" not in base["services"]["control-plane-worker"]      # root: writes the mirror, unlinks in the outbox
     cmd = pub_svc["command"]
     assert cmd[cmd.index("--collab-artifacts-mirror") + 1] == "/collab-mirror"
