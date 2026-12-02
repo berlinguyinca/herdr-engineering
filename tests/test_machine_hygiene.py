@@ -225,8 +225,9 @@ def test_parse_etime() -> None:
 
 # --- orphaned postgres: a real server -----------------------------------------------------------
 
-needs_pg = pytest.mark.skipif(shutil.which("initdb") is None or shutil.which("pg_ctl") is None,
-                              reason="PostgreSQL (initdb, pg_ctl) is not installed")
+needs_pg = pytest.mark.skipif(shutil.which("initdb") is None or shutil.which("pg_ctl") is None
+                              or os.getuid() == 0,
+                              reason="needs PostgreSQL (initdb, pg_ctl) and a non-root uid: initdb refuses root")
 
 
 def _free_port() -> int:
@@ -548,6 +549,7 @@ def test_a_group_writable_executable_is_refused(tmp_path):
     assert untrusted_executable(_exe(tmp_path / "bin", 0o775)) == "writable_by_others"
 
 
+@pytest.mark.skipif(os.getuid() == 0, reason="root-owned files are trusted for every uid by design")
 def test_an_executable_for_another_uid_is_refused(tmp_path):
     binary = _exe(tmp_path / "bin")
     # the same real file judged as if a different, non-root user were running: it is foreign to them
@@ -576,9 +578,13 @@ def test_our_data_dir_passes_and_a_foreign_owned_one_is_refused(tmp_path):
     datadir = _datadir(tmp_path / "x-pg-1")
     assert untrusted_data_dir(datadir) == ""
     assert untrusted_data_dir(datadir, uid=os.getuid() + 1) == "foreign_owner"
-    # a real directory owned by root: never ours (CI containers run as root, where it IS ours)
-    if os.getuid() != 0:
-        assert untrusted_data_dir(Path("/usr")) == "foreign_owner"
+    # a real directory some other uid owns: never ours. Which system dirs those are depends on the
+    # host (CI images can own /usr as the test user), so pick one by measuring.
+    foreign = next((p for p in map(Path, ("/usr", "/etc", "/var", "/"))
+                    if p.is_dir() and not p.is_symlink() and p.lstat().st_uid != os.getuid()), None)
+    if foreign is None:
+        pytest.skip("no directory owned by another uid on this host")
+    assert untrusted_data_dir(foreign) == "foreign_owner"
 
 
 def test_a_symlinked_or_incomplete_data_dir_is_refused(tmp_path):
