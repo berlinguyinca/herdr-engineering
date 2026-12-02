@@ -447,8 +447,13 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
                  approval: ApprovalPolicy | None = None, delegation_enabled: bool = False,
                  summary_fix: dict | None = None, member_group: str | None = None,
                  member_groups_ttl: float = 24 * 3600.0, member_groups_path: Any = None,
-                 access_dir: Any = None, access_operator: str | None = None):
+                 access_dir: Any = None, access_operator: str | None = None,
+                 roster_path: Any = None, roster_group: str | None = None):
         self.auth = authenticator
+        # The host-side sync job's members.json (usernames in the Cognito group, i.e. the same ids a sign-in
+        # carries) and the group to read from it. Only the one-shot go-live reads it.
+        self._roster_path = None if roster_path is None else str(roster_path)
+        self._roster_group = roster_group
         # The access registry's door-facing files (collab_access): access.json out, requests/<door>/*.json in.
         # None = off, nothing is written or read.
         if access_dir is not None and not access_operator:
@@ -906,7 +911,8 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
             self._rooms[p["room_id"]]["profile"] = p["profile"]
         elif t == "user_registered":
             self._users[p["user_id"]] = {"status": p["status"], "since": p["at"], "decided_by": p.get("decided_by"),
-                                         "decided_at": p["at"] if p["status"] != "pending" else None, "reason": None}
+                                         "decided_at": p["at"] if p["status"] != "pending" else None,
+                                         "reason": p.get("reason")}
             if isinstance(p.get("requested_via"), dict):
                 self._users[p["user_id"]]["requested_via"] = dict(p["requested_via"])
         elif t == "user_decided":
@@ -2150,6 +2156,61 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
         self._flush_access()
         self._refresh_agent_feed()          # disable / kick / enable change which agents may act
         return row
+
+    GO_LIVE_REASON = "grandfathered at go-live"
+
+    def _read_roster(self) -> tuple[list[str], set[str]]:
+        """(members of the configured group, disabled accounts) from the sync job's members.json. Any missing,
+        unreadable or malformed file is a 409: go-live never grandfathers half the people."""
+        unavailable = CollabError(409, "member list is unavailable; run the collab sync and try again")
+        if self._roster_path is None or not self._roster_group:
+            raise unavailable
+        try:
+            with open(self._roster_path, "rb") as fh:
+                doc = json.loads(fh.read(8 * 1024 * 1024))
+            members, disabled = doc["groups"][self._roster_group], doc.get("disabled", [])
+        except (OSError, ValueError, KeyError, TypeError, RecursionError):
+            raise unavailable from None
+        if not (isinstance(members, list) and isinstance(disabled, list)
+                and all(isinstance(u, str) and u for u in members) and all(isinstance(u, str) for u in disabled)):
+            raise unavailable
+        return list(dict.fromkeys(members)), set(disabled)
+
+    def go_live(self, pr: Principal, apply: bool) -> dict:
+        """Operator only. Grandfather everyone who has access today: pending users and members of the configured
+        group who are not in the registry become approved (decided_by "go-live"). Kicked, denied, disabled and revoked
+        users, Cognito-disabled accounts, the operator and the already approved are left alone. A dry run changes nothing."""
+        self._require_user(pr)
+        if self.approval is None or not pr.admin:
+            raise CollabError(404, "not found")
+        members, account_disabled = self._read_roster()
+        with self._lock:
+            skip = {pr.id, self._access_operator}
+            approve = sorted(u for u, row in self._users.items()
+                             if row["status"] == "pending" and u not in account_disabled and u not in skip)
+            register = [u for u in members if u not in self._users and u not in account_disabled and u not in skip]
+            unchanged: dict[str, list[str]] = {k: sorted(u for u, row in self._users.items() if row["status"] == k)
+                                               for k in ("kicked", "denied", "disabled", "revoked")}
+            unchanged["account_disabled"] = sorted(u for u in members if u in account_disabled)
+            if apply:
+                if len(self._users) + len(register) > MAX_USERS:
+                    raise CollabError(409, "too many people to register; nothing was changed")
+                for uid in register:
+                    self._commit("user_registered", self._actor(
+                        pr, user_id=uid, at=self._iso(), status="approved", decided_by="go-live",
+                        reason=self.GO_LIVE_REASON, action="user.register", outcome="allowed",
+                        project_ids=[], resource_id=uid))
+                for uid in approve:
+                    self._commit("user_decided", self._actor(
+                        pr, user_id=uid, at=self._iso(), status="approved", decided_by="go-live",
+                        reason=self.GO_LIVE_REASON, action="user.approve", outcome="allowed",
+                        project_ids=[], resource_id=uid))
+                    if self._user_email.get(uid):
+                        self._deliver_pending(uid, self._user_email[uid])
+        if apply:
+            self._flush_access()
+            self._refresh_agent_feed()
+        return {"approve": approve, "register": register, "unchanged": unchanged, "applied": apply}
 
     # -- people: link email at sign-in, invite by email
     def me(self, pr: Principal) -> dict:
@@ -7142,6 +7203,8 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
                     return 200, self.user_log(pr)
                 if method == "GET" and n == 2:
                     return 200, self.list_users(pr, str(query["status"]) if "status" in query else None)
+                if method == "POST" and parts == ["admin", "users", "go-live"]:
+                    return 200, self.go_live(pr, body.get("apply") is True)
                 if method == "POST" and n == 4:
                     return 200, self.decide_user(pr, parts[2], parts[3], body)
                 raise CollabError(404, "not found")
