@@ -62,7 +62,9 @@ SRC="deploy/pipelines"
 NAME_RE='^[A-Za-z0-9][A-Za-z0-9._-]*\.yaml$'
 # Never prompt (a timer has no terminal), fail fast on a dead network.
 export GIT_TERMINAL_PROMPT=0
-export GIT_SSH_COMMAND="ssh -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4"
+# Never multiplex: -o beats the user's ~/.ssh/config, whose `ControlMaster auto` + ControlPath points at a directory the herdr-jobs
+# container does not have (read-only root: "unix_listener: cannot bind"). Host-key checking is NOT touched (known_hosts stays strict).
+export GIT_SSH_COMMAND="ssh -o ControlMaster=no -o ControlPath=none -o ControlPersist=no -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4"
 
 STAGE=""
 trap '[ -z "$STAGE" ] || rm -rf "$STAGE" "$STAGE.ls"' EXIT

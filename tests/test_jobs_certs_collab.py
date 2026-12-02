@@ -187,6 +187,37 @@ def test_the_dockerfile_pins_and_verifies_every_new_tool() -> None:
     assert not re.search(r"^(RUN|ADD).*(latest|curl [^\n]*\| *(ba)?sh)", d, re.M)
 
 
+def test_every_download_in_the_dockerfile_retries_transient_failures_and_is_still_checksummed() -> None:
+    d = DOCKERFILE.read_text(encoding="utf-8")
+    assert re.search(r'^\s*retry="--retry 5 --retry-delay 3 --retry-all-errors --retry-connrefused"; \\$', d, re.M)
+    curls = re.findall(r"^\s*curl\b[^\n]*", d, re.M)
+    assert len(curls) == 4, curls
+    assert all(c.lstrip().startswith("curl $retry ") for c in curls), curls
+    assert d.count("sha256sum -c -") == 4
+
+
+def test_pipelines_sync_forces_ssh_never_to_multiplex_and_leaves_host_key_checking_alone() -> None:
+    text = (CP / "pipelines-sync.sh").read_text()
+    line = next(ln for ln in text.splitlines() if ln.startswith("export GIT_SSH_COMMAND="))
+    for opt in ("ControlMaster=no", "ControlPath=none", "ControlPersist=no"):
+        assert f"-o {opt}" in line, line
+    assert "StrictHostKeyChecking" not in text and "UserKnownHostsFile" not in text
+
+
+def test_the_dry_run_says_the_jobs_container_not_a_timer_runs_the_sync(env) -> None:
+    r = _ds.deploy(env, "--dry-run")
+    assert r.returncode == 0, r.stderr
+    line = next(ln for ln in r.stdout.splitlines() if "herdr-pipelines-sync" in ln)
+    assert "fallback service unit (no timer" in line and "sync timer" not in line, line
+
+
+def test_the_dry_run_wording_names_a_timer_only_without_the_jobs_container() -> None:
+    text = (CP / "deploy.sh").read_text()
+    for unit in ("herdr-pipelines-sync", "collab-sync"):
+        m = re.search(rf'would install[^\n]*{unit} \$\(\[ "\$JOBS" = 1 \] && echo \'fallback service unit[^\n]*\|\| echo timer\)', text)
+        assert m, unit
+
+
 def test_the_constraints_pin_the_certificate_tools_and_match_the_lock_file() -> None:
     text = (JOBS / "constraints.txt").read_text(encoding="utf-8")
     for name in ("certbot", "certbot-dns-route53", "acme", "boto3"):
@@ -464,6 +495,17 @@ def test_no_pipelines_or_collab_timer_is_installed_when_the_jobs_container_runs_
     units = env["home"] / ".config/systemd/user"
     if units.exists():
         assert not list(units.glob("herdr-*-sync.timer")) and not list(units.glob("herdr-collab-cert-renew.timer"))
+
+
+def test_a_deploy_rewrites_a_stale_fallback_unit_with_the_containers_work_dir(env) -> None:
+    units = env["home"] / ".config/systemd/user"
+    units.mkdir(parents=True, exist_ok=True)
+    (units / "herdr-pipelines-sync.service").write_text('[Service]\nExecStart="/old/pipelines-sync.sh" once --dir "/old"\n')
+    assert _ds.deploy(env).returncode == 0
+    unit = (units / "herdr-pipelines-sync.service").read_text()
+    work = f"{env['home']}/.local/share/herdr-engineering/pipelines-work"
+    assert f'--work-dir "{work}"' in unit and "/old" not in unit, unit
+    assert '--work-dir "$HOME/.local/share/herdr-engineering/pipelines-work"' in CRONTAB.read_text()
 
 
 def test_the_placeholders_and_private_directories_exist_after_a_real_deploy(env) -> None:
@@ -777,6 +819,26 @@ def test_the_provisioner_can_write_its_ledger_only_through_the_mounted_directory
     ok = _run(jobs_image, "bash", "-c", f'{NSS_STEP}; python3 -c "{_WRITE_LEDGER}"', extra=("-e", f"HOME={home}", "-v", f"{ledger_dir}:{mount}"))
     assert ok.returncode == 0, ok.stderr
     assert '"invite_id": "x"' in (ledger_dir / "ledger.jsonl").read_text()
+
+
+def test_ssh_in_the_container_never_binds_a_control_socket_whatever_the_host_config_says(jobs_image: str, tmp_path: Path) -> None:
+    """The operator's `Host *` ControlMaster auto + ControlPath into a directory the container lacks must not bite."""
+    home = "/home/jobs-test"
+    cfg = tmp_path / "config"
+    cfg.write_text("Host *\n  ControlMaster auto\n  ControlPath ~/.ssh/controlmasters/%r@%h-%p\n  ControlPersist 30m\n")
+    cfg.chmod(0o600)
+    extra = ("-e", f"HOME={home}", "-v", f"{cfg}:{home}/.ssh/config:ro")
+    # the exact command the script hands to git, taken from the script itself
+    pick = "eval \"$(grep '^export GIT_SSH_COMMAND=' /opt/herdr-jobs/pipelines-sync.sh)\""
+    plain = _run(jobs_image, "bash", "-c", f"{NSS_STEP}; ssh -G github.com", extra=extra)
+    assert plain.returncode == 0, plain.stderr
+    assert "controlmaster auto" in plain.stdout and f"controlpath {home}/.ssh/controlmasters/" in plain.stdout, "the config does bite plain ssh"
+    forced = _run(jobs_image, "bash", "-c", f"{NSS_STEP}; {pick}; $GIT_SSH_COMMAND -G github.com", extra=extra)
+    assert forced.returncode == 0, forced.stderr
+    assert "controlmaster false" in forced.stdout and "controlpersist no" in forced.stdout, forced.stdout
+    assert not any(ln.startswith("controlpath ") for ln in forced.stdout.splitlines()), "ControlPath=none is not printed: no socket path"
+    assert "stricthostkeychecking ask" in forced.stdout and "batchmode yes" in forced.stdout, "host-key checking stays strict"
+    assert "hashknownhosts" in forced.stdout
 
 
 def test_ssh_accepts_a_read_only_config_mounted_from_the_host(jobs_image: str, tmp_path: Path) -> None:
