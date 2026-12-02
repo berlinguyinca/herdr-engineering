@@ -284,7 +284,8 @@ down reviewer is recorded, never fatal. `poll` scope: `repos`, `skip_archived`, 
 `max_comments_per_hour`; see the example YAML. `herdr-muse-serve.{sh,service}` serve Muse on 127.0.0.1:28931.
 
 Examples (not installed by anything): `always-on-review.example.yaml`, `herdr-always-on-review.service` / `.timer`
-(systemd --user; the timer fires every 5 minutes so merges follow green gates, one `gh` listing per enrolled repository per run), and `herdr-review-pane.example.sh` (a herdr pane that tails `reviews.jsonl`).
+(systemd --user; the timer fires every 5 minutes so merges follow green gates, at the cost of one `gh` listing per
+enrolled repository per run), and `herdr-review-pane.example.sh` (a herdr pane that tails `reviews.jsonl`).
 
 ## Limits
 
