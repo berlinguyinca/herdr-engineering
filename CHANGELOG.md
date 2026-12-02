@@ -1823,6 +1823,11 @@ Key files must be mode 0600 and are refused otherwise; the key is never printed.
 - Event reasons no longer quote git or `herdr-handoff` stderr verbatim: a reason is the command and exit code plus one plain line (colour codes and control characters removed, at most 120 characters). The full stderr goes to the controller's log.
 - Tests: the controller, subagent registry and subagent CLI tests no longer depend on short fixed timeouts, so they hold under `pytest -n 6`.
 
+### Fix: a failed fleet sync is reported as one, with the failing host task
+
+- `herdr_engineering/fleet_autoupdate.py` `failure_reason`: when the `fleet_sync` step failed, the reason now says `fleet sync failed: <host>: <task>: <msg>` instead of `revision parity failed (no host detail recorded)`, which blamed the parity check for an ansible failure.
+- `herdr_engineering/fleet.py`: the `fleet_sync` step records `failed_tasks` parsed from the whole ansible output; the 4000-character stdout tail dropped the failing task on a long run.
+
 ## [0.1.0] - 2026-09-24
 
 First public-quality release of the HerdR Engineering integration layer.
