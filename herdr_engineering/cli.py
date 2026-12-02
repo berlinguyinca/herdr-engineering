@@ -265,6 +265,8 @@ def _build_parser() -> argparse.ArgumentParser:
     # collab ---------------------------------------------------------------
     from .collab_agents_client import add_collab_subparser as add_collab_agents_subparser
     add_collab_agents_subparser(sub)
+    from .access_cli import add_access_subparser
+    add_access_subparser(sub)
     # fabric ---------------------------------------------------------------
     p = sub.add_parser("fabric", help="fabric trust helpers (control_plane.collab.fabric_trust)")
     fasub = p.add_subparsers(dest="fabric_command", required=True)
@@ -4962,6 +4964,8 @@ def _cmd_cp_web(args) -> int:
             raise SystemExit("--collab-access-dir requires --collab-operator-user")
         collab = CollabService(auth, sink=sink, public_config=public, approval=approval,
                                access_dir=access_dir or None, access_operator=args.collab_operator_user,
+                               roster_path=(os.path.join(args.collab_sync_dir, "members.json") if args.collab_sync_dir else None),
+                               roster_group=args.collab_cognito_group,
                                delegation_enabled=_delegation_switch(args, cp),
                                summary_fix=getattr(args, "collab_summary_fix", None),
                                **_collab_member_kwargs(cp, state_dir=(

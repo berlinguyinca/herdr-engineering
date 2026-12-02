@@ -48,16 +48,16 @@ def _check_url(base):
         raise AgentsError("--operator-url: plain http is only allowed to loopback (the answer carries a credential); use https")
 
 
-def _call(base, method, path, timeout=15.0):
+def _call(base, method, path, timeout=15.0, body=None):
     _check_url(base)
     req = urllib.request.Request(base.rstrip("/") + BASE + path, method=method,
-                                 data=b"{}" if method == "POST" else None,
+                                 data=json.dumps(body or {}).encode() if method == "POST" else None,
                                  headers={"Content-Type": "application/json"} if method == "POST" else {})
     unknown = ("outcome unknown; the agent may have been renewed: re-run `collab agents renew` (or check `collab agents list`)"
                if method == "POST" else "collab operator listener answered with something unreadable")
     try:
         with _OPENER.open(req, timeout=timeout) as resp:
-            body = json.loads(resp.read(4_000_000) or b"{}")
+            answer = json.loads(resp.read(4_000_000) or b"{}")
     except urllib.error.HTTPError as exc:
         try:
             detail = json.loads(exc.read(4096)).get("error")
@@ -71,9 +71,9 @@ def _call(base, method, path, timeout=15.0):
         raise AgentsError(unknown if method == "POST" else "collab operator listener is unreachable") from None
     except (OSError, ValueError):                                 # timeout, reset or bad body after the request went out
         raise AgentsError(unknown) from None
-    if not isinstance(body, dict):
+    if not isinstance(answer, dict):
         raise AgentsError(unknown)
-    return body
+    return answer
 
 
 def _agents(base):
