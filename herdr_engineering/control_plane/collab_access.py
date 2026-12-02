@@ -19,6 +19,7 @@ log = logging.getLogger(__name__)
 SNAPSHOT_NAME = "access.json"
 SNAPSHOT_VERSION = 1
 MAX_REQUEST_BYTES = 4096
+MAX_FILES_PER_READ = 1000
 _EMAIL = re.compile(r"^[^@\s]{1,64}@[^@\s]{1,255}\.[^@\s]{2,}$")
 
 
@@ -94,6 +95,7 @@ def _read_one(path: Path, door: str) -> AccessRequest | None:
 def read_requests(access_dir: Path) -> list[AccessRequest]:
     """Every valid request file, oldest name first. A bad file is skipped with a log line, never raised."""
     out: list[AccessRequest] = []
+    seen = 0
     root = Path(access_dir) / "requests"
     try:
         doors = sorted(p for p in root.iterdir() if p.is_dir() and not p.is_symlink())
@@ -105,6 +107,10 @@ def read_requests(access_dir: Path) -> list[AccessRequest]:
         except OSError:
             continue
         for path in files:
+            if seen >= MAX_FILES_PER_READ:
+                log.warning("access requests: more than %d files, the rest wait for a later tick", MAX_FILES_PER_READ)
+                return out
+            seen += 1
             req = _read_one(path, door.name)
             if req is not None:
                 out.append(req)

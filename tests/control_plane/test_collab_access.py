@@ -7,7 +7,12 @@ import logging
 
 import pytest
 
-from herdr_engineering.control_plane.collab import ApprovalPolicy, CollabService, FileEventLog
+from herdr_engineering.control_plane.collab import (
+    ApprovalPolicy,
+    CollabError,
+    CollabService,
+    FileEventLog,
+)
 from herdr_engineering.control_plane.collab_access import (
     build_snapshot,
     read_requests,
@@ -97,9 +102,8 @@ def test_ingest_is_idempotent(s, access):
     spool(access, "lab-host", "newbie")
     assert s.ingest_access_requests() == 1
     assert s.ingest_access_requests() == 0
-    s2 = s
     spool(access, "lab-cp", "newbie")                         # a second door asking: already known, left alone
-    assert s2.ingest_access_requests() == 0
+    assert s.ingest_access_requests() == 0
     assert sum(1 for e in s._log if e["event_type"] == "user_registered") == 1
 
 
@@ -140,3 +144,72 @@ def test_without_access_dir_nothing_is_written(tmp_path):
     svc.access_tick()
     assert svc.ingest_access_requests() == 0
     assert [p.name for p in tmp_path.iterdir()] == ["log"]
+
+
+def test_symlinked_spool_file_is_skipped(s, access, tmp_path):
+    real = spool(access, "lab-cp", "real")
+    link = real.with_name("f" * 32 + ".json")
+    link.symlink_to(real)
+    assert [r.user for r in read_requests(access)] == ["real"]
+
+
+def test_a_half_ingested_user_gets_the_email_on_retry(s, access):
+    spool(access, "lab-cp", "half")
+    real_commit = s._commit
+
+    def flaky(event_type, payload):
+        if event_type == "identity_linked":
+            raise CollabError(503, "log unavailable")
+        return real_commit(event_type, payload)
+
+    s._commit = flaky
+    assert s.ingest_access_requests() == 1
+    assert "half" in s._users and not s._user_email.get("half")
+    s._commit = real_commit
+    s.ingest_access_requests()
+    assert s._user_email["half"] == "half@example.org"
+    s.ingest_access_requests()
+    assert sum(1 for e in s._log if e["event_type"] == "identity_linked" and e["payload"]["user_id"] == "half") == 1
+
+
+def test_an_existing_email_is_never_overwritten_by_a_request(s, access):
+    spool(access, "lab-cp", "bob", email="other@example.org")
+    who(s, "bob")
+    s.ingest_access_requests()
+    assert s._user_email["bob"] == "bob@example.org"
+
+
+def test_seen_keys_are_forgotten_when_files_go(s, access):
+    p = spool(access, "lab-cp", "gone")
+    s.ingest_access_requests()
+    assert s._access_seen
+    p.unlink()
+    s.ingest_access_requests()
+    assert not s._access_seen
+
+
+def test_file_count_per_read_is_capped(access, monkeypatch, caplog):
+    from herdr_engineering.control_plane import collab_access
+    monkeypatch.setattr(collab_access, "MAX_FILES_PER_READ", 2)
+    for n in range(4):
+        spool(access, "lab-cp", f"u{n}")
+    with caplog.at_level(logging.WARNING):
+        assert len(read_requests(access)) == 2
+    assert "more than" in caplog.text
+
+
+def test_access_tick_survives_a_failing_team_sweep(tmp_path, access):
+    from herdr_engineering.control_plane.api import collab_maintenance_tick
+
+    class Broken(CollabService):
+        def sweep_team_roles(self):
+            raise RuntimeError("persistent")
+
+    clock = Clock()
+    svc = Broken(OpenAuth(), sink=FileEventLog(str(tmp_path / "log")), now=clock,
+                 approval=ApprovalPolicy(auto_groups=["local.dev"]), access_dir=access, access_operator="op")
+    assert collab_maintenance_tick(svc) <= 30
+    first = snap(access)["written"]
+    clock.t += 31
+    collab_maintenance_tick(svc)
+    assert snap(access)["written"] == first + 31
