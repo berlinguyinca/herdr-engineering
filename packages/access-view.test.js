@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { HerdrClient } from './herdr-web-client/client.js';
-import { createAccessController, renderAccess, REVOKE_CONFIRM, actionsFor } from './access-view.js';
+import { createAccessController, renderAccess, REVOKE_CONFIRM, actionsFor, accessBadge } from './access-view.js';
 
 const IMG = '<img src=x onerror=alert(1)>';
 const row = (uid, status, extra = {}) => ({
@@ -284,4 +284,9 @@ test('the detail pane has a Close button, and asking to revoke focuses Cancel', 
     controller.cancelRevoke();
     assert.deepEqual(controller.state.focus, { action: 'ask-revoke', uid: 'carol' });
   });
+});
+
+test('the nav badge shows how many wait and hides at zero or on an unusable answer', () => {
+  assert.deepEqual(accessBadge({ counts: { pending: 3, approved: 9 } }), { count: 3, critical: 0 });
+  for (const body of [{ counts: { pending: 0 } }, { counts: {} }, {}, null, undefined, 'x']) assert.equal(accessBadge(body), null);
 });

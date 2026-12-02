@@ -1848,8 +1848,11 @@ class ControlPlaneServer:
         if self.collab is not None and self.collab.lineage_sink is not None:
             self._start_background_thread(self._link_flush_loop)
         self._start_access_loop()
-        if self.collab_operator_url and self.assistant.config.get("enabled"):
-            self._start_background_thread(self._access_watch_loop)
+        if self.collab_operator_url:
+            if self.assistant.config.get("enabled"):
+                self._start_background_thread(self._access_watch_loop)
+            else:
+                log.warning("access watch: the personal assistant is disabled, so access-waiting notifications are off")
         self._ready.set()
         return self._httpd
 

@@ -39,7 +39,7 @@ async def notify_waiting(pending: Sequence[Mapping], notify: Callable[[str, str,
     today = datetime.fromtimestamp(now, UTC).strftime("%Y-%m-%d")
     sent = 0
     for row in pending:
-        uid = row["user_id"]
+        uid = hashlib.sha256(row["user_id"].encode()).hexdigest()[:16]     # the key reaches the dashboard: no id in it
         await notify(f"access-waiting:{uid}", TEXT, LINK)
         sent += 1
         since = _since(row.get("since"))
@@ -49,6 +49,8 @@ async def notify_waiting(pending: Sequence[Mapping], notify: Callable[[str, str,
     return sent
 
 
+# Urgent, because nothing leaves this process: quiet hours would hold a "normal" notice for a digest and then
+# dedupe the key, so the reminder would never show.
 def operators(server) -> list[tuple[str, str]]:
     """(tenant, user) of each operator who can open the Access page: the open listener, or each operator-role key."""
     users = (["open-listener"] if not server._keys else
@@ -66,7 +68,7 @@ async def watch(server, now: float) -> int:
     sent = 0
     for tenant, user in operators(server):
         async def notify(key: str, text: str, link: str, tenant=tenant, user=user) -> None:
-            server.assistant.notify(tenant_id=tenant, user_id=user, key=key, priority="normal", text=text, link=link)
+            server.assistant.notify(tenant_id=tenant, user_id=user, key=key, priority="urgent", text=text, link=link)
         try:
             sent += await notify_waiting(pending, notify, now=now)
         except AssistantError as exc:

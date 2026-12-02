@@ -23,6 +23,12 @@ const doorText = (row, key) => {
 };
 
 /** The buttons a row offers, by status. The operator's own row offers none; a revoked row keeps Revoke only as the re-run path. */
+/** What the nav badge needs from one Access answer; null (no badge) when nobody waits or the answer is unusable. */
+export function accessBadge(body) {
+  const n = body && typeof body === 'object' && body.counts ? body.counts.pending : null;
+  return Number.isFinite(n) && n > 0 ? { count: n, critical: 0 } : null;
+}
+
 export function actionsFor(row) {
   if (row.why === 'operator') return [];
   if (row.status === 'approved') return ['disable', 'revoke'];

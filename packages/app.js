@@ -43,7 +43,7 @@ import { noteStreamContact, freshnessSources } from './freshness.js';
 import { mountServices, mountServiceDetails } from './services-view.js';
 import { mountFabricServices } from './fabric-services-view.js';
 import { mountAiSync } from './ai-sync-view.js';
-import { mountAccessView } from './access-view.js';
+import { mountAccessView, accessBadge } from './access-view.js';
 import { mountPrTrail } from './pr-trail-view.js';
 import { mountTeamMap } from './team-map-view.js';
 import { mountAgentOps } from './agent-ops-view.js';
@@ -209,6 +209,10 @@ async function pollAttentionBadge() {
   if (!document.hidden || attentionNotifier.active()) {
     try { handleAttention(await client.attention({ state: 'open' })); }
     catch { /* The page itself explains an unreachable inbox; the badge just stays as it was. */ }
+    if (capabilities.includes('access')) {
+      try { SHELL.setBadge?.('/access', accessBadge(await client.access())); }
+      catch { /* Not an operator, or collab is down: the Access page says so; the badge stays as it was. */ }
+    }
   }
   attentionBadgeTimer = setTimeout(pollAttentionBadge, ATTENTION_POLL_MS * 3);
 }

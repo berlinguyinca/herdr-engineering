@@ -1,6 +1,8 @@
 # ruff: noqa: F811  (pytest fixtures are imported by name)
 """The operator is told when someone waits for access: once per person, then a daily reminder, never with an email."""
 import asyncio
+import hashlib
+import logging
 from datetime import UTC, datetime
 
 from herdr_engineering.control_plane.access_watch import LINK, TEXT, notify_waiting
@@ -13,6 +15,7 @@ from herdr_engineering.control_plane.assistant import (
 from tests.control_plane.test_access_api import registry_pg, s  # noqa: F401 - imported fixtures
 
 DAY = 86400.0
+KEY = "access-waiting:" + hashlib.sha256(b"bob").hexdigest()[:16]
 T0 = datetime(2026, 12, 2, 10, 0, tzinfo=UTC).timestamp()
 
 
@@ -36,7 +39,7 @@ def test_notifies_once_per_new_pending():
     rec = Recorder()
     pending = [{"user_id": "bob", "email": "bob@example.org", "since": iso(T0 - 60)}]
     assert run(pending, rec, T0) == 1
-    assert rec.calls == [("access-waiting:bob", TEXT, LINK)]
+    assert rec.calls == [(KEY, TEXT, LINK)]
     assert TEXT == "Someone is waiting for access" and LINK == "#/access"
 
 
@@ -44,38 +47,55 @@ def test_daily_reminder_while_pending():
     rec = Recorder()
     pending = [{"user_id": "bob", "email": None, "since": iso(T0 - 2 * DAY)}]
     run(pending, rec, T0)
-    assert [c[0] for c in rec.calls] == ["access-waiting:bob", "access-waiting:bob:2026-12-02"]
+    assert [c[0] for c in rec.calls] == [KEY, f"{KEY}:2026-12-02"]
     rec.calls.clear()
     run(pending, rec, T0 + DAY)
-    assert [c[0] for c in rec.calls] == ["access-waiting:bob", "access-waiting:bob:2026-12-03"]
+    assert [c[0] for c in rec.calls] == [KEY, f"{KEY}:2026-12-03"]
 
 
 def test_no_email_in_text():
     rec = Recorder()
     run([{"user_id": "bob@example.org", "email": "bob@example.org", "since": iso(T0 - 3 * DAY)}], rec, T0)
-    for _key, text, link in rec.calls:
-        assert "@" not in text and "bob" not in text and "bob" not in link
+    for key, text, link in rec.calls:
+        assert key.startswith("access-waiting:")
+        assert "@" not in text + key and "bob" not in text + key + link
 
 
 def test_wired_into_web_with_real_collab_and_survives_restart(s, registry_pg):
     server = s.env.server
-    cfg = assistant_config({"personal_assistant": {"enabled": True,
-                                                   "persistence": {"dsn": registry_pg["dsn"]}}})
+    cfg = assistant_config({"personal_assistant": {"enabled": True, "persistence": {"dsn": registry_pg["dsn"]}}})
 
     def service():
         return AssistantService(config=cfg, store=AssistantStore(persist_backend=PostgresStoreBackend(registry_pg["dsn"])))
 
+    def read():
+        status, body = s.get("/api/v1/assistant-notifications")      # as the operator API key, end to end
+        assert status == 200
+        return [(n["key"], n["text"], n["link"], n["state"]) for n in body["notifications"]]
+
     server.assistant = service()
-    tenant, user = server.assistant.tenant_for("key:x"), None
-    server.access_watch_tick()
-    (owner,) = {n.user_id for n in server.assistant.store.notifications.values()}
-    user = owner
-    rows = server.assistant.list_notifications(tenant_id=tenant, user_id=user)
-    assert [(n.key, n.text, n.link) for n in rows] == [("access-waiting:bob", TEXT, LINK)]
+    assert server.access_watch_tick() == 1
+    assert read() == [(KEY, TEXT, LINK, "ready")]
     server.assistant = service()                       # a restart: state is re-read from Postgres
     server.assistant.store.load_persisted()
     server.access_watch_tick()
-    assert len(server.assistant.list_notifications(tenant_id=tenant, user_id=user)) == 1
+    assert len(read()) == 1
+
+
+def test_quiet_hours_do_not_hold_it(s, registry_pg):
+    server = s.env.server
+    cfg = assistant_config({"personal_assistant": {"enabled": True}})
+    night = datetime(2026, 12, 2, 23, 30, tzinfo=UTC)
+    server.assistant = AssistantService(config=cfg, now=lambda: night)
+    server.access_watch_tick()
+    states = [n.state for n in server.assistant.store.notifications.values()]
+    assert states == ["ready"]
+
+
+def test_startup_says_when_the_assistant_is_off(s, caplog):
+    """The fixture's web server has collab but a disabled assistant; its startup (setup phase) must have said so."""
+    assert any(r.levelno == logging.WARNING and "access-waiting notifications are off" in r.getMessage()
+               for r in caplog.get_records("setup"))
 
 
 def test_unreachable_collab_skips_the_tick(s):
