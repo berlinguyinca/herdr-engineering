@@ -9,6 +9,9 @@ runs `claude` with the Opus model against that head and posts `pending`, then `s
 - **The `herdr-always-on-review` systemd user timer (the only path).** `deploy/ci-review/herdr-always-on-review.{service,timer}`
   polls open PRs and reviews any head that has no terminal status. A head with a terminal status is never reviewed twice.
   There is no per-PR Woodpecker workflow: it needed an agent and a wrapper that were never set up, so its check stayed pending on every PR.
+  Merge latency: the timer fires every 5 minutes (`OnUnitActiveSec=5min`, plus up to `RandomizedDelaySec`), so a PR merges up to
+  about 5 minutes plus the randomized delay after its other gates go green; a pass reviews only once `gates.required` are green and merges in that same pass.
+  A shorter interval is safe because `poll` is idempotent and takes the PR lock and the host slot. The cost is one `gh` listing per enrolled repository per run.
 
 Never post the status by hand: a hand-posted `success` is a review nobody did.
 
