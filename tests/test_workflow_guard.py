@@ -636,10 +636,11 @@ def test_exact_sha_refspec_push_to_feature_branch_needs_no_token(tmp_path):
     assert decision(bash(f"git push origin {SHA}:refs/heads/feat/z", repo)) is None
 
 
-def test_exact_sha_refspec_with_force_with_lease_still_blocked(tmp_path):
+def test_exact_sha_refspec_with_force_with_lease_still_denied(tmp_path):
     repo = make_repo(tmp_path / "he", "feat/z", origin=HE_ORIGIN)
     res = bash(f"git push --force-with-lease origin {SHA}:refs/heads/feat/z", repo)
-    assert decision(res) in ("ask", "deny")
+    assert decision(res) == "deny"
+    assert "force or destructive push to herdr-engineering" in res[2]["permissionDecisionReason"]
 
 
 @pytest.mark.parametrize("branch", ["main", "master"])
