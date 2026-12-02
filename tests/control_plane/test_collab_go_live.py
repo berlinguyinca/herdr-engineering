@@ -187,6 +187,46 @@ def test_go_live_refuses_a_non_finite_stamp(tmp_path, access):
         assert st == 409 and "member list is unavailable" in out["error"], stamp
 
 
+def test_go_live_refuses_a_stamp_too_large_for_a_float(tmp_path, access):
+    p = tmp_path / "members.json"
+    p.write_text(f'{{"updated": {10**400}, "groups": {{"{GROUP}": ["m1"]}}, "disabled": []}}')
+    st, out = go(make(tmp_path, access, p), digest="0" * 64)
+    assert st == 409 and "member list is unavailable" in out["error"]
+
+
+def test_cli_prints_applied_only_when_the_server_says_so(capsys):
+    import http.server
+    import threading
+
+    answer = {"applied": False, "approve": [], "register": []}
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            body = json.dumps(answer).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        argv = ["go-live", "--apply", "--digest", "a" * 64, "--operator-url", f"http://127.0.0.1:{server.server_port}"]
+        assert access_cli.main(argv) == 1
+        assert "applied" not in capsys.readouterr().out
+        answer["applied"] = True
+        assert access_cli.main(argv) == 0
+        assert "applied" in capsys.readouterr().out
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def test_go_live_apply_needs_the_reviewed_digest(s):
     seed(s)
     st, review = go(s)
