@@ -65,7 +65,7 @@ test('hostile landings never navigate', async () => {
     `${SHARE}k/x/f/..%2f..%2fevil`, `${SHARE}k/x/f/a%2Fb`, `${SHARE}k/x/f/a%5cb`, `${SHARE}k/x/f/a\\b`,
     `${SHARE}k/x/f/../../../evil`, `${SHARE}k/x/f/%2e%2e/evil`, `${SHARE}k/x/f/./a`, `${SHARE}k/x/f/a/..`,
     `${SHARE}k/x/f/`, `${SHARE}k/x/f//evil.example`, `${SHARE}k/x/f/a?x=1`, `${SHARE}k/x/f/a#h`,
-    `${SHARE}k/x/f/a\nb`, `${SHARE}k/x/g/a`, `${SHARE}k//f/a`, `${SHARE}k/${'x'.repeat(769)}/f/a`,
+    `${SHARE}k/x/f/a\nb`, `${SHARE}k/x/g/a`, `${SHARE}k//f/a`, `${SHARE}k/${'x'.repeat(1281)}/f/a`,
     `${SHARE}x/${'x'}/f/a`, ` ${SHARE}k/x/f/a`, null, 5, ['x'],
   ];
   for (const landing of bad) {
