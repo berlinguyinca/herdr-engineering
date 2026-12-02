@@ -7,6 +7,7 @@ Emails appear only in these operator-only answers.
 """
 from __future__ import annotations
 
+import logging
 import re
 import time
 from typing import Any, Final
@@ -16,6 +17,8 @@ from ..access_registry import AccessRegistry, AccessSnapshot, Verdict
 from ..collab_agents_client import AgentsError
 from ..collab_agents_client import _call as collab_call
 from .artifact_share_api import ShareHTTPError, _call, _share_body
+
+log = logging.getLogger("herdr.control_plane.access_api")
 
 ACTIONS: Final = ("approve", "deny", "disable", "enable", "revoke")
 PLAN2: Final = {"assistant": "not available yet"}
@@ -97,7 +100,11 @@ def _decide(handler, server, uid: str, action: str) -> None:
     _collab(server, "POST", f"/users/{quote(uid, safe='')}/{action}", body)
     revoked = 0
     if action == "revoke":
-        revoked = _revoke_links(server, [f"member:{uid}"])
+        try:
+            revoked = _revoke_links(server, [f"member:{uid}"])
+        except Exception:  # noqa: BLE001 - collab already revoked them: say so, and that a repeat finishes the links
+            log.exception("access revoke of %s: revoking links failed", uid)
+            raise ShareHTTPError(502, "access revoked in collab; revoking links failed \u2014 run revoke again") from None
     handler._json({"row": _one(server, uid), "links_revoked": revoked})
 
 

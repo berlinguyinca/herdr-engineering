@@ -36,8 +36,9 @@ GROUP = "local.dev"            # the configured member group of this test servic
 HOST = "100.64.0.9:8082"
 
 
-def write_roster(path, updated):
-    path.write_text(json.dumps({"updated": updated, "groups": {GROUP: ["lab", OPERATOR], "Administrators": ["adm"]}}))
+def write_roster(path, updated, groups=None):
+    path.write_text(json.dumps({"updated": updated, "groups": groups or {GROUP: ["lab", OPERATOR],
+                                                                          "Administrators": ["adm"]}}))
 
 
 def free_port():
@@ -190,6 +191,39 @@ def test_a_missing_roster_is_unavailable(s, tmp_path):
     (tmp_path / "members.json").unlink()
     body = s.get("/api/v1/access")[1]
     assert body["roster"] == "unavailable" and people(body)["lab"]["doors"]["member_web"] == "no"
+
+
+def test_a_roster_that_lists_the_group_without_them_beats_a_fresh_claim(s, tmp_path):
+    write_roster(tmp_path / "members.json", s.clock.t, {GROUP: [OPERATOR, "carol"]})
+    lab = people(s.get("/api/v1/access")[1])["lab"]          # lab still has a fresh sign-in claim for GROUP
+    assert lab["doors"]["member_web"] == "no" and not lab["why"].startswith("trusted")
+
+
+def test_claims_cover_only_the_groups_the_roster_does_not_list(s, tmp_path):
+    who(s.svc, "adm")                                         # signs in with the Administrators claim
+    write_roster(tmp_path / "members.json", s.clock.t, {GROUP: ["lab", OPERATOR]})    # roster silent on Administrators
+    body = s.get("/api/v1/access")[1]
+    assert body["roster"] == "ok" and people(body)["adm"]["why"] == "trusted:Administrators"
+    s.clock.t += s.svc.member_groups_ttl + 10                 # the claim is now older than its TTL
+    write_roster(tmp_path / "members.json", s.clock.t, {GROUP: ["lab", OPERATOR]})
+    adm = people(s.get("/api/v1/access")[1])["adm"]
+    assert not adm["why"].startswith("trusted")
+
+
+def test_revoke_that_cannot_remove_a_link_says_to_run_it_again(s):
+    carol = s.env.artifact(owner="member:carol")
+    mine = s.share("member:carol", ["x@example.org"], carol)
+    token_dir = next(s.env.root.rglob("state.json")).parent
+    token_dir.chmod(0o500)                                    # the served state cannot be deleted
+    try:
+        status, out = s.post("/api/v1/access/people/carol/revoke")
+        assert status == 502 and out["error"] == (
+            "access revoked in collab; revoking links failed \u2014 run revoke again")
+        assert s.svc._users["carol"]["status"] == "revoked"
+    finally:
+        token_dir.chmod(0o700)
+    status, out = s.post("/api/v1/access/people/carol/revoke")     # the retry finishes the job
+    assert status == 200 and out["links_revoked"] == 1 and s.share_states() == {mine: "revoked"}
 
 
 def test_person_detail_has_history_for_that_person_only(s):
