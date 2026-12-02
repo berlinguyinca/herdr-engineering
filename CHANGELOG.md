@@ -5,6 +5,9 @@ YYYY-MM-DD. The format follows Keep a Changelog.
 
 ## [Unreleased]
 
+### Fix: bare /api/v1/collab on the collab edge returns 404, not a 301 to the internal port
+
+- nginx answers the bare path of a `proxy_pass` prefix location (`/api/v1/collab/`) with an automatic 301 whose `Location` carries the operator listener's internal port (8082), which no client can reach; the dashboard saw it as a 502. The operator listener now has `location = /api/v1/collab { return 404; }`. Verified against a real nginx: 301 before, 404 after; `/api/v1/collab/...` still proxies. Test: `tests/test_collab_edge_bare_path.py`.
 ### Perf: faster complete checkpoint replay, progress lines in the prewarm log, 6 h prewarm timeout
 
 - `checkpoint` now installs a stderr log handler when none exists, so the `checkpoint replay phase=... rows=... elapsed_s= rss_mb=` lines reach `checkpoint-prewarm.log` (they were dropped at INFO before). Tested through the CLI.
