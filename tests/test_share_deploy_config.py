@@ -280,7 +280,7 @@ def test_enabled_share_adds_a_share_host_server_with_only_s_locations():
     assert "/s/" not in mcp and "proxy_pass http://share" not in mcp and "return 308" not in mcp
     assert "location ^~ /s/" not in conf
     share = _server_block(conf, f"server_name {SHARE_HOST};")
-    assert _locations(share) == ["/s/", '~ "^/s/[A-Za-z0-9_-]{43}/k/[A-Za-z0-9_.-]{1,768}/annotations'
+    assert _locations(share) == ["/s/", '~ "^/s/[A-Za-z0-9_-]{43}/k/[A-Za-z0-9_.-]{1,1280}/annotations'
                                  '(/ann_[A-Za-z0-9_-]{22}/(edit|delete))?$"', "/"]
     assert "location / { return 404; }" in share
     block = _brace_block(share, share.index("location /s/"))

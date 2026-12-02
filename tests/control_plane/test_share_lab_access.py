@@ -229,17 +229,24 @@ def test_session_group_field_round_trips_and_old_sessions_parse():
         mint_session(SECRET, "shr-1", "alice", NOW0 + 100, email="a@lab.example", basis="g", groups=("x" * 65,))
 
 
-def test_every_browser_session_bound_equals_max_session():
+def test_every_session_bound_equals_max_session():
     import re
 
-    from herdr_engineering.control_plane.share_session import MAX_SESSION
+    from herdr_artifact_host.share_session import MAX_SESSION as HOST_MAX
+    from herdr_engineering.control_plane.share_session import MAX_SESSION as CP_MAX
     root = Path(__file__).resolve().parents[2]
-    for door in ("herdr_engineering/control_plane", "herdr_artifact_host"):
+    bound_re = re.compile(r"k\\?/\(?\[A-Za-z0-9_\.-\]\{1,(\d+)\}")
+    for door, limit in (("herdr_engineering/control_plane", CP_MAX), ("herdr_artifact_host", HOST_MAX)):
         for name, marker in (("share.js", "LANDING_PATH"), ("anchor.js", "SESSION_PATH")):
             text = (root / door / "share_static" / name).read_text()
             line = next(ln for ln in text.splitlines() if marker in ln and "{1," in ln)
-            [bound] = re.findall(r"\[A-Za-z0-9_\.-\]\{1,(\d+)\}", line)
-            assert int(bound) == MAX_SESSION, f"{door}/share_static/{name}"
+            [bound] = bound_re.findall(line)
+            assert int(bound) == limit, f"{door}/share_static/{name}"
+    # The nginx edge in front of both lab doors matches the session segment too.
+    for conf, limit in (("share-http.conf", CP_MAX), ("artifact-host-http.conf", HOST_MAX)):
+        text = (root / "deploy/control-plane/collab-edge" / conf).read_text()
+        bounds = bound_re.findall(text)
+        assert len(bounds) == 2 and all(int(b) == limit for b in bounds), (conf, bounds)
 
 
 def test_mint_verdict_uses_the_groups_the_session_will_carry(make_door):
