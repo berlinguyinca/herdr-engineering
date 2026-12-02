@@ -2060,6 +2060,7 @@ _PUBLIC_STATIC = {
     "/collab-scripts.js": ("collab-scripts.js", "text/javascript"),
     "/collab-flow.js": ("collab-flow.js", "text/javascript"),
     "/collab-links.js": ("collab-links.js", "text/javascript"),
+    "/collab-people.js": ("collab-people.js", "text/javascript"),
     "/collab-tabs.js": ("collab-tabs.js", "text/javascript"),
     "/collab-proposals.js": ("collab-proposals.js", "text/javascript"),
     "/collab-lineage.js": ("collab-lineage.js", "text/javascript"),

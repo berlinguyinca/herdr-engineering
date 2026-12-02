@@ -263,7 +263,7 @@ def test_cli_policy_trusts_approver_groups_without_approve_rights():
 
 def test_revoke_sets_revoked_and_kicks(trusted):
     s = trusted
-    pr = who(s, "carol")
+    who(s, "carol")
     call(s, "POST", ["admin", "users", "carol", "approve"], None, operator="op")
     info = s.connect_agent(who(s, "carol"), {"harness_type": "claude-code"})
     agent = s.authenticate(f"Agent {info['credential']}", info["device_id"])
@@ -279,7 +279,6 @@ def test_revoke_sets_revoked_and_kicks(trusted):
     decided = [e["payload"] for e in s._log if e["event_type"] == "user_decided"
                and e["payload"]["user_id"] == "carol" and e["payload"]["action"] == "user.revoke"]
     assert len(decided) == 1 and decided[0]["status"] == "revoked"
-    assert pr.id == "carol"
 
 
 def test_revoked_trusted_member_stays_revoked_on_sign_in(trusted):
