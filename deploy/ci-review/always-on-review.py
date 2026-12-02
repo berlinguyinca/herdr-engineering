@@ -65,7 +65,10 @@ def _load_ai():
 
 def _load_ship(name):
     """A stdlib-only module of herdr_engineering/ship, loaded by path: importing the package would run its __init__."""
+    # The script must run from the repository checkout (the systemd unit does): a copy elsewhere has no ship/ beside it.
     path = HERE.parent.parent / "herdr_engineering" / "ship" / f"{name}.py"
+    if not path.is_file():
+        raise SystemExit(f"always-on-review.py must run from the herdr-engineering checkout; expected {path}")
     spec = importlib.util.spec_from_file_location(f"_ship_{name}", path)
     mod = importlib.util.module_from_spec(spec)
     sys.modules[f"_ship_{name}"] = mod
@@ -1008,7 +1011,7 @@ def one_line(raw: bytes | str, limit: int = FAIL_TAIL_MAX) -> str:
 
 
 def usage_limit_text(text: str) -> bool:
-    return USAGE_LIMIT_RE.search(text) is not None
+    return _reviewer.is_usage_limit(1, text, "")
 
 
 def jsonl_error_messages(out: bytes) -> str:

@@ -64,3 +64,36 @@ def test_usage_limit_is_recognised_in_stdout_or_stderr_of_a_failed_run():
     assert reviewer.is_usage_limit(1, "", "Usage limit reached")
     assert not reviewer.is_usage_limit(1, "boom", "crash")
     assert not reviewer.is_usage_limit(0, msg, "")
+
+
+def test_script_imports_from_a_foreign_cwd(tmp_path):
+    import subprocess
+
+    code = (
+        "import importlib.util, sys\n"
+        f"s = importlib.util.spec_from_file_location('aor_foreign', {str(SCRIPT)!r})\n"
+        "m = importlib.util.module_from_spec(s); sys.modules['aor_foreign'] = m; s.loader.exec_module(m)\n"
+        "print(m.claude_argv({'wrapper': [], 'command': 'claude', 'max_turns': 2}, 'm', 's')[0])\n"
+    )
+    r = subprocess.run([sys.executable, "-c", code], cwd=tmp_path, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.strip() == "claude"
+
+
+def test_a_copy_outside_the_checkout_fails_with_a_clear_message(tmp_path):
+    import shutil
+    import subprocess
+
+    d = tmp_path / "deploy"
+    d.mkdir()
+    for n in ("always-on-review.py", "ai-review.py"):
+        shutil.copy(SCRIPT.parent / n, d / n)
+    code = (
+        "import importlib.util, sys\n"
+        f"s = importlib.util.spec_from_file_location('aor_copy', {str(d / 'always-on-review.py')!r})\n"
+        "m = importlib.util.module_from_spec(s); s.loader.exec_module(m)\n"
+    )
+    r = subprocess.run([sys.executable, "-c", code], cwd=tmp_path, capture_output=True, text=True)
+    assert r.returncode != 0
+    assert "must run from the herdr-engineering checkout" in r.stderr
+    assert "reviewer.py" in r.stderr
