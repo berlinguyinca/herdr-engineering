@@ -12,6 +12,7 @@ MFA is a pool setting; this module cannot enforce it.
 from __future__ import annotations
 
 import json
+import math
 import re
 import threading
 import time
@@ -28,6 +29,8 @@ MEMBERS_MAX_AGE = 600.0                                # a members.json older th
 def members_stale(updated, now: float, max_age: float = MEMBERS_MAX_AGE) -> bool:
     """True when members.json's ``updated`` stamp is unusable: not a number, too old, or stamped in the future."""
     if isinstance(updated, bool) or not isinstance(updated, (int, float)):
+        return True
+    if not math.isfinite(updated):
         return True
     age = now - float(updated)
     return age > max_age or age < -60

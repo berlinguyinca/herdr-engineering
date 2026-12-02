@@ -176,6 +176,17 @@ def test_go_live_refuses_a_stale_future_or_empty_member_list(tmp_path, access):
         assert "m1" not in s._users
 
 
+def test_go_live_refuses_a_non_finite_stamp(tmp_path, access):
+    for i, stamp in enumerate(("NaN", "Infinity", "-Infinity")):
+        d = tmp_path / str(i)
+        d.mkdir()
+        p = d / "members.json"
+        p.write_text(f'{{"updated": {stamp}, "groups": {{"{GROUP}": ["m1"]}}, "disabled": []}}')
+        s = make(d, access, p)
+        st, out = go(s, digest="0" * 64)
+        assert st == 409 and "member list is unavailable" in out["error"], stamp
+
+
 def test_go_live_apply_needs_the_reviewed_digest(s):
     seed(s)
     st, review = go(s)
@@ -278,15 +289,47 @@ def stack(tmp_path):
     yield from _stack(tmp_path, approval=ApprovalPolicy(auto_groups=[GROUP]), roster_path=members, roster_group=GROUP)
 
 
-def test_cli_dry_run_then_apply_prints_ids_and_actions_only(stack, capsys):
+def digest_of(out):
+    return next(ln.split()[-1] for ln in out.splitlines() if "--digest" in ln)
+
+
+def sign_in_as_bob(stack):
+    """bob has no trusted group, so his first sign-in on the public listener makes him pending."""
+    from tests.control_plane.test_collab import TOKENS as STATIC
+    from tests.control_plane.test_collab_operator import call as http
+    st, _ = http(stack.public, "GET", "/api/v1/collab/me",
+                 headers={"Authorization": f"Bearer {STATIC['bob']}", "X-Forwarded-Proto": "https"})
+    assert st == 200
+
+
+def test_cli_dry_run_prints_the_digest_and_apply_commits_that_list(stack, capsys):
     assert access_cli.main(["go-live", "--operator-url", stack.url]) == 0
     out = capsys.readouterr().out
     assert "m1" in out and "register" in out and "dry run" in out and "@" not in out
-    assert access_cli.main(["go-live", "--apply", "--operator-url", stack.url]) == 0
+    assert f"herdr-eng access go-live --apply --digest {digest_of(out)}" in out
+    assert access_cli.main(["go-live", "--apply", "--digest", digest_of(out), "--operator-url", stack.url]) == 0
+    assert "applied" in capsys.readouterr().out
+    assert access_cli.main(["go-live", "--operator-url", stack.url]) == 0
+    assert "m1" not in capsys.readouterr().out                      # nothing left to do
+
+
+def test_cli_apply_without_a_valid_digest_is_refused_before_any_request(stack, capsys):
+    for argv in (["--apply"], ["--apply", "--digest", "abc"], ["--apply", "--digest", "A" * 64]):
+        assert access_cli.main(["go-live", *argv, "--operator-url", stack.url]) != 0
+        assert "digest" in capsys.readouterr().err
+    assert access_cli.main(["go-live", "--operator-url", stack.url]) == 0
+    assert "m1" in capsys.readouterr().out                          # still unregistered
+
+
+def test_cli_apply_with_a_stale_digest_commits_nothing(stack, capsys):
+    assert access_cli.main(["go-live", "--operator-url", stack.url]) == 0
+    digest = digest_of(capsys.readouterr().out)
+    sign_in_as_bob(stack)                                           # someone becomes pending after the review
+    assert access_cli.main(["go-live", "--apply", "--digest", digest, "--operator-url", stack.url]) == 1
+    assert "the list changed since the dry run; run it again" in capsys.readouterr().err
+    assert access_cli.main(["go-live", "--operator-url", stack.url]) == 0
     out = capsys.readouterr().out
-    assert "m1" in out and "applied" in out and "@" not in out
-    assert access_cli.main(["go-live", "--apply", "--operator-url", stack.url]) == 0
-    assert "m1" not in capsys.readouterr().out                      # idempotent: nothing left to do
+    assert "m1" in out and "register" in out                        # nothing was committed
 
 
 def test_cli_strips_control_characters_and_hides_ids_with_an_at_sign(tmp_path, capsys):
@@ -294,8 +337,10 @@ def test_cli_strips_control_characters_and_hides_ids_with_an_at_sign(tmp_path, c
     gen = _stack(tmp_path, approval=ApprovalPolicy(auto_groups=[GROUP]), roster_path=members, roster_group=GROUP)
     st = next(gen)
     try:
-        assert access_cli.main(["go-live", "--apply", "--operator-url", st.url]) == 0
+        assert access_cli.main(["go-live", "--operator-url", st.url]) == 0
         out = capsys.readouterr().out
+        assert access_cli.main(["go-live", "--apply", "--digest", digest_of(out), "--operator-url", st.url]) == 0
+        out += capsys.readouterr().out
         assert "m1" in out and "@" not in out and "example.org" not in out
         assert "\x1b" not in access_cli.clean("a\x1b[31mb\n")
     finally:

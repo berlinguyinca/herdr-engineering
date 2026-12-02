@@ -6,10 +6,12 @@ from __future__ import annotations
 import argparse
 import hashlib
 import os
+import re
 import sys
 
 from .collab_agents_client import DEFAULT_OPERATOR_URL, AgentsError, _call
 
+DIGEST_RE = re.compile(r"[0-9a-f]{64}")
 ACTIONS = {"approve": "approve (pending)", "register": "register and approve"}
 
 
@@ -42,14 +44,23 @@ def _print(out) -> None:
 
 def _cmd_go_live(args) -> int:
     url, path = args.operator_url, "/admin/users/go-live"
+    if args.apply:
+        # No new dry run here: the digest is the list the operator reviewed, and the server applies only that list.
+        if not isinstance(args.digest, str) or not DIGEST_RE.fullmatch(args.digest):
+            print("access: --apply needs --digest <64 lowercase hex> from a dry run, so it commits exactly what you reviewed",
+                  file=sys.stderr)
+            return 2
+        out = _call(url, "POST", path, body={"apply": True, "digest": args.digest})
+        _print(out)
+        print("applied")
+        return 0 if out.get("applied") else 1
     review = _call(url, "POST", path, body={"apply": False})
     _print(review)
-    if not args.apply:
-        print("dry run: nothing changed; pass --apply to commit")
-        return 0
-    out = _call(url, "POST", path, body={"apply": True, "digest": review.get("digest")})   # exactly what was just shown
-    print("applied")
-    return 0 if out.get("applied") else 1
+    print("dry run: nothing changed")
+    digest = review.get("digest")
+    if isinstance(digest, str) and DIGEST_RE.fullmatch(digest):
+        print(f"to apply exactly this list: herdr-eng access go-live --apply --digest {digest}")
+    return 0
 
 
 def run_command(args) -> int:
@@ -66,7 +77,8 @@ def add_access_subparser(sub):
     p = asub.add_parser("go-live", help="grandfather current users and group members (dry run unless --apply)")
     p.add_argument("--operator-url", default=os.environ.get("HERDR_COLLAB_OPERATOR_URL", DEFAULT_OPERATOR_URL),
                    help=f"collab operator listener (env HERDR_COLLAB_OPERATOR_URL, default {DEFAULT_OPERATOR_URL})")
-    p.add_argument("--apply", action="store_true", help="commit the changes (default is a dry-run report)")
+    p.add_argument("--apply", action="store_true", help="commit the list a dry run showed (needs --digest)")
+    p.add_argument("--digest", help="the digest line a dry run printed; apply commits only if the list still matches")
     p.set_defaults(func=run_command, access_func=_cmd_go_live)
     return access
 
