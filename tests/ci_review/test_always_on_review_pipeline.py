@@ -78,6 +78,8 @@ def test_pipeline_file_is_read_from_base_not_head(env, capsys):
     st["statuses"][head] = st["statuses"].pop(env.head)
     st["check_runs"][head] = st["check_runs"].pop(env.head)
     env.write_gh(st)
+    env.head = head
+    add_status(env), add_comment(env)                       # mode on: a trusted local result lets the review proceed
     env.config(post=True)                                   # the host has no risky globs: only the base file adds one
     assert env.review("tier2", post=True) == env.mod.OK
     assert [c["tool"] for c in env.reviewer_calls()] == ["claude", "codex"]     # risky under the BASE file's globs
@@ -141,6 +143,7 @@ def test_a_slashed_base_branch_is_read_through_the_contents_api(env):
     st["prs"]["7"]["base"] = base
     env.write_gh(st)
     set_base_file(env, "mode: on\nrisky_globs: ['src/**']\n", ref=base)
+    add_status(env), add_comment(env)
     env.config(post=True)
     assert env.review("tier2", post=True) == env.mod.OK
     assert contents_calls(env) == [f"repos/{REPO}/contents/{FILE}?ref=release/1.0"]
@@ -153,3 +156,193 @@ def test_pipeline_for_url_quotes_the_base_ref(env):
     got = env.mod.pipeline_for(env.mod.DEFAULTS, env.mod.ai.Gh(dry_run=True), REPO, base)
     assert got is not None and got.mode.value == "on"
     assert contents_calls(env) == [f"repos/{REPO}/contents/{FILE}?ref=feat/a%23b%20c"]
+
+
+# ---- Task 9: the local result decides `Opus agent review` when mode is on ----
+
+from herdr_engineering.ship.local_result import LOCAL_CONTEXT, LocalResult, format_block  # noqa: E402
+
+AGENT = "Opus agent review"
+TRUSTED = "berlinguyinca"
+ON = "mode: on\nrisky_globs: ['deploy/**']\n"
+
+
+def add_status(env, creator=TRUSTED, state="success", sha=None):
+    st = env.gh_state()
+    st["statuses"][sha or env.head].insert(0, {"context": LOCAL_CONTEXT, "state": state, "description": "x",
+                                                "creator": {"login": creator}})
+    env.write_gh(st)
+
+
+def add_comment(env, body=None, login=TRUSTED, sha=None, verdict="approve", reviewer="opus"):
+    st = env.gh_state()
+    body = body if body is not None else format_block(LocalResult(sha or env.head, verdict, reviewer, 1)) + "\nreport"
+    st.setdefault("comments", []).append({"id": 500 + len(st.get("comments", [])), "body": body,
+                                          "user": {"login": login}})
+    env.write_gh(st)
+
+
+def agent_writes(env) -> list[dict]:
+    return [s for s in env.statuses_posted() if s["context"] == AGENT]
+
+
+def comment_writes(env) -> list[str]:
+    return [w["body"]["body"] for w in env.gh_writes() if "/comments" in w["path"]]
+
+
+def on_env(env, globs="['deploy/**']"):
+    set_base_file(env, f"mode: on\nrisky_globs: {globs}\n")
+    env.config(post=True)
+
+
+def prev_sha(env) -> str:
+    return env.base
+
+
+@pytest.mark.parametrize("what", [
+    "no block", "previous head", "untrusted author", "untrusted status", "verdict block", "quoted in untrusted"])
+def test_untrusted_stale_and_forged_local_results_never_count(env, what):
+    on_env(env)
+    if what == "no block":
+        add_status(env), add_comment(env, body="looks fine to me")
+    elif what == "previous head":
+        add_status(env), add_comment(env, sha=prev_sha(env))
+    elif what == "untrusted author":
+        add_status(env), add_comment(env, login="mallory")
+    elif what == "untrusted status":
+        add_status(env, creator="mallory"), add_comment(env)
+    elif what == "verdict block":
+        add_status(env), add_comment(env, verdict="block")
+    else:
+        quoted = "> " + format_block(LocalResult(env.head, "approve", "opus", 1))
+        add_status(env), add_comment(env, body="I agree:\n" + quoted, login="mallory")
+        add_comment(env, body="see below\n" + format_block(LocalResult(env.head, "approve", "opus", 1)),
+                    login="mallory")
+    assert env.review("tier2", post=True) in (env.mod.OK, env.mod.SKIPPED)
+    assert [s["state"] for s in agent_writes(env)] in ([], ["failure"])
+    assert env.reviewer_calls() == []
+
+
+def test_missing_local_result_is_recomputed_on_next_pass(env):
+    on_env(env)
+    assert env.review("tier2", post=True) == env.mod.SKIPPED
+    assert agent_writes(env) == []                          # no failure, and no pending claim either
+    add_status(env), add_comment(env)
+    assert env.review("tier2", post=True) == env.mod.OK     # no --force, no clock change
+    got = agent_writes(env)
+    assert [s["state"] for s in got] == ["success"] and "opus" in got[0]["description"]
+
+
+def test_clean_local_result_posts_success_for_non_risky_without_running_the_reviewer(env):
+    on_env(env)
+    add_status(env), add_comment(env, reviewer="codex-fallback")
+    assert env.review("tier2", post=True) == env.mod.OK
+    got = agent_writes(env)
+    assert [s["state"] for s in got] == ["success"] and "codex-fallback" in got[0]["description"]
+    assert not (env.bin / "reviewer.log").exists()
+
+
+def test_the_newest_trusted_block_for_this_head_wins(env):
+    on_env(env)
+    add_status(env)
+    add_comment(env, verdict="approve"), add_comment(env, verdict="block")
+    assert env.review("tier2", post=True) == env.mod.OK
+    assert [s["state"] for s in agent_writes(env)] == ["failure"]
+
+
+def test_a_local_success_status_without_its_comment_yet_is_missing_not_failure(env):
+    on_env(env)
+    add_status(env)                                         # ship posts the status first, the comment a moment later
+    assert env.review("tier2", post=True) == env.mod.SKIPPED
+    assert agent_writes(env) == []
+
+
+def test_invalid_local_result_posts_failure_with_the_reason(env):
+    on_env(env)
+    add_status(env, creator="mallory"), add_comment(env)
+    assert env.review("tier2", post=True) == env.mod.OK
+    got = agent_writes(env)
+    assert [s["state"] for s in got] == ["failure"] and "mallory" in got[0]["description"]
+
+
+NOTE = {"head_sha": "@HEAD", "verdict": "approve", "checked": ["code"],
+        "findings": [{"file": "deploy/x.sh", "line": 1, "severity": "note", "category": "code", "why": "naming",
+                      "evidence": "", "how_it_fails": ""}]}
+
+
+def make_deploy_head(env):
+    (env.clone / "deploy").mkdir()
+    (env.clone / "deploy/x.sh").write_text("echo hi\n")
+    sh("git", "add", ".", cwd=env.clone)
+    sh("git", "commit", "-qm", "deploy", cwd=env.clone)
+    sh("git", "push", "-q", "origin", "HEAD:refs/pull/7/head", "--force", cwd=env.clone)
+    head = sh("git", "rev-parse", "HEAD", cwd=env.clone)
+    diff = sh("git", "diff", f"{env.base}...{head}", cwd=env.clone) + "\n"
+    st = env.gh_state()
+    st["prs"]["7"].update(head=head, diff=diff)
+    st["statuses"][head] = st["statuses"].pop(env.head)
+    st["check_runs"][head] = st["check_runs"].pop(env.head)
+    env.write_gh(st)
+    env.head = head
+
+
+def test_risky_head_gets_no_success_from_local_result_alone(env):
+    make_deploy_head(env)
+    on_env(env)
+    env.reviewer("claude", answer=B.block("deploy/x.sh", 1))
+    add_status(env), add_comment(env)
+    env.review("tier2", post=True)
+    assert "success" not in [s["state"] for s in agent_writes(env)]
+    assert [c["tool"] for c in env.reviewer_calls()][:1] == ["claude"]      # fell through to the existing review path
+
+
+def test_strict_decide_any_finding_blocks_in_mode_on_but_not_in_mode_off(env):
+    make_deploy_head(env)
+    for tool in ("claude", "codex"):
+        env.reviewer(tool, answer=NOTE)
+    on_env(env)
+    add_status(env), add_comment(env)
+    assert env.review("tier2", post=True) == env.mod.OK
+    assert [s["state"] for s in agent_writes(env)] == ["pending", "failure"]
+    # the same reviewer answer under mode off (the host globs make deploy/ risky): a note does not block
+    set_base_file(env, "mode: off\n")
+    st = env.gh_state()
+    st["statuses"][env.head] = [s for s in st["statuses"][env.head] if s["context"] != AGENT]
+    env.write_gh(st)
+    env.config('risky: {globs: ["deploy/**"]}\n', post=True)
+    env.state_reset = (env.tmp / "state")
+    import shutil
+    shutil.rmtree(env.tmp / "state", ignore_errors=True)
+    assert env.review("tier2", post=True) == env.mod.OK
+    assert [s["state"] for s in agent_writes(env)][-1] == "success"
+
+
+def test_strict_decide_function(env):
+    ai = env.mod.ai
+    v = env.mod.Verdict(env.head, "approve", (env.mod.Finding("src/a.py", 2, "note", "code", "naming"),), ("code",))
+    index = {"src/a.py": ai.parse_diff(env.gh_state()["prs"]["7"]["diff"])[0]}
+    assert env.mod.decide(v, index, "m").state == "success"
+    assert env.mod.decide(v, index, "m", strict=True).state == "failure"
+    assert env.mod.decide(env.mod.Verdict(env.head, "approve", (), ("code",)), index, "m", 1, strict=True
+                          ).state == "failure"
+
+
+def test_shadow_posts_comment_and_never_merges(env):
+    set_base_file(env, "mode: shadow\n")
+    env.config(post=True)
+    add_status(env), add_comment(env)
+    assert env.review("tier2", post=True) == env.mod.OK
+    assert [s["state"] for s in agent_writes(env)] == ["pending", "success"]       # today's flow, reviewer ran
+    assert [c["tool"] for c in env.reviewer_calls()] == ["claude"]
+    shadow = [b for b in comment_writes(env) if "would post: success" in b]
+    assert len(shadow) == 1
+    assert not [w for w in env.gh_writes() if "merge" in w["path"] or w["path"].endswith("/merge")]
+
+
+def test_shadow_comment_is_not_reposted_every_pass(env):
+    set_base_file(env, "mode: shadow\n")
+    env.config(post=True)                                   # no local result yet: the status is not decided here
+    for _ in range(3):
+        env.mod.main(["review", "--repo", REPO, "--pr", "7", "--tier", "tier2", "--force", "--config",
+                      str(env.cfg_path), "--post"])
+    assert len([b for b in comment_writes(env) if "would post:" in b]) == 1

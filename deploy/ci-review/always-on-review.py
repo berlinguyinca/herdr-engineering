@@ -46,7 +46,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -65,6 +65,7 @@ def _load_ai():
 ai = _load_ai()
 _reviewer = ai.load_ship_module("reviewer")
 _pipeline = ai.load_ship_module("pipeline_config")
+_local = ai.load_ship_module("local_result")
 Mode, PipelineConfig, PipelineConfigError = _pipeline.Mode, _pipeline.PipelineConfig, _pipeline.PipelineConfigError
 OK, FAILED, REFUSED, MOVED, SKIPPED = ai.OK, ai.FAILED, ai.REFUSED, ai.MOVED, ai.SKIPPED
 Refused, ReviewFailed, HeadMoved = ai.Refused, ai.ReviewFailed, ai.HeadMoved
@@ -695,14 +696,18 @@ def _as_dict(f: Finding) -> dict:
             **({"how_it_fails": f.how_it_fails} if f.how_it_fails else {})}
 
 
-def decide(verdict: Verdict, index: dict, label: str, downgraded: int = 0) -> Decision:
+def decide(verdict: Verdict, index: dict, label: str, downgraded: int = 0, strict: bool = False) -> Decision:
     """The poster's decision: blocking findings that cite no file of the PR are dropped; success only when none
-    remain."""
+    remain. `strict` (pipeline mode on): any finding of any severity blocks, and so does any dropped or downgraded
+    one; nothing is let through as a note."""
     blocking, dropped, notes = [], [], []
     for f in verdict.findings:
         d = _as_dict(f)
         fd = cited_in_pr(f.file, index)
-        if f.severity != "blocking":
+        if strict:
+            blocking.append({**d, "file": fd.path if fd else f.file,
+                             **({} if fd is None or ai.line_shown(d, fd) else {"line_unverified": True})})
+        elif f.severity != "blocking":
             notes.append(d)
         elif fd is None:
             dropped.append(d)
@@ -710,6 +715,9 @@ def decide(verdict: Verdict, index: dict, label: str, downgraded: int = 0) -> De
             blocking.append({**d, "file": fd.path, **({} if ai.line_shown(d, fd) else {"line_unverified": True})})
     claims = tuple(c for c in ai.CLAIMABLE if c in verdict.checked)
     s = "s" if downgraded != 1 else ""
+    if strict and downgraded and not blocking:
+        desc, blocking = ai.blocked_text(label, downgraded), []
+        return Decision("failure", desc, (), (), (), (), label, verdict, downgraded)
     if blocking:
         desc = ai.blocked_text(label, len(blocking))
         if downgraded and len(desc) + len(f", {downgraded} downgraded") <= ai.DESC_MAX:
@@ -1503,7 +1511,7 @@ def with_pipeline_globs(cfg: dict, pipeline: PipelineConfig | None) -> dict:
     pipeline file. Shadow, off and no file keep the host's `risky.globs`, so the decision and the status are today's."""
     if pipeline is None or pipeline.mode is not Mode.ON:
         return cfg
-    return {**cfg, "risky": {**cfg["risky"], "globs": list(pipeline.risky_globs)}}
+    return {**cfg, "risky": {**cfg["risky"], "globs": list(pipeline.risky_globs)}, "strict_decide": True}
 
 
 def codex_cost_usd(ccfg: dict, usage: dict) -> float | None:
@@ -1978,6 +1986,8 @@ def upsert_comment(gh, repo: str, n: int, context: str, body: str, mk: str | Non
     body = ai.redact(body)
     old = next((c for c in gh.comments(repo, n) if (c.get("user") or {}).get("login") == viewer
                 and str(c.get("body", "")).startswith(mk)), None)
+    if old and old.get("body") == body:
+        return old.get("html_url")                      # unchanged: no write
     if old:
         c = gh.write("PATCH", f"repos/{repo}/issues/comments/{old['id']}", {"body": body})
         return c.get("html_url") or old.get("html_url")
@@ -1985,6 +1995,82 @@ def upsert_comment(gh, repo: str, n: int, context: str, body: str, mk: str | Non
 
 
 # ---------------- one review ----------------
+
+LOCAL_STATE_OK, LOCAL_STATE_MISSING, LOCAL_STATE_INVALID = "ok", "missing", "invalid"
+
+
+def local_result_state(statuses: list[dict], comments: list[dict], sha: str, trusted: Sequence[str]
+                       ) -> tuple[str, str]:
+    """(ok | missing | invalid, reason) for the `Opus local review` of this exact head. Only logins in `trusted` (from
+    the base-branch pipeline file) count: the status creator, and the author of the comment whose first line is the
+    machine-readable block. Comments of anyone else are not parsed at all, so a block quoted or forged there is
+    nothing. `statuses` are newest first; of several trusted comments the newest block for `sha` is used.
+    missing: no such status yet, or a trusted success whose comment has not arrived (ship posts the status first),
+    so nothing is posted and the next pass recomputes. invalid: the status or the block fails a rule."""
+    mine = next((s for s in statuses if s.get("context") == _local.LOCAL_CONTEXT), None)
+    if mine is None:
+        return LOCAL_STATE_MISSING, f"no {_local.LOCAL_CONTEXT} status on this head yet"
+    who = str((mine.get("creator") or {}).get("login") or "")
+    if who not in trusted:
+        return LOCAL_STATE_INVALID, ai.safe(f"{_local.LOCAL_CONTEXT} was posted by {who or 'an unknown login'}, "
+                                            "not a trusted login", 120)
+    if mine.get("state") != "success":
+        return LOCAL_STATE_INVALID, f"{_local.LOCAL_CONTEXT} is {ai.safe(str(mine.get('state')), 20)}, not success"
+    found = None
+    for c in comments:
+        if str((c.get("user") or {}).get("login") or "") not in trusted:
+            continue
+        r = _local.parse_block(str(c.get("body") or ""))
+        if r is not None and r.head_sha == sha:
+            found = r                                   # later comments are newer: the last one wins
+    if found is None:
+        return LOCAL_STATE_MISSING, "no trusted local-review report for this head yet"
+    if found.verdict != "approve":
+        return LOCAL_STATE_INVALID, f"the local review verdict is {ai.safe(found.verdict, 20)}, not approve"
+    return LOCAL_STATE_OK, f"Approved by the local review ({ai.safe(found.reviewer, 40)}, round {found.round})"
+
+
+def shadow_comment(sha: str, state: str, reason: str) -> str:
+    would = {LOCAL_STATE_OK: "success", LOCAL_STATE_INVALID: "failure", LOCAL_STATE_MISSING: "nothing yet"}[state]
+    return (f"{marker('pipeline shadow')}\n### Pipeline shadow mode\n\nCommit `{sha[:12]}`: would post: {would} "
+            f"on the required status ({ai.safe(reason, 200)}). Shadow mode only reports; the status below is decided "
+            "as before and nothing is merged by this pipeline.")
+
+
+def local_gate(cfg: dict, gh, pr: dict, repo: str, n: int, sha: str, tier: dict, pipeline: PipelineConfig,
+               post_on: bool, state: State, key: str, started: float) -> int | None:
+    """Pipeline mode shadow/on, tier 2. Returns an exit code when the local result decided this pass, None to go on
+    to the review. Shadow only comments what it would post. On: ok posts success (a risky head falls through to the
+    review, since only a review of its own may approve it), invalid posts failure, missing posts nothing."""
+    outcome, reason = local_result_state(gh.statuses(repo, sha), gh.comments(repo, n), sha, pipeline.trusted_logins)
+    if pipeline.mode is Mode.SHADOW:
+        upsert_comment(gh, repo, n, "pipeline shadow", shadow_comment(sha, outcome, reason))
+        return None
+    context = tier["context"]
+    ai.say(f"{key} @ {sha[:12]}: local result {outcome}: {reason}")
+    if outcome == LOCAL_STATE_MISSING:
+        return SKIPPED
+    if outcome == LOCAL_STATE_OK:
+        diff = github_diff(gh, repo, n)
+        files = ai.parse_diff(diff) if diff is not None else None
+        if files is None or not files or risky_paths(cfg, files):
+            ai.say(f"{key} @ {sha[:12]}: risky or unreadable diff; the local result alone does not approve it")
+            return None
+    if gh.head(repo, n) != sha:
+        raise HeadMoved("the head moved while the local result was read")
+    ok = outcome == LOCAL_STATE_OK
+    verdict = Verdict(sha, "approve", (), ("local-review",)) if ok else None
+    decision = Decision("success" if ok else "failure", reason, (), (), (), (), "local", verdict)
+    post_status(gh, repo, sha, context, decision, None, status_app_from(cfg))
+    state.put(key, failures=0, **({} if post_on else {"dry_sha": sha}))
+    global LAST_RESULT
+    LAST_RESULT = {"repo": repo, "pr": n, "sha": sha, "tier": "tier2", "state": decision.state,
+                   "description": decision.description, "blocking": [], "dropped": [], "dry_run": not post_on,
+                   "posted": gh.posted}
+    log_line(cfg, repo=repo, pr=n, sha=sha, tier="tier2", backend="local-result", state=decision.state,
+             model="local", duration_s=round(time.monotonic() - started, 1), dry_run=not post_on, why=reason[:200])
+    return OK
+
 
 def host_lock(cfg: dict, wait_s: float):
     """The host-wide review slot: one review at a time per host, whoever started it (a Woodpecker step, the timer sweep,
@@ -2090,6 +2176,10 @@ def review_tier(cfg: dict, repo: str, n: int, tier_name: str, post_flag: bool, f
             if not green:
                 ai.say(f"{key} @ {sha[:12]}: waiting for gates: {', '.join(missing)}")
                 return SKIPPED
+        if tier_name == "tier2" and pipeline is not None and pipeline.mode is not Mode.OFF:
+            done = local_gate(cfg, gh, pr, repo, n, sha, tier, pipeline, post_on, state, key, started)
+            if done is not None:
+                return done
         budget = tier.get("daily_budget_usd")
         if budget is not None and (spent := spent_today_usd(cfg, tier_name)) >= budget:
             ai.say(f"{key} @ {sha[:12]}: {tier_name} daily budget exhausted (${spent:.2f} of ${budget:.2f} spent today, "
@@ -2292,7 +2382,7 @@ def _run(cfg, gh, pr, repo, n, sha, tier_name, tier, backend, post_on, state, ke
             # Risky paths: Opus must have approved cleanly first (a block already decides failure, and an incomplete
             # review stays pending), then Codex reviews the same head and its verdict is merged in.
             if risky and not result.partial and not result.unverified and decide(
-                    result.verdict, index, "", result.downgraded).state == "success":
+                    result.verdict, index, "", result.downgraded, cfg.get("strict_decide", False)).state == "success":
                 try:
                     codex = codex_review(cfg, req, tier_name, post_on, started)
                 except ReviewFailed as e:
@@ -2307,7 +2397,7 @@ def _run(cfg, gh, pr, repo, n, sha, tier_name, tier, backend, post_on, state, ke
     if codex is not None:
         verdict = merge_verdicts([verdict, codex[0]], sha)
         label, downgraded = f"{label}+{ai.redact(codex[2])}", downgraded + codex[3]
-    decision = decide(verdict, index, label, downgraded)
+    decision = decide(verdict, index, label, downgraded, cfg.get("strict_decide", False))
     incomplete = result.partial or (result.unverified and tier_name == "tier2")
     if incomplete and decision.state != "failure":
         # Never success: the findings are kept in the log, the status stays pending (a partial review, or a block

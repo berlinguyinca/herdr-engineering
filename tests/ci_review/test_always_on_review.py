@@ -99,7 +99,7 @@ elif argv[0] == "api":
         import datetime
         now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         st.setdefault("statuses", {}).setdefault(parts[4], []).insert(
-            0, {**json.loads(data), "created_at": now, "updated_at": now})
+            0, {**json.loads(data), "created_at": now, "updated_at": now, "creator": {"login": "operator"}})
     elif method == "GET" and parts[-1] == "status":
         out({"statuses": st.get("statuses", {}).get(parts[4], [])}); sys.exit(0)
     elif method == "GET" and parts[-1] == "check-runs":
