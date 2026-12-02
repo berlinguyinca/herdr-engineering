@@ -97,3 +97,15 @@ def test_a_copy_outside_the_checkout_fails_with_a_clear_message(tmp_path):
     assert r.returncode != 0
     assert "must run from the herdr-engineering checkout" in r.stderr
     assert "reviewer.py" in r.stderr
+
+
+def test_script_and_ship_share_the_same_exception_and_prompt_objects():
+    script = _load_script()
+    shared = script._reviewer
+    assert script.ReviewFailed is shared.ReviewFailed is script.ai.ReviewFailed
+    assert script.UsageLimit is shared.UsageLimit and issubclass(
+        shared.UsageLimit, shared.ReviewFailed
+    )
+    assert script.instructions is shared.instructions and script.untrusted is shared.untrusted
+    assert script.ReviewRequest is shared.ReviewRequest
+    assert script.OUTPUT_MAX == shared.OUTPUT_MAX

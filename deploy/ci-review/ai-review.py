@@ -33,6 +33,7 @@ import datetime as dt
 import fcntl
 import fnmatch
 import http.client
+import importlib.util
 import ipaddress
 import json
 import os
@@ -141,8 +142,24 @@ class Refused(Exception):
     pass
 
 
-class ReviewFailed(Exception):
-    pass
+def load_ship_module(name: str):
+    """A stdlib-only module of herdr_engineering/ship, loaded by path (importing the package would run its __init__)
+    and cached, so every script that loads it shares ONE module and so one set of exception classes."""
+    key = f"_ship_{name}"
+    if key in sys.modules:
+        return sys.modules[key]
+    # The script must run from the repository checkout (the systemd unit does): a copy elsewhere has no ship/ beside it.
+    path = Path(__file__).resolve().parent.parent.parent / "herdr_engineering" / "ship" / f"{name}.py"
+    if not path.is_file():
+        raise SystemExit(f"{Path(__file__).name} must run from the herdr-engineering checkout; expected {path}")
+    spec = importlib.util.spec_from_file_location(key, path)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[key] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+ReviewFailed = load_ship_module("reviewer").ReviewFailed     # one class for both scripts and `herdr ship`
 
 
 class HeadMoved(Exception):
