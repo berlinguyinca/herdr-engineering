@@ -49,7 +49,7 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
+from typing import Literal, Protocol
 
 HERE = Path(__file__).resolve().parent
 
@@ -716,8 +716,7 @@ def decide(verdict: Verdict, index: dict, label: str, downgraded: int = 0, stric
     claims = tuple(c for c in ai.CLAIMABLE if c in verdict.checked)
     s = "s" if downgraded != 1 else ""
     if strict and downgraded and not blocking:
-        desc, blocking = ai.blocked_text(label, downgraded), []
-        return Decision("failure", desc, (), (), (), (), label, verdict, downgraded)
+        return Decision("failure", ai.blocked_text(label, downgraded), (), (), (), (), label, verdict, downgraded)
     if blocking:
         desc = ai.blocked_text(label, len(blocking))
         if downgraded and len(desc) + len(f", {downgraded} downgraded") <= ai.DESC_MAX:
@@ -1851,13 +1850,17 @@ def gates_green(gh, repo: str, sha: str, required: list[str], when_present: list
     return not missing, missing
 
 
-def needs_review(statuses: list[dict], context: str, stale_minutes: int, failed_here: bool = False) -> bool:
+def needs_review(statuses: list[dict], context: str, stale_minutes: int, failed_here: bool = False,
+                 local_gate_on: bool = False) -> bool:
     """No status: review. A terminal one: done. A pending one is another run's claim until it is stale, unless this
     host's own run for this head already failed (we hold the PR lock, so nobody else is working on it). A pending
     status with a missing or unparseable updated_at counts as recent: when in doubt, do not review."""
     mine = [s for s in statuses if s.get("context") == context]
     if not mine:
         return True
+    if local_gate_on and mine[0].get("state") == "failure" and str(mine[0].get("description", "")).startswith(
+            LOCAL_FAILURE_PREFIX):
+        return True                                     # the local gate's own failure: recompute, it may now be valid
     if mine[0].get("state") in ("success", "failure", "error"):
         return False
     if failed_here:
@@ -1999,26 +2002,31 @@ def upsert_comment(gh, repo: str, n: int, context: str, body: str, mk: str | Non
 LOCAL_STATE_OK, LOCAL_STATE_MISSING, LOCAL_STATE_INVALID = "ok", "missing", "invalid"
 
 
+LocalState = Literal["ok", "missing", "invalid"]
+LOCAL_FAILURE_PREFIX = "Local review: "        # marks a failure the local gate posted: a later pass may replace it
+
+
 def local_result_state(statuses: list[dict], comments: list[dict], sha: str, trusted: Sequence[str]
-                       ) -> tuple[str, str]:
+                       ) -> tuple[LocalState, str]:
     """(ok | missing | invalid, reason) for the `Opus local review` of this exact head. Only logins in `trusted` (from
     the base-branch pipeline file) count: the status creator, and the author of the comment whose first line is the
     machine-readable block. Comments of anyone else are not parsed at all, so a block quoted or forged there is
     nothing. `statuses` are newest first; of several trusted comments the newest block for `sha` is used.
     missing: no such status yet, or a trusted success whose comment has not arrived (ship posts the status first),
     so nothing is posted and the next pass recomputes. invalid: the status or the block fails a rule."""
+    trusted = [t.casefold() for t in trusted]           # GitHub logins are case-insensitive
     mine = next((s for s in statuses if s.get("context") == _local.LOCAL_CONTEXT), None)
     if mine is None:
         return LOCAL_STATE_MISSING, f"no {_local.LOCAL_CONTEXT} status on this head yet"
     who = str((mine.get("creator") or {}).get("login") or "")
-    if who not in trusted:
+    if who.casefold() not in trusted:
         return LOCAL_STATE_INVALID, ai.safe(f"{_local.LOCAL_CONTEXT} was posted by {who or 'an unknown login'}, "
                                             "not a trusted login", 120)
     if mine.get("state") != "success":
         return LOCAL_STATE_INVALID, f"{_local.LOCAL_CONTEXT} is {ai.safe(str(mine.get('state')), 20)}, not success"
     found = None
     for c in comments:
-        if str((c.get("user") or {}).get("login") or "") not in trusted:
+        if str((c.get("user") or {}).get("login") or "").casefold() not in trusted:
             continue
         r = _local.parse_block(str(c.get("body") or ""))
         if r is not None and r.head_sha == sha:
@@ -2037,15 +2045,37 @@ def shadow_comment(sha: str, state: str, reason: str) -> str:
             "as before and nothing is merged by this pipeline.")
 
 
-def local_gate(cfg: dict, gh, pr: dict, repo: str, n: int, sha: str, tier: dict, pipeline: PipelineConfig,
-               post_on: bool, state: State, key: str, started: float) -> int | None:
+@dataclass(frozen=True)
+class PassCtx:
+    """What one review pass of one PR head knows; passed to the steps of review_tier."""
+    cfg: dict
+    gh: object
+    repo: str
+    n: int
+    sha: str
+    tier: dict
+    post_on: bool
+    state: State
+    key: str
+    started: float
+
+
+def local_gate(p: PassCtx, pipeline: PipelineConfig) -> int | None:
     """Pipeline mode shadow/on, tier 2. Returns an exit code when the local result decided this pass, None to go on
     to the review. Shadow only comments what it would post. On: ok posts success (a risky head falls through to the
     review, since only a review of its own may approve it), invalid posts failure, missing posts nothing."""
-    outcome, reason = local_result_state(gh.statuses(repo, sha), gh.comments(repo, n), sha, pipeline.trusted_logins)
-    if pipeline.mode is Mode.SHADOW:
-        upsert_comment(gh, repo, n, "pipeline shadow", shadow_comment(sha, outcome, reason))
+    cfg, gh, repo, n, sha, tier, post_on, state, key, started = (
+        p.cfg, p.gh, p.repo, p.n, p.sha, p.tier, p.post_on, p.state, p.key, p.started)
+    if pipeline.mode is Mode.SHADOW:                    # a report only: an error here must never break today's flow
+        try:
+            outcome, reason = local_result_state(gh.statuses(repo, sha), gh.comments(repo, n), sha,
+                                                 pipeline.trusted_logins)
+            upsert_comment(gh, repo, n, "pipeline shadow", shadow_comment(sha, outcome, reason))
+        except ReviewFailed as e:
+            ai.say(f"{key} @ {sha[:12]}: shadow report skipped: {e}")
         return None
+    statuses = gh.statuses(repo, sha)
+    outcome, reason = local_result_state(statuses, gh.comments(repo, n), sha, pipeline.trusted_logins)
     context = tier["context"]
     ai.say(f"{key} @ {sha[:12]}: local result {outcome}: {reason}")
     if outcome == LOCAL_STATE_MISSING:
@@ -2060,7 +2090,11 @@ def local_gate(cfg: dict, gh, pr: dict, repo: str, n: int, sha: str, tier: dict,
         raise HeadMoved("the head moved while the local result was read")
     ok = outcome == LOCAL_STATE_OK
     verdict = Verdict(sha, "approve", (), ("local-review",)) if ok else None
-    decision = Decision("success" if ok else "failure", reason, (), (), (), (), "local", verdict)
+    decision = Decision("success" if ok else "failure", reason if ok else LOCAL_FAILURE_PREFIX + reason,
+                        (), (), (), (), "local", verdict)
+    mine = next((s for s in statuses if s.get("context") == context), None)
+    if not ok and mine and mine.get("state") == "failure" and mine.get("description") == ai.fit(decision.description):
+        return OK                                       # already says exactly this: do not re-post it every pass
     post_status(gh, repo, sha, context, decision, None, status_app_from(cfg))
     state.put(key, failures=0, **({} if post_on else {"dry_sha": sha}))
     global LAST_RESULT
@@ -2164,7 +2198,9 @@ def review_tier(cfg: dict, repo: str, n: int, tier_name: str, post_flag: bool, f
             if not force and state.get(key).get("done_sha") == sha:
                 return SKIPPED
         elif not force and not needs_review(gh.statuses(repo, sha), tier["context"],
-                                            cfg["poll"]["pending_stale_minutes"], state.failed_here(key, sha)):
+                                            cfg["poll"]["pending_stale_minutes"], state.failed_here(key, sha),
+                                            tier_name == "tier2" and pipeline is not None
+                                            and pipeline.mode is Mode.ON):
             return SKIPPED
         if not ensemble and not post_on and not force and state.get(key).get("dry_sha") == sha:
             return SKIPPED
@@ -2177,7 +2213,7 @@ def review_tier(cfg: dict, repo: str, n: int, tier_name: str, post_flag: bool, f
                 ai.say(f"{key} @ {sha[:12]}: waiting for gates: {', '.join(missing)}")
                 return SKIPPED
         if tier_name == "tier2" and pipeline is not None and pipeline.mode is not Mode.OFF:
-            done = local_gate(cfg, gh, pr, repo, n, sha, tier, pipeline, post_on, state, key, started)
+            done = local_gate(PassCtx(cfg, gh, repo, n, sha, tier, post_on, state, key, started), pipeline)
             if done is not None:
                 return done
         budget = tier.get("daily_budget_usd")

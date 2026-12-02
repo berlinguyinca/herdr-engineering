@@ -109,6 +109,8 @@ elif argv[0] == "api":
         out({"check_runs": runs[(page - 1) * per:page * per], "total_count": len(runs)}); sys.exit(0)
     elif method == "GET" and parts[-1] == "comments":
         out(st.get("comments", [])); sys.exit(0)
+    elif method == "POST" and parts[-1] == "comments" and st.get("fail_comment_writes"):
+        sys.stderr.write("gh: Bad Gateway (HTTP 502)"); sys.exit(1)
     elif method == "POST" and parts[-1] == "comments":
         c = {"id": 1000 + len(st.setdefault("comments", [])), "body": json.loads(data)["body"],
              "user": {"login": "operator"}, "html_url": "https://github.invalid/c/1"}

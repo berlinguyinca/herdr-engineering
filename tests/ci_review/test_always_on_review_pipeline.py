@@ -7,6 +7,7 @@ the key is absent, so a read at any ref but the base reads as "not enrolled" and
 from __future__ import annotations
 
 import importlib.util
+import shutil
 import sys
 from pathlib import Path
 
@@ -199,9 +200,10 @@ def prev_sha(env) -> str:
     return env.base
 
 
-@pytest.mark.parametrize("what", [
-    "no block", "previous head", "untrusted author", "untrusted status", "verdict block", "quoted in untrusted"])
-def test_untrusted_stale_and_forged_local_results_never_count(env, what):
+@pytest.mark.parametrize("what, outcome", [
+    ("no block", "missing"), ("previous head", "missing"), ("untrusted author", "missing"),
+    ("untrusted status", "invalid"), ("verdict block", "invalid"), ("quoted in untrusted", "missing")])
+def test_untrusted_stale_and_forged_local_results_never_count(env, what, outcome):
     on_env(env)
     if what == "no block":
         add_status(env), add_comment(env, body="looks fine to me")
@@ -218,8 +220,13 @@ def test_untrusted_stale_and_forged_local_results_never_count(env, what):
         add_status(env), add_comment(env, body="I agree:\n" + quoted, login="mallory")
         add_comment(env, body="see below\n" + format_block(LocalResult(env.head, "approve", "opus", 1)),
                     login="mallory")
-    assert env.review("tier2", post=True) in (env.mod.OK, env.mod.SKIPPED)
-    assert [s["state"] for s in agent_writes(env)] in ([], ["failure"])
+    if outcome == "missing":                                # nothing posted, nothing claimed, the next pass retries
+        assert env.review("tier2", post=True) == env.mod.SKIPPED
+        assert agent_writes(env) == []
+    else:                                                   # exactly one terminal failure, with the local prefix
+        assert env.review("tier2", post=True) == env.mod.OK
+        got = agent_writes(env)
+        assert [s["state"] for s in got] == ["failure"] and got[0]["description"].startswith("Local review: ")
     assert env.reviewer_calls() == []
 
 
@@ -310,8 +317,6 @@ def test_strict_decide_any_finding_blocks_in_mode_on_but_not_in_mode_off(env):
     st["statuses"][env.head] = [s for s in st["statuses"][env.head] if s["context"] != AGENT]
     env.write_gh(st)
     env.config('risky: {globs: ["deploy/**"]}\n', post=True)
-    env.state_reset = (env.tmp / "state")
-    import shutil
     shutil.rmtree(env.tmp / "state", ignore_errors=True)
     assert env.review("tier2", post=True) == env.mod.OK
     assert [s["state"] for s in agent_writes(env)][-1] == "success"
@@ -346,3 +351,38 @@ def test_shadow_comment_is_not_reposted_every_pass(env):
         env.mod.main(["review", "--repo", REPO, "--pr", "7", "--tier", "tier2", "--force", "--config",
                       str(env.cfg_path), "--post"])
     assert len([b for b in comment_writes(env) if "would post:" in b]) == 1
+
+
+def test_an_invalid_local_failure_is_replaced_when_the_result_becomes_valid(env):
+    on_env(env)
+    add_status(env, creator="mallory"), add_comment(env)
+    assert env.review("tier2", post=True) == env.mod.OK
+    assert [s["state"] for s in agent_writes(env)] == ["failure"]
+    add_status(env)                                          # a reship: a trusted status, newest first
+    assert env.review("tier2", post=True) == env.mod.OK      # same head, no --force
+    assert [s["state"] for s in agent_writes(env)] == ["failure", "success"]
+    assert env.reviewer_calls() == []
+
+
+def test_the_same_invalid_failure_is_not_reposted_every_pass(env):
+    on_env(env)
+    add_status(env, creator="mallory"), add_comment(env)
+    for _ in range(3):
+        env.review("tier2", post=True)
+    assert [s["state"] for s in agent_writes(env)] == ["failure"]
+
+
+def test_logins_compare_case_insensitively(env):
+    on_env(env)
+    add_status(env, creator=TRUSTED.upper()), add_comment(env, login=TRUSTED.title())
+    assert env.review("tier2", post=True) == env.mod.OK
+    assert [s["state"] for s in agent_writes(env)] == ["success"]
+
+
+def test_a_github_error_in_shadow_never_breaks_todays_flow(env, capsys):
+    set_base_file(env, "mode: shadow\n")
+    env.config(post=True)
+    env.update_gh(fail_comment_writes=True)
+    assert env.review("tier2", post=True) == env.mod.OK
+    assert [s["state"] for s in agent_writes(env)] == ["pending", "success"]
+    assert "shadow report skipped" in capsys.readouterr().err
