@@ -52,6 +52,12 @@ test('operator approves a waiting person and revokes another', async () => {
     await hasText(page.locator('[data-access-banner]'), /2 waiting/);
     await hasText(page.locator('[data-access-keys]'), /coming in the next update/);
     await count(everyone, 3);
+    const op = everyone.filter({ hasText: 'operator' });
+    await count(op.locator('[data-access-action="disable"], [data-access-action="ask-revoke"]'), 0);
+    await until(async () => assert.doesNotMatch(await page.locator('herdr-freshness').first().innerText(), /waiting for first update/));
+    await page.locator('[data-access-row][data-uid="carol"] [data-access-action="select"]').focus();
+    await page.keyboard.press('Enter');
+    await count(page.locator('[data-access-detail]'), 1);
 
     await waiting.filter({ hasText: 'bob@example.org' }).getByRole('button', { name: 'Approve' }).click();
     await count(waiting, 1);
@@ -68,6 +74,8 @@ test('operator approves a waiting person and revokes another', async () => {
     await until(() => assert.ok(requests.some(r => r.method === 'POST' && /\/api\/v1\/access\/people\/lab\/revoke$/.test(r.url))));
     await count(page.locator('[data-access-confirm]'), 0);
     await hasText(page.locator('[data-access-row]', { hasText: 'lab@example.org' }), /revoked/);
+    await hasText(page.locator('[data-access-row]', { hasText: 'lab@example.org' }), /Revoke again/);
+    await count(page.locator('[data-access-row]', { hasText: 'lab@example.org' }).locator('[data-access-action="disable"], [data-access-action="enable"]'), 0);
     assert.deepEqual(dialogs, []);
     await page.screenshot({ path: path.join(SHOTS, 'access.png'), fullPage: true });
 

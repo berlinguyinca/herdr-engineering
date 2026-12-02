@@ -19,13 +19,31 @@ const doorText = (row, key) => {
   return value ?? '';
 };
 
+/** The buttons a row offers, by status. The operator's own row offers none; a revoked row keeps Revoke only as the re-run path. */
+export function actionsFor(row) {
+  if (row.why === 'operator') return [];
+  if (row.status === 'approved') return ['disable', 'revoke'];
+  if (row.status === 'disabled') return ['enable', 'revoke'];
+  return ['revoke'];
+}
+
+// "approved by op at <ISO>" reads as "approved by op on 2 Dec 2026, 15:03" in the viewer's time zone; the ISO stays in a title.
+function whyCell(why) {
+  const text = String(why ?? '');
+  const match = text.match(/^(.+? by .+?) at (\S+)$/);
+  const date = match ? new Date(match[2]) : null;
+  if (!date || Number.isNaN(date.getTime())) return esc(text);
+  const local = date.toLocaleString([], { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+  return `<span title="${esc(text)}">${esc(match[1])} on ${esc(local)}</span>`;
+}
+
 export function filterEveryone(rows, text) {
   const needle = String(text || '').trim().toLowerCase();
   if (!needle) return rows;
   return rows.filter(row => [row.email, row.user_id, ...(row.groups || [])].some(v => String(v ?? '').toLowerCase().includes(needle)));
 }
 
-export function createAccessController(client, { signal, onChange = () => {} } = {}) {
+export function createAccessController(client, { signal, onChange = () => {}, onFreshness = () => {} } = {}) {
   const state = { phase: 'loading', data: { waiting: [], everyone: [], counts: {}, roster: 'ok', plan2: {} },
     filter: '', confirming: null, selected: null, detail: null, message: '', busy: false };
   const read = () => AbortSignal.any([AbortSignal.timeout(READ_MS), ...(signal ? [signal] : [])]);
@@ -39,8 +57,10 @@ export function createAccessController(client, { signal, onChange = () => {} } =
       state.data = data;
       state.phase = 'ready';
       if (state.selected) state.detail = await client.accessPerson(state.selected, { signal: read() });
+      onFreshness(true);
     } catch (error) {
       if (!alive() || error?.name === 'AbortError') return;
+      onFreshness(false, error?.message);
       if (state.phase === 'loading' && HIDING_STATUSES.has(error?.status)) state.phase = 'hidden';
       else { state.phase = state.phase === 'loading' ? 'error' : state.phase; state.message = error?.message || 'Access could not load.'; }
     }
@@ -103,13 +123,16 @@ function waitingTable(rows) {
 
 function everyoneRow(state, row) {
   const uid = esc(row.user_id);
-  const toggle = row.status === 'disabled'
-    ? `<button type="button" class="hd-btn" data-access-action="enable" data-uid="${uid}">Enable</button>`
-    : `<button type="button" class="hd-btn" data-access-action="disable" data-uid="${uid}">Disable</button>`;
+  const acts = actionsFor(row);
+  const button = (action, label, cls = 'hd-btn--secondary') => `<button type="button" class="hd-btn ${cls}" data-access-action="${action}" data-uid="${uid}">${label}</button>`;
+  const buttons = [
+    acts.includes('disable') ? button('disable', 'Disable') : '',
+    acts.includes('enable') ? button('enable', 'Enable') : '',
+    acts.includes('revoke') ? button('ask-revoke', row.status === 'revoked' ? 'Revoke again' : 'Revoke', 'hd-btn--danger') : '',
+  ].filter(Boolean).join(' ') || '<span class="hd-hint">operator</span>';
   const cells = DOORS.map(([key]) => `<td>${esc(doorText(row, key))}</td>`).join('');
-  let html = `<tr data-access-row data-uid="${uid}"><td><button type="button" class="hd-btn" data-access-action="select" data-uid="${uid}">${esc(nameOf(row))}</button>`
-    + `${row.status === 'approved' ? '' : ` <span class="hd-badge">${esc(row.status)}</span>`}</td><td>${esc(row.why)}</td>${cells}`
-    + `<td>${toggle} <button type="button" class="hd-btn hd-btn--danger" data-access-action="ask-revoke" data-uid="${uid}">Revoke</button></td></tr>`;
+  let html = `<tr data-access-row data-uid="${uid}"><td><button type="button" class="hd-btn hd-btn--quiet" data-access-action="select" data-uid="${uid}">${esc(nameOf(row))}</button>`
+    + `${row.status === 'approved' ? '' : ` <span class="hd-badge">${esc(row.status)}</span>`}</td><td>${whyCell(row.why)}</td>${cells}<td>${buttons}</td></tr>`;
   if (state.confirming === row.user_id) {
     html += `<tr data-access-confirm data-uid="${uid}"><td colspan="${DOORS.length + 3}"><span role="alert">${esc(REVOKE_CONFIRM(row.links_created ?? 0))}</span> `
       + `<button type="button" class="hd-btn hd-btn--danger" data-access-action="confirm-revoke">Revoke access</button> `
@@ -148,11 +171,12 @@ export function renderAccess(state) {
     + '<div class="hd-card" data-access-keys><div class="hd-card__title">Keys &amp; machines</div><p>coming in the next update</p></div>';
 }
 
-export function mountAccessView(container, client, { signal } = {}) {
+export function mountAccessView(container, client, { signal, onFreshness } = {}) {
   const stop = new AbortController();
   const both = signal ? AbortSignal.any([stop.signal, signal]) : stop.signal;
   const controller = createAccessController(client, {
     signal: both,
+    onFreshness,
     onChange: state => {
       // Keep the filter box (and its caret) alive while typing: only the results below it are redrawn on each keystroke.
       const typing = container.contains(document.activeElement) && document.activeElement?.matches?.('[data-access-filter]');

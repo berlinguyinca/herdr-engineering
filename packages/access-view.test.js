@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { HerdrClient } from './herdr-web-client/client.js';
-import { createAccessController, renderAccess, REVOKE_CONFIRM } from './access-view.js';
+import { createAccessController, renderAccess, REVOKE_CONFIRM, actionsFor } from './access-view.js';
 
 const IMG = '<img src=x onerror=alert(1)>';
 const row = (uid, status, extra = {}) => ({
@@ -164,4 +164,56 @@ test('server strings are escaped', async () => {
     const html = renderAccess(controller.state);
     assert.doesNotMatch(html, /<img/i);
   });
+});
+
+test('actions follow status, and the operator has none', () => {
+  const op = row('op', 'approved', { why: 'operator' });
+  assert.deepEqual(actionsFor(op), []);
+  assert.deepEqual(actionsFor(row('a', 'approved')), ['disable', 'revoke']);
+  assert.deepEqual(actionsFor(row('a', 'disabled')), ['enable', 'revoke']);
+  assert.deepEqual(actionsFor(row('a', 'revoked')), ['revoke']);
+  assert.deepEqual(actionsFor(row('a', 'denied')), ['revoke']);
+  assert.deepEqual(actionsFor(row('a', 'kicked')), ['revoke']);
+});
+
+test('the rendered rows offer only the mapped actions', async () => {
+  await withAccess(async ({ controller, state }) => {
+    state.people.set('op', row('op', 'approved', { why: 'operator' }));
+    state.people.set('rev', row('rev', 'revoked', { why: 'revoked by op at 2026-06-15T13:03:09.872877+00:00' }));
+    await controller.load();
+    const html = renderAccess(controller.state);
+    const rowOf = uid => html.match(new RegExp(`<tr data-access-row data-uid="${uid}">.*?</tr>`, 's'))[0];
+    assert.doesNotMatch(rowOf('op'), /data-access-action="(disable|ask-revoke|enable)"/);
+    assert.match(rowOf('op'), /operator/);
+    assert.doesNotMatch(rowOf('rev'), /data-access-action="(disable|enable)"/);
+    assert.match(rowOf('rev'), /Revoke again/);
+    assert.match(rowOf('carol'), /data-access-action="disable"/);
+  });
+});
+
+test('why trusted shows a readable local date-time with the ISO kept in a title', async () => {
+  await withAccess(async ({ controller, state }) => {
+    state.people.get('dave').why = 'approved by op at 2026-06-15T13:03:09.872877+00:00';
+    await controller.load();
+    const html = renderAccess(controller.state);
+    assert.match(html, /approved by op on [^<]*2026/);
+    assert.match(html, /title="approved by op at 2026-06-15T13:03:09\.872877\+00:00"/);
+    assert.doesNotMatch(html.replace(/title="[^"]*"/g, ''), /872877/);
+  });
+});
+
+test('the person is a quiet link-style button and the first load reports freshness', async () => {
+  await withAccess(async ({ client, controller }) => {
+    await controller.load();
+    assert.match(renderAccess(controller.state), /class="hd-btn hd-btn--quiet" data-access-action="select"/);
+    const seen = [];
+    const c = createAccessController(client, { onFreshness: (ok, message) => seen.push([ok, message]) });
+    await c.load();
+    assert.deepEqual(seen, [[true, undefined]]);
+  });
+  await withAccess(async ({ client }) => {
+    const seen = [];
+    await createAccessController(client, { onFreshness: (ok) => seen.push(ok) }).load();
+    assert.deepEqual(seen, [false]);
+  }, 'viewer');
 });

@@ -1131,7 +1131,7 @@ async function viewAiSync(_parts, revision) {
 
 async function viewAccess() {
   root.innerHTML = `${liveHead('<h1>Access</h1>')}<div id="access-view"></div>`;
-  const view = mountAccessView(root.querySelector('#access-view'), client, {});
+  const view = mountAccessView(root.querySelector('#access-view'), client, { onFreshness: (ok, message) => root.querySelector('herdr-freshness')?.touch?.(ok, message) });
   return { refresh() {}, dispose: view.dispose };
 }
 
