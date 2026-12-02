@@ -45,7 +45,7 @@ from collections.abc import Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import BinaryIO
+from typing import Any, BinaryIO
 from urllib.parse import quote
 
 import aiohttp
@@ -55,6 +55,8 @@ from aiohttp.web_protocol import RequestHandler
 from aiohttp.web_request import BaseRequest
 from multidict import CIMultiDict
 
+from .access_registry import AccessRegistry, Verdict
+from .access_spool import spool_request
 from .annotation_anchor import (
     MAX_BODY_BYTES,
     AnnotationInputError,
@@ -151,6 +153,8 @@ from .share_render import (
 )
 from .share_session import (
     CLAIM_DOMAIN,
+    MAX_GROUP_CHARS,
+    MAX_GROUPS,
     MIN_SECRET_BYTES,
     check_csrf,
     check_session,
@@ -218,6 +222,13 @@ class PublicConfig:
     member_group_sync_required: bool = True
     member_limits: MemberLimits = field(default_factory=MemberLimits)
     member_static_dir: Path | None = None
+    # The operator's access registry (``access.json`` in this directory).  With ``access_enforce`` the member web admits a
+    # member only on an ADMIT verdict (a missing or stale snapshot refuses everyone); off, no registry is built at all.
+    access_dir: Path | None = None
+    access_enforce: bool = False
+    access_cache_seconds: float = 15.0
+    # This door's own spool directory (``requests/lab-host`` of the registry), where an unapproved lab recipient is recorded.
+    access_spool_dir: Path | None = None
 
     def __post_init__(self) -> None:
         if self.public_host is not None and not valid_public_host(self.public_host):
@@ -244,9 +255,11 @@ class LabSettings:
     static_dir: Path
     viewer_csp: str
     config_json: bytes
+    access: AccessRegistry | None = None  # None: not enforcing (the default), the door behaves as before
+    access_spool: Path | None = None
 
 
-def lab_settings(config: PublicConfig) -> LabSettings | None:
+def lab_settings(config: PublicConfig, now: Callable[[], float] = time.time) -> LabSettings | None:
     """The validated lab settings, or None (fail closed) when anything required is missing or malformed."""
     secret = config.signing_secret
     if not isinstance(secret, bytes) or len(secret) < MIN_SECRET_BYTES:
@@ -289,6 +302,9 @@ def lab_settings(config: PublicConfig) -> LabSettings | None:
         sort_keys=True,
         ensure_ascii=True,
     ).encode("ascii")
+    if config.access_enforce and not config.access_dir:
+        return None  # enforcement asked for but nothing to enforce with: fail closed
+    enforcing = bool(config.access_enforce and config.access_dir)
     return LabSettings(
         authenticator=authenticator,
         secret=secret,
@@ -296,6 +312,14 @@ def lab_settings(config: PublicConfig) -> LabSettings | None:
         static_dir=Path(config.static_dir) if config.static_dir else DEFAULT_STATIC_DIR,
         viewer_csp=VIEWER_CSP.format(origin=cognito, public=public),
         config_json=config_json,
+        access=AccessRegistry(
+            Path(config.access_dir) / "access.json",
+            cache_seconds=config.access_cache_seconds,
+            now=now,
+        )
+        if enforcing
+        else None,
+        access_spool=Path(config.access_spool_dir) if enforcing and config.access_spool_dir else None,
     )
 
 
@@ -471,7 +495,7 @@ class PublicSurface:
         self.library = library
         self._hash_gate = asyncio.Semaphore(HASH_CONCURRENCY)
         self.now = now
-        self.lab = lab_settings(config)
+        self.lab = lab_settings(config, self.now)
         self.public_origin = https_origin(
             config.public_url
         )  # None: the sandbox CSP keeps 'self' only
@@ -543,6 +567,8 @@ class PublicSurface:
                 else DEFAULT_MEMBER_STATIC_DIR,
                 share_static=Path(c.static_dir) if c.static_dir else DEFAULT_STATIC_DIR,
                 limits=c.member_limits,
+                access_dir=Path(c.access_dir) if c.access_enforce and c.access_dir else None,
+                access_cache_seconds=c.access_cache_seconds,
             )
         except (ValueError, OSError):
             return None
@@ -736,6 +762,9 @@ class PublicSurface:
         if got is None:
             return await self.deny("bad_session", state["share_id"])
         actor = got["identity"]
+        revoked = await self.access_recheck(lab, actor, got["groups"])
+        if revoked is not None:
+            return await self.deny(revoked, state["share_id"], actor)  # disabled since the session: it ends within the cache window
         enabled = self.annotations_enabled
         if route == "lab_file":
             rel = "/".join(parts[6:])
@@ -1084,6 +1113,70 @@ class PublicSurface:
         self.session_release(request, share_id)
         return self.json_ok({"landing": f"/s/{token}/", "expires_at": until_int}, cookie)
 
+    async def access_at_session(
+        self, state: ShareState, lab: LabSettings, grant: dict[str, Any]
+    ) -> web.Response | None:
+        """The operator's registry, asked once the share's own allow-list has granted (enforce on only).
+
+        None: approved, carry on. Otherwise the response to send: for an unapproved person the request is spooled for
+        the operator and the answer is 403 ``awaiting_approval``; a blocked person or an unusable snapshot gets the
+        uniform 404. The invitation is evidence, never approval: the allow-list and expiry still apply afterwards."""
+        share_id, identity = state["share_id"], grant["identity"]
+
+        groups = await self.session_groups(lab, grant)  # the groups the session will carry
+        verdict = await asyncio.to_thread(lab.access.verdict, identity, groups)
+        if verdict is Verdict.ADMIT:
+            return None
+        if verdict is Verdict.UNAVAILABLE:
+            return await self.deny("access_unavailable", share_id, identity)
+        if verdict is Verdict.BLOCKED:
+            return await self.deny("access_blocked", share_id, identity)
+        created_by = state.get("created_by")
+        if lab.access_spool is not None:
+            await asyncio.to_thread(
+                spool_request,
+                lab.access_spool,
+                user=identity,
+                email=grant["email"],
+                door="lab-host",
+                share_id=share_id,
+                invited_by=created_by if isinstance(created_by, str) else None,
+                now=self.now(),
+            )
+        _log("denied", "awaiting_approval")
+        if self._denied.allow(f"{share_id}\x00awaiting_approval"):
+            await self._event(share_id, "denied", identity, {"reason": "awaiting_approval"})
+        return self.json_response(403, {"status": "awaiting_approval"})
+
+    async def session_groups(self, lab: LabSettings, grant: dict[str, Any]) -> tuple[str, ...]:
+        """The trusted groups that admitted this person (token groups the registry trusts), for the MAC'd session."""
+        if lab.access is None:
+            return ()
+        snap = await asyncio.to_thread(lab.access.snapshot)
+        if snap is None:
+            return ()
+        fit = sorted(
+            g
+            for g in set(grant.get("groups") or ()) & snap.trusted_groups
+            if 0 < len(g) <= MAX_GROUP_CHARS and g.isascii() and g.isprintable()
+        )
+        return tuple(fit[:MAX_GROUPS])
+
+    async def access_recheck(
+        self, lab: LabSettings, identity: str, groups: tuple[str, ...] = ()
+    ) -> str | None:
+        """Reason code when the registry does not admit an open session's person (enforce on only), else None.
+
+        ``groups`` are the trusted groups recorded in the session at mint time (none for an older session), so a person
+        admitted only by a trusted group keeps access while the group stays trusted and loses it when not. Reads and
+        writes are held to the same rule: anything but ADMIT is refused. The registry read runs off the event loop."""
+        if lab.access is None:
+            return None
+        verdict = await asyncio.to_thread(lab.access.verdict, identity, groups)
+        if verdict is Verdict.ADMIT:
+            return None
+        return "access_unavailable" if verdict is Verdict.UNAVAILABLE else "access_blocked"
+
     async def lab_session(
         self, request: web.Request, state: ShareState, token: str, lab: LabSettings
     ) -> web.Response:
@@ -1106,6 +1199,10 @@ class PublicSurface:
         )
         if grant is None:
             return await self.deny(reason, share_id, identity or "public")
+        if lab.access is not None:
+            held = await self.access_at_session(state, lab, grant)
+            if held is not None:
+                return held
         if not self.session_charge(share_id, grant["identity"]):
             return await self.deny("rate_limited", share_id, grant["identity"])
         now = self.now()
@@ -1123,6 +1220,7 @@ class PublicSurface:
                 exp_int,
                 email=grant["email"],
                 basis=grant["basis"],
+                groups=await self.session_groups(lab, grant),
             )
         except ValueError:
             return await self.deny("bad_identity", share_id, grant["identity"])
@@ -1652,6 +1750,9 @@ class PublicSurface:
             return await self.deny(
                 "not_on_list", share_id, identity
             )  # removed from the allow-list since the session
+        revoked = await self.access_recheck(lab, identity, tuple(got["groups"]))
+        if revoked is not None:
+            return await self.deny(revoked, share_id, identity)
         route_edit = len(parts) == 8
         annotation_id = parts[6] if route_edit else None
         if route_edit and not _annotation_id_ok(str(annotation_id)):

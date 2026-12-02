@@ -163,6 +163,10 @@ services:
       - ${HERDR_SHARE_EVENTS_DIR:?run deploy.sh}:/share-events   # its only writable mount (events.jsonl and annotations.jsonl)
       - ${HERDR_COLLAB_SYNC_DIR:?run deploy.sh}:/sync:ro   # Cognito keys, written by collab-sync.sh
       - ${HERDR_SHARE_CONFIG_DIR:?run deploy.sh}:/etc/herdr/share:ro   # holds only the render-share slice
+      # the operator's access registry (read-only) and this door's own spool directory, where an unapproved lab
+      # recipient is recorded for the operator (deploy.sh makes requests/lab-cp writable for this uid)
+      - ${HERDR_ACCESS_DIR:?run deploy.sh}:/access:ro
+      - ${HERDR_ACCESS_DIR:?run deploy.sh}/requests/lab-cp:/access-requests
     # Internal network shared with the edge only: no route out, no postgres/rustfs/control plane.
     networks: [share]
     cap_drop: [ALL]

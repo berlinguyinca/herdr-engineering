@@ -177,8 +177,13 @@ def read_requests(access_dir: Path) -> list[AccessRequest]:
 
 
 def discard_request(key: tuple[str, int]) -> None:
-    """Best effort: collab-public may not be allowed to delete in a door-owned directory."""
+    """Best effort: collab-public may not be allowed to delete in a door-owned directory.
+
+    Only the file that was read is removed: if the door replaced it since (a newer request from the same person, so a
+    different mtime), the new one is left for the next pass."""
     try:
+        if os.lstat(key[0]).st_mtime_ns != key[1]:
+            return
         os.unlink(key[0])
     except OSError:
         pass

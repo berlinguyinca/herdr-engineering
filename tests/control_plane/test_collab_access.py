@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 
 import pytest
 
@@ -15,6 +16,7 @@ from herdr_engineering.control_plane.collab import (
 )
 from herdr_engineering.control_plane.collab_access import (
     build_snapshot,
+    discard_request,
     read_requests,
     write_snapshot,
 )
@@ -179,6 +181,7 @@ def test_an_existing_email_is_never_overwritten_by_a_request(s, access):
     assert s._user_email["bob"] == "bob@example.org"
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
 def test_seen_keys_are_forgotten_when_files_go(s, access):
     p = spool(access, "lab-cp", "gone")
     p.parent.chmod(0o555)                                      # the door's file stays: we cannot delete it
@@ -316,6 +319,7 @@ def test_handled_and_invalid_files_are_unlinked(s, access):
     assert "gone" in s._users
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
 def test_unlink_failure_is_ignored_and_file_is_not_reprocessed(s, access):
     p = spool(access, "lab-cp", "stuck")
     d = p.parent
@@ -346,3 +350,16 @@ def test_request_naming_the_operator_is_not_registered(s, access):
     assert "op" not in s._users or s._users["op"]["status"] == "approved"
     assert not any(e["event_type"] == "user_registered" and e["payload"]["user_id"] == "op" for e in s._log)
     assert not p.exists()
+
+
+def test_discard_request_leaves_a_file_the_door_replaced_since_it_was_read(tmp_path):
+    f = tmp_path / "req.json"
+    f.write_text("{}")
+    key = (str(f), f.stat().st_mtime_ns)
+    f.write_text('{"newer": true}')                       # the door replaced it after the read
+    os.utime(f, ns=(key[1] + 5_000_000_000, key[1] + 5_000_000_000))
+    discard_request(key)
+    assert f.exists()
+    discard_request((str(f), f.stat().st_mtime_ns))       # the version that was read is removed
+    assert not f.exists()
+    discard_request((str(f), 0))                          # already gone: no error

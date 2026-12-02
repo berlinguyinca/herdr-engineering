@@ -1469,6 +1469,29 @@ forward() {
     mkdir -p "$HERDR_ACCESS_DIR/requests/lab-cp" "$HERDR_ACCESS_DIR/requests/lab-host" \
       && chmod 755 "$HERDR_ACCESS_DIR" "$HERDR_ACCESS_DIR/requests" "$HERDR_ACCESS_DIR/requests/lab-cp" \
         "$HERDR_ACCESS_DIR/requests/lab-host" || return 1
+    # Each lab door WRITES only its own spool directory (its /access-requests mount; /access stays read-only for both),
+    # and collab-public (uid $WANT_UID = HERDR_COLLAB_CERT_UID) READS and DELETES the handled files in both:
+    #   requests/lab-cp   share-public runs as that same uid: plain 755, owned by it, no shared group needed;
+    #   requests/lab-host artifact-host-public runs as uid 10001 (the image's USER and the compose `user:`), a different
+    #     uid: the directory is shared by GROUP (setgid 2770, owner $WANT_UID = collab-public, group HERDR_ACCESS_GID),
+    #     and compose gives artifact-host-public that gid through group_add. Never sticky: collab-public must be able
+    #     to delete files the door created.
+    if [ "$(id -u)" = 0 ]; then
+      HERDR_ACCESS_GID=10001
+      # collab-public (uid $WANT_UID) writes access.json in the top directory, so it must own it (a root-owned 0755
+      # directory would refuse the write); the lab doors only read it.
+      chown "$WANT_UID:$WANT_UID" "$HERDR_ACCESS_DIR" "$HERDR_ACCESS_DIR/requests/lab-cp" || return 1
+      chown "$WANT_UID:$HERDR_ACCESS_GID" "$HERDR_ACCESS_DIR/requests/lab-host" || return 1
+    else
+      HERDR_ACCESS_GID="$(id -g)"      # a group this user may chgrp to (its own); the door joins it via group_add
+      chgrp "$HERDR_ACCESS_GID" "$HERDR_ACCESS_DIR/requests/lab-host" || return 1   # explicit, not inherited from the parent
+      if [ "$WANT_UID" != "$(id -u)" ]; then
+        echo "WARNING: collab-public and share-public run as uid $WANT_UID but the requests directories are owned by uid" \
+             "$(id -u); approval requests cannot be recorded or cleared (an unapproved lab recipient still gets awaiting_approval)." >&2
+      fi
+    fi
+    export HERDR_ACCESS_GID
+    chmod 2770 "$HERDR_ACCESS_DIR/requests/lab-host" || return 1
     if [ "$FABRIC" = 1 ]; then   # the sidecar's socket directory: created before any container mounts it (collab-public, control-plane-web)
       mkdir -p "$HERDR_COLLAB_FABRIC_WHOIS_DIR" && chmod 700 "$HERDR_COLLAB_FABRIC_WHOIS_DIR" || return 1
     fi
@@ -1654,7 +1677,7 @@ rollback_artifact_host() {
       echo "ARTIFACT HOST NOT REVERTED: this deploy changed its database (roles and/or migrations), and the previous release's host code"
       echo "may not run against it, so the host project $AH_PROJECT stays on the new release $SHA. To finish the rollback by hand:"
       # $WORK is deleted when this script exits: print the checkout's own compose file, and every variable it requires.
-      local AH_ENV="HERDR_ARTIFACT_HOST_TAG=$TAG HERDR_COLLAB_SYNC_DIR=$HERDR_COLLAB_SYNC_DIR HERDR_ARTIFACT_HOST_DIR=$AH_DIR"
+      local AH_ENV="HERDR_ARTIFACT_HOST_TAG=$TAG HERDR_COLLAB_SYNC_DIR=$HERDR_COLLAB_SYNC_DIR HERDR_ACCESS_DIR=$HERDR_ACCESS_DIR HERDR_ACCESS_GID=${HERDR_ACCESS_GID:-10001} HERDR_ARTIFACT_HOST_DIR=$AH_DIR"
       local AH_COMPOSE="docker compose -p $AH_PROJECT -f $REPO/deploy/artifact-host/compose.yaml"
       echo "  (run these from a checkout of $SHA: $REPO/deploy/artifact-host/compose.yaml must be that release's file)"
       echo "  1. stop the roles:   $AH_ENV $AH_COMPOSE stop artifact-host-public artifact-host-internal artifact-host-relay"

@@ -426,6 +426,8 @@ def approve_share(server, share: dict, *, approved_by: str | None = None,
             built = True
             over_total(index.total_bytes)
             extra = {"shared_by": _shared_by(creator, shared_by_name)} if member else {}
+            if isinstance(creator, str) and creator:
+                extra["created_by"] = creator     # who invited the recipients: the lab door's request to the operator says so
             if member:
                 _check_labelable(dest, index, extra["shared_by"])
             token, token_hash = new_token()

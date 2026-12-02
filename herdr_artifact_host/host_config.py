@@ -27,6 +27,7 @@ INTERNAL_PORT: Final = 8091  # the relay's upstream (deploy/artifact-host/relay/
 DEFAULT_HEALTH_PORT: Final = 8092
 MIN_SECRET_BYTES: Final = 32
 SYNC_DIR: Final = "/sync"
+ACCESS_REQUESTS_DIR: Final = "/access-requests"  # this door's own spool directory (rw); /access itself stays read-only
 BLOB_DIR: Final = "/var/lib/artifact-host/blobs"
 DB_HOST: Final = "artifact-host-db"
 DB_NAME: Final = "artifact_host"
@@ -52,6 +53,7 @@ ROLE_KEYS: Final = {
         "member_host",
         "session_seconds",
         "cognito",
+        "access",
         "session_secret",
         "claim_key",
         "health_port",
@@ -59,6 +61,7 @@ ROLE_KEYS: Final = {
     "internal": COMMON_KEYS | {"internal_key_digest", "bind"},
     "migrate": COMMON_KEYS,
 }
+ACCESS_KEYS: Final = frozenset({"dir", "enforce"})
 COGNITO_KEYS: Final = frozenset({"pool_id", "client_ids", "web_client_id", "domain", "group"})
 DATABASE_KEYS: Final = frozenset({"user", "password"})
 
@@ -108,6 +111,8 @@ class HostConfig:
     internal_key_digest: str = ""
     bind: str = ""
     health_port: int = DEFAULT_HEALTH_PORT
+    access_dir: str = "/access"
+    access_enforce: bool = False
 
     @property
     def member_url(self) -> str:
@@ -145,6 +150,20 @@ def _bind(value: object) -> str:
             "bind must be the container's private IPv4 address on the internal network"
         )
     return str(addr)
+
+
+def _access(raw: object) -> dict[str, Any]:
+    """The optional ``access`` block: where the operator's registry is mounted and whether the member web obeys it."""
+    if raw is None:
+        return {}
+    if not isinstance(raw, Mapping) or set(raw) != ACCESS_KEYS:
+        raise ValueError("access must hold exactly: " + ", ".join(sorted(ACCESS_KEYS)))
+    folder, enforce = raw["dir"], raw["enforce"]
+    if not isinstance(folder, str) or not folder.startswith("/") or ".." in folder.split("/"):
+        raise ValueError("access.dir must be an absolute path")
+    if not isinstance(enforce, bool):
+        raise ValueError("access.enforce must be true or false")
+    return {"access_dir": folder, "access_enforce": enforce}
 
 
 def _public(raw: Mapping[str, Any]) -> dict[str, Any]:
@@ -200,6 +219,7 @@ def _public(raw: Mapping[str, Any]) -> dict[str, Any]:
         "session_secret": session_secret,
         "claim_key": claim_key,
         "health_port": _port("health_port", raw.get("health_port", DEFAULT_HEALTH_PORT)),
+        **_access(raw.get("access")),
     }
 
 
