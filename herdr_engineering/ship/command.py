@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import re
 import subprocess
+import sys
 from collections.abc import Sequence
 from enum import IntEnum
 from pathlib import Path
@@ -41,11 +42,22 @@ def _branch(repo: Path) -> str:
     return _git(repo, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
 
 
-def _default_branch(repo: Path) -> str | None:
-    """`origin/HEAD`'s branch, else main or master when that one exists locally or on origin."""
+def _origin_head(repo: Path) -> str | None:
+    """`origin/<default>` as `origin/HEAD` names it, or None."""
     done = _git(repo, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
-    if done.returncode == 0 and "/" in done.stdout:
-        return done.stdout.strip().split("/", 1)[1]
+    ref = done.stdout.strip()
+    return ref if done.returncode == 0 and "/" in ref else None
+
+
+def _location(f: dict) -> str:
+    return f"{f['file']}:{f['line']}" if f["line"] else str(f["file"])
+
+
+def _default_branch(repo: Path) -> str | None:
+    """`origin/HEAD`'s branch, else main or master when that one exists locally."""
+    head = _origin_head(repo)
+    if head:
+        return head.split("/", 1)[1]
     for name in ("main", "master"):
         if _git(repo, "rev-parse", "--verify", "-q", f"refs/heads/{name}").returncode == 0:
             return name
@@ -70,8 +82,7 @@ def refusal(repo: Path) -> str | None:
 def _base(repo: Path, base: str | None) -> str:
     if base:
         return base
-    done = _git(repo, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
-    return done.stdout.strip() if done.returncode == 0 and done.stdout.strip() else "origin/main"
+    return _origin_head(repo) or "origin/main"
 
 
 def _report(outcome: review.ReviewOutcome, branch: str, round_no: int) -> str:
@@ -90,8 +101,7 @@ def _report(outcome: review.ReviewOutcome, branch: str, round_no: int) -> str:
     if outcome.findings:
         lines.append("## Findings")
         for f in outcome.findings:
-            where = f"{f['file']}:{f['line']}" if f["line"] else f["file"]
-            lines.append(f"- [{f['severity']}/{f['category']}] {where}: {f['why']}")
+            lines.append(f"- [{f['severity']}/{f['category']}] {_location(f)}: {f['why']}")
             if f.get("evidence"):
                 lines.append(f"  evidence: {f['evidence']}")
             if f.get("how_it_fails"):
@@ -117,24 +127,26 @@ def run_ship(
     codex: Sequence[str] | None,
     gh: Sequence[str],
     out: TextIO,
+    err: TextIO | None = None,
 ) -> ShipExit:
+    err = err or sys.stderr
     why = refusal(repo)
     if why:
-        print(f"ship refused: {why}", file=out)
+        print(f"ship refused: {why}", file=err)
         return ShipExit.REFUSED
     branch = _branch(repo)
     if approval.rounds_used(repo, branch) >= approval.MAX_ROUNDS:
         print(
             f"ship stopped: {approval.MAX_ROUNDS} review rounds on {branch} found problems and none came back "
             "clean. The owner must be told; do not retry.",
-            file=out,
+            file=err,
         )
         return ShipExit.ROUND_LIMIT
     sha = _git(repo, "rev-parse", "HEAD").stdout.strip()
     try:
         outcome = review.review_commit(repo, sha, _base(repo, base), claude=claude, codex=codex)
     except review.ReviewerFailed as e:
-        print(f"ship failed: the reviewer gave no verdict: {e}", file=out)
+        print(f"ship failed: the reviewer gave no verdict: {e}", file=err)
         return ShipExit.REVIEWER_FAILED
     if outcome.reviewer == "codex-fallback":
         print(CODEX_NOTE, file=out)
@@ -144,7 +156,7 @@ def run_ship(
         approval.record_round(repo, branch)
         print(f"Review of {sha}: {len(outcome.findings)} finding(s), round {round_no}.", file=out)
         for f in outcome.findings:
-            print(f"- {f['file']}:{f['line']}: {f['why']}", file=out)
+            print(f"- {_location(f)}: {f['why']}", file=out)
         print(f"Report: {report}", file=out)
         return ShipExit.FINDINGS
     approval.write_approval(

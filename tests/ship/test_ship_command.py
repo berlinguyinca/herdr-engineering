@@ -85,7 +85,7 @@ def test_finding_prints_findings_and_exits_2_without_approval(tmp_path: Path, re
     )
     done = ship(repo, script)
     assert done.returncode == ShipExit.FINDINGS, done.stderr
-    assert "b.txt" in done.stdout and "1" in done.stdout and "a nit" in done.stdout
+    assert "- b.txt:1: a nit" in done.stdout and "round 1" in done.stdout
     assert approval.read_approval(repo, head(repo)) is None
     assert approval.rounds_used(repo, "feat/x") == 1
 
@@ -130,7 +130,7 @@ def test_reviewer_failure_exits_3_without_a_round(tmp_path: Path, repo: Path) ->
     script, _ = make_stand_in(tmp_path, "opus", {"stdout": "this is not json at all"})
     done = ship(repo, script)
     assert done.returncode == ShipExit.REVIEWER_FAILED
-    assert done.stderr.strip() or done.stdout.strip()
+    assert "no verdict" in done.stderr and "no verdict" not in done.stdout
     assert approval.rounds_used(repo, "feat/x") == 0
 
 

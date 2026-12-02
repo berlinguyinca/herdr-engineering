@@ -1970,7 +1970,7 @@ def _cmd_ship(args) -> int:
 
     return int(run_ship(
         Path.cwd(), wip=args.wip, base=args.base, claude=shlex.split(args.claude_cmd),
-        codex=shlex.split(args.codex_cmd), gh=shlex.split(args.gh_cmd), out=sys.stdout,
+        codex=shlex.split(args.codex_cmd) or None, gh=shlex.split(args.gh_cmd), out=sys.stdout,
     ))
 
 
