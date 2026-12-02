@@ -57,7 +57,7 @@ def _call(base, method, path, timeout=15.0, body=None):
                if method == "POST" else "collab operator listener answered with something unreadable")
     try:
         with _OPENER.open(req, timeout=timeout) as resp:
-            body = json.loads(resp.read(4_000_000) or b"{}")
+            answer = json.loads(resp.read(4_000_000) or b"{}")
     except urllib.error.HTTPError as exc:
         try:
             detail = json.loads(exc.read(4096)).get("error")
@@ -71,9 +71,9 @@ def _call(base, method, path, timeout=15.0, body=None):
         raise AgentsError(unknown if method == "POST" else "collab operator listener is unreachable") from None
     except (OSError, ValueError):                                 # timeout, reset or bad body after the request went out
         raise AgentsError(unknown) from None
-    if not isinstance(body, dict):
+    if not isinstance(answer, dict):
         raise AgentsError(unknown)
-    return body
+    return answer
 
 
 def _agents(base):

@@ -2191,10 +2191,12 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
             register = [u for u in members if u not in self._users and u not in account_disabled and u not in skip]
             unchanged: dict[str, list[str]] = {k: sorted(u for u, row in self._users.items() if row["status"] == k)
                                                for k in ("kicked", "denied", "disabled", "revoked")}
-            unchanged["account_disabled"] = sorted(u for u in members if u in account_disabled)
+            unchanged["account_disabled"] = sorted(
+                {u for u in members if u in account_disabled}
+                | {u for u, row in self._users.items() if row["status"] == "pending" and u in account_disabled})
+            if len(self._users) + len(register) > MAX_USERS:        # the dry run says what apply will do
+                raise CollabError(409, "too many people to register; nothing was changed")
             if apply:
-                if len(self._users) + len(register) > MAX_USERS:
-                    raise CollabError(409, "too many people to register; nothing was changed")
                 for uid in register:
                     self._commit("user_registered", self._actor(
                         pr, user_id=uid, at=self._iso(), status="approved", decided_by="go-live",
@@ -7204,7 +7206,10 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
                 if method == "GET" and n == 2:
                     return 200, self.list_users(pr, str(query["status"]) if "status" in query else None)
                 if method == "POST" and parts == ["admin", "users", "go-live"]:
-                    return 200, self.go_live(pr, body.get("apply") is True)
+                    apply = body.get("apply", False)
+                    if not isinstance(apply, bool):
+                        raise CollabError(400, "apply must be true or false")
+                    return 200, self.go_live(pr, apply)
                 if method == "POST" and n == 4:
                     return 200, self.decide_user(pr, parts[2], parts[3], body)
                 raise CollabError(404, "not found")

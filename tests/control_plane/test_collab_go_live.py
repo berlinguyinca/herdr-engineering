@@ -61,7 +61,7 @@ def seed(s):
     who(s, "bob")
     who(s, "carol")
     who(s, "lab")
-    for uid, action in (("denied1", "deny"), ("kicked1", "kick")):
+    for uid, action in (("denied1", "deny"), ("kicked1", "kick"), ("revoked1", "revoke")):
         s._commit("user_registered", {"actor_user_id": uid, "actor_agent_id": None, "user_id": uid, "at": "t",
                                       "status": "pending", "decided_by": None, "action": "user.register",
                                       "outcome": "allowed", "project_ids": [], "resource_id": uid})
@@ -98,9 +98,9 @@ def test_go_live_leaves_kicked_denied_disabled(s):
     st, out = go(s, apply=True)
     assert st == 200
     assert out["unchanged"]["kicked"] == ["kicked1"] and out["unchanged"]["denied"] == ["denied1"]
-    assert out["unchanged"]["disabled"] == ["lab"] and out["unchanged"]["revoked"] == []
+    assert out["unchanged"]["disabled"] == ["lab"] and out["unchanged"]["revoked"] == ["revoked1"]
     got = statuses(s)
-    assert (got["kicked1"], got["denied1"], got["lab"]) == ("kicked", "denied", "disabled")
+    assert (got["kicked1"], got["denied1"], got["lab"], got["revoked1"]) == ("kicked", "denied", "disabled", "revoked")
     assert "kicked1" not in out["register"] and "denied1" not in out["register"]
 
 
@@ -115,8 +115,35 @@ def test_go_live_never_registers_the_operator_or_approved_twice(s):
     seed(s)
     st, out = go(s, apply=True)
     assert "op" not in out["register"] and "op" not in out["approve"] and "lab" not in out["register"]
-    assert [e["payload"].get("user_id") for e in s._log
-            if e["event_type"] == "user_registered"].count("op") <= 1
+    assert [e["payload"].get("user_id") for e in s._log if e["event_type"] == "user_registered"].count("op") == 0
+    assert s._users["lab"]["decided_by"] == "auto:group"            # untouched: not re-decided by go-live
+
+
+def test_go_live_reports_pending_users_with_disabled_accounts_outside_the_group(tmp_path, access):
+    members = write_members(tmp_path / "members.json", ["op", "m1"], disabled=["bob", "m1"])
+    s = make(tmp_path, access, members)
+    who(s, "bob")                                                   # pending, not in the group list, account disabled
+    st, out = go(s, apply=True)
+    assert out["unchanged"]["account_disabled"] == ["bob", "m1"]
+    assert "bob" not in out["approve"] and "m1" not in out["register"]
+    assert s._users["bob"]["status"] == "pending"
+
+
+def test_go_live_dry_run_enforces_the_user_cap_like_apply(s, monkeypatch):
+    seed(s)
+    monkeypatch.setattr("herdr_engineering.control_plane.collab.MAX_USERS", len(s._users) + 1)
+    for apply in (False, True):
+        st, out = go(s, apply=apply)
+        assert st == 409 and "too many" in out["error"]
+    assert "m1" not in s._users
+
+
+def test_go_live_rejects_a_non_boolean_apply(s):
+    seed(s)
+    for bad in ("true", 1, None, "yes"):
+        st, out = call(s, "POST", ["admin", "users", "go-live"], None, {"apply": bad}, operator="op")
+        assert st == 400 and "apply" in out["error"]
+    assert "m1" not in s._users
 
 
 def test_go_live_idempotent(s):
