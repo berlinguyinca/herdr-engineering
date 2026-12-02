@@ -529,9 +529,17 @@ def test_several_destinations_and_destination_timeout() -> None:
     assert _shutdown_names(lines) == ["Seylivo Watch Series 11"]
 
 
-def test_name_match_is_exact() -> None:
-    lines = ["xcodebuild test -destination platform=iOS Simulator,name=LCC108"]
-    assert _shutdown_names(lines) == [s.name for s in _named_sims()]
+def test_trailing_action_or_build_setting_after_unquoted_destination_is_ignored() -> None:
+    # ps drops the shell quotes, so `-destination '...name=LCC108 iPhone' test` shows the action glued on
+    for tail in ("test", "build-for-testing CODE_SIGNING_ALLOWED=NO", "test-without-building"):
+        lines = [f"xcodebuild -scheme App -destination platform=iOS Simulator,name=LCC108 iPhone {tail}"]
+        assert _shutdown_names(lines) == ["Seylivo UI Manual", "Seylivo Watch Series 11"], tail
+
+
+def test_name_matching_no_booted_simulator_keeps_everything() -> None:
+    plan = plan_lowdisk(3 * GB, 15 * GB, _named_sims(),
+                        ["xcodebuild test -destination platform=iOS Simulator,name=LCC1080 iPhone"])
+    assert plan["shutdown"] == []
 
 
 def test_unresolvable_destinations_keep_every_simulator() -> None:

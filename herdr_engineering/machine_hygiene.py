@@ -451,23 +451,31 @@ _DESTINATION = re.compile(
 _CLONE = re.compile(r"Clone \d+ of (.+)")
 
 
-def _destination_names(line: str) -> set[str] | None:
-    """Simulator names an xcodebuild line aims at, or None when any destination is not a plain
-    ``name=`` one (unparsable, ``generic/platform=``, no name or id): then it could mean any simulator.
-    ``id=`` destinations name no one here; their UDID is already in the line. ``OS=`` is ignored."""
-    names: set[str] = set()
+def _destination_names(line: str) -> list[str] | None:
+    """What follows ``name=`` in each destination of an xcodebuild line, or None when any destination is
+    not a plain ``name=`` one (unparsable, ``generic/platform=``, no name or id): then it could mean any
+    simulator. ``id=`` destinations add nothing; their UDID is already in the line. ``ps`` drops the shell
+    quotes, so an unquoted value may run on into a trailing action or build setting; the caller therefore
+    matches simulator names as a prefix. ``OS=`` and other fields after the name are ignored that way too."""
+    tails: list[str] = []
     found = False
     for m in _DESTINATION.finditer(line):
         found = True
-        value = next(g for g in m.groups() if g is not None).strip()
-        value = re.sub(r"\\(.)", r"\1", value)
-        fields = [f.partition("=") for f in value.split(",")]
-        name = next((v for k, _, v in fields if k.strip() == "name" and v), None)
-        if name is not None:
-            names.add(name)
-        elif not any(k.strip() == "id" and _UUID.fullmatch(v.strip()) for k, _, v in fields):
+        value = re.sub(r"\\(.)", r"\1", next(g for g in m.groups() if g is not None).strip())
+        named = re.search(r"(?:^|,)\s*name=(.+)", value)
+        if named:
+            tails.append(named.group(1).strip())
+        elif not any(_UUID.fullmatch(f.partition("=")[2].strip()) for f in value.split(",")):
             return None
-    return names if found else None
+    return tails if found else None
+
+
+def _names_simulator(tail: str, sim_name: str) -> bool:
+    """True when a destination's ``name=`` text starts with the simulator's name, or the name it was cloned from."""
+    for name in (sim_name, (_CLONE.fullmatch(sim_name) or [None, sim_name])[1]):
+        if name and tail.startswith(name) and (len(tail) == len(name) or tail[len(name)] in " ,"):
+            return True
+    return False
 
 
 def plan_lowdisk(free_bytes: int, threshold_bytes: int, booted: list[Sim],
@@ -481,20 +489,22 @@ def plan_lowdisk(free_bytes: int, threshold_bytes: int, booted: list[Sim],
         return plan
     lines = _foreign_lines(command_lines)
     ambiguous = False
-    names: set[str] = set()
+    tails: list[str] = []
     for line in lines:
         if "xcodebuild" in line and "Simulator" in line and not _UUID.search(line):
             found = _destination_names(line)
             if found is None:
                 ambiguous = True
             else:
-                names |= found
+                tails += found
+    # a name that matches no booted simulator cannot be told apart from a misparse: keep everything
+    ambiguous = ambiguous or any(not any(_names_simulator(t, s.name) for s in booted) for t in tails)
     haystack = "\n".join(lines).lower()
     for sim in booted:
         if ambiguous:
             reason = "ambiguous_xcodebuild_destination"
-        elif sim.udid.lower() in haystack or sim.name in names or (
-                (clone := _CLONE.fullmatch(sim.name)) is not None and clone.group(1) in names):
+        elif sim.udid.lower() in haystack or any(
+                _names_simulator(t, sim.name) for t in tails):
             reason = "referenced_by_process"
         else:
             plan["shutdown"].append(sim)
