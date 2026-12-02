@@ -83,7 +83,7 @@ def _list(handler, server) -> None:
     rows = _rows(server, overview)
     handler._json({"waiting": [r for r in rows if r["status"] == "pending"],
                    "everyone": [r for r in rows if r["status"] != "pending"],
-                   "counts": overview["counts"], "plan2": PLAN2})
+                   "counts": overview["counts"], "roster": overview["roster"], "plan2": PLAN2})
 
 
 def _show(handler, server, uid: str) -> None:
@@ -97,7 +97,7 @@ def _decide(handler, server, uid: str, action: str) -> None:
     _collab(server, "POST", f"/users/{quote(uid, safe='')}/{action}", body)
     revoked = 0
     if action == "revoke":
-        revoked = _revoke_links(server, [f"member:{uid}", f"collab:{uid}"])
+        revoked = _revoke_links(server, [f"member:{uid}"])
     handler._json({"row": _one(server, uid), "links_revoked": revoked})
 
 

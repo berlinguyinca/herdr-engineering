@@ -1,6 +1,7 @@
 # ruff: noqa: F811  (pytest fixtures are imported by name from registry_pg)
 """The operator Access API over real HTTP: a real collab service on its operator listener, the real cp-web handler that
 reaches it through ``collab_operator_url``, and a real PostgreSQL (all migrations). No mocks."""
+import json
 import threading
 from contextlib import contextmanager
 
@@ -19,6 +20,7 @@ from herdr_engineering.control_plane.artifact_share_api import (
 from herdr_engineering.control_plane.artifact_shares import ShareStore
 from herdr_engineering.control_plane.artifacts import ArtifactStore
 from herdr_engineering.control_plane.collab import ApprovalPolicy, CollabService, FileEventLog
+from herdr_engineering.control_plane.collab_cognito import MEMBERS_MAX_AGE
 from herdr_engineering.control_plane.publication import (
     PrivateOnlyExposureProvider,
     PublicationController,
@@ -32,6 +34,10 @@ from tests.control_plane.test_collab_approval import OpenAuth, who
 OPERATOR = "op"
 GROUP = "local.dev"            # the configured member group of this test service
 HOST = "100.64.0.9:8082"
+
+
+def write_roster(path, updated):
+    path.write_text(json.dumps({"updated": updated, "groups": {GROUP: ["lab", OPERATOR], "Administrators": ["adm"]}}))
 
 
 def free_port():
@@ -74,8 +80,10 @@ class Stack:
 @contextmanager
 def stack(pg, root, tmp_path):
     clock = Clock()
+    roster = tmp_path / "members.json"
+    write_roster(roster, clock.t)
     svc = CollabService(OpenAuth(), sink=FileEventLog(str(tmp_path / "log")), now=clock, member_group=GROUP,
-                        approval=ApprovalPolicy(auto_groups=[GROUP, "Administrators"]))
+                        roster_path=roster, roster_group=GROUP, approval=ApprovalPolicy(auto_groups=[GROUP, "Administrators"]))
     port = free_port()
     only = ControlPlaneServer(ControlPlaneRepo(), host="127.0.0.1", port=0, collab=svc, allow_open=True,
                               public_port=0, public_host="127.0.0.1", collab_only=True, collab_require_https=True,
@@ -163,10 +171,25 @@ def test_access_row_why_trusted_and_approved_by(s):
     assert rows["carol"]["doors"]["member_web"] == "no"        # approved, but not in the member group
 
 
-def test_a_stale_group_claim_is_unknown_not_trusted(s):
-    s.clock.t += s.svc.member_groups_ttl + 10
-    lab = people(s.get("/api/v1/access")[1])["lab"]
+def test_fresh_roster_gives_groups_and_says_ok(s):
+    status, body = s.get("/api/v1/access")
+    assert status == 200 and body["roster"] == "ok"
+    assert people(body)["lab"]["why"] == f"trusted:{GROUP}"
+
+
+def test_a_stale_roster_trusts_no_group_and_says_so(s):
+    s.clock.t += MEMBERS_MAX_AGE + 10
+    status, body = s.get("/api/v1/access")
+    lab = people(body)["lab"]
+    assert body["roster"] == "stale"
     assert lab["doors"]["collab"] == "approved" and lab["doors"]["member_web"] == "no"
+    assert not lab["why"].startswith("trusted")
+
+
+def test_a_missing_roster_is_unavailable(s, tmp_path):
+    (tmp_path / "members.json").unlink()
+    body = s.get("/api/v1/access")[1]
+    assert body["roster"] == "unavailable" and people(body)["lab"]["doors"]["member_web"] == "no"
 
 
 def test_person_detail_has_history_for_that_person_only(s):

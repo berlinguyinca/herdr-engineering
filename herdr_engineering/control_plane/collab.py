@@ -2080,19 +2080,39 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
         rows.sort(key=lambda r: (order.get(r["status"], len(order)), r["since"] or "", r["user_id"]))
         return {"users": rows[:500], "counts": dict(counts), "can_manage": pr.admin}
 
+    def _roster_view(self) -> tuple[str, dict[str, set[str]]]:
+        """``("ok"|"stale"|"unavailable", {group: members})`` from the sync job's members.json (the file go-live reads).
+        Only a fresh, well-formed roster yields groups; anything else yields none, so it is never trusted."""
+        if self._roster_path is None:
+            return "unavailable", {}
+        try:
+            with open(self._roster_path, "rb") as fh:
+                doc = json.loads(fh.read(8 * 1024 * 1024))
+            groups, updated = doc["groups"], doc["updated"]
+            if not isinstance(groups, dict) or not all(
+                    isinstance(v, list) and all(isinstance(u, str) for u in v) for v in groups.values()):
+                return "unavailable", {}
+            stale = members_stale(updated, self._now())
+        except (OSError, ValueError, KeyError, TypeError, RecursionError):
+            return "unavailable", {}
+        return ("stale", {}) if stale else ("ok", {g: set(v) for g, v in groups.items()})
+
     def access_overview(self, pr: Principal) -> dict:
-        """Operator only: every person with the doors' inputs. ``groups`` are the trusted or member groups of their last
-        FRESH sign-in claim (a claim older than the TTL is unknown, so it yields none: stale is never trusted), and
-        ``why`` says in one phrase why they are in or out."""
+        """Operator only: every person with the doors' inputs. ``groups`` are the trusted or member groups the synced
+        roster lists them in (a stale or missing roster yields none, and ``roster`` says so); for a group the fresh
+        roster does not cover, the last FRESH sign-in claim is used instead. ``why`` says in one phrase why they are in
+        or out."""
         out = self.list_users(pr)
         trusted = self.approval.auto_groups
         keep = trusted | ({self.member_group} if self.member_group else set())
+        roster, listed = self._roster_view()
         with self._lock:
             for row in out["users"]:
                 uid = row["user_id"]
-                row["groups"] = sorted(keep.intersection(self._groups_of(uid)))
+                claims = set(self._groups_of(uid)) if roster == "ok" else set()
+                row["groups"] = sorted(g for g in keep if (uid in listed[g] if g in listed else g in claims))
                 row["why"] = self._access_why(uid, row, pr.id, trusted)
-        return {"users": out["users"], "counts": out["counts"], "operator": pr.id,
+        return {"users": out["users"], "counts": out["counts"], "operator": pr.id, "roster": roster,
                 "trusted_groups": sorted(trusted), "member_group": self.member_group}
 
     @staticmethod
@@ -2102,9 +2122,9 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
         if row["status"] == "pending":
             return "waiting"
         decided_by = row.get("decided_by") or ""
-        if row["status"] == "approved" and decided_by == "auto:group":
-            group = sorted(trusted.intersection(row["groups"]) or trusted)
-            return f"trusted:{group[0]}" if group else "trusted"
+        group = sorted(trusted.intersection(row["groups"]))
+        if row["status"] == "approved" and decided_by == "auto:group" and group:
+            return f"trusted:{group[0]}"
         return f"{row['status']} by {decided_by or 'unknown'} at {row.get('decided_at') or 'unknown'}"
 
     def user_log(self, pr: Principal) -> dict:
