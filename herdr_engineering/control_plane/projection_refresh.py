@@ -27,13 +27,12 @@ class CheckpointNotPublished(RuntimeError):
 
 
 def refresh_checkpoint(dsn, *, host_aliases=None, inspector_limits=None, lock_wait=0.0,
-                       checkpoint_budgets=None, inspector_snapshots=True):
+                       checkpoint_budgets=None, inspector_snapshots=False):
     """Build the same projection policy as the web host; always release the source.
 
-    A complete replay may stand the stored inspector snapshot in for the rows below its watermark (the deploy prewarm
-    spent ~80% of 3 h hydrating 23M inspector rows without it). The snapshot is only used when it is verified against
-    the log and the inspector's fold code (``fold_code_fingerprint``); otherwise every row is hydrated. It is
-    independent of ``control_plane.inspector_snapshots.enabled``, which only governs whether the worker writes one."""
+    ``inspector_snapshots`` (``control_plane.inspector_snapshots.enabled``, the same switch the web host honours) lets a complete
+    replay stand a stored inspector snapshot in for the rows below its watermark. The snapshot is used only when it is verified
+    against the log, the store's policy and ``FOLD_VERSION`` and cannot depend on the clock; otherwise every row is hydrated."""
     repo = ControlPlaneRepo(host_aliases=host_aliases, inspector_limits=inspector_limits)
     options = {'checkpoint_lock_wait': lock_wait} if lock_wait else {}
     if checkpoint_budgets is not None:
@@ -103,12 +102,12 @@ class ProjectionRefresh:
     """
 
     def __init__(self, dsn, *, host_aliases=None, inspector_limits=None,
-                 interval=REFRESH_INTERVAL, checkpoint_budgets=None, heap_release=True):
+                 interval=REFRESH_INTERVAL, checkpoint_budgets=None, heap_release=True, inspector_snapshots=False):
         if not math.isfinite(interval) or interval <= 0:
             raise ValueError('checkpoint interval must be positive and finite')
         self._dsn = dsn
         self._policy = dict(host_aliases=host_aliases, inspector_limits=inspector_limits,
-                            checkpoint_budgets=checkpoint_budgets)
+                            checkpoint_budgets=checkpoint_budgets, inspector_snapshots=inspector_snapshots)
         self._interval = interval
         self._heap_release = heap_release
         self._stop = threading.Event()
@@ -125,7 +124,7 @@ class ProjectionRefresh:
         started = time.monotonic()
         outcome = 'failed'
         try:
-            if checkpoint_is_current(self._dsn, **self._policy):
+            if checkpoint_is_current(self._dsn, **{k: v for k, v in self._policy.items() if k != 'inspector_snapshots'}):
                 outcome = 'skipped'
             else:
                 refresh_checkpoint(self._dsn, **self._policy)

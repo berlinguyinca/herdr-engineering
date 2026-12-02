@@ -406,8 +406,7 @@ def _recover_repository(repo, source):
     from .bridge import _load_full_into
     start = time.monotonic()
     source._checkpoint_inspector_clock = repo.inspector._clock
-    source._checkpoint_inspector_factory = lambda: InspectorStore(
-        limits=repo.inspector.limits, clock=repo.inspector._clock, store_reasoning=repo.inspector.store_reasoning)
+    source._checkpoint_inspector_factory = repo.inspector.empty_like
     source._checkpoint_ledger_factory = lambda: SourceLedger(now=repo._now)
     code,policy = code_fingerprint(),policy_fingerprint(repo)
     prepared = source._run(_read_prepared(source,code,policy))
