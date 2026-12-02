@@ -970,7 +970,7 @@ def line_shown(f: dict, fd: FileDiff) -> bool:
     return f["line"] >= 1 and f["line"] in (fd.old_lines if fd.deleted else fd.new_lines)
 
 
-CTRL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f​-‏  ‪-‮⁦-⁩]")
+CTRL = load_ship_module("reviewer").CTRL
 
 
 def safe(text: str, limit: int = 500) -> str:

@@ -12,10 +12,13 @@ subprocess boundary.
 from __future__ import annotations
 
 import json
+import os
 import re
 import secrets
+import shutil
 import subprocess
 import tempfile
+import time
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -27,6 +30,7 @@ from herdr_engineering.ship import approval, reviewer
 MAX_TURNS = 30
 DIFF_BYTES = 400_000
 GIT_TIMEOUT = 120
+MIN_FALLBACK_S = 5  # less than this left of the budget is not a review
 SYSTEM = (
     "You are an independent code reviewer for a commit that is about to be pushed. Your tools are read-only: Read, "
     "Grep and Glob, on a clean checkout of that commit in the current directory. You have no shell, no network and no "
@@ -81,18 +85,12 @@ def _git(cwd: Path, *args: str) -> str:
 
 @contextmanager
 def clean_copy(repo: Path, sha: str) -> Iterator[Path]:
-    """A detached worktree of `sha`, removed on exit even after an error."""
-    path = approval.store_dir(repo) / "work" / sha
+    """A detached worktree of `sha` in its own per-run directory, removed on exit even after an error, and also
+    when `git worktree add` itself fails partway."""
+    path = approval.store_dir(repo) / "work" / f"{sha}-{os.getpid()}-{secrets.token_hex(4)}"
     path.parent.mkdir(parents=True, exist_ok=True)
-    if path.exists():  # left behind by a crashed run
-        subprocess.run(
-            ["git", "-C", str(repo), "worktree", "remove", "--force", str(path)],
-            capture_output=True,
-            check=False,
-            timeout=GIT_TIMEOUT,
-        )
-    _git(repo, "worktree", "add", "--detach", "--force", str(path), sha)
     try:
+        _git(repo, "worktree", "add", "--detach", "--force", str(path), sha)
         yield path
     finally:
         subprocess.run(
@@ -101,6 +99,7 @@ def clean_copy(repo: Path, sha: str) -> Iterator[Path]:
             check=False,
             timeout=GIT_TIMEOUT,
         )
+        shutil.rmtree(path, ignore_errors=True)
         subprocess.run(
             ["git", "-C", str(repo), "worktree", "prune"],
             capture_output=True,
@@ -178,12 +177,16 @@ def parse_verdict(raw: Any, sha: str, who: Literal["opus", "codex-fallback"]) ->
 
 
 def _run_claude(
-    claude: Sequence[str], req: reviewer.ReviewRequest, copy: Path, time_cap_s: float
+    claude: Sequence[str],
+    req: reviewer.ReviewRequest,
+    copy: Path,
+    local: reviewer.LocalReview,
+    time_cap_s: float,
 ) -> Any:
     fence = "=====UNTRUSTED-" + secrets.token_hex(8) + "====="
     message = (
-        f"COMMIT UNDER REVIEW (trusted): {req.sha}. Use exactly this value as head_sha.\n"
-        + reviewer.untrusted(req, fence, DIFF_BYTES)
+        f"COMMIT UNDER REVIEW (trusted): {req.sha} on branch {local.branch} against {local.base}. "
+        "Use exactly the commit as head_sha.\n" + reviewer.untrusted(req, fence, DIFF_BYTES)
     )
     argv = reviewer.claude_argv(
         command=claude[-1],
@@ -210,11 +213,15 @@ def _run_claude(
 
 
 def _run_codex(
-    codex: Sequence[str], req: reviewer.ReviewRequest, copy: Path, time_cap_s: float
+    codex: Sequence[str],
+    req: reviewer.ReviewRequest,
+    copy: Path,
+    local: reviewer.LocalReview,
+    time_cap_s: float,
 ) -> Any:
     fence = "=====UNTRUSTED-" + secrets.token_hex(8) + "====="
     prompt = (
-        reviewer.instructions(req, fence, CODEX_TOOLS)
+        reviewer.instructions(req, fence, CODEX_TOOLS, local)
         + "\n"
         + reviewer.untrusted(req, fence, DIFF_BYTES)
     )
@@ -243,19 +250,30 @@ def review_commit(
     codex: Sequence[str] | None = ("codex",),
     time_cap_s: float = 1800,
 ) -> ReviewOutcome:
-    """Opus reviews `base...sha` in a clean copy. Only a usage limit moves on to Codex (if given); anything else
+    """Opus reviews `base...sha` in a clean copy. `time_cap_s` is the total budget for Opus and any Codex fallback. Only a usage limit moves on to Codex (if given); anything else
     raises ReviewerFailed. The verdict is for `sha` or the review failed."""
+    start = time.monotonic()
+    local = reviewer.LocalReview(
+        branch=_git(repo, "rev-parse", "--abbrev-ref", "HEAD").strip(), base=base
+    )
     with clean_copy(repo, sha) as copy:
         req = _request(repo, copy, sha, base)
         try:
-            return parse_verdict(_run_claude(claude, req, copy, time_cap_s), sha, "opus")
+            answer = _run_claude(claude, req, copy, local, time_cap_s)
+            return parse_verdict(answer, sha, "opus")
         except reviewer.UsageLimit as limit:
             if codex is None:
                 raise ReviewerFailed(
                     f"Opus hit a usage limit: {limit}", usage_limit=True
                 ) from limit
+            remaining = time_cap_s - (time.monotonic() - start)
+            if remaining < MIN_FALLBACK_S:
+                raise ReviewerFailed(
+                    f"Opus hit a usage limit and the {time_cap_s:.0f}s time budget is spent",
+                    usage_limit=True,
+                ) from limit
             try:
-                answer = _run_codex(codex, req, copy, time_cap_s)
+                answer = _run_codex(codex, req, copy, local, remaining)
                 return parse_verdict(answer, sha, "codex-fallback")
             except reviewer.UsageLimit as both:
                 raise ReviewerFailed(

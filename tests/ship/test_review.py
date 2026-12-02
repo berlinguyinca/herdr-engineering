@@ -128,7 +128,7 @@ def test_clean_copy_is_removed_after_an_error(repo: Path) -> None:
         assert (copy / "b.txt").exists()
         raise RuntimeError("boom")
     assert not seen[0].exists()
-    assert seen[0].parent.name == "work" and seen[0].name == sha
+    assert seen[0].parent.name == "work" and seen[0].name.startswith(sha)
     assert "herdr-review" in str(seen[0])
     assert git(repo, "worktree", "list").count("\n") == 0
 
@@ -255,4 +255,80 @@ def test_review_of_a_linked_worktree_uses_the_shared_common_dir(tmp_path: Path, 
     script, log = make_stand_in(tmp_path, "opus", {"answer": verdict()})
     review_commit(linked, sha, "main", claude=[str(script)], codex=None)
     (seen,) = log_of(log)
-    assert Path(seen["cwd"]).resolve() == (repo / ".git/herdr-review/work" / sha).resolve()
+    assert Path(seen["cwd"]).resolve().parent == (repo / ".git/herdr-review/work").resolve()
+
+
+def test_clean_copy_dirs_are_unique_per_run(repo: Path) -> None:
+    sha = commit(repo, "b.txt")
+    with clean_copy(repo, sha) as one, clean_copy(repo, sha) as two:
+        assert one != two and one.exists() and two.exists()
+    assert not one.exists() and not two.exists()
+
+
+def test_failed_worktree_add_leaves_nothing_behind(repo: Path) -> None:
+    commit(repo, "b.txt")
+    with pytest.raises(ReviewerFailed), clean_copy(repo, "0" * 40):
+        pass
+    work = repo / ".git/herdr-review/work"
+    assert not any(work.iterdir())
+    assert git(repo, "worktree", "list").count("\n") == 0
+
+
+def test_local_prompt_describes_the_commit_and_says_any_finding_blocks(
+    tmp_path: Path, repo: Path
+) -> None:
+    sha = commit(repo, "b.txt")
+    script, log = make_stand_in(tmp_path, "opus", {"answer": verdict()})
+    review_commit(repo, sha, "main", claude=[str(script)], codex=None)
+    (seen,) = log_of(log)
+    assert "on branch feat/x against main" in seen["stdin"]
+    codex, codex_log = make_stand_in(tmp_path, "codex", {"answer": verdict()})
+    opus, _ = make_stand_in(tmp_path, "opus2", {"exit": 1, "stdout": "usage limit reached"})
+    review_commit(repo, sha, "main", claude=[str(opus)], codex=[str(codex)])
+    (cseen,) = log_of(codex_log)
+    prompt = cseen["stdin"]
+    assert "repo#0" not in prompt and "pull request" not in prompt.split("UNTRUSTED")[0].replace(
+        "not a pull request yet", ""
+    )
+    assert f"commit {sha} on branch feat/x against main" in prompt
+    assert "ANY finding, blocking or note, blocks the push" in prompt
+    assert "the PR's author" not in prompt
+
+
+def test_the_server_prompt_is_unchanged_byte_for_byte() -> None:
+    import hashlib
+
+    req = reviewer.ReviewRequest(
+        "acme/w", 7, "a" * 40, "t", "b", "c" * 40, "d", ["x.py"], rules=("r1",)
+    )
+    text = reviewer.instructions(req, "FENCE", "TOOLS\n")
+    assert (
+        hashlib.sha256(text.encode()).hexdigest()
+        == "71141af0e6ec53ab939c2949491c4d14683eb4fef613ed9fbdb1b1bf3634264b"
+    )
+
+
+def test_time_cap_is_a_total_budget_across_the_fallback(tmp_path: Path, repo: Path) -> None:
+    sha = commit(repo, "b.txt")
+    opus, _ = make_stand_in(
+        tmp_path, "opus", {"sleep": 1, "exit": 1, "stdout": "usage limit reached"}
+    )
+    codex, codex_log = make_stand_in(tmp_path, "codex", {"answer": verdict()})
+    with pytest.raises(ReviewerFailed, match="time budget") as e:
+        review_commit(repo, sha, "main", claude=[str(opus)], codex=[str(codex)], time_cap_s=3)
+    assert e.value.usage_limit is True
+    assert not codex_log.exists()
+
+
+def test_codex_gets_only_the_remaining_budget(tmp_path: Path, repo: Path) -> None:
+    sha = commit(repo, "b.txt")
+    opus, _ = make_stand_in(
+        tmp_path, "opus", {"sleep": 1, "exit": 1, "stdout": "usage limit reached"}
+    )
+    codex, _ = make_stand_in(tmp_path, "codex", {"sleep": 30, "answer": verdict()})
+    import time
+
+    t = time.monotonic()
+    with pytest.raises(ReviewerFailed, match="time cap"):
+        review_commit(repo, sha, "main", claude=[str(opus)], codex=[str(codex)], time_cap_s=8)
+    assert time.monotonic() - t < 15
