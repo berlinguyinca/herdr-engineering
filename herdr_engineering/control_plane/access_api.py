@@ -58,13 +58,14 @@ def _rows(server, overview: dict) -> list[dict]:
                               {u["user_id"]: u["status"] for u in users})
     door = _Fixed(snapshot)
     invited = _call(server.member_admin, "invited_counts")
+    created = _call(server.member_admin, "live_created_counts")
     rows = []
     for u in users:
         email = u.get("email")
         verdict = door.verdict(u["user_id"], u["groups"])
         rows.append({
             "user_id": u["user_id"], "email": email, "status": u["status"], "why": u["why"],
-            "requested_via": u.get("requested_via"),
+            "requested_via": u.get("requested_via"), "groups": u["groups"], "links_created": created.get(f"member:{u['user_id']}", 0),
             "doors": {"collab": u["status"], "member_web": _member_web(verdict, u["groups"], overview["member_group"]),
                       "lab_links": {"invited_to": invited.get(email.lower(), 0) if email else 0}}})
     return rows

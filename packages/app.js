@@ -43,6 +43,7 @@ import { noteStreamContact, freshnessSources } from './freshness.js';
 import { mountServices, mountServiceDetails } from './services-view.js';
 import { mountFabricServices } from './fabric-services-view.js';
 import { mountAiSync } from './ai-sync-view.js';
+import { mountAccessView } from './access-view.js';
 import { mountPrTrail } from './pr-trail-view.js';
 import { mountTeamMap } from './team-map-view.js';
 import { mountAgentOps } from './agent-ops-view.js';
@@ -95,6 +96,7 @@ const NAV = [
   { group: 'Fabric', path: '/hosts', label: 'Hosts', match: ['/scheduling', '/ai-sync', '/build-cache', '/diagnostics'] },
   { group: 'Fabric', path: '/services', label: 'Services', match: ['/fabric-services', '/local-services', '/system-services'] },
   { group: 'Fabric', path: '/settings', label: 'Settings' },
+  { group: 'Fabric', path: '/access', label: 'Access', capability: 'access' },
   { group: 'Fabric', path: '/llm', label: 'Usage', match: ['/analytics'] },
   { group: 'Delivery', path: '/ci', label: 'CI', match: ['/deployments'] },
   { group: 'Delivery', path: '/reviews', label: 'Reviews', match: ['/review-gate'] },
@@ -245,6 +247,7 @@ const ROUTES = {
   '/local-services': viewServices,
   '/fabric-services': viewFabricServices,
   '/ai-sync': viewAiSync,
+  '/access': viewAccess,
   '/pr/:owner/:repo/:number': viewPrTrail,
   '/teams': viewTeams,
   '/team-map': viewTeamMap,
@@ -1124,6 +1127,12 @@ async function viewAiSync(_parts, revision) {
   const stop = mountAiSync(root, client, data, { freshness: (ok, message) => root.querySelector('herdr-freshness')?.touch?.(ok, message) });
   root.querySelector('herdr-freshness')?.touch?.(true);
   return { refresh() {}, dispose: stop };
+}
+
+async function viewAccess() {
+  root.innerHTML = `${liveHead('<h1>Access</h1>')}<div id="access-view"></div>`;
+  const view = mountAccessView(root.querySelector('#access-view'), client, {});
+  return { refresh() {}, dispose: view.dispose };
 }
 
 async function viewService(parts, revision) {

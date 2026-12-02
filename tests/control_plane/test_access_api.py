@@ -158,7 +158,7 @@ def test_access_lists_waiting_and_everyone(s):
     assert body["plan2"] == {"assistant": "not available yet"}
     assert body["counts"]["pending"] == 1 and body["counts"]["approved"] == 3
     bob = people(body)["bob"]
-    assert set(bob) == {"user_id", "email", "status", "why", "requested_via", "doors"}
+    assert set(bob) == {"user_id", "email", "status", "why", "requested_via", "doors", "groups", "links_created"}
     assert bob["email"] == "bob@example.org" and bob["status"] == "pending"
     assert bob["doors"] == {"collab": "pending", "member_web": "no", "lab_links": {"invited_to": 0}}
 
@@ -279,3 +279,15 @@ def test_access_capability_advertised(s):
     status, health = s.get("/api/v1/health")
     assert status == 200 and "access" in health["capabilities"]
     assert "access" not in ControlPlaneServer(ControlPlaneRepo(), allow_open=True)._capabilities()
+
+
+def test_row_counts_the_live_links_the_person_created(s):
+    carol = s.env.artifact(owner="member:carol")
+    lab = s.env.artifact(owner="member:lab")
+    s.share("member:carol", ["x@example.org"], carol)
+    s.share("member:carol", ["y@example.org"], carol)
+    s.share("member:carol", ["z@example.org"], carol, approve=False)        # pending, not live
+    s.share("member:lab", ["x@example.org"], lab)
+    rows = people(s.get("/api/v1/access")[1])
+    assert (rows["carol"]["links_created"], rows["lab"]["links_created"], rows["bob"]["links_created"]) == (2, 1, 0)
+    assert s.get("/api/v1/access/people/carol")[1]["row"]["links_created"] == 2
