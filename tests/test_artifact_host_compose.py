@@ -257,7 +257,10 @@ def test_only_the_public_role_mounts_the_access_registry_read_only(host: dict) -
     for name, service in host["services"].items():
         mounts = [v for v in service.get("volumes", []) if "/access" in str(v)]
         if name == "artifact-host-public":
-            assert mounts == ["${HERDR_ACCESS_DIR:?run deploy.sh}:/access:ro"]
+            assert mounts == [
+                "${HERDR_ACCESS_DIR:?run deploy.sh}:/access:ro",
+                "${HERDR_ACCESS_DIR:?run deploy.sh}/requests/lab-host:/access-requests",
+            ]
         else:
             assert mounts == [], name
 

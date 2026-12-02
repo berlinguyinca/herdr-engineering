@@ -396,7 +396,8 @@ SHARE_KEYS = frozenset({"enabled", "max_share_bytes", "max_total_bytes", "max_fi
 SHARE_SLICE_KEYS = ("enabled", "max_share_bytes", "max_total_bytes", "max_files", "default_public_days",
                     "session_seconds", "signing_secret", "annotations", "public_url", "public_host", "member_host")
 # Cognito identifiers share-public needs for lab sign-in (public values; no group, no operator).
-SHARE_COLLAB_KEYS = ("cognito_pool", "cognito_clients", "cognito_web_client", "cognito_domain", "public_url")
+SHARE_COLLAB_KEYS = ("cognito_pool", "cognito_clients", "cognito_web_client", "cognito_domain", "public_url",
+                     "access_enforce")      # access_enforce: lab recipients must be approved by the operator (default false)
 SHARE_FIXED_DIRS = {"shares_dir": "/shares", "events_dir": "/share-events",
                     "marker_dir": "/var/lib/herdr/share-markers"}
 SHARE_CAP_DEFAULTS = {"max_share_bytes": 512 * 1024 * 1024, "max_files": 20000,
@@ -500,6 +501,8 @@ def share_values(cfg: FleetConfig) -> dict:
     seconds = share.get("session_seconds", 14400)
     if isinstance(seconds, bool) or not isinstance(seconds, int) or seconds < 60:
         raise FleetConfigError("control_plane.share.session_seconds must be an integer >= 60")
+    if collab.get("access_enforce") is not None and not isinstance(collab["access_enforce"], bool):
+        raise FleetConfigError("control_plane.collab.access_enforce must be true or false")
     return {"collab": {k: collab[k] for k in SHARE_COLLAB_KEYS if k in collab},
             "share": {k: share[k] for k in SHARE_SLICE_KEYS if k in share}}
 

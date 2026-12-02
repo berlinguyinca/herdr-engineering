@@ -5169,6 +5169,11 @@ def _share_lab_problems(collab: dict, share: dict) -> list[str]:
     return problems
 
 
+# Container paths fixed by deploy/control-plane/compose.collab.yaml: the registry (read-only) and this door's own request dir.
+SHARE_ACCESS_DIR = Path("/access")
+SHARE_ACCESS_REQUESTS_DIR = Path("/access-requests")
+
+
 def _share_public_server(fleet_config, *, shares_dir, events_dir, sync_dir, host, port):
     """Build (not start) the share server from the render-share slice; logs once when lab links are off."""
     from .control_plane.annotation_anchor import annotation_settings
@@ -5195,7 +5200,9 @@ def _share_public_server(fleet_config, *, shares_dir, events_dir, sync_dir, host
         public_url=share.get("public_url"), public_host=share.get("public_host"),
         signing_secret=secret.encode("utf-8") if isinstance(secret, str) else b"",
         session_seconds=share.get("session_seconds", 14400), annotations=annotation_settings(share.get("annotations")),
-        annotations_path=Path(events_dir) / "annotations.jsonl")
+        annotations_path=Path(events_dir) / "annotations.jsonl",
+        access_enforce=collab.get("access_enforce") is True,
+        access_dir=SHARE_ACCESS_DIR, access_spool_dir=SHARE_ACCESS_REQUESTS_DIR)
     server = make_share_server(config, host=host, port=port)
     if server.lab is None:
         problems = _share_lab_problems(collab, share)

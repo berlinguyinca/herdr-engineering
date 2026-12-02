@@ -27,6 +27,7 @@ INTERNAL_PORT: Final = 8091  # the relay's upstream (deploy/artifact-host/relay/
 DEFAULT_HEALTH_PORT: Final = 8092
 MIN_SECRET_BYTES: Final = 32
 SYNC_DIR: Final = "/sync"
+ACCESS_REQUESTS_DIR: Final = "/access-requests"  # this door's own spool directory (rw); /access itself stays read-only
 BLOB_DIR: Final = "/var/lib/artifact-host/blobs"
 DB_HOST: Final = "artifact-host-db"
 DB_NAME: Final = "artifact_host"

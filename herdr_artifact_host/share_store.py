@@ -121,6 +121,7 @@ def _prepare(row: asyncpg.Record, now: float) -> tuple[ShareState | None, str]:
         title=row["title"],
         expires=expires.timestamp() if expires is not None else None,
         shared_by=_shared_by(row),
+        created_by=row["created_by"],
     )
     state.index = index
     state.artifact_id = row["artifact_id"]
