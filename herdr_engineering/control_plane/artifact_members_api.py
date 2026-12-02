@@ -85,9 +85,9 @@ class MemberAdmin:
             "WHERE s.state='live' GROUP BY 1")
         return {r["email"]: r["n"] for r in rows}
 
-    async def live_created_counts(self) -> dict[str, int]:
-        """``{created_by: live shares}`` (the Access page's "links they created" count)."""
-        rows = await self.conn.fetch("SELECT created_by, count(*) AS n FROM artifact_shares WHERE state='live' GROUP BY 1")
+    async def open_created_counts(self) -> dict[str, int]:
+        """``{created_by: shares revoke would close}`` (not yet revoked; the Access page's "links they created" count)."""
+        rows = await self.conn.fetch("SELECT created_by, count(*) AS n FROM artifact_shares WHERE state <> 'revoked' GROUP BY 1")
         return {r["created_by"]: r["n"] for r in rows}
 
     async def revoke_created_by(self, principals: list[str], actor: str, reason: str) -> int:

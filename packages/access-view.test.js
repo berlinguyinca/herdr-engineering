@@ -18,12 +18,13 @@ function fixture() {
     ['carol', row('carol', 'approved', { groups: ['bio'], links_created: 3 })],
     ['dave', row('dave', 'approved', { links_created: 0 })],
   ]);
-  const state = { people, posts: [], key: 'op', failRevoke: false };
+  const state = { people, posts: [], key: 'op', failRevoke: false, delay: 0, gets: [] };
   const next = { approve: 'approved', deny: 'denied', disable: 'disabled', enable: 'approved', revoke: 'revoked' };
   const server = http.createServer((req, res) => {
     const send = (status, body) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(body)); };
     if (req.headers['x-api-key'] !== state.key && !(req.headers['x-api-key'] === undefined && state.key === 'op')) return send(403, { error: 'operator only' });
     const url = new URL(req.url, 'http://x');
+    if (req.method === 'GET') state.gets.push(url.pathname);
     const post = url.pathname.match(/^\/api\/v1\/access\/people\/([^/]+)\/(\w+)$/);
     if (req.method === 'GET' && url.pathname === '/api/v1/access') {
       const all = [...people.values()];
@@ -40,8 +41,10 @@ function fixture() {
         const person = people.get(post[1]);
         person.status = next[post[2]];
         person.doors.collab = person.status;
-        if (post[2] === 'revoke' && state.failRevoke) return send(502, { error: 'access revoked in collab; revoking links failed — run revoke again' });
-        send(200, { row: person, links_revoked: post[2] === 'revoke' ? person.links_created : 0 });
+        setTimeout(() => {
+          if (post[2] === 'revoke' && state.failRevoke) return send(502, { error: 'access revoked in collab; revoking links failed \u2014 run revoke again' });
+          return send(200, { row: person, links_revoked: post[2] === 'revoke' ? person.links_created : 0 });
+        }, state.delay);
       });
       return undefined;
     }
@@ -53,7 +56,7 @@ function fixture() {
 async function withAccess(run, key = 'op') {
   const f = await fixture();
   const client = new HerdrClient(f.base, { headers: { 'X-API-Key': key } });
-  try { await run({ ...f, client, controller: createAccessController(client) }); } finally { f.server.close(); }
+  try { await run({ ...f, client, controller: createAccessController(client, { writeMs: 200 }) }); } finally { f.server.close(); }
 }
 
 test('renders waiting before everyone', async () => {
@@ -216,4 +219,69 @@ test('the person is a quiet link-style button and the first load reports freshne
     await createAccessController(client, { onFreshness: (ok) => seen.push(ok) }).load();
     assert.deepEqual(seen, [false]);
   }, 'viewer');
+});
+
+test('every action button is disabled while a write is in flight', async () => {
+  await withAccess(async ({ controller, state }) => {
+    await controller.load();
+    state.delay = 80;
+    const pending = controller.decide('bob', 'approve');
+    assert.equal(controller.state.busy, true);
+    const html = renderAccess(controller.state);
+    const buttons = html.match(/<button[^>]*data-access-action[^>]*>/g);
+    assert.ok(buttons.length > 3);
+    assert.ok(buttons.every(b => /\sdisabled[\s>]/.test(b)), buttons.join('\n'));
+    await pending;
+    assert.doesNotMatch(renderAccess(controller.state), /<button[^>]*disabled[^>]*data-access-action/);
+  });
+});
+
+test('the confirm row buttons are disabled while the revoke is in flight', async () => {
+  await withAccess(async ({ controller, state }) => {
+    await controller.load();
+    controller.askRevoke('carol');
+    state.delay = 80;
+    const pending = controller.confirmRevoke();
+    assert.match(renderAccess(controller.state), /<button[^>]*disabled[^>]*data-access-action="confirm-revoke"|<button[^>]*data-access-action="confirm-revoke"[^>]*disabled/);
+    await pending;
+  });
+});
+
+test('a write that gets no answer says so and reloads', async () => {
+  await withAccess(async ({ controller, state }) => {
+    await controller.load();
+    state.delay = 600;
+    await controller.decide('bob', 'approve');
+    assert.equal(controller.state.message, 'No answer yet \u2014 the action may have gone through; reloading');
+    assert.equal(controller.state.busy, false);
+    assert.ok(state.gets.filter(g => g === '/api/v1/access').length >= 2);
+  });
+});
+
+test('select fetches only the person and keeps an earlier message', async () => {
+  await withAccess(async ({ controller, state }) => {
+    await controller.load();
+    controller.state.message = 'Approved bob';
+    state.gets.length = 0;
+    await controller.select('carol');
+    assert.deepEqual(state.gets, ['/api/v1/access/people/carol']);
+    assert.equal(controller.state.message, 'Approved bob');
+    assert.equal(controller.state.focus, 'detail');
+    assert.match(renderAccess(controller.state), /data-access-detail-title tabindex="-1"|tabindex="-1" data-access-detail-title/);
+  });
+});
+
+test('the detail pane has a Close button, and asking to revoke focuses Cancel', async () => {
+  await withAccess(async ({ controller }) => {
+    await controller.load();
+    await controller.select('carol');
+    assert.match(renderAccess(controller.state), /data-access-action="close-detail"/);
+    controller.closeDetail();
+    assert.equal(controller.state.selected, null);
+    assert.doesNotMatch(renderAccess(controller.state), /data-access-detail/);
+    controller.askRevoke('carol');
+    assert.deepEqual(controller.state.focus, { action: 'cancel-revoke' });
+    controller.cancelRevoke();
+    assert.deepEqual(controller.state.focus, { action: 'ask-revoke', uid: 'carol' });
+  });
 });

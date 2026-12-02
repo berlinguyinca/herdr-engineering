@@ -67,9 +67,11 @@ class MemberAdminFixture:
                 out[email.lower()] = out.get(email.lower(), 0) + 1
         return out
 
-    def _live_created_counts(self):
+    def _open_created_counts(self):
         out: dict[str, int] = {}
-        for s in self._live():
+        for s in self.state.shares.values():
+            if s["state"] == "revoked":
+                continue
             out[s["created_by"]] = out.get(s["created_by"], 0) + 1
         return out
 

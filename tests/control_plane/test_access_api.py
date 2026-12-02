@@ -286,8 +286,19 @@ def test_row_counts_the_live_links_the_person_created(s):
     lab = s.env.artifact(owner="member:lab")
     s.share("member:carol", ["x@example.org"], carol)
     s.share("member:carol", ["y@example.org"], carol)
-    s.share("member:carol", ["z@example.org"], carol, approve=False)        # pending, not live
+    s.share("member:carol", ["z@example.org"], carol, approve=False)        # pending: revoke closes it too
     s.share("member:lab", ["x@example.org"], lab)
     rows = people(s.get("/api/v1/access")[1])
-    assert (rows["carol"]["links_created"], rows["lab"]["links_created"], rows["bob"]["links_created"]) == (2, 1, 0)
-    assert s.get("/api/v1/access/people/carol")[1]["row"]["links_created"] == 2
+    assert (rows["carol"]["links_created"], rows["lab"]["links_created"], rows["bob"]["links_created"]) == (3, 1, 0)
+    assert s.get("/api/v1/access/people/carol")[1]["row"]["links_created"] == 3
+
+
+def test_links_created_is_what_revoke_closes(s):
+    carol = s.env.artifact(owner="member:carol")
+    for emails, approve in ((["a@example.org"], True), (["b@example.org"], True), (["c@example.org"], False)):
+        s.share("member:carol", emails, carol, approve=approve)
+    gone = s.share("member:carol", ["d@example.org"], carol)
+    s.env.sql("UPDATE artifact_shares SET state='revoked' WHERE share_id=$1", gone)       # already closed: not counted
+    shown = s.get("/api/v1/access/people/carol")[1]["row"]["links_created"]
+    status, out = s.post("/api/v1/access/people/carol/revoke")
+    assert status == 200 and shown == out["links_revoked"] == 3

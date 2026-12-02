@@ -90,3 +90,41 @@ test('a viewer key sees no Access page', async () => {
     assert.equal(await page.locator('[data-access-waiting]').count(), 0);
   }, { key: 'view-key' });
 });
+
+test('keyboard only: focus follows the pane, the confirm row and Escape', async () => {
+  await withAccess(async ({ page, requests }) => {
+    const focused = () => page.evaluate(() => ({ action: document.activeElement?.dataset?.accessAction || '', title: document.activeElement?.hasAttribute('data-access-detail-title') }));
+    await count(page.locator('[data-access-row]'), 3);
+    await page.locator('[data-access-row][data-uid="carol"] [data-access-action="select"]').focus();
+    await page.keyboard.press('Enter');
+    await until(async () => assert.equal((await focused()).title, true));
+    await page.keyboard.press('Escape');
+    await count(page.locator('[data-access-detail]'), 0);
+    await until(async () => assert.equal((await focused()).action, 'select'));
+
+    await page.locator('[data-access-row][data-uid="carol"] [data-access-action="ask-revoke"]').focus();
+    await page.keyboard.press('Enter');
+    await until(async () => assert.equal((await focused()).action, 'cancel-revoke'));
+    await page.keyboard.press('Escape');
+    await count(page.locator('[data-access-confirm]'), 0);
+    await until(async () => assert.equal((await focused()).action, 'ask-revoke'));
+    assert.equal(requests.filter(r => r.method === 'POST').length, 0);
+
+    // Disable keeps focus on the same row's button after the page redraws.
+    await page.locator('[data-access-row][data-uid="carol"] [data-access-action="disable"]').focus();
+    await page.keyboard.press('Enter');
+    await hasText(page.locator('[data-access-row][data-uid="carol"]'), /disabled/);
+    await until(async () => assert.equal((await focused()).action, 'enable'));
+  });
+});
+
+test('every action button is disabled while a write is in flight', async () => {
+  await withAccess(async ({ page }) => {
+    await count(page.locator('[data-access-row]'), 3);
+    await page.route('**/api/v1/access/people/dave/approve', async route => { await new Promise(r => setTimeout(r, 700)); await route.continue(); });
+    await page.locator('[data-access-waiting-row][data-uid="dave"]').getByRole('button', { name: 'Approve' }).click();
+    await until(async () => assert.equal(await page.locator('[data-access-action]:not([disabled])').count(), 0));
+    await count(page.locator('[data-access-waiting-row]'), 1);          // the answer arrives and the buttons come back
+    await until(async () => assert.ok(await page.locator('[data-access-action]:not([disabled])').count() > 0));
+  });
+});

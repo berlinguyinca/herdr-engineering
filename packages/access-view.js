@@ -6,6 +6,9 @@
 import { escapeHtml as esc } from './herdr-web-components/util.js';
 
 const READ_MS = 15000;
+// The button that takes the focused one's place once the row is redrawn.
+const AFTER = { revoke: 'ask-revoke', disable: 'enable', enable: 'disable' };
+const NO_ANSWER = 'No answer yet \u2014 the action may have gone through; reloading';
 const HIDING_STATUSES = new Set([401, 403, 404, 503]);
 const DOORS = [['collab', 'Collab'], ['member_web', 'Member web'], ['lab_links', 'Lab links']];
 
@@ -43,10 +46,11 @@ export function filterEveryone(rows, text) {
   return rows.filter(row => [row.email, row.user_id, ...(row.groups || [])].some(v => String(v ?? '').toLowerCase().includes(needle)));
 }
 
-export function createAccessController(client, { signal, onChange = () => {}, onFreshness = () => {} } = {}) {
+export function createAccessController(client, { signal, onChange = () => {}, onFreshness = () => {}, writeMs = READ_MS } = {}) {
   const state = { phase: 'loading', data: { waiting: [], everyone: [], counts: {}, roster: 'ok', plan2: {} },
-    filter: '', confirming: null, selected: null, detail: null, message: '', busy: false };
+    filter: '', confirming: null, selected: null, detail: null, message: '', busy: false, focus: null };
   const read = () => AbortSignal.any([AbortSignal.timeout(READ_MS), ...(signal ? [signal] : [])]);
+  const write = () => AbortSignal.any([AbortSignal.timeout(writeMs), ...(signal ? [signal] : [])]);
   const alive = () => !signal?.aborted;
   const change = () => { if (alive()) onChange(state); };
 
@@ -73,11 +77,11 @@ export function createAccessController(client, { signal, onChange = () => {}, on
     state.message = '';
     change();
     try {
-      await client.accessDecide(uid, action, reason, { signal: read() });
+      await client.accessDecide(uid, action, reason, { signal: write() });
       state.message = '';
     } catch (error) {
-      state.message = error?.message || 'The request could not be completed.';
-    } finally { state.busy = false; state.confirming = null; }
+      state.message = error?.name === 'TimeoutError' || error?.name === 'AbortError' ? NO_ANSWER : error?.message || 'The request could not be completed.';
+    } finally { state.busy = false; state.confirming = null; if (AFTER[action]) state.focus = { action: AFTER[action], uid }; }
     await load();
   }
 
@@ -87,10 +91,38 @@ export function createAccessController(client, { signal, onChange = () => {}, on
     decide,
     visibleEveryone: () => filterEveryone(state.data.everyone || [], state.filter),
     setFilter(text) { state.filter = String(text ?? ''); change(); },
-    askRevoke(uid) { state.confirming = uid; change(); },
-    cancelRevoke() { state.confirming = null; change(); },
+    askRevoke(uid) { state.confirming = uid; state.focus = { action: 'cancel-revoke' }; change(); },
+    cancelRevoke() {
+      const uid = state.confirming;
+      state.confirming = null;
+      state.focus = uid ? { action: 'ask-revoke', uid } : null;
+      change();
+    },
     confirmRevoke() { return state.confirming ? decide(state.confirming, 'revoke') : Promise.resolve(); },
-    async select(uid) { state.selected = state.selected === uid ? null : uid; state.detail = null; change(); if (state.selected) await load(); },
+    // Only the person is fetched: the list and any earlier message stay as they are.
+    async select(uid) {
+      if (state.selected === uid) { this.closeDetail(); return; }
+      state.selected = uid;
+      state.detail = null;
+      change();
+      try {
+        const detail = await client.accessPerson(uid, { signal: read() });
+        if (state.selected !== uid) return;
+        state.detail = detail;
+        state.focus = 'detail';
+      } catch (error) {
+        if (!alive() || error?.name === 'AbortError') return;
+        state.message = error?.message || 'The person could not load.';
+      }
+      change();
+    },
+    closeDetail() {
+      const uid = state.selected;
+      state.selected = null;
+      state.detail = null;
+      state.focus = uid ? { action: 'select', uid } : null;
+      change();
+    },
   };
 }
 
@@ -146,7 +178,8 @@ function detailPane(state) {
   if (!state.selected || !detail?.row) return '';
   const doors = DOORS.map(([key, label]) => `<li>${esc(label)}: ${esc(doorText(detail.row, key))}</li>`).join('');
   const history = (detail.history || []).map(e => `<tr><td>${esc(day(e.at))}</td><td>${esc(e.action)}</td><td>${esc(e.status)}</td><td>${esc(e.by ?? '')}</td><td>${esc(e.reason ?? '')}</td></tr>`).join('');
-  return `<div class="hd-card" data-access-detail><div class="hd-card__title">${esc(nameOf(detail.row))} <span class="hd-hint">${esc(detail.row.user_id)}</span></div>`
+  return `<div class="hd-card" data-access-detail><div class="hd-card__title" tabindex="-1" data-access-detail-title>${esc(nameOf(detail.row))} <span class="hd-hint">${esc(detail.row.user_id)}</span></div>`
+    + '<button type="button" class="hd-btn hd-btn--secondary" data-access-action="close-detail">Close</button>'
     + `<ul>${doors}</ul><h4>History</h4>`
     + (history ? `<div class="hd-table-wrap"><table class="hd-table"><thead><tr><th>When</th><th>Action</th><th>Status</th><th>By</th><th>Reason</th></tr></thead><tbody>${history}</tbody></table></div>` : '<p>No history</p>')
     + '</div>';
@@ -165,14 +198,22 @@ export function renderAccess(state) {
   if (state.phase === 'hidden') return '';
   if (state.phase === 'loading') return '<p role="status">Loading access…</p>';
   if (state.phase === 'error') return `<p role="status" data-access-state>${esc(state.message)}</p>`;
-  return `${banner(state)}<p role="status" data-access-state>${esc(state.message)}</p>`
+  const page = `${banner(state)}<p role="status" data-access-state>${esc(state.message)}</p>`
     + `<div class="hd-card" data-access-waiting><div class="hd-card__title">Waiting for you</div>${waitingTable(state.data.waiting || [])}</div>`
     + `<div class="hd-card" data-access-everyone><div class="hd-card__title">Everyone with access</div>${everyoneSection(state)}</div>`
     + '<div class="hd-card" data-access-keys><div class="hd-card__title">Keys &amp; machines</div><p>coming in the next update</p></div>';
+  // One write at a time: every action button is off until the answer (or the timeout) is in.
+  return state.busy ? page.replace(/<button type="button"([^>]*data-access-action)/g, '<button type="button" disabled$1') : page;
 }
 
 export function mountAccessView(container, client, { signal, onFreshness } = {}) {
   const stop = new AbortController();
+  let lastFocus = null;     // {action, uid} of the last action button focused, put back after each redraw
+  const focusTarget = wanted => {
+    const target = wanted === 'detail' ? container.querySelector('[data-access-detail-title]')
+      : [...container.querySelectorAll('[data-access-action]')].find(b => b.dataset.accessAction === wanted.action && (wanted.uid === undefined || b.dataset.uid === wanted.uid) && !b.disabled);
+    target?.focus();
+  };
   const both = signal ? AbortSignal.any([stop.signal, signal]) : stop.signal;
   const controller = createAccessController(client, {
     signal: both,
@@ -181,9 +222,13 @@ export function mountAccessView(container, client, { signal, onFreshness } = {})
       // Keep the filter box (and its caret) alive while typing: only the results below it are redrawn on each keystroke.
       const typing = container.contains(document.activeElement) && document.activeElement?.matches?.('[data-access-filter]');
       const caret = typing ? document.activeElement.selectionStart : 0;
+      const wanted = state.focus || (typing ? null : lastFocus);
+      const stealable = !document.activeElement || document.activeElement === document.body || container.contains(document.activeElement);
+      state.focus = null;
       container.hidden = state.phase === 'hidden';
       container.innerHTML = renderAccess(state);
       if (typing) { const input = container.querySelector('[data-access-filter]'); input.focus(); input.setSelectionRange(caret, caret); }
+      else if (wanted && (stealable || wanted !== lastFocus)) focusTarget(wanted);
     },
   });
   const onClick = event => {
@@ -196,10 +241,22 @@ export function mountAccessView(container, client, { signal, onFreshness } = {})
       case 'cancel-revoke': controller.cancelRevoke(); break;
       case 'confirm-revoke': void controller.confirmRevoke(); break;
       case 'select': void controller.select(uid); break;
+      case 'close-detail': controller.closeDetail(); break;
       default: break;
     }
   };
   const onInput = event => { if (event.target.matches?.('[data-access-filter]')) controller.setFilter(event.target.value); };
+  const onFocusIn = event => {
+    const button = event.target.closest?.('[data-access-action]');
+    if (button) lastFocus = { action: button.dataset.accessAction, uid: button.dataset.uid };
+  };
+  const onKeyDown = event => {
+    if (event.key !== 'Escape') return;
+    if (controller.state.confirming) controller.cancelRevoke();
+    else if (controller.state.selected) controller.closeDetail();
+  };
+  container.addEventListener('focusin', onFocusIn);
+  container.addEventListener('keydown', onKeyDown);
   container.addEventListener('click', onClick);
   container.addEventListener('input', onInput);
   container.innerHTML = renderAccess(controller.state);
@@ -207,6 +264,8 @@ export function mountAccessView(container, client, { signal, onFreshness } = {})
   return {
     dispose() {
       stop.abort();
+      container.removeEventListener('focusin', onFocusIn);
+      container.removeEventListener('keydown', onKeyDown);
       container.removeEventListener('click', onClick);
       container.removeEventListener('input', onInput);
       container.replaceChildren();

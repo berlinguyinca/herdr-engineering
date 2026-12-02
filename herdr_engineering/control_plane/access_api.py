@@ -58,7 +58,7 @@ def _rows(server, overview: dict) -> list[dict]:
                               {u["user_id"]: u["status"] for u in users})
     door = _Fixed(snapshot)
     invited = _call(server.member_admin, "invited_counts")
-    created = _call(server.member_admin, "live_created_counts")
+    created = _call(server.member_admin, "open_created_counts")
     rows = []
     for u in users:
         email = u.get("email")
