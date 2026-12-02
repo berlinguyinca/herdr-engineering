@@ -22,7 +22,9 @@
 #                the AWS PGP signature (the .sig beside each zip), key AWS CLI Team FB5D B77F D5C1 18B8 0511 ADA8 A631 0ACC 4672 475C:
 #                "Good signature". Caveat: the copy of that key on keyserver.ubuntu.com is marked expired (2026-07-07) although the
 #                signatures were made 2026-11-29, so it is a good signature by an expired key copy, not a clean verification)
-# Every curl retries transient failures (DNS, refused, 5xx); the sha256 checks still gate each download. RUN uses sh, so the
+# Every curl retries transient failures (plain --retry covers DNS resolution failures (exit 6, checked against curl 8.5), timeouts and
+# HTTP 408/429/5xx; --retry-connrefused adds refused connections) but NOT 403/404, so a wrong URL fails at once; --connect-timeout and
+# --max-time bound a stalled attempt so the retry can start. The sha256 checks still gate each download. RUN uses sh, so the
 # retry flags are one word-split variable, not an array.
 # Bump deliberately: change the version and all its sums together.
 ARG BASE_IMAGE
@@ -54,7 +56,7 @@ RUN set -eu; \
       *) echo "unsupported architecture: $(dpkg --print-architecture)" >&2; exit 1 ;; \
     esac; \
     tmp="$(mktemp -d)"; \
-    retry="--retry 5 --retry-delay 3 --retry-all-errors --retry-connrefused"; \
+    retry="--retry 5 --retry-delay 3 --retry-connrefused --connect-timeout 20 --max-time 600"; \
     curl $retry -fsSL -o "$tmp/supercronic" "https://github.com/aptible/supercronic/releases/download/${SUPERCRONIC_VERSION}/supercronic-linux-${sc}"; \
     echo "${sc_sum}  $tmp/supercronic" | sha256sum -c -; \
     install -m 0755 "$tmp/supercronic" /usr/local/bin/supercronic; \

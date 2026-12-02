@@ -189,33 +189,81 @@ def test_the_dockerfile_pins_and_verifies_every_new_tool() -> None:
 
 def test_every_download_in_the_dockerfile_retries_transient_failures_and_is_still_checksummed() -> None:
     d = DOCKERFILE.read_text(encoding="utf-8")
-    assert re.search(r'^\s*retry="--retry 5 --retry-delay 3 --retry-all-errors --retry-connrefused"; \\$', d, re.M)
+    assert re.search(r'^\s*retry="--retry 5 --retry-delay 3 --retry-connrefused --connect-timeout 20 --max-time 600"; \\$', d, re.M)
+    assert "--retry-all-errors" not in d, "with -f it would also retry 403/404"
     curls = re.findall(r"^\s*curl\b[^\n]*", d, re.M)
     assert len(curls) == 4, curls
     assert all(c.lstrip().startswith("curl $retry ") for c in curls), curls
     assert d.count("sha256sum -c -") == 4
 
 
-def test_pipelines_sync_forces_ssh_never_to_multiplex_and_leaves_host_key_checking_alone() -> None:
+def test_pipelines_sync_forces_ssh_never_to_multiplex_on_every_hop_and_leaves_host_key_checking_alone() -> None:
     text = (CP / "pipelines-sync.sh").read_text()
     line = next(ln for ln in text.splitlines() if ln.startswith("export GIT_SSH_COMMAND="))
     for opt in ("ControlMaster=no", "ControlPath=none", "ControlPersist=no"):
         assert f"-o {opt}" in line, line
-    assert "StrictHostKeyChecking" not in text and "UserKnownHostsFile" not in text
+    assert "-F '$SSH_CFG'" in line, "-F reaches the ProxyJump hop, a command-line -o does not"
+    code = "\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith("#"))
+    assert "StrictHostKeyChecking" not in code and "UserKnownHostsFile" not in code
+
+
+def _proxyjump_home(tmp_path: Path) -> Path:
+    home = tmp_path / "home"
+    (home / ".ssh").mkdir(parents=True)
+    cfg = home / ".ssh/config"
+    cfg.write_text(
+        "Host *\n  ControlMaster auto\n  ControlPath ~/.ssh/controlmasters/%r@%h-%p\n  ControlPersist 30m\n  LogLevel DEBUG1\n"
+        "Host target\n  HostName 127.0.0.1\n  Port 1\n  ProxyJump jump\nHost jump\n  HostName 127.0.0.1\n  Port 2\n  User jj\n"
+    )
+    cfg.chmod(0o600)
+    return home
+
+
+def test_the_forced_ssh_config_reaches_the_proxyjump_hop_and_is_removed_afterwards(tmp_path: Path) -> None:
+    """A real ssh (ProxyJump to a closed port): the jump hop is started with the forced -F config, never the user's `ControlMaster auto`."""
+    home = _proxyjump_home(tmp_path)
+    for d in ("pipelines", "work", "clone.git", "tmp"):
+        (home / d).mkdir()
+    e = {**os.environ, "HOME": str(home), "TMPDIR": str(home / "tmp")}
+    run = subprocess.run(
+        ["bash", str(CP / "pipelines-sync.sh"), "once", "--remote", "ssh://git@target/x.git", "--dir", f"{home}/pipelines",
+         "--clone", f"{home}/clone.git", "--work-dir", f"{home}/work", "--validator", str(ROOT / "herdr_engineering/control_plane/deployment_definitions.py")],
+        env=e, capture_output=True, text=True, timeout=60,
+    )  # fmt: skip
+    out = run.stdout + run.stderr
+    assert run.returncode != 0
+    hop = next((ln for ln in out.splitlines() if "Executing proxy command" in ln), "")
+    assert re.search(r"exec ssh -F \S+/pipelines-sync-ssh\.\w+/config ", hop), out
+    assert "unix_listener" not in out and "controlmasters" not in out
+    assert list((home / "tmp").iterdir()) == [], "the generated ssh config is removed on exit"
+
+
+def test_the_forced_config_makes_every_host_of_a_proxyjump_alias_unmultiplexed_and_keeps_the_aliases(tmp_path: Path) -> None:
+    home = _proxyjump_home(tmp_path)
+    forced = tmp_path / "forced"
+    forced.write_text(f"Host *\n  ControlMaster no\n  ControlPath none\n  ControlPersist no\nInclude {home}/.ssh/config\n")
+    forced.chmod(0o600)
+    for host in ("target", "jump"):
+        g = subprocess.run(["ssh", "-F", str(forced), "-G", host], capture_output=True, text=True, timeout=30).stdout
+        assert "controlmaster false" in g and not any(ln.startswith("controlpath ") for ln in g.splitlines()), (host, g)
+    jump = subprocess.run(["ssh", "-F", str(forced), "-G", "jump"], capture_output=True, text=True, timeout=30).stdout
+    assert "user jj" in jump and "port 2" in jump, "the user's own config stays effective"
 
 
 def test_the_dry_run_says_the_jobs_container_not_a_timer_runs_the_sync(env) -> None:
     r = _ds.deploy(env, "--dry-run")
     assert r.returncode == 0, r.stderr
     line = next(ln for ln in r.stdout.splitlines() if "herdr-pipelines-sync" in ln)
-    assert "fallback service unit (no timer" in line and "sync timer" not in line, line
+    assert "fallback service unit and NO timer" in line and "id_ed25519" in line and "sync timer" not in line, line
 
 
-def test_the_dry_run_wording_names_a_timer_only_without_the_jobs_container() -> None:
+def test_the_dry_run_wording_uses_the_same_jobs_container_checks_as_the_real_install() -> None:
     text = (CP / "deploy.sh").read_text()
-    for unit in ("herdr-pipelines-sync", "collab-sync"):
-        m = re.search(rf'would install[^\n]*{unit} \$\(\[ "\$JOBS" = 1 \] && echo \'fallback service unit[^\n]*\|\| echo timer\)', text)
-        assert m, unit
+    assert re.search(r"""\[ "\$JOBS" = 1 \] && grep -q -- '--jobs-container' "\$WORK/deploy/control-plane/pipelines-sync\.sh" """, text)
+    assert re.search(r"""\[ "\$JOBS" = 1 \] && grep -q -- '--jobs-container' "\$WORK/deploy/control-plane/collab-sync\.sh" """, text)
+    assert 'DRY_COLLAB_UNITS="the collab-sync, collab-cert-renew and collab-spawn timers"' in text, "without the jobs container all three timers"
+    assert "herdr-collab-spawn timer, which stays native" in text and "NOT their timers" in text
+    assert "and the collab-sync $(" not in text and "herdr-pipelines-sync $(" not in text
 
 
 def test_the_constraints_pin_the_certificate_tools_and_match_the_lock_file() -> None:
@@ -822,23 +870,47 @@ def test_the_provisioner_can_write_its_ledger_only_through_the_mounted_directory
 
 
 def test_ssh_in_the_container_never_binds_a_control_socket_whatever_the_host_config_says(jobs_image: str, tmp_path: Path) -> None:
-    """The operator's `Host *` ControlMaster auto + ControlPath into a directory the container lacks must not bite."""
+    """The operator's `Host *` ControlMaster auto + ControlPath into a directory the container lacks must not bite, on any hop."""
     home = "/home/jobs-test"
     cfg = tmp_path / "config"
-    cfg.write_text("Host *\n  ControlMaster auto\n  ControlPath ~/.ssh/controlmasters/%r@%h-%p\n  ControlPersist 30m\n")
+    cfg.write_text(
+        "Host *\n  ControlMaster auto\n  ControlPath ~/.ssh/controlmasters/%r@%h-%p\n  ControlPersist 30m\n  LogLevel DEBUG1\n"
+        "Host target\n  HostName 127.0.0.1\n  Port 1\n  ProxyJump jump\nHost jump\n  HostName 127.0.0.1\n  Port 2\n  User jj\n"
+    )
     cfg.chmod(0o600)
     extra = ("-e", f"HOME={home}", "-v", f"{cfg}:{home}/.ssh/config:ro")
-    # the exact command the script hands to git, taken from the script itself
-    pick = "eval \"$(grep '^export GIT_SSH_COMMAND=' /opt/herdr-jobs/pipelines-sync.sh)\""
-    plain = _run(jobs_image, "bash", "-c", f"{NSS_STEP}; ssh -G github.com", extra=extra)
+    # the script's own forced-config text (its heredoc), evaluated in the container
+    make = "SSH_CFG=/tmp/forced; eval \"$(sed -n '/<<CFG$/,/^CFG$/p' /opt/herdr-jobs/pipelines-sync.sh)\""
+    plain = _run(jobs_image, "bash", "-c", f"{NSS_STEP}; ssh -G jump", extra=extra)
     assert plain.returncode == 0, plain.stderr
     assert "controlmaster auto" in plain.stdout and f"controlpath {home}/.ssh/controlmasters/" in plain.stdout, "the config does bite plain ssh"
-    forced = _run(jobs_image, "bash", "-c", f"{NSS_STEP}; {pick}; $GIT_SSH_COMMAND -G github.com", extra=extra)
-    assert forced.returncode == 0, forced.stderr
-    assert "controlmaster false" in forced.stdout and "controlpersist no" in forced.stdout, forced.stdout
-    assert not any(ln.startswith("controlpath ") for ln in forced.stdout.splitlines()), "ControlPath=none is not printed: no socket path"
-    assert "stricthostkeychecking ask" in forced.stdout and "batchmode yes" in forced.stdout, "host-key checking stays strict"
-    assert "hashknownhosts" in forced.stdout
+    for host in ("jump", "github.com"):
+        forced = _run(jobs_image, "bash", "-c", f"{NSS_STEP}; {make}; ssh -F /tmp/forced -G {host}", extra=extra)
+        assert forced.returncode == 0, forced.stderr
+        assert "controlmaster false" in forced.stdout and "controlpersist no" in forced.stdout, forced.stdout
+        assert not any(ln.startswith("controlpath ") for ln in forced.stdout.splitlines()), "ControlPath=none: no socket path"
+        known = next(ln for ln in forced.stdout.splitlines() if ln.startswith("userknownhostsfile "))
+        assert f"{home}/.ssh/known_hosts" in known, known
+        strict = next(ln.split()[1] for ln in forced.stdout.splitlines() if ln.startswith("stricthostkeychecking "))
+        assert strict not in ("false", "no", "accept-new", "off"), strict
+    jump = _run(jobs_image, "bash", "-c", f"{NSS_STEP}; {make}; ssh -F /tmp/forced -G jump", extra=extra).stdout
+    assert "user jj" in jump and "port 2" in jump, "the user's own config stays effective through the Include"
+    # the real script, a real ssh and a ProxyJump to a closed port: the jump hop gets the forced -F config and binds nothing
+    work = tmp_path / "w"
+    for d in ("pipelines", "work", "clone.git"):
+        (work / d).mkdir(parents=True)
+    for p in (work, *work.iterdir()):
+        p.chmod(0o777)
+    run = _run(
+        jobs_image, "bash", "-c",
+        f"{NSS_STEP}; /opt/herdr-jobs/pipelines-sync.sh once --remote ssh://git@target/x.git --dir {work}/pipelines --clone {work}/clone.git "
+        f"--work-dir {work}/work --validator /opt/herdr-jobs/deployment_definitions.py",
+        extra=(*extra, "-v", f"{work}:{work}"),
+    )  # fmt: skip
+    out = run.stdout + run.stderr
+    assert run.returncode != 0
+    assert re.search(r"Executing proxy command: exec ssh -F /tmp/pipelines-sync-ssh\.\w+/config ", out), out
+    assert "unix_listener" not in out and "cannot bind" not in out, out
 
 
 def test_ssh_accepts_a_read_only_config_mounted_from_the_host(jobs_image: str, tmp_path: Path) -> None:
