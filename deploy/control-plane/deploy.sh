@@ -86,7 +86,7 @@
 #
 # The prewarm container is bounded: `docker run --init` (reaped, so it can be stopped), a
 # memory ceiling (--checkpoint-memory, default 24g, swap off) and a wall-clock limit
-# (--checkpoint-timeout, default 3600s) enforced by polling, which bash honours where it
+# (--checkpoint-timeout, default 21600s) enforced by polling, which bash honours where it
 # defers a signal while waiting on a foreground child. Either limit fails into the same
 # prewarm_failed outcome, with no host file or service changed. 2026-11-30: an unbounded
 # prewarm grew to 139 GiB in 2.5 h and could only be killed by hand.
@@ -143,7 +143,7 @@ set -euo pipefail
 
 REF="origin/main"; DRY=0; FETCH=1; ALLOW_DIVERGENT=0; COLLAB_LOCK_WAIT=300; DEPLOY_LOCK_WAIT=600
 CHECKPOINT_LOCK_WAIT=420; PAUSE_WORKER=0; WORKER_PAUSED=0
-CHECKPOINT_TIMEOUT=3600; CHECKPOINT_MEMORY=24g; PREWARM_NAME=; PREWARM_PID=
+CHECKPOINT_TIMEOUT=21600; CHECKPOINT_MEMORY=24g; PREWARM_NAME=; PREWARM_PID=
 MEMORY_PRIVATE_EGRESS=auto; MEMORY_PRIVATE_EGRESS_RECOVER=""
 MEMORY_PRIVATE_EGRESS_CIDR="172.31.252.32/29"; MEMORY_PRIVATE_EGRESS_CIDR_SET=0
 MEMORY_PRIVATE_EGRESS_GATEWAY="${HERDR_CP_MEMORY_PRIVATE_EGRESS_GATEWAY:-}"

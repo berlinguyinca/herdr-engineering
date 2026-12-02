@@ -44,9 +44,13 @@ PROGRESS_SECONDS = 30.0
 ORDER = '(projection_position IS NOT NULL),projection_position NULLS FIRST,ingest_timestamp,sequence,event_id'
 _JOURNAL_COLUMNS = ("SELECT a.attname FROM pg_attribute a WHERE a.attrelid = 'fabric_events'::regclass "
                     "AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum")
-# An inspector row's payload is only read in the batch pass, except the preferences. The ledger needs its envelope.
+# An inspector row's payload is only read in the batch pass, except the preferences. The ledger skips a row without
+# source/source_sequence and reads only the content hash of the envelope of the others, so that is all this pass takes: a row
+# the ledger skips does not even have its payload detoasted.
 _LEAN_PAYLOAD = ("CASE WHEN entity_type = 'inspector' AND event_type IS DISTINCT FROM 'inspector.preferences' "
-                 "THEN jsonb_build_object('_envelope', payload->'_envelope') ELSE payload END AS payload")
+                 "THEN CASE WHEN source IS NOT NULL AND source_sequence IS NOT NULL THEN jsonb_build_object("
+                 "'_envelope', jsonb_build_object('content_sha256', payload->'_envelope'->'content_sha256')) END "
+                 "ELSE payload END AS payload")
 # Sessions in the order the list-based replay first met them: its rows were sorted by (ingest, sequence, event_id).
 _FIRST_SEEN = ("SELECT entity_id FROM (SELECT DISTINCT ON (entity_id) entity_id, ingest_timestamp, sequence, event_id "
                "FROM {source} WHERE {valid} AND {settled} ORDER BY entity_id, ingest_timestamp, sequence, event_id) f "

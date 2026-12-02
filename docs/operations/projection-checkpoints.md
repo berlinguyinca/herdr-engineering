@@ -82,7 +82,7 @@ rss_mb=` every 500,000 rows or 30 s.
 ### Prewarm limits in deploy.sh
 
 The prewarm container runs with `--init`, `--memory` (and equal `--memory-swap`) and a wall-clock limit:
-`deploy.sh --checkpoint-memory LIMIT` (default `24g`) and `--checkpoint-timeout SECONDS` (default 3600).
+`deploy.sh --checkpoint-memory LIMIT` (default `24g`) and `--checkpoint-timeout SECONDS` (default 21600, 6 h: the measured full replay of 24.4M rows is ~9,700 s after this change, 11,157 s before; 2x headroom for growth).
 The limit is enforced by polling the backgrounded `docker run` (bash defers signals while waiting on a
 foreground child, so `timeout` could not stop it), then `docker kill`. Exceeding either limit takes the
 normal `prewarm_failed` path: the worker is resumed and no host file or service changes. An interrupt
