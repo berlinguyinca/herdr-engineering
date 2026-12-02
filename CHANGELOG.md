@@ -5,6 +5,11 @@ YYYY-MM-DD. The format follows Keep a Changelog.
 
 ## [Unreleased]
 
+### Fix: two flaky tests (a lost SIGWINCH wake-up in the pane viewer, a reset socket in the raw HTTP helper)
+
+- `herdr_engineering/pane_viewer.py`: a resize that landed just before `select()` blocked set Python's signal flag without interrupting the syscall, so the redraw waited for the next key or timer (a keypress redrew immediately). The viewer now also hands the wake pipe to `signal.set_wakeup_fd`, so the C-level handler wakes `select()` itself; the previous fd is restored on exit. `test_resize_redraws_at_the_new_width` failed about 1 in 150 runs under CPU load before, 0 in 900 after.
+- `tests/artifact_host/test_public_security.py`: `raw_exchange` failed with ECONNRESET / ENOTCONN when the server answered a bad request and closed before the client finished sending or called `shutdown`. It now treats a closed socket while sending as normal, keeps bytes read before a reset, and retries an empty answer up to 5 times. 8 of 100 runs failed before, 0 of 200 after.
+
 ### Fix: bare /api/v1/collab on the collab edge returns 404, not a 301 to the internal port
 
 - nginx answers the bare path of a `proxy_pass` prefix location (`/api/v1/collab/`) with an automatic 301 whose `Location` carries the operator listener's internal port (8082), which no client can reach; the dashboard saw it as a 502. The operator listener now has `location = /api/v1/collab { return 404; }`. Verified against a real nginx: 301 before, 404 after; `/api/v1/collab/...` still proxies. Test: `tests/test_collab_edge_bare_path.py`.
