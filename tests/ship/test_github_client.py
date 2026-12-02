@@ -4,6 +4,7 @@ a JSON file and logs every call's argv and stdin. No network."""
 from __future__ import annotations
 
 import json
+import os
 import stat
 import sys
 from pathlib import Path
@@ -40,7 +41,7 @@ page = int(query.split("page=")[-1]) if "page=" in query else 1
 if path == "user":
     out({"login": st["login"]})
 elif method == "GET" and parts[3] == "commits":
-    out({"statuses": st["statuses"].get(parts[4], []) if page == 1 else []})
+    out({"statuses": st["statuses"].get(parts[4], [])[(page - 1) * 100 : page * 100]})
 elif method == "POST" and parts[3] == "statuses":
     st["statuses"].setdefault(parts[4], []).insert(0, {**body, "creator": {"login": st["login"]}}); save(); out({})
 elif method == "GET" and parts[3] == "pulls":
@@ -49,14 +50,15 @@ elif method == "GET" and parts[3] == "pulls":
 elif method == "POST" and parts[3] == "pulls":
     pr = {"number": 40 + len(st["prs"]), "state": "open", "title": body["title"], "body": body["body"],
           "base": {"ref": body["base"]}, "head": {"label": REPO_OWNER + ":" + body["head"]}}
-    st["prs"].append(pr); save(); out(pr)
+    st["prs"].append(pr); save()
+    if os.environ.get("STAND_IN_EMPTY_POST") != "1": out(pr)
 elif method == "PATCH" and parts[3] == "pulls":
     for p in st["prs"]:
         if p["number"] == int(parts[4]):
             p["title"], p["body"], p["base"] = body["title"], body["body"], {"ref": body["base"]}; save(); out(p)
 elif method == "GET" and parts[3] == "issues":
     cs = [c for c in st["comments"] if c["issue"] == int(parts[4])]
-    out(cs if page == 1 else [])
+    out(cs[(page - 1) * 100 : page * 100])
 elif method == "POST" and parts[3] == "issues":
     c = {"id": 1000 + len(st["comments"]), "issue": int(parts[4]), "body": body["body"], "user": {"login": st["login"]}}
     st["comments"].append(c); save(); out(c)
@@ -163,3 +165,35 @@ def test_a_failing_gh_raises_gh_error(stand_in, monkeypatch):
     monkeypatch.setenv("STAND_IN_FAIL", "user")
     with pytest.raises(GhError, match="refused"):
         stand_in.client.login()
+
+
+def test_two_own_matching_comments_the_newest_is_updated(stand_in):
+    r = LocalResult(SHA, "approved", "opus", 1)
+    st = stand_in.state()
+    for i in (5, 6):
+        st["comments"].append(
+            {"id": i, "issue": 7, "body": format_block(r) + f"\nold {i}", "user": {"login": "dev"}}
+        )
+    Path(os.environ["STAND_IN_STATE"]).write_text(json.dumps(st))
+    stand_in.client.post_report_comment(7, LocalResult(SHA, "approved", "opus", 2), "new")
+    cs = stand_in.state()["comments"]
+    assert len(cs) == 2 and "old 5" in cs[0]["body"] and "new" in cs[1]["body"]
+
+
+def test_an_empty_answer_to_pr_creation_raises_a_clear_error(stand_in, monkeypatch):
+    monkeypatch.setenv("STAND_IN_EMPTY_POST", "1")
+    with pytest.raises(GhError, match="no number"):
+        stand_in.client.open_or_update_pr("feat/x", "main", "T", "B")
+
+
+def test_comments_and_statuses_span_pages(stand_in):
+    st = stand_in.state()
+    st["comments"] = [
+        {"id": i, "issue": 7, "body": f"c{i}", "user": {"login": "x"}} for i in range(130)
+    ]
+    st["statuses"][SHA] = [
+        {"context": f"s{i}", "state": "success", "creator": {"login": "x"}} for i in range(130)
+    ]
+    Path(os.environ["STAND_IN_STATE"]).write_text(json.dumps(st))
+    assert [c["id"] for c in stand_in.client.comments(7)] == list(range(130))
+    assert len(stand_in.client.statuses(SHA)) == 130

@@ -32,7 +32,9 @@ class GhClient:
         )
 
     def open_or_update_pr(self, branch: str, base: str, title: str, body: str) -> int:
-        owner = self.repo.split("/", 1)[0]
+        owner = self.repo.split("/", 1)[
+            0
+        ]  # ship pushes only to the repo itself; fork heads are out of scope
         open_prs = self.api.json(
             ["api", f"repos/{self.repo}/pulls?state=open&head={owner}:{branch}"]
         )
@@ -49,13 +51,15 @@ class GhClient:
             f"repos/{self.repo}/pulls",
             {"title": title, "body": body, "head": branch, "base": base},
         )
+        if "number" not in made:
+            raise GhError(f"gh created no pull request for {branch}: the answer has no number")
         return int(made["number"])
 
     def post_report_comment(self, pr: int, result: LocalResult, report: str) -> None:
         block = format_block(result)
         body = f"{block}\n{report}"[:_COMMENT_MAX]
         me = self.login()
-        for c in self.comments(pr):
+        for c in reversed(self.comments(pr)):  # the newest own comment for this commit
             mine = (c.get("user") or {}).get("login") == me
             earlier = parse_block(c.get("body") or "")
             if mine and earlier is not None and earlier.head_sha == result.head_sha:
