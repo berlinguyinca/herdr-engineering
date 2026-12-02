@@ -490,7 +490,7 @@ pane (`pane:HOST:PANE`); the host runner then keeps names in step as described i
 Turn it on in `control_plane.collab` of the central config:
 ```yaml
 open_signup: true
-approver_groups: [Administrators, Managers]   # Cognito groups whose members may approve newcomers
+approver_groups: [Administrators, Managers]   # trusted Cognito groups: auto-approved on sign-in, no approve rights (only the operator decides)
 ```
 then redeploy. `cognito_group` (`local.dev`) becomes the auto-approve group.
 * Anyone who signs in with a valid pool token is recorded as **pending** (at most 200 pending, 2000 people).

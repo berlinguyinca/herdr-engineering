@@ -1308,6 +1308,16 @@ def _build_parser() -> argparse.ArgumentParser:
 # --------------------------------------------------------------------------
 # Command handlers
 # --------------------------------------------------------------------------
+def collab_approval_policy(args):
+    """Approval mode (open sign-up): the pool group and ``approver_groups`` are trusted, so approved on
+    sight; neither may approve anyone. Only the operator decides (see CollabService.decide_user)."""
+    if not args.collab_open_signup:
+        return None
+    from .control_plane.collab import ApprovalPolicy
+    return ApprovalPolicy(auto_groups={args.collab_cognito_group, *(args.collab_approver_group or ())},
+                          approver_groups=())
+
+
 def _cmd_cp_feed_pi(args) -> int:
     import math
     import time
@@ -4943,11 +4953,7 @@ def _cmd_cp_web(args) -> int:
         if sink is not None and source is None and not args.collab_only:   # the file log is hydrated below
             raise SystemExit("collaboration with a durable sink requires the source to load "
                              "existing state; refusing to start empty over an existing log")
-        approval = None
-        if args.collab_open_signup:
-            from .control_plane.collab import ApprovalPolicy
-            approval = ApprovalPolicy(auto_groups=[args.collab_cognito_group],
-                                      approver_groups=args.collab_approver_group)
+        approval = collab_approval_policy(args)
         collab = CollabService(auth, sink=sink, public_config=public, approval=approval,
                                delegation_enabled=_delegation_switch(args, cp),
                                summary_fix=getattr(args, "collab_summary_fix", None),
