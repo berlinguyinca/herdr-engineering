@@ -127,7 +127,8 @@ class AccessRegistry:
                 with self._lock:
                     self._fail("stale")
                 return None
-            self._logged = None
+            with self._lock:
+                self._logged = None
             return snap
         except Exception as e:  # a door must fail closed, never crash
             log.warning("access snapshot read failed: %s", type(e).__name__)

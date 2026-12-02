@@ -195,3 +195,9 @@ def test_stale_logged_once(tmp_path, clock, caplog):
         for _ in range(5):
             r.snapshot()
     assert len(caplog.records) == 1
+
+
+def test_status_set_matches_collab():
+    from herdr_engineering import access_registry
+    from herdr_engineering.control_plane.collab import USER_STATUSES
+    assert set(access_registry._STATUSES) == set(USER_STATUSES)
