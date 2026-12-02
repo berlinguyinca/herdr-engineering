@@ -12,11 +12,16 @@ from tests.artifact_host.test_public_lab import lab, landing_session, sign_in
 
 class Session:
     def __init__(
-        self, host: Host, share: Seeded, user: str = "alice", email: str = "Alice@Lab.example"
+        self,
+        host: Host,
+        share: Seeded,
+        user: str = "alice",
+        email: str = "Alice@Lab.example",
+        groups: tuple[str, ...] = (),
     ) -> None:
         self.host, self.share = host, share
         self.sess = landing_session(
-            sign_in(host, share, access(user), ident(user, email=email, nonce="n-0"))
+            sign_in(host, share, access(user, groups=groups), ident(user, email=email, nonce="n-0"))
         )
         self.base = f"/s/{share.token}/k/{self.sess}/annotations"
         self.cookie = f"{write_cookie_name(share.share_id, self.sess)}={write_cookie_value(SECRET, share.share_id, self.sess)}"

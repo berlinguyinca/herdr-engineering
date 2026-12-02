@@ -1478,10 +1478,13 @@ forward() {
     #     to delete files the door created.
     if [ "$(id -u)" = 0 ]; then
       HERDR_ACCESS_GID=10001
-      chown "$WANT_UID:$WANT_UID" "$HERDR_ACCESS_DIR/requests/lab-cp" || return 1
+      # collab-public (uid $WANT_UID) writes access.json in the top directory, so it must own it (a root-owned 0755
+      # directory would refuse the write); the lab doors only read it.
+      chown "$WANT_UID:$WANT_UID" "$HERDR_ACCESS_DIR" "$HERDR_ACCESS_DIR/requests/lab-cp" || return 1
       chown "$WANT_UID:$HERDR_ACCESS_GID" "$HERDR_ACCESS_DIR/requests/lab-host" || return 1
     else
       HERDR_ACCESS_GID="$(id -g)"      # a group this user may chgrp to (its own); the door joins it via group_add
+      chgrp "$HERDR_ACCESS_GID" "$HERDR_ACCESS_DIR/requests/lab-host" || return 1   # explicit, not inherited from the parent
       if [ "$WANT_UID" != "$(id -u)" ]; then
         echo "WARNING: collab-public and share-public run as uid $WANT_UID but the requests directories are owned by uid" \
              "$(id -u); approval requests cannot be recorded or cleared (an unapproved lab recipient still gets awaiting_approval)." >&2

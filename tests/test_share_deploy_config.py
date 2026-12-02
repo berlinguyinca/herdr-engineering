@@ -1085,7 +1085,10 @@ def test_mcp_block_serves_both_names_and_unknown_names_are_rejected(share):
 
 def test_deploy_shares_the_lab_host_spool_by_group_so_collab_public_can_delete_what_the_door_writes():
     deploy = (CP / "deploy.sh").read_text()
-    assert 'chown "$WANT_UID:$WANT_UID" "$HERDR_ACCESS_DIR/requests/lab-cp"' in deploy       # share-public's own uid
+    # collab-public owns the top directory (it writes access.json there) and share-public's spool
+    assert 'chown "$WANT_UID:$WANT_UID" "$HERDR_ACCESS_DIR" "$HERDR_ACCESS_DIR/requests/lab-cp"' in deploy
+    assert 'chgrp "$HERDR_ACCESS_GID" "$HERDR_ACCESS_DIR/requests/lab-host"' in deploy        # non-root: explicit group
+    assert deploy.index('chgrp "$HERDR_ACCESS_GID"') < deploy.index('chmod 2770 "$HERDR_ACCESS_DIR/requests/lab-host"')
     assert 'chown "$WANT_UID:$HERDR_ACCESS_GID" "$HERDR_ACCESS_DIR/requests/lab-host"' in deploy
     assert 'chmod 2770 "$HERDR_ACCESS_DIR/requests/lab-host"' in deploy                       # setgid group dir
     assert "1777" not in deploy.split("requests/lab-host", 1)[1][:2500]                      # never sticky

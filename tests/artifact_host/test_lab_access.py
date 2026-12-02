@@ -141,3 +141,36 @@ def test_unchanged_when_enforce_is_off(migrated_dsn, tmp_path) -> None:
         r = sign_in(h, lab(h))
         assert r.status == 200 and landing_session(r)
         assert spooled(tmp_path) == []
+
+
+def test_trusted_group_member_can_read_and_annotate(migrated_dsn, tmp_path) -> None:
+    write_access(tmp_path / "access", {}, trusted=("Readers",))
+    with running_host(migrated_dsn, tmp_path, over(tmp_path)) as h:
+        s = lab(h)
+        a = Session(h, s, groups=("Readers",))
+        assert h.get(f"/s/{s.token}/k/{a.sess}/f/index.html").status == 200
+        assert a.create().status == 201
+
+
+def test_de_trusted_member_loses_reads_and_writes(migrated_dsn, tmp_path) -> None:
+    write_access(tmp_path / "access", {}, trusted=("Readers",))
+    with running_host(migrated_dsn, tmp_path, over(tmp_path)) as h:
+        s = lab(h)
+        a = Session(h, s, groups=("Readers",))
+        assert a.create().status == 201
+        write_access(tmp_path / "access", {}, trusted=("Other",))
+        assert h.get(f"/s/{s.token}/k/{a.sess}/f/index.html").status == 404
+        assert a.create().status == 404
+
+
+def test_unregistered_holder_of_a_session_from_before_enforcement_loses_reads(
+    migrated_dsn, tmp_path
+) -> None:
+    with running_host(migrated_dsn, tmp_path, over(tmp_path, enforce=False)) as h:
+        s = lab(h)
+        a = Session(h, s)
+        assert h.get(f"/s/{s.token}/k/{a.sess}/f/index.html").status == 200
+    write_access(tmp_path / "access", {})
+    with running_host(migrated_dsn, tmp_path, over(tmp_path)) as h2:
+        assert h2.get(f"/s/{s.token}/k/{a.sess}/f/index.html").status == 404
+        assert any("access_blocked" in str(d) for d in denied(h2, s.share_id))

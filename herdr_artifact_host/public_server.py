@@ -153,6 +153,8 @@ from .share_render import (
 )
 from .share_session import (
     CLAIM_DOMAIN,
+    MAX_GROUP_CHARS,
+    MAX_GROUPS,
     MIN_SECRET_BYTES,
     check_csrf,
     check_session,
@@ -760,7 +762,7 @@ class PublicSurface:
         if got is None:
             return await self.deny("bad_session", state["share_id"])
         actor = got["identity"]
-        revoked = self.access_recheck(lab, actor, strict=False)
+        revoked = await self.access_recheck(lab, actor, got["groups"])
         if revoked is not None:
             return await self.deny(revoked, state["share_id"], actor)  # disabled since the session: it ends within the cache window
         enabled = self.annotations_enabled
@@ -1112,7 +1114,7 @@ class PublicSurface:
         return self.json_ok({"landing": f"/s/{token}/", "expires_at": until_int}, cookie)
 
     async def access_at_session(
-        self, state: ShareState, lab: LabSettings, grant: dict[str, Any], access_token: str
+        self, state: ShareState, lab: LabSettings, grant: dict[str, Any]
     ) -> web.Response | None:
         """The operator's registry, asked once the share's own allow-list has granted (enforce on only).
 
@@ -1121,16 +1123,8 @@ class PublicSurface:
         uniform 404. The invitation is evidence, never approval: the allow-list and expiry still apply afterwards."""
         share_id, identity = state["share_id"], grant["identity"]
 
-        def groups_of() -> tuple[str, ...]:
-            claims = lab.authenticator.verify_claims(access_token)
-            found = claims.get("groups") if isinstance(claims, dict) else None
-            return tuple(g for g in found if isinstance(g, str)) if isinstance(found, (list, tuple)) else ()
-
-        try:
-            groups = await asyncio.to_thread(groups_of)
-        except Exception:
-            groups = ()
-        verdict = lab.access.verdict(identity, groups)
+        groups = tuple(grant.get("groups") or ())
+        verdict = await asyncio.to_thread(lab.access.verdict, identity, groups)
         if verdict is Verdict.ADMIT:
             return None
         if verdict is Verdict.UNAVAILABLE:
@@ -1154,15 +1148,32 @@ class PublicSurface:
             await self._event(share_id, "denied", identity, {"reason": "awaiting_approval"})
         return self.json_response(403, {"status": "awaiting_approval"})
 
-    def access_recheck(self, lab: LabSettings, identity: str, *, strict: bool) -> str | None:
-        """Reason code when the registry no longer admits an open session's person (enforce on only), else None.
+    async def session_groups(self, lab: LabSettings, grant: dict[str, Any]) -> tuple[str, ...]:
+        """The trusted groups that admitted this person (token groups the registry trusts), for the MAC'd session."""
+        if lab.access is None:
+            return ()
+        snap = await asyncio.to_thread(lab.access.snapshot)
+        if snap is None:
+            return ()
+        fit = sorted(
+            g
+            for g in set(grant.get("groups") or ()) & snap.trusted_groups
+            if 0 < len(g) <= MAX_GROUP_CHARS and g.isascii() and g.isprintable()
+        )
+        return tuple(fit[:MAX_GROUPS])
 
-        A session holds no group names, so a person admitted only by a trusted group reads as PENDING here: ``strict``
-        (the write path) refuses that too, reads refuse only a blocked person or an unusable snapshot."""
+    async def access_recheck(
+        self, lab: LabSettings, identity: str, groups: tuple[str, ...] = ()
+    ) -> str | None:
+        """Reason code when the registry does not admit an open session's person (enforce on only), else None.
+
+        ``groups`` are the trusted groups recorded in the session at mint time (none for an older session), so a person
+        admitted only by a trusted group keeps access while the group stays trusted and loses it when not. Reads and
+        writes are held to the same rule: anything but ADMIT is refused. The registry read runs off the event loop."""
         if lab.access is None:
             return None
-        verdict = lab.access.verdict(identity, ())
-        if verdict is Verdict.ADMIT or (verdict is Verdict.PENDING and not strict):
+        verdict = await asyncio.to_thread(lab.access.verdict, identity, groups)
+        if verdict is Verdict.ADMIT:
             return None
         return "access_unavailable" if verdict is Verdict.UNAVAILABLE else "access_blocked"
 
@@ -1189,7 +1200,7 @@ class PublicSurface:
         if grant is None:
             return await self.deny(reason, share_id, identity or "public")
         if lab.access is not None:
-            held = await self.access_at_session(state, lab, grant, tokens[0])
+            held = await self.access_at_session(state, lab, grant)
             if held is not None:
                 return held
         if not self.session_charge(share_id, grant["identity"]):
@@ -1209,6 +1220,7 @@ class PublicSurface:
                 exp_int,
                 email=grant["email"],
                 basis=grant["basis"],
+                groups=await self.session_groups(lab, grant),
             )
         except ValueError:
             return await self.deny("bad_identity", share_id, grant["identity"])
@@ -1738,7 +1750,7 @@ class PublicSurface:
             return await self.deny(
                 "not_on_list", share_id, identity
             )  # removed from the allow-list since the session
-        revoked = self.access_recheck(lab, identity, strict=True)
+        revoked = await self.access_recheck(lab, identity, tuple(got["groups"]))
         if revoked is not None:
             return await self.deny(revoked, share_id, identity)
         route_edit = len(parts) == 8

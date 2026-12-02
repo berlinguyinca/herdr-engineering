@@ -220,6 +220,8 @@ async def create_annotation(
     if not ANNOTATION_ID_RE.fullmatch(annotation_id):
         return Written("invalid")
     now = datetime.now(UTC)
+    # This re-checks the share's own allow-list and liveness only. The operator's access registry (approved / trusted
+    # group / blocked) is enforced at the edge, on every annotation POST, before a request reaches this store.
     async with pool.acquire() as conn, conn.transaction():
         row = await _lock_live_lab_share(conn, share_id, email, basis)
         if isinstance(row, str):

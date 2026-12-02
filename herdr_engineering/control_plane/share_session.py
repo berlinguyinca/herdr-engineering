@@ -32,13 +32,17 @@ _CSRF_DOMAIN = b"herdr-annotate-csrf-v1"
 MIN_SECRET_BYTES = 32
 MAX_IDENTITY = 128
 MAX_EMAIL = 254
-MAX_SESSION = 768
+MAX_SESSION = 1280
 _NONCE = 12
+MAX_GROUPS = 8  # the trusted groups that admitted the person, carried in the MAC'd payload
+MAX_GROUP_CHARS = 64
 _PLAIN = 1 + MAX_IDENTITY + 1 + MAX_EMAIL            # idlen, identity (padded), emaillen, email (padded)
-_BLOB_B64 = (( _NONCE + _PLAIN + 16) * 4 + 2) // 3    # unpadded base64 length of nonce || ciphertext || tag
+_PLAIN_MAX = _PLAIN + 1 + MAX_GROUPS * (1 + MAX_GROUP_CHARS)  # with the optional groups tail
+_BLOB_B64_MIN = ((_NONCE + _PLAIN + 16) * 4 + 2) // 3  # unpadded base64 length of nonce || ciphertext || tag
+_BLOB_B64_MAX = ((_NONCE + _PLAIN_MAX + 16) * 4 + 2) // 3
 _IDENTITY_RE = re.compile(rf"[\x21-\x7e]{{1,{MAX_IDENTITY}}}")       # printable ASCII, no space
 _EMAIL_RE = re.compile(rf"[\x21-\x7e]{{3,{MAX_EMAIL}}}")             # printable ASCII, no space
-_SESSION_RE = re.compile(rf"([eg])\.([1-9][0-9]{{0,11}})\.([A-Za-z0-9_-]{{{_BLOB_B64}}})")
+_SESSION_RE = re.compile(rf"([eg])\.([1-9][0-9]{{0,11}})\.([A-Za-z0-9_-]{{{_BLOB_B64_MIN},{_BLOB_B64_MAX}}})")
 
 
 def _b64(data: bytes) -> str:
@@ -70,8 +74,43 @@ def _ad(share_id: str, basis: str, exp: int, domain: bytes = _DOMAIN) -> bytes:
     return domain + b"\x00" + _field(share_id) + _field(basis) + _field(str(exp))
 
 
+def _groups_tail(groups: tuple[str, ...]) -> bytes:
+    """The optional trailing groups field: count, then (length, name)*. Empty for none, so a session minted without groups
+    is byte-for-byte what it was before this field existed. Raises ValueError."""
+    names = tuple(groups)
+    if len(names) > MAX_GROUPS:
+        raise ValueError("too many groups")
+    if not names:
+        return b""
+    out = bytes([len(names)])
+    for g in names:
+        if not isinstance(g, str) or not g or len(g) > MAX_GROUP_CHARS or not g.isascii() or not g.isprintable():
+            raise ValueError("bad group")
+        out += bytes([len(g)]) + g.encode("ascii")
+    return out
+
+
+def _parse_groups(tail: bytes) -> tuple[str, ...] | None:
+    if not tail:
+        return ()
+    count, pos, names = tail[0], 1, []
+    if count > MAX_GROUPS:
+        return None
+    for _ in range(count):
+        if pos >= len(tail):
+            return None
+        n = tail[pos]
+        raw = tail[pos + 1 : pos + 1 + n]
+        if not 1 <= n <= MAX_GROUP_CHARS or len(raw) != n:
+            return None
+        names.append(raw.decode("ascii"))
+        pos += 1 + n
+    return tuple(names) if pos == len(tail) else None
+
+
 def mint_session(secret: bytes, share_id: str, identity: str, exp: float, *, email: str, basis: str,
-                 domain: bytes = _DOMAIN) -> str:
+                 groups: tuple[str, ...] = (),
+    domain: bytes = _DOMAIN) -> str:
     """The session for ``identity`` on ``share_id`` valid until ``exp`` (epoch seconds, floored). Raises ValueError."""
     if not isinstance(secret, bytes) or len(secret) < MIN_SECRET_BYTES:
         raise ValueError("signing secret is missing or too short")
@@ -92,14 +131,14 @@ def mint_session(secret: bytes, share_id: str, identity: str, exp: float, *, ema
         raise ValueError("bad expiry")
     ident, mail = identity.encode("ascii"), email.encode("ascii")
     plain = (bytes([len(ident)]) + ident.ljust(MAX_IDENTITY, b"\x00")
-             + bytes([len(mail)]) + mail.ljust(MAX_EMAIL, b"\x00"))
+             + bytes([len(mail)]) + mail.ljust(MAX_EMAIL, b"\x00")) + _groups_tail(groups)
     nonce = os.urandom(_NONCE)
     blob = nonce + _aead(secret, domain).encrypt(nonce, plain, _ad(share_id, basis, exp_int, domain))
     return f"{basis}.{exp_int}.{_b64(blob)}"
 
 
 def check_session(secret: bytes, share_id: str, session: str, now: float, domain: bytes = _DOMAIN) -> dict | None:
-    """``{"identity", "exp", "email", "basis"}`` when ``session`` was minted with ``secret`` for ``share_id`` in ``domain`` and ``now < exp``; else None.
+    """``{"identity", "exp", "email", "basis", "groups"}`` when ``session`` was minted with ``secret`` for ``share_id`` in ``domain`` and ``now < exp``; else None.
 
     Never raises, and every failure is the same None: the tag is checked before anything inside is parsed.
     """
@@ -131,9 +170,12 @@ def check_session(secret: bytes, share_id: str, session: str, now: float, domain
         email = plain[2 + MAX_IDENTITY:2 + MAX_IDENTITY + m].decode("ascii")
         if not _IDENTITY_RE.fullmatch(identity) or not _EMAIL_RE.fullmatch(email):
             return None
+        groups = _parse_groups(plain[_PLAIN:])  # a session minted before this field existed has none
+        if groups is None:
+            return None
         if not isinstance(now, (int, float)) or not now < exp:
             return None
-        return {"identity": identity, "exp": float(exp), "email": email, "basis": basis}
+        return {"identity": identity, "exp": float(exp), "email": email, "basis": basis, "groups": groups}
     except Exception:
         return None
 

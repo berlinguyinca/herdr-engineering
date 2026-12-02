@@ -63,12 +63,44 @@ def test_spool_survives_an_unwritable_directory(tmp_path: Path) -> None:
     assert _put(tmp_path / "missing" / "dir", "alice") is False
 
 
-def test_overlong_invited_by_is_dropped(tmp_path: Path) -> None:
+def test_overlong_fields_are_clamped_so_ingest_still_accepts_them(tmp_path: Path) -> None:
     d = _spool(tmp_path)
-    assert _put(d, "alice", invited_by="x" * 201)
-    assert json.loads(next(d.glob("*.json")).read_text())["invited_by"] is None
-    assert _put(d, "bob", invited_by=None)
-    assert read_requests(d.parent.parent)[1].invited_by is None
+    assert _put(d, "alice", invited_by="x" * 500, share_id="s" * 500, email="e" * 400)
+    doc = json.loads(next(d.glob("*.json")).read_text())
+    assert (len(doc["invited_by"]), len(doc["share_id"]), len(doc["email"])) == (200, 200, 254)
+    assert _put(d, "bob", invited_by="x" * 500, share_id="s" * 500)
+    [req] = [r for r in read_requests(d.parent.parent) if r.user == "bob"]
+    assert req.invited_by == "x" * 200 and req.share_id == "s" * 200      # ingest keeps it (it drops > 200)
+    assert _put(d, "carol", invited_by=None)
+    [carol] = [r for r in read_requests(d.parent.parent) if r.user == "carol"]
+    assert carol.invited_by is None
+
+
+def test_user_must_be_one_to_128_chars(tmp_path: Path, caplog) -> None:
+    d = _spool(tmp_path)
+    with caplog.at_level("WARNING"):
+        assert _put(d, "") is False
+        assert _put(d, "u" * 129) is False
+    assert "not 1-128 characters" in caplog.text and list(d.iterdir()) == []
+    assert _put(d, "u" * 128) is True
+
+
+def test_request_over_4096_bytes_is_rejected(tmp_path: Path, caplog) -> None:
+    d = _spool(tmp_path)
+    with caplog.at_level("WARNING"):
+        # non-ASCII is escaped to 6 bytes per character by json.dumps, so clamped fields can still exceed the bound
+        assert _put(d, "\u00e9" * 128, invited_by="\u00e9" * 200, share_id="\u00e9" * 200, email="\u00e9" * 254) is False
+    assert "exceeds 4096 bytes" in caplog.text and list(d.iterdir()) == []
+
+
+def test_prune_removes_stale_temp_files_after_an_hour_only(tmp_path: Path) -> None:
+    d = _spool(tmp_path)
+    stale, fresh = d / ".req-stale.tmp", d / ".req-fresh.tmp"
+    for f, age in ((stale, 2 * 3600), (fresh, 600)):
+        f.write_text("{}")
+        os.utime(f, (NOW - age, NOW - age))
+    assert access_spool.prune_spool(d, now=NOW) == 1
+    assert sorted(p.name for p in d.iterdir()) == [".req-fresh.tmp"]
 
 
 def test_prune_spool_removes_old_files_only(tmp_path: Path) -> None:

@@ -103,6 +103,7 @@ def test_session_round_trip_and_shape():
         "exp": NOW0 + 100,
         "email": "alice@lab.example",
         "basis": "e",
+        "groups": (),
     }
     assert check_session(SECRET, "shr-1", s, NOW0 + 99.9) is not None
 
@@ -241,6 +242,7 @@ def test_email_allows_without_any_group():
         "email": "alice@lab.example",
         "exp": NOW0 + 3600,
         "basis": "e",
+        "groups": (),
     }
 
 
@@ -402,6 +404,7 @@ def test_session_url_discloses_neither_email_nor_identity():
         "exp": NOW0 + 100,
         "email": email,
         "basis": "e",
+        "groups": (),
     }
     assert s != mint_session(SECRET, "shr-1", user, NOW0 + 100, email=email, basis="e")
     assert check_session(b"B" * 32, "shr-1", s, NOW0) is None

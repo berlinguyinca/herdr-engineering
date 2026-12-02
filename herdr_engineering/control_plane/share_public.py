@@ -125,6 +125,8 @@ from .share_render import (
 from .share_rich_view import MAX_RICH_BYTES, RICH_NAME, SHARE_RICH_HEADERS
 from .share_session import (
     CLAIM_DOMAIN,
+    MAX_GROUP_CHARS,
+    MAX_GROUPS,
     MIN_SECRET_BYTES,
     check_csrf,
     check_session,
@@ -178,7 +180,7 @@ _SHA256 = re.compile(r"[0-9a-f]{64}")
 _RAW_PATH_OK = re.compile(r"[\x21-\x5b\x5d-\x7e]*")   # printable ASCII without space and backslash
 _BAD_ESCAPE = re.compile(r"%(?![0-9A-Fa-f]{2})")
 _RANGE_SPEC = re.compile(r"(\d{0,19})-(\d{0,19})")
-_SESSION_SEGMENT = re.compile(r"[A-Za-z0-9_.-]{1,768}")
+_SESSION_SEGMENT = re.compile(r"[A-Za-z0-9_.-]{1,1280}")
 _CLIENT_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 _CONTENT_LENGTH = re.compile(r"[0-9]{1,6}")
 _VIEW_PLACEHOLDER = re.compile(r"\{\{(NONCE|MODE|CSRF_META|SWITCH|DATA_JSON|PANEL|CONTENT|BANNER)\}\}")
@@ -1406,7 +1408,7 @@ class ShareHandler(BaseHTTPRequestHandler):
             if _SESSION_SEGMENT.fullmatch(session) else None
         if got is None:
             return deny(self, state, "bad_session")
-        revoked = self._access_recheck(lab, got["identity"], strict=False)
+        revoked = self._access_recheck(lab, got["identity"], got["groups"])
         if revoked is not None:
             return deny(self, state, revoked, got["identity"])      # disabled since the session: it ends within the cache window
         enabled = self.server.annotations_enabled
@@ -1760,7 +1762,7 @@ class ShareHandler(BaseHTTPRequestHandler):
             return deny(self, state, "annotate_refused", got["identity"])
         if not still_admitted(state, got["email"], got["basis"]):
             return deny(self, state, "not_on_list", got["identity"])      # removed from the allow-list since the session
-        revoked = self._access_recheck(lab, got["identity"], strict=True)
+        revoked = self._access_recheck(lab, got["identity"], got["groups"])
         if revoked is not None:
             return deny(self, state, revoked, got["identity"])
         route_edit = len(parts) == 8
@@ -1883,15 +1885,13 @@ class ShareHandler(BaseHTTPRequestHandler):
         values = self.headers.get_all(name) or []
         return values[0] if len(values) == 1 else None
 
-    def _access_at_session(self, state: ShareState, lab: LabSettings, grant: dict, access_token: str) -> str | None:
+    def _access_at_session(self, state: ShareState, lab: LabSettings, grant: dict) -> str | None:
         """The operator's registry, asked once the share's own allow-list has granted (enforce on only).
 
         None: approved, carry on. ``"sent"``: not yet approved -- the request is spooled for the operator and the
         403 ``awaiting_approval`` answer is already written. Anything else is the reason code for the uniform 404.
         The invitation is evidence, never approval: the share's allow-list and expiry still apply after approval."""
-        claims = lab.authenticator.verify_claims(access_token)
-        groups = tuple(claims.get("groups") or ()) if isinstance(claims, dict) else ()
-        verdict = lab.access.verdict(grant["identity"], groups)
+        verdict = lab.access.verdict(grant["identity"], grant.get("groups") or ())
         if verdict is Verdict.ADMIT:
             return None
         if verdict is Verdict.UNAVAILABLE:
@@ -1914,15 +1914,25 @@ class ShareHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
         return "sent"
 
-    def _access_recheck(self, lab: LabSettings, identity: str, *, strict: bool) -> str | None:
-        """Reason code when the registry no longer admits an open session's person (enforce on only), else None.
+    def _session_groups(self, lab: LabSettings, grant: dict) -> tuple[str, ...]:
+        """The trusted groups that admitted this person (token groups the registry trusts), for the MAC'd session."""
+        snap = lab.access.snapshot() if lab.access is not None else None
+        if snap is None:
+            return ()
+        fit = sorted(g for g in set(grant.get("groups") or ()) & snap.trusted_groups
+                     if 0 < len(g) <= MAX_GROUP_CHARS and g.isascii() and g.isprintable())
+        return tuple(fit[:MAX_GROUPS])
 
-        The session holds no group names, so a person admitted only by a trusted group reads as PENDING here:
-        ``strict`` (the write path) refuses that too, reads refuse only a blocked person or an unusable snapshot."""
+    def _access_recheck(self, lab: LabSettings, identity: str, groups: tuple[str, ...] = ()) -> str | None:
+        """Reason code when the registry does not admit an open session's person (enforce on only), else None.
+
+        ``groups`` are the trusted groups recorded in the session at mint time (none for an older session), so a
+        person admitted only by a trusted group keeps access while the group stays trusted and loses it when not.
+        Reads and writes are held to the same rule: anything but ADMIT is refused."""
         if lab.access is None:
             return None
-        verdict = lab.access.verdict(identity, ())
-        if verdict is Verdict.ADMIT or (verdict is Verdict.PENDING and not strict):
+        verdict = lab.access.verdict(identity, groups)
+        if verdict is Verdict.ADMIT:
             return None
         return "access_unavailable" if verdict is Verdict.UNAVAILABLE else "access_blocked"
 
@@ -1945,7 +1955,7 @@ class ShareHandler(BaseHTTPRequestHandler):
         if grant is None:
             return deny(self, state, reason, identity or "public")
         if lab.access is not None:
-            blocked = self._access_at_session(state, lab, grant, access_token.strip())
+            blocked = self._access_at_session(state, lab, grant)
             if blocked is not None:
                 return None if blocked == "sent" else deny(self, state, blocked, grant["identity"])
         now = self.server.now()
@@ -1960,7 +1970,8 @@ class ShareHandler(BaseHTTPRequestHandler):
         if exp_int <= now:
             return deny(self, state, "token_expired", grant["identity"])
         try:
-            session = mint_session(lab.secret, share_id, grant["identity"], exp_int, email=grant["email"], basis=grant["basis"])
+            session = mint_session(lab.secret, share_id, grant["identity"], exp_int, email=grant["email"], basis=grant["basis"],
+                                   groups=self._session_groups(lab, grant))
         except ValueError:
             return deny(self, state, "bad_identity", grant["identity"])
         except RuntimeError:

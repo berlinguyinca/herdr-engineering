@@ -186,3 +186,44 @@ def test_both_share_js_copies_show_the_awaiting_approval_copy_and_stay_in_step()
         return [ln for ln in t.splitlines() if "nonce" not in ln and "X-Id-Token" not in ln and "openShare(" not in ln and "pending.verifier" not in ln
                 and "JSON.stringify({ state" not in ln]
     assert strip(cp) == strip(host)
+
+
+def _minted(door: Door, groups=("Readers",)) -> str:
+    status, _, body = open_session(door.env, access("alice", groups=groups), ident("alice"))
+    assert status == 200
+    return json.loads(body)["landing"].split("/k/")[1].split("/")[0]
+
+
+def test_trusted_group_member_can_read_and_annotate(make_door):
+    door = make_door({}, trusted=("Readers",))
+    sess = _minted(door)
+    body = create_body()
+    assert door.env.request("GET", f"/s/{TOKEN}/k/{sess}/f/index.html")[0] == 200
+    status, _, _ = door.env.request("POST", api(sess), good_headers(sess, body), body)
+    assert status in (200, 201, 202)
+
+
+def test_de_trusted_member_loses_reads_and_writes(make_door):
+    door = make_door({}, trusted=("Readers",))
+    sess = _minted(door)
+    body = create_body()
+    door.publish({}, trusted=("Other",))
+    assert door.env.request("GET", f"/s/{TOKEN}/k/{sess}/f/index.html")[0] == 404
+    assert door.env.request("POST", api(sess), good_headers(sess, body), body)[0] == 404
+
+
+def test_unregistered_holder_of_a_session_from_before_enforcement_loses_reads(make_door):
+    door = make_door({})                             # nobody approved; the session has no groups (older format)
+    old = session()
+    assert door.env.request("GET", f"/s/{TOKEN}/k/{old}/f/index.html")[0] == 404
+
+
+def test_session_group_field_round_trips_and_old_sessions_parse():
+    from herdr_engineering.control_plane.share_session import check_session, mint_session
+    from tests.control_plane.test_share_lab import SECRET
+    s = mint_session(SECRET, "shr-1", "alice", NOW0 + 100, email="a@lab.example", basis="g", groups=("A", "B"))
+    assert check_session(SECRET, "shr-1", s, NOW0)["groups"] == ("A", "B")
+    assert check_session(SECRET, "shr-1", mint_session(SECRET, "shr-1", "alice", NOW0 + 100, email="a@lab.example",
+                                                       basis="g"), NOW0)["groups"] == ()
+    with pytest.raises(ValueError):
+        mint_session(SECRET, "shr-1", "alice", NOW0 + 100, email="a@lab.example", basis="g", groups=("x" * 65,))
