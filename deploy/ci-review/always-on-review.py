@@ -1627,7 +1627,8 @@ def codex_budget_left(cfg: dict) -> str | None:
 
 def codex_review(cfg: dict, req: ReviewRequest, tier_name: str, post_on: bool, started: float,
                  fallback: bool = False) -> tuple[Verdict, dict, str, int]:
-    """The second review of a risky PR (or, with `fallback`, the only one: pipeline mode on, Opus out of usage). Returns (verdict, usage, model, downgraded). Anything that stops it from
+    """The second review of a risky PR (or, with `fallback`, the only one: pipeline mode on, Opus out of usage).
+    Returns (verdict, usage, model, downgraded). Anything that stops it from
     producing a verified verdict (budget, cannot start, time cap, bad exit, malformed answer, a block whose blockers
     all failed the evidence rule, spend that cannot be accounted for) raises ReviewFailed: the caller then leaves the
     status pending. Every attempt that ran is logged with tier "codex" so its cost counts toward the budget."""
@@ -2064,11 +2065,12 @@ class PassCtx:
     started: float
 
 
-def local_gate(p: PassCtx, pipeline: PipelineConfig, risky: bool | None = None) -> int | None:
+def local_gate(p: PassCtx, pipeline: PipelineConfig, risky: bool | None = None, seen: dict | None = None) -> int | None:
     """Pipeline mode shadow/on, tier 2. Returns an exit code when the local result decided this pass, None to go on
     to the review. Shadow only comments what it would post. On: ok posts success (a risky head falls through to the
     review, since only a review of its own may approve it), invalid posts failure, missing posts nothing. `risky`, when
-    the caller already knows it (a diff GitHub would not serve, read from the worktree), replaces the diff check."""
+    the caller already knows it (a diff GitHub would not serve, read from the worktree), replaces the diff check.
+    `seen` carries the local result read by the first call to the second one for the same head (no repeated reads)."""
     cfg, gh, repo, n, sha, tier, post_on, state, key, started = (
         p.cfg, p.gh, p.repo, p.n, p.sha, p.tier, p.post_on, p.state, p.key, p.started)
     if pipeline.mode is Mode.SHADOW:                    # a report only: an error here must never break today's flow
@@ -2079,8 +2081,13 @@ def local_gate(p: PassCtx, pipeline: PipelineConfig, risky: bool | None = None) 
         except ReviewFailed as e:
             ai.say(f"{key} @ {sha[:12]}: shadow report skipped: {e}")
         return None
-    statuses = gh.statuses(repo, sha)
-    outcome, reason = local_result_state(statuses, gh.comments(repo, n), sha, pipeline.trusted_logins)
+    if seen is not None and "local" in seen:
+        statuses, outcome, reason = seen["local"]
+    else:
+        statuses = gh.statuses(repo, sha)
+        outcome, reason = local_result_state(statuses, gh.comments(repo, n), sha, pipeline.trusted_logins)
+        if seen is not None:
+            seen["local"] = (statuses, outcome, reason)
     context = tier["context"]
     ai.say(f"{key} @ {sha[:12]}: local result {outcome}: {reason}")
     if outcome == LOCAL_STATE_MISSING:
@@ -2219,8 +2226,10 @@ def review_tier(cfg: dict, repo: str, n: int, tier_name: str, post_flag: bool, f
             if not green:
                 ai.say(f"{key} @ {sha[:12]}: waiting for gates: {', '.join(missing)}")
                 return SKIPPED
+        local_seen: dict = {}                           # the local result read once, shared with _run
         if tier_name == "tier2" and pipeline is not None and pipeline.mode is not Mode.OFF:
-            done = local_gate(PassCtx(cfg, gh, repo, n, sha, tier, post_on, state, key, started), pipeline)
+            done = local_gate(PassCtx(cfg, gh, repo, n, sha, tier, post_on, state, key, started), pipeline,
+                              seen=local_seen)
             if done is not None:
                 return done
         budget = tier.get("daily_budget_usd")
@@ -2234,7 +2243,7 @@ def review_tier(cfg: dict, repo: str, n: int, tier_name: str, post_flag: bool, f
             if ensemble:
                 return _run_tier1(cfg, gh, pr, repo, n, sha, tier, state, key, started, post_on)
             return _run(cfg, gh, pr, repo, n, sha, tier_name, tier, backend, post_on, state, key, started, force,
-                        codex_blocked, pipeline)
+                        codex_blocked, pipeline, local_seen)
         except (ReviewFailed, Refused) as e:
             if isinstance(e, UsageLimit):               # out of quota is nobody's strike; just retry next time
                 state.put(key, limit_sha=sha)
@@ -2266,6 +2275,7 @@ class PassesResult:
     downgraded: int
     partial: str = ""                   # why a later pass did not complete ("" = all did); the verdict is then incomplete
     unverified: bool = False            # a pass said block, but every blocker it raised failed the evidence rule
+    codex_fallback: bool = False        # Codex reviewed in place of Opus; its spend is already logged under "codex"
 
 
 def verdict_to_json(v: Verdict) -> dict:
@@ -2374,20 +2384,20 @@ def local_diff(wt: Worktree) -> str:
     return git(["diff", "--no-color", "--no-ext-diff", wt.base_sha, wt.sha], wt.path) + "\n"
 
 
+CODEX_FALLBACK_LABEL = "Codex fallback: Opus out of usage"
+
+
 def codex_in_place_of_opus(cfg, req, tier_name, tier, post_on, started, e: UsageLimit) -> PassesResult:
     """Pipeline mode on: Opus is out of usage, so Codex reviews instead (the only time it runs there). The result is
     labelled so the status says so; if Codex cannot produce a verified verdict either, ReviewFailed leaves it pending."""
     log_line(cfg, repo=req.repo, pr=req.pr, sha=req.sha, tier=tier_name, state="not-run", model=tier["model"],
              duration_s=round(time.monotonic() - started, 1), dry_run=not post_on, why=str(e)[:200])
     v, usage, _model, down = codex_review(cfg, req, tier_name, post_on, started, fallback=True)
-    return PassesResult(v, CODEX_FALLBACK_LABEL, usage, [], down)
-
-
-CODEX_FALLBACK_LABEL = "Codex fallback: Opus out of usage"
+    return PassesResult(v, CODEX_FALLBACK_LABEL, usage, [], down, codex_fallback=True)
 
 
 def _run(cfg, gh, pr, repo, n, sha, tier_name, tier, backend, post_on, state, key, started, force=False,
-         codex_blocked=False, pipeline: PipelineConfig | None = None) -> int:
+         codex_blocked=False, pipeline: PipelineConfig | None = None, local_seen: dict | None = None) -> int:
     global LAST_RESULT
     on = bool(cfg.get("pipeline_on"))                # mode on: no second Codex review; Codex only stands in for Opus
     context = tier["context"]
@@ -2399,13 +2409,15 @@ def _run(cfg, gh, pr, repo, n, sha, tier_name, tier, backend, post_on, state, ke
         raise ReviewFailed("the diff is empty")
     index = {f.path: f for f in files}
     risky = tier_name == "tier2" and bool(risky_paths(cfg, files))
-    if risky and not on and (why := codex_budget_left(cfg) or ("codex is out of quota for this poll run" if codex_blocked
-                                                     else None)):
+    if risky and not on and (why := codex_budget_left(cfg)
+                             or ("codex is out of quota for this poll run" if codex_blocked else None)):
         ai.say(f"{key} @ {sha[:12]}: {why}; review skipped, status unchanged")
         return SKIPPED
-    if post_on:
-        gh.write("POST", f"repos/{repo}/statuses/{sha}",
-                 {"state": "pending", "context": context, "description": ai.fit(f"Review running ({tier['model']})")})
+    def post_pending() -> None:
+        if post_on:
+            gh.write("POST", f"repos/{repo}/statuses/{sha}", {"state": "pending", "context": context,
+                                                             "description": ai.fit(f"Review running ({tier['model']})")})
+
     req = ReviewRequest(repo, n, sha, str(pr.get("title", "")), str(pr.get("body") or ""), "", diff or "",
                         sorted(index))
     t1 = load_tier1(cfg, repo, n, sha) if tier_name == "tier2" and ensemble_on(cfg) else None
@@ -2430,9 +2442,10 @@ def _run(cfg, gh, pr, repo, n, sha, tier_name, tier, backend, post_on, state, ke
                 if on and not risky and pipeline is not None:
                     # only the worktree diff showed this head is not risky: the local result alone decides it
                     done = local_gate(PassCtx(cfg, gh, repo, n, sha, tier, post_on, state, key, started), pipeline,
-                                      risky=False)
-                    return SKIPPED if done is None else done
+                                      risky=False, seen=local_seen)
+                    return SKIPPED if done is None else done        # never pending: nothing reviews this head
                 ai.say(f"{repo}#{n}: the diff is over GitHub's limit; reviewing the local diff of {len(files)} files")
+            post_pending()
             req.worktree, req.base_sha = wt.path, wt.base_sha
             req.log = git(["log", "--format=%h %s", f"{wt.base_sha}..{sha}"], wt.path)
             result = None if (force or not risky or on) else remembered_opus(state, key, sha, wt.base_sha, tier)
@@ -2459,6 +2472,7 @@ def _run(cfg, gh, pr, repo, n, sha, tier_name, tier, backend, post_on, state, ke
                                                   "verdict": verdict_to_json(result.verdict)})
                     raise
     else:
+        post_pending()
         result = run_passes(cfg, tier, backend, req, None)
     verdict, label, downgraded = result.verdict, ai.redact(result.model), result.downgraded
     if codex is not None:
@@ -2506,7 +2520,8 @@ def _run(cfg, gh, pr, repo, n, sha, tier_name, tier, backend, post_on, state, ke
                    "dropped": list(decision.dropped), "dry_run": not post_on, "posted": gh.posted}
     log_line(cfg, repo=repo, pr=n, sha=sha, tier=tier_name, backend=backend.name, state=decision.state,
              model=decision.label, duration_s=round(time.monotonic() - started, 1), dry_run=not post_on,
-             blocking=len(decision.blocking), dropped=len(decision.dropped), usage=result.usage,
+             blocking=len(decision.blocking), dropped=len(decision.dropped),
+             usage={} if result.codex_fallback else result.usage,   # a Codex fallback logged its spend as codex
              downgraded=result.downgraded, partial=result.partial, passes=result.passes,
              checked_items=list(verdict.checked_items), findings=log_findings(verdict.findings),
              **({"tier1": {"candidates": len(t1["candidates"]), "confirmed": len(checked[0]),

@@ -398,8 +398,11 @@ def test_non_risky_head_never_starts_a_reviewer(env):
     on_env(env)
     add_status(env), add_comment(env)
     assert env.review("tier2", post=True) == env.mod.OK
-    assert [s["state"] for s in agent_writes(env)] == ["success"]
-    assert tools(env) == []
+    assert [s["state"] for s in agent_writes(env)] == ["success"]      # no pending first either
+    assert tools(env) == [] and not (env.bin / "reviewer.log").exists()
+    wt = env.tmp / "state/worktrees"
+    assert not wt.exists() or list(wt.iterdir()) == []                 # no reviewer worktree was made
+    assert {x["backend"] for x in read_jsonl(env)} == {"local-result"}   # the only log line is the local gate's
 
 
 def test_risky_head_needs_both_local_result_and_own_approval(env):
@@ -425,26 +428,62 @@ def test_risky_head_own_review_blocks_with_findings_in_a_pr_comment(env):
     assert tools(env) == ["claude"]
 
 
-def test_rename_out_of_deploy_is_risky(env):
-    (env.clone / "tools").mkdir()
-    (env.clone / "tools/run.sh").write_text("echo hi\n")
+def read_jsonl(env) -> list[dict]:
+    import json
+
+    return [json.loads(x) for x in (env.tmp / "state/reviews.jsonl").read_text().splitlines()]
+
+
+def make_rename_head(env):
+    """A real git rename: the base gains deploy/x.sh, the PR head moves it to scripts/x.sh (nothing else changes)."""
+    (env.clone / "deploy").mkdir()
+    (env.clone / "deploy/x.sh").write_text("echo a line long enough for rename detection\necho and another\n")
     sh("git", "add", ".", cwd=env.clone)
-    sh("git", "commit", "-qm", "moved", cwd=env.clone)
+    sh("git", "commit", "-qm", "deploy script on base", cwd=env.clone)
+    sh("git", "push", "-q", "origin", "HEAD:main", cwd=env.clone)
+    base = sh("git", "rev-parse", "HEAD", cwd=env.clone)
+    (env.clone / "scripts").mkdir()
+    sh("git", "mv", "deploy/x.sh", "scripts/x.sh", cwd=env.clone)
+    sh("git", "commit", "-qm", "move it out of deploy", cwd=env.clone)
     sh("git", "push", "-q", "origin", "HEAD:refs/pull/7/head", "--force", cwd=env.clone)
     head = sh("git", "rev-parse", "HEAD", cwd=env.clone)
-    diff = ("diff --git a/deploy/run.sh b/tools/run.sh\nsimilarity index 100%\nrename from deploy/run.sh\n"
-            "rename to tools/run.sh\n")
+    diff = sh("git", "diff", "-M", f"{base}...{head}", cwd=env.clone) + "\n"
+    assert "rename from deploy/x.sh" in diff and "rename to scripts/x.sh" in diff
     st = env.gh_state()
     st["prs"]["7"].update(head=head, diff=diff)
     st["statuses"][head] = st["statuses"].pop(env.head)
     st["check_runs"][head] = st["check_runs"].pop(env.head)
     env.write_gh(st)
     env.head = head
+
+
+def test_rename_out_of_deploy_is_risky(env):
+    make_rename_head(env)
     on_env(env)
     add_status(env), add_comment(env)
     env.reviewer("claude", answer={**B.APPROVE, "findings": []})
-    env.review("tier2", post=True)
-    assert tools(env)[:1] == ["claude"]                              # a rename out of deploy/ still needs a review
+    assert env.review("tier2", post=True) == env.mod.OK
+    assert tools(env) == ["claude"]                          # the old path deploy/x.sh makes it risky: Opus reviews
+    assert [s["state"] for s in agent_writes(env)] == ["pending", "success"]
+
+
+def test_a_head_over_githubs_diff_limit_that_is_not_risky_never_starts_a_reviewer(env):
+    B._too_large(env)                                        # the stand-in gh answers the diff with HTTP 406
+    on_env(env)
+    add_status(env), add_comment(env)
+    assert env.review("tier2", post=True) == env.mod.OK
+    assert [s["state"] for s in agent_writes(env)] == ["success"]       # no pending first
+    assert tools(env) == [] and not (env.bin / "reviewer.log").exists()
+
+
+def test_a_risky_head_over_githubs_diff_limit_is_reviewed_by_opus(env):
+    make_deploy_head(env)
+    B._too_large(env)
+    on_env(env)
+    add_status(env), add_comment(env)
+    assert env.review("tier2", post=True) == env.mod.OK
+    assert tools(env) == ["claude"]
+    assert [s["state"] for s in agent_writes(env)] == ["pending", "success"]
 
 
 def test_no_second_codex_review_on_risky_paths(env):
@@ -495,3 +534,16 @@ def test_an_ordinary_opus_failure_does_not_fall_back_to_codex(env):
     assert env.review("tier2", post=True) == env.mod.FAILED
     assert tools(env) == ["claude"]
     assert [s["state"] for s in agent_writes(env)] == ["pending"]
+
+
+def test_the_codex_fallback_spend_counts_against_codex_not_the_opus_tier(env):
+    make_deploy_head(env)
+    on_env(env)
+    env.config("risky: {codex: {input_usd_per_mtok: 2, output_usd_per_mtok: 10}}\n", post=True)
+    add_status(env), add_comment(env)
+    env.reviewer("claude", answer=B.APPROVE, exit=1, fail_stdout=B.LIMIT_MSG)
+    env.reviewer("codex", answer=B.APPROVE)
+    assert env.review("tier2", post=True) == env.mod.OK
+    cfg = env.mod.load_config(str(env.cfg_path))
+    assert env.mod.spent_today_usd(cfg, "codex") == 7.0      # the stand-in's usage costs 2 + 5 dollars
+    assert env.mod.spent_today_usd(cfg, "tier2") == 0.0      # never counted twice
