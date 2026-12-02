@@ -386,7 +386,7 @@ def sweep_xcode(*, derived_data_root: Path, bases: list[Path], min_idle_seconds:
                        and e.is_dir(follow_symlinks=False)]
     except OSError:
         pass
-    for base in dict.fromkeys(bases):
+    for base in dict.fromkeys(Path(os.path.abspath(b)) for b in bases):  # relative bases break relative_to
         candidates += [(path, base) for pattern in _LOCAL_PATTERNS for path in _real_dirs(base, pattern)]
     report: dict[str, Any] = {"job": "xcode", "dry_run": dry_run, "items": []}
     snapshot: Any = None
