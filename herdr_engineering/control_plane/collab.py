@@ -125,14 +125,16 @@ ROLE_ACTIONS = {
 INVITABLE_ROLES = frozenset({"contributor", "viewer", "guest"})
 MAX_USERS = 2000                 # people ever registered (approval mode)
 MAX_PENDING_USERS = 200          # waiting for approval: beyond this, new sign-ins are refused until some are decided
-USER_STATUSES = frozenset({"pending", "approved", "denied", "disabled", "kicked"})
-USER_ACTIONS = {"approve": "approved", "deny": "denied", "disable": "disabled", "enable": "approved", "kick": "kicked"}
+USER_STATUSES = frozenset({"pending", "approved", "denied", "disabled", "kicked", "revoked"})
+USER_ACTIONS = {"approve": "approved", "deny": "denied", "disable": "disabled", "enable": "approved", "kick": "kicked",
+                "revoke": "revoked"}
 
 
 class ApprovalPolicy:
     """Who may use the network once approval mode is on: anyone with a pool account may sign in and
     ask; nothing works until an approver or the operator approves. ``auto_groups`` (e.g. local.dev) are
-    approved on sight; ``approver_groups`` (e.g. Administrators) are too, and may approve others."""
+    approved on sight; so are ``approver_groups`` (e.g. Administrators), kept for compatibility. Nobody but
+    the operator decides (decide_user)."""
 
     def __init__(self, auto_groups=(), approver_groups=()):
         self.auto_groups = frozenset(auto_groups)
@@ -1493,7 +1495,8 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
             pass
 
     _REFUSED = {"denied": "your request to join was declined", "disabled": "your account is disabled",
-                "kicked": "your access was removed"}
+                "kicked": "your access was removed",
+                "revoked": "your access was removed; ask the operator"}
 
     # ---------------------------------------------------------- member-owned artifacts (plan 5)
     MAX_NOTED_GROUPS = 64
@@ -1696,7 +1699,7 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
             self.stats["policy_denied"] += 1
             raise CollabError(403, self._REFUSED[status])
         pr.status = status
-        pr.approver = bool(groups & pol.approver_groups)
+        pr.approver = False            # trusted groups are auto-approved only; nobody but the operator decides
 
     def _ensure_operator(self, uid: str) -> None:
         """The tailnet-only dashboard owner is always approved: nobody else can lock them out."""
@@ -2030,20 +2033,20 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
                 "rooms": rooms, "agents": agents}
 
     def list_users(self, pr: Principal, status: str | None = None) -> dict:
-        """The operator sees everyone; an approver sees only the people waiting."""
+        """Only the operator sees the registry."""
         self._require_user(pr)
-        if self.approval is None or not (pr.admin or pr.approver):
+        if self.approval is None or not pr.admin:
             raise CollabError(404, "not found")
         if status is not None and status not in USER_STATUSES:
             raise CollabError(400, "unknown status")
         with self._lock:
             rows = [self._user_row(uid, u) for uid, u in self._users.items()
-                    if (status is None or u["status"] == status) and (pr.admin or u["status"] == "pending")]
+                    if status is None or u["status"] == status]
             counts: dict[str, int] = defaultdict(int)
             for u in self._users.values():
                 counts[u["status"]] += 1
-        order = {"pending": 0, "denied": 1, "kicked": 2, "disabled": 3, "approved": 4}
-        rows.sort(key=lambda r: (order[r["status"]], r["since"] or "", r["user_id"]))
+        order = {"pending": 0, "denied": 1, "revoked": 2, "kicked": 3, "disabled": 4, "approved": 5}
+        rows.sort(key=lambda r: (order.get(r["status"], len(order)), r["since"] or "", r["user_id"]))
         return {"users": rows[:500], "counts": dict(counts), "can_manage": pr.admin}
 
     def user_log(self, pr: Principal) -> dict:
@@ -2067,11 +2070,11 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
         return {"log": rows[:300]}
 
     def decide_user(self, pr: Principal, uid: str, action: str, body: dict) -> dict:
-        """approve / deny (operator or approver, for people waiting); disable / enable / kick (operator).
+        """Operator only: approve / deny / disable / enable / kick / revoke.
         Every decision is a logged event with who made it."""
         self._require_user(pr)
-        if self.approval is None or not (pr.admin or pr.approver):
-            raise CollabError(404, "not found")
+        if self.approval is None or not pr.admin:
+            raise CollabError(404, "not found")       # same answer as list_users: non-operators cannot probe the mode
         if action not in USER_ACTIONS:
             raise CollabError(404, "not found")
         reason = body.get("reason")
@@ -2088,11 +2091,6 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
             if action == "approve" and not self._user_email.get(uid):
                 # Nobody is approved blind: the pool lets anyone sign up, and the email is what says who it is.
                 raise CollabError(409, "they have not finished signing in yet (no verified email); ask again in a moment")
-            if action in ("approve", "deny"):
-                if not pr.admin and u["status"] != "pending":
-                    raise CollabError(403, "approvers only decide people who are waiting")
-            elif not pr.admin:
-                raise CollabError(403, "only the operator can do this")
             if action == "enable" and u["status"] != "disabled":
                 raise CollabError(409, "that person is not disabled")
             if action in ("disable",) and u["status"] != "approved":
@@ -2103,7 +2101,7 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
                 self._commit("user_decided", self._actor(
                     pr, user_id=uid, at=self._iso(), status=new, decided_by=pr.id, reason=reason,
                     action=f"user.{action}", outcome="allowed", project_ids=[], resource_id=uid))
-            if action == "kick":
+            if action in ("kick", "revoke"):
                 # Out of every room, and every agent they own stops working for good.
                 for rid, room in list(self._rooms.items()):
                     m = room["members"].get(uid)

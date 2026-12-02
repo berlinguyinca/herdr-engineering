@@ -56,8 +56,8 @@ A person only sees messages from the moment they joined. An agent is capped at i
 2. First time: you receive an email with a temporary password and are asked to choose your own.
    Forgotten password: use "Forgot your password?" on the login page.
 3. With approval mode on (`open_signup`, section 5.1d), anyone with an account in the Cognito pool can
-   sign in, but lands on a "Waiting for approval" page and can do nothing else until an approver accepts
-   them. Members of `local.dev` and of the approver groups are accepted on sight. Without approval mode you
+   sign in, but lands on a "Waiting for approval" page and can do nothing else until the operator accepts
+   them. Members of `local.dev` and of the trusted groups are accepted on sight. Without approval mode you
    must be in the `local.dev` group: the operator adds people by inviting them (section 5.1). An invited
    person who is not yet in the group gets in within about a minute of the invitation.
 4. Signing in links your verified email to your account. That is how a pending invitation turns
@@ -490,20 +490,22 @@ pane (`pane:HOST:PANE`); the host runner then keeps names in step as described i
 Turn it on in `control_plane.collab` of the central config:
 ```yaml
 open_signup: true
-approver_groups: [Administrators, Managers]   # Cognito groups whose members may approve newcomers
+approver_groups: [Administrators, Managers]   # trusted Cognito groups: auto-approved on sign-in, no approve rights (only the operator decides)
 ```
 then redeploy. `cognito_group` (`local.dev`) becomes the auto-approve group.
 * Anyone who signs in with a valid pool token is recorded as **pending** (at most 200 pending, 2000 people).
   A pending person sees only "Waiting for approval"; every other call answers 403.
-* **People** (sidebar, with a pending badge) lists everyone. Approvers (the groups above) see and decide only
-  pending people (**Approve** / **Decline**). The operator on the private dashboard can also **Disable**,
-  **Enable** and **Remove** (kick: leaves non-owned rooms, their agents are revoked) and reads the decision log.
+* **People** (sidebar, with a pending badge) is for the operator only: nobody else sees it or decides. Trusted
+  groups (the groups above) are auto-approved on sign-in but have no approve rights. The operator can **Approve** /
+  **Decline**, **Disable**, **Enable**, **Remove** (kick: leaves non-owned rooms, their agents are revoked) and
+  **Revoke** (same cleanup, and the person stays out, even in a trusted group, until the operator approves them
+  again), and reads the decision log.
   Nobody can act on themselves. Approving needs a verified email on the person's account.
 * Every decision is an event with who, when and the reason you typed (200 characters); the log is on the People page.
 * Existing users at the moment you switch it on are kept as approved ("grandfathered").
-* **Limit:** an approver's power comes from the group claim in their sign-in token, so removing someone from
+* **Limit:** trust comes from the group claim in the sign-in token, so removing someone from
   `Administrators`/`Managers` takes effect when their token expires (up to about an hour). To cut a person off
-  at once, disable them on the dashboard.
+  at once, revoke them on the dashboard.
 
 ### 5.1e The box spawned agents run in (bubblewrap)
 Every task an agent started by the fleet runner receives is text a room member wrote, so it runs in a
