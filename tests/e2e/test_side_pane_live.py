@@ -22,7 +22,9 @@ session and the controller configuration are real, ``drain_limit_pct`` is one po
 
 Two chains are run. The green one is on a feature branch and ends ``handoff.succeeded``. The red one is on ``main`` with
 a tracked file changed, which the controller refuses to commit (``on_main_with_changes``), so the chain ends
-``handoff.stuck`` with that reason and the session stays as it was.
+``handoff.stuck`` with that reason and the session stays as it was. Its repository refuses every ref update after
+setup (a ``reference-transaction`` hook), because the drain order tells the session to move its work to a feature branch,
+and a session that obeys would otherwise turn the chain green.
 """
 import os
 import shutil
@@ -92,7 +94,25 @@ def _make_repo(root: Path, branch: str | None) -> Path:
     if branch:
         _git(work, "checkout", "-b", branch)
         _git(work, "push", "-u", "origin", branch)
+    else:
+        _freeze_refs(work)
     return work
+
+
+_FROZEN_REFS_HOOK = """#!/bin/sh
+[ "$1" = prepared ] || exit 0
+echo "refs are frozen: this live test keeps the change uncommitted on main" >&2
+exit 1
+"""
+
+
+def _freeze_refs(work: Path) -> None:
+    """Refuse every later ref update in `work` (a real git hook): the session cannot branch, commit or stash its way off
+    main, as the drain order tells it to, so its change stays uncommitted on main whatever the model decides."""
+    hook = work / ".git" / "hooks" / "reference-transaction"
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_text(_FROZEN_REFS_HOOK, encoding="utf-8")
+    hook.chmod(0o755)
 
 
 def _preconditions() -> None:
