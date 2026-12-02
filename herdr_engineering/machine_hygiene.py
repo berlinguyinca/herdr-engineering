@@ -1,0 +1,468 @@
+"""Disk-hygiene jobs for what agents leave on the machine itself (not in a worktree).
+
+``tmp``      old ``pytest-of-<user>/pytest-N`` run directories and orphaned test PostgreSQL servers.
+``xcode``    idle Xcode DerivedData (global and the repo-local ``.scratch/dd-*``, ``.dd``, ...). macOS only.
+``lowdisk``  only when free space is below a threshold: shut down booted iOS simulators that no
+             process references by UDID (swap fills the disk when agents leave many booted). macOS only.
+
+Same rules as the worktree reaper: deletion goes through ``cleanup_command`` (``checked_path``: confined
+to a root, owned by this uid, no symlink below; ``_not_in_use``: no process has the path as cwd, open file
+or argument), every job supports dry run and returns a JSON-able report, and anything unverifiable keeps
+the thing. Simulators are only shut down, never erased or deleted. Decisions are pure functions over
+plain data (``plan_orphan_postgres``, ``plan_lowdisk``); the ``ps`` / ``pg_ctl`` / ``simctl`` shell-outs
+are thin.
+"""
+from __future__ import annotations
+
+import fnmatch
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from .cleanup_command import (
+    Refusal,
+    _git,
+    _not_in_use,
+    _rmtree,
+    checked_path,
+    in_use_snapshot,
+    relative_parts,
+)
+
+_MACOS = "darwin"
+
+
+def _skipped(job: str, reason: str) -> dict[str, Any]:
+    return {"job": job, "status": "skipped", "reason": reason}
+
+
+# --- processes --------------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class ProcInfo:
+    pid: int
+    ppid: int
+    age_seconds: float
+    args: str
+
+
+_ETIME = re.compile(r"(?:(?:(\d+)-)?(\d+):)?(\d+):(\d+)")
+
+
+def parse_etime(text: str) -> float | None:
+    """``ps`` elapsed time: ``[[dd-]hh:]mm:ss``."""
+    match = _ETIME.fullmatch(text.strip())
+    if match is None:
+        return None
+    days, hours, minutes, seconds = (int(g or 0) for g in match.groups())
+    return float(((days * 24 + hours) * 60 + minutes) * 60 + seconds)
+
+
+def list_processes() -> list[ProcInfo]:
+    listing = subprocess.run(["ps", "-ww", "-axo", "pid=,ppid=,etime=,args="], capture_output=True,
+                             text=True, timeout=15, check=False)
+    if listing.returncode:
+        raise OSError("process listing failed")
+    rows: list[ProcInfo] = []
+    for line in listing.stdout.splitlines():
+        pieces = line.split(None, 3)
+        if len(pieces) == 4 and pieces[0].isdigit() and pieces[1].isdigit():
+            age = parse_etime(pieces[2])
+            if age is not None:
+                rows.append(ProcInfo(int(pieces[0]), int(pieces[1]), age, pieces[3]))
+    return rows
+
+
+def _referenced(path: str, text: str) -> bool:
+    return re.search(re.escape(path) + r"(?=$|[\s/\"'])", text) is not None
+
+
+def _tree_newer_than(path: Path, cutoff: float) -> bool:
+    """True when ``path`` or anything below it was modified after ``cutoff``. Never follows a symlink;
+    stops at the first recent entry. An unreadable entry counts as recent (fail closed)."""
+    pending = [path]
+    while pending:
+        current = pending.pop()
+        try:
+            if current.lstat().st_mtime > cutoff:
+                return True
+            if stat.S_ISDIR(current.lstat().st_mode):
+                with os.scandir(current) as entries:
+                    pending += [Path(e.path) for e in entries]
+        except OSError:
+            return True
+    return False
+
+
+def _remove(path: Path, roots: list[Path], snapshot: Any, *, dry_run: bool) -> None:
+    """The shared removal gate: confined to ``roots``, owned, no symlink, not in use. Raises ``Refusal``."""
+    target = checked_path(path, roots)
+    _not_in_use(target, snapshot)
+    if not dry_run:
+        _rmtree(target)
+
+
+def _snapshot() -> Any:
+    try:
+        return in_use_snapshot()
+    except Refusal as exc:
+        return exc  # every removal then refuses with in_use
+
+
+# --- tmp: orphaned test postgres ------------------------------------------------------------------
+
+_PG_AUX = ("checkpointer", "background writer", "walwriter", "autovacuum", "logical replication",
+           "archiver", "stats collector", "startup", "walreceiver", "io worker", "walsummarizer",
+           "slotsync", "logger")
+_PG_DIR_PATTERNS = ("*-pg-*", "pytest-of-*")
+
+
+def _data_dir_arg(args: str) -> Path | None:
+    tokens = args.split()
+    if not tokens or Path(tokens[0]).name != "postgres":
+        return None
+    for i, token in enumerate(tokens[1:], start=1):
+        if token == "-D" and i + 1 < len(tokens):
+            return Path(tokens[i + 1])
+        if token.startswith("-D") and len(token) > 2:
+            return Path(token[2:])
+    return None
+
+
+def _is_client_backend(args: str) -> bool:
+    """A child titled ``postgres: <user> <db> ...`` serves a client; the named auxiliary processes
+    do not. Anything unrecognised counts as a client (keeps the server)."""
+    if not args.startswith("postgres: "):
+        return False
+    title = re.sub(r"^postgres: (?:\S+: )?", "", args)
+    return not title.startswith(_PG_AUX)
+
+
+def _test_data_dir(path: Path, temp_roots: list[Path]) -> str:
+    """'' when ``path`` is a test server's data dir under a temp root, else the reason it is not."""
+    for root in temp_roots:
+        parts = relative_parts(path, root)
+        if parts:
+            return "" if any(fnmatch.fnmatch(parts[0], p) for p in _PG_DIR_PATTERNS) else "not_a_test_data_dir"
+    return "outside_temp_roots"
+
+
+def plan_orphan_postgres(procs: list[ProcInfo], temp_roots: list[Path],
+                         min_age_seconds: float) -> list[dict[str, Any]]:
+    """One row per running postmaster: ``stop`` only for an orphan (parent is init) older than
+    ``min_age_seconds``, with no client backend, nobody else naming its data dir, and a test-style
+    data dir under a temp root. Everything else is ``kept`` with the reason."""
+    rows: list[dict[str, Any]] = []
+    for proc in procs:
+        data_dir = _data_dir_arg(proc.args)
+        if data_dir is None:
+            continue
+        family = {proc.pid} | {p.pid for p in procs if p.ppid == proc.pid}
+        names = {str(data_dir), os.path.realpath(data_dir)}
+        row: dict[str, Any] = {"pid": proc.pid, "data_dir": str(data_dir), "binary": proc.args.split()[0]}
+        if reason := _test_data_dir(data_dir, temp_roots):
+            row.update(action="kept", reason=reason)
+        elif proc.ppid != 1:
+            row.update(action="kept", reason="not_orphaned")
+        elif proc.age_seconds < min_age_seconds:
+            row.update(action="kept", reason="too_young")
+        elif any(p.ppid == proc.pid and _is_client_backend(p.args) for p in procs):
+            row.update(action="kept", reason="has_clients")
+        elif any(p.pid not in family and any(_referenced(n, p.args) for n in names) for p in procs):
+            row.update(action="kept", reason="referenced_by_process")
+        else:
+            row.update(action="stop", reason="orphaned_test_server")
+        rows.append(row)
+    return rows
+
+
+def _pg_ctl(binary: str) -> str | None:
+    sibling = Path(binary).parent / "pg_ctl"
+    if Path(binary).is_absolute() and sibling.is_file():
+        return str(sibling)
+    return shutil.which("pg_ctl")
+
+
+def _stop_postgres(row: dict[str, Any], temp_roots: list[Path], *, dry_run: bool) -> None:
+    data_dir = Path(row["data_dir"])
+    if not ((data_dir / "PG_VERSION").is_file() and (data_dir / "postmaster.pid").is_file()):
+        row.update(action="kept", reason="not_a_data_dir")
+        return
+    pg_ctl = _pg_ctl(row["binary"])
+    if pg_ctl is None:
+        row.update(action="kept", reason="pg_ctl_missing")
+        return
+    if dry_run:
+        row["action"] = "would_stop"
+        return
+    try:
+        stopped = subprocess.run([pg_ctl, "-D", str(data_dir), "stop", "-m", "fast", "-t", "60"],
+                                 capture_output=True, text=True, timeout=120, check=False)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        row.update(action="kept", reason=f"stop_failed: {exc}")
+        return
+    deadline = time.time() + 10
+    while time.time() < deadline and _alive(row["pid"]):
+        time.sleep(0.2)
+    if stopped.returncode != 0 or _alive(row["pid"]):
+        row.update(action="kept", reason="stop_failed")
+        return
+    try:
+        _rmtree(checked_path(data_dir, temp_roots))
+    except (Refusal, OSError) as exc:
+        row.update(action="stopped_dir_kept", reason=str(exc))
+        return
+    row["action"] = "stopped"
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+# --- tmp: pytest run directories ------------------------------------------------------------------
+
+_PYTEST_RUN = re.compile(r"pytest-\d+")
+
+
+def _pytest_run_dirs(temp_roots: list[Path]) -> list[list[Path]]:
+    """Per ``pytest-of-<user>`` directory (ours, never a symlink): its ``pytest-N`` run dirs, newest first."""
+    groups: list[list[Path]] = []
+    seen: set[Path] = set()
+    for root in temp_roots:
+        try:
+            users = [Path(e.path) for e in os.scandir(root)
+                     if e.name.startswith("pytest-of-") and e.is_dir(follow_symlinks=False)
+                     and e.stat(follow_symlinks=False).st_uid == os.getuid()]
+        except OSError:
+            continue
+        for user_dir in users:
+            if (real := user_dir.resolve()) in seen:
+                continue
+            seen.add(real)
+            try:
+                runs = [Path(e.path) for e in os.scandir(user_dir)
+                        if _PYTEST_RUN.fullmatch(e.name) and e.is_dir(follow_symlinks=False)]
+            except OSError:
+                continue
+            groups.append(sorted(runs, key=lambda p: p.lstat().st_mtime, reverse=True))
+    return groups
+
+
+def _sweep_pytest_runs(temp_roots: list[Path], *, min_age_seconds: float, keep: int, dry_run: bool,
+                       now: float) -> list[dict[str, Any]]:
+    """Removes run dirs beyond the ``keep`` newest of each user dir that were idle for ``min_age_seconds``.
+    Unlike ``cleanup --scope tmp`` a repo inside is not a reason to refuse: test suites create them
+    here, and a run dir is pytest's own scratch, never a checkout."""
+    rows: list[dict[str, Any]] = []
+    snapshot: Any = None
+    for runs in _pytest_run_dirs(temp_roots):
+        for path in runs[keep:]:
+            row: dict[str, Any] = {"path": str(path)}
+            rows.append(row)
+            if _tree_newer_than(path, now - min_age_seconds):
+                row.update(action="kept", reason="recent_activity")
+                continue
+            snapshot = snapshot if snapshot is not None else _snapshot()
+            try:
+                _remove(path, temp_roots, snapshot, dry_run=dry_run)
+                row["action"] = "would_remove" if dry_run else "removed"
+            except Refusal as exc:
+                row.update(action="kept", reason=exc.code)
+            except OSError as exc:
+                row.update(action="kept", reason=f"error: {exc}")
+    return rows
+
+
+def sweep_tmp(*, temp_roots: list[Path], min_age_seconds: float, pytest_keep: int, postgres: bool,
+              dry_run: bool, now: float | None = None) -> dict[str, Any]:
+    now = time.time() if now is None else now
+    report: dict[str, Any] = {"job": "tmp", "dry_run": dry_run, "postgres": [], "pytest": []}
+    if postgres:
+        try:
+            report["postgres"] = plan_orphan_postgres(list_processes(), temp_roots, min_age_seconds)
+        except (OSError, subprocess.SubprocessError) as exc:
+            report["postgres_error"] = str(exc)  # cannot see processes: stop nothing, still do pytest dirs
+        for row in report["postgres"]:
+            if row["action"] == "stop":
+                _stop_postgres(row, temp_roots, dry_run=dry_run)
+    report["pytest"] = _sweep_pytest_runs(temp_roots, min_age_seconds=min_age_seconds, keep=pytest_keep,
+                                          dry_run=dry_run, now=now)
+    removed = ("removed", "would_remove", "stopped", "would_stop")
+    rows = [*report["postgres"], *report["pytest"]]
+    report["removed"] = sum(r["action"] in removed for r in rows)
+    report["kept"] = sum(r["action"] == "kept" for r in rows)
+    report["status"] = "dry_run" if dry_run else "ok"
+    return report
+
+
+# --- xcode ------------------------------------------------------------------------------------------
+
+_DERIVED_KEEP = frozenset({"ModuleCache.noindex", "SDKExplicitPrecompiledModules", "CompilationCache.noindex"})
+_DERIVED_NAME = re.compile(r".+-[a-z]{20,}")  # <Project>-<hash>
+_LOCAL_PATTERNS = (".dd", ".dd-device", ".scratch/dd-*", "*/AXDerivedData")
+
+
+def default_derived_data() -> Path:
+    return Path.home() / "Library" / "Developer" / "Xcode" / "DerivedData"
+
+
+def _real_dirs(parent: Path, pattern: str) -> list[Path]:
+    """Directories and symlinks of ``parent`` matching a glob such as ``.scratch/dd-*``. A symlink is
+    listed so it is reported; ``checked_path`` refuses it, it is never followed."""
+    return [c for c in sorted(parent.glob(pattern)) if c.is_symlink() or c.is_dir()]
+
+
+def sweep_xcode(*, derived_data_root: Path, bases: list[Path], min_idle_seconds: float, dry_run: bool,
+                platform: str = sys.platform, now: float | None = None) -> dict[str, Any]:
+    """``bases``: repository and worktree directories whose local derived-data dirs may go."""
+    if platform != _MACOS:
+        return _skipped("xcode", "not_macos")
+    now = time.time() if now is None else now
+    candidates: list[tuple[Path, Path]] = []  # (derived data dir, the root it must stay inside)
+    try:
+        candidates += [(Path(e.path), derived_data_root) for e in os.scandir(derived_data_root)
+                       if e.name not in _DERIVED_KEEP and _DERIVED_NAME.fullmatch(e.name)
+                       and e.is_dir(follow_symlinks=False)]
+    except OSError:
+        pass
+    for base in dict.fromkeys(bases):
+        candidates += [(path, base) for pattern in _LOCAL_PATTERNS for path in _real_dirs(base, pattern)]
+    report: dict[str, Any] = {"job": "xcode", "dry_run": dry_run, "items": []}
+    snapshot: Any = None
+    for path, root in dict.fromkeys(candidates):
+        row: dict[str, Any] = {"path": str(path)}
+        report["items"].append(row)
+        try:
+            checked = checked_path(path, [root])
+            if root != derived_data_root and _tracked(root, checked):
+                row.update(action="kept", reason="tracked_files")
+                continue
+            if _tree_newer_than(checked, now - min_idle_seconds):
+                row.update(action="kept", reason="recent_activity")
+                continue
+            snapshot = snapshot if snapshot is not None else _snapshot()
+            _not_in_use(checked, snapshot)
+            if not dry_run:
+                _rmtree(checked)
+            row["action"] = "would_remove" if dry_run else "removed"
+        except Refusal as exc:
+            row.update(action="kept", reason=exc.code)
+        except OSError as exc:
+            row.update(action="kept", reason=f"error: {exc}")
+    report["removed"] = sum(r["action"] in ("removed", "would_remove") for r in report["items"])
+    report["kept"] = sum(r["action"] == "kept" for r in report["items"])
+    report["status"] = "dry_run" if dry_run else "ok"
+    return report
+
+
+def _tracked(repo: Path, path: Path) -> bool:
+    """True when git tracks a file under ``path``, or cannot say (fail closed)."""
+    out = _git(repo, "ls-files", "--", f":(literal){path.relative_to(repo)}")
+    return out.returncode != 0 or bool(out.stdout.strip())
+
+
+# --- lowdisk: simulators ----------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Sim:
+    udid: str
+    name: str
+
+
+_UUID = re.compile(r"[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}")
+
+
+def parse_booted(listing: str) -> list[Sim]:
+    """Booted devices from ``xcrun simctl list devices booted -j``."""
+    data = json.loads(listing)
+    return [Sim(d["udid"], d.get("name", "")) for devices in data.get("devices", {}).values()
+            for d in devices if d.get("state") == "Booted" and d.get("udid")]
+
+
+def _foreign_lines(command_lines: list[str]) -> list[str]:
+    """Command lines without a simulator's own paths: its launchd_sim, SpringBoard and apps all carry
+    ``CoreSimulator/Devices/<udid>`` and would make every booted device look in use."""
+    return [re.sub(r"CoreSimulator/Devices/" + _UUID.pattern, "", line) for line in command_lines]
+
+
+def plan_lowdisk(free_bytes: int, threshold_bytes: int, booted: list[Sim],
+                 command_lines: list[str]) -> dict[str, Any]:
+    """Pure decision: below the threshold, every booted simulator that no process names by UDID goes.
+    An ``xcodebuild`` aimed at a simulator by name (no UDID anywhere in its line) could be using any of
+    them, so then none is touched."""
+    plan: dict[str, Any] = {"low": free_bytes < threshold_bytes, "shutdown": [], "kept": []}
+    if not plan["low"]:
+        return plan
+    lines = _foreign_lines(command_lines)
+    ambiguous = any("xcodebuild" in line and "Simulator" in line and not _UUID.search(line) for line in lines)
+    haystack = "\n".join(lines).lower()
+    for sim in booted:
+        if ambiguous:
+            reason = "ambiguous_xcodebuild_destination"
+        elif sim.udid.lower() in haystack:
+            reason = "referenced_by_process"
+        else:
+            plan["shutdown"].append(sim)
+            continue
+        plan["kept"].append({"udid": sim.udid, "name": sim.name, "reason": reason})
+    return plan
+
+
+def _data_volume_free() -> int:
+    return shutil.disk_usage(Path.home()).free
+
+
+def _simctl(*args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(["xcrun", "simctl", *args], capture_output=True, text=True, timeout=120, check=False)
+
+
+def sweep_lowdisk(*, min_free_gb: float, dry_run: bool, platform: str = sys.platform,
+                  free_bytes: int | None = None, booted: list[Sim] | None = None,
+                  command_lines: list[str] | None = None) -> dict[str, Any]:
+    """The keyword data (``free_bytes``, ``booted``, ``command_lines``) is read from the machine when None."""
+    if platform != _MACOS:
+        return _skipped("lowdisk", "not_macos")
+    free = _data_volume_free() if free_bytes is None else free_bytes
+    report: dict[str, Any] = {"job": "lowdisk", "dry_run": dry_run, "free_gb": round(free / 2**30, 1),
+                              "threshold_gb": min_free_gb, "simulators": []}
+    report["low"] = free < min_free_gb * 2**30
+    if not report["low"]:
+        report["status"] = "dry_run" if dry_run else "ok"
+        return report
+    try:
+        if booted is None:
+            if shutil.which("xcrun") is None:
+                return {**report, "status": "skipped", "reason": "xcrun_missing"}
+            listed = _simctl("list", "devices", "booted", "-j")
+            if listed.returncode != 0:
+                return {**report, "status": "error", "reason": "simctl list failed"}
+            booted = parse_booted(listed.stdout)
+        lines = [p.args for p in list_processes()] if command_lines is None else command_lines
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        return {**report, "status": "error", "reason": str(exc)}  # unknown references: shut nothing down
+    plan = plan_lowdisk(free, int(min_free_gb * 2**30), booted, lines)
+    report["simulators"] = [{**k, "action": "kept"} for k in plan["kept"]]
+    for sim in plan["shutdown"]:
+        row = {"udid": sim.udid, "name": sim.name, "action": "would_shutdown"}
+        if not dry_run:
+            try:
+                row["action"] = "shutdown" if _simctl("shutdown", sim.udid).returncode == 0 else "failed"
+            except (OSError, subprocess.SubprocessError):
+                row["action"] = "failed"
+        report["simulators"].append(row)
+    report["status"] = "dry_run" if dry_run else "ok"
+    return report

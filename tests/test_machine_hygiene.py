@@ -1,0 +1,504 @@
+"""``tmp`` / ``xcode`` / ``lowdisk`` disk-hygiene jobs. Real files, real processes, a real
+``initdb`` + ``pg_ctl`` server when PostgreSQL is installed. Simulators cannot be created in CI, so
+the decision logic (which booted UDIDs are referenced, the threshold) is pure and is tested with
+real data structures; the ``simctl`` shell-out is thin and only exercised on a Mac with Xcode."""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import time
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+
+from herdr_engineering.disk_hygiene import Policy, load_policy, run
+from herdr_engineering.machine_hygiene import (
+    ProcInfo,
+    Sim,
+    parse_booted,
+    parse_etime,
+    plan_lowdisk,
+    plan_orphan_postgres,
+    sweep_lowdisk,
+    sweep_tmp,
+    sweep_xcode,
+)
+
+from .test_cleanup_command import git
+
+HOUR = 3600
+DAY = 86400
+HASH = "abcdefghijklmnopqrstuvwxyzab"  # Xcode's 28-letter project hash
+
+
+def age(path: Path, seconds: float) -> None:
+    """Backdate a whole tree (real utime on every entry)."""
+    when = time.time() - seconds
+    for dirpath, dirnames, filenames in os.walk(path, topdown=False):
+        for name in (*filenames, *dirnames):
+            os.utime(Path(dirpath) / name, (when, when), follow_symlinks=False)
+    os.utime(path, (when, when))
+
+
+def tree(path: Path, *files: str) -> Path:
+    for name in files or ("Build/Products/x.o",):
+        target = path / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("data")
+    return path
+
+
+@pytest.fixture
+def temp_root(tmp_path: Path) -> Path:
+    root = tmp_path.resolve() / "tmproot"
+    root.mkdir()
+    return root
+
+
+# --- config ----------------------------------------------------------------------------------
+
+def test_new_jobs_default_on() -> None:
+    p = load_policy({})
+    assert p.tmp and p.xcode and p.lowdisk
+    assert p.lowdisk_min_free_gb == 15 and p.xcode_min_idle_days == 2
+
+
+def test_new_jobs_individually_disable_able() -> None:
+    p = load_policy({"lowdisk": False, "xcode": {"enabled": False}, "tmp": {"enabled": False}})
+    assert not (p.tmp or p.xcode or p.lowdisk) and p.worktrees and p.docker and not p.config_error
+
+
+def test_new_job_config_values() -> None:
+    p = load_policy({"lowdisk": {"min_free_gb": 30}, "xcode": {"min_idle_days": 5},
+                     "tmp": {"min_age_hours": 12, "pytest_keep": 1, "postgres": False}})
+    assert p.lowdisk_min_free_gb == 30 and p.xcode_min_idle_days == 5
+    assert p.tmp_min_age_hours == 12 and p.tmp_pytest_keep == 1 and not p.tmp_postgres
+
+
+@pytest.mark.parametrize("cfg", [{"lowdisk": {"min_free": 3}}, {"tmp": {"enabled": "no"}},
+                                 {"xcode": {"min_idle_days": -1}}, {"lowdisk": "yes"},
+                                 {"tmp": {"pytest_keep": 1.5}}])
+def test_new_job_config_fails_closed(cfg: dict) -> None:
+    p = load_policy(cfg)
+    assert p.config_error and not (p.tmp or p.xcode or p.lowdisk or p.worktrees or p.docker)
+    assert run(p)["status"] == "config_unreadable"
+
+
+def test_run_only_selects_one_new_job_and_disabled_job_is_skipped() -> None:
+    out = run(Policy(tmp=False, xcode=False, lowdisk=False, worktrees=False, docker=False))
+    assert out["jobs"] == []
+    out = run(Policy(worktrees=False, docker=False, tmp=False, xcode=False), only="lowdisk", dry_run=True)
+    assert [j["job"] for j in out["jobs"]] == ["lowdisk"]
+
+
+# --- pytest run directories -------------------------------------------------------------------
+
+def _pytest_dirs(root: Path, count: int, idle_hours: float) -> list[Path]:
+    base = root / f"pytest-of-{os.environ.get('USER', 'u')}"
+    base.mkdir()
+    made = []
+    for n in range(count):
+        made.append(tree(base / f"pytest-{n}", "case/data.txt"))
+        age(made[-1], (idle_hours + (count - n)) * HOUR)  # higher number = newer
+    return made
+
+
+def test_old_pytest_runs_removed_newest_kept(temp_root: Path) -> None:
+    dirs = _pytest_dirs(temp_root, 6, idle_hours=10)
+    out = sweep_tmp(temp_roots=[temp_root], min_age_seconds=6 * HOUR, pytest_keep=3,
+                    postgres=False, dry_run=False)
+    assert [d.exists() for d in dirs] == [False, False, False, True, True, True]
+    assert out["job"] == "tmp" and out["status"] == "ok"
+    assert sum(r["action"] == "removed" for r in out["pytest"]) == 3
+
+
+def test_pytest_dry_run_keeps_everything(temp_root: Path) -> None:
+    dirs = _pytest_dirs(temp_root, 5, idle_hours=10)
+    out = sweep_tmp(temp_roots=[temp_root], min_age_seconds=6 * HOUR, pytest_keep=1,
+                    postgres=False, dry_run=True)
+    assert all(d.exists() for d in dirs)
+    assert sum(r["action"] == "would_remove" for r in out["pytest"]) == 4 and out["status"] == "dry_run"
+
+
+def test_young_pytest_run_kept_even_beyond_keep_count(temp_root: Path) -> None:
+    dirs = _pytest_dirs(temp_root, 4, idle_hours=0)
+    sweep_tmp(temp_roots=[temp_root], min_age_seconds=6 * HOUR, pytest_keep=1, postgres=False, dry_run=False)
+    assert all(d.exists() for d in dirs)
+
+
+def test_pytest_run_in_use_by_a_process_is_kept(temp_root: Path) -> None:
+    dirs = _pytest_dirs(temp_root, 3, idle_hours=10)
+    holder = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], cwd=dirs[0])
+    try:
+        time.sleep(0.3)
+        out = sweep_tmp(temp_roots=[temp_root], min_age_seconds=HOUR, pytest_keep=0,
+                        postgres=False, dry_run=False)
+    finally:
+        holder.kill()
+        holder.wait()
+    assert dirs[0].exists() and not dirs[1].exists() and not dirs[2].exists()
+    assert {r["path"]: r["reason"] for r in out["pytest"] if r["action"] == "kept"} == {str(dirs[0]): "in_use"}
+
+
+def test_only_pytest_run_dirs_are_touched(temp_root: Path) -> None:
+    base = temp_root / f"pytest-of-{os.environ.get('USER', 'u')}"
+    other = tree(temp_root / "keep-me", "x.txt")
+    odd = tree(base / "notes", "x.txt")
+    current = base / "pytest-current"
+    old = tree(base / "pytest-1", "x.txt")
+    current.symlink_to(old)
+    for p in (other, odd, old):
+        age(p, 50 * HOUR)
+    sweep_tmp(temp_roots=[temp_root], min_age_seconds=HOUR, pytest_keep=0, postgres=False, dry_run=False)
+    assert other.exists() and odd.exists() and current.is_symlink() and not old.exists()
+
+
+def test_pytest_dir_holding_a_git_repo_is_still_removed(temp_root: Path) -> None:
+    """Test suites create repos in their temp dirs; those are what this job exists to clear."""
+    run_dir = tree(temp_root / f"pytest-of-{os.environ.get('USER', 'u')}" / "pytest-1", "x.txt")
+    repo = run_dir / "repo"
+    repo.mkdir()
+    git(repo, "init", "-q")
+    age(run_dir, 50 * HOUR)
+    sweep_tmp(temp_roots=[temp_root], min_age_seconds=HOUR, pytest_keep=0, postgres=False, dry_run=False)
+    assert not run_dir.exists()
+
+
+# --- orphaned postgres: pure decision ----------------------------------------------------------
+
+def _proc(pid: int, ppid: int, args: str, age_s: float = 20 * HOUR) -> ProcInfo:
+    return ProcInfo(pid=pid, ppid=ppid, age_seconds=age_s, args=args)
+
+
+def _pg_tree(datadir: Path, *, ppid: int = 1, age_s: float = 20 * HOUR, clients: int = 0) -> list[ProcInfo]:
+    rows = [_proc(100, ppid, f"/opt/homebrew/opt/postgresql@16/bin/postgres -D {datadir} -p 5999", age_s),
+            _proc(101, 100, "postgres: checkpointer "), _proc(102, 100, "postgres: background writer "),
+            _proc(103, 100, "postgres: walwriter "), _proc(104, 100, "postgres: autovacuum launcher "),
+            _proc(105, 100, "postgres: logical replication launcher ")]
+    rows += [_proc(110 + i, 100, "postgres: app appdb 127.0.0.1(5555) idle") for i in range(clients)]
+    return rows
+
+
+def _plan(procs: list[ProcInfo], roots: list[Path], min_age: float = HOUR) -> dict[str, str]:
+    return {r["data_dir"]: f"{r['action']}:{r['reason']}"
+            for r in plan_orphan_postgres(procs, roots, min_age)}
+
+
+def test_orphan_postgres_under_temp_root_is_planned_for_stop(temp_root: Path) -> None:
+    for name in ("host-pg-1", "registry-pg-2", "pytest-of-u/pytest-3/pgdata"):
+        d = temp_root / name
+        d.mkdir(parents=True)
+        assert _plan(_pg_tree(d), [temp_root])[str(d)].startswith("stop")
+
+
+def test_orphan_postgres_kept_for_each_safety_rule(temp_root: Path, tmp_path: Path) -> None:
+    d = temp_root / "host-pg-1"
+    d.mkdir()
+    assert _plan(_pg_tree(d, ppid=4242), [temp_root])[str(d)] == "kept:not_orphaned"
+    assert _plan(_pg_tree(d, age_s=60), [temp_root])[str(d)] == "kept:too_young"
+    assert _plan(_pg_tree(d, clients=1), [temp_root])[str(d)] == "kept:has_clients"
+    outside = tmp_path / "hq" / "recovery-pg0"
+    outside.mkdir(parents=True)
+    assert _plan(_pg_tree(outside), [temp_root])[str(outside)] == "kept:outside_temp_roots"
+    unnamed = temp_root / "my-database"
+    unnamed.mkdir()
+    assert _plan(_pg_tree(unnamed), [temp_root])[str(unnamed)] == "kept:not_a_test_data_dir"
+    runner = _proc(900, 800, f"python psql_check.py --data {d}")
+    assert _plan([*_pg_tree(d), runner], [temp_root])[str(d)] == "kept:referenced_by_process"
+
+
+def test_parse_etime() -> None:
+    assert parse_etime("05:07") == 307
+    assert parse_etime("13:05:07") == 13 * HOUR + 307
+    assert parse_etime("2-01:00:00") == 2 * DAY + HOUR
+    assert parse_etime("garbage") is None
+
+
+# --- orphaned postgres: a real server -----------------------------------------------------------
+
+needs_pg = pytest.mark.skipif(shutil.which("initdb") is None or shutil.which("pg_ctl") is None,
+                              reason="PostgreSQL (initdb, pg_ctl) is not installed")
+
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+class Pg:
+    def __init__(self, datadir: Path) -> None:
+        self.datadir, self.port = datadir, _free_port()
+
+    def start(self, *, orphan: bool = True) -> int:
+        subprocess.run(["initdb", "-D", str(self.datadir), "-A", "trust", "-U", "postgres"],
+                       check=True, capture_output=True)
+        opts = f"-p {self.port} -c listen_addresses=127.0.0.1 -c unix_socket_directories="
+        if orphan:  # pg_ctl start daemonizes: the postmaster is reparented to init (ppid 1)
+            subprocess.run(["pg_ctl", "-D", str(self.datadir), "-o", opts, "-w", "-t", "60", "start",
+                            "-l", str(self.datadir.parent / f"{self.datadir.name}.log")],
+                           check=True, capture_output=True)
+        else:  # a direct child of this test process
+            self.child = subprocess.Popen(["postgres", "-D", str(self.datadir), *opts.split()],
+                                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        deadline = time.time() + 30
+        while time.time() < deadline:
+            with socket.socket() as s:
+                if s.connect_ex(("127.0.0.1", self.port)) == 0:
+                    break
+            time.sleep(0.2)
+        return int((self.datadir / "postmaster.pid").read_text().splitlines()[0])
+
+    def alive(self) -> bool:
+        return subprocess.run(["pg_ctl", "-D", str(self.datadir), "status"], capture_output=True).returncode == 0
+
+    def stop(self) -> None:
+        subprocess.run(["pg_ctl", "-D", str(self.datadir), "stop", "-m", "immediate"], capture_output=True)
+        child = getattr(self, "child", None)
+        if child is not None:
+            child.kill()
+            child.wait()
+
+
+@pytest.fixture
+def pg(temp_root: Path) -> Iterator[Pg]:
+    server = Pg(temp_root / "host-pg-real")
+    yield server
+    server.stop()
+
+
+def _sweep_pg(temp_root: Path, **kw: object) -> dict:
+    return sweep_tmp(temp_roots=[temp_root], min_age_seconds=0, pytest_keep=3, postgres=True,
+                     dry_run=bool(kw.get("dry_run", False)))
+
+
+@needs_pg
+def test_real_orphan_postgres_is_stopped_and_dir_removed(pg: Pg, temp_root: Path) -> None:
+    pg.start()
+    out = _sweep_pg(temp_root)
+    row = next(r for r in out["postgres"] if r["data_dir"] == str(pg.datadir))
+    assert row["action"] == "stopped", row
+    assert not pg.datadir.exists()
+
+
+@needs_pg
+def test_real_orphan_postgres_dry_run_changes_nothing(pg: Pg, temp_root: Path) -> None:
+    pg.start()
+    out = _sweep_pg(temp_root, dry_run=True)
+    row = next(r for r in out["postgres"] if r["data_dir"] == str(pg.datadir))
+    assert row["action"] == "would_stop"
+    assert pg.alive() and pg.datadir.exists()
+
+
+@needs_pg
+@pytest.mark.skipif(shutil.which("psql") is None, reason="psql is not installed")
+def test_real_orphan_postgres_with_a_client_backend_is_kept(pg: Pg, temp_root: Path) -> None:
+    pg.start()
+    client = subprocess.Popen(["psql", "-h", "127.0.0.1", "-p", str(pg.port), "-U", "postgres", "postgres",
+                               "-c", "select pg_sleep(120)"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        time.sleep(1.5)
+        out = _sweep_pg(temp_root)
+    finally:
+        client.kill()
+        client.wait()
+    row = next(r for r in out["postgres"] if r["data_dir"] == str(pg.datadir))
+    assert (row["action"], row["reason"]) == ("kept", "has_clients")
+    assert pg.alive() and pg.datadir.exists()
+
+
+@needs_pg
+def test_real_postgres_with_a_live_parent_is_kept(pg: Pg, temp_root: Path) -> None:
+    pg.start(orphan=False)
+    out = _sweep_pg(temp_root)
+    row = next(r for r in out["postgres"] if r["data_dir"] == str(pg.datadir))
+    assert (row["action"], row["reason"]) == ("kept", "not_orphaned")
+    assert pg.alive() and pg.datadir.exists()
+
+
+@needs_pg
+def test_real_postgres_outside_temp_roots_is_kept(tmp_path: Path, temp_root: Path) -> None:
+    server = Pg(tmp_path.resolve() / "hq" / "recovery-pg0")
+    server.datadir.parent.mkdir()
+    try:
+        server.start()
+        out = _sweep_pg(temp_root)
+        assert all(r["data_dir"] != str(server.datadir) or r["action"] == "kept" for r in out["postgres"])
+        assert server.alive() and server.datadir.exists()
+    finally:
+        server.stop()
+
+
+# --- xcode -------------------------------------------------------------------------------------
+
+def _dd(root: Path, name: str, idle_days: float) -> Path:
+    d = tree(root / name)
+    age(d, idle_days * DAY)
+    return d
+
+
+def test_xcode_noop_off_macos(tmp_path: Path) -> None:
+    dd = _dd(tmp_path / "DerivedData", f"Proj-{HASH}", 30)
+    out = sweep_xcode(derived_data_root=dd.parent, bases=[], min_idle_seconds=DAY, dry_run=False, platform="linux")
+    assert out["status"] == "skipped" and out["reason"] == "not_macos" and dd.exists()
+
+
+def test_global_derived_data_idle_removed_support_dirs_kept(tmp_path: Path) -> None:
+    root = tmp_path / "DerivedData"
+    old = _dd(root, f"Proj-{HASH}", 5)
+    young = _dd(root, f"Fresh-{HASH}", 0.1)
+    support = [_dd(root, n, 30) for n in ("ModuleCache.noindex", "SDKExplicitPrecompiledModules",
+                                          "CompilationCache.noindex")]
+    out = sweep_xcode(derived_data_root=root, bases=[], min_idle_seconds=2 * DAY, dry_run=False, platform="darwin")
+    assert not old.exists() and young.exists() and all(s.exists() for s in support)
+    assert out["status"] == "ok" and out["removed"] == 1
+
+
+def test_xcode_dry_run_keeps(tmp_path: Path) -> None:
+    root = tmp_path / "DerivedData"
+    old = _dd(root, f"Proj-{HASH}", 5)
+    out = sweep_xcode(derived_data_root=root, bases=[], min_idle_seconds=2 * DAY, dry_run=True, platform="darwin")
+    assert old.exists() and out["status"] == "dry_run" and out["removed"] == 1
+
+
+def test_derived_data_referenced_by_a_process_is_kept(tmp_path: Path) -> None:
+    root = tmp_path / "DerivedData"
+    by_arg = _dd(root, f"ByArg-{HASH}", 5)
+    by_cwd = _dd(root, f"ByCwd-{HASH}", 5)
+    free = _dd(root, f"Free-{HASH}", 5)
+    p1 = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", "-derivedDataPath", str(by_arg)])
+    p2 = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], cwd=by_cwd)
+    try:
+        time.sleep(0.3)
+        sweep_xcode(derived_data_root=root, bases=[], min_idle_seconds=2 * DAY, dry_run=False, platform="darwin")
+    finally:
+        for p in (p1, p2):
+            p.kill()
+            p.wait()
+    assert by_arg.exists() and by_cwd.exists() and not free.exists()
+
+
+def test_deep_recent_write_protects_the_whole_derived_data_dir(tmp_path: Path) -> None:
+    root = tmp_path / "DerivedData"
+    d = _dd(root, f"Busy-{HASH}", 10)
+    (d / "Build" / "Products").mkdir(parents=True, exist_ok=True)
+    (d / "Build" / "Products" / "fresh.o").write_text("now")
+    sweep_xcode(derived_data_root=root, bases=[], min_idle_seconds=2 * DAY, dry_run=False, platform="darwin")
+    assert d.exists()
+
+
+def test_repo_local_derived_data_dirs_removed_source_untouched(tmp_path: Path) -> None:
+    repo = tmp_path / "work" / "app"
+    repo.mkdir(parents=True)
+    git(repo, "init", "-q")
+    (repo / "src").mkdir()
+    (repo / "src" / "main.swift").write_text("let x = 1\n")
+    dead = [tree(repo / p) for p in (".scratch/dd-1", ".scratch/dd-device", ".dd", ".dd-device", "Pkg/AXDerivedData")]
+    keep = [tree(repo / ".scratch" / "notes"), tree(repo / "build-notes")]
+    for p in (*dead, *keep, repo / "src"):
+        age(p, 5 * DAY)
+    out = sweep_xcode(derived_data_root=tmp_path / "none", bases=[repo], min_idle_seconds=2 * DAY,
+                      dry_run=False, platform="darwin")
+    assert not any(p.exists() for p in dead)
+    assert all(p.exists() for p in keep) and (repo / "src" / "main.swift").exists()
+    assert out["removed"] == 5
+
+
+def test_tracked_local_derived_data_is_kept(tmp_path: Path) -> None:
+    repo = tmp_path / "app"
+    repo.mkdir()
+    git(repo, "init", "-q")
+    tree(repo / ".dd", "kept.txt")
+    git(repo, "add", "-f", ".dd/kept.txt")
+    git(repo, "commit", "-qm", "oops")
+    age(repo / ".dd", 5 * DAY)
+    out = sweep_xcode(derived_data_root=tmp_path / "none", bases=[repo], min_idle_seconds=2 * DAY,
+                      dry_run=False, platform="darwin")
+    assert (repo / ".dd" / "kept.txt").exists()
+    assert [r["reason"] for r in out["items"]] == ["tracked_files"]
+
+
+def test_symlinked_local_derived_data_is_never_followed(tmp_path: Path) -> None:
+    repo = tmp_path / "app"
+    repo.mkdir()
+    git(repo, "init", "-q")
+    target = tree(tmp_path / "precious", "a.txt")
+    (repo / ".dd").symlink_to(target)
+    age(target, 9 * DAY)
+    sweep_xcode(derived_data_root=tmp_path / "none", bases=[repo], min_idle_seconds=2 * DAY,
+                dry_run=False, platform="darwin")
+    assert (target / "a.txt").exists()
+
+
+# --- lowdisk: pure decisions --------------------------------------------------------------------
+
+U1, U2, U3 = ("11111111-AAAA-4AAA-8AAA-000000000001", "22222222-BBBB-4BBB-8BBB-000000000002",
+              "33333333-CCCC-4CCC-8CCC-000000000003")
+GB = 2**30
+SIMCTL_JSON = json.dumps({"devices": {
+    "com.apple.CoreSimulator.SimRuntime.iOS-18-0": [
+        {"udid": U1, "name": "iPhone 16", "state": "Booted"},
+        {"udid": U2, "name": "iPad Pro", "state": "Booted"},
+        {"udid": U3, "name": "iPhone SE", "state": "Shutdown"}],
+    "com.apple.CoreSimulator.SimRuntime.watchOS-11-0": []}})
+
+
+def test_parse_booted_lists_only_booted_devices() -> None:
+    assert parse_booted(SIMCTL_JSON) == [Sim(U1, "iPhone 16"), Sim(U2, "iPad Pro")]
+    assert parse_booted(json.dumps({"devices": {}})) == []
+
+
+def test_enough_free_space_shuts_nothing_down() -> None:
+    plan = plan_lowdisk(20 * GB, 15 * GB, parse_booted(SIMCTL_JSON), [])
+    assert not plan["low"] and plan["shutdown"] == []
+
+
+def test_low_disk_shuts_down_unreferenced_booted_simulators() -> None:
+    plan = plan_lowdisk(3 * GB, 15 * GB, parse_booted(SIMCTL_JSON), [])
+    assert plan["low"] and [s.udid for s in plan["shutdown"]] == [U1, U2]
+
+
+def test_referenced_simulator_is_kept_by_udid_case_insensitively() -> None:
+    lines = [f"xcodebuild test -scheme App -destination id={U1.lower()}",
+             "/usr/bin/python3 unrelated.py"]
+    plan = plan_lowdisk(3 * GB, 15 * GB, parse_booted(SIMCTL_JSON), lines)
+    assert [s.udid for s in plan["shutdown"]] == [U2]
+    assert plan["kept"] == [{"udid": U1, "name": "iPhone 16", "reason": "referenced_by_process"}]
+
+
+def test_simulators_own_processes_do_not_count_as_references() -> None:
+    own = [f"/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS.simruntime/launchd_sim "
+           f"/Users/u/Library/Developer/CoreSimulator/Devices/{U1}/data/var/run/launchd_bootstrap.plist",
+           f"/x/SpringBoard --udid-path /Users/u/Library/Developer/CoreSimulator/Devices/{U2}/data"]
+    plan = plan_lowdisk(3 * GB, 15 * GB, parse_booted(SIMCTL_JSON), own)
+    assert [s.udid for s in plan["shutdown"]] == [U1, U2]
+
+
+def test_xcodebuild_with_a_name_destination_keeps_every_simulator() -> None:
+    lines = ["xcodebuild test -destination platform=iOS Simulator,name=iPhone 16"]
+    plan = plan_lowdisk(3 * GB, 15 * GB, parse_booted(SIMCTL_JSON), lines)
+    assert plan["shutdown"] == [] and {k["reason"] for k in plan["kept"]} == {"ambiguous_xcodebuild_destination"}
+
+
+def test_lowdisk_noop_off_macos() -> None:
+    out = sweep_lowdisk(min_free_gb=15, dry_run=False, platform="linux")
+    assert out["status"] == "skipped" and out["reason"] == "not_macos"
+
+
+def test_lowdisk_dry_run_reports_without_shutting_down() -> None:
+    out = sweep_lowdisk(min_free_gb=15, dry_run=True, platform="darwin", free_bytes=2 * GB,
+                        booted=parse_booted(SIMCTL_JSON), command_lines=[])
+    assert out["status"] == "dry_run" and out["low"] is True
+    assert [r["action"] for r in out["simulators"]] == ["would_shutdown", "would_shutdown"]
+
+
+@pytest.mark.skipif(sys.platform != "darwin" or shutil.which("xcrun") is None, reason="needs macOS with Xcode")
+def test_real_simctl_listing_parses() -> None:
+    out = subprocess.run(["xcrun", "simctl", "list", "devices", "booted", "-j"], capture_output=True,
+                         text=True, check=True).stdout
+    assert isinstance(parse_booted(out), list)

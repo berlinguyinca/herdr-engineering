@@ -328,12 +328,18 @@ def test_installer_dry_run_renders_both_jobs_on_this_platform(tmp_path: Path) ->
     script = Path(__file__).resolve().parent.parent / "scripts" / "install-disk-hygiene.sh"
     out = subprocess.run(["bash", str(script), "install", "--dry-run"], capture_output=True, text=True,
                          check=True, env={**os.environ, "HERDR_ENG": "/bin/echo", "HOME": str(tmp_path)}).stdout
-    assert "disk-hygiene-worktrees" in out and "disk-hygiene-docker" in out
+    assert "disk-hygiene-worktrees" in out and "disk-hygiene-docker" in out and "disk-hygiene-tmp" in out
+    mac_only = ("disk-hygiene-xcode", "disk-hygiene-lowdisk")
+    assert all((job in out) == (os.uname().sysname == "Darwin") for job in mac_only)
     assert "--only" in out and not any(tmp_path.iterdir())  # dry run writes nothing
     if os.uname().sysname == "Darwin":
         import plistlib
-        plist = out.split("== ", 2)[1].split("\n", 1)[1]
-        assert plistlib.loads(plist.encode())["StartInterval"] == 6 * 3600
+        plists = {}
+        for chunk in out.split("== ")[1:]:
+            body = chunk.split("\n", 1)[1]
+            plist = plistlib.loads(body.encode())
+            plists[plist["Label"].rsplit("-", 1)[1]] = plist.get("StartInterval")
+        assert plists == {"worktrees": 3600, "tmp": 3600, "xcode": 3600, "lowdisk": 900, "docker": None}
 
 
 # --- PR merge-check checkouts: detached HEAD + local merge of main, PR squash-merged on GitHub ---------------------

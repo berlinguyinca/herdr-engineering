@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 # Install the default-on disk-hygiene jobs for this user (no root, nothing outside $HOME):
-#   worktrees  every 6 h   herdr-eng disk-hygiene run --only worktrees   (finished worktrees + targets)
+#   worktrees  hourly      herdr-eng disk-hygiene run --only worktrees   (finished worktrees + targets)
 #   docker     nightly     herdr-eng disk-hygiene run --only docker      (labelled test containers etc.)
+#   tmp        hourly      herdr-eng disk-hygiene run --only tmp         (old pytest run dirs, orphaned test postgres)
+#   xcode      hourly      herdr-eng disk-hygiene run --only xcode       (idle DerivedData; macOS only)
+#   lowdisk    every 15 m  herdr-eng disk-hygiene run --only lowdisk     (below the free-space threshold, shut down
+#                                                                          unreferenced booted simulators; macOS only)
 # Linux: systemd user timers. macOS: launchd LaunchAgents. Re-running is idempotent.
 #
 #   scripts/install-disk-hygiene.sh [install|uninstall|status] [--dry-run] [--no-load]
@@ -29,7 +33,10 @@ done
 HERDR_ENG="${HERDR_ENG:-$(command -v herdr-eng || true)}"
 [ -n "$HERDR_ENG" ] || HERDR_ENG="$REPO_ROOT/.venv/bin/herdr-eng"
 [ -x "$HERDR_ENG" ] || { echo "herdr-eng not found (set HERDR_ENG)" >&2; exit 1; }
-JOBS="worktrees docker"
+case "$(uname -s)" in
+  Darwin) JOBS="worktrees docker tmp xcode lowdisk" ;;
+  *) JOBS="worktrees docker tmp" ;;  # xcode and lowdisk are macOS-only jobs
+esac
 
 write() { # path, content
   if [ "$DRY" = 1 ]; then printf '== %s\n%s\n' "$1" "$2"; else mkdir -p "$(dirname "$1")"; printf '%s\n' "$2" > "$1"; fi
@@ -42,7 +49,7 @@ linux() {
 Environment=\"$name=${!name//%/%%}\""
   done
   for job in $JOBS; do
-    case "$job" in worktrees) cal='*-*-* 00/6:15:00' ;; docker) cal='*-*-* 03:30:00' ;; esac
+    case "$job" in worktrees) cal='*-*-* *:15:00' ;; docker) cal='*-*-* 03:30:00' ;; tmp) cal='*-*-* *:25:00' ;; esac
     if [ "$ACTION" = uninstall ]; then
       systemctl --user disable --now "herdr-eng-disk-hygiene-$job.timer" 2>/dev/null || true
       rm -f "$dir/herdr-eng-disk-hygiene-$job.service" "$dir/herdr-eng-disk-hygiene-$job.timer"
@@ -95,7 +102,10 @@ macos() {
     fi
     if [ "$ACTION" = status ]; then launchctl print "gui/$(id -u)/$label" 2>/dev/null | sed -n '1,4p' || echo "$label: not loaded"; continue; fi
     case "$job" in
-      worktrees) schedule="<key>StartInterval</key><integer>21600</integer>" ;;
+      worktrees) schedule="<key>StartInterval</key><integer>3600</integer>" ;;
+      tmp) schedule="<key>StartInterval</key><integer>3600</integer>" ;;
+      xcode) schedule="<key>StartInterval</key><integer>3600</integer>" ;;
+      lowdisk) schedule="<key>StartInterval</key><integer>900</integer>" ;;
       docker) schedule="<key>StartCalendarInterval</key><dict><key>Hour</key><integer>3</integer><key>Minute</key><integer>30</integer></dict>" ;;
     esac
     write "$plist" "<?xml version=\"1.0\" encoding=\"UTF-8\"?>
