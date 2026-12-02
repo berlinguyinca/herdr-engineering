@@ -2080,6 +2080,33 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
         rows.sort(key=lambda r: (order.get(r["status"], len(order)), r["since"] or "", r["user_id"]))
         return {"users": rows[:500], "counts": dict(counts), "can_manage": pr.admin}
 
+    def access_overview(self, pr: Principal) -> dict:
+        """Operator only: every person with the doors' inputs. ``groups`` are the trusted or member groups of their last
+        FRESH sign-in claim (a claim older than the TTL is unknown, so it yields none: stale is never trusted), and
+        ``why`` says in one phrase why they are in or out."""
+        out = self.list_users(pr)
+        trusted = self.approval.auto_groups
+        keep = trusted | ({self.member_group} if self.member_group else set())
+        with self._lock:
+            for row in out["users"]:
+                uid = row["user_id"]
+                row["groups"] = sorted(keep.intersection(self._groups_of(uid)))
+                row["why"] = self._access_why(uid, row, pr.id, trusted)
+        return {"users": out["users"], "counts": out["counts"], "operator": pr.id,
+                "trusted_groups": sorted(trusted), "member_group": self.member_group}
+
+    @staticmethod
+    def _access_why(uid: str, row: dict, operator: str, trusted) -> str:
+        if uid == operator:
+            return "operator"
+        if row["status"] == "pending":
+            return "waiting"
+        decided_by = row.get("decided_by") or ""
+        if row["status"] == "approved" and decided_by == "auto:group":
+            group = sorted(trusted.intersection(row["groups"]) or trusted)
+            return f"trusted:{group[0]}" if group else "trusted"
+        return f"{row['status']} by {decided_by or 'unknown'} at {row.get('decided_at') or 'unknown'}"
+
     def user_log(self, pr: Principal) -> dict:
         """Who was registered, approved, declined, disabled, enabled or removed, by whom, newest first."""
         self._require_user(pr)
@@ -7222,6 +7249,8 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
             if pr.status != "approved" and parts != ["me"]:
                 self.stats["policy_denied"] += 1
                 raise CollabError(403, "waiting for approval")
+            if method == "GET" and parts == ["admin", "access"]:
+                return 200, self.access_overview(pr)
             if parts[:2] == ["admin", "users"]:
                 if method == "GET" and parts == ["admin", "users", "log"]:
                     return 200, self.user_log(pr)

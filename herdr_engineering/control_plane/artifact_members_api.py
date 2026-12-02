@@ -13,7 +13,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from .artifact_members import MemberStore, _positive, is_member_principal, member_principal
 from .artifact_share_api import ShareHTTPError, _call, _jsonable, _share_body, revoke_share
-from .artifact_shares import AUDIENCES, ShareError
+from .artifact_shares import AUDIENCES, ShareError, revoke_shares_created_by
 from .artifacts import ArtifactError
 
 log = logging.getLogger("herdr.control_plane.artifact_members_api")
@@ -77,6 +77,16 @@ class MemberAdmin:
             " AND ($1::text IS NULL OR created_by=$1) AND ($2::text IS NULL OR artifact_id=$2)"
             " ORDER BY created_at, share_id", principal, artifact_id)
         return [dict(r) for r in rows]
+
+    async def invited_counts(self) -> dict[str, int]:
+        """``{lower-cased email: live shares whose allow-list names it}`` (the Access page's lab-links door)."""
+        rows = await self.conn.fetch(
+            "SELECT lower(e) AS email, count(DISTINCT s.share_id) AS n FROM artifact_shares s, unnest(s.allow_emails) e "
+            "WHERE s.state='live' GROUP BY 1")
+        return {r["email"]: r["n"] for r in rows}
+
+    async def revoke_created_by(self, principals: list[str], actor: str, reason: str) -> int:
+        return await revoke_shares_created_by(self.conn, principals, actor, reason)
 
     async def share_of(self, principal: str, share_id: str) -> dict | None:
         row = await self.conn.fetchrow(

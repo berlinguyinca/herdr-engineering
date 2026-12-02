@@ -1698,6 +1698,9 @@ class ControlPlaneServer:
             caps.append("share_v1")
         if stored and self.member_admin is not None:      # the member routes do not need share_settings
             caps.append("members_v1")
+        from .access_api import enabled as access_enabled
+        if access_enabled(self):
+            caps.append("access")
         if self.collab_artifacts_enabled and self.collab_grant_store is not None and store:
             caps.append("collab_artifacts_v1")
         if getattr(self, "gate_service", None) is not None:
@@ -3323,6 +3326,9 @@ def _make_handler(server, public=False, operator=False, fabric=False):
             if self._rate_limit():
                 return None
             try:
+                from .access_api import route_access
+                if route_access(self, server, parts, resource):
+                    return None
                 from .artifact_members_api import route_members
                 if route_members(self, server, parts, resource):
                     return None
