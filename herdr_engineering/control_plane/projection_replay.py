@@ -34,6 +34,7 @@ from .inspector_snapshot import (
     archived_inspector_count,
     decode,
     hydrate_in_key_order,
+    refuse_clock_dependent,
 )
 
 log = logging.getLogger(__name__)
@@ -129,12 +130,6 @@ async def _stored_snapshot(conn):
         return None
 
 
-def _refuse_clock_dependent(store) -> None:
-    """Retention and whole-session eviction are relative to the clock: a replay run now would not give this store."""
-    if (why := store.clock_sensitive()) is not None:
-        raise SnapshotStale(f'its result would depend on when it was written ({why})')
-
-
 async def _hydrate_inspector(conn, make_inspector, progress: Progress, batch: int, snapshots: bool):
     """The inspector store a complete replay ends with, and the rows it consumed.
 
@@ -149,9 +144,9 @@ async def _hydrate_inspector(conn, make_inspector, progress: Progress, batch: in
             if state.get('watermark') != watermark or state.get('count') != int(snapshot['event_count']):
                 raise SnapshotStale('snapshot row and body disagree')
             store.load_state(state)
-            _refuse_clock_dependent(store)                 # before the delta: nothing is hydrated for a snapshot we will drop
+            refuse_clock_dependent(store)                 # before the delta: nothing is hydrated for a snapshot we will drop
             await _hydrate(conn, store, progress, batch, watermark, store.hydrate_delta)
-            _refuse_clock_dependent(store)                 # the delta may add a preference or an eviction of its own
+            refuse_clock_dependent(store)                 # the delta may add a preference or an eviction of its own
             log.info('boot inspector replay: snapshot (%d events)', store.replay_count)
             return store
         except (SnapshotStale, OSError, EOFError, ValueError, TypeError, KeyError) as exc:

@@ -12,10 +12,10 @@ import pytest
 import yaml
 
 from herdr_engineering.control_plane import inspector_snapshot as snap
-from herdr_engineering.control_plane.bridge import PostgresSource, load_into
+from herdr_engineering.control_plane.bridge import PostgresSource, _load_full_into, load_into
 from herdr_engineering.control_plane.repo import ControlPlaneRepo
 from herdr_engineering.fleet_config import FleetConfigError, FleetConfigStore
-from tests.control_plane.test_inspector_snapshot import LIMITS, T0, stream
+from tests.control_plane.test_inspector_snapshot import LIMITS, T0, canon, stream
 from tests.e2e.pg import ThrowawayPostgres, find_bins
 
 INSERT = ("INSERT INTO fabric_events (event_id, sequence, event_type, entity_type, entity_id, session_id, payload,"
@@ -200,3 +200,53 @@ def test_a_missing_snapshot_table_row_is_a_full_replay(pg):
     _seed(pg, rows, 150)
     asyncio.run(_exec(pg, "DELETE FROM inspector_snapshots"))
     assert _view(_boot(pg, True)) == _view(_boot(pg, False))
+
+
+def _boot_at(dsn, snapshots, now, **limits):
+    repo = ControlPlaneRepo(inspector_limits={**LIMITS, **limits})
+    repo.inspector._clock = lambda: now
+    _load_full_into(repo, PostgresSource(dsn=dsn, inspector_snapshots=snapshots))   # the path import_state takes
+    return repo.inspector
+
+
+def _seed_at(dsn, rows, snapshot_after, now, **limits):
+    def worker():
+        shadow = ControlPlaneRepo(inspector_limits={**LIMITS, **limits}).inspector
+        shadow._clock = lambda: now
+        return shadow
+
+    import asyncpg
+
+    async def go():
+        conn = await asyncpg.connect(dsn)
+        try:
+            await _insert_all(conn, rows[:snapshot_after])
+            await snap.SnapshotWriter(worker, interval=0, settle=-10**9).tick(conn)
+            await _insert_all(conn, rows[snapshot_after:])
+        finally:
+            await conn.close()
+    asyncio.run(go())
+
+
+@pytest.mark.integration
+def test_a_clock_sensitive_snapshot_is_refused_at_boot_and_the_result_is_the_full_replay(pg, caplog):
+    """Written when nothing had expired; booted hours later, retention would drop events the snapshot kept."""
+    rows = stream(500, seed=81)
+    _seed_at(pg, rows, 350, T0 + 3000, retention_hours=1)
+    caplog.set_level(logging.INFO)
+    full = _boot_at(pg, False, T0 + 9000, retention_hours=1)
+    caplog.clear()
+    fast = _boot_at(pg, True, T0 + 9000, retention_hours=1)
+    assert "boot inspector replay: full:" in caplog.text and "retention" in caplog.text
+    assert "boot inspector replay: snapshot" not in caplog.text
+    assert canon(fast.export_state()) == canon(full.export_state())
+
+
+@pytest.mark.integration
+def test_a_snapshot_that_cannot_expire_anything_is_still_used_at_boot(pg, caplog):
+    rows = stream(500, seed=82)
+    _seed_at(pg, rows, 350, T0 + 3000)
+    caplog.set_level(logging.INFO)
+    fast = _boot_at(pg, True, T0 + 9000)
+    assert "boot inspector replay: snapshot (151 events)" in caplog.text
+    assert _view(fast.export_state()) == _view(_boot_at(pg, False, T0 + 9000).export_state())

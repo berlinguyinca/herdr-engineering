@@ -255,6 +255,12 @@ def decode(body: bytes) -> dict:
     return json.loads(gzip.decompress(bytes(body)))
 
 
+def refuse_clock_dependent(store: InspectorStore) -> None:
+    """Retention and whole-session eviction are relative to the clock: a replay run now would not give this store."""
+    if (why := store.clock_sensitive()) is not None:
+        raise SnapshotStale(f"its result would depend on when it was written ({why})")
+
+
 def apply_to_store(store: InspectorStore, row: dict | None, events: list[dict], backfill=None) -> str:
     """Rebuild ``store`` from a snapshot ``row`` plus the ``events`` that came after it, or from ``events`` alone.
 
@@ -276,8 +282,10 @@ def apply_to_store(store: InspectorStore, row: dict | None, events: list[dict], 
         if state.get("watermark") != watermark or state.get("count") != int(row["event_count"]):
             raise SnapshotStale("snapshot row and body disagree")
         store.load_state(state)
+        refuse_clock_dependent(store)                       # before the delta: nothing is hydrated for a snapshot we will drop
         delta = [e for e in events if not (isinstance(e.get("sequence"), int) and e["sequence"] <= watermark)]
         store.hydrate_delta(delta)
+        refuse_clock_dependent(store)                       # the delta may add a preference or an eviction of its own
         return "snapshot"
     except SnapshotStale as exc:
         reason = str(exc)
