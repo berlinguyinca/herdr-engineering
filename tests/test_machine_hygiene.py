@@ -29,6 +29,7 @@ from herdr_engineering.machine_hygiene import (
     sweep_xcode,
 )
 
+from .control_plane.pg_stop import FAST_TEST_OPTIONS, stop_postgres
 from .test_cleanup_command import git
 
 HOUR = 3600
@@ -238,7 +239,8 @@ class Pg:
     def start(self, *, orphan: bool = True) -> int:
         subprocess.run(["initdb", "-D", str(self.datadir), "-A", "trust", "-U", "postgres"],
                        check=True, capture_output=True)
-        opts = f"-p {self.port} -c listen_addresses=127.0.0.1 -c unix_socket_directories="
+        opts = (f"-p {self.port} -c listen_addresses=127.0.0.1 -c unix_socket_directories= "
+                f"-c dynamic_shared_memory_type=mmap {FAST_TEST_OPTIONS}")
         if orphan:  # pg_ctl start daemonizes: the postmaster is reparented to init (ppid 1)
             subprocess.run(["pg_ctl", "-D", str(self.datadir), "-o", opts, "-w", "-t", "60", "start",
                             "-l", str(self.datadir.parent / f"{self.datadir.name}.log")],
@@ -258,7 +260,8 @@ class Pg:
         return subprocess.run(["pg_ctl", "-D", str(self.datadir), "status"], capture_output=True).returncode == 0
 
     def stop(self) -> None:
-        subprocess.run(["pg_ctl", "-D", str(self.datadir), "stop", "-m", "immediate"], capture_output=True)
+        if (self.datadir / "postmaster.pid").exists():
+            stop_postgres("pg_ctl", self.datadir, immediate=True)
         child = getattr(self, "child", None)
         if child is not None:
             child.kill()
