@@ -1,7 +1,7 @@
 """Shared door reader for the operator's access snapshot (``access.json``).
 
-Stdlib only, and kept byte-identical in ``herdr_engineering/`` and ``herdr_artifact_host/`` (the artifact host
-image copies only its own package). Every door asks ``AccessRegistry.verdict``; any doubt about the snapshot
+Stdlib only, and kept byte-identical with the control plane's copy (the artifact host image copies only its
+own package). Every door asks ``AccessRegistry.verdict``; any doubt about the snapshot
 (missing, malformed, stale, written in the future) is ``UNAVAILABLE``, which doors treat as closed.
 """
 from __future__ import annotations
