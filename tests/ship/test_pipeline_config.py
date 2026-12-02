@@ -50,22 +50,50 @@ def test_explicit_lists_override_defaults():
         "mode: on\nrisky_globs: [3]\n",
         "mode: on\nrisky_globs: x\n",
         "mode: on\ntrusted_logins: [3]\n",
+        "mode: on\ntrusted_logins: ['']\n",
+        "mode: on\nrisky_globs: []\n",
+        "mode: yes\n",
+        "mode: no\n",
+        "mode: true\n",
         "mode: [\n",
         "- a\n",
         "",
     ],
 )
-def test_unknown_mode_and_bad_globs_are_refused(bad: str):
+def test_invalid_pipeline_files_are_refused(bad: str):
     with pytest.raises(PipelineConfigError):
         parse_pipeline_config(bad)
 
 
-def test_risky_matching_is_case_insensitive_and_counts_both_rename_names():
+def test_risky_matching_is_case_insensitive():
     assert risky_paths(DEFAULT_RISKY_GLOBS, ["Deploy/a.yml", "src/AUTH_x.py", "README.md"]) == [
         "Deploy/a.yml",
         "src/AUTH_x.py",
     ]
-    assert risky_paths(DEFAULT_RISKY_GLOBS, ["docs/x.md", "deploy/old.yml"]) == ["deploy/old.yml"]
+
+
+def test_a_real_git_rename_out_of_a_risky_dir_is_caught_by_the_old_name(tmp_path: Path):
+    repo = tmp_path / "r"
+    (repo / "deploy").mkdir(parents=True)
+    _git(repo, "init", "-q", "-b", "main")
+    (repo / "deploy" / "old.yml").write_text("a: 1\nb: 2\nc: 3\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "base")
+    (repo / "docs").mkdir()
+    _git(repo, "mv", "deploy/old.yml", "docs/x.md")
+    _git(repo, "commit", "-qm", "move")
+    out = subprocess.run(
+        ["git", "diff", "-M", "--name-status", "main~1", "main"],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    (line,) = out.splitlines()
+    status, old, new = line.split("\t")
+    assert status.startswith("R")
+    assert risky_paths(DEFAULT_RISKY_GLOBS, [old, new]) == ["deploy/old.yml"]
+    assert risky_paths(DEFAULT_RISKY_GLOBS, [new]) == []
 
 
 def test_glob_semantics():
@@ -90,6 +118,21 @@ def test_read_at_ref_distinguishes_absent_from_present(tmp_path: Path):
     cfg = read_pipeline_config(repo, "main")
     assert cfg is not None and cfg.mode is Mode.ON
     assert read_pipeline_config(repo, "main~1") is None
+
+
+def test_a_bad_ref_or_a_non_repo_is_an_error_not_unenrolled(tmp_path: Path):
+    repo = tmp_path / "r"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    (repo / "a.txt").write_text("x")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "one")
+    with pytest.raises(PipelineConfigError):
+        read_pipeline_config(repo, "no-such-ref")
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    with pytest.raises(PipelineConfigError):
+        read_pipeline_config(plain, "main")
 
 
 def test_invalid_file_at_ref_raises(tmp_path: Path):

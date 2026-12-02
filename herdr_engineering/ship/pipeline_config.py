@@ -43,7 +43,17 @@ class PipelineConfigError(ValueError):
     """The pipeline file is present but not valid."""
 
 
-def _string_list(data: dict, key: str, default: tuple[str, ...]) -> tuple[str, ...]:
+class _NoBoolLoader(yaml.SafeLoader):
+    """SafeLoader that leaves on/off/yes/no/true/false as strings: `mode: on` is the word, not a YAML boolean."""
+
+
+_NoBoolLoader.yaml_implicit_resolvers = {
+    ch: [(tag, rx) for tag, rx in resolvers if tag != "tag:yaml.org,2002:bool"]
+    for ch, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
+}
+
+
+def _string_list(data: dict[str, object], key: str, default: tuple[str, ...]) -> tuple[str, ...]:
     if key not in data:
         return default
     value = data[key]
@@ -52,6 +62,10 @@ def _string_list(data: dict, key: str, default: tuple[str, ...]) -> tuple[str, .
     for i, item in enumerate(value):
         if not isinstance(item, str):
             raise PipelineConfigError(f"{key}[{i}] must be a string, not {type(item).__name__}")
+        if key == "trusted_logins" and not item.strip():
+            raise PipelineConfigError(f"{key}[{i}] must not be empty")
+    if key == "risky_globs" and not value:
+        raise PipelineConfigError("risky_globs must not be empty (omit it for the defaults)")
     return tuple(value)
 
 
@@ -66,14 +80,12 @@ def _check_glob(i: int, glob: str) -> None:
 
 def parse_pipeline_config(text: str) -> PipelineConfig:
     try:
-        data = yaml.safe_load(text)
+        data = yaml.load(text, Loader=_NoBoolLoader)  # noqa: S506 - SafeLoader subclass
     except yaml.YAMLError as exc:
         raise PipelineConfigError(f"not valid YAML: {exc}") from exc
     if not isinstance(data, dict):
         raise PipelineConfigError("the file must be a mapping with at least `mode`")
     raw_mode = data.get("mode")
-    if isinstance(raw_mode, bool):  # YAML 1.1 reads an unquoted `on` / `off` as a boolean
-        raw_mode = Mode.ON if raw_mode else Mode.OFF
     try:
         mode = Mode(raw_mode)
     except ValueError as exc:
@@ -86,21 +98,26 @@ def parse_pipeline_config(text: str) -> PipelineConfig:
     return PipelineConfig(mode=mode, risky_globs=globs, trusted_logins=logins)
 
 
+def _git(repo: Path, *args: str) -> str:
+    try:
+        done = subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True)
+    except OSError as exc:
+        raise PipelineConfigError(f"cannot run git in {repo}: {exc}") from exc
+    if done.returncode != 0:
+        raise PipelineConfigError(f"git {' '.join(args)} failed in {repo}: {done.stderr.strip()}")
+    return done.stdout
+
+
 def read_pipeline_config(repo: Path, ref: str) -> PipelineConfig | None:
-    """The config at `ref`; None when the file is absent there (not enrolled). An invalid file raises."""
-    exists = subprocess.run(
-        ["git", "cat-file", "-e", f"{ref}:{PIPELINE_FILE}"], cwd=repo, capture_output=True
-    )
-    if exists.returncode != 0:
+    """The config at `ref`; None only when the file is absent at that valid ref (not enrolled).
+
+    An invalid file, a bad ref, a directory that is not a git repository or any other git failure
+    raises PipelineConfigError: a broken lookup must never read as "not enrolled".
+    """
+    _git(repo, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")
+    if not _git(repo, "ls-tree", "--name-only", ref, "--", PIPELINE_FILE).strip():
         return None
-    shown = subprocess.run(
-        ["git", "show", f"{ref}:{PIPELINE_FILE}"],
-        cwd=repo,
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    return parse_pipeline_config(shown.stdout)
+    return parse_pipeline_config(_git(repo, "show", f"{ref}:{PIPELINE_FILE}"))
 
 
 def glob_regex(glob: str) -> re.Pattern[str]:
