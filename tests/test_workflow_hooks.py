@@ -171,7 +171,7 @@ def run_hook(event, stdin="{}"):
 def test_session_start_reminder_is_short_and_covers_defaults():
     ctx = run_hook("SessionStart")["hookSpecificOutput"]["additionalContext"]
     assert len(ctx.splitlines()) <= 15
-    for needle in ("sonnet", "verify", "never push main", "never force-push", "/tmp", "woodpecker"):
+    for needle in ("sonnet", "verify", "never push main", "never force-push", "/tmp", "woodpecker", "herdr-eng ship"):
         assert needle in ctx.lower()
     assert run_hook("SessionStart")["hookSpecificOutput"]["hookEventName"] == "SessionStart"
 
@@ -184,6 +184,13 @@ def test_session_start_says_not_to_ask_about_settled_choices():
 def test_reminder_does_not_mention_handoff():
     assert "handoff" not in wh.REMINDER.lower()
     assert "handoff" not in run_hook("SessionStart")["hookSpecificOutput"]["additionalContext"].lower()
+
+
+def test_reminder_does_not_tell_sessions_to_review_with_subagents():
+    import re
+    text = wh.REMINDER.lower()
+    assert not re.search(r"reviews?\b[^.\n]*subagents|subagents[^.\n]*\breviews?\b", text)
+    assert "herdr-eng ship" in text
 
 
 def test_old_precompact_hook_command_is_a_silent_noop():
