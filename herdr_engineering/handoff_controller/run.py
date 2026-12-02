@@ -28,6 +28,7 @@ import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from enum import Enum, auto
+from functools import partial
 from pathlib import Path
 
 from ..handoff_adapters import adapter_for
@@ -209,7 +210,7 @@ _ENSURE_BUDGET_S = 5.0  # the whole call into `side_pane.ensure`; the controller
 _RETRY_OUTCOMES = frozenset({"unavailable", "locked", "runner_missing"})  # created, exists, dismissed, too_narrow are final
 
 
-def default_ensure_side_pane(tab_id: str) -> None:
+def default_ensure_side_pane(tab_id: str, env: Mapping[str, str] | None = None) -> None:
     """Create the tab's side pane through `herdr_engineering.side_pane` (plan 4). Silent only while that module itself
     does not exist yet; a failure inside it, or inside what it imports, is reported."""
     try:
@@ -221,13 +222,13 @@ def default_ensure_side_pane(tab_id: str) -> None:
     except ImportError as exc:
         _warn(f"side pane module failed to import: {type(exc).__name__}: {exc}")
         return
-    result = module.ensure(tab_id, lock_timeout_s=0, budget_s=_ENSURE_BUDGET_S)  # never waits on the lock, bounded in time
+    result = module.ensure(tab_id, env=env, lock_timeout_s=0, budget_s=_ENSURE_BUDGET_S)  # never waits on the lock, bounded in time
     outcome = str(getattr(result, "outcome", ""))
     if outcome in _RETRY_OUTCOMES:
         raise SidePaneUnavailable(f"side pane for {tab_id}: {outcome}")
 
 
-def default_is_side_pane(pane: AgentPane) -> bool:
+def default_is_side_pane(pane: AgentPane, env: Mapping[str, str] | None = None) -> bool:
     """Whether `herdr_engineering.side_pane` (plan 4) says this pane is one of its own. False while that package, or its
     `is_side_pane`, does not exist yet. Any other failure (a broken import inside it, an exception from the check)
     propagates: `Controller.manages` then treats the pane as unknown and skips it for the tick, because typing a drain
@@ -239,7 +240,7 @@ def default_is_side_pane(pane: AgentPane) -> bool:
             raise
         return False
     check = getattr(module, "is_side_pane", None)
-    return False if check is None else bool(check(pane))
+    return False if check is None else bool(check(pane, env))
 
 
 @dataclass
@@ -910,8 +911,8 @@ def build_controller(env: Mapping[str, str], *, herdr: HerdrCli | None = None, c
     store = shared_store_root(env)
     base = Controller(cfg or config_from_env(env), store, state_dir_for(env), env, herdr or HerdrCli(), HandoffCli(),
                       EventLog(store), mono=time.monotonic, ticks=TickClock(interval_s),
-                      **({"is_side_pane": is_side_pane} if is_side_pane else {}),
-                      **({"ensure_side_pane": ensure_side_pane} if ensure_side_pane else {}))
+                      is_side_pane=is_side_pane or partial(default_is_side_pane, env=env),  # the controller's own state and store,
+                      ensure_side_pane=ensure_side_pane or partial(default_ensure_side_pane, env=env))  # not the process's
     if not require_binaries:
         return base
     found = resolve_binaries(env, bin_dirs)

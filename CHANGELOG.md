@@ -1823,6 +1823,9 @@ Key files must be mode 0600 and are refused otherwise; the key is never printed.
 - Event reasons no longer quote git or `herdr-handoff` stderr verbatim: a reason is the command and exit code plus one plain line (colour codes and control characters removed, at most 120 characters). The full stderr goes to the controller's log.
 - Tests: the controller, subagent registry and subagent CLI tests no longer depend on short fixed timeouts, so they hold under `pytest -n 6`.
 
+### Fix: controller side pane uses the controller's own state
+
+- The handoff controller's default side-pane hooks (`default_ensure_side_pane`, `default_is_side_pane`) now pass the controller's `env` to `herdr_engineering.side_pane`, so a controller built with its own `HERDR_ENGINEERING_STATE` and `HERDR_HANDOFF_STORE` writes and reads the side-pane marker in that state dir and starts the runner on that store, instead of the process environment's.
 ### Fix: a failed fleet sync is reported as one, with the failing host task
 
 - `herdr_engineering/fleet_autoupdate.py` `failure_reason`: when the `fleet_sync` step failed, the reason now says `fleet sync failed: <host>: <task>: <msg>` instead of `revision parity failed (no host detail recorded)`, which blamed the parity check for an ansible failure.
