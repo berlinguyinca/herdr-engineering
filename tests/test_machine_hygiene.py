@@ -499,10 +499,58 @@ def test_simulators_own_processes_do_not_count_as_references() -> None:
     assert [s.udid for s in plan["shutdown"]] == [U1, U2]
 
 
-def test_xcodebuild_with_a_name_destination_keeps_every_simulator() -> None:
-    lines = ["xcodebuild test -destination platform=iOS Simulator,name=iPhone 16"]
-    plan = plan_lowdisk(3 * GB, 15 * GB, parse_booted(SIMCTL_JSON), lines)
-    assert plan["shutdown"] == [] and {k["reason"] for k in plan["kept"]} == {"ambiguous_xcodebuild_destination"}
+def _named_sims() -> list[Sim]:
+    return [Sim(U1, "LCC108 iPhone"), Sim(U2, "Seylivo UI Manual"), Sim(U3, "Clone 1 of LCC108 iPhone"),
+            Sim("D" * 8 + U1[8:], "Seylivo Watch Series 11")]
+
+
+def _shutdown_names(lines: list[str]) -> list[str]:
+    return [s.name for s in plan_lowdisk(3 * GB, 15 * GB, _named_sims(), lines)["shutdown"]]
+
+
+def test_name_destination_keeps_only_the_named_simulator_and_its_clones() -> None:
+    lines = ["xcodebuild test -scheme App -destination platform=iOS Simulator,name=LCC108 iPhone -quiet"]
+    assert _shutdown_names(lines) == ["Seylivo UI Manual", "Seylivo Watch Series 11"]
+    kept = plan_lowdisk(3 * GB, 15 * GB, _named_sims(), lines)["kept"]
+    assert {k["name"] for k in kept} == {"LCC108 iPhone", "Clone 1 of LCC108 iPhone"}
+    assert {k["reason"] for k in kept} == {"referenced_by_process"}
+
+
+def test_name_destination_ignores_os_qualifier_and_handles_quotes_and_escapes() -> None:
+    for dest in ("-destination 'platform=iOS Simulator,name=LCC108 iPhone,OS=18.0'",
+                 '-destination "platform=iOS Simulator,OS=latest,name=LCC108 iPhone"',
+                 "-destination=platform=iOS\\ Simulator,name=LCC108\\ iPhone"):
+        assert _shutdown_names([f"xcodebuild test {dest}"]) == ["Seylivo UI Manual", "Seylivo Watch Series 11"], dest
+
+
+def test_several_destinations_and_destination_timeout() -> None:
+    lines = ["xcodebuild test -destination-timeout 60 -destination platform=iOS Simulator,name=Seylivo UI Manual "
+             "-destination platform=iOS Simulator,name=LCC108 iPhone"]
+    assert _shutdown_names(lines) == ["Seylivo Watch Series 11"]
+
+
+def test_trailing_action_or_build_setting_after_unquoted_destination_is_ignored() -> None:
+    # ps drops the shell quotes, so `-destination '...name=LCC108 iPhone' test` shows the action glued on
+    for tail in ("test", "build-for-testing CODE_SIGNING_ALLOWED=NO", "test-without-building"):
+        lines = [f"xcodebuild -scheme App -destination platform=iOS Simulator,name=LCC108 iPhone {tail}"]
+        assert _shutdown_names(lines) == ["Seylivo UI Manual", "Seylivo Watch Series 11"], tail
+
+
+def test_name_matching_no_booted_simulator_keeps_everything() -> None:
+    plan = plan_lowdisk(3 * GB, 15 * GB, _named_sims(),
+                        ["xcodebuild test -destination platform=iOS Simulator,name=LCC1080 iPhone"])
+    assert plan["shutdown"] == []
+
+
+def test_unresolvable_destinations_keep_every_simulator() -> None:
+    for line in ("xcodebuild build -destination generic/platform=iOS Simulator",
+                 "xcodebuild test -destination platform=iOS Simulator",
+                 "xcodebuild test -destination platform=iOS Simulator,name=LCC108 iPhone "
+                 "-destination platform=iOS Simulator",
+                 "xcodebuild test -scheme App -sdk iphonesimulator Simulator"):
+        plan = plan_lowdisk(3 * GB, 15 * GB, _named_sims(), [line])
+        assert plan["shutdown"] == [], line
+        assert {k["reason"] for k in plan["kept"]} == {"ambiguous_xcodebuild_destination"}, line
 
 
 def test_lowdisk_noop_off_macos() -> None:

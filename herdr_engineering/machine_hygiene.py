@@ -446,21 +446,65 @@ def _foreign_lines(command_lines: list[str]) -> list[str]:
     return [re.sub(r"CoreSimulator/Devices/" + _UUID.pattern, "", line) for line in command_lines]
 
 
+_DESTINATION = re.compile(
+    r"""-destination(?![\w-])(?:=|\s+)(?:'([^']*)'|"([^"]*)"|((?:\\.|(?!\s-{1,2}[A-Za-z])[^\n])+))""")
+_CLONE = re.compile(r"Clone \d+ of (.+)")
+
+
+def _destination_names(line: str) -> list[str] | None:
+    """What follows ``name=`` in each destination of an xcodebuild line, or None when any destination is
+    not a plain ``name=`` one (unparsable, ``generic/platform=``, no name or id): then it could mean any
+    simulator. ``id=`` destinations add nothing; their UDID is already in the line. ``ps`` drops the shell
+    quotes, so an unquoted value may run on into a trailing action or build setting; the caller therefore
+    matches simulator names as a prefix. ``OS=`` and other fields after the name are ignored that way too."""
+    tails: list[str] = []
+    found = False
+    for m in _DESTINATION.finditer(line):
+        found = True
+        value = re.sub(r"\\(.)", r"\1", next(g for g in m.groups() if g is not None).strip())
+        named = re.search(r"(?:^|,)\s*name=(.+)", value)
+        if named:
+            tails.append(named.group(1).strip())
+        elif not any(_UUID.fullmatch(f.partition("=")[2].strip()) for f in value.split(",")):
+            return None
+    return tails if found else None
+
+
+def _names_simulator(tail: str, sim_name: str) -> bool:
+    """True when a destination's ``name=`` text starts with the simulator's name, or the name it was cloned from."""
+    for name in (sim_name, (_CLONE.fullmatch(sim_name) or [None, sim_name])[1]):
+        if name and tail.startswith(name) and (len(tail) == len(name) or tail[len(name)] in " ,"):
+            return True
+    return False
+
+
 def plan_lowdisk(free_bytes: int, threshold_bytes: int, booted: list[Sim],
                  command_lines: list[str]) -> dict[str, Any]:
     """Pure decision: below the threshold, every booted simulator that no process names by UDID goes.
     An ``xcodebuild`` aimed at a simulator by name (no UDID anywhere in its line) could be using any of
-    them, so then none is touched."""
+    them, so then none is touched. A destination by name references the booted simulators of exactly that
+    name, and the ``Clone N of <name>`` copies parallel testing makes."""
     plan: dict[str, Any] = {"low": free_bytes < threshold_bytes, "shutdown": [], "kept": []}
     if not plan["low"]:
         return plan
     lines = _foreign_lines(command_lines)
-    ambiguous = any("xcodebuild" in line and "Simulator" in line and not _UUID.search(line) for line in lines)
+    ambiguous = False
+    tails: list[str] = []
+    for line in lines:
+        if "xcodebuild" in line and "Simulator" in line and not _UUID.search(line):
+            found = _destination_names(line)
+            if found is None:
+                ambiguous = True
+            else:
+                tails += found
+    # a name that matches no booted simulator cannot be told apart from a misparse: keep everything
+    ambiguous = ambiguous or any(not any(_names_simulator(t, s.name) for s in booted) for t in tails)
     haystack = "\n".join(lines).lower()
     for sim in booted:
         if ambiguous:
             reason = "ambiguous_xcodebuild_destination"
-        elif sim.udid.lower() in haystack:
+        elif sim.udid.lower() in haystack or any(
+                _names_simulator(t, sim.name) for t in tails):
             reason = "referenced_by_process"
         else:
             plan["shutdown"].append(sim)
