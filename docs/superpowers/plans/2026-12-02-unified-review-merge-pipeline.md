@@ -15,6 +15,7 @@ Marks: **(call)** = my choice, not in the design. **(owner)** = the design's own
 ## Global Constraints
 
 - Python 3.12 package, pytest, ruff; real git repositories and real subprocesses in tests, no mocks (repository and owner rules). Boundary exception: see "Open questions for the owner", question 1; nothing is faked until the owner answers.
+- Per task, run `tests/ship` plus the directly touched test files and `ruff check` on changed files; the full suite runs once before the final review (ruling, 2026-12-02).
 - Worktree under `~/.local/share/worktrees/`, never commit to main, nothing under `/tmp`. Tests use pytest `tmp_path`.
 - Status names, verbatim: `Opus agent review` (required status, ruleset 25691548 on herdr-engineering) and `Opus local review`.
 - Reviewer, verbatim: `claude -p --model opus` with read-only tools; the invocation is `claude_argv` in `deploy/ci-review/always-on-review.py` (lines 984-994): `--tools Read,Grep,Glob`, `--permission-mode dontAsk`, `--setting-sources ""`, `--no-session-persistence`, `--strict-mcp-config`, `--disable-slash-commands`, `--max-turns`, JSON schema output. It is the reviewer in every harness, Claude Code included (owner, 2026-12-02).
@@ -50,7 +51,7 @@ Most likely first; each is pinned by a named test in the owning task.
 - `herdr_engineering/ship/local_result.py`: machine-readable local-result block, format and parse. Stdlib only.
 - `herdr_engineering/ship/approval.py`: approval record and round counter.
 - `herdr_engineering/ship/review.py`: clean copy, reviewer run, Codex fallback, `review_commit`.
-- `herdr_engineering/ship/github.py`: `GhClient` over the `gh` CLI.
+- `herdr_engineering/ship/github.py`: `GhClient` over the `gh` CLI (reuses `ai.Gh` from the script where its interface fits, rather than duplicating `statuses`, `comments` and status posting (ruling, 2026-12-02)).
 - `herdr_engineering/ship/command.py`: `run_ship`, the orchestration; `herdr_engineering/ship/hook.py`: pre-push hook script text and installer.
 - Modify `herdr_engineering/cli.py` (still one 6,200-line module; new `ship` subcommand beside `workflow`, whose parser starts at line 748, handler beside `_cmd_workflow` at line 1939 and `_cmd_workflow_hook` at 1970), `deploy/ci-review/always-on-review.py`, `deploy/ci-review/herdr-always-on-review.timer` (Task 12), `herdr_engineering/workflow_hooks.py`, `AGENTS.md`, `herdr_engineering/session_summary.py` (skill install). `herdr_engineering/workflow_guard.py` is no longer modified (call, refreshed 2026-12-02: Task 15).
 - Tests in `tests/ship/` (new), plus existing `tests/ci_review/test_always_on_review.py`, `tests/test_workflow_hooks.py`, `tests/test_workflow_guard.py` (read-only reference now, Task 15). `tests/ship` needs no new pytest marker: `integration` already exists in `pyproject.toml` and is deselected by default. Style as in `tests/test_workflow_guard.py`: module `git(cwd, *args)` helper, `make_repo`, `subprocess.run([sys.executable, "-m", "herdr_engineering.cli", ...])` for CLI tests.
@@ -68,7 +69,7 @@ The design makes this the first task and says stop if it fails (settled point 2)
 - [ ] **Step 1: Ask the owner for a throwaway repository and a yes** (open question 4). Do not use herdr-engineering.
 - [ ] **Step 2:** On the review host, with that token only (`GH_TOKEN` from the file, never printed), open a throwaway PR, then run `gh api repos/<o>/<r>/rulesets` (read) and `gh pr merge <n> --squash --delete-branch --match-head-commit <sha>`.
 - [ ] **Step 2b (call, refreshed 2026-12-02):** the script can now post statuses as a GitHub App (`status_app` in the host config, `deploy/ci-review/always-on-review.py:91`, `post_status` at 853). If the host uses it, the App token only has `statuses: write`; merging needs the `gh` login token (the file above) or an App grant of pull-request and contents write. Check which identity `merge_when_green` will use and record it.
-- [ ] **Step 3:** Record the exact scopes needed and the result in `docs/operations/unified-pipeline.md`. Expected: merge succeeds. If it fails, stop the whole plan and report; Tasks 1-7 may still proceed (they do not depend on it), Tasks 8-12 may not.
+- [ ] **Step 3:** Record the exact scopes needed and the result in `docs/operations/unified-pipeline.md`. Expected: merge succeeds. If it fails, stop and report; Tasks 1-10 and 13-16 do not depend on the token and may proceed, only Tasks 11-12 may not (ruling, 2026-12-02). The check is an outward-facing GitHub action and is deferred to the owner (ruling, 2026-12-02); if the token cannot merge, Task 11's merge step is reworked.
 - [ ] **Step 4: Commit** `docs: record merge-token check for the unified pipeline`.
 
 ### Task 1: Pipeline config and the risky matcher
@@ -124,7 +125,8 @@ def test_read_at_ref_distinguishes_absent_from_present(tmp_path):  # real git re
 - Produces in `reviewer.py` (stdlib only):
   - `VERDICT_SCHEMA: dict` (moved verbatim, with `FINDING_SCHEMA`, `SEVERITIES`, `CATEGORIES` and the `FINDING_*`/`VERDICT_*`/`CHECK_*` key tuples they are built from; the script re-exports the same names)
   - `def claude_argv(command: str, wrapper: Sequence[str], model: str, system: str, max_turns: int) -> list[str]`
-  - `def is_usage_limit(returncode: int, stdout: str, stderr: str) -> bool` (signal fixed in Task 3)
+  - `USAGE_LIMIT_RE` and `class UsageLimit` moved from the script (`always-on-review.py` lines 1018 and 1011; the script re-exports both), and `def is_usage_limit(returncode: int, stdout: str, stderr: str) -> bool` which uses `USAGE_LIMIT_RE` (ruling, 2026-12-02): the usage-limit signal already exists, nothing is determined later.
+  - Also moved here, not copied (ruling, 2026-12-02): `CHILD_ENV_KEYS`, `OUTPUT_MAX`, `run_reviewer` and the prompt builders `instructions()`/`untrusted()`; the script imports them back through `_load_ship`.
 - Changes: the script's `claude_argv(bcfg, model, system)` keeps its signature and calls the shared one with `bcfg["wrapper"], bcfg["command"], model, system, bcfg["max_turns"]`.
 
 - [ ] **Step 1: Write the failing test.** `test_ship_and_server_build_the_same_argv`: load the script by path (as `tests/ci_review/test_always_on_review.py:load()` does); for a `bcfg` with a wrapper and `max_turns: 7`, assert `script.claude_argv(bcfg, "opus", "SYS") == reviewer.claude_argv(bcfg["command"], bcfg["wrapper"], "opus", "SYS", 7)`. `test_argv_is_read_only`: argv contains `--tools`, `Read,Grep,Glob`, `--permission-mode`, `dontAsk`, `--setting-sources`, `""`; contains none of `Bash`, `Edit` outside the `--disallowedTools` list.
@@ -142,9 +144,10 @@ Note (contradiction with the design, see "Where the code contradicts the design"
 - Test: `tests/ship/test_review.py`; `tests/ship/test_real_claude.py` (marker `integration`)
 
 **Interfaces:**
-- Consumes: `reviewer.claude_argv`, `reviewer.VERDICT_SCHEMA`, `reviewer.is_usage_limit`.
+- Consumes: `reviewer.claude_argv`, `reviewer.VERDICT_SCHEMA`, `reviewer.is_usage_limit`, `reviewer.run_reviewer`, `reviewer.CHILD_ENV_KEYS`, `reviewer.OUTPUT_MAX`, `reviewer.instructions`, `reviewer.untrusted` (ruling, 2026-12-02) (shared with the script, not copied).
+- `review.py` holds the constants `MAX_TURNS: int` and `SYSTEM: str` (the `system` prompt), and maps the `claude` prefix to `reviewer.claude_argv(command=claude[-1], wrapper=claude[:-1], model="opus", system=SYSTEM, max_turns=MAX_TURNS)` (ruling, 2026-12-02).
 - Produces:
-  - `class ReviewerFailed(Exception)`; `class ReviewerUsageLimit(ReviewerFailed)`
+  - `class ReviewerFailed(Exception)`; the usage-limit case is the existing `reviewer.UsageLimit` (ruling, 2026-12-02) (raised when `is_usage_limit` is true; `review.py` catches it for the fallback)
   - `@dataclass(frozen=True) class ReviewOutcome: verdict: Literal["approve", "block"]; head_sha: str; findings: tuple[dict, ...]; checked: tuple[str, ...]; reviewer: Literal["opus", "codex-fallback"]`
   - `def clean_copy(repo: Path, sha: str) -> ContextManager[Path]` (a detached `git worktree` under `<git-common-dir>/herdr-review/work/<sha>`, removed on exit even after an error)
   - `def review_commit(repo: Path, sha: str, base: str, *, claude: Sequence[str] = ("claude",), codex: Sequence[str] | None = ("codex",), time_cap_s: float = 1800) -> ReviewOutcome`
@@ -158,8 +161,8 @@ Note (contradiction with the design, see "Where the code contradicts the design"
   - `test_usage_limit_falls_back_to_codex_and_marks_it`: Opus script exits with the usage-limit signal; Codex script approves; outcome `reviewer == "codex-fallback"`, Codex script saw a read-only invocation.
   - `test_non_limit_failure_never_falls_back` (Review Focus 5): parametrize timeout (time cap 1 s, sleeping script), garbage stdout, exit 1 with unrelated stderr; each raises `ReviewerFailed`, and the Codex script's log file does not exist.
 - [ ] **Step 2: Run** `python -m pytest tests/ship/test_review.py -q`. Expected: FAIL.
-- [ ] **Step 3: Implement** the signatures. Reuse the shape of the script's `run_reviewer` (`always-on-review.py:1084`): scrubbed env (keep the `CHILD_ENV_KEYS` list, line 74), own process group killed whole on the time cap, output cap 8,000,000 (`OUTPUT_MAX`, line 77). Algorithm that the signatures do not determine: run Opus; if `is_usage_limit(...)` and `codex` is not None run Codex read-only with the same instructions and schema, else raise; never fall back on any other failure. Prompt text: reuse `instructions()`/`untrusted()` ideas from `always-on-review.py:939-983` (the diff and commit log go in the message, fenced as untrusted); (call) copy the minimum, do not move those two functions.
-- [ ] **Step 4: Determine the usage-limit signal** (the design leaves it to the builder): with the owner's yes (question 5) read what `claude -p --output-format json` prints at a real limit, from an existing log or a provoked one; put it in `reviewer.is_usage_limit` and its test. If it cannot be observed, ship `codex=None` as the default and say so in the final report; the fallback stays off.
+- [ ] **Step 3: Implement** the signatures. Move `run_reviewer` (`always-on-review.py:1084`), `CHILD_ENV_KEYS` (line 74) and `OUTPUT_MAX` (line 77) into `reviewer.py` and import them in both places; do not copy them (ruling, 2026-12-02) (scrubbed env, own process group killed whole on the time cap, output cap 8,000,000). Algorithm that the signatures do not determine: run Opus; if `is_usage_limit(...)` and `codex` is not None run Codex read-only with the same instructions and schema, else raise; never fall back on any other failure. Prompt text: `instructions()`/`untrusted()` (`always-on-review.py:939-983`) move to `reviewer.py` and the script imports them (ruling, 2026-12-02) (the diff and commit log go in the message, fenced as untrusted). This touches the server script earlier than Group B; the existing script tests must stay green.
+- [ ] **Step 4: Usage-limit signal (ruling, 2026-12-02).** The signal is known: `reviewer.USAGE_LIMIT_RE`/`UsageLimit` from Task 2. Confirm the regex against one real message only if an existing log has one; do not provoke a limit. The Codex fallback ships on (default `codex=("codex",)`), unless the owner objects (question 5).
 - [ ] **Step 5: Run** `python -m pytest tests/ship/test_review.py -q` (Expected: PASS) and, once, `python -m pytest tests/ship/test_real_claude.py -m integration -q` on a machine with a login: a real `claude` approves a trivial one-line commit (checks that real output parses).
 - [ ] **Step 6: Commit** `feat: local Opus review of a clean copy, Codex only on a usage limit`.
 
@@ -176,11 +179,14 @@ Note (contradiction with the design, see "Where the code contradicts the design"
   - `def store_dir(repo: Path) -> Path` (`git rev-parse --git-common-dir`, so worktrees share it)
   - `def write_approval(repo: Path, a: Approval) -> None`; `def read_approval(repo: Path, sha: str) -> Approval | None`
   - `def rounds_used(repo: Path, branch: str) -> int`; `def record_round(repo: Path, branch: str) -> int`; `def reset_rounds(repo: Path, branch: str) -> None`
+  - `def read_pushed(repo: Path, branch: str) -> str | None`; `def write_pushed(repo: Path, branch: str, sha: str) -> None` (the last SHA `ship` pushed, in `<store>/pushed.json` keyed by branch) (ruling, 2026-12-02)
+  - `Approval.report_path` is the path of `<store>/reports/<sha>.md`, written by Task 6 (ruling, 2026-12-02)
 
 - [ ] **Step 1: Write the failing tests** (real repo via `make_repo`)
   - `test_approval_roundtrip_and_other_sha_is_absent`.
   - `test_worktrees_share_the_store`: write from the main checkout, read from `git worktree add` copy.
   - `test_rounds_count_and_reset_on_clean_approval`.
+  - `test_pushed_sha_roundtrip_per_branch` (ruling, 2026-12-02).
   - `test_delete_and_recreate_branch_resets_rounds`; `test_force_push_style_rewrite_does_not_reset`: `commit --amend` on the same branch keeps the count.
 - [ ] **Step 2: Run** `python -m pytest tests/ship/test_approval.py -q`. Expected: FAIL.
 - [ ] **Step 3: Implement.** Rounds live in `<store>/rounds.json` keyed by branch with the branch's creation entry from `git reflog show --format=%H <branch>` (last line); a different creation entry means recreated and the count resets (call). With no reflog the count only resets on a clean approval. Files written atomically (temp file in the store dir, `os.replace`).
@@ -203,6 +209,7 @@ Note (contradiction with the design, see "Where the code contradicts the design"
   - `class GhClient: __init__(self, repo: str, gh: Sequence[str] = ("gh",))` with
     `login(self) -> str`, `post_status(self, sha: str, context: str, state: str, description: str) -> None`, `open_or_update_pr(self, branch: str, base: str, title: str, body: str) -> int`, `post_report_comment(self, pr: int, result: LocalResult, report: str) -> None` (updates its own earlier comment for the same SHA instead of adding one), `statuses(self, sha: str) -> list[dict]` (with `creator.login`), `comments(self, pr: int) -> list[dict]` (with `user.login`)
   - Uses `gh api` calls only, so a developer's existing login is all it needs (settled point 1).
+  - Reuse (ruling, 2026-12-02): `GhClient` reuses the script's `ai.Gh` wrappers (`statuses`, `comments`, status posting) where their interface fits; only what `ai.Gh` lacks (`open_or_update_pr`, `post_report_comment`, `login`) is new. No parallel copy of the `gh api` wrappers.
 
 - [ ] **Step 1: Write the failing tests.** `test_block_roundtrip`; `test_parse_ignores_free_text_and_malformed_blocks` (a comment that says "approved for abcd..." without the block, a block with an extra key, a 39-character SHA); `test_a_second_block_in_prose_cannot_override`: only a block at the start of the comment counts (call). Client tests need a GitHub boundary: write them against the injected `gh` command prefix and mark them per question 1; plus `tests/ship/test_real_gh.py` (`integration`) against the owner's throwaway repo, same pattern as `tests/ci_review/test_real_gh.py`.
 - [ ] **Step 2: Run** `python -m pytest tests/ship/test_local_result.py -q`. Expected: FAIL.
@@ -214,20 +221,22 @@ Note (contradiction with the design, see "Where the code contradicts the design"
 
 **Files:**
 - Create: `herdr_engineering/ship/command.py`
-- Modify: `herdr_engineering/cli.py` (subparser `ship`, flags `--wip`, `--base`, `--claude-cmd`, `--codex-cmd`, `--gh-cmd` (the last three are the injection points, hidden in help; call), handler `_cmd_ship`)
+- Modify: `herdr_engineering/cli.py` (subparser `ship`, flags `--wip`, `--base`, `--claude-cmd`, `--codex-cmd`, `--gh-cmd` (the last three are the injection points, hidden in help; call), handler `_cmd_ship`; the three `--*-cmd` flags are parsed with `shlex.split` into `Sequence[str]` (ruling, 2026-12-02))
 - Test: `tests/ship/test_ship_command.py` (real git repos with a real bare `origin`, CLI via `python -m herdr_engineering.cli ship`)
 
 **Interfaces:**
 - Consumes: Tasks 1-5.
 - Produces:
   - `class ShipExit(IntEnum): OK = 0; REFUSED = 1; FINDINGS = 2; REVIEWER_FAILED = 3; ROUND_LIMIT = 4; PUBLISH_FAILED = 5` (call: exit codes are not in the design; skills read them)
-  - `def run_ship(repo: Path, *, wip: bool, claude: Sequence[str], codex: Sequence[str] | None, gh: Sequence[str], out: TextIO) -> ShipExit`
-  - `def refusal(repo: Path) -> str | None` (reason or None): default branch, dirty tree (`git status --porcelain` non-empty), no GitHub remote.
+  - `def run_ship(repo: Path, *, wip: bool, base: str | None, claude: Sequence[str], codex: Sequence[str] | None, gh: Sequence[str], out: TextIO) -> ShipExit` (ruling, 2026-12-02): gains `base`; `gh` is accepted but unused until Task 7 (this task makes no network call). `_cmd_ship` passes `--base` through and splits the flags with `shlex.split`
+  - `def refusal(repo: Path) -> str | None` (reason or None): default branch, dirty tree (`git status --porcelain` non-empty), no GitHub remote. A GitHub remote is the raw `git config remote.origin.url` matching `github.com[:/]<owner>/<repo>` (ruling, 2026-12-02); tests set `url.<bare path>.insteadOf=https://github.com/o/r.git` so the raw URL stays GitHub while pushes land in the real bare repo.
+  - Report file (ruling, 2026-12-02): for every review (approve and block) `run_ship` writes `<store>/reports/<sha>.md` and prints its path on stdout; `Approval.report_path` points at it. Task 7's PR body and autospec Task A3 read this path.
 
 - [ ] **Step 1: Write the failing tests**
-  - `test_refuses_on_default_branch_dirty_tree_and_without_github_remote` (three repos; exit 1, message names the reason, reviewer script log absent).
+  - `test_refuses_on_default_branch_dirty_tree_and_without_github_remote` (three repos; the GitHub-remote case uses `url.<bare>.insteadOf` as above; exit 1, message names the reason, reviewer script log absent).
   - `test_finding_prints_findings_and_exits_2_without_approval`: reviewer returns one finding; exit 2, stdout lists file, line, why; `read_approval` is None; `rounds_used == 1`.
-  - `test_clean_review_writes_approval_for_exact_head`: exit proceeds past review, `read_approval(repo, head).reviewer == "opus"`, rounds reset.
+  - `test_clean_review_writes_approval_for_exact_head`: `run_ship(...) == ShipExit.OK`, the approval record exists for the head SHA with `read_approval(repo, head).reviewer == "opus"`, rounds reset (ruling, 2026-12-02).
+  - `test_report_file_is_written_and_its_path_printed` (ruling, 2026-12-02): for a finding run and a clean run, `<store>/reports/<sha>.md` exists and its path is in stdout.
   - `test_sixth_round_stops_with_owner_message`: five finding runs, the sixth exits 4 without running the reviewer (its log has five entries) and prints that the owner must be told.
   - `test_codex_fallback_is_marked_in_output_and_record`: output contains `Codex fallback: Opus out of usage`; `Approval.reviewer == "codex-fallback"`.
 - [ ] **Step 2: Run** `python -m pytest tests/ship/test_ship_command.py -q`. Expected: FAIL.
@@ -238,12 +247,12 @@ Note (contradiction with the design, see "Where the code contradicts the design"
 ### Task 7: `ship` publishes: push by SHA, pull request, local result, `--wip`
 
 **Files:**
-- Modify: `herdr_engineering/ship/command.py`
+- Modify: `herdr_engineering/ship/command.py`, `herdr_engineering/ship/approval.py` (uses `read_pushed`/`write_pushed` from Task 4; listed (ruling, 2026-12-02)), `tests/ship/test_ship_command.py` (Task 6 tests updated, see step 3)
 - Test: `tests/ship/test_ship_publish.py`
 
 **Interfaces:**
 - Consumes: `approval.read_approval`, `GhClient`, `format_block`.
-- Produces: `def push_approved(repo: Path, branch: str, sha: str, last_pushed: str | None) -> None` (`git push origin <sha>:refs/heads/<branch>`; with `last_pushed` set, adds `--force-with-lease=<branch>:<last_pushed>`; the last pushed SHA is read from `origin/<branch>` tracking ref or the approval store (call: store it as `pushed.json` beside the rounds file)).
+- Produces: `def push_approved(repo: Path, branch: str, sha: str, last_pushed: str | None) -> None` (`git push origin <sha>:refs/heads/<branch>`; with `last_pushed` set, adds `--force-with-lease=<branch>:<last_pushed>`; the last pushed SHA comes from `approval.read_pushed` and is recorded with `approval.write_pushed` after a successful push (ruling, 2026-12-02)).
 
 - [ ] **Step 1: Write the failing tests** (real bare origin; `gh` stand-in per question 1)
   - `test_later_commit_does_not_ride_along` (Review Focus 4): approve commit A, create commit B before the push step (a script hook between review and push simulating a racing commit, or run `push_approved` directly with A while HEAD is B); the origin branch tip is A.
@@ -252,7 +261,8 @@ Note (contradiction with the design, see "Where the code contradicts the design"
   - `test_publish_posts_status_and_report_comment_for_the_head`: gh log shows one `Opus local review` `success` status on the head SHA and a comment whose block parses to the head SHA, `opus`, round.
   - `test_findings_post_nothing_and_push_nothing`.
 - [ ] **Step 2: Run** `python -m pytest tests/ship/test_ship_publish.py -q`. Expected: FAIL.
-- [ ] **Step 3: Implement** `push_approved` and the publish half: order is approval record, push, open or update the pull request (title from the branch's last commit subject, body links the report; (call)), post status, post comment. `--wip` skips everything after the push and sets `HERDR_SHIP_WIP=1` in the push environment (Task 13 reads it).
+- [ ] **Step 3: Update Task 6's tests (ruling, 2026-12-02).** Once `run_ship` pushes and calls `gh`, `test_clean_review_writes_approval_for_exact_head` and `test_codex_fallback_is_marked_in_output_and_record` must pass `--gh-cmd` (the recording `gh` per question 1) and use a real bare `origin` reachable through the GitHub-URL rewrite of Task 6.
+- [ ] **Step 3b: Implement** `push_approved` and the publish half: order is approval record, push, open or update the pull request (title from the branch's last commit subject, body links the report; (call)), post status, post comment. `--wip` skips everything after the push and sets `HERDR_SHIP_WIP=1` in the push environment (Task 13 reads it).
 - [ ] **Step 4: Run** the same command and `tests/ship`. Expected: PASS.
 - [ ] **Step 5: Commit** `feat: ship pushes the approved SHA and posts the local result`.
 
@@ -261,19 +271,19 @@ Note (contradiction with the design, see "Where the code contradicts the design"
 ### Task 8: `mode` and the base-branch config read (Review Focus 1)
 
 **Files:**
-- Modify: `deploy/ci-review/always-on-review.py` (`review_tier` at 2223 reads the config after `pr = gh.pr(...)` at 2248; `glob_regex` at 1659 and `risky_paths` at 1680 delegate to `ship/pipeline_config.py`)
+- Modify: `deploy/ci-review/always-on-review.py` (`review_tier` at 2223 reads the config after `pr = gh.pr(...)` at 2248 and before `needs_review`; `glob_regex` at 1659 and `risky_paths` at 1680 delegate to `ship/pipeline_config.py`)
 - Test: `tests/ci_review/test_always_on_review_pipeline.py` (same fixtures as `test_always_on_review.py`: real temp git origin, PR head under `refs/pull/N/head`)
 
 **Interfaces:**
 - Consumes: `pipeline_config.read_pipeline_config(repo, ref)`, `Mode`.
-- Produces in the script: `def pipeline_for(cfg: dict, repo_clone: Path, base_ref: str) -> PipelineConfig | None` (None = not enrolled = today's behaviour); the existing host config key `risky.globs` (default at line 105, validated by `_check_risky`) stays as the fallback for repositories without a pipeline file.
+- Produces in the script: `def pipeline_for(cfg: dict, gh, repo: str, base_ref: str) -> PipelineConfig | None` (ruling, 2026-12-02) (parses the `gh api contents?ref=<base>` payload with `parse_pipeline_config`) (None = not enrolled = today's behaviour); the existing host config key `risky.globs` (default at line 105, validated by `_check_risky`) stays as the fallback for repositories without a pipeline file.
 
 - [ ] **Step 1: Write the failing tests**
   - `test_mode_off_or_absent_file_keeps_todays_behaviour`: same statuses as the existing tests.
   - `test_pipeline_file_is_read_from_base_not_head`: the base branch has `mode: on`; the PR head commit rewrites the file to `mode: off` and `risky_globs: []` and `trusted_logins: [mallory]`; the script still decides under the base file (assert via the status it posts and the log line).
   - `test_invalid_pipeline_file_refuses_and_posts_nothing`.
 - [ ] **Step 2: Run** `python -m pytest tests/ci_review/test_always_on_review_pipeline.py -q`. Expected: FAIL.
-- [ ] **Step 3: Implement** `pipeline_for` using the clone the script already makes (`clone_for_review`, line 1919) and `git show origin/<base>:.herdr/pipeline.yaml`; replace the script's own `glob_regex`/`risky_paths` bodies with the shared matcher, keeping the names (existing tests call them).
+- [ ] **Step 3: Implement** `pipeline_for` (ruling, 2026-12-02): read the base-branch file with `gh api repos/{o}/{r}/contents/.herdr/pipeline.yaml?ref=<base>` (base64 `content`, 404 = not enrolled) before `needs_review` is called; the clone is made later, inside `_run` (`clone_for_review`), so it is not used for this read. Cost: one extra API call per PR. `pipeline_for` then takes the `gh` wrapper and the base ref instead of a clone path; replace the script's own `glob_regex`/`risky_paths` bodies with the shared matcher, keeping the names (existing tests call them).
 - [ ] **Step 4: Run** the new file and `python -m pytest tests/ci_review/test_always_on_review.py -q`. Expected: PASS.
 - [ ] **Step 5: Commit** `feat: server review reads .herdr/pipeline.yaml from the base branch`.
 
@@ -286,7 +296,7 @@ Note (contradiction with the design, see "Where the code contradicts the design"
 **Interfaces:**
 - Consumes: `local_result.parse_block`, `LOCAL_CONTEXT`, `Mode`.
 - Produces: `def local_result_state(statuses: list[dict], comments: list[dict], sha: str, trusted: Sequence[str]) -> tuple[Literal["ok", "missing", "invalid"], str]` (reason text for the status description).
-  Rules (mode `on`, non-risky): `ok` only when a status named `Opus local review` is `success` on `sha` with `creator.login` in `trusted`, and a comment by a trusted login carries a block with `head_sha == sha`, `verdict == "approve"`. `missing` = no such status yet; `invalid` = present but fails a rule.
+  Rules (mode `on`; until Task 10 lands, `success` is posted only when `risky_paths` is empty and risky heads fall through to the existing review path (ruling, 2026-12-02)): `ok` only when a status named `Opus local review` is `success` on `sha` with `creator.login` in `trusted`, and a comment by a trusted login carries a block with `head_sha == sha`, `verdict == "approve"`. `missing` = no such status yet; `invalid` = present but fails a rule.
   Posting: `ok` -> `Opus agent review` `success` (description names `codex-fallback` when the block says so); `invalid` -> `failure` with the reason; `missing` -> post nothing (call: the design says "failure (or pending while missing)"; posting nothing avoids the 120-minute stale-pending claim in `needs_review`, line 2030).
   Mode `shadow`: compute and put "would post: ..." in a PR comment, post the status as today, never merge. In `on`, `decide` is strict: any finding of any severity, and any dropped or downgraded finding, makes `failure` (owner: any finding blocks; today `decide` lets notes through and drops blockers that cite no file of the PR, lines 720-750).
 
@@ -296,6 +306,7 @@ Note (contradiction with the design, see "Where the code contradicts the design"
   - `test_clean_local_result_posts_success_for_non_risky_without_running_the_reviewer` (reviewer script log absent).
   - `test_strict_decide_any_finding_blocks_in_mode_on_but_not_in_mode_off`.
   - `test_shadow_posts_comment_and_never_merges`.
+  - `test_risky_head_gets_no_success_from_local_result_alone` (ruling, 2026-12-02).
 - [ ] **Step 2: Run** `python -m pytest tests/ci_review/test_always_on_review_pipeline.py -q`. Expected: FAIL.
 - [ ] **Step 3: Implement** `local_result_state` and wire it in `review_tier` after the `needs_review` check and the gates wait (so a local result is only read once the other gates are green) and before the reviewer is made; `needs_review` unchanged for mode `off`. (call, refreshed 2026-12-02) The `Opus agent review` status may now be posted by a GitHub App (`status_app`); that does not change this task, since only the `Opus local review` status creator is checked against `trusted_logins`.
 - [ ] **Step 4: Run** the same command and `tests/ci_review`. Expected: PASS.
@@ -305,7 +316,7 @@ Note (contradiction with the design, see "Where the code contradicts the design"
 
 **Files:**
 - Modify: `deploy/ci-review/always-on-review.py` (`_run` risky block at 2433-2490 including `remembered_opus` at 2328 and the `codex_review` call at 2475, `codex_budget_left` 1793, `codex_review` 1801, `CodexBackend` 1730, `risky` defaults line 105 and `_check_risky` 389), `deploy/ci-review/always-on-review.example.yaml` (the `risky:` block and its comment, lines 111-130), `docs/operations/independent-ai-review.md` (call, refreshed 2026-12-02: `per-pr-opus-review.md` was deleted in #932)
-- Test: `tests/ci_review/test_always_on_review_pipeline.py`; update the existing risky/codex tests in `tests/ci_review/test_always_on_review.py` that assert a second Codex review (`test_a_risky_pr_needs_both_verdicts_then_posts_success` at 917, `test_a_codex_block_posts_failure_with_its_finding`, `test_codex_that_cannot_run_leaves_the_status_pending`, the Codex budget tests from 1011 to 1048, and `test_a_file_moved_out_of_a_risky_path_still_counts` at 1079 which stays valid)
+- Test: `tests/ci_review/test_always_on_review_pipeline.py`; the existing risky/codex tests in `tests/ci_review/test_always_on_review.py` that assert a second Codex review are NOT edited or deleted (ruling, 2026-12-02) (mode `off` keeps that path, so they must stay green unchanged); add mode-`on` variants of them in `test_always_on_review_pipeline.py` instead (the tests in question: `test_a_risky_pr_needs_both_verdicts_then_posts_success` at 917, `test_a_codex_block_posts_failure_with_its_finding`, `test_codex_that_cannot_run_leaves_the_status_pending`, the Codex budget tests from 1011 to 1048, and `test_a_file_moved_out_of_a_risky_path_still_counts` at 1079)
 
 **Interfaces:**
 - Consumes: `pipeline_config.risky_paths`, `ReviewerUsageLimit`-style signal from `reviewer.is_usage_limit`.
@@ -320,14 +331,14 @@ Note (contradiction with the design, see "Where the code contradicts the design"
 ### Task 11: Merge step (Review Focus 4)
 
 **Files:**
-- Modify: `deploy/ci-review/always-on-review.py` (new `merge_when_green`, called at the end of a pass in mode `on` and by `poll`)
+- Modify: `deploy/ci-review/always-on-review.py` (new `merge_when_green`, called at the end of a pass in mode `on`, and by `poll` for every open enrolled PR whose head already has `Opus agent review` `success`, independent of `needs_review` (ruling, 2026-12-02))
 - Test: `tests/ci_review/test_always_on_review_merge.py`
 
 **Interfaces:**
 - Consumes: `gate_states` at 2003, `gates_green` at 2018 (it takes the host config's `gates.required`/`gates.when_present`; (call, refreshed 2026-12-02) use those as the fallback when the ruleset read fails or is not permitted).
 - Produces: `def required_checks(gh, repo: str, branch: str) -> list[str]` (from the ruleset through the API, settled point 2); `def merge_when_green(cfg: dict, gh, repo: str, n: int, sha: str) -> Literal["merged", "waiting", "refused"]`. It merges only when `Opus agent review` is `success` on `sha` and every required check is `success` (`gates_green` semantics: neutral or skipped is not green), never a draft, with `gh pr merge <n> --squash --delete-branch --match-head-commit <sha>`.
 
-- [ ] **Step 1: Write the failing tests:** `test_merge_refused_when_head_moved` (the head advances between the check and the merge call: the merge command carries the old SHA, GitHub-side refusal is surfaced as `refused`, not an exception, and nothing else is posted); `test_draft_pr_is_never_merged`; `test_one_pending_required_check_waits`; `test_mode_shadow_never_merges`; `test_merge_uses_exact_flags` (assert the argv recorded at the process boundary). Boundary per question 1.
+- [ ] **Step 1: Write the failing tests:** `test_merge_refused_when_head_moved` (the head advances between the check and the merge call: the merge command carries the old SHA, GitHub-side refusal is surfaced as `refused`, not an exception, and nothing else is posted); `test_draft_pr_is_never_merged`; `test_one_pending_required_check_waits`; `test_mode_shadow_never_merges`; `test_merge_uses_exact_flags` (assert the argv recorded at the process boundary); `test_poll_retries_merge_for_head_with_success_status` (ruling, 2026-12-02) (a head that already has `success` and whose earlier merge was `waiting` or `refused` is merged on a later `poll` pass, without `needs_review` returning true). `test_mode_shadow_never_merges` is the one shadow-never-merges assertion in the plan; Task 9's shadow test asserts only the comment. Boundary per question 1.
 - [ ] **Step 2: Run** `python -m pytest tests/ci_review/test_always_on_review_merge.py -q`. Expected: FAIL.
 - [ ] **Step 3: Implement** the two functions; no GitHub auto-merge, no `--admin`.
 - [ ] **Step 4: Run** the same command. Expected: PASS.
@@ -393,16 +404,17 @@ Order is fixed by the design: release and reinstall `ship` on the hosts first (`
 Structural change: on current main the guard no longer asks about plain pushes. `workflow_guard._check_push` (line 261) returns `("ask", HERDR_REASON)` for a herdr-engineering push only when the push is destructive (force, `--force-with-lease`, delete, mirror, prune, a `+` or `:dst` refspec, a glob); `HERDR_REASON` now reads "force or destructive push to herdr-engineering needs explicit user approval"; main/master pushes still `("deny", MAIN_REASON)`; the one-shot token (`_consume_token`, line 51) only releases a destructive ask. Existing tests already pin this (`test_plain_herdr_engineering_push_allowed`, `test_force_or_destructive_herdr_engineering_push_denied`, `test_plain_herdr_push_does_not_consume_token`). So `git push origin <sha>:refs/heads/<branch>` from a session needs no token and no guard change, and `ship`'s own pushes are invisible to the guard as before. The design's guard change is therefore dropped; only the repository rule text and regression tests remain. `AGENTS.md` also changed: its first "Pushing" bullet now says to push work branches and open PRs autonomously (never push to `main`, never force-push someone else's branch), and a fourth bullet says to arm `gh pr merge --auto --squash` after opening a PR.
 
 **Files:**
+- Create: `tests/ship/test_enrolment.py` (listed here (ruling, 2026-12-02); Task 16 appends to it)
 - Modify: `AGENTS.md` (the first and fourth "Pushing" bullets), `tests/test_workflow_guard.py` (new tests only; `herdr_engineering/workflow_guard.py` is not changed)
 
 **Interfaces:**
 - Consumes: nothing from `approval`.
 - Produces: `AGENTS.md` text that makes `herdr-eng ship` the way to push and open a pull request once the repository is enrolled at `mode: on`, and removes the instruction to arm GitHub auto-merge there (CI is the only merger; Global Constraints, no GitHub auto-merge); guard behaviour pinned by tests: an exact `<40-hex sha>:refs/heads/<feature>` push is not asked about, the same refspec with `--force-with-lease` still asks, main/master still deny.
 
-- [ ] **Step 1: Write the failing tests** (style of the existing file: `bash(cmd, cwd)` through the real CLI hook, `make_repo(path, origin=...herdr-engineering...)`): `test_exact_sha_refspec_push_to_feature_branch_needs_no_token` (likely already green: that is the point, it pins the behaviour `ship`'s documented command relies on); `test_exact_sha_refspec_with_force_with_lease_still_asks`; `test_exact_sha_refspec_to_main_is_still_denied`; `test_herdr_eng_ship_command_is_not_blocked` (a Bash payload `herdr-eng ship` returns no decision). Add `test_agents_md_push_rule_points_to_ship` in `tests/ship/test_enrolment.py`: `AGENTS.md` contains `herdr-eng ship` and no longer contains `arm auto-merge`.
+- [ ] **Step 1: Write the failing tests** (style of the existing file: `bash(cmd, cwd)` through the real CLI hook, `make_repo(path, origin=...herdr-engineering...)`): `test_exact_sha_refspec_push_to_feature_branch_needs_no_token` (likely already green: that is the point, it pins the behaviour `ship`'s documented command relies on); `test_exact_sha_refspec_with_force_with_lease_still_asks`; `test_exact_sha_refspec_to_main_is_still_denied`; `test_herdr_eng_ship_command_is_not_blocked` (a Bash payload `herdr-eng ship` returns no decision). Add `test_agents_md_push_rule_points_to_ship` in `tests/ship/test_enrolment.py`: `AGENTS.md` contains `herdr-eng ship`, and asserts the absence of the instruction `gh pr merge --auto` outside the "Elsewhere" clause, not of the phrase `arm auto-merge` (ruling, 2026-12-02) (the new bullet itself says "never arm auto-merge").
 - [ ] **Step 2: Run** `python -m pytest tests/test_workflow_guard.py -q -k "exact_sha or ship"` and `python -m pytest tests/ship/test_enrolment.py -q -k agents_md`. Expected: the AGENTS.md test FAILS; the guard tests may already pass.
 - [ ] **Step 3: Implement** the `AGENTS.md` edit. Replace the first bullet with: "Push your work branches and open PRs from them autonomously; never push to `main`, never force-push a branch someone else owns. In a repository with `.herdr/pipeline.yaml` at `mode: on`, do it through `herdr-eng ship` (it reviews with Opus, pushes the approved head and opens the PR); CI is the only merger." Replace the fourth bullet with: "Where `.herdr/pipeline.yaml` is at `mode: on`, never arm auto-merge or run `gh pr merge`: CI merges after its checks. Elsewhere, after opening a PR, arm `gh pr merge --auto --squash`." Keep the other bullets. This edit is committed in Task 16's enrolment commit if the owner wants it to land only with `mode: on`; by default it lands here.
-- [ ] **Step 4: Run** `python -m pytest tests/test_workflow_guard.py tests/test_workflow_hooks.py tests/ship/test_enrolment.py -q -k "not file_parses"`. Expected: PASS (the old guard tests unchanged).
+- [ ] **Step 4: Run** `python -m pytest tests/test_workflow_guard.py tests/test_workflow_hooks.py tests/ship/test_enrolment.py -q `, no `-k` deselect (ruling, 2026-12-02). Expected: PASS (the old guard tests unchanged).
 - [ ] **Step 5: Commit** `docs: AGENTS.md points pushes and merges at herdr-eng ship; guard behaviour pinned`.
 
 ### Task 16: Enrol herdr-engineering (owner-gated per step)
@@ -416,7 +428,7 @@ Structural change: on current main the guard no longer asks about plain pushes. 
 
 - [ ] **Step 1: Write the failing test:** `test_repo_pipeline_file_parses_and_defaults_are_the_design_list` (parse the committed file with `parse_pipeline_config`; assert `risky_globs` equals the Global Constraints list and `trusted_logins == ("berlinguyinca",)`).
 - [ ] **Step 2: Run** `python -m pytest tests/ship/test_enrolment.py -q`. Expected: FAIL (file absent).
-- [ ] **Step 3:** Commit the file with `mode: off`; write the runbook (release, reinstall on hosts, set `post: true` and trusted logins in the host config, shadow, check one shadow pull request against expectations, then `on`; how to go back to `off`).
+- [ ] **Step 3:** Commit the file with `mode: off`; write the runbook (creating `docs/operations/unified-pipeline.md` if Task 0 did not, since Task 0 is deferred (ruling, 2026-12-02); release, reinstall on hosts, set only `post: true` in the host config, with the trusted logins staying in `.herdr/pipeline.yaml` (ruling, 2026-12-02) and `post` confirmed as an existing host key, shadow, check one shadow pull request against expectations, then `on`; how to go back to `off`).
 - [ ] **Step 4: Run** the test. Expected: PASS.
 - [ ] **Step 5: Commit** `docs: enrol herdr-engineering in the pipeline, mode off`. Then, one at a time and only on the owner's yes in that message: release plus reinstall, a commit setting `mode: shadow`, a commit setting `mode: on`.
 
@@ -438,7 +450,7 @@ Read the repository's `AGENTS.md`/`CLAUDE.md` and its bats tests (`tests/*.bats`
 
 **Interfaces:** Consumes `autospec_ship_enrolled`. Produces: in an enrolled repository each of the three scripts exits 0 without calling `gh pr merge` and prints that CI merges; the Phase 4 implementer text ends with `herdr-eng ship`, then waits for CI to merge or report findings; autospec's Codex peer review stays as an extra step and never replaces `ship` (design: builder's call, kept).
 
-- [ ] **Step 1:** Write `@test`s with a stand-in-free setup: a real repo with the pipeline file and a recording `gh` on PATH (boundary, question 1): `enrolled repo never receives gh pr merge --admin from any of the three scripts`; `non-enrolled repo behaves exactly as before` (existing tests still green). **Step 2:** run `bats tests/autospec-guarded-merge.bats tests/autospec-ship-flow.bats` (FAIL). **Step 3:** implement the guard at each merge site and edit the SKILL/prompt text. **Step 4:** run (PASS). **Step 5:** commit `feat: enrolled repositories ship through herdr-eng ship`.
+- [ ] **Step 1:** Write `@test`s with a stand-in-free setup: a real repo with the pipeline file and a recording `gh` on PATH (a stand-in executable, so this task waits for the owner's answer to question 1 (ruling, 2026-12-02)): `enrolled repo never receives gh pr merge --admin from any of the three scripts`; `non-enrolled repo behaves exactly as before` (existing tests still green). **Step 2:** run `bats tests/autospec-guarded-merge.bats tests/autospec-ship-flow.bats` (FAIL). **Step 3:** implement the guard at each merge site and edit the SKILL/prompt text. **Step 4:** run (PASS). **Step 5:** commit `feat: enrolled repositories ship through herdr-eng ship`.
 
 ### Task A3: Round limit becomes `needs-owner`
 
@@ -469,10 +481,10 @@ Read the repository's `AGENTS.md`/`CLAUDE.md` and its bats tests (`tests/*.bats`
 2. **Verdict shape.** The server script's schema (`blocking`/`note`, `file`, `line`, `category`, `why`, `evidence`) differs from the design's (`blocker`/`major`/`minor`, `place`, `reason`). Plan keeps the script's, one schema everywhere. Yes, or move both to the design's?
 3. **Strictness.** Today CI `decide` lets notes pass, drops findings that cite no file of the pull request and downgrades unverifiable blockers (`always-on-review.py:720-750`, `apply_evidence` at 636). The design says any finding blocks. Plan makes mode `on` strict (any finding of any kind blocks) and leaves mode `off` as is. Yes?
 4. **Merge token check (Task 0)** needs a throwaway repository and a yes, and decides whether Group B may start.
-5. **Usage-limit signal (Task 3 step 4)** can only be read from a real limit hit. May the builder read existing logs or provoke one? Without it the Codex fallback ships off.
+5. **Usage-limit signal (ruling, 2026-12-02).** Reuse the script's existing `USAGE_LIMIT_RE`/`UsageLimit` (moved into `reviewer.py` in Task 2); the signal is known and nothing is provoked. The Codex fallback ships on unless the owner objects; cost: it fires on a regex that may miss new wording.
 6. **Enrolment steps (Task 16):** release plus reinstall, `shadow`, `on` are each an owner go.
 7. **Autospec pull request:** separate repository, own review; open it only on the owner's ask.
-8. **Merge trigger (Task 12):** extra Woodpecker workflow, or accept up to one hour (sweep) between green and merge?
+8. **Merge cadence (ruling, 2026-12-02).** There is no Woodpecker workflow any more (deleted in #932); the merge trigger is the timer cadence of Task 12 (proposed 5 minutes instead of 1 hour). Accept 5 minutes, or keep the one-hour sweep?
 9. **`--skip-review` in `merge-it` (Task G1):** removed in the proposed diff (call).
 10. **Default trusted login** `berlinguyinca` (call): correct?
 
