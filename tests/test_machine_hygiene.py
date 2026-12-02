@@ -576,8 +576,9 @@ def test_our_data_dir_passes_and_a_foreign_owned_one_is_refused(tmp_path):
     datadir = _datadir(tmp_path / "x-pg-1")
     assert untrusted_data_dir(datadir) == ""
     assert untrusted_data_dir(datadir, uid=os.getuid() + 1) == "foreign_owner"
-    # a real directory owned by root: never ours
-    assert untrusted_data_dir(Path("/usr")) == "foreign_owner"
+    # a real directory owned by root: never ours (CI containers run as root, where it IS ours)
+    if os.getuid() != 0:
+        assert untrusted_data_dir(Path("/usr")) == "foreign_owner"
 
 
 def test_a_symlinked_or_incomplete_data_dir_is_refused(tmp_path):
