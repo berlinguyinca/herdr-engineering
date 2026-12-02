@@ -1891,7 +1891,7 @@ class ShareHandler(BaseHTTPRequestHandler):
         None: approved, carry on. ``"sent"``: not yet approved -- the request is spooled for the operator and the
         403 ``awaiting_approval`` answer is already written. Anything else is the reason code for the uniform 404.
         The invitation is evidence, never approval: the share's allow-list and expiry still apply after approval."""
-        verdict = lab.access.verdict(grant["identity"], grant.get("groups") or ())
+        verdict = lab.access.verdict(grant["identity"], self._session_groups(lab, grant))   # what the session will carry
         if verdict is Verdict.ADMIT:
             return None
         if verdict is Verdict.UNAVAILABLE:

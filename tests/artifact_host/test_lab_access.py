@@ -174,3 +174,11 @@ def test_unregistered_holder_of_a_session_from_before_enforcement_loses_reads(
     with running_host(migrated_dsn, tmp_path, over(tmp_path)) as h2:
         assert h2.get(f"/s/{s.token}/k/{a.sess}/f/index.html").status == 404
         assert any("access_blocked" in str(d) for d in denied(h2, s.share_id))
+
+
+def test_mint_verdict_uses_the_groups_the_session_will_carry(migrated_dsn, tmp_path) -> None:
+    long = "G" * 65                                      # too long to ride in the session
+    write_access(tmp_path / "access", {}, trusted=(long,))
+    with running_host(migrated_dsn, tmp_path, over(tmp_path)) as h:
+        r = sign_in(h, lab(h), access("alice", groups=(long,)))
+        assert r.status == 403 and r.json() == {"status": "awaiting_approval"}

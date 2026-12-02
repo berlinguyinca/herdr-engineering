@@ -1123,7 +1123,7 @@ class PublicSurface:
         uniform 404. The invitation is evidence, never approval: the allow-list and expiry still apply afterwards."""
         share_id, identity = state["share_id"], grant["identity"]
 
-        groups = tuple(grant.get("groups") or ())
+        groups = await self.session_groups(lab, grant)  # the groups the session will carry
         verdict = await asyncio.to_thread(lab.access.verdict, identity, groups)
         if verdict is Verdict.ADMIT:
             return None

@@ -227,3 +227,22 @@ def test_session_group_field_round_trips_and_old_sessions_parse():
                                                        basis="g"), NOW0)["groups"] == ()
     with pytest.raises(ValueError):
         mint_session(SECRET, "shr-1", "alice", NOW0 + 100, email="a@lab.example", basis="g", groups=("x" * 65,))
+
+
+def test_every_browser_session_bound_equals_max_session():
+    import re
+
+    from herdr_engineering.control_plane.share_session import MAX_SESSION
+    root = Path(__file__).resolve().parents[2]
+    for door in ("herdr_engineering/control_plane", "herdr_artifact_host"):
+        for name, marker in (("share.js", "LANDING_PATH"), ("anchor.js", "SESSION_PATH")):
+            text = (root / door / "share_static" / name).read_text()
+            line = next(ln for ln in text.splitlines() if marker in ln and "{1," in ln)
+            [bound] = re.findall(r"\[A-Za-z0-9_\.-\]\{1,(\d+)\}", line)
+            assert int(bound) == MAX_SESSION, f"{door}/share_static/{name}"
+
+
+def test_mint_verdict_uses_the_groups_the_session_will_carry(make_door):
+    door = make_door({}, trusted=("G" * 65,))        # only trusted-looking group is too long for the session
+    status, _, body = open_session(door.env, access("alice", groups=("G" * 65,)), ident("alice"))
+    assert status == 403 and json.loads(body) == {"status": "awaiting_approval"}
