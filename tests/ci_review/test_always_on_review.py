@@ -66,7 +66,7 @@ def head(n):
 if argv[:2] == ["pr", "view"]:
     n = argv[2]; p = pr(n)
     out({"number": int(n), "headRefOid": head(n), "state": "OPEN", "isDraft": p.get("draft", False),
-         "title": p.get("title", "t"), "body": p.get("body", ""), "baseRefName": "main", "commits": []})
+         "title": p.get("title", "t"), "body": p.get("body", ""), "baseRefName": p.get("base", "main"), "commits": []})
 elif argv[:2] == ["pr", "diff"]:
     if pr(argv[2]).get("diff_error"):
         sys.stderr.write(pr(argv[2])["diff_error"]); sys.exit(1)

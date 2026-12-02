@@ -47,12 +47,13 @@ def states(env) -> list[str]:
     return [s["state"] for s in env.statuses_posted()]
 
 
-def test_mode_off_or_absent_file_keeps_todays_behaviour(env):
+def test_mode_off_or_absent_file_keeps_todays_behaviour(env, capsys):
     env.config('risky: {globs: ["deploy/**"]}\n', post=True)
     assert env.review("tier2", post=True) == env.mod.OK            # absent: a 404 from the contents API
     assert states(env) == ["pending", "success"]
     assert [c["tool"] for c in env.reviewer_calls()] == ["claude"]
     assert contents_calls(env) == [f"repos/{REPO}/contents/{FILE}?ref=main"]
+    assert "not enrolled" in capsys.readouterr().err
 
 
 def test_mode_off_uses_the_host_risky_globs_not_the_files(env):
@@ -115,3 +116,40 @@ def test_one_refused_pr_does_not_stop_the_poll(env, capsys):
     err = capsys.readouterr().err
     assert "#7 tier1" in err and "#8 tier1" in err and "refused" in err
     assert env.statuses_posted() == []
+
+
+def test_shadow_decides_under_the_host_globs_not_the_files(env, capsys):
+    set_base_file(env, "mode: shadow\nrisky_globs: ['src/**']\n")
+    env.config('risky: {globs: ["deploy/**"]}\n', post=True)       # the host list differs: src/a.py is not risky
+    assert env.review("tier2", post=True) == env.mod.OK
+    assert [c["tool"] for c in env.reviewer_calls()] == ["claude"]
+    assert states(env) == ["pending", "success"]
+    assert "pipeline mode=shadow" in capsys.readouterr().err
+
+
+def test_shadow_keeps_a_host_risky_pr_risky_whatever_the_file_says(env):
+    set_base_file(env, "mode: shadow\nrisky_globs: ['deploy/**']\n")
+    env.config('risky: {globs: ["src/**"]}\n', post=True)
+    assert env.review("tier2", post=True) == env.mod.OK
+    assert [c["tool"] for c in env.reviewer_calls()] == ["claude", "codex"]
+
+
+def test_a_slashed_base_branch_is_read_through_the_contents_api(env):
+    base = "release/1.0"
+    sh("git", "push", "-q", "origin", f"{env.base}:refs/heads/{base}", cwd=env.clone)
+    st = env.gh_state()
+    st["prs"]["7"]["base"] = base
+    env.write_gh(st)
+    set_base_file(env, "mode: on\nrisky_globs: ['src/**']\n", ref=base)
+    env.config(post=True)
+    assert env.review("tier2", post=True) == env.mod.OK
+    assert contents_calls(env) == [f"repos/{REPO}/contents/{FILE}?ref=release/1.0"]
+    assert [c["tool"] for c in env.reviewer_calls()] == ["claude", "codex"]    # the file was found under that ref
+
+
+def test_pipeline_for_url_quotes_the_base_ref(env):
+    base = "feat/a#b c"                      # the review refuses such a base later; the read itself must still be safe
+    set_base_file(env, "mode: on\n", ref=base)
+    got = env.mod.pipeline_for(env.mod.DEFAULTS, env.mod.ai.Gh(dry_run=True), REPO, base)
+    assert got is not None and got.mode.value == "on"
+    assert contents_calls(env) == [f"repos/{REPO}/contents/{FILE}?ref=feat/a%23b%20c"]

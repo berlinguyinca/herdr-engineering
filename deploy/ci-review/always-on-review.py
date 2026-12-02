@@ -1463,11 +1463,13 @@ def glob_regex(glob: str) -> re.Pattern[str]:
 def risky_paths(cfg: dict, files: list[ai.FileDiff]) -> list[str]:
     """The changed paths that match risky.globs. A rename or move counts by both its old and its new path (moving a
     file out of deploy/ is a change to deploy/)."""
+    pats = [glob_regex(g) for g in cfg["risky"]["globs"]]
     hits = []
     for f in files:
-        paths = list(dict.fromkeys(x for x in (f.path, f.old_path) if x))
-        if _pipeline.risky_paths(cfg["risky"]["globs"], paths):
-            hits.append(next(p for p in paths if _pipeline.risky_paths(cfg["risky"]["globs"], [p])))
+        for p in dict.fromkeys(x for x in (f.path, f.old_path) if x):
+            if any(r.fullmatch(p) for r in pats):
+                hits.append(p)
+                break
     return hits
 
 
@@ -1497,9 +1499,9 @@ def pipeline_for(cfg: dict, gh, repo: str, base_ref: str) -> PipelineConfig | No
 
 
 def with_pipeline_globs(cfg: dict, pipeline: PipelineConfig | None) -> dict:
-    """The config a review runs under: a repository enrolled at shadow or on takes its risky globs from the base-branch
-    pipeline file; off, absent or invalid keep the host's `risky.globs`."""
-    if pipeline is None or pipeline.mode is Mode.OFF:
+    """The config a review runs under: only a repository enrolled at `on` takes its risky globs from the base-branch
+    pipeline file. Shadow, off and no file keep the host's `risky.globs`, so the decision and the status are today's."""
+    if pipeline is None or pipeline.mode is not Mode.ON:
         return cfg
     return {**cfg, "risky": {**cfg["risky"], "globs": list(pipeline.risky_globs)}}
 
@@ -2066,7 +2068,9 @@ def review_tier(cfg: dict, repo: str, n: int, tier_name: str, post_flag: bool, f
         if (pr.get("isDraft") and cfg["skip_drafts"]) or str(pr.get("state", "OPEN")).upper() != "OPEN":
             return SKIPPED
         pipeline = pipeline_for(cfg, gh, repo, str(pr.get("baseRefName") or "main"))
-        if pipeline is not None:
+        if pipeline is None:
+            ai.say(f"{key}: not enrolled in the pipeline (no {_pipeline.PIPELINE_FILE} on base)")
+        else:
             ai.say(f"{key}: pipeline mode={pipeline.mode.value} (read from base {pr.get('baseRefName') or 'main'})")
         cfg = with_pipeline_globs(cfg, pipeline)
         ensemble = tier_name == "tier1" and bool(tier["reviewers"])
