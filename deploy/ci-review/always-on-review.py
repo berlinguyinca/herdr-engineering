@@ -63,18 +63,27 @@ def _load_ai():
     return mod
 
 
+def _load_ship(name):
+    """A stdlib-only module of herdr_engineering/ship, loaded by path: importing the package would run its __init__."""
+    path = HERE.parent.parent / "herdr_engineering" / "ship" / f"{name}.py"
+    spec = importlib.util.spec_from_file_location(f"_ship_{name}", path)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[f"_ship_{name}"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
 ai = _load_ai()
+_reviewer = _load_ship("reviewer")
 OK, FAILED, REFUSED, MOVED, SKIPPED = ai.OK, ai.FAILED, ai.REFUSED, ai.MOVED, ai.SKIPPED
 Refused, ReviewFailed, HeadMoved = ai.Refused, ai.ReviewFailed, ai.HeadMoved
 
-SEVERITIES = ("blocking", "note")
-CATEGORIES = ("code", "security", "tests", "docs", "performance", "migrations")
+SEVERITIES, CATEGORIES = _reviewer.SEVERITIES, _reviewer.CATEGORIES
 BACKENDS = ("gateway", "claude", "pi")
 REVIEWER_BACKENDS = ("gateway", "openai")      # what a tier-1 `reviewers:` entry may use
-CHILD_ENV_KEYS = ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
-                  "XDG_STATE_HOME", "XDG_CACHE_HOME")      # nothing else reaches a reviewer: no tokens, no proxies
+CHILD_ENV_KEYS = _reviewer.CHILD_ENV_KEYS
 BASE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,199}")
-OUTPUT_MAX = 8_000_000
+OUTPUT_MAX = _reviewer.OUTPUT_MAX
 LAST_RESULT: dict | None = None
 
 DEFAULTS: dict = {
@@ -444,29 +453,10 @@ class Verdict:
     tier1_checks: tuple[dict, ...] = ()     # [{id, decision: confirm|reject, reason}] answering the tier-1 findings
 
 
-FINDING_KEYS = ("file", "line", "severity", "category", "why")              # required
-FINDING_OPTIONAL = ("evidence", "how_it_fails")                             # old-shape answers omit them
-VERDICT_KEYS = ("head_sha", "verdict", "findings", "checked")               # required
-VERDICT_OPTIONAL = ("checked_items", "tier1_checks")
-CHECK_KEYS = ("id", "decision", "reason")
-CHECK_DECISIONS = ("confirm", "reject")
-_FPROPS = {"file": {"type": "string"}, "line": {"type": ["integer", "null"]},
-           "severity": {"type": "string", "enum": list(SEVERITIES)},
-           "category": {"type": "string", "enum": list(CATEGORIES)}, "why": {"type": "string"},
-           "evidence": {"type": "string"}, "how_it_fails": {"type": "string"}}
-FINDING_SCHEMA = {"type": "object", "additionalProperties": False, "required": list(FINDING_KEYS),
-                  "properties": _FPROPS}
-VERDICT_SCHEMA = {"type": "object", "additionalProperties": False, "required": list(VERDICT_KEYS),
-                  "properties": {"head_sha": {"type": "string"},
-                                 "verdict": {"type": "string", "enum": ["approve", "block"]},
-                                 "findings": {"type": "array", "items": FINDING_SCHEMA},
-                                 "checked": {"type": "array", "items": {"type": "string"}},
-                                 "checked_items": {"type": "array", "items": {"type": "string"}},
-                                 "tier1_checks": {"type": "array", "items": {
-                                     "type": "object", "additionalProperties": False, "required": list(CHECK_KEYS),
-                                     "properties": {"id": {"type": "string"},
-                                                    "decision": {"type": "string", "enum": list(CHECK_DECISIONS)},
-                                                    "reason": {"type": "string"}}}}}}
+FINDING_KEYS, FINDING_OPTIONAL = _reviewer.FINDING_KEYS, _reviewer.FINDING_OPTIONAL
+VERDICT_KEYS, VERDICT_OPTIONAL = _reviewer.VERDICT_KEYS, _reviewer.VERDICT_OPTIONAL
+CHECK_KEYS, CHECK_DECISIONS = _reviewer.CHECK_KEYS, _reviewer.CHECK_DECISIONS
+FINDING_SCHEMA, VERDICT_SCHEMA = _reviewer.FINDING_SCHEMA, _reviewer.VERDICT_SCHEMA
 # The gateway's strict json_schema wants every property required, so it gets the full shape.
 GATEWAY_SCHEMA = {**VERDICT_SCHEMA, "required": [*VERDICT_KEYS, "checked_items"],
                   "properties": {**{k: v for k, v in VERDICT_SCHEMA["properties"].items() if k != "tier1_checks"},
@@ -982,17 +972,8 @@ def untrusted(req: ReviewRequest, fence: str, with_diff: int | None) -> str:
 
 
 def claude_argv(bcfg: dict, model: str, system: str) -> list[str]:
-    """Headless Claude Code, read-only. Tools are an allowlist of Read, Grep and Glob only: no Bash at all (a git
-    allow rule is not read-only: `git diff --output=PATH` writes a file). The diff and commit log are in the prompt.
-    dontAsk denies everything else; --setting-sources "" ignores the user's and the PR's settings (measured:
-    with `user`, a permissive user rule let Read leave the worktree)."""
-    return [*bcfg["wrapper"], bcfg["command"], "-p", "--model", model, "--output-format", "json",
-            "--json-schema", json.dumps(VERDICT_SCHEMA, separators=(",", ":")),
-            "--tools", "Read,Grep,Glob",
-            "--disallowedTools", "WebFetch", "WebSearch", "Edit", "Write", "NotebookEdit", "Task",
-            "--permission-mode", "dontAsk", "--setting-sources", "", "--strict-mcp-config",
-            "--disable-slash-commands", "--no-session-persistence", "--max-turns", str(bcfg["max_turns"]),
-            "--append-system-prompt", system]
+    """Headless read-only Claude Code: the one invocation shared with `herdr ship` (herdr_engineering/ship/reviewer.py)."""
+    return _reviewer.claude_argv(bcfg["command"], bcfg["wrapper"], model, system, bcfg["max_turns"])
 
 
 def pi_argv(bcfg: dict, model: str, system: str, message: str) -> list[str]:
@@ -1015,7 +996,7 @@ class UsageLimit(ReviewFailed):
     bucket: str | None = None
 
 
-USAGE_LIMIT_RE = re.compile(r"hit your.{0,40}limit|usage limit", re.I)
+USAGE_LIMIT_RE = _reviewer.USAGE_LIMIT_RE
 FAIL_TAIL_MAX = 300
 
 
