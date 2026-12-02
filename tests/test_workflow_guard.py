@@ -626,3 +626,28 @@ def test_unrelated_bash_and_writes_unaffected(tmp_path):
     assert decision(bash("ls", tmp_path)) is None
     res = call({"tool_name": "Write", "tool_input": {"file_path": "/home/dev/proj/x"}, "cwd": "/home/dev/proj"})
     assert decision(res) is None
+
+
+SHA = "0123456789abcdef0123456789abcdef01234567"
+
+
+def test_exact_sha_refspec_push_to_feature_branch_needs_no_token(tmp_path):
+    repo = make_repo(tmp_path / "he", "feat/z", origin=HE_ORIGIN)
+    assert decision(bash(f"git push origin {SHA}:refs/heads/feat/z", repo)) is None
+
+
+def test_exact_sha_refspec_with_force_with_lease_still_blocked(tmp_path):
+    repo = make_repo(tmp_path / "he", "feat/z", origin=HE_ORIGIN)
+    res = bash(f"git push --force-with-lease origin {SHA}:refs/heads/feat/z", repo)
+    assert decision(res) in ("ask", "deny")
+
+
+@pytest.mark.parametrize("branch", ["main", "master"])
+def test_exact_sha_refspec_to_main_is_still_denied(branch, tmp_path):
+    repo = make_repo(tmp_path / "he", "feat/z", origin=HE_ORIGIN)
+    assert decision(bash(f"git push origin {SHA}:refs/heads/{branch}", repo)) == "deny"
+
+
+def test_herdr_eng_ship_command_is_not_blocked(tmp_path):
+    repo = make_repo(tmp_path / "he", "feat/z", origin=HE_ORIGIN)
+    assert decision(bash("herdr-eng ship", repo)) is None
