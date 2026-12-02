@@ -446,21 +446,55 @@ def _foreign_lines(command_lines: list[str]) -> list[str]:
     return [re.sub(r"CoreSimulator/Devices/" + _UUID.pattern, "", line) for line in command_lines]
 
 
+_DESTINATION = re.compile(
+    r"""-destination(?![\w-])(?:=|\s+)(?:'([^']*)'|"([^"]*)"|((?:\\.|(?!\s-{1,2}[A-Za-z])[^\n])+))""")
+_CLONE = re.compile(r"Clone \d+ of (.+)")
+
+
+def _destination_names(line: str) -> set[str] | None:
+    """Simulator names an xcodebuild line aims at, or None when any destination is not a plain
+    ``name=`` one (unparsable, ``generic/platform=``, no name or id): then it could mean any simulator.
+    ``id=`` destinations name no one here; their UDID is already in the line. ``OS=`` is ignored."""
+    names: set[str] = set()
+    found = False
+    for m in _DESTINATION.finditer(line):
+        found = True
+        value = next(g for g in m.groups() if g is not None).strip()
+        value = re.sub(r"\\(.)", r"\1", value)
+        fields = [f.partition("=") for f in value.split(",")]
+        name = next((v for k, _, v in fields if k.strip() == "name" and v), None)
+        if name is not None:
+            names.add(name)
+        elif not any(k.strip() == "id" and _UUID.fullmatch(v.strip()) for k, _, v in fields):
+            return None
+    return names if found else None
+
+
 def plan_lowdisk(free_bytes: int, threshold_bytes: int, booted: list[Sim],
                  command_lines: list[str]) -> dict[str, Any]:
     """Pure decision: below the threshold, every booted simulator that no process names by UDID goes.
     An ``xcodebuild`` aimed at a simulator by name (no UDID anywhere in its line) could be using any of
-    them, so then none is touched."""
+    them, so then none is touched. A destination by name references the booted simulators of exactly that
+    name, and the ``Clone N of <name>`` copies parallel testing makes."""
     plan: dict[str, Any] = {"low": free_bytes < threshold_bytes, "shutdown": [], "kept": []}
     if not plan["low"]:
         return plan
     lines = _foreign_lines(command_lines)
-    ambiguous = any("xcodebuild" in line and "Simulator" in line and not _UUID.search(line) for line in lines)
+    ambiguous = False
+    names: set[str] = set()
+    for line in lines:
+        if "xcodebuild" in line and "Simulator" in line and not _UUID.search(line):
+            found = _destination_names(line)
+            if found is None:
+                ambiguous = True
+            else:
+                names |= found
     haystack = "\n".join(lines).lower()
     for sim in booted:
         if ambiguous:
             reason = "ambiguous_xcodebuild_destination"
-        elif sim.udid.lower() in haystack:
+        elif sim.udid.lower() in haystack or sim.name in names or (
+                (clone := _CLONE.fullmatch(sim.name)) is not None and clone.group(1) in names):
             reason = "referenced_by_process"
         else:
             plan["shutdown"].append(sim)
