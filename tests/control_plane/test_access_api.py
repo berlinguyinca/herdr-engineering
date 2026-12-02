@@ -2,6 +2,7 @@
 """The operator Access API over real HTTP: a real collab service on its operator listener, the real cp-web handler that
 reaches it through ``collab_operator_url``, and a real PostgreSQL (all migrations). No mocks."""
 import json
+import os
 import threading
 from contextlib import contextmanager
 
@@ -210,6 +211,7 @@ def test_claims_cover_only_the_groups_the_roster_does_not_list(s, tmp_path):
     assert not adm["why"].startswith("trusted")
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
 def test_revoke_that_cannot_remove_a_link_says_to_run_it_again(s):
     carol = s.env.artifact(owner="member:carol")
     mine = s.share("member:carol", ["x@example.org"], carol)
