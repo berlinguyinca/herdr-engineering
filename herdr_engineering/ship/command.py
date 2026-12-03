@@ -152,8 +152,17 @@ def push_approved(
         )
 
 
+def _remote_has(repo: Path, branch: str) -> bool:
+    """Whether origin still has `refs/heads/<branch>`; an unreachable origin counts as present (the push then fails
+    with its own message)."""
+    done = _git(repo, "ls-remote", "--exit-code", "origin", f"refs/heads/{branch}")
+    return done.returncode != 2
+
+
 def _push(repo: Path, branch: str, sha: str, *, wip: bool, err: TextIO) -> bool:
     try:
+        if approval.read_pushed(repo, branch) and not _remote_has(repo, branch):
+            approval.clear_pushed(repo, branch)       # merged and deleted on GitHub: nothing left to lease against
         push_approved(repo, branch, sha, approval.read_pushed(repo, branch), wip=wip)
         approval.write_pushed(repo, branch, sha)
     except PushFailed as e:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 from pathlib import Path
 
@@ -183,3 +184,22 @@ def test_concurrent_record_round_loses_no_update(tmp_path: Path) -> None:
     with ThreadPoolExecutor(8) as pool:
         list(pool.map(lambda _: record_round(repo, "feat/x"), range(8)))
     assert rounds_used(repo, "feat/x") == 8
+
+
+def test_a_pushed_sha_from_an_older_branch_of_the_same_name_is_forgotten(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path / "r")
+    write_pushed(repo, "feat/x", "a" * 40)
+    assert read_pushed(repo, "feat/x") == "a" * 40
+    git(repo, "checkout", "-q", "-b", "other")
+    commit(repo, "b.txt")
+    git(repo, "branch", "-D", "feat/x")
+    git(repo, "checkout", "-q", "-b", "feat/x")  # recreated at another commit
+    assert read_pushed(repo, "feat/x") is None
+
+
+def test_a_plain_string_pushed_entry_still_reads(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path / "r")
+    store = store_dir(repo)
+    store.mkdir(parents=True, exist_ok=True)
+    (store / "pushed.json").write_text(json.dumps({"feat/x": "b" * 40}))
+    assert read_pushed(repo, "feat/x") == "b" * 40

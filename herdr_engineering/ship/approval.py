@@ -185,9 +185,24 @@ def reset_rounds(repo: Path, branch: str) -> None:
 
 
 def read_pushed(repo: Path, branch: str) -> str | None:
-    sha = _read_state(store_dir(repo) / "pushed.json").get(branch)
-    return sha if isinstance(sha, str) else None
+    """The SHA last pushed to `branch`, or None. An entry is `{sha, created}`; a plain string (older stores) still
+    reads. An entry made for an older branch of the same name (its creation reflog entry differs) is forgotten."""
+    entry = _read_state(store_dir(repo) / "pushed.json").get(branch)
+    if isinstance(entry, str):
+        return entry
+    if not isinstance(entry, dict) or not isinstance(entry.get("sha"), str):
+        return None
+    created = _creation_entry(repo, branch)
+    if created is not None and entry.get("created") not in (None, created):
+        return None
+    return entry["sha"]
 
 
 def write_pushed(repo: Path, branch: str, sha: str) -> None:
-    _update(repo, "pushed.json", branch, lambda path, data: (sha, None))
+    created = _creation_entry(repo, branch)
+    _update(repo, "pushed.json", branch, lambda path, data: ({"sha": sha, "created": created}, None))
+
+
+def clear_pushed(repo: Path, branch: str) -> None:
+    """Forget the last-pushed SHA of `branch` (its remote ref is gone)."""
+    _update(repo, "pushed.json", branch, lambda path, data: (None, None))

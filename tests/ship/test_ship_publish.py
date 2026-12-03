@@ -42,6 +42,21 @@ def test_amend_pushes_with_lease_and_never_overwrites_a_foreign_push(
     assert origin_tip(repo) == foreign
 
 
+def test_a_merged_and_deleted_remote_branch_ships_again(
+    tmp_path: Path, repo: Path, gh: Gh
+) -> None:
+    good, _ = make_stand_in(tmp_path, "good", {"answer": verdict()})
+    assert ship(repo, good, gh).returncode == ShipExit.OK
+    origin = tmp_path / "origin.git"
+    git(origin, "update-ref", "-d", "refs/heads/feat/x")  # the PR merged and GitHub deleted the branch
+    second = commit(repo, "after-merge.txt")
+    good2, _ = make_stand_in(tmp_path, "good2", {"answer": verdict()})
+    done = ship(repo, good2, gh)
+    assert done.returncode == ShipExit.OK, done.stderr
+    assert origin_tip(repo) == second
+    assert approval.read_pushed(repo, "feat/x") == second
+
+
 def test_wip_pushes_without_review_and_posts_nothing(tmp_path: Path, repo: Path, gh: Gh) -> None:
     script, log = make_stand_in(tmp_path, "opus", {"answer": verdict()})
     hook = repo.parent / "hook-env"
