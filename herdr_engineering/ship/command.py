@@ -13,9 +13,10 @@ from enum import IntEnum
 from pathlib import Path
 from typing import TextIO
 
-from herdr_engineering.ship import approval, review
+from herdr_engineering.ship import approval, hook, review
 from herdr_engineering.ship.github import GhClient, GhError
 from herdr_engineering.ship.local_result import LOCAL_CONTEXT, LocalResult
+from herdr_engineering.ship.pipeline_config import PipelineConfigError, read_pipeline_config
 
 GIT_TIMEOUT = 30
 GITHUB_URL = re.compile(r"github\.com[:/][^/\s]+/[^/\s]+")
@@ -207,6 +208,16 @@ def _publish_approved(
     return ShipExit.OK
 
 
+def _repair_hook(repo: Path, err: TextIO) -> None:
+    """Install or repair the pre-push hook when this repo is enrolled. It is an early warning, so a failure here
+    never stops a ship."""
+    try:
+        if read_pipeline_config(repo, "HEAD") is not None:
+            hook.install_pre_push(repo)
+    except (PipelineConfigError, OSError, RuntimeError, subprocess.SubprocessError) as e:
+        print(f"ship note: pre-push hook not installed: {e}", file=err)
+
+
 def run_ship(
     repo: Path,
     *,
@@ -225,6 +236,7 @@ def run_ship(
         return ShipExit.REFUSED
     branch = _branch(repo)
     sha = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    _repair_hook(repo, err)
     if wip:  # no review state is read or written, so the round limit does not apply
         if not _push(repo, branch, sha, wip=True, err=err):
             return ShipExit.PUBLISH_FAILED
