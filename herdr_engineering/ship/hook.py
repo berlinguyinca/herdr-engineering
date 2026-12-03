@@ -109,8 +109,8 @@ def check_push(repo: Path, stdin_lines: Iterable[str], env: Mapping[str, str]) -
         parts = line.split()
         if len(parts) < 2 or set(parts[1]) == {"0"}:
             continue
-        if any(ref.startswith("refs/tags/") for ref in (parts[0], *parts[2:3])):
-            continue  # a tag is not a branch head `ship` reviews
+        if len(parts) >= 3 and parts[2].startswith("refs/tags/"):
+            continue  # only a push to a tag ref is skipped: a tag pushed onto a branch is checked
         # Only an early warning: the record's report file is not checked here; `ship` and CI do the real check.
         found = approval.read_approval(repo, parts[1])
         if found is None or found.verdict != "approve":

@@ -642,3 +642,29 @@ def test_the_codex_fallback_spend_counts_against_codex_not_the_opus_tier(env):
     cfg = env.mod.load_config(str(env.cfg_path))
     assert env.mod.spent_today_usd(cfg, "codex") == 7.0      # the stand-in's usage costs 2 + 5 dollars
     assert env.mod.spent_today_usd(cfg, "tier2") == 0.0      # never counted twice
+
+
+def test_shadow_for_a_diff_over_githubs_limit_reports_what_mode_on_does(env):
+    B._too_large(env)                                        # the diff is not served: mode on reads the clone's
+    set_base_file(env, "mode: shadow\nrisky_globs: ['deploy/**']\n")
+    env.config(post=True)
+    add_status(env), add_comment(env)
+    assert env.review("tier2", post=True) == env.mod.OK
+    body = shadow_body(env)
+    assert "Mode on would: read the diff from the clone" in body        # it used to say: run its own review
+    assert "Merge readiness: would decide from the clone's diff" in body
+    assert "run its own review" not in body
+    ran = len(tools(env))                                    # shadow runs today's flow
+    on_env(env)                                              # and mode on does exactly that: no reviewer, success
+    env.write_gh({**env.gh_state(), "statuses": {**env.gh_state()["statuses"], env.head: [
+        s for s in env.gh_state()["statuses"][env.head] if s["context"] != AGENT]}})
+    assert env.review("tier2", post=True) == env.mod.OK
+    assert len(tools(env)) == ran and [s["state"] for s in agent_writes(env)][-1] == "success"
+
+
+@pytest.mark.parametrize("outcome, risky, action", [
+    ("invalid", None, "failure"), ("invalid", True, "failure"), ("missing", False, "wait"),
+    ("ok", True, "review"), ("ok", False, "success"), ("ok", None, "read_diff")])
+def test_shadow_and_mode_on_share_one_gate_decision(env, outcome, risky, action):
+    assert env.mod.gate_action(outcome, risky) == action
+    assert env.mod.shadow_would_do(outcome, risky)

@@ -263,6 +263,12 @@ def test_a_tag_push_is_not_refused(repo: Path) -> None:
     assert check_push(repo, [f"refs/heads/feat/x {sha} refs/heads/feat/x {ZERO}"], {}) is not None
 
 
+def test_a_tag_pushed_onto_a_branch_is_checked(repo: Path) -> None:
+    enrol(repo)
+    sha = head(repo)
+    assert check_push(repo, [f"refs/tags/v1 {sha} refs/heads/feat/x {ZERO}"], {}) is not None
+
+
 def test_a_dangling_symlink_at_the_hook_path_is_chained_not_written_through(repo: Path) -> None:
     hook = hook_file(repo)
     hook.parent.mkdir(exist_ok=True)

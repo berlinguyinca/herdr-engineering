@@ -93,6 +93,12 @@ def sweep(env, post=True):
     return env.run("poll", "--repo", REPO, post=post)
 
 
+def merge_step(env) -> str:
+    """Only the merge step, with no review pass before it."""
+    mod = env.mod
+    return mod.merge_when_green(mod.load_config(str(env.cfg_path)), mod.ai.Gh(dry_run=False), REPO, 7, env.head)
+
+
 def merge_argvs(env) -> list[list[str]]:
     calls = [json.loads(x)["argv"] for x in (env.bin / "gh.log").read_text().splitlines()]
     return [a for a in calls if a[:2] == ["pr", "merge"]]
@@ -452,16 +458,16 @@ def test_the_sweep_logs_the_pr_and_exception_type(env, capsys):
 
 # ---------------- C2: a merge needs the host's own record of posting success and a fresh trusted local result ----------------
 
-def test_a_legacy_success_posted_before_mode_on_is_not_merged(env):
+def test_a_legacy_success_posted_before_mode_on_is_not_merged_by_the_merge_step(env):
     ready(env, record=False)                                          # success from today's full review, no host record
-    sweep(env)
+    merge_step(env)
     assert merge_argvs(env) == [] and not merged(env)
 
 
 def test_a_head_recorded_for_another_base_is_not_merged(env):
     ready(env, record=False)
     host_record(env, base="release/1")                                # approved while the pull request pointed elsewhere
-    sweep(env)
+    merge_step(env)
     assert merge_argvs(env) == [] and not merged(env)
 
 
@@ -470,16 +476,16 @@ def test_a_forged_agent_success_by_another_creator_is_not_merged(env):
     st = env.gh_state()
     st["statuses"][env.head][0]["creator"] = {"login": "mallory"}      # anyone with push access can post this context
     env.write_gh(st)
-    sweep(env)
+    merge_step(env)
     assert merge_argvs(env) == []
 
 
 def test_a_record_for_another_head_or_mode_is_not_merged(env):
     ready(env, record=False)
     host_record(env, sha="f" * 40)
-    sweep(env)
+    merge_step(env)
     host_record(env, mode="shadow")
-    sweep(env)
+    merge_step(env)
     assert merge_argvs(env) == []
 
 
@@ -545,3 +551,58 @@ def test_a_union_of_only_the_opus_context_refuses_to_merge(env, capsys):
     assert mod.merge_when_green(cfg, mod.ai.Gh(dry_run=False), REPO, 7, env.head) == "refused"
     assert merge_argvs(env) == []
     assert "only the Opus agent review" in capsys.readouterr().err
+
+
+# ---------------- heads that carry a success this host never recorded (cut-over, retarget) ----------------
+
+def agent_posts(env) -> list[str]:
+    return [s["state"] for s in env.statuses_posted() if s["context"] == AGENT]
+
+
+def recorded(env, n=7):
+    cfg = env.mod.load_config(str(env.cfg_path))
+    return env.mod.State(cfg).get(f"{REPO}#{n}#tier2").get("agent_success")
+
+
+def test_a_head_approved_before_mode_on_gets_a_pass_that_records_and_merges(env):
+    ready(env, record=False)                                          # a legacy success plus a valid local result
+    assert recorded(env) is None
+    env.run("poll", "--repo", REPO, post=True)
+    assert agent_posts(env) == ["success"]                            # the host posts its own success
+    assert recorded(env) == {"sha": env.head, "base": "main", "mode": "on"}
+    assert merged(env)
+
+
+def test_a_retargeted_head_gets_a_fresh_pass_under_the_new_base(env):
+    ready(env, record=False)
+    host_record(env, base="release/1")                                # approved under another base
+    env.run("poll", "--repo", REPO, post=True)
+    assert agent_posts(env) == ["success"]
+    assert recorded(env)["base"] == "main"
+    assert merged(env)
+
+
+def test_a_head_with_a_matching_record_is_not_reviewed_again(env):
+    ready(env)
+    env.run("poll", "--repo", REPO, post=True)
+    assert agent_posts(env) == [] and env.reviewer_calls() == []      # needs_review stayed false: no review loop
+    assert merged(env)
+
+
+def test_a_legacy_success_without_a_local_result_waits_and_never_merges(env):
+    ready(env, record=False, local=False)
+    env.run("poll", "--repo", REPO, post=True)
+    assert agent_posts(env) == [] and not merged(env)
+
+
+# ---------------- a host failure on a head clears its record ----------------
+
+def test_a_failure_posted_by_the_host_clears_the_record_so_a_forged_success_never_merges(env):
+    ready(env)
+    env.pl.add_status(env, state="failure")                           # the local result turns invalid on this head
+    assert env.review("tier2", "--force", post=True) == env.mod.OK
+    assert agent_posts(env) == ["failure"] and recorded(env) is None
+    agent_status(env)                                                 # someone with push access forges a success
+    env.pl.add_status(env)                                            # and the local result reads ok again
+    assert merge_step(env) == "waiting"                               # no record: the forged success is not the host's
+    assert not merged(env) and merge_argvs(env) == []

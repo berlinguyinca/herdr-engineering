@@ -142,7 +142,14 @@ def test_ship_help_says_what_wip_and_the_command_do(repo: Path) -> None:
 def test_a_remote_url_only_mentioning_github_is_not_a_github_remote(repo: Path) -> None:
     from herdr_engineering.ship.command import GITHUB_URL
 
-    for url in ("git@github.com:o/r.git", "https://github.com/o/r", "https://github.com/o/r/"):
+    good = ("git@github.com:o/r.git", "https://github.com/o/r", "https://github.com/o/r/")
+    for url in (*good, "ssh://git@github.com/o/r.git"):
         assert GITHUB_URL.search(url), url
-    for url in ("https://evil.example/github.com/o/r/extra", "/srv/github.com:o/r/x.git"):
+    for url in (
+        "https://evil.example/github.com/o/r/extra",
+        "/srv/github.com:o/r/x.git",
+        "https://example.com/github.com/a/b",
+        "https://notgithub.com/a/b",
+        "http://github.com/o/r",
+    ):
         assert not GITHUB_URL.search(url), url

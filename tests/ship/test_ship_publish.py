@@ -121,6 +121,20 @@ def test_a_branch_that_says_on_does_not_make_the_base_on(
     )  # ship never arms it
 
 
+def test_an_unreadable_base_file_is_reported_and_never_advises_auto_merge(
+    tmp_path: Path, repo: Path, gh: Gh
+) -> None:
+    _pipeline_file(repo, "main", "bogus")  # the base file cannot be parsed
+    git(repo, "push", "-q", "origin", "main")
+    git(repo, "checkout", "-q", "feat/x")
+    good, _ = make_stand_in(tmp_path, "good", {"answer": verdict()})
+    done = ship(repo, good, gh)
+    assert done.returncode == ShipExit.OK, done.stderr
+    assert "could not read the base pipeline file; check its mode before merging" in done.stdout
+    assert "arm `gh pr merge --auto --squash`" not in done.stdout
+    assert "CI merges" not in done.stdout
+
+
 def test_wip_pushes_without_review_and_posts_nothing(tmp_path: Path, repo: Path, gh: Gh) -> None:
     script, log = make_stand_in(tmp_path, "opus", {"answer": verdict()})
     hook = repo.parent / "hook-env"

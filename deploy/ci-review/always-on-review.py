@@ -1927,6 +1927,13 @@ def merge_when_green(cfg: dict, gh, repo: str, n: int, sha: str, pipeline: Pipel
         return "waiting"
 
 
+def clear_agent_success(state: State, key: str) -> None:
+    """The host posted a failure or pending on this head: its earlier success record no longer vouches for the head,
+    so a success posted by anyone else afterwards cannot be merged."""
+    if state.get(key).get("agent_success") is not None:
+        state.put(key, agent_success=None)
+
+
 def record_agent_success(cfg: dict, state: State, key: str, sha: str, base: str) -> None:
     """Written at the moment this host posts the Opus review success in mode `on`: the merge step honours a success
     only when this record says it was this host's, for this head, under this base. A success that came from today's
@@ -1983,7 +1990,7 @@ def _merge_when_green(cfg: dict, gh, repo: str, n: int, sha: str, pipeline: Pipe
 
 
 def needs_review(statuses: list[dict], context: str, stale_minutes: int, failed_here: bool = False,
-                 local_gate_on: bool = False) -> bool:
+                 local_gate_on: bool = False, host_recorded: bool = True) -> bool:
     """No status: review. A terminal one: done. A pending one is another run's claim until it is stale, unless this
     host's own run for this head already failed (we hold the PR lock, so nobody else is working on it). A pending
     status with a missing or unparseable updated_at counts as recent: when in doubt, do not review."""
@@ -1993,6 +2000,9 @@ def needs_review(statuses: list[dict], context: str, stale_minutes: int, failed_
     if local_gate_on and mine[0].get("state") == "failure" and str(mine[0].get("description", "")).startswith(
             LOCAL_FAILURE_PREFIX):
         return True                                     # the local gate's own failure: recompute, it may now be valid
+    if local_gate_on and not host_recorded and mine[0].get("state") == "success":
+        return True                                     # mode on: a success this host never recorded (cut-over,
+                                                        # retarget, someone else's POST) gets a pass that decides it
     if mine[0].get("state") in ("success", "failure", "error"):
         return False
     if failed_here:
@@ -2192,14 +2202,34 @@ def shadow_risk(cfg: dict, gh, repo: str, n: int, pipeline: PipelineConfig) -> t
     return bool(hits) or not files, hits
 
 
-def shadow_would_do(outcome: str, risky: bool | None) -> str:
-    """What mode on would do with this head: post success / run its own review / post failure / wait."""
+GATE_WAIT: Final = "wait"                              # no local result yet: nothing is posted
+GATE_FAILURE: Final = "failure"                        # an invalid local result: post failure
+GATE_SUCCESS: Final = "success"                        # a valid one on a head that is not risky: post success
+GATE_REVIEW: Final = "review"                          # a valid one on a risky head: only a review of its own approves
+GATE_READ_DIFF: Final = "read_diff"                    # a valid one, GitHub would not serve the diff: read the clone's
+
+
+def gate_action(outcome: str, risky: bool | None) -> str:
+    """The one decision of mode on for a head's local result and risk. `local_gate` acts on it and the shadow comment
+    reports it, so the two cannot drift apart. `risky` None means GitHub would not serve the diff."""
     if outcome == LOCAL_STATE_INVALID:
-        return "post failure"
-    if outcome == LOCAL_STATE_MISSING:
-        return "wait (no local result yet)"
-    return "run its own review (a risky or unreadable head is never approved by the local result alone)" \
-        if risky is not False else "post success"
+        return GATE_FAILURE
+    if outcome != LOCAL_STATE_OK:
+        return GATE_WAIT
+    if risky is None:
+        return GATE_READ_DIFF
+    return GATE_REVIEW if risky else GATE_SUCCESS
+
+
+def shadow_would_do(outcome: str, risky: bool | None) -> str:
+    """What mode on would do with this head, from the same decision `local_gate` takes."""
+    return {
+        GATE_FAILURE: "post failure",
+        GATE_WAIT: "wait (no local result yet)",
+        GATE_READ_DIFF: "read the diff from the clone (GitHub will not serve it), then post success unless it is risky",
+        GATE_REVIEW: "run its own review (a risky or unreadable head is never approved by the local result alone)",
+        GATE_SUCCESS: "post success",
+    }[gate_action(outcome, risky)]
 
 
 def shadow_readiness(cfg: dict, gh, repo: str, sha: str, base: str, outcome: str, risky: bool | None,
@@ -2207,11 +2237,14 @@ def shadow_readiness(cfg: dict, gh, repo: str, sha: str, base: str, outcome: str
     """Merge readiness if the pipeline were at mode on: would merge / would wait for <contexts> / would refuse: <why>.
     Reads only; the required set is the one `merge_when_green` would use."""
     context = cfg["tiers"]["tier2"]["context"]
-    if outcome == LOCAL_STATE_INVALID:
+    action = gate_action(outcome, risky)
+    if action == GATE_FAILURE:
         return f"would refuse: the local result is invalid ({ai.safe(reason, 120)})"
-    if outcome == LOCAL_STATE_MISSING:
+    if action == GATE_WAIT:
         return "would wait for the local result"
-    if risky is not False:
+    if action == GATE_READ_DIFF:
+        return "would decide from the clone's diff (GitHub will not serve it) before it can merge"
+    if action == GATE_REVIEW:
         return f"would wait for its own review ({context})"
     required = required_set(cfg, gh, repo, base)
     if not [c for c in required if c != context]:
@@ -2279,14 +2312,15 @@ def local_gate(p: PassCtx, pipeline: PipelineConfig, risky: bool | None = None, 
             seen["local"] = (statuses, outcome, reason)
     context = p.tier["context"]
     ai.say(f"{p.key} @ {p.sha[:12]}: local result {outcome}: {reason}")
-    if outcome == LOCAL_STATE_MISSING:
+    action = gate_action(outcome, risky)
+    if action == GATE_WAIT:
         return SKIPPED
+    if action == GATE_READ_DIFF:
+        diff = github_diff(p.gh, p.repo, p.n)
+        files = ai.parse_diff(diff) if diff is not None else None
+        action = gate_action(outcome, files is None or not files or bool(risky_paths(p.cfg, files)))
     if outcome == LOCAL_STATE_OK:
-        if risky is None:
-            diff = github_diff(p.gh, p.repo, p.n)
-            files = ai.parse_diff(diff) if diff is not None else None
-            risky = files is None or not files or bool(risky_paths(p.cfg, files))
-        if risky:
+        if action == GATE_REVIEW:
             ai.say(f"{p.key} @ {p.sha[:12]}: risky or unreadable diff; the local result alone does not approve it")
             return None
     if p.gh.head(p.repo, p.n) != p.sha:
@@ -2302,6 +2336,8 @@ def local_gate(p: PassCtx, pipeline: PipelineConfig, risky: bool | None = None, 
     p.state.put(p.key, failures=0, **({} if p.post_on else {"dry_sha": p.sha}))
     if p.post_on and ok:
         record_agent_success(p.cfg, p.state, p.key, p.sha, p.base)
+    elif p.post_on:
+        clear_agent_success(p.state, p.key)
     global LAST_RESULT
     LAST_RESULT = {"repo": p.repo, "pr": p.n, "sha": p.sha, "tier": "tier2", "state": decision.state,
                    "description": decision.description, "blocking": [], "dropped": [], "dry_run": not p.post_on,
@@ -2419,7 +2455,10 @@ def _review_tier(cfg: dict, repo: str, n: int, tier_name: str, post_flag: bool, 
         elif not force and not needs_review(gh.statuses(repo, sha), tier["context"],
                                             cfg["poll"]["pending_stale_minutes"], state.failed_here(key, sha),
                                             tier_name == "tier2" and pipeline is not None
-                                            and pipeline.mode is Mode.ON):
+                                            and pipeline.mode is Mode.ON,
+                                            host_recorded=state.get(key).get("agent_success") == {
+                                                "sha": sha, "base": str(pr.get("baseRefName") or "main"),
+                                                "mode": "on"}):
             return SKIPPED
         if not ensemble and not post_on and not force and state.get(key).get("dry_sha") == sha:
             return SKIPPED
@@ -2621,6 +2660,7 @@ def _run(cfg, gh, pr, repo, n, sha, tier_name, tier, backend, post_on, state, ke
         return SKIPPED
     def post_pending() -> None:
         if post_on:
+            clear_agent_success(state, key)
             gh.write("POST", f"repos/{repo}/statuses/{sha}", {"state": "pending", "context": context,
                                                              "description": ai.fit(f"Review running ({tier['model']})")})
     if not on:
@@ -2729,6 +2769,8 @@ def _run(cfg, gh, pr, repo, n, sha, tier_name, tier, backend, post_on, state, ke
     state.put(key, failures=0, opus_approved=None, limit_sha=None, **({} if post_on else {"dry_sha": sha}))
     if post_on and decision.state == "success":
         record_agent_success(cfg, state, key, sha, str(pr.get("baseRefName") or "main"))
+    elif post_on:
+        clear_agent_success(state, key)
     LAST_RESULT = {"repo": repo, "pr": n, "sha": sha, "tier": tier_name, "state": decision.state,
                    "description": decision.description, "blocking": list(decision.blocking),
                    "dropped": list(decision.dropped), "dry_run": not post_on, "posted": gh.posted}

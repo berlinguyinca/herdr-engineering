@@ -33,7 +33,7 @@ Each step needs the owner's yes in that message. Do not chain them.
    In the same file set `gates.required` to the Woodpecker contexts classic branch protection requires today: `ci/woodpecker/pr/structural-gates`, `ci/woodpecker/pr/artifact-handoff`, `GitGuardian Security Checks`, `ci/woodpecker/pr/unit-gates` and `ci/woodpecker/pr/ui-gates`. The ruleset (id 25691548) currently has only a `pull_request` rule and no required status checks, so without them the required set would hold nothing but `Opus agent review` and the sweep would refuse to merge.
 4. Commit `mode: shadow` in `.herdr/pipeline.yaml` and merge it.
 5. Check one shadow pull request against expectations: the risky or not-risky classification, the status posted and the merge that would have happened.
-6. Commit `mode: on` and merge it. A pull request that was approved before `on` has no host record of a success posted at `mode: on`: it needs one new pass of the sweep (which posts it) before CI merges it.
+6. Commit `mode: on` and merge it. A pull request that was approved before `on` has no host record of a success posted at `mode: on`: the next poll gives it a new review pass (`needs_review` treats an `Opus agent review` success with no host record for that head, base and mode `on` as needing one). The pass recomputes the local result and the risky rules, posts its own success, writes the record, and the merge sweep then merges it. A head retargeted to another base gets the same fresh pass. A head that has a matching record is not reviewed again. A pass that posts a failure or a pending status clears the head's record.
 
 ## Merge token check
 

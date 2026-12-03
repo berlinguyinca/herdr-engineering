@@ -24,7 +24,9 @@ from herdr_engineering.ship.pipeline_config import (
 )
 
 GIT_TIMEOUT = 30
-GITHUB_URL = re.compile(r"github\.com[:/][^/\s]+/[^/\s]+?(?:\.git)?/?$")
+GITHUB_URL = re.compile(
+    r"^(?:https://github\.com/|ssh://git@github\.com/|git@github\.com:)[^/\s]+/[^/\s]+?(?:\.git)?/?$"
+)
 PUSH_TIMEOUT = 120
 REPO_SLUG = re.compile(r"github\.com[:/]([^/\s]+/[^/\s]+?)(?:\.git)?/?$")
 FALLBACK_LABEL = "Codex fallback: Opus out of usage"
@@ -188,19 +190,24 @@ NEXT_STEP_NOT_ON = (
     "{base} is not at pipeline mode on: arm `gh pr merge --auto --squash` "
     "(see the repository's AGENTS.md)."
 )
+NEXT_STEP_UNREADABLE = (
+    "could not read the base pipeline file; check its mode before merging "
+    "(do not arm auto-merge until you know it is not at mode on)."
+)
 
 
 def _next_step(repo: Path, base: str | None) -> str:
     """What happens to the pull request next, read from `.herdr/pipeline.yaml` at the PR base (`origin/<base>` after a
-    fetch of that ref), not from the branch being shipped. Anything unreadable counts as not at mode on."""
+    fetch of that ref), not from the branch being shipped. A file that is absent means not at mode on; one that cannot
+    be read (offline, a bad file) says so and never advises auto-merge."""
     base_branch = _base_branch(repo, base)
     try:
         fetched = _git(repo, "fetch", "--quiet", "origin", base_branch)
-        config = (
-            read_pipeline_config(repo, f"origin/{base_branch}") if fetched.returncode == 0 else None
-        )
+        if fetched.returncode != 0:
+            return NEXT_STEP_UNREADABLE
+        config = read_pipeline_config(repo, f"origin/{base_branch}")
     except (PipelineConfigError, OSError, subprocess.SubprocessError):
-        config = None
+        return NEXT_STEP_UNREADABLE
     if config is not None and config.mode == Mode.ON:
         return NEXT_STEP_ON
     return NEXT_STEP_NOT_ON.format(base=base_branch)
