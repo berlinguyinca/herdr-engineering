@@ -216,6 +216,20 @@ def test_an_unusable_sync_stamp_is_stale_in_groups_and_snapshot(tmp_path, stamp)
         directory.snapshot()
 
 
+@pytest.mark.parametrize("doc", [[], ["x"], "text", 7, None])
+def test_a_non_object_members_file_fails_closed(tmp_path, doc):
+    from herdr_artifact_host.cognito import SyncedDirectory
+    from herdr_artifact_host.member_api import _fresh_snapshot
+
+    directory = SyncedDirectory(str(tmp_path), "dev")
+    (tmp_path / "members.json").write_text(json.dumps(doc))
+    with pytest.raises(RuntimeError, match="stale"):
+        directory.groups("alice")
+    with pytest.raises(RuntimeError, match="stale"):
+        directory.snapshot()
+    assert _fresh_snapshot(directory) is None
+
+
 def test_a_fresh_sync_stamp_still_reads(tmp_path):
     from herdr_artifact_host.cognito import SyncedDirectory
 

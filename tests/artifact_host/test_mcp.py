@@ -255,6 +255,16 @@ def test_registry_refusals_never_count_as_auth_failures(migrated_dsn, tmp_path) 
         assert bad_codes[:60] == [401] * 60 and bad_codes[60] == 429  # a bad token still counts
 
 
+def test_a_refused_valid_token_is_still_rate_limited_per_token(migrated_dsn, tmp_path) -> None:
+    _write_access(tmp_path / "access", {"alice": "approved"})
+    with running_host(migrated_dsn, tmp_path, _enforcing(tmp_path)) as h:
+        agent, _, _ = agent_for(h, "alice")
+        _write_access(tmp_path / "access", {"alice": "disabled"})
+        h.surface.mcp.per_token.limit = 5
+        codes = [agent.rpc("ping").status for _ in range(12)]
+        assert codes[0] == 401 and 429 in codes
+
+
 def test_mcp_door_unchanged_when_enforce_off(migrated_dsn, tmp_path) -> None:
     _write_access(tmp_path / "access", {"alice": "disabled"})
     over = {"access_dir": tmp_path / "access", "access_enforce": False}

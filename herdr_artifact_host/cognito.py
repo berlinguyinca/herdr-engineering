@@ -274,6 +274,8 @@ class SyncedDirectory:
     def _require_fresh(self, data: dict) -> None:
         """Raise unless ``updated`` is a finite number, not stale and not in the future (NaN, inf, overflow and
         non-numbers all count as stale)."""
+        if not isinstance(data, dict):
+            raise RuntimeError("group membership sync is stale")
         updated = data.get("updated")
         if isinstance(updated, bool) or not isinstance(updated, (int, float)):
             raise RuntimeError("group membership sync is stale")
