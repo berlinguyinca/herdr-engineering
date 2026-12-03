@@ -98,10 +98,21 @@ def merge_argvs(env) -> list[list[str]]:
     return [a for a in calls if a[:2] == ["pr", "merge"]]
 
 
-def ready(env, mode="on"):
+def host_record(env, sha=None, base="main", mode="on", n=7):
+    """What the host writes at the moment it posts `Opus agent review` success in mode on."""
+    cfg = env.mod.load_config(str(env.cfg_path))
+    env.mod.State(cfg).put(f"{REPO}#{n}#tier2", agent_success={"sha": sha or env.head, "base": base, "mode": mode})
+
+
+def ready(env, mode="on", record=True, local=True):
+    """An enrolled head the host approved itself: the agent status, the host's record, and a trusted local result."""
     env.pl.set_base_file(env, f"mode: {mode}\nrisky_globs: ['deploy/**']\n")
     env.config(post=True)
     agent_status(env)
+    if record:
+        host_record(env)
+    if local:
+        env.pl.add_status(env), env.pl.add_comment(env)
 
 
 def set_pr(env, **kw):
@@ -402,7 +413,7 @@ def test_the_sweep_is_cheap_first(env):
     assert [a[-1] for a in argv if a[0] == "api" and "/contents/" in a[-1]] == [
         f"repos/{REPO}/contents/.herdr/pipeline.yaml?ref=main"]       # once for the base, not once per PR
     assert not any(a[:3] == ["pr", "view", "6"] for a in argv)        # PR 6: only the status read
-    assert [a[-1] for a in argv if "/commits/" + head2 in a[-1]] == [f"repos/{REPO}/commits/{head2}/status?per_page=100&page=1"]
+    assert [a[-1] for a in argv if "/commits/" + head2 in a[-1]] == [f"repos/{REPO}/commits/{head2}/statuses?per_page=100&page=1"]
     assert merged(env, "7") and not merged(env, "6")
     assert sum(a[:3] == ["pr", "view", "7"] for a in argv) == 1       # the one safety re-read before the merge
 
@@ -437,3 +448,100 @@ def test_the_sweep_logs_the_pr_and_exception_type(env, capsys):
     env.config("poll: {max_per_run: 0}\n", post=True)
     env.run("poll", "--repo", REPO, post=True)
     assert f"{REPO}#7: merge sweep skipped this PR: ReviewFailed" in capsys.readouterr().err
+
+
+# ---------------- C2: a merge needs the host's own record of posting success and a fresh trusted local result ----------------
+
+def test_a_legacy_success_posted_before_mode_on_is_not_merged(env):
+    ready(env, record=False)                                          # success from today's full review, no host record
+    sweep(env)
+    assert merge_argvs(env) == [] and not merged(env)
+
+
+def test_a_head_recorded_for_another_base_is_not_merged(env):
+    ready(env, record=False)
+    host_record(env, base="release/1")                                # approved while the pull request pointed elsewhere
+    sweep(env)
+    assert merge_argvs(env) == [] and not merged(env)
+
+
+def test_a_forged_agent_success_by_another_creator_is_not_merged(env):
+    ready(env, record=False)
+    st = env.gh_state()
+    st["statuses"][env.head][0]["creator"] = {"login": "mallory"}      # anyone with push access can post this context
+    env.write_gh(st)
+    sweep(env)
+    assert merge_argvs(env) == []
+
+
+def test_a_record_for_another_head_or_mode_is_not_merged(env):
+    ready(env, record=False)
+    host_record(env, sha="f" * 40)
+    sweep(env)
+    host_record(env, mode="shadow")
+    sweep(env)
+    assert merge_argvs(env) == []
+
+
+def test_the_local_result_is_rechecked_at_merge_time(env):
+    ready(env, local=False)                                           # recorded, but no local result any more
+    sweep(env)
+    assert merge_argvs(env) == []
+    env.pl.add_status(env, creator="mallory"), env.pl.add_comment(env)  # a result from an untrusted login
+    sweep(env)
+    assert merge_argvs(env) == []
+
+
+def test_the_normal_path_still_merges(env):
+    ready(env)
+    sweep(env)
+    assert merged(env)
+
+
+# ---------------- I1: the required set is the union of the ruleset, classic branch protection and the host's gates ----------------
+
+def test_required_set_is_the_union_of_ruleset_protection_and_host_gates(env):
+    ready(env)
+    env.update_gh(rules={"main": [{"type": "required_status_checks", "parameters": {
+        "required_status_checks": [{"context": "ci/ruleset"}]}}]},
+        protection={"main": {"contexts": ["ci/protection", "ci/ruleset"]}})
+    mod = env.mod
+    cfg = mod.load_config(str(env.cfg_path))
+    got = mod.required_set(cfg, mod.ai.Gh(dry_run=False), REPO, "main")
+    assert got[:2] == ["ci/ruleset", "ci/protection"] and set(cfg["gates"]["required"]) <= set(got)
+    sweep(env)
+    assert merge_argvs(env) == []                                     # ci/ruleset and ci/protection are required and absent
+    st = env.gh_state()
+    for ctx in ("ci/ruleset", "ci/protection"):
+        st["statuses"][env.head].insert(0, {"context": ctx, "state": "success"})
+    env.write_gh(st)
+    sweep(env)
+    assert len(merge_argvs(env)) == 1
+
+
+def test_a_classic_protection_context_alone_holds_the_merge(env):
+    ready(env)
+    env.update_gh(protection={"main": {"contexts": ["ci/woodpecker/pr/unit-gates"]}})
+    sweep(env)
+    assert merge_argvs(env) == []                                     # unit-gates is not on the head yet
+
+
+@pytest.mark.parametrize("protection", [{"error": "Forbidden (HTTP 403)"}, None])
+def test_an_unreadable_protection_is_not_an_error(env, protection):
+    ready(env)
+    if protection is not None:
+        env.update_gh(protection={"main": protection})                # None: no protection at all, a 404
+    sweep(env)
+    assert len(merge_argvs(env)) == 1
+
+
+def test_a_union_of_only_the_opus_context_refuses_to_merge(env, capsys):
+    ready(env)
+    mod = env.mod
+    cfg = mod.load_config(str(env.cfg_path))
+    cfg["gates"]["required"] = [AGENT]
+    env.update_gh(rules={"main": [{"type": "required_status_checks", "parameters": {
+        "required_status_checks": [{"context": AGENT}]}}]})
+    assert mod.merge_when_green(cfg, mod.ai.Gh(dry_run=False), REPO, 7, env.head) == "refused"
+    assert merge_argvs(env) == []
+    assert "only the Opus agent review" in capsys.readouterr().err

@@ -1858,9 +1858,8 @@ def gates_green(gh, repo: str, sha: str, required: list[str], when_present: list
 def required_checks(gh, repo: str, branch: str) -> list[str]:
     """The status check names the branch's rulesets require, read through the API (`rules/branches/<branch>` is the
     union of every active ruleset rule for that branch; readable without admin rights). Names come out in first-seen
-    order, once each. A failed or refused read raises ReviewFailed: the caller then falls back to the host's gates.
-    A ruleset that is readable and names checks REPLACES the host's gates.required (the ruleset is what GitHub itself
-    enforces); gates.when_present still applies on top."""
+    order, once each. A failed or refused read raises ReviewFailed. This is one source of the required set;
+    `required_set` joins it with classic branch protection and the host's gates."""
     rules = gh.json(["api", f"repos/{repo}/rules/branches/{urllib.parse.quote(branch, safe='/')}"])
     if not isinstance(rules, list):
         raise ReviewFailed(f"the rules of {branch} are not a list")
@@ -1876,15 +1875,51 @@ def required_checks(gh, repo: str, branch: str) -> list[str]:
     return names
 
 
-def merge_when_green(cfg: dict, gh, repo: str, n: int, sha: str) -> Literal["merged", "waiting", "refused"]:
-    """Squash-merge PR `n` when `sha` is still its head, the Opus review status is success on `sha` and every required
-    check is success (neutral and skipped are not green). The required list is the branch ruleset's when that is
-    readable and names checks (it replaces gates.required), else the host's gates.required; gates.when_present applies
-    either way. Never a draft, never in a dry run. The merge carries `--match-head-commit`, so a head that moved after
-    the checks makes GitHub refuse it. No --admin, no GitHub auto-merge. Never raises: a read that fails is "waiting"
-    (the next pass tries again), a config that cannot decide (Refused) or a merge GitHub rejects is "refused"."""
+def protection_checks(gh, repo: str, branch: str) -> list[str]:
+    """The contexts classic branch protection requires on `branch` (`branches/<b>/protection/required_status_checks`).
+    A branch without protection answers 404 and a token that may not read it answers 403: neither is an error, both
+    mean "no checks from this source". Any other failure raises ReviewFailed."""
     try:
-        return _merge_when_green(cfg, gh, repo, n, sha)
+        got = gh.json(["api", f"repos/{repo}/branches/{urllib.parse.quote(branch, safe='/')}"
+                              "/protection/required_status_checks"])
+    except ReviewFailed as e:
+        if "HTTP 404" in str(e) or "HTTP 403" in str(e):
+            return []
+        raise
+    names: list[str] = []
+    if isinstance(got, dict):
+        listed = [c for c in got.get("contexts") or [] if isinstance(c, str)]
+        listed += [c.get("context") for c in got.get("checks") or [] if isinstance(c, dict)]
+        names = [n for n in dict.fromkeys(listed) if isinstance(n, str) and n]
+    return names
+
+
+def required_set(cfg: dict, gh, repo: str, branch: str) -> list[str]:
+    """Every check a merge waits for: the union (first-seen order, once each) of the branch ruleset's required checks,
+    classic branch protection's required contexts and the host's gates.required. A ruleset that cannot be read is
+    logged and left out; the other sources still count. gates.when_present is applied on top by the caller."""
+    names: list[str] = []
+    try:
+        names += required_checks(gh, repo, branch)
+    except ReviewFailed as e:
+        ai.say(f"{repo}: ruleset of {branch} not readable ({e}); using the other required checks")
+    names += protection_checks(gh, repo, branch)
+    names += list(cfg["gates"]["required"])
+    return list(dict.fromkeys(names))
+
+
+def merge_when_green(cfg: dict, gh, repo: str, n: int, sha: str, pipeline: PipelineConfig | None = None
+                     ) -> Literal["merged", "waiting", "refused"]:
+    """Squash-merge PR `n` when `sha` is still its head and all of these hold: the Opus review status is success on
+    `sha`; THIS host recorded posting that success for exactly (repo, sha, base branch, mode on); a fresh local result
+    is ok under the current base file's trusted logins; and every required check is success (neutral and skipped are
+    not green). The required set is the union of the ruleset, classic branch protection and gates.required;
+    gates.when_present applies on top. `pipeline` is the base file when the caller just read it. Never a draft, never
+    in a dry run. The merge carries `--match-head-commit`, so a head that moved after the checks makes GitHub refuse
+    it. No --admin, no GitHub auto-merge. Never raises: a read that fails is "waiting" (the next pass tries again), a
+    config that cannot decide (Refused) or a merge GitHub rejects is "refused"."""
+    try:
+        return _merge_when_green(cfg, gh, repo, n, sha, pipeline)
     except Refused as e:
         ai.say(f"{repo}#{n} @ {sha[:12]}: merge refused: {e}")
         return "refused"
@@ -1893,7 +1928,16 @@ def merge_when_green(cfg: dict, gh, repo: str, n: int, sha: str) -> Literal["mer
         return "waiting"
 
 
-def _merge_when_green(cfg: dict, gh, repo: str, n: int, sha: str) -> Literal["merged", "waiting", "refused"]:
+def record_agent_success(cfg: dict, state: State, key: str, sha: str, base: str) -> None:
+    """Written at the moment this host posts the Opus review success in mode `on`: the merge step honours a success
+    only when this record says it was this host's, for this head, under this base. A success that came from today's
+    flow before `on`, from another base or from anyone else's POST has no such record."""
+    if cfg.get("pipeline_on"):
+        state.put(key, agent_success={"sha": sha, "base": base, "mode": "on"})
+
+
+def _merge_when_green(cfg: dict, gh, repo: str, n: int, sha: str, pipeline: PipelineConfig | None = None
+                      ) -> Literal["merged", "waiting", "refused"]:
     key = f"{repo}#{n}"
     if gh.dry_run:
         ai.say(f"{key} @ {sha[:12]}: dry run; not merging")
@@ -1902,17 +1946,30 @@ def _merge_when_green(cfg: dict, gh, repo: str, n: int, sha: str) -> Literal["me
     if str(pr.get("state", "OPEN")).upper() != "OPEN" or pr.get("isDraft") or str(pr.get("headRefOid")) != sha:
         ai.say(f"{key} @ {sha[:12]}: not merging (closed, a draft, or the head moved)")
         return "waiting"
+    base = str(pr.get("baseRefName") or "main")
     context = cfg["tiers"]["tier2"]["context"]
     seen = gate_states(gh, repo, sha)
     if seen.get(context) != "success":
         ai.say(f"{key} @ {sha[:12]}: not merging; {context} is {seen.get(context, 'absent')}")
         return "waiting"
-    try:
-        required = required_checks(gh, repo, str(pr.get("baseRefName") or "main"))
-    except ReviewFailed as e:
-        ai.say(f"{key}: ruleset not readable ({e}); using the host's gates.required")
-        required = []
-    required = required or list(cfg["gates"]["required"])
+    pipeline = pipeline or pipeline_for(cfg, gh, repo, base)
+    if pipeline is None or pipeline.mode is not Mode.ON:
+        ai.say(f"{key} @ {sha[:12]}: not merging; {base} is not at pipeline mode on")
+        return "waiting"
+    recorded = State(cfg).get(f"{repo}#{n}#tier2").get("agent_success")
+    if recorded != {"sha": sha, "base": base, "mode": "on"}:
+        ai.say(f"{key} @ {sha[:12]}: not merging; this host did not post {context} success for this head under "
+               f"{base} in mode on (a success from before mode on, another base or someone else); the next review "
+               "pass decides it again")
+        return "waiting"
+    outcome, reason = local_result_state(gh.statuses(repo, sha), gh.comments(repo, n), sha, pipeline.trusted_logins)
+    if outcome != LOCAL_STATE_OK:
+        ai.say(f"{key} @ {sha[:12]}: not merging; local result {outcome}: {reason}")
+        return "waiting"
+    required = required_set(cfg, gh, repo, base)
+    if not [c for c in required if c != context]:
+        raise Refused(f"the required checks are only the {context} context; refusing to merge without the CI gates "
+                      "(set gates.required in the host config)")
     green, missing = gates_green(gh, repo, sha, required, cfg["gates"]["when_present"])
     if not green:
         ai.say(f"{key} @ {sha[:12]}: not merging; waiting for {', '.join(missing)}")
@@ -2134,6 +2191,7 @@ class PassCtx:
     state: State
     key: str
     started: float
+    base: str = "main"
 
 
 def local_gate(p: PassCtx, pipeline: PipelineConfig, risky: bool | None = None, seen: dict | None = None) -> int | None:
@@ -2182,6 +2240,8 @@ def local_gate(p: PassCtx, pipeline: PipelineConfig, risky: bool | None = None, 
         return OK                                       # already says exactly this: do not re-post it every pass
     post_status(gh, repo, sha, context, decision, None, status_app_from(cfg))
     state.put(key, failures=0, **({} if post_on else {"dry_sha": sha}))
+    if post_on and ok:
+        record_agent_success(cfg, state, key, sha, p.base)
     global LAST_RESULT
     LAST_RESULT = {"repo": repo, "pr": n, "sha": sha, "tier": "tier2", "state": decision.state,
                    "description": decision.description, "blocking": [], "dropped": [], "dry_run": not post_on,
@@ -2250,7 +2310,7 @@ def review_tier(cfg: dict, repo: str, n: int, tier_name: str, post_flag: bool, f
     rc = _review_tier(cfg, repo, n, tier_name, post_flag, force, codex_blocked, ctx)
     pipeline = ctx.get("pipeline")
     if tier_name == "tier2" and rc == OK and pipeline is not None and pipeline.mode is Mode.ON:
-        merge_when_green(cfg, ctx["gh"], repo, n, ctx["sha"])    # never raises; what the pass reports is unchanged
+        merge_when_green(cfg, ctx["gh"], repo, n, ctx["sha"], pipeline)    # never raises; what the pass reports is unchanged
     return rc
 
 
@@ -2313,7 +2373,8 @@ def _review_tier(cfg: dict, repo: str, n: int, tier_name: str, post_flag: bool, 
                 return SKIPPED
         local_seen: dict = {}                           # the local result read once, shared with _run
         if tier_name == "tier2" and pipeline is not None and pipeline.mode is not Mode.OFF:
-            done = local_gate(PassCtx(cfg, gh, repo, n, sha, tier, post_on, state, key, started), pipeline,
+            done = local_gate(PassCtx(cfg, gh, repo, n, sha, tier, post_on, state, key, started,
+                                    str(pr.get("baseRefName") or "main")), pipeline,
                               seen=local_seen)
             if done is not None:
                 return done
@@ -2529,7 +2590,8 @@ def _run(cfg, gh, pr, repo, n, sha, tier_name, tier, backend, post_on, state, ke
                     return SKIPPED
                 if on and not risky and pipeline is not None:
                     # only the worktree diff showed this head is not risky: the local result alone decides it
-                    done = local_gate(PassCtx(cfg, gh, repo, n, sha, tier, post_on, state, key, started), pipeline,
+                    done = local_gate(PassCtx(cfg, gh, repo, n, sha, tier, post_on, state, key, started,
+                                    str(pr.get("baseRefName") or "main")), pipeline,
                                       risky=False, seen=local_seen)
                     return SKIPPED if done is None else done        # never pending: nothing reviews this head
                 ai.say(f"{repo}#{n}: the diff is over GitHub's limit; reviewing the local diff of {len(files)} files")
@@ -2605,6 +2667,8 @@ def _run(cfg, gh, pr, repo, n, sha, tier_name, tier, backend, post_on, state, ke
             ai.say(f"{key} @ {sha[:12]}: max_comments_per_hour reached; comment skipped, status still posted")
     post_status(gh, repo, sha, context, decision, url, status_app_from(cfg))
     state.put(key, failures=0, opus_approved=None, limit_sha=None, **({} if post_on else {"dry_sha": sha}))
+    if post_on and decision.state == "success":
+        record_agent_success(cfg, state, key, sha, str(pr.get("baseRefName") or "main"))
     LAST_RESULT = {"repo": repo, "pr": n, "sha": sha, "tier": tier_name, "state": decision.state,
                    "description": decision.description, "blocking": list(decision.blocking),
                    "dropped": list(decision.dropped), "dry_run": not post_on, "posted": gh.posted}
@@ -3200,21 +3264,21 @@ def merge_sweep(cfg: dict, repo: str, prs: list[dict], post_on: bool) -> None:
     PR and the checks right before it merges. One PR's error is one log line naming it, never the end of the sweep."""
     gh = ai.Gh(dry_run=not post_on)
     context = cfg["tiers"]["tier2"]["context"]
-    modes: dict[str, Mode | None] = {}
+    pipelines: dict[str, PipelineConfig | None] = {}
     for p in sorted(prs, key=lambda x: x.get("number", 0)):
         n = int(p["number"])
         try:
             if p.get("isDraft"):
                 continue
             base = str(p.get("baseRefName") or "main")
-            if base not in modes:
-                pipeline = pipeline_for(cfg, gh, repo, base)
-                modes[base] = pipeline.mode if pipeline is not None else None
+            if base not in pipelines:
+                pipelines[base] = pipeline_for(cfg, gh, repo, base)
+            pipeline = pipelines[base]
             sha = str(p.get("headRefOid", ""))
-            if modes[base] is not Mode.ON or not any(
+            if pipeline is None or pipeline.mode is not Mode.ON or not any(
                     s.get("context") == context and s.get("state") == "success" for s in gh.statuses(repo, sha)):
                 continue
-            merge_when_green(cfg, gh, repo, n, sha)
+            merge_when_green(cfg, gh, repo, n, sha, pipeline)
         except Exception as e:
             ai.say(f"{repo}#{n}: merge sweep skipped this PR: {type(e).__name__}: {e}")
 
