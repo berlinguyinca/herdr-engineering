@@ -6,17 +6,34 @@ from __future__ import annotations
 from pathlib import Path
 
 from herdr_engineering.ship import approval
-from herdr_engineering.ship.command import ShipExit, push_approved
+from herdr_engineering.ship.command import ShipExit
 from herdr_engineering.ship.local_result import parse_block
 from tests.ship.shiphelp import Gh, origin_tip, ship
 from tests.ship.test_review import commit, git, log_of, make_stand_in, note, verdict
 
 
-def test_later_commit_does_not_ride_along(repo: Path) -> None:
-    approved = git(repo, "rev-parse", "HEAD")
-    commit(repo, "c.txt")  # a racing commit after the review
-    push_approved(repo, "feat/x", approved, None)
-    assert origin_tip(repo) == approved
+def test_a_commit_made_during_the_review_does_not_ride_along(
+    tmp_path: Path, repo: Path, gh: Gh
+) -> None:
+    """A real `ship` run whose stand-in reviewer commits to the repository while it reviews."""
+    reviewed = git(repo, "rev-parse", "HEAD")
+    good, _ = make_stand_in(tmp_path, "good", {"answer": verdict()})
+    racing = tmp_path / "racing-reviewer"
+    racing.write_text(
+        "#!/bin/sh\n"
+        f"echo racing > {repo}/racing.txt\n"
+        f"git -C {repo} add racing.txt\n"
+        f"git -C {repo} -c user.name=t -c user.email=t@e.x commit -q -m racing\n"
+        f'exec {good} "$@"\n'
+    )
+    racing.chmod(0o755)
+    done = ship(repo, racing, gh)
+    assert done.returncode == ShipExit.OK, done.stderr
+    assert git(repo, "rev-parse", "HEAD") != reviewed  # the racing commit did land locally
+    assert origin_tip(repo) == reviewed
+    assert approval.read_approval(repo, reviewed) is not None
+    assert approval.read_approval(repo, git(repo, "rev-parse", "HEAD")) is None
+    assert list(gh.data()["statuses"]) == [reviewed]  # the status is for the reviewed commit only
 
 
 def test_amend_pushes_with_lease_and_never_overwrites_a_foreign_push(
