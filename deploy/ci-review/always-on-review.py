@@ -1858,7 +1858,9 @@ def gates_green(gh, repo: str, sha: str, required: list[str], when_present: list
 def required_checks(gh, repo: str, branch: str) -> list[str]:
     """The status check names the branch's rulesets require, read through the API (`rules/branches/<branch>` is the
     union of every active ruleset rule for that branch; readable without admin rights). Names come out in first-seen
-    order, once each. A failed or refused read raises ReviewFailed: the caller then falls back to the host's gates."""
+    order, once each. A failed or refused read raises ReviewFailed: the caller then falls back to the host's gates.
+    A ruleset that is readable and names checks REPLACES the host's gates.required (the ruleset is what GitHub itself
+    enforces); gates.when_present still applies on top."""
     rules = gh.json(["api", f"repos/{repo}/rules/branches/{urllib.parse.quote(branch, safe='/')}"])
     if not isinstance(rules, list):
         raise ReviewFailed(f"the rules of {branch} are not a list")
@@ -1876,9 +1878,22 @@ def required_checks(gh, repo: str, branch: str) -> list[str]:
 
 def merge_when_green(cfg: dict, gh, repo: str, n: int, sha: str) -> Literal["merged", "waiting", "refused"]:
     """Squash-merge PR `n` when `sha` is still its head, the Opus review status is success on `sha` and every required
-    check is success (neutral and skipped are not green; the required list is the branch ruleset's, else the host's
-    gates). Never a draft, never in a dry run. The merge carries `--match-head-commit`, so a head that moved after the
-    checks makes GitHub refuse it ("refused": a later pass handles the new head). No --admin, no GitHub auto-merge."""
+    check is success (neutral and skipped are not green). The required list is the branch ruleset's when that is
+    readable and names checks (it replaces gates.required), else the host's gates.required; gates.when_present applies
+    either way. Never a draft, never in a dry run. The merge carries `--match-head-commit`, so a head that moved after
+    the checks makes GitHub refuse it. No --admin, no GitHub auto-merge. Never raises: a read that fails is "waiting"
+    (the next pass tries again), a config that cannot decide (Refused) or a merge GitHub rejects is "refused"."""
+    try:
+        return _merge_when_green(cfg, gh, repo, n, sha)
+    except Refused as e:
+        ai.say(f"{repo}#{n} @ {sha[:12]}: merge refused: {e}")
+        return "refused"
+    except (ReviewFailed, subprocess.TimeoutExpired, OSError) as e:      # gh timed out or could not start
+        ai.say(f"{repo}#{n} @ {sha[:12]}: merge waits, a GitHub read failed: {type(e).__name__}: {e}")
+        return "waiting"
+
+
+def _merge_when_green(cfg: dict, gh, repo: str, n: int, sha: str) -> Literal["merged", "waiting", "refused"]:
     key = f"{repo}#{n}"
     if gh.dry_run:
         ai.say(f"{key} @ {sha[:12]}: dry run; not merging")
@@ -2227,17 +2242,15 @@ def clean_stale_once(cfg: dict) -> None:
 
 
 def review_tier(cfg: dict, repo: str, n: int, tier_name: str, post_flag: bool, force: bool = False,
-                codex_blocked: bool = False) -> int:
-    """One review pass; then, in pipeline mode on, the merge step for tier 2 (also when the head had nothing left to
-    review: a head with a success status is merged by whichever pass finds its checks green)."""
+                codex_blocked: bool = False, merge_skipped: bool = True) -> int:
+    """One review pass; then, in pipeline mode on, the merge step for tier 2. A pass with nothing left to review (a head
+    that already has a success status) merges too, unless the caller already ran the merge sweep (`poll`:
+    merge_skipped=False), so the merge is not tried twice."""
     ctx: dict = {}
     rc = _review_tier(cfg, repo, n, tier_name, post_flag, force, codex_blocked, ctx)
     pipeline = ctx.get("pipeline")
-    if tier_name == "tier2" and rc in (OK, SKIPPED) and pipeline is not None and pipeline.mode is Mode.ON:
-        try:
-            merge_when_green(cfg, ctx["gh"], repo, n, ctx["sha"])
-        except (ReviewFailed, Refused) as e:             # the merge step never changes what the pass reports
-            ai.say(f"{repo}#{n}: merge step failed: {e}")
+    if tier_name == "tier2" and (rc == OK or (rc == SKIPPED and merge_skipped)) and pipeline is not None and pipeline.mode is Mode.ON:
+        merge_when_green(cfg, ctx["gh"], repo, n, ctx["sha"])    # never raises; what the pass reports is unchanged
     return rc
 
 
@@ -3179,6 +3192,25 @@ def stuck_last(state: State, repo: str, prs: list[dict]) -> list[dict]:
     return sorted(prs, key=stuck)                                         # stable: number order within each group
 
 
+def merge_sweep(cfg: dict, repo: str, prs: list[dict], post_on: bool) -> None:
+    """The merge step for every open PR of `repo`, whatever the review loop does: no updatedAt cutoff, no
+    max_per_run, no quota, no PR lock or host review slot (a merge costs no review). Only a PR whose base branch
+    enrolls it in pipeline mode `on` is merged, and only when merge_when_green finds it green. One PR's error is a
+    log line, never the end of the sweep."""
+    gh = ai.Gh(dry_run=not post_on)
+    for p in sorted(prs, key=lambda x: x.get("number", 0)):
+        n = int(p["number"])
+        try:
+            pr = gh.pr(repo, n)
+            if pr.get("isDraft") or str(pr.get("state", "OPEN")).upper() != "OPEN":
+                continue
+            pipeline = pipeline_for(cfg, gh, repo, str(pr.get("baseRefName") or "main"))
+            if pipeline is not None and pipeline.mode is Mode.ON:
+                merge_when_green(cfg, gh, repo, n, str(pr.get("headRefOid", "")))
+        except Exception as e:
+            ai.say(f"{repo}#{n}: merge sweep skipped this PR: {type(e).__name__}: {e}")
+
+
 def poll(cfg: dict, repos: list[str], post_flag: bool) -> int:
     held = ai.lock(cfg, "always-on-poll")
     if held is None:
@@ -3194,7 +3226,9 @@ def poll(cfg: dict, repos: list[str], post_flag: bool) -> int:
                 if why := repo_skip_reason(cfg, gh, repo):
                     ai.say(f"{repo}: {why}; skipped")
                     continue
-                prs = poll_prs(cfg, state, repo, gh.open_prs(repo))
+                open_prs = gh.open_prs(repo)
+                merge_sweep(cfg, repo, open_prs, post_on)
+                prs = poll_prs(cfg, state, repo, open_prs)
             except ReviewFailed as e:
                 ai.say(f"{repo}: {e}")
                 worst = FAILED
@@ -3206,7 +3240,7 @@ def poll(cfg: dict, repos: list[str], post_flag: bool) -> int:
                     if done >= cfg["poll"]["max_per_run"]:
                         ai.say("max_per_run reached; the rest waits for the next poll")
                         return worst
-                    rc = _poll_one(cfg, repo, int(p["number"]), tier_name, post_flag, out_of_quota)
+                    rc = _poll_one(cfg, repo, int(p["number"]), tier_name, post_flag, out_of_quota, merge_skipped=False)
                     done += rc not in (SKIPPED,)
                     worst = FAILED if rc in (FAILED, REFUSED) else worst
         return worst
@@ -3215,10 +3249,10 @@ def poll(cfg: dict, repos: list[str], post_flag: bool) -> int:
 
 
 def _poll_one(cfg: dict, repo: str, n: int, tier_name: str, post_flag: bool,
-              out_of_quota: set[str] | None = None, force: bool = False) -> int:
+              out_of_quota: set[str] | None = None, force: bool = False, merge_skipped: bool = True) -> int:
     try:
         return review_tier(cfg, repo, n, tier_name, post_flag, force,
-                           codex_blocked="codex" in (out_of_quota or ()))
+                           codex_blocked="codex" in (out_of_quota or ()), merge_skipped=merge_skipped)
     except UsageLimit as e:
         bucket = e.bucket or tier_name
         ai.say(f"{repo}#{n} {tier_name}: {e}; no further {bucket} reviews in this poll run")

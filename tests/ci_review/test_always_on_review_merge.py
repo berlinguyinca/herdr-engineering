@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import configparser
+import json
 import re
 from pathlib import Path
 
@@ -72,23 +73,14 @@ def test_timer_interval_is_short_enough_for_merging() -> None:
 
 # ---------------- the merge step: the review host is the only merger of enrolled pull requests ----------------
 
-import importlib.util  # noqa: E402
-import json  # noqa: E402
-import sys  # noqa: E402
-
-_P = Path(__file__).with_name("test_always_on_review_pipeline.py")
-_spec = importlib.util.spec_from_file_location("sibling_test_always_on_review_pipeline", _P)
-PL = importlib.util.module_from_spec(_spec)
-sys.modules["sibling_test_always_on_review_pipeline"] = PL
-_spec.loader.exec_module(PL)
-B = PL.B
-REPO = B.REPO
+REPO = "acme/widget"
 AGENT = "Opus agent review"
 
 
 @pytest.fixture
-def env(tmp_path, monkeypatch):
-    return B.Env(tmp_path, monkeypatch)
+def env(review_env, pipeline_helpers):
+    review_env.pl = pipeline_helpers                    # set_base_file, on_env, add_status, add_comment
+    return review_env
 
 
 def agent_status(env, state="success", sha=None):
@@ -103,7 +95,7 @@ def merge_argvs(env) -> list[list[str]]:
 
 
 def ready(env, mode="on"):
-    PL.set_base_file(env, f"mode: {mode}\nrisky_globs: ['deploy/**']\n")
+    env.pl.set_base_file(env, f"mode: {mode}\nrisky_globs: ['deploy/**']\n")
     env.config(post=True)
     agent_status(env)
 
@@ -172,7 +164,7 @@ def test_draft_pr_is_never_merged(env):
 
 @pytest.mark.parametrize("state", ["pending", "failure"])
 def test_opus_status_not_success_does_not_merge(env, state):
-    PL.set_base_file(env, "mode: on\nrisky_globs: ['deploy/**']\n")
+    env.pl.set_base_file(env, "mode: on\nrisky_globs: ['deploy/**']\n")
     env.config(post=True)
     agent_status(env, state=state)
     mod = env.mod
@@ -247,7 +239,7 @@ def test_required_checks_raises_on_an_unreadable_ruleset(env):
 def test_mode_shadow_never_merges(env, mode):
     ready(env, mode)
     assert env.review("tier2", post=True) in (env.mod.SKIPPED, env.mod.OK)
-    assert env.run("poll", "--repo", REPO, post=True) is not None
+    assert env.run("poll", "--repo", REPO, post=True) == env.mod.OK
     assert merge_argvs(env) == []
 
 
@@ -267,8 +259,8 @@ def test_dry_run_never_merges(env):
 
 
 def test_a_pass_that_posts_success_merges_at_its_end(env):
-    PL.on_env(env)
-    PL.add_status(env), PL.add_comment(env)                           # a trusted local result approves the head
+    env.pl.on_env(env)
+    env.pl.add_status(env), env.pl.add_comment(env)                           # a trusted local result approves the head
     assert env.review("tier2", post=True) == env.mod.OK
     assert [s["state"] for s in env.statuses_posted() if s["context"] == AGENT] == ["success"]
     assert len(merge_argvs(env)) == 1
@@ -284,3 +276,110 @@ def test_poll_retries_merge_for_head_with_success_status(env):
     assert env.run("poll", "--repo", REPO, post=True) == env.mod.OK
     assert len(merge_argvs(env)) == 2 and env.gh_state()["prs"]["7"]["merged"] is True
     assert len(env.reviewer_calls()) == reviews                       # no review: needs_review stayed false
+
+
+# ---------------- poll's merge-only sweep: outside the review budget, the quota and the review slot ----------------
+
+def add_second_pr(env, number="6"):
+    """A PR on the same base, with its own head and no Opus status; the review loop reaches it first (lower number)."""
+    from_sha = env.base
+    (env.clone / "src/b.py").write_text("def g(x):\n    return x\n")
+    B = env.pl.B.sh
+    B("git", "add", ".", cwd=env.clone)
+    B("git", "commit", "-qm", "second", cwd=env.clone)
+    head = B("git", "rev-parse", "HEAD", cwd=env.clone)
+    B("git", "push", "-q", "origin", f"{head}:refs/pull/{number}/head", cwd=env.clone)
+    B("git", "reset", "-q", "--hard", env.head, cwd=env.clone)
+    st = env.gh_state()
+    st["prs"][number] = {**st["prs"]["7"], "head": head,
+                         "diff": B("git", "diff", f"{from_sha}...{head}", cwd=env.clone) + "\n"}
+    st["statuses"][head] = [s for s in st["statuses"][env.head] if s["context"] != AGENT]
+    st["check_runs"][head] = st["check_runs"][env.head]
+    env.write_gh(st)
+    return head
+
+
+def merged(env, n="7") -> bool:
+    return bool(env.gh_state()["prs"][n].get("merged"))
+
+
+def test_poll_merges_with_max_per_run_exhausted(env):
+    ready(env)
+    env.config("poll: {max_per_run: 0}\n", post=True)
+    env.run("poll", "--repo", REPO, post=True)
+    assert merged(env)
+
+
+def test_poll_merges_when_the_review_loop_is_used_up_by_another_pr(env):
+    ready(env)
+    add_second_pr(env)
+    env.config("poll: {max_per_run: 1}\n", post=True)
+    env.reviewer("claude", answer=env.pl.B.APPROVE)
+    env.run("poll", "--repo", REPO, post=True)
+    assert merged(env)
+
+
+def test_poll_merges_when_tier2_is_out_of_quota(env):
+    ready(env)
+    add_second_pr(env)
+    env.reviewer("claude", answer=env.pl.B.APPROVE, exit=1, fail_stdout=env.pl.B.LIMIT_MSG)
+    env.run("poll", "--repo", REPO, post=True)
+    assert env.reviewer_calls(), "the other PR's review must have hit the quota"
+    assert merged(env)
+
+
+def test_poll_merges_a_pr_older_than_the_updated_cutoff(env):
+    ready(env)
+    set_pr(env, updated_at="2000-01-01T00:00:00Z")
+    env.config('only_prs_updated_after: "2020-01-01T00:00:00Z"\n', post=True)
+    env.run("poll", "--repo", REPO, post=True)
+    assert merged(env)
+    assert env.reviewer_calls() == []                                 # the cutoff still keeps it out of the review loop
+
+
+def test_poll_merges_while_the_host_review_slot_is_held(env):
+    ready(env)
+    cfg = env.mod.load_config(str(env.cfg_path))
+    slot = env.mod.ai.lock(cfg, "host-review")
+    assert slot is not None
+    try:
+        env.run("poll", "--repo", REPO, post=True)
+    finally:
+        slot.close()
+    assert merged(env)
+
+
+@pytest.mark.parametrize("mode", ["off", "shadow"])
+def test_the_sweep_never_merges_in_mode_off_or_shadow(env, mode):
+    ready(env, mode)
+    env.config("poll: {max_per_run: 0}\n", post=True)
+    assert env.run("poll", "--repo", REPO, post=True) == env.mod.OK
+    assert merge_argvs(env) == [] and not merged(env)
+
+
+def test_the_sweep_never_merges_in_a_dry_run(env):
+    ready(env)
+    env.config("poll: {max_per_run: 0}\n", post=False)
+    env.run("poll", "--repo", REPO)
+    assert merge_argvs(env) == []
+
+
+def test_one_broken_pr_does_not_stop_the_sweep(env):
+    ready(env)
+    add_second_pr(env)
+    env.pl.set_base_file(env, "mode: nonsense\n", ref="other")       # PR 6's base file is invalid: refused
+    st = env.gh_state()
+    st["prs"]["6"]["base"] = "other"
+    env.write_gh(st)
+    env.config("poll: {max_per_run: 0}\n", post=True)
+    env.run("poll", "--repo", REPO, post=True)
+    assert merged(env, "7") and not merged(env, "6")
+
+
+def test_merge_when_green_returns_refused_for_an_empty_required_list(env):
+    ready(env)
+    mod = env.mod
+    cfg = mod.load_config(str(env.cfg_path))
+    cfg["gates"]["required"] = []                                     # no ruleset either: gates_green refuses
+    assert mod.merge_when_green(cfg, mod.ai.Gh(dry_run=False), REPO, 7, env.head) == "refused"
+    assert merge_argvs(env) == []
