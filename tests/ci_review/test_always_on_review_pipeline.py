@@ -394,14 +394,55 @@ def tools(env) -> list[str]:
     return [c["tool"] for c in env.reviewer_calls()]
 
 
-def test_non_risky_head_never_starts_a_reviewer(env):
+def record_worktrees(env, monkeypatch) -> list[Path]:
+    """Wrap the real Worktree so every reviewer worktree the run creates is recorded (it still really runs)."""
+    made: list[Path] = []
+    real = env.mod.Worktree
+
+    class Recording(real):
+        def __enter__(self):
+            made.append(Path(self.path))
+            return super().__enter__()
+
+    monkeypatch.setattr(env.mod, "Worktree", Recording)
+    return made
+
+
+def test_a_risky_head_makes_a_reviewer_worktree_under_the_state_dir(env, monkeypatch):
+    # positive control for the next test: this recorder does see a worktree when a reviewer runs
+    make_deploy_head(env)
     on_env(env)
+    made = record_worktrees(env, monkeypatch)
+    add_status(env), add_comment(env)
+    env.reviewer("claude", answer=B.APPROVE)
+    assert env.review("tier2", post=True) == env.mod.OK
+    assert len(made) == 1 and made[0].parent == env.tmp / "state/worktrees"
+
+
+def test_mode_off_posts_pending_before_the_review_starts(env, monkeypatch):
+    env.config(post=True)
+    add_status(env), add_comment(env)
+    order: list[str] = []
+    real_run_passes = env.mod.run_passes
+
+    def seen_run_passes(*a, **k):
+        order.append("review:" + ",".join(s["state"] for s in agent_writes(env)))
+        return real_run_passes(*a, **k)
+
+    monkeypatch.setattr(env.mod, "run_passes", seen_run_passes)
+    assert env.review("tier2", post=True) == env.mod.OK
+    assert order == ["review:pending"]                                  # pending was already posted when it began
+    assert [s["state"] for s in agent_writes(env)] == ["pending", "success"]
+
+
+def test_non_risky_head_never_starts_a_reviewer(env, monkeypatch):
+    on_env(env)
+    made = record_worktrees(env, monkeypatch)
     add_status(env), add_comment(env)
     assert env.review("tier2", post=True) == env.mod.OK
     assert [s["state"] for s in agent_writes(env)] == ["success"]      # no pending first either
     assert tools(env) == [] and not (env.bin / "reviewer.log").exists()
-    wt = env.tmp / "state/worktrees"
-    assert not wt.exists() or list(wt.iterdir()) == []                 # no reviewer worktree was made
+    assert made == []                                                   # no reviewer worktree was made
     assert {x["backend"] for x in read_jsonl(env)} == {"local-result"}   # the only log line is the local gate's
 
 

@@ -2417,6 +2417,9 @@ def _run(cfg, gh, pr, repo, n, sha, tier_name, tier, backend, post_on, state, ke
         if post_on:
             gh.write("POST", f"repos/{repo}/statuses/{sha}", {"state": "pending", "context": context,
                                                              "description": ai.fit(f"Review running ({tier['model']})")})
+    if not on:
+        post_pending()                               # today's flow: claim the head before anything else runs
+    # mode on: pending waits until the local-only decision (a non-risky head is never claimed)
 
     req = ReviewRequest(repo, n, sha, str(pr.get("title", "")), str(pr.get("body") or ""), "", diff or "",
                         sorted(index))
@@ -2445,7 +2448,8 @@ def _run(cfg, gh, pr, repo, n, sha, tier_name, tier, backend, post_on, state, ke
                                       risky=False, seen=local_seen)
                     return SKIPPED if done is None else done        # never pending: nothing reviews this head
                 ai.say(f"{repo}#{n}: the diff is over GitHub's limit; reviewing the local diff of {len(files)} files")
-            post_pending()
+            if on:
+                post_pending()
             req.worktree, req.base_sha = wt.path, wt.base_sha
             req.log = git(["log", "--format=%h %s", f"{wt.base_sha}..{sha}"], wt.path)
             result = None if (force or not risky or on) else remembered_opus(state, key, sha, wt.base_sha, tier)
@@ -2472,7 +2476,8 @@ def _run(cfg, gh, pr, repo, n, sha, tier_name, tier, backend, post_on, state, ke
                                                   "verdict": verdict_to_json(result.verdict)})
                     raise
     else:
-        post_pending()
+        if on:
+            post_pending()
         result = run_passes(cfg, tier, backend, req, None)
     verdict, label, downgraded = result.verdict, ai.redact(result.model), result.downgraded
     if codex is not None:
