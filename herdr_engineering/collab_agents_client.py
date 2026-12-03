@@ -32,7 +32,9 @@ _OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedire
 
 
 class AgentsError(RuntimeError):
-    pass
+    def __init__(self, message, status=None):
+        super().__init__(message)
+        self.status = status             # the HTTP status the listener answered, when it answered
 
 
 def _check_url(base):
@@ -64,7 +66,7 @@ def _call(base, method, path, timeout=15.0, body=None):
         except (ValueError, AttributeError, OSError):      # unreadable body, or the read timed out
             detail = None
         text = detail if isinstance(detail, str) else HINTS.get(exc.code, "request failed")
-        raise AgentsError(f"HTTP {exc.code}: {text[:300]}") from None
+        raise AgentsError(f"HTTP {exc.code}: {text[:300]}", exc.code) from None
     except urllib.error.URLError as exc:
         if isinstance(exc.reason, ConnectionRefusedError):        # nothing was sent: the request cannot have taken effect
             raise AgentsError("collab operator listener is unreachable") from None

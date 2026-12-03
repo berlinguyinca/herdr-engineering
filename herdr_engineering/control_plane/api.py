@@ -1698,6 +1698,9 @@ class ControlPlaneServer:
             caps.append("share_v1")
         if stored and self.member_admin is not None:      # the member routes do not need share_settings
             caps.append("members_v1")
+        from .access_api import enabled as access_enabled
+        if access_enabled(self):
+            caps.append("access")
         if self.collab_artifacts_enabled and self.collab_grant_store is not None and store:
             caps.append("collab_artifacts_v1")
         if getattr(self, "gate_service", None) is not None:
@@ -1845,6 +1848,11 @@ class ControlPlaneServer:
         if self.collab is not None and self.collab.lineage_sink is not None:
             self._start_background_thread(self._link_flush_loop)
         self._start_access_loop()
+        if self.collab_operator_url:
+            if self.assistant.config.get("enabled"):
+                self._start_background_thread(self._access_watch_loop)
+            else:
+                log.warning("access watch: the personal assistant is disabled, so access-waiting notifications are off")
         self._ready.set()
         return self._httpd
 
@@ -1855,6 +1863,24 @@ class ControlPlaneServer:
         every door fail closed, so nothing else's failure may starve it."""
         if self.collab is not None and getattr(self.collab, "access_dir", None) is not None:
             self._start_background_thread(self._access_loop)
+
+    access_watch_interval = 300.0     # seconds between looks at the collab pending list (tests call access_watch_tick)
+
+    def access_watch_tick(self, now: float | None = None) -> int:
+        """Notify the operator of everyone waiting for access as of ``now`` (default: wall clock); 0 when collab cannot be reached. Never raises."""
+        import asyncio
+
+        from .access_watch import watch
+        try:
+            return asyncio.run(watch(self, time.time() if now is None else now))
+        except Exception as exc:                            # noqa: BLE001 - never stop the loop
+            log.warning("access watch failed: %s", type(exc).__name__)
+            return 0
+
+    def _access_watch_loop(self):
+        while not self._maintenance_stop.is_set():
+            self.access_watch_tick()
+            self._maintenance_stop.wait(self.access_watch_interval)
 
     def _access_loop(self):
         while not self._maintenance_stop.is_set():
@@ -3323,6 +3349,9 @@ def _make_handler(server, public=False, operator=False, fabric=False):
             if self._rate_limit():
                 return None
             try:
+                from .access_api import route_access
+                if route_access(self, server, parts, resource):
+                    return None
                 from .artifact_members_api import route_members
                 if route_members(self, server, parts, resource):
                     return None
