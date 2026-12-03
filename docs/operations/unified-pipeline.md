@@ -6,7 +6,7 @@ Status: herdr-engineering is enrolled at `mode: off`. Nothing below changes beha
 
 1. `herdr-eng ship` reviews your branch locally with Opus, pushes the approved commit by SHA and opens the pull request.
 2. CI re-reviews a pull request only when it touches a risky path (`risky_globs` in `.herdr/pipeline.yaml`). A change that touches none keeps the local review as its review.
-3. CI is the only merger. The merge sweep in `deploy/ci-review/always-on-review.py` merges a pull request once its gates are green, with exactly `gh pr merge <n> --repo <repo> --squash --delete-branch --match-head-commit <sha>`. `--match-head-commit` makes GitHub refuse the merge if the branch moved after the reviewed commit. Nothing arms auto-merge or uses `--admin`, and people and agents do not run `gh pr merge` themselves in an enrolled repository at `mode: on`.
+3. CI is the only merger. The merge sweep in `deploy/ci-review/always-on-review.py` merges a pull request once the required checks are green and `Opus agent review` is success on the exact head, with exactly `gh pr merge <n> --repo <repo> --squash --delete-branch --match-head-commit <sha>`. `--match-head-commit` makes GitHub refuse the merge if the branch moved after the reviewed commit. Nothing arms auto-merge or uses `--admin`, and people and agents do not run `gh pr merge` themselves in an enrolled repository at `mode: on`.
 
 ## The file and the modes
 
@@ -23,15 +23,15 @@ Status: herdr-engineering is enrolled at `mode: off`. Nothing below changes beha
 Each step needs the owner's yes in that message. Do not chain them.
 
 1. Release this branch.
-2. Reinstall on every host that runs `ship` or the review timer. The installed `herdr-eng` is a separate venv, not a link to the checkout (AGENTS.md, "Installed copy"), so a checkout change does not reach it until `scripts/install.sh` is run.
-3. In the host config `~/.config/herdr-engineering/always-on-review.yaml`, set only `post: true`. Posting needs two keys: this config key and the `--post` flag, which `herdr-always-on-review.service` already passes. Leave `trusted_logins` in `.herdr/pipeline.yaml`; do not copy it to the host.
+2. Update the code each host runs. The review timer's service runs `always-on-review.py` straight from the checkout (`%h/IdeaProjects/herdr-engineering/deploy/ci-review/always-on-review.py`, see `herdr-always-on-review.service`), so on the timer host the step is updating that checkout to the released commit, not `scripts/install.sh`. On every host that runs `herdr-eng ship`, reinstall: the installed `herdr-eng` is a separate venv, not a link to the checkout (AGENTS.md, "Installed copy"), so a checkout change does not reach it until `scripts/install.sh` is run.
+3. In the host config `~/.config/herdr-engineering/always-on-review.yaml`, set only `post: true`. Posting needs two keys: this config key and the `--post` flag, which `herdr-always-on-review.service` already passes. Leave `trusted_logins` in `.herdr/pipeline.yaml`; do not copy it to the host. This switches the host from dry run to real posting for every repository the poll covers, not just herdr-engineering: `poll` without `--repo` (as the service runs it) watches the `repos:` list in that same host config, so check that list first.
 4. Commit `mode: shadow` in `.herdr/pipeline.yaml` and merge it.
 5. Check one shadow pull request against expectations: the risky or not-risky classification, the status posted and the merge that would have happened.
 6. Commit `mode: on` and merge it.
 
 ## Going back to off
 
-Commit `mode: off` and merge it. Because CI reads the base branch, it takes effect when that commit lands on `main`. The installed pre-push hook is disarmed, not removed: it lets pushes through unless the repository is at `mode: on`. To delete it, remove the managed `pre-push` file in the git hooks directory; a hook that was there before was kept beside it as `pre-push.herdr-chained` and can be moved back. To stop posting altogether, set `post: false` in the host config.
+Commit `mode: off` and merge it. Because CI reads the base branch, it takes effect when that commit lands on `main`. The installed pre-push hook is disarmed, not removed: it lets pushes through unless the repository is at `mode: on`. To delete it, remove the managed `pre-push` file in the git hooks directory; a hook that was there before was kept beside it as `pre-push.herdr-chained` and can be moved back. To stop posting altogether, set `post: false` in the host config. Once the off commit is on `main`, a pull request that is already open is no longer merged by the sweep, and it must then be merged the old way (`gh pr merge --auto --squash`, per `AGENTS.md`).
 
 ## The pre-push hook
 
