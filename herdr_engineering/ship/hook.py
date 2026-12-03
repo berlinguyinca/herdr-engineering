@@ -5,6 +5,7 @@ It is not enforcement (`git push --no-verify` skips it); CI's local-status check
 
 from __future__ import annotations
 
+import os
 import subprocess
 from collections.abc import Iterable, Mapping
 from pathlib import Path
@@ -21,6 +22,7 @@ GIT_TIMEOUT = 30
 # `herdr-eng ship pre-push` exits with this code, and only this code, to veto a push. It differs from 1 (any crash)
 # and 2 (argparse usage error), so a broken or stale install never blocks a push: the hook warns and lets it pass.
 REFUSED_EXIT = 77
+MAX_CHAINED = 99  # the hook script runs `.01` to `.99`
 
 HOOK_SCRIPT = f"""#!/bin/sh
 {HOOK_MARKER}
@@ -54,11 +56,15 @@ def _hooks_dir(repo: Path) -> Path:
 
 
 def _free_chained_slot(hooks: Path) -> Path:
+    """The first free chained slot. The script only globs `.01` to `.99`, so past that we refuse rather than keep a
+    hook that would never run. `os.path.lexists` counts a dangling symlink as taken."""
     slot = hooks / CHAINED_NAME
-    n = 1
-    while slot.exists():
-        slot = hooks / f"{CHAINED_NAME}.{n:02d}"
+    n = 0
+    while os.path.lexists(slot):
         n += 1
+        if n > MAX_CHAINED:
+            raise RuntimeError(f"too many chained pre-push hooks in {hooks}; remove some first")
+        slot = hooks / f"{CHAINED_NAME}.{n:02d}"
     return slot
 
 

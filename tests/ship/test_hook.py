@@ -153,12 +153,13 @@ def test_worktree_shares_the_hook(repo: Path, cli_path: Path, tmp_path: Path) ->
 def test_hook_fails_open_without_herdr_eng_on_path(
     repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    enrol(repo)
     install_pre_push(repo)
-    git_dir = Path(
-        subprocess.run(["which", "git"], capture_output=True, text=True).stdout.strip()
-    ).parent
-    monkeypatch.setenv("PATH", f"{git_dir}:/usr/bin:/bin")
+    tools = ("git", "sh", "cat", "dirname", "printf", "touch")
+    dirs = {str(Path(found).parent) for t in tools if (found := shutil.which(t)) is not None}
+    monkeypatch.setenv("PATH", os.pathsep.join(sorted(dirs)))
     assert shutil.which("herdr-eng") is None
+    assert shutil.which("git") is not None and shutil.which("sh") is not None
     assert push(repo).returncode == 0
 
 
@@ -269,3 +270,40 @@ def test_ship_repairs_the_hook_only_when_enrolled(repo: Path) -> None:
     git(repo, "-c", "user.name=t", "-c", "user.email=t@e.x", "commit", "-q", "-m", "enrol")
     _repair_hook(repo, io.StringIO())
     assert HOOK_MARKER in hook_file(repo).read_text()
+
+
+def test_second_chained_hook_can_still_veto(repo: Path, cli_path: Path) -> None:
+    enrol(repo)
+    hook = hook_file(repo)
+    hook.parent.mkdir(exist_ok=True)
+    for body in ("exit 0", "exit 1"):
+        hook.write_text(f"#!/bin/sh\ncat >/dev/null\n{body}\n")
+        hook.chmod(0o755)
+        install_pre_push(repo)
+    assert (hook.parent / "pre-push.herdr-chained.01").is_file()
+    approve(repo)
+    assert push(repo).returncode != 0
+
+
+def test_chained_slots_are_capped_and_the_foreign_hook_is_left_in_place(repo: Path) -> None:
+    hook = hook_file(repo)
+    hook.parent.mkdir(exist_ok=True)
+    (hook.parent / "pre-push.herdr-chained").write_text("x")
+    for n in range(1, 100):
+        (hook.parent / f"pre-push.herdr-chained.{n:02d}").write_text("x")
+    hook.write_text("#!/bin/sh\nexit 0\n")
+    with pytest.raises(RuntimeError, match="too many"):
+        install_pre_push(repo)
+    assert hook.read_text() == "#!/bin/sh\nexit 0\n"
+
+
+def test_dangling_symlink_slot_counts_as_taken(repo: Path) -> None:
+    hook = hook_file(repo)
+    hook.parent.mkdir(exist_ok=True)
+    slot = hook.parent / "pre-push.herdr-chained"
+    slot.symlink_to(hook.parent / "nowhere")
+    hook.write_text("#!/bin/sh\nexit 0\n")
+    hook.chmod(0o755)
+    assert install_pre_push(repo) == "chained"
+    assert slot.is_symlink() and not slot.exists()
+    assert (hook.parent / "pre-push.herdr-chained.01").is_file()
