@@ -2135,9 +2135,6 @@ LocalState = Literal["ok", "missing", "invalid"]
 LOCAL_STATE_OK: Final[LocalState] = "ok"
 LOCAL_STATE_MISSING: Final[LocalState] = "missing"
 LOCAL_STATE_INVALID: Final[LocalState] = "invalid"
-
-
-LocalState = Literal["ok", "missing", "invalid"]
 LOCAL_FAILURE_PREFIX = "Local review: "        # marks a failure the local gate posted: a later pass may replace it
 
 
