@@ -50,7 +50,11 @@ def approve(repo: Path) -> str:
 
 
 def hook_file(repo: Path) -> Path:
-    return Path(git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")) / "hooks" / "pre-push"
+    return (
+        Path(git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+        / "hooks"
+        / "pre-push"
+    )
 
 
 def test_push_without_approval_is_refused(repo: Path, cli_path: Path) -> None:
@@ -82,7 +86,9 @@ def test_existing_pre_push_is_chained_not_replaced(repo: Path, cli_path: Path) -
     hook = hook_file(repo)
     hook.parent.mkdir(exist_ok=True)
     marker = repo.parent / "foreign-ran"
-    hook.write_text(f"#!/bin/sh\ncat >/dev/null\ntouch '{marker}'\n[ -e '{repo.parent}/veto' ] && exit 1\nexit 0\n")
+    hook.write_text(
+        f"#!/bin/sh\ncat >/dev/null\ntouch '{marker}'\n[ -e '{repo.parent}/veto' ] && exit 1\nexit 0\n"
+    )
     hook.chmod(0o755)
     assert install_pre_push(repo) == "chained"
     assert HOOK_MARKER in hook.read_text()
@@ -124,9 +130,13 @@ def test_worktree_shares_the_hook(repo: Path, cli_path: Path, tmp_path: Path) ->
     assert "herdr-eng ship" in done.stderr
 
 
-def test_hook_fails_open_without_herdr_eng_on_path(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_hook_fails_open_without_herdr_eng_on_path(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     install_pre_push(repo)
-    git_dir = Path(subprocess.run(["which", "git"], capture_output=True, text=True).stdout.strip()).parent
+    git_dir = Path(
+        subprocess.run(["which", "git"], capture_output=True, text=True).stdout.strip()
+    ).parent
     monkeypatch.setenv("PATH", f"{git_dir}:/usr/bin:/bin")
     assert subprocess.run(["sh", "-c", "command -v herdr-eng"]).returncode != 0
     assert push(repo).returncode == 0
