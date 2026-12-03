@@ -344,6 +344,53 @@ def test_shadow_posts_comment_and_never_merges(env):
     assert not [w for w in env.gh_writes() if "merge" in w["path"] or w["path"].endswith("/merge")]
 
 
+def shadow_body(env) -> str:
+    (body,) = [b for b in comment_writes(env) if "Pipeline shadow mode" in b]
+    return body
+
+
+def test_shadow_comment_reports_risk_what_on_would_do_and_merge_readiness(env):
+    set_base_file(env, "mode: shadow\nrisky_globs: ['src/**']\n")
+    env.config(post=True)
+    add_status(env), add_comment(env)
+    env.update_gh(protection={"main": {"contexts": ["ci/woodpecker/pr/unit-gates"]}})
+    assert env.review("tier2", post=True) == env.mod.OK
+    body = shadow_body(env)
+    assert "Risky under the file's globs: yes (src/a.py)" in body
+    assert "Mode on would: run its own review" in body
+    assert "Merge readiness: would wait for its own review" in body
+
+
+def test_shadow_comment_for_a_clean_head_names_the_contexts_it_would_wait_for(env):
+    set_base_file(env, "mode: shadow\nrisky_globs: ['deploy/**']\n")
+    env.config(post=True)
+    add_status(env), add_comment(env)
+    env.update_gh(protection={"main": {"contexts": ["ci/woodpecker/pr/unit-gates"]}})
+    assert env.review("tier2", post=True) == env.mod.OK
+    body = shadow_body(env)
+    assert "Risky under the file's globs: no" in body
+    assert "Mode on would: post success" in body
+    assert "would wait for ci/woodpecker/pr/unit-gates" in body
+    assert not [w for w in env.gh_writes() if "merge" in w["path"]]             # report only
+
+
+def test_shadow_comment_without_a_local_result_says_wait(env):
+    set_base_file(env, "mode: shadow\n")
+    env.config(post=True)
+    assert env.review("tier2", post=True) == env.mod.OK
+    body = shadow_body(env)
+    assert "Mode on would: wait" in body and "Merge readiness: would wait for the local result" in body
+
+
+def test_shadow_comment_for_an_invalid_result_says_failure_and_refuse(env):
+    set_base_file(env, "mode: shadow\n")
+    env.config(post=True)
+    add_status(env, creator="mallory"), add_comment(env)
+    assert env.review("tier2", post=True) == env.mod.OK
+    body = shadow_body(env)
+    assert "Mode on would: post failure" in body and "would refuse:" in body
+
+
 def test_shadow_comment_is_not_reposted_every_pass(env):
     set_base_file(env, "mode: shadow\n")
     env.config(post=True)                                   # no local result yet: the status is not decided here

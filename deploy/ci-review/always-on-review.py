@@ -2171,11 +2171,54 @@ def local_result_state(statuses: list[dict], comments: list[dict], sha: str, tru
     return LOCAL_STATE_OK, f"Approved by the local review ({ai.safe(found.reviewer, 40)}, round {found.round})"
 
 
-def shadow_comment(sha: str, state: str, reason: str) -> str:
+def shadow_comment(sha: str, state: str, reason: str, risky: str = "", would_do: str = "", readiness: str = "") -> str:
+    """The report-only comment of mode shadow for one head: what the local result would post, whether the head is risky
+    under the file's globs (with the matched paths), what mode on would do with it and whether a merge would follow."""
     would = {LOCAL_STATE_OK: "success", LOCAL_STATE_INVALID: "failure", LOCAL_STATE_MISSING: "nothing yet"}[state]
+    extra = "".join(f"\n- {label}: {text}" for label, text in (
+        ("Risky under the file's globs", risky), ("Mode on would", would_do), ("Merge readiness", readiness)) if text)
     return (f"{marker('pipeline shadow')}\n### Pipeline shadow mode\n\nCommit `{sha[:12]}`: would post: {would} "
-            f"on the required status ({ai.safe(reason, 200)}). Shadow mode only reports; the status below is decided "
-            "as before and nothing is merged by this pipeline.")
+            f"on the required status ({ai.safe(reason, 200)}).{extra}\n\nShadow mode only reports; the status below "
+            "is decided as before and nothing is merged by this pipeline.")
+
+
+def shadow_risk(cfg: dict, gh, repo: str, n: int, pipeline: PipelineConfig) -> tuple[bool | None, list[str]]:
+    """Whether the head is risky under the pipeline file's globs, with the matched paths; (None, []) when GitHub will
+    not serve the diff (too large)."""
+    diff = github_diff(gh, repo, n)
+    if diff is None:
+        return None, []
+    files = ai.parse_diff(diff)
+    hits = risky_paths({**cfg, "risky": {**cfg["risky"], "globs": list(pipeline.risky_globs)}}, files)
+    return bool(hits) or not files, hits
+
+
+def shadow_would_do(outcome: str, risky: bool | None) -> str:
+    """What mode on would do with this head: post success / run its own review / post failure / wait."""
+    if outcome == LOCAL_STATE_INVALID:
+        return "post failure"
+    if outcome == LOCAL_STATE_MISSING:
+        return "wait (no local result yet)"
+    return "run its own review (a risky or unreadable head is never approved by the local result alone)" \
+        if risky is not False else "post success"
+
+
+def shadow_readiness(cfg: dict, gh, repo: str, sha: str, base: str, outcome: str, risky: bool | None,
+                     reason: str) -> str:
+    """Merge readiness if the pipeline were at mode on: would merge / would wait for <contexts> / would refuse: <why>.
+    Reads only; the required set is the one `merge_when_green` would use."""
+    context = cfg["tiers"]["tier2"]["context"]
+    if outcome == LOCAL_STATE_INVALID:
+        return f"would refuse: the local result is invalid ({ai.safe(reason, 120)})"
+    if outcome == LOCAL_STATE_MISSING:
+        return "would wait for the local result"
+    if risky is not False:
+        return f"would wait for its own review ({context})"
+    required = required_set(cfg, gh, repo, base)
+    if not [c for c in required if c != context]:
+        return f"would refuse: the required checks are only the {context} context"
+    green, missing = gates_green(gh, repo, sha, required, cfg["gates"]["when_present"])
+    return "would merge" if green else f"would wait for {', '.join(missing)}"
 
 
 @dataclass(frozen=True)
@@ -2206,9 +2249,15 @@ def local_gate(p: PassCtx, pipeline: PipelineConfig, risky: bool | None = None, 
         try:
             outcome, reason = local_result_state(gh.statuses(repo, sha), gh.comments(repo, n), sha,
                                                  pipeline.trusted_logins)
-            upsert_comment(gh, repo, n, "pipeline shadow", shadow_comment(sha, outcome, reason))
-        except ReviewFailed as e:
-            ai.say(f"{key} @ {sha[:12]}: shadow report skipped: {e}")
+            risky, hits = shadow_risk(cfg, gh, repo, n, pipeline)
+            risky_text = ("unknown, the diff is too large for GitHub" if risky is None else
+                          f"yes ({', '.join(hits[:5])}{', ...' if len(hits) > 5 else ''})" if hits else
+                          "yes (empty diff)" if risky else "no")
+            upsert_comment(gh, repo, n, "pipeline shadow", shadow_comment(
+                sha, outcome, reason, risky_text, shadow_would_do(outcome, risky),
+                shadow_readiness(cfg, gh, repo, sha, p.base, outcome, risky, reason)))
+        except Exception as e:
+            ai.say(f"{key} @ {sha[:12]}: shadow report skipped: {type(e).__name__}: {e}")
         return None
     if seen is not None and "local" in seen:
         statuses, outcome, reason = seen["local"]
