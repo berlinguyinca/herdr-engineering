@@ -16,7 +16,7 @@ from typing import TextIO
 from herdr_engineering.ship import approval, hook, review
 from herdr_engineering.ship.github import GhClient, GhError
 from herdr_engineering.ship.local_result import LOCAL_CONTEXT, LocalResult
-from herdr_engineering.ship.pipeline_config import PipelineConfigError, read_pipeline_config
+from herdr_engineering.ship.pipeline_config import Mode, PipelineConfigError, read_pipeline_config
 
 GIT_TIMEOUT = 30
 GITHUB_URL = re.compile(r"github\.com[:/][^/\s]+/[^/\s]+")
@@ -209,10 +209,11 @@ def _publish_approved(
 
 
 def _repair_hook(repo: Path, err: TextIO) -> None:
-    """Install or repair the pre-push hook when this repo is enrolled. It is an early warning, so a failure here
+    """Install or repair the pre-push hook when this repo's pipeline mode is on. It is an early warning, so a failure here
     never stops a ship."""
     try:
-        if read_pipeline_config(repo, "HEAD") is not None:
+        config = read_pipeline_config(repo, "HEAD")
+        if config is not None and config.mode == Mode.ON:
             hook.install_pre_push(repo)
     except (PipelineConfigError, OSError, RuntimeError, subprocess.SubprocessError) as e:
         print(f"ship note: pre-push hook not installed: {e}", file=err)

@@ -1982,7 +1982,7 @@ def _cmd_ship_pre_push() -> int:
     when it cannot decide."""
     import os
 
-    from .ship.hook import check_push
+    from .ship.hook import REFUSED_EXIT, check_push
 
     try:
         why = check_push(Path.cwd(), sys.stdin.read().splitlines(), os.environ)
@@ -1991,7 +1991,7 @@ def _cmd_ship_pre_push() -> int:
         return 0
     if why:
         print(f"push refused: {why}", file=sys.stderr)
-        return 1
+        return REFUSED_EXIT
     return 0
 
 

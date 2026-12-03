@@ -11,23 +11,34 @@ from pathlib import Path
 from typing import Literal
 
 from herdr_engineering.ship import approval
+from herdr_engineering.ship.pipeline_config import Mode, PipelineConfigError, read_pipeline_config
 
 HOOK_MARKER = "# herdr-ship pre-push (managed)"
 CHAINED_NAME = "pre-push.herdr-chained"
 WIP_ENV = "HERDR_SHIP_WIP"
 ZERO_SHA = "0" * 40
 GIT_TIMEOUT = 30
+# `herdr-eng ship pre-push` exits with this code, and only this code, to veto a push. It differs from 1 (any crash)
+# and 2 (argparse usage error), so a broken or stale install never blocks a push: the hook warns and lets it pass.
+REFUSED_EXIT = 77
 
 HOOK_SCRIPT = f"""#!/bin/sh
 {HOOK_MARKER}
 input=$(cat)
 if command -v herdr-eng >/dev/null 2>&1; then
-  printf '%s\\n' "$input" | herdr-eng ship pre-push "$@" || exit $?
+  printf '%s\\n' "$input" | herdr-eng ship pre-push "$@"
+  rc=$?
+  if [ "$rc" -eq {REFUSED_EXIT} ]; then exit 1; fi
+  if [ "$rc" -ne 0 ]; then
+    echo "herdr-ship pre-push: herdr-eng exited $rc; the early-warning check was skipped" >&2
+  fi
 fi
-chained="$(dirname "$0")/{CHAINED_NAME}"
-if [ -x "$chained" ]; then
-  printf '%s\\n' "$input" | "$chained" "$@" || exit $?
-fi
+dir="$(dirname "$0")"
+for chained in "$dir/{CHAINED_NAME}" "$dir/{CHAINED_NAME}".[0-9][0-9]; do
+  if [ -x "$chained" ]; then
+    printf '%s\\n' "$input" | "$chained" "$@" || exit $?
+  fi
+done
 exit 0
 """
 
@@ -42,9 +53,21 @@ def _hooks_dir(repo: Path) -> Path:
     return Path(done.stdout.strip()) / "hooks"
 
 
+def _free_chained_slot(hooks: Path) -> Path:
+    slot = hooks / CHAINED_NAME
+    n = 1
+    while slot.exists():
+        slot = hooks / f"{CHAINED_NAME}.{n:02d}"
+        n += 1
+    return slot
+
+
 def install_pre_push(repo: Path) -> Literal["installed", "chained", "current"]:
     """Write `<git-common-dir>/hooks/pre-push`. A foreign hook is kept as `pre-push.herdr-chained` and still runs.
-    Never touches `core.hooksPath`."""
+    Never touches `core.hooksPath`.
+    A foreign hook is never destroyed: the first becomes `pre-push.herdr-chained`, later ones
+    `pre-push.herdr-chained.01`, `.02`, ... and all run in that order. Git ignores a non-executable hook, so a
+    foreign hook that is not executable is kept but, like before, does not run."""
     hooks = _hooks_dir(repo)
     hooks.mkdir(parents=True, exist_ok=True)
     target = hooks / "pre-push"
@@ -55,7 +78,7 @@ def install_pre_push(repo: Path) -> Literal["installed", "chained", "current"]:
             if existing == HOOK_SCRIPT and target.stat().st_mode & 0o111:
                 return "current"
         else:
-            target.replace(hooks / CHAINED_NAME)
+            target.replace(_free_chained_slot(hooks))
             result = "chained"
     target.write_text(HOOK_SCRIPT, encoding="utf-8")
     target.chmod(0o755)
@@ -66,10 +89,17 @@ def check_push(repo: Path, stdin_lines: Iterable[str], env: Mapping[str, str]) -
     """Why this push must stop, or None. `stdin_lines` are git's `<local ref> <local sha> <remote ref> <remote sha>`."""
     if env.get(WIP_ENV) == "1":
         return None
+    try:
+        config = read_pipeline_config(repo, "HEAD")
+    except PipelineConfigError:
+        return None  # cannot tell whether the repo is armed: fail open
+    if config is None or config.mode != Mode.ON:
+        return None  # switched to off or shadow later: the installed hook is disarmed, not removed
     for line in stdin_lines:
         parts = line.split()
         if len(parts) < 2 or set(parts[1]) == {"0"}:
             continue
+        # Only an early warning: the record's report file is not checked here; `ship` and CI do the real check.
         found = approval.read_approval(repo, parts[1])
         if found is None or found.verdict != "approve":
             return (

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -12,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from herdr_engineering.ship import approval
-from herdr_engineering.ship.hook import HOOK_MARKER, check_push, install_pre_push
+from herdr_engineering.ship.hook import HOOK_MARKER, REFUSED_EXIT, check_push, install_pre_push
 from tests.ship.shiphelp import ROOT
 from tests.ship.test_review import commit, git
 
@@ -30,6 +31,19 @@ def cli_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("PYTHONPATH", str(ROOT))
     monkeypatch.delenv("HERDR_SHIP_WIP", raising=False)
     return bin_dir
+
+
+def enrol(repo: Path, mode: str = "on") -> None:
+    (repo / ".herdr").mkdir(exist_ok=True)
+    (repo / ".herdr" / "pipeline.yaml").write_text(f"mode: {mode}\n")
+    git(repo, "add", ".herdr")
+    git(repo, "-c", "user.name=t", "-c", "user.email=t@e.x", "commit", "-q", "-m", f"mode {mode}")
+
+
+def fake_cli(bin_dir: Path, code: int) -> None:
+    """A `herdr-eng` that crashes with `code` and junk output, ahead of the real one on PATH."""
+    path = bin_dir / "herdr-eng"
+    path.write_text(f"#!/bin/sh\ncat >/dev/null\necho junk >&2\nexit {code}\n")
 
 
 def head(repo: Path) -> str:
@@ -58,6 +72,7 @@ def hook_file(repo: Path) -> Path:
 
 
 def test_push_without_approval_is_refused(repo: Path, cli_path: Path) -> None:
+    enrol(repo)
     assert install_pre_push(repo) == "installed"
     done = push(repo)
     assert done.returncode != 0
@@ -66,23 +81,27 @@ def test_push_without_approval_is_refused(repo: Path, cli_path: Path) -> None:
 
 
 def test_push_of_approved_sha_passes(repo: Path, cli_path: Path) -> None:
+    enrol(repo)
     install_pre_push(repo)
     approve(repo)
     assert push(repo).returncode == 0
 
 
 def test_wip_push_passes(repo: Path, cli_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    enrol(repo)
     install_pre_push(repo)
     monkeypatch.setenv("HERDR_SHIP_WIP", "1")
     assert push(repo).returncode == 0
 
 
 def test_no_verify_skips_it(repo: Path, cli_path: Path) -> None:
+    enrol(repo)
     install_pre_push(repo)
     assert push(repo, "--no-verify").returncode == 0
 
 
 def test_existing_pre_push_is_chained_not_replaced(repo: Path, cli_path: Path) -> None:
+    enrol(repo)
     hook = hook_file(repo)
     hook.parent.mkdir(exist_ok=True)
     marker = repo.parent / "foreign-ran"
@@ -116,6 +135,7 @@ def test_install_is_idempotent_and_repairs_a_modified_hook(repo: Path) -> None:
 
 
 def test_worktree_shares_the_hook(repo: Path, cli_path: Path, tmp_path: Path) -> None:
+    enrol(repo)
     install_pre_push(repo)
     wt = tmp_path / "wt"
     git(repo, "worktree", "add", "-q", "-b", "feat/y", str(wt))
@@ -138,11 +158,95 @@ def test_hook_fails_open_without_herdr_eng_on_path(
         subprocess.run(["which", "git"], capture_output=True, text=True).stdout.strip()
     ).parent
     monkeypatch.setenv("PATH", f"{git_dir}:/usr/bin:/bin")
-    assert subprocess.run(["sh", "-c", "command -v herdr-eng"]).returncode != 0
+    assert shutil.which("herdr-eng") is None
     assert push(repo).returncode == 0
 
 
+def test_worktree_approval_passes_a_push_from_another_worktree(
+    repo: Path, cli_path: Path, tmp_path: Path
+) -> None:
+    enrol(repo)
+    install_pre_push(repo)
+    wt = tmp_path / "wt"
+    git(repo, "worktree", "add", "-q", "-b", "feat/y", str(wt))
+    commit(wt, "w.txt")
+    approve(wt)  # recorded from the worktree...
+    done = subprocess.run(
+        ["git", "-C", str(repo), "push", "origin", f"{head(wt)}:refs/heads/feat/y"],
+        capture_output=True, text=True, timeout=60,
+    )  # fmt: skip
+    assert done.returncode == 0, done.stderr  # ...passes a push run from the main checkout
+
+
+@pytest.mark.parametrize("code", [1, 2, 127])
+def test_a_broken_herdr_eng_warns_and_lets_the_push_through(
+    repo: Path, cli_path: Path, code: int
+) -> None:
+    enrol(repo)
+    install_pre_push(repo)
+    fake_cli(cli_path, code)
+    done = push(repo)
+    assert done.returncode == 0
+    assert f"herdr-eng exited {code}" in done.stderr
+
+
+def test_real_refusal_uses_the_dedicated_exit_code(repo: Path, cli_path: Path) -> None:
+    enrol(repo)
+    done = subprocess.run(
+        ["herdr-eng", "ship", "pre-push"], cwd=repo, input=f"r {head(repo)} r {ZERO}\n",
+        capture_output=True, text=True, timeout=60,
+    )  # fmt: skip
+    assert done.returncode == REFUSED_EXIT
+    assert REFUSED_EXIT not in (0, 1, 2)
+
+
+@pytest.mark.parametrize("mode", ["off", "shadow"])
+def test_ship_installs_nothing_unless_mode_is_on(repo: Path, mode: str) -> None:
+    import io
+
+    from herdr_engineering.ship.command import _repair_hook
+
+    enrol(repo, mode)
+    _repair_hook(repo, io.StringIO())
+    assert not hook_file(repo).exists()
+
+
+def test_installed_hook_is_disarmed_when_mode_switches_off(repo: Path, cli_path: Path) -> None:
+    enrol(repo)
+    install_pre_push(repo)
+    enrol(repo, "off")
+    assert push(repo).returncode == 0
+
+
+def test_second_foreign_hook_never_destroys_the_chained_one(repo: Path, cli_path: Path) -> None:
+    enrol(repo)
+    hook = hook_file(repo)
+    hook.parent.mkdir(exist_ok=True)
+    for n in (1, 2):
+        hook.write_text(f"#!/bin/sh\ncat >/dev/null\ntouch '{repo.parent}/ran{n}'\n")
+        hook.chmod(0o755)
+        install_pre_push(repo)
+    assert (hook.parent / "pre-push.herdr-chained").is_file()
+    assert (hook.parent / "pre-push.herdr-chained.01").is_file()
+    approve(repo)
+    assert push(repo).returncode == 0
+    assert (repo.parent / "ran1").exists() and (repo.parent / "ran2").exists()
+
+
+def test_non_executable_foreign_hook_is_kept_but_not_run(repo: Path, cli_path: Path) -> None:
+    enrol(repo)
+    hook = hook_file(repo)
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_text(f"#!/bin/sh\ntouch '{repo.parent}/ran'\nexit 1\n")
+    hook.chmod(0o644)
+    assert install_pre_push(repo) == "chained"
+    approve(repo)
+    assert push(repo).returncode == 0  # git ignores a non-executable hook too
+    assert not (repo.parent / "ran").exists()
+
+
 def test_check_push_rules(repo: Path) -> None:
+    enrol(repo)
     sha = head(repo)
     line = f"refs/heads/feat/x {sha} refs/heads/feat/x {ZERO}"
     assert check_push(repo, [line], {}) is not None
