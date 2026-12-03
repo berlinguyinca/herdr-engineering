@@ -394,7 +394,7 @@ def tools(env) -> list[str]:
     return [c["tool"] for c in env.reviewer_calls()]
 
 
-def record_worktrees(env, monkeypatch) -> list[Path]:
+def record_worktrees(env, monkeypatch, written: list[list[str]] | None = None) -> list[Path]:
     """Wrap the real Worktree so every reviewer worktree the run creates is recorded (it still really runs)."""
     made: list[Path] = []
     real = env.mod.Worktree
@@ -402,6 +402,8 @@ def record_worktrees(env, monkeypatch) -> list[Path]:
     class Recording(real):
         def __enter__(self):
             made.append(Path(self.path))
+            if written is not None:
+                written.append([s["state"] for s in agent_writes(env)])   # statuses posted before this worktree
             return super().__enter__()
 
     monkeypatch.setattr(env.mod, "Worktree", Recording)
@@ -419,19 +421,13 @@ def test_a_risky_head_makes_a_reviewer_worktree_under_the_state_dir(env, monkeyp
     assert len(made) == 1 and made[0].parent == env.tmp / "state/worktrees"
 
 
-def test_mode_off_posts_pending_before_the_review_starts(env, monkeypatch):
+def test_mode_off_posts_pending_before_the_reviewer_worktree_is_made(env, monkeypatch):
     env.config(post=True)
     add_status(env), add_comment(env)
-    order: list[str] = []
-    real_run_passes = env.mod.run_passes
-
-    def seen_run_passes(*a, **k):
-        order.append("review:" + ",".join(s["state"] for s in agent_writes(env)))
-        return real_run_passes(*a, **k)
-
-    monkeypatch.setattr(env.mod, "run_passes", seen_run_passes)
+    written: list[list[str]] = []
+    made = record_worktrees(env, monkeypatch, written)
     assert env.review("tier2", post=True) == env.mod.OK
-    assert order == ["review:pending"]                                  # pending was already posted when it began
+    assert len(made) == 1 and written == [["pending"]]                  # claimed before any worktree or diff work
     assert [s["state"] for s in agent_writes(env)] == ["pending", "success"]
 
 
