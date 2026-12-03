@@ -18,8 +18,10 @@ Never post the status by hand: a hand-posted `success` is a review nobody did.
 Repositories enrolled in the unified pipeline (`.herdr/pipeline.yaml`, see `docs/operations/unified-pipeline.md`) change this at `mode: on`: `herdr-eng ship` reviews locally, this script re-reviews only risky changes, and its merge sweep is the only merger. At `mode: off` (herdr-engineering today) and `shadow` nothing described on this page changes.
 
 - The ruleset is still named "Independent AI review" in the GitHub UI, although the context it requires is now `Opus agent review`.
-- Anyone with push access can post a commit status, so the identity of the poster is a convention, not enforced. The
-  token that the automation uses is the host token file `~/.config/herdr-engineering/opus-review.token`.
+- Anyone with push access can post a commit status, so the identity of the poster is a convention, not enforced.
+  Checked 2026-12-03: there is no `opus-review.token` file on bender, beast or the laptop. The statuses are posted by the
+  GitHub App `herdr-engineering[bot]` (`status_app`), and the merge uses bender's `gh` login (see "Merge token check" in
+  `docs/operations/unified-pipeline.md`).
 - Any push moves the head and makes the status stale. The new `synchronize` event starts a review of the new head.
 - The `Independent AI review` check below (`deploy/ci-review/ai-review.py`, a deepseek or qwen model) is **no
   longer required**. The script and timer remain, but their status is advisory.
