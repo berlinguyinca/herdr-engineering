@@ -1855,6 +1855,62 @@ def gates_green(gh, repo: str, sha: str, required: list[str], when_present: list
     return not missing, missing
 
 
+def required_checks(gh, repo: str, branch: str) -> list[str]:
+    """The status check names the branch's rulesets require, read through the API (`rules/branches/<branch>` is the
+    union of every active ruleset rule for that branch; readable without admin rights). Names come out in first-seen
+    order, once each. A failed or refused read raises ReviewFailed: the caller then falls back to the host's gates."""
+    rules = gh.json(["api", f"repos/{repo}/rules/branches/{urllib.parse.quote(branch, safe='/')}"])
+    if not isinstance(rules, list):
+        raise ReviewFailed(f"the rules of {branch} are not a list")
+    names: list[str] = []
+    for rule in rules:
+        if not isinstance(rule, dict) or rule.get("type") != "required_status_checks":
+            continue
+        params = rule.get("parameters")
+        for c in (params.get("required_status_checks") or []) if isinstance(params, dict) else []:
+            name = c.get("context") if isinstance(c, dict) else None
+            if isinstance(name, str) and name and name not in names:
+                names.append(name)
+    return names
+
+
+def merge_when_green(cfg: dict, gh, repo: str, n: int, sha: str) -> Literal["merged", "waiting", "refused"]:
+    """Squash-merge PR `n` when `sha` is still its head, the Opus review status is success on `sha` and every required
+    check is success (neutral and skipped are not green; the required list is the branch ruleset's, else the host's
+    gates). Never a draft, never in a dry run. The merge carries `--match-head-commit`, so a head that moved after the
+    checks makes GitHub refuse it ("refused": a later pass handles the new head). No --admin, no GitHub auto-merge."""
+    key = f"{repo}#{n}"
+    if gh.dry_run:
+        ai.say(f"{key} @ {sha[:12]}: dry run; not merging")
+        return "waiting"
+    pr = gh.pr(repo, n)
+    if str(pr.get("state", "OPEN")).upper() != "OPEN" or pr.get("isDraft") or str(pr.get("headRefOid")) != sha:
+        ai.say(f"{key} @ {sha[:12]}: not merging (closed, a draft, or the head moved)")
+        return "waiting"
+    context = cfg["tiers"]["tier2"]["context"]
+    seen = gate_states(gh, repo, sha)
+    if seen.get(context) != "success":
+        ai.say(f"{key} @ {sha[:12]}: not merging; {context} is {seen.get(context, 'absent')}")
+        return "waiting"
+    try:
+        required = required_checks(gh, repo, str(pr.get("baseRefName") or "main"))
+    except ReviewFailed as e:
+        ai.say(f"{key}: ruleset not readable ({e}); using the host's gates.required")
+        required = []
+    required = required or list(cfg["gates"]["required"])
+    green, missing = gates_green(gh, repo, sha, required, cfg["gates"]["when_present"])
+    if not green:
+        ai.say(f"{key} @ {sha[:12]}: not merging; waiting for {', '.join(missing)}")
+        return "waiting"
+    try:
+        gh.run(["pr", "merge", str(n), "--repo", repo, "--squash", "--delete-branch", "--match-head-commit", sha])
+    except ReviewFailed as e:
+        ai.say(f"{key} @ {sha[:12]}: merge refused: {e}")
+        return "refused"
+    ai.say(f"{key} @ {sha[:12]}: merged")
+    return "merged"
+
+
 def needs_review(statuses: list[dict], context: str, stale_minutes: int, failed_here: bool = False,
                  local_gate_on: bool = False) -> bool:
     """No status: review. A terminal one: done. A pending one is another run's claim until it is stale, unless this
@@ -2172,6 +2228,21 @@ def clean_stale_once(cfg: dict) -> None:
 
 def review_tier(cfg: dict, repo: str, n: int, tier_name: str, post_flag: bool, force: bool = False,
                 codex_blocked: bool = False) -> int:
+    """One review pass; then, in pipeline mode on, the merge step for tier 2 (also when the head had nothing left to
+    review: a head with a success status is merged by whichever pass finds its checks green)."""
+    ctx: dict = {}
+    rc = _review_tier(cfg, repo, n, tier_name, post_flag, force, codex_blocked, ctx)
+    pipeline = ctx.get("pipeline")
+    if tier_name == "tier2" and rc in (OK, SKIPPED) and pipeline is not None and pipeline.mode is Mode.ON:
+        try:
+            merge_when_green(cfg, ctx["gh"], repo, n, ctx["sha"])
+        except (ReviewFailed, Refused) as e:             # the merge step never changes what the pass reports
+            ai.say(f"{repo}#{n}: merge step failed: {e}")
+    return rc
+
+
+def _review_tier(cfg: dict, repo: str, n: int, tier_name: str, post_flag: bool, force: bool, codex_blocked: bool,
+                 ctx: dict) -> int:
     global LAST_RESULT
     LAST_RESULT = None
     assert_not_replaying("a review of a live pull request")
@@ -2206,6 +2277,7 @@ def review_tier(cfg: dict, repo: str, n: int, tier_name: str, post_flag: bool, f
             ai.say(f"{key}: not enrolled in the pipeline (no {_pipeline.PIPELINE_FILE} on base)")
         else:
             ai.say(f"{key}: pipeline mode={pipeline.mode.value} (read from base {pr.get('baseRefName') or 'main'})")
+        ctx.update(pipeline=pipeline, gh=gh, sha=sha)
         cfg = with_pipeline_globs(cfg, pipeline)
         ensemble = tier_name == "tier1" and bool(tier["reviewers"])
         if ensemble:                                    # no status of its own: the local state says what is done

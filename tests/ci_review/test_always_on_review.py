@@ -65,8 +65,16 @@ def head(n):
     return p["head_after_review"] if moved else p["head"]
 if argv[:2] == ["pr", "view"]:
     n = argv[2]; p = pr(n)
-    out({"number": int(n), "headRefOid": head(n), "state": "OPEN", "isDraft": p.get("draft", False),
+    out({"number": int(n), "headRefOid": head(n), "state": "MERGED" if p.get("merged") else "OPEN",
+         "isDraft": p.get("draft", False),
          "title": p.get("title", "t"), "body": p.get("body", ""), "baseRefName": p.get("base", "main"), "commits": []})
+elif argv[:2] == ["pr", "merge"]:
+    n = argv[2]; p = pr(n)
+    match = argv[argv.index("--match-head-commit") + 1] if "--match-head-commit" in argv else None
+    if p.get("merge_error") or (match and match != p.get("head_at_merge", head(n))):
+        sys.stderr.write("gh: Head branch was modified. Review and try the merge again. (HTTP 409)"); sys.exit(1)
+    p["merged"] = True
+    json.dump(st, open(st_path, "w"))
 elif argv[:2] == ["pr", "diff"]:
     if pr(argv[2]).get("diff_error"):
         sys.stderr.write(pr(argv[2])["diff_error"]); sys.exit(1)
@@ -95,6 +103,11 @@ elif argv[0] == "api":
         if found is None or isinstance(found, dict):
             sys.stderr.write("gh: " + (found["error"] if found else "Not Found (HTTP 404)")); sys.exit(1)
         out({"type": "file", "encoding": "base64", "content": base64.encodebytes(found.encode()).decode()}); sys.exit(0)
+    if method == "GET" and parts[3] == "rules":                  # rules/branches/<branch>: the ruleset's rules
+        found = st.get("rules", {}).get("/".join(parts[5:]))
+        if found is None or isinstance(found, dict):
+            sys.stderr.write("gh: " + (found["error"] if found else "Not Found (HTTP 404)")); sys.exit(1)
+        out(found); sys.exit(0)
     if method == "POST" and parts[3] == "statuses":
         import datetime
         now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
