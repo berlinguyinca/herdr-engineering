@@ -80,11 +80,12 @@ def test_pipeline_file_is_read_from_base_not_head(env, capsys):
     st["check_runs"][head] = st["check_runs"].pop(env.head)
     env.write_gh(st)
     env.head = head
-    add_status(env), add_comment(env)                       # mode on: a trusted local result lets the review proceed
+    # mallory is trusted only by the PR head's file: under the base file her local result must not count
+    add_status(env, creator="mallory"), add_comment(env, login="mallory")
     env.config(post=True)                                   # the host has no risky globs: only the base file adds one
     assert env.review("tier2", post=True) == env.mod.OK
-    assert [c["tool"] for c in env.reviewer_calls()] == ["claude"]     # risky under the BASE file's globs
-    assert states(env) == ["pending", "success"]
+    assert env.reviewer_calls() == []                       # the head's mode off / empty globs did not skip the gate
+    assert states(env) == ["failure"]                       # mode on from the BASE file, mallory not trusted there
     assert "pipeline mode=on" in capsys.readouterr().err
     assert contents_calls(env) == [f"repos/{REPO}/contents/{FILE}?ref=main"]    # the base ref, never the head
 

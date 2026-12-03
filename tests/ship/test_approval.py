@@ -203,3 +203,35 @@ def test_a_plain_string_pushed_entry_still_reads(tmp_path: Path) -> None:
     store.mkdir(parents=True, exist_ok=True)
     (store / "pushed.json").write_text(json.dumps({"feat/x": "b" * 40}))
     assert read_pushed(repo, "feat/x") == "b" * 40
+
+
+@pytest.mark.parametrize(
+    "text", ['{"feat/x": ["a"]}', '{"feat/x": "3"}', '{"feat/x": {"count": -2}}'], ids=["list", "string", "negative"]
+)
+def test_a_malformed_rounds_entry_raises_instead_of_resetting(tmp_path: Path, text: str) -> None:
+    repo = make_repo(tmp_path / "r")
+    store = store_dir(repo)
+    store.mkdir(parents=True)
+    (store / "rounds.json").write_text(text)
+    with pytest.raises(ApprovalStoreError):
+        rounds_used(repo, "feat/x")
+    with pytest.raises(ApprovalStoreError):
+        record_round(repo, "feat/x")
+    assert (store / "rounds.json").read_text() == text
+
+
+def test_an_unreadable_state_file_raises_the_store_error(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path / "r")
+    store = store_dir(repo)
+    store.mkdir(parents=True)
+    (store / "rounds.json").mkdir()  # reading a directory is an OSError that is not FileNotFoundError
+    with pytest.raises(ApprovalStoreError):
+        rounds_used(repo, "feat/x")
+
+
+def test_the_base_the_review_ran_against_is_recorded(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path / "r")
+    sha = git(repo, "rev-parse", "HEAD")
+    write_approval(repo, Approval(sha, "approve", "opus", 1, "r.md", base="origin/main"))
+    found = read_approval(repo, sha)
+    assert found is not None and found.base == "origin/main"

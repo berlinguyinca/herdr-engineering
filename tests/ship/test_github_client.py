@@ -13,70 +13,12 @@ import pytest
 
 from herdr_engineering.ship.github import GhClient, GhError
 from herdr_engineering.ship.local_result import LocalResult, format_block, parse_block
+from tests.ship.shiphelp import STAND_IN
 
 REPO = "acme/widget"
 SHA = "ab" * 20
 SHA2 = "cd" * 20
 
-STAND_IN = r"""#!__PY__
-import json, os, sys
-state_path, log_path = os.environ["STAND_IN_STATE"], os.environ["STAND_IN_LOG"]
-argv = sys.argv[1:]
-data = sys.stdin.read() if "--input" in argv else ""
-open(log_path, "a").write(json.dumps({"argv": argv, "stdin": data}) + "\n")
-st = json.load(open(state_path))
-def save(): json.dump(st, open(state_path, "w"))
-def out(o): sys.stdout.write(json.dumps(o))
-method = "GET"; rest = []; i = 1
-while i < len(argv):
-    if argv[i] == "-X": method = argv[i + 1]; i += 2
-    elif argv[i] == "--input": i += 2
-    else: rest.append(argv[i]); i += 1
-if argv[0] != "api" or os.environ.get("STAND_IN_FAIL") == argv[-1]:
-    sys.stderr.write("stand-in gh: refused " + " ".join(argv)); sys.exit(1)
-path, _, query = rest[0].partition("?")
-parts = path.split("/")
-body = json.loads(data) if data else {}
-page = int(query.split("page=")[-1]) if "page=" in query else 1
-if path == "user":
-    out({"login": st["login"]})
-elif method == "GET" and parts[3] == "commits" and parts[-1] == "status":
-    # the REAL combined endpoint: the latest entry per context, and no `creator` on the items
-    latest = {}
-    for s in st["statuses"].get(parts[4], []):
-        latest.setdefault(s.get("context"), {k: v for k, v in s.items() if k != "creator"})
-    out({"state": "pending", "statuses": list(latest.values())[(page - 1) * 100 : page * 100]})
-elif method == "GET" and parts[3] == "commits" and parts[-1] == "statuses":
-    # the REAL list endpoint: every entry, newest first, WITH `creator`, paginated
-    out(st["statuses"].get(parts[4], [])[(page - 1) * 100 : page * 100])
-elif method == "POST" and parts[3] == "statuses":
-    st["statuses"].setdefault(parts[4], []).insert(0, {**body, "creator": {"login": st["login"]}}); save(); out({})
-elif method == "GET" and parts[3] == "pulls":
-    head = query.split("head=")[1].split("&")[0].replace("%3A", ":")
-    out([p for p in st["prs"] if p["head"]["label"] == head and p["state"] == "open"])
-elif method == "POST" and parts[3] == "pulls":
-    pr = {"number": 40 + len(st["prs"]), "state": "open", "title": body["title"], "body": body["body"],
-          "base": {"ref": body["base"]}, "head": {"label": REPO_OWNER + ":" + body["head"]}}
-    st["prs"].append(pr); save()
-    if os.environ.get("STAND_IN_EMPTY_POST") != "1": out(pr)
-elif method == "PATCH" and parts[3] == "pulls":
-    for p in st["prs"]:
-        if p["number"] == int(parts[4]):
-            p["title"], p["body"] = body["title"], body["body"]
-            if "base" in body: p["base"] = {"ref": body["base"]}
-            save(); out(p)
-elif method == "GET" and parts[3] == "issues":
-    cs = [c for c in st["comments"] if c["issue"] == int(parts[4])]
-    out(cs[(page - 1) * 100 : page * 100])
-elif method == "POST" and parts[3] == "issues":
-    c = {"id": 1000 + len(st["comments"]), "issue": int(parts[4]), "body": body["body"], "user": {"login": st["login"]}}
-    st["comments"].append(c); save(); out(c)
-elif method == "PATCH" and parts[3] == "issues":
-    for c in st["comments"]:
-        if c["id"] == int(parts[5]): c["body"] = body["body"]; save(); out(c)
-else:
-    sys.stderr.write("stand-in gh: unhandled " + " ".join(argv)); sys.exit(2)
-""".replace("REPO_OWNER", "'acme'")
 
 
 @pytest.fixture

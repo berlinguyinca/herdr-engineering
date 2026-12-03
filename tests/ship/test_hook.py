@@ -14,8 +14,7 @@ import pytest
 
 from herdr_engineering.ship import approval
 from herdr_engineering.ship.hook import HOOK_MARKER, REFUSED_EXIT, check_push, install_pre_push
-from tests.ship.shiphelp import ROOT
-from tests.ship.test_review import commit, git
+from tests.ship.shiphelp import ROOT, commit, git
 
 ZERO = "0" * 40
 

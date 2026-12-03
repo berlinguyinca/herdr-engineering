@@ -11,13 +11,15 @@ import json
 import os
 import subprocess
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from typing import TypeVar
 
 MAX_ROUNDS = 5
 GIT_TIMEOUT = 30
+T = TypeVar("T")
 
 
 class ApprovalStoreError(RuntimeError):
@@ -31,6 +33,7 @@ class Approval:
     reviewer: str
     round: int
     report_path: str
+    base: str = ""  # the PR base the review ran against; empty in records from older versions
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -87,6 +90,8 @@ def _read_state(path: Path) -> dict:
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
         return {}
+    except OSError as exc:
+        raise ApprovalStoreError(f"{path} cannot be read ({exc})") from exc
     try:
         data = json.loads(text)
     except ValueError as exc:
@@ -117,6 +122,7 @@ def read_approval(repo: Path, sha: str) -> Approval | None:
             reviewer=str(data["reviewer"]),
             round=int(data["round"]),
             report_path=str(data["report_path"]),
+            base=str(data.get("base", "")),
         )
     except (KeyError, TypeError, ValueError):
         return None
@@ -136,15 +142,20 @@ def _creation_entry(repo: Path, branch: str) -> str | None:
 
 def _count(path: Path, branch: str, entry: dict) -> int:
     try:
-        return int(entry.get("count", 0))
+        count = int(entry.get("count", 0))
     except (TypeError, ValueError) as exc:
         raise ApprovalStoreError(f"{path}: bad round count for {branch!r}") from exc
+    if count < 0:
+        raise ApprovalStoreError(f"{path}: negative round count for {branch!r}")
+    return count
 
 
 def _rounds_entry(repo: Path, branch: str, data: dict) -> dict:
     entry = data.get(branch)
-    if not isinstance(entry, dict):
+    if entry is None:
         return {}
+    if not isinstance(entry, dict):
+        raise ApprovalStoreError(f"rounds.json: the entry for {branch!r} must be an object; fix or delete it")
     created = _creation_entry(repo, branch)
     if created is not None and entry.get("created") not in (None, created):
         return {}  # branch deleted and recreated: a fresh count
@@ -156,7 +167,9 @@ def rounds_used(repo: Path, branch: str) -> int:
     return _count(path, branch, _rounds_entry(repo, branch, _read_state(path)))
 
 
-def _update(repo: Path, name: str, branch: str, make) -> int | None:
+def _update(
+    repo: Path, name: str, branch: str, make: Callable[[Path, dict], tuple[object, T]]
+) -> T:
     """Locked read-modify-write of one branch's slot in `<store>/<name>`; returns make()'s result."""
     with _locked(repo) as store:
         path = store / name
@@ -175,9 +188,7 @@ def record_round(repo: Path, branch: str) -> int:
         count = _count(path, branch, _rounds_entry(repo, branch, data)) + 1
         return {"count": count, "created": _creation_entry(repo, branch)}, count
 
-    result = _update(repo, "rounds.json", branch, make)
-    assert result is not None
-    return result
+    return _update(repo, "rounds.json", branch, make)
 
 
 def reset_rounds(repo: Path, branch: str) -> None:

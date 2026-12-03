@@ -4,8 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.ship.shiphelp import Gh
-from tests.ship.test_review import commit, git
+from tests.ship.shiphelp import Gh, commit, git
 
 
 @pytest.fixture

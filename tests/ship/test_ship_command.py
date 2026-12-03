@@ -7,8 +7,8 @@ from pathlib import Path
 
 from herdr_engineering.ship import approval
 from herdr_engineering.ship.command import ShipExit, refusal
-from tests.ship.shiphelp import Gh, ship
-from tests.ship.test_review import git, log_of, make_stand_in, note, verdict
+from tests.ship.shiphelp import Gh, git, ship
+from tests.ship.test_review import log_of, make_stand_in, note, verdict
 
 
 def head(repo: Path) -> str:
@@ -98,6 +98,9 @@ def test_reviewer_failure_exits_3_without_a_round(tmp_path: Path, repo: Path, gh
     assert done.returncode == ShipExit.REVIEWER_FAILED
     assert "no verdict" in done.stderr and "no verdict" not in done.stdout
     assert approval.rounds_used(repo, "feat/x") == 0
+    assert approval.read_approval(repo, head(repo)) is None
+    assert git(repo, "ls-remote", "origin", "refs/heads/feat/x") == ""  # nothing was pushed
+    assert gh.data()["statuses"] == {}  # and nothing posted
 
 
 def test_codex_fallback_is_marked_in_output_and_record(tmp_path: Path, repo: Path, gh: Gh) -> None:
@@ -129,3 +132,12 @@ def test_ship_help_says_what_wip_and_the_command_do(repo: Path) -> None:
                           cwd=repo, capture_output=True, text=True, timeout=60)
     flat = " ".join(done.stdout.split())
     assert "WITHOUT review" in flat and "pull request" in flat
+
+
+def test_a_remote_url_only_mentioning_github_is_not_a_github_remote(repo: Path) -> None:
+    from herdr_engineering.ship.command import GITHUB_URL
+
+    for url in ("git@github.com:o/r.git", "https://github.com/o/r", "https://github.com/o/r/"):
+        assert GITHUB_URL.search(url), url
+    for url in ("https://evil.example/github.com/o/r/extra", "/srv/github.com:o/r/x.git"):
+        assert not GITHUB_URL.search(url), url

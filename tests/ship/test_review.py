@@ -12,6 +12,7 @@ import pytest
 
 from herdr_engineering.ship import review, reviewer
 from herdr_engineering.ship.review import ReviewerFailed, clean_copy, review_commit
+from tests.ship.shiphelp import commit, git
 
 STAND_IN = """\
 #!{python}
@@ -39,20 +40,6 @@ else:
     print(json.dumps({{"type": "result", "is_error": False, "structured_output": answer}}))
 sys.exit(plan.get("exit", 0))
 """
-
-
-def git(cwd: Path, *args: str) -> str:
-    done = subprocess.run(
-        ["git", "-C", str(cwd), *args], check=True, capture_output=True, text=True, timeout=30
-    )
-    return done.stdout.strip()
-
-
-def commit(repo: Path, name: str, text: str = "x\n") -> str:
-    (repo / name).write_text(text)
-    git(repo, "add", name)
-    git(repo, "-c", "user.name=t", "-c", "user.email=t@e.x", "commit", "-q", "-m", name)
-    return git(repo, "rev-parse", "HEAD")
 
 
 @pytest.fixture

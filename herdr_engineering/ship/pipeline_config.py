@@ -53,19 +53,37 @@ _NoBoolLoader.yaml_implicit_resolvers = {
 }
 
 
-def _string_list(data: dict[str, object], key: str, default: tuple[str, ...]) -> tuple[str, ...]:
+def _string_list(data: dict[str, object], key: str) -> list[str] | None:
+    """The key's value as a list of strings, or None when the key is absent."""
     if key not in data:
-        return default
+        return None
     value = data[key]
     if not isinstance(value, list):
         raise PipelineConfigError(f"{key} must be a list, not {type(value).__name__}")
     for i, item in enumerate(value):
         if not isinstance(item, str):
             raise PipelineConfigError(f"{key}[{i}] must be a string, not {type(item).__name__}")
-        if key == "trusted_logins" and not item.strip():
-            raise PipelineConfigError(f"{key}[{i}] must not be empty")
-    if key == "risky_globs" and not value:
+    return value
+
+
+def _globs(data: dict[str, object]) -> tuple[str, ...]:
+    value = _string_list(data, "risky_globs")
+    if value is None:
+        return DEFAULT_RISKY_GLOBS
+    if not value:
         raise PipelineConfigError("risky_globs must not be empty (omit it for the defaults)")
+    return tuple(value)
+
+
+def _logins(data: dict[str, object]) -> tuple[str, ...]:
+    value = _string_list(data, "trusted_logins")
+    if value is None:
+        return DEFAULT_TRUSTED_LOGINS
+    for i, item in enumerate(value):
+        if not item.strip():
+            raise PipelineConfigError(f"trusted_logins[{i}] must not be empty")
+        if item != item.strip() or any(c.isspace() for c in item):
+            raise PipelineConfigError(f"trusted_logins[{i}] ({item!r}) must not contain whitespace")
     return tuple(value)
 
 
@@ -91,10 +109,10 @@ def parse_pipeline_config(text: str) -> PipelineConfig:
     except ValueError as exc:
         allowed = " | ".join(m.value for m in Mode)
         raise PipelineConfigError(f"mode must be {allowed}, not {raw_mode!r}") from exc
-    globs = _string_list(data, "risky_globs", DEFAULT_RISKY_GLOBS)
+    globs = _globs(data)
     for i, glob in enumerate(globs):
         _check_glob(i, glob)
-    logins = _string_list(data, "trusted_logins", DEFAULT_TRUSTED_LOGINS)
+    logins = _logins(data)
     return PipelineConfig(mode=mode, risky_globs=globs, trusted_logins=logins)
 
 

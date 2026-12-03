@@ -16,10 +16,15 @@ from typing import TextIO
 from herdr_engineering.ship import approval, hook, review
 from herdr_engineering.ship.github import GhClient, GhError
 from herdr_engineering.ship.local_result import LOCAL_CONTEXT, LocalResult
-from herdr_engineering.ship.pipeline_config import Mode, PipelineConfigError, read_pipeline_config
+from herdr_engineering.ship.pipeline_config import (
+    PIPELINE_FILE,
+    Mode,
+    PipelineConfigError,
+    read_pipeline_config,
+)
 
 GIT_TIMEOUT = 30
-GITHUB_URL = re.compile(r"github\.com[:/][^/\s]+/[^/\s]+")
+GITHUB_URL = re.compile(r"github\.com[:/][^/\s]+/[^/\s]+?(?:\.git)?/?$")
 PUSH_TIMEOUT = 120
 REPO_SLUG = re.compile(r"github\.com[:/]([^/\s]+/[^/\s]+?)(?:\.git)?/?$")
 FALLBACK_LABEL = "Codex fallback: Opus out of usage"
@@ -197,6 +202,30 @@ def _next_step(repo: Path, base: str | None) -> str:
     return NEXT_STEP_NOT_ON.format(base=base_branch)
 
 
+def _already_posted(client: GhClient, sha: str) -> bool:
+    """Whether the newest `Opus local review` status on `sha` is already this login's success (a re-run adds nothing)."""
+    me = client.login()
+    for s in client.statuses(sha):  # newest first
+        if s.get("context") == LOCAL_CONTEXT:
+            return s.get("state") == "success" and (s.get("creator") or {}).get("login") == me
+    return False
+
+
+def _warn_untrusted(repo: Path, login: str, err: TextIO) -> None:
+    """The merge side trusts a local result only from `trusted_logins` of the base's pipeline file; say so when this
+    gh login is not in the one at HEAD (the base file is what counts, but HEAD is what the author can see and fix)."""
+    try:
+        config = read_pipeline_config(repo, "HEAD")
+    except PipelineConfigError:
+        return
+    if config is not None and config.mode == Mode.ON and login not in config.trusted_logins:
+        print(
+            f"ship warning: gh login {login} is not in trusted_logins of {PIPELINE_FILE}; "
+            "CI will not accept this local review result from it.",
+            file=err,
+        )
+
+
 def _publish(
     repo: Path, branch: str, base: str | None, gh: Sequence[str], a: approval.Approval, err: TextIO
 ) -> bool:
@@ -214,9 +243,11 @@ def _publish(
             f"the full report is in the comment titled \"Review of {a.sha}\"."
         )
         client = GhClient(slug.group(1), gh)
+        _warn_untrusted(repo, client.login(), err)
         pr = client.open_or_update_pr(branch, base_branch, title, body, set_base=base is not None)
         who = FALLBACK_LABEL if a.reviewer == "codex-fallback" else f"approved by {a.reviewer}"
-        client.post_status(a.sha, LOCAL_CONTEXT, "success", f"{who}, round {a.round}")
+        if not _already_posted(client, a.sha):
+            client.post_status(a.sha, LOCAL_CONTEXT, "success", f"{who}, round {a.round}")
         client.post_report_comment(pr, LocalResult(a.sha, "approve", a.reviewer, a.round), report)
     except (GhError, OSError, subprocess.SubprocessError) as e:
         print(f"ship failed: publishing to GitHub failed: {e}", file=err)
@@ -266,12 +297,20 @@ def run_ship(
     err: TextIO | None = None,
 ) -> ShipExit:
     err = err or sys.stderr
-    why = refusal(repo)
+    try:
+        why = refusal(repo)
+        branch = _branch(repo)
+        head = _git(repo, "rev-parse", "HEAD")
+    except (OSError, subprocess.SubprocessError) as e:
+        print(f"ship refused: cannot read the repository state: {e}", file=err)
+        return ShipExit.REFUSED
     if why:
         print(f"ship refused: {why}", file=err)
         return ShipExit.REFUSED
-    branch = _branch(repo)
-    sha = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    sha = head.stdout.strip()
+    if head.returncode != 0 or not sha:
+        print(f"ship refused: git rev-parse HEAD failed: {head.stderr.strip()}", file=err)
+        return ShipExit.REFUSED
     _repair_hook(repo, err)
     if wip:  # no review state is read or written, so the round limit does not apply
         if not _push(repo, branch, sha, wip=True, err=err):
@@ -279,7 +318,13 @@ def run_ship(
         print(f"Pushed {sha} to {branch} without review (--wip).", file=out)
         return ShipExit.OK
     earlier = approval.read_approval(repo, sha)
-    if earlier is not None and earlier.verdict == "approve" and Path(earlier.report_path).is_file():
+    review_base = _base(repo, base)
+    if (
+        earlier is not None
+        and earlier.verdict == "approve"
+        and earlier.base == review_base  # an approval for another base (or from before bases were recorded) is stale
+        and Path(earlier.report_path).is_file()
+    ):
         print(f"Review of {sha}: already approved by {earlier.reviewer}; publishing.", file=out)
         return _publish_approved(repo, branch, sha, base, gh, earlier, out, err)
     if approval.rounds_used(repo, branch) >= approval.MAX_ROUNDS:
@@ -290,7 +335,7 @@ def run_ship(
         )
         return ShipExit.ROUND_LIMIT
     try:
-        outcome = review.review_commit(repo, sha, _base(repo, base), claude=claude, codex=codex)
+        outcome = review.review_commit(repo, sha, review_base, claude=claude, codex=codex)
     except review.ReviewerFailed as e:
         print(f"ship failed: the reviewer gave no verdict: {e}", file=err)
         return ShipExit.REVIEWER_FAILED
@@ -305,7 +350,7 @@ def run_ship(
             print(f"- {_location(f)}: {f['why']}", file=out)
         print(f"Report: {report}", file=out)
         return ShipExit.FINDINGS
-    recorded = approval.Approval(sha, "approve", outcome.reviewer, round_no, str(report))
+    recorded = approval.Approval(sha, "approve", outcome.reviewer, round_no, str(report), review_base)
     approval.write_approval(repo, recorded)
     approval.reset_rounds(repo, branch)
     print(f"Review of {sha}: approved by {outcome.reviewer}.", file=out)
