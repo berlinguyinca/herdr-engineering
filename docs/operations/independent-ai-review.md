@@ -15,6 +15,8 @@ runs `claude` with the Opus model against that head and posts `pending`, then `s
 
 Never post the status by hand: a hand-posted `success` is a review nobody did.
 
+Repositories enrolled in the unified pipeline (`.herdr/pipeline.yaml`, see `docs/operations/unified-pipeline.md`) change this at `mode: on`: `herdr-eng ship` reviews locally, this script re-reviews only risky changes, and its merge sweep is the only merger. At `mode: off` (herdr-engineering today) and `shadow` nothing described on this page changes.
+
 - The ruleset is still named "Independent AI review" in the GitHub UI, although the context it requires is now `Opus agent review`.
 - Anyone with push access can post a commit status, so the identity of the poster is a convention, not enforced. The
   token that the automation uses is the host token file `~/.config/herdr-engineering/opus-review.token`.

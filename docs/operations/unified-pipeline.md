@@ -1,0 +1,42 @@
+# Unified review and merge pipeline
+
+Status: herdr-engineering is enrolled at `mode: off`. Nothing below changes behaviour until the owner approves each step of the cut-over.
+
+## What it does
+
+1. `herdr-eng ship` reviews your branch locally with Opus, pushes the approved commit by SHA and opens the pull request.
+2. CI re-reviews a pull request only when it touches a risky path (`risky_globs` in `.herdr/pipeline.yaml`). A change that touches none keeps the local review as its review.
+3. CI is the only merger. The merge sweep in `deploy/ci-review/always-on-review.py` merges a pull request once its gates are green, with exactly `gh pr merge <n> --repo <repo> --squash --delete-branch --match-head-commit <sha>`. `--match-head-commit` makes GitHub refuse the merge if the branch moved after the reviewed commit. Nothing arms auto-merge or uses `--admin`, and people and agents do not run `gh pr merge` themselves in an enrolled repository at `mode: on`.
+
+## The file and the modes
+
+`.herdr/pipeline.yaml` holds `mode`, `risky_globs` and `trusted_logins`. CI reads it from the base branch (`main`), never from the pull request head, so a pull request cannot switch the pipeline off, empty the risky list or trust its own author. This repository states the default risky list and the trusted login (`berlinguyinca`) explicitly.
+
+| Mode | Effect |
+| --- | --- |
+| `off` | Enrolled, no effect: reviews and merging stay as before. |
+| `shadow` | CI posts a pull request comment saying what status it would post, but the host's own risky globs and status stay in force and nothing is merged by the pipeline. |
+| `on` | The file's risky globs apply, the merge sweep merges, and `ship` installs the pre-push hook. |
+
+## Cut-over, owner-gated
+
+Each step needs the owner's yes in that message. Do not chain them.
+
+1. Release this branch.
+2. Reinstall on every host that runs `ship` or the review timer. The installed `herdr-eng` is a separate venv, not a link to the checkout (AGENTS.md, "Installed copy"), so a checkout change does not reach it until `scripts/install.sh` is run.
+3. In the host config `~/.config/herdr-engineering/always-on-review.yaml`, set only `post: true`. Posting needs two keys: this config key and the `--post` flag, which `herdr-always-on-review.service` already passes. Leave `trusted_logins` in `.herdr/pipeline.yaml`; do not copy it to the host.
+4. Commit `mode: shadow` in `.herdr/pipeline.yaml` and merge it.
+5. Check one shadow pull request against expectations: the risky or not-risky classification, the status posted and the merge that would have happened.
+6. Commit `mode: on` and merge it.
+
+## Going back to off
+
+Commit `mode: off` and merge it. Because CI reads the base branch, it takes effect when that commit lands on `main`. The installed pre-push hook is disarmed, not removed: it lets pushes through unless the repository is at `mode: on`. To delete it, remove the managed `pre-push` file in the git hooks directory; a hook that was there before was kept beside it as `pre-push.herdr-chained` and can be moved back. To stop posting altogether, set `post: false` in the host config.
+
+## The pre-push hook
+
+`ship` installs a pre-push hook only at `mode: on`. It refuses a push of a commit `herdr-eng ship` has not approved, with exit code 77, and only 77. It fails open: if `herdr-eng` is not on PATH, the config cannot be read or the tool crashes, the push goes through. It is an early warning, not enforcement: `git push --no-verify` skips it, and CI's local-status check is the enforcement. It chains to a hook that was there before.
+
+## The merge sweep
+
+The merge runs in the poll of `herdr-always-on-review.timer`, every 5 minutes (`OnUnitActiveSec=5min`) plus up to 5 minutes of random delay (`RandomizedDelaySec=5min`). The sweep merges only in repositories at `mode: on`.

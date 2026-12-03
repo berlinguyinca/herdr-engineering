@@ -1,0 +1,14 @@
+# Unified review/merge pipeline for this repository (read from the base branch; see docs/operations/unified-pipeline.md).
+# mode: off | shadow | on. Changing it is an owner decision.
+mode: off
+risky_globs:
+  - "deploy/**"
+  - "**/migrations/**"
+  - "**/*.sql"
+  - "**/*security*/**"
+  - "**/*auth*"
+  - "**/*auth*/**"
+  - "**/secrets*"
+  - "herdr_engineering/review_gate/**"
+trusted_logins:
+  - berlinguyinca
