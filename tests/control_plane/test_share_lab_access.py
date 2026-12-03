@@ -97,6 +97,17 @@ def test_lab_unapproved_recipient_gets_awaiting_approval_and_is_spooled(make_doo
     assert (a not in json.dumps(denied)) and (i not in json.dumps(denied))
 
 
+def test_lab_pending_recipient_is_rate_limited_at_session(make_door):
+    from herdr_engineering.control_plane.share_public import SESSION_PER_SHARE_PER_MINUTE
+
+    door = make_door({})
+    a, i = access("alice"), ident("alice")
+    statuses = [open_session(door.env, a, i)[0] for _ in range(SESSION_PER_SHARE_PER_MINUTE + 2)]
+    assert statuses[:SESSION_PER_SHARE_PER_MINUTE] == [403] * SESSION_PER_SHARE_PER_MINUTE
+    assert statuses[SESSION_PER_SHARE_PER_MINUTE:] == [404, 404]
+    assert len(read_requests(door.access)) == 1
+
+
 def test_lab_approved_recipient_admitted(make_door):
     door = make_door({"alice": "approved"})
     status, headers, body = open_session(door.env)

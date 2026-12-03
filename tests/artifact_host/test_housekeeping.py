@@ -1010,6 +1010,27 @@ def test_housekeeping_revokes_shares_of_revoked_member_and_keeps_artifacts(
     run(migrated_dsn, tmp_path, body)
 
 
+def test_housekeeping_revokes_agent_tokens_of_a_registry_revoked_member_only(
+    migrated_dsn, tmp_path
+) -> None:
+    async def body(env: Env) -> None:
+        _write_directory(env.sync, ["alice", "bob", "carol"])
+        for who in ("alice", "bob", "carol"):
+            await env.token(who)
+        _write_access(tmp_path / "access", {"alice": "revoked", "bob": "disabled"})
+        report = await _with_registry(env, tmp_path / "access").run_once(utc())
+        assert report.failed == () and report.tokens_revoked == 1
+        live = {
+            r["member_id"]
+            for r in await env.pool.fetch(
+                "SELECT member_id FROM agent_tokens WHERE revoked_at IS NULL"
+            )
+        }
+        assert live == {"bob", "carol"}  # Disable is reversible: bob's token stays
+
+    run(migrated_dsn, tmp_path, body)
+
+
 def test_housekeeping_disabled_registry_member_keeps_shares(migrated_dsn, tmp_path) -> None:
     async def body(env: Env) -> None:
         _write_directory(env.sync, ["alice", "bob"])

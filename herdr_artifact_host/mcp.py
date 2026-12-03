@@ -32,6 +32,7 @@ from typing import Any, Final
 
 from aiohttp import web
 
+from .access_registry import Verdict
 from .library import LibraryError
 from .member_api import (
     CHUNK_BYTES,
@@ -439,7 +440,21 @@ class McpSurface:
         # the group directory decides on every call, so removing a member ends their agents' access too
         if not await asyncio.to_thread(self.s.authenticator.exists, got[1]):
             return None
+        if not await self._admitted(got[1]):
+            return None
         return got
+
+    async def _admitted(self, member: str) -> bool:
+        """The operator's registry, when enforced: only an ADMIT verdict passes (as the member web does).  A disabled
+        member's tokens are refused but kept, so Enable restores them.  Not enforced: always True."""
+        registry = self.s.access
+        if registry is None:
+            return True
+
+        def decide() -> bool:
+            return registry.verdict(member, self.s.verdict_groups(member)) is Verdict.ADMIT
+
+        return await asyncio.to_thread(decide)
 
     # -- JSON-RPC (copied from collab_mcp.handle)
 

@@ -10,6 +10,7 @@ import hashlib
 import json
 import logging
 import os
+import stat
 import tempfile
 import threading
 from pathlib import Path
@@ -61,6 +62,16 @@ def _prune_when_due(spool_dir: Path, now: float) -> None:
     prune_spool(spool_dir, now=now)
 
 
+def _file_mode(spool_dir: Path) -> int:
+    """A request holds a verified email, so it is private: 0640 (the reader is the same uid).  A setgid spool is the
+    group-shared one (the reader is another uid, neither owner nor necessarily in the group): its 2770 directory keeps
+    everyone else out, and the file must stay readable to that reader."""
+    try:
+        return 0o644 if os.stat(spool_dir).st_mode & stat.S_ISGID else 0o640
+    except OSError:
+        return 0o640
+
+
 def spool_request(spool_dir: Path, *, user: str, email: str, door: str, share_id: str,
                   invited_by: str | None, now: float, cap: int = MAX_PER_DOOR) -> bool:
     """Write (or replace) this person's request. False when the door's spool is full or unwritable, the user is not
@@ -85,7 +96,7 @@ def spool_request(spool_dir: Path, *, user: str, email: str, door: str, share_id
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 json.dump(body, f, sort_keys=True)
-            os.chmod(tmp, 0o644)
+            os.chmod(tmp, _file_mode(spool_dir))
             os.replace(tmp, target)
         except BaseException:
             try:

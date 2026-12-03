@@ -1085,13 +1085,18 @@ def test_mcp_block_serves_both_names_and_unknown_names_are_rejected(share):
 
 def test_deploy_shares_the_lab_host_spool_by_group_so_collab_public_can_delete_what_the_door_writes():
     deploy = (CP / "deploy.sh").read_text()
-    # collab-public owns the top directory (it writes access.json there) and share-public's spool
-    assert 'chown "$WANT_UID:$WANT_UID" "$HERDR_ACCESS_DIR" "$HERDR_ACCESS_DIR/requests/lab-cp"' in deploy
+    # collab-public owns the top directory (it writes access.json there), requests/ (now 750, so root must not keep it)
+    # and share-public's spool
+    assert 'chown "$WANT_UID:$WANT_UID" "$HERDR_ACCESS_DIR" "$HERDR_ACCESS_DIR/requests" "$HERDR_ACCESS_DIR/requests/lab-cp"' in deploy
     assert 'chgrp "$HERDR_ACCESS_GID" "$HERDR_ACCESS_DIR/requests/lab-host"' in deploy        # non-root: explicit group
     assert deploy.index('chgrp "$HERDR_ACCESS_GID"') < deploy.index('chmod 2770 "$HERDR_ACCESS_DIR/requests/lab-host"')
     assert 'chown "$WANT_UID:$HERDR_ACCESS_GID" "$HERDR_ACCESS_DIR/requests/lab-host"' in deploy
     assert 'chmod 2770 "$HERDR_ACCESS_DIR/requests/lab-host"' in deploy                       # setgid group dir
     assert "1777" not in deploy.split("requests/lab-host", 1)[1][:2500]                      # never sticky
+    # requests hold verified emails: nothing on the host outside the owner and the group may list or open them
+    assert 'chmod 755 "$HERDR_ACCESS_DIR"\n' in deploy or 'chmod 755 "$HERDR_ACCESS_DIR" ' in deploy
+    assert 'chmod 750 "$HERDR_ACCESS_DIR/requests" "$HERDR_ACCESS_DIR/requests/lab-cp"' in deploy
+    assert 'chmod 755 "$HERDR_ACCESS_DIR/requests' not in deploy
     host = yaml.safe_load((ROOT / "deploy" / "artifact-host" / "compose.yaml").read_text())
     pub = host["services"]["artifact-host-public"]
     assert pub["user"] == "10001:10001" and pub["group_add"] == ["${HERDR_ACCESS_GID:-10001}"]

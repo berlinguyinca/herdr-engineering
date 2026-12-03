@@ -1199,12 +1199,12 @@ class PublicSurface:
         )
         if grant is None:
             return await self.deny(reason, share_id, identity or "public")
+        if not self.session_charge(share_id, grant["identity"]):  # before the registry: a pending person is limited too
+            return await self.deny("rate_limited", share_id, grant["identity"])
         if lab.access is not None:
             held = await self.access_at_session(state, lab, grant)
             if held is not None:
                 return held
-        if not self.session_charge(share_id, grant["identity"]):
-            return await self.deny("rate_limited", share_id, grant["identity"])
         now = self.now()
         exp = min(now + lab.session_seconds, grant["exp"])
         if state["expires"] is not None:

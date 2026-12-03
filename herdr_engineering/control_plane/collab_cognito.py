@@ -30,9 +30,13 @@ def members_stale(updated, now: float, max_age: float = MEMBERS_MAX_AGE) -> bool
     """True when members.json's ``updated`` stamp is unusable: not a number, too old, or stamped in the future."""
     if isinstance(updated, bool) or not isinstance(updated, (int, float)):
         return True
-    if not math.isfinite(updated):
+    try:
+        stamp = float(updated)               # an integer beyond the float range raises OverflowError: stale
+    except OverflowError:
         return True
-    age = now - float(updated)
+    if not math.isfinite(stamp):
+        return True
+    age = now - stamp
     return age > max_age or age < -60
 
 
@@ -216,7 +220,7 @@ class SyncedDirectory:
 
     def groups(self, user: str) -> list[str] | None:
         data = self._load("members.json")
-        if members_stale(float(data["updated"]), self._now(), self.max_age):   # stale or future: untrusted
+        if members_stale(data["updated"], self._now(), self.max_age):   # stale or future: untrusted
             raise RuntimeError("group membership sync is stale")
         return [self.group] if user in data["groups"].get(self.group, []) else []
 

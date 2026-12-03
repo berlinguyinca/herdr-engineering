@@ -84,6 +84,17 @@ def test_unapproved_recipient_gets_awaiting_approval_and_is_spooled(migrated_dsn
         assert reasons and all("awaiting_approval" in d for d in reasons)
 
 
+def test_pending_recipient_is_rate_limited_at_session(migrated_dsn, tmp_path) -> None:
+    from herdr_artifact_host.share_http import SESSION_PER_USER_PER_MINUTE
+
+    write_access(tmp_path / "access", {})
+    with running_host(migrated_dsn, tmp_path, over(tmp_path)) as h:
+        s = lab(h)
+        statuses = [sign_in(h, s).status for _ in range(SESSION_PER_USER_PER_MINUTE + 2)]
+        assert statuses[:SESSION_PER_USER_PER_MINUTE] == [403] * SESSION_PER_USER_PER_MINUTE
+        assert statuses[SESSION_PER_USER_PER_MINUTE:] == [404, 404]
+
+
 def test_approved_recipient_is_admitted(migrated_dsn, tmp_path) -> None:
     write_access(tmp_path / "access", {"alice": "approved"})
     with running_host(migrated_dsn, tmp_path, over(tmp_path)) as h:

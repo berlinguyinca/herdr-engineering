@@ -213,6 +213,7 @@ class Housekeeper:
             "registry_shares", "shares_revoked", self._revoke_registry_shares(now)
         )  # never feeds ``out``: artifacts stay
         await duty("agent_tokens", "tokens_revoked", self._revoke_tokens(now, out))
+        await duty("registry_tokens", "tokens_revoked", self._revoke_registry_tokens(now))
         await duty("agent_tokens", "tokens_pruned", self.service.tokens.prune())
         await duty("groups", "groups_cleared", self._lapse_groups(now, out))
         await duty("staging", "staging_removed", self._staging())
@@ -341,6 +342,11 @@ class Housekeeper:
             now,
         )
         return int(done.rsplit(" ", 1)[-1])
+
+    async def _revoke_registry_tokens(self, now: datetime) -> int:
+        """Revoke the agent tokens of a registry-revoked member.  Disabled is not here: that is refused at the door and
+        kept, so Enable restores it."""
+        return await self._revoke_tokens(now, await self._registry_revoked())
 
     async def _lapse_groups(self, now: datetime, out: set[str]) -> int:
         """Forget cached group claims of out members and of members unseen for ``groups_ttl`` seconds."""

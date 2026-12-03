@@ -52,8 +52,10 @@ def _cmd_go_live(args) -> int:
             return 2
         out = _call(url, "POST", path, body={"apply": True, "digest": args.digest})
         _print(out)
+        if out.get("applied") is not True:
+            return 1
         print("applied")
-        return 0 if out.get("applied") else 1
+        return 0
     review = _call(url, "POST", path, body={"apply": False})
     _print(review)
     print("dry run: nothing changed")
