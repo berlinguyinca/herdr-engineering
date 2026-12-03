@@ -40,8 +40,15 @@ body = json.loads(data) if data else {}
 page = int(query.split("page=")[-1]) if "page=" in query else 1
 if path == "user":
     out({"login": st["login"]})
-elif method == "GET" and parts[3] == "commits":
-    out({"statuses": st["statuses"].get(parts[4], [])[(page - 1) * 100 : page * 100]})
+elif method == "GET" and parts[3] == "commits" and parts[-1] == "status":
+    # the REAL combined endpoint: the latest entry per context, and no `creator` on the items
+    latest = {}
+    for s in st["statuses"].get(parts[4], []):
+        latest.setdefault(s.get("context"), {k: v for k, v in s.items() if k != "creator"})
+    out({"state": "pending", "statuses": list(latest.values())[(page - 1) * 100 : page * 100]})
+elif method == "GET" and parts[3] == "commits" and parts[-1] == "statuses":
+    # the REAL list endpoint: every entry, newest first, WITH `creator`, paginated
+    out(st["statuses"].get(parts[4], [])[(page - 1) * 100 : page * 100])
 elif method == "POST" and parts[3] == "statuses":
     st["statuses"].setdefault(parts[4], []).insert(0, {**body, "creator": {"login": st["login"]}}); save(); out({})
 elif method == "GET" and parts[3] == "pulls":
@@ -197,3 +204,13 @@ def test_comments_and_statuses_span_pages(stand_in):
     Path(os.environ["STAND_IN_STATE"]).write_text(json.dumps(st))
     assert [c["id"] for c in stand_in.client.comments(7)] == list(range(130))
     assert len(stand_in.client.statuses(SHA)) == 130
+
+
+def test_stand_in_combined_status_has_no_creator_and_the_list_endpoint_has(stand_in):
+    """The stand-in mirrors the real shapes: GitHub's combined `commits/{sha}/status` items carry no `creator`, only
+    the list endpoint `commits/{sha}/statuses` does. A reader on the combined endpoint can never see who posted."""
+    stand_in.client.post_status(SHA, "Opus local review", "success", "approved")
+    combined = stand_in.client.api.json(["api", f"repos/{REPO}/commits/{SHA}/status"])
+    assert combined["statuses"] and all("creator" not in s for s in combined["statuses"])
+    listed = stand_in.client.api.json(["api", f"repos/{REPO}/commits/{SHA}/statuses"])
+    assert listed[0]["creator"]["login"] == "dev"

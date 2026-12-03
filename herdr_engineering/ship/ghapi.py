@@ -45,21 +45,19 @@ class GhApi:
         out = self.run(["api", "-X", method, path], body=body)
         try:
             return json.loads(out or b"{}")
-        except json.JSONDecodeError:
-            return {}
+        except json.JSONDecodeError as e:
+            raise self.error(f"gh api -X {method} {path}: not JSON") from e
 
     def viewer(self) -> str:
         return str(self.json(["api", "user"]).get("login", ""))
 
     def statuses(self, repo: str, sha: str) -> list[dict]:
+        """Every status entry of this commit, newest first, each with its `creator`. This is the LIST endpoint on
+        purpose: the combined `commits/{sha}/status` carries no `creator`, so who posted a status could not be told."""
         out: list[dict] = []
         for page in range(1, _PAGES + 1):
-            batch = (
-                self.json(
-                    ["api", f"repos/{repo}/commits/{sha}/status?per_page=100&page={page}"]
-                ).get("statuses", [])
-                or []
-            )
+            got = self.json(["api", f"repos/{repo}/commits/{sha}/statuses?per_page=100&page={page}"])
+            batch = got if isinstance(got, list) else []
             out.extend(batch)
             if len(batch) < 100:
                 break

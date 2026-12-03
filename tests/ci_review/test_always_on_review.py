@@ -109,15 +109,30 @@ elif argv[0] == "api":
         if found is None or isinstance(found, dict):
             sys.stderr.write("gh: " + (found["error"] if found else "Not Found (HTTP 404)")); sys.exit(1)
         out(found); sys.exit(0)
+    if method == "GET" and parts[3] == "branches" and parts[-2:] == ["protection", "required_status_checks"]:
+        found = st.get("protection", {}).get("/".join(parts[4:-2]))   # classic branch protection; none: a 404
+        if found is None or "error" in found:
+            sys.stderr.write("gh: " + (found["error"] if found else "Not Found (HTTP 404)")); sys.exit(1)
+        out({"url": "https://api.github.invalid/p", "strict": False, "contexts": found.get("contexts", []),
+             "checks": [{"context": c, "app_id": -1} for c in found.get("contexts", [])]}); sys.exit(0)
     if method == "POST" and parts[3] == "statuses":
         import datetime
         now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         st.setdefault("statuses", {}).setdefault(parts[4], []).insert(
             0, {**json.loads(data), "created_at": now, "updated_at": now, "creator": {"login": "operator"}})
-    elif method == "GET" and parts[-1] == "status" and st.get("statuses_error"):
+    elif method == "GET" and parts[-1] in ("status", "statuses") and st.get("statuses_error"):
         sys.stderr.write("gh: Bad Gateway (HTTP 502)"); sys.exit(1)
     elif method == "GET" and parts[-1] == "status":
-        out({"statuses": st.get("statuses", {}).get(parts[4], [])}); sys.exit(0)
+        # the REAL combined endpoint: the latest entry per context, and no `creator` key on the items
+        latest = {}
+        for s in st.get("statuses", {}).get(parts[4], []):
+            latest.setdefault(s.get("context"), {k: v for k, v in s.items() if k != "creator"})
+        out({"state": "pending", "sha": parts[4], "statuses": list(latest.values())}); sys.exit(0)
+    elif method == "GET" and parts[-1] == "statuses":
+        # the REAL list endpoint: every entry, newest first, WITH `creator`, paginated
+        q = dict(x.split("=") for x in rest[0].split("?")[1].split("&")) if "?" in rest[0] else {}
+        per, page = int(q.get("per_page", 30)), int(q.get("page", 1))
+        out(st.get("statuses", {}).get(parts[4], [])[(page - 1) * per:page * per]); sys.exit(0)
     elif method == "GET" and parts[-1] == "check-runs":
         q = dict(x.split("=") for x in rest[0].split("?")[1].split("&")) if "?" in rest[0] else {}
         per, page = int(q.get("per_page", 30)), int(q.get("page", 1))
