@@ -2242,14 +2242,14 @@ def clean_stale_once(cfg: dict) -> None:
 
 
 def review_tier(cfg: dict, repo: str, n: int, tier_name: str, post_flag: bool, force: bool = False,
-                codex_blocked: bool = False, merge_skipped: bool = True) -> int:
-    """One review pass; then, in pipeline mode on, the merge step for tier 2. A pass with nothing left to review (a head
-    that already has a success status) merges too, unless the caller already ran the merge sweep (`poll`:
-    merge_skipped=False), so the merge is not tried twice."""
+                codex_blocked: bool = False) -> int:
+    """One review pass; then, in pipeline mode on, the merge step for tier 2, but only after a pass that posted a
+    success itself. A head that already has one is merged by `poll`'s merge sweep, the merge path for every enrolled
+    PR; a pass that skips merges nothing."""
     ctx: dict = {}
     rc = _review_tier(cfg, repo, n, tier_name, post_flag, force, codex_blocked, ctx)
     pipeline = ctx.get("pipeline")
-    if tier_name == "tier2" and (rc == OK or (rc == SKIPPED and merge_skipped)) and pipeline is not None and pipeline.mode is Mode.ON:
+    if tier_name == "tier2" and rc == OK and pipeline is not None and pipeline.mode is Mode.ON:
         merge_when_green(cfg, ctx["gh"], repo, n, ctx["sha"])    # never raises; what the pass reports is unchanged
     return rc
 
@@ -3194,19 +3194,27 @@ def stuck_last(state: State, repo: str, prs: list[dict]) -> list[dict]:
 
 def merge_sweep(cfg: dict, repo: str, prs: list[dict], post_on: bool) -> None:
     """The merge step for every open PR of `repo`, whatever the review loop does: no updatedAt cutoff, no
-    max_per_run, no quota, no PR lock or host review slot (a merge costs no review). Only a PR whose base branch
-    enrolls it in pipeline mode `on` is merged, and only when merge_when_green finds it green. One PR's error is a
-    log line, never the end of the sweep."""
+    max_per_run, no quota, no PR lock or host review slot (a merge costs no review). Cheap first: `prs` is the open
+    listing (number, headRefOid, isDraft, baseRefName); the pipeline file is read once per base branch; a draft, a PR
+    not in mode `on` or a head without a success Opus status costs no further read. merge_when_green then re-reads the
+    PR and the checks right before it merges. One PR's error is one log line naming it, never the end of the sweep."""
     gh = ai.Gh(dry_run=not post_on)
+    context = cfg["tiers"]["tier2"]["context"]
+    modes: dict[str, Mode | None] = {}
     for p in sorted(prs, key=lambda x: x.get("number", 0)):
         n = int(p["number"])
         try:
-            pr = gh.pr(repo, n)
-            if pr.get("isDraft") or str(pr.get("state", "OPEN")).upper() != "OPEN":
+            if p.get("isDraft"):
                 continue
-            pipeline = pipeline_for(cfg, gh, repo, str(pr.get("baseRefName") or "main"))
-            if pipeline is not None and pipeline.mode is Mode.ON:
-                merge_when_green(cfg, gh, repo, n, str(pr.get("headRefOid", "")))
+            base = str(p.get("baseRefName") or "main")
+            if base not in modes:
+                pipeline = pipeline_for(cfg, gh, repo, base)
+                modes[base] = pipeline.mode if pipeline is not None else None
+            sha = str(p.get("headRefOid", ""))
+            if modes[base] is not Mode.ON or not any(
+                    s.get("context") == context and s.get("state") == "success" for s in gh.statuses(repo, sha)):
+                continue
+            merge_when_green(cfg, gh, repo, n, sha)
         except Exception as e:
             ai.say(f"{repo}#{n}: merge sweep skipped this PR: {type(e).__name__}: {e}")
 
@@ -3240,7 +3248,7 @@ def poll(cfg: dict, repos: list[str], post_flag: bool) -> int:
                     if done >= cfg["poll"]["max_per_run"]:
                         ai.say("max_per_run reached; the rest waits for the next poll")
                         return worst
-                    rc = _poll_one(cfg, repo, int(p["number"]), tier_name, post_flag, out_of_quota, merge_skipped=False)
+                    rc = _poll_one(cfg, repo, int(p["number"]), tier_name, post_flag, out_of_quota)
                     done += rc not in (SKIPPED,)
                     worst = FAILED if rc in (FAILED, REFUSED) else worst
         return worst
@@ -3249,10 +3257,10 @@ def poll(cfg: dict, repos: list[str], post_flag: bool) -> int:
 
 
 def _poll_one(cfg: dict, repo: str, n: int, tier_name: str, post_flag: bool,
-              out_of_quota: set[str] | None = None, force: bool = False, merge_skipped: bool = True) -> int:
+              out_of_quota: set[str] | None = None, force: bool = False) -> int:
     try:
         return review_tier(cfg, repo, n, tier_name, post_flag, force,
-                           codex_blocked="codex" in (out_of_quota or ()), merge_skipped=merge_skipped)
+                           codex_blocked="codex" in (out_of_quota or ()))
     except UsageLimit as e:
         bucket = e.bucket or tier_name
         ai.say(f"{repo}#{n} {tier_name}: {e}; no further {bucket} reviews in this poll run")

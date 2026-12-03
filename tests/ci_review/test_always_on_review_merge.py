@@ -89,6 +89,10 @@ def agent_status(env, state="success", sha=None):
     env.write_gh(st)
 
 
+def sweep(env, post=True):
+    return env.run("poll", "--repo", REPO, post=post)
+
+
 def merge_argvs(env) -> list[list[str]]:
     calls = [json.loads(x)["argv"] for x in (env.bin / "gh.log").read_text().splitlines()]
     return [a for a in calls if a[:2] == ["pr", "merge"]]
@@ -108,7 +112,7 @@ def set_pr(env, **kw):
 
 def test_merge_uses_exact_flags(env):
     ready(env)
-    assert env.review("tier2", post=True) == env.mod.SKIPPED        # nothing to review: the head is already approved
+    sweep(env)        # nothing to review: the head is already approved
     assert merge_argvs(env) == [["pr", "merge", "7", "--repo", REPO, "--squash", "--delete-branch",
                                  "--match-head-commit", env.head]]
     assert env.gh_state()["prs"]["7"]["merged"] is True
@@ -116,7 +120,7 @@ def test_merge_uses_exact_flags(env):
 
 def test_merge_never_uses_admin_or_auto(env):
     ready(env)
-    env.review("tier2", post=True)
+    sweep(env)
     flat = " ".join(merge_argvs(env)[0])
     assert "--admin" not in flat and "--auto" not in flat
 
@@ -124,10 +128,10 @@ def test_merge_never_uses_admin_or_auto(env):
 def test_merge_refused_when_head_moved(env):
     ready(env)
     set_pr(env, head_at_merge="f" * 40)                              # the head advances between the check and the merge
-    assert env.review("tier2", post=True) == env.mod.SKIPPED         # a refused merge never breaks the pass
+    sweep(env)                                                        # a refused merge never breaks the poll
     assert merge_argvs(env)[0][-1] == env.head                        # the old SHA is what the merge command carried
     assert not env.gh_state()["prs"]["7"].get("merged")
-    assert env.gh_writes() == []                                      # nothing else is posted
+    assert [w for w in env.gh_writes() if w["body"].get("context") == AGENT or "/comments" in w["path"]] == []
 
 
 def test_merge_when_green_reports_refused_not_an_exception(env):
@@ -179,7 +183,7 @@ def test_one_pending_required_check_waits(env):
     st["statuses"][env.head] = [s if s["context"] != "verify" else {**s, "state": "pending"}
                                 for s in st["statuses"][env.head]]
     env.write_gh(st)
-    assert env.review("tier2", post=True) == env.mod.SKIPPED
+    sweep(env)
     assert merge_argvs(env) == []
 
 
@@ -188,7 +192,7 @@ def test_neutral_required_check_is_not_green(env):
     st = env.gh_state()
     st["check_runs"][env.head] = [{"name": "GitGuardian Security Checks", "conclusion": "neutral"}]
     env.write_gh(st)
-    env.review("tier2", post=True)
+    sweep(env)
     assert merge_argvs(env) == []
 
 
@@ -196,12 +200,12 @@ def test_ruleset_required_checks_decide_when_readable(env):
     ready(env)
     env.update_gh(rules={"main": [{"type": "deletion"}, {"type": "required_status_checks", "parameters": {
         "required_status_checks": [{"context": "ci/extra"}]}}]})
-    env.review("tier2", post=True)
+    sweep(env)
     assert merge_argvs(env) == []                                     # ci/extra is required by the ruleset and absent
     st = env.gh_state()
     st["statuses"][env.head].insert(0, {"context": "ci/extra", "state": "success"})
     env.write_gh(st)
-    env.review("tier2", post=True)
+    sweep(env)
     assert len(merge_argvs(env)) == 1
 
 
@@ -218,13 +222,13 @@ def test_ruleset_read_failure_falls_back_to_the_host_gates(env, answer):
     ready(env)
     if answer is not None:
         env.update_gh(rules={"main": answer})                         # None: no key at all, a 404
-    env.review("tier2", post=True)
+    sweep(env)
     assert len(merge_argvs(env)) == 1                                 # the host's gates.required are all green
     st = env.gh_state()
     st["statuses"][env.head] = [s for s in st["statuses"][env.head] if s["context"] != "verify"]
     st["prs"]["7"]["merged"] = False
     env.write_gh(st)
-    env.review("tier2", post=True)
+    sweep(env)
     assert len(merge_argvs(env)) == 1                                 # the fallback still needs `verify`
 
 
@@ -246,7 +250,7 @@ def test_mode_shadow_never_merges(env, mode):
 def test_absent_pipeline_file_never_merges(env):
     env.config(post=True)
     agent_status(env)
-    env.review("tier2", post=True)
+    sweep(env)
     env.run("poll", "--repo", REPO, post=True)
     assert merge_argvs(env) == []
 
@@ -254,7 +258,7 @@ def test_absent_pipeline_file_never_merges(env):
 def test_dry_run_never_merges(env):
     ready(env)
     env.config(post=False)
-    env.review("tier2")
+    sweep(env, post=False)
     assert merge_argvs(env) == []
 
 
@@ -383,3 +387,53 @@ def test_merge_when_green_returns_refused_for_an_empty_required_list(env):
     cfg["gates"]["required"] = []                                     # no ruleset either: gates_green refuses
     assert mod.merge_when_green(cfg, mod.ai.Gh(dry_run=False), REPO, 7, env.head) == "refused"
     assert merge_argvs(env) == []
+
+
+def calls(env) -> list[list[str]]:
+    return [json.loads(x)["argv"] for x in (env.bin / "gh.log").read_text().splitlines()]
+
+
+def test_the_sweep_is_cheap_first(env):
+    ready(env)
+    head2 = add_second_pr(env)                                        # PR 6: same base, no Opus success
+    env.config("poll: {max_per_run: 0}\n", post=True)
+    env.run("poll", "--repo", REPO, post=True)
+    argv = calls(env)
+    assert [a[-1] for a in argv if a[0] == "api" and "/contents/" in a[-1]] == [
+        f"repos/{REPO}/contents/.herdr/pipeline.yaml?ref=main"]       # once for the base, not once per PR
+    assert not any(a[:3] == ["pr", "view", "6"] for a in argv)        # PR 6: only the status read
+    assert [a[-1] for a in argv if "/commits/" + head2 in a[-1]] == [f"repos/{REPO}/commits/{head2}/status?per_page=100&page=1"]
+    assert merged(env, "7") and not merged(env, "6")
+    assert sum(a[:3] == ["pr", "view", "7"] for a in argv) == 1       # the one safety re-read before the merge
+
+
+def test_a_draft_pr_costs_the_sweep_no_read_but_the_listing(env):
+    ready(env)
+    set_pr(env, draft=True)
+    env.config("poll: {max_per_run: 0}\n", post=True)
+    env.run("poll", "--repo", REPO, post=True)
+    argv = calls(env)
+    assert not any(a[:2] == ["pr", "view"] or "/commits/" in a[-1] for a in argv) and merge_argvs(env) == []
+
+
+def test_review_pr_on_an_already_approved_head_merges_nothing(env):
+    ready(env)
+    assert env.review("tier2", post=True) == env.mod.SKIPPED          # the sweep (poll) is the merge path for such heads
+    assert merge_argvs(env) == []
+
+
+def test_a_failing_status_read_makes_merge_when_green_wait(env):
+    ready(env)
+    env.update_gh(statuses_error=True)
+    mod = env.mod
+    cfg = mod.load_config(str(env.cfg_path))
+    assert mod.merge_when_green(cfg, mod.ai.Gh(dry_run=False), REPO, 7, env.head) == "waiting"
+    assert merge_argvs(env) == [] and env.gh_writes() == []
+
+
+def test_the_sweep_logs_the_pr_and_exception_type(env, capsys):
+    ready(env)
+    env.update_gh(statuses_error=True)
+    env.config("poll: {max_per_run: 0}\n", post=True)
+    env.run("poll", "--repo", REPO, post=True)
+    assert f"{REPO}#7: merge sweep skipped this PR: ReviewFailed" in capsys.readouterr().err

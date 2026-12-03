@@ -81,7 +81,8 @@ elif argv[:2] == ["pr", "diff"]:
     sys.stdout.write(pr(argv[2])["diff"])
 elif argv[:2] == ["pr", "list"]:
     out([{"number": int(n), "headRefOid": head(n), "isDraft": pr(n).get("draft", False),
-          "updatedAt": pr(n).get("updated_at", "2999-01-01T00:00:00Z")} for n in st["prs"]])
+          "updatedAt": pr(n).get("updated_at", "2999-01-01T00:00:00Z"),
+          "baseRefName": pr(n).get("base", "main")} for n in st["prs"]])
 elif argv[:2] == ["repo", "view"]:
     out(st.get("repos", {}).get(argv[2], {"isArchived": False, "isFork": False}))
 elif argv[:2] == ["auth", "token"]:
@@ -113,6 +114,8 @@ elif argv[0] == "api":
         now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         st.setdefault("statuses", {}).setdefault(parts[4], []).insert(
             0, {**json.loads(data), "created_at": now, "updated_at": now, "creator": {"login": "operator"}})
+    elif method == "GET" and parts[-1] == "status" and st.get("statuses_error"):
+        sys.stderr.write("gh: Bad Gateway (HTTP 502)"); sys.exit(1)
     elif method == "GET" and parts[-1] == "status":
         out({"statuses": st.get("statuses", {}).get(parts[4], [])}); sys.exit(0)
     elif method == "GET" and parts[-1] == "check-runs":
