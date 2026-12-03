@@ -250,8 +250,10 @@ def review_commit(
     codex: Sequence[str] | None = ("codex",),
     time_cap_s: float = 1800,
 ) -> ReviewOutcome:
-    """Opus reviews `base...sha` in a clean copy. `time_cap_s` is the total budget for Opus and any Codex fallback. Only a usage limit moves on to Codex (if given); anything else
-    raises ReviewerFailed. The verdict is for `sha` or the review failed."""
+    """Opus reviews `base...sha` in a clean copy.
+
+    `time_cap_s` is the total budget for Opus and any Codex fallback. Only a usage limit moves on to Codex (if given);
+    anything else raises ReviewerFailed. The verdict is for `sha` or the review failed."""
     start = time.monotonic()
     local = reviewer.LocalReview(
         branch=_git(repo, "rev-parse", "--abbrev-ref", "HEAD").strip(), base=base

@@ -56,7 +56,9 @@ class GhApi:
         purpose: the combined `commits/{sha}/status` carries no `creator`, so who posted a status could not be told."""
         out: list[dict] = []
         for page in range(1, _PAGES + 1):
-            got = self.json(["api", f"repos/{repo}/commits/{sha}/statuses?per_page=100&page={page}"])
+            got = self.json(
+                ["api", f"repos/{repo}/commits/{sha}/statuses?per_page=100&page={page}"]
+            )
             batch = got if isinstance(got, list) else []
             out.extend(batch)
             if len(batch) < 100:

@@ -206,7 +206,9 @@ def test_a_plain_string_pushed_entry_still_reads(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "text", ['{"feat/x": ["a"]}', '{"feat/x": "3"}', '{"feat/x": {"count": -2}}'], ids=["list", "string", "negative"]
+    "text",
+    ['{"feat/x": ["a"]}', '{"feat/x": "3"}', '{"feat/x": {"count": -2}}'],
+    ids=["list", "string", "negative"],
 )
 def test_a_malformed_rounds_entry_raises_instead_of_resetting(tmp_path: Path, text: str) -> None:
     repo = make_repo(tmp_path / "r")
@@ -224,7 +226,9 @@ def test_an_unreadable_state_file_raises_the_store_error(tmp_path: Path) -> None
     repo = make_repo(tmp_path / "r")
     store = store_dir(repo)
     store.mkdir(parents=True)
-    (store / "rounds.json").mkdir()  # reading a directory is an OSError that is not FileNotFoundError
+    (
+        store / "rounds.json"
+    ).mkdir()  # reading a directory is an OSError that is not FileNotFoundError
     with pytest.raises(ApprovalStoreError):
         rounds_used(repo, "feat/x")
 

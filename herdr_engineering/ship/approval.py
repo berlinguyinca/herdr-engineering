@@ -15,11 +15,9 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import TypeVar
 
 MAX_ROUNDS = 5
 GIT_TIMEOUT = 30
-T = TypeVar("T")
 
 
 class ApprovalStoreError(RuntimeError):
@@ -155,7 +153,9 @@ def _rounds_entry(repo: Path, branch: str, data: dict) -> dict:
     if entry is None:
         return {}
     if not isinstance(entry, dict):
-        raise ApprovalStoreError(f"rounds.json: the entry for {branch!r} must be an object; fix or delete it")
+        raise ApprovalStoreError(
+            f"rounds.json: the entry for {branch!r} must be an object; fix or delete it"
+        )
     created = _creation_entry(repo, branch)
     if created is not None and entry.get("created") not in (None, created):
         return {}  # branch deleted and recreated: a fresh count
@@ -167,7 +167,7 @@ def rounds_used(repo: Path, branch: str) -> int:
     return _count(path, branch, _rounds_entry(repo, branch, _read_state(path)))
 
 
-def _update(
+def _update[T](
     repo: Path, name: str, branch: str, make: Callable[[Path, dict], tuple[object, T]]
 ) -> T:
     """Locked read-modify-write of one branch's slot in `<store>/<name>`; returns make()'s result."""
@@ -211,7 +211,9 @@ def read_pushed(repo: Path, branch: str) -> str | None:
 
 def write_pushed(repo: Path, branch: str, sha: str) -> None:
     created = _creation_entry(repo, branch)
-    _update(repo, "pushed.json", branch, lambda path, data: ({"sha": sha, "created": created}, None))
+    _update(
+        repo, "pushed.json", branch, lambda path, data: ({"sha": sha, "created": created}, None)
+    )
 
 
 def clear_pushed(repo: Path, branch: str) -> None:

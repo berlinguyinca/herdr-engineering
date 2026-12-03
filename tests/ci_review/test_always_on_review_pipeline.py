@@ -44,6 +44,12 @@ def contents_calls(env) -> list[str]:
     return [a[-1] for a in calls if a[0] == "api" and "/contents/" in a[-1]]
 
 
+def gh_argvs(env) -> list[list[str]]:
+    import json
+
+    return [json.loads(x)["argv"] for x in (env.bin / "gh.log").read_text().splitlines()]
+
+
 def states(env) -> list[str]:
     return [s["state"] for s in env.statuses_posted()]
 
@@ -559,6 +565,10 @@ def test_a_head_over_githubs_diff_limit_that_is_not_risky_never_starts_a_reviewe
     assert env.review("tier2", post=True) == env.mod.OK
     assert [s["state"] for s in agent_writes(env)] == ["success"]       # no pending first
     assert tools(env) == [] and not (env.bin / "reviewer.log").exists()
+    reads = [a[-1] for a in gh_argvs(env) if a[0] == "api" and "-X" not in a]
+    # the local gate reads the local result once and hands it to its second call (statuses + comments once), and the
+    # merge reads it fresh (C2) next to its own gate states; a regression to re-reading in the gate adds to these counts
+    assert sum("/statuses" in x for x in reads) == 6 and sum("/comments" in x for x in reads) == 2
 
 
 def test_a_risky_head_over_githubs_diff_limit_is_reviewed_by_opus(env):

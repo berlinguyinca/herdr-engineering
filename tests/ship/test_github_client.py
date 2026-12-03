@@ -20,7 +20,6 @@ SHA = "ab" * 20
 SHA2 = "cd" * 20
 
 
-
 @pytest.fixture
 def stand_in(tmp_path, monkeypatch):
     script = tmp_path / "gh"

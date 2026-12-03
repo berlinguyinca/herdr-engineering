@@ -128,8 +128,13 @@ def test_ship_help_says_what_wip_and_the_command_do(repo: Path) -> None:
     import subprocess
     import sys
 
-    done = subprocess.run([sys.executable, "-m", "herdr_engineering.cli", "ship", "--help"],
-                          cwd=repo, capture_output=True, text=True, timeout=60)
+    done = subprocess.run(
+        [sys.executable, "-m", "herdr_engineering.cli", "ship", "--help"],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
     flat = " ".join(done.stdout.split())
     assert "WITHOUT review" in flat and "pull request" in flat
 

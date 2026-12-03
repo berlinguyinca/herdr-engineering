@@ -4,7 +4,6 @@ that log what they saw (argv, cwd, HEAD, stdin) and answer from a plan file. All
 from __future__ import annotations
 
 import json
-import subprocess
 import sys
 from pathlib import Path
 
@@ -324,12 +323,12 @@ def test_time_cap_is_a_total_budget_across_the_fallback(tmp_path: Path, repo: Pa
 def test_codex_gets_only_the_remaining_budget(tmp_path: Path, repo: Path) -> None:
     sha = commit(repo, "b.txt")
     opus, _ = make_stand_in(
-        tmp_path, "opus", {"sleep": 1, "exit": 1, "stdout": "usage limit reached"}
+        tmp_path, "opus", {"sleep": 0.5, "exit": 1, "stdout": "usage limit reached"}
     )
     codex, _ = make_stand_in(tmp_path, "codex", {"sleep": 30, "answer": verdict()})
     import time
 
     t = time.monotonic()
     with pytest.raises(ReviewerFailed, match="time cap"):
-        review_commit(repo, sha, "main", claude=[str(opus)], codex=[str(codex)], time_cap_s=8)
-    assert time.monotonic() - t < 15
+        review_commit(repo, sha, "main", claude=[str(opus)], codex=[str(codex)], time_cap_s=6)
+    assert time.monotonic() - t < 10

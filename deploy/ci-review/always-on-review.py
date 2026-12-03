@@ -49,7 +49,7 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import Final, Literal, Protocol
 
 HERE = Path(__file__).resolve().parent
 
@@ -2131,7 +2131,10 @@ def upsert_comment(gh, repo: str, n: int, context: str, body: str, mk: str | Non
 
 # ---------------- one review ----------------
 
-LOCAL_STATE_OK, LOCAL_STATE_MISSING, LOCAL_STATE_INVALID = "ok", "missing", "invalid"
+LocalState = Literal["ok", "missing", "invalid"]
+LOCAL_STATE_OK: Final[LocalState] = "ok"
+LOCAL_STATE_MISSING: Final[LocalState] = "missing"
+LOCAL_STATE_INVALID: Final[LocalState] = "invalid"
 
 
 LocalState = Literal["ok", "missing", "invalid"]
@@ -2220,11 +2223,25 @@ def shadow_readiness(cfg: dict, gh, repo: str, sha: str, base: str, outcome: str
     return "would merge" if green else f"would wait for {', '.join(missing)}"
 
 
+class PassGh(Protocol):
+    """The GitHub client a review pass uses (ai-review.py's `Gh`; what `PassCtx.gh` must offer)."""
+    posted: list[dict]
+    dry_run: bool
+
+    def json(self, args: list[str]) -> object: ...
+    def write(self, method: str, path: str, body: dict) -> dict: ...
+    def head(self, repo: str, n: int) -> str: ...
+    def diff(self, repo: str, n: int) -> str: ...
+    def statuses(self, repo: str, sha: str) -> list[dict]: ...
+    def check_runs(self, repo: str, sha: str) -> list[dict]: ...
+    def comments(self, repo: str, n: int) -> list[dict]: ...
+
+
 @dataclass(frozen=True)
 class PassCtx:
     """What one review pass of one PR head knows; passed to the steps of review_tier."""
     cfg: dict
-    gh: object
+    gh: PassGh
     repo: str
     n: int
     sha: str
@@ -2242,60 +2259,58 @@ def local_gate(p: PassCtx, pipeline: PipelineConfig, risky: bool | None = None, 
     review, since only a review of its own may approve it), invalid posts failure, missing posts nothing. `risky`, when
     the caller already knows it (a diff GitHub would not serve, read from the worktree), replaces the diff check.
     `seen` carries the local result read by the first call to the second one for the same head (no repeated reads)."""
-    cfg, gh, repo, n, sha, tier, post_on, state, key, started = (
-        p.cfg, p.gh, p.repo, p.n, p.sha, p.tier, p.post_on, p.state, p.key, p.started)
     if pipeline.mode is Mode.SHADOW:                    # a report only: an error here must never break today's flow
         try:
-            outcome, reason = local_result_state(gh.statuses(repo, sha), gh.comments(repo, n), sha,
+            outcome, reason = local_result_state(p.gh.statuses(p.repo, p.sha), p.gh.comments(p.repo, p.n), p.sha,
                                                  pipeline.trusted_logins)
-            risky, hits = shadow_risk(cfg, gh, repo, n, pipeline)
+            risky, hits = shadow_risk(p.cfg, p.gh, p.repo, p.n, pipeline)
             risky_text = ("unknown, the diff is too large for GitHub" if risky is None else
                           f"yes ({', '.join(hits[:5])}{', ...' if len(hits) > 5 else ''})" if hits else
                           "yes (empty diff)" if risky else "no")
-            upsert_comment(gh, repo, n, "pipeline shadow", shadow_comment(
-                sha, outcome, reason, risky_text, shadow_would_do(outcome, risky),
-                shadow_readiness(cfg, gh, repo, sha, p.base, outcome, risky, reason)))
+            upsert_comment(p.gh, p.repo, p.n, "pipeline shadow", shadow_comment(
+                p.sha, outcome, reason, risky_text, shadow_would_do(outcome, risky),
+                shadow_readiness(p.cfg, p.gh, p.repo, p.sha, p.base, outcome, risky, reason)))
         except Exception as e:
-            ai.say(f"{key} @ {sha[:12]}: shadow report skipped: {type(e).__name__}: {e}")
+            ai.say(f"{p.key} @ {p.sha[:12]}: shadow report skipped: {type(e).__name__}: {e}")
         return None
     if seen is not None and "local" in seen:
         statuses, outcome, reason = seen["local"]
     else:
-        statuses = gh.statuses(repo, sha)
-        outcome, reason = local_result_state(statuses, gh.comments(repo, n), sha, pipeline.trusted_logins)
+        statuses = p.gh.statuses(p.repo, p.sha)
+        outcome, reason = local_result_state(statuses, p.gh.comments(p.repo, p.n), p.sha, pipeline.trusted_logins)
         if seen is not None:
             seen["local"] = (statuses, outcome, reason)
-    context = tier["context"]
-    ai.say(f"{key} @ {sha[:12]}: local result {outcome}: {reason}")
+    context = p.tier["context"]
+    ai.say(f"{p.key} @ {p.sha[:12]}: local result {outcome}: {reason}")
     if outcome == LOCAL_STATE_MISSING:
         return SKIPPED
     if outcome == LOCAL_STATE_OK:
         if risky is None:
-            diff = github_diff(gh, repo, n)
+            diff = github_diff(p.gh, p.repo, p.n)
             files = ai.parse_diff(diff) if diff is not None else None
-            risky = files is None or not files or bool(risky_paths(cfg, files))
+            risky = files is None or not files or bool(risky_paths(p.cfg, files))
         if risky:
-            ai.say(f"{key} @ {sha[:12]}: risky or unreadable diff; the local result alone does not approve it")
+            ai.say(f"{p.key} @ {p.sha[:12]}: risky or unreadable diff; the local result alone does not approve it")
             return None
-    if gh.head(repo, n) != sha:
+    if p.gh.head(p.repo, p.n) != p.sha:
         raise HeadMoved("the head moved while the local result was read")
     ok = outcome == LOCAL_STATE_OK
-    verdict = Verdict(sha, "approve", (), ("local-review",)) if ok else None
+    verdict = Verdict(p.sha, "approve", (), ("local-review",)) if ok else None
     decision = Decision("success" if ok else "failure", reason if ok else LOCAL_FAILURE_PREFIX + reason,
                         (), (), (), (), "local", verdict)
     mine = next((s for s in statuses if s.get("context") == context), None)
     if not ok and mine and mine.get("state") == "failure" and mine.get("description") == ai.fit(decision.description):
         return OK                                       # already says exactly this: do not re-post it every pass
-    post_status(gh, repo, sha, context, decision, None, status_app_from(cfg))
-    state.put(key, failures=0, **({} if post_on else {"dry_sha": sha}))
-    if post_on and ok:
-        record_agent_success(cfg, state, key, sha, p.base)
+    post_status(p.gh, p.repo, p.sha, context, decision, None, status_app_from(p.cfg))
+    p.state.put(p.key, failures=0, **({} if p.post_on else {"dry_sha": p.sha}))
+    if p.post_on and ok:
+        record_agent_success(p.cfg, p.state, p.key, p.sha, p.base)
     global LAST_RESULT
-    LAST_RESULT = {"repo": repo, "pr": n, "sha": sha, "tier": "tier2", "state": decision.state,
-                   "description": decision.description, "blocking": [], "dropped": [], "dry_run": not post_on,
-                   "posted": gh.posted}
-    log_line(cfg, repo=repo, pr=n, sha=sha, tier="tier2", backend="local-result", state=decision.state,
-             model="local", duration_s=round(time.monotonic() - started, 1), dry_run=not post_on, why=reason[:200])
+    LAST_RESULT = {"repo": p.repo, "pr": p.n, "sha": p.sha, "tier": "tier2", "state": decision.state,
+                   "description": decision.description, "blocking": [], "dropped": [], "dry_run": not p.post_on,
+                   "posted": p.gh.posted}
+    log_line(p.cfg, repo=p.repo, pr=p.n, sha=p.sha, tier="tier2", backend="local-result", state=decision.state,
+             model="local", duration_s=round(time.monotonic() - p.started, 1), dry_run=not p.post_on, why=reason[:200])
     return OK
 
 

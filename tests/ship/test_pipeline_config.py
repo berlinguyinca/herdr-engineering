@@ -151,7 +151,9 @@ def test_unquoted_on_and_off_are_modes_not_booleans():
     assert parse_pipeline_config("mode: off\n").mode is Mode.OFF
 
 
-@pytest.mark.parametrize("login", [" mallory", "mal lory", "mallory ", ""], ids=["lead", "inner", "trail", "empty"])
+@pytest.mark.parametrize(
+    "login", [" mallory", "mal lory", "mallory ", ""], ids=["lead", "inner", "trail", "empty"]
+)
 def test_a_trusted_login_with_whitespace_is_refused(login: str) -> None:
     with pytest.raises(PipelineConfigError):
         parse_pipeline_config(f"mode: on\ntrusted_logins: [{login!r}]\n")

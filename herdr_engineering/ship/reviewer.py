@@ -310,7 +310,14 @@ def usage_limit_text(text: str) -> bool:
     return is_usage_limit(1, text, "")
 
 
-ENVELOPE_FIELDS = ("subtype", "api_error_status", "error", "error_type", "terminal_reason", "stop_reason")
+ENVELOPE_FIELDS = (
+    "subtype",
+    "api_error_status",
+    "error",
+    "error_type",
+    "terminal_reason",
+    "stop_reason",
+)
 
 
 def envelope_text(envelope: dict) -> str:

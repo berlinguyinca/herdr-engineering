@@ -168,7 +168,9 @@ def _remote_has(repo: Path, branch: str) -> bool:
 def _push(repo: Path, branch: str, sha: str, *, wip: bool, err: TextIO) -> bool:
     try:
         if approval.read_pushed(repo, branch) and not _remote_has(repo, branch):
-            approval.clear_pushed(repo, branch)       # merged and deleted on GitHub: nothing left to lease against
+            approval.clear_pushed(
+                repo, branch
+            )  # merged and deleted on GitHub: nothing left to lease against
         push_approved(repo, branch, sha, approval.read_pushed(repo, branch), wip=wip)
         approval.write_pushed(repo, branch, sha)
     except PushFailed as e:
@@ -194,7 +196,9 @@ def _next_step(repo: Path, base: str | None) -> str:
     base_branch = _base_branch(repo, base)
     try:
         fetched = _git(repo, "fetch", "--quiet", "origin", base_branch)
-        config = read_pipeline_config(repo, f"origin/{base_branch}") if fetched.returncode == 0 else None
+        config = (
+            read_pipeline_config(repo, f"origin/{base_branch}") if fetched.returncode == 0 else None
+        )
     except (PipelineConfigError, OSError, subprocess.SubprocessError):
         config = None
     if config is not None and config.mode == Mode.ON:
@@ -240,7 +244,7 @@ def _publish(
         title = _git(repo, "log", "-1", "--format=%s", a.sha).stdout.strip() or branch
         body = (
             f"Local review of {a.sha} by {a.reviewer} (round {a.round}); "
-            f"the full report is in the comment titled \"Review of {a.sha}\"."
+            f'the full report is in the comment titled "Review of {a.sha}".'
         )
         client = GhClient(slug.group(1), gh)
         _warn_untrusted(repo, client.login(), err)
@@ -322,7 +326,8 @@ def run_ship(
     if (
         earlier is not None
         and earlier.verdict == "approve"
-        and earlier.base == review_base  # an approval for another base (or from before bases were recorded) is stale
+        and earlier.base
+        == review_base  # an approval for another base (or from before bases were recorded) is stale
         and Path(earlier.report_path).is_file()
     ):
         print(f"Review of {sha}: already approved by {earlier.reviewer}; publishing.", file=out)
@@ -350,7 +355,9 @@ def run_ship(
             print(f"- {_location(f)}: {f['why']}", file=out)
         print(f"Report: {report}", file=out)
         return ShipExit.FINDINGS
-    recorded = approval.Approval(sha, "approve", outcome.reviewer, round_no, str(report), review_base)
+    recorded = approval.Approval(
+        sha, "approve", outcome.reviewer, round_no, str(report), review_base
+    )
     approval.write_approval(repo, recorded)
     approval.reset_rounds(repo, branch)
     print(f"Review of {sha}: approved by {outcome.reviewer}.", file=out)
