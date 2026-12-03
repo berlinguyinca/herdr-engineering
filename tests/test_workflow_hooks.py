@@ -294,3 +294,9 @@ def test_removed_allow_rule_is_not_drift_and_never_re_added(home):
     inst(home).repair()
     assert inst(home).status().state == "current"
     assert "permissions" not in json.loads(settings(home).read_text())
+
+
+def test_reminder_says_ci_merges_only_at_mode_on():
+    text = wh.REMINDER
+    assert "mode: on" in text and "gh pr merge --auto --squash" in text
+    assert "CI merges, never merge by hand" not in text

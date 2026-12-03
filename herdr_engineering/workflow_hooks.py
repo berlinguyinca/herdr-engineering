@@ -38,7 +38,7 @@ RETIRED_EVENTS = ("PreCompact",)  # installed by older versions; install removes
 REMINDER = """Engineering defaults (herdr-engineering managed hook):
 - Delegate multi-file changes, refactors, debugging and research to sonnet subagents; do trivial work directly.
 - Verify claims with command output before saying work is done.
-- Ship committed work with `herdr-eng ship`: it runs the local Opus review (`claude -p --model opus`), pushes and opens the PR; CI merges, never merge by hand; never commit to main.
+- Ship committed work with `herdr-eng ship`: it runs the local Opus review (`claude -p --model opus`), pushes and opens the PR (`ship` prints the next step: only where the base branch has `.herdr/pipeline.yaml` at `mode: on` does CI merge; elsewhere arm `gh pr merge --auto --squash` per the repository's AGENTS.md); never merge by hand; never commit to main.
 - Use real dependencies in tests; no mocks, stubs or fakes.
 - Push your own work branches through `herdr-eng ship`; never push main, never force-push or push someone else's branch. Keep nothing under /tmp.
 - To delete a worktree, build target, scratch dir or test container you created, run `herdr-eng cleanup --scope {worktree,target,tmp,docker} --path <p>`; never raw rm -rf, git worktree remove or docker rm.

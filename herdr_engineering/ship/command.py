@@ -171,6 +171,31 @@ def _push(repo: Path, branch: str, sha: str, *, wip: bool, err: TextIO) -> bool:
     return True
 
 
+def _base_branch(repo: Path, base: str | None) -> str:
+    return base.removeprefix("origin/") if base else (_default_branch(repo) or "main")
+
+
+NEXT_STEP_ON = "CI merges this pull request once its checks are green."
+NEXT_STEP_NOT_ON = (
+    "{base} is not at pipeline mode on: arm `gh pr merge --auto --squash` "
+    "(see the repository's AGENTS.md)."
+)
+
+
+def _next_step(repo: Path, base: str | None) -> str:
+    """What happens to the pull request next, read from `.herdr/pipeline.yaml` at the PR base (`origin/<base>` after a
+    fetch of that ref), not from the branch being shipped. Anything unreadable counts as not at mode on."""
+    base_branch = _base_branch(repo, base)
+    try:
+        fetched = _git(repo, "fetch", "--quiet", "origin", base_branch)
+        config = read_pipeline_config(repo, f"origin/{base_branch}") if fetched.returncode == 0 else None
+    except (PipelineConfigError, OSError, subprocess.SubprocessError):
+        config = None
+    if config is not None and config.mode == Mode.ON:
+        return NEXT_STEP_ON
+    return NEXT_STEP_NOT_ON.format(base=base_branch)
+
+
 def _publish(
     repo: Path, branch: str, base: str | None, gh: Sequence[str], a: approval.Approval, err: TextIO
 ) -> bool:
@@ -180,7 +205,7 @@ def _publish(
         if not slug:
             print(f"ship failed: cannot read owner/repo from remote origin {url}", file=err)
             return False
-        base_branch = base.removeprefix("origin/") if base else (_default_branch(repo) or "main")
+        base_branch = _base_branch(repo, base)
         report = Path(a.report_path).read_text(encoding="utf-8")
         title = _git(repo, "log", "-1", "--format=%s", a.sha).stdout.strip() or branch
         body = (
@@ -214,6 +239,7 @@ def _publish_approved(
     if not _publish(repo, branch, base, gh, a, err):
         return ShipExit.PUBLISH_FAILED
     print(f"Pushed {sha} to {branch} and posted the local review result.", file=out)
+    print(f"Next: {_next_step(repo, base)}", file=out)
     return ShipExit.OK
 
 

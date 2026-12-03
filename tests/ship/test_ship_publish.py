@@ -57,6 +57,39 @@ def test_a_merged_and_deleted_remote_branch_ships_again(
     assert approval.read_pushed(repo, "feat/x") == second
 
 
+def _pipeline_file(repo: Path, branch: str, mode: str) -> None:
+    git(repo, "checkout", "-q", branch)
+    (repo / ".herdr").mkdir(exist_ok=True)
+    (repo / ".herdr" / "pipeline.yaml").write_text(f"mode: {mode}\n")
+    git(repo, "add", ".herdr/pipeline.yaml")
+    git(repo, "-c", "user.name=t", "-c", "user.email=t@e.x", "commit", "-q", "-m", f"pipeline {mode}")
+
+
+def test_the_next_step_comes_from_the_base_file_at_mode_on(
+    tmp_path: Path, repo: Path, gh: Gh
+) -> None:
+    _pipeline_file(repo, "main", "on")  # only the BASE says on; the shipped branch does not carry the file
+    git(repo, "push", "-q", "origin", "main")
+    git(repo, "checkout", "-q", "feat/x")
+    good, _ = make_stand_in(tmp_path, "good", {"answer": verdict()})
+    done = ship(repo, good, gh)
+    assert done.returncode == ShipExit.OK, done.stderr
+    assert "CI merges this pull request once its checks are green" in done.stdout
+
+
+def test_a_branch_that_says_on_does_not_make_the_base_on(
+    tmp_path: Path, repo: Path, gh: Gh
+) -> None:
+    _pipeline_file(repo, "feat/x", "on")  # the head file says on, the base has none
+    good, _ = make_stand_in(tmp_path, "good", {"answer": verdict()})
+    done = ship(repo, good, gh)
+    assert done.returncode == ShipExit.OK, done.stderr
+    assert "not at pipeline mode on" in done.stdout
+    assert "arm `gh pr merge --auto --squash`" in done.stdout
+    assert "CI merges" not in done.stdout
+    assert not any("merge" in c["argv"] for c in gh.calls() if c["argv"][0] != "api")  # ship never arms it
+
+
 def test_wip_pushes_without_review_and_posts_nothing(tmp_path: Path, repo: Path, gh: Gh) -> None:
     script, log = make_stand_in(tmp_path, "opus", {"answer": verdict()})
     hook = repo.parent / "hook-env"
