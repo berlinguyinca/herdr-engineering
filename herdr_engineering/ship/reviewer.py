@@ -310,6 +310,26 @@ def usage_limit_text(text: str) -> bool:
     return is_usage_limit(1, text, "")
 
 
+ENVELOPE_FIELDS = ("subtype", "api_error_status", "error", "error_type", "terminal_reason", "stop_reason")
+
+
+def envelope_text(envelope: dict) -> str:
+    """The error fields of claude's result envelope, as one string. A usage limit is read from these and from stderr,
+    never from `result`, which is the model's own text and could be made to say anything."""
+    text = " ".join(str(envelope[k]) for k in ENVELOPE_FIELDS if envelope.get(k) not in (None, ""))
+    return f"{text} usage limit (HTTP 429)" if envelope.get("api_error_status") == 429 else text
+
+
+def _stdout_for_limit(out: bytes, redact: Callable[[str], str]) -> str:
+    """claude's stdout as evidence of a usage limit: a JSON object contributes its envelope fields only; anything else
+    is the CLI's own plain text (a limit notice is printed that way) and is kept."""
+    try:
+        parsed = json.loads(out)
+    except ValueError:
+        return one_line(out, redact, 2000)
+    return one_line(envelope_text(parsed), redact, 2000) if isinstance(parsed, dict) else ""
+
+
 def jsonl_error_messages(out: bytes) -> str:
     """The messages of the error events (`error`, `turn.failed`) in a JSONL event stream. Nothing else in the stream:
     command output and agent messages carry text of the PR under review."""
@@ -343,7 +363,8 @@ def exit_failure(
     (codex --json) stdout is an event stream full of the PR's own text: only stderr and the error events are used."""
     text = jsonl_error_messages(out) if json_events else one_line(out, redact, 2000)
     tail = one_line(err[-2000:], redact) or one_line(text, redact)
-    if usage_limit_text(one_line(err, redact, 2000) + " " + one_line(text, redact, 2000)):
+    seen = text if json_events else _stdout_for_limit(out, redact)
+    if usage_limit_text(one_line(err, redact, 2000) + " " + one_line(seen, redact, 2000)):
         return UsageLimit(f"usage-limit: {name} exited {rc}: {tail}")
     return ReviewFailed(f"{name} exited {rc}: {tail}")
 

@@ -202,7 +202,7 @@ def _run_claude(
         raise ReviewerFailed("claude did not answer with JSON") from None
     if not isinstance(d, dict) or d.get("is_error"):
         why = str(d.get("result", ""))[:200] if isinstance(d, dict) else "?"
-        if reviewer.usage_limit_text(why):
+        if isinstance(d, dict) and reviewer.usage_limit_text(reviewer.envelope_text(d)):
             raise reviewer.UsageLimit(f"usage-limit: claude reported an error: {why}")
         raise ReviewerFailed(f"claude reported an error: {why}")
     return (

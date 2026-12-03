@@ -891,7 +891,6 @@ def child_env() -> dict[str, str]:
 
 
 UsageLimit = _reviewer.UsageLimit
-USAGE_LIMIT_RE = _reviewer.USAGE_LIMIT_RE
 FAIL_TAIL_MAX = _reviewer.FAIL_TAIL_MAX
 ReviewRequest = _reviewer.ReviewRequest
 prompt_extras, instructions, untrusted = _reviewer.prompt_extras, _reviewer.instructions, _reviewer.untrusted
@@ -941,7 +940,7 @@ class ClaudeBackend:
             raise ReviewFailed("claude did not answer with JSON") from None
         if not isinstance(d, dict) or d.get("is_error"):
             why = ai.redact(str(d.get("result", ""))[:200]) if isinstance(d, dict) else "?"
-            if usage_limit_text(why):
+            if isinstance(d, dict) and usage_limit_text(_reviewer.envelope_text(d)):
                 raise UsageLimit(f"usage-limit: claude reported an error: {one_line(why)}")
             raise ReviewFailed(f"claude reported an error: {why}")
         answer = d.get("structured_output") if isinstance(d.get("structured_output"), dict) else d.get("result", "")

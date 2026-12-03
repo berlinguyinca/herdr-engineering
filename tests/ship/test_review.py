@@ -239,13 +239,27 @@ def test_non_limit_failure_never_falls_back(
     assert not codex_log.exists()
 
 
-def test_is_error_with_usage_limit_text_falls_back(tmp_path: Path, repo: Path) -> None:
+def test_is_error_with_a_usage_limit_envelope_falls_back(tmp_path: Path, repo: Path) -> None:
     sha = commit(repo, "b.txt")
-    out = json.dumps({"is_error": True, "result": "You've hit your limit"})
+    out = json.dumps({"is_error": True, "api_error_status": 429, "result": "rate limited"})
     opus, _ = make_stand_in(tmp_path, "opus", {"stdout": out})
     codex, _ = make_stand_in(tmp_path, "codex", {"answer": verdict()})
     got = review_commit(repo, sha, "main", claude=[str(opus)], codex=[str(codex)])
     assert got.reviewer == "codex-fallback"
+
+
+@pytest.mark.parametrize("exit_code", [0, 1], ids=["is-error-exit-0", "exit-1"])
+def test_model_text_in_result_never_counts_as_a_usage_limit(
+    tmp_path: Path, repo: Path, exit_code: int
+) -> None:
+    """`result` is the model's own text: a reviewed diff that says "You've hit your limit" must not switch reviewers."""
+    sha = commit(repo, "b.txt")
+    out = json.dumps({"is_error": True, "result": "You've hit your limit"})
+    opus, _ = make_stand_in(tmp_path, "opus", {"stdout": out, "exit": exit_code})
+    codex, codex_log = make_stand_in(tmp_path, "codex", {"answer": verdict()})
+    with pytest.raises(ReviewerFailed) as e:
+        review_commit(repo, sha, "main", claude=[str(opus)], codex=[str(codex)])
+    assert e.value.usage_limit is False and not codex_log.exists()
 
 
 def test_review_of_a_linked_worktree_uses_the_shared_common_dir(tmp_path: Path, repo: Path) -> None:

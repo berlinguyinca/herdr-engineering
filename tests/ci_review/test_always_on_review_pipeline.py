@@ -593,7 +593,7 @@ def test_codex_only_replaces_opus_on_usage_limit_and_is_marked(env):
     assert tools(env) == ["claude", "codex"]
     got = agent_writes(env)
     assert [s["state"] for s in got] == ["pending", "success"]
-    assert "Codex fallback: Opus out of usage" in got[-1]["description"]
+    assert "Codex fallback: Opus out of usage" in got[-1]["description"] and len(got[-1]["description"]) <= 140
 
 
 def test_codex_fallback_that_blocks_posts_failure(env):

@@ -32,7 +32,6 @@ def test_server_script_shares_the_schema_and_usage_limit_objects():
     assert script.VERDICT_SCHEMA == reviewer.VERDICT_SCHEMA
     assert script.CATEGORIES == reviewer.CATEGORIES
     assert script.SEVERITIES == reviewer.SEVERITIES
-    assert script.USAGE_LIMIT_RE is reviewer.USAGE_LIMIT_RE
     assert script.CHILD_ENV_KEYS == reviewer.CHILD_ENV_KEYS
 
 

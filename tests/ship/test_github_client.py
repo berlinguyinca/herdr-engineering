@@ -62,7 +62,9 @@ elif method == "POST" and parts[3] == "pulls":
 elif method == "PATCH" and parts[3] == "pulls":
     for p in st["prs"]:
         if p["number"] == int(parts[4]):
-            p["title"], p["body"], p["base"] = body["title"], body["body"], {"ref": body["base"]}; save(); out(p)
+            p["title"], p["body"] = body["title"], body["body"]
+            if "base" in body: p["base"] = {"ref": body["base"]}
+            save(); out(p)
 elif method == "GET" and parts[3] == "issues":
     cs = [c for c in st["comments"] if c["issue"] == int(parts[4])]
     out(cs[(page - 1) * 100 : page * 100])
@@ -133,6 +135,14 @@ def test_open_or_update_pr_creates_then_updates_the_same_pr(stand_in):
     assert len(prs) == 1 and (prs[0]["title"], prs[0]["body"]) == ("T2", "B2")
     other = stand_in.client.open_or_update_pr("feat/y", "main", "T", "B")
     assert other != n
+
+
+def test_an_existing_pr_keeps_its_base_unless_one_was_named(stand_in):
+    n = stand_in.client.open_or_update_pr("feat/x", "main", "T1", "B1")
+    stand_in.client.open_or_update_pr("feat/x", "develop", "T2", "B2")
+    assert stand_in.state()["prs"][0]["base"] == {"ref": "main"}
+    assert stand_in.client.open_or_update_pr("feat/x", "develop", "T3", "B3", set_base=True) == n
+    assert stand_in.state()["prs"][0]["base"] == {"ref": "develop"}
 
 
 def test_report_comment_is_updated_for_the_same_sha_and_added_for_a_new_one(stand_in):

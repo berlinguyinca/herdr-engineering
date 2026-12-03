@@ -110,3 +110,22 @@ def test_codex_fallback_is_marked_in_output_and_record(tmp_path: Path, repo: Pat
     assert "Codex fallback: Opus out of usage" in done.stdout
     found = approval.read_approval(repo, head(repo))
     assert found is not None and found.reviewer == "codex-fallback"
+    (status,) = gh.data()["statuses"][found.sha]
+    assert status["description"] == "Codex fallback: Opus out of usage, round 1"
+
+
+def test_a_stray_positional_argument_is_rejected(tmp_path: Path, repo: Path, gh: Gh) -> None:
+    opus, log = make_stand_in(tmp_path, "opus", {"answer": verdict()})
+    done = ship(repo, opus, gh, "feat/x")
+    assert done.returncode == 2 and "unexpected argument(s): feat/x" in done.stderr
+    assert not log.exists() and not gh.log.exists()
+
+
+def test_ship_help_says_what_wip_and_the_command_do(repo: Path) -> None:
+    import subprocess
+    import sys
+
+    done = subprocess.run([sys.executable, "-m", "herdr_engineering.cli", "ship", "--help"],
+                          cwd=repo, capture_output=True, text=True, timeout=60)
+    flat = " ".join(done.stdout.split())
+    assert "WITHOUT review" in flat and "pull request" in flat

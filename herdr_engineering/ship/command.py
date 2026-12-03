@@ -22,7 +22,8 @@ GIT_TIMEOUT = 30
 GITHUB_URL = re.compile(r"github\.com[:/][^/\s]+/[^/\s]+")
 PUSH_TIMEOUT = 120
 REPO_SLUG = re.compile(r"github\.com[:/]([^/\s]+/[^/\s]+?)(?:\.git)?/?$")
-CODEX_NOTE = "Codex fallback: Opus out of usage; this review was done by Codex."
+FALLBACK_LABEL = "Codex fallback: Opus out of usage"
+CODEX_NOTE = f"{FALLBACK_LABEL}; this review was done by Codex."
 
 
 class ShipExit(IntEnum):
@@ -210,13 +211,12 @@ def _publish(
         title = _git(repo, "log", "-1", "--format=%s", a.sha).stdout.strip() or branch
         body = (
             f"Local review of {a.sha} by {a.reviewer} (round {a.round}); "
-            "the full report is in the first comment."
+            f"the full report is in the comment titled \"Review of {a.sha}\"."
         )
         client = GhClient(slug.group(1), gh)
-        pr = client.open_or_update_pr(branch, base_branch, title, body)
-        client.post_status(
-            a.sha, LOCAL_CONTEXT, "success", f"approved by {a.reviewer}, round {a.round}"
-        )
+        pr = client.open_or_update_pr(branch, base_branch, title, body, set_base=base is not None)
+        who = FALLBACK_LABEL if a.reviewer == "codex-fallback" else f"approved by {a.reviewer}"
+        client.post_status(a.sha, LOCAL_CONTEXT, "success", f"{who}, round {a.round}")
         client.post_report_comment(pr, LocalResult(a.sha, "approve", a.reviewer, a.round), report)
     except (GhError, OSError, subprocess.SubprocessError) as e:
         print(f"ship failed: publishing to GitHub failed: {e}", file=err)

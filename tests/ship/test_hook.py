@@ -257,6 +257,24 @@ def test_check_push_rules(repo: Path) -> None:
     assert check_push(repo, [line], {}) is None
 
 
+def test_a_tag_push_is_not_refused(repo: Path) -> None:
+    enrol(repo)
+    sha = head(repo)
+    assert check_push(repo, [f"refs/tags/v1 {sha} refs/tags/v1 {ZERO}"], {}) is None
+    assert check_push(repo, [f"refs/heads/feat/x {sha} refs/heads/feat/x {ZERO}"], {}) is not None
+
+
+def test_a_dangling_symlink_at_the_hook_path_is_chained_not_written_through(repo: Path) -> None:
+    hook = hook_file(repo)
+    hook.parent.mkdir(exist_ok=True)
+    elsewhere = repo.parent / "elsewhere-hook"
+    hook.symlink_to(elsewhere)
+    assert install_pre_push(repo) == "chained"
+    assert not elsewhere.exists()  # nothing was written through the link
+    assert (hook.parent / "pre-push.herdr-chained").is_symlink()
+    assert HOOK_MARKER in hook.read_text()
+
+
 def test_ship_repairs_the_hook_only_when_enrolled(repo: Path) -> None:
     import io
 

@@ -31,10 +31,13 @@ class GhClient:
             {"state": state, "context": context, "description": description[:_STATUS_DESC_MAX]},
         )
 
-    def open_or_update_pr(self, branch: str, base: str, title: str, body: str) -> int:
-        owner = self.repo.split("/", 1)[
-            0
-        ]  # ship pushes only to the repo itself; fork heads are out of scope
+    def open_or_update_pr(
+        self, branch: str, base: str, title: str, body: str, *, set_base: bool = False
+    ) -> int:
+        """Open the PR of `branch`, or update its title and body. An existing PR keeps its base unless `set_base`
+        (the caller named one with --base); a new PR is made against `base`."""
+        # ship pushes only to the repo itself; fork heads are out of scope
+        owner = self.repo.split("/", 1)[0]
         open_prs = self.api.json(
             ["api", f"repos/{self.repo}/pulls?state=open&head={owner}:{branch}"]
         )
@@ -43,7 +46,7 @@ class GhClient:
             self.api.write(
                 "PATCH",
                 f"repos/{self.repo}/pulls/{number}",
-                {"title": title, "body": body, "base": base},
+                {"title": title, "body": body, **({"base": base} if set_base else {})},
             )
             return number
         made = self.api.write(

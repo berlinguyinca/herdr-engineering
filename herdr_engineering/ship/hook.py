@@ -78,8 +78,8 @@ def install_pre_push(repo: Path) -> Literal["installed", "chained", "current"]:
     hooks.mkdir(parents=True, exist_ok=True)
     target = hooks / "pre-push"
     result: Literal["installed", "chained", "current"] = "installed"
-    if target.exists():
-        existing = target.read_text(encoding="utf-8", errors="replace")
+    if os.path.lexists(target):  # a dangling symlink is a hook someone put there; writing through it would follow it
+        existing = "" if target.is_symlink() else target.read_text(encoding="utf-8", errors="replace")
         if HOOK_MARKER in existing:
             if existing == HOOK_SCRIPT and target.stat().st_mode & 0o111:
                 return "current"
@@ -105,6 +105,8 @@ def check_push(repo: Path, stdin_lines: Iterable[str], env: Mapping[str, str]) -
         parts = line.split()
         if len(parts) < 2 or set(parts[1]) == {"0"}:
             continue
+        if any(ref.startswith("refs/tags/") for ref in (parts[0], *parts[2:3])):
+            continue  # a tag is not a branch head `ship` reviews
         # Only an early warning: the record's report file is not checked here; `ship` and CI do the real check.
         found = approval.read_approval(repo, parts[1])
         if found is None or found.verdict != "approve":
