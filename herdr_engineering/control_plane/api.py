@@ -1866,13 +1866,13 @@ class ControlPlaneServer:
 
     access_watch_interval = 300.0     # seconds between looks at the collab pending list (tests call access_watch_tick)
 
-    def access_watch_tick(self) -> int:
-        """Notify the operator of everyone waiting for access; 0 when collab cannot be reached. Never raises."""
+    def access_watch_tick(self, now: float | None = None) -> int:
+        """Notify the operator of everyone waiting for access as of ``now`` (default: wall clock); 0 when collab cannot be reached. Never raises."""
         import asyncio
 
         from .access_watch import watch
         try:
-            return asyncio.run(watch(self, time.time()))
+            return asyncio.run(watch(self, time.time() if now is None else now))
         except Exception as exc:                            # noqa: BLE001 - never stop the loop
             log.warning("access watch failed: %s", type(exc).__name__)
             return 0

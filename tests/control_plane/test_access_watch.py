@@ -74,11 +74,11 @@ def test_wired_into_web_with_real_collab_and_survives_restart(s, registry_pg):
         return [(n["key"], n["text"], n["link"], n["state"]) for n in body["notifications"]]
 
     server.assistant = service()
-    assert server.access_watch_tick() == 1
+    assert server.access_watch_tick(now=s.clock.t) == 1
     assert read() == [(KEY, TEXT, LINK, "ready")]
     server.assistant = service()                       # a restart: state is re-read from Postgres
     server.assistant.store.load_persisted()
-    server.access_watch_tick()
+    server.access_watch_tick(now=s.clock.t)
     assert len(read()) == 1
 
 
@@ -87,9 +87,20 @@ def test_quiet_hours_do_not_hold_it(s, registry_pg):
     cfg = assistant_config({"personal_assistant": {"enabled": True}})
     night = datetime(2026, 12, 2, 23, 30, tzinfo=UTC)
     server.assistant = AssistantService(config=cfg, now=lambda: night)
-    server.access_watch_tick()
+    server.access_watch_tick(now=s.clock.t)
     states = [n.state for n in server.assistant.store.notifications.values()]
     assert states == ["ready"]
+
+
+def test_a_day_later_the_tick_adds_one_reminder(s):
+    """The tick runs on the time it is given, so the daily reminder follows the collab clock, not the wall clock."""
+    server = s.env.server
+    server.assistant = AssistantService(config=assistant_config({"personal_assistant": {"enabled": True}}))
+    assert server.access_watch_tick(now=s.clock.t) == 1
+    later = s.clock.t + DAY + 60
+    assert server.access_watch_tick(now=later) == 2
+    day = datetime.fromtimestamp(later, UTC).date().isoformat()
+    assert sorted(n.key for n in server.assistant.store.notifications.values()) == [KEY, f"{KEY}:{day}"]
 
 
 def test_startup_says_when_the_assistant_is_off(s, caplog):
