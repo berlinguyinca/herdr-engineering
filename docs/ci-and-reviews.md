@@ -27,7 +27,9 @@ Branch protection `strict` ("branch must be up to date") is removed. It forced a
 - **A pull request run tests PR + current main.** Woodpecker checks out only the PR head, so each PR pipeline (`unit-gates`, `ui-gates`, `artifact-handoff`, `structural-gates`) runs `scripts/ci/integrate-main.sh` right after `checkout` (after the `freshness` guard). On a `pull_request` event it fetches `origin/main` and merges it into the checked-out head with a throwaway identity; if main is already contained it does nothing; on a conflict it aborts, names the conflicting files and fails with "rebase or merge main into your branch". Push, cron and manual runs skip it. `CI_COMMIT_SHA` is never rewritten, so the freshness guard and the applicability diff (`git merge-base`, so it still sees exactly the PR's changes) behave as before. The merge is throwaway; what lands on main is still GitHub's squash of the PR.
 - **Every push to main runs the full suite.** `.woodpecker/unit-gates-main.yml` (event `push`, branch `main`, cluster `hive-heavy`, concurrency group `unit-gates-main`, limit 1) runs `scripts/ci/unit-gates.sh` on the commit as pushed. A green run also records its commit for the 4-hourly cron (`scripts/ci/main-cron-gates.sh --record-green`), so the cron does not prove it again. The context is not a required check.
 
-Merges are made with `gh pr merge --auto --squash`: GitHub merges when the required checks are green, without an up-to-date branch.
+In repositories not enrolled in the unified pipeline, merges are made with `gh pr merge --auto --squash`: GitHub merges when the required checks are green, without an up-to-date branch.
+
+Repositories enrolled in the unified pipeline (`.herdr/pipeline.yaml`) at `mode: on`, herdr-engineering once cut over, are merged by CI only (`gh pr merge --squash --delete-branch --match-head-commit <sha>` from the merge sweep); nobody arms auto-merge there. See `docs/operations/unified-pipeline.md`.
 
 ### A "superseded by newer push" run on main
 

@@ -19,6 +19,7 @@ import copy
 import hashlib
 import ipaddress
 import json
+import logging
 import math
 import os
 import re
@@ -28,14 +29,17 @@ import threading
 import time
 from collections import defaultdict
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any, NamedTuple, Protocol
 from urllib.parse import urlparse
 
 from . import collab_delegation as dlg
 from . import collab_external as ext
 from . import collab_mentions as mentions
-from . import collab_models, ids, logfile_lock
+from . import collab_access, collab_models, ids, logfile_lock
 from .collab_attention import AttentionMixin
+from .collab_cognito import USER_ID_RE as _USER_RE
+from .collab_cognito import members_stale
 from .collab_context import ContextMixin
 from .collab_coordinators import CoordinatorsMixin
 from .collab_direct import DirectMixin
@@ -120,14 +124,20 @@ ROLE_ACTIONS = {
 INVITABLE_ROLES = frozenset({"contributor", "viewer", "guest"})
 MAX_USERS = 2000                 # people ever registered (approval mode)
 MAX_PENDING_USERS = 200          # waiting for approval: beyond this, new sign-ins are refused until some are decided
-USER_STATUSES = frozenset({"pending", "approved", "denied", "disabled", "kicked"})
-USER_ACTIONS = {"approve": "approved", "deny": "denied", "disable": "disabled", "enable": "approved", "kick": "kicked"}
+USER_STATUSES = frozenset({"pending", "approved", "denied", "disabled", "kicked", "revoked"})
+USER_ACTIONS = {"approve": "approved", "deny": "denied", "disable": "disabled", "enable": "approved", "kick": "kicked",
+                "revoke": "revoked"}
+
+
+_log = logging.getLogger(__name__)
+_ACCESS_EVENTS = frozenset({"user_registered", "user_decided", "identity_linked"})
 
 
 class ApprovalPolicy:
     """Who may use the network once approval mode is on: anyone with a pool account may sign in and
     ask; nothing works until an approver or the operator approves. ``auto_groups`` (e.g. local.dev) are
-    approved on sight; ``approver_groups`` (e.g. Administrators) are too, and may approve others."""
+    approved on sight; so are ``approver_groups`` (e.g. Administrators), kept for compatibility. Nobody but
+    the operator decides (decide_user)."""
 
     def __init__(self, auto_groups=(), approver_groups=()):
         self.auto_groups = frozenset(auto_groups)
@@ -421,8 +431,24 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
                  default_grant_ttl: float = 30 * 24 * 3600.0,
                  approval: ApprovalPolicy | None = None, delegation_enabled: bool = False,
                  summary_fix: dict | None = None, member_group: str | None = None,
-                 member_groups_ttl: float = 24 * 3600.0, member_groups_path: Any = None):
+                 member_groups_ttl: float = 24 * 3600.0, member_groups_path: Any = None,
+                 access_dir: Any = None, access_operator: str | None = None,
+                 roster_path: Any = None, roster_group: str | None = None):
         self.auth = authenticator
+        # The host-side sync job's members.json (usernames in the Cognito group, i.e. the same ids a sign-in
+        # carries) and the group to read from it. Only the one-shot go-live reads it.
+        self._roster_path = None if roster_path is None else str(roster_path)
+        self._roster_group = roster_group
+        # The access registry's door-facing files (collab_access): access.json out, requests/<door>/*.json in.
+        # None = off, nothing is written or read.
+        if access_dir is not None and not access_operator:
+            raise ValueError("access_dir needs access_operator (the operator's user id)")
+        self.access_dir = None if access_dir is None else Path(access_dir)
+        self._access_operator = access_operator
+        self._access_dirty = access_dir is not None
+        self._access_io = threading.Lock()
+        self._access_written_seq = -1
+        self._access_seen: set[tuple[str, int]] = set()
         # Member-owned artifacts (plan 5): the Cognito group whose people own artifacts as ``member:<user_id>``.
         # None = feature off here. Group claims are only seen at sign-in, so the last claims per user are kept in
         # memory (never logged) and forgotten after ``member_groups_ttl`` seconds without a sign-in.
@@ -741,6 +767,8 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
             if event_type in COUNT_EVENTS or event_type in REVOCABLE_CREATE:
                 self._outstanding_key = None
             self._apply(ev)
+            if event_type in _ACCESS_EVENTS:
+                self._access_dirty = True        # published by _flush_access, outside the lock
             self._touch_rooms(payload, ev["sequence"], event_type)
             if event_type in AGENT_FEED_EVENTS and self.artifact_bridge is not None:
                 self.artifact_bridge.agents_changed()      # wakes its feed thread; no I/O under the lock
@@ -861,7 +889,10 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
             self._rooms[p["room_id"]]["profile"] = p["profile"]
         elif t == "user_registered":
             self._users[p["user_id"]] = {"status": p["status"], "since": p["at"], "decided_by": p.get("decided_by"),
-                                         "decided_at": p["at"] if p["status"] != "pending" else None, "reason": None}
+                                         "decided_at": p["at"] if p["status"] != "pending" else None,
+                                         "reason": p.get("reason")}
+            if isinstance(p.get("requested_via"), dict):
+                self._users[p["user_id"]]["requested_via"] = dict(p["requested_via"])
         elif t == "user_decided":
             u = self._users.setdefault(p["user_id"], {"since": p["at"]})
             u.update(status=p["status"], decided_by=p["decided_by"], decided_at=p["at"], reason=p.get("reason"))
@@ -1386,7 +1417,8 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
             pass
 
     _REFUSED = {"denied": "your request to join was declined", "disabled": "your account is disabled",
-                "kicked": "your access was removed"}
+                "kicked": "your access was removed",
+                "revoked": "your access was removed; ask the operator"}
 
     # ---------------------------------------------------------- member-owned artifacts (plan 5)
     MAX_NOTED_GROUPS = 64
@@ -1585,11 +1617,12 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
                     "status": "approved", "decided_by": "auto:group", "reason": None,
                     "action": "user.approve", "outcome": "allowed", "project_ids": [], "resource_id": uid})
             status = self._users[uid]["status"]
+        self._flush_access()
         if status in self._REFUSED:
             self.stats["policy_denied"] += 1
             raise CollabError(403, self._REFUSED[status])
         pr.status = status
-        pr.approver = bool(groups & pol.approver_groups)
+        pr.approver = False            # trusted groups are auto-approved only; nobody but the operator decides
 
     def _ensure_operator(self, uid: str) -> None:
         """The tailnet-only dashboard owner is always approved: nobody else can lock them out."""
@@ -1599,6 +1632,7 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
                     "actor_user_id": uid, "actor_agent_id": None, "user_id": uid, "at": self._iso(),
                     "status": "approved", "decided_by": "operator", "reason": None,
                     "action": "user.approve", "outcome": "allowed", "project_ids": [], "resource_id": uid})
+        self._flush_access()
 
     def still_valid(self, pr: Principal) -> bool:
         """Re-check a long-lived stream's principal (revocation / expiry / owner loss)."""
@@ -1920,24 +1954,71 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
         agents = sum(1 for aid in self._agents_by_owner.get(uid, ()) if self._agents[aid]["status"] == "active")
         return {"user_id": uid, "email": self._user_email.get(uid), "status": u["status"], "since": u.get("since"),
                 "decided_by": u.get("decided_by"), "decided_at": u.get("decided_at"), "reason": u.get("reason"),
-                "rooms": rooms, "agents": agents}
+                "requested_via": u.get("requested_via"), "rooms": rooms, "agents": agents}
 
     def list_users(self, pr: Principal, status: str | None = None) -> dict:
-        """The operator sees everyone; an approver sees only the people waiting."""
+        """Only the operator sees the registry."""
         self._require_user(pr)
-        if self.approval is None or not (pr.admin or pr.approver):
+        if self.approval is None or not pr.admin:
             raise CollabError(404, "not found")
         if status is not None and status not in USER_STATUSES:
             raise CollabError(400, "unknown status")
         with self._lock:
             rows = [self._user_row(uid, u) for uid, u in self._users.items()
-                    if (status is None or u["status"] == status) and (pr.admin or u["status"] == "pending")]
+                    if status is None or u["status"] == status]
             counts: dict[str, int] = defaultdict(int)
             for u in self._users.values():
                 counts[u["status"]] += 1
-        order = {"pending": 0, "denied": 1, "kicked": 2, "disabled": 3, "approved": 4}
-        rows.sort(key=lambda r: (order[r["status"]], r["since"] or "", r["user_id"]))
+        order = {"pending": 0, "denied": 1, "revoked": 2, "kicked": 3, "disabled": 4, "approved": 5}
+        rows.sort(key=lambda r: (order.get(r["status"], len(order)), r["since"] or "", r["user_id"]))
         return {"users": rows[:500], "counts": dict(counts), "can_manage": pr.admin}
+
+    def _roster_view(self) -> tuple[str, dict[str, set[str]]]:
+        """``("ok"|"stale"|"unavailable", {group: members})`` from the sync job's members.json (the file go-live reads).
+        Only a fresh, well-formed roster yields groups; anything else yields none, so it is never trusted."""
+        if self._roster_path is None:
+            return "unavailable", {}
+        try:
+            with open(self._roster_path, "rb") as fh:
+                doc = json.loads(fh.read(8 * 1024 * 1024))
+            groups, updated = doc["groups"], doc["updated"]
+            if not isinstance(groups, dict) or not all(
+                    isinstance(v, list) and all(isinstance(u, str) for u in v) for v in groups.values()):
+                return "unavailable", {}
+            stale = members_stale(updated, self._now())
+        except (OSError, ValueError, KeyError, TypeError, RecursionError):
+            return "unavailable", {}
+        return ("stale", {}) if stale else ("ok", {g: set(v) for g, v in groups.items()})
+
+    def access_overview(self, pr: Principal) -> dict:
+        """Operator only: every person with the doors' inputs. ``groups`` are the trusted or member groups the synced
+        roster lists them in (a stale or missing roster yields none, and ``roster`` says so); for a group the fresh
+        roster does not cover, the last FRESH sign-in claim is used instead. ``why`` says in one phrase why they are in
+        or out."""
+        out = self.list_users(pr)
+        trusted = self.approval.auto_groups
+        keep = trusted | ({self.member_group} if self.member_group else set())
+        roster, listed = self._roster_view()
+        with self._lock:
+            for row in out["users"]:
+                uid = row["user_id"]
+                claims = set(self._groups_of(uid)) if roster == "ok" else set()
+                row["groups"] = sorted(g for g in keep if (uid in listed[g] if g in listed else g in claims))
+                row["why"] = self._access_why(uid, row, pr.id, trusted)
+        return {"users": out["users"], "counts": out["counts"], "operator": pr.id, "roster": roster,
+                "trusted_groups": sorted(trusted), "member_group": self.member_group}
+
+    @staticmethod
+    def _access_why(uid: str, row: dict, operator: str, trusted) -> str:
+        if uid == operator:
+            return "operator"
+        if row["status"] == "pending":
+            return "waiting"
+        decided_by = row.get("decided_by") or ""
+        group = sorted(trusted.intersection(row["groups"]))
+        if row["status"] == "approved" and decided_by == "auto:group" and group:
+            return f"trusted:{group[0]}"
+        return f"{row['status']} by {decided_by or 'unknown'} at {row.get('decided_at') or 'unknown'}"
 
     def user_log(self, pr: Principal) -> dict:
         """Who was registered, approved, declined, disabled, enabled or removed, by whom, newest first."""
@@ -1960,11 +2041,11 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
         return {"log": rows[:300]}
 
     def decide_user(self, pr: Principal, uid: str, action: str, body: dict) -> dict:
-        """approve / deny (operator or approver, for people waiting); disable / enable / kick (operator).
+        """Operator only: approve / deny / disable / enable / kick / revoke.
         Every decision is a logged event with who made it."""
         self._require_user(pr)
-        if self.approval is None or not (pr.admin or pr.approver):
-            raise CollabError(404, "not found")
+        if self.approval is None or not pr.admin:
+            raise CollabError(404, "not found")       # same answer as list_users: non-operators cannot probe the mode
         if action not in USER_ACTIONS:
             raise CollabError(404, "not found")
         reason = body.get("reason")
@@ -1981,11 +2062,6 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
             if action == "approve" and not self._user_email.get(uid):
                 # Nobody is approved blind: the pool lets anyone sign up, and the email is what says who it is.
                 raise CollabError(409, "they have not finished signing in yet (no verified email); ask again in a moment")
-            if action in ("approve", "deny"):
-                if not pr.admin and u["status"] != "pending":
-                    raise CollabError(403, "approvers only decide people who are waiting")
-            elif not pr.admin:
-                raise CollabError(403, "only the operator can do this")
             if action == "enable" and u["status"] != "disabled":
                 raise CollabError(409, "that person is not disabled")
             if action in ("disable",) and u["status"] != "approved":
@@ -1996,7 +2072,7 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
                 self._commit("user_decided", self._actor(
                     pr, user_id=uid, at=self._iso(), status=new, decided_by=pr.id, reason=reason,
                     action=f"user.{action}", outcome="allowed", project_ids=[], resource_id=uid))
-            if action == "kick":
+            if action in ("kick", "revoke"):
                 # Out of every room, and every agent they own stops working for good.
                 for rid, room in list(self._rooms.items()):
                     m = room["members"].get(uid)
@@ -2019,8 +2095,86 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
             elif action in ("approve", "enable") and self._user_email.get(uid):
                 self._deliver_pending(uid, self._user_email[uid])
             row = self._user_row(uid, self._users[uid])
+        self._flush_access()
         self._refresh_agent_feed()          # disable / kick / enable change which agents may act
         return row
+
+    GO_LIVE_REASON = "grandfathered at go-live"
+
+    def _read_roster(self) -> tuple[list[str], set[str]]:
+        """(members of the configured group, disabled accounts) from the sync job's members.json. Any missing,
+        unreadable or malformed file is a 409: go-live never grandfathers half the people."""
+        unavailable = CollabError(409, "member list is unavailable; run the collab sync and try again")
+        if self._roster_path is None or not self._roster_group:
+            raise unavailable
+        try:
+            with open(self._roster_path, "rb") as fh:
+                doc = json.loads(fh.read(8 * 1024 * 1024))
+            members, disabled, updated = doc["groups"][self._roster_group], doc.get("disabled", []), doc["updated"]
+        except (OSError, ValueError, KeyError, TypeError, RecursionError):
+            raise unavailable from None
+        if not (isinstance(members, list) and members and isinstance(disabled, list)
+                and all(isinstance(u, str) for u in members) and all(isinstance(u, str) for u in disabled)):
+            raise unavailable                                  # an empty listing is a failed sync, not an empty group
+        if members_stale(updated, self._now()):                # the same freshness rule every members.json reader uses
+            raise unavailable
+        return list(dict.fromkeys(members)), set(disabled)
+
+    @staticmethod
+    def _go_live_digest(approve: list[str], register: list[str]) -> str:
+        return hashlib.sha256(json.dumps({"approve": sorted(approve), "register": sorted(register)},
+                                         separators=(",", ":")).encode()).hexdigest()
+
+    def go_live(self, pr: Principal, apply: bool, digest: str | None = None) -> dict:
+        """Operator only. Grandfather everyone who has access today: pending users and members of the configured
+        group who are not in the registry become approved (decided_by "go-live"). Kicked, denied, disabled and revoked
+        users, Cognito-disabled accounts, the operator and the already approved are left alone. A dry run changes
+        nothing and returns a ``digest`` of the two lists; apply commits only when it is given that digest and the
+        lists still match, so the operator applies exactly what they reviewed."""
+        self._require_user(pr)
+        if self.approval is None or not pr.admin:
+            raise CollabError(404, "not found")
+        members, account_disabled = self._read_roster()
+        invalid = sum(1 for u in members if not _USER_RE.fullmatch(u))
+        members = [u for u in members if _USER_RE.fullmatch(u)]
+        with self._lock:
+            skip = {pr.id, self._access_operator}
+            approve = sorted(u for u, row in self._users.items()
+                             if row["status"] == "pending" and u not in account_disabled and u not in skip)
+            register = sorted(u for u in members if u not in self._users and u not in account_disabled and u not in skip)
+            no_email = [u for u in approve if not self._user_email.get(u)]
+            unchanged: dict[str, list[str]] = {k: sorted(u for u, row in self._users.items() if row["status"] == k)
+                                               for k in ("kicked", "denied", "disabled", "revoked")}
+            unchanged["invalid_id"] = invalid
+            unchanged["account_disabled"] = sorted(
+                {u for u in members if u in account_disabled}
+                | {u for u, row in self._users.items() if row["status"] == "pending" and u in account_disabled})
+            if len(self._users) + len(register) > MAX_USERS:        # the dry run says what apply will do
+                raise CollabError(409, "too many people to register; nothing was changed")
+            now_digest = self._go_live_digest(approve, register)
+            if apply:
+                if digest != now_digest:
+                    raise CollabError(409, "the list changed since the dry run; run it again")
+                for uid in register:
+                    self._commit("user_registered", self._actor(
+                        pr, user_id=uid, at=self._iso(), status="approved", decided_by="go-live",
+                        reason=self.GO_LIVE_REASON, action="user.register", outcome="allowed",
+                        project_ids=[], resource_id=uid))
+                for uid in approve:
+                    self._commit("user_decided", self._actor(
+                        pr, user_id=uid, at=self._iso(), status="approved", decided_by="go-live",
+                        reason=self.GO_LIVE_REASON, action="user.approve", outcome="allowed",
+                        project_ids=[], resource_id=uid))
+                    if self._user_email.get(uid):
+                        try:
+                            self._deliver_pending(uid, self._user_email[uid])
+                        except Exception:              # noqa: BLE001 - the approval stands; the invite arrives at their next sign-in
+                            self.stats["go_live_invite_errors"] += 1
+        if apply:
+            self._flush_access()
+            self._refresh_agent_feed()
+        return {"approve": approve, "approve_without_email": no_email, "register": register, "unchanged": unchanged,
+                "applied": apply, "digest": now_digest}
 
     # -- people: link email at sign-in, invite by email
     def me(self, pr: Principal) -> dict:
@@ -2044,10 +2198,92 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
                                                  "user_id": pr.id, "email": email})
             if self._approved(pr.id):                  # invitations wait for approval, then arrive
                 self._deliver_pending(pr.id, email)
+        self._flush_access()
         out = {"user_id": pr.id, "email": email}
         if self.approval is not None:
             out.update(status=pr.status, approver=pr.approver, admin=pr.admin)
         return out
+
+    def _flush_access(self, *, force: bool = False) -> None:
+        """Publish access.json when people changed (or ``force``, to refresh ``written``). The snapshot is built from a
+        copy taken under the lock; the file I/O happens outside it, in order (an older snapshot never lands late)."""
+        if self.access_dir is None:
+            return
+        with self._lock:
+            if self.degraded or not (self._access_dirty or force):
+                return
+            self._access_dirty = False
+            seq = self._seq
+            users = {uid: {"status": u["status"]} for uid, u in self._users.items()}
+            trusted = self.approval.auto_groups if self.approval is not None else ()
+            snap = collab_access.build_snapshot(users, self._access_operator, trusted, self._now())
+        with self._access_io:
+            if seq < self._access_written_seq:
+                return
+            try:
+                collab_access.write_snapshot(self.access_dir, snap)
+                self._access_written_seq = seq
+            except OSError as exc:
+                self._access_dirty = True            # retried by the next tick
+                _log.warning("access snapshot not written: %s", type(exc).__name__)
+
+    def ingest_access_requests(self) -> int:
+        """Register each person a lab door asked for, as pending with their verified email. Known people are left
+        alone; a request file already handled (same path and mtime) is skipped. Returns the number registered."""
+        if self.access_dir is None or self.approval is None:
+            return 0
+        done = 0
+        scan = collab_access.scan_requests(self.access_dir, self._access_seen)
+        # forget files that are gone (only in doors listed to the end)
+        self._access_seen = {k for k in self._access_seen
+                             if k in scan.present or str(Path(k[0]).parent) not in scan.complete_doors}
+        for key in scan.rejected:
+            self._access_seen.add(key)
+            collab_access.discard_request(key)
+        for req in scan.requests:
+            if req.key in self._access_seen:
+                continue
+            if req.user == self._access_operator:
+                self._access_seen.add(req.key)               # the operator is never a pending user
+                collab_access.discard_request(req.key)
+                continue
+            try:
+                with self._lock:
+                    if self.degraded:
+                        return done
+                    u = self._users.get(req.user)
+                    if u is None:
+                        if len(self._users) >= MAX_USERS or sum(
+                                1 for x in self._users.values() if x["status"] == "pending") >= MAX_PENDING_USERS:
+                            continue                 # full: try again on a later tick
+                        self._commit("user_registered", {
+                            "actor_user_id": req.user, "actor_agent_id": None, "user_id": req.user, "at": self._iso(),
+                            "status": "pending", "decided_by": None, "action": "user.register", "outcome": "allowed",
+                            "project_ids": [], "resource_id": req.user,
+                            "requested_via": {"door": req.door, "share_id": req.share_id,
+                                              "invited_by": req.invited_by}})
+                        done += 1
+                    elif not (u.get("requested_via") and not self._user_email.get(req.user)):
+                        self._access_seen.add(req.key)
+                        collab_access.discard_request(req.key)
+                        continue                     # known: left alone (only a half-ingested one gets its email)
+                    # an interrupted earlier pass registered them but did not link the email: never overwrite one
+                    if not self._user_email.get(req.user):
+                        self._commit("identity_linked", {"actor_user_id": req.user, "actor_agent_id": None,
+                                                         "user_id": req.user, "email": req.email})
+                self._access_seen.add(req.key)
+                collab_access.discard_request(req.key)
+            except CollabError as exc:
+                _log.warning("access request not registered: %s", exc.message)
+        self._flush_access()
+        return done
+
+    def access_tick(self) -> None:
+        """Every ~30 s from the server's background loop: refresh ``written``, then take new requests."""
+        if self.access_dir is None:
+            return
+        self._flush_access(force=True)
+        self.ingest_access_requests()
 
     def _deliver_pending(self, user: str, email: str) -> None:
         for iid, inv in list(self._invites.items()):
@@ -6285,11 +6521,21 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
             if pr.status != "approved" and parts != ["me"]:
                 self.stats["policy_denied"] += 1
                 raise CollabError(403, "waiting for approval")
+            if method == "GET" and parts == ["admin", "access"]:
+                return 200, self.access_overview(pr)
             if parts[:2] == ["admin", "users"]:
                 if method == "GET" and parts == ["admin", "users", "log"]:
                     return 200, self.user_log(pr)
                 if method == "GET" and n == 2:
                     return 200, self.list_users(pr, str(query["status"]) if "status" in query else None)
+                if method == "POST" and parts == ["admin", "users", "go-live"]:
+                    apply = body.get("apply", False)
+                    if not isinstance(apply, bool):
+                        raise CollabError(400, "apply must be true or false")
+                    digest = body.get("digest")
+                    if apply and not isinstance(digest, str):
+                        raise CollabError(400, "apply needs the digest from the dry run")
+                    return 200, self.go_live(pr, apply, digest)
                 if method == "POST" and n == 4:
                     return 200, self.decide_user(pr, parts[2], parts[3], body)
                 raise CollabError(404, "not found")

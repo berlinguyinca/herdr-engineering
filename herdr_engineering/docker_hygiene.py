@@ -1,7 +1,10 @@
 """Docker hygiene for agent-started test containers.
 
 Only things labelled ``herdr.ephemeral=1`` are removed by default (containers, volumes).
-Unlabelled named volumes (databases, registries, corpora) are never touched. ``docker builder
+Unlabelled named volumes (databases, registries, corpora) are never touched. The one exception to
+"labelled only" is the anonymous volume (64-hex name, no labels besides docker's own anonymous marker)
+that no container references and that is older than a minimum age: test runs leave one per container.
+They are removed one by one with ``docker volume rm``, never with a blanket prune. ``docker builder
 prune`` has no label filter and ``docker image prune`` removes any dangling image, so both are
 opt-in (``builder_prune`` / ``image_prune``) and off by default.
 
@@ -89,6 +92,44 @@ def remove_ephemeral_container(ref: str, *, dry_run: bool) -> dict[str, Any]:
     return {"container": info["Id"][:12]}
 
 
+_ANONYMOUS = re.compile(r"[0-9a-f]{64}")
+_ANONYMOUS_LABEL = "com.docker.volume.anonymous"
+
+
+def is_anonymous_volume_name(name: str) -> bool:
+    return _ANONYMOUS.fullmatch(name) is not None
+
+
+def sweep_volume(name: str, *, min_age_seconds: float, now: float, dry_run: bool) -> dict[str, Any]:
+    """One dangling-volume candidate: removed only when it is anonymous (64-hex name, no label other than
+    docker's anonymous marker), no container (running or stopped) references it, and it is older than
+    ``min_age_seconds``. Every doubt keeps it."""
+    row: dict[str, Any] = {"name": name}
+    if not is_anonymous_volume_name(name):
+        return {**row, "action": "kept", "reason": "not_anonymous"}
+    proc = _docker("volume", "inspect", name)
+    try:
+        info = json.loads(proc.stdout)[0] if proc.returncode == 0 else None
+    except (ValueError, IndexError):
+        info = None
+    if not isinstance(info, dict):
+        return {**row, "action": "kept", "reason": "inspect_failed"}
+    if info.get("Name") != name or info.get("Driver", "local") != "local" or set(info.get("Labels") or {}) - {_ANONYMOUS_LABEL}:
+        return {**row, "action": "kept", "reason": "not_anonymous"}
+    created = parse_docker_time(str(info.get("CreatedAt", "")))
+    if created is None:
+        return {**row, "action": "kept", "reason": "age_unknown"}
+    if now - created < min_age_seconds:
+        return {**row, "action": "kept", "reason": "too_young"}
+    users = _docker("ps", "-aq", "--filter", f"volume={name}")
+    if users.returncode != 0 or users.stdout.strip():
+        return {**row, "action": "kept", "reason": "in_use"}
+    if dry_run:
+        return {**row, "action": "would_remove"}
+    done = _docker("volume", "rm", name)
+    return {**row, "action": "removed"} if done.returncode == 0 else {**row, "action": "kept", "reason": "docker_refused"}
+
+
 def prune_steps(keep_storage: str = "5GB", *, builder_prune: bool = False,
                 image_prune: bool = False) -> list[tuple[str, list[str]]]:
     """Prune commands of the sweep. Only the label-filtered volume prune is on by default."""
@@ -101,9 +142,10 @@ def prune_steps(keep_storage: str = "5GB", *, builder_prune: bool = False,
 
 
 def sweep(*, dry_run: bool = False, min_age_seconds: int = 3600, keep_storage: str = "5GB",
-          now: float | None = None, builder_prune: bool = False, image_prune: bool = False) -> dict[str, Any]:
+          now: float | None = None, builder_prune: bool = False, image_prune: bool = False,
+          volume_min_age_seconds: int = 86400) -> dict[str, Any]:
     """The nightly job. Returns a JSON-able report; never raises for a docker failure."""
-    report: dict[str, Any] = {"job": "docker", "dry_run": dry_run, "containers": [], "steps": []}
+    report: dict[str, Any] = {"job": "docker", "dry_run": dry_run, "containers": [], "volumes": [], "steps": []}
     if not docker_available():
         report["status"] = "docker_unavailable"
         return report
@@ -119,6 +161,10 @@ def sweep(*, dry_run: bool = False, min_age_seconds: int = 3600, keep_storage: s
             done = _docker("rm", "-v", cid)
             entry["removed"] = done.returncode == 0
         report["containers"].append(entry)
+    dangling = _docker("volume", "ls", "-q", "-f", "dangling=true")
+    if dangling.returncode == 0:
+        report["volumes"] = [sweep_volume(v, min_age_seconds=volume_min_age_seconds, now=now, dry_run=dry_run)
+                             for v in dangling.stdout.split() if is_anonymous_volume_name(v)]
     steps = prune_steps(keep_storage, builder_prune=builder_prune, image_prune=image_prune)
     for name, args in steps:
         if dry_run:

@@ -1,7 +1,7 @@
 # Disk hygiene (default on)
 
-Three pieces, all on by default. Agents delete what they create through one allow-listed command;
-two timers clean up what they forgot.
+Four pieces, all on by default. Agents delete what they create through one allow-listed command;
+timers clean up what they forgot.
 
 ## 1. `herdr-eng cleanup`: the sanctioned removal command
 
@@ -51,7 +51,7 @@ count as drift and `workflow repair`/re-install never re-adds it (only uninstall
 to use `herdr-eng cleanup` and `docker run $(herdr-eng cleanup --print-run-args)`. For pi, codex and
 opencode, add the equivalent allow entry for the command prefix `herdr-eng cleanup`.
 
-## 2. Worktree reaper (every 6 h)
+## 2. Worktree reaper (hourly)
 
 `herdr-eng disk-hygiene run --only worktrees [--dry-run] [--json]`
 
@@ -79,13 +79,20 @@ touched here; use `herdr-eng build-cleanup`.
 `herdr-eng disk-hygiene run --only docker [--dry-run] [--json]`
 
 1. remove containers labelled `herdr.ephemeral=1` that are exited/created/dead for more than 1 h;
-2. `docker volume prune -f --all --filter label=herdr.ephemeral=1`.
+2. `docker volume prune -f --all --filter label=herdr.ephemeral=1`;
+3. unused **anonymous** volumes: from `docker volume ls -qf dangling=true`, only a volume whose name is
+   64 hex characters, with no label other than docker's own anonymous marker (so no compose/project
+   label), that no container (running or stopped) references, and whose `CreatedAt` is older than
+   `docker.volume_min_age_hours` (24). Each is checked with `docker volume inspect` and removed with
+   `docker volume rm <id>`, never a blanket prune. Every test run that starts a database container
+   without a named volume leaves one. Named volumes are never touched. Dry run reports `would_remove`
+   under `volumes`.
 
 `docker builder prune` has no label filter and `docker image prune` removes any dangling image, so
 both are opt-in (`docker.builder_prune: true` with `builder_keep_storage`, `docker.image_prune: true`)
 and off by default.
 
-Unlabelled volumes (databases, registries, corpora) are never touched. Start test containers with
+Unlabelled named volumes (databases, registries, corpora) are never touched. Start test containers with
 
 ```
 docker run $(herdr-eng cleanup --print-run-args) ...     # --rm --label herdr.ephemeral=1
@@ -93,6 +100,64 @@ docker run $(herdr-eng cleanup --print-run-args) ...     # --rm --label herdr.ep
 
 or `HERDR_DOCKER_RUN_LABELS="--rm --label herdr.ephemeral=1"` in your harness. Testcontainers users:
 set the container label `herdr.ephemeral=1` in the module config.
+
+## 4. Machine jobs: tmp, xcode, lowdisk
+
+`herdr-eng disk-hygiene run --only {tmp,xcode,lowdisk} [--dry-run] [--json]`. All three go through the
+same `cleanup` checks (confined root, owned by this uid, no symlink followed, no process using the path)
+and fail closed.
+
+**`tmp`** (hourly)
+
+- `pytest-of-<user>/pytest-N` run directories under the system temp roots (`/tmp`, `/private/tmp`, the
+  macOS per-user temp dir): everything beyond the `tmp.pytest_keep` (3) newest per `pytest-of-*` dir, and
+  idle for `tmp.min_age_hours` (6). pytest only trims within one basetemp lineage; parallel and xdist
+  runs leave many. A git repo inside a run dir does not block removal (test suites make them there).
+- Orphaned test PostgreSQL servers: a `postgres` postmaster whose parent is init (ppid 1), older than
+  `tmp.min_age_hours`, with no client backend, nobody else naming its data dir, and a data dir directly
+  under a temp root named `*-pg-*` (`host-pg-*`, `registry-pg-*`) or below `pytest-of-*`. It is stopped
+  with `pg_ctl -D <dir> stop -m fast` and, once the process is gone, the data dir is removed. A data dir
+  outside the temp roots (for example `~/.hq/m1/recovery-pg0`) is never touched. `tmp.postgres: false`
+  turns the server part off.
+- Abandoned, stopped test PostgreSQL data dirs: a `*-pg-*` directory (`host-pg-*`, `registry-pg-*`)
+  directly under a temp root that holds a data area (`base/`, `global/` or `PG_VERSION`, in the dir or
+  one level below, for example `host-pg-xxxx/data`; an interrupted `TemporaryDirectory` cleanup often
+  leaves `base/` without `PG_VERSION`). The whole directory is removed when it is owned by this uid
+  (no symlink followed), no live postmaster owns it (`postmaster.pid` absent, or its pid is dead or
+  belongs to another kind of process; an unreadable pid file keeps it), nothing under it changed for
+  `tmp.min_age_hours`, and no process has it as cwd, open file or argument. Dry run reports
+  `would_remove` under `stale_postgres`. Part of the `tmp.postgres` switch.
+
+**`xcode`** (hourly, macOS only; a clean no-op elsewhere)
+
+- `~/Library/Developer/Xcode/DerivedData/<Project>-<hash>` and the repo-local `.scratch/dd-*`, `.dd`,
+  `.dd-device` and `*/AXDerivedData` inside the repositories and worktrees found under the agent roots
+  (or `disk_hygiene.repos`). Removed only when nothing under them changed for `xcode.min_idle_days` (2),
+  no process references them (cwd, open file, or an argument such as `-derivedDataPath`), and git tracks
+  nothing in a repo-local one. `ModuleCache.noindex`, `SDKExplicitPrecompiledModules` and
+  `CompilationCache.noindex` in the global directory are kept.
+
+**`lowdisk`** (every 15 minutes, macOS only)
+
+- A guard against swap filling the disk when agents leave iOS simulators booted. Does nothing while the
+  home volume has at least `lowdisk.min_free_gb` (15) free. Below it, `xcrun simctl shutdown <udid>` is
+  run for each booted simulator that no process names by UDID (`xcodebuild -destination id=...`,
+  `simctl`, ...). A simulator's own processes do not count: paths under its
+  `CoreSimulator/Devices|LocalDevices/<udid>` directory, `launchd_sim` and everything running inside it, and
+  the CoreSimulator runtime processes are ignored; any other mention (`-destination id=`, `simctl` args, a
+  script) still keeps it, and an unreadable process list shuts nothing down. An `xcodebuild` aimed at a
+  simulator by name (no UDID) could be using any of them, so then none is shut down. Simulators are never
+  erased or deleted.
+- After the shutdown step, the contents of `data/Library/Application Support/PRBPosterExtensionDataStore`
+  (a known simulator bug grows it on every UI-test boot, tens of GB) are removed for every simulator that is
+  not booted (including ones just shut down). The path comes from simctl's `dataPath`; a symlinked store or
+  one not owned by this uid is refused, only its children are removed, and the directory itself stays (iOS
+  recreates a default poster on the next boot; apps and test data are untouched). A booted simulator is never
+  touched. The report lists `poster_stores` per device: `cleared` / `would_clear` with `bytes`, or `kept`
+  with a reason (`booted`, `no_store`, `in_use`, `unsafe_path`, ...), or `partial` when removal failed
+  midway. The simulator state is re-read from simctl just before clearing, a simulator some process still
+  references (for example `simctl boot <udid>`) keeps its store, and so does a store a process is using.
+  `lowdisk: false` turns it off on its own.
 
 ## Config and opt-out
 
@@ -105,7 +170,10 @@ disk_hygiene:            # every key optional; default is on
   min_idle_hours: 2
   pr_source: gh          # gh | git
   worktrees: {enabled: true}
-  docker: {enabled: true, min_age_hours: 1, builder_prune: false, builder_keep_storage: 5GB, image_prune: false}
+  tmp: {enabled: true, min_age_hours: 6, pytest_keep: 3, postgres: true}
+  xcode: {enabled: true, min_idle_days: 2}      # macOS only
+  lowdisk: {enabled: true, min_free_gb: 15}     # macOS only
+  docker: {enabled: true, min_age_hours: 1, volume_min_age_hours: 24, builder_prune: false, builder_keep_storage: 5GB, image_prune: false}
   rebuildable: []        # extra ignored dir name patterns a worktree may hold (on top of the built-in list above)
 ```
 

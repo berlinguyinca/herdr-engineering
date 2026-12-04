@@ -5,6 +5,7 @@
 #                                  [--fleet-config PATH] [--collab-lock-wait SECONDS]
 #                                  [--deploy-lock-wait SECONDS]
 #                                  [--checkpoint-lock-wait SECONDS] [--pause-worker]
+#                                  [--checkpoint-timeout SECONDS] [--checkpoint-memory LIMIT]
 #                                  [--with-memory [--memory-checkout PATH]]
 #                                  [--memory-client-config PATH]
 #                                  [--memory-private-egress --memory-private-egress-gateway IPV4/32]
@@ -83,6 +84,13 @@
 # success, failure or interrupt; the worker's jobs (artifacts, collab bridge) idle for
 # that time. See docs/operations/projection-checkpoints.md.
 #
+# The prewarm container is bounded: `docker run --init` (reaped, so it can be stopped), a
+# memory ceiling (--checkpoint-memory, default 24g, swap off) and a wall-clock limit
+# (--checkpoint-timeout, default 21600s) enforced by polling, which bash honours where it
+# defers a signal while waiting on a foreground child. Either limit fails into the same
+# prewarm_failed outcome, with no host file or service changed. 2026-11-30: an unbounded
+# prewarm grew to 139 GiB in 2.5 h and could only be killed by hand.
+#
 # One deploy at a time: every real deploy holds STATE_DIR/deploy.lock from before it
 # changes anything until it exits (rollback included), waiting --deploy-lock-wait
 # seconds (default 600) for another deploy to finish, else failing untouched.
@@ -135,6 +143,7 @@ set -euo pipefail
 
 REF="origin/main"; DRY=0; FETCH=1; ALLOW_DIVERGENT=0; COLLAB_LOCK_WAIT=300; DEPLOY_LOCK_WAIT=600
 CHECKPOINT_LOCK_WAIT=420; PAUSE_WORKER=0; WORKER_PAUSED=0
+CHECKPOINT_TIMEOUT=21600; CHECKPOINT_MEMORY=24g; PREWARM_NAME=; PREWARM_PID=
 MEMORY_PRIVATE_EGRESS=auto; MEMORY_PRIVATE_EGRESS_RECOVER=""
 MEMORY_PRIVATE_EGRESS_CIDR="172.31.252.32/29"; MEMORY_PRIVATE_EGRESS_CIDR_SET=0
 MEMORY_PRIVATE_EGRESS_GATEWAY="${HERDR_CP_MEMORY_PRIVATE_EGRESS_GATEWAY:-}"
@@ -151,6 +160,8 @@ while [ $# -gt 0 ]; do
     --collab-lock-wait) COLLAB_LOCK_WAIT="${2:?--collab-lock-wait needs a value}"; shift 2 ;;
     --deploy-lock-wait) DEPLOY_LOCK_WAIT="${2:?--deploy-lock-wait needs a value}"; shift 2 ;;
     --checkpoint-lock-wait) CHECKPOINT_LOCK_WAIT="${2:?--checkpoint-lock-wait needs a value}"; shift 2 ;;
+    --checkpoint-timeout) CHECKPOINT_TIMEOUT="${2:?--checkpoint-timeout needs a value}"; shift 2 ;;
+    --checkpoint-memory) CHECKPOINT_MEMORY="${2:?--checkpoint-memory needs a value}"; shift 2 ;;
     --pause-worker) PAUSE_WORKER=1; shift ;;
     --memory-private-egress-recover) MEMORY_PRIVATE_EGRESS_RECOVER="${2:?needs the saved deploy attempt}"; shift 2 ;;
     --memory-private-egress) MEMORY_PRIVATE_EGRESS=1; shift ;;
@@ -166,6 +177,8 @@ while [ $# -gt 0 ]; do
 done
 [[ "$COLLAB_LOCK_WAIT" =~ ^[0-9]+$ ]] || { echo "--collab-lock-wait needs a whole number of seconds" >&2; exit 2; }
 [[ "$CHECKPOINT_LOCK_WAIT" =~ ^[0-9]+$ ]] || { echo "--checkpoint-lock-wait needs a whole number of seconds" >&2; exit 2; }
+[[ "$CHECKPOINT_TIMEOUT" =~ ^[1-9][0-9]*$ ]] || { echo "--checkpoint-timeout needs a whole number of seconds" >&2; exit 2; }
+[[ "$CHECKPOINT_MEMORY" =~ ^[1-9][0-9]*[bkmg]?$ ]] || { echo "--checkpoint-memory needs a docker memory limit such as 24g" >&2; exit 2; }
 [[ "$DEPLOY_LOCK_WAIT" =~ ^[0-9]+$ ]] || { echo "--deploy-lock-wait needs a whole number of seconds" >&2; exit 2; }
 if [ -n "$MEMORY_CLIENT_CONFIG" ]; then
   MEMORY_CLIENT_CONFIG="$(python3 -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).expanduser().absolute())' "$MEMORY_CLIENT_CONFIG")"
@@ -344,6 +357,23 @@ finish() {
   # Repeated interrupts must not cut short recovery or release ownership early.
   trap '' INT TERM HUP
   trap - EXIT
+  # The backgrounded prewarm has SIGINT ignored and is not the shell's foreground job, so an interrupt would otherwise
+  # leave the container migrating the live database after the deploy lock is released. The `docker run` client must go
+  # too: an interrupt that lands before the daemon has created the container would otherwise let the client start it
+  # after the kill, so the client is stopped and reaped first and the name is cleared once more afterwards.
+  if [ -n "${PREWARM_NAME:-}" ]; then
+    docker kill "$PREWARM_NAME" >/dev/null 2>&1 || true
+    local prewarm_pids="${PREWARM_PID:-}"
+    [ -n "$prewarm_pids" ] || prewarm_pids=$(jobs -p 2>/dev/null || true)
+    if [ -n "$prewarm_pids" ]; then
+      # shellcheck disable=SC2086
+      kill $prewarm_pids 2>/dev/null || true
+      # shellcheck disable=SC2086
+      wait $prewarm_pids 2>/dev/null || true
+    fi
+    docker kill "$PREWARM_NAME" >/dev/null 2>&1 || true
+    docker rm -f "$PREWARM_NAME" >/dev/null 2>&1 || true
+  fi
   resume_worker
   if [ "$HOST_MUTATED" = 1 ] && [ "$DEPLOY_FINISHED" = 0 ]; then
     rollback || rollback_status=$?
@@ -588,10 +618,12 @@ if [ "$COLLAB" = 1 ]; then
     export HERDR_COLLAB_EDGE_CONF="$NEW_EDGE"
     export HERDR_COLLAB_DATA_DIR="$ENV_DIR/collab-data"
     export HERDR_COLLAB_SYNC_DIR="$ENV_DIR/collab-sync"
+    export HERDR_ACCESS_DIR="$ENV_DIR/access"
   else
     export HERDR_COLLAB_EDGE_CONF="$HOME/.config/herdr-engineering/collab-edge/nginx.conf"
     export HERDR_COLLAB_DATA_DIR="$HOME/.local/share/herdr-engineering/collab"
     export HERDR_COLLAB_SYNC_DIR="$HOME/.local/share/herdr-engineering/collab-sync"
+    export HERDR_ACCESS_DIR="$HOME/.local/share/herdr-engineering/access"
     # The edge mounts control_plane.compose.HERDR_COLLAB_CERT_DIR; collab-sync copies the
     # certificate there (the timer has no environment, so it gets the path as a flag).
     CERT_DIR_VALUE="$(grep -E '^HERDR_COLLAB_CERT_DIR=' "$ENV_FILE" | cut -d= -f2- | tr -d "'\"")"
@@ -672,6 +704,40 @@ if [ -f "$WORK/deploy/control-plane/compose.jobs.yaml" ] && [ -f "$WORK/deploy/c
   fi
   HERDR_JOBS_UID="$(id -u)"; HERDR_JOBS_GID="$(id -g)"
   export HERDR_JOBS_UID HERDR_JOBS_GID HERDR_JOBS_HOME="$HOME" HERDR_JOBS_DOCKER_GID="$JOBS_DOCKER_GID"
+  # Sources of the mounts that vary by host (compose.jobs.yaml). Each is the real path when this host has the feature and an
+  # empty placeholder under JOBS_PLACEHOLDERS otherwise (docker would create a missing source as a root-owned directory, and a
+  # directory where a file is expected breaks the mount). A caller may pre-set any HERDR_JOBS_* to point elsewhere.
+  JOBS_PLACEHOLDERS="$HOME/.local/share/herdr-engineering/jobs-placeholder"
+  JOBS_PH_DIRS=(); JOBS_PH_FILES=()
+  jobs_source() {   # jobs_source <var> <kind: d|f> <real path> <placeholder name>
+    local var="$1" kind="$2" real="$3" name="$4" cur="${!1:-}"
+    if [ -n "$cur" ]; then :
+    elif [ "$DRY" = 1 ]; then cur="$real"
+    elif [ "$kind" = d ] && [ -d "$real" ]; then cur="$real"
+    elif [ "$kind" = f ] && [ -f "$real" ]; then cur="$real"
+    else
+      cur="$JOBS_PLACEHOLDERS/$name"
+      if [ "$kind" = d ]; then JOBS_PH_DIRS+=("$cur"); else JOBS_PH_FILES+=("$cur"); fi
+    fi
+    export "$var=$cur"
+  }
+  # collab: the real directories when collab is deployed here (the deploy lock is the SAME file collab-sync takes)
+  if [ "$COLLAB" = 1 ]; then
+    export HERDR_JOBS_COLLAB_SYNC_DIR="$HERDR_COLLAB_SYNC_DIR" HERDR_JOBS_COLLAB_DATA_DIR="$HERDR_COLLAB_DATA_DIR" \
+      HERDR_JOBS_COLLAB_CERT_DIR="${CERT_DIR_VALUE:-$ENV_DIR/collab-edge-certs}"
+  else
+    export HERDR_JOBS_COLLAB_SYNC_DIR="$JOBS_PLACEHOLDERS/collab-sync" HERDR_JOBS_COLLAB_DATA_DIR="$JOBS_PLACEHOLDERS/collab" \
+      HERDR_JOBS_COLLAB_CERT_DIR="$JOBS_PLACEHOLDERS/collab-edge-certs"
+    JOBS_PH_DIRS+=("$JOBS_PLACEHOLDERS/collab-sync" "$JOBS_PLACEHOLDERS/collab" "$JOBS_PLACEHOLDERS/collab-edge-certs")
+    JOBS_PH_FILES+=("$JOBS_PLACEHOLDERS/collab-sync.lock")
+  fi
+  jobs_source HERDR_JOBS_AWS_CREDENTIALS f "$HOME/.aws/credentials" aws-credentials
+  jobs_source HERDR_JOBS_AWS_CONFIG f "$HOME/.aws/config" aws-config
+  jobs_source HERDR_JOBS_ACME_CREDENTIALS f "$HOME/.config/herdr-engineering/aws-acme-credentials" aws-acme-credentials
+  jobs_source HERDR_JOBS_SSH_KEY f "$HOME/.ssh/id_ed25519" ssh-key
+  jobs_source HERDR_JOBS_SSH_KNOWN_HOSTS f "$HOME/.ssh/known_hosts" ssh-known-hosts
+  jobs_source HERDR_JOBS_SSH_CONFIG f "$HOME/.ssh/config" ssh-config
+  jobs_source HERDR_JOBS_TAILSCALE_DIR d /var/run/tailscale tailscale
 fi
 export HERDR_CP_WEB_EGRESS_CIDR="$MEMORY_PRIVATE_EGRESS_CIDR"
 export HERDR_CP_WEB_EGRESS_GENERATION="$WEB_EGRESS_GENERATION"
@@ -724,6 +790,14 @@ if [ "$DRY" = 1 ]; then
       echo "[dry-run] memory: would install the backup timer (herdr-hindsight-backup.timer) and record ~/.local/state/herdr-engineering/memory/deployed.json"
     fi
   fi
+  # the same checks the real install makes (JOBS=1 AND the candidate's script knows --jobs-container) decide the wording
+  DRY_PIPES_UNIT="timer"; DRY_COLLAB_UNITS="the collab-sync, collab-cert-renew and collab-spawn timers"
+  if [ "$JOBS" = 1 ] && grep -q -- '--jobs-container' "$WORK/deploy/control-plane/pipelines-sync.sh" 2>/dev/null; then
+    DRY_PIPES_UNIT="fallback service unit and NO timer (the herdr-jobs container runs the sync; an existing herdr-pipelines-sync.timer is disabled once the container is healthy, but kept while ${HERDR_JOBS_SSH_KEY:-$HOME/.ssh/id_ed25519} is missing or empty)"
+  fi
+  if [ "$JOBS" = 1 ] && grep -q -- '--jobs-container' "$WORK/deploy/control-plane/collab-sync.sh" 2>/dev/null; then
+    DRY_COLLAB_UNITS="the collab-sync and collab-cert-renew fallback service units but NOT their timers (the herdr-jobs container runs both), plus the herdr-collab-spawn timer, which stays native"
+  fi
   echo "[dry-run] would run: herdr-eng fleet config render-compose --path <central> --out <file>"
   echo "[dry-run] control-plane-web and worker mount $FLEET_DIR read-only; the file is $MOUNT_TARGET"
   echo "[dry-run] control-plane-web mounts $GITHUB_APP_DIR read-only at /etc/herdr/github-app$([ -d "$GITHUB_APP_DIR" ] || echo ' (would create it empty, 0700)')"
@@ -731,7 +805,7 @@ if [ "$DRY" = 1 ]; then
   echo "[dry-run] would dump the control-plane database before the migration (predeploy-controlplane-*.dump, newest 5)$([ "$JOBS" = 0 ] && echo ' and, after the deploy, install the herdr-controlplane-backup timer')"
   echo "[dry-run] llm-proxy mounts only the llm slice (rendered to a temp dir; would install it at ~/.config/herdr-engineering/llm-proxy/)"
   if [ "$COLLAB" = 1 ]; then
-    echo "[dry-run] rendered control_plane.collab to a temp slice; after the build would install it at ~/.config/herdr-engineering/collab/, the edge nginx.conf, and the collab-sync timer"
+    echo "[dry-run] rendered control_plane.collab to a temp slice; after the build would install it at ~/.config/herdr-engineering/collab/, the edge nginx.conf, and ${DRY_COLLAB_UNITS}"
   fi
   if [ "$SHARE" = 1 ]; then
     echo "[dry-run] share links enabled: rendered the share slice to a temp dir (would install it at ~/.config/herdr-engineering/share/), the edge conf gains the share host's server block, the edge certificate must name that host, share-public would be force-recreated before the edge"
@@ -740,9 +814,9 @@ if [ "$DRY" = 1 ]; then
     echo "[dry-run] artifact host enabled: rendered its configuration to a temp dir (would install it in a 0700 $AH_DIR), the edge conf gains its server block and /mcp/artifacts, would build herdr-artifact-host:$TAG, create the database roles, back the database up, run migrate, and bring up project $AH_PROJECT (db, public, internal, relay) healthy BEFORE the control plane's compose up"
   fi
   if [ "$JOBS" = 1 ]; then
-    echo "[dry-run] herdr-jobs: would build herdr-jobs:$TAG on herdr-engineering:$TAG (gateway monitor + both backups under supercronic, running as uid $HERDR_JOBS_UID with docker gid $HERDR_JOBS_DOCKER_GID), create its bind-mounted directories, and install NO systemd backup timer; once it is healthy would disable the superseded user timers herdr-gateway-monitor.timer, herdr-hindsight-backup.timer and herdr-controlplane-backup.timer if present"
+    echo "[dry-run] herdr-jobs: would build herdr-jobs:$TAG on herdr-engineering:$TAG (gateway monitor, both backups, fabric and collab certificates, collab sync and pipelines sync under supercronic, running as uid $HERDR_JOBS_UID with docker gid $HERDR_JOBS_DOCKER_GID), create its bind-mounted directories, and install NO systemd backup timer; once it is healthy would disable the superseded user timers herdr-gateway-monitor.timer, herdr-hindsight-backup.timer, herdr-controlplane-backup.timer, herdr-fabric-certs.timer, herdr-collab-cert-renew.timer, herdr-collab-sync.timer and herdr-pipelines-sync.timer if present; herdr-collab-spawn stays native"
   fi
-  echo "[dry-run] would prewarm the target image checkpoint on an existing deployment when its CLI supports it, before host or service changes (waiting up to ${CHECKPOINT_LOCK_WAIT}s for the worker's materializer lock$([ "$PAUSE_WORKER" = 1 ] && echo '; --pause-worker: herdr-cp-worker is stopped for the prewarm and started again after'))"
+  echo "[dry-run] would prewarm the target image checkpoint on an existing deployment when its CLI supports it, before host or service changes (waiting up to ${CHECKPOINT_LOCK_WAIT}s for the worker's materializer lock; stopped after ${CHECKPOINT_TIMEOUT}s or at ${CHECKPOINT_MEMORY} of memory$([ "$PAUSE_WORKER" = 1 ] && echo '; --pause-worker: herdr-cp-worker is stopped for the prewarm and started again after'))"
   echo "[dry-run] would build herdr-engineering:$TAG and recreate ${APP_SERVICES[*]} ${EDGE_SERVICE[*]}${SHARE_SERVICE[*]:+ ${SHARE_SERVICE[*]}}"
   exit 0
 fi
@@ -934,14 +1008,53 @@ if [ -n "$PREVIOUS_IMAGE" ] && grep -q '^def _cmd_cp_checkpoint(' "$WORK/herdr_e
       echo "herdr-cp-worker is not running; nothing to pause"
     fi
   fi
-  if ! docker run --rm --network container:herdr-cp-web \
+  # The prewarm runs in the background and is waited on by polling: bash defers a trap or SIGTERM while it waits on a
+  # foreground child, so a plain `timeout docker run` cannot stop a runaway container. --init reaps it (a container
+  # without an init left a zombie that `docker stop` could not clear) and --memory makes the kernel stop it at a ceiling
+  # instead of letting it take the host. Either limit fails into the prewarm_failed path below.
+  PREWARM_NAME="herdr-cp-prewarm-$(basename "$ATTEMPT")"
+  PREWARM_TIMED_OUT=0
+  # No --rm: the exit state is read below (was it the memory limit?) before the container is removed.
+  docker run --init --name "$PREWARM_NAME" \
+      --memory "$CHECKPOINT_MEMORY" --memory-swap "$CHECKPOINT_MEMORY" \
+      --network container:herdr-cp-web \
       --mount "type=bind,src=$ATTEMPT/candidate,dst=/etc/herdr/fleet,readonly" \
       --entrypoint herdr-eng "$CANDIDATE_IMAGE_ID" \
       control-plane checkpoint --fleet-config "$MOUNT_TARGET" \
       --migrations /app/control-plane/migrations \
-      --lock-wait "$CHECKPOINT_LOCK_WAIT" >"$PREWARM_LOG" 2>&1; then
+      --lock-wait "$CHECKPOINT_LOCK_WAIT" >"$PREWARM_LOG" 2>&1 &
+  PREWARM_PID=$!
+  PREWARM_DEADLINE=$((SECONDS + CHECKPOINT_TIMEOUT))
+  while kill -0 "$PREWARM_PID" 2>/dev/null; do
+    if [ "$SECONDS" -ge "$PREWARM_DEADLINE" ]; then
+      PREWARM_TIMED_OUT=1
+      echo "checkpoint prewarm exceeded --checkpoint-timeout ${CHECKPOINT_TIMEOUT}s; killing $PREWARM_NAME" | tee -a "$PREWARM_LOG" >&2
+      docker kill "$PREWARM_NAME" >/dev/null 2>&1 || true
+      kill "$PREWARM_PID" 2>/dev/null || true
+      break
+    fi
+    sleep 1
+  done
+  PREWARM_RC=0
+  wait "$PREWARM_PID" || PREWARM_RC=$?
+  PREWARM_OOM=$(docker inspect --format '{{.State.OOMKilled}}' "$PREWARM_NAME" 2>/dev/null || true)
+  # A prewarm that failed must not keep migrating after the lock is released (a stuck client can exit early), so kill it
+  # by name; "no such container" is the usual answer and not an error.
+  [ "$PREWARM_RC" = 0 ] && [ "$PREWARM_TIMED_OUT" = 0 ] || docker kill "$PREWARM_NAME" >/dev/null 2>&1 || true
+  docker rm -f "$PREWARM_NAME" >/dev/null 2>&1 || true
+  PREWARM_NAME=
+  PREWARM_PID=
+  if [ "$PREWARM_TIMED_OUT" = 1 ] || [ "$PREWARM_RC" != 0 ]; then
     resume_worker
     "$PY" "$STATE_HELPER" outcome "$ATTEMPT" prewarm_failed
+    [ "$PREWARM_TIMED_OUT" = 0 ] || echo "the prewarm was stopped at the ${CHECKPOINT_TIMEOUT}s wall-clock limit (--checkpoint-timeout; memory limit ${CHECKPOINT_MEMORY}, --checkpoint-memory)" >&2
+    if [ "$PREWARM_TIMED_OUT" = 0 ] && { [ "$PREWARM_OOM" = true ] || { [ "$PREWARM_RC" = 137 ] && [ "$PREWARM_OOM" != false ]; }; }; then
+      if [ "$PREWARM_OOM" = true ]; then
+        echo "the prewarm was killed for exceeding its memory limit of ${CHECKPOINT_MEMORY} (docker reports OOMKilled); raise it with --checkpoint-memory" >&2
+      else
+        echo "the prewarm exited 137 (killed), most likely for exceeding its memory limit of ${CHECKPOINT_MEMORY}; docker did not report OOMKilled, so this is inferred from the exit status. Raise it with --checkpoint-memory" >&2
+      fi
+    fi
     echo "target projection checkpoint prewarm failed. Host files and services were not changed, but the prewarm applies migrations to the live database, so the database schema may have changed." >&2
     echo "pre-migration dump: ${CP_BACKUP_FILE:-none taken (legacy ref)} (restore: docs/operations/control-plane-backup-restore.md). Reason and output saved in private log: $PREWARM_LOG" >&2
     exit 1
@@ -1033,6 +1146,7 @@ if [ "$COLLAB" = 1 ]; then
   backup_file "$COLLAB_CONFIG"
   backup_file "$HERDR_COLLAB_EDGE_CONF"
   backup_file "$SYNC_STABLE"
+  backup_file "$HOME/.config/herdr-engineering/collab-jobs/jobs.env"
   for u in "${SYNC_UNITS[@]}"; do backup_file "$UNIT_DIR/$u"; done
 fi
 if [ "$SHARE" = 1 ]; then backup_file "$SHARE_CONFIG"; fi
@@ -1334,16 +1448,59 @@ forward() {
         "$HOME/.local/share/herdr-memory/backups" \
       && chmod 700 "$HOME/.local/share/herdr-engineering/backups/control-plane" "$HOME/.local/share/herdr-memory/backups" \
       || return 1
+    # the certificate, collab and pipelines jobs' directories (private: they hold keys and certificates)
+    local cfg="$HOME/.config/herdr-engineering" shr="$HOME/.local/share/herdr-engineering" d
+    for d in "$cfg/acme" "$cfg/ca" "$cfg/tailnet-cert" "$cfg/collab" "$cfg/collab-jobs" "$shr/collab-acme"; do
+      [ -d "$d" ] || mkdir -p -m 700 "$d" || return 1
+    done
+    for d in "$shr/pipelines-work" "$shr/inferweave-pipelines.git"; do mkdir -p "$d" || return 1; done
+    # the invite provisioner's ledger directory (mounted read-write: the container's root is read-only)
+    [ -d "$shr/collab-provision" ] || mkdir -p -m 700 "$shr/collab-provision" || return 1
+    # collab off: no job reads a stale jobs.env (collab-sync-job.sh skips without one, instead of failing every minute)
+    [ "$COLLAB" = 1 ] || rm -f "$cfg/collab-jobs/jobs.env" || return 1
+    for d in "${JOBS_PH_DIRS[@]}"; do mkdir -p "$d" || return 1; done
+    for d in "${JOBS_PH_FILES[@]}"; do mkdir -p "$(dirname "$d")" && : >> "$d" || return 1; done
   fi
   if [ "$SHARE" = 1 ]; then install_private "$NEW_SHARE" "$SHARE_CONFIG" || return 1; fi
   if [ "$ARTIFACT_HOST" = 1 ]; then install_artifact_host_files || return 1; fi
   # the deploy/pipelines refresh timer; its first run is the timer's (a fetch never fails a deploy)
   if [ -f "$PIPELINES_SYNC" ]; then
-    "$PIPELINES_SYNC" install --dir "$PIPELINES_DIR" || return 1
+    local pj=()   # the jobs container runs the sync: install writes the fallback unit and the stable copies but no timer (an older candidate's script lacks the flag)
+    if [ "$JOBS" = 1 ] && grep -q -- '--jobs-container' "$PIPELINES_SYNC"; then pj=(--jobs-container); fi
+    "$PIPELINES_SYNC" install --dir "$PIPELINES_DIR" "${pj[@]}" || return 1
   fi
   if [ "$COLLAB" = 1 ]; then
     install_private "$NEW_COLLAB" "$COLLAB_CONFIG" || return 1
     mkdir -p "$HERDR_COLLAB_DATA_DIR" && chmod 700 "$HERDR_COLLAB_DATA_DIR" || return 1
+    # The access registry directory: collab-public (the deploying uid, like the data dir) writes access.json here and
+    # reads requests/<door>/; the lab doors only read it. Created before any container mounts it (docker would make
+    # it root-owned, which collab-public could not write).
+    mkdir -p "$HERDR_ACCESS_DIR/requests/lab-cp" "$HERDR_ACCESS_DIR/requests/lab-host" \
+      && chmod 755 "$HERDR_ACCESS_DIR" \
+      && chmod 750 "$HERDR_ACCESS_DIR/requests" "$HERDR_ACCESS_DIR/requests/lab-cp" || return 1   # emails: owner and group only
+    # Each lab door WRITES only its own spool directory (its /access-requests mount; /access stays read-only for both),
+    # and collab-public (uid $WANT_UID = HERDR_COLLAB_CERT_UID) READS and DELETES the handled files in both:
+    #   requests/lab-cp   share-public runs as that same uid: plain 750, owned by it, no shared group needed;
+    #   requests/lab-host artifact-host-public runs as uid 10001 (the image's USER and the compose `user:`), a different
+    #     uid: the directory is shared by GROUP (setgid 2770, owner $WANT_UID = collab-public, group HERDR_ACCESS_GID),
+    #     and compose gives artifact-host-public that gid through group_add. Never sticky: collab-public must be able
+    #     to delete files the door created.
+    if [ "$(id -u)" = 0 ]; then
+      HERDR_ACCESS_GID=10001
+      # collab-public (uid $WANT_UID) writes access.json in the top directory, so it must own it (a root-owned 0755
+      # directory would refuse the write); the lab doors only read it.
+      chown "$WANT_UID:$WANT_UID" "$HERDR_ACCESS_DIR" "$HERDR_ACCESS_DIR/requests" "$HERDR_ACCESS_DIR/requests/lab-cp" || return 1
+      chown "$WANT_UID:$HERDR_ACCESS_GID" "$HERDR_ACCESS_DIR/requests/lab-host" || return 1
+    else
+      HERDR_ACCESS_GID="$(id -g)"      # a group this user may chgrp to (its own); the door joins it via group_add
+      chgrp "$HERDR_ACCESS_GID" "$HERDR_ACCESS_DIR/requests/lab-host" || return 1   # explicit, not inherited from the parent
+      if [ "$WANT_UID" != "$(id -u)" ]; then
+        echo "WARNING: collab-public and share-public run as uid $WANT_UID but the requests directories are owned by uid" \
+             "$(id -u); approval requests cannot be recorded or cleared (an unapproved lab recipient still gets awaiting_approval)." >&2
+      fi
+    fi
+    export HERDR_ACCESS_GID
+    chmod 2770 "$HERDR_ACCESS_DIR/requests/lab-host" || return 1
     if [ "$FABRIC" = 1 ]; then   # the sidecar's socket directory: created before any container mounts it (collab-public, control-plane-web)
       mkdir -p "$HERDR_COLLAB_FABRIC_WHOIS_DIR" && chmod 700 "$HERDR_COLLAB_FABRIC_WHOIS_DIR" || return 1
     fi
@@ -1371,9 +1528,11 @@ forward() {
         || { echo "cannot read the share member host from $SHARE_CONFIG" >&2; return 1; }
       [ -z "${SHARE_MEMBER_HOST:-}" ] || share_host+=(--member-host "$SHARE_MEMBER_HOST")
     fi
+    local cj=()   # the jobs container runs the sync and the certificate renewal: no systemd timer for them
+    if [ "$JOBS" = 1 ] && grep -q -- '--jobs-container' "$WORK/deploy/control-plane/collab-sync.sh"; then cj=(--jobs-container); fi
     "$WORK/deploy/control-plane/collab-sync.sh" install --config "$COLLAB_CONFIG" \
       --dir "$HERDR_COLLAB_SYNC_DIR" --data-dir "$HERDR_COLLAB_DATA_DIR" --cert-dir "$CERT_DIR_VALUE" \
-      "${share_host[@]}" "${held[@]}" || return 1
+      "${share_host[@]}" "${held[@]}" "${cj[@]}" || return 1
     if [ "$SHARE" = 1 ] || [ "$ARTIFACT_HOST" = 1 ]; then
       "$WORK/deploy/control-plane/collab-sync.sh" cert-host --config "$COLLAB_CONFIG" --cert-dir "$CERT_DIR_VALUE" \
         "${share_host[@]}" || return 1
@@ -1413,18 +1572,47 @@ forward() {
   memory_client_promote
 }
 
-# retire_superseded_timers: the herdr-jobs container (up and healthy, services_settled proved it) now runs what these three user
-# timers ran; left enabled they would run every job twice. Disables exactly those three (ignoring absent units, touching no other
-# unit) and logs each; a failure only warns. The rollback path never gets here, so a rolled-back deploy keeps the timers.
+# The jobs the herdr-jobs container can schedule, each named like its user timer (herdr-<job>.timer).
+SUPERSEDED_JOBS=(gateway-monitor hindsight-backup controlplane-backup fabric-certs collab-cert-renew collab-sync pipelines-sync)
+
+# jobs_label <release checkout>: the comma list in the `herdr.jobs` label of that release's compose.jobs.yaml (empty: no overlay).
+jobs_label() {
+  sed -n 's/^ *herdr\.jobs: *"\([^"]*\)".*/\1/p' "$1/deploy/control-plane/compose.jobs.yaml" 2>/dev/null | head -n 1
+}
+
+# retire_superseded_timers <release checkout> [forward|rollback]: reconcile the user timers with the jobs the herdr-jobs container
+# of THAT release schedules (the checkout being deployed, or rolled back to). Only timers that exist are touched, nothing else
+# (herdr-collab-spawn.timer stays: it runs host harnesses); each action is logged and a failure only warns.
+#  - a job the release schedules: its timer is disabled (forward only, after services_settled proved the container healthy; left
+#    enabled it would run the job twice). Exception: pipelines-sync while the container has no ssh key (HERDR_JOBS_SSH_KEY is
+#    an empty placeholder): the host timer is the only one that works, so it stays.
+#  - a job the release does NOT schedule (an older release with the jobs container but fewer jobs, or none): its timer is
+#    enabled again if an earlier deploy disabled it, since nothing else would run the job.
 retire_superseded_timers() {
-  local unit
+  local work="$1" mode="${2:-forward}" label job unit
   command -v systemctl >/dev/null 2>&1 || return 0
-  for unit in herdr-gateway-monitor.timer herdr-hindsight-backup.timer herdr-controlplane-backup.timer; do
+  label=",$(jobs_label "$work"),"
+  for job in "${SUPERSEDED_JOBS[@]}"; do
+    unit="herdr-$job.timer"
     systemctl --user cat "$unit" >/dev/null 2>&1 || continue
-    if systemctl --user disable --now "$unit" >/dev/null 2>&1; then
-      echo "disabled superseded timer: $unit (its job now runs in the herdr-jobs container)"
-    else
-      echo "WARNING: could not disable $unit; run: systemctl --user disable --now $unit (the herdr-jobs container already runs its job)" >&2
+    if [[ "$label" == *",$job,"* ]]; then
+      [ "$mode" = forward ] || continue
+      if [ "$job" = pipelines-sync ] && [ ! -s "${HERDR_JOBS_SSH_KEY:-$HOME/.ssh/id_ed25519}" ]; then
+        echo "WARNING: the herdr-jobs container has no ssh key (~/.ssh/id_ed25519 is missing or empty): keeping $unit enabled, since the" \
+          "pipelines refresh would otherwise stop" >&2
+        continue
+      fi
+      if systemctl --user disable --now "$unit" >/dev/null 2>&1; then
+        echo "disabled superseded timer: $unit (its job now runs in the herdr-jobs container)"
+      else
+        echo "WARNING: could not disable $unit; run: systemctl --user disable --now $unit (the herdr-jobs container already runs its job)" >&2
+      fi
+    elif ! systemctl --user is-enabled "$unit" >/dev/null 2>&1; then
+      if systemctl --user enable --now "$unit" >/dev/null 2>&1; then
+        echo "re-enabled timer: $unit (this release's herdr-jobs container does not run the $job job)"
+      else
+        echo "WARNING: could not enable $unit; run: systemctl --user enable --now $unit (nothing else runs the $job job)" >&2
+      fi
     fi
   done
 }
@@ -1445,7 +1633,7 @@ rollback_services() {
       docker stop -t 3700 herdr-jobs >/dev/null 2>&1 || true
       docker rm herdr-jobs >/dev/null 2>&1 \
         || echo "WARNING: could not remove the herdr-jobs container; run: docker rm -f herdr-jobs (the rolled-back release schedules its jobs with systemd timers)" >&2
-      echo "rollback: removed the herdr-jobs container (the previous release has none; re-enable its systemd timers if they were disabled)"
+      echo "rollback: removed the herdr-jobs container (the previous release has none; its disabled systemd timers are re-enabled)"
     fi
   fi
   FABRIC_SERVICE_ORPHAN=0
@@ -1498,7 +1686,7 @@ rollback_artifact_host() {
       echo "ARTIFACT HOST NOT REVERTED: this deploy changed its database (roles and/or migrations), and the previous release's host code"
       echo "may not run against it, so the host project $AH_PROJECT stays on the new release $SHA. To finish the rollback by hand:"
       # $WORK is deleted when this script exits: print the checkout's own compose file, and every variable it requires.
-      local AH_ENV="HERDR_ARTIFACT_HOST_TAG=$TAG HERDR_COLLAB_SYNC_DIR=$HERDR_COLLAB_SYNC_DIR HERDR_ARTIFACT_HOST_DIR=$AH_DIR"
+      local AH_ENV="HERDR_ARTIFACT_HOST_TAG=$TAG HERDR_COLLAB_SYNC_DIR=$HERDR_COLLAB_SYNC_DIR HERDR_ACCESS_DIR=$HERDR_ACCESS_DIR HERDR_ACCESS_GID=${HERDR_ACCESS_GID:-10001} HERDR_ARTIFACT_HOST_DIR=$AH_DIR"
       local AH_COMPOSE="docker compose -p $AH_PROJECT -f $REPO/deploy/artifact-host/compose.yaml"
       echo "  (run these from a checkout of $SHA: $REPO/deploy/artifact-host/compose.yaml must be that release's file)"
       echo "  1. stop the roles:   $AH_ENV $AH_COMPOSE stop artifact-host-public artifact-host-internal artifact-host-relay"
@@ -1578,6 +1766,7 @@ rollback() {
       && "$PY" "$STATE_HELPER" verify-rollback "$ATTEMPT" \
       && verify "$PREV_SHA" \
       && [ "$AH_MANUAL" = 0 ]; then
+    retire_superseded_timers "$PREV_WORK" rollback   # the release we are back on runs the jobs it knows: give the others their timers back
     if declare -F web_egress_commit >/dev/null; then web_egress_commit rollback || return 3; fi
     if declare -F web_egress_cleanup >/dev/null; then web_egress_cleanup rollback || echo "owned egress network retained; inspect saved receipt" >&2; fi
     "$PY" "$STATE_HELPER" outcome "$ATTEMPT" rolled_back || return 3
@@ -1630,7 +1819,7 @@ if forward; then
   # (supercronic runs it) NO systemd timer is installed: two schedulers would run the same backup twice.
   if [ "$JOBS" = 1 ]; then
     echo "control-plane backup: scheduled by the herdr-jobs container (daily 03:47); no systemd timer installed"
-    retire_superseded_timers
+    retire_superseded_timers "$WORK" forward
   else
     { [ -n "${BACKUP_SCRIPT:-}" ] && "$BACKUP_SCRIPT" install --target control-plane >/dev/null; } \
       || echo "WARNING: could not install the control-plane backup timer; run deploy/control-plane/memory-backup.sh install --target control-plane" >&2

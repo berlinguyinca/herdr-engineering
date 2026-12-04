@@ -20,7 +20,7 @@ def _token_ok(token) -> bool:
 def authorise(
     state, access_token, id_token, authenticator, nonce: str | None = None
 ) -> tuple[dict | None, str, str | None]:
-    """``(grant, reason, identity)``: grant is ``{identity, email, exp, basis}`` or None with a fixed reason code; identity is
+    """``(grant, reason, identity)``: grant is ``{identity, email, exp, basis, groups}`` or None with a fixed reason code; identity is
     the verified Cognito user once the access token checked out (for the audit actor), else None. ``nonce`` (the page's
     own sign-in attempt, ``X-Nonce``) must equal the id token's nonce when given."""
     try:
@@ -52,7 +52,8 @@ def authorise(
             basis = (
                 "e" if email in allow_emails else "g"
             )  # the email list wins when both would admit
-            return {"identity": user, "email": email, "exp": exp, "basis": basis}, "", user
+            groups = tuple(g for g in token_groups if isinstance(g, str))     # the verified token's groups, for the registry
+            return {"identity": user, "email": email, "exp": exp, "basis": basis, "groups": groups}, "", user
         return None, "not_on_list", user
     except Exception:
         return None, "auth_error", None

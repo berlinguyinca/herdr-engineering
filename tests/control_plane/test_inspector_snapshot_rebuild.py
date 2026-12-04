@@ -128,7 +128,7 @@ def explain_writer_queries(tmp_path, migrations):
                         ("live page", snap._page_sql(snap._COLUMNS, snap._LIVE, snap._SETTLED_BY_AGE), (-1, "", 60.0, 50)),
                         ("merged page", snap._page_sql(snap._COLUMNS, snap._WITH_ARCHIVE, snap._SETTLED_BY_AGE), (-1, "", 60.0, 50)),
                         ("key pass", snap._page_sql(snap._KEY_COLUMNS, snap._WITH_ARCHIVE, snap._SETTLED_AT), (0, "", cutoff, 50)),
-                        ("lookup", snap._lookup_sql(snap._WITH_ARCHIVE), ([2, 4, 6], cutoff))):
+                        ("lookup", snap._lookup_sql(snap._WITH_ARCHIVE, snap._SETTLED_AT), ([2, 4, 6], cutoff))):
                     lines = await conn.fetch("EXPLAIN " + sql, *args)
                     out[name] = "\n".join(r[0] for r in lines)
                 return out

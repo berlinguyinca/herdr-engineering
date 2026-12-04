@@ -1015,3 +1015,16 @@ def test_render_collab_slice_never_carries_rakazo_settings(tmp_path):
     out = tmp_path / "s" / "collab-config.json"
     fcc.render_collab(fcc.load_fleet_config(central), out)
     assert yaml.safe_load(out.read_text())["sections"]["control_plane"]["values"] == {"collab": COLLAB, "collab_artifacts": {"enabled": False}}
+
+
+def test_collab_access_dir_config_key(tmp_path):
+    import argparse
+    _, out = _collab_slice(tmp_path, dict(COLLAB, access_dir="/access"))
+    values = yaml.safe_load(out.read_text())["sections"]["control_plane"]["values"]
+    assert values["collab"]["access_dir"] == "/access"
+    args = argparse.Namespace(collab_access_dir=None)
+    cli._apply_collab_config(args, {"collab": {"access_dir": values["collab"]["access_dir"]}})
+    assert args.collab_access_dir == "/access"
+    with pytest.raises(fcc.FleetConfigError):
+        _collab_slice(tmp_path / "bad", dict(COLLAB, access_dir=""))
+    assert cli._build_parser().parse_args(["control-plane", "web", "--collab-access-dir", "/x"]).collab_access_dir == "/x"

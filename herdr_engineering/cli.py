@@ -260,6 +260,8 @@ def _build_parser() -> argparse.ArgumentParser:
     # collab ---------------------------------------------------------------
     from .collab_agents_client import add_collab_subparser as add_collab_agents_subparser
     add_collab_agents_subparser(sub)
+    from .access_cli import add_access_subparser
+    add_access_subparser(sub)
     # fabric ---------------------------------------------------------------
     p = sub.add_parser("fabric", help="fabric trust helpers (control_plane.collab.fabric_trust)")
     fasub = p.add_subparsers(dest="fabric_command", required=True)
@@ -757,6 +759,19 @@ def _build_parser() -> argparse.ArgumentParser:
     p2.add_argument("hook_event")
     p2.set_defaults(func=_cmd_workflow_hook)
 
+    # ship -----------------------------------------------------------------
+    p = sub.add_parser(
+        "ship",
+        help="review the current commit locally with Opus, then push it and open or update the pull request",
+    )
+    p.add_argument("--wip", action="store_true", help="push the branch WITHOUT review (work in progress): no pull request, nothing posted")
+    p.add_argument("--base", default=None, help="base ref to diff against (default: origin/HEAD)")
+    p.add_argument("--claude-cmd", default="claude", help=argparse.SUPPRESS)
+    p.add_argument("--codex-cmd", default="codex", help=argparse.SUPPRESS)
+    p.add_argument("--gh-cmd", default="gh", help=argparse.SUPPRESS)
+    p.add_argument("hook", nargs="*", help=argparse.SUPPRESS)  # hidden: `ship pre-push <remote> <url>`
+    p.set_defaults(func=_cmd_ship)
+
     # journal --------------------------------------------------------------
     p = sub.add_parser("journal", help="session journal & timeline (spec 0090)")
     jsub = p.add_subparsers(dest="journal_command", required=True)
@@ -1144,6 +1159,12 @@ def _build_parser() -> argparse.ArgumentParser:
                          "internet-facing proxy here, never at the main port")
     p2.add_argument("--collab-public-host", default=None,
                     help="bind address for --collab-public-port (default: --host)")
+    p2.add_argument("--collab-access-enforce", action="store_true",
+                    help="the artifact host's member web (rendered into its slice) obeys the access registry; "
+                         "read from the fleet config, accepted here so the key round-trips")
+    p2.add_argument("--collab-access-dir", default=None,
+                    help="directory (mounted read-write) where collab-public publishes access.json and reads the lab "
+                         "doors' request files (requests/<door>/*.json); needs --collab-operator-user")
     p2.add_argument("--collab-sync-dir", default=None,
                     help="read Cognito JWKS (jwks.json) and group members (members.json) from this "
                          "directory, refreshed by a host job, instead of calling AWS: the "
@@ -1300,6 +1321,16 @@ def _build_parser() -> argparse.ArgumentParser:
 # --------------------------------------------------------------------------
 # Command handlers
 # --------------------------------------------------------------------------
+def collab_approval_policy(args):
+    """Approval mode (open sign-up): the pool group and ``approver_groups`` are trusted, so approved on
+    sight; neither may approve anyone. Only the operator decides (see CollabService.decide_user)."""
+    if not args.collab_open_signup:
+        return None
+    from .control_plane.collab import ApprovalPolicy
+    return ApprovalPolicy(auto_groups={args.collab_cognito_group, *(args.collab_approver_group or ())},
+                          approver_groups=())
+
+
 def _cmd_cp_feed_pi(args) -> int:
     import math
     import time
@@ -1926,6 +1957,40 @@ def _cmd_memory(args) -> int:
             if r.diff and (dry or cmd == "plan"):
                 print(r.diff, end="")
     return 0 if res.ok else 1
+
+
+def _cmd_ship(args) -> int:
+    import shlex
+
+    from .ship.command import run_ship
+
+    if args.hook[:1] == ["pre-push"]:
+        return _cmd_ship_pre_push()
+    if args.hook:
+        print(f"herdr-eng ship: unexpected argument(s): {' '.join(args.hook)}", file=sys.stderr)
+        return 2
+    return int(run_ship(
+        Path.cwd(), wip=args.wip, base=args.base, claude=shlex.split(args.claude_cmd),
+        codex=shlex.split(args.codex_cmd) or None, gh=shlex.split(args.gh_cmd), out=sys.stdout,
+    ))
+
+
+def _cmd_ship_pre_push() -> int:
+    """The managed pre-push hook's entry: refuse a push of an unapproved SHA. An early warning, so it fails open
+    when it cannot decide."""
+    import os
+
+    from .ship.hook import REFUSED_EXIT, check_push
+
+    try:
+        why = check_push(Path.cwd(), sys.stdin.read().splitlines(), os.environ)
+    except Exception as e:  # noqa: BLE001 - a broken check must not block a push
+        print(f"herdr-eng pre-push check skipped: {e}", file=sys.stderr)
+        return 0
+    if why:
+        print(f"push refused: {why}", file=sys.stderr)
+        return REFUSED_EXIT
+    return 0
 
 
 def _cmd_workflow(args) -> int:
@@ -4480,6 +4545,9 @@ def _cmd_cp_checkpoint(args) -> int:
     from .control_plane.projection_refresh import _safe_message, refresh_checkpoint
     from .control_plane.projection_store import CheckpointInvalid, ProjectionStore
 
+    # deploy.sh captures stderr into the prewarm log; without a handler the replay's progress lines (INFO) are dropped.
+    if not logging.getLogger().handlers:
+        logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     stage = 'configuration'
     try:
         _, cp = _load_cp_fleet_config(args.fleet_config)
@@ -4506,6 +4574,7 @@ def _cmd_cp_checkpoint(args) -> int:
         result = refresh_checkpoint(dsn, host_aliases=_host_aliases_from(cp),
                                     inspector_limits=cp.get("inspector_limits") or {},
                                     checkpoint_budgets=_checkpoint_budgets_from(cp),
+                                    inspector_snapshots=_inspector_snapshot_settings(cp)[0],
                                     lock_wait=max(0.0, getattr(args, "lock_wait", 0.0) or 0.0))
     except (Exception, SystemExit) as exc:
         error = {"ok": False, "error": type(exc).__name__, "stage": stage}
@@ -4931,12 +5000,14 @@ def _cmd_cp_web(args) -> int:
         if sink is not None and source is None and not args.collab_only:   # the file log is hydrated below
             raise SystemExit("collaboration with a durable sink requires the source to load "
                              "existing state; refusing to start empty over an existing log")
-        approval = None
-        if args.collab_open_signup:
-            from .control_plane.collab import ApprovalPolicy
-            approval = ApprovalPolicy(auto_groups=[args.collab_cognito_group],
-                                      approver_groups=args.collab_approver_group)
+        approval = collab_approval_policy(args)
+        access_dir = getattr(args, "collab_access_dir", None)
+        if access_dir and not args.collab_operator_user:
+            raise SystemExit("--collab-access-dir requires --collab-operator-user")
         collab = CollabService(auth, sink=sink, public_config=public, approval=approval,
+                               access_dir=access_dir or None, access_operator=args.collab_operator_user,
+                               roster_path=(os.path.join(args.collab_sync_dir, "members.json") if args.collab_sync_dir else None),
+                               roster_group=args.collab_cognito_group,
                                delegation_enabled=_delegation_switch(args, cp),
                                summary_fix=getattr(args, "collab_summary_fix", None),
                                **_collab_member_kwargs(cp, state_dir=(
@@ -5136,6 +5207,11 @@ def _share_lab_problems(collab: dict, share: dict) -> list[str]:
     return problems
 
 
+# Container paths fixed by deploy/control-plane/compose.collab.yaml: the registry (read-only) and this door's own request dir.
+SHARE_ACCESS_DIR = Path("/access")
+SHARE_ACCESS_REQUESTS_DIR = Path("/access-requests")
+
+
 def _share_public_server(fleet_config, *, shares_dir, events_dir, sync_dir, host, port):
     """Build (not start) the share server from the render-share slice; logs once when lab links are off."""
     from .control_plane.annotation_anchor import annotation_settings
@@ -5162,7 +5238,9 @@ def _share_public_server(fleet_config, *, shares_dir, events_dir, sync_dir, host
         public_url=share.get("public_url"), public_host=share.get("public_host"),
         signing_secret=secret.encode("utf-8") if isinstance(secret, str) else b"",
         session_seconds=share.get("session_seconds", 14400), annotations=annotation_settings(share.get("annotations")),
-        annotations_path=Path(events_dir) / "annotations.jsonl")
+        annotations_path=Path(events_dir) / "annotations.jsonl",
+        access_enforce=collab.get("access_enforce") is True,
+        access_dir=SHARE_ACCESS_DIR, access_spool_dir=SHARE_ACCESS_REQUESTS_DIR)
     server = make_share_server(config, host=host, port=port)
     if server.lab is None:
         problems = _share_lab_problems(collab, share)
@@ -5216,6 +5294,8 @@ COLLAB_CONFIG_KEYS = {
     "cognito_web_client": ("collab_cognito_web_client", str),
     "cognito_domain": ("collab_cognito_domain", str),
     "public_url": ("collab_public_url", str),
+    "access_enforce": ("collab_access_enforce", bool),     # the artifact host's member web obeys the registry; default false
+    "access_dir": ("collab_access_dir", str),              # container path of the access registry (/access); optional
     "operator_user": ("collab_operator_user", str),
     "operator_email": ("collab_operator_email", str),
     "open_signup": ("collab_open_signup", bool),
@@ -5734,10 +5814,11 @@ def _worker_fabric_compactor(fleet_config_path):
         from .control_plane.projection_refresh import refresh_checkpoint
         dsn, aliases, limits = cp["pg_dsn"], _host_aliases_from(cp), cp.get("inspector_limits") or {}
         budgets = _checkpoint_budgets_from(cp)
+        snapshots = _inspector_snapshot_settings(cp)[0]
 
         def publisher(lock_wait):
             return refresh_checkpoint(dsn, host_aliases=aliases, inspector_limits=limits, lock_wait=lock_wait,
-                                      checkpoint_budgets=budgets)
+                                      checkpoint_budgets=budgets, inspector_snapshots=snapshots)
     return FabricCompactor(settings, projection_publisher=publisher)
 
 
@@ -5763,10 +5844,11 @@ def _worker_inspector_archiver(fleet_config_path):
         from .control_plane.projection_refresh import refresh_checkpoint
         dsn, aliases, limits = cp["pg_dsn"], _host_aliases_from(cp), cp.get("inspector_limits") or {}
         budgets = _checkpoint_budgets_from(cp)
+        snapshots = _inspector_snapshot_settings(cp)[0]
 
         def publisher(lock_wait):
             return refresh_checkpoint(dsn, host_aliases=aliases, inspector_limits=limits, lock_wait=lock_wait,
-                                      checkpoint_budgets=budgets)
+                                      checkpoint_budgets=budgets, inspector_snapshots=snapshots)
     return InspectorArchiver(settings, projection_publisher=publisher)
 
 
@@ -6119,7 +6201,8 @@ def _cmd_cp_worker(args) -> int:
                         fleet_cp["pg_dsn"], host_aliases=_host_aliases_from(fleet_cp),
                         inspector_limits=fleet_cp.get("inspector_limits") or {},
                         checkpoint_budgets=_checkpoint_budgets_from(fleet_cp),
-                        heap_release=_heap_release_enabled(fleet_cp))
+                        heap_release=_heap_release_enabled(fleet_cp),
+                        inspector_snapshots=_inspector_snapshot_settings(fleet_cp)[0])
                     refresh.start()
                 await run_worker(conn, interval=args.interval, stop=stop, worker_id=worker_id,
                                  connect=connect, rebind=rebind,

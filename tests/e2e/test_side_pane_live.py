@@ -9,8 +9,9 @@ with its working directory in a throwaway git repository under ``.herdr-test/sid
 real bare remote). It starts a real interactive Claude session there and submits two short prompts, then lets the
 handoff controller (this process, one ``run_once`` per tick, restricted to that one pane) type the drain order and hand
 the session to a successor: this SPENDS MODEL TOKENS, twice over (a session and its successor per test). Afterwards
-it opens the side pane in that tab with ``side_pane.placement.ensure`` (the controller does not place it yet) running
-this checkout's viewer against the throwaway store and state directories, and reads it with ``herdr pane read``. The
+the controller has placed the side pane in that tab against the throwaway store and state directories; the test finds it
+with ``side_pane.placement.ensure`` (which opens it, running this checkout's viewer, only if it is missing) and reads it
+with ``herdr pane read``. The
 store is ``.herdr-test/side-pane-live/<test>/store`` and the state directory ``.../state``, so the user's real handoff
 store, dismissals and markers are untouched. Every tab, and with it every pane the test opened, is closed in
 ``finally``; a tab that will not close fails the test. Claude asks to trust a folder it has not seen: the test never
@@ -21,7 +22,9 @@ session and the controller configuration are real, ``drain_limit_pct`` is one po
 
 Two chains are run. The green one is on a feature branch and ends ``handoff.succeeded``. The red one is on ``main`` with
 a tracked file changed, which the controller refuses to commit (``on_main_with_changes``), so the chain ends
-``handoff.stuck`` with that reason and the session stays as it was.
+``handoff.stuck`` with that reason and the session stays as it was. Its repository refuses every ref update after
+setup (a ``reference-transaction`` hook), because the drain order tells the session to move its work to a feature branch,
+and a session that obeys would otherwise turn the chain green.
 """
 import os
 import shutil
@@ -35,10 +38,16 @@ from herdr_engineering.handoff_adapters import adapter_for
 from herdr_engineering.handoff_adapters.base import Harness
 from herdr_engineering.handoff_adapters.screen import strip_ansi
 from herdr_engineering.handoff_controller.config import ControllerConfig
-from herdr_engineering.handoff_controller.events import Colour, HandoffEvent, chain_colour
+from herdr_engineering.handoff_controller.events import (
+    Colour,
+    HandoffEvent,
+    StuckReason,
+    chain_colour,
+)
 from herdr_engineering.handoff_controller.herdr_cli import HerdrCli
 from herdr_engineering.handoff_controller.run import build_controller, default_locate, run_once
 from herdr_engineering.side_pane.placement import Outcome, ensure
+from herdr_engineering.side_pane.reasons import REASON_PHRASES
 from tests.e2e.test_handoff_controller_live import (
     _CHAIN_TIMEOUT_S,
     _FIRST_PROMPT,
@@ -91,7 +100,25 @@ def _make_repo(root: Path, branch: str | None) -> Path:
     if branch:
         _git(work, "checkout", "-b", branch)
         _git(work, "push", "-u", "origin", branch)
+    else:
+        _freeze_refs(work)
     return work
+
+
+_FROZEN_REFS_HOOK = """#!/bin/sh
+[ "$1" = prepared ] || exit 0
+echo "refs are frozen: this live test keeps the change uncommitted on main" >&2
+exit 1
+"""
+
+
+def _freeze_refs(work: Path) -> None:
+    """Refuse every later ref update in `work` (a real git hook): the session cannot branch, commit or stash its way off
+    main, as the drain order tells it to, so its change stays uncommitted on main whatever the model decides."""
+    hook = work / ".git" / "hooks" / "reference-transaction"
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_text(_FROZEN_REFS_HOOK, encoding="utf-8")
+    hook.chmod(0o755)
 
 
 def _preconditions() -> None:
@@ -144,12 +171,13 @@ def _run_chain(name: str, branch: str | None, second_prompt: str, tabs: list[Tab
 
 
 def _open_side_pane(tab: Tab, store: Path, state: Path) -> str:
-    """Place the side pane like the controller will, running this checkout's viewer on the throwaway store and state."""
+    """The tab's side pane: the one the controller placed on the throwaway store and state, else one opened here running
+    this checkout's viewer on them."""
     runner = (f"exec env PYTHONPATH={_REPO} HERDR_HANDOFF_STORE={store} HERDR_ENGINEERING_STATE={state} "
               f"{sys.executable} -m herdr_engineering.cli side-pane run")
     env = {**os.environ, "HERDR_ENGINEERING_STATE": str(state)}
     result = ensure(tab.tab_id, env=env, command=runner)
-    assert result.outcome is Outcome.CREATED and result.pane_id, f"the side pane was not opened: {result}"
+    assert result.outcome in (Outcome.EXISTS, Outcome.CREATED) and result.pane_id, f"no side pane: {result}"
     return result.pane_id
 
 
@@ -209,13 +237,13 @@ def test_after_a_stuck_chain_the_side_pane_shows_a_red_row_and_its_reason(tabs: 
     _preconditions()
     tab, store, state, events = _run_chain("red", None, _FEATURE_PROMPT, tabs)  # on main, README.md changed
     assert chain_colour(events) == Colour.RED and events[-1].event == "handoff.stuck", [e.event for e in events]
-    assert events[-1].reason == "on_main_with_changes", events[-1]
+    assert (events[-1].reason or "").partition(":")[0] == StuckReason.ON_MAIN_WITH_CHANGES.value, events[-1]  # `name: detail`
     session_panes = _pane_ids_of(tab.tab_id)
     assert session_panes, "the stuck session's pane is gone"
 
     side = _open_side_pane(tab, store, state)
     _show(side, "2")
     frame = _wait_for_text(side, "stuck")
-    assert "on_main_with_changes" in frame, f"the reason is not shown:\n{frame}"
+    assert REASON_PHRASES[StuckReason.ON_MAIN_WITH_CHANGES] in frame, f"the reason is not shown:\n{frame}"
     assert f"Handoffs{_DOT}" in frame.splitlines()[0], f"no attention dot after a red chain:\n{frame}"
     _assert_one_side_pane_on_the_right(tab, side, [p for p in session_panes if p != side])

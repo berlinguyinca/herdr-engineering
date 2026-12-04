@@ -110,6 +110,7 @@ sections:
         # clients whose tokens may sign in here AND open lab share links; a token of any listed client counts.
         cognito_clients: ["REDACTED"]
         cognito_group: "local.dev"                   # required cognito:groups membership
+        # approver_groups: ["Managers"]             # trusted groups: auto-approved on sign-in, but NO approve rights; only the operator decides
         cognito_web_client: "REDACTED"               # browser page app client (Hosted UI, PKCE)
         cognito_domain: "https://REDACTED.auth.us-west-2.amazoncognito.com"
         public_url: "https://collab.example.test/"   # must equal the web client's callback URL

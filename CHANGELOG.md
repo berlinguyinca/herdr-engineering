@@ -5,12 +5,54 @@ YYYY-MM-DD. The format follows Keep a Changelog.
 
 ## [Unreleased]
 
+### Fix: two flaky tests (a lost SIGWINCH wake-up in the pane viewer, a reset socket in the raw HTTP helper)
+
+- `herdr_engineering/pane_viewer.py`: a resize that landed just before `select()` blocked set Python's signal flag without interrupting the syscall, so the redraw waited for the next key or timer (a keypress redrew immediately). The viewer now also hands the wake pipe to `signal.set_wakeup_fd`, so the C-level handler wakes `select()` itself; the previous fd is restored on exit. `test_resize_redraws_at_the_new_width` failed about 1 in 150 runs under CPU load before, 0 in 900 after.
+- `tests/artifact_host/test_public_security.py`: `raw_exchange` failed with ECONNRESET / ENOTCONN when the server answered a bad request and closed before the client finished sending or called `shutdown`. It now treats a closed socket while sending as normal, keeps bytes read before a reset, and retries an empty answer up to 5 times. 8 of 100 runs failed before, 0 of 200 after.
+
+### Fix: bare /api/v1/collab on the collab edge returns 404, not a 301 to the internal port
+
+- nginx answers the bare path of a `proxy_pass` prefix location (`/api/v1/collab/`) with an automatic 301 whose `Location` carries the operator listener's internal port (8082), which no client can reach; the dashboard saw it as a 502. The operator listener now has `location = /api/v1/collab { return 404; }`. Verified against a real nginx: 301 before, 404 after; `/api/v1/collab/...` still proxies. Test: `tests/test_collab_edge_bare_path.py`.
+### Perf: the checkpoint prewarm can use the stored inspector snapshot, guarded against stale fold code and the clock
+
+- `refresh_checkpoint` (the deploy prewarm `herdr-eng control-plane checkpoint`, the worker's compaction/archive publishers and `ProjectionRefresh`) built its `PostgresSource` without `inspector_snapshots`, so every complete replay hydrated all inspector rows even when a valid snapshot sat in `inspector_snapshots`. It now takes `inspector_snapshots`, default off, and every caller in `cli.py` passes `control_plane.inspector_snapshots.enabled`: the same switch the web host honours. Leaving it off was an omission, not a design choice (the flag was only ever wired into the web host). With it on, a verified snapshot is loaded and only the rows above its watermark are hydrated.
+- The store the replay compares against is now built with the repo's roles as well as its limits (`InspectorStore.empty_like`); before, a fleet with non-default `reasoning_role`/`sensitive_role` could never match the worker's snapshot.
+- Snapshots are refused, and every row hydrated from the journal plus archive, when their result could depend on the clock. Retention and whole-session eviction (session cap, total bytes) are relative to the clock of the pass that folds: a snapshot loaded later differs from a replay run then (event counters, retained events, evictions) as soon as retention can drop anything or any session was evicted. The store now records `global_evictions` and `oldest_recv` and `InspectorStore.clock_sensitive()` reports it; the replay checks it after loading and after the delta. A log older than the shortest retention in force (24 h by default) therefore never uses a snapshot.
+- `InspectorStore.snapshot_fingerprint()` includes `FOLD_VERSION`, a number maintained by hand next to the fold code; `tests/control_plane/test_inspector_fold_version.py` pins a comment- and whitespace-insensitive digest of that code (`inspector.py`, `redact.py`, `events.V2_COLUMNS`, the `_rebuild_events` row-to-event functions in `bridge.py`) and fails, naming the constant, when it moves. Snapshots from another fold version are refused (`... or fold version (FOLD_VERSION) changed ...`). Snapshots written before this change lack the new fields and are refused once, then the writer rebuilds them.
+- `_stored_snapshot` reads inside a savepoint, so a missing `inspector_snapshots` table cannot abort the replay's snapshot transaction.
+- Real-Postgres tests (`tests/control_plane/test_projection_streaming_replay.py`): snapshot used (only the delta hydrated, capsule equal to a snapshot-free run), off unless enabled, non-default roles, and fallbacks for a different fold version, other limits, session/byte eviction and expired retention. No timings were measured for this change.
+
+### Perf: faster complete checkpoint replay, progress lines in the prewarm log, 6 h prewarm timeout
+
+- `checkpoint` now installs a stderr log handler when none exists, so the `checkpoint replay phase=... rows=... elapsed_s= rss_mb=` lines reach `checkpoint-prewarm.log` (they were dropped at INFO before). Tested through the CLI.
+- Inspector hydrate: running byte total instead of an O(sessions) recount per event, one victim scan, replay-order key computed once per event, pipelined batch lookup (the next batch is read while the previous one is applied), cheaper redaction literal prefilter, and the journal pass no longer detoasts payloads the ledger skips. Output is unchanged (reference-replay equality tests pass). On a synthetic 3M-row journal (97% inspector) CPU fell 228 s to 189 s (-17%); with large payloads the hydrate phase fell 50 s to 39 s (-22%).
+- `deploy.sh --checkpoint-timeout` defaults to 21600 s (was 3600). Production took 11,157 s for 24.4M rows; scaled by the measured speedup that is about 9,700 s, so 6 h leaves roughly 2x headroom as the journal grows. The flag is kept.
+### Fix: checkpoint prewarm no longer holds the whole journal in memory
+
+- A complete replay (no compatible checkpoint) read all of `fabric_events` into one list; on 2026-11-30 the bender prewarm reached 139 GiB in 2.5 h. It now streams the journal (`control_plane/projection_replay.py`), keeps only non-inspector rows plus 28 B per inspector row, and logs progress lines (rows, elapsed, RSS).
+- The stored inspector snapshot is still used on the streamed path (loaded, then only rows above its watermark hydrated; fresh store from live rows plus the archive when it is unusable), because it is the only copy of rows `inspector_archive` moved out of `fabric_events`. Global preferences and per-session order match the old algorithm; residual ties are in `docs/operations/projection-checkpoints.md`. The first revision skipped the snapshot and lost archived rows; that was a bug, not a CPU trade-off.
+- `deploy.sh` runs the prewarm with `--init`, a memory limit (`--checkpoint-memory`, default 24g) and a wall-clock limit (`--checkpoint-timeout`, default 21600s) that it enforces itself; either fails into `prewarm_failed`, changing no host file or service. The container is killed and removed by name on every failure and on interrupt, and an OOM exit names `--checkpoint-memory`.
+### Fix: review findings on the herdr-jobs certificate, collab and pipelines jobs
+
+- The invite provisioner's ledger (`~/.local/share/herdr-engineering/collab-provision`, created 0700 by `deploy.sh`) is mounted read-write; on the read-only root its cap, retries and take-back never ran and the invite was re-provisioned every minute.
+- The pipelines fallback unit passes the container's `--work-dir`, so there is one lock and one commit marker (`pipelines-work/pipelines.commit`).
+- Timers follow the jobs the deployed (or rolled-back-to) release schedules: a timer is retired only when that release's `herdr.jobs` label lists the job, and re-enabled when it does not. The pipelines timer stays while the container has no ssh key. `~/.ssh/config` and `~/.aws/config` are mounted read-only.
+- `collab-cert-renew` reads the certificate name and ACME directory from `jobs.env` (written by `collab-sync.sh install --jobs-container`); a deploy with collab disabled removes `jobs.env`; an empty ACME credentials placeholder still refuses the ambient AWS fallback in `certs-sync.sh`.
+- The collab-sync job test runs the real `collab-sync.sh`; install comments no longer say `--jobs-container` writes no unit.
+
 ### Fix: `handoff autopilot status` names both state roots, labelled (#934)
 
 - `status` returns `state_roots`: `trigger_ledger` (path, `moves_with: XDG_STATE_HOME`, what it holds) and `controller_state` (path, `moves_with: HERDR_ENGINEERING_STATE`, what it holds), and its `summary` says the two do not move each other. The output used to carry one unlabelled `installed.state_path`, which read as "the state root": a probe that redirected `HERDR_ENGINEERING_STATE` to a scratch directory, expecting to sandbox itself, spent a real automatic trigger against a session that never happened and wrote it into the operator's live ledger - which `uninstall` deliberately keeps (#933 pinned the resolution split; this makes the split visible at a glance).
 - The controller root is reported through `handoff_subagent_registry.state_root`, the accessor the controller itself resolves through, rather than a second copy of the default path: two copies drift, and they drift silently, with `status` naming a directory nothing writes. A test pins the two accessors together for the default root and a redirected one.
 - `installed.state_path` and `ledger.path` stay as aliases for one release for scripts already reading them, documented as replaced by `state_roots`.
 - `docs/automatic-handoffs.md` no longer describes the retired `handoff context-hook` marker directory as live state (#943 deleted the hook and nothing writes `$HERDR_ENGINEERING_STATE/handoff-context/<session>.fired` any more); the second root is now documented as the controller state, with a note that old marker directories are inert.
+### Feature: fabric/collab certificates, collab sync and pipelines sync move into the herdr-jobs container
+
+- `herdr-jobs` now also runs `herdr-fabric-certs` (hourly, `certs-sync.sh renew`), `herdr-collab-cert-renew` (03:00 and 15:00, `certbot renew`, umask 077), `herdr-collab-sync` (every minute) and `herdr-pipelines-sync` (every 5 min, 10 min cap), each under `timeout -k`. `herdr-collab-spawn` stays a native user timer (it runs host agent harnesses in sandboxes). `deploy.sh` disables the four superseded timers once the container is healthy; `certs-sync.sh install`, `collab-sync.sh install --jobs-container` and `pipelines-sync.sh install --jobs-container` install no timer for them (certs-sync detects the job from the container's `herdr.jobs` label), and a rollback to a release without the overlay removes the container as before.
+- Image: pinned AWS CLI v2 2.42.7, tailscale CLI 1.104.7 (digests from pkgs.tailscale.com), certbot 5.9.0 with certbot-dns-route53 5.9.0 and `herdr-eng[acme]` under `jobs/constraints.txt` (exported from `uv.lock`, compared with a fresh export by a test), git, openssh-client, openssl. The entrypoint gives the arbitrary host uid a passwd entry (nss_wrapper) so ssh works under `--user`.
+- Network: the container leaves `network_mode: none` for its own bridge network `herdr-jobs` (outbound NAT only, no published port, inter-container traffic off). Credentials are read-only file mounts (`~/.aws/credentials`, the dedicated `aws-acme-credentials`, `~/.ssh/id_ed25519`, `known_hosts`), never environment values; the whole home, `~/.ssh` and `~/.aws` are not mounted. Missing sources become empty placeholders under `~/.local/share/herdr-engineering/jobs-placeholder`.
+- `pipelines-sync.sh` gains `--work-dir` (lock, staging and commit marker outside the mounted definitions directory; files enter it through a hidden temporary beside the final name, so no rename crosses a mount). `collab-sync.sh` gains `--jobs-container` (writes `~/.config/herdr-engineering/collab-jobs/jobs.env`, the flags the job needs; kept out of the slice directory collab-public mounts whole).
+- Tests: `tests/test_jobs_certs_collab.py` (structure, gated installs, deploy.sh, and real-docker checks of every tool and wrapper as the host uid; nothing contacts AWS, Let's Encrypt or GitHub).
 
 ### Feature: herdr-jobs container replaces the headnode's systemd timers
 
@@ -1789,6 +1831,28 @@ Key files must be mode 0600 and are refused otherwise; the key is never printed.
 - A `deployment_escalation.assistant` key is ignored with a startup warning, like `control_plane.personal_assistant`.
 - Docs: `docs/operations/google-connection.md`, the assistant sections of `lineage-continuity-runbook.md` and `lineage-release-checklist.md`, and slices 4 and 5 of `team-rooms.md` are removed.
 - Dependency: `slack_sdk` is no longer a dependency (nothing imports it); `uv.lock` and `deploy/fabric-stack/constraints.txt` are refreshed.
+### Fix: controller side pane uses the controller's own state
+
+- The handoff controller's default side-pane hooks (`default_ensure_side_pane`, `default_is_side_pane`) now pass the controller's `env` to `herdr_engineering.side_pane`, so a controller built with its own `HERDR_ENGINEERING_STATE` and `HERDR_HANDOFF_STORE` writes and reads the side-pane marker in that state dir and starts the runner on that store, instead of the process environment's.
+### Fix: a failed fleet sync is reported as one, with the failing host task
+
+- `herdr_engineering/fleet_autoupdate.py` `failure_reason`: when the `fleet_sync` step failed, the reason now says `fleet sync failed: <host>: <task>: <msg>` instead of `revision parity failed (no host detail recorded)`, which blamed the parity check for an ansible failure.
+- `herdr_engineering/fleet.py`: the `fleet_sync` step records `failed_tasks` parsed from the whole ansible output; the 4000-character stdout tail dropped the failing task on a long run.
+### Docs: herdr-engineering enrolled in the unified review/merge pipeline, mode off
+
+- `.herdr/pipeline.yaml` at `mode: off`, with the default risky globs and trusted login stated explicitly. Nothing changes until the owner approves release, reinstall, `post: true`, `mode: shadow` and `mode: on`, one at a time. New runbook `docs/operations/unified-pipeline.md`; `docs/ci-and-reviews.md` and `docs/operations/independent-ai-review.md` say that enrolled repositories at `mode: on` are merged by CI only. Test: `tests/ship/test_enrolment.py`.
+
+### Ops: herdr-engineering pipeline at mode shadow
+
+- herdr-engineering moves to `mode: shadow` in `.herdr/pipeline.yaml` (owner-approved): CI posts a shadow comment saying what it would post and merge; statuses, risky globs and merging stay as before. Test: `tests/ship/test_enrolment.py`.
+
+### Fixed: ship reads owner/repo only from a GitHub remote
+
+- `herdr_engineering/ship/command.py`: `REPO_SLUG` is now the anchored `GITHUB_URL` pattern, so a remote such as `https://evil.example/github.com/o/r` no longer yields a slug. Test: `tests/ship/test_ship_command.py`.
+
+### Ops: herdr-engineering pipeline at mode on
+
+- herdr-engineering moves to `mode: on` in `.herdr/pipeline.yaml` (owner-approved): a non-risky head is approved by its trusted local review result, a risky head also needs CI's own Opus review, and CI merges once the required checks are green; nobody runs `gh pr merge` or arms auto-merge here any more. Test: `tests/ship/test_enrolment.py`.
 
 ## [0.1.0] - 2026-09-24
 
