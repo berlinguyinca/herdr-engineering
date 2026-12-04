@@ -84,6 +84,24 @@ herdr_pytest_report_load() {
 # unsharded pass - `unit-gates-main`, or anyone's local run - measured 999-1405 s, and the single-pass gate ran 6829 s in pipeline 1754,
 # so its budget is 1800 s. Exceeding a budget prints a dump of what each worker is inside and keeps running: scripts/ci/unit-gates.sh has
 # deliberately no flat cap ("a slow but live run is never killed") and scripts/ci/run-watched.py owns stopping a wedged one.
+# Keeps the default progress directory from growing without limit: the newest HERDR_PYTEST_PROGRESS_KEEP_PASSES (20) `<pass-id>/` dirs and
+# the last HERDR_PYTEST_PROGRESS_KEEP_LINES (5000) lines of progress.jsonl. Run once, before any pass starts, and only for the default
+# directory (a directory the caller chose is theirs). Best effort: a prune that cannot run must never fail the gate.
+herdr_pytest_progress_prune() {
+  local dir="$1" keep="${HERDR_PYTEST_PROGRESS_KEEP_PASSES:-20}" lines="${HERDR_PYTEST_PROGRESS_KEEP_LINES:-5000}"
+  case "$keep" in ''|*[!0-9]*) keep=20 ;; esac
+  case "$lines" in ''|*[!0-9]*) lines=5000 ;; esac
+  local old
+  while IFS= read -r old; do
+    [ -n "$old" ] && rm -rf -- "$old"
+  done < <(ls -1dt "$dir"/*/ 2>/dev/null | tail -n +"$((keep + 1))")
+  if [ -f "$dir/progress.jsonl" ] && [ "$(wc -l < "$dir/progress.jsonl")" -gt "$lines" ]; then
+    tail -n "$lines" "$dir/progress.jsonl" > "$dir/progress.jsonl.tmp" 2>/dev/null \
+      && mv -f "$dir/progress.jsonl.tmp" "$dir/progress.jsonl" 2>/dev/null
+  fi
+  return 0
+}
+
 herdr_pytest_progress_defaults() {
   local every="${HERDR_PYTEST_PROGRESS_EVERY_SECONDS:-60}"
   local tests="${HERDR_PYTEST_PROGRESS_EVERY_TESTS:-200}"
@@ -97,8 +115,11 @@ herdr_pytest_progress_defaults() {
   export HERDR_PYTEST_PROGRESS_EVERY_SECONDS="$every"
   export HERDR_PYTEST_PROGRESS_EVERY_TESTS="$tests"
   export HERDR_PYTEST_PROGRESS_BUDGET_SECONDS="$budget"
+  local default_dir=0
+  if [ -z "${HERDR_PYTEST_PROGRESS_DIR:-}" ]; then default_dir=1; fi
   export HERDR_PYTEST_PROGRESS_DIR="${HERDR_PYTEST_PROGRESS_DIR:-$PWD/.tmp/ci-progress}"
   mkdir -p "$HERDR_PYTEST_PROGRESS_DIR" || return 1
+  if [ "$default_dir" = 1 ]; then herdr_pytest_progress_prune "$HERDR_PYTEST_PROGRESS_DIR"; fi
   echo "ci progress: dir=$HERDR_PYTEST_PROGRESS_DIR every=${every}s/${tests}-tests budget=${budget}s shard=${HERDR_UNIT_SHARD:-none}"
 }
 

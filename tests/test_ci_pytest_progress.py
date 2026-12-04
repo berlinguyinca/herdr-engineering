@@ -358,8 +358,7 @@ def test_the_gate_exports_the_cadence_names_the_plugin_actually_reads(tmp_path: 
 
     `herdr_pytest_progress_defaults` exports `HERDR_PYTEST_PROGRESS_EVERY_SECONDS` (60) and `HERDR_PYTEST_PROGRESS_EVERY_TESTS` (200) with
     `:-` defaults, and the plugin reads those names. A renamed export, or an empty one, is invisible to every other test here: the plugin
-    would fall back to its own 5 s default while the gate believed it had asked for 60 s. So run a 7 s pass - over the fallback, well under
-    the gate's interval - under the environment the gate itself exports, and require the interval lines to be absent. The difference between
+    would fall back to its own default while the gate believed it had asked for 60 s. So run a 7 s pass, well under the gate's interval - under the environment the gate itself exports, and require the interval lines to be absent. The difference between
     one line and forty per 40 minutes is read on the step whose log the platform truncates.
     """
     dumped = sh(
@@ -516,6 +515,7 @@ def test_a_hung_pass_under_run_watched_still_dies_at_the_hard_timeout(tmp_path: 
     assert any("test_hang.py::test_hangs" in line for line in lines), (
         f"the watchdog killed the pass without ever saying what it was inside:\n{done.stdout[-2000:]}"
     )
+def test_unit_gates_loads_the_progress_defaults() -> None:
     """`unit-gates.sh` has to load the defaults, or the plugin runs on its own built-in defaults and the budgets are fiction."""
     assert "herdr_pytest_progress_defaults" in GATE
     assert GATE.index("herdr_pytest_progress_defaults") < GATE.index("herdr_pytest_run_gate")
@@ -641,3 +641,42 @@ def test_the_plugin_is_loadable_by_name_from_the_plugins_directory() -> None:
         timeout=120,
     )
     assert done.returncode == 0, done.stderr
+
+
+def _prune(tmp_path: Path, keep_passes: int, keep_lines: int) -> subprocess.CompletedProcess[str]:
+    return sh(
+        f"export HERDR_PYTEST_PROGRESS_KEEP_PASSES={keep_passes} HERDR_PYTEST_PROGRESS_KEEP_LINES={keep_lines}; "
+        "herdr_pytest_progress_defaults",
+        tmp_path,
+    )
+
+
+def test_the_default_progress_dir_is_pruned_to_the_newest_passes_and_lines(tmp_path: Path) -> None:
+    """`.tmp/ci-progress` must not grow without limit on a developer machine."""
+    progress = tmp_path / ".tmp" / "ci-progress"
+    progress.mkdir(parents=True)
+    for index in range(6):
+        pass_dir = progress / f"pass-{index}"
+        pass_dir.mkdir()
+        (pass_dir / "worker-gw0.json").write_text("{}")
+        os.utime(pass_dir, (1_000_000 + index, 1_000_000 + index))
+    (progress / "progress.jsonl").write_text("".join(f'{{"n": {n}}}\n' for n in range(50)))
+    done = _prune(tmp_path, keep_passes=2, keep_lines=10)
+    assert done.returncode == 0, done.stderr
+    assert sorted(p.name for p in progress.iterdir() if p.is_dir()) == ["pass-4", "pass-5"]
+    lines = (progress / "progress.jsonl").read_text().splitlines()
+    assert lines == [f'{{"n": {n}}}' for n in range(40, 50)]
+
+
+def test_an_explicit_progress_dir_is_never_pruned(tmp_path: Path) -> None:
+    """Only the default directory is the gate's to prune; a directory the caller chose is theirs."""
+    mine = tmp_path / "mine"
+    mine.mkdir()
+    for index in range(4):
+        (mine / f"pass-{index}").mkdir()
+    done = sh(
+        f"export HERDR_PYTEST_PROGRESS_DIR={mine} HERDR_PYTEST_PROGRESS_KEEP_PASSES=1; herdr_pytest_progress_defaults",
+        tmp_path,
+    )
+    assert done.returncode == 0, done.stderr
+    assert len([p for p in mine.iterdir() if p.is_dir()]) == 4

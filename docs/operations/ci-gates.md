@@ -143,7 +143,9 @@ so it covers the fast pass, the xdist rerun and the slow tail) and prints, as th
 * `running=` names the test each worker is inside and for how long. A finished test's report reaches the controller only at the end, and
   xdist's forwarded `pytest_runtest_logstart` (`xdist/dsession.py:308-315`) carries no worker identity, so the controller cannot tell from
   it who is inside what: each worker writes the test it started to `$HERDR_PYTEST_PROGRESS_DIR/<pass-id>/worker-<id>.json` and the
-  controller reads those files (default `.tmp/ci-progress`, gitignored). `workers=` counts what has reported, over what xdist will
+  controller reads those files (default `.tmp/ci-progress`, gitignored; the gate prunes the default directory at start to the newest
+  `HERDR_PYTEST_PROGRESS_KEEP_PASSES` (20) pass dirs and the last `HERDR_PYTEST_PROGRESS_KEEP_LINES` (5000) lines of `progress.jsonl`; a directory
+  set through `HERDR_PYTEST_PROGRESS_DIR` is never pruned). `workers=` counts what has reported, over what xdist will
   actually start - the transport list, so `-n auto --maxprocesses=8` says 8 and not the uncapped auto count - because a worker that has
   started nothing yet is invisible and a killed pass must not read as an idle one;
 * `<pass-id>` is the xdist test-run id, taken from the worker's own `workerinput` or the controller's session plugin (or `--testrunuid`
@@ -159,7 +161,9 @@ so it covers the fast pass, the xdist rerun and the slow tail) and prints, as th
 * the lines are written to a duplicate of descriptor 1 taken when the plugin loads, so pytest's own capture cannot hold them until
   teardown.
 
-Past `HERDR_PYTEST_PROGRESS_BUDGET_SECONDS` the same view repeats as `[ci-budget]` lines (and `kind: "budget"` records), once per interval.
+Past `HERDR_PYTEST_PROGRESS_BUDGET_SECONDS` the same view is printed as `[ci-budget]` lines (and a `kind: "budget"` record): once per stall, repeated
+only after a test has finished again (and then at most once per interval). A pass that is stuck past its budget gets one dump and then silence, for
+the same watchdog reason as above.
 **A budget stops nothing.** `unit-gates.sh` has no flat cap by design ("a slow but live run is never killed") and
 `scripts/ci/run-watched.py` owns stopping a wedged pass; the budget's whole job is that the last thing a step prints before the platform
 stops it names what it was inside. The defaults come from measured walls (`herdr_pytest_progress_defaults`):

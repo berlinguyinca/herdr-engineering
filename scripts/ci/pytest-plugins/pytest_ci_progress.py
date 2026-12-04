@@ -9,11 +9,11 @@ its tail was truncated. `--durations=40` and `pytest_file_times` both report at 
 
 What it does, in the controller process only:
 
-* every `HERDR_PYTEST_PROGRESS_EVERY_SECONDS` (default 60) and every `HERDR_PYTEST_PROGRESS_EVERY_TESTS` (default 100, 0 = time only),
+* every `HERDR_PYTEST_PROGRESS_EVERY_SECONDS` (default 60) and every `HERDR_PYTEST_PROGRESS_EVERY_TESTS` (default 200, 0 = time only),
   one line prefixed `[ci-progress]` plus one JSON record in `$HERDR_PYTEST_PROGRESS_DIR/progress.jsonl`: shard, elapsed, counts by
   outcome, and per worker the test id it is inside and for how long;
-* past `HERDR_PYTEST_PROGRESS_BUDGET_SECONDS` (0/unset = no budget) it repeats a `[ci-budget]` dump - the same per-worker view, once per
-  interval - and keeps going. It stops nothing: `scripts/ci/unit-gates.sh` deliberately has no flat cap ("a slow but live run is never
+* past `HERDR_PYTEST_PROGRESS_BUDGET_SECONDS` (0/unset = no budget) it prints a `[ci-budget]` dump - the same per-worker view - once
+  per stall, repeated only after a test has finished again, and keeps going. It stops nothing: `scripts/ci/unit-gates.sh` deliberately has no flat cap ("a slow but live run is never
   killed") and `scripts/ci/run-watched.py` owns stopping wedged ones. The budget exists so that when the platform stops the step anyway,
   the thing it was doing is already in the log.
 
@@ -55,7 +55,7 @@ def _number(name: str, default: float, cast: Callable[[str], Any]) -> Any:
 
 # 0.05 s floor: a smaller interval than that is a test wanting a line per report, and `EVERY_TESTS=1` says that outright.
 EVERY_SECONDS = max(_number("HERDR_PYTEST_PROGRESS_EVERY_SECONDS", 60.0, float), 0.05)
-EVERY_TESTS = max(_number("HERDR_PYTEST_PROGRESS_EVERY_TESTS", 100, int), 0)
+EVERY_TESTS = max(_number("HERDR_PYTEST_PROGRESS_EVERY_TESTS", 200, int), 0)
 BUDGET_SECONDS = max(_number("HERDR_PYTEST_PROGRESS_BUDGET_SECONDS", 0.0, float), 0.0)
 SLOWEST_TOP = max(_number("HERDR_PYTEST_PROGRESS_SLOWEST_TOP", 3, int), 0)
 _progress_dir = (os.environ.get("HERDR_PYTEST_PROGRESS_DIR") or "").strip()
