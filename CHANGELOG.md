@@ -1830,6 +1830,9 @@ Key files must be mode 0600 and are refused otherwise; the key is never printed.
 
 - `herdr_engineering/fleet_autoupdate.py` `failure_reason`: when the `fleet_sync` step failed, the reason now says `fleet sync failed: <host>: <task>: <msg>` instead of `revision parity failed (no host detail recorded)`, which blamed the parity check for an ansible failure.
 - `herdr_engineering/fleet.py`: the `fleet_sync` step records `failed_tasks` parsed from the whole ansible output; the 4000-character stdout tail dropped the failing task on a long run.
+### Docs: herdr-engineering enrolled in the unified review/merge pipeline, mode off
+
+- `.herdr/pipeline.yaml` at `mode: off`, with the default risky globs and trusted login stated explicitly. Nothing changes until the owner approves release, reinstall, `post: true`, `mode: shadow` and `mode: on`, one at a time. New runbook `docs/operations/unified-pipeline.md`; `docs/ci-and-reviews.md` and `docs/operations/independent-ai-review.md` say that enrolled repositories at `mode: on` are merged by CI only. Test: `tests/ship/test_enrolment.py`.
 
 ## [0.1.0] - 2026-09-24
 

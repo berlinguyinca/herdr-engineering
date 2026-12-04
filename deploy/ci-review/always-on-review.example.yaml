@@ -114,6 +114,11 @@ tiers:
 # findings). Opus runs first; Codex only runs if Opus approved cleanly, in a read-only sandbox on the same worktree.
 # If Codex cannot run (not installed or not logged in, time cap, bad exit, malformed answer, a block whose blockers
 # cannot be verified, spend it cannot count) the status stays pending: never success on failure to run.
+# PIPELINE MODE ON (`.herdr/pipeline.yaml` on the base branch): this block changes. The file's `risky_globs` replace
+# `globs` below; a head that matches none of them never starts a reviewer (the trusted local review alone approves it).
+# A risky head needs the local review AND CI's own Opus approval. There is no second Codex review: Codex runs only
+# in place of Opus when Opus is out of usage, and the status then says `Codex fallback: Opus out of usage`.
+# Modes off and shadow keep everything described above.
 # PRs that match nothing never call Codex. `globs: []` (the default) turns the feature off. A rename counts by its old
 # and new path. Matching is case-insensitive; `**/` = any directories (or none), `*` stays inside one path segment.
 risky:

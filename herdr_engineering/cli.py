@@ -767,6 +767,19 @@ def _build_parser() -> argparse.ArgumentParser:
     p2.add_argument("hook_event")
     p2.set_defaults(func=_cmd_workflow_hook)
 
+    # ship -----------------------------------------------------------------
+    p = sub.add_parser(
+        "ship",
+        help="review the current commit locally with Opus, then push it and open or update the pull request",
+    )
+    p.add_argument("--wip", action="store_true", help="push the branch WITHOUT review (work in progress): no pull request, nothing posted")
+    p.add_argument("--base", default=None, help="base ref to diff against (default: origin/HEAD)")
+    p.add_argument("--claude-cmd", default="claude", help=argparse.SUPPRESS)
+    p.add_argument("--codex-cmd", default="codex", help=argparse.SUPPRESS)
+    p.add_argument("--gh-cmd", default="gh", help=argparse.SUPPRESS)
+    p.add_argument("hook", nargs="*", help=argparse.SUPPRESS)  # hidden: `ship pre-push <remote> <url>`
+    p.set_defaults(func=_cmd_ship)
+
     # journal --------------------------------------------------------------
     p = sub.add_parser("journal", help="session journal & timeline (spec 0090)")
     jsub = p.add_subparsers(dest="journal_command", required=True)
@@ -1952,6 +1965,40 @@ def _cmd_memory(args) -> int:
             if r.diff and (dry or cmd == "plan"):
                 print(r.diff, end="")
     return 0 if res.ok else 1
+
+
+def _cmd_ship(args) -> int:
+    import shlex
+
+    from .ship.command import run_ship
+
+    if args.hook[:1] == ["pre-push"]:
+        return _cmd_ship_pre_push()
+    if args.hook:
+        print(f"herdr-eng ship: unexpected argument(s): {' '.join(args.hook)}", file=sys.stderr)
+        return 2
+    return int(run_ship(
+        Path.cwd(), wip=args.wip, base=args.base, claude=shlex.split(args.claude_cmd),
+        codex=shlex.split(args.codex_cmd) or None, gh=shlex.split(args.gh_cmd), out=sys.stdout,
+    ))
+
+
+def _cmd_ship_pre_push() -> int:
+    """The managed pre-push hook's entry: refuse a push of an unapproved SHA. An early warning, so it fails open
+    when it cannot decide."""
+    import os
+
+    from .ship.hook import REFUSED_EXIT, check_push
+
+    try:
+        why = check_push(Path.cwd(), sys.stdin.read().splitlines(), os.environ)
+    except Exception as e:  # noqa: BLE001 - a broken check must not block a push
+        print(f"herdr-eng pre-push check skipped: {e}", file=sys.stderr)
+        return 0
+    if why:
+        print(f"push refused: {why}", file=sys.stderr)
+        return REFUSED_EXIT
+    return 0
 
 
 def _cmd_workflow(args) -> int:
