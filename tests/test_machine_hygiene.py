@@ -27,6 +27,7 @@ from herdr_engineering.machine_hygiene import (
     parse_etime,
     plan_lowdisk,
     plan_orphan_postgres,
+    refresh_states,
     sweep_lowdisk,
     sweep_tmp,
     sweep_xcode,
@@ -757,6 +758,37 @@ def test_clear_poster_store_reports_partial_progress(tmp_path: Path) -> None:
         locked.chmod(0o700)
     assert row["action"] == "partial" and row["bytes"] >= 1000 and row["reason"] == "unsafe_path"
     assert not (store / "a.bin").exists() and locked.exists()
+
+
+def test_a_later_argument_path_does_not_make_the_line_the_simulators_own() -> None:
+    line = f"/bin/sh run.sh {RUNTIME}/sbin/launchd_sim {U1}"
+    plan = plan_lowdisk(3 * GB, 15 * GB, parse_booted(SIMCTL_JSON), [line])
+    assert [s.udid for s in plan["shutdown"]] == [U2]
+    assert external_command_lines([ProcInfo(5, 1, 1.0, line, 501)]) == [line]
+
+
+def test_refresh_states_marks_a_simulator_booted_since_the_first_listing() -> None:
+    first = [Sim(U1, "A", "/d/1", "Shutdown"), Sim(U3, "C", "/d/3", "Shutdown")]
+    listing = json.dumps({"devices": {"rt": [{"udid": U1, "state": "Booted"}, {"udid": U3, "state": "Shutdown"}]}})
+    assert [d.state for d in refresh_states(first, listing)] == ["Booted", "Shutdown"]
+    assert [d.state for d in refresh_states(first, None)] == ["unknown", "unknown"]
+    assert [d.state for d in refresh_states(first, "not json")] == ["unknown", "unknown"]
+    assert [d.state for d in refresh_states(first, json.dumps({"devices": {}}))] == ["unknown", "unknown"]
+    assert refresh_states(first, listing)[0].data_path == "/d/1"
+
+
+def test_partial_clear_counts_bytes_freed_inside_the_failing_child(tmp_path: Path) -> None:
+    data, store = _device(tmp_path)
+    locked = store / "a"  # sorts first; holds a removable file and a locked directory
+    (locked / "inner").mkdir(parents=True)
+    (locked / "inner" / "f").write_bytes(b"z" * 700)
+    (locked / "gone.bin").write_bytes(b"q" * 400)
+    (locked / "inner").chmod(0o500)
+    try:
+        row = clear_poster_store(Sim(U3, "C", str(data), "Shutdown"), dry_run=False)
+    finally:
+        (locked / "inner").chmod(0o700)
+    assert row["action"] == "partial" and row["bytes"] >= 400
 
 
 def test_parse_devices_carries_state_and_data_path() -> None:

@@ -546,11 +546,22 @@ def parse_booted(listing: str) -> list[Sim]:
     return [sim for sim in parse_devices(listing) if sim.state == "Booted"]
 
 
-# A simulator's own executables: bare ``launchd_sim``, or one under a CoreSimulator / ``.simruntime`` path
-# (which may contain spaces: ``iOS 18.0.simruntime``). The name must be the whole executable, not a later argument.
+# A simulator's own executables: ``launchd_sim``, ``SimLaunchHost*`` or ``com.apple.CoreSimulator.*`` as the
+# whole executable, bare or under a CoreSimulator / ``.simruntime`` path. Whitespace is allowed only inside
+# a ``*.simruntime`` component (``iOS 18.0.simruntime``), so a later argument cannot be mistaken for it.
 _OWN_PROCESS = re.compile(
-    r"(?:/[^\n]*?(?:CoreSimulator|\.simruntime)[^\n]*?/)?"
-    r"(?:launchd_sim|SimLaunchHost[^/\s]*|com\.apple\.CoreSimulator\.[^/\s]*)(?:\s|$)")
+    r"(?:/(?:[^/\s]+|[^/\n]*?\.simruntime))*/(?=[^/\s]*(?:\s|$))"
+    r"(?:launchd_sim|SimLaunchHost[^/\s]*|com\.apple\.CoreSimulator\.[^/\s]*)(?:\s|$)"
+    r"|(?:launchd_sim)(?:\s|$)")
+
+
+def _own_executable(line: str) -> str | None:
+    """The matched executable text when ``line`` is a simulator's own process, else None."""
+    match = _OWN_PROCESS.match(line)
+    if match is None:
+        return None
+    text = match.group(0)
+    return text if "/" not in text or "CoreSimulator" in text or ".simruntime" in text else None
 
 
 def external_command_lines(procs: list[ProcInfo]) -> list[str]:
@@ -568,8 +579,7 @@ def external_command_lines(procs: list[ProcInfo]) -> list[str]:
 
 
 def _is_launchd_sim(args: str) -> bool:
-    match = _OWN_PROCESS.match(args)
-    return match is not None and "launchd_sim" in match.group(0)
+    return "launchd_sim" in (_own_executable(args) or "")
 
 
 def _foreign_lines(command_lines: list[str]) -> list[str]:
@@ -577,7 +587,7 @@ def _foreign_lines(command_lines: list[str]) -> list[str]:
     ``CoreSimulator/Devices/<udid>`` or ``CoreSimulator/LocalDevices/<udid>`` and would make every booted
     device look in use. CoreSimulator runtime processes (service, launch host) are the simulator's too."""
     return [re.sub(r"CoreSimulator/(?:Local)?Devices/" + _UUID.pattern, "", line) for line in command_lines
-            if not _OWN_PROCESS.match(line)]
+            if _own_executable(line) is None]
 
 
 _DESTINATION = re.compile(
@@ -658,6 +668,16 @@ def _simctl(*args: str) -> subprocess.CompletedProcess[str]:
 _POSTER_STORE = ("Library", "Application Support", "PRBPosterExtensionDataStore")
 
 
+def refresh_states(devices: list[Sim], listing: str | None) -> list[Sim]:
+    """``devices`` with the state from a fresh ``simctl list devices -j`` text; ``unknown`` for any device
+    the listing does not show or when it is missing or unreadable (then nothing is cleared)."""
+    try:
+        states = {d.udid: d.state for d in parse_devices(listing)} if listing else {}
+    except (ValueError, AttributeError, TypeError):
+        states = {}
+    return [Sim(d.udid, d.name, d.data_path, states.get(d.udid, "unknown")) for d in devices]
+
+
 def _tree_bytes(path: Path) -> int:
     total = 0
     for dirpath, dirnames, filenames in os.walk(path, followlinks=False):
@@ -699,11 +719,17 @@ def clear_poster_store(sim: Sim, *, dry_run: bool, snapshot: Any = None) -> dict
     for child in children:
         try:
             child_size = _tree_bytes(child) + child.lstat().st_size
+        except OSError:
+            return {**row, "action": "partial", "bytes": size, "reason": "unsafe_path"} if size and not dry_run \
+                else kept("unsafe_path")
+        try:
             if not dry_run:
                 _rmtree(child)
         except (Refusal, OSError):
-            if size and not dry_run:
-                return {**row, "action": "partial", "bytes": size, "reason": "unsafe_path"}
+            left = _tree_bytes(child) + (child.lstat().st_size if os.path.lexists(child) else 0)
+            freed = size + max(0, child_size - left)
+            if freed:
+                return {**row, "action": "partial", "bytes": freed, "reason": "unsafe_path"}
             return kept("unsafe_path")
         size += child_size
     return {**row, "action": "would_clear" if dry_run else "cleared", "bytes": size}
@@ -753,11 +779,10 @@ def sweep_lowdisk(*, min_free_gb: float, dry_run: bool, platform: str = sys.plat
     if not dry_run and from_machine:
         try:  # a simulator may have been booted since the first listing (e.g. by an xcodebuild)
             fresh = _simctl("list", "devices", "-j")
-            states = {d.udid: d.state for d in parse_devices(fresh.stdout)} if fresh.returncode == 0 else {}
-        except (OSError, subprocess.SubprocessError, ValueError):
-            states = {}
-        every = [Sim(d.udid, d.name, d.data_path, states.get(d.udid, "unknown")) for d in every]
-    snapshot = None if dry_run else _snapshot()
+            every = refresh_states(every, fresh.stdout if fresh.returncode == 0 else None)
+        except (OSError, subprocess.SubprocessError):
+            every = refresh_states(every, None)
+    snapshot = _snapshot()
     report["poster_stores"] = [clear_poster_store(d, dry_run=dry_run, snapshot=snapshot) for d in every]
     report["status"] = "dry_run" if dry_run else "ok"
     return report
