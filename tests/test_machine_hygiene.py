@@ -20,7 +20,10 @@ from herdr_engineering.disk_hygiene import Policy, load_policy, run
 from herdr_engineering.machine_hygiene import (
     ProcInfo,
     Sim,
+    clear_poster_store,
+    external_command_lines,
     parse_booted,
+    parse_devices,
     parse_etime,
     plan_lowdisk,
     plan_orphan_postgres,
@@ -672,6 +675,135 @@ def test_lowdisk_dry_run_reports_without_shutting_down() -> None:
                         booted=parse_booted(SIMCTL_JSON), command_lines=[])
     assert out["status"] == "dry_run" and out["low"] is True
     assert [r["action"] for r in out["simulators"]] == ["would_shutdown", "would_shutdown"]
+
+
+# --- lowdisk: a simulator's own processes, poster store ---------------------------------------------
+
+def test_local_devices_paths_are_the_simulators_own_not_references() -> None:
+    own = [f"/Users/u/Library/Developer/CoreSimulator/LocalDevices/{U1}/data/Containers/Bundle/Application/X/App.app/App",
+           f"/Users/u/Library/Developer/CoreSimulator/Devices/{U2}/data/Containers/Bundle/Application/Y/Y.app/Y"]
+    plan = plan_lowdisk(3 * GB, 15 * GB, parse_booted(SIMCTL_JSON), own)
+    assert [s.udid for s in plan["shutdown"]] == [U1, U2]
+
+
+def test_other_mentions_still_keep_the_simulator_even_next_to_own_paths() -> None:
+    own = f"/Users/u/Library/Developer/CoreSimulator/LocalDevices/{U1}/data/x/App"
+    for line in (f"xcodebuild test -destination id={U1}", f"xcrun simctl spawn {U1} log stream",
+                 f"/bin/sh run-ui-tests.sh {U1}", f"{own} --other {U1}"):
+        plan = plan_lowdisk(3 * GB, 15 * GB, parse_booted(SIMCTL_JSON), [own, line])
+        assert [s.udid for s in plan["shutdown"]] == [U2], line
+
+
+def test_coresimulator_runtime_processes_are_not_references() -> None:
+    runtime = [f"/Library/Developer/PrivateFrameworks/CoreSimulator.framework/Versions/A/XPCServices/"
+               f"com.apple.CoreSimulator.CoreSimulatorService.xpc/Contents/MacOS/com.apple.CoreSimulator."
+               f"CoreSimulatorService --device {U1}",
+               f"/x/CoreSimulator.framework/Resources/SimLaunchHost.arm64 {U2}"]
+    plan = plan_lowdisk(3 * GB, 15 * GB, parse_booted(SIMCTL_JSON), runtime)
+    assert [s.udid for s in plan["shutdown"]] == [U1, U2]
+
+
+def test_descendants_of_launchd_sim_are_dropped_but_other_processes_stay() -> None:
+    procs = [ProcInfo(10, 1, 100.0, f"launchd_sim /x/LocalDevices/{U1}/data/launchd.plist", 501),
+             ProcInfo(11, 10, 100.0, f"/usr/libexec/runner {U1}", 501),
+             ProcInfo(12, 11, 100.0, f"/usr/libexec/child {U1}", 501),
+             ProcInfo(20, 1, 100.0, f"xcodebuild test -destination id={U2}", 501)]
+    assert external_command_lines(procs) == [procs[3].args]
+
+
+def test_parse_devices_carries_state_and_data_path() -> None:
+    listing = json.dumps({"devices": {"rt": [
+        {"udid": U1, "name": "A", "state": "Booted", "dataPath": "/d/1"},
+        {"udid": U3, "name": "C", "state": "Shutdown", "dataPath": "/d/3"}]}})
+    a, c = parse_devices(listing)
+    assert (a.state, a.data_path, c.state, c.data_path) == ("Booted", "/d/1", "Shutdown", "/d/3")
+
+
+def _device(tmp_path: Path, udid: str = U3) -> tuple[Path, Path]:
+    data = tmp_path / "LocalDevices" / udid / "data"
+    store = data / "Library" / "Application Support" / "PRBPosterExtensionDataStore"
+    (store / "sub" / "deep").mkdir(parents=True)
+    (store / "a.bin").write_bytes(b"x" * 1000)
+    (store / "sub" / "deep" / "b.bin").write_bytes(b"y" * 500)
+    (data / "Library" / "Application Support" / "keep.txt").write_text("app data")
+    return data, store
+
+
+def test_clear_poster_store_empties_contents_and_keeps_the_directory(tmp_path: Path) -> None:
+    data, store = _device(tmp_path)
+    row = clear_poster_store(Sim(U3, "C", str(data), "Shutdown"), dry_run=False)
+    assert row["action"] == "cleared" and row["bytes"] >= 1500
+    assert store.is_dir() and list(store.iterdir()) == []
+    assert (store.parent / "keep.txt").read_text() == "app data"
+
+
+def test_clear_poster_store_dry_run_removes_nothing(tmp_path: Path) -> None:
+    data, store = _device(tmp_path)
+    row = clear_poster_store(Sim(U3, "C", str(data), "Shutdown"), dry_run=True)
+    assert row["action"] == "would_clear" and row["bytes"] >= 1500
+    assert (store / "a.bin").exists()
+
+
+def test_clear_poster_store_never_touches_a_booted_simulator(tmp_path: Path) -> None:
+    data, store = _device(tmp_path)
+    row = clear_poster_store(Sim(U3, "C", str(data), "Booted"), dry_run=False)
+    assert (row["action"], row["reason"]) == ("kept", "booted")
+    assert (store / "a.bin").exists()
+
+
+def test_clear_poster_store_refuses_a_symlinked_store(tmp_path: Path) -> None:
+    data = tmp_path / "d" / "data"
+    support = data / "Library" / "Application Support"
+    support.mkdir(parents=True)
+    victim = tmp_path / "victim"
+    victim.mkdir()
+    (victim / "precious").write_text("keep")
+    (support / "PRBPosterExtensionDataStore").symlink_to(victim)
+    row = clear_poster_store(Sim(U3, "C", str(data), "Shutdown"), dry_run=False)
+    assert row["action"] == "kept" and row["reason"] == "unsafe_path"
+    assert (victim / "precious").exists()
+
+
+def test_clear_poster_store_unlinks_inner_symlink_without_following_it(tmp_path: Path) -> None:
+    data, store = _device(tmp_path)
+    victim = tmp_path / "victim"
+    victim.mkdir()
+    (victim / "precious").write_text("keep")
+    (store / "link").symlink_to(victim)
+    row = clear_poster_store(Sim(U3, "C", str(data), "Shutdown"), dry_run=False)
+    assert row["action"] == "cleared" and not (store / "link").is_symlink()
+    assert (victim / "precious").exists()
+
+
+def test_clear_poster_store_missing_or_empty_path_is_kept(tmp_path: Path) -> None:
+    assert clear_poster_store(Sim(U3, "C", "", "Shutdown"), dry_run=False)["reason"] == "no_data_path"
+    row = clear_poster_store(Sim(U3, "C", str(tmp_path / "none"), "Shutdown"), dry_run=False)
+    assert (row["action"], row["reason"]) == ("kept", "no_store")
+
+
+def test_lowdisk_clears_stores_of_shutdown_sims_only_when_low(tmp_path: Path) -> None:
+    data, store = _device(tmp_path)
+    booted_data, booted_store = _device(tmp_path / "b", U1)
+    devices = [Sim(U3, "C", str(data), "Shutdown"), Sim(U1, "A", str(booted_data), "Booted")]
+    ref = [f"xcodebuild -destination id={U1}"]
+    ok = sweep_lowdisk(min_free_gb=15, dry_run=False, platform="darwin", free_bytes=50 * GB,
+                       booted=[devices[1]], devices=devices, command_lines=ref)
+    assert (store / "a.bin").exists() and ok["low"] is False
+    out = sweep_lowdisk(min_free_gb=15, dry_run=False, platform="darwin", free_bytes=2 * GB,
+                        booted=[devices[1]], devices=devices, command_lines=ref)
+    rows = {r["udid"]: r for r in out["poster_stores"]}
+    assert rows[U3]["action"] == "cleared" and rows[U1]["action"] == "kept" and rows[U1]["reason"] == "booted"
+    assert list(store.iterdir()) == [] and (booted_store / "a.bin").exists()
+
+
+def test_lowdisk_dry_run_reports_would_clear_for_sims_it_would_shut_down(tmp_path: Path) -> None:
+    data, store = _device(tmp_path, U1)
+    sim = Sim(U1, "A", str(data), "Booted")
+    out = sweep_lowdisk(min_free_gb=15, dry_run=True, platform="darwin", free_bytes=2 * GB,
+                        booted=[sim], devices=[sim], command_lines=[])
+    assert [r["action"] for r in out["simulators"]] == ["would_shutdown"]
+    assert [r["action"] for r in out["poster_stores"]] == ["would_clear"]
+    assert (store / "a.bin").exists()
 
 
 @pytest.mark.skipif(sys.platform != "darwin" or shutil.which("xcrun") is None, reason="needs macOS with Xcode")

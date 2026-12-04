@@ -142,8 +142,19 @@ and fail closed.
 - A guard against swap filling the disk when agents leave iOS simulators booted. Does nothing while the
   home volume has at least `lowdisk.min_free_gb` (15) free. Below it, `xcrun simctl shutdown <udid>` is
   run for each booted simulator that no process names by UDID (`xcodebuild -destination id=...`,
-  `simctl`, ...); a simulator's own processes do not count. An `xcodebuild` aimed at a simulator by name
-  (no UDID) could be using any of them, so then none is shut down. Simulators are never erased or deleted.
+  `simctl`, ...). A simulator's own processes do not count: paths under its
+  `CoreSimulator/Devices|LocalDevices/<udid>` directory, `launchd_sim` and everything running inside it, and
+  the CoreSimulator runtime processes are ignored; any other mention (`-destination id=`, `simctl` args, a
+  script) still keeps it, and an unreadable process list shuts nothing down. An `xcodebuild` aimed at a
+  simulator by name (no UDID) could be using any of them, so then none is shut down. Simulators are never
+  erased or deleted.
+- After the shutdown step, the contents of `data/Library/Application Support/PRBPosterExtensionDataStore`
+  (a known simulator bug grows it on every UI-test boot, tens of GB) are removed for every simulator that is
+  not booted (including ones just shut down). The path comes from simctl's `dataPath`; a symlinked store or
+  one not owned by this uid is refused, only its children are removed, and the directory itself stays (iOS
+  recreates a default poster on the next boot; apps and test data are untouched). A booted simulator is never
+  touched. The report lists `poster_stores` per device: `cleared` / `would_clear` with `bytes`, or `kept`
+  with a reason (`booted`, `no_store`, `unsafe_path`, ...).
   `lowdisk: false` turns it off on its own.
 
 ## Config and opt-out
