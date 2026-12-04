@@ -34,7 +34,6 @@ YYYY-MM-DD. The format follows Keep a Changelog.
 ### Fix: collab room teardown, assistant store scans, dev route validation
 
 - Collaboration page: leaving a room before its helper handlers were wired no longer throws a `ReferenceError` (`unbindHelpers` was a `const` declared after the teardown that calls it), which skipped the rest of the teardown and left the room's listeners and controller running (#974).
-- Personal assistant: the service-level scans of the store (`list_proposals` with its expiry write-back, `create_proposal`'s dedupe scan, `notify`, `list_notifications`, `digest`, `repair_pending_audits`, `open_tool_run`, `export_memory`, the diagnostics memory count and `_action_owner`) run under the store lock, so a concurrent insert can no longer fail them with `dictionary changed size during iteration` (#976).
 - Dev fabric: `DevServiceRegistry.register` and `update_routes` validate the route table in one place (each item a route object or dict, non-empty prefix, non-empty host, integer port 1-65535) and raise `ValueError` for the whole update (the `/` catch-all prefix stays valid; `dev register` and `dev enroll` report it and exit 1, and a gateway 400 is reported as a rejection, not as an outage) instead of persisting a partial or malformed table (#977).
 ### Fix: owner approval of a command the owner saw only in part
 
@@ -1780,6 +1779,12 @@ Key files must be mode 0600 and are refused otherwise; the key is never printed.
 - A repository with no remote no longer ends the chain red `on_main_with_changes`: with no remote there is nothing to push, so no commit counts as unpushed. A feature branch gets its checkpoint commit and the chain goes on; only uncommitted changes on main, master or a detached head stop it, and the controller still never commits there.
 - Event reasons no longer quote git or `herdr-handoff` stderr verbatim: a reason is the command and exit code plus one plain line (colour codes and control characters removed, at most 120 characters). The full stderr goes to the controller's log.
 - Tests: the controller, subagent registry and subagent CLI tests no longer depend on short fixed timeouts, so they hold under `pytest -n 6`.
+
+### Removed: the personal assistant (breaking)
+
+- Removed: the `herdr-eng assistant` and `herdr-eng google` CLI groups, the `control-plane assistant-*` subcommands, the `/api/v1/assistant*` routes, the `/personal-assistant` dashboard view and the assistant apps mount (`control-plane-web` no longer mounts `~/.config/herdr-engineering/apps/` at `/etc/herdr/apps`). A `personal_assistant` block in the control-plane config is now ignored with a startup warning instead of being read.
+- Operator cleanup, none of it done for you: delete `~/.config/herdr-engineering/apps/apps.key` (and the `apps` directory); revoke the connected Gmail and Google Calendar grants at https://myaccount.google.com/permissions (the stored Google tokens were encrypted with `apps.key` and are now unreadable and unused; the older `~/.config/herdr-engineering/google/token.json` is unused too); drop `personal_assistant` from your config; and disable any audit anchor timer you installed by hand (the repo ships no anchor unit; the `herdr-audit-*.{service,timer}` units named in older notes were never installed by the deploy).
+- Dependency: `slack_sdk` is no longer a dependency (nothing imports it); `uv.lock` and `deploy/fabric-stack/constraints.txt` are refreshed.
 
 ## [0.1.0] - 2026-09-24
 
