@@ -265,6 +265,15 @@ Gates: by default tier 2 does not wait for green checks, so Opus can review ever
 `gates.when_present` name (a pipeline that only runs on some PRs, such as `ui-gates`) may be absent or neutral/skipped,
 but when it exists it must be `success`: pending or failed blocks tier 2.
 
+The `gates` block is host-wide: one list for every repository the host watches. At `mode: on` the merge sweep
+waits for the union of the branch ruleset's required checks, classic branch protection's required contexts and every
+`gates.required` name, so a `gates.required` name a repository never reports parks its merges forever. Moving that
+name to `gates.when_present` is not a free fix: the block is shared, so it also stops an absent check from blocking
+merges in the repositories that do report it (unless their ruleset or branch protection requires it), and with no
+CI gate left at all the sweep refuses to merge. Before switching a second repository to `mode: on`, prefer making
+each repository require its own checks in its ruleset or branch protection, and keep `gates.required` to names every
+`mode: on` repository reports.
+
 Use a dedicated bare clone for `clone:` (not your working checkout): the script fetches `refs/pull/N/head` into
 `refs/herdr-review/*` there and removes those refs and the worktree after each review.
 
