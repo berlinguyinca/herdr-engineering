@@ -419,6 +419,38 @@ def test_an_interval_of_zero_turns_the_ticker_off(tmp_path: Path) -> None:
     )
 
 
+def test_the_final_record_is_not_quiet_when_a_test_finished_after_the_stall_line(
+    tmp_path: Path,
+) -> None:
+    """`quiet` marks the line that opens a stall, so a final record written after a test finished must not carry it.
+
+    A 3 s test under a 2 s interval prints the stall line at ~2 s (`quiet: true`), finishes at ~3 s, and the pass ends before the next
+    tick at ~4 s - the shape of the serial slow tail. The final record then follows a finished test, and reading it as "went quiet at the
+    end" would send someone looking for a hang in a pass that completed.
+    """
+    root = _project(tmp_path, {"test_medium.py": MEDIUM.replace("4.0", "3.0")})
+    progress = tmp_path / "progress"
+    done = _run(
+        root,
+        env={
+            "HERDR_PYTEST_PROGRESS_DIR": str(progress),
+            "HERDR_PYTEST_PROGRESS_EVERY_SECONDS": "2",
+            "HERDR_PYTEST_PROGRESS_EVERY_TESTS": "0",
+        },
+        args=["-p", PLUGIN],
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    records = _records(progress)
+    assert [r for r in records if r.get("quiet")], (
+        f"the stall line this test depends on never appeared: {records}"
+    )
+    final = [r for r in records if r.get("final")]
+    assert final and final[-1]["done"] == 1, records
+    assert final[-1]["quiet"] is False, (
+        f"a final record after a finished test claims the pass went quiet: {final[-1]}"
+    )
+
+
 FIRST_STATE = """
 import glob, json, os
 

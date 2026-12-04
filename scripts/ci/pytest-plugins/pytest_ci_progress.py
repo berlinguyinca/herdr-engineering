@@ -371,7 +371,9 @@ def _record(kind: str, *, final: bool = False) -> dict[str, Any]:
         "worker_states": workers,
         # True on the one line that opens a stall - no test has finished between this line and the previous one. It is the line that says
         # "the pass is quiet and here is what it was inside", and the last line a wedged pass will write.
-        "quiet": _quiet_emitted,
+        # Computed from the done counts, not copied: `_quiet_emitted` is only reset when an interval line fires, so a final or budget
+        # record written after a test finished would otherwise inherit a stale `true`.
+        "quiet": _quiet_emitted and not _changed(),
         "slowest": [[node, round(seconds, 1)] for seconds, node in _slowest[:SLOWEST_TOP]],
         "final": final,
     }

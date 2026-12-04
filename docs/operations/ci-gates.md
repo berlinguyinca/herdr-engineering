@@ -189,6 +189,3 @@ look like; `-n 1` would be minutes-long shards.
 
 `scripts/ci/module-gates.sh` (shard 1) runs the scratch-retention and cargo-host coverage gates only with a real `cargo` and `rustc`. `scripts/ci/require-cargo.sh` decides: toolchain present runs them; absent on a local run skips with a NOTICE; absent in CI (`CI` or `CI_PIPELINE_EVENT` set) **fails** the gate, unless the runner is known to have no Rust and sets `HERDR_ALLOW_NO_CARGO=1`, which skips with a logged NOTICE. Tested by `tests/test_ci_require_cargo.py`.
 
-## Known-flaky gates
-
-`scripts/ci/module-gates.sh` (shard 1) runs the scratch-retention and cargo-host coverage gates only with a real `cargo` and `rustc`. `scripts/ci/require-cargo.sh` decides: toolchain present runs them; absent on a local run skips with a NOTICE; absent in CI (`CI` or `CI_PIPELINE_EVENT` set) **fails** the gate, unless the runner is known to have no Rust and sets `HERDR_ALLOW_NO_CARGO=1`, which skips with a logged NOTICE. Tested by `tests/test_ci_require_cargo.py`.
