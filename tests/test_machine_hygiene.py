@@ -341,6 +341,115 @@ def test_real_postgres_outside_temp_roots_is_kept(tmp_path: Path, temp_root: Pat
         server.stop()
 
 
+# --- tmp: abandoned, stopped test postgres data dirs -----------------------------------------
+
+def _stale_pg(root: Path, name: str = "host-pg-abc123", *, version: bool = False, idle_hours: float = 10,
+              nested: bool = True) -> Path:
+    """What an interrupted ``TemporaryDirectory`` cleanup leaves: base/ and global/, PG_VERSION gone."""
+    top = root / name
+    data = top / "data" if nested else top
+    tree(data, "base/1/1259", "global/pg_control", *(["PG_VERSION"] if version else []))
+    age(top, idle_hours * HOUR)
+    return top
+
+
+def _stale(root: Path, **kw: object) -> dict:
+    return sweep_tmp(temp_roots=[root], min_age_seconds=6 * HOUR, pytest_keep=3, postgres=True,
+                     dry_run=bool(kw.get("dry_run", False)))
+
+
+def test_stale_stopped_postgres_dirs_are_removed(temp_root: Path) -> None:
+    nested = _stale_pg(temp_root, "host-pg-a")
+    direct = _stale_pg(temp_root, "registry-pg-b", nested=False, version=True)
+    out = _stale(temp_root)
+    assert not nested.exists() and not direct.exists()
+    assert {r["path"]: r["action"] for r in out["stale_postgres"]} == {str(nested): "removed", str(direct): "removed"}
+    assert out["removed"] == 2
+
+
+def test_stale_postgres_dry_run_reports_would_remove(temp_root: Path) -> None:
+    top = _stale_pg(temp_root)
+    out = _stale(temp_root, dry_run=True)
+    assert top.exists()
+    assert [r["action"] for r in out["stale_postgres"]] == ["would_remove"]
+
+
+def test_stale_postgres_off_when_postgres_flag_is_off(temp_root: Path) -> None:
+    top = _stale_pg(temp_root)
+    sweep_tmp(temp_roots=[temp_root], min_age_seconds=6 * HOUR, pytest_keep=3, postgres=False, dry_run=False)
+    assert top.exists()
+
+
+def test_young_stale_postgres_dir_is_kept(temp_root: Path) -> None:
+    top = _stale_pg(temp_root, idle_hours=1)
+    out = _stale(temp_root)
+    assert top.exists()
+    assert [(r["action"], r["reason"]) for r in out["stale_postgres"]] == [("kept", "recent_activity")]
+
+
+def test_dirs_that_are_not_test_postgres_are_never_touched(temp_root: Path) -> None:
+    unnamed = _stale_pg(temp_root, "my-database")           # name is not a test prefix
+    no_pg = tree(temp_root / "host-pg-notes", "data/readme.txt")  # right name, no data area
+    age(no_pg, 10 * HOUR)
+    out = _stale(temp_root)
+    assert unnamed.exists() and no_pg.exists() and out["stale_postgres"] == []
+
+
+def test_a_symlinked_candidate_is_never_followed(temp_root: Path, tmp_path: Path) -> None:
+    real = _stale_pg(tmp_path.resolve(), "elsewhere")
+    (temp_root / "host-pg-link").symlink_to(real, target_is_directory=True)
+    out = _stale(temp_root)
+    assert real.exists() and out["stale_postgres"] == []
+
+
+def test_stale_postgres_in_use_by_a_process_is_kept(temp_root: Path) -> None:
+    top = _stale_pg(temp_root)
+    holder = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], cwd=top / "data")
+    try:
+        time.sleep(0.3)
+        out = _stale(temp_root)
+    finally:
+        holder.kill()
+        holder.wait()
+    assert top.exists()
+    assert [(r["action"], r["reason"]) for r in out["stale_postgres"]] == [("kept", "in_use")]
+
+
+def test_postmaster_pid_of_a_dead_process_does_not_protect_the_dir(temp_root: Path) -> None:
+    top = _stale_pg(temp_root)
+    done = subprocess.Popen([sys.executable, "-c", "pass"])
+    done.wait()
+    (top / "data" / "postmaster.pid").write_text(f"{done.pid}\n/x\n")
+    age(top, 10 * HOUR)
+    _stale(temp_root)
+    assert not top.exists()
+
+
+def test_postmaster_pid_of_an_unrelated_live_process_does_not_protect_the_dir(temp_root: Path) -> None:
+    top = _stale_pg(temp_root)
+    (top / "data" / "postmaster.pid").write_text(f"{os.getpid()}\n/x\n")  # pytest: alive, not a postgres
+    age(top, 10 * HOUR)
+    _stale(temp_root)
+    assert not top.exists()
+
+
+def test_unreadable_postmaster_pid_keeps_the_dir(temp_root: Path) -> None:
+    top = _stale_pg(temp_root)
+    (top / "data" / "postmaster.pid").write_text("garbage\n")
+    age(top, 10 * HOUR)
+    out = _stale(temp_root)
+    assert top.exists()
+    assert [(r["action"], r["reason"]) for r in out["stale_postgres"]] == [("kept", "postmaster_pid_unreadable")]
+
+
+@needs_pg
+def test_a_running_postmaster_data_dir_is_kept(pg: Pg, temp_root: Path) -> None:
+    pg.start(orphan=False)
+    out = sweep_tmp(temp_roots=[temp_root], min_age_seconds=0, pytest_keep=3, postgres=True, dry_run=False)
+    assert pg.alive() and pg.datadir.exists()
+    assert all(r["action"] == "kept" for r in out["stale_postgres"])
+
+
 # --- xcode -------------------------------------------------------------------------------------
 
 def _dd(root: Path, name: str, idle_days: float) -> Path:

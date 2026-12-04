@@ -79,13 +79,20 @@ touched here; use `herdr-eng build-cleanup`.
 `herdr-eng disk-hygiene run --only docker [--dry-run] [--json]`
 
 1. remove containers labelled `herdr.ephemeral=1` that are exited/created/dead for more than 1 h;
-2. `docker volume prune -f --all --filter label=herdr.ephemeral=1`.
+2. `docker volume prune -f --all --filter label=herdr.ephemeral=1`;
+3. unused **anonymous** volumes: from `docker volume ls -qf dangling=true`, only a volume whose name is
+   64 hex characters, with no label other than docker's own anonymous marker (so no compose/project
+   label), that no container (running or stopped) references, and whose `CreatedAt` is older than
+   `docker.volume_min_age_hours` (24). Each is checked with `docker volume inspect` and removed with
+   `docker volume rm <id>`, never a blanket prune. Every test run that starts a database container
+   without a named volume leaves one. Named volumes are never touched. Dry run reports `would_remove`
+   under `volumes`.
 
 `docker builder prune` has no label filter and `docker image prune` removes any dangling image, so
 both are opt-in (`docker.builder_prune: true` with `builder_keep_storage`, `docker.image_prune: true`)
 and off by default.
 
-Unlabelled volumes (databases, registries, corpora) are never touched. Start test containers with
+Unlabelled named volumes (databases, registries, corpora) are never touched. Start test containers with
 
 ```
 docker run $(herdr-eng cleanup --print-run-args) ...     # --rm --label herdr.ephemeral=1
@@ -112,6 +119,14 @@ and fail closed.
   with `pg_ctl -D <dir> stop -m fast` and, once the process is gone, the data dir is removed. A data dir
   outside the temp roots (for example `~/.hq/m1/recovery-pg0`) is never touched. `tmp.postgres: false`
   turns the server part off.
+- Abandoned, stopped test PostgreSQL data dirs: a `*-pg-*` directory (`host-pg-*`, `registry-pg-*`)
+  directly under a temp root that holds a data area (`base/`, `global/` or `PG_VERSION`, in the dir or
+  one level below, for example `host-pg-xxxx/data`; an interrupted `TemporaryDirectory` cleanup often
+  leaves `base/` without `PG_VERSION`). The whole directory is removed when it is owned by this uid
+  (no symlink followed), no live postmaster owns it (`postmaster.pid` absent, or its pid is dead or
+  belongs to another kind of process; an unreadable pid file keeps it), nothing under it changed for
+  `tmp.min_age_hours`, and no process has it as cwd, open file or argument. Dry run reports
+  `would_remove` under `stale_postgres`. Part of the `tmp.postgres` switch.
 
 **`xcode`** (hourly, macOS only; a clean no-op elsewhere)
 
@@ -145,7 +160,7 @@ disk_hygiene:            # every key optional; default is on
   tmp: {enabled: true, min_age_hours: 6, pytest_keep: 3, postgres: true}
   xcode: {enabled: true, min_idle_days: 2}      # macOS only
   lowdisk: {enabled: true, min_free_gb: 15}     # macOS only
-  docker: {enabled: true, min_age_hours: 1, builder_prune: false, builder_keep_storage: 5GB, image_prune: false}
+  docker: {enabled: true, min_age_hours: 1, volume_min_age_hours: 24, builder_prune: false, builder_keep_storage: 5GB, image_prune: false}
   rebuildable: []        # extra ignored dir name patterns a worktree may hold (on top of the built-in list above)
 ```
 
