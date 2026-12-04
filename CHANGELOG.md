@@ -1833,6 +1833,7 @@ Key files must be mode 0600 and are refused otherwise; the key is never printed.
 ### Docs: herdr-engineering enrolled in the unified review/merge pipeline, mode off
 
 - `.herdr/pipeline.yaml` at `mode: off`, with the default risky globs and trusted login stated explicitly. Nothing changes until the owner approves release, reinstall, `post: true`, `mode: shadow` and `mode: on`, one at a time. New runbook `docs/operations/unified-pipeline.md`; `docs/ci-and-reviews.md` and `docs/operations/independent-ai-review.md` say that enrolled repositories at `mode: on` are merged by CI only. Test: `tests/ship/test_enrolment.py`.
+- herdr-engineering moves to `mode: shadow` in `.herdr/pipeline.yaml` (owner-approved): CI posts a shadow comment saying what it would post and merge; statuses, risky globs and merging stay as before. Test: `tests/ship/test_enrolment.py`.
 
 ## [0.1.0] - 2026-09-24
 

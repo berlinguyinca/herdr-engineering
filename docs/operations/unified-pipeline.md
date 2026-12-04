@@ -1,6 +1,6 @@
 # Unified review and merge pipeline
 
-Status: herdr-engineering is enrolled at `mode: off`. Nothing below changes behaviour until the owner approves each step of the cut-over.
+Status: herdr-engineering is enrolled at `mode: shadow` (since 2026-12-04): CI posts a shadow comment on each pull request and changes nothing else. `mode: on` still needs the owner's yes.
 
 ## What it does
 
