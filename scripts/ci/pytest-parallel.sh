@@ -85,7 +85,7 @@ herdr_pytest_report_load() {
 # so its budget is 1800 s. Exceeding a budget prints a dump of what each worker is inside and keeps running: scripts/ci/unit-gates.sh has
 # deliberately no flat cap ("a slow but live run is never killed") and scripts/ci/run-watched.py owns stopping a wedged one.
 # Keeps the default progress directory from growing without limit: the newest HERDR_PYTEST_PROGRESS_KEEP_PASSES (20) `<pass-id>/` dirs and
-# the last HERDR_PYTEST_PROGRESS_KEEP_LINES (5000) lines of progress.jsonl. Run once, before any pass starts, and only for the default
+# progress.jsonl rotated to progress.jsonl.1 once it passes HERDR_PYTEST_PROGRESS_KEEP_LINES (5000) lines. Run once, before any pass starts, and only for the default
 # directory (a directory the caller chose is theirs). Best effort: a prune that cannot run must never fail the gate.
 herdr_pytest_progress_prune() {
   local dir="$1" keep="${HERDR_PYTEST_PROGRESS_KEEP_PASSES:-20}" lines="${HERDR_PYTEST_PROGRESS_KEEP_LINES:-5000}"
@@ -96,8 +96,9 @@ herdr_pytest_progress_prune() {
     [ -n "$old" ] && rm -rf -- "$old"
   done < <(ls -1dt "$dir"/*/ 2>/dev/null | tail -n +"$((keep + 1))")
   if [ -f "$dir/progress.jsonl" ] && [ "$(wc -l < "$dir/progress.jsonl")" -gt "$lines" ]; then
-    tail -n "$lines" "$dir/progress.jsonl" > "$dir/progress.jsonl.tmp" 2>/dev/null \
-      && mv -f "$dir/progress.jsonl.tmp" "$dir/progress.jsonl" 2>/dev/null
+    # Rotation, never a rewrite: a rename loses nothing an appender writes at the same moment (its open handle follows the inode to
+    # progress.jsonl.1, and the next record reopens a fresh progress.jsonl). A tail-and-replace copy would drop those records.
+    mv -f "$dir/progress.jsonl" "$dir/progress.jsonl.1" 2>/dev/null
   fi
   return 0
 }

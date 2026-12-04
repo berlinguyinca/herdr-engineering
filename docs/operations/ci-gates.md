@@ -144,7 +144,7 @@ so it covers the fast pass, the xdist rerun and the slow tail) and prints, as th
   xdist's forwarded `pytest_runtest_logstart` (`xdist/dsession.py:308-315`) carries no worker identity, so the controller cannot tell from
   it who is inside what: each worker writes the test it started to `$HERDR_PYTEST_PROGRESS_DIR/<pass-id>/worker-<id>.json` and the
   controller reads those files (default `.tmp/ci-progress`, gitignored; the gate prunes the default directory at start to the newest
-  `HERDR_PYTEST_PROGRESS_KEEP_PASSES` (20) pass dirs and the last `HERDR_PYTEST_PROGRESS_KEEP_LINES` (5000) lines of `progress.jsonl`; a directory
+  `HERDR_PYTEST_PROGRESS_KEEP_PASSES` (20) pass dirs, and rotates `progress.jsonl` to `progress.jsonl.1` once it passes `HERDR_PYTEST_PROGRESS_KEEP_LINES` (5000) lines (a rename, so records appended meanwhile are not lost); a directory
   set through `HERDR_PYTEST_PROGRESS_DIR` is never pruned). `workers=` counts what has reported, over what xdist will
   actually start - the transport list, so `-n auto --maxprocesses=8` says 8 and not the uncapped auto count - because a worker that has
   started nothing yet is invisible and a killed pass must not read as an idle one;

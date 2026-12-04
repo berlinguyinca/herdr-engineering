@@ -267,6 +267,7 @@ def sh(script: str, cwd: Path) -> subprocess.CompletedProcess[str]:
         capture_output=True,
         text=True,
         timeout=120,
+        env=_environ({}),
     )
 
 
@@ -641,7 +642,7 @@ def test_the_plugin_is_loadable_by_name_from_the_plugins_directory() -> None:
         cwd=REPO,
         capture_output=True,
         text=True,
-        env={**os.environ, "PYTHONPATH": str(PLUGINS)},
+        env=_environ({}),
         timeout=120,
     )
     assert done.returncode == 0, done.stderr
@@ -655,8 +656,14 @@ def _prune(tmp_path: Path, keep_passes: int, keep_lines: int) -> subprocess.Comp
     )
 
 
-def test_the_default_progress_dir_is_pruned_to_the_newest_passes_and_lines(tmp_path: Path) -> None:
-    """`.tmp/ci-progress` must not grow without limit on a developer machine."""
+def test_the_default_progress_dir_is_pruned_to_the_newest_passes_and_rotated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`.tmp/ci-progress` must not grow without limit on a developer machine, even when run inside the real gate.
+
+    The gate exports `HERDR_PYTEST_PROGRESS_DIR`; the helper must not inherit it, or the default directory is never the one pruned.
+    """
+    monkeypatch.setenv("HERDR_PYTEST_PROGRESS_DIR", str(tmp_path / "the-real-gates-dir"))
     progress = tmp_path / ".tmp" / "ci-progress"
     progress.mkdir(parents=True)
     for index in range(6):
@@ -668,8 +675,19 @@ def test_the_default_progress_dir_is_pruned_to_the_newest_passes_and_lines(tmp_p
     done = _prune(tmp_path, keep_passes=2, keep_lines=10)
     assert done.returncode == 0, done.stderr
     assert sorted(p.name for p in progress.iterdir() if p.is_dir()) == ["pass-4", "pass-5"]
-    lines = (progress / "progress.jsonl").read_text().splitlines()
-    assert lines == [f'{{"n": {n}}}' for n in range(40, 50)]
+    # Rotated by rename, never rewritten: every record survives, in the old file, so a concurrent appender loses nothing.
+    assert not (progress / "progress.jsonl").exists()
+    kept = (progress / "progress.jsonl.1").read_text().splitlines()
+    assert kept == [f'{{"n": {n}}}' for n in range(50)]
+
+
+def test_a_log_under_the_cap_is_not_rotated(tmp_path: Path) -> None:
+    progress = tmp_path / ".tmp" / "ci-progress"
+    progress.mkdir(parents=True)
+    (progress / "progress.jsonl").write_text("a\nb\n")
+    assert _prune(tmp_path, keep_passes=2, keep_lines=10).returncode == 0
+    assert (progress / "progress.jsonl").read_text() == "a\nb\n"
+    assert not (progress / "progress.jsonl.1").exists()
 
 
 def test_an_explicit_progress_dir_is_never_pruned(tmp_path: Path) -> None:

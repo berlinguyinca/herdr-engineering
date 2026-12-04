@@ -196,9 +196,12 @@ def _clean_state_dir() -> None:
     """
     global _cleaned
     directory = state_dir()
-    if directory is None or _cleaned or not _progress_dir:
+    if directory is None or not _progress_dir:
         return
-    _cleaned = True
+    with _LOCK:
+        if _cleaned:
+            return
+        _cleaned = True
     try:
         directory.mkdir(parents=True, exist_ok=True)
         for path in directory.glob("worker-*.json"):
