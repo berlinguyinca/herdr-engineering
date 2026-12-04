@@ -153,3 +153,13 @@ def test_a_remote_url_only_mentioning_github_is_not_a_github_remote(repo: Path) 
         "http://github.com/o/r",
     ):
         assert not GITHUB_URL.search(url), url
+
+
+def test_the_repo_slug_is_read_only_from_a_github_remote(repo: Path) -> None:
+    from herdr_engineering.ship.command import REPO_SLUG
+
+    for url in ("git@github.com:o/r.git", "https://github.com/o/r", "https://github.com/o/r/", "ssh://git@github.com/o/r.git"):
+        slug = REPO_SLUG.search(url)
+        assert slug and slug.group(1) == "o/r", url
+    for url in ("https://evil.example/github.com/o/r", "/srv/github.com:o/r.git", "https://notgithub.com/a/b"):
+        assert not REPO_SLUG.search(url), url

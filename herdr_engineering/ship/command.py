@@ -25,10 +25,10 @@ from herdr_engineering.ship.pipeline_config import (
 
 GIT_TIMEOUT = 30
 GITHUB_URL = re.compile(
-    r"^(?:https://github\.com/|ssh://git@github\.com/|git@github\.com:)[^/\s]+/[^/\s]+?(?:\.git)?/?$"
+    r"^(?:https://github\.com/|ssh://git@github\.com/|git@github\.com:)([^/\s]+/[^/\s]+?)(?:\.git)?/?$"
 )
 PUSH_TIMEOUT = 120
-REPO_SLUG = re.compile(r"github\.com[:/]([^/\s]+/[^/\s]+?)(?:\.git)?/?$")
+REPO_SLUG = GITHUB_URL
 FALLBACK_LABEL = "Codex fallback: Opus out of usage"
 CODEX_NOTE = f"{FALLBACK_LABEL}; this review was done by Codex."
 
