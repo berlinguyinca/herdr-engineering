@@ -25,7 +25,7 @@ Config (``disk_hygiene`` in the herdr-eng config; everything optional, default o
                    worktrees: {enabled: true},
                    tmp: {enabled: true, min_age_hours: 6, pytest_keep: 3, postgres: true},
                    xcode: {enabled: true, min_idle_days: 2},          # macOS only
-                   lowdisk: {enabled: true, min_free_gb: 15},         # macOS only; shuts down simulators
+                   lowdisk: {enabled: true, min_free_gb: 15},         # macOS only; shuts down simulators, clears poster stores
                    docker: {enabled: true, min_age_hours: 1, volume_min_age_hours: 24,
                             builder_prune: false, builder_keep_storage: 5GB,   # opt-in, unlabelled
                             image_prune: false}}                               # opt-in, unlabelled

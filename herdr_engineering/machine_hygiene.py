@@ -4,12 +4,14 @@
              abandoned stopped test PostgreSQL data dirs (``host-pg-*`` ...).
 ``xcode``    idle Xcode DerivedData (global and the repo-local ``.scratch/dd-*``, ``.dd``, ...). macOS only.
 ``lowdisk``  only when free space is below a threshold: shut down booted iOS simulators that no
-             process references by UDID (swap fills the disk when agents leave many booted). macOS only.
+             process references by UDID (swap fills the disk when agents leave many booted), then empty
+             the lock-screen poster store of every shut-down simulator. macOS only.
 
 Same rules as the worktree reaper: deletion goes through ``cleanup_command`` (``checked_path``: confined
 to a root, owned by this uid, no symlink below; ``_not_in_use``: no process has the path as cwd, open file
 or argument), every job supports dry run and returns a JSON-able report, and anything unverifiable keeps
-the thing. Simulators are only shut down, never erased or deleted. Decisions are pure functions over
+the thing. Simulators are only shut down, never erased or deleted; only the contents of a shut-down simulator's
+poster store are removed. Decisions are pure functions over
 plain data (``plan_orphan_postgres``, ``plan_lowdisk``); the ``ps`` / ``pg_ctl`` / ``simctl`` shell-outs
 are thin.
 """
@@ -24,7 +26,7 @@ import stat
 import subprocess
 import sys
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -525,22 +527,67 @@ def _tracked(repo: Path, path: Path) -> bool:
 class Sim:
     udid: str
     name: str
+    data_path: str = field(default="", compare=False)
+    state: str = field(default="Booted", compare=False)
 
 
 _UUID = re.compile(r"[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}")
 
 
-def parse_booted(listing: str) -> list[Sim]:
-    """Booted devices from ``xcrun simctl list devices booted -j``."""
+def parse_devices(listing: str) -> list[Sim]:
+    """Every device from ``xcrun simctl list devices -j``, with its state and ``dataPath``."""
     data = json.loads(listing)
-    return [Sim(d["udid"], d.get("name", "")) for devices in data.get("devices", {}).values()
-            for d in devices if d.get("state") == "Booted" and d.get("udid")]
+    return [Sim(d["udid"], d.get("name", ""), d.get("dataPath") or "", d.get("state", ""))
+            for devices in data.get("devices", {}).values() for d in devices if d.get("udid")]
+
+
+def parse_booted(listing: str) -> list[Sim]:
+    """Booted devices from ``xcrun simctl list devices [booted] -j``."""
+    return [sim for sim in parse_devices(listing) if sim.state == "Booted"]
+
+
+# A simulator's own executables: ``launchd_sim``, ``SimLaunchHost*`` or ``com.apple.CoreSimulator.*`` as the
+# whole executable, bare or under a CoreSimulator / ``.simruntime`` path. Whitespace is allowed only inside
+# an ``<OS> <version>.simruntime`` component (``iOS 18.0.simruntime``).
+_OWN_PROCESS = re.compile(
+    r"(?:/(?:[^/\s]+|(?:iOS|watchOS|tvOS|xrOS|visionOS) [\d.]+\.simruntime))*/(?=[^/\s]*(?:\s|$))"
+    r"(?:launchd_sim|SimLaunchHost[^/\s]*|com\.apple\.CoreSimulator\.[^/\s]*)(?:\s|$)"
+    r"|(?:launchd_sim)(?:\s|$)")
+
+
+def _own_executable(line: str) -> str | None:
+    """The matched executable text when ``line`` is a simulator's own process, else None."""
+    match = _OWN_PROCESS.match(line)
+    if match is None:
+        return None
+    text = match.group(0)
+    return text if "/" not in text or "CoreSimulator" in text or ".simruntime" in text else None
+
+
+def external_command_lines(procs: list[ProcInfo]) -> list[str]:
+    """Command lines of the processes that are not part of a simulator: drops every ``launchd_sim`` and
+    all its descendants (the apps running inside the simulator)."""
+    parent = {p.pid: p.ppid for p in procs}
+    inside = {p.pid for p in procs if _is_launchd_sim(p.args)}
+    for p in procs:
+        pid, hops = p.ppid, 0
+        while pid in parent and hops < 64 and p.pid not in inside:
+            if pid in inside:
+                inside.add(p.pid)
+            pid, hops = parent[pid], hops + 1
+    return [p.args for p in procs if p.pid not in inside]
+
+
+def _is_launchd_sim(args: str) -> bool:
+    return "launchd_sim" in (_own_executable(args) or "")
 
 
 def _foreign_lines(command_lines: list[str]) -> list[str]:
     """Command lines without a simulator's own paths: its launchd_sim, SpringBoard and apps all carry
-    ``CoreSimulator/Devices/<udid>`` and would make every booted device look in use."""
-    return [re.sub(r"CoreSimulator/Devices/" + _UUID.pattern, "", line) for line in command_lines]
+    ``CoreSimulator/Devices/<udid>`` or ``CoreSimulator/LocalDevices/<udid>`` and would make every booted
+    device look in use. CoreSimulator runtime processes (service, launch host) are the simulator's too."""
+    return [re.sub(r"CoreSimulator/(?:Local)?Devices/" + _UUID.pattern, "", line) for line in command_lines
+            if _own_executable(line) is None]
 
 
 _DESTINATION = re.compile(
@@ -575,15 +622,11 @@ def _names_simulator(tail: str, sim_name: str) -> bool:
     return False
 
 
-def plan_lowdisk(free_bytes: int, threshold_bytes: int, booted: list[Sim],
-                 command_lines: list[str]) -> dict[str, Any]:
-    """Pure decision: below the threshold, every booted simulator that no process names by UDID goes.
-    An ``xcodebuild`` aimed at a simulator by name (no UDID anywhere in its line) could be using any of
-    them, so then none is touched. A destination by name references the booted simulators of exactly that
-    name, and the ``Clone N of <name>`` copies parallel testing makes."""
-    plan: dict[str, Any] = {"low": free_bytes < threshold_bytes, "shutdown": [], "kept": []}
-    if not plan["low"]:
-        return plan
+def keep_reasons(sims: list[Sim], command_lines: list[str]) -> dict[str, str]:
+    """Pure: udid -> reason for every simulator in ``sims`` that some process references. An ``xcodebuild``
+    aimed at a simulator by name (no UDID anywhere in its line) could be using any of them, so then all are
+    kept. A destination by name references the simulators of exactly that name, and the ``Clone N of
+    <name>`` copies parallel testing makes."""
     lines = _foreign_lines(command_lines)
     ambiguous = False
     tails: list[str] = []
@@ -594,19 +637,31 @@ def plan_lowdisk(free_bytes: int, threshold_bytes: int, booted: list[Sim],
                 ambiguous = True
             else:
                 tails += found
-    # a name that matches no booted simulator cannot be told apart from a misparse: keep everything
-    ambiguous = ambiguous or any(not any(_names_simulator(t, s.name) for s in booted) for t in tails)
+    # a name that matches no simulator cannot be told apart from a misparse: keep everything
+    ambiguous = ambiguous or any(not any(_names_simulator(t, s.name) for s in sims) for t in tails)
     haystack = "\n".join(lines).lower()
-    for sim in booted:
+    reasons: dict[str, str] = {}
+    for sim in sims:
         if ambiguous:
-            reason = "ambiguous_xcodebuild_destination"
-        elif sim.udid.lower() in haystack or any(
-                _names_simulator(t, sim.name) for t in tails):
-            reason = "referenced_by_process"
+            reasons[sim.udid] = "ambiguous_xcodebuild_destination"
+        elif sim.udid.lower() in haystack or any(_names_simulator(t, sim.name) for t in tails):
+            reasons[sim.udid] = "referenced_by_process"
+    return reasons
+
+
+def plan_lowdisk(free_bytes: int, threshold_bytes: int, booted: list[Sim],
+                 command_lines: list[str]) -> dict[str, Any]:
+    """Pure decision: below the threshold, every booted simulator that no process references goes
+    (see ``keep_reasons``)."""
+    plan: dict[str, Any] = {"low": free_bytes < threshold_bytes, "shutdown": [], "kept": []}
+    if not plan["low"]:
+        return plan
+    reasons = keep_reasons(booted, command_lines)
+    for sim in booted:
+        if sim.udid in reasons:
+            plan["kept"].append({"udid": sim.udid, "name": sim.name, "reason": reasons[sim.udid]})
         else:
             plan["shutdown"].append(sim)
-            continue
-        plan["kept"].append({"udid": sim.udid, "name": sim.name, "reason": reason})
     return plan
 
 
@@ -618,10 +673,82 @@ def _simctl(*args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(["xcrun", "simctl", *args], capture_output=True, text=True, timeout=120, check=False)
 
 
+_POSTER_STORE = ("Library", "Application Support", "PRBPosterExtensionDataStore")
+
+
+def refresh_states(devices: list[Sim], listing: str | None) -> list[Sim]:
+    """``devices`` with the state from a fresh ``simctl list devices -j`` text; ``unknown`` for any device
+    the listing does not show or when it is missing or unreadable (then nothing is cleared)."""
+    try:
+        states = {d.udid: d.state for d in parse_devices(listing)} if listing else {}
+    except (ValueError, AttributeError, TypeError):
+        states = {}
+    return [Sim(d.udid, d.name, d.data_path, states.get(d.udid, "unknown")) for d in devices]
+
+
+def _tree_bytes(path: Path) -> int:
+    total = 0
+    for dirpath, dirnames, filenames in os.walk(path, followlinks=False):
+        for name in (*dirnames, *filenames):
+            try:
+                total += os.lstat(os.path.join(dirpath, name)).st_size
+            except OSError:
+                pass
+    return total
+
+
+def clear_poster_store(sim: Sim, *, dry_run: bool, snapshot: Any = None) -> dict[str, Any]:
+    """Empty (not delete) a shut-down simulator's lock-screen poster store; it grows on every boot. The
+    path comes from simctl's ``dataPath``; the store must be a real directory of ours with no symlink
+    on the way and not in use by a process, and only its children are removed, each confined to it."""
+    row: dict[str, Any] = {"udid": sim.udid, "name": sim.name}
+
+    def kept(reason: str) -> dict[str, Any]:
+        return {**row, "action": "kept", "reason": reason}
+
+    if sim.state != "Shutdown":
+        return kept("booted" if sim.state == "Booted" else "not_shutdown")
+    if not sim.data_path:
+        return kept("no_data_path")
+    data = Path(sim.data_path)
+    store = data.joinpath(*_POSTER_STORE)
+    try:
+        if not store.is_dir() and not store.is_symlink():
+            return kept("no_store")
+        checked = checked_path(store, [data])
+        _not_in_use(checked, _snapshot() if snapshot is None else snapshot)
+        children = [checked_path(child, [checked]) if not child.is_symlink() else child
+                    for child in sorted(checked.iterdir())]
+    except Refusal as exc:
+        return kept(exc.code if exc.code == "in_use" else "unsafe_path")
+    except OSError:
+        return kept("unsafe_path")
+    size = 0
+    for child in children:
+        try:
+            child_size = _tree_bytes(child) + child.lstat().st_size
+        except OSError:
+            return {**row, "action": "partial", "bytes": size, "reason": "unsafe_path"} if size and not dry_run \
+                else kept("unsafe_path")
+        try:
+            if not dry_run:
+                _rmtree(child)
+        except (Refusal, OSError):
+            left = _tree_bytes(child) + (child.lstat().st_size if os.path.lexists(child) else 0)
+            freed = size + max(0, child_size - left)
+            if freed:
+                return {**row, "action": "partial", "bytes": freed, "reason": "unsafe_path"}
+            return kept("unsafe_path")
+        size += child_size
+    return {**row, "action": "would_clear" if dry_run else "cleared", "bytes": size}
+
+
 def sweep_lowdisk(*, min_free_gb: float, dry_run: bool, platform: str = sys.platform,
                   free_bytes: int | None = None, booted: list[Sim] | None = None,
-                  command_lines: list[str] | None = None) -> dict[str, Any]:
-    """The keyword data (``free_bytes``, ``booted``, ``command_lines``) is read from the machine when None."""
+                  command_lines: list[str] | None = None,
+                  devices: list[Sim] | None = None) -> dict[str, Any]:
+    """The keyword data (``free_bytes``, ``booted``, ``command_lines``, ``devices``) is read from the
+    machine when None. ``devices`` is every simulator (default: ``booted``)."""
     if platform != _MACOS:
         return _skipped("lowdisk", "not_macos")
     free = _data_volume_free() if free_bytes is None else free_bytes
@@ -631,15 +758,17 @@ def sweep_lowdisk(*, min_free_gb: float, dry_run: bool, platform: str = sys.plat
     if not report["low"]:
         report["status"] = "dry_run" if dry_run else "ok"
         return report
+    from_machine = booted is None
     try:
         if booted is None:
             if shutil.which("xcrun") is None:
                 return {**report, "status": "skipped", "reason": "xcrun_missing"}
-            listed = _simctl("list", "devices", "booted", "-j")
+            listed = _simctl("list", "devices", "-j")
             if listed.returncode != 0:
                 return {**report, "status": "error", "reason": "simctl list failed"}
-            booted = parse_booted(listed.stdout)
-        lines = [p.args for p in list_processes()] if command_lines is None else command_lines
+            devices = parse_devices(listed.stdout)
+            booted = [d for d in devices if d.state == "Booted"]
+        lines = external_command_lines(list_processes()) if command_lines is None else command_lines
     except (OSError, subprocess.SubprocessError, ValueError) as exc:
         return {**report, "status": "error", "reason": str(exc)}  # unknown references: shut nothing down
     plan = plan_lowdisk(free, int(min_free_gb * 2**30), booted, lines)
@@ -652,5 +781,19 @@ def sweep_lowdisk(*, min_free_gb: float, dry_run: bool, platform: str = sys.plat
             except (OSError, subprocess.SubprocessError):
                 row["action"] = "failed"
         report["simulators"].append(row)
+    gone = {r["udid"] for r in report["simulators"] if r["action"] in ("shutdown", "would_shutdown")}
+    every = [Sim(d.udid, d.name, d.data_path, "Shutdown" if d.udid in gone else d.state)
+             for d in (booted if devices is None else devices)]
+    if not dry_run and from_machine:
+        try:  # a simulator may have been booted since the first listing (e.g. by an xcodebuild)
+            fresh = _simctl("list", "devices", "-j")
+            every = refresh_states(every, fresh.stdout if fresh.returncode == 0 else None)
+        except (OSError, subprocess.SubprocessError):
+            every = refresh_states(every, None)
+    held = keep_reasons(every, lines)
+    snapshot = _snapshot() if any(d.data_path and d.udid not in held for d in every) else None
+    report["poster_stores"] = [
+        {"udid": d.udid, "name": d.name, "action": "kept", "reason": held[d.udid]} if d.udid in held
+        else clear_poster_store(d, dry_run=dry_run, snapshot=snapshot) for d in every]
     report["status"] = "dry_run" if dry_run else "ok"
     return report
