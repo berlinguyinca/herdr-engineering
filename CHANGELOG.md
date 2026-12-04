@@ -1842,6 +1842,10 @@ Key files must be mode 0600 and are refused otherwise; the key is never printed.
 
 - `herdr_engineering/ship/command.py`: `REPO_SLUG` is now the anchored `GITHUB_URL` pattern, so a remote such as `https://evil.example/github.com/o/r` no longer yields a slug. Test: `tests/ship/test_ship_command.py`.
 
+### Ops: herdr-engineering pipeline at mode on
+
+- herdr-engineering moves to `mode: on` in `.herdr/pipeline.yaml` (owner-approved): a non-risky head is approved by its trusted local review result, a risky head also needs CI's own Opus review, and CI merges once the required checks are green; nobody runs `gh pr merge` or arms auto-merge here any more. Test: `tests/ship/test_enrolment.py`.
+
 ## [0.1.0] - 2026-09-24
 
 First public-quality release of the HerdR Engineering integration layer.

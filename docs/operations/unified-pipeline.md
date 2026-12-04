@@ -1,6 +1,6 @@
 # Unified review and merge pipeline
 
-Status: herdr-engineering is enrolled at `mode: shadow`: CI posts a shadow comment on each pull request and changes nothing else. `mode: on` still needs the owner's yes.
+Status: herdr-engineering is enrolled at `mode: on` (owner-approved): changes ship through `herdr-eng ship`, CI posts the statuses and is the only merger.
 
 ## What it does
 
