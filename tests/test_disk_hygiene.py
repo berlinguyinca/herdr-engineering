@@ -285,7 +285,8 @@ def test_sweep_dry_run_default_plans_no_unlabelled_prune() -> None:
 def test_sweep_removes_old_labelled_only() -> None:
     mine, other = _create(True), _create(False)
     try:
-        report = sweep(min_age_seconds=3600, now=time.time() + 2 * 3600)
+        report = sweep(min_age_seconds=3600, now=time.time() + 2 * 3600,
+                       volume_min_age_seconds=10**9)  # never touch the host's real volumes
         assert any(c["name"] == mine for c in report["containers"])
         assert not _exists(mine)
         assert _exists(other)  # unlabelled is never touched
@@ -298,7 +299,7 @@ def test_sweep_removes_old_labelled_only() -> None:
 def test_sweep_keeps_young_labelled() -> None:
     mine = _create(True)
     try:
-        sweep(min_age_seconds=3600)
+        sweep(min_age_seconds=3600, volume_min_age_seconds=10**9)  # never touch the host's real volumes
         assert _exists(mine)
     finally:
         subprocess.run(["docker", "rm", "-f", mine], capture_output=True)
@@ -342,8 +343,10 @@ def test_volume_min_age_policy_default_and_override() -> None:
 @needs_docker
 def test_old_unused_anonymous_volume_is_removed_named_and_young_are_kept() -> None:
     from herdr_engineering.docker_hygiene import sweep_volume
-    anon, named = _volume(), _volume(f"herdr-test-{uuid.uuid4().hex[:8]}")
+    made: list[str] = []
     try:
+        made.append(anon := _volume())
+        made.append(named := _volume(f"herdr-test-{uuid.uuid4().hex[:8]}"))
         assert sweep_volume(anon, min_age_seconds=86400, now=time.time(), dry_run=False)["reason"] == "too_young"
         assert _volume_exists(anon)
         assert sweep_volume(named, min_age_seconds=0, now=time.time() + 9e4, dry_run=False)["reason"] == "not_anonymous"
@@ -353,29 +356,30 @@ def test_old_unused_anonymous_volume_is_removed_named_and_young_are_kept() -> No
         row = sweep_volume(anon, min_age_seconds=86400, now=time.time() + 2 * 86400, dry_run=False)
         assert row["action"] == "removed" and not _volume_exists(anon)
     finally:
-        for n in (anon, named):
+        for n in made:
             subprocess.run(["docker", "volume", "rm", "-f", n], capture_output=True)
 
 
 @needs_docker
 def test_anonymous_volume_with_a_project_label_or_a_container_is_kept() -> None:
     from herdr_engineering.docker_hygiene import sweep_volume
-    labelled = _volume(label="com.docker.compose.project=x")
-    used = _volume()
-    box = f"herdr-test-{uuid.uuid4().hex[:8]}"
     images = subprocess.run(["docker", "images", "-q"], capture_output=True, text=True).stdout.split()
     if not images:
         pytest.skip("no local image (tests never pull)")
-    subprocess.run(["docker", "create", "--name", box, "-v", f"{used}:/data", images[0]],  # never started
-                   check=True, capture_output=True)
+    box = f"herdr-test-{uuid.uuid4().hex[:8]}"
+    made: list[str] = []
     try:
+        made.append(labelled := _volume(label="com.docker.compose.project=x"))
+        made.append(used := _volume())
+        subprocess.run(["docker", "create", "--name", box, "-v", f"{used}:/data", images[0]],  # never started
+                       check=True, capture_output=True)
         later = time.time() + 2 * 86400
         assert sweep_volume(labelled, min_age_seconds=3600, now=later, dry_run=False)["reason"] == "not_anonymous"
         assert sweep_volume(used, min_age_seconds=3600, now=later, dry_run=False)["reason"] == "in_use"
         assert _volume_exists(labelled) and _volume_exists(used)
     finally:
         subprocess.run(["docker", "rm", "-f", box], capture_output=True)
-        for n in (labelled, used):
+        for n in made:
             subprocess.run(["docker", "volume", "rm", "-f", n], capture_output=True)
 
 
