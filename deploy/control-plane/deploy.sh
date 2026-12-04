@@ -1065,6 +1065,29 @@ install_private() {   # <src> <dest>: 0600 file in a 0700 dir, atomic
 memory_client_snapshot || exit 1
 web_egress_snapshot || exit 1
 
+# TRANSITION (remove with the apps mount fallback below): the old check_apps_dir rules, as a predicate. The apps directory
+# is mounted into a rolled-back control-plane-web, so it must be a real directory owned by the deploying user, mode 0700,
+# holding only apps.key. Names only, never content.
+apps_dir_usable() {
+  local d="$APPS_DIR" others
+  if [ -L "$d" ] || [ ! -d "$d" ]; then
+    echo "deploy: $d must be a real directory (not a symlink or a file)" >&2; return 1
+  fi
+  if [ "$(stat -c %u "$d")" != "$(id -u)" ]; then
+    echo "deploy: $d must be owned by the deploying user (uid $(id -u))" >&2; return 1
+  fi
+  if [ "$(stat -c %a "$d")" != 700 ]; then
+    echo "deploy: $d must be mode 0700 (it is $(stat -c %a "$d")): chmod 700 $d" >&2; return 1
+  fi
+  others="$(ls -A "$d" | grep -v -x apps.key | tr '\n' ' ' || true)"
+  if [ -n "$others" ]; then
+    echo "deploy: $d must hold only apps.key; also found: $others" >&2; return 1
+  fi
+  if [ -L "$d/apps.key" ] || { [ -e "$d/apps.key" ] && [ ! -f "$d/apps.key" ]; }; then
+    echo "deploy: $d/apps.key must be a regular file (not a symlink)" >&2; return 1
+  fi
+}
+
 # compose_run <worktree> <env file> <image tag> <commit> <compose args...>: that
 # worktree's compose files with the given env file and this deploy's paths. Rollback
 # passes the previous commit's worktree and an env file rendered by ITS code.
@@ -1087,12 +1110,16 @@ compose_run() {
   # still requires HERDR_CP_APPS_DIR (mounted read-only) and needs apps.key in it. Keep it on the operator's real apps
   # directory while that exists, so the rolled-back release still finds apps.key. Only when it is absent point it at
   # $PIPELINES_DIR (exists, read-only, harmless), since Docker would create a missing bind source as root. Remove after
-  # the next release.
+  # the next release. TRANSITION: HERDR_CP_GOOGLE_DIR is the older compose.yaml's second variable (the same directory
+  # there); it is exported only so that older file still renders on rollback.
   local apps_dir="$PIPELINES_DIR"
-  if [ -d "$APPS_DIR" ]; then apps_dir="$APPS_DIR"; fi
+  if [ -e "$APPS_DIR" ] || [ -L "$APPS_DIR" ]; then
+    if apps_dir_usable; then apps_dir="$APPS_DIR"
+    else echo "deploy: not mounting $APPS_DIR (see above); using $PIPELINES_DIR for the rollback apps mount" >&2; fi
+  fi
   HERDR_CP_WEB_EGRESS_CIDR="$MEMORY_PRIVATE_EGRESS_CIDR" HERDR_CP_WEB_EGRESS_GENERATION="$WEB_EGRESS_GENERATION" \
   HERDR_CP_FLEET_DIR="$FLEET_DIR" HERDR_LLM_SLICE_DIR="$LLM_DIR" \
-    HERDR_CP_GITHUB_APP_DIR="$GITHUB_APP_DIR" HERDR_CP_APPS_DIR="$apps_dir" HERDR_CP_PIPELINES_DIR="$PIPELINES_DIR" HERDR_CP_IMAGE_TAG="$tag" HERDR_CP_GIT_COMMIT="$commit" \
+    HERDR_CP_GITHUB_APP_DIR="$GITHUB_APP_DIR" HERDR_CP_APPS_DIR="$apps_dir" HERDR_CP_GOOGLE_DIR="$apps_dir" HERDR_CP_PIPELINES_DIR="$PIPELINES_DIR" HERDR_CP_IMAGE_TAG="$tag" HERDR_CP_GIT_COMMIT="$commit" \
     docker compose --env-file "$envf" -p "$PROJECT" "${files[@]}" "$@"
 }
 
