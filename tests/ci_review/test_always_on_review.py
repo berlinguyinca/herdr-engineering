@@ -96,6 +96,10 @@ elif argv[0] == "api":
         elif argv[i] in ("--input", "-H"): i += 2
         else: rest.append(argv[i]); i += 1
     parts = rest[0].split("?")[0].split("/")
+    if method == "GET" and len(parts) == 3:                      # repos/<owner>/<name>: the repository record
+        if st.get("repo_error"):
+            sys.stderr.write("gh: Bad Gateway (HTTP 502)"); sys.exit(1)
+        out({"full_name": "/".join(parts[1:]), "default_branch": st.get("default_branch", "main")}); sys.exit(0)
     if method == "GET" and parts[3] == "contents":
         import base64, urllib.parse
         ref = urllib.parse.unquote(rest[0].split("?ref=")[1]) if "?ref=" in rest[0] else ""

@@ -4,6 +4,8 @@ Status: herdr-engineering is enrolled at `mode: off`. Nothing below changes beha
 
 ## What it does
 
+Only the repository's default branch's `.herdr/pipeline.yaml` enrols a repository; a pull request into any other branch (or when the default branch cannot be read) runs today's flow and is never merged by the sweep.
+
 1. `herdr-eng ship` reviews your branch locally with Opus, pushes the approved commit by SHA and opens the pull request.
 2. CI re-reviews a pull request only when it touches a risky path (`risky_globs` in `.herdr/pipeline.yaml`). A change that touches none keeps the local review as its review.
 3. CI is the only merger. The merge sweep in `deploy/ci-review/always-on-review.py` merges a pull request only when all of these hold, with exactly `gh pr merge <n> --repo <repo> --squash --delete-branch --match-head-commit <sha>`:

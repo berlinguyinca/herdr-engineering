@@ -149,6 +149,7 @@ def test_a_slashed_base_branch_is_read_through_the_contents_api(env):
     sh("git", "push", "-q", "origin", f"{env.base}:refs/heads/{base}", cwd=env.clone)
     st = env.gh_state()
     st["prs"]["7"]["base"] = base
+    st["default_branch"] = base
     env.write_gh(st)
     set_base_file(env, "mode: on\nrisky_globs: ['src/**']\n", ref=base)
     add_status(env), add_comment(env)
@@ -161,9 +162,43 @@ def test_a_slashed_base_branch_is_read_through_the_contents_api(env):
 def test_pipeline_for_url_quotes_the_base_ref(env):
     base = "feat/a#b c"                      # the review refuses such a base later; the read itself must still be safe
     set_base_file(env, "mode: on\n", ref=base)
+    env.update_gh(default_branch=base)
     got = env.mod.pipeline_for(env.mod.DEFAULTS, env.mod.ai.Gh(dry_run=True), REPO, base)
     assert got is not None and got.mode.value == "on"
     assert contents_calls(env) == [f"repos/{REPO}/contents/{FILE}?ref=feat/a%23b%20c"]
+
+
+def evil_base(env, **state):
+    """PR 7 targets `evil-base`, whose pipeline file says mode on and trusts the attacker; `main` has no file."""
+    base = "evil-base"
+    sh("git", "push", "-q", "origin", f"{env.base}:refs/heads/{base}", cwd=env.clone)
+    st = env.gh_state()
+    st["prs"]["7"]["base"] = base
+    st.update(state)
+    env.write_gh(st)
+    set_base_file(env, "mode: on\ntrusted_logins: [mallory]\nrisky_globs: ['nomatch/**']\n", ref=base)
+    add_status(env, creator="mallory"), add_comment(env, login="mallory")
+    env.config(post=True)
+
+
+def test_a_pr_into_a_non_default_base_is_not_enrolled_and_gets_no_local_success(env, capsys):
+    evil_base(env)
+    assert env.review("tier2", post=True) == env.mod.OK
+    assert agent_writes(env) == [] or all("Local review" not in s.get("description", "") for s in agent_writes(env))
+    assert [c["tool"] for c in env.reviewer_calls()] == ["claude"]    # today's flow ran: a real review, no local gate
+    assert "not enrolled" in capsys.readouterr().err
+    assert contents_calls(env) == []                                  # the evil base's file is never even read
+
+
+def test_an_unreadable_default_branch_means_not_enrolled_and_is_logged(env, capsys):
+    set_base_file(env, "mode: on\nrisky_globs: ['nomatch/**']\n")
+    add_status(env), add_comment(env)
+    env.update_gh(repo_error=True)
+    env.config(post=True)
+    assert env.review("tier2", post=True) == env.mod.OK
+    err = capsys.readouterr().err
+    assert "default branch" in err and "not enrolled" in err
+    assert [c["tool"] for c in env.reviewer_calls()] == ["claude"]
 
 
 # ---- Task 9: the local result decides `Opus agent review` when mode is on ----

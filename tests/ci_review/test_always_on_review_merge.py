@@ -397,6 +397,18 @@ def test_one_broken_pr_does_not_stop_the_sweep(env):
     assert merged(env, "7") and not merged(env, "6")
 
 
+def test_the_sweep_never_merges_a_pr_into_a_non_default_base(env):
+    ready(env)                                                        # main has an on-file, a success and a record
+    base = "evil-base"
+    env.pl.set_base_file(env, "mode: on\nrisky_globs: ['deploy/**']\n", ref=base)
+    host_record(env, base=base)
+    set_pr(env, base=base)
+    env.config("poll: {max_per_run: 0}\n", post=True)
+    env.run("poll", "--repo", REPO, post=True)
+    assert merge_argvs(env) == [] and not merged(env, "7")
+    assert not any("/contents/" in a[-1] and "evil-base" in a[-1] for a in calls(env) if a[0] == "api")
+
+
 def test_merge_when_green_returns_refused_for_an_empty_required_list(env):
     ready(env)
     mod = env.mod

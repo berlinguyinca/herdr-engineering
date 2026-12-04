@@ -1479,11 +1479,28 @@ def risky_paths(cfg: dict, files: list[ai.FileDiff]) -> list[str]:
     return hits
 
 
+def default_branch(gh, repo: str) -> str | None:
+    """The repository's default branch (one read per repo per Gh), None when it cannot be read."""
+    cache = gh.__dict__.setdefault("_default_branch", {})
+    if repo not in cache:
+        try:
+            name = gh.json(["api", f"repos/{repo}"]).get("default_branch")
+            cache[repo] = name if isinstance(name, str) and name else None
+        except (ReviewFailed, AttributeError) as e:
+            ai.say(f"{repo}: cannot read the default branch ({e}); not enrolled")
+            cache[repo] = None
+    return cache[repo]
+
+
 def pipeline_for(cfg: dict, gh, repo: str, base_ref: str) -> PipelineConfig | None:
     """The repository's `.herdr/pipeline.yaml` as it is on the BASE branch, read through the contents API; None = not
     enrolled (the file is absent: a 404), which is today's behaviour. Never the head and never the clone: a PR can
     rewrite the file in its own head to switch the pipeline off, empty the risky list or trust its own author.
+    Only the repository's DEFAULT branch enrols: anyone with push access can create a branch with their own file, so a
+    PR into any other base, or one whose default branch cannot be read, is not enrolled and its file is never read.
     An invalid file, or any API error but a 404, raises Refused: a failed read must not read as "not enrolled"."""
+    if default_branch(gh, repo) != base_ref:
+        return None
     q = urllib.parse.quote(_pipeline.PIPELINE_FILE, safe="/")
     try:
         payload = gh.json(["api", f"repos/{repo}/contents/{q}?ref={urllib.parse.quote(base_ref, safe='/')}"])
