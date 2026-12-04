@@ -34,6 +34,10 @@ def _bash(tmp_path, setup, call):
     return r, str(apps), str(pipelines)
 
 
+# A deploying user whose uid is not the owner of the files the test made.
+_FOREIGN_ID = f'id() {{ if [ "${{1:-}}" = -u ]; then echo {os.getuid() + 1}; else command id "$@"; fi; }}\n'
+
+
 def _compose(tmp_path, setup, calls=1, env=""):
     r, apps, pipelines = _bash(tmp_path, setup, env + "compose_run /t /e tag sha config\n" * calls)
     assert r.returncode == 0, r.stderr
@@ -133,7 +137,8 @@ def test_an_apps_key_of_the_wrong_size_is_refused(tmp_path, size):
 
 def test_a_directory_owned_by_someone_else_is_refused(tmp_path):
     # Changing ownership needs root, so the predicate takes the expected owner as an argument: ask for another uid.
-    r, apps, _ = _bash(tmp_path, _good, f'apps_dir_usable {os.getuid() + 1}')
+    # chown needs root, so a shell function `id` stands in for a deploying user with another uid.
+    r, apps, _ = _bash(tmp_path, _good, _FOREIGN_ID + 'apps_dir_usable')
     assert r.returncode == 1 and "must be owned by the deploying user" in r.stderr
 
 
@@ -150,8 +155,8 @@ def test_an_apps_dir_without_apps_key_is_refused(tmp_path):
 
 
 def test_a_foreign_owned_apps_dir_falls_back_through_apps_mount_dir_and_compose_run(tmp_path):
-    # chown needs root: HERDR_TEST_APPS_UID (read only by apps_mount_dir, tests only) names another expected owner.
-    pairs, _, pipelines, err = _compose(tmp_path, _good, calls=2, env=f"HERDR_TEST_APPS_UID={os.getuid() + 1}\n")
+    # chown needs root, so a shell function `id` stands in for a deploying user with another uid; deploy.sh has no test hook.
+    pairs, _, pipelines, err = _compose(tmp_path, _good, calls=2, env=_FOREIGN_ID)
     assert [p[0] for p in pairs] == [pipelines] * 2
     assert err.count("must be owned by the deploying user") == 1 and err.count("not mounting") == 1
 

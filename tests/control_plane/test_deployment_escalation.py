@@ -459,7 +459,11 @@ def test_one_component_failing_does_not_stop_the_others():
 
 
 # ---------------------------------------------------------------- config
-def test_the_retired_assistant_key_is_ignored_with_one_stderr_line(capsys):
+def test_the_retired_assistant_key_is_ignored_with_one_stderr_line(capsys, monkeypatch):
+    import herdr_engineering.control_plane.deployment_escalation as escalation
+    monkeypatch.setattr(escalation, "_ASSISTANT_KEY_WARNED", False)
+    assert EscalationConfig.from_mapping({"assistant": True}).issues is False
+    # The secure section is re-read on every deployment tick: the second read must not say it again.
     assert EscalationConfig.from_mapping({"assistant": True}).issues is False
     err = capsys.readouterr().err.splitlines()
     assert err == ["herdr-eng: deployment_escalation.assistant is ignored; the personal assistant was removed"]

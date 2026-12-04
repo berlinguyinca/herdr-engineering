@@ -1182,9 +1182,9 @@ web_egress_snapshot || exit 1
 # TRANSITION (remove with the apps mount fallback below): the old check_apps_dir rules, as a predicate. The apps directory
 # is mounted into a rolled-back control-plane-web, so it must be a real directory owned by the deploying user, mode 0700,
 # holding only apps.key, and apps.key must be a regular file owned by that user, mode 0600, exactly 32 bytes.
-# Names and sizes only, never content. $1 is the expected owner uid (default: the deploying user; a test passes another).
+# Names and sizes only, never content. The owner is always the deploying user (id -u).
 apps_dir_usable() {
-  local d="$APPS_DIR" uid="${1:-$(id -u)}" others f
+  local d="$APPS_DIR" uid; uid="$(id -u)"; local others f
   if [ -L "$d" ] || [ ! -d "$d" ]; then
     echo "deploy: $d must be a real directory (not a symlink or a file)" >&2; return 1
   fi
@@ -1224,8 +1224,7 @@ apps_mount_dir() {
   if [ -z "$APPS_MOUNT_DIR" ]; then
     APPS_MOUNT_DIR="$PIPELINES_DIR"
     if [ -e "$APPS_DIR" ] || [ -L "$APPS_DIR" ]; then
-      # HERDR_TEST_APPS_UID: tests only, the expected owner uid (chown needs root); unset in a real deploy.
-      if apps_dir_usable "${HERDR_TEST_APPS_UID:-}"; then APPS_MOUNT_DIR="$APPS_DIR"
+      if apps_dir_usable; then APPS_MOUNT_DIR="$APPS_DIR"
       else echo "deploy: not mounting $APPS_DIR (see above); using $PIPELINES_DIR for the rollback apps mount. Fix the apps directory BEFORE rolling back to a pre-removal release" >&2; fi
     fi
   fi
