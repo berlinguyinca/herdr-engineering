@@ -790,8 +790,8 @@ def sweep_lowdisk(*, min_free_gb: float, dry_run: bool, platform: str = sys.plat
             every = refresh_states(every, fresh.stdout if fresh.returncode == 0 else None)
         except (OSError, subprocess.SubprocessError):
             every = refresh_states(every, None)
-    snapshot = _snapshot()
     held = keep_reasons(every, lines)
+    snapshot = _snapshot() if any(d.data_path and d.udid not in held for d in every) else None
     report["poster_stores"] = [
         {"udid": d.udid, "name": d.name, "action": "kept", "reason": held[d.udid]} if d.udid in held
         else clear_poster_store(d, dry_run=dry_run, snapshot=snapshot) for d in every]
