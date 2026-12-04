@@ -381,7 +381,7 @@ def test_shadow_posts_comment_and_never_merges(env):
     assert env.review("tier2", post=True) == env.mod.OK
     assert [s["state"] for s in agent_writes(env)] == ["pending", "success"]       # today's flow, reviewer ran
     assert [c["tool"] for c in env.reviewer_calls()] == ["claude"]
-    shadow = [b for b in comment_writes(env) if "would post: success" in b]
+    shadow = [b for b in comment_writes(env) if "local review result: success" in b]
     assert len(shadow) == 1
     assert not [w for w in env.gh_writes() if "merge" in w["path"] or w["path"].endswith("/merge")]
 
@@ -439,7 +439,7 @@ def test_shadow_comment_is_not_reposted_every_pass(env):
     for _ in range(3):
         env.mod.main(["review", "--repo", REPO, "--pr", "7", "--tier", "tier2", "--force", "--config",
                       str(env.cfg_path), "--post"])
-    assert len([b for b in comment_writes(env) if "would post:" in b]) == 1
+    assert len([b for b in comment_writes(env) if "local review result:" in b]) == 1
 
 
 def test_an_invalid_local_failure_is_replaced_when_the_result_becomes_valid(env):

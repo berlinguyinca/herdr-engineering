@@ -2203,8 +2203,8 @@ def shadow_comment(sha: str, state: str, reason: str, risky: str = "", would_do:
     would = {LOCAL_STATE_OK: "success", LOCAL_STATE_INVALID: "failure", LOCAL_STATE_MISSING: "nothing yet"}[state]
     extra = "".join(f"\n- {label}: {text}" for label, text in (
         ("Risky under the file's globs", risky), ("Mode on would", would_do), ("Merge readiness", readiness)) if text)
-    return (f"{marker('pipeline shadow')}\n### Pipeline shadow mode\n\nCommit `{sha[:12]}`: would post: {would} "
-            f"on the required status ({ai.safe(reason, 200)}).{extra}\n\nShadow mode only reports; the status below "
+    return (f"{marker('pipeline shadow')}\n### Pipeline shadow mode\n\nCommit `{sha[:12]}`: local review result: {would} "
+            f"({ai.safe(reason, 200)}).{extra}\n\nShadow mode only reports; the status below "
             "is decided as before and nothing is merged by this pipeline.")
 
 

@@ -1838,6 +1838,10 @@ Key files must be mode 0600 and are refused otherwise; the key is never printed.
 
 - herdr-engineering moves to `mode: shadow` in `.herdr/pipeline.yaml` (owner-approved): CI posts a shadow comment saying what it would post and merge; statuses, risky globs and merging stay as before. Test: `tests/ship/test_enrolment.py`.
 
+### Fixed: shadow comment headline
+
+- `deploy/ci-review/always-on-review.py`: the shadow comment's first line now says `local review result: <state>` instead of `would post: <state> on the required status`, which read as a contradiction on risky heads where mode on runs its own review. Test: `tests/ci_review/test_always_on_review_pipeline.py`.
+
 ## [0.1.0] - 2026-09-24
 
 First public-quality release of the HerdR Engineering integration layer.
