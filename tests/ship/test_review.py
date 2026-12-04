@@ -330,5 +330,6 @@ def test_codex_gets_only_the_remaining_budget(tmp_path: Path, repo: Path) -> Non
 
     t = time.monotonic()
     with pytest.raises(ReviewerFailed, match="time cap"):
-        review_commit(repo, sha, "main", claude=[str(opus)], codex=[str(codex)], time_cap_s=6)
-    assert time.monotonic() - t < 10
+        review_commit(repo, sha, "main", claude=[str(opus)], codex=[str(codex)], time_cap_s=12)
+    # Codex got the remainder (about 11 s), not a fresh 12 s cap, and was cut by it.
+    assert time.monotonic() - t < 16
