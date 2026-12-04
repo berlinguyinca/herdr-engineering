@@ -1838,6 +1838,10 @@ Key files must be mode 0600 and are refused otherwise; the key is never printed.
 
 - herdr-engineering moves to `mode: shadow` in `.herdr/pipeline.yaml` (owner-approved): CI posts a shadow comment saying what it would post and merge; statuses, risky globs and merging stay as before. Test: `tests/ship/test_enrolment.py`.
 
+### Docs: host-wide merge gates
+
+- `deploy/ci-review/README.md`: the `gates` block is host-wide, and at `mode: on` the merge sweep waits for every `gates.required` name, so a second repository switched to `mode: on` needs names it actually reports.
+
 ## [0.1.0] - 2026-09-24
 
 First public-quality release of the HerdR Engineering integration layer.
