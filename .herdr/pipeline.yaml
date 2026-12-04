@@ -1,6 +1,6 @@
 # Unified review/merge pipeline for this repository (read from the base branch; see docs/operations/unified-pipeline.md).
 # mode: off | shadow | on. Changing it is an owner decision.
-mode: off
+mode: shadow
 risky_globs:
   - "deploy/**"
   - "**/migrations/**"

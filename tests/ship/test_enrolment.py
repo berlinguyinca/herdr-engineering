@@ -38,7 +38,7 @@ def test_repo_pipeline_file_parses_and_defaults_are_the_design_list():
     )
 
     config = parse_pipeline_config(PIPELINE_YAML.read_text())
-    assert config.mode is Mode.OFF
+    assert config.mode is Mode.SHADOW
     assert config.risky_globs == DESIGN_RISKY_GLOBS
     assert config.trusted_logins == ("berlinguyinca",)
     assert config.risky_globs == DEFAULT_RISKY_GLOBS
