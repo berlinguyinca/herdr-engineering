@@ -136,7 +136,7 @@ def test_progress_records_are_written_while_the_run_is_still_running(tmp_path: P
         for state in record.get("worker_states", [])
     ]
     assert any("test_sleepy.py::test_sleepy" in node for node in running), (
-        "a record taken during the 1.5 s test must name it as still running; the killed-shard case is exactly a long or wedged test, "
+        "a record taken during the 6 s test must name it as still running; the killed-shard case is exactly a long or wedged test, "
         f"records said: {running}"
     )
     # Progress must reach stdout too: a step that dies before the file is collected still shows the last line in the log.
@@ -363,7 +363,7 @@ def test_the_gate_exports_the_cadence_names_the_plugin_actually_reads(tmp_path: 
     """
     dumped = sh(
         "herdr_pytest_progress_defaults > /dev/null; "
-        'env | grep -E \'^HERDR_PYTEST_PROGRESS_(EVERY_SECONDS|EVERY_TESTS)=\'',
+        "env | grep -E '^HERDR_PYTEST_PROGRESS_(EVERY_SECONDS|EVERY_TESTS)='",
         tmp_path,
     )
     assert dumped.returncode == 0, dumped.stderr
@@ -410,7 +410,9 @@ def test_the_worker_count_reports_the_workers_xdist_will_start(tmp_path: Path) -
     assert done.returncode == 0, done.stdout + done.stderr
     records = _records(progress)
     assert records, "the pass wrote no progress records"
-    requested = {record.get("workers_requested") for record in records if "workers_requested" in record}
+    requested = {
+        record.get("workers_requested") for record in records if "workers_requested" in record
+    }
     assert requested == {2}, (
         f"`-n auto --maxprocesses 2` starts 2 workers; the records said {requested}"
     )
@@ -515,6 +517,8 @@ def test_a_hung_pass_under_run_watched_still_dies_at_the_hard_timeout(tmp_path: 
     assert any("test_hang.py::test_hangs" in line for line in lines), (
         f"the watchdog killed the pass without ever saying what it was inside:\n{done.stdout[-2000:]}"
     )
+
+
 def test_unit_gates_loads_the_progress_defaults() -> None:
     """`unit-gates.sh` has to load the defaults, or the plugin runs on its own built-in defaults and the budgets are fiction."""
     assert "herdr_pytest_progress_defaults" in GATE

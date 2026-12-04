@@ -2185,7 +2185,7 @@ Key files must be mode 0600 and are refused otherwise; the key is never printed.
 - Docs (`docs/operations/ci-gates.md`): how to read the lines, the measured numbers behind both budgets, and the disposition of #907 -
   closed unmerged because `scripts/ci/cpu-quota.py` sizes workers from the cgroup quota and the load average now only shaves `auto` to a
   floor of half the visible CPUs, never below 4, so the `-n 1` squeeze of pipeline 1804 cannot recur.
-- Tests: `tests/test_ci_pytest_progress.py` (16) runs real pytest passes with real xdist workers over a subprocess - no mocks - and
+- Tests: `tests/test_ci_pytest_progress.py` (19) runs real pytest passes with real xdist workers over a subprocess - no mocks - and
   asserts progress names a test still running, that an exceedance dumps the in-flight view without changing the verdict, shard labelling,
   the serial `main` worker, two concurrent passes sharing one directory staying separate, that a nested pass neither borrows its parent's
   test-run id nor touches its state directory, that `workers=` divides by what `--maxprocesses` allows, that the gate's exported cadence is
