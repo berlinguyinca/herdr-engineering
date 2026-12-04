@@ -548,9 +548,9 @@ def parse_booted(listing: str) -> list[Sim]:
 
 # A simulator's own executables: ``launchd_sim``, ``SimLaunchHost*`` or ``com.apple.CoreSimulator.*`` as the
 # whole executable, bare or under a CoreSimulator / ``.simruntime`` path. Whitespace is allowed only inside
-# a ``*.simruntime`` component (``iOS 18.0.simruntime``), so a later argument cannot be mistaken for it.
+# an ``<OS> <version>.simruntime`` component (``iOS 18.0.simruntime``).
 _OWN_PROCESS = re.compile(
-    r"(?:/(?:[^/\s]+|[^/\n]*?\.simruntime))*/(?=[^/\s]*(?:\s|$))"
+    r"(?:/(?:[^/\s]+|(?:iOS|watchOS|tvOS|xrOS|visionOS) [\d.]+\.simruntime))*/(?=[^/\s]*(?:\s|$))"
     r"(?:launchd_sim|SimLaunchHost[^/\s]*|com\.apple\.CoreSimulator\.[^/\s]*)(?:\s|$)"
     r"|(?:launchd_sim)(?:\s|$)")
 
@@ -622,15 +622,11 @@ def _names_simulator(tail: str, sim_name: str) -> bool:
     return False
 
 
-def plan_lowdisk(free_bytes: int, threshold_bytes: int, booted: list[Sim],
-                 command_lines: list[str]) -> dict[str, Any]:
-    """Pure decision: below the threshold, every booted simulator that no process names by UDID goes.
-    An ``xcodebuild`` aimed at a simulator by name (no UDID anywhere in its line) could be using any of
-    them, so then none is touched. A destination by name references the booted simulators of exactly that
-    name, and the ``Clone N of <name>`` copies parallel testing makes."""
-    plan: dict[str, Any] = {"low": free_bytes < threshold_bytes, "shutdown": [], "kept": []}
-    if not plan["low"]:
-        return plan
+def keep_reasons(sims: list[Sim], command_lines: list[str]) -> dict[str, str]:
+    """Pure: udid -> reason for every simulator in ``sims`` that some process references. An ``xcodebuild``
+    aimed at a simulator by name (no UDID anywhere in its line) could be using any of them, so then all are
+    kept. A destination by name references the simulators of exactly that name, and the ``Clone N of
+    <name>`` copies parallel testing makes."""
     lines = _foreign_lines(command_lines)
     ambiguous = False
     tails: list[str] = []
@@ -641,19 +637,31 @@ def plan_lowdisk(free_bytes: int, threshold_bytes: int, booted: list[Sim],
                 ambiguous = True
             else:
                 tails += found
-    # a name that matches no booted simulator cannot be told apart from a misparse: keep everything
-    ambiguous = ambiguous or any(not any(_names_simulator(t, s.name) for s in booted) for t in tails)
+    # a name that matches no simulator cannot be told apart from a misparse: keep everything
+    ambiguous = ambiguous or any(not any(_names_simulator(t, s.name) for s in sims) for t in tails)
     haystack = "\n".join(lines).lower()
-    for sim in booted:
+    reasons: dict[str, str] = {}
+    for sim in sims:
         if ambiguous:
-            reason = "ambiguous_xcodebuild_destination"
-        elif sim.udid.lower() in haystack or any(
-                _names_simulator(t, sim.name) for t in tails):
-            reason = "referenced_by_process"
+            reasons[sim.udid] = "ambiguous_xcodebuild_destination"
+        elif sim.udid.lower() in haystack or any(_names_simulator(t, sim.name) for t in tails):
+            reasons[sim.udid] = "referenced_by_process"
+    return reasons
+
+
+def plan_lowdisk(free_bytes: int, threshold_bytes: int, booted: list[Sim],
+                 command_lines: list[str]) -> dict[str, Any]:
+    """Pure decision: below the threshold, every booted simulator that no process references goes
+    (see ``keep_reasons``)."""
+    plan: dict[str, Any] = {"low": free_bytes < threshold_bytes, "shutdown": [], "kept": []}
+    if not plan["low"]:
+        return plan
+    reasons = keep_reasons(booted, command_lines)
+    for sim in booted:
+        if sim.udid in reasons:
+            plan["kept"].append({"udid": sim.udid, "name": sim.name, "reason": reasons[sim.udid]})
         else:
             plan["shutdown"].append(sim)
-            continue
-        plan["kept"].append({"udid": sim.udid, "name": sim.name, "reason": reason})
     return plan
 
 
@@ -783,6 +791,9 @@ def sweep_lowdisk(*, min_free_gb: float, dry_run: bool, platform: str = sys.plat
         except (OSError, subprocess.SubprocessError):
             every = refresh_states(every, None)
     snapshot = _snapshot()
-    report["poster_stores"] = [clear_poster_store(d, dry_run=dry_run, snapshot=snapshot) for d in every]
+    held = keep_reasons(every, lines)
+    report["poster_stores"] = [
+        {"udid": d.udid, "name": d.name, "action": "kept", "reason": held[d.udid]} if d.udid in held
+        else clear_poster_store(d, dry_run=dry_run, snapshot=snapshot) for d in every]
     report["status"] = "dry_run" if dry_run else "ok"
     return report

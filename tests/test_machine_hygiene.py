@@ -791,6 +791,33 @@ def test_partial_clear_counts_bytes_freed_inside_the_failing_child(tmp_path: Pat
     assert row["action"] == "partial" and row["bytes"] >= 400
 
 
+def test_a_relative_argument_ending_in_simruntime_launchd_sim_still_references() -> None:
+    line = f"/bin/sh run.sh foo.simruntime/launchd_sim {U1}"
+    plan = plan_lowdisk(3 * GB, 15 * GB, parse_booted(SIMCTL_JSON), [line])
+    assert [s.udid for s in plan["shutdown"]] == [U2]
+    line = f"/bin/sh iOS 18.0.simruntime/launchd_sim {U1}"
+    assert [s.udid for s in plan_lowdisk(3 * GB, 15 * GB, parse_booted(SIMCTL_JSON), [line])["shutdown"]] == [U2]
+
+
+def test_a_referenced_shutdown_simulator_keeps_its_poster_store(tmp_path: Path) -> None:
+    data, store = _device(tmp_path)
+    other, other_store = _device(tmp_path / "o", U2)
+    devices = [Sim(U3, "C", str(data), "Shutdown"), Sim(U2, "B", str(other), "Shutdown")]
+    out = sweep_lowdisk(min_free_gb=15, dry_run=False, platform="darwin", free_bytes=2 * GB, booted=[],
+                        devices=devices, command_lines=[f"xcrun simctl boot {U3}"])
+    rows = {r["udid"]: r for r in out["poster_stores"]}
+    assert (rows[U3]["action"], rows[U3]["reason"]) == ("kept", "referenced_by_process")
+    assert rows[U2]["action"] == "cleared"
+    assert (store / "a.bin").exists() and list(other_store.iterdir()) == []
+
+
+@pytest.mark.skipif(sys.platform != "darwin" or shutil.which("xcrun") is None, reason="needs macOS with Xcode")
+def test_real_machine_dry_run_reads_devices_and_processes() -> None:
+    out = sweep_lowdisk(min_free_gb=15, dry_run=True, platform="darwin", free_bytes=0)
+    assert out["status"] == "dry_run" and isinstance(out["poster_stores"], list)
+    assert {r["action"] for r in out["poster_stores"]} <= {"would_clear", "kept"}
+
+
 def test_parse_devices_carries_state_and_data_path() -> None:
     listing = json.dumps({"devices": {"rt": [
         {"udid": U1, "name": "A", "state": "Booted", "dataPath": "/d/1"},
@@ -872,7 +899,7 @@ def test_lowdisk_clears_stores_of_shutdown_sims_only_when_low(tmp_path: Path) ->
     out = sweep_lowdisk(min_free_gb=15, dry_run=False, platform="darwin", free_bytes=2 * GB,
                         booted=[devices[1]], devices=devices, command_lines=ref)
     rows = {r["udid"]: r for r in out["poster_stores"]}
-    assert rows[U3]["action"] == "cleared" and rows[U1]["action"] == "kept" and rows[U1]["reason"] == "booted"
+    assert rows[U3]["action"] == "cleared" and rows[U1]["action"] == "kept" and rows[U1]["reason"] == "referenced_by_process"
     assert list(store.iterdir()) == [] and (booted_store / "a.bin").exists()
 
 
