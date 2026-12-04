@@ -1080,7 +1080,7 @@ apps_dir_usable() {
   if [ "$(stat -c %a "$d")" != 700 ]; then
     echo "deploy: $d must be mode 0700 (it is $(stat -c %a "$d")): chmod 700 $d" >&2; return 1
   fi
-  others="$(ls -A "$d" | grep -v -x apps.key | tr '\n' ' ' || true)"
+  others="$(ls -A "$d" | grep -v -x -F apps.key | tr '\n' ' ' || true)"
   if [ -n "$others" ]; then
     echo "deploy: $d must hold only apps.key; also found: $others" >&2; return 1
   fi

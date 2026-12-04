@@ -92,11 +92,13 @@ def test_an_apps_dir_with_the_wrong_mode_is_refused(tmp_path):
     _refused(tmp_path, loose, "0700")
 
 
-def test_an_apps_dir_holding_other_files_is_refused(tmp_path):
+@pytest.mark.parametrize("name", ["token.json", "appsXkey", "apps_key"])
+def test_an_apps_dir_holding_other_files_is_refused(tmp_path, name):
+    # "appsXkey" and "apps_key" match the pattern apps.key with "." as a wildcard; only the exact name may be there.
     def extra(apps):
         _good(apps)
-        (apps / "token.json").write_text("x")
-    _refused(tmp_path, extra, "token.json")
+        (apps / name).write_text("x")
+    _refused(tmp_path, extra, name)
 
 
 def test_an_apps_key_that_is_a_symlink_is_refused(tmp_path):
