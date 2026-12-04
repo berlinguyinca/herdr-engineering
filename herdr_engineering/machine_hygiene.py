@@ -1,6 +1,7 @@
 """Disk-hygiene jobs for what agents leave on the machine itself (not in a worktree).
 
-``tmp``      old ``pytest-of-<user>/pytest-N`` run directories and orphaned test PostgreSQL servers.
+``tmp``      old ``pytest-of-<user>/pytest-N`` run directories, orphaned test PostgreSQL servers, and
+             abandoned stopped test PostgreSQL data dirs (``host-pg-*`` ...).
 ``xcode``    idle Xcode DerivedData (global and the repo-local ``.scratch/dd-*``, ``.dd``, ...). macOS only.
 ``lowdisk``  only when free space is below a threshold: shut down booted iOS simulators that no
              process references by UDID (swap fills the disk when agents leave many booted). macOS only.
@@ -280,6 +281,100 @@ def _alive(pid: int) -> bool:
     return True
 
 
+# --- tmp: abandoned, stopped test postgres data dirs ------------------------------------------------
+
+_PG_MARKERS = ("base", "global", "PG_VERSION")
+_STALE_PG_PATTERN = "*-pg-*"  # host-pg-*, registry-pg-*: what the test fixtures' TemporaryDirectory uses
+
+
+def _has_pg_marker(directory: Path) -> bool:
+    return any(os.path.lexists(directory / name) for name in _PG_MARKERS)
+
+
+def _holds_pg_data(top: Path) -> bool:
+    """``top`` is a data area itself, or has one directly below it (``<prefix>-xxxx/data``); never via a symlink."""
+    if _has_pg_marker(top):
+        return True
+    try:
+        return any(e.is_dir(follow_symlinks=False) and _has_pg_marker(Path(e.path)) for e in os.scandir(top))
+    except OSError:
+        return False
+
+
+def _postmaster_keeps(top: Path, procs: list[ProcInfo] | None, uid: int) -> str:
+    """'' when no postmaster can still own a data area in ``top``; else why it is kept. Fail closed: an
+    unreadable pid file, or a live pid that is a postgres or cannot be identified, keeps the dir."""
+    try:
+        areas = [top, *(Path(e.path) for e in os.scandir(top) if e.is_dir(follow_symlinks=False))]
+        for area in areas:
+            pid_file = area / "postmaster.pid"
+            if not os.path.lexists(pid_file):
+                continue
+            st = pid_file.lstat()
+            if not stat.S_ISREG(st.st_mode) or st.st_uid != uid:
+                return "postmaster_pid_unreadable"
+            pid = int(pid_file.read_text().split("\n", 1)[0].strip())
+            if pid <= 0:
+                return "postmaster_pid_unreadable"
+            if not _alive(pid):
+                continue
+            proc = next((p for p in procs or [] if p.pid == pid), None)
+            if proc is None or proc.uid != uid or Path(proc.args.split(None, 1)[0]).name == "postgres":
+                return "live_postmaster"  # alive and not provably something else
+    except (OSError, ValueError):
+        return "postmaster_pid_unreadable"
+    return ""
+
+
+def _sweep_stale_postgres(temp_roots: list[Path], *, min_age_seconds: float, dry_run: bool,
+                          now: float) -> list[dict[str, Any]]:
+    """Removes ``*-pg-*`` dirs directly under a temp root that hold a PostgreSQL data area (``base/``,
+    ``global/`` or ``PG_VERSION``, in the dir or one level below) of an interrupted test cleanup: ours,
+    no live postmaster, idle for ``min_age_seconds``, not in use. Anything doubtful stays."""
+    uid = os.getuid()
+    rows: list[dict[str, Any]] = []
+    snapshot: Any = None
+    procs: list[ProcInfo] | None = None
+    procs_failed = False
+    seen: set[Path] = set()
+    for root in temp_roots:
+        try:
+            tops = [Path(e.path) for e in os.scandir(root)
+                    if fnmatch.fnmatch(e.name, _STALE_PG_PATTERN) and e.is_dir(follow_symlinks=False)
+                    and e.stat(follow_symlinks=False).st_uid == uid]
+        except OSError:
+            continue
+        for top in tops:
+            if (real := top.resolve()) in seen or not _holds_pg_data(top):
+                continue
+            seen.add(real)
+            row: dict[str, Any] = {"path": str(top)}
+            rows.append(row)
+            if _tree_newer_than(top, now - min_age_seconds):
+                row.update(action="kept", reason="recent_activity")
+                continue
+            if procs is None and not procs_failed:
+                try:
+                    procs = list_processes()
+                except (OSError, subprocess.SubprocessError):
+                    procs_failed = True
+            if procs_failed:
+                row.update(action="kept", reason="processes_unknown")
+                continue
+            if reason := _postmaster_keeps(top, procs, uid):
+                row.update(action="kept", reason=reason)
+                continue
+            snapshot = snapshot if snapshot is not None else _snapshot()
+            try:
+                _remove(top, temp_roots, snapshot, dry_run=dry_run)
+                row["action"] = "would_remove" if dry_run else "removed"
+            except Refusal as exc:
+                row.update(action="kept", reason=exc.code)
+            except OSError as exc:
+                row.update(action="kept", reason=f"error: {exc}")
+    return rows
+
+
 # --- tmp: pytest run directories ------------------------------------------------------------------
 
 _PYTEST_RUN = re.compile(r"pytest-\d+")
@@ -337,7 +432,7 @@ def _sweep_pytest_runs(temp_roots: list[Path], *, min_age_seconds: float, keep: 
 def sweep_tmp(*, temp_roots: list[Path], min_age_seconds: float, pytest_keep: int, postgres: bool,
               dry_run: bool, now: float | None = None) -> dict[str, Any]:
     now = time.time() if now is None else now
-    report: dict[str, Any] = {"job": "tmp", "dry_run": dry_run, "postgres": [], "pytest": []}
+    report: dict[str, Any] = {"job": "tmp", "dry_run": dry_run, "postgres": [], "stale_postgres": [], "pytest": []}
     if postgres:
         try:
             report["postgres"] = plan_orphan_postgres(list_processes(), temp_roots, min_age_seconds)
@@ -346,10 +441,12 @@ def sweep_tmp(*, temp_roots: list[Path], min_age_seconds: float, pytest_keep: in
         for row in report["postgres"]:
             if row["action"] == "stop":
                 _stop_postgres(row, temp_roots, dry_run=dry_run)
+        report["stale_postgres"] = _sweep_stale_postgres(temp_roots, min_age_seconds=min_age_seconds,
+                                                         dry_run=dry_run, now=now)
     report["pytest"] = _sweep_pytest_runs(temp_roots, min_age_seconds=min_age_seconds, keep=pytest_keep,
                                           dry_run=dry_run, now=now)
     removed = ("removed", "would_remove", "stopped", "would_stop")
-    rows = [*report["postgres"], *report["pytest"]]
+    rows = [*report["postgres"], *report["stale_postgres"], *report["pytest"]]
     report["removed"] = sum(r["action"] in removed for r in rows)
     report["kept"] = sum(r["action"] == "kept" for r in rows)
     report["status"] = "dry_run" if dry_run else "ok"

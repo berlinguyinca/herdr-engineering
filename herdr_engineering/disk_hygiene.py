@@ -26,7 +26,7 @@ Config (``disk_hygiene`` in the herdr-eng config; everything optional, default o
                    tmp: {enabled: true, min_age_hours: 6, pytest_keep: 3, postgres: true},
                    xcode: {enabled: true, min_idle_days: 2},          # macOS only
                    lowdisk: {enabled: true, min_free_gb: 15},         # macOS only; shuts down simulators
-                   docker: {enabled: true, min_age_hours: 1,
+                   docker: {enabled: true, min_age_hours: 1, volume_min_age_hours: 24,
                             builder_prune: false, builder_keep_storage: 5GB,   # opt-in, unlabelled
                             image_prune: false}}                               # opt-in, unlabelled
 
@@ -100,6 +100,7 @@ class Policy:
     repos: tuple[Path, ...] = ()
     roots: tuple[str, ...] = ()
     docker_min_age_hours: float = 1.0
+    docker_volume_min_age_hours: float = 24.0
     builder_keep_storage: str = "5GB"
     builder_prune: bool = False
     image_prune: bool = False
@@ -130,8 +131,8 @@ _strings = config_strings
 _TOP_KEYS = frozenset({"enabled", "repos", "roots", "worktree_ttl_days", "min_idle_hours", "pr_source",
                        "worktrees", "docker", "rebuildable", "tmp", "xcode", "lowdisk"})
 _SECTION_KEYS = {"worktrees": frozenset({"enabled"}),
-                 "docker": frozenset({"enabled", "min_age_hours", "builder_prune", "builder_keep_storage",
-                                      "image_prune"}),
+                 "docker": frozenset({"enabled", "min_age_hours", "volume_min_age_hours", "builder_prune",
+                                      "builder_keep_storage", "image_prune"}),
                  "tmp": frozenset({"enabled", "min_age_hours", "pytest_keep", "postgres"}),
                  "xcode": frozenset({"enabled", "min_idle_days"}),
                  "lowdisk": frozenset({"enabled", "min_free_gb"})}
@@ -186,6 +187,7 @@ def _parse_policy(cfg: dict[str, Any]) -> Policy:
         repos=tuple(Path(os.path.abspath(Path(r).expanduser())) for r in _strings(cfg.get("repos"), "repos")),
         roots=absolute_roots(cfg.get("roots")),
         docker_min_age_hours=_number(dk.get("min_age_hours", 1), "docker.min_age_hours"),
+        docker_volume_min_age_hours=_number(dk.get("volume_min_age_hours", 24), "docker.volume_min_age_hours"),
         builder_keep_storage=storage.strip(),
         builder_prune=_flag(dk.get("builder_prune", False), "docker.builder_prune"),
         image_prune=_flag(dk.get("image_prune", False), "docker.image_prune"),
@@ -464,7 +466,8 @@ def run(policy: Policy, *, only: str | None = None, dry_run: bool = False,
         try:
             jobs.append(sweep(dry_run=dry_run, min_age_seconds=int(policy.docker_min_age_hours * 3600),
                               keep_storage=policy.builder_keep_storage, builder_prune=policy.builder_prune,
-                              image_prune=policy.image_prune))
+                              image_prune=policy.image_prune,
+                              volume_min_age_seconds=int(policy.docker_volume_min_age_hours * 3600)))
         except (OSError, subprocess.SubprocessError) as exc:
             jobs.append({"job": "docker", "status": "error", "reason": str(exc)})
     jobs += _machine_jobs(policy, only=only, dry_run=dry_run, extra_repos=extra_repos, extra_roots=extra_roots)

@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Install the default-on disk-hygiene jobs for this user (no root, nothing outside $HOME):
 #   worktrees  hourly      herdr-eng disk-hygiene run --only worktrees   (finished worktrees + targets)
-#   docker     nightly     herdr-eng disk-hygiene run --only docker      (labelled test containers etc.)
-#   tmp        hourly      herdr-eng disk-hygiene run --only tmp         (old pytest run dirs, orphaned test postgres)
+#   docker     nightly     herdr-eng disk-hygiene run --only docker      (labelled test containers, unused anonymous volumes >24h)
+#   tmp        hourly      herdr-eng disk-hygiene run --only tmp         (old pytest run dirs, orphaned test postgres,
+#                                                                         abandoned stopped host-pg-* data dirs)
 #   xcode      hourly      herdr-eng disk-hygiene run --only xcode       (idle DerivedData; macOS only)
 #   lowdisk    every 15 m  herdr-eng disk-hygiene run --only lowdisk     (below the free-space threshold, shut down
 #                                                                          unreferenced booted simulators; macOS only)
