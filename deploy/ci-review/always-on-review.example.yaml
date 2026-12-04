@@ -1,6 +1,7 @@
 # always-on-review.py configuration. Copy to ~/.config/herdr-engineering/always-on-review.yaml, pass with --config.
 # YAML only: no environment variables. Unknown keys are refused. No secrets belong here: gh uses its own login, the
 # claude backend uses the operator's Claude Code login, the pi backend uses ~/.pi/agent/models.json.
+# The pipeline mode (off | shadow | on) is not set here: it lives in each repository's .herdr/pipeline.yaml.
 #
 # DRY-RUN IS THE DEFAULT. Nothing is posted (no status, no comment) unless `post: true` below AND the command line
 # passes --post. A dry run still runs the reviewers and writes state_dir/reviews.jsonl.
