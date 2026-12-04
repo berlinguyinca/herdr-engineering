@@ -404,9 +404,11 @@ class McpSurface:
         if who is None:
             self.auth_failures.allow(client)  # counts the failure
             return self._fail(401, -32001, "unauthorized", {"WWW-Authenticate": "Bearer"})
-        token_id, member = who
+        token_id, member, admitted = who
         if not (self.per_token.allow(token_id) and self.per_member.allow(member)):
             return self._fail(429, -32000, "rate limited", {"Retry-After": "10"})
+        if not admitted:  # a valid token the registry refused: same 401, but not a guessing attempt
+            return self._fail(401, -32001, "unauthorized", {"WWW-Authenticate": "Bearer"})
         if (
             request.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
             != "application/json"
@@ -427,7 +429,8 @@ class McpSurface:
             return web.Response(status=status, headers={"Cache-Control": "no-store"})
         return self._json(status, body)
 
-    async def _check(self, request: web.Request) -> tuple[str, str] | None:
+    async def _check(self, request: web.Request) -> tuple[str, str, bool] | None:
+        """None for a bad token; otherwise (token id, member, admitted by the registry)."""
         values = request.headers.getall("Authorization", [])
         if len(values) != 1 or len(values[0]) > 1024:
             return None
@@ -440,9 +443,7 @@ class McpSurface:
         # the group directory decides on every call, so removing a member ends their agents' access too
         if not await asyncio.to_thread(self.s.authenticator.exists, got[1]):
             return None
-        if not await self._admitted(got[1]):
-            return None
-        return got
+        return got[0], got[1], await self._admitted(got[1])
 
     async def _admitted(self, member: str) -> bool:
         """The operator's registry, when enforced: only an ADMIT verdict passes (as the member web does).  A disabled
