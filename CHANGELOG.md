@@ -1838,6 +1838,10 @@ Key files must be mode 0600 and are refused otherwise; the key is never printed.
 
 - herdr-engineering moves to `mode: shadow` in `.herdr/pipeline.yaml` (owner-approved): CI posts a shadow comment saying what it would post and merge; statuses, risky globs and merging stay as before. Test: `tests/ship/test_enrolment.py`.
 
+### Fixed: ship reads owner/repo only from a GitHub remote
+
+- `herdr_engineering/ship/command.py`: `REPO_SLUG` is now the anchored `GITHUB_URL` pattern, so a remote such as `https://evil.example/github.com/o/r` no longer yields a slug. Test: `tests/ship/test_ship_command.py`.
+
 ## [0.1.0] - 2026-09-24
 
 First public-quality release of the HerdR Engineering integration layer.
