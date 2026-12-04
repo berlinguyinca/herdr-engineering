@@ -1840,7 +1840,7 @@ Key files must be mode 0600 and are refused otherwise; the key is never printed.
 
 ### Docs: host-wide merge gates
 
-- `deploy/ci-review/README.md`: the `gates` block is host-wide, and at `mode: on` the merge sweep waits for every `gates.required` name, so a second repository switched to `mode: on` needs names it actually reports.
+- `deploy/ci-review/README.md`: the `gates` block is host-wide, and at `mode: on` the merge sweep waits for the ruleset, classic protection and `gates.required` checks together, so `gates.required` must hold only names every `mode: on` repository reports; per-repository checks belong in each repository's ruleset or branch protection.
 
 ## [0.1.0] - 2026-09-24
 
