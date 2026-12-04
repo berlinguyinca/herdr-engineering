@@ -154,7 +154,7 @@ and fail closed.
   one not owned by this uid is refused, only its children are removed, and the directory itself stays (iOS
   recreates a default poster on the next boot; apps and test data are untouched). A booted simulator is never
   touched. The report lists `poster_stores` per device: `cleared` / `would_clear` with `bytes`, or `kept`
-  with a reason (`booted`, `no_store`, `unsafe_path`, ...).
+  with a reason (`booted`, `no_store`, `in_use`, `unsafe_path`, ...), or `partial` when removal failed midway. The simulator state is re-read from simctl just before clearing, and a store a process is using is kept.
   `lowdisk: false` turns it off on its own.
 
 ## Config and opt-out

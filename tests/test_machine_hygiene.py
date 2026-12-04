@@ -711,6 +711,54 @@ def test_descendants_of_launchd_sim_are_dropped_but_other_processes_stay() -> No
     assert external_command_lines(procs) == [procs[3].args]
 
 
+RUNTIME = ("/Library/Developer/CoreSimulator/Volumes/iOS_22A/Library/Developer/CoreSimulator/Profiles/"
+           "Runtimes/iOS 18.0.simruntime/Contents/Resources/RuntimeRoot")
+
+
+def test_realistic_runtime_path_with_a_space_is_still_the_simulators_own() -> None:
+    procs = [ProcInfo(10, 1, 100.0, f"{RUNTIME}/sbin/launchd_sim /Users/u/Library/Developer/CoreSimulator/"
+                                    f"Devices/{U1}/data/var/run/launchd_bootstrap.plist", 501),
+             ProcInfo(11, 10, 100.0, f"{RUNTIME}/usr/libexec/runner {U1}", 501),
+             ProcInfo(20, 1, 100.0, f"xcodebuild test -destination id={U2}", 501)]
+    assert external_command_lines(procs) == [procs[2].args]
+    own = f"{RUNTIME}/sbin/launchd_sim /x/CoreSimulator/LocalDevices/{U1}/data/var/run/x.plist"
+    plan = plan_lowdisk(3 * GB, 15 * GB, parse_booted(SIMCTL_JSON), [own])
+    assert [s.udid for s in plan["shutdown"]] == [U1, U2]
+
+
+def test_a_script_merely_named_like_a_runtime_process_still_references() -> None:
+    line = f"/bin/sh run.sh /elsewhere/launchd_sim {U1}"
+    plan = plan_lowdisk(3 * GB, 15 * GB, parse_booted(SIMCTL_JSON), [line])
+    assert [s.udid for s in plan["shutdown"]] == [U2]
+
+
+def test_clear_poster_store_refuses_a_store_a_process_is_using(tmp_path: Path) -> None:
+    data, store = _device(tmp_path)
+    holder = subprocess.Popen(["sleep", "30"], cwd=store)
+    try:
+        time.sleep(0.3)
+        row = clear_poster_store(Sim(U3, "C", str(data), "Shutdown"), dry_run=False)
+    finally:
+        holder.kill()
+        holder.wait()
+    assert (row["action"], row["reason"]) == ("kept", "in_use")
+    assert (store / "a.bin").exists()
+
+
+def test_clear_poster_store_reports_partial_progress(tmp_path: Path) -> None:
+    data, store = _device(tmp_path)
+    locked = store / "z"
+    locked.mkdir()
+    (locked / "f").write_text("x")
+    locked.chmod(0o500)
+    try:
+        row = clear_poster_store(Sim(U3, "C", str(data), "Shutdown"), dry_run=False)
+    finally:
+        locked.chmod(0o700)
+    assert row["action"] == "partial" and row["bytes"] >= 1000 and row["reason"] == "unsafe_path"
+    assert not (store / "a.bin").exists() and locked.exists()
+
+
 def test_parse_devices_carries_state_and_data_path() -> None:
     listing = json.dumps({"devices": {"rt": [
         {"udid": U1, "name": "A", "state": "Booted", "dataPath": "/d/1"},
