@@ -2331,7 +2331,7 @@ def local_gate(p: PassCtx, pipeline: PipelineConfig, risky: bool | None = None, 
                         (), (), (), (), "local", verdict)
     mine = next((s for s in statuses if s.get("context") == context), None)
     if not ok and mine and mine.get("state") == "failure" and mine.get("description") == ai.fit(decision.description):
-        return OK                                       # already says exactly this: do not re-post it every pass
+        return SKIPPED                                  # already says exactly this: no re-post, no max_per_run slot
     post_status(p.gh, p.repo, p.sha, context, decision, None, status_app_from(p.cfg))
     p.state.put(p.key, failures=0, **({} if p.post_on else {"dry_sha": p.sha}))
     if p.post_on and ok:

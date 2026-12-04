@@ -421,9 +421,10 @@ def test_an_invalid_local_failure_is_replaced_when_the_result_becomes_valid(env)
 def test_the_same_invalid_failure_is_not_reposted_every_pass(env):
     on_env(env)
     add_status(env, creator="mallory"), add_comment(env)
-    for _ in range(3):
-        env.review("tier2", post=True)
+    rcs = [env.review("tier2", post=True) for _ in range(3)]
     assert [s["state"] for s in agent_writes(env)] == ["failure"]
+    # a pass that changes nothing must not use up one of poll's max_per_run review slots
+    assert rcs == [env.mod.OK, env.mod.SKIPPED, env.mod.SKIPPED]
 
 
 def test_logins_compare_case_insensitively(env):
