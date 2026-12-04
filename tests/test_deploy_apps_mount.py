@@ -23,9 +23,9 @@ def _bash(tmp_path, setup, call):
     setup(apps)
     pipelines = tmp_path / "pipelines"
     pipelines.mkdir()
-    prog = (f'APPS_DIR="{apps}"; PIPELINES_DIR="{pipelines}"; COLLAB=0; FABRIC=0; ARTIFACT_HOST=0; JOBS=0; '
+    prog = ('set -euo pipefail\n' + f'APPS_DIR="{apps}"; PIPELINES_DIR="{pipelines}"; COLLAB=0; FABRIC=0; ARTIFACT_HOST=0; JOBS=0; '
             'WEB_EGRESS_COMPOSE_ENABLED=0; ROLLBACK_IMAGES=""; GITHUB_APP_DIR=/x; FLEET_DIR=/x; LLM_DIR=/x; '
-            'MEMORY_PRIVATE_EGRESS_CIDR=; WEB_EGRESS_GENERATION=0; PROJECT=p\n'
+            'MEMORY_PRIVATE_EGRESS_CIDR=; WEB_EGRESS_GENERATION=0; PROJECT=p; APPS_MOUNT_DIR=""\n'
             'docker() { printf "%s|%s;" "$HERDR_CP_APPS_DIR" "$HERDR_CP_GOOGLE_DIR"; }\n'
             + _body("apps_dir_usable") + "\n" + _body("apps_mount_dir") + "\n" + _body("compose_run")
             + "\n" + call + "\n")
@@ -34,8 +34,8 @@ def _bash(tmp_path, setup, call):
     return r, str(apps), str(pipelines)
 
 
-def _compose(tmp_path, setup, calls=1):
-    r, apps, pipelines = _bash(tmp_path, setup, "compose_run /t /e tag sha config\n" * calls)
+def _compose(tmp_path, setup, calls=1, env=""):
+    r, apps, pipelines = _bash(tmp_path, setup, env + "compose_run /t /e tag sha config\n" * calls)
     assert r.returncode == 0, r.stderr
     pairs = [x.split("|") for x in r.stdout.split(";") if x]
     return pairs, apps, pipelines, r.stderr
@@ -140,3 +140,24 @@ def test_a_directory_owned_by_someone_else_is_refused(tmp_path):
 def test_a_good_apps_dir_is_usable_for_its_owner(tmp_path):
     r, _, _ = _bash(tmp_path, _good, "apps_dir_usable")
     assert r.returncode == 0 and r.stderr == ""
+
+
+def test_an_apps_dir_without_apps_key_is_refused(tmp_path):
+    def empty(apps):
+        apps.mkdir()
+        apps.chmod(0o700)
+    _refused(tmp_path, empty, "is missing")
+
+
+def test_a_foreign_owned_apps_dir_falls_back_through_apps_mount_dir_and_compose_run(tmp_path):
+    # chown needs root: HERDR_TEST_APPS_UID (read only by apps_mount_dir, tests only) names another expected owner.
+    pairs, _, pipelines, err = _compose(tmp_path, _good, calls=2, env=f"HERDR_TEST_APPS_UID={os.getuid() + 1}\n")
+    assert [p[0] for p in pairs] == [pipelines] * 2
+    assert err.count("must be owned by the deploying user") == 1 and err.count("not mounting") == 1
+
+
+def test_a_filename_made_of_newlines_and_apps_key_does_not_pass_as_apps_key(tmp_path):
+    def sneaky(apps):
+        _good(apps)
+        (apps / "apps.key\napps.key").write_text("x")
+    _refused(tmp_path, sneaky, "must hold only apps.key")

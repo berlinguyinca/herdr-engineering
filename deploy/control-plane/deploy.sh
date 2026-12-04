@@ -1194,12 +1194,14 @@ apps_dir_usable() {
   if [ "$(stat -c %a "$d")" != 700 ]; then
     echo "deploy: $d must be mode 0700 (it is $(stat -c %a "$d")): chmod 700 $d" >&2; return 1
   fi
-  others="$(ls -A "$d" | grep -v -x -F apps.key | tr '\n' ' ' || true)"
+  others="$(find "$d" -mindepth 1 -maxdepth 1 ! -name apps.key -print -quit)"
   if [ -n "$others" ]; then
-    echo "deploy: $d must hold only apps.key; also found: $others" >&2; return 1
+    echo "deploy: $d must hold only apps.key; also found: ${others##*/}" >&2; return 1
   fi
   f="$d/apps.key"
-  [ -e "$f" ] || [ -L "$f" ] || return 0
+  if [ ! -e "$f" ] && [ ! -L "$f" ]; then
+    echo "deploy: $f is missing; a pre-removal release rolled back onto this directory would not find its key" >&2; return 1
+  fi
   if [ -L "$f" ] || [ ! -f "$f" ]; then
     echo "deploy: $f must be a regular file (not a symlink)" >&2; return 1
   fi
@@ -1214,13 +1216,16 @@ apps_dir_usable() {
   fi
 }
 
-# The decision is made once per deploy (not per compose_run call), so the warning prints once.
+# The decision is made once per deploy (not per compose_run call), so the warning prints once. The memo is a plain global,
+# so it only survives when apps_mount_dir runs in the main shell: every compose_run call site does (compose_up_retry copies
+# stderr back with `cat`, not a subshell); keep it that way, a `$(compose_run ...)` would repeat the warning.
 APPS_MOUNT_DIR=""
 apps_mount_dir() {
   if [ -z "$APPS_MOUNT_DIR" ]; then
     APPS_MOUNT_DIR="$PIPELINES_DIR"
     if [ -e "$APPS_DIR" ] || [ -L "$APPS_DIR" ]; then
-      if apps_dir_usable; then APPS_MOUNT_DIR="$APPS_DIR"
+      # HERDR_TEST_APPS_UID: tests only, the expected owner uid (chown needs root); unset in a real deploy.
+      if apps_dir_usable "${HERDR_TEST_APPS_UID:-}"; then APPS_MOUNT_DIR="$APPS_DIR"
       else echo "deploy: not mounting $APPS_DIR (see above); using $PIPELINES_DIR for the rollback apps mount. Fix the apps directory BEFORE rolling back to a pre-removal release" >&2; fi
     fi
   fi
