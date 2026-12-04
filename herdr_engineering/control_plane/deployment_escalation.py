@@ -47,6 +47,7 @@ import copy
 import dataclasses
 import logging
 import re
+import sys
 import threading
 import time
 from collections import OrderedDict
@@ -131,7 +132,9 @@ class EscalationConfig:
             return cls()
         if not isinstance(mapping, dict):
             raise ValueError("deployment_escalation must be a mapping")
-        mapping = {k: v for k, v in mapping.items() if k != "assistant"}   # retired key: still accepted, ignored
+        if "assistant" in mapping:   # retired key: still accepted, ignored, and said so (like control_plane.personal_assistant)
+            print("herdr-eng: deployment_escalation.assistant is ignored; the personal assistant was removed", file=sys.stderr)
+            mapping = {k: v for k, v in mapping.items() if k != "assistant"}
         unknown = set(mapping) - {f.name for f in dataclasses.fields(cls)}
         if unknown:
             raise ValueError(f"deployment_escalation has unknown keys: {sorted(unknown)[:5]}")

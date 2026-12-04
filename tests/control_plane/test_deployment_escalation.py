@@ -459,10 +459,18 @@ def test_one_component_failing_does_not_stop_the_others():
 
 
 # ---------------------------------------------------------------- config
+def test_the_retired_assistant_key_is_ignored_with_one_stderr_line(capsys):
+    assert EscalationConfig.from_mapping({"assistant": True}).issues is False
+    err = capsys.readouterr().err.splitlines()
+    assert err == ["herdr-eng: deployment_escalation.assistant is ignored; the personal assistant was removed"]
+    EscalationConfig.from_mapping({"issues": True})
+    assert capsys.readouterr().err == ""
+
+
 def test_config_defaults_off_and_validates():
     cfg = EscalationConfig.from_mapping(None)
     assert cfg.issues is False
-    assert EscalationConfig.from_mapping({"assistant": True}).issues is False   # retired key is ignored
+    assert EscalationConfig.from_mapping({"issues": False}).issues is False
     for bad in ({"issues": "yes"}, {"budget_s": 600}, {"unknown": 1}, ["x"]):
         with pytest.raises(ValueError):
             EscalationConfig.from_mapping(bad)

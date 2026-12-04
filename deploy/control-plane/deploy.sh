@@ -1067,14 +1067,15 @@ web_egress_snapshot || exit 1
 
 # TRANSITION (remove with the apps mount fallback below): the old check_apps_dir rules, as a predicate. The apps directory
 # is mounted into a rolled-back control-plane-web, so it must be a real directory owned by the deploying user, mode 0700,
-# holding only apps.key. Names only, never content.
+# holding only apps.key, and apps.key must be a regular file owned by that user, mode 0600, exactly 32 bytes.
+# Names and sizes only, never content. $1 is the expected owner uid (default: the deploying user; a test passes another).
 apps_dir_usable() {
-  local d="$APPS_DIR" others
+  local d="$APPS_DIR" uid="${1:-$(id -u)}" others f
   if [ -L "$d" ] || [ ! -d "$d" ]; then
     echo "deploy: $d must be a real directory (not a symlink or a file)" >&2; return 1
   fi
-  if [ "$(stat -c %u "$d")" != "$(id -u)" ]; then
-    echo "deploy: $d must be owned by the deploying user (uid $(id -u))" >&2; return 1
+  if [ "$(stat -c %u "$d")" != "$uid" ]; then
+    echo "deploy: $d must be owned by the deploying user (uid $uid)" >&2; return 1
   fi
   if [ "$(stat -c %a "$d")" != 700 ]; then
     echo "deploy: $d must be mode 0700 (it is $(stat -c %a "$d")): chmod 700 $d" >&2; return 1
@@ -1083,8 +1084,31 @@ apps_dir_usable() {
   if [ -n "$others" ]; then
     echo "deploy: $d must hold only apps.key; also found: $others" >&2; return 1
   fi
-  if [ -L "$d/apps.key" ] || { [ -e "$d/apps.key" ] && [ ! -f "$d/apps.key" ]; }; then
-    echo "deploy: $d/apps.key must be a regular file (not a symlink)" >&2; return 1
+  f="$d/apps.key"
+  [ -e "$f" ] || [ -L "$f" ] || return 0
+  if [ -L "$f" ] || [ ! -f "$f" ]; then
+    echo "deploy: $f must be a regular file (not a symlink)" >&2; return 1
+  fi
+  if [ "$(stat -c %u "$f")" != "$uid" ]; then
+    echo "deploy: $f must be owned by the deploying user (uid $uid)" >&2; return 1
+  fi
+  if [ "$(stat -c %a "$f")" != 600 ]; then
+    echo "deploy: $f must be mode 0600 (it is $(stat -c %a "$f")): chmod 600 $f" >&2; return 1
+  fi
+  if [ "$(stat -c %s "$f")" != 32 ]; then
+    echo "deploy: $f must be exactly 32 bytes (it is $(stat -c %s "$f"))" >&2; return 1
+  fi
+}
+
+# The decision is made once per deploy (not per compose_run call), so the warning prints once.
+APPS_MOUNT_DIR=""
+apps_mount_dir() {
+  if [ -z "$APPS_MOUNT_DIR" ]; then
+    APPS_MOUNT_DIR="$PIPELINES_DIR"
+    if [ -e "$APPS_DIR" ] || [ -L "$APPS_DIR" ]; then
+      if apps_dir_usable; then APPS_MOUNT_DIR="$APPS_DIR"
+      else echo "deploy: not mounting $APPS_DIR (see above); using $PIPELINES_DIR for the rollback apps mount. Fix the apps directory BEFORE rolling back to a pre-removal release" >&2; fi
+    fi
   fi
 }
 
@@ -1112,14 +1136,10 @@ compose_run() {
   # $PIPELINES_DIR (exists, read-only, harmless), since Docker would create a missing bind source as root. Remove after
   # the next release. TRANSITION: HERDR_CP_GOOGLE_DIR is the older compose.yaml's second variable (the same directory
   # there); it is exported only so that older file still renders on rollback.
-  local apps_dir="$PIPELINES_DIR"
-  if [ -e "$APPS_DIR" ] || [ -L "$APPS_DIR" ]; then
-    if apps_dir_usable; then apps_dir="$APPS_DIR"
-    else echo "deploy: not mounting $APPS_DIR (see above); using $PIPELINES_DIR for the rollback apps mount" >&2; fi
-  fi
+  apps_mount_dir
   HERDR_CP_WEB_EGRESS_CIDR="$MEMORY_PRIVATE_EGRESS_CIDR" HERDR_CP_WEB_EGRESS_GENERATION="$WEB_EGRESS_GENERATION" \
   HERDR_CP_FLEET_DIR="$FLEET_DIR" HERDR_LLM_SLICE_DIR="$LLM_DIR" \
-    HERDR_CP_GITHUB_APP_DIR="$GITHUB_APP_DIR" HERDR_CP_APPS_DIR="$apps_dir" HERDR_CP_GOOGLE_DIR="$apps_dir" HERDR_CP_PIPELINES_DIR="$PIPELINES_DIR" HERDR_CP_IMAGE_TAG="$tag" HERDR_CP_GIT_COMMIT="$commit" \
+    HERDR_CP_GITHUB_APP_DIR="$GITHUB_APP_DIR" HERDR_CP_APPS_DIR="$APPS_MOUNT_DIR" HERDR_CP_GOOGLE_DIR="$APPS_MOUNT_DIR" HERDR_CP_PIPELINES_DIR="$PIPELINES_DIR" HERDR_CP_IMAGE_TAG="$tag" HERDR_CP_GIT_COMMIT="$commit" \
     docker compose --env-file "$envf" -p "$PROJECT" "${files[@]}" "$@"
 }
 

@@ -1,0 +1,140 @@
+"""The rollback apps mount of deploy.sh (TRANSITION): the real `apps_dir_usable`, `apps_mount_dir` and `compose_run`
+bodies are cut out of the script and run under bash, with `docker` replaced by a shell function that prints the mount
+variables. Needs bash and GNU `stat` only (no docker), so unlike test_compose_render.py it is never skipped."""
+import os
+import subprocess
+from pathlib import Path
+
+import pytest
+
+CP = Path(__file__).resolve().parents[1] / "deploy" / "control-plane"
+GNUBIN = "/opt/homebrew/opt/coreutils/libexec/gnubin"
+SCRIPT = (CP / "deploy.sh").read_text()
+
+
+def _body(name):
+    start = SCRIPT.index(name + "() {")
+    return SCRIPT[start:SCRIPT.index("\n}\n", start) + 3]
+
+
+def _bash(tmp_path, setup, call):
+    apps = tmp_path / "home" / ".config" / "herdr-engineering" / "apps"
+    apps.parent.mkdir(parents=True)
+    setup(apps)
+    pipelines = tmp_path / "pipelines"
+    pipelines.mkdir()
+    prog = (f'APPS_DIR="{apps}"; PIPELINES_DIR="{pipelines}"; COLLAB=0; FABRIC=0; ARTIFACT_HOST=0; JOBS=0; '
+            'WEB_EGRESS_COMPOSE_ENABLED=0; ROLLBACK_IMAGES=""; GITHUB_APP_DIR=/x; FLEET_DIR=/x; LLM_DIR=/x; '
+            'MEMORY_PRIVATE_EGRESS_CIDR=; WEB_EGRESS_GENERATION=0; PROJECT=p\n'
+            'docker() { printf "%s|%s;" "$HERDR_CP_APPS_DIR" "$HERDR_CP_GOOGLE_DIR"; }\n'
+            + _body("apps_dir_usable") + "\n" + _body("apps_mount_dir") + "\n" + _body("compose_run")
+            + "\n" + call + "\n")
+    path = (GNUBIN + os.pathsep if os.path.isdir(GNUBIN) else "") + os.environ["PATH"]
+    r = subprocess.run(["bash", "-c", prog], capture_output=True, text=True, timeout=30, env=dict(os.environ, PATH=path))
+    return r, str(apps), str(pipelines)
+
+
+def _compose(tmp_path, setup, calls=1):
+    r, apps, pipelines = _bash(tmp_path, setup, "compose_run /t /e tag sha config\n" * calls)
+    assert r.returncode == 0, r.stderr
+    pairs = [x.split("|") for x in r.stdout.split(";") if x]
+    return pairs, apps, pipelines, r.stderr
+
+
+def _good(apps, key=b"k" * 32):
+    apps.mkdir()
+    apps.chmod(0o700)
+    (apps / "apps.key").write_bytes(key)
+    (apps / "apps.key").chmod(0o600)
+
+
+def test_a_safe_apps_dir_is_mounted_so_a_rollback_finds_apps_key(tmp_path):
+    pairs, apps, _, err = _compose(tmp_path, _good)
+    assert pairs == [[apps, apps]] and err == ""
+
+
+def test_an_absent_apps_dir_falls_back_to_the_pipelines_dir(tmp_path):
+    pairs, apps, pipelines, err = _compose(tmp_path, lambda a: None)
+    assert pairs == [[pipelines, pipelines]] and not os.path.exists(apps) and err == ""
+
+
+def test_the_old_google_dir_variable_is_exported_for_a_rollback_compose(tmp_path):
+    pairs, _, pipelines, _ = _compose(tmp_path, lambda a: None)
+    assert pairs[0][1] == pipelines != ""
+
+
+def test_an_unusable_apps_dir_warns_once_per_deploy_not_once_per_compose_run(tmp_path):
+    def loose(apps):
+        _good(apps)
+        apps.chmod(0o755)
+    pairs, _, pipelines, err = _compose(tmp_path, loose, calls=3)
+    assert [p[0] for p in pairs] == [pipelines] * 3
+    assert err.count("not mounting") == 1 and err.count("0700") == 1 and "BEFORE rolling back" in err
+
+
+def _refused(tmp_path, setup, fragment):
+    pairs, _, pipelines, err = _compose(tmp_path, setup)
+    assert pairs[0][0] == pipelines and fragment in err
+
+
+def test_a_symlinked_apps_dir_is_refused(tmp_path):
+    def link(apps):
+        real = apps.parent / "real"
+        real.mkdir(mode=0o700)
+        apps.symlink_to(real)
+    _refused(tmp_path, link, "real directory")
+
+
+def test_an_apps_dir_with_the_wrong_mode_is_refused(tmp_path):
+    def loose(apps):
+        _good(apps)
+        apps.chmod(0o755)
+    _refused(tmp_path, loose, "0700")
+
+
+def test_an_apps_dir_holding_other_files_is_refused(tmp_path):
+    def extra(apps):
+        _good(apps)
+        (apps / "token.json").write_text("x")
+    _refused(tmp_path, extra, "token.json")
+
+
+def test_an_apps_key_that_is_a_symlink_is_refused(tmp_path):
+    def link(apps):
+        apps.mkdir(mode=0o700)
+        apps.chmod(0o700)
+        target = apps.parent / "elsewhere"
+        target.write_bytes(b"k" * 32)
+        (apps / "apps.key").symlink_to(target)
+    _refused(tmp_path, link, "regular file")
+
+
+def test_an_apps_key_that_is_not_a_regular_file_is_refused(tmp_path):
+    def directory(apps):
+        apps.mkdir(mode=0o700)
+        apps.chmod(0o700)
+        (apps / "apps.key").mkdir()
+    _refused(tmp_path, directory, "regular file")
+
+
+def test_an_apps_key_with_the_wrong_mode_is_refused(tmp_path):
+    def loose(apps):
+        _good(apps)
+        (apps / "apps.key").chmod(0o644)
+    _refused(tmp_path, loose, "0600")
+
+
+@pytest.mark.parametrize("size", [0, 31, 33])
+def test_an_apps_key_of_the_wrong_size_is_refused(tmp_path, size):
+    _refused(tmp_path, lambda apps: _good(apps, key=b"k" * size), "exactly 32 bytes")
+
+
+def test_a_directory_owned_by_someone_else_is_refused(tmp_path):
+    # Changing ownership needs root, so the predicate takes the expected owner as an argument: ask for another uid.
+    r, apps, _ = _bash(tmp_path, _good, f'apps_dir_usable {os.getuid() + 1}')
+    assert r.returncode == 1 and "must be owned by the deploying user" in r.stderr
+
+
+def test_a_good_apps_dir_is_usable_for_its_owner(tmp_path):
+    r, _, _ = _bash(tmp_path, _good, "apps_dir_usable")
+    assert r.returncode == 0 and r.stderr == ""

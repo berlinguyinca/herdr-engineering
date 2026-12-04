@@ -100,6 +100,11 @@ herdr-eng fleet config init --from-env ~/.config/herdr-engineering/control-plane
 #    (deploys/deploy.lock, --deploy-lock-wait); with collab it also holds collab-sync's
 #    lock (--collab-lock-wait) and recreates collab-public exactly once. A service
 #    container found missing is recreated, also by a rollback.
+#    Rolling back to a release from before the personal assistant was removed: fix
+#    ~/.config/herdr-engineering/apps FIRST (real directory, mode 0700, only apps.key,
+#    which is a regular file, mode 0600, exactly 32 bytes); otherwise deploy.sh warns once,
+#    mounts the pipelines dir instead and that release may not start. Keep the
+#    pa_store_snapshot table (migration 0014) while such a rollback is possible.
 deploy/control-plane/deploy.sh --dry-run        # validate, render to a temp dir, `docker compose config -q`
 deploy/control-plane/deploy.sh                  # --ref, --no-fetch, --fleet-config PATH
 

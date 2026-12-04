@@ -226,90 +226,25 @@ services:
 """
 
 
-def test_a_rollback_to_the_previous_compose_still_renders_with_compose_runs_environment(tmp_path):
-    script = (CP / "deploy.sh").read_text()
-    body = script[script.index("compose_run() {"):]
-    body = body[:body.index("\n}\n")]
-    apps = tmp_path / "apps"
-    apps.mkdir()
-    old = tmp_path / "compose.yaml"
-    old.write_text(_PREVIOUS_COMPOSE)
-    env = dict(os.environ, HERDR_CP_GITHUB_APP_DIR=str(tmp_path), HERDR_CP_APPS_DIR=str(apps))
-    r = subprocess.run(["docker", "compose", "-p", "t", "-f", str(old), "config", "-q"],
-                       env=env, capture_output=True, text=True, timeout=60)
-    assert r.returncode == 0, r.stderr
-
-
-def _compose_env_seen(tmp_path, setup):
-    """Run the real apps_dir_usable and compose_run bodies from deploy.sh with `docker` replaced by a shell function that
-    prints the mount variables. `setup(apps_dir)` builds the operator's apps directory (or leaves it absent)."""
+def test_compose_run_supplies_the_variables_a_previous_release_compose_requires(tmp_path):
+    """Really runs compose_run (real docker compose, `config -q`) against the previous release's compose.yaml."""
     script = (CP / "deploy.sh").read_text()
 
     def body(name):
         start = script.index(name + "() {")
         return script[start:script.index("\n}\n", start) + 3]
 
-    home = tmp_path / "home"
-    apps = home / ".config" / "herdr-engineering" / "apps"
-    apps.parent.mkdir(parents=True)
-    setup(apps)
+    tree = tmp_path / "tree"
+    (tree / "deploy" / "control-plane").mkdir(parents=True)
+    (tree / "deploy" / "control-plane" / "compose.yaml").write_text(_PREVIOUS_COMPOSE)
+    envf = tmp_path / "env"
+    envf.write_text("")
     pipelines = tmp_path / "pipelines"
     pipelines.mkdir()
-    prog = (f'APPS_DIR="{apps}"; PIPELINES_DIR="{pipelines}"; COLLAB=0; FABRIC=0; ARTIFACT_HOST=0; JOBS=0; '
-            'WEB_EGRESS_COMPOSE_ENABLED=0; ROLLBACK_IMAGES=""; GITHUB_APP_DIR=/x; FLEET_DIR=/x; LLM_DIR=/x; '
-            'MEMORY_PRIVATE_EGRESS_CIDR=; WEB_EGRESS_GENERATION=0; PROJECT=p\n'
-            'docker() { printf "%s|%s" "$HERDR_CP_APPS_DIR" "$HERDR_CP_GOOGLE_DIR"; }\n'
-            + body("apps_dir_usable") + "\n" + body("compose_run") + "\ncompose_run /t /e tag sha config\n")
-    gnubin = "/opt/homebrew/opt/coreutils/libexec/gnubin"
-    env = dict(os.environ, PATH=gnubin + os.pathsep + os.environ["PATH"] if os.path.isdir(gnubin) else os.environ["PATH"])
-    r = subprocess.run(["bash", "-c", prog], capture_output=True, text=True, timeout=30, env=env)
+    prog = (f'APPS_DIR="{tmp_path}/absent"; PIPELINES_DIR="{pipelines}"; COLLAB=0; FABRIC=0; ARTIFACT_HOST=0; JOBS=0; '
+            f'WEB_EGRESS_COMPOSE_ENABLED=0; ROLLBACK_IMAGES=""; GITHUB_APP_DIR="{tmp_path}"; FLEET_DIR=/x; LLM_DIR=/x; '
+            'MEMORY_PRIVATE_EGRESS_CIDR=; WEB_EGRESS_GENERATION=0; PROJECT=t\n'
+            + body("apps_dir_usable") + "\n" + body("apps_mount_dir") + "\n" + body("compose_run")
+            + f'\nAPPS_MOUNT_DIR=""\ncompose_run "{tree}" "{envf}" tag sha config -q\n')
+    r = subprocess.run(["bash", "-c", prog], capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stderr
-    mount, google = r.stdout.split("|")
-    return mount, google, str(apps), str(pipelines), r.stderr
-
-
-def _good_apps(apps):
-    apps.mkdir(mode=0o700)
-    apps.chmod(0o700)
-    (apps / "apps.key").write_text("k")
-
-
-def test_compose_run_mounts_the_real_apps_dir_when_it_is_safe_so_a_rollback_finds_apps_key(tmp_path):
-    mount, google, apps, _, err = _compose_env_seen(tmp_path, _good_apps)
-    assert mount == apps and google == apps and err == ""
-
-
-def test_compose_run_falls_back_to_the_pipelines_dir_when_the_apps_dir_is_absent(tmp_path):
-    mount, google, apps, pipelines, _ = _compose_env_seen(tmp_path, lambda a: None)
-    assert (mount, google) == (pipelines, pipelines)
-    assert not os.path.exists(apps)
-
-
-def test_compose_run_exports_the_old_google_dir_variable_for_a_rollback_compose(tmp_path):
-    _, google, _, pipelines, _ = _compose_env_seen(tmp_path, lambda a: None)
-    assert google == pipelines and google != ""
-
-
-def test_compose_run_refuses_a_symlinked_apps_dir_with_a_warning(tmp_path):
-    def link(apps):
-        real = apps.parent / "real"
-        real.mkdir(mode=0o700)
-        apps.symlink_to(real)
-    mount, _, _, pipelines, err = _compose_env_seen(tmp_path, link)
-    assert mount == pipelines and "apps" in err
-
-
-def test_compose_run_refuses_an_apps_dir_with_the_wrong_mode_with_a_warning(tmp_path):
-    def loose(apps):
-        _good_apps(apps)
-        apps.chmod(0o755)
-    mount, _, _, pipelines, err = _compose_env_seen(tmp_path, loose)
-    assert mount == pipelines and "0700" in err
-
-
-def test_compose_run_refuses_an_apps_dir_holding_other_files_with_a_warning(tmp_path):
-    def extra(apps):
-        _good_apps(apps)
-        (apps / "token.json").write_text("x")
-    mount, _, _, pipelines, err = _compose_env_seen(tmp_path, extra)
-    assert mount == pipelines and "token.json" in err
