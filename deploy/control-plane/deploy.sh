@@ -1223,7 +1223,9 @@ APPS_MOUNT_DIR=""
 apps_mount_dir() {
   if [ -z "$APPS_MOUNT_DIR" ]; then
     APPS_MOUNT_DIR="$PIPELINES_DIR"
-    if [ -e "$APPS_DIR" ] || [ -L "$APPS_DIR" ]; then
+    # An empty real directory (older deploys created it without ever adding apps.key) has no key to lose: fall back quietly.
+    if [ -d "$APPS_DIR" ] && [ ! -L "$APPS_DIR" ] && [ -z "$(find "$APPS_DIR" -mindepth 1 -maxdepth 1 -print -quit)" ]; then :
+    elif [ -e "$APPS_DIR" ] || [ -L "$APPS_DIR" ]; then
       if apps_dir_usable; then APPS_MOUNT_DIR="$APPS_DIR"
       else echo "deploy: not mounting $APPS_DIR (see above); using $PIPELINES_DIR for the rollback apps mount. Fix the apps directory BEFORE rolling back to a pre-removal release" >&2; fi
     fi

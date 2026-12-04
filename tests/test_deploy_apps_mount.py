@@ -136,7 +136,6 @@ def test_an_apps_key_of_the_wrong_size_is_refused(tmp_path, size):
 
 
 def test_a_directory_owned_by_someone_else_is_refused(tmp_path):
-    # Changing ownership needs root, so the predicate takes the expected owner as an argument: ask for another uid.
     # chown needs root, so a shell function `id` stands in for a deploying user with another uid.
     r, apps, _ = _bash(tmp_path, _good, _FOREIGN_ID + 'apps_dir_usable')
     assert r.returncode == 1 and "must be owned by the deploying user" in r.stderr
@@ -151,7 +150,9 @@ def test_an_apps_dir_without_apps_key_is_refused(tmp_path):
     def empty(apps):
         apps.mkdir()
         apps.chmod(0o700)
-    _refused(tmp_path, empty, "is missing")
+    # apps_mount_dir treats an empty directory as absent (next test); the predicate itself still refuses it.
+    r, _, _ = _bash(tmp_path, empty, "apps_dir_usable")
+    assert r.returncode == 1 and "is missing" in r.stderr
 
 
 def test_a_foreign_owned_apps_dir_falls_back_through_apps_mount_dir_and_compose_run(tmp_path):
@@ -166,3 +167,21 @@ def test_a_filename_made_of_newlines_and_apps_key_does_not_pass_as_apps_key(tmp_
         _good(apps)
         (apps / "apps.key\napps.key").write_text("x")
     _refused(tmp_path, sneaky, "must hold only apps.key")
+
+
+def test_an_empty_apps_dir_left_by_an_older_deploy_falls_back_silently(tmp_path):
+    # Older deploys created the directory (0700) without ever adding apps.key: there is no key to lose, so no warning.
+    def empty(apps):
+        apps.mkdir()
+        apps.chmod(0o700)
+    pairs, _, pipelines, err = _compose(tmp_path, empty, calls=2)
+    assert [p[0] for p in pairs] == [pipelines] * 2 and err == ""
+
+
+def test_an_apps_dir_holding_only_a_stray_file_still_warns(tmp_path):
+    def stray(apps):
+        apps.mkdir()
+        apps.chmod(0o700)
+        (apps / "notes").write_text("x")
+    pairs, _, pipelines, err = _compose(tmp_path, stray)
+    assert pairs[0][0] == pipelines and "must hold only apps.key" in err and err.count("not mounting") == 1
