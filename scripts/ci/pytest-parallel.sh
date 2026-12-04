@@ -78,12 +78,6 @@ herdr_pytest_report_load() {
   export PYTHONPATH="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/pytest-plugins${PYTHONPATH:+:$PYTHONPATH}"
 }
 
-# Progress cadence and the per-pass wall budget (#937), exported for pytest_ci_progress. The budgets are measured, not guessed: since the
-# shards landed (#919, pipelines 1958-2012) a shard's median wall is 346-611 s and its maximum 741 s, so 900 s marks a shard overrunning
-# long before the platform stops it (pipeline 1978's shard 3 was `killed` at 1950 s having said nothing about what it was inside). An
-# unsharded pass - `unit-gates-main`, or anyone's local run - measured 999-1405 s, and the single-pass gate ran 6829 s in pipeline 1754,
-# so its budget is 1800 s. Exceeding a budget prints a dump of what each worker is inside and keeps running: scripts/ci/unit-gates.sh has
-# deliberately no flat cap ("a slow but live run is never killed") and scripts/ci/run-watched.py owns stopping a wedged one.
 # Keeps the default progress directory from growing without limit: the newest HERDR_PYTEST_PROGRESS_KEEP_PASSES (20) `<pass-id>/` dirs and
 # progress.jsonl rotated to progress.jsonl.1 once it passes HERDR_PYTEST_PROGRESS_KEEP_LINES (5000) lines. Run once, before any pass starts, and only for the default
 # directory (a directory the caller chose is theirs). Best effort: a prune that cannot run must never fail the gate.
@@ -103,6 +97,13 @@ herdr_pytest_progress_prune() {
   return 0
 }
 
+# Progress cadence and the per-pass wall budget (#937), exported for pytest_ci_progress. `HERDR_PYTEST_PROGRESS_EVERY_SECONDS=0` turns the
+# interval ticker off (lines then come from the test count, the configure line and the final record); `EVERY_TESTS=0` is time only. The budgets are measured, not guessed: since the
+# shards landed (#919, pipelines 1958-2012) a shard's median wall is 346-611 s and its maximum 741 s, so 900 s marks a shard overrunning
+# long before the platform stops it (pipeline 1978's shard 3 was `killed` at 1950 s having said nothing about what it was inside). An
+# unsharded pass - `unit-gates-main`, or anyone's local run - measured 999-1405 s, and the single-pass gate ran 6829 s in pipeline 1754,
+# so its budget is 1800 s. Exceeding a budget prints a dump of what each worker is inside and keeps running: scripts/ci/unit-gates.sh has
+# deliberately no flat cap ("a slow but live run is never killed") and scripts/ci/run-watched.py owns stopping a wedged one.
 herdr_pytest_progress_defaults() {
   local every="${HERDR_PYTEST_PROGRESS_EVERY_SECONDS:-60}"
   local tests="${HERDR_PYTEST_PROGRESS_EVERY_TESTS:-200}"

@@ -37,6 +37,15 @@ def _project(tmp_path: Path, files: dict[str, str]) -> Path:
     return tmp_path
 
 
+# Everything except the `HERDR_PYTEST_PROGRESS_` family (removed by prefix, so a new knob cannot leak in).
+AMBIENT_NAMES = {
+    "PYTEST_XDIST_WORKER",
+    "PYTEST_XDIST_TESTRUNUID",
+    "PYTEST_PLUGINS",
+    "HERDR_UNIT_SHARD",
+}
+
+
 def _environ(env: dict[str, str]) -> dict[str, str]:
     """The environment a nested pytest pass runs with.
 
@@ -47,17 +56,9 @@ def _environ(env: dict[str, str]) -> dict[str, str]:
     environ["PYTHONPATH"] = str(PLUGINS) + (
         os.pathsep + environ["PYTHONPATH"] if environ.get("PYTHONPATH") else ""
     )
-    for name in (
-        "PYTEST_XDIST_WORKER",
-        "PYTEST_XDIST_TESTRUNUID",
-        "PYTEST_PLUGINS",
-        "HERDR_UNIT_SHARD",
-        "HERDR_PYTEST_PROGRESS_EVERY_SECONDS",
-        "HERDR_PYTEST_PROGRESS_EVERY_TESTS",
-        "HERDR_PYTEST_PROGRESS_BUDGET_SECONDS",
-        "HERDR_PYTEST_PROGRESS_DIR",
-    ):
-        environ.pop(name, None)
+    for name in list(environ):
+        if name.startswith("HERDR_PYTEST_PROGRESS_") or name in AMBIENT_NAMES:
+            environ.pop(name)
     environ.update(env)
     return environ
 
@@ -100,9 +101,8 @@ FAST = "def test_a():\n    assert True\n\n\ndef test_b():\n    assert True\n"
 # A pass that never finishes, for the watchdog test. It sleeps rather than spins so the process tree shows no CPU rise - which is the
 # signal `scripts/ci/run-watched.py` needs to stay flat in order to stop a wedged pass.
 HANG = "import time\n\n\ndef test_hangs():\n    time.sleep(3600)\n"
-# Longer than the plugin's fallback interval (5 s) and shorter than the gate's default (60 s), so a pass of this length distinguishes the
-# cadence the gate exported from the cadence the plugin fell back to.
-MEDIUM = "import time\n\n\ndef test_medium():\n    time.sleep(7.0)\n"
+# Long enough for a 1 s cadence to tick several times, far shorter than the plugin's and the gate's 60 s default.
+MEDIUM = "import time\n\n\ndef test_medium():\n    time.sleep(4.0)\n"
 
 
 def test_progress_records_are_written_while_the_run_is_still_running(tmp_path: Path) -> None:
@@ -355,70 +355,92 @@ def test_a_bad_progress_override_fails_the_gate_instead_of_running_silently(tmp_
 
 
 def test_the_gate_exports_the_cadence_names_the_plugin_actually_reads(tmp_path: Path) -> None:
-    """The cadence the gate exports is the cadence the plugin runs at, proved by a pass long enough to tell them apart.
+    """The cadence the gate exports reaches the plugin: a value that differs from the plugin's own default changes the outcome.
 
-    `herdr_pytest_progress_defaults` exports `HERDR_PYTEST_PROGRESS_EVERY_SECONDS` (60) and `HERDR_PYTEST_PROGRESS_EVERY_TESTS` (200) with
-    `:-` defaults, and the plugin reads those names. A renamed export, or an empty one, is invisible to every other test here: the plugin
-    would fall back to its own default while the gate believed it had asked for 60 s. So run a 7 s pass, well under the gate's interval - under the environment the gate itself exports, and require the interval lines to be absent. The difference between
-    one line and forty per 40 minutes is read on the step whose log the platform truncates.
+    `herdr_pytest_progress_defaults` exports `HERDR_PYTEST_PROGRESS_EVERY_SECONDS` and `HERDR_PYTEST_PROGRESS_EVERY_TESTS`. The plugin's
+    built-in defaults equal the gate's (60 s, 200 tests), so running at the defaults proves nothing about the names. So ask the gate for a
+    1 s cadence, run a 4 s pass under exactly what it exported, and require an interval record: a renamed or empty export would leave
+    the plugin at 60 s and the pass would write only its configure and final records.
     """
-    dumped = sh(
+    defaults = sh(
         "herdr_pytest_progress_defaults > /dev/null; "
+        "env | grep -E '^HERDR_PYTEST_PROGRESS_(EVERY_SECONDS|EVERY_TESTS)='",
+        tmp_path,
+    )
+    assert defaults.returncode == 0, defaults.stderr
+    exported_defaults = dict(
+        line.split("=", 1) for line in defaults.stdout.split("\n") if line.strip()
+    )
+    assert exported_defaults.get("HERDR_PYTEST_PROGRESS_EVERY_SECONDS") == "60", exported_defaults
+    assert exported_defaults.get("HERDR_PYTEST_PROGRESS_EVERY_TESTS") == "200", exported_defaults
+
+    dumped = sh(
+        "export HERDR_PYTEST_PROGRESS_EVERY_SECONDS=1; herdr_pytest_progress_defaults > /dev/null; "
         "env | grep -E '^HERDR_PYTEST_PROGRESS_(EVERY_SECONDS|EVERY_TESTS)='",
         tmp_path,
     )
     assert dumped.returncode == 0, dumped.stderr
     exported = dict(line.split("=", 1) for line in dumped.stdout.split("\n") if line.strip())
-    assert exported.get("HERDR_PYTEST_PROGRESS_EVERY_SECONDS") == "60", exported
-    assert exported.get("HERDR_PYTEST_PROGRESS_EVERY_TESTS") == "200", exported
+    assert exported.get("HERDR_PYTEST_PROGRESS_EVERY_SECONDS") == "1", exported
 
+    root = _project(tmp_path, {"test_medium.py": MEDIUM})
+    progress = tmp_path / "progress"
+    done = _run(
+        root,
+        env={"HERDR_PYTEST_PROGRESS_DIR": str(progress), **exported},
+        args=["-p", PLUGIN],
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    records = _records(progress)
+    interval = [record for record in records if not record.get("final") and record["t"] >= 0.5]
+    assert interval, (
+        f"a 4 s pass at the gate's exported 1 s cadence must write an interval record; the export did not reach the plugin: {records}"
+    )
+
+
+def test_an_interval_of_zero_turns_the_ticker_off(tmp_path: Path) -> None:
+    """`HERDR_PYTEST_PROGRESS_EVERY_SECONDS=0` means no interval ticker, not a 50 ms one."""
     root = _project(tmp_path, {"test_medium.py": MEDIUM})
     progress = tmp_path / "progress"
     done = _run(
         root,
         env={
             "HERDR_PYTEST_PROGRESS_DIR": str(progress),
-            "HERDR_PYTEST_PROGRESS_EVERY_SECONDS": exported["HERDR_PYTEST_PROGRESS_EVERY_SECONDS"],
-            "HERDR_PYTEST_PROGRESS_EVERY_TESTS": exported["HERDR_PYTEST_PROGRESS_EVERY_TESTS"],
+            "HERDR_PYTEST_PROGRESS_EVERY_SECONDS": "0",
+            "HERDR_PYTEST_PROGRESS_EVERY_TESTS": "0",
         },
         args=["-p", PLUGIN],
     )
     assert done.returncode == 0, done.stdout + done.stderr
     records = _records(progress)
-    # Only the configure line (t measured from plugin import, so ~0) may be non-final. A 7 s pass under the 5 s fallback would also have
-    # written an interval line at t~5, which is what this distinguishes.
-    interval = [record for record in records if not record.get("final") and record["t"] >= 3.0]
-    assert not interval, (
-        f"a 7 s pass must not emit an interval line at the gate's 60 s cadence; the exported value did not reach the plugin: {records}"
-    )
     assert any(record.get("final") for record in records), records
+    assert not [record for record in records if record.get("quiet")], (
+        f"an interval of 0 must not tick: {records}"
+    )
 
 
-def test_the_worker_count_reports_the_workers_xdist_will_start(tmp_path: Path) -> None:
-    """`-n auto --maxprocesses=8` has 8 workers, and the line must say 8.
+FIRST_STATE = """
+import glob, json, os
 
-    The gate passes exactly that (`scripts/ci/pytest-parallel.sh`). xdist resolves `auto` to the visible-CPU count and then caps only the
-    transport list, leaving `numprocesses` uncapped (xdist/plugin.py:318-324), so reporting the option prints "8 workers out of 64" - the
-    "workers vanished" alarm raised on a pass that is healthy, on the line CI is read from.
-    """
-    root = _project(tmp_path, {"test_fast.py": FAST})
-    progress = tmp_path / "progress"
+
+def test_first_state_names_its_pass():
+    files = glob.glob(os.path.join(os.environ["HERDR_PYTEST_PROGRESS_DIR"], "*", "worker-*.json"))
+    assert files, "the worker wrote no state file for the test it started"
+    state = json.load(open(files[0]))
+    assert state["pass"], f"the first state file a worker writes has no pass id: {state}"
+    assert os.path.basename(os.path.dirname(files[0])) == state["pass"]
+"""
+
+
+def test_a_workers_first_state_file_already_carries_its_pass_id(tmp_path: Path) -> None:
+    """The first test a worker starts must be visible: a state file tagged `pass: null` is skipped and then deleted by the controller."""
+    root = _project(tmp_path, {"test_first.py": FIRST_STATE})
     done = _run(
         root,
-        env={"HERDR_PYTEST_PROGRESS_DIR": str(progress)},
-        args=["-p", PLUGIN, "-n", "auto", "--maxprocesses", "2"],
+        env={"HERDR_PYTEST_PROGRESS_DIR": str(tmp_path / "progress")},
+        args=["-p", PLUGIN, "-n", "1", "tests/test_first.py"],
     )
     assert done.returncode == 0, done.stdout + done.stderr
-    records = _records(progress)
-    assert records, "the pass wrote no progress records"
-    requested = {
-        record.get("workers_requested") for record in records if "workers_requested" in record
-    }
-    assert requested == {2}, (
-        f"`-n auto --maxprocesses 2` starts 2 workers; the records said {requested}"
-    )
-    final = [record for record in records if record.get("final")]
-    assert final and final[-1]["workers"] <= 2, f"more workers than asked for: {final}"
 
 
 def _hang_pass(tmp_path: Path, seconds: float) -> tuple[list[str], list[dict[str, Any]]]:

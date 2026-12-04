@@ -9,7 +9,7 @@ its tail was truncated. `--durations=40` and `pytest_file_times` both report at 
 
 What it does, in the controller process only:
 
-* every `HERDR_PYTEST_PROGRESS_EVERY_SECONDS` (default 60) and every `HERDR_PYTEST_PROGRESS_EVERY_TESTS` (default 200, 0 = time only),
+* every `HERDR_PYTEST_PROGRESS_EVERY_SECONDS` (default 60; 0 = no interval ticker) and every `HERDR_PYTEST_PROGRESS_EVERY_TESTS` (default 200, 0 = time only),
   one line prefixed `[ci-progress]` plus one JSON record in `$HERDR_PYTEST_PROGRESS_DIR/progress.jsonl`: shard, elapsed, counts by
   outcome, and per worker the test id it is inside and for how long;
 * past `HERDR_PYTEST_PROGRESS_BUDGET_SECONDS` (0/unset = no budget) it prints a `[ci-budget]` dump - the same per-worker view - once
@@ -53,8 +53,10 @@ def _number(name: str, default: float, cast: Callable[[str], Any]) -> Any:
         return default
 
 
-# 0.05 s floor: a smaller interval than that is a test wanting a line per report, and `EVERY_TESTS=1` says that outright.
-EVERY_SECONDS = max(_number("HERDR_PYTEST_PROGRESS_EVERY_SECONDS", 60.0, float), 0.05)
+# 0.05 s floor for a positive interval: anything smaller is a test wanting a line per report, and `EVERY_TESTS=1` says that outright.
+_interval = _number("HERDR_PYTEST_PROGRESS_EVERY_SECONDS", 60.0, float)
+# 0 (or less) means "no interval ticker": lines then come only from `EVERY_TESTS`, the configure line and the final record.
+EVERY_SECONDS = max(_interval, 0.05) if _interval > 0 else 0.0
 EVERY_TESTS = max(_number("HERDR_PYTEST_PROGRESS_EVERY_TESTS", 200, int), 0)
 BUDGET_SECONDS = max(_number("HERDR_PYTEST_PROGRESS_BUDGET_SECONDS", 0.0, float), 0.0)
 SLOWEST_TOP = max(_number("HERDR_PYTEST_PROGRESS_SLOWEST_TOP", 3, int), 0)
@@ -226,6 +228,11 @@ def _worker_state_path() -> Path | None:
 def _write_worker_state(current: str | None, started: float | None) -> None:
     if not _progress_dir:
         return
+    # First: resolving the target is what resolves `_pass_id` (see `state_dir`), and the state must carry it from the very first file - a
+    # file tagged `pass: null` is skipped by the controller and then deleted, so the first test a worker starts would be invisible.
+    target = _worker_state_path()
+    if target is None:
+        return
     state = {
         "session": _SESSION,
         "pass": pass_id() or None,
@@ -234,9 +241,6 @@ def _write_worker_state(current: str | None, started: float | None) -> None:
         "started": started,
         "written": time.time(),
     }
-    target = _worker_state_path()
-    if target is None:
-        return
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
         tmp = target.with_name(f"{target.name}.tmp.{os.getpid()}")
@@ -478,7 +482,7 @@ def maybe_budget_dump() -> None:
         return
     if _dumped_done == _counts["done"]:
         return  # nothing has finished since the last dump: say it once, then leave the pipe to the watchdog
-    if _last_budget_mono and (elapsed - _last_budget_mono) < max(EVERY_SECONDS, 0.0):
+    if _last_budget_mono and (elapsed - _last_budget_mono) < EVERY_SECONDS:
         return
     _dumped_done = _counts["done"]
     _last_budget_mono = elapsed
@@ -513,8 +517,9 @@ def _emit_record_only(record: dict[str, Any]) -> None:
 
 def _ticker() -> None:
     """Emit on wall time even when nothing is finishing - a wedged pass reports no reports, and that is the run worth reading."""
-    interval = EVERY_SECONDS or 5.0
-    while not _stop.wait(interval):
+    if not EVERY_SECONDS:
+        return  # interval 0 = no ticker; reports and the final record still emit
+    while not _stop.wait(EVERY_SECONDS):
         try:
             emit_progress()
         except Exception as exc:  # a progress tool must never break the thing it reports on

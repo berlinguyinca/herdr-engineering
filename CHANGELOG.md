@@ -2153,7 +2153,7 @@ Key files must be mode 0600 and are refused otherwise; the key is never printed.
 ### Fix: the unit gate says what it was inside, while it runs (#937)
 
 - `scripts/ci/pytest-plugins/pytest_ci_progress.py` (loaded by `herdr_pytest_report_load`, so on the fast pass, the xdist rerun and the
-  slow tail) prints one `[ci-progress]` line per `HERDR_PYTEST_PROGRESS_EVERY_SECONDS` (60) or `HERDR_PYTEST_PROGRESS_EVERY_TESTS` (200),
+  slow tail) prints one `[ci-progress]` line per `HERDR_PYTEST_PROGRESS_EVERY_SECONDS` (60; `0` = no interval ticker) or `HERDR_PYTEST_PROGRESS_EVERY_TESTS` (200),
   and to `$HERDR_PYTEST_PROGRESS_DIR/progress.jsonl`: shard, elapsed, counts by outcome, and per worker the test id it is inside and for
   how long. It ticks on wall time rather than only on report arrivals, because a wedged pass sends no reports - the pass worth reading is
   the quiet one. Lines go to a duplicate of descriptor 1 taken at plugin load, so pytest's capture cannot hold them until teardown; that
@@ -2179,6 +2179,7 @@ Key files must be mode 0600 and are refused otherwise; the key is never printed.
   deadlocked pass alive forever and re-create pipeline 1362's 8 h 20 m run. The one line names what each worker was inside; the silence
   after it is what the watchdog measures, and `tests/test_ci_pytest_progress.py` proves a hung pass under `run-watched.py` still exits 124.
 - The default `.tmp/ci-progress` is pruned when the gate starts: newest `HERDR_PYTEST_PROGRESS_KEEP_PASSES` (20) pass dirs, `progress.jsonl` rotated to `progress.jsonl.1` once past `HERDR_PYTEST_PROGRESS_KEEP_LINES` (5000) lines; a directory set by `HERDR_PYTEST_PROGRESS_DIR` is never touched. Nested gate runs in `tests/test_ci_pytest_slow_tail.py` no longer inherit the real gate's `HERDR_PYTEST_PROGRESS_*`.
+- A worker's first state file already carries its pass id (it was `null`, so the controller skipped and deleted the file for the first test a worker started, and a worker wedged in its first test read as idle).
 - `workers=N/M` divides by the workers xdist will really start (the transport list), not the raw `-n`: `-n auto --maxprocesses=8`, which is
   what `scripts/ci/pytest-parallel.sh` passes, resolved `auto` to the visible-CPU count and capped only the transports
   (`xdist/plugin.py:318-324`), so printing the option read "8 workers out of 64" - a "workers vanished" alarm on a healthy pass.

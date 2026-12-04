@@ -131,8 +131,8 @@ so it covers the fast pass, the xdist rerun and the slow tail) and prints, as th
 [ci-progress] shard=3/3 t=612.4s done=1420 pass=1380 fail=2 skip=38 err=0 workers=8/8 running=[gw3:tests/x.py::test_y(41s)] slow=[tests/z.py::test_w 88s]
 ```
 
-* cadence: every `HERDR_PYTEST_PROGRESS_EVERY_SECONDS` (60) or `HERDR_PYTEST_PROGRESS_EVERY_TESTS` (200), whichever comes first, plus a
-  final record. A wall-clock tick is used, not only report arrivals, because a wedged pass produces no reports - the run worth reading is
+* cadence: every `HERDR_PYTEST_PROGRESS_EVERY_SECONDS` (60; `0` turns the interval ticker off, a positive value is floored at 0.05) or
+  `HERDR_PYTEST_PROGRESS_EVERY_TESTS` (200; `0` = time only), whichever comes first, plus a final record. A wall-clock tick is used, not only report arrivals, because a wedged pass produces no reports - the run worth reading is
   the one that has gone quiet;
 * a stall is reported **once**, then the plugin writes nothing at all (no line, no state-file read, no fsync) until a test finishes again.
   This is a safety property, not tidiness: `scripts/ci/run-watched.py` decides a pass is wedged from two signals only - no byte on the
@@ -162,7 +162,7 @@ so it covers the fast pass, the xdist rerun and the slow tail) and prints, as th
   teardown.
 
 Past `HERDR_PYTEST_PROGRESS_BUDGET_SECONDS` the same view is printed as `[ci-budget]` lines (and a `kind: "budget"` record): once per stall, repeated
-only after a test has finished again (and then at most once per interval). A pass that is stuck past its budget gets one dump and then silence, for
+only after a test has finished again (and then at most once per interval, where one is set). A pass that is stuck past its budget gets one dump and then silence, for
 the same watchdog reason as above.
 **A budget stops nothing.** `unit-gates.sh` has no flat cap by design ("a slow but live run is never killed") and
 `scripts/ci/run-watched.py` owns stopping a wedged pass; the budget's whole job is that the last thing a step prints before the platform
