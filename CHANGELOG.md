@@ -1784,6 +1784,7 @@ Key files must be mode 0600 and are refused otherwise; the key is never printed.
 
 - Removed: the `herdr-eng assistant` and `herdr-eng google` CLI groups, the `control-plane assistant-*` subcommands, the `/api/v1/assistant*` routes, the `/personal-assistant` dashboard view and the assistant apps mount (`control-plane-web` no longer mounts `~/.config/herdr-engineering/apps/` at `/etc/herdr/apps`). A `personal_assistant` block in the control-plane config is now ignored with a startup warning instead of being read.
 - Operator cleanup, none of it done for you: delete `~/.config/herdr-engineering/apps/apps.key` (and the `apps` directory); revoke the connected Gmail and Google Calendar grants at https://myaccount.google.com/permissions (the stored Google tokens were encrypted with `apps.key` and are now unreadable and unused; the older `~/.config/herdr-engineering/google/token.json` is unused too); drop `personal_assistant` from your config; and disable any audit anchor timer you installed by hand (the repo ships no anchor unit; the `herdr-audit-*.{service,timer}` units named in older notes were never installed by the deploy).
+- The apps directory stays mounted (read-only) into a rolled-back release until the operator removes it, so an automatic rollback to a pre-removal release still finds `apps.key`; when the directory is absent the mount falls back to the pipelines directory.
 - Dependency: `slack_sdk` is no longer a dependency (nothing imports it); `uv.lock` and `deploy/fabric-stack/constraints.txt` are refreshed.
 
 ## [0.1.0] - 2026-09-24

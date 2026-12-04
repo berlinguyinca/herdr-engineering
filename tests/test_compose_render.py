@@ -230,7 +230,6 @@ def test_a_rollback_to_the_previous_compose_still_renders_with_compose_runs_envi
     script = (CP / "deploy.sh").read_text()
     body = script[script.index("compose_run() {"):]
     body = body[:body.index("\n}\n")]
-    assert 'HERDR_CP_APPS_DIR="$PIPELINES_DIR"' in body
     apps = tmp_path / "apps"
     apps.mkdir()
     old = tmp_path / "compose.yaml"
@@ -239,3 +238,34 @@ def test_a_rollback_to_the_previous_compose_still_renders_with_compose_runs_envi
     r = subprocess.run(["docker", "compose", "-p", "t", "-f", str(old), "config", "-q"],
                        env=env, capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stderr
+
+
+def _apps_dir_seen_by_compose(tmp_path, make_apps_dir):
+    """Run the real compose_run body with `docker` replaced by a shell function that prints HERDR_CP_APPS_DIR."""
+    script = (CP / "deploy.sh").read_text()
+    start = script.index("compose_run() {")
+    func = script[start:script.index("\n}\n", start) + 3]
+    home = tmp_path / "home"
+    apps = home / ".config" / "herdr-engineering" / "apps"
+    if make_apps_dir:
+        apps.mkdir(parents=True)
+    pipelines = tmp_path / "pipelines"
+    pipelines.mkdir()
+    prog = (f'APPS_DIR="{apps}"; PIPELINES_DIR="{pipelines}"; COLLAB=0; FABRIC=0; ARTIFACT_HOST=0; JOBS=0; '
+            'WEB_EGRESS_COMPOSE_ENABLED=0; ROLLBACK_IMAGES=""; GITHUB_APP_DIR=/x; FLEET_DIR=/x; LLM_DIR=/x; '
+            'MEMORY_PRIVATE_EGRESS_CIDR=; WEB_EGRESS_GENERATION=0; PROJECT=p\n'
+            'docker() { printf "%s" "$HERDR_CP_APPS_DIR"; }\n' + func + '\ncompose_run /t /e tag sha config\n')
+    r = subprocess.run(["bash", "-c", prog], capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stderr
+    return r.stdout, str(apps), str(pipelines)
+
+
+def test_compose_run_mounts_the_real_apps_dir_when_it_exists_so_a_rollback_finds_apps_key(tmp_path):
+    seen, apps, _ = _apps_dir_seen_by_compose(tmp_path, make_apps_dir=True)
+    assert seen == apps
+
+
+def test_compose_run_falls_back_to_the_pipelines_dir_when_the_apps_dir_is_absent(tmp_path):
+    seen, apps, pipelines = _apps_dir_seen_by_compose(tmp_path, make_apps_dir=False)
+    assert seen == pipelines
+    assert not os.path.exists(apps)

@@ -288,6 +288,8 @@ check_github_app_dir || exit 1
 
 # Deployment definitions: their OWN read-only mount, refreshed by pipelines-sync.sh.
 PIPELINES_DIR="$HOME/.local/share/herdr-engineering/pipelines"
+# Transition only: the removed assistant's apps directory; compose_run keeps mounting it while it exists.
+APPS_DIR="$HOME/.config/herdr-engineering/apps"
 check_pipelines_dir() {   # names only, never content
   local d="$PIPELINES_DIR" bad n
   [ -e "$d" ] || [ -L "$d" ] || return 0
@@ -1082,11 +1084,15 @@ compose_run() {
   if [ "$WEB_EGRESS_COMPOSE_ENABLED" = 1 ]; then files+=(-f "$WEB_EGRESS_OVERLAY"); fi
   if [ -n "$ROLLBACK_IMAGES" ]; then files+=(-f "$ROLLBACK_IMAGES"); fi
   # TRANSITION: a rollback to the release BEFORE the apps mount was removed builds that release's compose.yaml, which
-  # still requires HERDR_CP_APPS_DIR (mounted read-only). Docker would create a missing bind source as root, so point
-  # it at $PIPELINES_DIR (exists, read-only, harmless). Remove after the next release.
+  # still requires HERDR_CP_APPS_DIR (mounted read-only) and needs apps.key in it. Keep it on the operator's real apps
+  # directory while that exists, so the rolled-back release still finds apps.key. Only when it is absent point it at
+  # $PIPELINES_DIR (exists, read-only, harmless), since Docker would create a missing bind source as root. Remove after
+  # the next release.
+  local apps_dir="$PIPELINES_DIR"
+  if [ -d "$APPS_DIR" ]; then apps_dir="$APPS_DIR"; fi
   HERDR_CP_WEB_EGRESS_CIDR="$MEMORY_PRIVATE_EGRESS_CIDR" HERDR_CP_WEB_EGRESS_GENERATION="$WEB_EGRESS_GENERATION" \
   HERDR_CP_FLEET_DIR="$FLEET_DIR" HERDR_LLM_SLICE_DIR="$LLM_DIR" \
-    HERDR_CP_GITHUB_APP_DIR="$GITHUB_APP_DIR" HERDR_CP_APPS_DIR="$PIPELINES_DIR" HERDR_CP_PIPELINES_DIR="$PIPELINES_DIR" HERDR_CP_IMAGE_TAG="$tag" HERDR_CP_GIT_COMMIT="$commit" \
+    HERDR_CP_GITHUB_APP_DIR="$GITHUB_APP_DIR" HERDR_CP_APPS_DIR="$apps_dir" HERDR_CP_PIPELINES_DIR="$PIPELINES_DIR" HERDR_CP_IMAGE_TAG="$tag" HERDR_CP_GIT_COMMIT="$commit" \
     docker compose --env-file "$envf" -p "$PROJECT" "${files[@]}" "$@"
 }
 
