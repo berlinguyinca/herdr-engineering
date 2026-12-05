@@ -65,7 +65,7 @@ const COLLAB_SURFACES = [
 ];
 export const SURFACES = [
   ...COLLAB_SURFACES.map((s) => ({ skip: DESKTOP_ONLY, ...s })),
-  // The dashboard app (Missions, Personal Assistant tabs): served from packages/ over a stubbed API, no server process (visual-dashboard.mjs)
+  // The dashboard app (Missions): served from packages/ over a stubbed API, no server process (visual-dashboard.mjs)
   ...DASHBOARD_SURFACES,
 ];
 

@@ -59,7 +59,6 @@ def _config(central, envfile, *files, fmt=None, extra_env=None):
     env = dict(os.environ, HERDR_CP_FLEET_DIR=str(central.parent),
                HERDR_LLM_SLICE_DIR=str(central.parent / "llm-proxy"), HERDR_CP_IMAGE_TAG="t",
                HERDR_CP_GIT_COMMIT="t", HERDR_CP_GITHUB_APP_DIR=str(central.parent / "github-app"),
-               HERDR_CP_APPS_DIR=str(central.parent / "apps"),
                HERDR_CP_PIPELINES_DIR=str(central.parent / "pipelines"),
                HERDR_SHARES_DIR=str(central.parent / "shares"),
                HERDR_SHARE_EVENTS_DIR=str(central.parent / "share-events"),
@@ -215,31 +214,37 @@ def test_hostile_secret_round_trips_through_rendered_file_and_compose(tmp_path, 
     assert real(svc["rustfs"]["environment"]["MINIO_ROOT_PASSWORD"]) == value
 
 
-# The compose.yaml of the release before the apps mount, reduced to the part that matters: it still REQUIRES
-# HERDR_CP_GOOGLE_DIR. Rolling back builds this file with compose_run's environment. Remove with the transition.
+# The compose.yaml of the release before the apps mount was removed, reduced to the part that matters: it still
+# REQUIRES HERDR_CP_APPS_DIR. Rolling back builds this file with compose_run's environment. Remove with the transition.
 _PREVIOUS_COMPOSE = """
 services:
   control-plane-web:
     image: x
     volumes:
       - ${HERDR_CP_GITHUB_APP_DIR:?run deploy.sh}:/etc/herdr/github-app:ro
-      - ${HERDR_CP_GOOGLE_DIR:?run deploy.sh}:/etc/herdr/google:ro
+      - ${HERDR_CP_APPS_DIR:?run deploy.sh}:/etc/herdr/apps:ro
 """
 
 
-def test_a_rollback_to_the_previous_compose_still_renders_with_compose_runs_environment(tmp_path):
-    import re
+def test_compose_run_supplies_the_variables_a_previous_release_compose_requires(tmp_path):
+    """Really runs compose_run (real docker compose, `config -q`) against the previous release's compose.yaml."""
     script = (CP / "deploy.sh").read_text()
-    body = script[script.index("compose_run() {"):]
-    body = body[:body.index("\n}\n")]
-    assert 'HERDR_CP_GOOGLE_DIR="$APPS_DIR"' in body and "HERDR_CP_APPS_DIR=" in body
-    m = re.search(r'HERDR_CP_GOOGLE_DIR="\$APPS_DIR"', body)
-    assert m
-    apps = tmp_path / "apps"
-    apps.mkdir()
-    old = tmp_path / "compose.yaml"
-    old.write_text(_PREVIOUS_COMPOSE)
-    env = dict(os.environ, HERDR_CP_GITHUB_APP_DIR=str(tmp_path), HERDR_CP_GOOGLE_DIR=str(apps))
-    r = subprocess.run(["docker", "compose", "-p", "t", "-f", str(old), "config", "-q"],
-                       env=env, capture_output=True, text=True, timeout=60)
+
+    def body(name):
+        start = script.index(name + "() {")
+        return script[start:script.index("\n}\n", start) + 3]
+
+    tree = tmp_path / "tree"
+    (tree / "deploy" / "control-plane").mkdir(parents=True)
+    (tree / "deploy" / "control-plane" / "compose.yaml").write_text(_PREVIOUS_COMPOSE)
+    envf = tmp_path / "env"
+    envf.write_text("")
+    pipelines = tmp_path / "pipelines"
+    pipelines.mkdir()
+    prog = (f'APPS_DIR="{tmp_path}/absent"; PIPELINES_DIR="{pipelines}"; COLLAB=0; FABRIC=0; ARTIFACT_HOST=0; JOBS=0; '
+            f'WEB_EGRESS_COMPOSE_ENABLED=0; ROLLBACK_IMAGES=""; GITHUB_APP_DIR="{tmp_path}"; FLEET_DIR=/x; LLM_DIR=/x; '
+            'MEMORY_PRIVATE_EGRESS_CIDR=; WEB_EGRESS_GENERATION=0; PROJECT=t\n'
+            + body("apps_dir_usable") + "\n" + body("apps_mount_dir") + "\n" + body("compose_run")
+            + f'\nAPPS_MOUNT_DIR=""\ncompose_run "{tree}" "{envf}" tag sha config -q\n')
+    r = subprocess.run(["bash", "-c", prog], capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stderr

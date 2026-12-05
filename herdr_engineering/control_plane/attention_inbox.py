@@ -492,7 +492,7 @@ class AttentionInbox:
 
     def _deployments(self, now):
         """Open deployment escalations (deploy-4 Task 8): the herdr notification for a failed
-        component, read later by the operator and the assistant. Validated fields only."""
+        component, read later by the operator. Validated fields only."""
         from .deployment_escalation import attention_items
         return attention_items(self.repo.deployment_escalations, _item)
 

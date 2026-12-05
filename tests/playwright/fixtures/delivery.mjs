@@ -233,7 +233,7 @@ function deployments(ctx) {
         'gateway-zapp': {state: 'waiting', outcome: null, hold_remaining_s: 0, attempts: 0, repair_attempts: 0},
         'dashboard-nibbler': {state: 'waiting', outcome: 'ok', hold_remaining_s: 900, attempts: 0, repair_attempts: 0}}, evidence_status: {}}],
     coordinator: {},
-    escalations: [{component: 'nodes-bender', release: NEW, open: true, issue: {number: 482, state: 'open', url: 'https://github.com/org/repo/issues/482'}, pr: null, assistant: {state: 'working'},
+    escalations: [{component: 'nodes-bender', release: NEW, open: true, issue: {number: 482, state: 'open', url: 'https://github.com/org/repo/issues/482'}, pr: null,
       rounds: [{index: 1, finding: {kind: 'oom', source: 'host', summary: 'herdr-node.service killed by the kernel OOM reaper during model warm-up.'}, repair: {action: 'rollback', reason: 'Fell back to the previous release.', rollback_to: OLD}, attempt: 1}],
       report: {what_changed: 'Release 240 raises the default context window from 131k to 262k.', current_state: 'nodes-bender runs the previous release; stage 2 is held.', tried: ['restart x3', 'rollback to 236'], finding_source: 'host journal', next_step: 'Lower the warm-up batch size or give bender more swap.', evidence: 'exit-code 137 on all 3 restarts'}}],
   };

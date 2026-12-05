@@ -8,11 +8,11 @@ reversible; nothing in this document needs an environment variable (YAML only).
 | Piece | State |
 |---|---|
 | Lineage graph, scopes, replay | existing, unchanged semantics |
-| `read_lineage` assistant tool | merged in #365, behind `personal_assistant.enabled` and a per-assistant grant |
+| `read_lineage` assistant tool | removed with the personal assistant |
 | Artifact nodes in the graph | commit route, the render worker (HTTP poster -> `/artifact-jobs/<job>/lineage`) and the mail route emit them; ACL read gate narrows visibility; retract and backfill routes below |
 | Email attachment -> artifact | `POST /api/v1/artifacts/email-attachments` calls `intel_attachment_artifact.attach_to_artifact` (see "Artifact routes" below). **Nothing in the fleet calls that route yet**: `GmailSync` has no production constructor and its client protocol cannot fetch attachment bytes, so a person or script posts the message and bytes |
 | CI failure -> repair -> re-review | graph `validated` edges feed `decide_merge` through `graph_merge_gate` (YAML `control_plane.graph_merge_gate`, off by default); the production repair loop itself is AutoSpec's (not changed here) |
-| Delivery metrics | in the room analytics read (`delivery` key). **Not** exposed to the assistant tool, on purpose: see "Why the assistant cannot read delivery metrics" |
+| Delivery metrics | in the room analytics read (`delivery` key). Room members read it from the analytics route |
 
 ## Restart and replay
 The graph is a projection over stored `lineage` envelope rows. On start the repo rebuilds it (`ControlPlaneRepo._rebuild_graph`,
@@ -181,69 +181,17 @@ control_plane:
   owned per run, against the principal's 25k-object quota (when it is reached writes fail and the gate waits); the writer is
   called from the review gate tick, so repos must be enrolled there and the writer is idle if the review gate is off.
 
-## Why the assistant cannot read delivery metrics
-`lineage_metrics` is computed from a collaboration ROOM snapshot (room membership, the room's evidence writers, k-anonymity
-suppression). The assistant's principal is an API key, which has no room membership; there is no reader-scoped way to build that
-snapshot from it, and building one from a contexts list the model or server supplies would widen visibility. So `read_lineage`
-has no metrics operation (a test pins that). Members read metrics from the room analytics route.
-
-## Assistant approvals, tenants and audit (YAML)
-
-```yaml
-control_plane:
-  personal_assistant:
-    tenancy:
-      default_tenant: default          # principals not listed below
-      principals:                      # authenticated principal id (key:<12 hex of sha256(api key)>) -> tenant
-        "key:0123456789ab": acme
-    actions:
-      approvers: ["key:..."]           # may decide approvals/proposals in their OWN tenant
-      auto_execute: true               # run an action/proposal as soon as it is approved (false = POST .../execute)
-```
-
-* Tenant is never read from a header, query or body. A malformed tenant id stops startup.
-* `POST /api/v1/assistant-approvals/<id>/execute` and `POST /api/v1/assistant-proposals/<id>/execute` run what was
-  approved, once (replay returns the recorded result; a failed action is not retried under the same key). Each
-  re-checks tenant, approval, expiry, grant and the payload hash. `send_message`, `run_shell` and `edit_shared` have no
-  executor: approving them records permission only.
-* `GET /api/v1/assistant-audit` reads the audit log (`chain_intact` reports the per-tenant hash chain). It is stored
-  as `assistant_audit` events in the repo event store, written before the operation completes; there is no route to
-  change or delete an entry. Approved actions and proposals write an `...executing` audit entry BEFORE their side
-  effect, so with the event store down nothing is run and the action stays approved. Other operations error when the
-  entry cannot be written, but the state change made just before it may already be stored.
-* Audit integrity limits. Without a key the chain is an unkeyed SHA-256: it detects casual edits and a removed or
-  reordered entry in the middle, but anyone who can write the event store can recompute it, and truncating the tail
-  or rolling the stream back still verifies. Set `personal_assistant.audit.hmac_key_file` to the PATH of a file (at
-  least 16 bytes, outside the repo, readable by the control plane; a missing or short file stops startup) and entries
-  are HMAC-SHA-256 keyed, so an edit cannot be re-signed without the key. Truncation or rollback is only detectable
-  against a head recorded elsewhere: `GET /api/v1/assistant-audit` returns `head` (`seq`, `sha256`); keep the latest
-  one off the box and compare. Rotating the key makes older keyed entries unverifiable by the new key.
-* Off-box anchoring of the head: see "Anchoring the audit head off the event store" below.
-* After an effect (review request, comment, draft, connector call, hand-off) a failing audit store does not turn the
-  result into an error: the action stays `completed` with `result.audit_pending`/`audit_error`, the error is logged,
-  and the entry is written on the next replay of `.../execute` or the next `GET /api/v1/assistant-audit`.
-* A queued action keeps its request payload in memory so it can run; the persisted copy has secret-looking values
-  scrubbed. An action restored from a snapshot that had to scrub a secret is refused (`not persisted`) rather than
-  sent with a placeholder: request it again. Content that is secret but does not look like one (free text) is stored.
-* Audit before effect is not universal: only `execute_approved_action` / `execute_approved_proposal` write the `executing` entry before the effect. The inline connector `/request` and `/test` path and the chat `_execute_gated` path record the call afterwards, so they can run while the audit store is down.
-* If the audit sink commits but then raises (for example a timeout after commit), the entry is durable but absent from memory and the next entry reuses its `seq`; after a restart the chain then reports `chain_intact: false` until repaired. The hydrate order is by timestamp, so a backwards clock step can reorder entries. The sink write happens under the store lock, so a slow database slows every assistant operation. Not fixed in this change.
-* Moving a principal to a new tenant in `tenancy.principals` hides what it created under its old tenant (`default`):
-  assistants, memory, approvals and notifications are tenant-scoped. Re-create them or keep the mapping.
-
 ## Rollback
 All changes are additive; roll back in this order, each step safe on its own:
-1. Switch the assistant tool off: `personal_assistant.enabled: false` (or revoke the `read_lineage` grant).
-2. Revert the artifact-scope PR: artifact nodes are written `private` again and the gate is gone. Existing `org`-labelled
+1. Revert the artifact-scope PR: artifact nodes are written `private` again and the gate is gone. Existing `org`-labelled
    artifact events stay in the log and, without the gate, would be visible to every fleet key. **Before reverting, re-label or
    accept that exposure**: the safe alternative is to leave the gate code in place and revoke grants.
-3. Revert the stack (#365 base last). No migration was added; no schema changes. Retraction rows in `artifacts.lifecycle` /
+2. Revert the stack (#365 base last). No migration was added; no schema changes. Retraction rows in `artifacts.lifecycle` /
    `artifact_versions.state` stay in the registry harmlessly.
 
 ## Feature flags and grants (YAML)
 ```yaml
 control_plane:
-  personal_assistant:
-    enabled: false          # default; true exposes the assistant and its tools
   collab:
     insights:
       enabled: true
@@ -252,8 +200,6 @@ control_plane:
   lineage_key_scopes:       # which rooms/missions a key may address (see lineage-events.md)
     "<ingest key>": {rooms: ["<room id>"], missions: ["<mission id>"]}
 ```
-Assistant tool grants are created per assistant (Settings -> Permissions, or the assistant grants route); `read_lineage` is
-not sensitive but still needs a grant; there are none by default.
 
 ## Metrics
 `GET /api/v1/collab/rooms/<room>/analytics` now carries `delivery` (reader-visible items only, no per-person or per-agent
@@ -269,29 +215,3 @@ is configured. Times are server receipt times.
 * The merge decision for a repair loop is AutoSpec's `review-quorum` plus the check state; Herdr only projects it. AutoSpec would
   need to emit a `validated` edge per CI run with `attrs.conclusion` (`pass`/`fail`) bound to the exact commit, and a `produced`
   edge from the repair attempt to the PR, for the Herdr read model (and its author exclusion) to see a repair author.
-
-### Queued delegations: the consumer (`personal_assistant.delegation_consumer`)
-```yaml
-personal_assistant:
-  delegation_consumer:
-    enabled: false          # default off; must be a real boolean (a quoted "false" stops startup)
-    source_harness: pi      # recorded as the handoff's source (pi|claude|codex|opencode)
-```
-* An approved `request_mission` / `propose_branch` becomes a `queued` delegation (kind `mission` / `branch`). With the
-  consumer on, `POST /api/v1/assistant-delegations/<id>/dispatch` (owner or tenant approver; 200 on any replay of a handed-off delegation) and the server's periodic
-  sweep turn it into one handoff in the existing handoff queue (`GET /api/v1/handoffs?state=queued`), then mirror the
-  handoff's state back (`running` -> `succeeded`/`failed`/`cancelled`).
-* Fails closed: the delegation must trace to a proposal in the SAME tenant and user that is approved, executed into this
-  delegation, and whose payload still hashes to what was approved; otherwise it is marked `failed` (audited) and nothing is
-  queued. Claim-once (a flag under the store lock, re-claimable only after 5 minutes), idempotent (handoff id
-  `assistant.<delegation_id>`, deterministic body: a replay is a registry no-op), audited
-  (`assistant.delegation.dispatching/dispatched/dispatch_failed/synced`), and linked in lineage
-  (`decision:assistant.dispatch.<delegation_id>` under the asking thread, referencing `decision:assistant.exec.<proposal_id>`).
-  A proposal still `executing` or a queue outage leaves it `queued` (sweep retries with back-off, one audit entry per outage); a cancel is serialised with the hand-off and also cancels the queued handoff; a handoff that vanishes marks the delegation `failed`; an unsupported `target_system` is a terminal `failed`.
-* Honest limit: the handoff IS the request. Nothing in the control plane creates a branch, starts a mission or writes code.
-  A Pi-side executor must poll `GET /api/v1/handoffs?state=queued`, pick rows whose `provenance.source` is
-  `personal-assistant` and whose `target.harness` is its own, then `POST .../handoffs/<id>/claim` -> `accept` -> `start` ->
-  `complete` (or `reject`/`cancel`). `goal` is the task text (untrusted; treat as data), `provenance` carries `tenant_id`,
-  `user_id`, `assistant_id`, `delegation_id`, `delegation_kind`, `proposal_id`. The handoff queue itself is not
-  tenant-partitioned: the tenant is provenance, so an executor must honour it. No such executor ships in this repo.
-

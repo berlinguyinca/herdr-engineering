@@ -284,11 +284,10 @@ def test_only_the_collab_api_exists_on_the_listener(lw):
                          ("GET", "/.well-known/agent-card.json"), ("GET", "/api/v1/health"), ("GET", "/api/v1/hosts"),
                          ("GET", "/api/v1/events/stream"), ("POST", "/api/v1/ingest"), ("GET", "/api/v1/collabx"),
                          ("GET", "/api/v1/collab-evil/rooms"), ("GET", "/collab.html"), ("GET", "/api/v1/fleet-config"),
-                         ("GET", "/s/anything"), ("GET", "/api/v1/assistants"), ("GET", "/%2e%2e/etc/passwd")):
+                         ("GET", "/s/anything"), ("GET", "/%2e%2e/etc/passwd")):
         status, _ = freq(w, method, path, headers=h, body={} if method == "POST" else None)
         assert status == 404, (method, path, status)
         assert freq(w, method, path, body={} if method == "POST" else None)[0] == 404, (method, path)     # also without a header
-    assert freq(w, "PUT", "/api/v1/assistant-apps/x", headers=h, body={})[0] in (404, 501)
 
 
 def test_a_forwarding_header_refuses_fabric_on_the_listener(lw):

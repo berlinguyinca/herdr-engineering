@@ -17,7 +17,6 @@ jsonschema = pytest.importorskip("jsonschema")   # declared in the dev extra; CI
 from herdr_engineering.control_plane import ids  # noqa: E402
 from herdr_engineering.control_plane import workspace_contracts as wc  # noqa: E402
 from herdr_engineering.control_plane.api import ControlPlaneServer  # noqa: E402
-from herdr_engineering.control_plane.assistant import AssistantGrant  # noqa: E402
 from herdr_engineering.control_plane.events import Event  # noqa: E402
 from herdr_engineering.control_plane.graph import EDGE_TYPES, NODE_TYPES  # noqa: E402
 from herdr_engineering.control_plane.repo import ControlPlaneRepo  # noqa: E402
@@ -200,14 +199,6 @@ def test_events_envelope_v2_projects_onto_the_event_contract():
     assert traced["trace_id"] == "trace-9"             # migration 0033 / Event.trace_id
     v1 = Event(event_id="ev_2", entity_id="e", event_type="x")      # a v1 event (no v2 fields) still projects
     _validator("event").validate(wc.event_from_envelope(v1, tenant_id="t1"))
-
-
-def test_assistant_grant_adapts_to_account_grant():
-    g = AssistantGrant("g1", "t1", "alice", "ast", "send_message", "gmail:me", {"preauthorized": True},
-                       expires_at=datetime(2030, 1, 1, tzinfo=UTC))
-    a = wc.account_grant_from_assistant(g)
-    assert (a.user_id, a.tool_id, a.scope, a.preauthorized) == ("alice", "send_message", "gmail:me", True)
-    assert a.active(datetime(2026, 1, 1, tzinfo=UTC))
 
 
 # ---- capability flag -------------------------------------------------------------------------

@@ -4,8 +4,7 @@ LIBRARY ONLY. No live route calls anything here yet; the capability ``unified_wo
 is advertised only when ``control_plane.unified_workspace.enabled`` is true (default off).
 Nothing in graph.py / collab.py / events.py is changed: this module REUSES their vocabularies
 (``graph.NODE_TYPES``/``EDGE_TYPES``/``can_see``, ``collab.ROLE_ACTIONS``/``AGENT_ACTIONS``,
-the collab ``_idem`` fingerprint rule, ``assistant.AssistantGrant``/``AssistantApproval``
-semantics, events envelope v2) and adds the cross-cutting rules P02..P09 build on:
+the collab ``_idem`` fingerprint rule, events envelope v2) and adds the cross-cutting rules P02..P09 build on:
 
 1. canonical ids + alias table                     (``urn_for``, ``AliasTable``)
 2. entity/edge semantic validation, ETag + CAS     (``validate_entity``, ``apply_update``)
@@ -570,7 +569,7 @@ class ActionDef:
     risk: int
     read_only: bool = False
     effect: str = "internal"           # internal | shell | external
-    account_tool: str | None = None    # assistant tool/grant class required for shell/external effects
+    account_tool: str | None = None    # tool/grant class required for shell/external effects
     artifact_action: str | None = None  # needs an artifact grant containing this action
 
 
@@ -626,7 +625,7 @@ class Delegation:
 
 @dataclass(frozen=True)
 class AccountGrant:
-    """User-scoped external/shell authority (assistant.AssistantGrant shape). Never derived from a room."""
+    """User-scoped external/shell authority Never derived from a room."""
     grant_id: str
     user_id: str
     tool_id: str
@@ -637,11 +636,6 @@ class AccountGrant:
 
     def active(self, now: datetime) -> bool:
         return not self.revoked and self.expires_at > now
-
-
-def account_grant_from_assistant(g: Any) -> AccountGrant:
-    return AccountGrant(g.grant_id, g.user_id, g.tool_id, g.scope, g.expires_at, g.revoked_at is not None,
-                        bool((g.constraints or {}).get("preauthorized")))
 
 
 class GrantSource(Protocol):
@@ -723,7 +717,7 @@ class ApprovalError(ContractError):
 
 
 class ApprovalLedger:
-    """Single-use, expiring approvals bound to an exact request digest (cf. assistant.AssistantApproval)."""
+    """Single-use, expiring approvals bound to an exact request digest."""
 
     def __init__(self, ttl: timedelta = timedelta(hours=1)) -> None:
         self.ttl = ttl
