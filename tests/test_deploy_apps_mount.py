@@ -28,7 +28,7 @@ def _bash(tmp_path, setup, call):
             'MEMORY_PRIVATE_EGRESS_CIDR=; WEB_EGRESS_GENERATION=0; PROJECT=p; APPS_MOUNT_DIR=""; APPS_DIR_UNUSABLE=0\n'
             'docker() { printf "%s|%s;" "$HERDR_CP_APPS_DIR" "$HERDR_CP_GOOGLE_DIR"; }\n'
             + _body("apps_dir_usable") + "\n" + _body("apps_mount_dir") + "\n" + _body("compose_run")
-            + "\n" + (_body("refuse_unusable_apps_rollback") if "refuse_unusable" in call else "") + "\n" + call + "\n")
+            + "\n" + (_body("guard_apps_dir_for_old_release") if "guard_apps_dir" in call else "") + "\n" + call + "\n")
     path = (GNUBIN + os.pathsep if os.path.isdir(GNUBIN) else "") + os.environ["PATH"]
     r = subprocess.run(["bash", "-c", prog], capture_output=True, text=True, timeout=30, env=dict(os.environ, PATH=path))
     return r, str(apps), str(pipelines)
@@ -217,7 +217,7 @@ def test_an_apps_dir_holding_only_a_stray_file_still_warns(tmp_path):
 # The guard the deploy runs up front, before any host or database change, when its automatic rollback target is a
 # pre-removal release (its compose.yaml still mounts HERDR_CP_APPS_DIR) and the operator's apps directory is unusable.
 def _guard(tmp_path, setup, prev_compose):
-    r, _, pipelines = _bash(tmp_path, setup, f'PREV_COMPOSE={prev_compose!r}\nrefuse_unusable_apps_rollback\necho passed')
+    r, _, pipelines = _bash(tmp_path, setup, f'PREV_COMPOSE={prev_compose!r}\nguard_apps_dir_for_old_release\necho passed')
     return r
 
 
@@ -248,5 +248,5 @@ def test_a_post_removal_rollback_target_does_not_need_the_apps_dir(tmp_path):
 
 
 def test_the_guard_runs_before_the_first_host_change_in_deploy_sh():
-    call = SCRIPT.index("\n  refuse_unusable_apps_rollback\n")
+    call = SCRIPT.index("\n  guard_apps_dir_for_old_release\n")
     assert call < SCRIPT.index("\nmemory_client_snapshot || exit 1")
