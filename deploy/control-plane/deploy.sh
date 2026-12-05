@@ -879,7 +879,7 @@ apps_mount_dir() {
 # TRANSITION (with the apps mount fallback): refuse up front, before any host, database or container change, when the
 # automatic rollback target is a pre-removal release (its compose.yaml still mounts HERDR_CP_APPS_DIR) and the apps
 # directory is unusable but not empty. That release would refuse to start without apps.key, so the rollback could not work.
-refuse_unusable_apps_rollback() {
+guard_apps_dir_for_old_release() {
   apps_mount_dir
   if [ "$APPS_DIR_UNUSABLE" = 1 ] && [[ "$PREV_COMPOSE" == *HERDR_CP_APPS_DIR* ]]; then
     echo "deploy: refusing to deploy: the automatic rollback target is a release from before the personal assistant removal, which refuses to start unless $APPS_DIR is a usable apps directory (see above). Fix $APPS_DIR (or empty it) and run the deploy again" >&2
@@ -932,7 +932,7 @@ else
   fi
 fi
 if [ -n "$PREV_COMMIT" ]; then
-  refuse_unusable_apps_rollback
+  guard_apps_dir_for_old_release
   echo "automatic rollback target: $PREVIOUS_IMAGE (commit $PREV_SHA)"
 else
   echo "no automatic rollback for this deploy: $ROLLBACK_NOTE"
