@@ -38,6 +38,7 @@ import { noteStreamContact, freshnessSources } from './freshness.js';
 import { mountServices, mountServiceDetails } from './services-view.js';
 import { mountFabricServices } from './fabric-services-view.js';
 import { mountAiSync } from './ai-sync-view.js';
+import { mountAccessView, accessBadge } from './access-view.js';
 import { mountTeamMap } from './team-map-view.js';
 import { mountTeams } from './teams-view.js';
 import { mountCollab, completeSignInIfRedirected } from './collab-view.js';
@@ -81,6 +82,7 @@ const NAV = [
   { group: 'Fabric', path: '/hosts', label: 'Hosts', match: ['/ai-sync', '/build-cache', '/diagnostics'] },
   { group: 'Fabric', path: '/services', label: 'Services', match: ['/fabric-services', '/local-services', '/system-services'] },
   { group: 'Fabric', path: '/settings', label: 'Settings' },
+  { group: 'Fabric', path: '/access', label: 'Access', capability: 'access' },
   { group: 'Fabric', path: '/llm', label: 'Usage', match: ['/analytics'] },
   { group: 'Delivery', path: '/ci', label: 'CI', match: ['/deployments'] },
   { group: 'Delivery', path: '/reviews', label: 'Reviews', match: ['/review-gate'] },
@@ -191,6 +193,10 @@ async function pollAttentionBadge() {
   if (!document.hidden || attentionNotifier.active()) {
     try { handleAttention(await client.attention({ state: 'open' })); }
     catch { /* The page itself explains an unreachable inbox; the badge just stays as it was. */ }
+    if (capabilities.includes('access')) {
+      try { SHELL.setBadge?.('/access', accessBadge(await client.access())); }
+      catch { /* Not an operator, or collab is down: the Access page says so; the badge stays as it was. */ }
+    }
   }
   attentionBadgeTimer = setTimeout(pollAttentionBadge, ATTENTION_POLL_MS * 3);
 }
@@ -228,6 +234,7 @@ const ROUTES = {
   '/local-services': viewServices,
   '/fabric-services': viewFabricServices,
   '/ai-sync': viewAiSync,
+  '/access': viewAccess,
   '/teams': viewTeams,
   '/team-map': viewTeamMap,
   '/services/:id': viewService,
@@ -985,6 +992,12 @@ async function viewAiSync(_parts, revision) {
   const stop = mountAiSync(root, client, data, { freshness: (ok, message) => root.querySelector('herdr-freshness')?.touch?.(ok, message) });
   root.querySelector('herdr-freshness')?.touch?.(true);
   return { refresh() {}, dispose: stop };
+}
+
+async function viewAccess() {
+  root.innerHTML = `${liveHead('<h1>Access</h1>')}<div id="access-view"></div>`;
+  const view = mountAccessView(root.querySelector('#access-view'), client, { onFreshness: (ok, message) => root.querySelector('herdr-freshness')?.touch?.(ok, message) });
+  return { refresh() {}, dispose: view.dispose };
 }
 
 async function viewService(parts, revision) {

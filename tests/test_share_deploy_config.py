@@ -85,6 +85,19 @@ def test_slice_holds_only_the_share_and_cognito_keys(tmp_path):
     fcc.check_share_slice(load_fleet_config(out))      # the container accepts exactly this
 
 
+def test_access_enforce_reaches_the_share_slice_and_defaults_off(tmp_path):
+    share = {"enabled": True, "signing_secret": SECRET, "public_url": SHARE_URL}
+    on = _central(tmp_path / "on", share=share, collab=dict(COLLAB, access_enforce=True))
+    out = tmp_path / "on" / "share-config.json"
+    fcc.render_share(load_fleet_config(on), out)
+    assert json.loads(out.read_text())["sections"]["control_plane"]["values"]["collab"]["access_enforce"] is True
+    fcc.check_share_slice(load_fleet_config(out))
+    off = _central(tmp_path / "off", share=share)
+    out2 = tmp_path / "off" / "share-config.json"
+    fcc.render_share(load_fleet_config(off), out2)
+    assert "access_enforce" not in json.loads(out2.read_text())["sections"]["control_plane"]["values"]["collab"]
+
+
 def test_disabled_share_renders_without_a_secret_or_collab(tmp_path):
     central = _central(tmp_path, share={"enabled": False}, collab=None)
     out = tmp_path / "share-config.json"
@@ -267,7 +280,7 @@ def test_enabled_share_adds_a_share_host_server_with_only_s_locations():
     assert "/s/" not in mcp and "proxy_pass http://share" not in mcp and "return 308" not in mcp
     assert "location ^~ /s/" not in conf
     share = _server_block(conf, f"server_name {SHARE_HOST};")
-    assert _locations(share) == ["/s/", '~ "^/s/[A-Za-z0-9_-]{43}/k/[A-Za-z0-9_.-]{1,768}/annotations'
+    assert _locations(share) == ["/s/", '~ "^/s/[A-Za-z0-9_-]{43}/k/[A-Za-z0-9_.-]{1,1280}/annotations'
                                  '(/ann_[A-Za-z0-9_-]{22}/(edit|delete))?$"', "/"]
     assert "location / { return 404; }" in share
     block = _brace_block(share, share.index("location /s/"))
@@ -685,9 +698,15 @@ def test_share_public_is_isolated_like_collab_public():
     assert "ports" not in pub
     targets = {}
     for v in pub["volumes"]:
-        target, *mode = v.split("}:", 1)[1].split(":")
-        targets[target] = mode
-    assert targets == {"/shares": ["ro"], "/share-events": [], "/sync": ["ro"], "/etc/herdr/share": ["ro"]}
+        source, _, rest = v.partition(":/")
+        target, *mode = ("/" + rest).split(":")
+        targets[target] = (source, mode)
+    assert {t: m for t, (_, m) in targets.items()} == {
+        "/shares": ["ro"], "/share-events": [], "/sync": ["ro"], "/etc/herdr/share": ["ro"],
+        "/access": ["ro"], "/access-requests": []}
+    # the registry is read-only; the one writable access mount is this door's own spool directory
+    assert targets["/access"][0] == "${HERDR_ACCESS_DIR:?run deploy.sh}"
+    assert targets["/access-requests"][0] == "${HERDR_ACCESS_DIR:?run deploy.sh}/requests/lab-cp"
     assert not any("HERDR_CP_FLEET" in v or "herdr-cp-pg" in v or "rustfs" in v for v in pub["volumes"])
     cmd = pub["command"]
     assert cmd[:2] == ["control-plane", "share-public"]
@@ -1062,3 +1081,23 @@ def test_mcp_block_serves_both_names_and_unknown_names_are_rejected(share):
     assert "/s/" not in mcp
     default = _server_block(conf, "ssl_reject_handshake on;")
     assert "default_server" in default and "server_name" not in default
+
+
+def test_deploy_shares_the_lab_host_spool_by_group_so_collab_public_can_delete_what_the_door_writes():
+    deploy = (CP / "deploy.sh").read_text()
+    # collab-public owns the top directory (it writes access.json there), requests/ (now 750, so root must not keep it)
+    # and share-public's spool
+    assert 'chown "$WANT_UID:$WANT_UID" "$HERDR_ACCESS_DIR" "$HERDR_ACCESS_DIR/requests" "$HERDR_ACCESS_DIR/requests/lab-cp"' in deploy
+    assert 'chgrp "$HERDR_ACCESS_GID" "$HERDR_ACCESS_DIR/requests/lab-host"' in deploy        # non-root: explicit group
+    assert deploy.index('chgrp "$HERDR_ACCESS_GID"') < deploy.index('chmod 2770 "$HERDR_ACCESS_DIR/requests/lab-host"')
+    assert 'chown "$WANT_UID:$HERDR_ACCESS_GID" "$HERDR_ACCESS_DIR/requests/lab-host"' in deploy
+    assert 'chmod 2770 "$HERDR_ACCESS_DIR/requests/lab-host"' in deploy                       # setgid group dir
+    assert "1777" not in deploy.split("requests/lab-host", 1)[1][:2500]                      # never sticky
+    # requests hold verified emails: nothing on the host outside the owner and the group may list or open them
+    assert 'chmod 755 "$HERDR_ACCESS_DIR"\n' in deploy or 'chmod 755 "$HERDR_ACCESS_DIR" ' in deploy
+    assert 'chmod 750 "$HERDR_ACCESS_DIR/requests" "$HERDR_ACCESS_DIR/requests/lab-cp"' in deploy
+    assert 'chmod 755 "$HERDR_ACCESS_DIR/requests' not in deploy
+    host = yaml.safe_load((ROOT / "deploy" / "artifact-host" / "compose.yaml").read_text())
+    pub = host["services"]["artifact-host-public"]
+    assert pub["user"] == "10001:10001" and pub["group_add"] == ["${HERDR_ACCESS_GID:-10001}"]
+    assert "group_add" not in host["services"]["artifact-host-internal"]

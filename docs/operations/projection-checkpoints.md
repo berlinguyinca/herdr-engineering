@@ -47,6 +47,76 @@ two ways:
   time. A worker that is not running is left alone. The following service
   recreation replaces the worker container anyway.
 
+### Complete replay memory and progress
+
+When no stored checkpoint is compatible (any change to `control_plane/*.py` changes the code
+fingerprint), the prewarm replays the whole `fabric_events` journal. It used to read every row into one
+Python list: on 2026-11-30 a 21.6M-row journal (97% `inspector` detail rows) grew the prewarm to 139 GiB
+in 2.5 h without finishing. `control_plane/projection_replay.py` now streams it inside the repeatable-read
+snapshot (output is the same capsule; `tests/control_plane/test_projection_streaming_replay.py` compares it
+with the list-based algorithm):
+
+- one pass in position order feeds the source ledger row by row and keeps only non-inspector rows;
+- inspector rows are never held: a key-only pass stores 28 bytes per row, then rows are fetched in batches
+  of 5000 in replay order and hydrated into a bounded store.
+
+The stored inspector snapshot is used exactly as on the list-based path, because it is the only copy of the
+inspector rows that `inspector_archive` / `fabric_compaction` moved out of `fabric_events`. When
+`inspector_snapshots` is on and the snapshot covers the live rows up to its watermark plus the archived count,
+the replay loads it and hydrates only the rows above the watermark. If the snapshot is absent, stale or
+unreadable it falls back to a fresh store fed from the live journal plus `fabric_events_archive`, so no archived
+row is dropped (an earlier revision of this change skipped the snapshot and did lose them; the equality test
+`test_archived_inspector_rows_are_not_lost_when_the_snapshot_covers_them` covers it).
+
+#### The prewarm and the snapshot
+
+`refresh_checkpoint` (the prewarm, the worker's compaction and archive publishers, `ProjectionRefresh`) takes
+`inspector_snapshots`, off by default; `cli.py` passes `control_plane.inspector_snapshots.enabled`, the switch the web host
+already honours. With it on, a complete replay with a usable stored snapshot hydrates only the rows above its watermark
+instead of every inspector row. The capsule is the one a snapshot-free replay publishes. The snapshot is used only when all
+of these hold; otherwise every row is hydrated from the journal plus the archive:
+
+- the live rows at or below the watermark plus the archived count equal the snapshot's event count;
+- the snapshot version, limits, roles (`reasoning_role`, `sensitive_role`), `store_reasoning`, redaction rules and
+  `FOLD_VERSION` match the store being built;
+- the snapshot row and body agree and the delta orders after the snapshot's cursor;
+- the result cannot depend on the clock (`InspectorStore.clock_sensitive()` is empty after loading and after the delta): no
+  session was evicted for the session cap or total bytes, and no event is older than the shortest retention in force
+  (24 h by default). Retention and those evictions are relative to the clock of the pass that folds, so a snapshot loaded
+  later would differ from a replay run then. A log older than the retention window therefore always takes the full hydrate.
+
+`FOLD_VERSION` (in `inspector.py`) is bumped by hand when a change alters what hydrating stored rows produces.
+`tests/control_plane/test_inspector_fold_version.py` pins a digest of the fold code (`inspector.py`, `redact.py`,
+`events.V2_COLUMNS` and the row-to-event functions of `bridge.py`) and fails, naming the constant, when it moves: bump
+`FOLD_VERSION` if the output changed, then update the pinned digest. A bump makes every older snapshot unusable (one full
+hydrate, then the worker rewrites it). No prewarm timing has been measured for this change; read it from the production
+prewarm log (`checkpoint replay phase=inspector hydrate rows=`).
+
+Ordering matches the old path: global preference rows are sorted by (ingest time, sequence, event id, actor id),
+and inspector rows are fed in per-session streams in order of first appearance. Two residual differences, both
+only for rows that tie completely on the old sort keys: the streamed lookup identifies a row by (sequence,
+event id) as the snapshot writer always did, so two actors sharing both are not told apart; and within one
+session, rows with the same fabric sequence but different ingest times order by event id, not by ingest time.
+
+Resident memory is the retained non-inspector rows (about 2% of the journal), 28 B per inspector row
+(about 0.6 GB at 21.6M rows) and one batch. It is bounded by those, not independent of table size. The
+journal is scanned three times. `checkpoint-prewarm.log` shows `checkpoint replay phase=... rows=N elapsed_s=
+rss_mb=` every 500,000 rows or 30 s.
+
+### Prewarm limits in deploy.sh
+
+The prewarm container runs with `--init`, `--memory` (and equal `--memory-swap`) and a wall-clock limit:
+`deploy.sh --checkpoint-memory LIMIT` (default `24g`) and `--checkpoint-timeout SECONDS` (default 21600, 6 h: the measured full replay of 24.4M rows is ~9,700 s after this change, 11,157 s before; 2x headroom for growth).
+The limit is enforced by polling the backgrounded `docker run` (bash defers signals while waiting on a
+foreground child, so `timeout` could not stop it), then `docker kill`. Exceeding either limit takes the
+normal `prewarm_failed` path: the worker is resumed and no host file or service changes. An interrupt
+(INT/TERM/HUP) of deploy.sh also kills the named prewarm container and waits for its client. The container is
+started without `--rm` so deploy.sh can read `docker inspect` `State.OOMKilled` before it removes it; a prewarm
+that exits 137 or is reported OOMKilled prints a message naming `--checkpoint-memory`. A non-zero exit always
+`docker kill`s the container by name before the name is cleared. `tests/test_deploy_coordination.py` runs
+these paths against real docker (`test_real_docker_*`); they skip where docker or `python:3.13-slim` is missing,
+which includes the Woodpecker exec agents (no docker there), so CI only runs the stubbed variants.
+
 When a stored candidate is rejected, the server log line
 `projection checkpoint candidate rejected: CheckpointInvalid: <reason>` carries
 the validation reason (at most 200 printable characters; only our own

@@ -94,11 +94,19 @@ services:
     command: ["public", "--config", "/run/secrets/artifact-host-config"]
     secrets:
       - {source: artifact-host-public-config, target: artifact-host-config}
+    # the group of requests/lab-host (setgid 2770): lets this role create request files there for collab-public to read and delete
+    group_add: ["${HERDR_ACCESS_GID:-10001}"]
     volumes:
       - artifact-host-blobs:/var/lib/artifact-host/blobs
       # collab-sync.sh's output directory (jwks.json + members.json, replaced atomically per file): a DIRECTORY mount,
       # read-only, so a rename-replace is seen. Only the public role reads it (sign-in and the housekeeping sweep).
       - ${HERDR_COLLAB_SYNC_DIR:?run deploy.sh}:/sync:ro
+      # the operator's access registry (access.json, written by collab-public): a DIRECTORY mount, read-only, public role only
+      - ${HERDR_ACCESS_DIR:?run deploy.sh}:/access:ro
+      # this door's own spool directory (read-write): an unapproved lab recipient is recorded here for the operator.
+      # requests/lab-host is setgid 2770 (collab-public owns it and deletes handled files); this role joins its group via
+      # group_add below. /access above stays read-only.
+      - ${HERDR_ACCESS_DIR:?run deploy.sh}/requests/lab-host:/access-requests
     networks: [artifact-host, artifact-edge]
     healthcheck:
       test: ["CMD", "herdr-artifact-host", "healthcheck", "public", "--config", "/run/secrets/artifact-host-config"]

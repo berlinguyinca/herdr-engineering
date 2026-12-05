@@ -78,6 +78,8 @@ test('rows are grouped by stage with the plan, a drill-down timeline, and hostil
  assert.equal(await escalation.count(),1);
  assert.match(await escalation.locator('[data-deploy-repair]').innerText(),/round 1: host \(fallback\) → none/);
  assert.match(await escalation.innerText(),/issue: none/);
+ // The personal assistant is gone, so an escalation no longer reports whether it was notified.
+ assert.doesNotMatch(await escalation.innerText(),/assistant/i);
  assert.equal(await escalation.locator('[data-deploy-report-evidence]').innerText(),HOSTILE);
  assert.equal(await escalation.locator('[data-deploy-report-source]').innerText(),'fallback');
  assert.equal(await escalation.locator('[data-deploy-report-link]').getAttribute('href'),'#'+await escalation.locator('[data-deploy-report]').getAttribute('id'));

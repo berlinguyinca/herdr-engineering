@@ -32,7 +32,9 @@ _OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedire
 
 
 class AgentsError(RuntimeError):
-    pass
+    def __init__(self, message, status=None):
+        super().__init__(message)
+        self.status = status             # the HTTP status the listener answered, when it answered
 
 
 def _check_url(base):
@@ -48,32 +50,32 @@ def _check_url(base):
         raise AgentsError("--operator-url: plain http is only allowed to loopback (the answer carries a credential); use https")
 
 
-def _call(base, method, path, timeout=15.0):
+def _call(base, method, path, timeout=15.0, body=None):
     _check_url(base)
     req = urllib.request.Request(base.rstrip("/") + BASE + path, method=method,
-                                 data=b"{}" if method == "POST" else None,
+                                 data=json.dumps(body or {}).encode() if method == "POST" else None,
                                  headers={"Content-Type": "application/json"} if method == "POST" else {})
     unknown = ("outcome unknown; the agent may have been renewed: re-run `collab agents renew` (or check `collab agents list`)"
                if method == "POST" else "collab operator listener answered with something unreadable")
     try:
         with _OPENER.open(req, timeout=timeout) as resp:
-            body = json.loads(resp.read(4_000_000) or b"{}")
+            answer = json.loads(resp.read(4_000_000) or b"{}")
     except urllib.error.HTTPError as exc:
         try:
             detail = json.loads(exc.read(4096)).get("error")
         except (ValueError, AttributeError, OSError):      # unreadable body, or the read timed out
             detail = None
         text = detail if isinstance(detail, str) else HINTS.get(exc.code, "request failed")
-        raise AgentsError(f"HTTP {exc.code}: {text[:300]}") from None
+        raise AgentsError(f"HTTP {exc.code}: {text[:300]}", exc.code) from None
     except urllib.error.URLError as exc:
         if isinstance(exc.reason, ConnectionRefusedError):        # nothing was sent: the request cannot have taken effect
             raise AgentsError("collab operator listener is unreachable") from None
         raise AgentsError(unknown if method == "POST" else "collab operator listener is unreachable") from None
     except (OSError, ValueError):                                 # timeout, reset or bad body after the request went out
         raise AgentsError(unknown) from None
-    if not isinstance(body, dict):
+    if not isinstance(answer, dict):
         raise AgentsError(unknown)
-    return body
+    return answer
 
 
 def _agents(base):

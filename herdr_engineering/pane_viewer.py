@@ -95,6 +95,13 @@ def run_viewer(render: Callable[[int, int], list[str]], *, scroll: bool, title: 
             pass
 
     old_handler = signal.signal(signal.SIGWINCH, on_resize)
+    # A signal that lands just before select() blocks sets Python's flag but does not interrupt the syscall, so the
+    # Python-level handler (and its wake-up byte) would wait for the next event. Having the C-level handler write to
+    # the wake pipe itself closes that gap.
+    try:
+        old_wakeup_fd = signal.set_wakeup_fd(wake_w, warn_on_full_buffer=False)
+    except ValueError:                                       # not the main thread: keep the handler-only behaviour
+        old_wakeup_fd = None
     attrs = None
     try:
         attrs = termios.tcgetattr(fd_in)
@@ -162,6 +169,8 @@ def run_viewer(render: Callable[[int, int], list[str]], *, scroll: bool, title: 
                 termios.tcsetattr(fd_in, termios.TCSADRAIN, attrs)
             except termios.error:
                 pass
+        if old_wakeup_fd is not None:
+            signal.set_wakeup_fd(old_wakeup_fd)
         signal.signal(signal.SIGWINCH, old_handler)
         os.close(wake_r)
         os.close(wake_w)

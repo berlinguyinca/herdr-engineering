@@ -33,7 +33,7 @@ import json
 import re
 import secrets
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -46,7 +46,7 @@ from .jsonl_ingest import JsonlIngestor, open_regular
 from .jsonl_ingest import transaction as _transaction
 from .share_bundle import BundleIndex
 
-__all__ = ["ShareStore", "ShareError", "new_token"]
+__all__ = ["ShareStore", "ShareError", "new_token", "revoke_shares_created_by"]
 
 AUDIENCES = ("lab", "public")
 EVENT_KINDS = ("created", "approved", "opened", "denied", "revoked", "expired", "annotated", "annotation_edited",
@@ -128,6 +128,27 @@ def _clean_list(values: Any, what: str, pattern: re.Pattern | None = None, lower
 
 def _member_actor(actor: str | None) -> dict:
     return {"kind": "member" if is_member_principal(actor) else "operator", "id": actor or "unknown"}
+
+
+async def revoke_shares_created_by(conn: Any, principals: Sequence[str], actor: str, reason: str) -> int:
+    """Revoke every pending or live share created by one of ``principals``; returns how many.
+
+    Each gets a ``revoked`` event in the same transaction. Served bundles are not touched here: callers that hold the
+    shares root remove them (``revoke_share``) and use this as the sweep for anything left."""
+    if not principals:
+        return 0
+    async with _transaction(conn) as tx:
+        rows = await tx.fetch(
+            "UPDATE artifact_shares s SET state='revoked', revoked_at=now() FROM "
+            "(SELECT share_id, state FROM artifact_shares WHERE created_by = ANY($1::text[]) AND state <> 'revoked' "
+            "ORDER BY share_id FOR UPDATE) old WHERE s.share_id=old.share_id RETURNING s.share_id, old.state AS was",
+            list(principals))
+        for row in rows:
+            await tx.execute(
+                "INSERT INTO artifact_share_events (share_id, at, kind, actor, detail) "
+                "VALUES ($1, now(), 'revoked', $2, $3::jsonb)",
+                row["share_id"], actor, json.dumps({"was": row["was"], "reason": reason}))
+    return len(rows)
 
 
 async def _may_share(conn: Any, artifact_id: str, principal: str) -> bool:

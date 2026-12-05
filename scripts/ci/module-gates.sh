@@ -49,7 +49,7 @@ if [ "$cargo_rc" = 0 ]; then
     sccache_dir="sccache-$sccache_version-x86_64-unknown-linux-musl"
     if [ "$(uname -sm)" = "Linux x86_64" ]; then
       mkdir -p .superpowers/bin .superpowers/sccache-dl
-      curl -fsSL -o ".superpowers/sccache-dl/$sccache_dir.tar.gz" \
+      curl -fsSL --retry 3 -o ".superpowers/sccache-dl/$sccache_dir.tar.gz" \
         "https://github.com/mozilla/sccache/releases/download/$sccache_version/$sccache_dir.tar.gz"
       echo "$sccache_sha256  .superpowers/sccache-dl/$sccache_dir.tar.gz" | sha256sum -c -
       tar -xzf ".superpowers/sccache-dl/$sccache_dir.tar.gz" -C .superpowers/sccache-dl "$sccache_dir/sccache"

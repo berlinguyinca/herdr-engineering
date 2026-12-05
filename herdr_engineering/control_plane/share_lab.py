@@ -17,7 +17,7 @@ def _token_ok(token) -> bool:
 
 
 def authorise(state, access_token, id_token, authenticator) -> tuple[dict | None, str, str | None]:
-    """``(grant, reason, identity)``: grant is ``{identity, email, exp, basis}`` or None with a fixed reason code; identity is
+    """``(grant, reason, identity)``: grant is ``{identity, email, exp, basis, groups}`` or None with a fixed reason code; identity is
     the verified Cognito user once the access token checked out (for the audit actor), else None."""
     try:
         if not isinstance(state, dict) or state.get("audience") != "lab" or authenticator is None:
@@ -42,7 +42,8 @@ def authorise(state, access_token, id_token, authenticator) -> tuple[dict | None
             return None, "bad_id_token", user
         if email in allow_emails or any(isinstance(g, str) and g in allow_groups for g in token_groups):
             basis = "e" if email in allow_emails else "g"       # the email list wins when both would admit
-            return {"identity": user, "email": email, "exp": exp, "basis": basis}, "", user
+            groups = tuple(g for g in token_groups if isinstance(g, str))     # the verified token's groups, for the registry
+            return {"identity": user, "email": email, "exp": exp, "basis": basis, "groups": groups}, "", user
         return None, "not_on_list", user
     except Exception:
         return None, "auth_error", None

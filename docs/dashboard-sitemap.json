@@ -1,7 +1,7 @@
 {
   "generatedFrom": "packages/app.js + tests/playwright/dashboard-routes.mjs",
-  "routeCount": 47,
-  "surfaceCount": 51,
+  "routeCount": 48,
+  "surfaceCount": 52,
   "navGroups": [
     "Monitor",
     "Agents",
@@ -930,6 +930,34 @@
         {
           "slug": "dashboard-ai-sync",
           "hash": "/ai-sync"
+        }
+      ]
+    },
+    {
+      "route": "/access",
+      "hash": "#/access",
+      "title": "Access",
+      "view": "viewAccess",
+      "nav": {
+        "group": "Fabric",
+        "label": "Access",
+        "entry": "/access",
+        "listedInSidebar": true,
+        "capability": "access"
+      },
+      "sectionTabs": null,
+      "params": {},
+      "query": {},
+      "subviews": [],
+      "fixture": {
+        "status": "pending",
+        "reason": ""
+      },
+      "proof": "[data-access-waiting]",
+      "surfaces": [
+        {
+          "slug": "dashboard-access",
+          "hash": "/access"
         }
       ]
     },

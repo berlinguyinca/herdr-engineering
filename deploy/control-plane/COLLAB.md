@@ -53,6 +53,9 @@ These were applied by hand on bender; reapply them on a new host.
    renews only that lineage. The certbot paths are script defaults, overridable with
    `--cert-src`, `--acme-dir`, `--certbot` and `--cert-name` (no environment variables);
    `collab-sync.sh renew-check` runs a certbot dry run.
+   When the checkout has the `herdr-jobs` overlay (the normal case), `deploy.sh` passes `--jobs-container`: the sync (every minute)
+   and the renewal (03:00 and 15:00) then run in the `herdr-jobs` container (`deploy/control-plane/README.md`), their flags are
+   written to `~/.config/herdr-engineering/collab-jobs/jobs.env`, and neither systemd timer is installed (the spawn timer still is).
 4. Invited people: each minute run first calls `collab-provision.py` (host-side, with the host's
    AWS credentials), which adds the people `control_plane.collab.operator_user` invited to
    `cognito_group`, creating their Cognito account if needed. The operator, pool and group come

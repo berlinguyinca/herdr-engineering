@@ -89,7 +89,7 @@ def test_rendered_env_validates_with_the_collab_overlay(tmp_path):
     slice_ = tmp_path / "collab" / "collab-config.json"
     fcc.render_collab(load_fleet_config(central), slice_)
     extra = {"HERDR_COLLAB_CONFIG_DIR": str(slice_.parent), "HERDR_COLLAB_DATA_DIR": str(tmp_path / "data"),
-             "HERDR_COLLAB_SYNC_DIR": str(tmp_path / "sync"),
+             "HERDR_COLLAB_SYNC_DIR": str(tmp_path / "sync"), "HERDR_ACCESS_DIR": str(tmp_path / "access"),
              "HERDR_SHARE_CONFIG_DIR": str(tmp_path / "share"),
              "HERDR_COLLAB_EDGE_CONF": str(CP / "collab-edge" / "nginx.conf")}
     r = _config(central, envfile, "compose.yaml", "compose.collab.yaml", extra_env=extra)
@@ -127,7 +127,7 @@ def _collab_model(tmp_path):
     slice_ = tmp_path / "collab" / "collab-config.json"
     fcc.render_collab(load_fleet_config(central), slice_)
     extra = {"HERDR_COLLAB_CONFIG_DIR": str(slice_.parent), "HERDR_COLLAB_DATA_DIR": str(tmp_path / "data"),
-             "HERDR_COLLAB_SYNC_DIR": str(tmp_path / "sync"), "HERDR_SHARE_CONFIG_DIR": str(tmp_path / "share"),
+             "HERDR_COLLAB_SYNC_DIR": str(tmp_path / "sync"), "HERDR_ACCESS_DIR": str(tmp_path / "access"), "HERDR_SHARE_CONFIG_DIR": str(tmp_path / "share"),
              "HERDR_COLLAB_EDGE_CONF": str(CP / "collab-edge" / "nginx.conf")}
     r = _config(central, envfile, "compose.yaml", "compose.collab.yaml", fmt="json", extra_env=extra)
     assert r.returncode == 0, r.stderr
@@ -226,16 +226,25 @@ services:
 """
 
 
-def test_a_rollback_to_the_previous_compose_still_renders_with_compose_runs_environment(tmp_path):
+def test_compose_run_supplies_the_variables_a_previous_release_compose_requires(tmp_path):
+    """Really runs compose_run (real docker compose, `config -q`) against the previous release's compose.yaml."""
     script = (CP / "deploy.sh").read_text()
-    body = script[script.index("compose_run() {"):]
-    body = body[:body.index("\n}\n")]
-    assert 'HERDR_CP_APPS_DIR="$PIPELINES_DIR"' in body
-    apps = tmp_path / "apps"
-    apps.mkdir()
-    old = tmp_path / "compose.yaml"
-    old.write_text(_PREVIOUS_COMPOSE)
-    env = dict(os.environ, HERDR_CP_GITHUB_APP_DIR=str(tmp_path), HERDR_CP_APPS_DIR=str(apps))
-    r = subprocess.run(["docker", "compose", "-p", "t", "-f", str(old), "config", "-q"],
-                       env=env, capture_output=True, text=True, timeout=60)
+
+    def body(name):
+        start = script.index(name + "() {")
+        return script[start:script.index("\n}\n", start) + 3]
+
+    tree = tmp_path / "tree"
+    (tree / "deploy" / "control-plane").mkdir(parents=True)
+    (tree / "deploy" / "control-plane" / "compose.yaml").write_text(_PREVIOUS_COMPOSE)
+    envf = tmp_path / "env"
+    envf.write_text("")
+    pipelines = tmp_path / "pipelines"
+    pipelines.mkdir()
+    prog = (f'APPS_DIR="{tmp_path}/absent"; PIPELINES_DIR="{pipelines}"; COLLAB=0; FABRIC=0; ARTIFACT_HOST=0; JOBS=0; '
+            f'WEB_EGRESS_COMPOSE_ENABLED=0; ROLLBACK_IMAGES=""; GITHUB_APP_DIR="{tmp_path}"; FLEET_DIR=/x; LLM_DIR=/x; '
+            'MEMORY_PRIVATE_EGRESS_CIDR=; WEB_EGRESS_GENERATION=0; PROJECT=t\n'
+            + body("apps_dir_usable") + "\n" + body("apps_mount_dir") + "\n" + body("compose_run")
+            + f'\nAPPS_MOUNT_DIR=""\ncompose_run "{tree}" "{envf}" tag sha config -q\n')
+    r = subprocess.run(["bash", "-c", prog], capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stderr

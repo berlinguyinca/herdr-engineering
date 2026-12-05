@@ -207,6 +207,72 @@ def test_a_member_removed_from_the_group_loses_agent_access(host: Host) -> None:
     assert agent.rpc("tools/list").status == 401
 
 
+def _write_access(folder: Path, people: dict[str, str]) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "access.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "written": time.time(),
+                "operator": "operator",
+                "trusted_groups": [],
+                "people": people,
+            }
+        )
+    )
+
+
+def _enforcing(tmp_path: Path) -> dict[str, Any]:
+    return {"access_dir": tmp_path / "access", "access_enforce": True, "access_cache_seconds": 0.0}
+
+
+def test_mcp_door_follows_the_registry_when_enforced(migrated_dsn, tmp_path) -> None:
+    _write_access(tmp_path / "access", {"alice": "approved"})
+    with running_host(migrated_dsn, tmp_path, _enforcing(tmp_path)) as h:
+        agent, _, _ = agent_for(h, "alice")
+        assert agent.rpc("tools/list").status == 200
+        _write_access(tmp_path / "access", {"alice": "disabled"})
+        assert agent.rpc("tools/list").status == 401
+        _write_access(tmp_path / "access", {"alice": "approved"})
+        assert agent.rpc("tools/list").status == 200  # the same token: Disable is reversible
+        _write_access(tmp_path / "access", {"alice": "revoked"})
+        assert agent.rpc("tools/list").status == 401
+        (tmp_path / "access" / "access.json").unlink()  # no snapshot: refused
+        assert agent.rpc("tools/list").status == 401
+
+
+def test_registry_refusals_never_count_as_auth_failures(migrated_dsn, tmp_path) -> None:
+    _write_access(tmp_path / "access", {"alice": "approved"})
+    with running_host(migrated_dsn, tmp_path, _enforcing(tmp_path)) as h:
+        agent, _, _ = agent_for(h, "alice")
+        (tmp_path / "access" / "access.json").unlink()  # no snapshot: a valid token is refused
+        codes = [agent.rpc("tools/list").status for _ in range(70)]
+        assert codes == [401] * 70  # never 429: the token was fine, the registry refused
+        _write_access(tmp_path / "access", {"alice": "approved"})
+        assert agent.rpc("tools/list").status == 200  # the same client is not locked out
+        bad = Agent(h, "hat_" + "D" * 43)
+        bad_codes = [bad.rpc("ping").status for _ in range(61)]
+        assert bad_codes[:60] == [401] * 60 and bad_codes[60] == 429  # a bad token still counts
+
+
+def test_a_refused_valid_token_is_still_rate_limited_per_token(migrated_dsn, tmp_path) -> None:
+    _write_access(tmp_path / "access", {"alice": "approved"})
+    with running_host(migrated_dsn, tmp_path, _enforcing(tmp_path)) as h:
+        agent, _, _ = agent_for(h, "alice")
+        _write_access(tmp_path / "access", {"alice": "disabled"})
+        h.surface.mcp.per_token.limit = 5
+        codes = [agent.rpc("ping").status for _ in range(12)]
+        assert codes[0] == 401 and 429 in codes
+
+
+def test_mcp_door_unchanged_when_enforce_off(migrated_dsn, tmp_path) -> None:
+    _write_access(tmp_path / "access", {"alice": "disabled"})
+    over = {"access_dir": tmp_path / "access", "access_enforce": False}
+    with running_host(migrated_dsn, tmp_path, over) as h:
+        agent, _, _ = agent_for(h, "alice")
+        assert agent.rpc("tools/list").status == 200
+
+
 def test_token_cap_per_member(host: Host) -> None:
     s = sign_in(host)
     for _ in range(10):

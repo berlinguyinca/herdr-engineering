@@ -110,7 +110,7 @@ export class CollabApi {
   me() { return this.call('GET', '/me'); }
   link(idToken) { return this.call('POST', '/me', { id_token: idToken }); }
   rooms() { return this.call('GET', '/rooms'); }
-  // approval: the people who asked to join (operator: everyone; approvers: those waiting)
+  // approval: the people who asked to join (the operator only)
   users(status) { return this.call('GET', `/admin/users${status ? `?status=${encodeURIComponent(status)}` : ''}`); }
   decideUser(user, action, reason) {
     return this.call('POST', `/admin/users/${encodeURIComponent(user)}/${encodeURIComponent(action)}`, reason ? { reason } : {});

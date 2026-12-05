@@ -65,15 +65,24 @@ def head(n):
     return p["head_after_review"] if moved else p["head"]
 if argv[:2] == ["pr", "view"]:
     n = argv[2]; p = pr(n)
-    out({"number": int(n), "headRefOid": head(n), "state": "OPEN", "isDraft": p.get("draft", False),
-         "title": p.get("title", "t"), "body": p.get("body", ""), "baseRefName": "main", "commits": []})
+    out({"number": int(n), "headRefOid": head(n), "state": "MERGED" if p.get("merged") else "OPEN",
+         "isDraft": p.get("draft", False),
+         "title": p.get("title", "t"), "body": p.get("body", ""), "baseRefName": p.get("base", "main"), "commits": []})
+elif argv[:2] == ["pr", "merge"]:
+    n = argv[2]; p = pr(n)
+    match = argv[argv.index("--match-head-commit") + 1] if "--match-head-commit" in argv else None
+    if p.get("merge_error") or (match and match != p.get("head_at_merge", head(n))):
+        sys.stderr.write("gh: Head branch was modified. Review and try the merge again. (HTTP 409)"); sys.exit(1)
+    p["merged"] = True
+    json.dump(st, open(st_path, "w"))
 elif argv[:2] == ["pr", "diff"]:
     if pr(argv[2]).get("diff_error"):
         sys.stderr.write(pr(argv[2])["diff_error"]); sys.exit(1)
     sys.stdout.write(pr(argv[2])["diff"])
 elif argv[:2] == ["pr", "list"]:
     out([{"number": int(n), "headRefOid": head(n), "isDraft": pr(n).get("draft", False),
-          "updatedAt": pr(n).get("updated_at", "2999-01-01T00:00:00Z")} for n in st["prs"]])
+          "updatedAt": pr(n).get("updated_at", "2999-01-01T00:00:00Z"),
+          "baseRefName": pr(n).get("base", "main")} for n in st["prs"]])
 elif argv[:2] == ["repo", "view"]:
     out(st.get("repos", {}).get(argv[2], {"isArchived": False, "isFork": False}))
 elif argv[:2] == ["auth", "token"]:
@@ -87,13 +96,47 @@ elif argv[0] == "api":
         elif argv[i] in ("--input", "-H"): i += 2
         else: rest.append(argv[i]); i += 1
     parts = rest[0].split("?")[0].split("/")
+    if method == "GET" and len(parts) == 3:                      # repos/<owner>/<name>: the repository record
+        if st.get("repo_error"):
+            sys.stderr.write("gh: Bad Gateway (HTTP 502)"); sys.exit(1)
+        out({"full_name": "/".join(parts[1:]), "default_branch": st.get("default_branch", "main")}); sys.exit(0)
+    if method == "GET" and parts[3] == "contents":
+        import base64, urllib.parse
+        ref = urllib.parse.unquote(rest[0].split("?ref=")[1]) if "?ref=" in rest[0] else ""
+        key = ref + ":" + "/".join(parts[4:])
+        found = st.get("contents", {}).get(key)
+        if found is None or isinstance(found, dict):
+            sys.stderr.write("gh: " + (found["error"] if found else "Not Found (HTTP 404)")); sys.exit(1)
+        out({"type": "file", "encoding": "base64", "content": base64.encodebytes(found.encode()).decode()}); sys.exit(0)
+    if method == "GET" and parts[3] == "rules":                  # rules/branches/<branch>: the ruleset's rules
+        found = st.get("rules", {}).get("/".join(parts[5:]))
+        if found is None or isinstance(found, dict):
+            sys.stderr.write("gh: " + (found["error"] if found else "Not Found (HTTP 404)")); sys.exit(1)
+        out(found); sys.exit(0)
+    if method == "GET" and parts[3] == "branches" and parts[-2:] == ["protection", "required_status_checks"]:
+        found = st.get("protection", {}).get("/".join(parts[4:-2]))   # classic branch protection; none: a 404
+        if found is None or "error" in found:
+            sys.stderr.write("gh: " + (found["error"] if found else "Not Found (HTTP 404)")); sys.exit(1)
+        out({"url": "https://api.github.invalid/p", "strict": False, "contexts": found.get("contexts", []),
+             "checks": [{"context": c, "app_id": -1} for c in found.get("contexts", [])]}); sys.exit(0)
     if method == "POST" and parts[3] == "statuses":
         import datetime
         now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         st.setdefault("statuses", {}).setdefault(parts[4], []).insert(
-            0, {**json.loads(data), "created_at": now, "updated_at": now})
+            0, {**json.loads(data), "created_at": now, "updated_at": now, "creator": {"login": "operator"}})
+    elif method == "GET" and parts[-1] in ("status", "statuses") and st.get("statuses_error"):
+        sys.stderr.write("gh: Bad Gateway (HTTP 502)"); sys.exit(1)
     elif method == "GET" and parts[-1] == "status":
-        out({"statuses": st.get("statuses", {}).get(parts[4], [])}); sys.exit(0)
+        # the REAL combined endpoint: the latest entry per context, and no `creator` key on the items
+        latest = {}
+        for s in st.get("statuses", {}).get(parts[4], []):
+            latest.setdefault(s.get("context"), {k: v for k, v in s.items() if k != "creator"})
+        out({"state": "pending", "sha": parts[4], "statuses": list(latest.values())}); sys.exit(0)
+    elif method == "GET" and parts[-1] == "statuses":
+        # the REAL list endpoint: every entry, newest first, WITH `creator`, paginated
+        q = dict(x.split("=") for x in rest[0].split("?")[1].split("&")) if "?" in rest[0] else {}
+        per, page = int(q.get("per_page", 30)), int(q.get("page", 1))
+        out(st.get("statuses", {}).get(parts[4], [])[(page - 1) * per:page * per]); sys.exit(0)
     elif method == "GET" and parts[-1] == "check-runs":
         q = dict(x.split("=") for x in rest[0].split("?")[1].split("&")) if "?" in rest[0] else {}
         per, page = int(q.get("per_page", 30)), int(q.get("page", 1))
@@ -101,6 +144,8 @@ elif argv[0] == "api":
         out({"check_runs": runs[(page - 1) * per:page * per], "total_count": len(runs)}); sys.exit(0)
     elif method == "GET" and parts[-1] == "comments":
         out(st.get("comments", [])); sys.exit(0)
+    elif method == "POST" and parts[-1] == "comments" and st.get("fail_comment_writes"):
+        sys.stderr.write("gh: Bad Gateway (HTTP 502)"); sys.exit(1)
     elif method == "POST" and parts[-1] == "comments":
         c = {"id": 1000 + len(st.setdefault("comments", [])), "body": json.loads(data)["body"],
              "user": {"login": "operator"}, "html_url": "https://github.invalid/c/1"}

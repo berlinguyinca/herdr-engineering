@@ -24,6 +24,7 @@ from tests.artifact_host.member_support import (
     ORIGIN,
     call,
     create,
+    exchange,
     publish_files,
     published,
     sha,
@@ -975,3 +976,69 @@ def test_the_member_host_matches_exactly_as_sent_like_member_web(migrated_dsn, t
         assert h.get("/api/member/config", _on(MEMBER_HOST.upper())).status == 404
         cfg = h.get("/api/member/config", _on(MEMBER_HOST)).json()
         assert cfg["redirect_uri"] == f"{MEMBER_ORIGIN}/my/callback"
+
+
+# ---------------------------------------------------------------- the access registry (operator approval)
+
+
+def _write_access(folder: Path, people: dict[str, str], *, written: float | None = None) -> Path:
+    folder.mkdir(parents=True, exist_ok=True)
+    doc = {
+        "version": 1,
+        "written": time.time() if written is None else written,
+        "operator": "operator",
+        "trusted_groups": [],
+        "people": people,
+    }
+    path = folder / "access.json"
+    path.write_text(json.dumps(doc))
+    return path
+
+
+def _enforcing(tmp_path: Path) -> dict[str, Any]:
+    return {"access_dir": tmp_path / "access", "access_enforce": True, "access_cache_seconds": 0.0}
+
+
+def test_member_web_refuses_disabled_member_within_a_minute(migrated_dsn, tmp_path) -> None:
+    from tests.artifact_host.seed import running_host
+
+    _write_access(tmp_path / "access", {"alice": "approved"})
+    with running_host(migrated_dsn, tmp_path, _enforcing(tmp_path)) as h:
+        session = sign_in(h, "alice")
+        assert call(h, session, "GET", "/me").status == 200
+        _write_access(tmp_path / "access", {"alice": "disabled"})
+        assert call(h, session, "GET", "/me").status == 401
+        assert exchange(h, "alice").status == 401  # and a fresh sign-in is refused too
+        _write_access(tmp_path / "access", {"alice": "approved"})
+        assert call(h, session, "GET", "/me").status == 200
+
+
+def test_member_web_unchanged_when_enforce_off(migrated_dsn, tmp_path) -> None:
+    from tests.artifact_host.seed import running_host
+
+    _write_access(tmp_path / "access", {"alice": "disabled"})
+    over = {"access_dir": tmp_path / "access", "access_enforce": False}
+    with running_host(migrated_dsn, tmp_path, over) as h:
+        assert h.surface.member.s.access is None
+        assert call(h, sign_in(h, "alice"), "GET", "/me").status == 200
+
+
+def test_member_web_refuses_when_snapshot_unavailable_and_enforce_on(migrated_dsn, tmp_path) -> None:
+    from tests.artifact_host.seed import running_host
+
+    with running_host(migrated_dsn, tmp_path, _enforcing(tmp_path)) as h:  # no access.json at all
+        assert exchange(h, "alice").status == 401
+        old = ms.mint_session(MEMBER_SECRET, "alice", time.time() + 600)
+        assert call(h, old, "GET", "/me").status == 401
+    _write_access(tmp_path / "access", {"alice": "approved"}, written=time.time() - 100000)  # stale
+    with running_host(migrated_dsn, tmp_path, _enforcing(tmp_path)) as h:
+        assert exchange(h, "alice").status == 401
+
+
+def test_member_web_pending_member_is_refused_when_enforcing(migrated_dsn, tmp_path) -> None:
+    from tests.artifact_host.seed import running_host
+
+    _write_access(tmp_path / "access", {"bob": "approved"})  # alice is unknown: pending
+    with running_host(migrated_dsn, tmp_path, _enforcing(tmp_path)) as h:
+        assert exchange(h, "alice").status == 401
+        assert exchange(h, "bob").status == 200

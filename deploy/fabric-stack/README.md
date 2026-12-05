@@ -163,6 +163,10 @@ deploy/fabric-stack/certs-sync.sh install     # one-time: private CA, first cert
 deploy/fabric-stack/certs-sync.sh renew       # what the timer runs (certbot renew if due + tailscale cert)
 ```
 
+When the `herdr-jobs` container is running with the `fabric-certs` job (label `herdr.jobs`), `install` leaves the timer out and the container
+runs `renew` hourly with the dedicated Route 53 key mounted read-only (`deploy/control-plane/README.md`); `deploy.sh` disables an existing
+`herdr-fabric-certs.timer` once the container is healthy.
+
 Order for the switch-over: `certs-sync.sh install`, `tailscale serve --https=443 off`, `docker compose up -d fabric-gateway`.
 The `:9447` serve rule is unaffected. Roll back with `tailscale serve --bg --https=443 http://127.0.0.1:8787` and the
 previous gateway command.

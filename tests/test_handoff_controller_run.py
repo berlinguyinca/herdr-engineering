@@ -3,8 +3,10 @@ git repos and a real `herdr agent list` row type; the `herdr_server` tests drive
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
+import time
 import tomllib
 from pathlib import Path
 
@@ -440,6 +442,17 @@ def test_the_side_pane_hook_is_skipped_when_the_module_does_not_exist_and_asked_
     world.session("p1", 10.0)
     world.tick(world.pane("p1", tab="t7"), world.pane("p2", tab="t7"))
     assert set(world.ctl._tabs) == {"t7"}
+
+
+def test_the_default_side_pane_hooks_use_the_state_dir_of_the_controllers_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from herdr_engineering.side_pane import state as side_state
+    monkeypatch.setenv("HERDR_ENGINEERING_STATE", str(tmp_path / "other"))  # the process env points elsewhere
+    env = {"HOME": str(tmp_path), "HERDR_ENGINEERING_STATE": str(tmp_path / "state"), "HERDR_HANDOFF_STORE": str(tmp_path / "store")}
+    ctl = build_controller(env, require_binaries=False)
+    pane = AgentPane("p9", "t9", "claude", "idle", None, None)
+    side_state.write_marker(side_state.state_dir(env), side_state.Marker("t9", "p9", "term9", None, os.getpid(), time.time()))
+    assert ctl.is_side_pane(pane)
+    assert not side_state.is_marked(side_state.state_dir(os.environ), pane, time.time())
 
 
 def test_a_tick_with_no_herdr_does_nothing(tmp_path: Path) -> None:

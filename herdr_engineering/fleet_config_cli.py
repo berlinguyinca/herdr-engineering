@@ -200,6 +200,8 @@ COLLAB_KEYS = frozenset({"cognito_pool", "cognito_clients", "cognito_group", "co
                          "skills",
                          "summary_fix",   # summary_fix: ids of the operator's summary-fix room and agent, no secret
                          "delegation_enabled",
+                         "access_enforce",  # bool: the artifact host's member web obeys the access registry
+                         "access_dir",    # container path of the access registry directory (/access); no secret
                          "members",       # plan 5 member web: carries session_secret (the slice is 0600, collab-public only)
                          "task_lease_seconds"})   # a number of seconds, no secret
 
@@ -227,6 +229,12 @@ def collab_values(cfg: FleetConfig) -> dict:
     if not isinstance(user, str) or not user:
         raise FleetConfigError("control_plane.collab.operator_user is required (the Cognito username "
                                "the dashboard's no-sign-in collaboration acts as)")
+    access_dir = collab.get("access_dir")
+    if access_dir is not None and (not isinstance(access_dir, str) or not access_dir.startswith("/")):
+        raise FleetConfigError("control_plane.collab.access_dir must be an absolute path (inside the container: /access)")
+    enforce = collab.get("access_enforce")
+    if enforce is not None and not isinstance(enforce, bool):
+        raise FleetConfigError("control_plane.collab.access_enforce must be true or false")
     lease = collab.get("task_lease_seconds")
     if lease is not None and (isinstance(lease, bool) or not isinstance(lease, (int, float)) or not 60 <= lease <= 7 * 86400):
         raise FleetConfigError("control_plane.collab.task_lease_seconds must be a number of seconds, 60 to 604800")
@@ -388,7 +396,8 @@ SHARE_KEYS = frozenset({"enabled", "max_share_bytes", "max_total_bytes", "max_fi
 SHARE_SLICE_KEYS = ("enabled", "max_share_bytes", "max_total_bytes", "max_files", "default_public_days",
                     "session_seconds", "signing_secret", "annotations", "public_url", "public_host", "member_host")
 # Cognito identifiers share-public needs for lab sign-in (public values; no group, no operator).
-SHARE_COLLAB_KEYS = ("cognito_pool", "cognito_clients", "cognito_web_client", "cognito_domain", "public_url")
+SHARE_COLLAB_KEYS = ("cognito_pool", "cognito_clients", "cognito_web_client", "cognito_domain", "public_url",
+                     "access_enforce")      # access_enforce: lab recipients must be approved by the operator (default false)
 SHARE_FIXED_DIRS = {"shares_dir": "/shares", "events_dir": "/share-events",
                     "marker_dir": "/var/lib/herdr/share-markers"}
 SHARE_CAP_DEFAULTS = {"max_share_bytes": 512 * 1024 * 1024, "max_files": 20000,
@@ -492,6 +501,8 @@ def share_values(cfg: FleetConfig) -> dict:
     seconds = share.get("session_seconds", 14400)
     if isinstance(seconds, bool) or not isinstance(seconds, int) or seconds < 60:
         raise FleetConfigError("control_plane.share.session_seconds must be an integer >= 60")
+    if collab.get("access_enforce") is not None and not isinstance(collab["access_enforce"], bool):
+        raise FleetConfigError("control_plane.collab.access_enforce must be true or false")
     return {"collab": {k: collab[k] for k in SHARE_COLLAB_KEYS if k in collab},
             "share": {k: share[k] for k in SHARE_SLICE_KEYS if k in share}}
 
@@ -545,6 +556,7 @@ ARTIFACT_HOST_MIN_PASSWORD = 16
 ARTIFACT_HOST_MIN_DISTINCT = 10  # distinct characters a secret must hold ("a" * 32 and "ab" * 16 are refused)
 # Fixed, not configurable: these must match deploy/artifact-host/compose.yaml (a test keeps them in step).
 ARTIFACT_HOST_INTERNAL_BIND = "172.31.252.18"
+ARTIFACT_HOST_ACCESS_DIR = "/access"   # where the host compose mounts the access registry (read-only), public role only
 ARTIFACT_HOST_RELAY_URL = "http://artifact-host-relay:8091"
 ARTIFACT_HOST_SLICE_FILES = ("public.json", "internal.json", "migrate.json")
 ARTIFACT_HOST_ADMIN_PASSWORD_FILE = "db-admin-password"
@@ -724,6 +736,9 @@ def artifact_host_slices(cfg: FleetConfig) -> dict[str, dict] | None:
             "8090 and 8091"
         )
     collab = _share_mapping(cfg)[1]
+    access_enforce = collab.get("access_enforce", False)
+    if not isinstance(access_enforce, bool):
+        raise FleetConfigError("control_plane.collab.access_enforce must be true or false")
     taken = {_loose_hostname(collab.get("public_url"))}
     dashboard_hosts = collab.get("dashboard_hosts")
     if isinstance(dashboard_hosts, list):
@@ -798,6 +813,7 @@ def artifact_host_slices(cfg: FleetConfig) -> dict[str, dict] | None:
             "session_secret": secrets_["session_secret"],
             "claim_key": secrets_["claim_key"],
             "health_port": health,
+            "access": {"dir": ARTIFACT_HOST_ACCESS_DIR, "enforce": access_enforce},
             "database": database("public"),
         },
         # Only the digest of the dashboard's key, and no session or claim key: this role serves the dashboard.

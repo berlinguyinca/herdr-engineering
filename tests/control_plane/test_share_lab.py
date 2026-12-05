@@ -16,6 +16,7 @@ from herdr_engineering.control_plane.collab_cognito import CognitoAuthenticator
 from herdr_engineering.control_plane.share_bundle import remove_state, write_state
 from herdr_engineering.control_plane.share_lab import authorise_lab
 from herdr_engineering.control_plane.share_session import (
+    MAX_SESSION,
     check_csrf,
     check_session,
     csrf_token,
@@ -75,9 +76,9 @@ def authenticator():
 
 def test_session_round_trip_and_shape():
     s = mint_session(SECRET, "shr-1", "alice", NOW0 + 100, email="alice@lab.example", basis="e")
-    assert re.fullmatch(r"[A-Za-z0-9_.-]+", s) and "/" not in s and len(s) <= 768
+    assert re.fullmatch(r"[A-Za-z0-9_.-]+", s) and "/" not in s and len(s) <= MAX_SESSION
     assert check_session(SECRET, "shr-1", s, NOW0) == {"identity": "alice", "exp": NOW0 + 100, "email": "alice@lab.example",
-                                                         "basis": "e"}
+                                                         "basis": "e", "groups": ()}
     assert check_session(SECRET, "shr-1", s, NOW0 + 99.9) is not None
 
 
@@ -151,7 +152,7 @@ def test_old_format_sessions_are_gone():
 
 def test_longest_session_fits_the_limit():
     s = mint_session(SECRET, "shr-1", "a" * 128, NOW0 + 100, email="e" * 250 + "@b.c", basis="e")
-    assert len(s) <= 768
+    assert len(s) <= MAX_SESSION
     assert check_session(SECRET, "shr-1", s, NOW0)["email"] == "e" * 250 + "@b.c"
 
 
@@ -175,7 +176,7 @@ def test_csrf_token_binds_share_and_session():
 
 def test_email_allows_without_any_group():
     got = authorise_lab(LAB_STATE, access("alice"), ident("alice"), authenticator())
-    assert got == {"identity": "alice", "email": "alice@lab.example", "exp": NOW0 + 3600, "basis": "e"}
+    assert got == {"identity": "alice", "email": "alice@lab.example", "exp": NOW0 + 3600, "basis": "e", "groups": ()}
 
 
 def test_non_ascii_emails_never_match():
@@ -697,7 +698,7 @@ def test_session_url_discloses_neither_email_nor_identity():
         assert needle not in s and needle.encode() not in blob and binascii.hexlify(needle.encode()).decode() not in s
         assert base64.urlsafe_b64encode(needle.encode()).rstrip(b"=").decode() not in s
     assert len(s) == len(t)                                        # padded: the length reveals nothing
-    assert check_session(SECRET, "shr-1", s, NOW0) == {"identity": user, "exp": NOW0 + 100, "email": email, "basis": "e"}
+    assert check_session(SECRET, "shr-1", s, NOW0) == {"identity": user, "exp": NOW0 + 100, "email": email, "basis": "e", "groups": ()}
     assert s != mint_session(SECRET, "shr-1", user, NOW0 + 100, email=email, basis="e")
     assert check_session(b"B" * 32, "shr-1", s, NOW0) is None
 
@@ -705,7 +706,7 @@ def test_session_url_discloses_neither_email_nor_identity():
 def test_longest_values_fit_the_segment_and_regex():
     from herdr_engineering.control_plane.share_public import _SESSION_SEGMENT
     s = mint_session(SECRET, "shr-1", "a" * 128, NOW0 + 100, email="e" * 250 + "@b.c", basis="g")
-    assert _SESSION_SEGMENT.fullmatch(s) and len(s) <= 768
+    assert _SESSION_SEGMENT.fullmatch(s) and len(s) <= MAX_SESSION
     assert check_session(SECRET, "shr-1", s, NOW0)["identity"] == "a" * 128
 
 def test_modules_import_and_fail_clearly_without_cryptography():

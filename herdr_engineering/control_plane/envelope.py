@@ -482,28 +482,42 @@ class SourceLedger:
         database ordering columns are never copied into the ledger checkpoint.
         """
         with self.lock:
-            self._events.clear()
-            self._sequences.clear()
-            self._sources.clear()
+            self.clear_replay()
             rows = [e for e in events if e.get("source") is not None
                     and e.get("source_sequence") is not None]
             if not preserve_order:
                 rows.sort(key=lambda e: str(e.get("ingest_timestamp") or ""))
             for e in rows:
-                meta = e.get("payload") or {}
-                if isinstance(meta, str):
-                    try:
-                        meta = json.loads(meta)
-                    except ValueError:
-                        meta = {}
-                digest = ((meta.get("_envelope") or {}).get("content_sha256")
-                          if isinstance(meta, dict) else None)
-                received = e.get("ingest_timestamp")
-                received = received.isoformat() if isinstance(received, datetime) else str(received or "")
-                env = {"event_id": e["event_id"], "source": e["source"], "actor": e.get("actor"),
-                       "source_sequence": int(e["source_sequence"]),
-                       "content_hash": digest, "received_at": received}
-                self.commit(env, persist=False)
+                self.replay_row(e)
+
+    def clear_replay(self) -> None:
+        """Empty the ledger before a replay that feeds rows one at a time through :meth:`replay_row`."""
+        with self.lock:
+            self._events.clear()
+            self._sequences.clear()
+            self._sources.clear()
+
+    def replay_row(self, e: dict) -> None:
+        """Commit one durable row, in the caller's admission order; rows without an envelope are skipped.
+
+        ``hydrate(rows, preserve_order=True)`` is ``clear_replay()`` plus this for each row, so a replay can stream the
+        log instead of holding it."""
+        if e.get("source") is None or e.get("source_sequence") is None:
+            return
+        meta = e.get("payload") or {}
+        if isinstance(meta, str):
+            try:
+                meta = json.loads(meta)
+            except ValueError:
+                meta = {}
+        digest = ((meta.get("_envelope") or {}).get("content_sha256")
+                  if isinstance(meta, dict) else None)
+        received = e.get("ingest_timestamp")
+        received = received.isoformat() if isinstance(received, datetime) else str(received or "")
+        env = {"event_id": e["event_id"], "source": e["source"], "actor": e.get("actor"),
+               "source_sequence": int(e["source_sequence"]),
+               "content_hash": digest, "received_at": received}
+        self.commit(env, persist=False)
 
     # ---------------------------------------------------------------- views
     def _view(self, state: dict) -> dict:
