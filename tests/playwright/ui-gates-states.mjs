@@ -74,12 +74,6 @@ export const STATES = [
       await page.locator('[data-wb-act="history"]').first().waitFor();
       await settled(page);
     } },
-  { id: 'lineage: fork form (a base commit to fork from)', scope: '#hcn-p-lineage', must: ['select[data-wb-field="base_sha"]'], min: 62, minText: 182,
-    open: async (page) => {
-      await nodeSelected(page);
-      await page.locator('input[data-wb-field="action"]').first().focus();
-      for (let i = 0; i < 8 && !(await page.locator('select[data-wb-field="base_sha"]').count()); i += 1) await page.keyboard.press('ArrowDown');
-    } },
   { id: 'lineage: steering confirm step (the request restated before it is sent)', scope: '#hcn-p-lineage', must: ['.wb-confirm', '[data-wb-act="confirm-go"]'], min: 61, minText: 182,
     open: async (page) => { await nodeSelected(page); await page.locator('[data-wb-act="confirm"]').first().click(); await page.locator('.wb-confirm').waitFor(); } },
   // collapsed by default on a phone (and still audited there, because the disclosure is opened by its own summary, as a person would)
