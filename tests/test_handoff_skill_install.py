@@ -1,5 +1,6 @@
 """The /handoff skill rides the /summary installer: same ownership contract, no Pi prompt."""
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -100,3 +101,29 @@ def test_cli_installs_both_skills_by_default_and_one_on_request(tmp_path):
     assert run("install").returncode == 0
     assert run("verify").returncode == 0
     assert run("uninstall").returncode == 0 and run("verify").returncode == 1
+
+
+# `herdr-handoff` 0.6.0 (herdr_handoff_cli.py `_LIST_FIELDS` / `_JSON_KEYS`): the --from-json keys it accepts. The
+# goal is NOT one of them (it is the required --goal flag), and every list field must hold plain strings.
+_CLI_LIST_KEYS = {"completed", "remaining", "decisions", "risks", "validation", "constraints", "next_commands",
+                  "files", "pull_requests", "unverified"}
+_CLI_JSON_KEYS = _CLI_LIST_KEYS | {"resume_point", "workspace", "report"}
+
+
+def _documented_briefing_keys() -> set[str]:
+    body = SKILL.read_text().split("## 3. Compose the briefing", 1)[1].split("\n## ", 1)[0]
+    keys: set[str] = set()
+    for line in body.splitlines():
+        if line.startswith("- `"):
+            keys.update(re.findall(r"`([a-z_]+)`", line.split(": ", 1)[0]))
+    return keys
+
+
+def test_skill_briefing_keys_match_the_herdr_handoff_cli_contract():
+    section = SKILL.read_text().split("## 3. Compose the briefing", 1)[1].split("\n## 4.", 1)[0]
+    documented = _documented_briefing_keys()
+    assert documented, "section 3 documents no keys"
+    assert "goal" not in documented, "goal is the --goal flag; --from-json rejects it as an unknown key"
+    assert documented <= _CLI_JSON_KEYS, f"keys the CLI rejects: {sorted(documented - _CLI_JSON_KEYS)}"
+    assert "--goal" in section
+    assert "plain strings" in section and "(with the reason)" not in section
