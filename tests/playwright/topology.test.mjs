@@ -115,44 +115,6 @@ test('topology group pagination preserves keyboard focus through refresh and the
  assert.equal(await page.locator('[data-tx-disclosure="project:project-25"]>summary').evaluate(e=>e===document.activeElement),true);
 }));
 
-test('topology does not report zero current missions while one mission feed has never loaded',async()=>withApp(async(page,base)=>{
- let unavailable=true;
- await seed(page);
- await page.route('**/api/v1/missions',route=>route.fulfill({json:{missions:[{mission_id:'manual',title:'Manual plan',host_id:'beast',status:'active',updated_at:new Date().toISOString()}]}}));
- await page.route('**/api/v1/mission-activity',route=>unavailable?route.fulfill({status:503,json:{error:'temporarily unavailable'}}):route.fulfill({json:{activities:[]}}));
- await page.goto(`${base}/#/topology`);
- await page.waitForFunction(()=>document.body.innerText.includes('Live missions could not refresh.'),null,{timeout:10000});
- await page.locator('[data-tx-disclosure="host:beast"]>summary').click();
- await page.getByText('Manual plan',{exact:true}).waitFor();
- const metric=page.locator('[data-tx-metrics]>div').filter({hasText:'current missions'}).locator('strong');
- assert.equal(await metric.innerText(),'—');
- assert.match(await page.locator('[data-tx-result]').innerText(),/Partial view/);
- unavailable=false;
- await page.waitForFunction(()=>[...document.querySelectorAll('[data-tx-metrics]>div')].find(e=>e.innerText.includes('current missions'))?.querySelector('strong')?.textContent==='1',null,{timeout:12000});
-}));
-
-// Task 14 extras, on the shared fixture (stub API, fake clock).
-const projection=(n,health)=>({contract_version:1,mission_key:`pi:M${n}`,host_id:'beast',observed_at:T0,snapshot_at:T0,activity_snapshot_at:T0,connection:'connected',
- mission:{id:`M${n}`,title:`Mission ${n}`,status:'EXECUTING'},freshness:{state:'live',age_seconds:1,stale_after_seconds:3600,disconnect_after_seconds:7200},
- activity:{health,currentActivity:{summary:`Working ${n}`}}});
-
-test('topology: a current row shows a status dot whose colour follows the row (attention differs from ok)',async()=>withPage(async(page,base)=>{
- await boot(page,base,'/topology',p=>({
-  '/api/v1/hosts':{hosts:[{host_id:'beast',host_name:'Beast',status:'healthy',last_seen:T0}]},
-  '/api/v1/services':{services:[]},'/api/v1/sessions':{sessions:[]},'/api/v1/missions':{missions:[]},
-  '/api/v1/mission-activity':{activities:[projection(1,'active'),projection(2,'stalled')]},
-  '/api/v1/ci':{available:true,status:'connected',pipelines:{}},
- })[p]||{});
- await page.locator('[data-tx-disclosure="host:beast"]>summary').click();
- await until(()=>page.locator('[data-topology-entry] .tx-dot').count().then(n=>n===2),'two dotted rows');
- const dots=await page.evaluate(()=>[...document.querySelectorAll('[data-topology-entry]')].map(row=>({
-  attention:!!row.querySelector('.tx-warning'),colour:getComputedStyle(row.querySelector('.tx-dot')).backgroundColor})));
- const ok=dots.find(d=>!d.attention),attention=dots.find(d=>d.attention);
- assert.ok(ok&&attention,JSON.stringify(dots));
- assert.notEqual(attention.colour,ok.colour,'an attention row is not shown with the healthy dot');
- assert.equal(attention.colour,await page.evaluate(()=>{const p=document.createElement('p');p.style.color='var(--status-attention)';document.body.append(p);const c=getComputedStyle(p).color;p.remove();return c;}));
-}));
-
 test('services: "last report" ticks in place without re-rendering rows',async()=>withPage(async(page,base)=>{
  const services=['a','b'].map(id=>({service_id:id,service_name:`Service ${id}`,status:'healthy',host_id:'beast',port:8000,updated_at:T0,catalog:{scope:'herdr'}}));
  await boot(page,base,'/services?status=all',p=>p==='/api/v1/services'?{services}:{});

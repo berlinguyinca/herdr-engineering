@@ -57,13 +57,6 @@ test('a multi-source page stays red while one source fails, and recovers when it
   });
 });
 
-test('a Pi mission whose live activity fails turns red',async()=>withPage(async(page,base)=>{
- await boot(page,base,'/missions/pi%3Amsn-1',p=>decodeURIComponent(p)==='/api/v1/missions/pi:msn-1'?{__status:404,json:{error:'not found'}}:p.includes('activity')?{__status:500,json:{error:'telemetry down'}}:OK);
- await until(async()=>(await chips(page))[0]?.state==='error','red chip',25000);
- assert.equal((await chips(page)).length,1);
- assert.match((await chips(page))[0].text,/telemetry down/);
-}));
-
 test('the GitHub chip shows sync status, stale, partial and deferred repositories',async()=>withPage(async(page,base)=>{
  let snapshot={status:'partial',stale:true,partial:true,deferred_repos:['acme/a','acme/b']};
  await boot(page,base,'/github',p=>p==='/api/v1/github'?{...OK,...snapshot}:p.startsWith('/api/v1/github')?{...OK}:OK);

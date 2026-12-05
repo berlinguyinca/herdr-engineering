@@ -8,12 +8,7 @@ import {boot,until,sleep,T0} from './helpers/live.mjs';
 
 const shots=path.resolve(import.meta.dirname,'../../docs/specs/herdr-work-command-center-wc001/screenshots');
 const snap='2026-01-01T00:00:08Z';
-const projection=(id,title,o={})=>({mission_key:`pi:${id}`,activity_snapshot_at:snap,host_id:'beast',mission:{id,title,status:'EXECUTING'},freshness:{state:'live',age_seconds:2},activity:{health:'active'},...o});
 const API={
- '/api/v1/mission-activity':{activities:[
-  projection('MSN-1','Repair parser',{activity:{health:'active',acceptanceCoverage:{completed:1,total:4}}}),
-  projection('MSN-2','Stuck deploy',{activity:{health:'blocked'}}),
-  projection('MSN-3','<img src=x onerror="window.__xss=1">hostile',{})]},
  '/api/v1/missions':{missions:[{mission_id:'MSN-9',title:'Archived survey',created_at:'2025-12-30T10:00:00Z',updated_at:'2025-12-31T10:00:00Z'}]},
  '/api/v1/sessions':{sessions:[{session_id:'s-1',host_id:'beast',status:'running',updated_at:snap,mission_key:'pi:MSN-1'},{session_id:'s-solo',host_id:'beast',status:'running',updated_at:snap,display_name:'Solo agent'}]},
 };
@@ -21,51 +16,6 @@ const rawHandler=p=>API[p]??{services:[],hosts:[],activities:[],events:[],items:
 const card='[data-overview="week"]';
 
 const handler=withFlag(rawHandler);
-test('overview shows the This week card with honest coverage and measured progress only',async()=>withPage(async(page,base)=>{
- const errors=[];page.on('pageerror',e=>errors.push(e.message));
- await boot(page,base,'/overview',handler);
- await page.locator(`${card} .wk-row`).first().waitFor({timeout:8000});
- const text=await page.locator(card).innerText();
- assert.match(text,/This week/);
- assert.match(text,/Partial data/);
- assert.match(text,/snapshot/);
- assert.equal(await page.locator(`${card} progress`).count(),1,'only the mission with acceptance evidence has a progress bar');
- assert.match(await page.locator(`${card} progress`).getAttribute('aria-label'),/Repair parser/);
- assert.equal(await page.evaluate(()=>window.__xss),undefined,'hostile title did not execute');
- assert.equal(await page.locator(`${card} img`).count(),0);
- // Below Attention, and existing cards still render.
- const order=await page.evaluate(()=>[...document.querySelectorAll('[data-overview]')].map(e=>e.dataset.overview));
- assert.equal(order[0],'attention');assert.equal(order[1],'week');assert.ok(order.includes('sessions')&&order.includes('missions'));
- assert.deepEqual(errors,[]);
-}));
-
-test('a row opens the existing mission and session routes in one click, by keyboard too',async()=>withPage(async(page,base)=>{
- await boot(page,base,'/overview',handler);
- await page.locator(`${card} .wk-row`).first().waitFor({timeout:8000});
- await page.locator(`${card} a`,{hasText:'Repair parser'}).click();
- await until(async()=>(await page.evaluate(()=>location.hash)).startsWith('#/missions/pi%3AMSN-1'),'mission route');
- await page.goBack();
- await page.locator(`${card} .wk-row`).first().waitFor({timeout:8000});
- const link=page.locator(`${card} a`,{hasText:'Solo agent'});
- await link.focus();
- assert.equal(await link.evaluate(el=>el===document.activeElement),true,'row link is keyboard focusable');
- await page.keyboard.press('Enter');
- await until(async()=>(await page.evaluate(()=>location.hash)).startsWith('#/herd/session/s-solo'),'session route');
-}));
-
-test('an unchanged refresh keeps the card and its focus, and a failing source shows a stale note',async()=>withPage(async(page,base)=>{
- let broken=false;
- await boot(page,base,'/overview',p=>p==='/api/v1/sessions'&&broken?{__status:500,json:{error:'down'}}:handler(p));
- await page.locator(`${card} .wk-row`).first().waitFor({timeout:8000});
- const link=page.locator(`${card} a`,{hasText:'Repair parser'});
- await link.focus();
- await page.clock.runFor(6000);await sleep(100);
- assert.equal(await link.evaluate(el=>el===document.activeElement),true,'focus survives refresh');
- broken=true;await page.clock.runFor(31000);
- await until(async()=>/Could not refresh agents/.test(await page.locator(card).innerText()),'stale note');
- assert.ok(await page.locator(`${card} .wk-row`).count()>0,'last data stays visible');
-}));
-
 test('desktop and mobile layouts: no horizontal scroll, screenshots saved',async()=>withPage(async(page,base)=>{
  await boot(page,base,'/overview',handler);
  await page.locator(`${card} .wk-row`).first().waitFor({timeout:8000});
@@ -162,81 +112,8 @@ test('G4: an invalid stored zone is ignored and a blocked localStorage still ren
 }));
 
 // ---- G5: expansion, filter chips, row details ----
-const manyApi={...API,'/api/v1/mission-activity':{activities:[
- ...Array.from({length:8},(_,i)=>projection(`G${i}`,`Calm ${i}`)),
- projection('STUCK','Stuck one',{activity:{health:'blocked'}}),
- projection('OLD','Old report',{freshness:{state:'stale',age_seconds:9000},activity_snapshot_at:'2025-12-31T20:00:00Z'})]}};
-const g5=withFlag(p=>manyApi[p]??rawHandler(p));
-const rowsIn=(page,group)=>page.locator(`${card} ul[aria-label="${group} work"] .wk-row`);
-test('G5: Show all / Show fewer expands one group past the cap, by keyboard, and keeps focus',async()=>withPage(async(page,base)=>{
- await boot(page,base,'/overview',g5);
- await rowsIn(page,'Active').first().waitFor({timeout:8000});
- assert.equal(await rowsIn(page,'Active').count(),5);
- const more=page.locator(`${card} [data-week-more="active"]`);
- assert.equal(await more.getAttribute('aria-expanded'),'false');
- const headline=await page.locator(`${card} .wk-metrics`).innerText();
- await more.focus();await page.keyboard.press('Enter');
- await until(async()=>(await rowsIn(page,'Active').count())>5,'expanded');
- assert.equal(await rowsIn(page,'Active').count(),11,'8 calm + 1 stuck + 2 sessions');
- const again=page.locator(`${card} [data-week-more="active"]`);
- assert.equal(await again.getAttribute('aria-expanded'),'true');
- assert.equal(await again.innerText(),'Show fewer');
- assert.equal(await again.evaluate(el=>el===document.activeElement),true,'focus stays on the toggle');
- assert.equal(await page.locator(`${card} .wk-metrics`).innerText(),headline,'headline counts unchanged');
- await page.keyboard.press('Space');
- await until(async()=>(await rowsIn(page,'Active').count())===5,'collapsed');
-}));
-test('G5: filter chips narrow rows, are aria-pressed, never change the counts, and keep Unconfirmed rows',async()=>withPage(async(page,base)=>{
- await boot(page,base,'/overview',g5);
- await rowsIn(page,'Active').first().waitFor({timeout:8000});
- const headline=await page.locator(`${card} .wk-metrics`).innerText();
- const chip=page.locator(`${card} [data-week-filter="attention"]`);
- assert.equal(await chip.getAttribute('aria-pressed'),'false');
- await chip.focus();await page.keyboard.press('Enter');
- await until(async()=>(await rowsIn(page,'Active').count())===1,'filtered to attention');
- assert.match(await rowsIn(page,'Active').first().innerText(),/Stuck one/);
- assert.equal(await page.locator(`${card} [data-week-filter="attention"]`).getAttribute('aria-pressed'),'true');
- assert.equal(await page.locator(`${card} [data-week-filter="attention"]`).evaluate(el=>el===document.activeElement),true,'focus kept');
- assert.equal(await page.locator(`${card} .wk-metrics`).innerText(),headline);
- assert.equal(await rowsIn(page,'Unconfirmed').count(),2,'both unconfirmed rows (stale report + recorded-only mission) still listed');
- assert.match(await page.locator(`${card} .wk-filter-note`).innerText(),/Unconfirmed work is always listed/);
- assert.equal(await page.locator(`${card} [data-week-more]`).count(),0,'no expand button for a short filtered list');
- await page.keyboard.press('Space');
- await until(async()=>(await rowsIn(page,'Active').count())===5,'filter cleared');
- await page.locator(`${card} [data-week-filter="paused"]`).click();
- await until(async()=>/No listed work matches this filter/.test(await page.locator(card).innerText()),'empty filter message');
- assert.equal(await page.locator(`${card} .wk-metrics`).innerText(),headline);
-}));
-test('G5: row details open by button with only existing fields and verified links',async()=>withPage(async(page,base)=>{
- await boot(page,base,'/overview',g5);
- await rowsIn(page,'Active').first().waitFor({timeout:8000});
- const row=page.locator(`${card} .wk-row`,{hasText:'Stuck one'});
- const btn=row.locator('[data-week-detail]');
- assert.equal(await btn.getAttribute('aria-expanded'),'false');
- await btn.focus();await page.keyboard.press('Enter');
- const d=row.locator('dl.wk-details');
- await d.waitFor({timeout:4000});
- assert.equal(await row.locator('[data-week-detail]').getAttribute('aria-expanded'),'true');
- const t=await d.innerText();
- assert.match(t,/Status\s+blocked/);assert.match(t,/Coverage\s+complete/);assert.match(t,/Evidence/);
- assert.doesNotMatch(t,/Next action|Repository|Owner/i);
- assert.equal(await d.locator('a[href^="#/missions/"]').count(),1);
- assert.equal(await row.locator('[data-week-detail]').evaluate(el=>el===document.activeElement),true);
- await page.keyboard.press('Enter');
- await until(async()=>(await row.locator('dl.wk-details').count())===0,'details closed');
-}));
-test('G5: narrow viewport has no horizontal scroll with chips, expansion and details open',async()=>withPage(async(page,base)=>{
- await boot(page,base,'/overview',g5);
- await rowsIn(page,'Active').first().waitFor({timeout:8000});
- await page.setViewportSize({width:360,height:800});
- await page.locator(`${card} [data-week-more="active"]`).click();
- await page.locator(`${card} [data-week-detail]`).first().click();
- await sleep(100);
- assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),true,'no horizontal scroll at 360px');
- await page.locator(card).screenshot({path:path.join(shots,'wc-g5-overview-week-expanded-mobile.png')});
-}));
 test('G5: flag off shows no card, chips or details',async()=>withPage(async(page,base)=>{
- await boot(page,base,'/overview',withFlag(p=>manyApi[p]??rawHandler(p),false));
+ await boot(page,base,'/overview',withFlag(p=>API[p]??rawHandler(p),false));
  await sleep(500);
  assert.equal(await page.locator('[data-week-filter],[data-week-more],[data-week-detail]').count(),0);
  assert.equal(await page.locator(card).count(),0);

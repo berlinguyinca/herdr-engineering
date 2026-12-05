@@ -22,9 +22,6 @@ const event=i=>({event_id:`e${i}`,sequence:i,event_type:['MissionStageChanged','
 const ago=ms=>new Date(Date.parse(T0)-ms).toISOString();
 const run=(n,state)=>({provider_repo_id:7,provider_url:'https://ci.example',repository:'org/app',run_number:n,state,branch:n%2?'main':'dev',created_at:ago(3600000+n*60000),started_at:ago(3500000+n*60000),finished_at:state==='running'||state==='queued'?null:ago(3000000+n*60000),updated_at:ago(1000)});
 const RUNS=[run(1,'success'),run(2,'failure'),run(3,'running'),run(4,'queued'),run(5,'success')];
-const projection=n=>({contract_version:1,mission_key:`pi:M${n}`,host_id:'h-1',observed_at:T0,snapshot_at:T0,activity_snapshot_at:T0,connection:'connected',
- mission:{id:`M${n}`,title:`Pi mission ${n}`,status:'EXECUTING'},freshness:{state:'live',age_seconds:1,stale_after_seconds:3600,disconnect_after_seconds:7200},
- activity:{health:'active',currentActivity:{summary:`Working ${n}`}}});
 const ids=k=>Array.from({length:k},(_,i)=>i+1);
 
 const BASE={mission_id:'m-1',session_id:'s-1',host_id:'h-1',host_name:'h-1',title:'Mission 1',display_name:'Agent 1',updated_at:T0,created_at:T0,stage:'review',status:'ready'};
@@ -44,7 +41,7 @@ function populated(p){
    return snap({revision:1,projects_sync:{status:'ready'},projects:[project],project,
     items:[{item_id:'item-1',project_id:'PVT_1',type:'ISSUE',status_option:'todo',status:'Todo',title:'Improve dashboard',position:0}]});
   }
-  case '/api/v1/mission-activity':return {activities:[projection(1),projection(2)]};
+  case '/api/v1/mission-activity':return {activities:[]};
   case '/api/v1/missions/pi:msn-1':return {__status:404,json:{error:'not found'}};
   case '/api/v1/ci':return {available:true,status:'connected',pipelines:{'org/app':RUNS}};
   case '/api/v1/ci/history':return {available:true,status:'ready',repos:[{id:7,provider_url:'https://ci.example',repository:'org/app',default_branch:'main'}],pipelines:RUNS,coverage:{}};

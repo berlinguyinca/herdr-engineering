@@ -12,7 +12,6 @@ import { mountSessionWorkspace } from './session-workspace.js';
 import { mountSessionContext } from './session-context.js';
 import { workCenterEnabled } from './work-center-flag.js';
 import { mountTerminalAttach } from './terminal-attach.js';
-import { mountMissionActivity } from './mission-live-view.js';
 import { mountMissionCatalog } from './mission-catalog-view.js';
 import { mountOverview } from './overview-view.js';
 import { mountIntegrations } from './integrations-view.js';
@@ -40,16 +39,12 @@ import { mountServices, mountServiceDetails } from './services-view.js';
 import { mountFabricServices } from './fabric-services-view.js';
 import { mountAiSync } from './ai-sync-view.js';
 import { mountAccessView, accessBadge } from './access-view.js';
-import { mountPrTrail } from './pr-trail-view.js';
 import { mountTeamMap } from './team-map-view.js';
-import { mountAgentOps } from './agent-ops-view.js';
-import { lineageEnabled, mountAgentOpsLineage } from './agent-ops-lineage.js';
 import { mountTeams } from './teams-view.js';
 import { mountCollab, completeSignInIfRedirected } from './collab-view.js';
 import { mountAttention, attentionBadge, POLL_MS as ATTENTION_POLL_MS } from './attention-view.js';
 import { createAttentionNotifier } from './attention-notify.js';
 import { mountRelated } from './related-panel.js';
-import { mountMissionStory } from './mission-story-view.js';
 import { renderLlm, renderLlmSession, llmQuery, STEP_FOR, WINDOWS } from './llm-view.js';
 import { mountArtifacts, renderArtifactDetail } from './artifacts-view.js';
 import { mountLibrary, mountLibraryItem } from './library-view.js';
@@ -84,7 +79,6 @@ const NAV = [
   { group: 'Agents', path: '/collab', label: 'Collaboration', capability: 'collab_v1' },
   { group: 'Agents', path: '/teams', label: 'Your teams', capability: 'unified_workspace_v1' },
   { group: 'Agents', path: '/team-map', label: 'Team map', capability: 'unified_workspace_v1' },
-  { group: 'Agents', path: '/agent-ops', label: 'Agent Operations', capability: 'agent_ops_v1' },
   { group: 'Fabric', path: '/hosts', label: 'Hosts', match: ['/ai-sync', '/build-cache', '/diagnostics'] },
   { group: 'Fabric', path: '/services', label: 'Services', match: ['/fabric-services', '/local-services', '/system-services'] },
   { group: 'Fabric', path: '/settings', label: 'Settings' },
@@ -92,7 +86,7 @@ const NAV = [
   { group: 'Fabric', path: '/llm', label: 'Usage', match: ['/analytics'] },
   { group: 'Delivery', path: '/ci', label: 'CI', match: ['/deployments'] },
   { group: 'Delivery', path: '/reviews', label: 'Reviews', match: ['/review-gate'] },
-  { group: 'Delivery', path: '/github', label: 'Projects', match: ['/github/projects', '/pr'] },
+  { group: 'Delivery', path: '/github', label: 'Projects', match: ['/github/projects'] },
   { group: 'Code', path: '/artifacts', label: 'Artifacts', match: ['/library', '/publications'] },
   { group: 'Code', path: '/memory', label: 'Memory', capability: 'memory_v1' },
 ];
@@ -241,10 +235,8 @@ const ROUTES = {
   '/fabric-services': viewFabricServices,
   '/ai-sync': viewAiSync,
   '/access': viewAccess,
-  '/pr/:owner/:repo/:number': viewPrTrail,
   '/teams': viewTeams,
   '/team-map': viewTeamMap,
-  '/agent-ops': viewAgentOps,
   '/services/:id': viewService,
   '/hosts': viewHosts,
   '/diagnostics': viewDiagnostics,
@@ -391,9 +383,9 @@ function statusPage(html, ok, message) {
 // so the page does not jump on arrival.
 const BACK_LINK_SKELETON = '<div><span class="hd-skeleton hd-skeleton--line" style="display:inline-block;vertical-align:middle">&nbsp;</span></div>';
 function routeSkeleton(match, parts) {
-  const back = match.startsWith('/missions/:id') || match === '/herd/session/:id' ? BACK_LINK_SKELETON : match === '/llm/session/:id' || match.startsWith('/analytics') || match.startsWith('/pr/') ? '<p style="font-size:13px"><span class="hd-skeleton hd-skeleton--line" style="display:inline-block;vertical-align:middle">&nbsp;</span></p>' : '';
+  const back = match.startsWith('/missions/:id') || match === '/herd/session/:id' ? BACK_LINK_SKELETON : match === '/llm/session/:id' || match.startsWith('/analytics') ? '<p style="font-size:13px"><span class="hd-skeleton hd-skeleton--line" style="display:inline-block;vertical-align:middle">&nbsp;</span></p>' : '';
   const piMission = match === '/missions/:id' && (safeDecode(parts[1]) || '').startsWith('pi:');
-  const rows = piMission ? 1 : match === '/missions/:id/tests' || match === '/analytics/models' || match === '/analytics/hosts' || match === '/deployments' || match === '/ai-sync' ? 2 : match === '/missions/:id/reviews' ? 4 : match === '/missions/:id' || match.startsWith('/llm') || match === '/herd/session/:id' || match === '/analytics' || match === '/analytics/missions' ? 8 : match === '/fabric-services' || match.startsWith('/pr/') ? 2 : match.startsWith('/services') || match.endsWith('-services') ? 7 : 5;
+  const rows = piMission ? 1 : match === '/missions/:id/tests' || match === '/analytics/models' || match === '/analytics/hosts' || match === '/deployments' || match === '/ai-sync' ? 2 : match === '/missions/:id/reviews' ? 4 : match === '/missions/:id' || match.startsWith('/llm') || match === '/herd/session/:id' || match === '/analytics' || match === '/analytics/missions' ? 8 : match === '/fabric-services' ? 2 : match.startsWith('/services') || match.endsWith('-services') ? 7 : 5;
   return `<div data-skeleton aria-busy="true" role="status" aria-label="Loading page">${back}<div class="hd-live-head"><div class="hd-skeleton hd-skeleton--title"></div></div>${skeleton('page content', { rows, height: 64, bare: true })}</div>`;
 }
 
@@ -455,12 +447,6 @@ async function viewBuildDetail(parts) {
   return mountBuildDetail(root.querySelector('#build-cache'), client, id, { freshness: chipIn(root) });
 }
 
-async function viewPrTrail(parts) {
-  const [, owner, repo, number] = parts.map((p) => safeDecode(p) || '');
-  root.innerHTML = `<p style="font-size:13px"><a href="#/github">← Projects</a></p>${liveHead('<h1>How this pull request got here</h1>')}<div id="pr-trail"></div>`;
-  return mountPrTrail(root.querySelector('#pr-trail'), client, { owner, repo, number, host: route().query.get('host') || '', freshness: chipIn(root) });
-}
-
 async function viewTeams() {
   root.innerHTML = `${liveHead('<h1>Your teams</h1>')}<div id="teams"></div>`;
   return mountTeams(root.querySelector('#teams'), client, { freshness: chipIn(root) });
@@ -471,12 +457,6 @@ async function viewTeamMap() {
   const view = mountTeamMap(root.querySelector('#team-map'), client, { root: route().query.get('root') || '', freshness: chipIn(root),
     onRoot: (r) => history.replaceState(null, '', `#/team-map${r ? `?root=${encodeURIComponent(r)}` : ''}`) });
   return ownPolling(view);   // positions the person moved must survive a live event, so only the Open button reloads
-}
-
-async function viewAgentOps() {
-  root.innerHTML = `${liveHead('<h1>Agent Operations</h1>')}<div id="agent-ops"></div>`;
-  const view = mountAgentOps(root.querySelector('#agent-ops'), client, { freshness: chipIn(root), filters: { task: route().query.get('task') || '' } });
-  return { refresh: () => view.refresh(), dispose: () => view.dispose() };   // the view owns its own SSE stream (cursor resume) and replay state
 }
 
 async function viewHandoffs() {
@@ -505,10 +485,7 @@ async function viewOverview() {
   const workCenter = await workCenterOn();
   if (!host.isConnected) return { refresh() {}, dispose() {} };   // navigated away while the capability probe was pending
   const overview = mountOverview(host, client, { freshness: chipIn(root), workCenter });
-  // Slice 07: task lineage from Agent Operations, only while BOTH work_center_v1 and agent_ops_v1 are advertised.
-  let lineage = null;
-  if (lineageEnabled(capabilities)) { const slot = document.createElement('div'); slot.id = 'agent-lineage'; host.after(slot); lineage = mountAgentOpsLineage(slot, client); }
-  return ownPolling({ dispose() { overview.dispose(); lineage?.dispose(); document.getElementById('agent-lineage')?.remove(); } });
+  return ownPolling(overview);
 }
 
 async function viewAttention() {
@@ -571,8 +548,8 @@ async function viewIntegrations(parts) {
 
 async function viewMissions() {
   root.innerHTML = `${liveHead('<h1>Missions</h1>')}<div id="live-missions"></div>`;
-  const catalog = mountMissionCatalog(document.getElementById('live-missions'), client, {tab: route().query.get('tab') || 'current', status: route().query.get('status') || 'all', freshness: chipIn(root)});
-  // Recorded lifecycle data refreshes separately so live telemetry and filters stay put.
+  const catalog = mountMissionCatalog(document.getElementById('live-missions'), client, {tab: route().query.get('tab') || 'open', freshness: chipIn(root)});
+  // Recorded lifecycle data refreshes on its own so filters stay put.
   return { refresh: () => catalog.refreshRecorded(), dispose: () => catalog.dispose() };
 }
 
@@ -613,21 +590,11 @@ async function viewMission(parts, revision) {
   if (revision !== renderRevision) return;
   // One chip for the page: the live telemetry and the recorded history are its two sources.
   const sources = freshnessSources(chipIn(root));
-  const onStatus = (ok, message) => ok ? sources.ok('live') : sources.fail('live', `Live activity: ${message}`);
-  if (key.startsWith('pi:') && !m) {
-    root.innerHTML = `<a href="#/missions">← Missions</a>${liveHead('<h1>Pi mission</h1>')}<div id="related-panel"></div><div id="live-mission-detail"></div>`;
-    const relatedDispose = showRelated('mission', key, null, relatedIntegrationLinks({},'mission',key));
-    const disposeActivity = mountMissionActivity(document.getElementById('live-mission-detail'), client, key, { onStatus });
-    return { refresh() {}, dispose: combineDisposers(relatedDispose, disposeActivity) };
-  }
   if (!m) { statusPage('<herdr-error message="Mission not found"></herdr-error>', true); return; }
-  root.innerHTML = `<a href="#/missions">← Missions</a>${liveHead(`<h1 style="overflow-wrap:anywhere">${key.startsWith('pi:') ? 'Pi mission' : esc((m.title || 'Mission').slice(0, 180))}</h1>`)}${missionSectionNav(key)}${key.startsWith('pi:') ? '<div id="live-mission-detail"></div>' : ''}<div id="mission-story"></div><div id="related-panel"></div><div id="mission-history"></div>`;
-  // The story (what happened, how it ended, what needs you) sits above the recorded history; when it is unavailable the page is as before.
-  const story = mountMissionStory(document.getElementById('mission-story'), client, key);
+  root.innerHTML = `<a href="#/missions">← Missions</a>${liveHead(`<h1 style="overflow-wrap:anywhere">${key.startsWith('pi:') ? 'Pi mission' : esc((m.title || 'Mission').slice(0, 180))}</h1>`)}${missionSectionNav(key)}<div id="related-panel"></div><div id="mission-history"></div>`;
   const relatedDispose = showRelated('mission', key, null, relatedIntegrationLinks(m,'mission',key));
-  const disposeLive = key.startsWith('pi:') ? mountMissionActivity(document.getElementById('live-mission-detail'), client, key, { onStatus }) : null;
   let recordedEvents = null;
-  const disposeMission = combineDisposers(story?.dispose, relatedDispose, disposeLive, () => recordedEvents?.dispose());
+  const disposeMission = combineDisposers(relatedDispose, () => recordedEvents?.dispose());
   const history = document.getElementById('mission-history');
   let pending = false;
   let shownTimeline = [null, ''];
@@ -645,9 +612,6 @@ async function viewMission(parts, revision) {
       morph(history, `<h2>Recorded history</h2>
     <div style="margin:8px 0"><herdr-status stage="${esc(m.status)}"></herdr-status>
       <span class="hd-card__sub"> · ${sessions} agents · ${esc(m.stage || 'Stage not recorded')} · created ${esc(formatTimestamp(m.created_at))} · last reported change ${esc(formatTimestamp(m.updated_at))}</span></div>
-    <div style="margin:6px 0">${telemetryBadge(m.telemetry_state)}
-      <herdr-metric label="Stall age" value="${esc(stallAge(m))}" hint="${esc(stallHint(m))}"></herdr-metric></div>
-    <herdr-mission-activity updated-at="${esc(m.updated_at || '')}" source="${esc(m.source || '')}"></herdr-mission-activity>
     <details class="hd-card" data-history-panel="brief"><summary>Recorded mission brief</summary>
       <p style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(m.title || '')}</p>
       <div class="hd-card__sub">Scope</div><p style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(scope || 'No scope recorded for this mission.')}</p>
@@ -717,37 +681,6 @@ function runDuration(run) {
   if (Number.isNaN(end)) return null;
   const ms = end - start;
   return ms >= 0 ? formatDuration(ms) : null;
-}
-
-// A read-only telemetry-state badge (live/stale/unknown) from the mission
-// record's ``telemetry_state`` (issue #28). Text first, never colour alone:
-// UNKNOWN is its own word so a mission with no collector is never mistaken for
-// live work.
-function telemetryBadge(state) {
-  const s = typeof state === 'string' ? state.toLowerCase() : '';
-  const label = s === 'live' ? 'Live telemetry' : s === 'stale' ? 'Stale telemetry' : 'Telemetry unknown';
-  // Text first, never colour alone. A dedicated element (not herdr-status) so it
-  // can't be mistaken for, or collide with, the mission's own status badge.
-  return `<span class="hd-card__sub" data-telemetry-state>${esc(label)}</span>`;
-}
-
-// Stall age = the age of the most recent activity report (collector freshness),
-// exposed by the server as report_age_seconds from the same activity store that
-// derives telemetry_state (issue #28). For a no-collector mission (telemetry
-// state unknown) report_age_seconds is null and we say so rather than imply a
-// liveness reading from an absent timestamp or the lifecycle record's updated_at.
-function stallAge(m) {
-  const age = m?.report_age_seconds;
-  if (typeof age !== 'number') return 'Unknown';  // no collector / no freshness data
-  return formatDuration(age * 1000);
-}
-
-function stallHint(m) {
-  const s = typeof m?.telemetry_state === 'string' ? m.telemetry_state.toLowerCase() : '';
-  if (typeof m?.report_age_seconds !== 'number') return 'No collector attached for this mission';
-  if (s === 'stale') return 'Collector connected but has not reported recently';
-  if (s === 'live') return 'Collector reporting as expected';
-  return 'Since the most recent activity report';
 }
 
 function missionSectionNav(key) {

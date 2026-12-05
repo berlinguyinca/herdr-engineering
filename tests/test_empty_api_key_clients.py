@@ -4,7 +4,6 @@ import io
 import json
 
 from herdr_engineering import session_env
-from herdr_engineering.mission_activity_feed import MissionActivityFeed
 from herdr_engineering.service_metadata_feed import MetadataClient
 
 
@@ -29,23 +28,6 @@ class _Opener:
 
 def _has_key_header(request):
     return any(k.lower() == "x-api-key" for k, _ in request.header_items())
-
-
-def test_helper_detects_a_key_header(tmp_path):
-    feed = MissionActivityFeed("http://cp.test", host_id="h", control_dir=tmp_path, api_key="k")
-    feed._http = _Opener()
-    feed._http_json("/api/v1/ingest", {"x": 1})
-    assert _has_key_header(feed._http.requests[0])
-
-
-def test_mission_feed_sends_no_header_for_empty_key(tmp_path):
-    feed = MissionActivityFeed("http://cp.test", host_id="h", control_dir=tmp_path, api_key="")
-    feed._http = _Opener()
-    feed._http_json("/api/v1/ingest", {"x": 1})
-    assert not _has_key_header(feed._http.requests[0])
-    feed.retarget(None, "")          # a refresh to an empty key also sends none
-    feed._http_json("/api/v1/ingest", {"x": 1})
-    assert not _has_key_header(feed._http.requests[1])
 
 
 def test_metadata_client_sends_no_header_for_empty_key():

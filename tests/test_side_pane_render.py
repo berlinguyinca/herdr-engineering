@@ -6,10 +6,10 @@ from pathlib import Path
 
 import pytest
 
-from herdr_engineering.agent_ops_tui import RESET, RenderOpts, sgr, visible_width
 from herdr_engineering.side_pane.ci_tab import CiCard, CiState
 from herdr_engineering.side_pane.model import SidePaneModel, build_model
 from herdr_engineering.side_pane.render import Tab, render, tab_label
+from herdr_engineering.side_pane.terminal import RESET, RenderOpts, sgr, visible_width
 from tests.test_side_pane_model import (
     NOW,
     EventLog,

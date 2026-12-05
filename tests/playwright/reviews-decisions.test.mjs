@@ -75,7 +75,6 @@ test('needs-decision section lists waiting reviews first with reasons and links,
     assert.match(await first.textContent(), /lab\/api/);
     assert.match(await first.textContent(), /Waiting for your decision in Plannotator\. Waiting 9 h/);
     assert.equal(await first.getByRole('link', { name: 'Open in Plannotator' }).getAttribute('href'), 'https://review.example/one');
-    assert.equal(await first.getByRole('link', { name: 'PR #3 trail' }).getAttribute('href'), '#/pr/lab/api/3');
     assert.ok(await first.getByRole('link', { name: 'Agent', exact: true }).count());
     assert.match(await page.locator('[data-rv-item="p-quiet"]').textContent(), /launcher stopped reporting/);
     assert.match(await page.locator('[data-rv-item="c-open"]').textContent(), /no later completed review of the same pull request or agent exists/);

@@ -8,12 +8,12 @@ from pathlib import Path
 
 import pytest
 
-from herdr_engineering.agent_ops_tui import RESET, RenderOpts, sgr, visible_width
 from herdr_engineering.handoff_controller.events import Colour, EventLog
 from herdr_engineering.side_pane.ci_tab import CiCard, CiState
 from herdr_engineering.side_pane.model import build_model
 from herdr_engineering.side_pane.render import Tab, render
 from herdr_engineering.side_pane.style import Style, clean, line
+from herdr_engineering.side_pane.terminal import RESET, RenderOpts, sgr, visible_width
 from tests.test_side_pane_model import (
     NOW,
     ago,

@@ -16,7 +16,6 @@ from herdr_engineering.control_plane.attention_inbox import (
     mission_health,
     status_outcome,
 )
-from herdr_engineering.control_plane.ingest import IngestService
 from herdr_engineering.control_plane.repo import ControlPlaneRepo
 from herdr_engineering.control_plane.reviews import ReviewService
 from tests.control_plane.test_collab_public import stack  # noqa: F401
@@ -150,38 +149,14 @@ def test_a_newer_green_run_clears_the_ci_item():
     assert "ci_failed" not in _by_kind(inbox)
 
 
-def test_a_failed_mission_and_a_stalled_live_mission():
+def test_a_failed_mission_is_attention_and_a_month_old_failure_is_not():
     repo, inbox, _, _ = _world()
     repo.upsert_mission("m-failed", title="Broken build", stage="failed")
     repo.upsert_mission("m-old", title="Ancient failure", stage="failed")
     repo._missions["m-old"]["updated_at"] = _iso(NOW - 30 * 24 * HOUR)
-    IngestService(repo).ingest({
-        "entity_type": "mission_activity", "entity_id": "pi:MSN-1", "event_type": "mission_activity.snapshot",
-        "source": "pi", "payload": {
-            "contract_version": 1, "host_id": "bender", "instance_id": "i1", "session_id": "s1",
-            "observed_at": _iso(NOW), "snapshot_at": _iso(NOW), "mission_revision": 1, "connection": "connected",
-            "mission": {"id": "MSN-1", "title": "Port parser", "status": "active"},
-            "activity": {"health": "stalled", "waitingReason": "approval of the plan", "workerDetails": []}}})
-    kinds = _by_kind(inbox)
-    (failed,) = kinds["mission_failed"]
+    (failed,) = _by_kind(inbox)["mission_failed"]
     assert failed["key"] == "mission:m-failed" and failed["severity"] == "critical"   # the month-old failure is out of window
-    (stalled,) = kinds["mission_attention"]
-    assert stalled["key"] == "mission:pi:MSN-1" and stalled["severity"] == "warning"
-    assert stalled["href"] == "#/missions/pi%3AMSN-1" and "approval of the plan" in stalled["detail"]
-
-
-def test_a_stale_live_report_is_not_attention():
-    repo, inbox, clock, _ = _world()
-    IngestService(repo).ingest({
-        "entity_type": "mission_activity", "entity_id": "pi:MSN-2", "event_type": "mission_activity.snapshot",
-        "source": "pi", "payload": {
-            "contract_version": 1, "host_id": "bender", "instance_id": "i1", "session_id": "s1",
-            "observed_at": _iso(NOW), "snapshot_at": _iso(NOW), "mission_revision": 1, "connection": "connected",
-            "mission": {"id": "MSN-2", "title": "Quiet", "status": "active"},
-            "activity": {"health": "blocked", "workerDetails": []}}})
-    assert "mission_attention" in _by_kind(inbox)
-    clock[0] += 200
-    assert "mission_attention" not in _by_kind(inbox)   # stale telemetry is unknown, never an incident
+    assert "mission_attention" not in _by_kind(inbox)
 
 
 def test_control_plane_health_and_fleet_drift():

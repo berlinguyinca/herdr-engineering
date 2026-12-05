@@ -17,29 +17,6 @@ async function recordFlashes(page){
 const flashes=page=>page.evaluate(()=>window.__flashes);
 const gate=()=>{let open;const p=new Promise(r=>{open=r;});return {wait:()=>p,open};};
 
-const projection=n=>({contract_version:1,mission_key:`pi:M${n}`,host_id:'beast',observed_at:T0,snapshot_at:T0,activity_snapshot_at:T0,connection:'connected',
- mission:{id:`M${n}`,title:`Mission ${n}`,status:'EXECUTING'},freshness:{state:'live',age_seconds:1,stale_after_seconds:3600,disconnect_after_seconds:7200},
- activity:{health:'active',currentActivity:{summary:`Working ${n}`}}});
-const recordedMission=n=>({mission_id:`R${n}`,mission_key:`R${n}`,title:`Recorded ${n}`,status:'running',updated_at:T0});
-
-test('missions: counts settling during the first load and a filter switch do not flash',async()=>withPage(async(page,base)=>{
- const late=gate();
- await recordFlashes(page);
- await boot(page,base,'/missions',async p=>{
-  if(p==='/api/v1/mission-activity')return {activities:[projection(1),projection(2),projection(3)]};
-  if(p==='/api/v1/missions'){await late.wait();return {missions:[recordedMission(1),recordedMission(2)]};}
-  return {};
- });
- await until(()=>page.locator('[data-tab="current"] span').textContent().then(t=>t==='3+'),'partial count 3+');
- late.open();
- await until(()=>page.locator('[data-tab="current"] span').textContent().then(t=>t==='5'),'settled count 5');
- await page.clock.runFor(5500);await sleep(50);
- await page.locator('[data-tab="finished"]').click();await page.locator('[data-tab="current"]').click();
- await page.locator('#mc-search').fill('Mission 1');
- await page.clock.runFor(5500);await sleep(50);
- assert.deepEqual(await flashes(page),[],'no flash on first load or on user filtering');
-}));
-
 test('topology: counts growing as sources land and changing with a search do not flash',async()=>withPage(async(page,base)=>{
  const late=gate();
  await recordFlashes(page);

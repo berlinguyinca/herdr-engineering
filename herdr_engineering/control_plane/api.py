@@ -310,7 +310,7 @@ class ControlPlaneServer:
                  request_workers=128, request_queue=256, single_operator=False,
                  fabric_resolver=None, fabric_services=None, fabric_names=None,
                  scheduler_admission=False, scheduler_limits=None, build_cache=None,
-                 memory_adapter=None, memory_config=None, unified_workspace_config=None, work_center_config=None, agent_ops_config=None,
+                 memory_adapter=None, memory_config=None, unified_workspace_config=None, work_center_config=None,
                  share_store=None, shares_root=None, share_settings=None, annotation_store=None, member_admin=None, library=None,
                  member_directory=None,
                  artifact_delete_owners=frozenset(), artifact_delete_allow_keyless_owner: bool = False,
@@ -423,18 +423,6 @@ class ControlPlaneServer:
         # work_center_v1 (WC-006): gates every Work Command Center UI surface in the dashboard (This week card, session Work Context
         # header, board "Open in Herdr" links). Advertisement only; no route consumes it. YAML-only, strict True, default off.
         self.work_center_enabled = isinstance(work_center_config, dict) and work_center_config.get("enabled") is True
-        # agent_ops_v1 (docs/specs/2026-11-12-agent-operations-map): the read-only Agent Operations projection routes.
-        # YAML-only, strict True, default off; off means 404 and no capability.
-        self.agent_ops_enabled = isinstance(agent_ops_config, dict) and agent_ops_config.get("enabled") is True
-        self.agent_ops_poll_seconds = 1.0
-        self.agent_ops_reauth_seconds = 30.0          # a live stream re-checks its credential this often
-        self.agent_ops_streams = threading.BoundedSemaphore(16)   # concurrent SSE readers; each tick is a full gather
-        per_caller = agent_ops_config.get("streams_per_principal") if isinstance(agent_ops_config, dict) else None
-        # ...of which one caller (person, agent or key) may hold this many (config streams_per_principal, default 4)
-        self.agent_ops_streams_per_principal = per_caller if isinstance(per_caller, int) and not isinstance(per_caller, bool) and per_caller >= 1 else 4
-        self._agent_ops_stream_counts: dict[str, int] = {}
-        self._agent_ops_stream_lock = threading.Lock()
-        self.agent_ops_skipped_frames = 0              # stored events whose cursor could not be framed safely
         self._summary_stop = threading.Event()
         self._summary_scanner = None
         if not collab_only:
@@ -567,8 +555,6 @@ class ControlPlaneServer:
         from .single_flight_cache import SingleFlightCache
         self.ci_reports_cache = SingleFlightCache(ttl=15.0)     # /api/v1/ci/reports, see single_flight_cache.py
         self.collab = collab
-        from .agent_ops import AgentOpsService
-        self.agent_ops = AgentOpsService(repo, handoffs=self.handoffs, collab_source=lambda: self.collab)
         self.collab_require_https = collab_require_https
         self.member_web = member_web          # member_web.MemberWeb or None: the member host's web API (Task 11)
         # ADR-0008 P2: signed read-only export endpoints (/api/v1/federation/*). Inert unless the hot YAML switches
@@ -1208,8 +1194,6 @@ class ControlPlaneServer:
             notifier=notifier,
             main_verifier=self.gate_main,
             repair_gate=self._build_repair_gate(app, fleet_config, repo, registry),
-            graph_gate=self._build_graph_gate(fleet_config),
-            evidence_hook=self._build_evidence_hook(fleet_config),
         )
         self.gate_reviewer_config = config.reviewer
         self.gate_coordinator = ReviewCoordinator(
@@ -1269,43 +1253,6 @@ class ControlPlaneServer:
             extra["attempt_fn"] = lambda enrollment, pr: None      # no store to count from: wait, never "attempt 1"
         return make_repair_gate(app=app, policy_fn=policy, **extra)
 
-    def _build_evidence_hook(self, fleet_config):
-        """``control_plane.graph_merge_gate.evidence_source`` (YAML, read on every PR; off unless ``enabled: true``). An
-        unreadable central config just means nothing is written; the gate then waits, it never passes."""
-        from ..fleet_config import FleetConfigError
-        from .graph_evidence_writer import GraphEvidenceWriter
-
-        def section():
-            if fleet_config is None:
-                return None
-            try:
-                return (fleet_config.current().section("control_plane") or {}).get("graph_merge_gate")
-            except FleetConfigError:
-                return None
-        self.graph_evidence_writer = GraphEvidenceWriter(ingest=self.ingest, section_fn=section,
-                                                      graph_fn=lambda: self.repo.graph)
-        return self.graph_evidence_writer.observe
-
-    def _build_graph_gate(self, fleet_config):
-        """``control_plane.graph_merge_gate`` (YAML, read on every PR so ``enabled: false`` is a hot kill switch). Once it
-        has been seen enabled, an unreadable central config raises, which the gate turns into ``wait`` (never "absent")."""
-        from ..fleet_config import FleetConfigError
-        from .graph_merge_gate import make_graph_gate
-        seen = {"enabled": False}
-
-        def section():
-            if fleet_config is None:
-                return None
-            try:
-                value = (fleet_config.current().section("control_plane") or {}).get("graph_merge_gate")
-            except FleetConfigError:
-                if seen["enabled"]:
-                    raise
-                return None
-            seen["enabled"] = seen["enabled"] or (isinstance(value, dict) and value.get("enabled") is True)
-            return value
-        return make_graph_gate(graph_fn=lambda: self.repo.graph, section_fn=section,
-                               quorum_fn=lambda: self.review_quorum)
 
     def _dispatch_native_message(self, record, message, artifact_ids):
         from ..errors import InvalidError
@@ -1350,7 +1297,7 @@ class ControlPlaneServer:
     def _capabilities(self):
         """Advertised feature flags. Cheap: reads in-memory config only, never the repo,
         the inspector's per-session scan, or the request-metrics snapshot."""
-        caps = ["mission_activity_v1", "ci_v1", "plannotator_reviews_v1", "github_v1"]
+        caps = ["ci_v1", "plannotator_reviews_v1", "github_v1"]
         if self.collab is not None:
             caps.append("collab_v1")
         if getattr(self, "memory", None) is not None and self.memory.enabled():
@@ -1359,8 +1306,6 @@ class ControlPlaneServer:
             caps.append("unified_workspace_v1")
         if getattr(self, "work_center_enabled", False):
             caps.append("work_center_v1")
-        if getattr(self, "agent_ops_enabled", False):
-            caps.append("agent_ops_v1")
         if getattr(self, "build_cache", None) is not None:
             caps.append("build_cache_v1")
         try:
@@ -3234,33 +3179,18 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                     parts[4:], {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()},
                     self._principal(), self._role())
                 return self._json(body, status)
-            if resource == "mission-activity" and len(parts) == 4:
-                return self._json({"activities": r.mission_activity.list_summaries(),
-                                   "server_time": r._stamp()})
             if resource == "mission-outcomes" and len(parts) == 4:
-                from .mission_outcome import (
-                    issue_refs_by_mission,
-                    outcome_summaries,
-                    pr_refs_by_mission,
-                )
+                from .mission_outcome import outcome_summaries, pr_refs_by_mission
                 try:
                     server.mission_outcomes.sweep()
                 except Exception:  # noqa: BLE001
                     pass
-                return self._json({"outcomes": outcome_summaries(r), "pr_refs": pr_refs_by_mission(r),
-                                   "issue_refs": issue_refs_by_mission(r)})
+                return self._json({"outcomes": outcome_summaries(r), "pr_refs": pr_refs_by_mission(r)})
             if resource == "missions":
                 try:
                     server.mission_outcomes.sweep()   # throttled; closes missions that went silent
                 except Exception:  # noqa: BLE001 - a sweep must never fail a read
                     pass
-                if len(parts) == 6 and parts[5] == "activity":
-                    return self._json({"activity": r.mission_activity.get(parts[4])})
-                if len(parts) == 6 and parts[5] == "story":
-                    from .mission_story import build
-                    story = build(r, parts[4], outcomes=server.mission_outcomes, inbox=server.attention,
-                                  config=server.missions_config)
-                    return self._json(story) if story is not None else self._json({"error": "not found"}, 404)
                 if len(parts) == 6 and parts[5] in ("tests", "builds", "reviews", "pulls"):
                     if r.get_mission(parts[4]) is None:
                         return self._json({"error": "not found"}, 404)
@@ -3313,14 +3243,6 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                     return self._json({"error": "agent not found"}, 404)
                 view = server.ci_monitor.snapshot(start=False) if server.ci_monitor is not None else {}
                 return self._json(session_commits(session, r.list_sessions(), view, pull_requests=r.list_pull_requests()))
-            if resource == "pull-requests" and len(parts) == 8 and parts[7] == "trail":
-                import re as _re
-                host = _q(self.path, "host") or None
-                if not (_re.fullmatch(r"[A-Za-z0-9_.-]{1,100}", parts[4]) and _re.fullmatch(r"[A-Za-z0-9_.-]{1,100}", parts[5])
-                        and _re.fullmatch(r"[1-9][0-9]{0,9}", parts[6]) and (host is None or _re.fullmatch(r"[A-Za-z0-9.-]{1,253}", host))):
-                    return self._json({"error": "invalid pull request"}, 400)
-                trail = self._pull_trail(server, r, parts[4], parts[5], int(parts[6]), host)
-                return self._json(trail) if trail is not None else self._json({"error": "pull request not found"}, 404)
             if resource == "sessions" and len(parts) == 6 and parts[5] == "summary":
                 if r.get_session(parts[4]) is None:
                     return self._json({"error": "agent not found"}, 404)
@@ -3627,8 +3549,6 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                 if what in ("stats", "timeseries", "errors", "spend") and len(parts) == 5:
                     return self._llm_stats(what)
                 return self._json({"error": "not found"}, 404)
-            if resource == "agent-ops":
-                return self._agent_ops(parts[4:])
             if resource == "graph":
                 return self._graph_get(parts)
             if resource == "steering":
@@ -3789,8 +3709,6 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                     if "actor" in body:
                         return self._json({"error": "actor is derived from authentication"}, 400)
                     return self._json(server.handoffs.transition(parts[4], state, actor))
-            if resource == "agent-ops":
-                return self._agent_ops_dismiss(parts[4:])
             if resource == "inspector" and len(parts) == 5 and parts[4] == "preferences":
                 return self._inspector_set_prefs(None)
             if (resource == "sessions" and len(parts) == 7 and parts[5] == "inspector"
@@ -4200,14 +4118,14 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                         raise ValueError("events must contain between 1 and 64 envelopes")
                     if any(not isinstance(envelope, dict) for envelope in envelopes):
                         raise ValueError("each event must be an object")
-                    sanitized = [envelope if envelope.get('entity_type') in ('inspector', 'mission_activity')
+                    sanitized = [envelope if envelope.get('entity_type') == 'inspector'
                                  else redact_ingest_body(envelope) for envelope in envelopes]
                     entities = server.ingest.ingest_batch(sanitized, principal=self._principal())
                     return self._json({"ok": True, "entities": entities})
                 # Inspector envelopes are redacted per field by the store: the
                 # blanket key-hint redaction would mangle ``input_tokens`` and
                 # ``passed``.
-                if isinstance(body, dict) and body.get("entity_type") in ("inspector", "mission_activity"):
+                if isinstance(body, dict) and body.get("entity_type") == "inspector":
                     entity = server.ingest.ingest(body, principal=self._principal())
                 else:
                     entity = server.ingest.ingest(redact_ingest_body(body), principal=self._principal())
@@ -4333,159 +4251,6 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                     out = {**out, **view}
             return self._json(out)
 
-        def _agent_ops_caller(self):
-            """(principal, operator): the collab person/agent behind the request, if any. Room scope comes ONLY from a
-            collab principal (or the single operator's own identity); an API key alone reads no room."""
-            from .collab import CollabError
-            service = server.collab
-            operator = self._role() == "operator"
-            if service is None:
-                return None, operator
-            authorization = self.headers.get("Authorization", "")
-            if authorization:
-                try:
-                    return service.authenticate(authorization, self.headers.get("X-Herdr-Device")), operator
-                except CollabError:
-                    raise PermissionError("unauthorized") from None
-            if operator and server.operator_user and service.auth.exists(server.operator_user):
-                from .collab import Principal
-                pr = Principal("user", server.operator_user, server.operator_user)
-                pr.admin = pr.approver = True
-                return pr, operator
-            return None, operator
-
-        def _agent_ops(self, sub):
-            """``/api/v1/agent-ops/{snapshot,events,replay,stream}``: metadata-only, room-authorized, read-only. Off (default)
-            it is a 404 like any unknown route."""
-            if not getattr(server, "agent_ops_enabled", False) or len(sub) != 1 or sub[0] not in (
-                    "snapshot", "events", "replay", "stream"):
-                return self._json({"error": "not found"}, 404)
-            try:
-                principal, operator = self._agent_ops_caller()
-            except PermissionError:
-                return self._json({"error": "unauthorized"}, 401)
-            from .agent_ops import PAGE_MAX, valid_cursor
-            service = server.agent_ops
-            query = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()}
-            cursor = query.get("cursor") or self.headers.get("Last-Event-ID") or None
-            if sub[0] == "stream":
-                return self._agent_ops_stream(service, principal, operator, cursor)
-            for given in (query.get("until"), cursor):
-                if given and sub[0] in ("events", "replay") and not valid_cursor(given):
-                    return self._json({"error": "invalid cursor: take one from the cursor field of a snapshot or event "
-                                                "row (re-fetch the snapshot)"}, 400)
-            viewer = service.viewer(principal, operator)
-            if sub[0] == "snapshot":
-                return self._json(service.snapshot(viewer, principal))
-            if sub[0] == "replay":
-                return self._json(service.replay(viewer, principal, query.get("until") or cursor))
-            try:
-                limit = int(query.get("limit", 100))
-            except ValueError:
-                return self._json({"error": "limit must be an integer"}, 400)
-            return self._json(service.events(viewer, principal, cursor, min(max(limit, 1), PAGE_MAX)))
-
-        def _agent_ops_dismiss(self, sub):
-            """``POST /api/v1/agent-ops/dismiss`` (operator role, enforced before routing): drop an agent or session from
-            the map by recording a durable ``session.dismissed`` event. A newer event of that agent revives it."""
-            if not getattr(server, "agent_ops_enabled", False) or sub != ["dismiss"]:
-                return self._json({"error": "not found"}, 404)
-            from .envelope import _OPS_ID_RE
-            body = self._read_json()
-            if not isinstance(body, dict):
-                return self._json({"error": "body must be a JSON object"}, 400)
-            ids = {}
-            for name in ("agent_id", "session_id"):
-                value = body.get(name)
-                if value is not None and not (isinstance(value, str) and _OPS_ID_RE.fullmatch(value)):
-                    return self._json({"error": f"{name} must match [A-Za-z0-9._:@-]{{1,160}}"}, 400)
-                ids[name] = value
-            reason = body.get("reason")
-            if not ids["agent_id"] and not ids["session_id"]:
-                return self._json({"error": "agent_id or session_id is required"}, 400)
-            if reason is not None and not (isinstance(reason, str) and 0 < len(reason) <= 200):
-                return self._json({"error": "reason must be a string of at most 200 characters"}, 400)
-            out = server.agent_ops.dismiss(server.ingest, self._principal(), ids["agent_id"], ids["session_id"], reason)
-            if out is None:
-                return self._json({"error": "not found"}, 404)
-            return self._json(out)
-
-        def _agent_ops_stream(self, service, principal, operator, cursor):
-            """SSE with cursor resume (``?cursor=`` or ``Last-Event-ID``). Access is re-evaluated on every tick (a revoked
-            room stops flowing at once) and the credential itself every ``agent_ops_reauth_seconds`` (a revoked key, token
-            or disabled person ends the stream); the queue is the bounded page read each tick (no unbounded subscriber
-            queue), and the number of concurrent streams is capped."""
-            from .agent_ops import STREAM_PAGE, valid_cursor
-            reset = cursor is not None and not valid_cursor(cursor)
-            # open mode (no API keys) has no identity: one shared bucket, never one per (attacker-chosen) header value
-            caller = f"p:{principal.id}" if principal is not None else "open" if not server._keys else \
-                "k:" + hashlib.sha256(self.headers.get("X-API-Key", "").encode()).hexdigest()
-            with server._agent_ops_stream_lock:
-                if server._agent_ops_stream_counts.get(caller, 0) >= server.agent_ops_streams_per_principal:
-                    return self._json({"error": "too many agent-ops streams for this caller"}, 503)
-                if not server.agent_ops_streams.acquire(blocking=False):
-                    return self._json({"error": "too many agent-ops streams"}, 503)
-                server._agent_ops_stream_counts[caller] = server._agent_ops_stream_counts.get(caller, 0) + 1
-            try:
-                self.send_response(200)
-                self.send_header("Content-Type", "text/event-stream")
-                self.send_header("Cache-Control", "no-store")
-                self.send_header("X-Accel-Buffering", "no")
-                self.end_headers()
-                self.close_connection = True
-                try:
-                    self.connection.settimeout(30)
-                except OSError:
-                    pass
-                started = last_write = last_auth = time.monotonic()
-                try:
-                    if reset:        # an unusable Last-Event-ID is ignored: say so, then continue from the current snapshot
-                        cursor = service.snapshot(service.viewer(principal, operator), principal)["cursor"]
-                    self.wfile.write(
-                        f"event: connected\ndata: {json.dumps({'cursor': None, 'reset': True} if reset else {'cursor': cursor})}\n\n".encode())
-                    self.wfile.flush()
-                    while time.monotonic() - started < _MAX_SSE_SECONDS:
-                        if time.monotonic() - last_auth >= server.agent_ops_reauth_seconds:
-                            last_auth = time.monotonic()
-                            try:
-                                if self._role() is None:
-                                    raise PermissionError("unauthorized")
-                                principal, operator = self._agent_ops_caller()
-                            except PermissionError:
-                                self.wfile.write(b"event: revoked\ndata: {}\n\n")
-                                self.wfile.flush()
-                                break
-                        page = service.events(service.viewer(principal, operator), principal, cursor, STREAM_PAGE,
-                                              cached=True)
-                        for ev in page["events"]:
-                            frame_id = ev["cursor"]
-                            if any(c in frame_id for c in "\r\n\0"):
-                                server.agent_ops_skipped_frames += 1
-                                continue          # never let a stored id forge or split an SSE frame
-                            self.wfile.write(f"id: {frame_id}\ndata: {json.dumps(ev)}\n\n".encode())
-                        if page["events"]:
-                            cursor = page["next_cursor"]
-                            self.wfile.flush()
-                            last_write = time.monotonic()
-                            if page["has_more"]:
-                                continue
-                        elif time.monotonic() - last_write >= _SSE_IDLE_SECONDS:
-                            self.wfile.write(b": keep-alive\n\n")
-                            self.wfile.flush()
-                            last_write = time.monotonic()
-                        time.sleep(server.agent_ops_poll_seconds)
-                except (BrokenPipeError, ConnectionResetError, TimeoutError, OSError):
-                    pass
-            finally:
-                server.agent_ops_streams.release()
-                with server._agent_ops_stream_lock:
-                    left = server._agent_ops_stream_counts.get(caller, 1) - 1
-                    if left > 0:
-                        server._agent_ops_stream_counts[caller] = left
-                    else:
-                        server._agent_ops_stream_counts.pop(caller, None)
-            return None
-
         def _work_graph(self, sub, body=None):
             """``/api/v1/graph/work/*`` (unified workspace P02): the persistent Work Graph. Off (default) it is a 404 like any
             unknown route; on without a database it is a 503. Reads need the viewer role; layout writes and reconcile are
@@ -4526,9 +4291,6 @@ def _make_handler(server, public=False, operator=False, fabric=False):
             if what == "preferences":
                 return self._json({"prefs": store.get_prefs(), "defaults": _defaults()})
             return self._json({"error": "not found"}, 404)
-
-        def _pull_trail(self, server, r, owner, name, number, host, gated=False):
-            return _pull_trail(server, r, owner, name, number, host, gated=gated)
 
         def _inspector_get(self, parts):
             store = server.repo.inspector
@@ -5291,47 +5053,6 @@ def _ci_observability_query(path, route):
     if 'provider_url' in filters:
         filters['provider_url'] = normalize_provider_url(filters['provider_url'])
     return filters
-
-
-def _read_source(read):
-    try:
-        return read()
-    except Exception:    # a source that cannot be read is reported as unavailable, never as empty
-        return None
-
-
-def _pull_trail(server, r, owner, name, number, host, gated=False):
-    """The cached PR trail for ``owner/name#number`` (or ``None`` when unknown); shared by the trail, agent evolution and learning endpoints.
-    ``gated`` bounds uncached builds: at most two run at once and a caller waits two seconds for a slot, then reports the trail unreadable."""
-    from .pr_trail import TTLCache
-    from .pr_trail import build as build_pr_trail
-    cache = server.__dict__.setdefault("_pr_trail_cache", TTLCache(ttl=5.0, size=64))
-    cache_key = (owner.lower(), name.lower(), number, (host or "").lower())
-    trail = cache.get(cache_key)
-    if trail is None:
-        gate = server.__dict__.setdefault("_trail_gate", threading.BoundedSemaphore(2)) if gated else None
-        if gate is not None and not gate.acquire(timeout=2.0):
-            return None
-        try:
-            trail = _build_pull_trail(server, r, owner, name, number, host, build_pr_trail)
-        finally:
-            if gate is not None:
-                gate.release()
-        if trail is not None:
-            cache.put(cache_key, trail)
-    return trail
-
-
-def _build_pull_trail(server, r, owner, name, number, host, build_pr_trail):
-    from .reviews import ReviewService
-    read = _read_source
-    view = server.ci_monitor.snapshot(start=False) if server.ci_monitor is not None else {}
-    handoff_rows = read(lambda: server.handoffs.list(limit=1000))
-    return build_pr_trail(
-        owner, name, number, pull_requests=r.list_pull_requests(), sessions=r.list_sessions(), view=view,
-        handoffs=handoff_rows, handoffs_truncated=handoff_rows is not None and len(handoff_rows) >= 1000, host=host,
-        reviews=read(r.list_reviews), plan_reviews=read(ReviewService(r).list_reviews), prices=bool(server.usage_prices),
-        spend=lambda sid: read(lambda: r.llm_spend("30d", server.usage_prices, session=sid)))
 
 
 def _q(path, key):

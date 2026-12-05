@@ -336,8 +336,8 @@ def test_a_failed_read_keeps_the_last_good_cards_stale_too() -> None:
 
 
 def test_stale_cards_say_so_and_do_not_raise_the_attention_dot() -> None:
-    from herdr_engineering.agent_ops_tui import RenderOpts
     from herdr_engineering.side_pane.ci_tab import ci_attention
+    from herdr_engineering.side_pane.terminal import RenderOpts
 
     failing = dataclasses.replace(GOOD, state=CiState.FAILED, stale=True)
     text = "\n".join(lines((failing,), 50, RenderOpts(color=False)))

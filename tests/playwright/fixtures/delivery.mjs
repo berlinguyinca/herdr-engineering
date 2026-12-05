@@ -1,4 +1,4 @@
-// Delivery area fixtures: CI, deployments, reviews, review gate, GitHub, pull-request trail, artifacts, publications, work graph.
+// Delivery area fixtures: CI, deployments, reviews, review gate, GitHub, artifacts, publications, work graph.
 // Every timestamp comes from ctx.ago(seconds); nothing here is random or reads the clock.
 import {IDS} from './ids.mjs';
 
@@ -289,27 +289,6 @@ function ghItems(id) {
     it(9, 'Inspector backpressure', Dn, 'org/repo', 5, 'PullRequest', 'MERGED'), it(10, 'Lazy charts', B, 'org/web-console', 209), it(11, 'Header overlap on phones', B, 'org/web-console', 205)];
 }
 
-// ---------------------------------------------------------------- pull request trail
-function prTrail(ctx) {
-  return {pull_request: {number: 7, repository: 'org/repo', url: 'https://github.com/org/repo/pull/7', status: 'open', branch: 'feature/queue-retry', opened_at: ctx.ago(2 * D)},
-    state: 'linked', reason: '', sources: {sessions: 'ok', handoffs: 'ok', reviews: 'ok', ci: 'ok', git: 'ok'}, omitted: 0,
-    sessions: [
-      {session_id: IDS.sessions[0], name: 'queue-retry implementer', role: 'implementer', runtime: 'claude', model: 'claude-sonnet-5-5', host_id: IDS.hosts[0], started_at: ctx.ago(2 * D + H), rule: 'branch_match'},
-      {session_id: IDS.sessions[1], name: 'queue-retry reviewer', role: 'reviewer', runtime: 'codex', model: 'gpt-5.5', host_id: IDS.hosts[1], started_at: ctx.ago(20 * H), rule: 'review_gate'}],
-    inferred_sessions: [{session_id: IDS.sessions[2], name: 'scratch investigation', role: 'explorer', runtime: 'claude', model: 'claude-haiku-4-5', host_id: IDS.hosts[2], started_at: ctx.ago(2 * D + 3 * H), rule: 'path_overlap'}],
-    ambiguous: [{session_id: IDS.sessions[3]}], handoffs: [], reviews: [], ci_runs: [],
-    timeline: [
-      {kind: 'session', at: ctx.ago(2 * D + H), text: 'Implementer session s-101 started on beast', ref: IDS.sessions[0], rule: 'branch_match'},
-      {kind: 'pr_opened', at: ctx.ago(2 * D), text: 'Pull request 7 opened: Add retry budget to dispatch queue', url: 'https://github.com/org/repo/pull/7'},
-      {kind: 'ci', at: ctx.ago(2 * D - 600), text: 'CI run 228 failed: unit tests', state: 'failure', url: `${PROVIDER}/repos/17/pipeline/228`},
-      {kind: 'handoff', at: ctx.ago(1.5 * D), text: 'Handoff from s-101 to a fresh session after context reset', ref: IDS.sessions[0], problem: 'Handoff lacked the failing test name'},
-      {kind: 'ci', at: ctx.ago(D), text: 'CI run 231 passed', state: 'success', url: `${PROVIDER}/repos/17/pipeline/231`},
-      {kind: 'review', at: ctx.ago(20 * H), text: 'Review round 1: changes requested (2 findings)', state: 'changes_requested', ref: 'rv-2'},
-      {kind: 'review', at: ctx.ago(6 * H), text: 'Review round 2 in progress', state: 'reviewing', ref: 'rv-2'}],
-    signals: {merged_without_rework: {value: false, reason: 'One round of changes was requested.'}, ci_green_first_try: {value: false, reason: 'Run 228 failed before run 231 passed.'}, ci_reruns: {value: 1, reason: ''},
-      cost_usd_estimate: {value: 4.62, reason: 'Estimated from token counts.'}, duration_s: {value: 172800, reason: ''}, handoff_problems: {value: 1, reason: 'One handoff lost context.'}, review_verdicts: {value: 'changes_requested', reason: ''}}};
-}
-
 // ---------------------------------------------------------------- artifacts
 const ARTIFACTS = ctx => [
   {artifact_id: 'art-1', display_name: 'Queue retry design review', original_filename: 'queue-retry-review.html', artifact_type: 'html', mime_type: 'text/html', size_bytes: 48213, status: 'active', created_at: ctx.ago(3 * D), sha256: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855', current_version_id: 'ver-1c'},
@@ -427,8 +406,6 @@ export function answer(pathname, method, params, ctx) {
     const project = projects.find(x => x.project_id === id);
     return project ? {project, items: ghItems(id)} : undefined;
   }
-  // pull-request trail
-  if (p === '/api/v1/pull-requests/org/repo/7/trail' && get) return prTrail(ctx);
   // artifacts
   if (p === '/api/v1/artifacts' && get) {
     const q = (params.get('q') || '').toLowerCase(), type = params.get('type'), status = params.get('status');

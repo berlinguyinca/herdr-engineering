@@ -22,7 +22,6 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from ..agent_ops_tui import RenderOpts
 from ..handoff_adapters import adapter_for as default_adapter_for
 from ..handoff_adapters.base import Harness, HarnessAdapter, SessionRef
 from ..handoff_controller.herdr_cli import AgentPane, harness_for_agent_name
@@ -37,6 +36,7 @@ from .model import EMPTY, SidePaneModel, build_model, chain_branches
 from .render import Tab, render
 from .schedule import CI_REFRESH_S, EVENTS_REFRESH_S, STRUCTURE_REFRESH_S, Backoff, Due
 from .style import Style, clean, line
+from .terminal import RenderOpts
 
 QUIT_IGNORED_S = 2.0  # q and ctrl-c do nothing this long after the viewer starts: a pane that got the focus by accident survives a stray key
 REDRAW_S = 1.0  # the viewer redraws this often so durations and "ago" keep moving between refreshes

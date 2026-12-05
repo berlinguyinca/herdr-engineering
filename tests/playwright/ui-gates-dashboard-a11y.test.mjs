@@ -14,7 +14,7 @@ before(async () => { browser = await launch(); });
 after(async () => { await browser?.close(); });
 
 // least number of controls / text nodes each state must have audited (about 90% of what the audit counted when these were set)
-const FLOOR = { 'dashboard-missions': { controls: 10, text: 40 } };
+const FLOOR = { 'dashboard-missions': { controls: 8, text: 23 } };
 const KNOWN = {   // light-theme colour-contrast and focus-indicator-contrast findings cleared by the darker light accent, muted, secondary and status tokens, 2026-11-05; slug -> run label -> rule -> recorded count (measured 2026-10-29; color-contrast lowered by 1 on every state after the shared button style, #406, 2026-10-30; the Keys button is hidden on phones, one more focus-visible fewer there, 2026-10-31; every focus-visible finding cleared when .hd-btn gained a fallback focus ring outside .cx-page, #723, 2026-11-08)
   'dashboard-missions': {
     'desktop light': {},

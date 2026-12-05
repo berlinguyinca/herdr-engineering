@@ -601,14 +601,6 @@ export class HerdrClient {
     return this.request(`/api/v1/missions/${encodeURIComponent(id)}/pulls`, { signal });
   }
 
-  listMissionActivity({ signal } = {}) {
-    return this.request('/api/v1/mission-activity', { signal });
-  }
-
-  missionActivity(id, { signal } = {}) {
-    return this.request(`/api/v1/missions/${encodeURIComponent(id)}/activity`, { signal });
-  }
-
   missionTimeline(id) {
     return this.request(`/api/v1/missions/${encodeURIComponent(id)}/timeline`);
   }
@@ -766,11 +758,6 @@ export class HerdrClient {
     if (limit !== undefined) query.set('limit', String(limit));
     if (after !== undefined) query.set('after', after);
     return this.request(`/api/v1/work/weekly-events?${query}`, { signal });
-  }
-
-  /** One mission's story (header, needs, events, agents, outcome, usage). Rejects with status 404 when unknown. */
-  missionStory(key, { signal } = {}) {
-    return this.request(`/api/v1/missions/${encodeURIComponent(key)}/story`, { signal });
   }
 
   /** Neighbours of one entity (cross-linking). Rejects with status 404 for an unknown entity. */

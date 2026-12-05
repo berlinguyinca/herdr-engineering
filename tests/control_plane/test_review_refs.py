@@ -1,14 +1,12 @@
-"""A review can name its pull request; absent means unknown, and the PR trail attaches by that explicit reference only."""
+"""A review can name its pull request; absent means unknown, and a stored reference is never changed or moved."""
 import pytest
 
 from herdr_engineering.control_plane.ingest import IngestService
-from herdr_engineering.control_plane.pr_trail import build
 from herdr_engineering.control_plane.repo import ControlPlaneRepo
-from herdr_engineering.control_plane.review_refs import pull_request_number, repository
+from herdr_engineering.control_plane.review_refs import pull_request_number, repository, same_repository
 from herdr_engineering.control_plane.reviews import ReviewService
 from herdr_engineering.plannotator import main as plannotator_main
 from herdr_engineering.plannotator import run_review
-from tests.control_plane.test_pr_trail import NOW, pull, run, session, view
 
 REPO = "github.com/org/app"
 
@@ -110,26 +108,12 @@ def test_relaunching_a_plan_review_for_another_pull_request_is_refused(acknowled
         service.register(dict(base, pull_request_number=8))
 
 
-def _trail(number, **kw):
-    return build("org", "app", number, pull_requests=[pull(number)], sessions=[session("agent")], view=view(run(1, 35)), handoffs=[], spend=None, prices=False, now=NOW, **kw)
-
-
-def test_pr_trail_attaches_a_review_by_explicit_reference_end_to_end(acknowledged_sink):
-    repo = ControlPlaneRepo(sink=acknowledged_sink)
-    repo.upsert_review("code-7", reviewer="codex", status="done", verdict="approved", repository=REPO, pull_request_number=7)
-    repo.upsert_review("code-8", reviewer="codex", status="done", verdict="changes_requested", repository=REPO, pull_request_number=8)
-    repo.upsert_review("code-none", reviewer="codex", status="done", verdict="changes_requested")
-    service = ReviewService(repo)
-    service.register(dict(review_id="plan-7", instance_id="i", kind="plan", plan="# p", repository=REPO, pull_request_number=7))
-    out = _trail(7, reviews=repo.list_reviews(), plan_reviews=service.list_reviews())
-    assert {r["review_id"] for r in out["reviews"]} == {"code-7", "plan-7"}, "only reviews that name this pull request: not PR 8's, not the unnamed one"
-    assert "changes_requested" not in str(out["signals"]["review_verdicts"]["value"])
-
-
-def test_a_review_naming_another_repository_never_attaches():
-    repo = ControlPlaneRepo()
-    repo.upsert_review("other", repository="github.com/other/app", pull_request_number=7, verdict="changes_requested")
-    assert _trail(7, reviews=repo.list_reviews(), plan_reviews=[])["reviews"] == []
+def test_same_repository_ignores_host_only_when_one_side_has_none():
+    assert same_repository("github.com/org/app", "org/app")
+    assert same_repository("github.com/Org/app.git", "github.com/org/app")
+    assert not same_repository("github.com/org/app", "gitlab.com/org/app")
+    assert not same_repository("github.com/other/app", "org/app")
+    assert not same_repository(None, "org/app")
 
 
 def test_cli_sends_the_number_only_when_given_and_never_guesses_one(tmp_path):

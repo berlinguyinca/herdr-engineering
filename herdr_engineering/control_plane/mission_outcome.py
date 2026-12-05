@@ -120,15 +120,6 @@ def assemble(repo, key, *, max_agents=12, final_stage=None, ended_at=None, infer
         "agents": None, "tests": None, "ci": None, "reviews": None, "prs": None, "usage": None,
         "title": _text(mission.get("title")), "repository": _text(mission.get("repository_id"), 120),
     }
-    live = None
-    try:
-        live = repo.mission_activity.get(key)
-    except Exception:  # noqa: BLE001 - one unreadable source must not hide the others
-        live = None
-    if live:
-        sources.append("live")
-        out["objective"] = _text((live.get("activity") or {}).get("currentObjective") or (live.get("mission") or {}).get("goal"))
-        out["last_activity"] = _text((live.get("activity") or {}).get("currentActivity"))
     out["objective"] = out["objective"] or _text(mission.get("purpose")) or _text(mission.get("title"))
 
     sessions = []
@@ -246,44 +237,17 @@ def outcome_summaries(repo):
     return out
 
 
-def _pi_refs(repo, kind):
-    """G8: {mission key: {(repository, number)}} from Pi-reported links of one kind in the retained activity snapshots."""
-    out = {}
-    store = getattr(repo, "mission_activity", None)
-    if store is None:
-        return out
-    try:
-        by_mission = store.links_by_mission()
-    except Exception:  # noqa: BLE001 - Pi evidence is a convenience; the list itself must still answer
-        return out
-    for key, links in by_mission.items():
-        for item in links:
-            if item.get("kind") == kind:
-                out.setdefault(key, set()).add((_text(item["repository"], 120), item["number"]))
-    return out
-
-
 def pr_refs_by_mission(repo):
-    """G3/G8: {mission key: [{repository, number}]} for every listed mission (running included), bounded by MAX_SUMMARIES.
-    Herdr's own PR records are merged with Pi-reported pull_request links (deduped by repository+number); Pi-only missions
-    still appear. A failing read is empty."""
-    merged = {k: {(r["repository"], r["number"]) for r in v} for k, v in _pr_refs_by_mission(repo).items()}
-    for key, refs in _pi_refs(repo, "pull_request").items():
-        merged.setdefault(key, set()).update(refs)
-    if not merged:
+    """{mission key: [{repository, number}]} for every listed mission (running included), bounded by MAX_SUMMARIES.
+    Herdr's own PR records only; a failing read is empty."""
+    grouped = _pr_refs_by_mission(repo)
+    if not grouped:
         return {}
     try:
         keys = {mission_key(m) for m in repo.list_missions()[:MAX_SUMMARIES]}
     except Exception:  # noqa: BLE001
         keys = set()
-    pi_keys = set(_pi_refs(repo, "pull_request"))
-    return {k: [{"repository": r, "number": n} for r, n in sorted(v)] for k, v in sorted(merged.items())
-            if k in keys or k in pi_keys}
-
-
-def issue_refs_by_mission(repo):
-    """G8: {mission key: [{repository, number}]} of issues Pi explicitly linked to a mission. Never inferred from text."""
-    return {k: [{"repository": r, "number": n} for r, n in sorted(v)] for k, v in sorted(_pi_refs(repo, "issue").items())}
+    return {k: v for k, v in sorted(grouped.items()) if k in keys}
 
 
 def _pr_refs_by_mission(repo):

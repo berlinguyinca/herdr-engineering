@@ -1,5 +1,5 @@
-// Task 11: motion on Missions, Mission detail, Agents and Agent detail. Unchanged rows keep their
-// nodes, new rows enter (not under calm), progress eases, and the agent detail page appends to its
+// Task 11: motion on Mission detail, Agents and Agent detail. Unchanged rows keep their
+// nodes, new rows enter (not under calm), and the agent detail page appends to its
 // recorded-event list and updates its head status from the live event bus.
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
@@ -8,19 +8,6 @@ import {boot,until,liveRefresh,sleep,T0} from './helpers/live.mjs';
 
 const calm=(page,mode)=>page.addInitScript(m=>{try{localStorage.setItem('herdr.calm',m);}catch{}},mode);
 
-function projection(n,completed=1){
- return {contract_version:1,mission_key:`pi:M${n}`,host_id:'beast',observed_at:T0,snapshot_at:T0,activity_snapshot_at:T0,connection:'connected',
-  mission:{id:`M${n}`,title:`Mission ${n}`,status:'EXECUTING'},
-  freshness:{state:'live',age_seconds:1,stale_after_seconds:3600,disconnect_after_seconds:7200},
-  activity:{health:'active',currentActivity:{summary:`Working ${n}`},acceptanceCoverage:{completed,total:5}}};
-}
-function missionsApi(s){
- return p=>{
-  if(p==='/api/v1/mission-activity')return {activities:structuredClone(s.projections)};
-  if(p==='/api/v1/missions')return {missions:[]};
-  return {};
- };
-}
 // Records which nodes entered with data-entering (it is removed again after the animation, so a
 // point-in-time read would race under load) and every text written into the current-tab count.
 const ident=el=>el.dataset.missionKey??el.dataset.sessionId??el.dataset.messageSeq??el.dataset.activitySeq??el.getAttribute('data-key')??el.textContent;
@@ -40,46 +27,6 @@ const watch=page=>page.evaluate(src=>{
  window.__w.observe(root,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['data-entering']});
 },ident.toString());
 const watched=page=>page.evaluate(()=>({entered:[...new Set(window.__entered)],counts:window.__counts}));
-const progressValues=page=>page.evaluate(()=>{
- window.__values=[];
- window.__pv?.disconnect();
- window.__pv=new MutationObserver(rs=>{for(const r of rs)if(r.target.localName==='progress')window.__values.push(r.target.value);});
- window.__pv.observe(document.getElementById('view'),{subtree:true,attributes:true,attributeFilter:['value']});
-});
-
-test('missions: unchanged rows keep their nodes, a new row enters, progress eases, counts count up',async()=>{
- for(const mode of ['off','on'])await withPage(async(page,base)=>{
-  const s={projections:[projection(1),projection(2,1)]};
-  await calm(page,mode);
-  await boot(page,base,'/missions',missionsApi(s));
-  await until(()=>page.locator('[data-mission-key]').count().then(n=>n===2),'two missions');
-  await page.evaluate(()=>{window.__rows=Object.fromEntries([...document.querySelectorAll('[data-mission-key]')].map(r=>[r.dataset.missionKey,r]));});
-  await progressValues(page);await watch(page);
-  s.projections[1].activity.acceptanceCoverage.completed=4;
-  s.projections.push(projection(3));
-  await page.clock.runFor(5500);
-  await until(()=>page.locator('[data-mission-key="pi:M3"]').count().then(n=>n===1),'third mission');
-  const r=await page.evaluate(()=>({
-   same1:document.querySelector('[data-mission-key="pi:M1"]')===window.__rows['pi:M1'],
-   same2:document.querySelector('[data-mission-key="pi:M2"]')===window.__rows['pi:M2'],
-  }));
-  assert.equal(r.same1,true,'an unchanged row keeps its node');
-  assert.equal(r.same2,true,'a changed row is patched in place');
-  await page.clock.runFor(400);await sleep(30);
-  const w=await watched(page);
-  assert.deepEqual(w.entered,mode==='off'?['pi:M3']:[],'only the new row enters (not under calm)');
-  if(mode==='off')assert.ok(w.counts.some(t=>t!=='3'),`the tab count counts up from 2, saw ${w.counts}`);
-  else assert.ok(w.counts.every(t=>t==='3'),`calm: the count jumps, saw ${w.counts}`);
-  assert.equal(await page.locator('[data-tab="current"] span').textContent(),'3');
-  const values=await page.evaluate(()=>window.__values);
-  assert.equal(await page.locator('[data-mission-key="pi:M2"] progress').evaluate(el=>el.value),80);
-  if(mode==='off')assert.ok(values.some(v=>v>20&&v<80),`progress eases through intermediate values, saw ${values}`);
-  else assert.ok(values.every(v=>v===80),`calm: progress jumps, saw ${values}`);
-  const transition=await page.locator('[data-mission-key="pi:M1"] [data-freshness]').evaluate(el=>getComputedStyle(el).transitionProperty);
-  assert.match(transition,/color/,'freshness badge colour transitions');
- });
-});
-
 test('mission detail: a new timeline item slides in; unchanged, duplicate and edited items do not',async()=>withPage(async(page,base)=>{
  const item=(title,ts,extra={})=>({kind:'stage',title,ts,entity_id:'m1',...extra});
  const s={timeline:[item('Planned','2026-01-01T00:00:01Z'),item('Planned','2026-01-01T00:00:01Z'),item('Review','2026-01-01T00:00:02Z',{status:'pending'})]};

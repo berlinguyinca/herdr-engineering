@@ -31,14 +31,12 @@ const countByOutcome = (list,now) => ({
 });
 
 export function overviewModel(data = {}, received = Date.now(), now = Date.now()) {
-  const entries = missionEntries(data.projections, data.missions, received, now);
+  const entries = missionEntries([], data.missions, received, now);
   const missions = {
-    current:entries.filter(e => e.tab === 'current'),
-    unconfirmed:entries.filter(e => e.tab === 'unconfirmed'),
+    open:entries.filter(e => e.tab !== 'failed' && e.tab !== 'finished'),
     failed:entries.filter(e => e.tab === 'failed'),
     finished:entries.filter(e => e.tab === 'finished'),
   };
-  for (const group of ['attention','running','lastknown','recorded']) missions[group] = missions.current.filter(e => e.group === group);
   const sessions = countByOutcome(records(data.sessions).sort(recent),now);
   const services = {current:0,unavailable:0,archived:0,unknown:0};
   for (const service of records(data.services)) if (serviceScope(service) === 'herdr') services[serviceState(service,now)]++;
@@ -60,7 +58,7 @@ export function unresolvedCiFailures(entries) {
 const OVERVIEW_CARDS = ['week','sessions','missions','fleet','ci','reviews','services','hosts','activity'];
 // WC-006: without the work_center_v1 capability the overview has exactly the cards it had before the Work Command Center.
 export const overviewCards = (workCenter = true) => workCenter ? OVERVIEW_CARDS : OVERVIEW_CARDS.filter(key => key !== 'week');
-const CARD_LABELS = {week:'This week',missions:'Current missions',fleet:'Fleet health',sessions:'Agents',ci:'CI builds',reviews:'Reviews',services:'HerdR services',hosts:'Hosts',activity:'Recent changes'};
+const CARD_LABELS = {week:'This week',missions:'Missions',fleet:'Fleet health',sessions:'Agents',ci:'CI builds',reviews:'Reviews',services:'HerdR services',hosts:'Hosts',activity:'Recent changes'};
 const PREFERENCES_KEY = 'herdr.overview.layout.v1';
 export function sanitizeOverviewPreferences(value, cards = OVERVIEW_CARDS) {
   const valid = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
@@ -75,9 +73,8 @@ export function overviewAttention(data = {}, states = {}, received = Date.now(),
     const item={key,severity,actionability,title:short(title),detail:short(detail),href,updated:integrationTimestamp(updated),source};
     if(!items.has(key) || item.updated>items.get(key).updated)items.set(key,item);
   };
-  for(const entry of [...model.missions.attention,...model.missions.failed]) {
-    if(snoozedUntil(data,entry.key)>now)continue;
-    add(`mission:${entry.key}`,entry.tab==='failed'?'critical':'warning',2,entry.title,human(entry.health || 'failed'),`#/missions/${encodeURIComponent(entry.key)}`,entry.projection?.activity_snapshot_at || entry.recorded?.updated_at,'projections');
+  for(const entry of model.missions.failed) {
+    add(`mission:${entry.key}`,'critical',2,entry.title,human(entry.health || 'failed'),`#/missions/${encodeURIComponent(entry.key)}`,entry.recorded?.updated_at,'missions');
   }
   for(const session of model.sessions.failed)if(session.session_id)add(`session:${session.session_id}`,'critical',1,session.display_name || session.title || session.agent_role || 'Failed agent','Agent reported failed',`#/herd/session/${encodeURIComponent(session.session_id)}`,session.updated_at || session.last_activity,'sessions');
   for(const kind of ['ci','reviews']) {
@@ -96,7 +93,7 @@ export function overviewAttention(data = {}, states = {}, received = Date.now(),
   for(const host of model.hosts)if(host.host_id && (['unavailable','offline','failed'].includes(host.status) || reportFreshness(host.last_seen || host.updated_at,now)!=='current'))add(`host:${host.host_id}`,'warning',0,host.host_name || host.host_id,'No recent healthy host report',`#/hosts/${encodeURIComponent(host.host_id)}`,host.last_seen || host.updated_at,'hosts');
   if(data.health && data.health.status!=='ok')add('health','critical',2,'Control plane needs attention',human(data.health.status) || 'Status unknown','#/topology',null,'health');
   if(Number.isFinite(data.fleet?.summary?.drifted) && data.fleet.summary.drifted>0)add('fleet:drift','warning',1,'Fleet versions differ',`${data.fleet.summary.drifted} tool or plugin versions differ across hosts`,'#/hosts?drift=1',null,'fleet');
-  const sources=['projections','missions','sessions','services','hosts','ci','reviews','health','fleet'];
+  const sources=['missions','sessions','services','hosts','ci','reviews','health','fleet'];
   const unavailable=sources.filter(key=>!states[key]?.loaded || states[key]?.error || data[key]?.stale || data[key]?.available===false || data[key]?.status==='partial' || data[key]?.partial===true);
   const severity={critical:0,warning:1};
   return {items:[...items.values()].sort((a,b)=>severity[a.severity]-severity[b.severity] || b.actionability-a.actionability || b.updated-a.updated || a.key.localeCompare(b.key)),complete:!unavailable.length,unavailable};
@@ -140,7 +137,7 @@ function ageMarkup(value, now, label = 'Report') {
 }
 const metric = (value, label, href) => `<a class="ov-metric" href="${esc(href)}"><strong>${value}</strong><span>${esc(label)}</span></a>`;
 const empty = label => `<p class="ov-note">${esc(label)}</p>`;
-const SOURCE_LABELS = {projections:'Live mission reports',missions:'Recorded missions',sessions:'Agents',services:'Services',hosts:'Hosts',fleet:'Fleet versions',activity:'Recent activity',health:'Control plane',ci:'CI',reviews:'Reviews',attention:'Attention'};
+const SOURCE_LABELS = {missions:'Recorded missions',sessions:'Agents',services:'Services',hosts:'Hosts',fleet:'Fleet versions',activity:'Recent activity',health:'Control plane',ci:'CI',reviews:'Reviews',attention:'Attention'};
 function availability(keys, states) {
   return keys.map(key => {
     const state = states[key];
@@ -159,16 +156,12 @@ function availability(keys, states) {
 function historyLinks(base, counts) {
   return `<nav class="ov-history" aria-label="${base === 'missions' ? 'Mission' : 'Agent'} history">${link(`#/${base}?tab=unconfirmed`,`${counts.unconfirmed.length} unconfirmed`)}${link(`#/${base}?tab=failed`,`${counts.failed.length} failed`)}${link(`#/${base}?tab=finished`,`${counts.finished.length} finished / closed`)}</nav>`;
 }
-const SNOOZE_MS = 24 * 3600 * 1000;
-const snoozedUntil = (data, key) => (data.snoozed instanceof Map ? data.snoozed.get(key) : 0) || 0;
-function missionRow(entry, canSnooze = false) {
-  const activity = entry.projection?.activity || {};
-  const detail = activity.waitingReason ? `Waiting: ${human(activity.waitingReason)}` : activity.currentActivity?.summary;
-  return `<li class="ov-row"><div>${link(`#/missions/${encodeURIComponent(entry.key)}`,short(entry.title))}<p>${esc(short(detail || (entry.group === 'attention' ? entry.health : 'Activity not reported')))}</p></div><span class="ov-tag ${entry.group === 'attention' ? 'ov-alert' : ''}">${esc(human(entry.health))}${entry.host ? ` · ${esc(entry.host)}` : ''}${canSnooze ? `<br><button type="button" class="hd-btn hd-btn--quiet hd-btn--sm ov-snooze" data-snooze="${esc(entry.key)}" title="Hide from this list for 24 hours">Snooze 24h</button>` : ''}</span></li>`;
+function missionRow(entry) {
+  return `<li class="ov-row"><div>${link(`#/missions/${encodeURIComponent(entry.key)}`,short(entry.title))}<p>${esc(short(entry.health))}</p></div><span class="ov-tag ov-alert">${esc(human(entry.health))}${entry.host ? ` · ${esc(entry.host)}` : ''}</span></li>`;
 }
 
 // WC-003: "This week" card. Pure projection of workSummaries + weeklyActivity; it reads the data the overview already loads.
-const WEEK_SOURCES = ['projections', 'missions', 'sessions'];
+const WEEK_SOURCES = ['missions', 'sessions'];
 const LIFECYCLE_LABEL = {running:'running', blocked:'blocked', review:'in review', paused_quota:'paused (quota)', finished:'finished', failed:'failed', unconfirmed:'unconfirmed'};
 const NEEDS_ATTENTION = new Set(['blocked', 'review', 'failed']);
 const WEEK_ROW_LIMIT = 5;
@@ -307,23 +300,17 @@ export function renderOverviewSection(section, data = {}, states = {}, received 
     return `<div class="ov-heading"><h2 tabindex="-1">Attention</h2><span class="ov-tag">${attention.items.length ? `${attention.items.length}${attention.complete?'':'+'}` : attention.complete?'0':'—'} ${attention.server?'open':'observed'} items</span></div>
       ${mode==='fallback' ? '<p class="ov-warning" role="status">The shared attention list could not be loaded, so this list is computed in this browser and may differ from the Attention page.</p>' : ''}
       ${attention.server ? `<p class="ov-note">${link('#/attention','Open the Attention page →')}${attention.acknowledged || attention.snoozed ? ` · ${attention.acknowledged} acknowledged, ${attention.snoozed} snoozed` : ''}</p>` : ''}
-      ${!attention.complete ? `<p class="ov-warning" role="status">Partial coverage: ${esc(attention.unavailable.map(key=>CARD_LABELS[key] || {projections:'Live missions',health:'Control plane'}[key] || key).join(', '))}. Loading, unavailable, or stale sources may contain more items; retained reports remain visible.</p>` : ''}
+      ${!attention.complete ? `<p class="ov-warning" role="status">Partial coverage: ${esc(attention.unavailable.map(key=>CARD_LABELS[key] || {health:'Control plane'}[key] || key).join(', '))}. Loading, unavailable, or stale sources may contain more items; retained reports remain visible.</p>` : ''}
       ${attention.items.length>limit ? `<div class="ov-attention-controls"><span class="ov-note">Showing ${visible.length} of ${attention.items.length} observed items</span><button type="button" class="hd-btn hd-btn--secondary" data-attention-toggle aria-expanded="${expanded}" aria-controls="ov-attention-items">${expanded?'Show fewer':`Show all ${attention.items.length}`}</button></div>` : ''}
       ${attention.items.length ? `<ul id="ov-attention-items" class="ov-list ov-attention-list${expanded?' is-expanded':''}" aria-label="Attention items"${expanded?' tabindex="0"':''}>${visible.map(item=>`<li class="ov-row" data-attention-key="${esc(item.key)}"${attention.server?' data-attention-origin="server"':''}><div>${link(item.href,item.title)}<p>${esc(item.detail)}</p></div><span class="ov-tag ov-alert">${esc(item.severity)}${item.updated?`<br>${ageMarkup(new Date(item.updated).toISOString(),now)}`:''}</span></li>`).join('')}</ul>` : empty(attention.complete?'No attention items in the received reports.':'Attention is not yet fully known.')}`;
   }
   if (section === 'week') return workCenter ? renderWeekCard(data, states, received, now) : '';
   if (section === 'missions') {
     const m = model.missions;
-    const ready = states.projections?.loaded || states.missions?.loaded;
-    const awake = m.attention.filter(e => snoozedUntil(data, e.key) <= now);
-    const snoozedCount = m.attention.length - awake.length;
-    const rows = [...awake,...m.running].slice(0,5);
-    return `<div class="ov-heading"><h2>Current missions</h2>${link('#/missions','All missions →')}</div>${availability(['projections','missions'],states)}
-      ${ready ? `<div class="ov-metrics">${metric(states.projections?.loaded ? awake.length : '—','Need attention','#/missions?tab=current&status=attention')}${metric(states.projections?.loaded ? m.running.length : '—','Running with live reports','#/missions?tab=current&status=running')}</div>
-      ${snoozedCount ? `<p class="ov-note">${snoozedCount} snoozed for 24 hours. <button type="button" class="hd-btn hd-btn--quiet hd-btn--sm ov-snooze" data-snooze-clear>Show them again</button></p>` : ''}
-      ${rows.length ? `<ul class="ov-list">${rows.map(e=>missionRow(e, e.group === 'attention')).join('')}</ul>` : empty(states.projections?.loaded ? 'No missions currently report running or needing attention.' : 'Current mission activity is unavailable.')}
-      <p class="ov-note">${m.current.length} missions with current reports${m.recorded.length ? ` · ${m.recorded.length} recorded without live activity` : ''}. ${rows.length < awake.length+m.running.length ? 'Showing 5; open All missions for the rest.' : 'Live evidence determines running and attention counts.'}</p>
-      ${historyLinks('missions',m)}${!states.projections?.loaded || !states.missions?.loaded ? empty('Partial mission totals: waiting for both live reports and recorded missions.') : ''}` : ''}`;
+    const rows = m.failed.slice(0,5);
+    return `<div class="ov-heading"><h2>Missions</h2>${link('#/missions','All missions →')}</div>${availability(['missions'],states)}
+      ${states.missions?.loaded ? `<div class="ov-metrics">${metric(m.failed.length,'Failed','#/missions?tab=failed')}${metric(m.open.length,'Open','#/missions?tab=open')}${metric(m.finished.length,'Finished','#/missions?tab=finished')}</div>
+      ${rows.length ? `<ul class="ov-list">${rows.map(missionRow).join('')}</ul>${m.failed.length > rows.length ? empty('Showing 5; open All missions for the rest.') : ''}` : empty('No failed missions.')}` : ''}`;
   }
   if (section === 'sessions') {
     const s = model.sessions;
@@ -381,7 +368,7 @@ export function renderOverviewSection(section, data = {}, states = {}, received 
 }
 
 const styles = `<style>
-.ov-sub{font-size:13px;margin:14px 0 0}.ov-stale{font-size:12px;margin:8px 0 0;color:var(--status-attention)}.ov-panel .ov-note,.ov-panel p.ov-note{font-size:12px;color:var(--text-muted);margin:8px 0 0}.ov-skeleton{height:58px;margin:10px 0}.ov-health .ov-skeleton{height:1em;width:16em;margin:0}.ov-snooze{margin-top:6px}.ov-intro,.ov-note{color:var(--text-secondary);font-size:13px;line-height:1.6}.ov-intro{max-width:75ch;margin:0 0 18px}.ov-layout{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;align-items:start}.ov-panel{min-width:0;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:16px;overflow-wrap:anywhere}.ov-panel[data-overview=sessions]{grid-column:span 2}.ov-panel[data-empty]{display:none}.ov-panel[data-overview=fleet]{grid-column:auto}.ov-heading{display:flex;justify-content:space-between;align-items:baseline;gap:12px;margin-bottom:12px}.ov-heading h2{font-size:17px;margin:0}.ov-heading>a{font-size:12px;white-space:nowrap}.ov-metrics{display:flex;flex-wrap:wrap;gap:10px;margin:10px 0}.ov-metric{display:flex;flex-direction:column;gap:4px;padding:9px 12px;background:var(--bg);border:1px solid var(--border-subtle);border-radius:var(--radius-sm);font-size:12px;color:var(--text);text-decoration:none}.ov-metric strong{font-size:23px;line-height:1.2}.ov-list{list-style:none;padding:0;margin:0}.ov-row{display:flex;justify-content:space-between;align-items:start;gap:14px;padding:9px 0;border-top:1px solid var(--border-subtle);font-size:13px;line-height:1.45}.ov-row>div{min-width:0;flex:1}.ov-row>div>a{font-weight:600;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}.ov-row p{margin:3px 0 0;color:var(--text-secondary);font-size:12px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}.ov-tag{font-size:12px;color:var(--text-secondary);max-width:45%;text-align:right}.ov-alert,.ov-warning{color:var(--status-attention)}.ov-warning{font-size:12px;line-height:1.6}.ov-history{display:flex;flex-wrap:wrap;gap:14px;border-top:1px solid var(--border-subtle);padding-top:10px;margin-top:10px;font-size:12px}.ov-health{display:flex;flex-wrap:wrap;gap:16px;color:var(--text-secondary);font-size:12px;margin:18px 0}.ov-health p{margin:0}
+.ov-sub{font-size:13px;margin:14px 0 0}.ov-stale{font-size:12px;margin:8px 0 0;color:var(--status-attention)}.ov-panel .ov-note,.ov-panel p.ov-note{font-size:12px;color:var(--text-muted);margin:8px 0 0}.ov-skeleton{height:58px;margin:10px 0}.ov-health .ov-skeleton{height:1em;width:16em;margin:0}.ov-intro,.ov-note{color:var(--text-secondary);font-size:13px;line-height:1.6}.ov-intro{max-width:75ch;margin:0 0 18px}.ov-layout{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;align-items:start}.ov-panel{min-width:0;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:16px;overflow-wrap:anywhere}.ov-panel[data-overview=sessions]{grid-column:span 2}.ov-panel[data-empty]{display:none}.ov-panel[data-overview=fleet]{grid-column:auto}.ov-heading{display:flex;justify-content:space-between;align-items:baseline;gap:12px;margin-bottom:12px}.ov-heading h2{font-size:17px;margin:0}.ov-heading>a{font-size:12px;white-space:nowrap}.ov-metrics{display:flex;flex-wrap:wrap;gap:10px;margin:10px 0}.ov-metric{display:flex;flex-direction:column;gap:4px;padding:9px 12px;background:var(--bg);border:1px solid var(--border-subtle);border-radius:var(--radius-sm);font-size:12px;color:var(--text);text-decoration:none}.ov-metric strong{font-size:23px;line-height:1.2}.ov-list{list-style:none;padding:0;margin:0}.ov-row{display:flex;justify-content:space-between;align-items:start;gap:14px;padding:9px 0;border-top:1px solid var(--border-subtle);font-size:13px;line-height:1.45}.ov-row>div{min-width:0;flex:1}.ov-row>div>a{font-weight:600;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}.ov-row p{margin:3px 0 0;color:var(--text-secondary);font-size:12px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}.ov-tag{font-size:12px;color:var(--text-secondary);max-width:45%;text-align:right}.ov-alert,.ov-warning{color:var(--status-attention)}.ov-warning{font-size:12px;line-height:1.6}.ov-history{display:flex;flex-wrap:wrap;gap:14px;border-top:1px solid var(--border-subtle);padding-top:10px;margin-top:10px;font-size:12px}.ov-health{display:flex;flex-wrap:wrap;gap:16px;color:var(--text-secondary);font-size:12px;margin:18px 0}.ov-health p{margin:0}
 @media(min-width:2200px){.ov-layout{grid-template-columns:repeat(4,minmax(0,1fr))}.ov-panel[data-overview=sessions],.ov-panel[data-overview=missions],.ov-panel[data-overview=hosts],.ov-panel[data-overview=activity]{grid-column:span 2}}
 @media(max-width:1180px){.ov-layout{grid-template-columns:repeat(2,minmax(0,1fr))}.ov-panel[data-overview=sessions]{grid-column:1/-1;grid-row:auto}}
 @media(max-width:960px){.ov-layout{grid-template-columns:minmax(0,1fr)}.ov-panel[data-overview=sessions]{grid-column:auto}.ov-panel{padding:14px}.ov-row{gap:10px}.ov-tag{max-width:42%}.ov-metric{padding:9px}.ov-metrics{gap:8px}.ov-heading{gap:8px}}
@@ -393,24 +380,12 @@ const styles = `<style>
 @media(prefers-reduced-motion:reduce){.wk-progress{transition:none}}
 </style>`;
 
-const SNOOZE_KEY = 'herdr.snoozedMissions';
-function loadSnoozed(now = Date.now()) {
-  const map = new Map();
-  try {
-    const raw = JSON.parse(localStorage.getItem(SNOOZE_KEY) || '{}');
-    for (const [key, until] of Object.entries(raw)) if (Number.isFinite(until) && until > now) map.set(key, until);
-  } catch { /* storage unavailable: snooze simply lasts until reload */ }
-  return map;
-}
-function saveSnoozed(map) {
-  try { localStorage.setItem(SNOOZE_KEY, JSON.stringify(Object.fromEntries(map))); } catch { /* ignore */ }
-}
 
 const toggled=(list,key)=>{const set=new Set(Array.isArray(list)?list:[]);if(!set.delete(key))set.add(key);return [...set];};
 export function mountOverview(container, client, { freshness = () => null, workCenter = false } = {}) {
   const CARDS=overviewCards(workCenter);
   let disposed=false, clock=null, received=Date.now();
-  const data={snoozed:loadSnoozed()}, states={}, signatures=new Map();
+  const data={}, states={}, signatures=new Map();
   // G4: the week's time zone and first day live beside the layout preference (same localStorage pattern, own key).
   let weekStore=null;
   try { weekStore=window.localStorage; } catch { /* Choices then last for this page only. */ }
@@ -421,7 +396,6 @@ export function mountOverview(container, client, { freshness = () => null, workC
   let preferences;
   try { preferences=sanitizeOverviewPreferences(JSON.parse(localStorage.getItem(PREFERENCES_KEY) || 'null'),CARDS); } catch { preferences=sanitizeOverviewPreferences(undefined,CARDS); }
   const sources={
-    projections:signal=>client.listMissionActivity({signal}),
     missions:signal=>client.listMissions(undefined,{signal}),
     sessions:signal=>client.listSessions(undefined,{signal}),
     services:signal=>client.listServices({signal}),
@@ -455,7 +429,7 @@ export function mountOverview(container, client, { freshness = () => null, workC
   const metricKey=el=>{const a=el.closest('.ov-metric');return a?`${a.getAttribute('href')}|${a.querySelector('span')?.textContent}`:null;};
   const PULSE_MS=6000;
   const pulseUntil=new Map();
-  const ATTENTION_SOURCES={mission:'projections',session:'sessions',ci:'ci',reviews:'reviews',service:'services',host:'hosts',health:'health',fleet:'fleet'};
+  const ATTENTION_SOURCES={mission:'missions',session:'sessions',ci:'ci',reviews:'reviews',service:'services',host:'hosts',health:'health',fleet:'fleet'};
   let shownCritical=null, loadedAtLastAttention=new Set();
   function markNewCritical(element) {
     const now=Date.now();
@@ -486,7 +460,7 @@ export function mountOverview(container, client, { freshness = () => null, workC
   // and not right after the user snoozed or restored missions.
   let motionSettled=false, userChange=false;
   // A card with nothing active (loaded, no rows, every tile zero, no warning) is not drawn; it returns when something happens.
-  const EMPTY_SOURCE={sessions:'sessions',missions:'projections',fleet:'fleet',ci:'ci',reviews:'reviews',services:'services',hosts:'hosts',activity:'activity'};
+  const EMPTY_SOURCE={sessions:'sessions',missions:'missions',fleet:'fleet',ci:'ci',reviews:'reviews',services:'services',hosts:'hosts',activity:'activity'};
   function setEmpty(panel,element) {
     const source=EMPTY_SOURCE[panel];
     if(!source)return;
@@ -546,11 +520,10 @@ export function mountOverview(container, client, { freshness = () => null, workC
   }
   const polling = createResourcePoller({ attention: sources.attention, ...sources }, {
     apply(key, response) {
-      const field={projections:'activities',activity:'events'}[key] || key;
+      const field={activity:'events'}[key] || key;
       const objectSource=['health','ci','reviews','fleet','attention'].includes(key);
       if (objectSource ? !response || (key==='attention' ? !response.disabled && !Array.isArray(response.items) : key==='health' ? typeof response.status!=='string' : key==='ci' ? typeof response.available!=='boolean' : key==='fleet' ? !Array.isArray(response.components) : !Array.isArray(response.reviews)) : !Array.isArray(response?.[field])) throw new Error('Invalid response');
       data[key==='activity' ? 'events' : key]=objectSource ? response : records(response?.[field]);
-      if(key==='projections')received=Date.now();
       if(key==='attention' && response.disabled)data.attention=null;
       states[key]={loaded:true,error:false,...(key==='attention' && response.disabled ? {disabled:true} : {})};
       chip.ok(key); draw();
@@ -592,11 +565,6 @@ export function mountOverview(container, client, { freshness = () => null, workC
       try {localStorage.setItem(PREFERENCES_KEY,JSON.stringify(preferences));}catch { /* Session preferences remain usable. */ }
       applyPreferences();return;
     }
-    const button=event.target.closest?.('.ov-snooze');
-    if(!button)return;
-    if(button.hasAttribute('data-snooze'))data.snoozed.set(button.dataset.snooze,Date.now()+SNOOZE_MS);
-    else data.snoozed.clear();
-    saveSnoozed(data.snoozed);signatures.delete('missions');userChange=true;draw();
   });
   // G1: one read of the server's stored lifecycle events for the current week per overview load (no polling). A failed or
   // malformed read leaves the card on its snapshot-only partial counts; coverage comes only from the server's answer.

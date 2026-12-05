@@ -46,8 +46,6 @@ def _build_parser() -> argparse.ArgumentParser:
                         version=f"herdr-eng {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    from .agent_ops_tui import register as register_agent_ops_tui
-    register_agent_ops_tui(sub)
 
     from .side_pane.cli import register as register_side_pane
     register_side_pane(sub)
@@ -1236,15 +1234,6 @@ def _build_parser() -> argparse.ArgumentParser:
     p2.add_argument('--allow-open', action='store_true',
                     help='Allow publication without a key to an intentionally open trusted-network server')
     p2.set_defaults(func=_cmd_cp_feed_pi)
-    p2 = csub.add_parser("mission-feed", help="publish read-only live Pi mission activity")
-    p2.add_argument("--control-plane", default=None,
-                    help="control plane URL (default: host.json control_plane_url)")
-    p2.add_argument("--host-id", default=None, help="host id (default: host.json host_id)")
-    p2.add_argument("--control-dir", default=None,
-                    help="native Pi control directory (default: Pi runtime directory)")
-    p2.add_argument("--interval", type=float, default=5.0)
-    p2.add_argument("--once", action="store_true")
-    p2.set_defaults(func=_cmd_cp_mission_feed)
     p2 = csub.add_parser("llm-proxy",
                          help="OpenAI-compatible fabric gateway: project keys, token accounting")
     p2.add_argument("--host", default="127.0.0.1")
@@ -1349,36 +1338,6 @@ def _cmd_cp_feed_pi(args) -> int:
         if args.interval == 0:
             return 0
         time.sleep(args.interval)
-
-
-def _cmd_cp_mission_feed(args) -> int:
-    from pathlib import Path
-
-    from .host_config import (
-        ConfigRefresher,
-        HostConfigUnavailable,
-        exit_unavailable,
-        host_config,
-        host_config_or_none,
-        resolve_control_plane,
-    )
-    from .mission_activity_feed import run_feed
-    try:
-        url = resolve_control_plane(args.control_plane)
-        if args.control_plane and args.host_id:
-            # Fully explicit: runs without host.json; only the ingest key (if
-            # any) follows the config.
-            live = host_config_or_none()
-        else:
-            live = host_config()
-        host_id = args.host_id or live.host_id
-        refresher = None if args.once or live is None else ConfigRefresher(live)
-    except HostConfigUnavailable as exc:
-        return exit_unavailable(exc)
-    return run_feed(url, host_id=host_id,
-                    control_dir=Path(args.control_dir) if args.control_dir else None,
-                    interval=args.interval, once=args.once, refresher=refresher,
-                    follow_url=not args.control_plane)
 
 
 def _cmd_cp_llm_proxy(args) -> int:
@@ -3977,7 +3936,7 @@ def _cmd_dev_serve(args) -> int:
     import signal
     import time
 
-    from .devfabric import DevServiceRegistry, _normalize_routes, forwarder_for
+    from .devfabric import DevServiceRegistry, forwarder_for
     from .errors import ConflictError
     lease = DevServiceRegistry().get(args.lease_id)
     if lease is None:
@@ -4739,7 +4698,6 @@ def _cmd_cp_web(args) -> int:
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")   # boot phase timings
     fleet_store, cp = _load_cp_fleet_config(getattr(args, "fleet_config", None))
-    _validate_graph_merge_gate(cp)
     from .control_plane import stall_watch
     try:
         gc_tuning = stall_watch.parse_gc_config(cp.get("gc"))     # a bad control_plane.gc stops startup before anything binds
@@ -4852,9 +4810,7 @@ def _cmd_cp_web(args) -> int:
         from .control_plane.collab import FileEventLog
         sink = FileEventLog(args.collab_log_file)
     repo = ControlPlaneRepo(sink=sink, host_aliases=_host_aliases_from(cp),
-                            inspector_limits=inspector_limits, journal_suppression=_journal_suppression(cp),
-                            mission_activity_mirror=isinstance(cp.get("work_center"), dict)
-                            and cp["work_center"].get("enabled") is True)
+                            inspector_limits=inspector_limits, journal_suppression=_journal_suppression(cp))
     if args.seed_demo:
         _seed_demo(repo)
     rustfs = _maybe_rustfs_client(cp)
@@ -5010,7 +4966,8 @@ def _cmd_cp_web(args) -> int:
         fabric_listen = (collab.fabric_trust["listen_host"], collab.fabric_trust["listen_port"])
     for key, what in (("rakazo_bridge", "the Shepherd phone bridge"), ("personal_assistant", "the personal assistant"),
                       ("skill_registry", "the skill registry"),
-                      ("learning", "learning trails"), ("evolution", "agent evolution")):
+                      ("learning", "learning trails"), ("evolution", "agent evolution"),
+                      ("agent_ops", "the agent operations map"), ("graph_merge_gate", "the graph merge gate")):
         if cp.get(key) is not None:
             print(f"herdr-eng: control_plane.{key} is ignored; {what} was removed", file=sys.stderr)
     intel = cp.get("project_intelligence")
@@ -5051,7 +5008,6 @@ def _cmd_cp_web(args) -> int:
                              summary_report_config=cp.get("summary_report") or {},
                              unified_workspace_config=cp.get("unified_workspace") if isinstance(cp.get("unified_workspace"), dict) else None,
                              work_center_config=cp.get("work_center") if isinstance(cp.get("work_center"), dict) else None,
-                             agent_ops_config=cp.get("agent_ops") if isinstance(cp.get("agent_ops"), dict) else None,
                              review_quorum=_review_quorum_config(cp),
                              single_operator=cp.get("single_operator") is True,
                              usage_retention=usage_retention, usage_prices=usage_prices, attention=attention,
@@ -5550,15 +5506,6 @@ def _review_quorum_config(cp):
     from .control_plane.review_quorum import parse_config
     try:
         return parse_config(cp.get("review_quorum"))
-    except ValueError as exc:
-        raise SystemExit(f"--fleet-config: {exc}") from None
-
-
-def _validate_graph_merge_gate(cp):
-    """Refuse to start on an enabled-but-invalid ``control_plane.graph_merge_gate`` (never enables anything)."""
-    from .control_plane.graph_merge_gate import validate_section
-    try:
-        validate_section((cp or {}).get("graph_merge_gate"))
     except ValueError as exc:
         raise SystemExit(f"--fleet-config: {exc}") from None
 
@@ -6070,8 +6017,13 @@ def _cmd_cp_worker(args) -> int:
     from .control_plane.artifact_renderers import RendererRegistry
     from .control_plane.artifacts import ArtifactStore
     from .control_plane.db import Migrator
-    from .control_plane.worker import (BRIDGE_TEARDOWN_SECONDS, CONNECTION_CLOSE_SECONDS, WorkerGaveUp,
-                                       run_one_pass, run_worker)
+    from .control_plane.worker import (
+        BRIDGE_TEARDOWN_SECONDS,
+        CONNECTION_CLOSE_SECONDS,
+        WorkerGaveUp,
+        run_one_pass,
+        run_worker,
+    )
     logging.basicConfig(level=logging.INFO,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     # validated before anything connects: an invalid collab_artifacts section refuses the start (also with --once)

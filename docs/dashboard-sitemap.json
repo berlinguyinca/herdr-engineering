@@ -1,7 +1,7 @@
 {
   "generatedFrom": "packages/app.js + tests/playwright/dashboard-routes.mjs",
-  "routeCount": 50,
-  "surfaceCount": 54,
+  "routeCount": 48,
+  "surfaceCount": 52,
   "navGroups": [
     "Monitor",
     "Agents",
@@ -475,22 +475,14 @@
       },
       "params": {},
       "query": {
-        "status": "sub-view selector (see subviews)",
         "tab": "sub-view selector (see subviews)"
       },
       "subviews": [
         {
-          "id": "current",
-          "label": "Current",
+          "id": "open",
+          "label": "Open",
           "via": {
             "hash": "/missions"
-          }
-        },
-        {
-          "id": "unconfirmed",
-          "label": "Unconfirmed",
-          "via": {
-            "hash": "/missions?tab=unconfirmed"
           }
         },
         {
@@ -962,49 +954,6 @@
       ]
     },
     {
-      "route": "/pr/:owner/:repo/:number",
-      "hash": "#/pr/org/repo/7",
-      "title": "How this pull request got here",
-      "view": "viewPrTrail",
-      "nav": {
-        "group": "Delivery",
-        "label": "Projects",
-        "entry": "/github",
-        "listedInSidebar": false,
-        "capability": null
-      },
-      "sectionTabs": null,
-      "params": {
-        "owner": {
-          "example": "org",
-          "how": "repository owner"
-        },
-        "repo": {
-          "example": "repo",
-          "how": "repository name"
-        },
-        "number": {
-          "example": "7",
-          "how": "pull request number"
-        }
-      },
-      "query": {
-        "host": ""
-      },
-      "subviews": [],
-      "fixture": {
-        "status": "fixture",
-        "reason": ""
-      },
-      "proof": "#pr-trail li",
-      "surfaces": [
-        {
-          "slug": "dashboard-pr-trail",
-          "hash": "/pr/org/repo/7"
-        }
-      ]
-    },
-    {
       "route": "/teams",
       "hash": "#/teams",
       "title": "Your teams",
@@ -1059,36 +1008,6 @@
         {
           "slug": "dashboard-team-map",
           "hash": "/team-map?root=project:atlas"
-        }
-      ]
-    },
-    {
-      "route": "/agent-ops",
-      "hash": "#/agent-ops",
-      "title": "Agent Operations",
-      "view": "viewAgentOps",
-      "nav": {
-        "group": "Agents",
-        "label": "Agent Operations",
-        "entry": "/agent-ops",
-        "listedInSidebar": true,
-        "capability": "agent_ops_v1"
-      },
-      "sectionTabs": null,
-      "params": {},
-      "query": {
-        "task": ""
-      },
-      "subviews": [],
-      "fixture": {
-        "status": "pending",
-        "reason": ""
-      },
-      "proof": "#agent-ops",
-      "surfaces": [
-        {
-          "slug": "dashboard-agent-ops",
-          "hash": "/agent-ops"
         }
       ]
     },

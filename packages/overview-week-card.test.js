@@ -38,7 +38,7 @@ test('partial counts say "at least N (partial)" and snapshot metrics are labelle
 
 test('partial-data banner appears whenever any coverage is not complete, including a source still loading', () => {
   assert.match(render({projections: [projection()]}), /wk-banner/);
-  assert.match(render({projections: [projection()]}, {projections: {loaded: true}}), /still waiting for recorded missions, agents/);
+  assert.match(render({projections: [projection()]}, {missions: {loaded: true}}), /still waiting for agents/);
   assert.equal(weekCardModel({timeZone: 'UTC'}, loaded, now, now).partial, true);
 });
 
@@ -58,7 +58,7 @@ test('rows link to the mission detail route and sort attention first', () => {
 
 test('loading, error and no-timezone states', () => {
   assert.match(renderWeekCard({}, {}, now, now), /data-skeleton/);
-  assert.match(renderWeekCard({}, {projections: {error: 'boom'}}, now, now), /Could not refresh live mission reports · retrying/);
+  assert.match(renderWeekCard({}, {missions: {error: 'boom'}}, now, now), /Could not refresh recorded missions · retrying/);
   assert.match(render({projections: [projection()]}, {...loaded, sessions: {loaded: true, error: 'x'}}), /showing last data/);
   assert.equal(userTimeZone({timeZone: 'Not/AZone'}), Intl.DateTimeFormat().resolvedOptions().timeZone); // G4: unknown zone falls back to the browser zone
   assert.ok(userTimeZone({}).length > 0);

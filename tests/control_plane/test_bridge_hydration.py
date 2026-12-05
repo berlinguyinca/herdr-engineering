@@ -334,3 +334,19 @@ def test_rebuild_events_decodes_jsonb_text_payloads():
     repo = ControlPlaneRepo()
     repo.import_state({"events": streams, "event_order": order})
     assert repo.stream("ci_fix", "cifix_1")[0]["payload"]["repository"] == "o/r"
+
+
+def test_retired_mission_activity_rows_stay_out_of_the_feed_and_state():
+    stamp = "2026-10-24T00:00:00+00:00"
+    old = {"event_id": "ma1", "sequence": 0, "source_sequence": 0, "event_type": "mission_activity.snapshot",
+           "entity_type": "mission_activity", "entity_id": "pi:MSN-OLD", "source": "pi",
+           "payload": json.dumps({"mission": {"id": "MSN-OLD", "title": "Old", "status": "EXECUTING"}}),
+           "source_timestamp": stamp, "ingest_timestamp": stamp}
+    streams, order = bridge._rebuild_events([old])
+    assert order == []                                   # not in the global feed order
+    repo = ControlPlaneRepo()
+    repo.import_state({"events": streams, "event_order": order})
+    assert repo.list_missions() == []                    # and no mission is rebuilt from it
+    assert repo.recent_events() == []
+    core = bridge._reconstruct_from_events(streams)
+    assert all(not part for part in core)                # nothing reconstructed from it

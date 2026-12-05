@@ -235,34 +235,16 @@ class AttentionInbox:
                    or (f"{source}:{record.get('mission_id')}" if source and source != "herdr" else record.get("mission_id")))
             if key:
                 recorded[str(key)] = record
-        projections = {str(p.get("mission_key")): p for p in self.repo.mission_activity.list_summaries()
-                       if p.get("mission_key")}
         items = []
-        for key in sorted({*recorded, *projections}):
-            record, projection = recorded.get(key, {}), projections.get(key)
-            mission = (projection or {}).get("mission") or {}
-            lifecycle = mission if projection else record
-            activity = (projection or {}).get("activity") or {}
-            title = mission.get("title") or record.get("title") or mission.get("id") or key
-            href = f"#/missions/{_enc(key)}"
-            outcome = status_outcome(lifecycle.get("status"), lifecycle.get("stage"))
-            if outcome == "failed":
-                seen = _epoch(record.get("updated_at")) or _epoch((projection or {}).get("activity_snapshot_at"))
-                if seen is not None and seen < failed_after:
-                    continue
-                items.append(_item(f"mission:{key}", "mission_failed", "critical", title, "Mission failed", href,
-                                   "missions", "failed", seen=seen, action="Open mission"))
+        for key in sorted(recorded):
+            record = recorded[key]
+            if status_outcome(record.get("status"), record.get("stage")) != "failed":
                 continue
-            if projection is None or outcome != "current":
+            seen = _epoch(record.get("updated_at"))
+            if seen is not None and seen < failed_after:
                 continue
-            fresh = (projection.get("freshness") or {}).get("state")
-            health = mission_health(activity, mission)
-            if fresh == "live" and (health in ("failed", "stalled", "blocked", "slow") or health.startswith("paused")):
-                reason = activity.get("waitingReason")
-                detail = f"Waiting: {_short(reason, 80)}" if reason else health.capitalize()
-                items.append(_item(f"mission:{key}", "mission_attention", "warning", title, detail, href,
-                                   "missions", health, seen=_epoch(projection.get("activity_snapshot_at")),
-                                   action="Open mission"))
+            items.append(_item(f"mission:{key}", "mission_failed", "critical", record.get("title") or key, "Mission failed",
+                               f"#/missions/{_enc(key)}", "missions", "failed", seen=seen, action="Open mission"))
         return items
 
     def _handoff_context(self, session_id):

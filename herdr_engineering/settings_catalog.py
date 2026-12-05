@@ -29,7 +29,6 @@ SERVICES: tuple[Service, ...] = (
     _on("collab_v1", "Collaboration rooms"),
     _on("ci_v1", "CI monitor"),
     _on("github_v1", "GitHub"),
-    _on("mission_activity_v1", "Mission activity"),
     _on("plannotator_reviews_v1", "Plan reviews"),
     _s("ci_actions_v1", "CI Retry and Cancel", "control_plane.ci_actions", True),
     _s("deployments_v1", "Deployments page", "control_plane.deployment_definitions", True),

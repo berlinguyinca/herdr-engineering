@@ -144,12 +144,9 @@ def test_cache_for_other_host_is_ignored(tmp_path):
 
 def test_feeds_exit_2_with_message_when_unavailable(capsys):
     from herdr_engineering import service_metadata_feed
-    from herdr_engineering.cli import main as cli_main
     assert service_metadata_feed.main(["--once", "--dry-run"]) == 2
     err = capsys.readouterr().err
     assert "no host configuration" in err and "Traceback" not in err
-    assert cli_main(["control-plane", "mission-feed", "--once"]) == 2
-    assert "no host configuration" in capsys.readouterr().err
 
 
 def test_explicit_control_plane_override_still_works(fake_host_config):
@@ -445,44 +442,11 @@ def test_load_marks_source_and_non_dict_cache_values_are_no_cache(tmp_path):
         load_host_config(home=home, fetch=Fetch(exc=OSError()))
 
 
-def test_mission_feed_sees_401_403_as_auth_rejection():
-    import urllib.error
-
-    from herdr_engineering.mission_activity_feed import MissionActivityFeed
-    feed = MissionActivityFeed("http://127.0.0.1:9", host_id="h")
-
-    class Op:
-        def open(self, req, timeout=0):
-            raise urllib.error.HTTPError(req.full_url, 403, "no", {}, None)
-    feed._http = Op()
-    with pytest.raises(OSError):
-        feed._http_json("/api/v1/ingest", {"a": 1})
-    assert feed.auth_rejected is True
-    feed.retarget("http://new/", "k2")
-    assert feed.url == "http://new" and feed.api_key == "k2"
-
-
-def test_mission_feed_loop_exits_2_when_revoked(tmp_path, monkeypatch, capsys):
-    from herdr_engineering import host_config as hc
-    from herdr_engineering import mission_activity_feed as maf
-    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
-
-    def revoked():
-        raise HostConfigUnavailable("token rejected", revoked=True)
-    r = hc.ConfigRefresher(_cfg("k"), loader=revoked, interval=0.0)
-    monkeypatch.setattr(maf.MissionActivityFeed, "run_once",
-                        lambda self: {"capable": True, "errors": 0})
-    assert maf.run_feed("http://cp", host_id="h", control_dir=tmp_path, interval=1,
-                        api_key=None, refresher=r) == 2
-    assert "token rejected" in capsys.readouterr().err
-
-
 # ------------------------------------------------------------- F1 review fixes
 def test_auth_rejection_only_from_the_ingest_post():
     import io
     import urllib.error
 
-    from herdr_engineering.mission_activity_feed import MissionActivityFeed
     from herdr_engineering.service_metadata_feed import MetadataClient
 
     def boom(code):
@@ -490,15 +454,6 @@ def test_auth_rejection_only_from_the_ingest_post():
             def open(self, req, timeout=0):
                 raise urllib.error.HTTPError(req.full_url, code, "no", {}, io.BytesIO(b""))
         return Op()
-
-    feed = MissionActivityFeed("http://127.0.0.1:9", host_id="h")
-    feed._http = boom(401)
-    with pytest.raises(OSError):
-        feed._http_json("/api/v1/health")
-    assert feed.auth_rejected is False
-    with pytest.raises(OSError):
-        feed._http_json("/api/v1/ingest", {"a": 1})
-    assert feed.auth_rejected is True
 
     client = MetadataClient("http://127.0.0.1:9", "k")
     for code in (401, 403):
@@ -549,17 +504,6 @@ def test_explicit_values_are_not_followed_after_refresh():
     clock.t = 600
     r.sync(c, follow_url=False, follow_key=True)
     assert (c.url, c.key) == ("http://old", "rotated")
-
-
-def test_fully_explicit_mission_feed_runs_without_host_config(monkeypatch, capsys):
-    from herdr_engineering import mission_activity_feed as maf
-    from herdr_engineering.cli import main as cli_main
-    seen = {}
-    monkeypatch.setattr(maf, "run_feed", lambda url, **kw: seen.update(url=url, **kw) or 0)
-    assert cli_main(["control-plane", "mission-feed", "--control-plane", "http://x:1",
-                     "--host-id", "h"]) == 0
-    assert seen["url"] == "http://x:1" and seen["host_id"] == "h" and seen["refresher"] is None
-    assert "no host configuration" not in capsys.readouterr().err
 
 
 # ------------------------------------------------------------ fabric agent

@@ -5,7 +5,6 @@ export const SERVICES = [
   { capability: 'collab_v1', group: 'Collaboration', label: 'Collaboration rooms', description: 'Rooms, messages and handoffs between agents and people.', alwaysOn: true, configKey: '' },
   { capability: 'ci_v1', group: 'Delivery', label: 'CI monitor', description: 'Pipeline status from the CI provider.', alwaysOn: true, configKey: '' },
   { capability: 'github_v1', group: 'Delivery', label: 'GitHub', description: 'Issues, boards and pull request trails.', alwaysOn: true, configKey: '' },
-  { capability: 'mission_activity_v1', group: 'Monitor', label: 'Mission activity', description: 'The activity feed for missions.', alwaysOn: true, configKey: '' },
   { capability: 'plannotator_reviews_v1', group: 'Delivery', label: 'Plan reviews', description: 'Plan review annotations.', alwaysOn: true, configKey: '' },
   { capability: 'ci_actions_v1', group: 'Delivery', label: 'CI Retry and Cancel', description: 'Operators can retry or cancel pipelines from the dashboard.', configKey: 'control_plane.ci_actions' },
   { capability: 'deployments_v1', group: 'Delivery', label: 'Deployments page', description: 'Staged rollouts, read-only.', configKey: 'control_plane.deployment_definitions' },

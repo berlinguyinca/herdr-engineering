@@ -5,21 +5,22 @@ import { overviewModel, renderOverviewSection, meaningfulEvents } from '../overv
 
 const now = Date.parse('2026-10-20T12:00:00Z');
 const live = (key, status = 'EXECUTING', health = 'active') => ({mission_key:key,activity_snapshot_at:new Date(now-1000).toISOString(), mission:{id:key,title:'Decode spectra',status},freshness:{state:'live',age_seconds:1},activity:{health,currentActivity:{summary:'Reading spectra'}}});
-test('overview merges exact mission namespaces and excludes terminal work from current counts', () => {
-  const model = overviewModel({projections:[live('pi:same'),live('pi:failed','FAILED'),live('pi:done','COMPLETE')],missions:[{mission_id:'same',status:'active'},{mission_id:'old',status:'closed'}],sessions:[{session_id:'one',status:'active',updated_at:new Date(now).toISOString()},{session_id:'two',status:'stopped'},{session_id:'three',status:'failed'}]},now,now);
-  assert.equal(model.missions.current.length,1);
-  assert.equal(model.missions.running.length,1);
+const recorded = (id, status) => ({mission_id:id,status,updated_at:new Date(now-1000).toISOString()});
+test('overview splits recorded missions by outcome', () => {
+  const model = overviewModel({missions:[recorded('open','active'),recorded('bad','failed'),recorded('done','closed'),recorded('old','closed')],sessions:[{session_id:'one',status:'active',updated_at:new Date(now).toISOString()},{session_id:'two',status:'stopped'},{session_id:'three',status:'failed'}]},now,now);
+  assert.equal(model.missions.open.length,1);
   assert.equal(model.missions.failed.length,1);
   assert.equal(model.missions.finished.length,2);
   assert.equal(model.sessions.current.length,1);
   assert.equal(model.sessions.finished.length,1);
   assert.equal(model.sessions.failed.length,1);
 });
-test('stale mission reports do not count as running or current attention', () => {
-  const model = overviewModel({projections:[live('pi:stalled','EXECUTING','stalled')]},now,now+180000);
-  assert.equal(model.missions.attention.length,0);
-  assert.equal(model.missions.running.length,0);
-  assert.equal(model.missions.unconfirmed.length,1);
+test('the missions card links Failed, Open and Finished to catalog tabs that exist', () => {
+  const html = renderOverviewSection('missions',{missions:[recorded('open','active'),recorded('bad','failed')]},{missions:{loaded:true}},now,now);
+  assert.match(html,/href="#\/missions\?tab=failed"><strong>1<\/strong><span>Failed/);
+  assert.match(html,/href="#\/missions\?tab=open"><strong>1<\/strong><span>Open/);
+  assert.match(html,/tab=finished/);
+  assert.doesNotMatch(html,/tab=current|live reports|snooze/i);
 });
 test('sections work independently with missing data and keep failures visible beside retained records', () => {
   const data={sessions:[{session_id:'one',title:'Parser',status:'active',updated_at:'2026-10-20T11:59:00Z'}]};
@@ -29,12 +30,6 @@ test('sections work independently with missing data and keep failures visible be
   assert.match(renderOverviewSection('missions',data,{},now,now),/Loading/);
   assert.match(html,/#\/herd\?tab=finished/);
   assert.match(html,/#\/herd\/session\/one/);
-});
-test('initial live API failure leaves current metrics unavailable and qualifies partial totals', () => {
-  const html=renderOverviewSection('missions',{missions:[{mission_id:'one',status:'active'}]},{missions:{loaded:true},projections:{error:true}},now,now);
-  assert.match(html,/<strong>—<\/strong><span>Running with live reports/);
-  assert.match(html,/Partial mission totals/);
-  assert.doesNotMatch(html,/<strong>0<\/strong><span>Need attention/);
 });
 test('event ages use the source timestamp from the control-plane contract', () => {
   const html=renderOverviewSection('activity',{events:[{event_type:'MissionEnded',source_timestamp:'2026-10-20T11:59:00Z'}]},{activity:{loaded:true}},now,now);
@@ -93,28 +88,13 @@ test('cleanTitle strips pasted-prompt markers', async () => {
   assert.equal(cleanTitle('Plain title'), 'Plain title');
 });
 
-test('snoozed attention missions leave the count and rows, and can be brought back', () => {
-  const projections = [live('pi:stuck', 'EXECUTING', 'stalled')];
-  const states = { projections: { loaded: true }, missions: { loaded: true } };
-  const base = renderOverviewSection('missions', { projections, missions: [] }, states, now, now);
-  assert.match(base, /<strong>1<\/strong><span>Need attention/);
-  assert.match(base, /data-snooze="pi:stuck"/);
-  const snoozed = renderOverviewSection('missions', { projections, missions: [], snoozed: new Map([['pi:stuck', now + 1000]]) }, states, now, now);
-  assert.match(snoozed, /<strong>0<\/strong><span>Need attention/);
-  assert.match(snoozed, /1 snoozed for 24 hours/);
-  assert.doesNotMatch(snoozed, /data-snooze="pi:stuck"/);
-  const expired = renderOverviewSection('missions', { projections, missions: [], snoozed: new Map([['pi:stuck', now - 1]]) }, states, now, now);
-  assert.match(expired, /data-snooze="pi:stuck"/);
-});
-
-
 test('attention orders failures before review actions and unconfirmed evidence, deduplicating exact identities', () => {
   const run = {provider_url:'https://ci.example',provider_repo_id:7,repository:'org/repo',run_number:12,state:'failed',updated_at:'2026-10-20T11:59:00Z'};
-  const data = {projections:[live('pi:blocked','EXECUTING','blocked')],ci:{pipelines:{recent:[run,run,{...run,provider_repo_id:8}]}},reviews:{reviews:[{review_id:'r/1',title:'Decision',state:'changes_requested',updated_at:'2026-10-20T12:00:00Z'}]},hosts:[{host_id:'host/1',last_seen:'2026-10-19T12:00:00Z'}]};
+  const data = {missions:[recorded('blocked','failed')],ci:{pipelines:{recent:[run,run,{...run,provider_repo_id:8}]}},reviews:{reviews:[{review_id:'r/1',title:'Decision',state:'changes_requested',updated_at:'2026-10-20T12:00:00Z'}]},hosts:[{host_id:'host/1',last_seen:'2026-10-19T12:00:00Z'}]};
   const result=overview.overviewAttention(data,{},now,now);
   assert.equal(result.items.length,5);
   assert.equal(result.items[0].severity,'critical');
-  assert.equal(result.items[2].href,'#/missions/pi%3Ablocked');
+  assert.ok(result.items.some(i=>i.href==='#/missions/blocked'&&i.severity==='critical'));
   assert.equal(result.items[3].href,'#/reviews?tab=changes&search=r%2F1');
   assert.equal(result.items[4].href,'#/hosts/host%2F1');
   assert.notEqual(result.items[0].key,result.items[1].key);
