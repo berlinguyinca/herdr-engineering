@@ -494,6 +494,8 @@ herdr-eng rooms direct-cancel ROOM TASK_ID
 The attention inbox, grants of anything wider than a task, taint inheritance into child
 tasks (children are refused instead), and any approval step between a guest and an allowed agent (that is what Suggest is for).
 
+Coordinators can be handed an approved Suggest request by the owner (the coordinator accepts it as the root and decomposes it by role); a `direct` guest still cannot target one.
+
 
 
 # The screens (web UI for slices 1-3)
