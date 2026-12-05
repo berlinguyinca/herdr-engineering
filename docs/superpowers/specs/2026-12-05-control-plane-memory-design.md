@@ -63,7 +63,7 @@ Inspector rows are the bulk of the journal and are written through `_persist_ins
 
 Design: new tables for inspector detail (partitioned by day, so retention is a partition drop, not a row delete) and a small rollup table.
 
-**Designer call, operator to confirm (decision gate before W1's delete step, not before the build):**
+**Operator decision (confirmed 2026-12-05):**
 - Keep detailed inspector rows (tool, message, model, file) for **30 days, measured on ingest time**, then drop the partition.
 - Keep **usage totals indefinitely**. Rollups are exact and idempotent: keyed by source event_id with dedup, so redelivery does not double count. Dimensions kept: day, session, agent, model, tool, kind. The rollup is written as rows arrive, so it does not depend on the detail still existing.
 - The lifecycle and preference subset that stays in the journal is derived from the projection reducers (Designer call). This is a builder task, listed in the plan, with a test that replay is unchanged without the moved kinds.
@@ -132,7 +132,7 @@ Measured after each step, recorded in the PR: per-container RSS (container stats
 - Several inspector rows are ingested long after their source timestamp (batch or backfill), so the 30-day window must be by ingest time, not source time. Confirm.
 - Retention TTLs for CI, telemetry and archive are operator decisions, not made here.
 - Fleet configuration (inspector limits, archive flags, usage retention days) lives outside the repo. The operator side captures the current values into the plan before W4; implementers never read or change the live host.
-- Rehearsal environment: pending operator decision.
+- Rehearsal environment (operator decision): rehearsals and deployments are driven from the operator's local workstation. The W1 backfill/cutover and the W3 prewarm are rehearsed there first against a restore of the latest database dump, in Docker, before any live step. A full restore needs roughly 130 GB free (100 GB database plus working space); free that space before the first rehearsal.
 - Dropping legacy tables is irreversible without the dump; keep the dump for one release.
 
 ## 7. Implementation and rollout boundary
