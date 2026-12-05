@@ -47,6 +47,8 @@ Why the heap is big (verified in code):
 4. Every container has a memory limit.
 5. No behaviour is lost that the dashboard or the APIs rely on.
 
+**Budget (Designer call).** Hard ceiling for the whole fabric stack is 8 GiB including a deploy: the container limits sum to at most 8 GiB. The 3 to 4 GiB steady target stays. Container limits are set from measured peak plus 30%, first in observe-only (report) mode for a week, then enforced. The move to the cluster head is gated on W1 to W4 meeting their acceptance numbers, not on W4a alone.
+
 Non-goals: moving to the cluster head (a separate follow-on design, a `fabric_host` role in the cluster's Ansible repo); changing the event-sourcing model for non-telemetry domain events.
 
 Anti-goals: silently losing domain history; a migration that needs long downtime or cannot be rolled back; trading memory for a 5-hour deploy.
@@ -61,14 +63,16 @@ Inspector rows are the bulk of the journal and are written through `_persist_ins
 
 Design: new tables for inspector detail (partitioned by day, so retention is a partition drop, not a row delete) and a small rollup table.
 
-**DESIGNER CALL, operator to confirm:**
-- Keep detailed inspector rows (tool, message, model, file) for **30 days**, then drop the partition.
-- Keep **usage totals indefinitely**, rolled up per day, per session and per agent. The rollup is written as rows arrive, so it does not depend on the detail still existing.
-- Lifecycle and preference rows that the projection needs stay small and are kept.
+**Designer call, operator to confirm (decision gate before W1's delete step, not before the build):**
+- Keep detailed inspector rows (tool, message, model, file) for **30 days, measured on ingest time**, then drop the partition.
+- Keep **usage totals indefinitely**. Rollups are exact and idempotent: keyed by source event_id with dedup, so redelivery does not double count. Dimensions kept: day, session, agent, model, tool, kind. The rollup is written as rows arrive, so it does not depend on the detail still existing.
+- The lifecycle and preference subset that stays in the journal is derived from the projection reducers (Designer call). This is a builder task, listed in the plan, with a test that replay is unchanged without the moved kinds.
+
+Cutover (Designer call): no read-only or down window longer than a few minutes. Dual-write: new inspector rows go to both the journal and the new tables until the backfill catches up, then the journal write stops. Acknowledgement on the new tables keeps today's `record_required` behaviour (block, not drop).
 
 Work: change the write path so inspector events go to the new tables (same acknowledgement rule for the required kinds); change the inspector read paths (`api.py` inspector handlers around `:5782-5906`, and the snapshot rebuild in `inspector_snapshot.py:34-47`, which currently reads `fabric_events` plus archive) to read the new tables; backfill the last 30 days of existing inspector rows plus build the rollups from all existing rows, then delete the old rows in batches, then rebuild the checkpoint once.
 
-Acceptance: `fabric_events` row count drops by about 90%; inspector and usage views return identical totals before and after on a fixed sample of sessions; new inspector writes do not touch `fabric_events`.
+Acceptance: `fabric_events` row count drops by about 90%; rollup and view totals are identical before and after on a fixed sample of sessions; new inspector writes do not touch `fabric_events`.
 
 ### W2. No full in-memory repo
 
@@ -82,6 +86,8 @@ Today the same full state is built twice (web serving, worker publishing) and ev
 | inspector store (256 MB default, `inspector.py:81-82`) | lower the ceiling to 64 to 128 MB once W1 lands (config only) |
 | `record_event` O(n) sequence scan (`repo.py:2905`) | per-stream counter (CPU only, bundled here as it is trivial) |
 
+Prerequisite task in W2 (Designer call): create contract recordings of the dashboard and API calls from a restored copy of the database, not from live traffic.
+
 Order inside W2: publish-from-web first (removes the worker's 8.9 GiB), then stream-by-stream compaction, measuring after each.
 
 Acceptance: worker RSS under 0.5 GiB; web RSS under 1.5 GiB; every API response the dashboard uses unchanged (contract tests on a recorded set of calls).
@@ -92,7 +98,7 @@ Acceptance: worker RSS under 0.5 GiB; web RSS under 1.5 GiB; every API response 
 - Prewarm folds only the tail onto the live capsule (the candidate-plus-tail path already exists, `projection_recovery.py:206-343`).
 - Streaming capsule write and read, in sections, instead of one JSON blob up to 1 GiB (`projection_store.py:6`).
 - Remove the redundant deepcopies (`projection_checkpoint.py:187,230`, `bridge.py` full-load copies) and the verify decode after encode (`projection_store.py:184`), replacing it with a checksum check on write.
-- Safety net: deploy fails early if the new version would require a full replay, instead of starting one; lower the prewarm memory cap to a value near the target.
+- Full replay policy (Designer call): the deploy refuses by default if the checkpoint schema version changed incompatibly. A reducer change that truly alters state bumps the projection schema version in the same reviewed PR. The rebuild then runs as a separate background job with streaming (bounded memory, within the 8 GiB ceiling) while the old version keeps serving; the deploy proceeds only when the new checkpoint is ready. An operator override flag exists for emergencies. The prewarm memory cap is lowered to match the ceiling.
 
 Acceptance: a normal deploy finishes the prewarm in minutes with peak at most 1 GiB over baseline; restore peak at most 1.5x steady state.
 
@@ -101,12 +107,14 @@ Acceptance: a normal deploy finishes the prewarm in minutes with peak at most 1 
 - Postgres: `shared_buffers` about 1 GB, `maintenance_work_mem` 256 MB (page cache does the rest; `effective_cache_size` stays a planner hint). Container memory limits on web, worker, Postgres and the prewarm job.
 - Drop the duplicate (actor id, event_id) indexes, keeping the unique one that enforces correctness; check query plans first. About 8 to 9 GB.
 - Retire `recovery_checkpoint_rows` and `recovery_checkpoint_covered` (about 19 GB). The read path in `bridge.py:262-330` is the legacy fallback and loads everything into one list. Remove the fallback only after W3 has been live for a release; keep a pg_dump of the tables until then.
-- Turn on retention for real: wire `apply_retention` (`retention.py:53`) with operator-approved TTLs; enable compaction and archive (`dry_run:false`) in the staged order below; add an archive purge policy for `fabric_events_archive` (nothing deletes from it today).
+- Turn on retention for real: wire `apply_retention` (`retention.py:53`) with operator-approved TTLs; add an archive purge policy for `fabric_events_archive` (nothing deletes from it today). Staged order (Designer call): (a) observe-only report of what would be deleted; (b) enable on the archive table; (c) enable on telemetry after W1; (d) retire `recovery_checkpoint_rows` after one successful deploy on the new checkpoint path; (e) drop the duplicate indexes after query-plan checks.
 - `wg_assertion`: prune by age or rebuild from retained events (`work_graph_store.py` rebuild truncates), after confirming nothing reads assertions older than the chosen window.
 
 Acceptance: Postgres container RSS under 1.5 GiB; database 10 to 15 GB; every container reports a non-host-sized limit.
 
 ## 5. Order, rollout and measurement
+
+Container limits follow the budget rule in section 3: measured peak plus 30%, report-only for a week, then enforced.
 
 Order: W4a (Postgres settings and container limits, hours) -> W3 (stable fingerprint, tail prewarm) -> W1 (telemetry out of the journal) -> W2 (single projection, compaction) -> W4b (indexes, legacy tables, retention).
 
@@ -123,10 +131,15 @@ Measured after each step, recorded in the PR: per-container RSS (container stats
 - Moving inspector writes changes the durability path (`record_required` acknowledgements). It needs a failure test.
 - Several inspector rows are ingested long after their source timestamp (batch or backfill), so the 30-day window must be by ingest time, not source time. Confirm.
 - Retention TTLs for CI, telemetry and archive are operator decisions, not made here.
-- Fleet configuration (inspector limits, archive flags, usage retention days) lives outside the repo and must be checked on the host before W4.
+- Fleet configuration (inspector limits, archive flags, usage retention days) lives outside the repo. The operator side captures the current values into the plan before W4; implementers never read or change the live host.
+- Rehearsal environment: pending operator decision.
 - Dropping legacy tables is irreversible without the dump; keep the dump for one release.
 
-## 7. What is left to the builder
+## 7. Implementation and rollout boundary
+
+Implementation runs as autonomous PRs, with issues generated from this spec. Every change to the live host (migrations, backfill, deletes, deploys, limit enforcement) is a separate operator-approved step, never done by the implementing agents.
+
+## 8. What is left to the builder
 
 - Exact table layout, partition boundaries and rollup keys for W1; the backfill batch size and pacing.
 - Which stream types W2 can compact safely, determined by reading each reader (feed, dashboard, scheduler).
