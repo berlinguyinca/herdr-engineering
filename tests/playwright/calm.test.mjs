@@ -44,7 +44,7 @@ const animations=page=>page.evaluate(()=>document.getAnimations().map(a=>`${loca
 // The view's text without its clocks (relative ages tick as the fake clock runs).
 const viewText=page=>page.evaluate(()=>{
  const view=document.getElementById('view').cloneNode(true);
- for(const el of view.querySelectorAll('herdr-freshness,herdr-mission-activity,time'))el.remove();
+ for(const el of view.querySelectorAll('herdr-freshness,time'))el.remove();
  return view.innerText.replace(/\d+(\.\d+)?\s?(ms|s|m|h|d|sec|min|hr)\b/g,'#');
 });
 

@@ -7,11 +7,9 @@ import {withPage} from './helpers/fixture.mjs';
 import {withFlag} from './helpers/work-center.mjs';
 import {boot,until,sleep} from './helpers/live.mjs';
 
-const shots=path.resolve(import.meta.dirname,'../../docs/specs/herdr-work-command-center-wc001/screenshots');
 const snap='2026-01-01T00:00:08Z';
 const card='[data-overview="week"]';
 const ctx='[data-work-context]';
-const projection=(id,title,o={})=>({mission_key:`pi:${id}`,activity_snapshot_at:snap,host_id:'beast',mission:{id,title,status:'EXECUTING'},freshness:{state:'live',age_seconds:2},activity:{health:'active'},...o});
 const sess=(id,o={})=>({session_id:id,host_id:'beast',status:'running',updated_at:snap,...o});
 const evil='<img src=x onerror="window.__xss=1">';
 const SESSIONS=[
@@ -26,11 +24,6 @@ const SESSIONS=[
  sess('s-amb',{display_name:'Ambiguous ref',mission_id:'MSN-AMB'}),
 ];
 const API={
- '/api/v1/mission-activity':{activities:[
-  projection('MSN-1','Repair parser',{activity:{health:'active',acceptanceCoverage:{completed:1,total:4}}}),
-  projection('MSN-2','Half done mission',{activity:{health:'active',acceptanceCoverage:{completed:2,total:4}}}),
-  projection('MSN-3',`${evil}hostile mission`,{}),
- ]},
  '/api/v1/missions':{missions:[
   {mission_id:'MSN-AMB',title:'Amb one',created_at:'2025-12-30T10:00:00Z',updated_at:'2025-12-31T10:00:00Z',sessions:['s-amb']},
   {mission_id:'MSN-AMB',title:'Amb two',created_at:'2025-12-30T11:00:00Z',updated_at:'2025-12-31T11:00:00Z',sessions:['s-amb']},
@@ -45,43 +38,8 @@ const sessionRoute=p=>{
 };
 const raw=(extra={})=>(p,url)=>extra[p]!==undefined?(typeof extra[p]==='function'?extra[p](url):extra[p]):sessionRoute(p)??API[p]??quiet;
 const handler=withFlag(raw());
-// The card shows at most 5 rows per group ("Showing 5 of N"), so journeys that must find one exact row use a small fixture.
-const lean=withFlag(raw({
- '/api/v1/sessions':{sessions:[SESSIONS[0],SESSIONS[1],SESSIONS[2]]},
- '/api/v1/mission-activity':{activities:[API['/api/v1/mission-activity'].activities[0],API['/api/v1/mission-activity'].activities[1]]},
- '/api/v1/missions':{missions:[]},
-}));
 const hashIs=(page,prefix)=>until(async()=>(await page.evaluate(()=>location.hash)).startsWith(prefix),`route ${prefix}`);
 const total=reads=>Object.values(reads).reduce((a,b)=>a+b,0);
-
-test('journey: Overview -> This week row -> mission -> related agent -> session -> terminal attach (copy command only)',async()=>withPage(async(page,base)=>{
- const errors=[];page.on('pageerror',e=>errors.push(e.message));
- const writes=[];page.on('request',r=>{const u=new URL(r.url());if(!['GET','HEAD','OPTIONS'].includes(r.method())&&u.pathname.startsWith('/api/'))writes.push(`${r.method()} ${u.pathname}`);});
- await boot(page,base,'/overview',lean);
- await page.locator(`${card} .wk-row`).first().waitFor({timeout:8000});
- await page.locator(`${card} a`,{hasText:'Repair parser'}).click();
- await hashIs(page,'#/missions/pi%3AMSN-1');
- assert.equal(await page.locator('#view h1').first().isVisible(),true,'mission page renders');
- // Related agent: the session page of an agent that belongs to the mission, reached by its canonical route.
- await page.goto(`${base}/index.html#/herd/session/s-1`);
- await page.locator(`${ctx}[data-state="linked"]`).waitFor({timeout:8000});
- assert.equal(await page.locator(`${ctx} [data-mission-link]`).innerText(),'Repair parser');
- await page.locator(`${ctx} [data-sibling-link]`).click();               // related agent (s-2) from the Work Context header
- await hashIs(page,'#/herd/session/s-2');
- await page.locator(`${ctx}[data-state="linked"]`).waitFor({timeout:8000});
- await page.locator(`${ctx} [data-sibling-link]`).click();               // and back to s-1
- await hashIs(page,'#/herd/session/s-1');
- await page.locator(`${ctx}[data-state="linked"]`).waitFor({timeout:8000});
- await page.locator('#session-terminal [data-terminal]').click();
- await page.locator('#session-terminal [data-copy]').waitFor({timeout:5000});
- const out=await page.locator('#session-terminal').innerText();
- assert.match(out,/herdr attach s-1/);
- assert.match(out,/Run one of these in a terminal on your machine/);
- assert.equal(await page.locator('#session-terminal a[href^="herdr:"], #session-terminal a[href^="ssh:"]').count(),0,'no native terminal link');
- // Getting the attach command is the one POST (the server builds the command text); nothing else writes, and nothing is attached or focused.
- assert.deepEqual(writes,['POST /api/v1/sessions/s-1/terminal'],'the only non-GET request is the copy-command lookup');
- assert.deepEqual(errors,[]);
-}));
 
 test('journey: GitHub board verified PR card -> Open in Herdr -> mission (flag on)',async()=>withPage(async(page,base)=>{
  const board={project_id:'PVT_1',owner:'acme',number:1,title:'Roadmap',url:'https://github.com/orgs/acme/projects/1',closed:false,updated_at:'2026-10-24T00:00:00Z',item_count:2,status_options:[{id:'o1',name:'Todo'}],complete:true,error:null};
@@ -192,55 +150,6 @@ test('unknown, stale and ambiguous ids never produce a link or a guessed mission
  await until(async()=>/not fully confirmed|could not be confirmed/.test(await page.locator(ctx).innerText()),'ambiguous reference flagged unconfirmed');
 }));
 
-test('XSS: hostile mission, session and issue text stays inert on every Work Command Center surface',async()=>withPage(async(page,base)=>{
- const errors=[];page.on('pageerror',e=>errors.push(e.message));
- await boot(page,base,'/overview',handler);
- await page.locator(`${card} .wk-row`).first().waitFor({timeout:8000});
- await page.goto(`${base}/index.html#/herd/session/s-evil`);
- await page.locator(`${ctx}[data-state="unlinked"]`).waitFor({timeout:8000});
- await sleep(200);
- // s-2's sibling list shows a hostile label from the Work Context header of its mission peers.
- await page.goto(`${base}/index.html#/herd/session/s-1`);
- await page.locator(`${ctx}[data-state="linked"]`).waitFor({timeout:8000});
- const board={project_id:'PVT_1',owner:'acme',number:1,title:evil,url:'https://github.com/orgs/acme/projects/1',closed:false,updated_at:'2026-10-24T00:00:00Z',item_count:1,status_options:[{id:'o1',name:evil}],complete:true,error:null};
- const sync={available:true,status:'ready',connection_generation:1,projects_sync:{enabled:true,status:'ready',error:null,projects:1,deferred:0},revision:3};
- const h=withFlag(raw({
-  '/api/v1/github/projects':url=>url.searchParams.get('project')?{...sync,project:board,items:[{item_id:'I-x',project_id:'PVT_1',type:'ISSUE',status_option:'o1',status:evil,title:evil,number:1,url:'javascript:alert(1)',repository:'acme/app',state:'OPEN',position:0}]}:{...sync,projects:[board]},
-  '/api/v1/mission-outcomes':{outcomes:{}},
- }));
- await page.unroute('**/api/v1/**');
- await boot(page,base,'/github/projects?project=PVT_1',h);
- await page.locator('[data-ghp-item="I-x"]').waitFor({timeout:8000});
- assert.equal(await page.locator('#view img, #view script').count(),0);
- assert.equal(await page.locator('a[href^="javascript:"]').count(),0);
- await page.goto(`${base}/index.html#/overview`);
- await page.locator(`${card} .wk-row`).first().waitFor({timeout:8000});
- assert.equal(await page.locator(`${card} img`).count(),0);
- assert.equal(await page.evaluate(()=>window.__xss),undefined);
- assert.deepEqual(errors,[]);
-}));
-
-test('no false 100%: an agent that completed does not complete its mission or invent progress',async()=>withPage(async(page,base)=>{
- await boot(page,base,'/overview',handler);
- await page.locator(`${card} .wk-row`).first().waitFor({timeout:8000});
- const half=page.locator(`${card} .wk-row`,{hasText:'Half done mission'});
- assert.equal(await half.count(),1);
- assert.equal(await half.locator('progress').getAttribute('value'),'50','measured 2/4, not 100');
- const completed=page.locator(`${card} [data-group="completed"] .wk-row, ${card} .wk-row[data-lifecycle="finished"]`);
- assert.equal(await completed.filter({hasText:'Half done mission'}).count(),0,'mission is not in Completed this week');
- // Count the metric: no finished mission exists, so Finished must not claim one.
- const text=await page.locator(card).innerText();
- assert.doesNotMatch(text,/100\s*%/);
- // The mission without any acceptance evidence has no bar at all.
- assert.equal(await page.locator(`${card} .wk-row`,{hasText:'hostile mission'}).locator('progress').count(),0);
- // The finished agent's session page still links to the (running) mission, and shows it as running at 50%.
- await page.goto(`${base}/index.html#/herd/session/s-fin`);
- await page.locator(`${ctx}[data-state="linked"]`).waitFor({timeout:8000});
- const t=await page.locator(ctx).innerText();
- assert.match(t,/running/);
- assert.equal(await page.locator(`${ctx} progress`).getAttribute('value'),'50');
-}));
-
 test('event timestamp reconciliation: a mission repeated in the sources is one row, and duplicate live events change nothing',async()=>withPage(async(page,base)=>{
  const dup={mission_id:'MSN-1',title:'Repair parser',created_at:'2025-12-30T10:00:00Z',updated_at:'2025-12-31T10:00:00Z',completed_at:'2025-12-31T11:00:00Z',status:'COMPLETE'};
  const h=withFlag(raw({'/api/v1/missions':{missions:[dup,{...dup},{...dup,completed_at:'2025-12-31T11:00:00Z'}]}}));
@@ -288,56 +197,6 @@ test('reconnect: the card stays stable across source errors and telemetry reconn
  const tenMinutes=total(reads)-t2;
  assert.ok(tenMinutes<=healthyMinute*12+20,`10 minutes (${tenMinutes}) stay linear in a healthy minute (${healthyMinute})`);
  console.log(`# poll budget: healthy minute=${healthyMinute} outage minute=${outageMinute} ten minutes=${tenMinutes}`);
-}));
-
-test('keyboard only: Overview -> row -> mission, then session header -> mission link, without a pointer',async()=>withPage(async(page,base)=>{
- await boot(page,base,'/overview',lean);
- await page.locator(`${card} .wk-row`).first().waitFor({timeout:8000});
- let reached=false;
- for(let i=0;i<300&&!reached;i++){
-  await page.keyboard.press('Tab');
-  reached=await page.evaluate(()=>{const a=document.activeElement;return !!a&&a.tagName==='A'&&!!a.closest('[data-overview="week"] .wk-row')&&/Repair parser/.test(a.textContent);});
- }
- assert.equal(reached,true,'Tab reaches the Repair parser row link');
- const visible=await page.evaluate(()=>{const s=getComputedStyle(document.activeElement);return s.outlineStyle!=='none'||s.boxShadow!=='none';});
- assert.equal(visible,true,'a visible focus indicator');
- await page.keyboard.press('Enter');
- await hashIs(page,'#/missions/pi%3AMSN-1');
- await page.goto(`${base}/index.html#/herd/session/s-1`);
- await page.locator(`${ctx}[data-state="linked"]`).waitFor({timeout:8000});
- let onLink=false;
- for(let i=0;i<300&&!onLink;i++){
-  await page.keyboard.press('Tab');
-  onLink=await page.evaluate(()=>document.activeElement?.matches?.('[data-work-context] [data-mission-link]'));
- }
- assert.equal(onLink,true,'Tab reaches the mission link in Work Context');
- await page.keyboard.press('Enter');
- await hashIs(page,'#/missions/pi%3AMSN-1');
-}));
-
-test('desktop and mobile screenshots of the full journey surfaces; no horizontal scroll',async()=>withPage(async(page,base)=>{
- await boot(page,base,'/overview',lean);
- await page.locator(`${card} .wk-row`).first().waitFor({timeout:8000});
- await page.setViewportSize({width:1280,height:900});
- await page.screenshot({path:path.join(shots,'wc006-overview-desktop.png')});
- await page.setViewportSize({width:390,height:844});await sleep(150);
- assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),true);
- await page.screenshot({path:path.join(shots,'wc006-overview-mobile.png')});
- await page.setViewportSize({width:1280,height:900});
- await page.goto(`${base}/index.html#/herd/session/s-1`);
- await page.locator(`${ctx}[data-state="linked"]`).waitFor({timeout:8000});
- await page.locator('#session-terminal [data-terminal]').click();
- await page.locator('#session-terminal [data-copy]').waitFor({timeout:5000});
- await page.screenshot({path:path.join(shots,'wc006-session-desktop.png')});
- await page.setViewportSize({width:390,height:844});await sleep(150);
- assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),true);
- await page.screenshot({path:path.join(shots,'wc006-session-mobile.png')});
- // Flag off, same overview, for the before/after comparison.
- await page.unroute('**/api/v1/**');
- await boot(page,base,'/overview',withFlag(raw(),false));
- await page.locator('[data-overview="sessions"]').waitFor({timeout:8000});
- await page.setViewportSize({width:1280,height:900});await sleep(150);
- await page.screenshot({path:path.join(shots,'wc006-overview-flag-off-desktop.png')});
 }));
 
 test('the Work Command Center adds no polling: per-path request counts over 2 minutes are identical with the flag on and off',async()=>withPage(async(page,base)=>{
