@@ -94,7 +94,7 @@ Acceptance: worker RSS under 0.5 GiB; web RSS under 1.5 GiB; every API response 
 
 ### W3. Checkpoints that survive deploys
 
-- Replace the all-files `code_fingerprint()` (`projection_checkpoint.py:70-82`) with an explicit `PROJECTION_SCHEMA_VERSION`, bumped only when reducers or the capsule format change. This subsumes the hand-edited compatibility aliases. Add a test that fails when reducer files change without a version bump or an explicit "no state change" marker, so the manual step cannot be forgotten silently.
+- Replace the all-files `code_fingerprint()` (`projection_checkpoint.py:68-80`, including the three parent-package files and `fingerprint_policy()`) with an explicit `PROJECTION_SCHEMA_VERSION`, bumped only when reducers or the capsule format change. This subsumes the hand-edited compatibility aliases. Add a test that fails when reducer files change without a version bump or an explicit "no state change" marker, so the manual step cannot be forgotten silently.
 - Prewarm folds only the tail onto the live capsule (the candidate-plus-tail path already exists, `projection_recovery.py:206-343`).
 - Streaming capsule write and read, in sections, instead of one JSON blob up to 1 GiB (`MAX_CHECKPOINT_BYTES`, `projection_store.py:17`).
 - Remove the redundant deepcopies (`projection_checkpoint.py:187,230`, `bridge.py` full-load copies) and the verify decode after encode (`projection_store.py:184`), replacing it with a checksum check on write.
