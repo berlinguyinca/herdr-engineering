@@ -178,6 +178,33 @@ def test_an_empty_apps_dir_left_by_an_older_deploy_falls_back_silently(tmp_path)
     assert [p[0] for p in pairs] == [pipelines] * 2 and err == ""
 
 
+def test_an_empty_apps_dir_with_a_loose_mode_also_falls_back_silently(tmp_path):
+    # Emptiness is decided before the 0700 rule: with no apps.key there is nothing to protect or lose, whatever the mode.
+    def loose(apps):
+        apps.mkdir()
+        apps.chmod(0o755)
+    pairs, _, pipelines, err = _compose(tmp_path, loose, calls=2)
+    assert [p[0] for p in pairs] == [pipelines] * 2 and err == ""
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode 0000 directory anyway")
+def test_an_unreadable_apps_dir_is_not_mistaken_for_an_empty_one(tmp_path):
+    # find prints nothing for a directory it cannot read; that must not count as "empty" and skip the warning.
+    made = []
+
+    def unreadable(apps):
+        _good(apps)
+        apps.chmod(0o000)
+        made.append(apps)
+    try:
+        pairs, _, pipelines, err = _compose(tmp_path, unreadable, calls=1)
+    finally:
+        for apps in made:
+            apps.chmod(0o700)   # let pytest clean tmp_path up
+    assert [p[0] for p in pairs] == [pipelines]
+    assert err.count("not mounting") == 1
+
+
 def test_an_apps_dir_holding_only_a_stray_file_still_warns(tmp_path):
     def stray(apps):
         apps.mkdir()
