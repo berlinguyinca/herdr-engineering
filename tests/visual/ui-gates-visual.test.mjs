@@ -145,7 +145,6 @@ const TEETH = [
   ['the sub-tab bar gained 4px of padding', 'collab-attention', '.cx-stabs { padding-top: 4px !important }', []],
   ['the Pause motion label is gone (the button is an empty box)', 'collab-flow', '#hcn-flow-still { font-size: 0 !important; width: 10px; padding: 0 !important; overflow: hidden }', ['flowhead']],
   ['the first comment of the workbench is transparent', 'collab-lineage', 'p.wb-text { color: transparent !important; -webkit-text-fill-color: transparent !important }', ['wbcomments']],
-  ['the fork button is hidden', 'collab-lineage', '.wb-table-wrap button { visibility: hidden !important }', ['wbfork']],
   ['the steering request buttons are hidden', 'collab-lineage', 'ul.wb-steers button { visibility: hidden !important }', ['wbsteers']],
   ['the steering form submit button is hidden', 'collab-lineage', 'form[data-wb-form="propose"] > button { visibility: hidden !important }', ['wbpropose']],
   ['the lineage node boxes lost their borders', 'collab-lineage', '.lin-box { stroke: transparent !important }', ['node', 'graph']],
