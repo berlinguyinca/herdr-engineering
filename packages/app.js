@@ -548,8 +548,8 @@ async function viewIntegrations(parts) {
 
 async function viewMissions() {
   root.innerHTML = `${liveHead('<h1>Missions</h1>')}<div id="live-missions"></div>`;
-  const catalog = mountMissionCatalog(document.getElementById('live-missions'), client, {tab: route().query.get('tab') || 'current', status: route().query.get('status') || 'all', freshness: chipIn(root)});
-  // Recorded lifecycle data refreshes separately so live telemetry and filters stay put.
+  const catalog = mountMissionCatalog(document.getElementById('live-missions'), client, {tab: route().query.get('tab') || 'open', freshness: chipIn(root)});
+  // Recorded lifecycle data refreshes on its own so filters stay put.
   return { refresh: () => catalog.refreshRecorded(), dispose: () => catalog.dispose() };
 }
 

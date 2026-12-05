@@ -475,22 +475,14 @@
       },
       "params": {},
       "query": {
-        "status": "sub-view selector (see subviews)",
         "tab": "sub-view selector (see subviews)"
       },
       "subviews": [
         {
-          "id": "current",
-          "label": "Current",
+          "id": "open",
+          "label": "Open",
           "via": {
             "hash": "/missions"
-          }
-        },
-        {
-          "id": "unconfirmed",
-          "label": "Unconfirmed",
-          "via": {
-            "hash": "/missions?tab=unconfirmed"
           }
         },
         {

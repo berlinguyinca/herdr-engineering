@@ -148,7 +148,7 @@ const TEETH = [
   ['the steering request buttons are hidden', 'collab-lineage', 'ul.wb-steers button { visibility: hidden !important }', ['wbsteers']],
   ['the steering form submit button is hidden', 'collab-lineage', 'form[data-wb-form="propose"] > button { visibility: hidden !important }', ['wbpropose']],
   ['the lineage node boxes lost their borders', 'collab-lineage', '.lin-box { stroke: transparent !important }', ['node', 'graph']],
-  ['the Missions progress bars are hidden', 'dashboard-missions', '.mc-progress progress { visibility: hidden !important }', ['groups']],
+  ['the Missions row titles are transparent', 'dashboard-missions', '.mc-title { color: transparent !important }', ['groups']],
   ['a failed node is painted the wrong colour', 'collab-lineage', '.lin-node--failed .lin-box { fill: #ccc !important }', ['graph']],
 ];
 for (const [name, slug, css, regions] of TEETH) {

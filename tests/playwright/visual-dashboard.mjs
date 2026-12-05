@@ -38,26 +38,6 @@ const NOW = Date.parse(CFG.screenshots.fixed_clock);
 const ago = (seconds) => new Date(NOW - seconds * 1000).toISOString().replace('.000Z', 'Z');
 
 // ---- Missions --------------------------------------------------------------------------------------------------------------
-function projection(key, { title, status = 'EXECUTING', summary, health = 'active', host = 'beast', reportAge = 2, coverage, waiting, workers = [], output = 20 }) {
-  const id = key.split(':')[1];
-  return {
-    contract_version: 1, mission_key: key, host_id: host, observed_at: ago(reportAge), snapshot_at: ago(reportAge), activity_snapshot_at: ago(reportAge), connection: 'connected',
-    mission: { id, title, status },
-    freshness: { state: 'live', age_seconds: reportAge, stale_after_seconds: 3600, disconnect_after_seconds: 7200 },
-    activity: { health, currentActivity: { summary }, acceptanceCoverage: coverage, lastOutputAt: ago(output), workerDetails: workers,
-      ...(waiting ? { waitingReason: waiting.reason, waitingSince: ago(waiting.since) } : {}) },
-  };
-}
-const worker = (id, state, ended = false) => ({ id, state, ...(ended ? { endedAt: ago(600) } : {}) });
-const MISSION_ACTIVITY = [
-  projection('pi:M-201', { title: 'Add a health endpoint to the gateway', summary: 'Running the gateway test suite', coverage: { completed: 3, total: 5 }, host: 'beast', workers: [worker('w1', 'running'), worker('w2', 'running'), worker('w3', 'complete', true)] }),
-  projection('pi:M-202', { title: 'Migrate the router tests to the new fixtures', summary: 'Rewriting fixtures for the hosts page', coverage: { completed: 1, total: 4 }, host: 'bender', workers: [worker('w4', 'running')], output: 95 }),
-  projection('pi:M-203', { title: 'Fix the flaky relay sticky-bias test', health: 'blocked', summary: 'Waiting for a reviewer to unblock the branch', coverage: { completed: 0, total: 3 }, host: 'beast',
-    waiting: { reason: 'review_required', since: 1500 }, workers: [worker('w5', 'blocked')], output: 1500 }),
-  // a report older than its freshness window: last known, never counted as running
-  { ...projection('pi:M-204', { title: 'Draft the quarterly capacity note', summary: 'Collecting GPU hours per model', host: 'nibbler', reportAge: 4 * 3600, output: 4 * 3600 }),
-    freshness: { state: 'stale', age_seconds: 4 * 3600, stale_after_seconds: 3600, disconnect_after_seconds: 7200 } },
-];
 const MISSIONS = [
   { mission_id: 'M-301', source: 'herdr', title: 'Roll out the unified gateway scheduling image', status: 'active', stage: 'implementation', purpose: 'Roll the gateway image out to zapp and bender', host_id: 'zapp', updated_at: ago(7200), last_seen_at: ago(7200) },
   { mission_id: 'M-302', source: 'herdr', title: 'Replace the CI cache layer', status: 'failed', stage: 'verification', purpose: 'Swap the cache layer for the shared one', host_id: 'bender', updated_at: ago(86400), last_seen_at: ago(86400) },
@@ -80,7 +60,6 @@ export const API_LOG = new Set();
 export function apiAnswer(pathname, method = 'GET') {
   switch (pathname) {
     case '/api/v1/health': return { status: 'ok', capabilities: [] };
-    case '/api/v1/mission-activity': return { activities: MISSION_ACTIVITY };
     case '/api/v1/missions': return { missions: MISSIONS };
     case '/api/v1/mission-outcomes': return { outcomes: MISSION_OUTCOMES };
     default:
@@ -126,6 +105,6 @@ export async function openDashboard(browser, hash, ctxOpts = {}, log) {
 const SKIP = ['tablet-light', 'tablet-dark', 'mobile-light', 'mobile-dark'];
 export const DASHBOARD_SURFACES = [
   { slug: 'dashboard-missions', app: 'dashboard', fullPage: true, skip: SKIP, hash: '/missions', proof: '[data-mission-key]',
-    steps: async (page) => { await page.locator('[data-mission-key="pi:M-203"]').waitFor(); await page.locator('#mc-result').filter({ hasText: 'matching current missions' }).waitFor(); await page.evaluate(() => document.activeElement?.blur()); },
+    steps: async (page) => { await page.locator('[data-mission-key="M-301"]').waitFor(); await page.locator('#mc-result').filter({ hasText: 'matching open missions' }).waitFor(); await page.evaluate(() => document.activeElement?.blur()); },
     regions: [{ name: 'groups', selector: '#mc-groups' }] }
 ];

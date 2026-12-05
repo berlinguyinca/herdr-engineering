@@ -1,4 +1,4 @@
-// A compact, read-only mission catalog. Stale telemetry is never current work.
+// A compact, read-only catalog of recorded missions.
 import { cleanTitle } from './herdr-web-components/util.js';
 import { escapeHtml as esc } from './herdr-web-components/util.js';
 import { freshnessAt, missionHealth } from './mission-live-view.js';
@@ -12,22 +12,14 @@ const records = value => Array.isArray(value) ? value.filter(v => v && typeof v 
 const short = (value, max) => text(value).replace(/\s+/g, ' ').trim().slice(0, max);
 const human = value => text(value).replaceAll('_', ' ').toLowerCase();
 const isTerminal = entry => entry.outcome === 'failed' || entry.outcome === 'finished';
-const TABS = [['current', 'Current'], ['unconfirmed', 'Unconfirmed'], ['failed', 'Failed'], ['finished', 'Finished']];
+const TABS = [['open', 'Open'], ['failed', 'Failed'], ['finished', 'Finished']];
 const duration = seconds => {
   if (!Number.isFinite(seconds)) return 'unknown';
   const s = Math.max(0, Math.floor(seconds));
   return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${Math.floor(s / 3600)}h ${Math.floor(s % 3600 / 60)}m`;
 };
 const age = (stamp, now) => duration((now - Date.parse(stamp)) / 1000);
-const GROUPS = [
-  ['attention', 'Needs attention', 'Current reports of stalls, blockers or pauses.'],
-  ['running', 'Running', 'Missions with current telemetry.'],
-  ['lastknown', 'Updating / last known', 'Current details unavailable. These are not counted as running or needing attention.'],
-  ['recorded', 'Recorded / no live telemetry', 'Open or unknown records without live telemetry. Their current activity is unconfirmed.'],
-  ['failed', 'Failed', 'Missions that reported a failed outcome.'],
-  ['finished', 'Finished', 'Completed, closed, stopped and canceled missions.'],
-];
-const currentGroup = key => ['attention','running','recorded'].includes(key);
+const GROUPS = [['recorded', 'Open'], ['failed', 'Failed'], ['finished', 'Finished']];
 
 export function measuredProgress(activity = {}) {
   const c = activity.acceptanceCoverage;
@@ -138,42 +130,37 @@ function resultLine(summary) {
 }
 
 const styles = `<style>.mc-result strong{font-weight:600}.mc-result[data-result=succeeded]{color:var(--status-ok,#1a7f37)}.mc-result[data-result=failed]{color:var(--status-error,#cf222e)}
-.mc-counts[hidden],.mc-controls label[hidden]{display:none}
 .mc-tabs{margin:10px 0}.mc-tabs span{font-size:12px}
-.mc-intro{color:var(--text-secondary);line-height:1.6;max-width:72ch}.mc-counts{display:flex;flex-wrap:wrap;gap:7px;margin:10px 0}
-.mc-counts button{font:inherit;font-size:12px;color:var(--text-secondary);background:var(--surface);border:1px solid var(--border-subtle);border-radius:var(--radius);padding:10px 14px;cursor:pointer;box-shadow:var(--shadow);transition:border-color var(--motion-fast),background-color var(--motion-fast)}.mc-counts button:hover{background:var(--surface-hover)}.mc-counts strong{font-size:20px;margin-right:6px;color:var(--text);font-variant-numeric:tabular-nums;letter-spacing:-.02em}.mc-counts button[aria-pressed=true]{border-color:var(--accent);background:var(--accent-weak)}
+.mc-intro{color:var(--text-secondary);line-height:1.6;max-width:72ch}
 .mc-controls{display:flex;flex-wrap:wrap;gap:10px;margin:10px 0}.mc-controls label{display:flex;flex-direction:column;gap:4px;font-size:12px}.mc-search{flex:1;min-width:180px}.mc-controls input,.mc-controls select{padding:9px 11px;min-height:38px;border:1px solid var(--border);border-radius:var(--radius-sm);font:inherit;color:var(--text);background:var(--surface);max-width:100%}
 .mc-group{background:var(--surface);border:1px solid var(--border-subtle);border-radius:var(--radius);margin:16px 0;overflow:hidden;box-shadow:var(--shadow)}.mc-group>summary{padding:16px 18px;cursor:pointer;font-weight:600;font-size:15px}.mc-group>summary:hover{background:var(--surface-hover)}.mc-group>summary span{font-size:12px;font-weight:400;color:var(--text-secondary);margin-left:8px}.mc-group[data-group=attention]>summary{color:var(--status-attention)}
 .mc-note{color:var(--text-secondary);font-size:12px;padding:0 18px 12px;margin:0}.mc-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(180px,280px);gap:18px;padding:14px 18px;border-top:1px solid var(--border-subtle);overflow-wrap:anywhere}.mc-main{min-width:0}
 .mc-title{letter-spacing:-.005em;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;font-size:14px;font-weight:600;line-height:1.5}.mc-activity{font-size:13px;line-height:1.5;margin:6px 0;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}.mc-activity>span{color:var(--text-secondary)}.mc-wait{font-size:12px;margin:6px 0;color:var(--status-attention)}
 .mc-meta{font-size:12px;color:var(--text-secondary);line-height:1.5}.mc-status{display:flex;flex-direction:column;gap:5px;font-size:12px;line-height:1.5}.mc-status [data-state=live]{color:var(--status-active)}.mc-progress{font-size:12px}.mc-progress progress{display:block;width:100%;height:6px;accent-color:var(--accent);margin-top:6px;appearance:none;-webkit-appearance:none;border:0;border-radius:999px;overflow:hidden;background:var(--surface-2)}.mc-progress progress::-webkit-progress-bar{background:var(--surface-2);border-radius:999px}.mc-progress progress::-webkit-progress-value{background:var(--accent);border-radius:999px}.mc-progress progress::-moz-progress-bar{background:var(--accent);border-radius:999px}.mc-more{padding:10px 16px;border-top:1px solid var(--border-subtle)}
-@media(max-width:650px){.mc-row{grid-template-columns:minmax(0,1fr);gap:8px}.mc-controls label{min-width:130px;flex:1}.mc-status{gap:3px}.mc-counts button{padding:8px}.mc-group>summary span{margin-left:4px}}
+@media(max-width:650px){.mc-row{grid-template-columns:minmax(0,1fr);gap:8px}.mc-controls label{min-width:130px;flex:1}.mc-status{gap:3px}.mc-group>summary span{margin-left:4px}}
 </style>`;
 
-export function mountMissionCatalog(container, client, {tab = 'current', status = 'all', freshness = () => null} = {}) {
+export function mountMissionCatalog(container, client, {tab = 'open', freshness = () => null} = {}) {
   const chip = freshnessSources(freshness);
-  let disposed = false, projections = [], recorded = [], received = Date.now(), outcomes = null;
-  let liveController = null, pollTimer = null, clockTimer = null, recordedTimer = null, recordedController = null;
-  let failures = 0, liveError = '', recordedError = '', lastSignature = '', lastClassification = '', liveLoaded = false, recordedLoaded = false;
-  const state = {search:'',host:'',result:'all',repository:'',status:tab==='current'&&GROUPS.some(([key])=>key===status&&currentGroup(key))?status:'all',tab:TABS.some(([key])=>key===tab)?tab:'current'};
+  let disposed = false, recorded = [], outcomes = null;
+  let clockTimer = null, recordedTimer = null, recordedController = null;
+  let recordedError = '', lastSignature = '', lastClassification = '', recordedLoaded = false;
+  const state = {search:'',host:'',result:'all',repository:'',tab:TABS.some(([key])=>key===tab)?tab:'open'};
   const opened = new Map(), limits = new Map();
-  container.innerHTML = `${styles}<p class="mc-intro">See what needs attention and what is running. Current shows missions with recent reports. Older and missing reports move to Unconfirmed; Failed and Finished retain their outcomes.</p>
-    <div class="mc-tabs hd-tabs" id="mc-tabs" role="tablist" aria-label="Mission outcome"></div><div class="mc-counts" id="mc-counts"></div><div class="mc-controls">
+  container.innerHTML = `${styles}<p class="mc-intro">Recorded missions by outcome.</p>
+    <div class="mc-tabs hd-tabs" id="mc-tabs" role="tablist" aria-label="Mission outcome"></div><div class="mc-controls">
       <label class="mc-search">Search missions<input id="mc-search" type="search" placeholder="Title, objective, activity or mission ID"></label>
       <label>Host<select id="mc-host"><option value="">All hosts</option></select></label>
       <label>Result<select id="mc-result-filter"><option value="all">Any result</option>${RESULTS.map(r=>`<option value="${r}">${RESULT_LABEL[r]}</option>`).join('')}</select></label>
       <label>Repository<select id="mc-repository"><option value="">All repositories</option></select></label>
-      <label>Show<select id="mc-status"><option value="all">All groups</option>${GROUPS.filter(([key])=>currentGroup(key)).map(([key,label])=>`<option value="${key}">${label}</option>`).join('')}</select></label>
-    </div><p id="mc-result" class="mc-meta" role="status"></p><p class="ml-connection mc-meta" role="status"></p><div id="mc-groups" role="tabpanel" aria-labelledby="mc-tab-current"></div>`;
+    </div><p id="mc-result" class="mc-meta" role="status"></p><p class="ml-connection mc-meta" role="status"></p><div id="mc-groups" role="tabpanel" aria-labelledby="mc-tab-open"></div>`;
   const el = name => container.querySelector(`#mc-${name}`);
-  el('status').value = state.status;
   const connection = container.querySelector('.ml-connection');
-  const entries = () => missionEntries(projections, recorded, received, Date.now(), outcomes);
+  const entries = () => missionEntries([], recorded, Date.now(), Date.now(), outcomes).map(e => ({...e, tab: isTerminal(e) ? e.outcome : 'open'}));
   function capture() {
     el('groups').querySelectorAll('details[data-group]').forEach(d=>opened.set(d.dataset.group,d.open));
   }
   const tabKey=node=>node.closest('[data-tab]')?.dataset.tab;
-  const filterKey=node=>node.closest('[data-filter]')?.dataset.filter;
   const element=html=>{const t=document.createElement('template');t.innerHTML=html.trim();return t.content.firstElementChild;};
   // A row is patched in place (morph); its <progress> eases from the old value to the new one.
   function updateRow(row,item){
@@ -192,14 +179,14 @@ export function mountMissionCatalog(container, client, {tab = 'current', status 
     const root=el('groups'), keys=new Set(wanted.map(([key])=>key));
     for(const child of [...root.children])if(!child.matches('details[data-group]')||!keys.has(child.dataset.group))child.remove();
     let cursor=root.firstElementChild;
-    for(const [key,label,note] of wanted){
+    for(const [key,label] of wanted){
       const rows=selected.filter(e=>e.group===key), limit=limits.get(key)||10;
       let group=root.querySelector(`:scope > details[data-group="${key}"]`);
       const created=!group;
       if(created){
         group=document.createElement('details');group.className='mc-group';group.dataset.group=key;
-        group.open=opened.has(key)?opened.get(key):Boolean(state.tab!=='current'||state.search || state.status!=='all'||key==='attention'||key==='running');
-        group.innerHTML=`<summary>${label}<span></span></summary><p class="mc-note">${note}</p><div class="mc-rows" data-rows></div><div data-group-foot></div>`;
+        group.open=opened.has(key)?opened.get(key):true;
+        group.innerHTML=`<summary>${label}<span></span></summary><div class="mc-rows" data-rows></div><div data-group-foot></div>`;
         group.addEventListener('toggle',()=>{if(group.isConnected)opened.set(key,group.open);});
       }
       if(group!==cursor)root.insertBefore(group,cursor);else cursor=group.nextElementSibling;
@@ -207,42 +194,37 @@ export function mountMissionCatalog(container, client, {tab = 'current', status 
       const list=group.querySelector('[data-rows]');
       patchList(list,rows.slice(0,limit).map(e=>({key:e.key,html:compactMissionRow(e)})),{key:item=>item.key,render:item=>item.html,update:updateRow,inPlace:true,animate:live&&!created});
       if(created||!live)for(const row of list.querySelectorAll('[data-entering]'))row.removeAttribute('data-entering');
-      morph(group.querySelector('[data-group-foot]'),`${rows.length?'':!liveLoaded&&!recordedLoaded&&!liveError&&!recordedError?skeleton('missions',{rows:2}):`<p class="mc-note">${!liveLoaded&&!recordedLoaded?'Missions could not be loaded yet; retrying automatically.':liveLoaded&&recordedLoaded?'No missions in this group match your filters.':'Waiting for the remaining report source.'}</p>`}
+      morph(group.querySelector('[data-group-foot]'),`${rows.length?'':!recordedLoaded&&!recordedError?skeleton('missions',{rows:2}):`<p class="mc-note">${recordedLoaded?'No missions in this group match your filters.':'Missions could not be loaded yet; retrying automatically.'}</p>`}
         ${rows.length>limit?`<div class="mc-more"><button class="hd-btn" data-more="${key}">Show ${Math.min(10,rows.length-limit)} more (${rows.length-limit} remaining)</button></div>`:''}`);
     }
   }
   function draw(force = false) {
     if(disposed)return;
     const all=entries(), selected=filterMissions(all,state);
-    const counts=Object.fromEntries(GROUPS.map(([key])=>[key,all.filter(e=>e.tab===state.tab&&e.group===key).length]));
-    const signature=JSON.stringify([state,liveLoaded,recordedLoaded,!!liveError,!!recordedError,all.map(e=>[e.key,e.tab,e.group,e.freshness?.state,e.projection,e.recorded,e.summary])]);
-    connection.textContent=[liveError,recordedError].filter(Boolean).join(' ');
+    const signature=JSON.stringify([state,recordedLoaded,!!recordedError,all.map(e=>[e.key,e.tab,e.group,e.recorded,e.summary])]);
+    connection.textContent=recordedError;
     if(!force && signature===lastSignature)return;
     lastSignature=signature;
     capture();
     const focused=document.activeElement;
-    const focusKey=container.contains(focused) ? {mission:focused.closest('[data-mission-key]')?.dataset.missionKey,group:focused.closest('details[data-group]')?.dataset.group,more:focused.dataset.more,tab:focused.closest('[data-tab]')?.dataset.tab,filter:focused.closest('[data-filter]')?.dataset.filter,isSummary:focused.tagName==='SUMMARY'} : null;
+    const focusKey=container.contains(focused) ? {mission:focused.closest('[data-mission-key]')?.dataset.missionKey,group:focused.closest('details[data-group]')?.dataset.group,more:focused.dataset.more,tab:focused.closest('[data-tab]')?.dataset.tab,isSummary:focused.tagName==='SUMMARY'} : null;
     const scroll={x:window.scrollX,y:window.scrollY};
-    const countLabel=n=>liveLoaded&&recordedLoaded?String(n):liveLoaded||recordedLoaded?`${n}+`:'…';
-    // Motion only for data-driven changes: not while the first load is partial (counts read "3+"
-    // until both sources land) and not when the user changed the tab, a filter or the search.
-    const settled=liveLoaded&&recordedLoaded, view=JSON.stringify([state,[...limits]]);
+    const countLabel=n=>recordedLoaded?String(n):'…';
+    // Motion only for data-driven changes: not before the first load and not when the user changed
+    // the tab, a filter or the search.
+    const settled=recordedLoaded, view=JSON.stringify([state,[...limits]]);
     const live=settled&&motionSettled&&view===motionView;
     motionSettled=settled;motionView=view;
-    const tabCounts=live?snapshotText(el('tabs'),'[data-tab] span',tabKey):null, filterCounts=live?snapshotText(el('counts'),'[data-filter] strong',filterKey):null;
+    const tabCounts=live?snapshotText(el('tabs'),'[data-tab] span',tabKey):null;
     el('tabs').innerHTML=TABS.map(([key,label])=>`<button type="button" role="tab" id="mc-tab-${key}" aria-controls="mc-groups" aria-selected="${state.tab===key}" tabindex="${state.tab===key?0:-1}" data-tab="${key}">${label} <span>${countLabel(all.filter(e=>e.tab===key).length)}</span></button>`).join('');
     el('groups').setAttribute('aria-labelledby',`mc-tab-${state.tab}`);
-    el('counts').hidden=state.tab!=='current';
-    el('status').closest('label').hidden=state.tab!=='current';
-    el('counts').innerHTML=GROUPS.filter(([key])=>currentGroup(key)).map(([key,label])=>`<button type="button" data-filter="${key}" aria-pressed="${state.status===key}"><strong>${countLabel(counts[key])}</strong>${label}</button>`).join('');
     animateChanges(el('tabs'),'[data-tab] span',tabCounts,tabKey);
-    animateChanges(el('counts'),'[data-filter] strong',filterCounts,filterKey);
     const hosts=[...new Set(all.map(e=>e.host).filter(Boolean))].sort();
     el('host').innerHTML='<option value="">All hosts</option>'+hosts.map(h=>`<option value="${esc(h)}">${esc(h)}</option>`).join('');el('host').value=state.host;
     const repositories=[...new Set(all.map(e=>e.summary?.repository).filter(Boolean))].sort();
     el('repository').innerHTML='<option value="">All repositories</option>'+repositories.map(r=>`<option value="${esc(r)}">${esc(r)}</option>`).join('');el('repository').value=state.repository;el('result-filter').value=state.result;
-    el('result').textContent=liveLoaded||recordedLoaded?`${selected.length} matching ${state.tab} missions${liveLoaded&&recordedLoaded?'':' · partial results (+): waiting for remaining source'} · live activity refreshes every 5 seconds`:'';
-    const wanted=GROUPS.filter(([key])=>(state.tab==='current'?currentGroup(key):state.tab==='unconfirmed'?['lastknown','recorded'].includes(key):state.tab===key)&&(state.status==='all'||state.status===key));
+    el('result').textContent=recordedLoaded?`${selected.length} matching ${state.tab} missions`:'';
+    const wanted=GROUPS.filter(([key])=>key===(state.tab==='open'?'recorded':state.tab));
     patchGroups(wanted,selected,live);
     if(focusKey){
       let target;
@@ -254,7 +236,6 @@ export function mountMissionCatalog(container, client, {tab = 'current', status 
       else if(focusKey.more)target=el('groups').querySelector(`[data-more="${focusKey.more}"]`) || el('groups').querySelector(`[data-group="${focusKey.more}"] > summary`);
       else if(focusKey.isSummary)target=el('groups').querySelector(`[data-group="${focusKey.group}"] > summary`);
       else if(focusKey.tab)target=el('tabs').querySelector(`[data-tab="${focusKey.tab}"]`);
-      else if(focusKey.filter)target=el('counts').querySelector(`[data-filter="${focusKey.filter}"]`);
       if(!target && !focused.isConnected)target=el('search');
       if(target){const group=target.closest('details');if(group&&!group.open&&!focusKey.isSummary)target=group.querySelector('summary');target.focus({preventScroll:true});window.scrollTo(scroll.x,scroll.y);}
     }
@@ -262,31 +243,26 @@ export function mountMissionCatalog(container, client, {tab = 'current', status 
   function tick() {
     if(disposed||document.hidden)return;
     const all=entries(), byKey=new Map(all.map(e=>[e.key,e]));
-    // Reclassify once when evidence ages out; never leave an old stall counted current.
-    const classification=JSON.stringify(all.map(e=>[e.key,e.tab,e.group,e.freshness?.state]));
+    const classification=JSON.stringify(all.map(e=>[e.key,e.tab,e.group]));
     if(lastClassification!==classification){lastClassification=classification;draw();}
     const now=Date.now();
     el('groups').querySelectorAll('[data-mission-key]').forEach(row=>{
       const e=byKey.get(row.dataset.missionKey);if(!e)return;
-      const f=row.querySelector('[data-freshness]');f.textContent=freshnessLabel(e);f.dataset.state=e.freshness?.state||'recorded';
-      const report=row.querySelector('[data-report-age]');if(report)report.textContent=duration(e.freshness.age);
       const recordedAge=row.querySelector('[data-recorded-age]');if(recordedAge)recordedAge.textContent=age(e.recorded.updated_at,now);
-      const a=e.projection?.activity||{}, output=row.querySelector('[data-output-age]');if(output)output.textContent=age(a.lastOutputAt,now);
-      const wait=row.querySelector('[data-wait-age]');if(wait){const reference=e.freshness?.state==='live'&&!isTerminal(e)?now:Date.parse(e.projection.activity_snapshot_at||e.projection.snapshot_at);wait.textContent=duration((reference-Date.parse(a.waitingSince))/1000);}
     });
-    connection.textContent=[liveError,recordedError].filter(Boolean).join(' ');
+    connection.textContent=recordedError;
   }
   function changeFilters() {
-    state.search=el('search').value;state.host=el('host').value;state.status=el('status').value;state.result=el('result-filter').value;state.repository=el('repository').value;
+    state.search=el('search').value;state.host=el('host').value;state.result=el('result-filter').value;state.repository=el('repository').value;
     capture();
-    for(const [key]of GROUPS)opened.set(key,Boolean(state.tab!=='current'||state.search||state.status!=='all'||key==='attention'||key==='running'));
+    for(const [key]of GROUPS)opened.set(key,true);
     limits.clear();
     // draw captures rendered disclosures; remove them after recording the new defaults.
     el('groups').innerHTML='';draw(true);tick();
   }
   function selectTab(key) {
     if(!TABS.some(([tab])=>tab===key))return;
-    state.tab=key;el('status').value='all';changeFilters();
+    state.tab=key;changeFilters();
     el('tabs').querySelector(`[data-tab="${key}"]`)?.focus({preventScroll:true});
   }
   el('tabs').addEventListener('click',event=>selectTab(event.target.closest('[data-tab]')?.dataset.tab));
@@ -296,8 +272,7 @@ export function mountMissionCatalog(container, client, {tab = 'current', status 
     const next=event.key==='ArrowRight'?(index+1)%TABS.length:event.key==='ArrowLeft'?(index+TABS.length-1)%TABS.length:event.key==='Home'?0:event.key==='End'?TABS.length-1:-1;
     if(next>=0){event.preventDefault();selectTab(TABS[next][0]);}
   });
-  el('search').addEventListener('input',changeFilters);el('host').addEventListener('change',changeFilters);el('result-filter').addEventListener('change',changeFilters);el('repository').addEventListener('change',changeFilters);el('status').addEventListener('change',changeFilters);
-  el('counts').addEventListener('click',event=>{const key=event.target.closest('[data-filter]')?.dataset.filter;if(key){el('status').value=key;changeFilters();}});
+  el('search').addEventListener('input',changeFilters);el('host').addEventListener('change',changeFilters);el('result-filter').addEventListener('change',changeFilters);el('repository').addEventListener('change',changeFilters);
   el('groups').addEventListener('click',event=>{const key=event.target.closest('[data-more]')?.dataset.more;if(key){limits.set(key,(limits.get(key)||10)+10);draw(true);tick();}});
   async function refreshRecorded() {
     if(disposed||document.hidden||recordedController)return;
@@ -314,15 +289,11 @@ export function mountMissionCatalog(container, client, {tab = 'current', status 
       if(!disposed&&(!controller.signal.aborted||timedOut)){chip.fail('recorded', `Recorded missions: ${timedOut?'timed out':error?.message||'request failed'}`);recordedError='Recorded history could not refresh; keeping the last received records.';draw();tick();}
     } finally {clearTimeout(deadline);if(recordedController===controller)recordedController=null;}
   }
-  function poll() {
-    if(disposed||liveLoaded)return;
-    liveLoaded=true;chip.ok('live');draw();tick();
-  }
   const visibility=()=>{
-    clearTimeout(pollTimer);clearInterval(clockTimer);clearInterval(recordedTimer);
-    if(document.hidden){liveController?.abort();recordedController?.abort();return;}
-    tick();poll();refreshRecorded();clockTimer=setInterval(tick,1000);recordedTimer=setInterval(refreshRecorded,30000);
+    clearInterval(clockTimer);clearInterval(recordedTimer);
+    if(document.hidden){recordedController?.abort();return;}
+    tick();refreshRecorded();clockTimer=setInterval(tick,1000);recordedTimer=setInterval(refreshRecorded,30000);
   };
   document.addEventListener('visibilitychange',visibility);draw();visibility();
-  return {refreshRecorded,dispose(){disposed=true;liveController?.abort();recordedController?.abort();clearTimeout(pollTimer);clearInterval(clockTimer);clearInterval(recordedTimer);document.removeEventListener('visibilitychange',visibility);}};
+  return {refreshRecorded,dispose(){disposed=true;recordedController?.abort();clearInterval(clockTimer);clearInterval(recordedTimer);document.removeEventListener('visibilitychange',visibility);}};
 }
