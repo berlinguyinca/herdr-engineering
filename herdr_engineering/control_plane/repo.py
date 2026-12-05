@@ -440,6 +440,17 @@ class ControlPlaneRepo:
         self.record_event("mission", key, "MissionStageChanged",
                           {"from": old, "to": stage}, mission_id=mission_id)
         self._transition_stage(key, old, stage)
+        self._mission_stage_changed(key, old, stage)
+
+    def _mission_stage_changed(self, key, old, new):
+        # A durable outcome is written when a mission ends; it can never break the stage change itself.
+        outcomes = self.mission_outcomes
+        if outcomes is None:
+            return
+        try:
+            outcomes.on_stage(key, old, new)
+        except Exception:  # noqa: BLE001
+            pass
 
     def _transition_stage(self, mission_key, old, new, when=None):
         """Record a stage run: close the open run (if any) and open the next.
@@ -1513,6 +1524,7 @@ class ControlPlaneRepo:
                           mission_id=mission_id)
         if stage:
             self._transition_stage(key, previous_stage, stage)
+            self._mission_stage_changed(key, previous_stage, stage)
         return _copy(existing)
 
     # --------------------------------------------- CI: test runs / builds
