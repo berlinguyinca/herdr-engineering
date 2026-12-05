@@ -1,4 +1,4 @@
-# Lineage / assistant integration: release checklist
+# Lineage integration: release checklist
 
 Tick each line with evidence (command output or link). Nothing here is automatic; merging and deploying are manual.
 

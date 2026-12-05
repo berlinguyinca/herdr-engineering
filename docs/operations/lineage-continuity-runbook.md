@@ -1,6 +1,6 @@
 # Lineage continuity: operator runbook
 
-Scope: the Herdr side of the lineage/continuity work (spec `docs/specs/herdr-lineage-assistant-integration-20261028-20261029T034105Z/`).
+Scope: the Herdr side of the lineage/continuity work.
 Pi-side behaviour (rollover, checkpoint) lives in `berlinguyinca/pi-engineering#460`. Everything here is opt-in and
 reversible; nothing in this document needs an environment variable (YAML only).
 
@@ -8,11 +8,10 @@ reversible; nothing in this document needs an environment variable (YAML only).
 | Piece | State |
 |---|---|
 | Lineage graph, scopes, replay | existing, unchanged semantics |
-| `read_lineage` assistant tool | removed with the personal assistant |
 | Artifact nodes in the graph | commit route, the render worker (HTTP poster -> `/artifact-jobs/<job>/lineage`) and the mail route emit them; ACL read gate narrows visibility; retract and backfill routes below |
 | Email attachment -> artifact | `POST /api/v1/artifacts/email-attachments` calls `intel_attachment_artifact.attach_to_artifact` (see "Artifact routes" below). **Nothing in the fleet calls that route yet**: `GmailSync` has no production constructor and its client protocol cannot fetch attachment bytes, so a person or script posts the message and bytes |
 | CI failure -> repair -> re-review | graph `validated` edges feed `decide_merge` through `graph_merge_gate` (YAML `control_plane.graph_merge_gate`, off by default); the production repair loop itself is AutoSpec's (not changed here) |
-| Delivery metrics | in the room analytics read (`delivery` key). Room members read it from the analytics route |
+| Delivery metrics | in the room analytics read (`delivery` key). |
 
 ## Restart and replay
 The graph is a projection over stored `lineage` envelope rows. On start the repo rebuilds it (`ControlPlaneRepo._rebuild_graph`,

@@ -121,8 +121,7 @@ request's words) when `control_plane.collab.insights.enabled` is also on; the qu
 ## Not built in this slice
 
 Web UI (built afterwards, see "The screens" at the end of this file), the fleet-wide operator inbox
-(`attention_inbox.py`), role routing and people as role holders (slice 2), coordinators (slice 3), assistant briefs and
-approval-gated external actions (slices 4 and 5, removed with the personal assistant), `member_visibility`, `my-tasks`, the Direct level's behaviour
+(`attention_inbox.py`), role routing and people as role holders (slice 2), coordinators (slice 3), `member_visibility`, `my-tasks`, the Direct level's behaviour
 and `role`/`team_id` on a suggestion.
 
 ---
@@ -257,7 +256,7 @@ herdr-eng rooms respond ROOM TASK accepted|done|declined [--result TEXT]
 Web UI (built afterwards, see "The screens"), a way for the owner to re-issue a blocked task in one step (cancel and create again),
 re-routing on a decline, `task_assigned` for guests in the attention inbox (a guest reads `my-tasks`; the attention inbox stays 404 for
 guests), email or push notification of a reminder (the reminder is an event and the queue entry), the fleet-wide `attention_inbox.py`,
-coordinators (slice 3), Direct behaviour (assistant briefs and external actions, slices 4 and 5, were removed).
+coordinators (slice 3), Direct behaviour.
 
 # Slice 3: coordinators with limits
 
@@ -284,7 +283,7 @@ and a coordinator's authority is gone. The OFF direction of every revocation sta
   `origin: coordinator`), with a new per-team `coordinate` right, not the contributor or guest right. Caps default to 5 per hour,
   are always strictly lower than the operator-owned cap and can be lowered further per team, never raised past the service-wide
   ceiling. They see status only: no results, no task list, no task by id, no assistants.
-- **Cannot, for either kind.** Approve any external action, grant a role or permission (to anyone, itself included), change the
+- **Cannot, for either kind.** Grant a role or permission (to anyone, itself included), change the
   guest level, change the coordinator designation or the opt-in, attach or detach a team. Each attempt is 403 with an audit event
   under the coordinator's own identity (a designated external person gets 403 where a plain guest gets the old 404, so the refusal is
   recorded).
@@ -373,7 +372,7 @@ herdr-eng rooms coordination ROOM                              # a coordinator's
 
 ## Not built in this slice
 
-Web UI (built afterwards, see "The screens"). Assistant briefs and approval-gated external actions (slices 4 and 5) were removed with the personal assistant. The `direct` guest level
+Web UI (built afterwards, see "The screens"). The `direct` guest level
 is a separate flag (last section). Coordinators cannot yet be handed work by Suggest requests.
 
 ---
@@ -492,21 +491,12 @@ herdr-eng rooms direct-cancel ROOM TASK_ID
 
 ## Not built here
 
-The attention inbox, a web UI for external actions, grants of anything wider than a task, taint inheritance into child
+The attention inbox, grants of anything wider than a task, taint inheritance into child
 tasks (children are refused instead), and any approval step between a guest and an allowed agent (that is what Suggest is for).
 
 Coordinators can be handed an approved Suggest request by the owner (the coordinator accepts it as the root and decomposes it by role); a `direct` guest still cannot target one.
 
 
-# Slices 4 and 5: removed with the personal assistant
-
-Slice 4 (assistant briefs derived from email) and slice 5 (approval-gated external actions: a GitHub issue, a Gmail draft)
-were built on the personal assistant and were removed with it. The `assistant-team-briefs`, `assistant-references` and
-`assistant-external-actions` routes, the `herdr-eng assistant brief-*` and `external-*` commands, the `rooms external-*`
-commands and the `team_briefs` and `external_actions` config blocks no longer exist. Slices 1-3 and the Direct guest level
-above are unchanged. The slice 4 and 5 design text stays in git history and in `TEAM_COLLABORATION.md`.
-
----
 
 # The screens (web UI for slices 1-3)
 
