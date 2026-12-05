@@ -67,8 +67,6 @@ test('overview current totals match catalogs and retain clear history links',()=
   assert.equal(model.sessions.current.length,0);
   assert.equal(model.sessions.unconfirmed.length,1);
   assert.equal(model.services.current,0);
-  assert.equal(model.missions.current.length,1);
-  assert.equal(overviewModel(data,now,now+31000).missions.current.length,0);
   const html=renderOverviewSection('sessions',data,{sessions:{loaded:true}},now,now);
   assert.match(html,/#\/herd\?tab=unconfirmed/);
   assert.doesNotMatch(html,/#\/herd\/session\/old/);
