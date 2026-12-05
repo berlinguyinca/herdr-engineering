@@ -129,8 +129,8 @@ Measured after each step, recorded in the PR: per-container RSS (container stats
 - The steady-state heap has not been profiled per structure; the ranking comes from code. The replay curve (about 450 B per row) describes the replay peak, while steady state holds about 2.6M retained rows plus capped stores. First task of W2 is a heap profile of the `import_state` phases.
 - Publishing the checkpoint from web needs a consistent capture under the writer fence; if that proves hard, use the job-process fallback.
 - Moving inspector writes changes the durability path (`record_required` acknowledgements). It needs a failure test.
-- Several inspector rows are ingested long after their source timestamp (batch or backfill), so the 30-day window must be by ingest time, not source time. Confirm.
-- Retention TTLs for CI, telemetry and archive are operator decisions, not made here.
+- Several inspector rows are ingested long after their source timestamp (batch or backfill), so the 30-day window is by ingest time, not source time (decided; see W1).
+- Retention TTLs for CI, telemetry and archive are operator decisions, not made here. Builder PRs ship these TTLs as configuration with no deletion enabled (observe-only, W4 step (a)); the operator sets the values when enabling each stage.
 - Fleet configuration (inspector limits, archive flags, usage retention days) lives outside the repo. The operator side captures the current values into the plan before W4; implementers never read or change the live host.
 - Rehearsal environment (operator decision): rehearsals and deployments are driven from the operator's local workstation. The W1 backfill/cutover and the W3 prewarm are rehearsed there first against a restore of the latest database dump, in Docker, before any live step. A full restore needs roughly 130 GB free (100 GB database plus working space); free that space before the first rehearsal.
 - Dropping legacy tables is irreversible without the dump; keep the pre-drop dump for one release after the drop (the W4 retirement gate).
@@ -144,5 +144,5 @@ Implementation runs as autonomous PRs, with issues generated from this spec. Eve
 - Exact table layout, partition boundaries and rollup keys for W1; the backfill batch size and pacing.
 - Which stream types W2 can compact safely, determined by reading each reader (feed, dashboard, scheduler).
 - The version-bump guard test in W3, and the sectioned capsule format.
-- Index drop list after plan checks; the final TTL values; the Postgres tuning values under real load.
+- Index drop list after plan checks; the Postgres tuning values under real load.
 - The follow-on design for the cluster head role is out of scope here.
