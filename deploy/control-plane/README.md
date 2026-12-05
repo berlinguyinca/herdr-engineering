@@ -126,7 +126,9 @@ herdr-eng fleet config init --from-env ~/.config/herdr-engineering/control-plane
 #    ~/.config/herdr-engineering/apps FIRST (real directory, mode 0700, only apps.key,
 #    which is a regular file, mode 0600, exactly 32 bytes); otherwise deploy.sh warns once,
 #    mounts the pipelines dir instead and that release may not start. Keep the
-#    pa_* tables (migration 0014, incl. pa_store_snapshot) and assistant_reminders (0044) while such a rollback is possible.
+#    assistant tables while such a rollback is possible: pa_* (migration 0014, incl. pa_store_snapshot),
+#    rakazo_spaces (0037), assistant_app_* (0043: the Google OAuth client and connections, encrypted
+#    with apps.key) and assistant_reminders (0044).
 deploy/control-plane/deploy.sh --dry-run        # validate, render to a temp dir, `docker compose config -q`
 deploy/control-plane/deploy.sh                  # --ref, --no-fetch, --fleet-config PATH
 
