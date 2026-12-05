@@ -1249,6 +1249,8 @@ class ControlPlaneServer:
             from .repair_gate import make_counters
             attempt, open_prs = make_counters(app=app, repo=repo)
             extra.update(attempt_fn=attempt, open_repair_prs_fn=open_prs)
+        else:
+            extra["attempt_fn"] = lambda enrollment, pr: None      # no store to count from: wait, never "attempt 1"
         return make_repair_gate(app=app, policy_fn=policy, **extra)
 
 
