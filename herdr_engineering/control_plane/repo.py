@@ -266,6 +266,7 @@ class ControlPlaneRepo:
         # The repo's clock, not the wall clock: the inspector clamps event times to its retention ceiling around `now`.
         self.inspector = InspectorStore.from_config(inspector_limits, persist=self._persist_inspector,
                                                     journal_suppression=self._journal_policy, clock=lambda: self._now())
+        self.mission_outcomes = None   # set by the server (control_plane.missions); None writes no outcomes
         # Lineage graph (T02): derived from ``lineage`` envelope events, rebuilt
         # from them on import_state; owns no storage of its own.
         self.graph = GraphProjection()
