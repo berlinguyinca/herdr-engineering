@@ -87,7 +87,10 @@ def _admitted(share: Any, email: str, basis: object) -> bool:
     """Whether ``email`` may still annotate ``share`` by its CURRENT allow-list, by the basis the session was admitted on.
 
     The ingest-time twin of the edge's POST check (``share_lab.still_admitted``): same function, same rules, no owner
-    exception. ``basis`` must be ``e`` or ``g``; anything else (missing, bogus) is refused, and only that basis is checked."""
+    exception. ``basis`` must be ``e`` or ``g``; anything else (missing, bogus) is refused, and only that basis is checked.
+
+    Allow-list only: the operator's access registry (approved / trusted group / blocked) is enforced upstream at the
+    registry-gated edge (share-public rechecks it on every annotation POST), not here."""
     from .share_lab import still_admitted
     if basis not in ("e", "g"):
         return False

@@ -69,24 +69,21 @@ def test_the_environment_carries_only_home_and_the_timezone() -> None:
     assert svc["environment"] == {"HOME": HOME_VAR, "TZ": "America/Los_Angeles"}
 
 
-def test_the_mounts_are_the_socket_and_three_directories_at_identical_paths() -> None:
+def test_every_mount_but_the_socket_and_the_variable_sources_is_at_an_identical_path() -> None:
     vols = _service()["volumes"]
     assert "/var/run/docker.sock:/var/run/docker.sock" in vols
-    others = [v for v in vols if "docker.sock" not in v]
-    assert len(others) == 3
-    for v in others:
+    for v in vols:
+        if "docker.sock" in v:
+            continue
         src, dst = v.replace(HOME_VAR, "<HOME>").split(":")[:2]
+        if src.startswith("${HERDR_JOBS_"):
+            continue  # a deploy-time source (deploy.sh exports it): a file, or a directory whose path varies
         assert src == dst, f"{v}: the scripts' $HOME paths must resolve exactly as on the host"
-        assert src.startswith("<HOME>/.local/share/")
-    paths = sorted(v.replace(HOME_VAR, "").split(":")[0] for v in others)
-    assert paths == [
-        "/.local/share/herdr-engineering/backups/control-plane",
-        "/.local/share/herdr-engineering/state",
-        "/.local/share/herdr-memory/backups",
-    ]
-    # the build-gate state is only read by the monitor
-    state = next(v for v in others if "/state:" in v)
-    assert state.endswith(":ro")
+        assert src.startswith("<HOME>/.")
+    # the three original mounts are still there
+    for rel in ("herdr-engineering/backups/control-plane", "herdr-memory/backups"):
+        assert f"{HOME_VAR}/.local/share/{rel}:{HOME_VAR}/.local/share/{rel}" in vols
+    assert f"{HOME_VAR}/.local/share/herdr-engineering/state:{HOME_VAR}/.local/share/herdr-engineering/state:ro" in vols
 
 
 def test_the_container_is_locked_down() -> None:
@@ -94,7 +91,12 @@ def test_the_container_is_locked_down() -> None:
     assert svc["read_only"] is True
     assert svc["cap_drop"] == ["ALL"]
     assert svc["security_opt"] == ["no-new-privileges:true"]
-    assert svc["network_mode"] == "none"      # the jobs only talk to the docker socket
+    assert "network_mode" not in svc   # never the host's network
+    assert svc["networks"] == ["jobs"]
+    assert not svc.get("ports")
+    net = yaml.safe_load(OVERLAY.read_text(encoding="utf-8"))["networks"]["jobs"]
+    assert net["driver"] == "bridge"
+    assert net["driver_opts"]["com.docker.network.bridge.enable_icc"] == "false"
     assert svc["mem_limit"] and svc["pids_limit"]
     assert "init" not in svc      # supercronic must be PID 1: it reaps the jobs' children itself
 
@@ -113,13 +115,17 @@ def test_the_labels_name_the_scheduled_jobs_as_the_doctor_reads_them() -> None:
         jc.GATEWAY_MONITOR,
         jc.HINDSIGHT_BACKUP,
         jc.CONTROLPLANE_BACKUP,
+        jc.FABRIC_CERTS,
+        jc.COLLAB_CERT_RENEW,
+        jc.COLLAB_SYNC,
+        jc.PIPELINES_SYNC,
     }
 
 
 # ----------------------------------------------------------------------------------------------------- crontab
 
 
-def test_the_crontab_schedules_the_three_jobs() -> None:
+def test_the_crontab_schedules_the_seven_jobs() -> None:
     jobs = dict((cmd, sched) for sched, cmd in _jobs())
     mon = next(c for c in jobs if "monitor-fabric-gateway.sh --json" in c)
     hind = next(c for c in jobs if "memory-backup.sh backup" in c and "--target" not in c)
@@ -127,11 +133,11 @@ def test_the_crontab_schedules_the_three_jobs() -> None:
     assert jobs[mon] == "*/5 * * * *"
     assert jobs[hind] == "17 3 * * *"
     assert jobs[cp] == "47 3 * * *"
-    assert len(jobs) == 3
+    assert len(jobs) == 7
 
 
 def _timeout_seconds(cmd: str) -> int:
-    m = re.match(r"timeout -k (\d+) (\d+) ", cmd)
+    m = re.match(r"(?:umask 077 && )?timeout -k (\d+) (\d+) ", cmd)
     assert m, f"{cmd}: expected `timeout -k <kill-after> <seconds>`"
     return int(m.group(1)) + int(m.group(2))
 
@@ -177,11 +183,11 @@ def test_the_dockerfile_builds_from_the_deployed_base_and_pins_both_binaries() -
     assert re.search(r"^ARG BASE_IMAGE\s*$", docker, re.M)
     assert re.search(r"^FROM \$\{BASE_IMAGE\}\s*$", docker, re.M)
     sums = re.findall(r"[0-9a-f]{64}", docker)
-    assert len(set(sums)) == 4, "supercronic and the docker CLI, each for amd64 and arm64"
+    assert len(set(sums)) == 8, "supercronic, the docker CLI, tailscale and the AWS CLI, each for amd64 and arm64"
     assert "sha256sum -c" in docker
     assert re.search(r"ARG SUPERCRONIC_VERSION=v\d+\.\d+\.\d+", docker)
     assert re.search(r"ARG DOCKER_CLI_VERSION=\d+\.\d+\.\d+", docker)
-    assert re.search(r'^ENTRYPOINT \["/usr/local/bin/supercronic"', docker, re.M)
+    assert re.search(r'^ENTRYPOINT \["/opt/herdr-jobs/entrypoint.sh"\]', docker, re.M)   # it execs supercronic as PID 1
     assert "ENV TZ=America/Los_Angeles" in docker
 
 

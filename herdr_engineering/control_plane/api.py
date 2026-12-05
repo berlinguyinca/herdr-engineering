@@ -1379,6 +1379,9 @@ class ControlPlaneServer:
             caps.append("share_v1")
         if stored and self.member_admin is not None:      # the member routes do not need share_settings
             caps.append("members_v1")
+        from .access_api import enabled as access_enabled
+        if access_enabled(self):
+            caps.append("access")
         if self.collab_artifacts_enabled and self.collab_grant_store is not None and store:
             caps.append("collab_artifacts_v1")
         if getattr(self, "gate_service", None) is not None:
@@ -1496,6 +1499,7 @@ class ControlPlaneServer:
                 self._start_background_thread(self._operator_httpd.serve_forever)
                 self._serving_listeners.add(self._operator_httpd)
             self._start_fabric_listener()
+            self._start_access_loop()
             self._ready.set()
             return self._httpd
         self._httpd = _DaemonThreadingServer(
@@ -1518,8 +1522,25 @@ class ControlPlaneServer:
         self._start_background_thread(self._deployments_loop)
         if self.collab is not None and self.collab.lineage_sink is not None:
             self._start_background_thread(self._link_flush_loop)
+        self._start_access_loop()
         self._ready.set()
         return self._httpd
+
+    access_interval = 30.0      # seconds between access snapshot refreshes / request ingestion (tests shorten it)
+
+    def _start_access_loop(self):
+        """Own clock for the access registry, in collab-only mode too (no other loop runs there): a stale access.json makes
+        every door fail closed, so nothing else's failure may starve it."""
+        if self.collab is not None and getattr(self.collab, "access_dir", None) is not None:
+            self._start_background_thread(self._access_loop)
+
+    def _access_loop(self):
+        while not self._maintenance_stop.is_set():
+            try:
+                self.collab.access_tick()
+            except Exception as exc:                        # noqa: BLE001 - never stop the loop
+                log.warning("access tick failed: %s", type(exc).__name__)
+            self._maintenance_stop.wait(self.access_interval)
 
     def _team_roles_loop(self):
         """Team collaboration slice 2: the server-side clock for tasks held by people. It evaluates leases whether or not the
@@ -1713,6 +1734,7 @@ _PUBLIC_STATIC = {
     "/collab-scripts.js": ("collab-scripts.js", "text/javascript"),
     "/collab-flow.js": ("collab-flow.js", "text/javascript"),
     "/collab-links.js": ("collab-links.js", "text/javascript"),
+    "/collab-people.js": ("collab-people.js", "text/javascript"),
     "/collab-tabs.js": ("collab-tabs.js", "text/javascript"),
     "/collab-proposals.js": ("collab-proposals.js", "text/javascript"),
     "/collab-lineage.js": ("collab-lineage.js", "text/javascript"),
@@ -2917,6 +2939,9 @@ def _make_handler(server, public=False, operator=False, fabric=False):
             if self._rate_limit():
                 return None
             try:
+                from .access_api import route_access
+                if route_access(self, server, parts, resource):
+                    return None
                 from .artifact_members_api import route_members
                 if route_members(self, server, parts, resource):
                     return None

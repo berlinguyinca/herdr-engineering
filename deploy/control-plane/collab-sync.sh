@@ -20,11 +20,14 @@
 # Usage: collab-sync.sh once|install|renew-check|cert-host [--config SLICE] [--dir SYNC_DIR] [--data-dir DIR]
 #          [--cert-dir DIR] [--cert-src LIVE_DIR] [--acme-dir DIR] [--certbot BIN] [--cert-name NAME]
 # Unless --certbot is explicit, Certbot is read from the ACME directory's sibling DIR-venv.
+# --jobs-container (install): the herdr-jobs container (deploy/control-plane/jobs) runs the refresh and the certificate renewal
+# instead of systemd timers, so `install` installs neither herdr-collab-sync.timer nor herdr-collab-cert-renew.timer (only the
+# spawn timer, which runs host harnesses) and writes the flags the container's job needs to jobs.env in the collab-jobs directory beside --config's directory (the slice's own directory is mounted whole into collab-public and may hold nothing else).
 # --lock-held: the caller (deploy.sh) already holds SYNC_DIR.lock for its whole container work,
 # which is what keeps the minute timer's run out of a deploy; without the flag this run would
 # see that lock and skip its own refresh. Never written into a unit.
 set -euo pipefail
-USAGE="usage: $0 once|install|renew-check|cert-host [--config SLICE] [--dir SYNC_DIR] [--data-dir DIR] [--cert-dir DIR] [--cert-src LIVE_DIR] [--acme-dir DIR] [--certbot BIN] [--cert-name NAME] [--share-host HOST] [--member-host HOST] [--lock-held]"
+USAGE="usage: $0 once|install|renew-check|cert-host [--config SLICE] [--dir SYNC_DIR] [--data-dir DIR] [--cert-dir DIR] [--cert-src LIVE_DIR] [--acme-dir DIR] [--certbot BIN] [--cert-name NAME] [--share-host HOST] [--member-host HOST] [--jobs-container] [--lock-held]"
 ACTION="${1:-once}"; [ $# -gt 0 ] && shift
 CONFIG="$HOME/.config/herdr-engineering/collab/collab-config.json"
 FLEET="$HOME/.config/herdr-engineering/fleet/fleet-config.yaml"
@@ -38,6 +41,7 @@ CERTBOT=""
 LOCK_HELD=0
 SHARE_HOST=""
 MEMBER_HOST=""
+JOBS_CONTAINER=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --config) CONFIG="${2:?--config needs a value}"; shift 2 ;;
@@ -51,6 +55,7 @@ while [ $# -gt 0 ]; do
     --cert-name) CERT_NAME="${2:?--cert-name needs a value}"; shift 2 ;;
     --share-host) SHARE_HOST="${2:?--share-host needs a value}"; shift 2 ;;
     --member-host) MEMBER_HOST="${2:?--member-host needs a value}"; shift 2 ;;
+    --jobs-container) JOBS_CONTAINER=1; shift ;;
     --lock-held) LOCK_HELD=1; shift ;;
     *) echo "$USAGE" >&2; exit 2 ;;
   esac
@@ -151,9 +156,8 @@ certs() {
 # Renews ONLY this lineage. The old bender-failover renew timer was stopped when that TLS front was
 # retired, and its deploy hook execs into that stopped container, so nothing renewed this cert.
 # No deploy hook is needed: the minute timer above copies a renewed cert to the edge and reloads it.
-install_renew_timer() {
-  local u="$HOME/.config/systemd/user"
-  [ -x "$CERTBOT" ] || { echo "certbot not found at $CERTBOT (pass --certbot or --acme-dir)" >&2; return 1; }
+write_renew_service() {
+  local u="$1"
   cat > "$u/herdr-collab-cert-renew.service" <<UNIT
 [Unit]
 Description=Renew the collab edge TLS certificate
@@ -164,6 +168,12 @@ UMask=0077
 TimeoutStartSec=15min
 ExecStart="$CERTBOT" renew --non-interactive --cert-name "$CERT_NAME" --config-dir "$ACME/config" --work-dir "$ACME/work" --logs-dir "$ACME/logs"
 UNIT
+}
+
+install_renew_timer() {
+  local u="$HOME/.config/systemd/user"
+  [ -x "$CERTBOT" ] || { echo "certbot not found at $CERTBOT (pass --certbot or --acme-dir)" >&2; return 1; }
+  write_renew_service "$u"
   cat > "$u/herdr-collab-cert-renew.timer" <<UNIT
 [Unit]
 Description=Check collab edge certificate renewal twice daily
@@ -217,10 +227,21 @@ UNIT
   systemctl --user enable --now herdr-collab-spawn.timer
 }
 
-install_timer() {
-  local u="$HOME/.config/systemd/user" bin="$HOME/.local/share/herdr-engineering/collab-sync.sh"
-  mkdir -p "$u"; install -m 0755 "$0" "$bin"   # stable copy: deploy.sh runs from a temporary worktree
-  install -m 0755 "$(dirname "$0")/collab-provision.py" "$HOME/.local/share/herdr-engineering/collab-provision.py"
+# The herdr-jobs container runs the refresh and the renewal: write what its job needs (flags, as KEY=VALUE lines, 0600, atomic) next
+# to the slice the container mounts read-only, and install only the spawn timer. Nothing here enables a timer.
+install_for_jobs_container() {
+  local d f; d="$(dirname "$(dirname "$CONFIG")")/collab-jobs"; f="$d/jobs.env"
+  mkdir -p "$d" && chmod 700 "$d" || return 1
+  ( umask 077
+    printf 'SYNC_DIR=%s\nDATA_DIR=%s\nCERT_DIR=%s\nCERT_SRC=%s\nSHARE_HOST=%s\nMEMBER_HOST=%s\nCERT_NAME=%s\nACME_DIR=%s\n' \
+      "$DIR" "$DATA_DIR" "$CERT_DIR" "$CERT_SRC" "$SHARE_HOST" "$MEMBER_HOST" "$CERT_NAME" "$ACME" > "$f.tmp" ) \
+    && mv -f "$f.tmp" "$f"
+  echo "collab sync and certificate renewal: scheduled by the herdr-jobs container; no systemd timer installed"
+  install_spawn_timer
+}
+
+write_sync_service() {
+  local u="$1" bin="$2"
   cat > "$u/herdr-collab-sync.service" <<UNIT
 [Unit]
 Description=Refresh collab Cognito membership and keys
@@ -228,6 +249,19 @@ Description=Refresh collab Cognito membership and keys
 Type=oneshot
 ExecStart="$bin" once --config "$CONFIG" --dir "$DIR" --data-dir "$DATA_DIR" --cert-dir "$CERT_DIR" --cert-src "$CERT_SRC"${SHARE_HOST:+ --share-host "$SHARE_HOST"}${MEMBER_HOST:+ --member-host "$MEMBER_HOST"}
 UNIT
+}
+
+install_timer() {
+  local u="$HOME/.config/systemd/user" bin="$HOME/.local/share/herdr-engineering/collab-sync.sh"
+  mkdir -p "$u"; install -m 0755 "$0" "$bin"   # stable copy: deploy.sh runs from a temporary worktree
+  install -m 0755 "$(dirname "$0")/collab-provision.py" "$HOME/.local/share/herdr-engineering/collab-provision.py"
+  # the service unit is written in both modes (no timer drives it in the container mode: a manual `systemctl --user start` fallback)
+  if [ "$JOBS_CONTAINER" = 1 ]; then
+    write_sync_service "$u" "$bin"
+    [ -x "$CERTBOT" ] && write_renew_service "$u"
+    install_for_jobs_container; return
+  fi
+  write_sync_service "$u" "$bin"
   cat > "$u/herdr-collab-sync.timer" <<UNIT
 [Unit]
 Description=Refresh collab Cognito membership every minute

@@ -137,7 +137,7 @@ function escalations(view, name) {
     const report = isObject(rec.report) ? rec.report : null;
     const rid = `dp-report-${encodeURIComponent(name).replace(/%/g, '_')}-${n}`;
     return `<section class="dp-escalation" data-deploy-escalation>
-    <div><strong>Escalation</strong> · release ${commitCell(rec.release)}${rec.open ? ' · open' : ' · closed'} · ${issueCell(rec.issue)} · PR: ${rec.pr ? esc(text(rec.pr)) : 'none'}${report ? ` · <a href="#${esc(rid)}" data-deploy-report-link>report</a>` : ''}${isObject(rec.assistant) ? ` · assistant ${esc(text(rec.assistant.state))}` : ' · assistant: not notified (herdr notification)'}</div>
+    <div><strong>Escalation</strong> · release ${commitCell(rec.release)}${rec.open ? ' · open' : ' · closed'} · ${issueCell(rec.issue)} · PR: ${rec.pr ? esc(text(rec.pr)) : 'none'}${report ? ` · <a href="#${esc(rid)}" data-deploy-report-link>report</a>` : ''}</div>
     <ol class="dp-repairs" data-deploy-repairs>${rounds.map((r) => {
       const f = isObject(r.finding) ? r.finding : {}, rep = isObject(r.repair) ? r.repair : {};
       return `<li data-deploy-repair>round ${esc(text(r.index))}: ${esc(text(f.kind))} (${esc(text(f.source))})${f.source === 'model' ? ' <em>model output</em>' : ''} → <strong>${esc(text(rep.action))}</strong>${r.attempt != null ? ` · attempt ${esc(text(r.attempt))}` : ''}${rep.rollback_to ? ` · to ${commitCell(rep.rollback_to)}` : ''} · ${esc(text(rep.reason))}<div class="hd-card__sub">${esc(text(f.summary))}</div></li>`;

@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .host_config import (
+    ACCESS_REQUESTS_DIR,
     BLOB_DIR,
     DEFAULT_CONFIG_PATH,
     INTERNAL_PORT,
@@ -72,6 +73,9 @@ def public_config(cfg: HostConfig) -> PublicConfig:
         cognito_domain=cfg.cognito_domain,
         member_signing_secret=cfg.session_secret,
         member_group=cfg.group,
+        access_dir=Path(cfg.access_dir),
+        access_enforce=cfg.access_enforce,
+        access_spool_dir=Path(ACCESS_REQUESTS_DIR),
     )
 
 

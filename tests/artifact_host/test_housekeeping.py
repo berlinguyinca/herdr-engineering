@@ -951,3 +951,111 @@ def test_a_purged_versions_blob_is_not_protected_by_its_manifest(migrated_dsn, t
         assert (await env.keeper.run_once(utc())).blobs_removed == 1 and not env.blobs.exists(sha)
 
     run(migrated_dsn, tmp_path, body)
+
+
+def _write_access(folder: Path, people: dict[str, str], *, age: float = 0.0) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "access.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "written": time.time() - age,
+                "operator": "operator",
+                "trusted_groups": [],
+                "people": people,
+            }
+        )
+    )
+
+
+def _with_registry(env: Env, folder: Path) -> Housekeeper:
+    from herdr_artifact_host.access_registry import AccessRegistry
+
+    registry = AccessRegistry(folder / "access.json", cache_seconds=0.0)
+    return Housekeeper(
+        env.pool,
+        env.blobs,
+        env.service,
+        SyncedDirectory(str(env.sync), GROUP).snapshot,
+        group=GROUP,
+        registry_snapshot=registry.snapshot,
+    )
+
+
+def test_housekeeping_revokes_shares_of_revoked_member_and_keeps_artifacts(
+    migrated_dsn, tmp_path
+) -> None:
+    async def body(env: Env) -> None:
+        _write_directory(env.sync, ["alice", "bob"])
+        mine = await env.share("alice")
+        bare_other = await env.share("bob")
+        # a control-plane style creator id for the same member (member:<id>) is matched too
+        prefixed = await env.share("member:alice", seen=False)
+        _write_access(tmp_path / "access", {"alice": "revoked"})
+        keeper = _with_registry(env, tmp_path / "access")
+        report = await keeper.run_once(utc())
+        assert report.shares_revoked == 2 and report.failed == ()
+        assert await env.state(mine) == "revoked" and await env.state(prefixed) == "revoked"
+        assert await env.state(bare_other) == "live"
+        detail = await env.pool.fetchval(
+            "SELECT detail->>'reason' FROM share_events WHERE share_id=$1 AND kind='revoked'", mine
+        )
+        assert detail == "access_revoked"
+        assert await env.pool.fetchval("SELECT count(*) FROM artifacts WHERE owner='alice'") == 1
+        assert (
+            await env.pool.fetchval("SELECT count(*) FROM member_usage WHERE member_id='alice'")
+            == 1
+        )
+
+    run(migrated_dsn, tmp_path, body)
+
+
+def test_housekeeping_revokes_agent_tokens_of_a_registry_revoked_member_only(
+    migrated_dsn, tmp_path
+) -> None:
+    async def body(env: Env) -> None:
+        _write_directory(env.sync, ["alice", "bob", "carol"])
+        for who in ("alice", "bob", "carol"):
+            await env.token(who)
+        _write_access(tmp_path / "access", {"alice": "revoked", "bob": "disabled"})
+        report = await _with_registry(env, tmp_path / "access").run_once(utc())
+        assert report.failed == () and report.tokens_revoked == 1
+        live = {
+            r["member_id"]
+            for r in await env.pool.fetch(
+                "SELECT member_id FROM agent_tokens WHERE revoked_at IS NULL"
+            )
+        }
+        assert live == {"bob", "carol"}  # Disable is reversible: bob's token stays
+
+    run(migrated_dsn, tmp_path, body)
+
+
+def test_housekeeping_disabled_registry_member_keeps_shares(migrated_dsn, tmp_path) -> None:
+    async def body(env: Env) -> None:
+        _write_directory(env.sync, ["alice", "bob"])
+        sids = [await env.share("alice") for _ in range(2)]
+        _write_access(
+            tmp_path / "access",
+            {"alice": "disabled", "bob": "kicked", "carol": "denied", "dave": "pending"},
+        )
+        report = await _with_registry(env, tmp_path / "access").run_once(utc())
+        assert report.shares_revoked == 0
+        assert [await env.state(s) for s in sids] == ["live", "live"]
+
+    run(migrated_dsn, tmp_path, body)
+
+
+def test_housekeeping_without_a_registry_snapshot_revokes_nothing(migrated_dsn, tmp_path) -> None:
+    async def body(env: Env) -> None:
+        _write_directory(env.sync, ["alice"])
+        sid = await env.share("alice")
+        _write_access(tmp_path / "access", {"alice": "revoked"}, age=100000)  # stale: no evidence
+        report = await _with_registry(env, tmp_path / "access").run_once(utc())
+        assert report.shares_revoked == 0 and await env.state(sid) == "live"
+        (tmp_path / "access" / "access.json").unlink()  # missing: no evidence
+        assert (await _with_registry(env, tmp_path / "access").run_once(utc())).shares_revoked == 0
+        assert (await env.keeper.run_once(utc())).shares_revoked == 0  # no registry configured
+        assert await env.state(sid) == "live"
+
+    run(migrated_dsn, tmp_path, body)

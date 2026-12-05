@@ -5,6 +5,7 @@ import { enter, isCalm } from './motion.js';
 import { morph, handOff, patchText, patchAttr } from './patch.js';
 import { bundleScript, filesFromBulk, shq, workerScript } from './collab-scripts.js';
 import { renderFlow } from './collab-flow.js';
+import { peopleButtons, userPill } from './collab-people.js';
 import { renderLinks } from './collab-links.js';
 import { buildTabsPanes, nextTab, renderTabsPanes } from './collab-tabs.js';
 import { decisionBody, delegationBody, renderDelegations, renderProposalList, renderReview } from './collab-proposals.js';
@@ -295,9 +296,7 @@ export function mountCollab(root, { fabricSessions = null, onFreshness = () => {
     };
   }
 
-  const canManagePeople = () => operator || Boolean(me && (me.approver || me.admin));
-  const USER_PILL = { pending: ['Waiting', 'var(--status-attention, #d89b1d)'], approved: ['Approved', 'var(--status-ok, #1a9b6c)'],
-    denied: ['Declined', 'var(--text-muted)'], disabled: ['Disabled', 'var(--status-danger, #c0392b)'], kicked: ['Removed', 'var(--status-danger, #c0392b)'] };
+  const canManagePeople = () => operator || Boolean(me && me.admin);
   const when = (iso) => (iso ? String(iso).replace('T', ' ').slice(0, 16) : '');
 
   async function showPeople(filter = 'pending', showLog = false) {
@@ -306,22 +305,15 @@ export function mountCollab(root, { fabricSessions = null, onFreshness = () => {
     const manage = Boolean(data.can_manage);
     const strip = await tabsStrip(null, '/people');
     const counts = data.counts || {};
-    const chips = manage ? ['pending', 'approved', 'disabled', 'denied', 'kicked', 'all'] : ['pending'];
+    const chips = manage ? ['pending', 'approved', 'disabled', 'denied', 'revoked', 'kicked', 'all'] : ['pending'];
     const rows = data.users.filter((u) => filter === 'all' || u.status === filter);
-    const buttons = (u) => {
-      const b = (act, label, cls = '') => `<button type="button" class="hd-btn hd-btn--sm${cls}" data-act="${act}" data-user="${esc(u.user_id)}">${label}</button>`;
-      if (u.status === 'pending') return b('approve', 'Approve') + b('deny', 'Decline', ' hd-btn--ghost');
-      if (!manage) return '';
-      if (u.status === 'approved') return b('disable', 'Disable', ' hd-btn--ghost') + b('kick', 'Remove', ' hd-btn--danger');
-      if (u.status === 'disabled') return b('enable', 'Enable') + b('kick', 'Remove', ' hd-btn--danger');
-      return b('approve', 'Approve again', ' hd-btn--ghost');
-    };
+    const buttons = (u) => peopleButtons(u, manage);
     frame('/people', `<div class="cx-head"><div><h1>People</h1>
-      <p class="cx-sub">${manage ? 'Everyone who has signed in. Nobody can use rooms or agents until approved; you can disable or remove anyone at any time.' : 'People waiting to join. Approve the ones you know; they get access straight away.'}</p></div></div>
-      <div class="cx-chips" role="tablist" aria-label="Filter people">${chips.map((c) => `<button type="button" class="cx-chip" role="tab" data-filter="${c}" aria-selected="${c === filter}">${c === 'all' ? 'Everyone' : (USER_PILL[c] || [c])[0]}${c !== 'all' && counts[c] ? ` · ${counts[c]}` : ''}</button>`).join('')}</div>
+      <p class="cx-sub">Everyone who has signed in. Nobody can use rooms or agents until you approve them; you can disable, revoke or remove anyone at any time.</p></div></div>
+      <div class="cx-chips" role="tablist" aria-label="Filter people">${chips.map((c) => `<button type="button" class="cx-chip" role="tab" data-filter="${c}" aria-selected="${c === filter}">${c === 'all' ? 'Everyone' : userPill(c)[0]}${c !== 'all' && counts[c] ? ` · ${counts[c]}` : ''}</button>`).join('')}</div>
       <label class="cx-field">Note for the log (optional)<input id="hcn-user-note" maxlength="200" placeholder="e.g. joins the MS team"></label>
       ${rows.length ? `<ul class="cx-list" id="hcn-users">${rows.map((u) => `<li>
-        <span class="grow"><b>${esc(u.email || shortId(u.user_id))}</b> ${pill(...USER_PILL[u.status])}
+        <span class="grow"><b>${esc(u.email || shortId(u.user_id))}</b> ${pill(...userPill(u.status))}
           <span class="hd-card__sub">${u.status === 'pending' ? `asked ${esc(when(u.since))}` : `${esc(u.decided_by || '')} ${esc(when(u.decided_at))}`}${manage && u.status === 'approved' ? ` · ${u.rooms} room${u.rooms === 1 ? '' : 's'}, ${u.agents} agent${u.agents === 1 ? '' : 's'}` : ''}${u.reason ? ` · “${esc(u.reason)}”` : ''}</span></span>
         <span class="cx-row">${buttons(u)}</span></li>`).join('')}</ul>`
         : `<div class="hd-empty">${filter === 'pending' ? 'Nobody is waiting.' : 'Nobody here.'}</div>`}
@@ -332,7 +324,7 @@ export function mountCollab(root, { fabricSessions = null, onFreshness = () => {
       b.onclick = async () => {
         const act = b.dataset.act;
         const who = b.closest('li').querySelector('b').textContent;
-        const ask = { kick: `Remove ${who}? They lose every room and all their agents stop working.`, disable: `Disable ${who}? They and their agents are locked out until you enable them.`, deny: `Decline ${who}?` }[act];
+        const ask = { revoke: `Revoke ${who}? They lose every room and all their agents stop working until you approve them again.`, kick: `Remove ${who}? They lose every room and all their agents stop working.`, disable: `Disable ${who}? They and their agents are locked out until you enable them.`, deny: `Decline ${who}?` }[act];
         if (ask && !window.confirm(ask)) return;
         b.disabled = true;
         try { await api.decideUser(b.dataset.user, act, ($('hcn-user-note').value || '').trim()); showPeople(filter, showLog); }
@@ -628,7 +620,7 @@ export function mountCollab(root, { fabricSessions = null, onFreshness = () => {
   async function tabsStrip(activeRoom, activePage) {
     try { roomsCache = (await api.rooms()).rooms; onFreshness(true); } catch (e) { onFreshness(false, `Rooms: ${e.message || 'request failed'}`); /* keep the last list */ }
     let waitingCount = 0;
-    if (canManagePeople()) { try { waitingCount = (await api.users('pending')).users.length; } catch { /* not an approver */ } }
+    if (canManagePeople()) { try { waitingCount = (await api.users('pending')).users.length; } catch { /* not the operator */ } }
     const t = (to, label, on, extra = '') => `<button type="button" class="cx-rtab${extra}" role="tab" data-go="${to}" aria-selected="${on}">${label}</button>`;
     return `<div class="cx-rtabs" role="tablist" aria-label="Rooms">${roomsCache.map((r) => t(`/room/${encodeURIComponent(r.room_id)}`, esc(r.name), r.room_id === activeRoom)).join('')}${t('/rooms', '+ New room', activePage === '/rooms', ' cx-rtab--new')}<span class="grow"></span>${canManagePeople() ? t('/people', `People${waitingCount ? ` <span class="cx-badge" title="waiting for approval">${waitingCount}</span>` : ''}`, activePage === '/people') : ''}${t('/agents', 'AI agents', activePage === '/agents')}</div>`;
   }

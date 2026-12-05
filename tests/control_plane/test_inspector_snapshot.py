@@ -419,3 +419,54 @@ def test_a_refused_snapshot_without_a_way_to_load_the_skipped_rows_refuses_to_st
     monkeypatch.setattr(insp, "rules_fingerprint", lambda: "other rules")
     with pytest.raises(RuntimeError, match="incomplete inspector"):
         skipped_boot(rows, conn.saved, backfill=False)
+
+
+def clock_store(now, **limits):
+    return InspectorStore(limits={**LIMITS, **limits}, clock=lambda: now)
+
+
+@pytest.mark.parametrize("later", [T0 + 4000, T0 + 40_000, T0 + 80_000])
+def test_a_clock_insensitive_snapshot_loaded_later_equals_a_full_replay_run_then(later):
+    """Nothing in the log can expire and no session was evicted: the snapshot is exact at any later clock."""
+    rows = stream(900, seed=11)
+    written = clock_store(T0 + 3000)
+    written.hydrate(rows[:600])
+    assert written.clock_sensitive() is None
+    full = clock_store(later)
+    full.hydrate(rows)
+    resumed = clock_store(later)
+    resumed.load_state(roundtrip(written))
+    resumed.hydrate_delta(rows[600:])
+    assert resumed.clock_sensitive() is None
+    assert canon(resumed.export_state()) == canon(full.export_state())
+
+
+def test_retention_that_can_act_makes_a_snapshot_clock_sensitive():
+    """Run at a later clock, retention drops events the snapshot kept (and bumps the counters a replay would): the store is
+    then not what a full replay gives, and says so."""
+    rows = stream(900, seed=11)
+    written = clock_store(T0 + 3000, retention_hours=1)
+    written.hydrate(rows[:600])
+    assert written.clock_sensitive() is None                       # nothing is older than an hour yet
+    state = roundtrip(written)
+    full = clock_store(T0 + 9000, retention_hours=1)
+    full.hydrate(rows)
+    resumed = clock_store(T0 + 9000, retention_hours=1)
+    resumed.load_state(state)
+    resumed.hydrate_delta(rows[600:])
+    assert canon(resumed.export_state()) != canon(full.export_state())
+    assert "retention" in resumed.clock_sensitive()
+
+
+@pytest.mark.parametrize("limits", [{"max_total_bytes": 3000}, {"max_sessions": 3}])
+def test_whole_session_evictions_make_a_snapshot_clock_sensitive_and_survive_a_roundtrip(limits):
+    rows = stream(900, seed=11)
+    tight = clock_store(T0 + 3000, **limits)
+    tight.hydrate(rows)
+    assert tight.global_evictions > 0 and "evicted" in tight.clock_sensitive()
+    restored = clock_store(T0 + 3000, **limits)
+    restored.load_state(roundtrip(tight))
+    assert restored.global_evictions == tight.global_evictions and restored.clock_sensitive()
+    roomy = clock_store(T0 + 3000)
+    roomy.hydrate(rows)
+    assert roomy.global_evictions == 0 and roomy.clock_sensitive() is None

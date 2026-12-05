@@ -92,6 +92,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import quote, unquote_to_bytes, urlsplit
 
+from ..access_registry import AccessRegistry, Verdict
+from ..access_spool import spool_request
 from ..https_origin import HOST_PORT as _HOST
 from ..https_origin import https_origin as _https_origin
 from .annotation_anchor import (
@@ -123,6 +125,8 @@ from .share_render import (
 from .share_rich_view import MAX_RICH_BYTES, RICH_NAME, SHARE_RICH_HEADERS
 from .share_session import (
     CLAIM_DOMAIN,
+    MAX_GROUP_CHARS,
+    MAX_GROUPS,
     MIN_SECRET_BYTES,
     check_csrf,
     check_session,
@@ -176,7 +180,7 @@ _SHA256 = re.compile(r"[0-9a-f]{64}")
 _RAW_PATH_OK = re.compile(r"[\x21-\x5b\x5d-\x7e]*")   # printable ASCII without space and backslash
 _BAD_ESCAPE = re.compile(r"%(?![0-9A-Fa-f]{2})")
 _RANGE_SPEC = re.compile(r"(\d{0,19})-(\d{0,19})")
-_SESSION_SEGMENT = re.compile(r"[A-Za-z0-9_.-]{1,768}")
+_SESSION_SEGMENT = re.compile(r"[A-Za-z0-9_.-]{1,1280}")
 _CLIENT_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 _CONTENT_LENGTH = re.compile(r"[0-9]{1,6}")
 _VIEW_PLACEHOLDER = re.compile(r"\{\{(NONCE|MODE|CSRF_META|SWITCH|DATA_JSON|PANEL|CONTENT|BANNER)\}\}")
@@ -273,6 +277,11 @@ class ShareConfig:
     annotations: dict = field(default_factory=lambda: annotation_settings(None))   # control_plane.share.annotations
     annotations_path: Path | None = None        # default: ``annotations.jsonl`` beside the events file
     public_host: str | None = None              # control_plane.share.public_host: /s/ is served on this Host only (D9)
+    # The operator's access registry: with ``access_enforce`` a lab recipient must be approved (``access.json`` in
+    # ``access_dir``); an unapproved one is spooled into ``access_spool_dir`` (this door's own directory) for the operator.
+    access_dir: Path | None = None
+    access_spool_dir: Path | None = None
+    access_enforce: bool = False
 
     def __post_init__(self) -> None:
         if self.public_host is not None:
@@ -293,6 +302,8 @@ class LabSettings:
     static_dir: Path
     viewer_csp: str
     config_json: bytes
+    access: AccessRegistry | None = None          # None: not enforcing (the default), the door behaves as before
+    access_spool: Path | None = None
 
 
 def sandbox_csp(public_origin: str | None, token: str | None) -> str:
@@ -310,7 +321,7 @@ def sandbox_csp(public_origin: str | None, token: str | None) -> str:
     return _CSP_TEMPLATE.format(self=f"'self' {public_origin}/s/{token}/")
 
 
-def lab_settings(config: ShareConfig) -> LabSettings | None:
+def lab_settings(config: ShareConfig, now: Callable[[], float] = time.time) -> LabSettings | None:
     """The validated lab settings, or None (fail closed) when anything required is missing or malformed."""
     secret = config.signing_secret
     if not isinstance(secret, bytes) or len(secret) < MIN_SECRET_BYTES:
@@ -340,9 +351,14 @@ def lab_settings(config: ShareConfig) -> LabSettings | None:
     config_json = json.dumps({"cognito_domain": origin, "client_id": config.web_client_id,
                               "redirect_uri": public.strip().rstrip("/") + "/s/callback"},
                              sort_keys=True, ensure_ascii=True).encode("ascii")
+    enforcing = bool(config.access_enforce and config.access_dir)
+    if config.access_enforce and not config.access_dir:
+        return None                      # enforcement asked for but nothing to enforce with: fail closed
     return LabSettings(authenticator=authenticator, secret=secret, session_seconds=seconds,
                        static_dir=Path(config.static_dir) if config.static_dir else DEFAULT_STATIC_DIR,
-                       viewer_csp=VIEWER_CSP.format(origin=origin, public=f"https://{public_parts.netloc.lower()}"), config_json=config_json)
+                       viewer_csp=VIEWER_CSP.format(origin=origin, public=f"https://{public_parts.netloc.lower()}"), config_json=config_json,
+                       access=AccessRegistry(Path(config.access_dir) / "access.json", now=now) if enforcing else None,
+                       access_spool=Path(config.access_spool_dir) if enforcing and config.access_spool_dir else None)
 
 
 class ShareState(dict):
@@ -1392,6 +1408,9 @@ class ShareHandler(BaseHTTPRequestHandler):
             if _SESSION_SEGMENT.fullmatch(session) else None
         if got is None:
             return deny(self, state, "bad_session")
+        revoked = self._access_recheck(lab, got["identity"], got["groups"])
+        if revoked is not None:
+            return deny(self, state, revoked, got["identity"])      # disabled since the session: it ends within the cache window
         enabled = self.server.annotations_enabled
         if route == "lab_file":
             link = self._mode_switch(parts) if enabled else None
@@ -1743,6 +1762,9 @@ class ShareHandler(BaseHTTPRequestHandler):
             return deny(self, state, "annotate_refused", got["identity"])
         if not still_admitted(state, got["email"], got["basis"]):
             return deny(self, state, "not_on_list", got["identity"])      # removed from the allow-list since the session
+        revoked = self._access_recheck(lab, got["identity"], got["groups"])
+        if revoked is not None:
+            return deny(self, state, revoked, got["identity"])
         route_edit = len(parts) == 8
         annotation_id = parts[6] if route_edit else None
         if route_edit and not ANNOTATION_ID_RE.fullmatch(annotation_id):
@@ -1863,6 +1885,57 @@ class ShareHandler(BaseHTTPRequestHandler):
         values = self.headers.get_all(name) or []
         return values[0] if len(values) == 1 else None
 
+    def _access_at_session(self, state: ShareState, lab: LabSettings, grant: dict) -> str | None:
+        """The operator's registry, asked once the share's own allow-list has granted (enforce on only).
+
+        None: approved, carry on. ``"sent"``: not yet approved -- the request is spooled for the operator and the
+        403 ``awaiting_approval`` answer is already written. Anything else is the reason code for the uniform 404.
+        The invitation is evidence, never approval: the share's allow-list and expiry still apply after approval."""
+        verdict = lab.access.verdict(grant["identity"], self._session_groups(lab, grant))   # what the session will carry
+        if verdict is Verdict.ADMIT:
+            return None
+        if verdict is Verdict.UNAVAILABLE:
+            return "access_unavailable"
+        if verdict is Verdict.BLOCKED:
+            return "access_blocked"
+        created_by = state.get("created_by")
+        if lab.access_spool is not None:
+            spool_request(lab.access_spool, user=grant["identity"], email=grant["email"], door="lab-cp",
+                          share_id=state["share_id"], invited_by=created_by if isinstance(created_by, str) else None,
+                          now=self.server.now())
+        _log("denied", "awaiting_approval")
+        _record_event(self.server.events.denied, state["share_id"], grant["identity"], "awaiting_approval")
+        body = json.dumps({"status": "awaiting_approval"}, sort_keys=True, ensure_ascii=True).encode("ascii")
+        _send_headers(self, 403, [("Content-Type", "application/json"), ("Content-Length", str(len(body))),
+                                  ("Cache-Control", "no-store"), ("X-Content-Type-Options", "nosniff"),
+                                  ("Referrer-Policy", "no-referrer"), ("X-Robots-Tag", "noindex"),
+                                  ("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'; sandbox")],
+                      cors=False)
+        self.wfile.write(body)
+        return "sent"
+
+    def _session_groups(self, lab: LabSettings, grant: dict) -> tuple[str, ...]:
+        """The trusted groups that admitted this person (token groups the registry trusts), for the MAC'd session."""
+        snap = lab.access.snapshot() if lab.access is not None else None
+        if snap is None:
+            return ()
+        fit = sorted(g for g in set(grant.get("groups") or ()) & snap.trusted_groups
+                     if 0 < len(g) <= MAX_GROUP_CHARS and g.isascii() and g.isprintable())
+        return tuple(fit[:MAX_GROUPS])
+
+    def _access_recheck(self, lab: LabSettings, identity: str, groups: tuple[str, ...] = ()) -> str | None:
+        """Reason code when the registry does not admit an open session's person (enforce on only), else None.
+
+        ``groups`` are the trusted groups recorded in the session at mint time (none for an older session), so a
+        person admitted only by a trusted group keeps access while the group stays trusted and loses it when not.
+        Reads and writes are held to the same rule: anything but ADMIT is refused."""
+        if lab.access is None:
+            return None
+        verdict = lab.access.verdict(identity, groups)
+        if verdict is Verdict.ADMIT:
+            return None
+        return "access_unavailable" if verdict is Verdict.UNAVAILABLE else "access_blocked"
+
     def _session(self, state: ShareState, token: str, lab: LabSettings):
         """Exchange verified Cognito tokens for a session path. Never echoes a token; every failure is the 404."""
         share_id = state["share_id"]
@@ -1881,6 +1954,10 @@ class ShareHandler(BaseHTTPRequestHandler):
         grant, reason, identity = authorise(state, access_token.strip(), id_token.strip(), lab.authenticator)
         if grant is None:
             return deny(self, state, reason, identity or "public")
+        if lab.access is not None:
+            blocked = self._access_at_session(state, lab, grant)
+            if blocked is not None:
+                return None if blocked == "sent" else deny(self, state, blocked, grant["identity"])
         now = self.server.now()
         exp = min(now + lab.session_seconds, grant["exp"])
         try:
@@ -1893,7 +1970,8 @@ class ShareHandler(BaseHTTPRequestHandler):
         if exp_int <= now:
             return deny(self, state, "token_expired", grant["identity"])
         try:
-            session = mint_session(lab.secret, share_id, grant["identity"], exp_int, email=grant["email"], basis=grant["basis"])
+            session = mint_session(lab.secret, share_id, grant["identity"], exp_int, email=grant["email"], basis=grant["basis"],
+                                   groups=self._session_groups(lab, grant))
         except ValueError:
             return deny(self, state, "bad_identity", grant["identity"])
         except RuntimeError:
@@ -1924,7 +2002,7 @@ class ShareServer(ThreadingHTTPServer):
         self.config = config
         self.now = now
         self.events = EventLog(config.events_path, now)
-        self.lab = lab_settings(config)
+        self.lab = lab_settings(config, now)
         self.public_origin = _https_origin(config.public_url)    # None: the sandbox CSP keeps 'self' only
         self.session_per_share = RateLimiter(SESSION_PER_SHARE_PER_MINUTE, now)
         self.session_global = RateLimiter(SESSION_GLOBAL_PER_MINUTE, now, max_keys=1)

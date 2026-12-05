@@ -50,3 +50,18 @@ def test_non_member_and_missing_files_are_denied(auth):
 def test_jwks_read_from_file(auth):
     a, _ = auth
     assert a._fetch() == {"keys": []}
+
+
+@pytest.mark.parametrize("stamp", ["NaN", "Infinity", "-Infinity"])
+def test_a_non_finite_members_stamp_is_stale(tmp_path, stamp):
+    (tmp_path / "members.json").write_text(f'{{"updated": {stamp}, "groups": {{"local.dev": ["u"]}}}}')
+    d = SyncedDirectory(str(tmp_path), "local.dev", max_age=600, now=lambda: 1000.0)
+    with pytest.raises(RuntimeError, match="stale"):
+        d.groups("u")
+
+
+def test_a_members_stamp_too_large_for_a_float_is_stale(tmp_path):
+    (tmp_path / "members.json").write_text(f'{{"updated": {10**400}, "groups": {{"local.dev": ["u"]}}}}')
+    d = SyncedDirectory(str(tmp_path), "local.dev", max_age=600, now=lambda: 1000.0)
+    with pytest.raises(RuntimeError, match="stale"):
+        d.groups("u")

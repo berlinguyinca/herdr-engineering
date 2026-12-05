@@ -12,14 +12,36 @@ from tests.artifact_host.seed import Host, access, ident
 from tests.artifact_host.test_public_lab import lab, landing_session, sign_in
 
 
-def raw_exchange(host: Host, payload: bytes) -> bytes:
+def _exchange_once(host: Host, payload: bytes) -> bytes:
+    """One connection.  The server may answer a bad request and close before the client has finished (or even
+    started) sending, so a reset or broken pipe while sending/shutting down is not an error in itself: what the
+    client has received so far is the wire behaviour.  A reset while reading keeps the bytes already read."""
+    chunks: list[bytes] = []
     with socket.create_connection(("127.0.0.1", host.port), timeout=10) as sock:
-        sock.sendall(payload)
-        sock.shutdown(socket.SHUT_WR)
-        chunks = []
-        while data := sock.recv(65536):
-            chunks.append(data)
+        try:
+            sock.sendall(payload)
+            sock.shutdown(socket.SHUT_WR)
+        except TimeoutError:
+            raise
+        except OSError:                                      # EPIPE / ECONNRESET / ENOTCONN: the server already closed
+            pass
+        try:
+            while data := sock.recv(65536):
+                chunks.append(data)
+        except ConnectionResetError:
+            pass
     return b"".join(chunks)
+
+
+def raw_exchange(host: Host, payload: bytes) -> bytes:
+    """The raw bytes the server answered with.  When the server closes with request bytes still unread (an oversized
+    or malformed request), TCP may deliver an RST that discards the response before the client reads it; that is a
+    property of TCP, not of the server, so an empty answer is retried a bounded number of times and only then fails."""
+    for _ in range(5):
+        wire = _exchange_once(host, payload)
+        if wire:
+            return wire
+    raise AssertionError("the server never delivered a response (5 connections, each reset or closed empty)")
 
 
 def normalise(wire: bytes) -> bytes:

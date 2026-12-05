@@ -5,7 +5,7 @@ export const ANNOTATION_ID = /^ann_[A-Za-z0-9_-]{22}$/;
 const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
 const BAD_CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g;
 const RAW_HREF = /^(?:\.\.\/)+f\/[^?#\\]*$/;
-const SESSION_PATH = /^\/s\/([A-Za-z0-9_-]{43})\/k\/([A-Za-z0-9_.-]{1,768})\/a\/./;
+const SESSION_PATH = /^\/s\/([A-Za-z0-9_-]{43})\/k\/([A-Za-z0-9_.-]{1,1280})\/a\/./;
 
 // What the server accepts in a text field: LF only, no control characters but tab, no lone surrogate.
 export function cleanText(value) {

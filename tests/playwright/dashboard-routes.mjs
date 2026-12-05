@@ -32,6 +32,7 @@ export const ROUTE_NOTES = {
     surfaces: [{ slug: 'dashboard-hosts', hash: '/hosts' }, { slug: 'dashboard-hosts-drift', hash: '/hosts?drift=1' }] },
   '/hosts/:id': { title: 'Host', fixture: { status: 'fixture', reason: '' }, proof: '[data-section="gauges"]', params: { id: { example: 'beast', how: 'a host_id from GET /api/v1/hosts' } }, subviews: [{ id: '1h', label: '1 hour', via: { hash: '/hosts/beast' } }, { id: '24h', label: '24 hours', via: { hash: '/hosts/beast?range=24h' } }],
     surfaces: [{ slug: 'dashboard-host-detail', hash: '/hosts/beast' }] },
+  '/access': { title: 'Access', proof: '[data-access-waiting]', fixture: { status: 'pending', reason: '' }, surfaces: [{ slug: 'dashboard-access', hash: '/access' }] },
   '/ai-sync': { title: 'AI sync', fixture: { status: 'fixture', reason: '' }, proof: '.ais-table', surfaces: [{ slug: 'dashboard-ai-sync', hash: '/ai-sync' }] },
   '/services': { title: 'Services (catalog)', fixture: { status: 'fixture', reason: '' }, proof: '.sc-row', subviews: [{ id: 'current', label: 'Current', via: { hash: '/services' } }, { id: 'all', label: 'All records', via: { hash: '/services?all=1' } }], surfaces: [{ slug: 'dashboard-services', hash: '/services' }] },
   '/services/:id': { title: 'Service', fixture: { status: 'fixture', reason: '' }, proof: '[data-service-state]', params: { id: { example: 'svc-1', how: 'a service_id from GET /api/v1/services' } }, surfaces: [{ slug: 'dashboard-service-detail', hash: '/services/svc-1' }] },

@@ -197,3 +197,43 @@ def test_a_disabled_account_is_refused_even_while_still_listed_in_the_group(tmp_
     assert a.verify(tok) is None and not a.exists("alice")
     assert a.exists("bob")
     assert directory.groups("alice") == [] and directory.groups("bob") == ["dev"]
+
+
+@pytest.mark.parametrize(
+    "stamp",
+    [float("nan"), float("inf"), "1e999", 10**400, "soon", None, True, [1], {"a": 1}],
+)
+def test_an_unusable_sync_stamp_is_stale_in_groups_and_snapshot(tmp_path, stamp):
+    from herdr_artifact_host.cognito import SyncedDirectory
+
+    directory = SyncedDirectory(str(tmp_path), "dev")
+    (tmp_path / "members.json").write_text(
+        json.dumps({"updated": stamp, "groups": {"dev": ["alice"]}})
+    )
+    with pytest.raises(RuntimeError, match="stale"):
+        directory.groups("alice")
+    with pytest.raises(RuntimeError, match="stale"):
+        directory.snapshot()
+
+
+@pytest.mark.parametrize("doc", [[], ["x"], "text", 7, None])
+def test_a_non_object_members_file_fails_closed(tmp_path, doc):
+    from herdr_artifact_host.cognito import SyncedDirectory
+    from herdr_artifact_host.member_api import _fresh_snapshot
+
+    directory = SyncedDirectory(str(tmp_path), "dev")
+    (tmp_path / "members.json").write_text(json.dumps(doc))
+    with pytest.raises(RuntimeError, match="stale"):
+        directory.groups("alice")
+    with pytest.raises(RuntimeError, match="stale"):
+        directory.snapshot()
+    assert _fresh_snapshot(directory) is None
+
+
+def test_a_fresh_sync_stamp_still_reads(tmp_path):
+    from herdr_artifact_host.cognito import SyncedDirectory
+
+    directory = SyncedDirectory(str(tmp_path), "dev")
+    _write_members(tmp_path, ["alice"])
+    assert directory.groups("alice") == ["dev"]
+    assert directory.snapshot().members == frozenset({"alice"})
