@@ -4663,6 +4663,28 @@ def _collab_grant_wiring(cp: dict, dsn: str | None):
     return artifact_adapter.SyncArtifactAdapter(create), True
 
 
+def _warn_unrevoked_assistant_tokens(dsn: str) -> None:
+    """One stderr line while the retired assistant_app_* tables still hold stored Google credentials. Best effort: a
+    database without the tables, or one that cannot be reached, prints nothing (startup reports its own failures)."""
+    import asyncio
+
+    async def count() -> int:
+        conn = await _cp_connect(dsn, timeout=5, command_timeout=5)
+        try:
+            return sum([await conn.fetchval(f"SELECT count(*) FROM {t}")
+                        for t in ("assistant_app_clients", "assistant_app_connections")])
+        finally:
+            await conn.close()
+
+    try:
+        rows = asyncio.run(count())
+    except Exception:  # noqa: BLE001 - advisory only
+        return
+    if rows:
+        print("herdr-eng: assistant_app_* tables still hold stored Google credentials; revoke the grants "
+              "(Google account permissions) and delete the rows before the table-drop migration", file=sys.stderr)
+
+
 def _cmd_cp_web(args) -> int:
     """Serve the control-plane UI + structured /api/v1 + SSE (private-by-default).
 
@@ -4960,6 +4982,8 @@ def _cmd_cp_web(args) -> int:
     if isinstance(arch, dict) and set(arch) - {"agent_hosts", "require_host_binding"}:
         print("herdr-eng: control_plane.architecture is ignored except agent_hosts and require_host_binding; "
               "the architecture view was removed", file=sys.stderr)
+    if dsn and not args.collab_only:
+        _warn_unrevoked_assistant_tokens(dsn)
     member_web = _member_web(cp, collab, args)
     svr = ControlPlaneServer(repo, api_keys=api_keys, lineage_key_scopes=lineage_key_scopes,
                              federation_source=federation_source,

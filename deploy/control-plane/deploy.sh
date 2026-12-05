@@ -821,6 +821,72 @@ if [ "$DRY" = 1 ]; then
   exit 0
 fi
 
+# TRANSITION (remove with the apps mount fallback below): the old check_apps_dir rules, as a predicate. The apps directory
+# is mounted into a rolled-back control-plane-web, so it must be a real directory owned by the deploying user, mode 0700,
+# holding only apps.key, and apps.key must be a regular file owned by that user, mode 0600, exactly 32 bytes.
+# Names and sizes only, never content. The owner is always the deploying user (id -u).
+apps_dir_usable() {
+  local d="$APPS_DIR" uid; uid="$(id -u)"; local others f
+  if [ -L "$d" ] || [ ! -d "$d" ]; then
+    echo "deploy: $d must be a real directory (not a symlink or a file)" >&2; return 1
+  fi
+  if [ "$(stat -c %u "$d")" != "$uid" ]; then
+    echo "deploy: $d must be owned by the deploying user (uid $uid)" >&2; return 1
+  fi
+  if [ "$(stat -c %a "$d")" != 700 ]; then
+    echo "deploy: $d must be mode 0700 (it is $(stat -c %a "$d")): chmod 700 $d" >&2; return 1
+  fi
+  others="$(find "$d" -mindepth 1 -maxdepth 1 ! -name apps.key -print -quit)"
+  if [ -n "$others" ]; then
+    echo "deploy: $d must hold only apps.key; also found: ${others##*/}" >&2; return 1
+  fi
+  f="$d/apps.key"
+  if [ ! -e "$f" ] && [ ! -L "$f" ]; then
+    echo "deploy: $f is missing; a pre-removal release rolled back onto this directory would not find its key" >&2; return 1
+  fi
+  if [ -L "$f" ] || [ ! -f "$f" ]; then
+    echo "deploy: $f must be a regular file (not a symlink)" >&2; return 1
+  fi
+  if [ "$(stat -c %u "$f")" != "$uid" ]; then
+    echo "deploy: $f must be owned by the deploying user (uid $uid)" >&2; return 1
+  fi
+  if [ "$(stat -c %a "$f")" != 600 ]; then
+    echo "deploy: $f must be mode 0600 (it is $(stat -c %a "$f")): chmod 600 $f" >&2; return 1
+  fi
+  if [ "$(stat -c %s "$f")" != 32 ]; then
+    echo "deploy: $f must be exactly 32 bytes (it is $(stat -c %s "$f"))" >&2; return 1
+  fi
+}
+
+# The decision is made once per deploy (not per compose_run call), so the warning prints once. The memo is a plain global,
+# so it only survives when apps_mount_dir runs in the main shell: every compose_run call site does (compose_up_retry copies
+# stderr back with `cat`, not a subshell); keep it that way, a `$(compose_run ...)` would repeat the warning.
+APPS_MOUNT_DIR=""; APPS_DIR_UNUSABLE=0
+apps_mount_dir() {
+  if [ -z "$APPS_MOUNT_DIR" ]; then
+    APPS_MOUNT_DIR="$PIPELINES_DIR"
+    # An empty real directory (older deploys created it without ever adding apps.key) has no key to lose: fall back quietly.
+    # Only one this user can read and search counts as empty: find prints nothing for an unreadable one, which gets checked.
+    if [ -d "$APPS_DIR" ] && [ ! -L "$APPS_DIR" ] && [ -r "$APPS_DIR" ] && [ -x "$APPS_DIR" ] \
+       && [ -z "$(find "$APPS_DIR" -mindepth 1 -maxdepth 1 -print -quit)" ]; then :
+    elif [ -e "$APPS_DIR" ] || [ -L "$APPS_DIR" ]; then
+      if apps_dir_usable; then APPS_MOUNT_DIR="$APPS_DIR"
+      else APPS_DIR_UNUSABLE=1; echo "deploy: not mounting $APPS_DIR (see above); using $PIPELINES_DIR for the rollback apps mount. Fix the apps directory BEFORE rolling back to a pre-removal release" >&2; fi
+    fi
+  fi
+}
+
+# TRANSITION (with the apps mount fallback): refuse up front, before any host, database or container change, when the
+# automatic rollback target is a pre-removal release (its compose.yaml still mounts HERDR_CP_APPS_DIR) and the apps
+# directory is unusable but not empty. That release would refuse to start without apps.key, so the rollback could not work.
+refuse_unusable_apps_rollback() {
+  apps_mount_dir
+  if [ "$APPS_DIR_UNUSABLE" = 1 ] && [[ "$PREV_COMPOSE" == *HERDR_CP_APPS_DIR* ]]; then
+    echo "deploy: refusing to deploy: the automatic rollback target is a release from before the personal assistant removal, which refuses to start unless $APPS_DIR is a usable apps directory (see above). Fix $APPS_DIR (or empty it) and run the deploy again" >&2
+    exit 1
+  fi
+}
+
 PREVIOUS_IMAGE="$(docker inspect -f '{{.Config.Image}}' herdr-cp-web 2>/dev/null || true)"
 echo "currently running: ${PREVIOUS_IMAGE:-nothing}"
 # What to roll back to: the commit recorded in the running image's receipt, deployed
@@ -866,6 +932,7 @@ else
   fi
 fi
 if [ -n "$PREV_COMMIT" ]; then
+  refuse_unusable_apps_rollback
   echo "automatic rollback target: $PREVIOUS_IMAGE (commit $PREV_SHA)"
 else
   echo "no automatic rollback for this deploy: $ROLLBACK_NOTE"
@@ -1178,61 +1245,6 @@ install_private() {   # <src> <dest>: 0600 file in a 0700 dir, atomic
 
 memory_client_snapshot || exit 1
 web_egress_snapshot || exit 1
-
-# TRANSITION (remove with the apps mount fallback below): the old check_apps_dir rules, as a predicate. The apps directory
-# is mounted into a rolled-back control-plane-web, so it must be a real directory owned by the deploying user, mode 0700,
-# holding only apps.key, and apps.key must be a regular file owned by that user, mode 0600, exactly 32 bytes.
-# Names and sizes only, never content. The owner is always the deploying user (id -u).
-apps_dir_usable() {
-  local d="$APPS_DIR" uid; uid="$(id -u)"; local others f
-  if [ -L "$d" ] || [ ! -d "$d" ]; then
-    echo "deploy: $d must be a real directory (not a symlink or a file)" >&2; return 1
-  fi
-  if [ "$(stat -c %u "$d")" != "$uid" ]; then
-    echo "deploy: $d must be owned by the deploying user (uid $uid)" >&2; return 1
-  fi
-  if [ "$(stat -c %a "$d")" != 700 ]; then
-    echo "deploy: $d must be mode 0700 (it is $(stat -c %a "$d")): chmod 700 $d" >&2; return 1
-  fi
-  others="$(find "$d" -mindepth 1 -maxdepth 1 ! -name apps.key -print -quit)"
-  if [ -n "$others" ]; then
-    echo "deploy: $d must hold only apps.key; also found: ${others##*/}" >&2; return 1
-  fi
-  f="$d/apps.key"
-  if [ ! -e "$f" ] && [ ! -L "$f" ]; then
-    echo "deploy: $f is missing; a pre-removal release rolled back onto this directory would not find its key" >&2; return 1
-  fi
-  if [ -L "$f" ] || [ ! -f "$f" ]; then
-    echo "deploy: $f must be a regular file (not a symlink)" >&2; return 1
-  fi
-  if [ "$(stat -c %u "$f")" != "$uid" ]; then
-    echo "deploy: $f must be owned by the deploying user (uid $uid)" >&2; return 1
-  fi
-  if [ "$(stat -c %a "$f")" != 600 ]; then
-    echo "deploy: $f must be mode 0600 (it is $(stat -c %a "$f")): chmod 600 $f" >&2; return 1
-  fi
-  if [ "$(stat -c %s "$f")" != 32 ]; then
-    echo "deploy: $f must be exactly 32 bytes (it is $(stat -c %s "$f"))" >&2; return 1
-  fi
-}
-
-# The decision is made once per deploy (not per compose_run call), so the warning prints once. The memo is a plain global,
-# so it only survives when apps_mount_dir runs in the main shell: every compose_run call site does (compose_up_retry copies
-# stderr back with `cat`, not a subshell); keep it that way, a `$(compose_run ...)` would repeat the warning.
-APPS_MOUNT_DIR=""
-apps_mount_dir() {
-  if [ -z "$APPS_MOUNT_DIR" ]; then
-    APPS_MOUNT_DIR="$PIPELINES_DIR"
-    # An empty real directory (older deploys created it without ever adding apps.key) has no key to lose: fall back quietly.
-    # Only one this user can read and search counts as empty: find prints nothing for an unreadable one, which gets checked.
-    if [ -d "$APPS_DIR" ] && [ ! -L "$APPS_DIR" ] && [ -r "$APPS_DIR" ] && [ -x "$APPS_DIR" ] \
-       && [ -z "$(find "$APPS_DIR" -mindepth 1 -maxdepth 1 -print -quit)" ]; then :
-    elif [ -e "$APPS_DIR" ] || [ -L "$APPS_DIR" ]; then
-      if apps_dir_usable; then APPS_MOUNT_DIR="$APPS_DIR"
-      else echo "deploy: not mounting $APPS_DIR (see above); using $PIPELINES_DIR for the rollback apps mount. Fix the apps directory BEFORE rolling back to a pre-removal release" >&2; fi
-    fi
-  fi
-}
 
 # compose_run <worktree> <env file> <image tag> <commit> <compose args...>: that
 # worktree's compose files with the given env file and this deploy's paths. Rollback
