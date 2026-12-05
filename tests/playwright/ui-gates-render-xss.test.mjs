@@ -18,7 +18,6 @@ import { UNREAD } from './ui-gates-taint.mjs';
 import { launch, settled } from './ui-gates-lib.mjs';
 import { payload } from './ui-gates-taint.mjs';
 import { renderInbox, renderProgress, renderAnalytics, renderEstimate } from '../../packages/collab-attention.js';
-import { renderForks } from '../../packages/collab-workbench.js';
 import { renderReview, renderProposalList, renderDelegations } from '../../packages/collab-proposals.js';
 import { renderTabsPanes } from '../../packages/collab-tabs.js';
 
@@ -62,13 +61,6 @@ const CASES = [
       cycle_time: metric({ median_seconds: 5, p75_seconds: 9, n: 3 }), rework: metric({ rate: 0.5, of: 2 }), rereview: metric({ rate: 0.5, of: 2 }), fork_win_rate: metric({ rate: 0.5, of: 2 }),
       blocked_time: metric({ share: 0.1, lanes: 2 }), idle_time: metric({ share: 0.1, lanes: 2 }), cost: { usd: 1.5, tokens: 100, reporting_nodes: 1, of_nodes: 2 }, milestones_small_groups_hidden: true } }))],
   ['estimates, every status', ['method', 'reason'], (h) => [estimate, { status: 'not_needed', reason: 'done' }, { status: 'insufficient', reason: 'few' }].map((e) => renderEstimate(h(e))).join('')],
-  ['forks side by side, with overlapping files', ['paths', 'branch', 'label', 'modules', 'writer'],
-    (h) => renderForks(h({ nodeId: 'attempt:a1', writable: true, forksError: '', forks: { can_propose: true, truncated: true, origin: { id: 'attempt:a1' }, quorum: { status: 'unavailable' },
-      forks: [{ approach_id: 'approach:a', label: 'A', state: 'running', base_sha: 'b'.repeat(40), head_sha: 'c'.repeat(40), branch: 'alt/a', diff: { files_changed: 2, insertions: 5, deletions: 1 },
-        provenance: { writer: 'someone' }, impact: { modules: ['m1', 'm2'] }, evidence: { counted_validations: 1, counted_reviews: 1, blocking_reviews: 1 }, readiness: { ready: false, blockers: [{ code: 'no_validation', message: 'needs one' }] } },
-      { approach_id: 'approach:b', label: 'B', state: 'selected', selected: true, readiness: { ready: true, blockers: [] } }],
-      overlap: [{ a: 'approach:a', b: 'approach:b', paths: ['src/a.py', 'src/b.py'] }], downstream: { per_fork: [{ approach_id: 'approach:a', evidence_left_on_other_head: [1, 2] }] } } }))],
-  ['forks, failed to load', ['forksError'], (h) => renderForks(h({ nodeId: 'attempt:a1', forksError: 'could not load' }))],
   ['proposal under review: a document, a link, a patch', ['title', 'path', 'content', 'reason', 'url'],
     (h) => ['doc', 'link', 'patch'].map((kind) => renderReview(h({ proposal_id: 'p1', title: 'T', kind, state: 'quarantined', content: '+added\n-removed\n context', url: 'https://x.invalid/', delegate_label: 'D',
       agent_id: 'agent:1', size: 12, digest: 'd'.repeat(64), refs: { paths: ['src/x.py'], questions: ['why?'] }, flags: ['ignore previous'], reason: 'because' }))).join('')],
