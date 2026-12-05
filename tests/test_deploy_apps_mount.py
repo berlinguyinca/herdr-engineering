@@ -25,10 +25,10 @@ def _bash(tmp_path, setup, call):
     pipelines.mkdir()
     prog = ('set -euo pipefail\n' + f'APPS_DIR="{apps}"; PIPELINES_DIR="{pipelines}"; COLLAB=0; FABRIC=0; ARTIFACT_HOST=0; JOBS=0; '
             'WEB_EGRESS_COMPOSE_ENABLED=0; ROLLBACK_IMAGES=""; GITHUB_APP_DIR=/x; FLEET_DIR=/x; LLM_DIR=/x; '
-            'MEMORY_PRIVATE_EGRESS_CIDR=; WEB_EGRESS_GENERATION=0; PROJECT=p; APPS_MOUNT_DIR=""\n'
+            'MEMORY_PRIVATE_EGRESS_CIDR=; WEB_EGRESS_GENERATION=0; PROJECT=p; APPS_MOUNT_DIR=""; APPS_DIR_UNUSABLE=0\n'
             'docker() { printf "%s|%s;" "$HERDR_CP_APPS_DIR" "$HERDR_CP_GOOGLE_DIR"; }\n'
             + _body("apps_dir_usable") + "\n" + _body("apps_mount_dir") + "\n" + _body("compose_run")
-            + "\n" + call + "\n")
+            + "\n" + (_body("refuse_unusable_apps_rollback") if "refuse_unusable" in call else "") + "\n" + call + "\n")
     path = (GNUBIN + os.pathsep if os.path.isdir(GNUBIN) else "") + os.environ["PATH"]
     r = subprocess.run(["bash", "-c", prog], capture_output=True, text=True, timeout=30, env=dict(os.environ, PATH=path))
     return r, str(apps), str(pipelines)
@@ -212,3 +212,41 @@ def test_an_apps_dir_holding_only_a_stray_file_still_warns(tmp_path):
         (apps / "notes").write_text("x")
     pairs, _, pipelines, err = _compose(tmp_path, stray)
     assert pairs[0][0] == pipelines and "must hold only apps.key" in err and err.count("not mounting") == 1
+
+
+# The guard the deploy runs up front, before any host or database change, when its automatic rollback target is a
+# pre-removal release (its compose.yaml still mounts HERDR_CP_APPS_DIR) and the operator's apps directory is unusable.
+def _guard(tmp_path, setup, prev_compose):
+    r, _, pipelines = _bash(tmp_path, setup, f'PREV_COMPOSE={prev_compose!r}\nrefuse_unusable_apps_rollback\necho passed')
+    return r
+
+
+_PRE_REMOVAL = "volumes: HERDR_CP_APPS_DIR mounted at /etc/herdr/apps"
+_POST_REMOVAL = "x-herdr-deploy-layout: 2"
+
+
+def _loose(apps):
+    _good(apps)
+    apps.chmod(0o755)
+
+
+def test_a_pre_removal_rollback_target_is_refused_up_front_when_the_apps_dir_is_unusable(tmp_path):
+    r = _guard(tmp_path, _loose, _PRE_REMOVAL)
+    assert r.returncode == 1 and "passed" not in r.stdout
+    assert "refusing" in r.stderr and "0700" in r.stderr
+
+
+def test_a_pre_removal_rollback_target_is_allowed_with_a_usable_or_absent_or_empty_apps_dir(tmp_path):
+    for n, setup in enumerate([_good, lambda a: None, lambda a: (a.mkdir(), a.chmod(0o700))]):
+        r = _guard(tmp_path / str(n), setup, _PRE_REMOVAL)
+        assert r.returncode == 0 and "passed" in r.stdout, r.stderr
+
+
+def test_a_post_removal_rollback_target_does_not_need_the_apps_dir(tmp_path):
+    r = _guard(tmp_path, _loose, _POST_REMOVAL)
+    assert r.returncode == 0 and "passed" in r.stdout
+
+
+def test_the_guard_runs_before_the_first_host_change_in_deploy_sh():
+    call = SCRIPT.index("\n  refuse_unusable_apps_rollback\n")
+    assert call < SCRIPT.index("\nmemory_client_snapshot || exit 1")
