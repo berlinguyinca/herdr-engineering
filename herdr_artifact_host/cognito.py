@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hmac
 import json
+import math
 import re
 import threading
 import time
@@ -270,14 +271,28 @@ class SyncedDirectory:
         with open(f"{self.dir}/{name}", encoding="utf-8") as fh:
             return json.load(fh)
 
+    def _require_fresh(self, data: dict) -> None:
+        """Raise unless ``updated`` is a finite number, not stale and not in the future (NaN, inf, overflow and
+        non-numbers all count as stale)."""
+        if not isinstance(data, dict):
+            raise RuntimeError("group membership sync is stale")
+        updated = data.get("updated")
+        if isinstance(updated, bool) or not isinstance(updated, (int, float)):
+            raise RuntimeError("group membership sync is stale")
+        try:
+            stamp = float(updated)  # an integer beyond the float range raises OverflowError
+        except OverflowError:
+            raise RuntimeError("group membership sync is stale") from None
+        age = self._now() - stamp
+        if not math.isfinite(stamp) or age > self.max_age or age < -60:
+            raise RuntimeError("group membership sync is stale")
+
     def jwks(self) -> dict:
         return self._load("jwks.json")
 
     def groups(self, user: str) -> list[str] | None:
         data = self._load("members.json")
-        age = self._now() - float(data["updated"])
-        if age > self.max_age or age < -60:  # stale, or stamped in the future: both untrusted
-            raise RuntimeError("group membership sync is stale")
+        self._require_fresh(data)
         off = data.get("disabled", [])
         if not isinstance(off, list):
             raise RuntimeError("disabled listing is malformed")  # fail closed, as snapshot() does
@@ -293,9 +308,7 @@ class SyncedDirectory:
         """One read of ``members.json`` as evidence: the group's listed members plus the optional ``disabled`` list
         (accounts the sync saw disabled).  Raises unless the file is fresh and well formed with a non-empty listing."""
         data = self._load("members.json")
-        age = self._now() - float(data["updated"])
-        if age > self.max_age or age < -60:
-            raise RuntimeError("group membership sync is stale")
+        self._require_fresh(data)
         listed = data["groups"][self.group]
         if (
             not isinstance(listed, list)

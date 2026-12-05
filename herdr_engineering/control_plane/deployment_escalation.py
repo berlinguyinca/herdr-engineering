@@ -47,6 +47,7 @@ import copy
 import dataclasses
 import logging
 import re
+import sys
 import threading
 import time
 from collections import OrderedDict
@@ -107,6 +108,9 @@ def issue_url_ok(url, repo) -> bool:
 
 
 # ------------------------------------------------------------------- config
+_ASSISTANT_KEY_WARNED = False   # set once the retired deployment_escalation.assistant key has been reported
+
+
 @dataclass(frozen=True)
 class EscalationConfig:
     """``control_plane.deployment_escalation`` (YAML). Everything with an external side
@@ -131,7 +135,12 @@ class EscalationConfig:
             return cls()
         if not isinstance(mapping, dict):
             raise ValueError("deployment_escalation must be a mapping")
-        mapping = {k: v for k, v in mapping.items() if k != "assistant"}   # retired key: still accepted, ignored
+        if "assistant" in mapping:   # retired key: still accepted, ignored, and said so (like control_plane.personal_assistant)
+            global _ASSISTANT_KEY_WARNED
+            if not _ASSISTANT_KEY_WARNED:   # the config is re-read on every deployment tick; say it once per process
+                _ASSISTANT_KEY_WARNED = True
+                print("herdr-eng: deployment_escalation.assistant is ignored; the personal assistant was removed", file=sys.stderr)
+            mapping = {k: v for k, v in mapping.items() if k != "assistant"}
         unknown = set(mapping) - {f.name for f in dataclasses.fields(cls)}
         if unknown:
             raise ValueError(f"deployment_escalation has unknown keys: {sorted(unknown)[:5]}")

@@ -243,3 +243,39 @@ def test_skill_asks_for_the_optional_drift_graph_block():
     assert "optional" in text.lower()
     assert "`prompts`" in text and "history helper" in text
     assert "labels only" in text.lower() and "never times or counts" in text.lower()
+
+
+SHIP_DIR = Path(ss.__file__).resolve().parent / "skill_data" / "ship"
+
+
+def test_ship_is_installed_verified_and_removed_in_a_scratch_home(tmp_path):
+    assert "ship" in ss.SKILLS
+    assert {r.action for r in ss.install(home=tmp_path, skill="ship")} == {"installed"}
+    for d in (".claude/skills", ".codex/skills", ".pi/agent/skills", ".config/opencode/skills"):
+        assert (tmp_path / d / "ship").is_symlink()
+    assert (tmp_path / ".config/opencode/commands/ship.md").is_file()
+    assert ss.verify(home=tmp_path, skill="ship")[0]
+    ss.uninstall(home=tmp_path, skill="ship")
+    assert not (tmp_path / ".claude/skills/ship").exists()
+    assert not (tmp_path / ".config/opencode/commands/ship.md").exists()
+
+
+def test_ship_never_overwrites_a_foreign_file(tmp_path):
+    own = tmp_path / ".claude/skills/ship"
+    own.mkdir(parents=True)
+    (own / "SKILL.md").write_text("mine\n")
+    got = {r.target: r.action for r in ss.install(home=tmp_path, skill="ship")}
+    assert got[str(own)] == "preserved" and (own / "SKILL.md").read_text() == "mine\n"
+
+
+def test_ship_skill_text():
+    body = (SHIP_DIR / "SKILL.md").read_text()
+    for needle in ("herdr-eng ship", "exit 1", "exit 2", "exit 3", "exit 4", "exit 5", "5 rounds", "Codex fallback"):
+        assert needle in body
+    assert "--skip-review" not in body
+    assert len(body) < 4000
+
+
+def test_skills_ship_is_a_symlink():
+    link = Path(ss.__file__).resolve().parents[1] / "skills" / "ship"
+    assert link.is_symlink() and link.resolve() == SHIP_DIR.resolve()

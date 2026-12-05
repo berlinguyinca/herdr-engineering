@@ -36,7 +36,7 @@ def test_refresh_policy_sanitized_and_closed(monkeypatch):
     assert refresh.refresh_checkpoint('secret', host_aliases={'alias': 'host'}) == {
         'counts': {'events': 5},
         'recovery_info': {'mode': 'checkpoint', 'frontier': 4, 'elapsed_ms': 1.2}}
-    assert seen == {'dsn': 'secret', 'checkpoint_publish': True, 'closed': True}
+    assert seen == {'dsn': 'secret', 'checkpoint_publish': True, 'inspector_snapshots': False, 'closed': True}
 
 
 def test_failure_closes_source(monkeypatch):

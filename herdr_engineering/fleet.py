@@ -69,6 +69,19 @@ def repo_root() -> Path:
                      "run from a herdr-engineering checkout or set HERDR_ENGINEERING_REPO")
 
 
+def failed_ansible_tasks(out: str) -> list[str]:
+    """`host: task: message` for every `fatal:` line in ansible stdout, from the whole output."""
+    task, found = "", []
+    for line in out.splitlines():
+        if line.startswith("TASK ["):
+            task = line[6:line.rfind("]")]
+        elif line.startswith("fatal: ["):
+            host = line[8:line.index("]")]
+            match = re.search(r'"msg": "((?:[^"\\]|\\.)*)"', line)
+            found.append(f"{host}: {task}: {match.group(1) if match else line[:200]}")
+    return found
+
+
 def _run(cmd: list[str], timeout: int = 600, env: dict[str, str] | None = None) -> tuple[int, str, str]:
     """Run a command, optionally adding to the environment.
 
@@ -504,6 +517,8 @@ def fleet_update(*, host: str | None = None, gateway: str = DEFAULT_GATEWAY,
     ok, out = step("fleet_sync", cmd, 1800)
     # Ansible usually puts host/task failures in stdout, not stderr.
     report["steps"]["fleet_sync"]["stdout"] = out[-4000:]
+    # The tail above loses the failing task on a long run (every host's fingerprint prints after it).
+    report["steps"]["fleet_sync"]["failed_tasks"] = failed_ansible_tasks(out)
     report["status"] = fleet_status(inventory=inv, host=limit)
     report["steps"]["revision_parity"] = _parity(
         report["status"], expected_hosts, revision, pi_revision, expected_build_gate=gate_checksum)

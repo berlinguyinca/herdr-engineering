@@ -368,6 +368,21 @@ export class HerdrClient {
     return this.request(`${this.artifactSharesPath(id, shareId)}/events`, { signal });
   }
 
+  // Operator Access page (/api/v1/access): who may come in through which door, and the operator's decisions.
+  access({ signal } = {}) {
+    return this.request('/api/v1/access', { signal });
+  }
+
+  accessPerson(uid, { signal } = {}) {
+    return this.request(`/api/v1/access/people/${encodeURIComponent(uid)}`, { signal });
+  }
+
+  /** `action` is approve, deny, disable, enable or revoke. */
+  accessDecide(uid, action, reason, { signal } = {}) {
+    return this.request(`/api/v1/access/people/${encodeURIComponent(uid)}/${encodeURIComponent(action)}`,
+      { method: 'POST', body: reason ? { reason } : {}, signal });
+  }
+
   // Operator controls for member-owned artifacts (/api/v1/artifact-members); a viewer key answers 403.
   artifactMemberPath(member, ...rest) {
     return ['/api/v1/artifact-members', encodeURIComponent(member), ...rest.map(encodeURIComponent)].join('/');

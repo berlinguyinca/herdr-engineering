@@ -33,6 +33,7 @@ import datetime as dt
 import fcntl
 import fnmatch
 import http.client
+import importlib.util
 import ipaddress
 import json
 import os
@@ -141,8 +142,24 @@ class Refused(Exception):
     pass
 
 
-class ReviewFailed(Exception):
-    pass
+def load_ship_module(name: str):
+    """A stdlib-only module of herdr_engineering/ship, loaded by path (importing the package would run its __init__)
+    and cached, so every script that loads it shares ONE module and so one set of exception classes."""
+    key = f"_ship_{name}"
+    if key in sys.modules:
+        return sys.modules[key]
+    # The script must run from the repository checkout (the systemd unit does): a copy elsewhere has no ship/ beside it.
+    path = Path(__file__).resolve().parent.parent.parent / "herdr_engineering" / "ship" / f"{name}.py"
+    if not path.is_file():
+        raise SystemExit(f"{Path(__file__).name} must run from the herdr-engineering checkout; expected {path}")
+    spec = importlib.util.spec_from_file_location(key, path)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[key] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+ReviewFailed = load_ship_module("reviewer").ReviewFailed     # one class for both scripts and `herdr ship`
 
 
 class HeadMoved(Exception):
@@ -227,37 +244,26 @@ def expand(p: str) -> Path:
 # ---------------- gh ----------------
 
 class Gh:
-    """Every GitHub call goes through the gh CLI. Bodies are sent on stdin (--input -), never in argv."""
+    """Every GitHub call goes through the gh CLI (the shared wrapper in herdr_engineering/ship/ghapi.py)."""
 
     def __init__(self, dry_run: bool = False):
         self.dry_run = dry_run
         self.posted: list[dict] = []
+        self._api = load_ship_module("ghapi").GhApi(error=ReviewFailed)
 
     def run(self, args: list[str], body: dict | None = None) -> bytes:
-        inp = json.dumps(body).encode() if body is not None else None
-        if body is not None:
-            args = [*args, "--input", "-"]
-        p = subprocess.run(["gh", *args], input=inp, capture_output=True, timeout=300)
-        if p.returncode != 0:
-            raise ReviewFailed(f"gh {' '.join(args[:3])} failed: {p.stderr.decode(errors='replace')[-300:]}")
-        return p.stdout
+        return self._api.run(args, body)
 
     def json(self, args: list[str]):
-        try:
-            return json.loads(self.run(args))
-        except json.JSONDecodeError as e:
-            raise ReviewFailed(f"gh {' '.join(args[:3])}: not JSON") from e
+        return self._api.json(args)
 
     def write(self, method: str, path: str, body: dict) -> dict:
         if self.dry_run:
             self.posted.append({"method": method, "path": path, "body": body, "dry_run": True})
             return {}
-        out = self.run(["api", "-X", method, path], body=body)
+        out = self._api.write(method, path, body)
         self.posted.append({"method": method, "path": path, "body": body})
-        try:
-            return json.loads(out or b"{}")
-        except json.JSONDecodeError:
-            return {}
+        return out
 
     def pr(self, repo: str, n: int) -> dict:
         return self.json(["pr", "view", str(n), "--repo", repo, "--json",
@@ -273,43 +279,20 @@ class Gh:
         return self.run(["pr", "diff", str(n), "--repo", repo]).decode("utf-8", "replace")
 
     def viewer(self) -> str:
-        return str(self.json(["api", "user"]).get("login", ""))
+        return self._api.viewer()
 
     def statuses(self, repo: str, sha: str) -> list[dict]:
-        out: list[dict] = []
-        for page in range(1, 51):
-            batch = self.json(["api", f"repos/{repo}/commits/{sha}/status?per_page=100&page={page}"]).get(
-                "statuses", []) or []
-            out.extend(batch)
-            if len(batch) < 100:
-                break
-        return out
+        return self._api.statuses(repo, sha)
 
     def check_runs(self, repo: str, sha: str) -> list[dict]:
-        """Every check run of this commit (all pages), newest (highest id) first, so the first of a duplicated name wins."""
-        out: list[dict] = []
-        for page in range(1, 51):
-            batch = self.json(["api", f"repos/{repo}/commits/{sha}/check-runs?per_page=100&page={page}"]).get(
-                "check_runs", []) or []
-            out.extend(batch)
-            if len(batch) < 100:
-                break
-        return sorted(out, key=lambda c: int(c.get("id") or 0), reverse=True)
+        return self._api.check_runs(repo, sha)
 
     def comments(self, repo: str, n: int) -> list[dict]:
-        out: list[dict] = []
-        for page in range(1, 51):
-            batch = self.json(["api", f"repos/{repo}/issues/{n}/comments?per_page=100&page={page}"])
-            if not isinstance(batch, list) or not batch:
-                break
-            out.extend(batch)
-            if len(batch) < 100:
-                break
-        return out
+        return self._api.comments(repo, n)
 
     def open_prs(self, repo: str) -> list[dict]:
         return self.json(["pr", "list", "--repo", repo, "--state", "open", "--limit", "200",
-                          "--json", "number,headRefOid,isDraft,updatedAt"])
+                          "--json", "number,headRefOid,isDraft,updatedAt,baseRefName"])
 
     def file_text(self, repo: str, sha: str, path: str) -> str:
         """One file's full text at exactly this commit (the raw media type: no 1 MB JSON limit)."""
@@ -953,7 +936,7 @@ def line_shown(f: dict, fd: FileDiff) -> bool:
     return f["line"] >= 1 and f["line"] in (fd.old_lines if fd.deleted else fd.new_lines)
 
 
-CTRL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f​-‏  ‪-‮⁦-⁩]")
+CTRL = load_ship_module("reviewer").CTRL
 
 
 def safe(text: str, limit: int = 500) -> str:

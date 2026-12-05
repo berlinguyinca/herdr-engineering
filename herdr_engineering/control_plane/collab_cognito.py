@@ -12,6 +12,7 @@ MFA is a pool setting; this module cannot enforce it.
 from __future__ import annotations
 
 import json
+import math
 import re
 import threading
 import time
@@ -21,6 +22,22 @@ from collections.abc import Callable
 _POOL_RE = re.compile(r"^([a-z]{2}-[a-z]+-\d)_[A-Za-z0-9]+$")
 _USER_RE = re.compile(r"^[A-Za-z0-9_.:@+-]{1,128}$")   # Cognito usernames; nothing else is ever looked up
 _MAX_CHECKED = 5000
+USER_ID_RE = _USER_RE                                  # the id rule every sign-in and lookup enforces
+MEMBERS_MAX_AGE = 600.0                                # a members.json older than this proves nothing
+
+
+def members_stale(updated, now: float, max_age: float = MEMBERS_MAX_AGE) -> bool:
+    """True when members.json's ``updated`` stamp is unusable: not a number, too old, or stamped in the future."""
+    if isinstance(updated, bool) or not isinstance(updated, (int, float)):
+        return True
+    try:
+        stamp = float(updated)               # an integer beyond the float range raises OverflowError: stale
+    except OverflowError:
+        return True
+    if not math.isfinite(stamp):
+        return True
+    age = now - stamp
+    return age > max_age or age < -60
 
 
 class CognitoAuthenticator:
@@ -190,7 +207,7 @@ class SyncedDirectory:
     (and a known user is denied after the grace window) if the sync stops.
     """
 
-    def __init__(self, directory: str, group: str, *, max_age: float = 600.0,
+    def __init__(self, directory: str, group: str, *, max_age: float = MEMBERS_MAX_AGE,
                  now: Callable[[], float] = time.time):
         self.dir, self.group, self.max_age, self._now = directory, group, max_age, now
 
@@ -203,8 +220,7 @@ class SyncedDirectory:
 
     def groups(self, user: str) -> list[str] | None:
         data = self._load("members.json")
-        age = self._now() - float(data["updated"])
-        if age > self.max_age or age < -60:   # stale, or stamped in the future: both untrusted
+        if members_stale(data["updated"], self._now(), self.max_age):   # stale or future: untrusted
             raise RuntimeError("group membership sync is stale")
         return [self.group] if user in data["groups"].get(self.group, []) else []
 

@@ -486,7 +486,7 @@ def test_the_feed_is_rewritten_on_revoke(world):
 def test_the_feed_shows_a_disabled_owners_agents_as_disabled(approval_svc, tmp_path):
     s = approval_svc
     who(s, "bob")
-    call(s, "POST", ["admin", "users", "bob", "approve"], "adm")
+    call(s, "POST", ["admin", "users", "bob", "approve"], None, operator="op")
     info = s.connect_agent(who(s, "bob"), {"harness_type": "pi"})
     (tmp_path / "out").mkdir()
     br = CollabArtifactBridge(s, tmp_path / "mirror", tmp_path / "out", clock=s._now, feed_interval=3600.0)

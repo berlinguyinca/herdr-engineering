@@ -114,3 +114,35 @@ def test_restore_rejection_warning_carries_safe_message(caplog):
     rejected = [r.getMessage() for r in caplog.records if "restore rejected" in r.getMessage()]
     assert rejected and all("://" not in m for m in rejected), caplog.text
     assert "ValueError: invalid projection checkpoint schema" in rejected[0], rejected
+
+
+def test_checkpoint_cli_writes_replay_progress_to_stderr(tmp_path):
+    """deploy.sh captures stderr into the prewarm log: a full replay must say which phase it is in."""
+    import subprocess
+    import sys
+    from datetime import UTC, datetime
+    with private_postgres() as dsn:
+        if dsn is None:
+            pytest.skip("no postgres binaries")
+
+        async def seed():
+            conn = await asyncpg.connect(dsn)
+            await Migrator(conn).apply(str(MIGRATIONS))
+            when = datetime.now(UTC)
+            await conn.executemany(
+                "INSERT INTO fabric_events(event_id,sequence,event_type,entity_type,entity_id,payload,"
+                "source_timestamp,ingest_timestamp) VALUES($1,$2,'inspector.message','inspector','s1',$3,$4,$4)",
+                [(f"e{n}", n + 1, json.dumps({"kind": "message", "text": f"hi {n}", "_received_at": n}), when)
+                 for n in range(20)])
+            await conn.close()
+
+        asyncio.run(seed())
+        proc = subprocess.run(
+            [sys.executable, "-c", "import sys; from herdr_engineering.cli import main; sys.exit(main(sys.argv[1:]))",
+             "control-plane", "checkpoint", "--fleet-config", str(_fleet_file(tmp_path, dsn))],
+            capture_output=True, text=True, timeout=120, check=False)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert json.loads(proc.stdout)["recovery_info"]["mode"] == "full_replay"
+    assert "checkpoint replay phase=journal starting" in proc.stderr
+    assert "checkpoint replay phase=inspector hydrate starting" in proc.stderr
+    assert "checkpoint replay journal rows=" in proc.stderr

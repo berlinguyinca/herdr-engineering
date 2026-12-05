@@ -128,6 +128,8 @@ elif argv[0] == "api":
         st.setdefault("statuses", {}).setdefault(parts[4], []).insert(0, json.loads(data)); save(); out({})
     elif method == "GET" and parts[3] == "commits" and parts[-1] == "status":
         out({"statuses": st.get("statuses", {}).get(parts[4], [])})
+    elif method == "GET" and parts[3] == "commits" and parts[-1] == "statuses":
+        out(st.get("statuses", {}).get(parts[4], []))      # the list endpoint: newest first, a bare list
     elif method == "GET" and parts[3] == "contents":
         f = urllib.parse.unquote("/".join(parts[4:]))
         ref = urllib.parse.parse_qs(query).get("ref", [""])[0]

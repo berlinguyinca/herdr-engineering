@@ -133,7 +133,7 @@ def redact_text(text: str) -> str:
     # "[REDACTED]", which contains none of the literals, so it cannot create one across its "[" / "]" boundaries.
     low = out.lower() if out.isascii() else None
     for pattern, literals in _FILTERED:
-        if low is None or any(lit in low for lit in literals):
+        if low is None or any(map(low.__contains__, literals)):
             out = pattern.sub(_REDACTED, out)
     return out
 

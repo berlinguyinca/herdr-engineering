@@ -1,9 +1,13 @@
-"""Default-on disk hygiene: the worktree reaper and the docker sweep.
+"""Default-on disk hygiene: the worktree reaper, the docker sweep, and the machine jobs
+(``tmp``, ``xcode``, ``lowdisk``; see ``machine_hygiene``).
 
 The reaper never decides by path. For each repository it lists ``git worktree list`` and removes a
 worktree (its in-tree ``target`` goes with it) only when git and PR state agree it is finished:
 
 * PR merged or closed, tree clean, nothing unpushed; or
+* a merge-check checkout (detached or ``orch/pr<N>``) whose every non-merge commit that is on no
+  remote is reachable from a MERGED/CLOSED PR's ``refs/pull/<N>/head`` (git decides, names only
+  nominate; gh unknown keeps it); or
 * no PR at all, idle for ``worktree_ttl_days`` (default 7), tree clean, fully pushed.
 
 An open PR, an unknown PR state (gh missing, offline), recent activity, a running process, a
@@ -19,7 +23,10 @@ Config (``disk_hygiene`` in the herdr-eng config; everything optional, default o
     disk_hygiene: {enabled: true, repos: [], roots: [], worktree_ttl_days: 7,
                    min_idle_hours: 2, pr_source: gh,          # gh | git (offline, ancestry only)
                    worktrees: {enabled: true},
-                   docker: {enabled: true, min_age_hours: 1,
+                   tmp: {enabled: true, min_age_hours: 6, pytest_keep: 3, postgres: true},
+                   xcode: {enabled: true, min_idle_days: 2},          # macOS only
+                   lowdisk: {enabled: true, min_free_gb: 15},         # macOS only; shuts down simulators, clears poster stores
+                   docker: {enabled: true, min_age_hours: 1, volume_min_age_hours: 24,
                             builder_prune: false, builder_keep_storage: 5GB,   # opt-in, unlabelled
                             image_prune: false}}                               # opt-in, unlabelled
 
@@ -38,8 +45,11 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
+import sys
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import Path
@@ -81,16 +91,25 @@ class Policy:
     enabled: bool = True
     worktrees: bool = True
     docker: bool = True
+    tmp: bool = True
+    xcode: bool = True
+    lowdisk: bool = True
     ttl_days: float = 7.0
     min_idle_hours: float = 2.0
     pr_source: PrSource = PrSource.GH
     repos: tuple[Path, ...] = ()
     roots: tuple[str, ...] = ()
     docker_min_age_hours: float = 1.0
+    docker_volume_min_age_hours: float = 24.0
     builder_keep_storage: str = "5GB"
     builder_prune: bool = False
     image_prune: bool = False
     rebuildable: tuple[str, ...] = ()
+    tmp_min_age_hours: float = 6.0
+    tmp_pytest_keep: int = 3
+    tmp_postgres: bool = True
+    xcode_min_idle_days: float = 2.0
+    lowdisk_min_free_gb: float = 15.0
     config_error: str = ""
 
 
@@ -110,10 +129,13 @@ _strings = config_strings
 
 
 _TOP_KEYS = frozenset({"enabled", "repos", "roots", "worktree_ttl_days", "min_idle_hours", "pr_source",
-                       "worktrees", "docker", "rebuildable"})
+                       "worktrees", "docker", "rebuildable", "tmp", "xcode", "lowdisk"})
 _SECTION_KEYS = {"worktrees": frozenset({"enabled"}),
-                 "docker": frozenset({"enabled", "min_age_hours", "builder_prune", "builder_keep_storage",
-                                      "image_prune"})}
+                 "docker": frozenset({"enabled", "min_age_hours", "volume_min_age_hours", "builder_prune",
+                                      "builder_keep_storage", "image_prune"}),
+                 "tmp": frozenset({"enabled", "min_age_hours", "pytest_keep", "postgres"}),
+                 "xcode": frozenset({"enabled", "min_idle_days"}),
+                 "lowdisk": frozenset({"enabled", "min_free_gb"})}
 _STORAGE = re.compile(r"\d+(?:\.\d+)?\s*(?:[KMGT]i?B)", re.IGNORECASE)
 
 
@@ -139,6 +161,10 @@ def _section(cfg: dict[str, Any], name: str) -> dict[str, Any]:
 def _parse_policy(cfg: dict[str, Any]) -> Policy:
     _known(cfg, _TOP_KEYS, "disk_hygiene")
     wt, dk = _section(cfg, "worktrees"), _section(cfg, "docker")
+    tmp, xcode, lowdisk = _section(cfg, "tmp"), _section(cfg, "xcode"), _section(cfg, "lowdisk")
+    keep = tmp.get("pytest_keep", 3)
+    if isinstance(keep, bool) or not isinstance(keep, int) or keep < 0:
+        raise ValueError(f"tmp.pytest_keep must be a non-negative integer, got {keep!r}")
     storage = dk.get("builder_keep_storage", "5GB")
     if not isinstance(storage, str) or not _STORAGE.fullmatch(storage.strip()):
         raise ValueError(f"docker.builder_keep_storage must look like 5GB, got {storage!r}")
@@ -147,12 +173,21 @@ def _parse_policy(cfg: dict[str, Any]) -> Policy:
         enabled=_flag(cfg.get("enabled", True), "enabled") and not off,
         worktrees=_flag(wt.get("enabled", True), "worktrees.enabled"),
         docker=_flag(dk.get("enabled", True), "docker.enabled"),
+        tmp=_flag(tmp.get("enabled", True), "tmp.enabled"),
+        xcode=_flag(xcode.get("enabled", True), "xcode.enabled"),
+        lowdisk=_flag(lowdisk.get("enabled", True), "lowdisk.enabled"),
+        tmp_min_age_hours=_number(tmp.get("min_age_hours", 6), "tmp.min_age_hours"),
+        tmp_pytest_keep=keep,
+        tmp_postgres=_flag(tmp.get("postgres", True), "tmp.postgres"),
+        xcode_min_idle_days=_number(xcode.get("min_idle_days", 2), "xcode.min_idle_days"),
+        lowdisk_min_free_gb=_number(lowdisk.get("min_free_gb", 15), "lowdisk.min_free_gb"),
         ttl_days=_number(cfg.get("worktree_ttl_days", 7), "worktree_ttl_days"),
         min_idle_hours=_number(cfg.get("min_idle_hours", 2), "min_idle_hours"),
         pr_source=PrSource(cfg.get("pr_source", "gh")),
-        repos=tuple(Path(r).expanduser() for r in _strings(cfg.get("repos"), "repos")),
+        repos=tuple(Path(os.path.abspath(Path(r).expanduser())) for r in _strings(cfg.get("repos"), "repos")),
         roots=absolute_roots(cfg.get("roots")),
         docker_min_age_hours=_number(dk.get("min_age_hours", 1), "docker.min_age_hours"),
+        docker_volume_min_age_hours=_number(dk.get("volume_min_age_hours", 24), "docker.volume_min_age_hours"),
         builder_keep_storage=storage.strip(),
         builder_prune=_flag(dk.get("builder_prune", False), "docker.builder_prune"),
         image_prune=_flag(dk.get("image_prune", False), "docker.image_prune"),
@@ -169,7 +204,8 @@ def load_policy(cfg: dict[str, Any] | None = None) -> Policy:
         message = exc.message
     except (ValueError, TypeError, AttributeError) as exc:
         message = f"disk_hygiene config is invalid: {exc}"
-    return Policy(enabled=False, worktrees=False, docker=False, config_error=message)
+    return Policy(enabled=False, worktrees=False, docker=False, tmp=False, xcode=False, lowdisk=False,
+                  config_error=message)
 
 
 def _repo_handle(common: Path) -> Path:
@@ -274,8 +310,75 @@ def unpushed_ok(state: PrState) -> bool:
     return state is PrState.MERGED
 
 
+PrLookup = Callable[[Path, "str | int"], "list[dict[str, Any]] | None"]
+_PR_FIELDS = "number,state,headRefOid,headRepositoryOwner"
+_FIRST_PARENT_DEPTH = 20
+_PR_NAME = re.compile(r"(?:^|/)(?:wt-)?pr[-_/]?(\d+)(?![0-9])")
+
+
+def gh_pr_lookup(wt: Path, key: str | int) -> list[dict[str, Any]] | None:
+    """PRs from a real ``gh`` call: by number (``int``) or by a commit that is a PR head (``str``).
+    None means unknown (gh missing, offline, failing): callers keep the worktree."""
+    if shutil.which("gh") is None:
+        return None
+    args = (["pr", "view", str(key)] if isinstance(key, int)
+            else ["pr", "list", "--state", "all", "--search", f"{key} is:pr", "--limit", "10"])
+    try:
+        proc = subprocess.run(["gh", *args, "--json", _PR_FIELDS], cwd=wt, capture_output=True,
+                              text=True, timeout=45, check=False,
+                              env={**os.environ, "GH_PROMPT_DISABLED": "1"})
+        if proc.returncode != 0:
+            return None
+        data = json.loads(proc.stdout)
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return None
+    return [data] if isinstance(data, dict) else data if isinstance(data, list) else None
+
+
+def _candidate_keys(wt: Path, branch: str, head: str) -> list[str | int]:
+    """Where a PR head could be: a PR number in the branch or directory name, then HEAD and its
+    first-parent chain (a merge-check checkout is the PR head plus a local merge of main). Names
+    only nominate; ``checkout_covered_by_pr`` decides by git reachability."""
+    keys: list[str | int] = []
+    for name in (branch, wt.name):
+        if match := _PR_NAME.search(name):
+            keys.append(int(match.group(1)))
+    chain = _git(wt, "rev-list", "--first-parent", f"--max-count={_FIRST_PARENT_DEPTH}", head)
+    keys += chain.stdout.split() if chain.returncode == 0 else [head]
+    return list(dict.fromkeys(keys))
+
+
+def checkout_covered_by_pr(wt: Path, branch: str, head: str, lookup: PrLookup) -> bool:
+    """True when every non-merge commit of HEAD that is on no remote branch is reachable from the
+    head of a MERGED or CLOSED PR of this repository (``refs/pull/<N>/head``, fetched on demand,
+    equal to the oid GitHub reports and an ancestor of HEAD), and HEAD has local-only commits at
+    all (otherwise it is an ordinary checkout and the orphan TTL applies). Only merge commits (the local ``merge origin/main``) may be
+    unique. Unknown PR state, a failed fetch or an unreadable graph all answer False."""
+    owner = _origin_owner(wt)
+    oids: list[str] = []
+    for key in _candidate_keys(wt, branch, head):
+        for pr in lookup(wt, key) or []:
+            number = pr.get("number")
+            if (str(pr.get("state", "")).upper() not in ("MERGED", "CLOSED") or not owner
+                    or str((pr.get("headRepositoryOwner") or {}).get("login", "")).lower() != owner
+                    or not isinstance(number, int) or pr.get("headRefOid") in oids):
+                continue
+            fetched = _git(wt, "fetch", "-q", "--no-tags", "origin", f"refs/pull/{number}/head", timeout=120)
+            tip = _git(wt, "rev-parse", "FETCH_HEAD").stdout.strip()
+            if (fetched.returncode == 0 and tip and tip == pr.get("headRefOid")
+                    and _git(wt, "merge-base", "--is-ancestor", tip, head).returncode == 0):
+                oids.append(tip)  # HEAD really contains this PR's head
+    if not oids:
+        return False
+    if _git(wt, "rev-list", "-n1", head, "--not", "--remotes").stdout.strip() == "":
+        return False  # nothing local-only: an ordinary pushed checkout keeps the TTL rule
+    unique = _git(wt, "rev-list", "--no-merges", head, "--not", "--remotes", *oids)
+    return unique.returncode == 0 and not unique.stdout.split()
+
+
 def reap_repo(repo: Path, policy: Policy, roots: list[Path], *, dry_run: bool, now: float,
-              temp_worktree_parents: list[Path] | None = None) -> dict[str, Any]:
+              temp_worktree_parents: list[Path] | None = None,
+              pr_lookup: PrLookup = gh_pr_lookup) -> dict[str, Any]:
     result: dict[str, Any] = {"repo": str(repo), "worktrees": []}
     entries = list_worktrees(repo)
     for item in entries[1:]:  # the first entry is the main checkout
@@ -296,6 +399,9 @@ def reap_repo(repo: Path, policy: Policy, roots: list[Path], *, dry_run: bool, n
                 continue
             facts = worktree_quick_facts(path, policy.rebuildable)  # every local refusal, before any network call
             state = pr_state(repo, path, item["branch"], facts["head"], policy.pr_source)
+            if (state is PrState.NONE and policy.pr_source == PrSource.GH and facts["head"]
+                    and checkout_covered_by_pr(path, item["branch"], facts["head"], pr_lookup)):
+                state = PrState.MERGED  # merge-check checkout of a finished PR: nothing unique here
             row["pr"] = state.value
             if state in (PrState.OPEN, PrState.UNKNOWN):
                 row.update(action="kept", reason=f"pr_{state}")
@@ -322,7 +428,8 @@ def reap_repo(repo: Path, policy: Policy, roots: list[Path], *, dry_run: bool, n
 def reap_worktrees(policy: Policy, *, dry_run: bool = False, extra_repos: list[Path] | None = None,
                    extra_roots: list[str] | None = None, now: float | None = None,
                    temp_worktree_parents: list[Path] | None = None,
-                   scratch_root: Path | None = None) -> dict[str, Any]:
+                   scratch_root: Path | None = None,
+                   pr_lookup: PrLookup = gh_pr_lookup) -> dict[str, Any]:
     roots = configured_roots([*policy.roots, *(extra_roots or [])], scratch=scratch_root)
     parents = default_temp_worktree_parents() if temp_worktree_parents is None else temp_worktree_parents
     repos = [*policy.repos, *(extra_repos or [])] or find_repos(roots, parents)
@@ -331,7 +438,7 @@ def reap_worktrees(policy: Policy, *, dry_run: bool = False, extra_repos: list[P
     for repo in repos:
         try:
             report["repos"].append(reap_repo(Path(repo), policy, roots, dry_run=dry_run, now=now,
-                                             temp_worktree_parents=parents))
+                                             temp_worktree_parents=parents, pr_lookup=pr_lookup))
         except (Refusal, OSError, subprocess.SubprocessError) as exc:
             report["repos"].append({"repo": str(repo), "worktrees": [], "error": str(exc)})
     rows = [w for r in report["repos"] for w in r["worktrees"]]
@@ -359,10 +466,49 @@ def run(policy: Policy, *, only: str | None = None, dry_run: bool = False,
         try:
             jobs.append(sweep(dry_run=dry_run, min_age_seconds=int(policy.docker_min_age_hours * 3600),
                               keep_storage=policy.builder_keep_storage, builder_prune=policy.builder_prune,
-                              image_prune=policy.image_prune))
+                              image_prune=policy.image_prune,
+                              volume_min_age_seconds=int(policy.docker_volume_min_age_hours * 3600)))
         except (OSError, subprocess.SubprocessError) as exc:
             jobs.append({"job": "docker", "status": "error", "reason": str(exc)})
+    jobs += _machine_jobs(policy, only=only, dry_run=dry_run, extra_repos=extra_repos, extra_roots=extra_roots)
     return {"status": "dry_run" if dry_run else "ok", "jobs": jobs}
+
+
+def agent_checkouts(policy: Policy, extra_repos: list[Path] | None = None,
+                    extra_roots: list[str] | None = None) -> list[Path]:
+    """The repositories (configured, else discovered under the agent roots) and every worktree of them."""
+    roots = configured_roots([*policy.roots, *(extra_roots or [])])
+    repos = [*policy.repos, *(extra_repos or [])] or find_repos(roots, default_temp_worktree_parents())
+    found: list[Path] = []
+    for repo in repos:
+        found += [Path(repo), *(w["path"] for w in list_worktrees(Path(repo)))]
+    return list(dict.fromkeys(found))
+
+
+def _machine_jobs(policy: Policy, *, only: str | None, dry_run: bool, extra_repos: list[Path] | None,
+                  extra_roots: list[str] | None) -> list[dict[str, Any]]:
+    from . import machine_hygiene as mh
+    from .scratch_reaper import system_temp_roots
+    jobs: list[dict[str, Any]] = []
+
+    def guarded(name: str, job: Callable[[], dict[str, Any]]) -> None:
+        try:
+            jobs.append(job())
+        except (Refusal, OSError, subprocess.SubprocessError) as exc:
+            jobs.append({"job": name, "status": "error", "reason": str(exc)})
+
+    if policy.tmp and only in (None, "tmp"):
+        guarded("tmp", lambda: mh.sweep_tmp(
+            temp_roots=list(system_temp_roots()), min_age_seconds=policy.tmp_min_age_hours * 3600,
+            pytest_keep=policy.tmp_pytest_keep, postgres=policy.tmp_postgres, dry_run=dry_run))
+    if policy.xcode and only in (None, "xcode"):
+        guarded("xcode", lambda: mh.sweep_xcode(
+            derived_data_root=mh.default_derived_data(),
+            bases=agent_checkouts(policy, extra_repos, extra_roots) if sys.platform == "darwin" else [],
+            min_idle_seconds=policy.xcode_min_idle_days * 86400, dry_run=dry_run))
+    if policy.lowdisk and only in (None, "lowdisk"):
+        guarded("lowdisk", lambda: mh.sweep_lowdisk(min_free_gb=policy.lowdisk_min_free_gb, dry_run=dry_run))
+    return jobs
 
 
 def _write_status(report: dict[str, Any]) -> None:
@@ -376,11 +522,11 @@ def _write_status(report: dict[str, Any]) -> None:
 
 
 def register(sub: Any) -> None:
-    p = sub.add_parser("disk-hygiene", help="reap finished worktrees and ephemeral docker leftovers")
+    p = sub.add_parser("disk-hygiene", help="reap finished worktrees, docker leftovers, old test temp dirs, Xcode DerivedData; free-disk simulator guard")
     actions = p.add_subparsers(dest="disk_hygiene_command", required=True)
     for name in ("run", "status"):
         cp = actions.add_parser(name)
-        cp.add_argument("--only", choices=("worktrees", "docker"))
+        cp.add_argument("--only", choices=("worktrees", "docker", "tmp", "xcode", "lowdisk"))
         cp.add_argument("--dry-run", action="store_true")
         cp.add_argument("--json", action="store_true")
         cp.add_argument("--repo", action="append", default=[], help="repository main checkout (repeatable)")
@@ -399,7 +545,8 @@ def main_args(args: argparse.Namespace) -> int:
         policy = replace(policy, **overrides)
     if args.disk_hygiene_command == "status":
         report = {"policy": {"enabled": policy.enabled, "worktrees": policy.worktrees,
-                             "docker": policy.docker, "ttl_days": policy.ttl_days,
+                             "docker": policy.docker, "tmp": policy.tmp, "xcode": policy.xcode,
+                             "lowdisk": policy.lowdisk, "ttl_days": policy.ttl_days,
                              "pr_source": policy.pr_source}}
         if policy.config_error:
             report["status"] = "config_unreadable"
@@ -407,7 +554,7 @@ def main_args(args: argparse.Namespace) -> int:
     else:
         try:
             report = run(policy, only=args.only, dry_run=args.dry_run,
-                         extra_repos=[Path(r).expanduser() for r in args.repo])
+                         extra_repos=[Path(os.path.abspath(Path(r).expanduser())) for r in args.repo])
         except (Refusal, OSError, subprocess.SubprocessError) as exc:
             report = {"status": "error", "reason": str(exc)}
         if not args.dry_run:

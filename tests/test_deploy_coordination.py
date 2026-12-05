@@ -621,6 +621,109 @@ def test_initially_absent_web_skips_prewarm_network_and_is_recreated(env):
     assert not (state(env) / "rollout-owner.json").exists()
 
 
+def test_a_runaway_prewarm_is_stopped_by_the_wall_clock_limit_without_touching_the_host(env):
+    """2026-11-30: a prewarm ran 2.5 h to 139 GiB and only a hand kill stopped it. The container now runs with an init and
+    a memory ceiling, and deploy.sh enforces the time limit itself, so a prewarm that never returns fails into
+    prewarm_failed like any other, with no host file or service changed."""
+    _seed_previous(env, _layout_commit())
+    docker = env["tmp"] / "bin/docker"
+    original = docker.with_suffix(".runaway-original")
+    docker.rename(original)
+    killed = env["tmp"] / "prewarm-killed"
+    docker.write_text(f'''#!/usr/bin/env bash
+case "$1" in
+  run)
+    for path in "$HOME/.config/herdr-engineering/github-app" "$HOME/.config/herdr-engineering/apps" "$HOME/.local/share/herdr-engineering/pipelines"; do
+      [ ! -e "$path" ] || exit 98
+    done
+    echo "prewarm-run $*" >> '{env["log"]}'
+    # never finishes by itself, and ignores SIGTERM like a process wedged in a foreground child
+    trap '' TERM
+    while [ ! -e '{killed}' ]; do sleep 0.1; done
+    exit 137 ;;
+  kill)
+    echo "prewarm-kill $*" >> '{env["log"]}'
+    touch '{killed}'; exit 0 ;;
+esac
+exec '{original}' "$@"
+''')
+    docker.chmod(0o755)
+    result = subprocess.run(command(env) + ["--checkpoint-timeout", "2", "--checkpoint-memory", "3g"], cwd=ROOT,
+                            env=env["env"], capture_output=True, text=True, timeout=DEPLOY_TIMEOUT)
+    assert result.returncode == 1, result.stdout + result.stderr
+    lines = env["log"].read_text().splitlines()
+    run = next(line for line in lines if line.startswith("prewarm-run "))
+    assert " --init " in run and "--memory 3g" in run and "--memory-swap 3g" in run
+    name = run.split("--name ")[1].split()[0]
+    assert name.startswith("herdr-cp-prewarm-") and f"prewarm-kill kill {name}" in lines
+    assert "wall-clock limit" in result.stderr and "--checkpoint-timeout" in result.stderr
+    metadata = json.loads(next(state(env).glob("attempt-*/metadata.json")).read_text())
+    assert metadata["outcome"] == "prewarm_failed"
+    assert not any(" up " in line for line in lines)
+    for path in (".config/herdr-engineering/github-app", ".config/herdr-engineering/apps",
+                 ".local/share/herdr-engineering/pipelines"):
+        assert not (env["home"] / path).exists()
+
+
+def test_an_interrupted_deploy_kills_the_prewarm_container(env):
+    """The prewarm is a background job (SIGINT ignored, not the foreground), so an interrupt must stop it explicitly
+    rather than leave it migrating the live database after the deploy lock is released."""
+    import signal
+    import time
+    _seed_previous(env, _layout_commit())
+    docker = env["tmp"] / "bin/docker"
+    original = docker.with_suffix(".interrupt-original")
+    docker.rename(original)
+    killed = env["tmp"] / "prewarm-killed"
+    docker.write_text(f'''#!/usr/bin/env bash
+case "$1" in
+  run)
+    echo "prewarm-run $*" >> '{env["log"]}'
+    while [ ! -e '{killed}' ]; do sleep 0.1; done
+    exit 137 ;;
+  kill)
+    echo "prewarm-kill $*" >> '{env["log"]}'
+    touch '{killed}'; exit 0 ;;
+esac
+exec '{original}' "$@"
+''')
+    docker.chmod(0o755)
+    proc = subprocess.Popen(command(env), cwd=ROOT, env=env["env"], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            text=True)
+    try:
+        deadline = time.monotonic() + DEPLOY_TIMEOUT
+        while time.monotonic() < deadline:
+            if env["log"].exists() and "prewarm-run" in env["log"].read_text():
+                break
+            time.sleep(0.2)
+        else:
+            raise AssertionError("the prewarm never started")
+        proc.send_signal(signal.SIGTERM)
+        proc.communicate(timeout=60)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+    lines = env["log"].read_text().splitlines()
+    run = next(line for line in lines if line.startswith("prewarm-run "))
+    name = run.split("--name ")[1].split()[0]
+    assert proc.returncode == 143
+    assert f"prewarm-kill kill {name}" in lines and killed.exists()
+
+
+def test_prewarm_limits_are_validated_and_shown_in_the_dry_run(env):
+    _seed_previous(env, _layout_commit())
+    bad = subprocess.run(command(env) + ["--checkpoint-timeout", "soon"], cwd=ROOT, env=env["env"],
+                         capture_output=True, text=True, timeout=DEPLOY_TIMEOUT)
+    assert bad.returncode == 2 and "--checkpoint-timeout needs a whole number" in bad.stderr
+    bad = subprocess.run(command(env) + ["--checkpoint-memory", "lots"], cwd=ROOT, env=env["env"],
+                         capture_output=True, text=True, timeout=DEPLOY_TIMEOUT)
+    assert bad.returncode == 2 and "--checkpoint-memory needs a docker memory limit" in bad.stderr
+    dry = subprocess.run(command(env) + ["--dry-run", "--checkpoint-timeout", "90", "--checkpoint-memory", "8g"],
+                         cwd=ROOT, env=env["env"], capture_output=True, text=True, timeout=DEPLOY_TIMEOUT)
+    assert dry.returncode == 0, dry.stdout + dry.stderr
+    assert "stopped after 90s or at 8g of memory" in dry.stdout
+
+
 @pytest.mark.parametrize("fail", [False, True])
 @pytest.mark.parametrize("pause", [False, True])
 def test_prewarm_waits_for_lock_and_optionally_pauses_worker(env, fail, pause):
@@ -659,3 +762,113 @@ exec '{original}' "$@"
         assert not any(" up " in line for line in lines[:resumed])
     else:
         assert events == ["prewarm-run"]
+
+
+# The prewarm tests above fake the docker CLI, so they cannot show that a container is really stopped, that the
+# memory ceiling really kills it, or that `docker inspect` reports OOMKilled. These run the prewarm container for
+# real (a throwaway python image with the same --init/--memory flags) and skip where docker or the image is absent,
+# e.g. on the Woodpecker exec agents, which have no docker.
+REAL_IMAGE = "python:3.13-slim"
+
+
+def _real_docker():
+    docker = shutil.which("docker")
+    if docker is None:
+        pytest.skip("docker is not installed")
+    if subprocess.run([docker, "info"], capture_output=True, timeout=60).returncode != 0:
+        pytest.skip("the docker daemon is not reachable")
+    if subprocess.run([docker, "image", "inspect", REAL_IMAGE], capture_output=True, timeout=60).returncode != 0:
+        pytest.skip(f"{REAL_IMAGE} is not present locally")
+    return docker
+
+
+def _route_prewarm_to_real_docker(env, real, body):
+    """The prewarm `run` and every call naming its container go to the real docker (same name, --init, --memory and
+    --memory-swap as deploy.sh passes, the candidate image swapped for a python one running `body`); the rest of the
+    deploy keeps using the stub."""
+    docker = env["tmp"] / "bin/docker"
+    original = docker.with_suffix(".real-original")
+    docker.rename(original)
+    docker.write_text(f'''#!/usr/bin/env bash
+case "$1" in
+  run)
+    while [ "$#" -gt 0 ]; do
+      case "$1" in --name) name="$2" ;; --memory) memory="$2" ;; esac
+      shift
+    done
+    echo "prewarm-run --name $name --memory $memory" >> '{env["log"]}'
+    exec '{real}' run --init --name "$name" --label herdr.ephemeral=1 --memory "$memory" --memory-swap "$memory" \\
+      {REAL_IMAGE} python -c '{body}' ;;
+esac
+for arg in "$@"; do
+  case "$arg" in herdr-cp-prewarm-*) exec '{real}' "$@" ;; esac
+done
+exec '{original}' "$@"
+''')
+    docker.chmod(0o755)
+
+
+def _prewarm_containers(real):
+    out = subprocess.run([real, "ps", "-a", "--filter", "name=herdr-cp-prewarm-", "--format", "{{.Names}}"],
+                         capture_output=True, text=True, timeout=60)
+    return out.stdout.split()
+
+
+def _cleanup_prewarm_containers(real):
+    for name in _prewarm_containers(real):
+        subprocess.run([real, "rm", "-f", name], capture_output=True, timeout=60)
+
+
+def test_real_docker_a_runaway_prewarm_is_killed_and_removed_at_the_time_limit(env):
+    real = _real_docker()
+    _seed_previous(env, _layout_commit())
+    _route_prewarm_to_real_docker(env, real, "import time; time.sleep(600)")
+    try:
+        result = subprocess.run(command(env) + ["--checkpoint-timeout", "3", "--checkpoint-memory", "64m"], cwd=ROOT,
+                                env=env["env"], capture_output=True, text=True, timeout=DEPLOY_TIMEOUT)
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert "wall-clock limit" in result.stderr
+        assert _prewarm_containers(real) == []
+    finally:
+        _cleanup_prewarm_containers(real)
+    metadata = json.loads(next(state(env).glob("attempt-*/metadata.json")).read_text())
+    assert metadata["outcome"] == "prewarm_failed"
+
+
+def test_real_docker_a_prewarm_over_its_memory_limit_is_oom_killed_and_named_in_the_message(env):
+    real = _real_docker()
+    _seed_previous(env, _layout_commit())
+    _route_prewarm_to_real_docker(env, real, "b = bytearray(512 * 1024 * 1024); b[::4096] = b'x' * len(b[::4096])")
+    try:
+        result = subprocess.run(command(env) + ["--checkpoint-memory", "64m"], cwd=ROOT, env=env["env"],
+                                capture_output=True, text=True, timeout=DEPLOY_TIMEOUT)
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert "memory limit of 64m" in result.stderr and "--checkpoint-memory" in result.stderr
+        assert "wall-clock limit" not in result.stderr
+        assert _prewarm_containers(real) == []
+    finally:
+        _cleanup_prewarm_containers(real)
+
+
+def test_real_docker_an_interrupted_deploy_leaves_no_prewarm_container(env):
+    real = _real_docker()
+    _seed_previous(env, _layout_commit())
+    _route_prewarm_to_real_docker(env, real, "import time; time.sleep(600)")
+    proc = subprocess.Popen(command(env), cwd=ROOT, env=env["env"], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            text=True)
+    try:
+        deadline = time.monotonic() + DEPLOY_TIMEOUT
+        while time.monotonic() < deadline:
+            if _prewarm_containers(real) and "prewarm-run" in env["log"].read_text():
+                break
+            time.sleep(0.5)
+        else:
+            raise AssertionError("the prewarm container never started")
+        proc.send_signal(signal.SIGTERM)
+        proc.communicate(timeout=120)
+        assert proc.returncode == 143
+        assert _prewarm_containers(real) == []
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        _cleanup_prewarm_containers(real)

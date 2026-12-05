@@ -285,7 +285,8 @@ def test_sweep_dry_run_default_plans_no_unlabelled_prune() -> None:
 def test_sweep_removes_old_labelled_only() -> None:
     mine, other = _create(True), _create(False)
     try:
-        report = sweep(min_age_seconds=3600, now=time.time() + 2 * 3600)
+        report = sweep(min_age_seconds=3600, now=time.time() + 2 * 3600,
+                       volume_min_age_seconds=10**9)  # never touch the host's real volumes
         assert any(c["name"] == mine for c in report["containers"])
         assert not _exists(mine)
         assert _exists(other)  # unlabelled is never touched
@@ -298,7 +299,7 @@ def test_sweep_removes_old_labelled_only() -> None:
 def test_sweep_keeps_young_labelled() -> None:
     mine = _create(True)
     try:
-        sweep(min_age_seconds=3600)
+        sweep(min_age_seconds=3600, volume_min_age_seconds=10**9)  # never touch the host's real volumes
         assert _exists(mine)
     finally:
         subprocess.run(["docker", "rm", "-f", mine], capture_output=True)
@@ -318,6 +319,81 @@ def test_cleanup_docker_scope_refuses_unlabelled_and_removes_labelled() -> None:
             subprocess.run(["docker", "rm", "-f", n], capture_output=True)
 
 
+def _volume(name: str | None = None, label: str | None = None) -> str:
+    args = ["docker", "volume", "create", *(["--label", label] if label else []), *([name] if name else [])]
+    return subprocess.run(args, check=True, capture_output=True, text=True).stdout.strip()
+
+
+def _volume_exists(name: str) -> bool:
+    return subprocess.run(["docker", "volume", "inspect", name], capture_output=True).returncode == 0
+
+
+def test_anonymous_volume_name_is_64_hex() -> None:
+    from herdr_engineering.docker_hygiene import is_anonymous_volume_name
+    assert is_anonymous_volume_name("a" * 64) and not is_anonymous_volume_name("a" * 63)
+    assert not is_anonymous_volume_name("pgdata") and not is_anonymous_volume_name("A" * 64)
+
+
+def test_volume_min_age_policy_default_and_override() -> None:
+    assert load_policy({}).docker_volume_min_age_hours == 24
+    assert load_policy({"docker": {"volume_min_age_hours": 48}}).docker_volume_min_age_hours == 48
+    assert load_policy({"docker": {"volume_min_age_hours": -1}}).config_error
+
+
+@needs_docker
+def test_old_unused_anonymous_volume_is_removed_named_and_young_are_kept() -> None:
+    from herdr_engineering.docker_hygiene import sweep_volume
+    made: list[str] = []
+    try:
+        made.append(anon := _volume())
+        made.append(named := _volume(f"herdr-test-{uuid.uuid4().hex[:8]}"))
+        assert sweep_volume(anon, min_age_seconds=86400, now=time.time(), dry_run=False)["reason"] == "too_young"
+        assert _volume_exists(anon)
+        assert sweep_volume(named, min_age_seconds=0, now=time.time() + 9e4, dry_run=False)["reason"] == "not_anonymous"
+        assert _volume_exists(named)
+        row = sweep_volume(anon, min_age_seconds=86400, now=time.time() + 2 * 86400, dry_run=True)
+        assert row["action"] == "would_remove" and _volume_exists(anon)
+        row = sweep_volume(anon, min_age_seconds=86400, now=time.time() + 2 * 86400, dry_run=False)
+        assert row["action"] == "removed" and not _volume_exists(anon)
+    finally:
+        for n in made:
+            subprocess.run(["docker", "volume", "rm", "-f", n], capture_output=True)
+
+
+@needs_docker
+def test_anonymous_volume_with_a_project_label_or_a_container_is_kept() -> None:
+    from herdr_engineering.docker_hygiene import sweep_volume
+    images = subprocess.run(["docker", "images", "-q"], capture_output=True, text=True).stdout.split()
+    if not images:
+        pytest.skip("no local image (tests never pull)")
+    box = f"herdr-test-{uuid.uuid4().hex[:8]}"
+    made: list[str] = []
+    try:
+        made.append(labelled := _volume(label="com.docker.compose.project=x"))
+        made.append(used := _volume())
+        subprocess.run(["docker", "create", "--name", box, "-v", f"{used}:/data", images[0]],  # never started
+                       check=True, capture_output=True)
+        later = time.time() + 2 * 86400
+        assert sweep_volume(labelled, min_age_seconds=3600, now=later, dry_run=False)["reason"] == "not_anonymous"
+        assert sweep_volume(used, min_age_seconds=3600, now=later, dry_run=False)["reason"] == "in_use"
+        assert _volume_exists(labelled) and _volume_exists(used)
+    finally:
+        subprocess.run(["docker", "rm", "-f", box], capture_output=True)
+        for n in made:
+            subprocess.run(["docker", "volume", "rm", "-f", n], capture_output=True)
+
+
+@needs_docker
+def test_sweep_reports_volumes_and_dry_run_removes_nothing() -> None:
+    anon = _volume()
+    try:
+        report = sweep(dry_run=True, volume_min_age_seconds=86400, now=time.time() + 2 * 86400)
+        assert any(v["name"] == anon and v["action"] == "would_remove" for v in report["volumes"])
+        assert _volume_exists(anon)
+    finally:
+        subprocess.run(["docker", "volume", "rm", "-f", anon], capture_output=True)
+
+
 def test_sweep_without_docker_reports_and_never_raises(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PATH", "/nonexistent")
     assert sweep()["status"] == "docker_unavailable"
@@ -328,9 +404,113 @@ def test_installer_dry_run_renders_both_jobs_on_this_platform(tmp_path: Path) ->
     script = Path(__file__).resolve().parent.parent / "scripts" / "install-disk-hygiene.sh"
     out = subprocess.run(["bash", str(script), "install", "--dry-run"], capture_output=True, text=True,
                          check=True, env={**os.environ, "HERDR_ENG": "/bin/echo", "HOME": str(tmp_path)}).stdout
-    assert "disk-hygiene-worktrees" in out and "disk-hygiene-docker" in out
+    assert "disk-hygiene-worktrees" in out and "disk-hygiene-docker" in out and "disk-hygiene-tmp" in out
+    mac_only = ("disk-hygiene-xcode", "disk-hygiene-lowdisk")
+    assert all((job in out) == (os.uname().sysname == "Darwin") for job in mac_only)
     assert "--only" in out and not any(tmp_path.iterdir())  # dry run writes nothing
     if os.uname().sysname == "Darwin":
         import plistlib
-        plist = out.split("== ", 2)[1].split("\n", 1)[1]
-        assert plistlib.loads(plist.encode())["StartInterval"] == 6 * 3600
+        plists = {}
+        for chunk in out.split("== ")[1:]:
+            body = chunk.split("\n", 1)[1]
+            plist = plistlib.loads(body.encode())
+            plists[plist["Label"].rsplit("-", 1)[1]] = plist.get("StartInterval")
+        assert plists == {"worktrees": 3600, "tmp": 3600, "xcode": 3600, "lowdisk": 900, "docker": None}
+
+
+# --- PR merge-check checkouts: detached HEAD + local merge of main, PR squash-merged on GitHub ---------------------
+# Real git end to end (bare origin, a PR head ref, a squash commit on main, a detached worktree with a local merge
+# commit). Only the GitHub PR *state* is supplied through the reaper's ``pr_lookup`` seam, because a temp repo has no
+# GitHub; the decision itself is git reachability.
+
+def _pr_checkout(env: Env, name: str = "wt-pr1-m") -> tuple[Path, str]:
+    """PR #1 (two commits) squash-merged onto origin/main; its branch never pushed, only refs/pull/1/head."""
+    other = env.base / f"pr-author-{time.time_ns()}"
+    subprocess.run(["git", "clone", "-q", str(env.origin), str(other)], check=True, capture_output=True)
+    git(other, "checkout", "-q", "-b", "feature")
+    for n in ("one.txt", "two.txt"):
+        env.commit(other, n)
+    pr_oid = git(other, "rev-parse", "HEAD").strip()
+    git(other, "push", "-q", "origin", "HEAD:refs/pull/1/head")
+    git(other, "checkout", "-q", "-b", "squash", "origin/main")
+    for n in ("one.txt", "two.txt"):
+        (other / n).write_text("x\n")
+    git(other, "add", ".")
+    git(other, "commit", "-qm", "feature (#1)")
+    git(other, "push", "-q", "origin", "HEAD:main")
+    git(env.repo, "fetch", "-q", "origin")
+    git(env.repo, "fetch", "-q", "origin", "refs/pull/1/head")
+    wt = env.roots[0] / name
+    git(env.repo, "worktree", "add", "-q", "--detach", str(wt), pr_oid)
+    git(wt, "merge", "-q", "--no-edit", "origin/main")
+    assert not git(wt, "rev-list", "HEAD", "--not", "--remotes").strip() == ""  # the starting point: "unpushed"
+    return wt, pr_oid
+
+
+def _lookup(env: Env, pr_oid: str, state: str):  # noqa: ANN202
+    owner = str(Path(git(env.repo, "remote", "get-url", "origin").strip()).parent.name).lower()
+
+    def lookup(wt: Path, key: str | int) -> list[dict] | None:
+        if key in (1, pr_oid):
+            return [{"number": 1, "state": state, "headRefOid": pr_oid, "headRepositoryOwner": {"login": owner}}]
+        return []
+    return lookup
+
+
+def _reap_gh(env: Env, lookup, ahead_days: float = 0) -> dict:  # noqa: ANN001
+    out = reap_worktrees(policy(pr_source="gh"), extra_repos=[env.repo], extra_roots=[str(env.roots[0])],
+                         now=time.time() + ahead_days * DAY, pr_lookup=lookup)
+    return {Path(w["path"]).name: w for r in out["repos"] for w in r["worktrees"]}
+
+
+@pytest.mark.parametrize("state", ["MERGED", "CLOSED"])
+def test_merge_check_checkout_of_a_finished_pr_is_reaped(env: Env, state: str) -> None:
+    wt, pr_oid = _pr_checkout(env)
+    rows = _reap_gh(env, _lookup(env, pr_oid, state))
+    assert rows["wt-pr1-m"]["action"] == "removed"
+    assert not wt.exists()
+
+
+def test_merge_check_checkout_with_unique_commit_is_kept(env: Env) -> None:
+    wt, pr_oid = _pr_checkout(env)
+    env.commit(wt, "mine.txt")
+    rows = _reap_gh(env, _lookup(env, pr_oid, "MERGED"), ahead_days=30)  # past the orphan TTL
+    assert rows["wt-pr1-m"]["action"] == "kept" and rows["wt-pr1-m"]["reason"] == "unpushed_commits"
+    assert wt.is_dir()
+
+
+def test_merge_check_checkout_of_an_open_pr_is_kept(env: Env) -> None:
+    wt, pr_oid = _pr_checkout(env)
+    rows = _reap_gh(env, _lookup(env, pr_oid, "OPEN"))
+    assert rows["wt-pr1-m"]["action"] == "kept" and wt.is_dir()
+
+
+def test_merge_check_checkout_dirty_is_kept(env: Env) -> None:
+    wt, pr_oid = _pr_checkout(env)
+    (wt / "wip.txt").write_text("unsaved")
+    rows = _reap_gh(env, _lookup(env, pr_oid, "MERGED"))
+    assert rows["wt-pr1-m"]["action"] == "kept" and rows["wt-pr1-m"]["reason"] == "dirty"
+
+
+def test_merge_check_checkout_with_unknown_pr_state_is_kept(env: Env) -> None:
+    wt, _ = _pr_checkout(env)
+    rows = _reap_gh(env, lambda _wt, _key: None)
+    assert rows["wt-pr1-m"]["action"] == "kept" and wt.is_dir()
+
+
+def test_pr_name_alone_never_decides(env: Env) -> None:
+    """A PR number in the directory name nominates PR 1, but its head must really contain the commits."""
+    wt, pr_oid = _pr_checkout(env, "wt-pr1-x")
+    git(wt, "reset", "-q", "--hard", "origin/main")  # unrelated local history
+    env.commit(wt, "unrelated.txt")
+    rows = _reap_gh(env, _lookup(env, pr_oid, "MERGED"))
+    assert rows["wt-pr1-x"]["action"] == "kept" and wt.is_dir()
+
+
+def test_checkout_at_main_tip_of_a_merged_pr_keeps_the_orphan_ttl(env: Env) -> None:
+    """A fresh worktree on the squash commit of merged PR #1 contains no PR head: it is no merge-check checkout."""
+    wt, pr_oid = _pr_checkout(env)
+    git(wt, "checkout", "-q", "--detach", "origin/main")
+    rows = _reap_gh(env, _lookup(env, pr_oid, "MERGED"))
+    assert rows["wt-pr1-m"]["action"] == "kept" and rows["wt-pr1-m"]["reason"] == "orphan_within_ttl"
+    assert wt.is_dir()

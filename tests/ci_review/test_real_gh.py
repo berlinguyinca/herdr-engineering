@@ -188,9 +188,9 @@ class GitHubApi:
             return 200, DIFF.encode(), "text/plain"
         if m == "GET" and p == "/user":
             return 200, {"login": "review-bot"}, "application/json"
-        if m == "GET" and re.fullmatch(rf"/repos/{REPO}/commits/{SHA}/status", p):
-            page = int(r["query"].get("page", ["1"])[0])
-            return 200, {"statuses": self.statuses if page == 1 else []}, "application/json"
+        if m == "GET" and re.fullmatch(rf"/repos/{REPO}/commits/{SHA}/statuses", p):
+            page = int(r["query"].get("page", ["1"])[0])      # the list endpoint (tests seed it newest first)
+            return 200, self.statuses if page == 1 else [], "application/json"
         if m == "GET" and re.fullmatch(rf"/repos/{REPO}/commits/{SHA}/check-runs", p):
             page = int(r["query"].get("page", ["1"])[0])
             return 200, {"check_runs": self.check_runs if page == 1 else []}, "application/json"

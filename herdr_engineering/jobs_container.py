@@ -23,6 +23,10 @@ LABEL = "herdr.jobs"
 GATEWAY_MONITOR = "gateway-monitor"
 HINDSIGHT_BACKUP = "hindsight-backup"
 CONTROLPLANE_BACKUP = "controlplane-backup"
+FABRIC_CERTS = "fabric-certs"
+COLLAB_CERT_RENEW = "collab-cert-renew"
+COLLAB_SYNC = "collab-sync"
+PIPELINES_SYNC = "pipelines-sync"
 
 # state and labels only: the container's environment never leaves docker
 INSPECT_FORMAT = '{"State":{{json .State}},"Labels":{{json .Config.Labels}}}'

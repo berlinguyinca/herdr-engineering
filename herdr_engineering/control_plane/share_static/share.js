@@ -16,7 +16,7 @@ import { renderLandingBar, renderSigninCard, rememberReturn, takeReturn } from "
   var SIGNIN_PATH = /^(\/s\/[A-Za-z0-9_-]{43}\/)signin$/;
   // /s/<token>/k/<session>/<f|v>/<entry>: the entry is one or more plain path segments (no backslash, query, fragment,
   // control or space character, no empty segment) so the browser cannot resolve it anywhere but under the share.
-  var LANDING_PATH = /^\/s\/[A-Za-z0-9_-]{43}\/k\/[A-Za-z0-9_.-]{1,768}\/[fv]\/[^\/\\?#\x00-\x20\x7f]+(?:\/[^\/\\?#\x00-\x20\x7f]+)*$/;
+  var LANDING_PATH = /^\/s\/[A-Za-z0-9_-]{43}\/k\/[A-Za-z0-9_.-]{1,1280}\/[fv]\/[^\/\\?#\x00-\x20\x7f]+(?:\/[^\/\\?#\x00-\x20\x7f]+)*$/;
   var DOT_SEGMENT = /(?:^|\/)(?:\.|\.\.|%2e|\.%2e|%2e\.|%2e%2e)(?:\/|$)/i;
   var ENCODED_SEPARATOR = /%(?:2f|5c|00|3f|23)/i;
 
@@ -62,6 +62,18 @@ import { renderLandingBar, renderSigninCard, rememberReturn, takeReturn } from "
     location.assign(p.url);
   }
 
+  // The operator has not yet approved this person: the answer is a 403 whose JSON body is exactly
+  // {"status": "awaiting_approval"}. Anything else stays the ordinary failure.
+  async function awaiting(r) {
+    var body = null;
+    try { body = await r.json(); } catch (e) { return false; }
+    if (!body || body.status !== "awaiting_approval" || Object.keys(body).length !== 1) return false;
+    var el = document.getElementById("status");
+    if (!el) return false;
+    el.textContent = "Your request to open this is with the operator. You will be able to open the link once they approve you.";
+    return true;
+  }
+
   async function openShare(sharePath, tokens) {
     // same-origin: the response sets the HttpOnly write cookie that the annotation routes require
     var r = await fetch(sharePath + "session", {
@@ -71,6 +83,7 @@ import { renderLandingBar, renderSigninCard, rememberReturn, takeReturn } from "
       headers: { "Authorization": "Bearer " + tokens.access, "X-Id-Token": tokens.id }
     });
     forget(); // the session path replaces the tokens; nothing is kept either way
+    if (r.status === 403 && (await awaiting(r))) return;
     if (!r.ok) throw new Error("session");
     var got = await r.json();
     if (!got || !safeLanding(got.landing, sharePath)) {
