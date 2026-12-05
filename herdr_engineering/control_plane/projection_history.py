@@ -10,7 +10,7 @@ from datetime import UTC, datetime, timedelta
 PRIVATE_TYPES = frozenset({'lineage', 'review_request', 'inspector', 'host_metrics',
                            'agent_identity', 'agent_summary', 'deployment', 'deployment_plan',
                            'deployment_request', 'deployment_escalation', 'mission_activity_store'})
-ENVELOPE_ONLY = ('host', 'session', 'mission', 'service', 'inspector', 'lineage')
+ENVELOPE_ONLY = ('host', 'session', 'mission', 'service', 'inspector', 'mission_activity', 'lineage')   # mission_activity: retired, old rows stay hidden
 
 
 def hidden_history(kind):
