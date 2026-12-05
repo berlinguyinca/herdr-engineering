@@ -1,0 +1,135 @@
+# Control-plane memory: design
+
+Status: draft for operator confirmation. Date: 2026-12-05. Scope: the control-plane stack (web, worker, Postgres, deploy prewarm).
+Code references are to `origin/main` at `a5d23896`.
+
+## 1. Intent
+
+The control plane is about to move onto a cluster head node that cannot get more RAM: 62 GiB, shared with the batch scheduler, network boot services and an LLM gateway. Today it runs on a host with 503 GiB and uses about 25 GiB. The operator's words: "make it more efficient so memory is not an issue anymore... there should be no large need for memory in the first place."
+
+So this is not a tuning pass. The stack should be small by design, and stay small as telemetry keeps arriving.
+
+## 2. Measured baseline (current host, 2026-12-05, read-only)
+
+| item | measured |
+|---|---|
+| worker process | about 8.9 GiB RSS, 99.8% anonymous heap |
+| web process | about 7.4 GiB RSS, 99.8% anonymous heap |
+| Postgres container | about 8.5 GiB (`shared_buffers=8GB`, `maintenance_work_mem=1GB`; `deploy/control-plane/compose.yaml:68,74`) |
+| deploy prewarm | 13 GiB peak on the last good run, 5.1 h full replay of 26.3M rows; an earlier run was OOM-killed at its 24 GiB cap (default at `deploy/control-plane/deploy.sh:146`) |
+| memory limits | none on web, worker or Postgres (only the optional memory services have one, `compose.yaml:532,579`) |
+
+Database: 100 GB in total.
+
+| table | size | note |
+|---|---|---|
+| `fabric_events` | 61 GB (23 heap, 23 index, 15 toast) | 90% of rows and 94% of bytes are `inspector.*` |
+| `recovery_checkpoint_rows` | 15 GB | legacy second copy of event rows |
+| `fabric_events_archive` | 14 GB | cold, nobody reads it |
+| `wg_assertion` | 4.4 GB | derived from events, no retention |
+| `recovery_checkpoint_covered` | 4.3 GB | legacy |
+
+Three near-duplicate indexes on (actor id, event_id) on `fabric_events` cost 12.9 GB. Inflow is roughly 0.6 to 1.7M events/day and falling. Retention code exists but is not applied: `apply_retention` is never called outside tests (`retention.py:9-14`, `:53`); only `sweep_token_usage` runs (`api.py:1918-1930`). The archive and compaction jobs default to `enabled: false, dry_run: true` (`inspector_archive.py:63-64`).
+
+Why the heap is big (verified in code):
+
+- Web builds a full in-memory `ControlPlaneRepo` at boot (`api.py:450-452`, `bridge.py:716`).
+- Worker builds a second, throwaway full repo every 300 s just to republish the checkpoint (`projection_refresh.py:16`, `cli.py:6225`, `bridge.py:199-229`).
+- Restore and publish hold several full copies at once: `copy.deepcopy` of the capsule state (`projection_checkpoint.py:187,230`), `import_state` stream copies, and a verify decode after encode (`projection_store.py:182-185`).
+- The checkpoint is invalidated by almost every deploy, because the fingerprint hashes every `control_plane/*.py` (`projection_checkpoint.py:70-82`). With no matching capsule the prewarm has to full-replay.
+- Appended events are never evicted for most entity types (`repo.py:2892+`). `_agent_identity_history` (`repo.py:223,675`) and `_collab_replay` (`repo.py:269`) grow without bound.
+
+## 3. Goals
+
+1. Whole stack (web, worker, Postgres) at about 3 to 4 GiB steady RSS.
+2. A deploy adds at most 1 GiB and, in the normal case, does no full replay.
+3. Database shrinks to roughly 10 to 15 GB.
+4. Every container has a memory limit.
+5. No behaviour is lost that the dashboard or the APIs rely on.
+
+Non-goals: moving to the cluster head (a separate follow-on design, a `fabric_host` role in the cluster's Ansible repo); changing the event-sourcing model for non-telemetry domain events.
+
+Anti-goals: silently losing domain history; a migration that needs long downtime or cannot be rolled back; trading memory for a 5-hour deploy.
+
+## 4. Design, as separable workstreams
+
+Each workstream ships as its own PR and has its own acceptance number. Baselines are from section 2.
+
+### W1. Inspector telemetry leaves the event journal
+
+Inspector rows are the bulk of the journal and are written through `_persist_inspector` (`repo.py:380-396`) into `fabric_events`. They are not domain history; the inspector already treats its in-memory ring and a snapshot as authoritative for recent data (`inspector_snapshot.py:1-12`).
+
+Design: new tables for inspector detail (partitioned by day, so retention is a partition drop, not a row delete) and a small rollup table.
+
+**DESIGNER CALL, operator to confirm:**
+- Keep detailed inspector rows (tool, message, model, file) for **30 days**, then drop the partition.
+- Keep **usage totals indefinitely**, rolled up per day, per session and per agent. The rollup is written as rows arrive, so it does not depend on the detail still existing.
+- Lifecycle and preference rows that the projection needs stay small and are kept.
+
+Work: change the write path so inspector events go to the new tables (same acknowledgement rule for the required kinds); change the inspector read paths (`api.py` inspector handlers around `:5782-5906`, and the snapshot rebuild in `inspector_snapshot.py:34-47`, which currently reads `fabric_events` plus archive) to read the new tables; backfill the last 30 days of existing inspector rows plus build the rollups from all existing rows, then delete the old rows in batches, then rebuild the checkpoint once.
+
+Acceptance: `fabric_events` row count drops by about 90%; inspector and usage views return identical totals before and after on a fixed sample of sessions; new inspector writes do not touch `fabric_events`.
+
+### W2. No full in-memory repo
+
+Today the same full state is built twice (web serving, worker publishing) and every long stream stays resident. Identification and replacement:
+
+| in-memory structure | replacement |
+|---|---|
+| worker's throwaway repo (`projection_refresh.py:28-53`) | web publishes the checkpoint from its live repo, under the writer fence; worker drops the refresh thread. Fallback: a short-lived job process so memory returns to the OS |
+| `_events` and `_event_order` for long streams (`repo.py:2892+`) | extend the existing "compact" mechanism (`COMPACT_TYPES`, `projection_checkpoint.py:22`; history from SQL as for service/session, `projection_recovery.py:454`) to token usage, resource usage, scheduler observations, CI streams, where readers need only latest or an aggregate |
+| `_agent_identity_history`, `_collab_replay` | latest per identity plus counters; history read from SQL |
+| inspector store (256 MB default, `inspector.py:81-82`) | lower the ceiling to 64 to 128 MB once W1 lands (config only) |
+| `record_event` O(n) sequence scan (`repo.py:2905`) | per-stream counter (CPU only, bundled here as it is trivial) |
+
+Order inside W2: publish-from-web first (removes the worker's 8.9 GiB), then stream-by-stream compaction, measuring after each.
+
+Acceptance: worker RSS under 0.5 GiB; web RSS under 1.5 GiB; every API response the dashboard uses unchanged (contract tests on a recorded set of calls).
+
+### W3. Checkpoints that survive deploys
+
+- Replace the all-files `code_fingerprint()` (`projection_checkpoint.py:70-82`) with an explicit `PROJECTION_SCHEMA_VERSION`, bumped only when reducers or the capsule format change. This subsumes the hand-edited compatibility aliases. Add a test that fails when reducer files change without a version bump or an explicit "no state change" marker, so the manual step cannot be forgotten silently.
+- Prewarm folds only the tail onto the live capsule (the candidate-plus-tail path already exists, `projection_recovery.py:206-343`).
+- Streaming capsule write and read, in sections, instead of one JSON blob up to 1 GiB (`projection_store.py:6`).
+- Remove the redundant deepcopies (`projection_checkpoint.py:187,230`, `bridge.py` full-load copies) and the verify decode after encode (`projection_store.py:184`), replacing it with a checksum check on write.
+- Safety net: deploy fails early if the new version would require a full replay, instead of starting one; lower the prewarm memory cap to a value near the target.
+
+Acceptance: a normal deploy finishes the prewarm in minutes with peak at most 1 GiB over baseline; restore peak at most 1.5x steady state.
+
+### W4. Storage clean-up and limits
+
+- Postgres: `shared_buffers` about 1 GB, `maintenance_work_mem` 256 MB (page cache does the rest; `effective_cache_size` stays a planner hint). Container memory limits on web, worker, Postgres and the prewarm job.
+- Drop the duplicate (actor id, event_id) indexes, keeping the unique one that enforces correctness; check query plans first. About 8 to 9 GB.
+- Retire `recovery_checkpoint_rows` and `recovery_checkpoint_covered` (about 19 GB). The read path in `bridge.py:262-330` is the legacy fallback and loads everything into one list. Remove the fallback only after W3 has been live for a release; keep a pg_dump of the tables until then.
+- Turn on retention for real: wire `apply_retention` (`retention.py:53`) with operator-approved TTLs; enable compaction and archive (`dry_run:false`) in the staged order below; add an archive purge policy for `fabric_events_archive` (nothing deletes from it today).
+- `wg_assertion`: prune by age or rebuild from retained events (`work_graph_store.py` rebuild truncates), after confirming nothing reads assertions older than the chosen window.
+
+Acceptance: Postgres container RSS under 1.5 GiB; database 10 to 15 GB; every container reports a non-host-sized limit.
+
+## 5. Order, rollout and measurement
+
+Order: W4a (Postgres settings and container limits, hours) -> W3 (stable fingerprint, tail prewarm) -> W1 (telemetry out of the journal) -> W2 (single projection, compaction) -> W4b (indexes, legacy tables, retention).
+
+Why: W4a is risk-free and gets the biggest immediate saving. W3 makes every later deploy cheap, so the remaining workstreams can ship without 5-hour deploys. W1 removes most of the replay and the disk. W2 needs W1 first because the checkpoint is then small enough to publish from web. Dropping legacy tables and indexes goes last, after the new paths have been live.
+
+Per step on the live host: take a pg_dump (existing pre-deploy dump), apply additive migrations first (new tables, new indexes), switch writes, backfill in batches with a rate limit, verify counts, then delete old data in a later PR. Rollback is the previous image plus the untouched old data until the delete step. Deletions are always a separate, later step.
+
+Measured after each step, recorded in the PR: per-container RSS (container stats and process PSS), prewarm peak RSS and duration, table and index sizes, row counts per entity type, and the API contract check.
+
+## 6. Risks and open questions
+
+- The steady-state heap has not been profiled per structure; the ranking comes from code. The replay curve (about 450 B per row) describes the replay peak, while steady state holds about 2.6M retained rows plus capped stores. First task of W2 is a heap profile of the `import_state` phases.
+- Publishing the checkpoint from web needs a consistent capture under the writer fence; if that proves hard, use the job-process fallback.
+- Moving inspector writes changes the durability path (`record_required` acknowledgements). It needs a failure test.
+- Several inspector rows are ingested long after their source timestamp (batch or backfill), so the 30-day window must be by ingest time, not source time. Confirm.
+- Retention TTLs for CI, telemetry and archive are operator decisions, not made here.
+- Fleet configuration (inspector limits, archive flags, usage retention days) lives outside the repo and must be checked on the host before W4.
+- Dropping legacy tables is irreversible without the dump; keep the dump for one release.
+
+## 7. What is left to the builder
+
+- Exact table layout, partition boundaries and rollup keys for W1; the backfill batch size and pacing.
+- Which stream types W2 can compact safely, determined by reading each reader (feed, dashboard, scheduler).
+- The version-bump guard test in W3, and the sectioned capsule format.
+- Index drop list after plan checks; the final TTL values; the Postgres tuning values under real load.
+- The follow-on design for the cluster head role is out of scope here.
