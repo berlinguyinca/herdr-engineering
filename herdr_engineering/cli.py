@@ -45,7 +45,6 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version",
                         version=f"herdr-eng {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("communications", help="install, sync or inspect native agent communication audit")
 
     from .agent_ops_tui import register as register_agent_ops_tui
     register_agent_ops_tui(sub)
@@ -207,25 +206,6 @@ def _build_parser() -> argparse.ArgumentParser:
                     help="fail instead of starting without a key when the control plane is down")
     p2.add_argument("command", nargs=argparse.REMAINDER, help="-- command and args")
     p2.set_defaults(func=_cmd_session_run)
-
-    # powerpack ------------------------------------------------------------
-    pp = sub.add_parser("powerpack", help="distribution & lifecycle (spec 0050)")
-    pps = pp.add_subparsers(dest="powerpack_command", required=True)
-    pps.add_parser("status", help="show lock, enabled plugins, snapshots").set_defaults(func=_cmd_pp_status)
-    p = pps.add_parser("enable", help="enable a plugin policy")
-    p.add_argument("plugin"); p.add_argument("--reason", default="")
-    p.set_defaults(func=_cmd_pp_enable)
-    p = pps.add_parser("disable", help="disable a plugin policy")
-    p.add_argument("plugin"); p.add_argument("--reason", default="")
-    p.set_defaults(func=_cmd_pp_disable)
-    p = pps.add_parser("snapshot", help="snapshot lock+config for rollback")
-    p.add_argument("tag"); p.set_defaults(func=_cmd_pp_snapshot)
-    pps.add_parser("preflight", help="run update preflight (blocks incompatible)").set_defaults(func=_cmd_pp_preflight)
-    p = pps.add_parser("rollback", help="restore prior known-good snapshot")
-    p.add_argument("target", nargs="?", default=None,
-                   help="snapshot path or tag (default: most recent)")
-    p.add_argument("--snapshot", default=None, help=argparse.SUPPRESS)
-    p.set_defaults(func=_cmd_pp_rollback)
 
     # naming ---------------------------------------------------------------
     p = sub.add_parser("name", help="derive canonical workspace identity (spec 0010)")
@@ -1046,9 +1026,6 @@ def _build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("web", help="private web/mobile control surface (spec 0060)")
     p.add_argument("--host", default=None); p.add_argument("--port", type=int, default=None)
     p.set_defaults(func=_cmd_web)
-
-    from .architecture import command as _architecture_command
-    _architecture_command.register(sub)
 
     # control-plane --------------------------------------------------------
     p = sub.add_parser("control-plane",
@@ -2085,48 +2062,6 @@ def _cmd_agent_mine(args) -> int:
     from . import agent_mine
     args.out = os.path.expanduser(args.out)
     return agent_mine.agent_mine_main(args)
-
-
-def _cmd_pp_status(args) -> int:
-    from .powerpack import PowerpackManager
-    _print_json(PowerpackManager().status())
-    return 0
-
-
-def _cmd_pp_enable(args) -> int:
-    from .powerpack import PowerpackManager
-    PowerpackManager().enable(args.plugin, reason=args.reason)
-    _print_json({"ok": True, "plugin": args.plugin, "enabled": True})
-    return 0
-
-
-def _cmd_pp_disable(args) -> int:
-    from .powerpack import PowerpackManager
-    ok = PowerpackManager().disable(args.plugin, reason=args.reason)
-    _print_json({"ok": ok, "plugin": args.plugin, "enabled": False})
-    return 0
-
-
-def _cmd_pp_snapshot(args) -> int:
-    from .powerpack import PowerpackManager
-    snap = PowerpackManager().snapshot(args.tag)
-    _print_json({"ok": True, "snapshot": str(snap)})
-    return 0
-
-
-def _cmd_pp_preflight(args) -> int:
-    from .powerpack import PowerpackManager
-    res = PowerpackManager().update_preflight()
-    _print_json(res.to_dict())
-    return 0 if res.ok else 1
-
-
-def _cmd_pp_rollback(args) -> int:
-    from .powerpack import PowerpackManager
-    target = args.target or args.snapshot
-    snap = PowerpackManager().rollback(target)
-    _print_json({"ok": True, "snapshot": str(snap)})
-    return 0
 
 
 def _cmd_name(args) -> int:
@@ -4886,16 +4821,6 @@ def _cmd_cp_web(args) -> int:
         usage_prices = usage_prices_config(cp.get("usage"))
     except ValueError as exc:
         raise SystemExit(f"fleet config {exc}") from None
-    from .control_plane.agent_evolution import evolution_config
-    try:
-        evolution = evolution_config(cp.get("evolution"))
-    except ValueError as exc:
-        raise SystemExit(f"fleet config {exc}") from None
-    from .control_plane.learning_trails import learning_config
-    try:
-        learning = learning_config(cp.get("learning"))
-    except ValueError as exc:
-        raise SystemExit(f"fleet config {exc}") from None
     from .control_plane.attention_inbox import attention_config
     try:
         attention = attention_config(cp.get("attention"))
@@ -5064,7 +4989,11 @@ def _cmd_cp_web(args) -> int:
         from .control_plane.collab_attention import normalize_insights
         from .control_plane.collab_context import normalize_contextual
         from .control_plane.collab_workbench import normalize_steering
-        collab.steering = normalize_steering(getattr(args, "collab_steering", None))
+        steering_cfg = getattr(args, "collab_steering", None)
+        if isinstance(steering_cfg, dict) and ("forks" in steering_cfg or {"fork", "promote"} & set(steering_cfg.get("actions") or ())):
+            print("herdr-eng: control_plane.collab.steering forks and the fork and promote actions are ignored; forks were removed",
+                  file=sys.stderr)
+        collab.steering = normalize_steering(steering_cfg)
         collab.contextual = normalize_contextual(getattr(args, "collab_contextual", None))
         collab.insights = normalize_insights(getattr(args, "collab_insights", None))
         from .control_plane.collab_team_rooms import normalize_team_rooms
@@ -5079,10 +5008,23 @@ def _cmd_cp_web(args) -> int:
     fabric_listen = None
     if collab is not None and collab.fabric_trust.get("listen_host"):      # slice 6a: startup-only, a restart applies a change
         fabric_listen = (collab.fabric_trust["listen_host"], collab.fabric_trust["listen_port"])
-    if cp.get("rakazo_bridge") is not None:
-        print("herdr-eng: control_plane.rakazo_bridge is ignored; the Shepherd phone bridge was removed", file=sys.stderr)
-    if cp.get("personal_assistant") is not None:
-        print("herdr-eng: control_plane.personal_assistant is ignored; the personal assistant was removed", file=sys.stderr)
+    for key, what in (("rakazo_bridge", "the Shepherd phone bridge"), ("personal_assistant", "the personal assistant"),
+                      ("skill_registry", "the skill registry"),
+                      ("learning", "learning trails"), ("evolution", "agent evolution")):
+        if cp.get(key) is not None:
+            print(f"herdr-eng: control_plane.{key} is ignored; {what} was removed", file=sys.stderr)
+    intel = cp.get("project_intelligence")
+    if intel is not None:
+        if isinstance(intel, dict) and "repair" in intel:
+            print("herdr-eng: control_plane.project_intelligence.repair is deprecated; move it to review_gate.repair",
+                  file=sys.stderr)
+        if not isinstance(intel, dict) or set(intel) - {"repair"}:
+            print("herdr-eng: control_plane.project_intelligence is ignored except repair; project intelligence was removed",
+                  file=sys.stderr)
+    arch = cp.get("architecture")
+    if isinstance(arch, dict) and set(arch) - {"agent_hosts", "require_host_binding"}:
+        print("herdr-eng: control_plane.architecture is ignored except agent_hosts and require_host_binding; "
+              "the architecture view was removed", file=sys.stderr)
     if dsn and not args.collab_only:
         _warn_unrevoked_assistant_tokens(dsn)
     member_web = _member_web(cp, collab, args)
@@ -5104,7 +5046,6 @@ def _cmd_cp_web(args) -> int:
                              fabric_resolver=_fabric_url_resolver(), fabric_services=_fabric_service_lister(), fabric_names=_fabric_names_getter(),
                              scheduler_admission=cp.get("scheduler_admission") is True,
                              scheduler_limits=cp.get("scheduler_limits") or {},
-                             skill_registry=cp.get("skill_registry"),
                              build_cache=cp.get("build_cache"),
                              summary_config=cp.get("agent_summaries") or {},
                              summary_report_config=cp.get("summary_report") or {},
@@ -5113,7 +5054,7 @@ def _cmd_cp_web(args) -> int:
                              agent_ops_config=cp.get("agent_ops") if isinstance(cp.get("agent_ops"), dict) else None,
                              review_quorum=_review_quorum_config(cp),
                              single_operator=cp.get("single_operator") is True,
-                             usage_retention=usage_retention, usage_prices=usage_prices, evolution=evolution, learning=learning, attention=attention,
+                             usage_retention=usage_retention, usage_prices=usage_prices, attention=attention,
                              ci_fix=ci_fix, missions=missions, github_pg_dsn=dsn, ci_log_tests=ci_log_tests,
                              public_port=args.collab_public_port,
                              public_host=args.collab_public_host,
@@ -6270,9 +6211,6 @@ def _cmd_cp_worker(args) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     communication_args = list(sys.argv[1:] if argv is None else argv)
-    if communication_args[:1] == ["communications"]:
-        from .communications import main as communications_main
-        return communications_main(communication_args[1:])
     if communication_args[:2] == ["handoff", "context-hook"]:
         return _retired_context_hook()  # hidden: not a registered subcommand, so it takes any arguments
     parser = _build_parser()

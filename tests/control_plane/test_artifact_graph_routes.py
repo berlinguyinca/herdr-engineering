@@ -2,12 +2,9 @@
 
 * retract / backfill:   POST /api/v1/artifacts/<id>/retract, POST /api/v1/artifacts/<id>/lineage/backfill
 * render-worker ingest: POST /api/v1/artifact-jobs/<job>/lineage (and the worker's own HTTP poster)
-* mail attachments:     POST /api/v1/artifacts/email-attachments
-The registry is an in-memory stand-in with the same method surface the server calls (the Postgres twin of the mail path is
-in test_email_attachment_postgres.py).
+The registry is an in-memory stand-in with the same method surface the server calls.
 """
 import asyncio
-import base64
 import hashlib
 import json
 import threading
@@ -387,77 +384,3 @@ def test_the_render_runner_hook_can_be_the_poster(world, tmp_path):
     asyncio.run(runner(_job(job_id="job_9")))
     assert seen and seen[0]["error"] is None and node(w, "artifact:artifact_1", "reader-key") == 200
     _ = _RustFS
-
-
-# --------------------------------------------------------------------------------------------- mail attachments
-def mail(mid="m1", thread="t1", filename="Fig 1.png", subject="results"):
-    return {"id": mid, "threadId": thread, "internalDate": "1790000000000",
-            "payload": {"mimeType": "multipart/mixed",
-                        "headers": [{"name": "From", "value": "Ann <ann@lab.example>"},
-                                    {"name": "Subject", "value": subject},
-                                    {"name": "Message-ID", "value": "<abc@lab.example>"}],
-                        "parts": [{"mimeType": "text/plain",
-                                   "body": {"data": base64.urlsafe_b64encode(b"see attached").decode()}},
-                                  {"mimeType": "image/png", "filename": filename,
-                                   "body": {"attachmentId": "att1", "size": len(PNG)}}]}}
-
-
-def attach(w, *, key="owner-key", data=PNG, audience=None, **extra):
-    body = {"message": mail(), "part_path": "1.2", "account": "gw@lab.example",
-            "data_base64": base64.b64encode(data).decode(),
-            "audience": [acl_id("reader-key")] if audience is None else audience, **extra}
-    return call(w, "/api/v1/artifacts/email-attachments", key=key, body=body)
-
-
-def test_mail_attachment_route_stores_a_versioned_artifact_readable_only_by_the_named_audience(world):
-    w = world
-    status, out = attach(w)
-    assert status == 201 and out["verdict"] == "accept" and out["graph"]["error"] is None
-    aid, vid = out["artifact_id"], out["version_id"]
-    assert sorted(out["audience"]) == sorted([acl_id("owner-key"), acl_id("reader-key")])
-    assert w.acl.can(aid, acl_id("owner-key"), "admin") and not w.acl.can(aid, acl_id("reader-key"), "edit")
-    assert node(w, f"artifact:{aid}", "reader-key") == 200 and node(w, f"artifact:{aid}@{vid}", "reader-key") == 200
-    assert node(w, f"artifact:{aid}", "other-key") == 404                       # not in the audience: invisible
-    blob = json.dumps(call(w, f"/api/v1/graph/nodes/artifact:{aid}", key="reader-key")[1])
-    for leaked in ("ann@lab.example", "results", "Fig 1.png", "gw@lab.example"):
-        assert leaked not in blob                                             # ids and digests only
-    assert w.store.versions[vid]["provenance"]["from"] == "ann@lab.example"   # original metadata is provenance (ACL side)
-    # the same delivery again is a duplicate, never a second artifact
-    status, again = attach(w)
-    assert status == 200 and again["verdict"] == "duplicate" and again["artifact_id"] == aid
-    assert len(w.store.artifacts) == 1
-
-
-def test_mail_attachment_route_derives_the_owner_from_authentication_and_refuses_unsafe_bytes(world):
-    w = world
-    assert attach(w, owner=acl_id("other-key"))[0] == 400 and attach(w, created_by="x")[0] == 400
-    assert attach(w, audience="everyone")[0] == 400
-    status, out = attach(w, data=b"<html><script>alert(1)</script></html>")
-    assert status == 422 and out["verdict"] in {"quarantine", "reject"} and out["artifact_id"] is None
-    assert w.store.artifacts == {}                                            # nothing stored
-    assert call(w, "/api/v1/artifacts/email-attachments", body={"message": {}, "data_base64": "!!!"})[0] == 400
-    assert call(w, "/api/v1/artifacts/email-attachments", key="nobody", body={})[0] == 401
-
-
-def test_mail_attachment_correction_is_a_new_version_and_cannot_widen_the_audience(world):
-    w = world
-    first = attach(w)[1]
-    prev = {"artifact_id": first["artifact_id"], "version_id": first["version_id"]}
-    fixed = PNG + b"\x01"
-    status, out = call(w, "/api/v1/artifacts/email-attachments", body={
-        "message": mail("m2"), "part_path": "1.2", "account": "gw@lab.example",
-        "data_base64": base64.b64encode(fixed).decode(), "audience": [], "previous": prev})
-    assert status == 201 and out["artifact_id"] == first["artifact_id"] and out["version_id"] != first["version_id"]
-    status, out = call(w, "/api/v1/artifacts/email-attachments", body={
-        "message": mail("m3"), "part_path": "1.2", "account": "gw@lab.example",
-        "data_base64": base64.b64encode(PNG + b"\x02").decode(), "audience": [acl_id("other-key")], "previous": prev})
-    assert status == 409 and out["verdict"] == "audience_widened"
-    status, _ = call(w, "/api/v1/artifacts/email-attachments", key="other-key", body={
-        "message": mail("m4"), "part_path": "1.2", "account": "gw@lab.example",
-        "data_base64": base64.b64encode(PNG + b"\x03").decode(), "audience": [], "previous": prev})
-    assert status == 403                                                      # no edit on that artifact
-    call(w, f"/api/v1/artifacts/{first['artifact_id']}/retract", body={})
-    status, _ = call(w, "/api/v1/artifacts/email-attachments", body={
-        "message": mail("m5"), "part_path": "1.2", "account": "gw@lab.example",
-        "data_base64": base64.b64encode(PNG + b"\x04").decode(), "audience": [], "previous": prev})
-    assert status == 409

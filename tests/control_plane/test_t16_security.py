@@ -115,7 +115,7 @@ def test_the_allow_list_is_exactly_what_the_dispatcher_handles_plus_plain_activi
                                        "review_finding", "pull_request", "token_usage", "resource_usage", "ai_sync", "fleet_rollout"}
     assert INGEST_ENTITY_TYPES - DISPATCHED_ENTITY_TYPES == {"task", "note", "workspace", "ledger",
                                                                         "platform", "lifecycle",
-                                                                        "repository", "request", "span", "communication"}
+                                                                        "repository", "request", "span"}
 
 
 @pytest.mark.parametrize("entity_type", ["repository", "request", "span"])
@@ -1127,14 +1127,6 @@ def test_the_insights_reader_names_the_evidence_writers_to_the_graph(fx):
     graph.room_graph = spy
     prog(f)
     assert seen and "key:op" in seen[0] and f"collab:room:{f.room}" in seen[0]
-
-
-def test_the_fork_evidence_reader_names_the_evidence_writers_to_the_graph(monkeypatch):
-    from herdr_engineering.control_plane import forks
-    readers = []
-    monkeypatch.setattr(forks, "_get", lambda graph, reader, nid, kind: readers.append(reader) or None)
-    forks._evidence(object(), {"id": "user:bob"}, "approach:x", "a" * 40, None, {"evidence_writers": ["key:w1"]})
-    assert readers and all(r["keep_writers"] == frozenset({"key:w1"}) for r in readers)
 
 
 # ======================================================================== L1 round 2

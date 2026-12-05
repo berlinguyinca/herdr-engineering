@@ -25,7 +25,7 @@ class RequestMetrics:
         if resource not in {'missions', 'sessions', 'hosts', 'services', 'health', 'ingest',
                             'mission-activity', 'activity', 'events', 'analytics', 'ci',
                             'github', 'fleet', 'reviews', 'artifacts', 'publications',
-                            'scheduler', 'handoffs', 'llm', 'architecture', 'collab',
+                            'scheduler', 'handoffs', 'llm', 'collab',
                             'attention', 'review-gate', 'graph', 'mission-outcomes'}:
             resource = 'other'
         return '/api/v1/' + resource + '/:id' * min(4, len(parts) - 3)

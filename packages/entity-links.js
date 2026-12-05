@@ -26,7 +26,6 @@ export const ENTITY_ROUTES = {
   'llm-session': (id, p) => `#/llm/session/${enc(id)}${q(p)}`,
   handoff: (id, p) => `#/handoffs${q({ open: id, ...p })}`,
   artifact: (id, p) => `#/artifacts/${enc(id)}${q(p)}`,
-  'intel-project': (id, p) => `#/intelligence${q({ project: id, ...p })}`,
 };
 export const ENTITY_KINDS = Object.keys(ENTITY_ROUTES);
 

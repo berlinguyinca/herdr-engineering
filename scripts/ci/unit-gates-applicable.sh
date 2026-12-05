@@ -53,9 +53,7 @@ herdr_artifact_host/share_static/
 schemas/
 playwright.'
     COVERED_FILES='scripts/ci/ui-gates.sh
-eslint.communications.config.mjs
 eslint.scratch.config.mjs
-tsconfig.communications.json
 scripts/ci-pipeline-freshness.sh
 package.json
 package-lock.json

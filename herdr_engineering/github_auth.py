@@ -81,8 +81,6 @@ EVIDENCE_PERMISSIONS = {"contents": "read", "metadata": "read"}
 CATALOG_PERMISSIONS = {"issues": "read", "metadata": "read"}
 #: The GitHub cache's Projects v2 sync (organization projects; items reference issues).
 PROJECTS_PERMISSIONS = {"issues": "read", "metadata": "read", "organization_projects": "read"}
-#: Project intelligence's PR poller: the open pull requests of a mapped repository.
-PULLS_PERMISSIONS = {"pull_requests": "read", "metadata": "read"}
 #: The review gate's reads: pull requests, their files and commits, compare.
 GATE_READ_PERMISSIONS = {"pull_requests": "read", "contents": "read", "metadata": "read"}
 #: The only permissions a read request may name, and only at ``read``.

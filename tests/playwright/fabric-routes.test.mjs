@@ -20,10 +20,10 @@ test('artifact and publication tables contain wide data on mobile', async () => 
 
 test('restored navigation retains upstream routes alongside the fabric routes', async () => withPage(async (page, base) => {
   const errors = []; page.on('pageerror', error => errors.push(error.message));
-  await boot(page, base, '/handoffs', () => ({ ...defaults, capabilities: ['architecture_v1'] }));
+  await boot(page, base, '/handoffs', () => ({ ...defaults, capabilities: [] }));
   await until(() => page.locator('[data-handoff-list]').textContent().then(text => text.includes('No handoffs')), 'handoffs loaded');
   const routes = await page.locator('#shell').getAttribute('routes').then(JSON.parse);
-  for (const path of ['/attention', '/architecture', '/ci', '/reviews', '/review-gate', '/llm', '/collab', '/local-services', '/system-services', '/artifacts', '/publications', '/scheduling', '/handoffs']) {
+  for (const path of ['/attention', '/ci', '/reviews', '/review-gate', '/llm', '/collab', '/local-services', '/system-services', '/artifacts', '/publications', '/handoffs']) {
     assert.ok(routes.some(route => route.path === path || (route.match || []).includes(path)), `navigation preserves ${path} (as an entry or a tab of one)`);
   }
   assert.deepEqual(errors, []);
@@ -68,23 +68,6 @@ test('publication actions show progress, recover from errors and remain availabl
   await until(() => button.isEnabled(), 'approval settled');
 }));
 
-test('scheduler preview keeps edited inputs and exposes progress and errors', async () => withPage(async (page, base) => {
-  let action;
-  await boot(page, base, '/scheduling', () => defaults);
-  await page.route('**/api/v1/scheduler/plan', route => { action = route; });
-  const form = page.locator('[data-scheduler-plan]'); await form.waitFor();
-  await form.locator('[name=request_id]').fill('my-preview');
-  await page.clock.runFor(31000); await sleep(80);
-  assert.equal(await form.locator('[name=request_id]').inputValue(), 'my-preview');
-  await form.locator('button').click(); await until(() => Boolean(action), 'placement request');
-  assert.equal(action.request().postDataJSON().request_id, 'my-preview');
-  assert.equal(await form.locator('button').isDisabled(), true);
-  assert.match(await form.locator('output').innerText(), /Planning/);
-  await action.fulfill({ status: 500, json: { error: 'scheduler unavailable' } });
-  await until(() => form.locator('button').isEnabled(), 'preview retry');
-  assert.match(await form.locator('output').innerText(), /scheduler unavailable/);
-}));
-
 test('a stalled handoff read is bounded, retries, and stops polling on disposal', async () => withPage(async (page, base) => {
   let stalled = true;
   const reads = await boot(page, base, '/handoffs', path => path === '/api/v1/handoffs/overview' ? (stalled ? { __hang: true } : { workspaces: [] }) : defaults);
@@ -95,7 +78,7 @@ test('a stalled handoff read is bounded, retries, and stops polling on disposal'
   assert.equal(reads['/api/v1/handoffs/overview'], 1, 'one request while stalled');
   stalled = false; await page.locator('[data-handoff-retry]').click();
   await until(() => page.locator('[data-handoff-summary]').innerText().then(text => text === '0 handoffs · 0 workspaces'), 'recovered graph');
-  await page.evaluate(() => { location.hash = '#/scheduling'; }); await page.locator('[data-scheduler-plan]').waitFor();
+  await page.evaluate(() => { location.hash = '#/hosts'; }); await page.locator('#view h1').filter({ hasText: 'Hosts' }).waitFor();
   await page.clock.runFor(90000); await sleep(100);
   assert.equal(reads['/api/v1/handoffs/overview'], 2);
 }));

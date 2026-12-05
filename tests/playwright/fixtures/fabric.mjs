@@ -1,4 +1,4 @@
-// /api/v1 fixtures: fabric (hosts, fleet, scheduler, ai-sync, services, fabric services, LLM usage, analytics).
+// /api/v1 fixtures: fabric (hosts, fleet, ai-sync, services, fabric services, LLM usage, analytics).
 // See ../dashboard-fixtures.mjs for the contract. Everything is derived from fixed numbers and ctx.ago(): no clock reads, no randomness.
 const GIB = 1024 ** 3;
 const HOST_NAMES = { beast: 'beast', bender: 'bender', zapp: 'zapp', nibbler: 'nibbler' };
@@ -92,14 +92,7 @@ function fleetInventory(ago) {
 const fleetConfigStatus = () => ({ revision: 'c41f9d2e7a10b8365fd2', last_error: null,
   hosts: [{ id: 'beast', applied_revision: 'c41f9d2e7a10b8365fd2' }, { id: 'bender', applied_revision: '9be03a77c1d4e5f60a12' }, { id: 'zapp', applied_revision: null }] });
 
-// ---- scheduler / ai-sync ------------------------------------------------------------------------------------------------------------------
-const scheduler = () => ({ queued_agents: 3, claimed_executions: 7, hosts: [
-  { host_uid: 'host_beast', host_name: 'beast', platform: 'linux/amd64', trusted: true, owned: true, reachable: true, policy: { mode: 'automatic', revision: 12 }, telemetry: { freshness_seconds: 18 }, capacity: { total_cpu: 64, total_memory_gib: 128 } },
-  { host_uid: 'host_bender', host_name: 'bender', platform: 'linux/amd64', trusted: true, owned: true, reachable: true, policy: { mode: 'automatic', revision: 9 }, telemetry: { freshness_seconds: 41 }, capacity: { total_cpu: 32, total_memory_gib: 64 } },
-  { host_uid: 'host_zapp', host_name: 'zapp', platform: 'linux/arm64', trusted: true, owned: true, reachable: true, policy: { mode: 'manual_only', revision: 4 }, telemetry: { freshness_seconds: 7260 }, capacity: { total_cpu: 8, total_memory_gib: 16 } },
-  { host_uid: 'host_nibbler', host_name: null, platform: 'darwin/arm64', trusted: false, owned: false, reachable: false, policy: { mode: 'automatic', revision: 1 }, telemetry: { freshness_seconds: null }, capacity: {} },
-] });
-
+// ---- ai-sync ------------------------------------------------------------------------------------------------------------------
 const aiSync = (ago) => ({ hosts: [
   { host_id: 'beast', ai_sync_version: '2.4.1', envs_enabled: ['claude', 'codex', 'pi'], last_sync_ts: ago(1260), ahead: 0, behind: 0, drifted_files_count: 0, drift_sample: [], skipped_links_count: 0, verify_ok: true, verify_errors_count: 0, verify_error_sample: [], last_error: null, checked_at: ago(120) },
   { host_id: 'bender', ai_sync_version: '2.4.1', envs_enabled: ['claude', 'pi'], last_sync_ts: ago(3 * 3600), ahead: 2, behind: 1, drifted_files_count: 3, drift_sample: ['.claude/settings.json', '.claude/skills/review/SKILL.md', '.pi/extensions/memory.json'], skipped_links_count: 2,
@@ -362,7 +355,6 @@ export function answer(pathname, method, params, ctx) {
   if ((m = pathname.match(/^\/api\/v1\/hosts\/([^/]+)$/))) return hostRecords(ago).find((h) => h.host_id === m[1]);
   if (pathname === '/api/v1/fleet/inventory') return fleetInventory(ago);
   if (pathname === '/api/v1/fleet/config/status') return fleetConfigStatus();
-  if (pathname === '/api/v1/scheduler') return scheduler();
   if (pathname === '/api/v1/ai-sync') return aiSync(ago);
   if (pathname === '/api/v1/services') return params.get('view') === 'catalog' ? serviceCatalog(params, ago) : { services: serviceRecords(ago).map(({ state, ...s }) => s) };
   if ((m = pathname.match(/^\/api\/v1\/services\/([^/]+)$/))) {

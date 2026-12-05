@@ -117,7 +117,7 @@ def test_facts_fn_builds_independence_from_systems_of_record():
             return [{"event_type": "verdict", "payload": {"verdict": "PASS", "sha": SHA, "reviewer_model": "gpt-6"}}]
 
     fams = {"claude": "anthropic", "gpt": "openai"}
-    facts = rg.make_facts_fn(app=GApp(), repo=Repo(), registry=Reg(), families_fn=lambda: fams, board_lookup=lambda k: ("p", "o/r#7"))(ENR, PR)
+    facts = rg.make_facts_fn(app=GApp(), repo=Repo(), registry=Reg(), families_fn=lambda: fams)(ENR, PR)
     assert facts == {"human_approvals": 1, "changes_requested": False, "provenance_signed": True, "author_context": "s-1",
                      "author_model_family": "anthropic", "reviewer_context": "gate-reviewer", "reviewer_model_family": "openai"}
     full = dict(FULL, require_human_approval=True)
@@ -126,11 +126,11 @@ def test_facts_fn_builds_independence_from_systems_of_record():
     assert gate(full, App(DOC), rg.make_facts_fn(app=GApp(), repo=Repo(), registry=Reg(), families_fn=lambda: {})(ENR, PR))[0] == "wait"
 
 
-def test_untracked_incident_waits_and_counters_enforce_the_budgets():
-    # an enabled gate whose facts say the PR is not bound to a tracked incident never auto-merges
+def test_uncountable_attempts_wait_and_counters_enforce_the_budgets():
+    # an enabled gate that cannot count this PR's attempts never auto-merges
     out = rg.make_repair_gate(app=App(DOC), policy_fn=lambda: rg.policy_from_section(FULL),
-                              facts_fn=lambda e, p: dict(GOOD_FACTS, incident_unbound=True))(ENR, PR, CHECKS)
-    assert out[0] == "wait" and "not tied to a tracked incident" in out[1][0]
+                              facts_fn=lambda e, p: GOOD_FACTS, attempt_fn=lambda e, p: None)(ENR, PR, CHECKS)
+    assert out[0] == "wait" and "attempts cannot be counted" in out[1][0]
     # attempt and cascade counters reach the policy (previously defaulted to 1 and 0)
     over = rg.make_repair_gate(app=App(DOC), policy_fn=lambda: rg.policy_from_section(dict(FULL, max_attempts=2, max_open_repair_prs=1)),
                                facts_fn=lambda e, p: GOOD_FACTS, attempt_fn=lambda e, p: 3)
@@ -140,23 +140,43 @@ def test_untracked_incident_waits_and_counters_enforce_the_budgets():
     assert cascade(ENR, PR, CHECKS)[0] == "reject"
 
 
-def test_make_counters_counts_runs_and_other_open_repair_prs():
+def test_make_counters_counts_runs_tied_by_recorded_pr_and_other_open_repair_prs():
     class A:
         def open_prs(self, repo):
             return [NS(number=7, head_ref="herdr-ci-fix/a"), NS(number=8, head_ref="herdr-ci-fix/b"), NS(number=9, head_ref="feat/x")]
 
     class R:
+        streams = {"f1": [{"payload": {"repository": "o/r", "run": "o/r:7"}}, {"payload": {"pr_url": "https://h/o/r/pull/7"}}],
+                   "f2": [{"payload": {"repository": "o/r", "run": "o/r:7"}}],
+                   "f3": [{"payload": {"repository": "o/r", "run": "o/r:9"}}, {"payload": {"branch": "herdr-ci-fix/b"}}],
+                   "f4": [{"payload": {"repository": "x/other", "run": "o/r:7"}}]}
+
+        def entity_ids(self, e):
+            return list(self.streams)
+
+        def stream(self, e, i):
+            return self.streams[i]
+
+    attempt, open_prs = rg.make_counters(app=A(), repo=R())
+    assert attempt(ENR, NS(number=7, head_ref="herdr-ci-fix/a")) == 2   # f1 and f2 are the two requests for run o/r:7
+    assert attempt(ENR, NS(number=8, head_ref="herdr-ci-fix/b")) == 1   # tied by recorded branch
+    assert attempt(ENR, NS(number=99, head_ref="herdr-ci-fix/z")) is None   # untied: cannot be counted
+    assert open_prs(ENR, NS(number=7)) == 1          # PR 8 only; itself and non-repair PRs excluded
+
+
+def test_max_attempts_triggers_from_the_recorded_fixes():
+    class R:
         def entity_ids(self, e):
             return ["f1", "f2", "f3"]
 
         def stream(self, e, i):
-            run = {"f1": 7, "f2": 7, "f3": 9}[i]
-            return [{"payload": {"repository": "o/r", "run": run}}]
+            extra = [{"payload": {"pr_url": f"https://h/o/r/pull/{PR.number}"}}] if i == "f1" else []
+            return [{"payload": {"repository": ENR.repo, "run": "r:1"}}, *extra]
 
-    attempt, open_prs = rg.make_counters(app=A(), repo=R(), board_lookup=lambda k: ("p", "o/r#7") if k == "o/r#7" else None)
-    assert attempt(ENR, NS(number=7)) == 2          # two repair requests for run 7
-    assert attempt(ENR, NS(number=99)) == 1          # unbound PR: the gate's incident_unbound check handles it
-    assert open_prs(ENR, NS(number=7)) == 1          # PR 8 only; itself and non-repair PRs excluded
+    attempt, _ = rg.make_counters(app=None, repo=R())
+    g = rg.make_repair_gate(app=App(DOC), policy_fn=lambda: rg.policy_from_section(dict(FULL, max_attempts=2)),
+                            facts_fn=lambda e, p: GOOD_FACTS, attempt_fn=attempt)
+    assert g(ENR, PR, CHECKS)[0] == "reject"
 
 
 def test_unknown_pr_author_means_no_approval_counts():
@@ -177,3 +197,13 @@ def test_unknown_pr_author_means_no_approval_counts():
     pr = NS(number=7, head_sha=SHA, base_ref="main", head_ref="herdr-ci-fix/x")      # no author_login
     facts = rg.make_facts_fn(app=GApp(), repo=Repo(), registry=Reg(), families_fn=dict)(ENR, pr)
     assert facts["human_approvals"] == 0
+
+
+def test_repair_section_prefers_review_gate_and_honours_the_legacy_key():
+    assert rg.repair_section({"review_gate": {"repair": {"enabled": True}}}) == {"enabled": True}
+    assert rg.repair_section({"project_intelligence": {"repair": {"enabled": True}}}) == {"enabled": True}
+    same = {"enabled": True}
+    assert rg.repair_section({"review_gate": {"repair": same}, "project_intelligence": {"repair": dict(same)}}) == same
+    assert rg.repair_section({"review_gate": {}}) is None
+    with pytest.raises(ValueError, match="both set and differ"):
+        rg.repair_section({"review_gate": {"repair": {"enabled": True}}, "project_intelligence": {"repair": {"enabled": False}}})

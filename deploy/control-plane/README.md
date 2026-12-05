@@ -313,11 +313,6 @@ prerequisites. `tests/test_deploy_units.py` checks that every unit parses and th
 |---|---|---|
 | `herdr-ci-fix-runner.service` + `.timer` | oneshot, timer-driven | `systemctl --user enable --now herdr-ci-fix-runner.timer` |
 | `herdr-ci-report-relay.service` + `.timer` | oneshot, timer-driven (see `docs/ci-test-reports.md`) | `systemctl --user enable --now herdr-ci-report-relay.timer` |
-| `herdr-architecture-serve.service` | long-running worker, no timer; config from `~/.config/herdr-engineering/architecture-serve.yaml` (template `architecture-serve.example.yaml`) | `systemctl --user enable --now herdr-architecture-serve.service` |
-
-The Architecture Explorer worker claims analysis requests for its host only; bind its agent key in
-`control_plane.architecture.agent_hosts` and set `require_host_binding: true` in production
-(`docs/specs/herdr-codeboarding-native-port-2026-10-23/REPORT.md`, "Flag and rollback").
 
 ## LLM keys for sessions
 
@@ -616,7 +611,7 @@ github:
   ```
 
   Tokens for a capability are repo-scoped, cached per permission set, and GitHub's answer is refused when it grants
-  more than was asked (`metadata: read` may ride along). The PR poller of project intelligence and the review gate's
+  more than was asked (`metadata: read` may ride along). The review gate's
   reads need **Pull requests: read** on the App. A static `github.token` has no write capability.
 - **The cache under the App** lists each configured owner's repositories (`repositoryOwner`, not `viewer`), and
   its catalog identity is the App's (not the hourly token), so token rotation does not purge it. Switching
@@ -713,7 +708,7 @@ control_plane:
       "key:0123456789ab": "<cognito user id>"     # key:<first 12 hex of sha256(api key)>, the id logged for the key
 ```
 
-The key is the same `key:<digest>` identity that `project_intelligence.viewers` uses, taken from the authenticated
+The key is the `key:<digest>` identity, taken from the authenticated
 `X-API-Key`; the client-sent `X-Herdr-User` header is never consulted. A mapped key uses `member:<id>` as the owner of
 folders, filing and pending, with email and groups from the member directory (the collab service's, in process). A missing
 or stale directory, or an unlisted member, answers `503 directory_stale` and shows nothing; a disabled or removed member

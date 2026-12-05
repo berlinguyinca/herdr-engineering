@@ -14,7 +14,7 @@ const NAV_AT = APP.indexOf('const NAV = [');
 const navPaths = [...APP.slice(NAV_AT, APP.indexOf('];', NAV_AT)).matchAll(/\bpath:\s*'([^']+)'/g)].map((m) => m[1]);
 // Every page the sidebar listed before the diagnostics route existed; the delta adds no sidebar row and rewrites nothing.
 const BEFORE = ['/overview', '/attention', '/herd', '/collab', '/teams', '/team-map', '/hosts', '/services',
-  '/llm', '/ci', '/reviews', '/github', '/architecture', '/artifacts', '/memory', '/intelligence'];
+  '/llm', '/ci', '/reviews', '/github', '/artifacts', '/memory'];
 // Pages main gained between H07 being written and this series landing. They are named rather than tolerated:
 // the assertion stays "nothing was added, dropped, renamed or moved out of NAV" and only grows deliberately.
 const ADDED_ON_MAIN_SINCE_H07 = ['/settings', '/agent-ops', '/access'];
@@ -48,10 +48,10 @@ test('the page shows no developer commentary: the rendered text carries no comme
 
 test('no navigation regression: the sidebar lists exactly what it listed before H07, and Diagnostics is a Hosts tab', () => {
   for (const page of BEFORE) assert.ok(navPaths.includes(page), `NAV no longer lists ${page}`);
-  assert.deepEqual([...navPaths].sort(), [...BEFORE, ...ADDED_ON_MAIN_SINCE_H07].sort());   // 17 unchanged + what main added since, nothing else
+  assert.deepEqual([...navPaths].sort(), [...BEFORE, ...ADDED_ON_MAIN_SINCE_H07].sort());   // unchanged + what main added since, nothing else
   assert.ok(!navPaths.includes('/diagnostics'), 'a sidebar row for /diagnostics would move every captured dashboard surface');
   // The sidebar marks Hosts as the current page while the operator reads diagnostics, the same way it does
-  // for /scheduling, /ai-sync and /build-cache.
+  // for /ai-sync and /build-cache.
   assert.match(APP, /\{ group: 'Fabric', path: '\/hosts', label: 'Hosts', match: \[[^\]]*'\/diagnostics'[^\]]*\] \},/);
   // ...and the tab strip of that section offers it, which is what makes the route reachable by clicking.
   assert.match(hostsRow, /\['\/diagnostics', 'Diagnostics'\]/);

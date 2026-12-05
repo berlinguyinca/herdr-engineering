@@ -40,7 +40,7 @@ architecture. It does not constitute complete phase acceptance or fleet rollout.
 `sink.py`, `scheduler_service.py`, `ingest.py`, `bridge.py`, and `api.py`.
 Configuration guidance is in `config/herdr-engineering.example.yaml` and
 `docs/operations/fabric-scheduler.md`.
-The existing `packages/scheduler-view.js` and its tests have two counter fixes.
+
 
 Tests include the scheduler domain, service, persistence, queue limits,
 ingest authority, HTTP admission, sink contracts, PostgreSQL contention,

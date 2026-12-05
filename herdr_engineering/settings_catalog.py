@@ -40,11 +40,7 @@ SERVICES: tuple[Service, ...] = (
     _s("collab_artifacts_v1", "Artifact collaborators", "control_plane.collab_artifacts.enabled"),
     _s("artifact_delete_v1", "Artifact delete", "control_plane.artifact_delete.owner_key_digests", True),
     _s("unified_workspace_v1", "Teams and team map", "control_plane.unified_workspace.enabled"),
-    _s("project_intelligence_v1", "Project intelligence", "control_plane.project_intelligence.enabled"),
     _s("memory_v1", "Memory", "control_plane.memory.enabled"),
-    _s("architecture_v1", "Architecture", "control_plane.architecture.enabled"),
-    _s("architecture_explain_v1", "Architecture explain", "control_plane.architecture.explain", True),
-    _s("skill_registry_v1", "Skill registry", "control_plane.skill_registry", True),
     _s("build_cache_v1", "Build cache", "control_plane.build_cache.enabled"),
 )
 

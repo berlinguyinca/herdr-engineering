@@ -235,18 +235,12 @@ herdr-eng name --issue-number 421 --issue-title "Add test tree with pytest and J
 herdr-eng name --spec-id 0110 --spec-title "transparent dev fabric"
 # => 0110-transparent-dev-fabric    (name_source=auto_spec)
 
-# 5) Powerpack distribution / lifecycle
-herdr-eng powerpack status
-herdr-eng powerpack snapshot pre-release-1
-herdr-eng powerpack preflight
-herdr-eng powerpack rollback
-
-# 6) private web/mobile control surface (binds 127.0.0.1 by default)
+# 5) private web/mobile control surface (binds 127.0.0.1 by default)
 herdr-eng web --port 8787
 #    ... or, for the persistent gateway deployment on the designated host:
 #    scripts/web-serve.sh   # systemd user unit + linger + `tailscale serve --bg 8787`
 
-# 7) other integration surfaces
+# 6) other integration surfaces
 herdr-eng machines --json
 herdr-eng workspaces --json
 herdr-eng devfabric list
@@ -549,19 +543,9 @@ HERDR_E2E_PG_DSN="postgresql://$PGUSER:$PGPASSWORD@127.0.0.1:15433/herdr_e2e" \
 
 Parallel work is allowed only when the manifest marks specs independent and their dependencies are complete.
 
-## Upgrades and rollback
+## Upgrades
 
-Updates are safe, previewed, and reversible. Nothing is auto-upgraded.
-
-```bash
-herdr-eng powerpack snapshot pre-update      # capture current lock+config
-herdr-eng powerpack preflight                # doctor + incompatible-dep check; blocks bad updates
-herdr-eng powerpack rollback                 # restore the last known-good snapshot
-```
-
-`preflight` returns non-zero (and `ok: false`) when the doctor fails or a
-locked dependency is `REJECT`-classified, so a bad update is blocked before it
-applies. A failed optional plugin never takes Herdr down: the layer degrades
+Nothing is auto-upgraded. A failed optional plugin never takes Herdr down: the layer degrades
 and `herdr-eng doctor` reports which check failed.
 
 ## Plugin policy (reuse-first)

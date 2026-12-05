@@ -147,7 +147,7 @@ DISPATCHED_ENTITY_TYPES = frozenset({"lineage", "host", "session", "mission", "s
 # authoritative reads them back, and like mission/session they are only reflected into lineage when the operator
 # turned the adapter on.
 GENERIC_ENTITY_TYPES = frozenset({"task", "note", "workspace", "ledger", "platform", "lifecycle",
-                                  "repository", "request", "span", "communication"})
+                                  "repository", "request", "span"})
 INGEST_ENTITY_TYPES = DISPATCHED_ENTITY_TYPES | GENERIC_ENTITY_TYPES
 # Event types the server itself writes for an allowed entity type: receipts other code trusts as idempotency
 # markers (repo.send_message, ci_debug, bridge). A client may not name them.
@@ -347,9 +347,6 @@ class IngestService:
         # Checked first, and as well as the allow-list so a future allow-list entry can never open a reserved prefix.
         if entity_type.strip().lower().startswith(RESERVED_ENTITY_PREFIXES):
             raise ValueError("reserved review-gate entity type is not accepted by generic ingestion")
-        # Architecture snapshots are published through their validating route only.
-        if entity_type.strip().lower().startswith("architecture"):
-            raise ValueError("reserved architecture entity type is not accepted by generic ingestion")
         # T16 H1/M1/M5: an ALLOW-LIST. Everything else (collab, ci_*, plannotator_review, agent_identity,
         # custom_model, llm_key, ...) is owned by a dedicated, authenticated adapter and can never be
         # written here. token_usage / resource_usage ARE on the dispatched allow-list (issue #36).
@@ -374,9 +371,6 @@ class IngestService:
             self._check_reserved_nodes(env, event_type, payload)
             self._check_evidence_namespace(env, event_type, payload)
         self._prevalidate(entity_type, entity_id, payload, event_type, source)
-        if entity_type == "communication":
-            from .communications import validate_observation
-            payload = validate_observation(entity_id, event_type, payload)
         if env is None:
             return self._dispatch(entity_type, entity_id, event_type, payload, source)
         env["entity_type"] = entity_type
@@ -476,9 +470,6 @@ class IngestService:
         report never consumes its event id/sequence: the corrected retry with
         the same idempotency identity can still be applied.
         """
-        if entity_type == "communication":
-            from .communications import validate_observation
-            validate_observation(entity_id, event_type, payload)
         if entity_type == "mission":
             validate_mission_id(entity_id, source)
         if entity_type == "lineage":
@@ -590,10 +581,6 @@ class IngestService:
                                           validate_fleet_rollout(entity_id, event_type, payload))
             return {"entity_type": "fleet_rollout", "entity_id": entity_id, "event_type": event_type,
                     "duplicate": not stored}
-        if entity_type == "communication":
-            from .communications import record_observation
-            stored = record_observation(self.repo, payload)
-            return {"entity_type": entity_type, "entity_id": entity_id, "duplicate": not stored}
         if entity_type == "host":
             return self._ingest_host(entity_id, event_type, payload, source)
         if entity_type == "session":

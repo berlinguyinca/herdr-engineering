@@ -24,7 +24,6 @@ def test_every_private_postgres_launcher_keeps_dynamic_shared_memory_out_of_dev_
 # Launchers (repo-relative path) that already stop with `-m immediate` and fsync off and are not converted to the helper.
 _IMMEDIATE_ONLY = {
     "tests/control_plane/_private_pg.py",
-    "tests/control_plane/test_project_intelligence_migration.py",
 }
 
 _RAW_FAST_STOP = re.compile(r"""["']-m["']\s*,\s*["']fast["']|-m\s+fast|pg_ctl[^\n]*\bstop\b|["']stop["']\s*\]""")

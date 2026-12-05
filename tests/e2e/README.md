@@ -2,7 +2,7 @@
 
 Seven scenarios from `ACCEPTANCE.md` of the Herdr Federated Engineering program, run against **real processes on
 loopback**: the Herdr control plane (`herdr-eng control-plane web`), Pi modules and CLI (plan `--store`, lineage
-emitter and outbox, steering receiver, forks with real temp git repos and a real bare remote), and the real
+emitter and outbox, steering receiver), and the real
 `autospec` binary (`review-quorum publish | request | verify-report`).
 
 One command, from the Herdr checkout root:

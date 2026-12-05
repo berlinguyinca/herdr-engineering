@@ -8,7 +8,6 @@ import { formatTimestamp, formatDuration } from './herdr-web-components/format.j
 import { escapeHtml as esc } from './herdr-web-components/util.js';
 import { defineComponents } from './herdr-web-components/index.js';
 import { missionSubtitle, sessionSummary } from './herdr-web-components/humanize.js';
-import { mountInspector } from './inspector-view.js';
 import { mountSessionWorkspace } from './session-workspace.js';
 import { mountSessionContext } from './session-context.js';
 import { workCenterEnabled } from './work-center-flag.js';
@@ -22,8 +21,6 @@ import { mountGithubProjects } from './github-projects-view.js';
 import { refsFromMissionOutcomes } from './board-links.js';
 import { mountReviewGate } from './review-gate-view.js';
 import { mountTopology } from './topology-view.js';
-import { mountArchitecture } from './architecture-view.js';
-import { mountProjectIntelligence } from './project-intelligence-view.js';
 import { visibleNav } from './nav-capabilities.js';
 import { mountSettings } from './settings-view.js';
 import { mountSessionsView, sessionEntries } from './sessions-view.js';
@@ -48,7 +45,6 @@ import { mountTeamMap } from './team-map-view.js';
 import { mountAgentOps } from './agent-ops-view.js';
 import { lineageEnabled, mountAgentOpsLineage } from './agent-ops-lineage.js';
 import { mountTeams } from './teams-view.js';
-import { mountAgentEvolution, tabsHtml, TABS_STYLE, wireTabs } from './agent-evolution-view.js';
 import { mountCollab, completeSignInIfRedirected } from './collab-view.js';
 import { mountAttention, attentionBadge, POLL_MS as ATTENTION_POLL_MS } from './attention-view.js';
 import { createAttentionNotifier } from './attention-notify.js';
@@ -60,12 +56,10 @@ import { mountLibrary, mountLibraryItem } from './library-view.js';
 import { mountPublications } from './publications-view.js';
 import { mountHandoffs } from './handoffs-view.js';
 import { mountMemory } from './memory-view.js';
-import { mountScheduling } from './scheduler-view.js';
 import { mountDeployments } from './deployments-view.js';
 import { mountBuildCache, mountBuildDetail } from './build-cache-view.js';
 import { classifyDashboardError, dashboardErrorMessage } from './dashboard-load-state.js';
 import { mountEventHistory } from './event-history.js';
-import { mountCommunications } from './communications-view.js';
 import { createMissionTitles } from './mission-titles.js';
 
 // { [mission_id]: title } so activity/session text can resolve cryptic mission ids to their human names (see mission-titles.js).
@@ -86,12 +80,12 @@ const root = document.getElementById('view');
 const NAV = [
   { group: 'Monitor', path: '/overview', label: 'Overview' },
   { group: 'Monitor', path: '/attention', label: 'Attention', match: ['/activity'] },
-  { group: 'Agents', path: '/herd', label: 'Agents', match: ['/missions', '/handoffs', '/topology', '/communications'] },
+  { group: 'Agents', path: '/herd', label: 'Agents', match: ['/missions', '/handoffs', '/topology'] },
   { group: 'Agents', path: '/collab', label: 'Collaboration', capability: 'collab_v1' },
   { group: 'Agents', path: '/teams', label: 'Your teams', capability: 'unified_workspace_v1' },
   { group: 'Agents', path: '/team-map', label: 'Team map', capability: 'unified_workspace_v1' },
   { group: 'Agents', path: '/agent-ops', label: 'Agent Operations', capability: 'agent_ops_v1' },
-  { group: 'Fabric', path: '/hosts', label: 'Hosts', match: ['/scheduling', '/ai-sync', '/build-cache', '/diagnostics'] },
+  { group: 'Fabric', path: '/hosts', label: 'Hosts', match: ['/ai-sync', '/build-cache', '/diagnostics'] },
   { group: 'Fabric', path: '/services', label: 'Services', match: ['/fabric-services', '/local-services', '/system-services'] },
   { group: 'Fabric', path: '/settings', label: 'Settings' },
   { group: 'Fabric', path: '/access', label: 'Access', capability: 'access' },
@@ -99,17 +93,15 @@ const NAV = [
   { group: 'Delivery', path: '/ci', label: 'CI', match: ['/deployments'] },
   { group: 'Delivery', path: '/reviews', label: 'Reviews', match: ['/review-gate'] },
   { group: 'Delivery', path: '/github', label: 'Projects', match: ['/github/projects', '/pr'] },
-  { group: 'Code', path: '/architecture', label: 'Architecture', capability: 'architecture_v1' },
   { group: 'Code', path: '/artifacts', label: 'Artifacts', match: ['/library', '/publications'] },
   { group: 'Code', path: '/memory', label: 'Memory', capability: 'memory_v1' },
-  { group: 'Code', path: '/intelligence', label: 'Project intelligence', capability: 'project_intelligence_v1' },
 ];
 // Handoffs are the thread through the Agents section: who started whom, and why. Topology is no longer listed (the lineage
 // graph replaces it); its route still answers for old links.
 const SECTION_TABS = [
-  [['/herd', 'Agents'], ['/missions', 'Missions'], ['/handoffs', 'Handoffs'], ['/communications', 'Communications']],
+  [['/herd', 'Agents'], ['/missions', 'Missions'], ['/handoffs', 'Handoffs']],
   [['/attention', 'Attention'], ['/activity', 'Activity']],
-  [['/hosts', 'Hosts'], ['/scheduling', 'Scheduling'], ['/ai-sync', 'AI sync'], ['/build-cache', 'Build cache', 'build_cache_v1'], ['/diagnostics', 'Diagnostics']],
+  [['/hosts', 'Hosts'], ['/ai-sync', 'AI sync'], ['/build-cache', 'Build cache', 'build_cache_v1'], ['/diagnostics', 'Diagnostics']],
   [['/services', 'Catalog'], ['/fabric-services', 'Fabric'], ['/local-services', 'Local'], ['/system-services', 'System']],
   [['/ci', 'CI'], ['/deployments', 'Deployments']],
   [['/reviews', 'Plan reviews'], ['/review-gate', 'Review gate', 'review_gate_v1']],
@@ -237,7 +229,6 @@ const ROUTES = {
   '/reviews': viewIntegrations,
   '/review-gate': viewReviewGate,
   '/topology': viewTopology,
-  '/architecture': viewArchitecture,
   '/missions': viewMissions,
   '/missions/:id': viewMission,
   '/missions/:id/tests': viewMissionTests,
@@ -257,10 +248,8 @@ const ROUTES = {
   '/services/:id': viewService,
   '/hosts': viewHosts,
   '/diagnostics': viewDiagnostics,
-  '/intelligence': viewIntelligence,
   '/hosts/:id': viewHost,
   '/activity': viewActivity,
-  '/communications': () => mountCommunications(root, client),
   '/analytics': viewAnalytics,
   '/analytics/missions': viewAnalytics,
   '/analytics/models': viewAnalytics,
@@ -275,7 +264,6 @@ const ROUTES = {
   '/library': viewLibrary,
   '/library/:id': viewLibraryItem,
   '/publications': viewPublications,
-  '/scheduling': viewScheduling,
   '/handoffs': viewHandoffs,
   '/memory': viewMemory,
   '/settings': viewSettings,
@@ -308,15 +296,6 @@ function matchRoute(parts) {
     if (rp.length !== parts.length) return false;
     return rp.every((rpseg, i) => rpseg.startsWith(':') || rpseg === parts[i]);
   }) || '/overview';
-}
-
-async function viewIntelligence() {
-  root.innerHTML = `${liveHead('<h1>Project intelligence</h1>')}<div id="project-intelligence"></div>`;
-  const chip = root.querySelector('herdr-freshness');
-  const view = mountProjectIntelligence(root.querySelector('#project-intelligence'), client, { query: route().query,
-    onFreshness: (ok, message) => chip.touch(ok, message),
-    setQuery: (o) => history.replaceState(null, '', `#/intelligence${Object.keys(o).length ? `?${new URLSearchParams(o)}` : ''}`) });
-  return { dispose: view.dispose, refresh: view.refresh };
 }
 
 function mountView(view) {
@@ -454,11 +433,6 @@ async function viewPublications() {
   return mountPublications(root.querySelector('#publication-registry'), client, { freshness: chipIn(root) });
 }
 
-async function viewScheduling() {
-  root.innerHTML = `${liveHead('<h1>Scheduling</h1>')}<div id="scheduler"></div>`;
-  return mountScheduling(root.querySelector('#scheduler'), client, { freshness: chipIn(root) });
-}
-
 async function viewDeployments() {
   root.innerHTML = `${liveHead('<h1>Deployments</h1>')}<div id="deployments"></div>`;
   return mountDeployments(root.querySelector('#deployments'), client, { freshness: chipIn(root) });
@@ -522,13 +496,6 @@ async function viewMemory() {
 // ------------------------------------------------------------- topology
 async function viewTopology() {
   return ownPolling(mountTopology(root, client, {status: route().query.get('status') || 'current'}));
-}
-
-async function viewArchitecture() {
-  const q = route().query;
-  root.innerHTML = `${liveHead('')}<div id="architecture-root"></div>`;
-  const chip = root.querySelector('herdr-freshness');
-  return ownPolling(mountArchitecture(root.querySelector('#architecture-root'), client, {snapshot: q.get('snapshot') || '', parent: q.get('parent') || '', q: q.get('q') || '', onFreshness: (ok, message) => chip.touch(ok, message)}));
 }
 
 async function viewOverview() {
@@ -970,7 +937,6 @@ async function viewSession(parts, revision) {
     const workCenter = await workCenterOn();
     if (revision !== renderRevision || controller.signal.aborted) return;
     const outcome = recordOutcome(s);
-    const activeTab = route().query.get('tab') === 'evolution' ? 'evolution' : 'overview';
     const terminal = outcome === 'failed' || outcome === 'finished';
     const clip = value => typeof value === 'string' ? value.slice(0, 180) : '';
     const project = typeof s.cwd === 'string' ? s.cwd.replace(/\\/g, '/').split('/').filter(Boolean).pop() : '';
@@ -980,8 +946,6 @@ async function viewSession(parts, revision) {
       ${liveHead(`<h1 class="sd-title">${esc(clip(s.display_name || s.agent_role) || 'Agent')}${project ? ` · ${esc(clip(project))}` : ''}</h1>`)}
       <div class="sd-head"><strong data-session-head><span data-session-status>${esc(sessionStatusText(s))}</span> · <span data-session-updated>${esc(formatTimestamp(s.updated_at))}</span></strong><span class="sd-meta">${esc(s.host_id || 'Host not reported')} · ${esc(s.model || 'Model not reported')}</span></div>
        ${terminal ? `<p class="sd-meta">${outcome === 'failed' ? 'Failed' : 'Finished'} agent · recorded inspection remains available.</p>` : ''}
-       ${TABS_STYLE}${tabsHtml(activeTab)}
-      <div id="agent-panel-overview" role="tabpanel" tabindex="0" aria-labelledby="agent-tab-overview"${activeTab === 'overview' ? '' : ' hidden'}>
        ${workCenter ? '<div id="session-context"></div>' : ''}
        <div id="session-story"></div>
       ${s.mission_id || s.mission_key ? `<p class="sd-meta" id="session-mission">Mission association not resolved · ${esc(s.mission_key || s.mission_id)}</p>` : ''}
@@ -989,10 +953,8 @@ async function viewSession(parts, revision) {
       <div id="session-terminal" class="sd-details"></div>
       <details class="hd-card sd-details" id="session-details"><summary>Agent details</summary><dl>${fields.map(([label,value])=>`<dt>${esc(label)}</dt><dd>${esc(value)}</dd>`).join('')}</dl>${s.summary ? `<p>${esc(s.summary)}</p>` : ''}</details>
       <div id="session-workspace-host"></div>
-      <details class="hd-card sd-details" id="advanced-inspector"><summary>Advanced inspection</summary><div id="inspector-host"></div></details>
       <details class="hd-card sd-details" id="session-events"><summary>Recorded event stream</summary><div id="session-stream">${skeleton('recorded events', { rows: 2 })}</div></details>
-      </div>
-      <div id="agent-panel-evolution" role="tabpanel" tabindex="0" aria-labelledby="agent-tab-evolution"${activeTab === 'evolution' ? '' : ' hidden'}></div>`;
+`;
     // The story shows how the agent began and any handoff in or out; without handoff data it is the start and the last report.
     const storyHost = document.getElementById('session-story');
     let storyTree = {}, storyLinks = client.getSessionCommits ? 'loading' : null;
@@ -1002,34 +964,10 @@ async function viewSession(parts, revision) {
     client.getSessionCommits?.(s.session_id, {signal: controller.signal}).then(links => { storyLinks = links; drawStory(); }).catch(() => { storyLinks = 'error'; drawStory(); });
     const relatedDispose = showRelated('session', s.session_id, null, relatedIntegrationLinks(s,'session',s.session_id), { sessionId: s.session_id });
     const disposeWorkspace = mountSessionWorkspace(document.getElementById('session-workspace-host'), client, s, {onRename: profile => { s.display_name = profile.display_name; const title = root.querySelector('.sd-title'); if (title) title.textContent = `${profile.display_name}${project ? ` · ${clip(project)}` : ''}`; }});
-    let disposeAdvanced = null;
-    const advanced = document.getElementById('advanced-inspector');
-    advanced.addEventListener('toggle', () => {
-      if (advanced.open && !disposeAdvanced) disposeAdvanced = mountInspector(document.getElementById('inspector-host'), client, s.session_id);
-      else if (!advanced.open && disposeAdvanced) { disposeAdvanced(); disposeAdvanced = null; document.getElementById('inspector-host').replaceChildren(); }
-    });
     const disposeTerminal = mountTerminalAttach(document.getElementById('session-terminal'), client, s, {copyText});
-    // Evolution is read from the server the first time its tab opens, not when the page loads.
-    let evolution = null;
-    const startEvolution = () => {
-      if (evolution) { evolution.show(); return; }
-      evolution = mountAgentEvolution(document.getElementById('agent-panel-evolution'), client, {sessionId: s.session_id, isActive: () => !document.getElementById('agent-panel-evolution')?.hidden});
-    };
-    wireTabs(root, {
-      onSelect: key => { if (key === 'evolution') startEvolution(); },
-      // The address follows the tab without a re-render (replaceState raises no hashchange).
-      setQuery: key => {
-        const at = location.hash.indexOf('?');
-        const base = at < 0 ? location.hash : location.hash.slice(0, at), query = at < 0 ? '' : location.hash.slice(at + 1);
-        const params = new URLSearchParams(query);
-        if (key === 'evolution') params.set('tab', key); else params.delete('tab');
-        history.replaceState(null, '', `${base}${params.toString() ? `?${params}` : ''}`);
-      },
-    });
-    if (activeTab === 'evolution') startEvolution();
     // Work Context: read-only parent mission, measured progress and sibling agents; distinct from the terminal attach panel below.
     const disposeContext = workCenter ? mountSessionContext(document.getElementById('session-context'), client, s, {signal: controller.signal, onLinked: () => document.getElementById('session-mission')?.setAttribute('hidden', '')}) : () => {};
-    const disposeSession = combineDisposers(disposeContext, relatedDispose, disposeWorkspace, disposeTerminal, () => disposeAdvanced?.(), () => evolution?.dispose());
+    const disposeSession = combineDisposers(disposeContext, relatedDispose, disposeWorkspace, disposeTerminal);
     const missionElement = document.getElementById('session-mission');
     if (missionElement) {
       const contextController = new AbortController();

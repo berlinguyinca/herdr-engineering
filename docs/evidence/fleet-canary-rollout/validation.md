@@ -3,6 +3,9 @@
 Approved design: `docs/specs/pi-bolt-runtime-evaluation-20261023/rollout.md` and the
 `herdr_fleet_update` ansible role (`ansible/roles/herdr_fleet_update/`).
 
+> Historical record. The powerpack snapshot and rollback steps below were removed together with the
+> powerpack command; the role now marks the host failed on error and relies on the pinned revisions.
+
 ## Acceptance (convergence 11-fleet-canary-rollout, FLEET-003 / FLEET-006)
 
 > Ansible rollout with `serial=1` bender→beast→mac, health gate per hop, powerpack

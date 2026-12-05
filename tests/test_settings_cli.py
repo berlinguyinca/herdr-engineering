@@ -52,7 +52,7 @@ def test_status_names_only(cfg, capsys):
     assert main(["settings", "status", "--fleet-config", str(cfg)]) == 0
     out = capsys.readouterr().out
     assert re.search(r"^off +review_gate_v1", out, re.M)
-    assert re.search(r"^needs-values +skill_registry_v1", out, re.M)
+    assert re.search(r"^needs-values +deployment_actions_v1", out, re.M)
     assert "example.test" not in out
 
 
@@ -97,14 +97,13 @@ def test_all_safe_enables_only_flag_services(cfg):
             node = node[part]
         assert node is True
     cp = data["control_plane"]
-    for key in ("ci_actions", "skill_registry", "deployment_actions", "deployment_definitions", "artifact_delete"):
+    for key in ("ci_actions", "deployment_actions", "deployment_definitions", "artifact_delete"):
         assert key not in cp
-    assert "explain" not in cp.get("architecture", {})
 
 
 def test_needs_values_refused(cfg, capsys):
-    assert main(["settings", "enable", "skill_registry_v1", "--fleet-config", str(cfg), "--write"]) == 1
-    assert "control_plane.skill_registry" in capsys.readouterr().err
+    assert main(["settings", "enable", "deployment_actions_v1", "--fleet-config", str(cfg), "--write"]) == 1
+    assert "control_plane.deployment_actions" in capsys.readouterr().err
     assert cfg.read_text() == CONFIG
 
 

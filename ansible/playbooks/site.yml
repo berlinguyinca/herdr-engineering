@@ -8,7 +8,6 @@
 #   - Tailscale (role: install, tailscaled, join when not logged in; auth key
 #     from Ansible Vault, never in Git)
 #   - vim, mc, btop
-#   - prerequisites for adopted Powerpack components
 #   - HerdR Engineering state/artifact directories
 #
 # Existing user config is merged/backed up, never overwritten wholesale.

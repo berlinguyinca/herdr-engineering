@@ -26,7 +26,7 @@ control_plane:
       upstream_kind: local    # local | approved_cloud | external ; unset = external (public data only)
       custom_kinds: {my-model: approved_cloud}
       approved: [internal]    # classes a cloud route may carry; mail/scientific/restricted are always local-only
-    repair:                   # gate for herdr-ci-fix/ PRs; absent/enabled:false = merges behave exactly as before
+    repair:                   # DEPRECATED location, see docs/review-gate.md (review_gate.repair); gate for herdr-ci-fix/ PRs; absent/enabled:false = merges behave exactly as before
       enabled: false
       kill_switch: false
       auto_merge_enabled: false

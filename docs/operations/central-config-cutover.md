@@ -203,6 +203,6 @@ herdr-eng settings enable --all-safe --write   # every service that is a plain b
 Pass `--fleet-config PATH` to use another file (default `~/.config/herdr-engineering/fleet/fleet-config.yaml`).
 Comments and key order are preserved, the command is idempotent, and it never touches keys outside the ones requested.
 Services whose key needs more than a flag (`control_plane.ci_actions`, `deployment_definitions`, `deployment_actions`,
-`artifact_delete.owner_key_digests`, `skill_registry`, `architecture.explain`) show as `needs-values`; `enable` refuses
+`artifact_delete.owner_key_digests`) show as `needs-values`; `enable` refuses
 them and names the key to set by hand. Restart the control plane after writing. The service list lives in
 `herdr_engineering/settings_catalog.py`, and a test keeps it equal to `packages/service-catalog.js`.

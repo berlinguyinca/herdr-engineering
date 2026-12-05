@@ -12,7 +12,7 @@ from dataclasses import dataclass
 
 from herdr_engineering.control_plane.project_links import canonical_repository
 
-_SECTION_KEYS = {"enabled", "app", "repos", "poll_seconds", "reviewer", "notify"}
+_SECTION_KEYS = {"enabled", "app", "repos", "poll_seconds", "reviewer", "notify", "repair"}
 _APP_KEYS = {"app_id", "installation_id", "private_key_file"}
 _REVIEWER_KEYS = {
     "lease_seconds",

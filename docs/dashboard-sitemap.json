@@ -1,7 +1,7 @@
 {
   "generatedFrom": "packages/app.js + tests/playwright/dashboard-routes.mjs",
-  "routeCount": 54,
-  "surfaceCount": 59,
+  "routeCount": 50,
+  "surfaceCount": 54,
   "navGroups": [
     "Monitor",
     "Agents",
@@ -278,7 +278,6 @@
         "label": "Build cache",
         "siblings": [
           "/hosts",
-          "/scheduling",
           "/ai-sync",
           "/build-cache",
           "/diagnostics"
@@ -455,38 +454,6 @@
       "note": "No nav or tab entry (the lineage graph replaced it); the route still answers for old links."
     },
     {
-      "route": "/architecture",
-      "hash": "#/architecture",
-      "title": "Architecture",
-      "view": "viewArchitecture",
-      "nav": {
-        "group": "Code",
-        "label": "Architecture",
-        "entry": "/architecture",
-        "listedInSidebar": true,
-        "capability": "architecture_v1"
-      },
-      "sectionTabs": null,
-      "params": {},
-      "query": {
-        "parent": "node id",
-        "q": "search",
-        "snapshot": "snapshot id"
-      },
-      "subviews": [],
-      "fixture": {
-        "status": "fixture",
-        "reason": ""
-      },
-      "proof": ".arch-table",
-      "surfaces": [
-        {
-          "slug": "dashboard-architecture",
-          "hash": "/architecture?parent=n-app"
-        }
-      ]
-    },
-    {
       "route": "/missions",
       "hash": "#/missions",
       "title": "Missions",
@@ -503,8 +470,7 @@
         "siblings": [
           "/herd",
           "/missions",
-          "/handoffs",
-          "/communications"
+          "/handoffs"
         ]
       },
       "params": {},
@@ -679,8 +645,7 @@
         "siblings": [
           "/herd",
           "/missions",
-          "/handoffs",
-          "/communications"
+          "/handoffs"
         ]
       },
       "params": {},
@@ -748,25 +713,8 @@
           "how": "a session_id from GET /api/v1/sessions"
         }
       },
-      "query": {
-        "tab": "sub-view selector (see subviews)"
-      },
-      "subviews": [
-        {
-          "id": "overview",
-          "label": "Overview",
-          "via": {
-            "hash": "/herd/session/s-101"
-          }
-        },
-        {
-          "id": "evolution",
-          "label": "Evolution",
-          "via": {
-            "hash": "/herd/session/s-101?tab=evolution"
-          }
-        }
-      ],
+      "query": {},
+      "subviews": [],
       "fixture": {
         "status": "fixture",
         "reason": ""
@@ -776,10 +724,6 @@
         {
           "slug": "dashboard-agent-session",
           "hash": "/herd/session/s-101"
-        },
-        {
-          "slug": "dashboard-agent-session-evolution",
-          "hash": "/herd/session/s-101?tab=evolution"
         }
       ]
     },
@@ -969,7 +913,6 @@
         "label": "AI sync",
         "siblings": [
           "/hosts",
-          "/scheduling",
           "/ai-sync",
           "/build-cache",
           "/diagnostics"
@@ -1198,7 +1141,6 @@
         "label": "Hosts",
         "siblings": [
           "/hosts",
-          "/scheduling",
           "/ai-sync",
           "/build-cache",
           "/diagnostics"
@@ -1256,7 +1198,6 @@
         "label": "Diagnostics",
         "siblings": [
           "/hosts",
-          "/scheduling",
           "/ai-sync",
           "/build-cache",
           "/diagnostics"
@@ -1274,34 +1215,6 @@
         {
           "slug": "dashboard-diagnostics",
           "hash": "/diagnostics"
-        }
-      ]
-    },
-    {
-      "route": "/intelligence",
-      "hash": "#/intelligence",
-      "title": "Project intelligence",
-      "view": "viewIntelligence",
-      "nav": {
-        "group": "Code",
-        "label": "Project intelligence",
-        "entry": "/intelligence",
-        "listedInSidebar": true,
-        "capability": "project_intelligence_v1"
-      },
-      "sectionTabs": null,
-      "params": {},
-      "query": {},
-      "subviews": [],
-      "fixture": {
-        "status": "fixture",
-        "reason": ""
-      },
-      "proof": ".pi-item",
-      "surfaces": [
-        {
-          "slug": "dashboard-intelligence",
-          "hash": "/intelligence?event=evt-1"
         }
       ]
     },
@@ -1386,42 +1299,6 @@
         {
           "slug": "dashboard-activity",
           "hash": "/activity"
-        }
-      ]
-    },
-    {
-      "route": "/communications",
-      "hash": "#/communications",
-      "title": "Agent communications",
-      "view": "inline",
-      "nav": {
-        "group": "Agents",
-        "label": "Agents",
-        "entry": "/herd",
-        "listedInSidebar": false,
-        "capability": null
-      },
-      "sectionTabs": {
-        "label": "Communications",
-        "siblings": [
-          "/herd",
-          "/missions",
-          "/handoffs",
-          "/communications"
-        ]
-      },
-      "params": {},
-      "query": {},
-      "subviews": [],
-      "fixture": {
-        "status": "pending",
-        "reason": ""
-      },
-      "proof": "h1",
-      "surfaces": [
-        {
-          "slug": "dashboard-communications",
-          "hash": "/communications"
         }
       ]
     },
@@ -1868,43 +1745,6 @@
       ]
     },
     {
-      "route": "/scheduling",
-      "hash": "#/scheduling",
-      "title": "Scheduling",
-      "view": "viewScheduling",
-      "nav": {
-        "group": "Fabric",
-        "label": "Hosts",
-        "entry": "/hosts",
-        "listedInSidebar": false,
-        "capability": null
-      },
-      "sectionTabs": {
-        "label": "Scheduling",
-        "siblings": [
-          "/hosts",
-          "/scheduling",
-          "/ai-sync",
-          "/build-cache",
-          "/diagnostics"
-        ]
-      },
-      "params": {},
-      "query": {},
-      "subviews": [],
-      "fixture": {
-        "status": "fixture",
-        "reason": ""
-      },
-      "proof": "[data-scheduler-host]",
-      "surfaces": [
-        {
-          "slug": "dashboard-scheduling",
-          "hash": "/scheduling"
-        }
-      ]
-    },
-    {
       "route": "/handoffs",
       "hash": "#/handoffs",
       "title": "Handoffs",
@@ -1921,8 +1761,7 @@
         "siblings": [
           "/herd",
           "/missions",
-          "/handoffs",
-          "/communications"
+          "/handoffs"
         ]
       },
       "params": {},

@@ -1103,3 +1103,70 @@ def test_repair_policy_allow_cannot_override_a_failing_check():
 def test_repair_policy_allow_merges_when_every_existing_gate_passes():
     svc, app, _ = _approved_pr_service("herdr-ci-fix/r9-abc1234", lambda *a: ("allow", ()))
     assert svc.tick()["merged"] == 1 and app.named("merge_pr")
+
+
+# ---- the production repair gate built from either config key: no human approval on the head means wait ------
+
+def _built_repair_gate(control_plane):
+    from types import SimpleNamespace as NS
+
+    from herdr_engineering.control_plane.api import ControlPlaneServer
+    from herdr_engineering.review_gate.github_app import ReviewFile, ReviewMaterial
+
+    class Fleet:
+        def current(self):
+            return self
+
+        def section(self, name):
+            return control_plane
+
+    class RepairApp(FakeApp):
+        def review_material(self, repo, number, sha, *, max_bytes):
+            return ReviewMaterial("t", "b", "main", sha, (ReviewFile("docs/guide.md", "modified", "+hello"),), False)
+
+        def pr_review_summary(self, repo, number, sha, *, exclude):
+            return 0, False                      # no human approved this head
+
+        def pr_commits_verified(self, repo, number, sha):
+            return True
+
+    class Reg:
+        def author_of(self, key, ref):
+            return NS(kind="pi", model="claude-opus-5", session_id="s-1")
+
+    class Repo:
+        def stream(self, entity, eid):
+            return [{"event_type": "verdict", "payload": {"verdict": "PASS", "sha": A, "reviewer_model": "gpt-6"}}]
+
+        def entity_ids(self, entity):
+            return []
+
+    app = RepairApp()
+    server = ControlPlaneServer.__new__(ControlPlaneServer)
+    return ControlPlaneServer._build_repair_gate(server, app, Fleet(), Repo(), Reg())
+
+
+REPAIR = {"enabled": True, "auto_merge_enabled": True, "allowed_repositories": [REPO], "auto_merge_risks": ["low"],
+          "model_families": {"claude": "anthropic", "gpt": "openai"}}
+
+
+def _assert_repair_waits(control_plane):
+    svc, app, _ = _approved_pr_service("herdr-ci-fix/r9-abc1234", _built_repair_gate(control_plane))
+    assert svc.tick()["merged"] == 0 and not app.named("merge_pr")
+    assert any(c[0] == "set_status" and c[3] == "pending" and "repair policy" in c[4] for c in app.calls)
+
+
+def test_repair_enabled_under_review_gate_key_waits_for_a_human_approval():
+    _assert_repair_waits({"review_gate": {"repair": REPAIR}})
+
+
+def test_repair_enabled_under_the_legacy_key_waits_for_a_human_approval():
+    _assert_repair_waits({"project_intelligence": {"repair": REPAIR}})
+
+
+def test_repair_both_keys_equal_is_honoured_and_both_differing_fails_closed():
+    _assert_repair_waits({"review_gate": {"repair": REPAIR}, "project_intelligence": {"repair": dict(REPAIR)}})
+    differing = {"review_gate": {"repair": REPAIR}, "project_intelligence": {"repair": dict(REPAIR, auto_merge_enabled=False)}}
+    svc, app, _ = _approved_pr_service("herdr-ci-fix/r9-abc1234", _built_repair_gate(differing))
+    assert svc.tick()["merged"] == 0 and not app.named("merge_pr")
+    assert any("repair policy unavailable" in str(c[4]) for c in app.calls if c[0] == "set_status")

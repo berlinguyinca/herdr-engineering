@@ -47,7 +47,6 @@ not counted as a pass.
 | s2 | pytest | test_s2_quorum.py | 19 | 19 | 0 | - |
 | s3 | pytest | test_s3_room_graph.py | 8 | 8 | 0 | - |
 | s4 | pytest | test_s4_external.py | 14 | 10 | 4 | - |
-| s5 | pytest | test_s5_steering_forks.py | 14 | 13 | 1 | - |
 | s6 | pytest | test_s6_chaos.py | 27 | 27 | 0 | - |
 | s7 | pytest | test_s7_integrity.py | 23 | 23 | 0 | - |
 | harness | node | smoke-plane.e2e.test.ts | 2 | 2 | - | 0 |
@@ -55,7 +54,6 @@ not counted as a pass.
 | s2 | node | s2-autospec-mission | 20 | 15 | - | 5 |
 | s3 | node | s3-room-two-workspaces | 13 | 12 | - | 1 |
 | s4 | node | s4-external-bridge | 2 | 1 | - | 1 |
-| s5 | node | s5-fork-compare-promote | 19 | 16 | - | 3 |
 | s6 | node | s6-outbox-chaos | 6 | 6 | - | 0 |
 | s6 | node | s6-stale-lease | 5 | 5 | - | 0 |
 | s7 | node | s7-cross-repo | 6 | 4 | - | 2 |
@@ -118,10 +116,6 @@ Rules: every refusal is paired with a positive control; `Plane.verify_features` 
   docs say none ships). The four former strict xfails in Herdr `test_s4_external` are real tests since the
   T16 Herdr-gaps PR (workspace-link `authorize` answers one way; MCP `tools/list` is per agent; `max_turns` is enforced and
   `max_hops` echoed; the consultation records asker -> target). `max_xfail` for that file is gone.
-* **S5 comment on failed review, fork, compare, promote** - Herdr `test_s5_steering_forks` (14), Pi
-  `s5-fork-compare-promote` (19): real git repos with a bare remote, real forks, instance_id pinning ("same key under
-  another instance_id is NOT offered"). Fences are tested one stage at a time (propose / confirm / delivery) by changing only a fenced attribute, and self-confirmation is refused with an operator-switch control. GAPs: strict xfail - fork promotion marks no dependent gate stale; changed
-  requirement text travels only as the 80-char fork label; promotion invalidates no gate or review (Pi side).
 * **S6 chaos / restart / stale lease** - Herdr `test_s6_chaos` (27, throwaway Postgres cluster, server restart replay);
   Pi `s6-outbox-chaos` (6: a SERVER kill -9 with Pi up, a real separate Pi OS PROCESS killed with SIGKILL whose durable queue a new process replays gap-free, duplicates, dropped event, revoked key, swallowed-403 counted via `rejected` and dead-letter reason) and
   `s6-stale-lease` (5, same-owner older generation/token refused, takeover generation/fencing, stale identity refused, one logical agent across two hosts, stalled

@@ -65,7 +65,7 @@ async function chooseAction(page, label) {
   assert.fail(`could not select the "${label}" action with the arrow keys`);
 }
 
-test('a contributor comments, proposes a redirect and proposes a fork; an owner confirms: keyboard only', async () => {
+test('a contributor comments, proposes a redirect; an owner confirms: keyboard only', async () => {
   const bob = await user('bob');
   const page = bob.page;
   await openLineageNode(page);
@@ -89,14 +89,6 @@ test('a contributor comments, proposes a redirect and proposes a fork; an owner 
   await focusIs(page, 'form[data-wb-form="propose"] button[type="submit"]', 'after proposing steering');
   assert.match(await page.locator('.wb-steers').innerText(), /Redirect with an instruction/);
 
-  // propose a fork from a commit the graph shows
-  const before2 = await page.locator('.wb-steer').count();
-  await chooseAction(page, 'Fork an alternative');
-  await tabTo(page, 'select[data-wb-field="base_sha"]');
-  await tabTo(page, 'form[data-wb-form="propose"] button[type="submit"]');
-  await page.keyboard.press('Enter');
-  await page.waitForFunction((n) => document.querySelectorAll('.wb-steer').length > n, before2);
-  assert.match(await page.locator('.wb-steers').innerText(), /Fork an alternative implementation/);
   await pointerFree(page);
   await bob.ctx.close();
 

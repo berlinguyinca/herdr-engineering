@@ -9,8 +9,7 @@ reversible; nothing in this document needs an environment variable (YAML only).
 |---|---|
 | Lineage graph, scopes, replay | existing, unchanged semantics |
 | `read_lineage` assistant tool | removed with the personal assistant |
-| Artifact nodes in the graph | commit route, the render worker (HTTP poster -> `/artifact-jobs/<job>/lineage`) and the mail route emit them; ACL read gate narrows visibility; retract and backfill routes below |
-| Email attachment -> artifact | `POST /api/v1/artifacts/email-attachments` calls `intel_attachment_artifact.attach_to_artifact` (see "Artifact routes" below). **Nothing in the fleet calls that route yet**: `GmailSync` has no production constructor and its client protocol cannot fetch attachment bytes, so a person or script posts the message and bytes |
+| Artifact nodes in the graph | commit route, the render worker (HTTP poster -> `/artifact-jobs/<job>/lineage`) emit them; ACL read gate narrows visibility; retract and backfill routes below |
 | CI failure -> repair -> re-review | graph `validated` edges feed `decide_merge` through `graph_merge_gate` (YAML `control_plane.graph_merge_gate`, off by default); the production repair loop itself is AutoSpec's (not changed here) |
 | Delivery metrics | in the room analytics read (`delivery` key). Room members read it from the analytics route |
 
@@ -89,18 +88,8 @@ All are `POST` and need an operator-role key (the default for artifact mutations
   to that artifact AND carries that job id, and the artifact/version is not retracted. Replays are deduplicated (idempotent).
 * A graph failure is a 502 and the worker logs it and moves on (the version is already durable; use Backfill to repair).
 
-### Mail attachment: `POST /api/v1/artifacts/email-attachments`
-* Body: `message` (the Gmail message object: id, threadId, payload), `part_path`, `account`, `data_base64`, `audience` (list of
-  ACL principal ids that may READ), optional `previous: {artifact_id, version_id}` for a correction. The owner is always the
-  authenticated caller (a body `owner`/`created_by` is a 400); readers get `read` only. Size cap 25 MiB decoded.
-* Triage decides first: quarantined/rejected bytes are never stored (422, reasons only). A redelivery of the same
-  (account, message, part, sha256) answers 200 `duplicate`; that guard is in memory and is lost on restart (a redelivery after
-  a restart creates a second artifact). A correction needs `edit` for the caller and cannot add readers (409).
-* Issue links appear only when project intelligence is enabled and a person confirmed the relationship for that message.
-* Config: nothing new; it needs the ACL, the registry and the object store that the other artifact routes need.
-
 ## Graph evidence in the merge gate (`control_plane.graph_merge_gate`)
-In the central fleet file's `control_plane` section (the same file that carries `review_gate` and `project_intelligence`):
+In the central fleet file's `control_plane` section (the same file that carries `review_gate`):
 ```yaml
 control_plane:
   graph_merge_gate:

@@ -16,11 +16,7 @@ export const SERVICES = [
   { capability: 'collab_artifacts_v1', group: 'Artifacts', label: 'Artifact collaborators', description: 'Collaborator grants, activity and diffs on artifacts.', configKey: 'control_plane.collab_artifacts.enabled' },
   { capability: 'artifact_delete_v1', group: 'Artifacts', label: 'Artifact delete', description: 'Delete, restore and purge artifacts.', configKey: 'control_plane.artifact_delete.owner_key_digests' },
   { capability: 'unified_workspace_v1', group: 'Agents', label: 'Teams and team map', description: 'The unified workspace and its work graph.', configKey: 'control_plane.unified_workspace.enabled' },
-  { capability: 'project_intelligence_v1', group: 'Code', label: 'Project intelligence', description: 'Repository and pull request intelligence.', configKey: 'control_plane.project_intelligence.enabled' },
   { capability: 'memory_v1', group: 'Code', label: 'Memory', description: 'Shared agent memory.', configKey: 'control_plane.memory.enabled' },
-  { capability: 'architecture_v1', group: 'Code', label: 'Architecture', description: 'The architecture map.', configKey: 'control_plane.architecture.enabled' },
-  { capability: 'architecture_explain_v1', group: 'Code', label: 'Architecture explain', description: 'Model-written explanations of the architecture map.', configKey: 'control_plane.architecture.explain' },
-  { capability: 'skill_registry_v1', group: 'Code', label: 'Skill registry', description: 'Published agent skills.', configKey: 'control_plane.skill_registry' },
   { capability: 'build_cache_v1', group: 'Fabric', label: 'Build cache', description: 'Build cache statistics.', configKey: 'control_plane.build_cache.enabled' },
 ];
 

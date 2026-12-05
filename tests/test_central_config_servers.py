@@ -214,6 +214,15 @@ def test_web_ignores_the_removed_personal_assistant_block_with_one_stderr_line(t
     assert "personal_assistant" not in capsys.readouterr().err
 
 
+def test_web_warns_that_project_intelligence_repair_is_deprecated_not_ignored(tmp_path, monkeypatch, old_env, capsys):
+    _run_web(monkeypatch, make_file(tmp_path / "r", project_intelligence={"repair": {"enabled": False}}))
+    lines = [ln for ln in capsys.readouterr().err.splitlines() if "project_intelligence" in ln]
+    assert lines == ["herdr-eng: control_plane.project_intelligence.repair is deprecated; move it to review_gate.repair"]
+    _run_web(monkeypatch, make_file(tmp_path / "o", project_intelligence={"enabled": True, "repair": {"enabled": False}}))
+    lines = [ln for ln in capsys.readouterr().err.splitlines() if "project_intelligence" in ln]
+    assert len(lines) == 2 and "is ignored except repair" in lines[1]
+
+
 def test_web_reads_usage_retention_from_llm_proxy_section(tmp_path, monkeypatch, old_env, capsys):
     seen = _run_web(monkeypatch, make_file(tmp_path, llm_proxy={"max_inflight": 4, "raw_retention_days": 3}))
     assert seen["server_kw"]["usage_retention"] == {"raw_retention_days": 3, "rollup_retention_days": 400}

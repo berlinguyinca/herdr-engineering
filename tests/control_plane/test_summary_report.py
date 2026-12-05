@@ -279,7 +279,7 @@ def test_http_flow_auth_and_full_report_in_get(http):
 
 
 def test_http_bound_keys_act_only_for_their_hosts(http):
-    h = http(architecture_options={'agent_hosts': {'host': ['bender'], 'agent-b': ['beast']},
+    h = http(host_binding_options={'agent_hosts': {'host': ['bender'], 'agent-b': ['beast']},
                                    'require_host_binding': True},
              extra_keys={'agent-b': 'agent', 'agent-free': 'agent'})
     assert h.call(BASE + '/summary/report')[1]['status'] == 'queued'
