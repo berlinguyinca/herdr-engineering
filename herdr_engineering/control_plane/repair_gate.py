@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 from typing import Any
 
@@ -17,6 +18,7 @@ from . import repair_policy as rp
 _KEYS = {"enabled", "kill_switch", "auto_merge_enabled", "allowed_repositories", "allowed_branches", "auto_merge_risks",
          "max_patch_lines", "require_human_approval", "max_attempts", "max_open_repair_prs", "version", "model_families"}
 MAX_PATCH_BYTES = 262144
+log = logging.getLogger(__name__)
 
 
 def repair_section(control_plane: Any) -> Any:
@@ -92,7 +94,7 @@ def no_facts(enrollment, pr) -> dict:
 
 
 def make_repair_gate(*, app: Any, policy_fn: Callable[[], rp.RepairPolicy | None],
-                     facts_fn: Callable[[Any, Any], dict] = no_facts, attempt_fn: Callable[[Any, Any], int] = lambda e, p: 1,
+                     facts_fn: Callable[[Any, Any], dict] = no_facts, attempt_fn: Callable[[Any, Any], int | None] = lambda e, p: 1,
                      open_repair_prs_fn: Callable[..., int] = lambda e, p=None: 0) -> Callable[[Any, Any, Any], tuple[str, tuple[str, ...]]]:
     def gate(enrollment, pr, checks):
         policy = policy_fn()
@@ -105,8 +107,11 @@ def make_repair_gate(*, app: Any, policy_fn: Callable[[], rp.RepairPolicy | None
         if change is None:
             return "wait", (why or "change could not be read",)
         facts = facts_fn(enrollment, pr) or {}
-        if facts.get("incident_unbound"):
-            return "wait", ("this repair PR is not tied to a tracked incident (is ingest on?), so attempts cannot be counted",)
+        attempt = attempt_fn(enrollment, pr)
+        if attempt is None:
+            log.warning("repair gate: %s#%s waits: its attempts cannot be counted (no recorded ci_fix is tied to it), "
+                        "so review_gate.repair.max_attempts cannot be enforced", enrollment.repo, pr.number)
+            return "wait", ("this repair PR is not tied to a recorded CI fix, so attempts cannot be counted",)
         ev = rp.Evidence(
             repository=enrollment.repo, base_branch=pr.base_ref, head_sha=pr.head_sha, change=change,
             review_sha=pr.head_sha, review_passed=True,      # the hook runs only after decide_merge accepted a PASS at this head
@@ -115,7 +120,7 @@ def make_repair_gate(*, app: Any, policy_fn: Callable[[], rp.RepairPolicy | None
             check_shas={c.name: c.sha for c in checks}, check_status={c.name: c.status for c in checks},
             required_checks=tuple(c.name for c in checks), changes_requested=bool(facts.get("changes_requested", False)),
             human_approvals=int(facts.get("human_approvals", 0) or 0), provenance_signed=facts.get("provenance_signed") is True,
-            attempt=attempt_fn(enrollment, pr), open_repair_prs=open_repair_prs_fn(enrollment, pr),
+            attempt=attempt, open_repair_prs=open_repair_prs_fn(enrollment, pr),
             conflicting_incident=facts.get("conflicting_incident") is True,
             scientific_validation_pending=facts.get("scientific_validation_pending") is True)
         decision = rp.evaluate(policy, ev)
@@ -124,8 +129,7 @@ def make_repair_gate(*, app: Any, policy_fn: Callable[[], rp.RepairPolicy | None
     return gate
 
 
-def make_facts_fn(*, app: Any, repo: Any, registry: Any, families_fn: Callable[[], dict],
-                  board_lookup: Callable[[str], Any] | None = None) -> Callable[[Any, Any], dict]:
+def make_facts_fn(*, app: Any, repo: Any, registry: Any, families_fn: Callable[[], dict]) -> Callable[[Any, Any], dict]:
     """Facts from systems of record. Anything that cannot be established is left out, which makes the policy wait.
 
     * human approvals / changes requested: GitHub reviews on this exact head (people only).
@@ -147,8 +151,6 @@ def make_facts_fn(*, app: Any, repo: Any, registry: Any, families_fn: Callable[[
     def facts(enrollment, pr) -> dict:
         key = PrKey(enrollment.repo, pr.number)
         out: dict = {}
-        if board_lookup is not None and board_lookup(f"{enrollment.repo}#{pr.number}") is None:
-            out["incident_unbound"] = True
         author_login = getattr(pr, "author_login", "")
         approvals, changes = app.pr_review_summary(enrollment.repo, pr.number, pr.head_sha, exclude=frozenset({author_login}))
         # Without the author's login the author's own approval cannot be excluded, so no approval counts.
@@ -170,26 +172,36 @@ def make_facts_fn(*, app: Any, repo: Any, registry: Any, families_fn: Callable[[
     return facts
 
 
-def make_counters(*, app: Any, repo: Any, board_lookup: Callable[[str], tuple[str, str] | None] | None = None):
+def make_counters(*, app: Any, repo: Any):
     """(attempt_fn, open_repair_prs_fn) from systems of record.
 
-    * attempt: how many ``ci_fix`` runs were requested for the incident this PR belongs to (same repository and CI run).
-      The PR is tied to its incident by the ``pr_url`` the repair run recorded (the incident board's binding).
+    * attempt: how many ``ci_fix`` runs were requested for the CI run this PR repairs (same repository and run), or
+      ``None`` when the PR cannot be tied to a recorded ``ci_fix`` (the gate then waits for a human). The tie is the
+      ``pr_url`` or ``branch`` the fix runner recorded on its own ``ci_fix`` stream.
     * open repair PRs: other open ``herdr-ci-fix/`` PRs in the repository.
     """
     from ..review_gate.service import REPAIR_BRANCH_PREFIX
 
-    def attempt(enrollment, pr) -> int:
-        bound = board_lookup(f"{enrollment.repo}#{pr.number}") if board_lookup is not None else None
-        if bound is None:
-            return 1
-        repository, _, run = bound[1].rpartition("#")
-        n = 0
+    def tied(events, pr) -> bool:
+        suffix = f"/pull/{pr.number}"
+        for ev in events:
+            p = ev.get("payload") or {}
+            if str(p.get("pr_url") or "").endswith(suffix) or (p.get("branch") and p.get("branch") == pr.head_ref):
+                return True
+        return False
+
+    def attempt(enrollment, pr) -> int | None:
+        runs = {}
         for entity_id in repo.entity_ids("ci_fix"):
-            first = (repo.stream("ci_fix", entity_id) or [{}])[0].get("payload") or {}
-            if str(first.get("run")) == run and first.get("repository") and str(first["repository"]).endswith(repository.rpartition("/")[2]):
-                n += 1
-        return max(n, 1)
+            events = repo.stream("ci_fix", entity_id) or []
+            first = (events[0] if events else {}).get("payload") or {}
+            if str(first.get("repository")) != enrollment.repo:
+                continue
+            runs[entity_id] = (str(first.get("run")), tied(events, pr))
+        bound = {run for run, hit in runs.values() if hit}
+        if len(bound) != 1:
+            return None          # not tied to a recorded fix, or ambiguously tied
+        return sum(1 for run, _ in runs.values() if run in bound)
 
     def open_prs(enrollment, pr=None) -> int:
         number = getattr(pr, "number", None)
