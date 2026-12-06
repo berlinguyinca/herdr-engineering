@@ -28,8 +28,9 @@ Remain otherwise read-only: never modify files, commit, push, build, deploy or r
 
 Build one JSON object. Every item must be traceable to the history, a tool result or git output.
 
-- `goal` (required): the user's current objective in one or two sentences.
-- `completed`, `remaining`, `decisions` (with the reason), `risks`, `validation` (exact command and result, with when it last ran).
+The user's current objective (one or two sentences) is NOT a JSON key: pass it with `--goal "<goal>"` in section 4. `--from-json` rejects `goal` as an unknown key. Every list field below (`completed`, `remaining`, `decisions`, `risks`, `validation`, `constraints`, `next_commands`, `files`, `pull_requests`, `unverified`) must be an array of plain strings, never objects; `herdr-handoff` rejects anything else with `<key> must be a list of strings`. `resume_point` is a string, `workspace` and `report` are objects.
+
+- `completed`, `remaining`, `decisions`, `risks`, `validation`: plain strings. Write a decision with its reason in one string, for example `"Chose X because Y"`. Write a validation as the exact command and result, with when it last ran.
 - `constraints`: user rules and standing instructions that still bind (for example "never commit to main", "do not deploy"). Copy them faithfully.
 - `next_commands`: exact commands to run first, each runnable as written from the worktree.
 - `files`: absolute paths of the key files.
