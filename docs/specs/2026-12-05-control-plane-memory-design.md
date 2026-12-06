@@ -47,7 +47,7 @@ Why the heap is big (verified in code):
 4. Every container has a memory limit.
 5. No behaviour is lost that the dashboard or the APIs rely on.
 
-**Budget (Designer call).** Hard ceiling for the whole fabric stack is 8 GiB including a deploy: the container limits sum to at most 8 GiB. The 3 to 4 GiB steady target stays. Container limits are set from measured peak plus 30%, first in observe-only (report) mode for a week, then enforced. The move to the cluster head is gated on W1 to W4 meeting their acceptance numbers, not on W4a alone.
+**Budget (Designer call).** Hard ceiling for the whole fabric stack is 8 GiB including a deploy: the container limits sum to at most 8 GiB. The 3 to 4 GiB steady target stays. Container limits are set from measured peak plus 30%, first in observe-only (report) mode for a week, then enforced. Limits come in two stages. W4a enforces safety caps sized from today's measured peaks plus 30% (they stop a runaway from taking the host, and may sum to more than 8 GiB). Budget-sized limits that sum to at most 8 GiB are enforced only after W2 and W3 have met their acceptance numbers and the observe-only week on the reduced processes shows the new peaks fit. The move to the cluster head is gated on W1 to W4 meeting their acceptance numbers, not on W4a alone.
 
 Non-goals: moving to the cluster head (a separate follow-on design, a `fabric_host` role in the cluster's Ansible repo); changing the event-sourcing model for non-telemetry domain events.
 
@@ -110,13 +110,15 @@ Acceptance: a normal deploy finishes the prewarm in minutes with peak at most 1 
 - Database-side retention. `apply_retention` (`retention.py:53`) prunes in-memory state only and will not shrink the database; it is relevant only for in-memory telemetry TTLs, if at all. The DB shrink comes from: the W1 partition drops; the existing jobs, namely service compaction (`fabric_compaction.py`, which moves interior service rows into `fabric_events_archive` and purges archive rows older than `archive_retention_days`, default 30, `:62,:191-196`) and the inspector archive (`inspector_archive.py:142`, which moves rows but never purges them, `:31`); dropping the duplicate indexes; and retiring `recovery_checkpoint_rows`. Telemetry and `wg_assertion` have no DB-side deletion today, so W4 must add a DB-side retention job for them (W1's partition drop covers inspector detail). Staged order (Designer call): (a) observe-only report of what would be deleted; (b) enable on the archive table, only after W1's backfill and rollup build have read the archive and been verified (archive retention before then would lose inspector history and rollup totals); (c) enable on telemetry after W1; (d) retire the four legacy recovery checkpoint tables once the W4 retirement gate above is met; (e) drop the duplicate indexes after query-plan checks.
 - `wg_assertion`: prune by age or rebuild from retained events (`work_graph_store.py` rebuild truncates), after confirming nothing reads assertions older than the chosen window.
 
-Acceptance: Postgres container RSS under 1.5 GiB; database 10 to 15 GB; every container reports a non-host-sized limit.
+- Space reclamation. Batched deletes and partition-free heaps leave freed pages inside `fabric_events` (23 GB heap today) and the other shrunk tables; ordinary VACUUM only marks them reusable. After the W1 delete and the W4b drops, rewrite the shrunk tables online with `pg_repack` (preferred; no long lock), or `VACUUM FULL` per table in an operator-approved short window if `pg_repack` is not available. Measure `pg_database_size` and `pg_total_relation_size` per table before and after, and record both. Like every live step this is operator-approved, never done by implementing agents.
+
+Acceptance: Postgres container RSS under 1.5 GiB; database 10 to 15 GB measured by `pg_database_size` after the reclamation step; every container reports a non-host-sized limit.
 
 ## 5. Order, rollout and measurement
 
 Container limits follow the budget rule in section 3: measured peak plus 30%, report-only for a week, then enforced.
 
-Order: W4a (Postgres settings and container limits, hours) -> W3 (stable fingerprint, tail prewarm) -> W1 (telemetry out of the journal) -> W2 (single projection, compaction) -> W4b (indexes, legacy tables, retention).
+Order: W4a (Postgres settings and safety-cap container limits sized from today's peaks, hours) -> W3 (stable fingerprint, tail prewarm) -> W1 (telemetry out of the journal) -> W2 (single projection, compaction) -> W4b (indexes, legacy tables, retention, space reclamation) -> budget-sized limits enforced (8 GiB total).
 
 Why: W4a is risk-free and gets the biggest immediate saving. W3 makes every later deploy cheap, so the remaining workstreams can ship without 5-hour deploys. W1 removes most of the replay and the disk. W2 needs W1 first because the checkpoint is then small enough to publish from web. Dropping legacy tables and indexes goes last, after the new paths have been live.
 
