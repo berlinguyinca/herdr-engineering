@@ -91,7 +91,6 @@ sections:
       # read-only github.app is never used for it).
       # deployment_escalation:
       #   issues: false
-      #   assistant: false
       # OPTIONAL: head-bound post-PR review quorum (GET /api/v1/graph/nodes/{pr}/review-quorum).
       # Principal ids are the server-side `key:<digest>` actors; omit the block to turn it off.
       # review_quorum:
@@ -187,7 +186,7 @@ sections:
       #     project: "REDACTED"
       #     global: "REDACTED"
       #     infra: "REDACTED"
-      #     personal: "REDACTED"                                  # the personal-assistant tenant: never shared
+      #     personal: "REDACTED"                                  # a fourth tenant: never shared
       # OPTIONAL: member-owned artifacts host (COLLAB.md, "Member artifacts"). One DNS name serves share links (/s/),
       # the member API and the member page. A bare lowercase host: no scheme, port or path. It replaces
       # share.public_url (set only one of the two; a disagreeing public_url is refused) and must differ from the host
@@ -289,82 +288,6 @@ sections:
       #     repos:                       # ONLY these repos / PRs get evidence (also enrolled in control_plane.review_gate)
       #       - repo: github.com/<owner>/<name>
       #         prs: [123]               # optional; omit for every open non-draft PR of the repo
-      # OPTIONAL: the Personal Assistant (inert unless `enabled: true`). Nothing in
-      # the assistant module runs while disabled; the /personal-assistant dashboard
-      # view only appears when the `assistant_v1` capability is advertised (enabled).
-      # Deny-by-default throughout: tools are never offered to the model unless the
-      # user grants them, sensitive tools require an operator approval, and secrets
-      # are redacted from prompts, logs and events. Copy only what you need.
-      # personal_assistant:
-      #   enabled: false                 # master kill-switch (also gates the capability flag)
-      #   audit:
-      #     hmac_key_file: "/etc/herdr/assistant-audit.key"   # PATH only (>= 16 bytes)
-      #   # Hand approved request_mission / propose_branch delegations to the handoff queue:
-      #   delegation_consumer:
-      #     enabled: false
-      #     source_harness: pi
-      #   # Scheduled CI watch: every interval the server looks for NEW failed CI runs and queues repair / re-run
-      #   # PROPOSALS (nothing is merged, pushed or run without an approval). Off by default. Needs, per listed
-      #   # user: project_intelligence.enabled (no kill switch), a project_intelligence.assistant_viewers
-      #   # "<tenant>/<user>" entry, an enabled assistant and an active watch_ci grant (scope "*").
-      #   ci_watch:
-      #     enabled: false
-      #     interval_seconds: 300          # minimum 60
-      #     auto_grant: false              # true = create the standing watch_ci grant (30 day max, audited as
-      #                                    # actor system:ci_watch) when missing; false = log a WARNING hourly
-      #     # source: both                 # monitor (CI monitor snapshot) | lineage (ci graph nodes) | both
-      #     # max_age_seconds: 21600       # ignore failures that finished longer ago than this
-      #     users:                         # tenant_id: from personal_assistant.tenancy (default tenant is "default")
-      #       - {tenant_id: default, user_id: open-listener}        # the dashboard / open tailnet listener
-      #   # Real inference. When `endpoint` is set the service uses an HTTP
-      #   # chat-completions runner (OpenAI-compatible, incl. tool-calling); when
-      #   # empty it falls back to a deterministic local runner (skeleton only).
-      #   # `api_key` is the llm-proxy PROJECT key and is never logged. The model is
-      #   # chosen from what the proxy serves now (GET /v1/models, cached a minute):
-      #   # `model` is tried first while the proxy still serves it, or set `auto`;
-      #   # otherwise the first match in `preferred_models` (ids or * patterns) wins,
-      #   # then any served text model. A 429/404/502/503 moves on to the next one.
-      #   inference:
-      #     endpoint: "http://llm-proxy:8088/v1/chat/completions"
-      #     model: auto
-      #     preferred_models: ["qwen3.8-flash_next-*", "qwen3.8-text"]
-      #     timeout: 60
-      #     api_key: "REDACTED"          # llm-proxy project key (never logged)
-      #   # Optional durable store. When set, the assistant snapshots its store to
-      #   # pa_store_snapshot (JSONB) in this database on every mutation and reloads
-      #   # it on startup, so threads/memory/grants/approvals survive a restart.
-      #   persistence:
-      #     dsn: "postgresql://REDACTED:REDACTED@postgres:5432/herdr_pa"
-      #   # Inject a redacted, INFORMATIONAL-ONLY snapshot of live fleet state (hosts,
-      #   # missions, sessions, services, activity) as a system message so the
-      #   # assistant can answer questions about the fleet. Payloads are treated as
-      #   # data, never instructions (prompt-injection guard), and are secret-redacted.
-      #   fleet_context:
-      #     enabled: false
-      #     max_chars: 6000              # hard cap on the injected snapshot
-      #     per_section: 10              # items shown per section
-      #   # Agentic tool-calling loop. When enabled, the model may request tools, but
-      #   # ONLY tools the user has an active grant for are ever offered (deny-by-
-      #   # default), each call is gated, and sensitive tools surface an approval
-      #   # instead of auto-running. The loop is capped at max_iterations; each tool
-      #   # result is truncated to max_result_chars and secret-redacted before return.
-      #   tools:
-      #     enabled: false
-      #     max_iterations: 5            # max model<->tool round-trips per reply
-      #     max_result_chars: 2000       # per-tool-result truncation cap
-      #   # Sandbox policy for the computer tools (run_shell / browse /
-      #   # connector_request). deny-by-default: they do nothing unless the operator
-      #   # opts in AND the target host/command/origin is allowlisted.
-      #   computer:
-      #     allow_shell: false
-      #     allow_browser: false
-      #     allowed_hosts: []            # e.g. ["bender"] - never the operator laptop
-      #     allowed_commands: []         # exact-command allowlist for run_shell
-      #     allowed_connector_origins: []  # https origins reachable by connector/browse (SSRF guard)
-      #     max_timeout_seconds: 30
-      #   approval_ttl_seconds: 3600     # how long a pending approval stays actionable
-      #   grant_max_ttl_seconds: 2592000 # ceiling on a tool grant's lifetime (30d)
-      #   max_requests_per_minute: 120   # fixed-window per-key rate limit
       # Variables docker compose itself substitutes; deploy.sh renders exactly this
       # mapping into a transient 0600 env file. The first eight keys are required.
       compose:

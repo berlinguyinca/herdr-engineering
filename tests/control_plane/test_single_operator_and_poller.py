@@ -9,7 +9,6 @@ import pytest
 from herdr_engineering import github_auth
 from herdr_engineering.control_plane import project_intelligence as pi
 from herdr_engineering.control_plane.api import ControlPlaneServer
-from herdr_engineering.control_plane.assistant import NEVER_PREAUTHORIZED, AssistantForbidden
 from herdr_engineering.control_plane.intel_github import (
     MAX_PAGES,
     PER_PAGE,
@@ -18,7 +17,6 @@ from herdr_engineering.control_plane.intel_github import (
 )
 from herdr_engineering.control_plane.project_intelligence_api import IntelligenceRoutes
 from herdr_engineering.control_plane.repo import ControlPlaneRepo
-from tests.control_plane.test_assistant_hardening import make
 
 T0 = datetime(2026, 10, 1, 12, 0, tzinfo=UTC)
 OPEN = {"kind": "operator", "id": "open-listener", "authenticated_by": "open_listener"}
@@ -60,24 +58,6 @@ def test_the_mode_never_widens_a_keyed_principal():
     p = r.post(["proposals"], BODY, KEY, "operator")[1]
     ok = {"payload_sha256": p["payload_sha256"], "resource_version": 1}
     assert r.post(["proposals", p["id"], "approve"], ok, KEY, "operator")[0] == 403      # not the open listener, not listed
-
-
-def test_preauthorized_grants_follow_the_servers_setting_never_a_request_field():
-    svc, a, _ = make()
-    with pytest.raises(AssistantForbidden):
-        svc.grant_tool(tenant_id="t", user_id="u1", assistant_id=a.assistant_id, tool_id="edit_shared", scope="rec",
-                       preauthorized=True, principal=OPEN)
-    g = svc.grant_tool(tenant_id="t", user_id="u1", assistant_id=a.assistant_id, tool_id="edit_shared", scope="rec",
-                       preauthorized=True, principal=OPEN, single_operator=True)
-    assert g.constraints["preauthorized"] is True
-    for tool in NEVER_PREAUTHORIZED:                                  # still always asks
-        with pytest.raises(AssistantForbidden):
-            svc.grant_tool(tenant_id="t", user_id="u1", assistant_id=a.assistant_id, tool_id=tool, scope="*",
-                           preauthorized=True, principal=OPEN, single_operator=True)
-    with pytest.raises(AssistantForbidden):                           # an unidentified principal is not the open listener
-        svc.grant_tool(tenant_id="t", user_id="u1", assistant_id=a.assistant_id, tool_id="edit_shared", scope="rec",
-                       preauthorized=True, principal={"kind": "operator", "id": "x", "authenticated_by": "none"},
-                       single_operator=True)
 
 
 def test_the_server_refuses_single_operator_together_with_api_keys():
@@ -213,10 +193,3 @@ def test_a_clean_repo_does_not_hide_another_repos_failure():
     ls._repo_errors.clear()
     ls.open_prs("owner/good")
     assert ls.last_error is None
-
-
-def test_non_mapping_assistant_actions_do_not_crash_single_operator_startup():
-    from herdr_engineering.cli import _assistant_config
-    for bad in ("x", ["y"], 3, None):
-        out = _assistant_config({"single_operator": True, "personal_assistant": {"actions": bad}})
-        assert out["personal_assistant"]["actions"] == {"allow_self_approval": True}

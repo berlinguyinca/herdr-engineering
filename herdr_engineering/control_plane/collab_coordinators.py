@@ -269,10 +269,9 @@ class CoordinatorsMixin:
 
     def _tc_assistants(self) -> set[str]:
         """Assistant-kind agents, derived from the log and never from a label the client sent (``harness_type`` is free text):
-        every designated coordinator agent, in any room, and every agent an assistant runtime claimed."""
+        every designated coordinator agent, in any room."""
         out = {h for (_, h) in self._tc_by_holder if h.startswith("agent:")}
         out |= self._tc_granted_agents()                       # slice 4: an agent granted `coordinate` fans out by role too
-        out |= {"agent:" + r["agent_id"] for r in self._assistant_runtimes.values() if r.get("agent_id")}
         return out
 
     # ----------------------------------------------------------------- limits

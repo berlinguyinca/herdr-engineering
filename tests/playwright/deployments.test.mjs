@@ -78,6 +78,8 @@ test('rows are grouped by stage with the plan, a drill-down timeline, and hostil
  assert.equal(await escalation.count(),1);
  assert.match(await escalation.locator('[data-deploy-repair]').innerText(),/round 1: host \(fallback\) → none/);
  assert.match(await escalation.innerText(),/issue: none/);
+ // The personal assistant is gone, so an escalation no longer reports whether it was notified.
+ assert.doesNotMatch(await escalation.innerText(),/assistant/i);
  assert.equal(await escalation.locator('[data-deploy-report-evidence]').innerText(),HOSTILE);
  assert.equal(await escalation.locator('[data-deploy-report-source]').innerText(),'fallback');
  assert.equal(await escalation.locator('[data-deploy-report-link]').getAttribute('href'),'#'+await escalation.locator('[data-deploy-report]').getAttribute('id'));
@@ -151,7 +153,6 @@ test('hostile strings in every server field render inert',async()=>withPage(asyn
    coordinator:{error:H('tick_error'),stale:true,evidence:'unknown'},
    escalations:[{component:H('component'),release:H('release'),open:true,pr:H('pr'),
     issue:{state:H('issue_state'),number:H('issue_number'),url:'javascript:alert(1)',reason:H('issue_reason')},
-    assistant:{state:H('assistant_state')},
     rounds:[{index:H('index'),attempt:H('attempt'),finding:{kind:H('kind'),source:'model',summary:H('esc_summary')},repair:{action:H('action'),reason:H('esc_reason'),rollback_to:H('rollback_to')}}],
     report:{finding_source:'model',what_changed:H('what_changed'),current_state:H('current_state'),tried:[H('tried')],next_step:H('next_step'),evidence:H('report_evidence')}}]}).replace('"__proto__X"','"__proto__"'));
   const root=document.createElement('div');document.body.append(root);

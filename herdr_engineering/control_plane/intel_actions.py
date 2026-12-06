@@ -1,11 +1,8 @@
-"""Assistant-facing adapter for project intelligence (spec 01 "Assistant tools", 04 "Assistant actions").
+"""Proposal board for project intelligence (spec 04 "Actions").
 
-* Read tools run under the *caller's* ``Viewer``; the adapter has no authority of its own.
-* ``navigate`` emits a typed, allowlisted deep link, never free text. Unknown kinds/filters are refused.
-* ``ActionBoard`` records proposals only. An approval binds approver, exact payload hash, expected resource
-  version and expiry; any mismatch refuses. Nothing here executes an action: execution stays with the existing
-  services (ci_fix, review_gate) behind ``repair_policy`` — an approved proposal is permission to ask them.
-* Notifications are planned, deduped and quiet-hour aware; sending is a separate privileged channel (blocker B3).
+``ActionBoard`` records proposals only. An approval binds approver, exact payload hash, expected resource
+version and expiry; any mismatch refuses. Nothing here executes an action: execution stays with the existing
+services (ci_fix, review_gate) behind ``repair_policy`` — an approved proposal is permission to ask them.
 """
 from __future__ import annotations
 
@@ -15,57 +12,8 @@ import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from urllib.parse import urlencode
 
 from . import project_intelligence as pi
-
-ROUTES = {"timeline": "#/intelligence", "event": "#/intelligence", "approval": "#/attention"}
-FILTER_KEYS = frozenset({"project", "event", "source", "category", "as_of"})
-_ID = 200
-
-
-def navigate(kind: str, **filters: str) -> str:
-    """Typed deep link for browser and iPhone clients; refuses anything outside the allowlisted schema."""
-    base = ROUTES.get(kind)
-    if base is None:
-        raise ValueError(f"unknown navigation kind {kind!r}")
-    bad = set(filters) - FILTER_KEYS
-    if bad:
-        raise ValueError(f"unsupported filter(s): {sorted(bad)}")
-    clean = {k: str(v) for k, v in filters.items() if v not in (None, "")}
-    if any(len(v) > _ID or "\n" in v for v in clean.values()):
-        raise ValueError("filter value is too long or malformed")
-    if kind in ("timeline", "event") and "project" not in clean:
-        raise ValueError("project is required")
-    if kind == "event" and "event" not in clean:
-        raise ValueError("event is required")
-    return base + (f"?{urlencode(clean)}" if clean else "")
-
-
-class ReadTools:
-    """``herdr.projects.search``, ``herdr.timeline.query``, ``herdr.evidence.open``, ``herdr.dashboard.navigate``."""
-
-    def __init__(self, store: pi.IntelligenceStore):
-        self._s = store
-
-    def projects_search(self, viewer: pi.Viewer, text: str = "") -> list[dict]:
-        t = text.lower()
-        return [{"id": r.id, "name": r.name, "link": navigate("timeline", project=r.id)}
-                for r in self._s.records("project", viewer) if t in r.name.lower() or t in r.id.lower()]
-
-    def timeline_query(self, viewer: pi.Viewer, project_id: str, **kw) -> dict:
-        out = self._s.timeline(viewer, project_id=project_id, **kw)
-        for item in out["items"]:
-            item["link"] = navigate("event", project=project_id, event=item["event_id"])
-        return out
-
-    def evidence_open(self, viewer: pi.Viewer, project_id: str, event_id: str) -> dict:
-        """Looked up by id (not by position in a window). Hidden and absent are indistinguishable."""
-        got = self._s.get_event(viewer, event_id)
-        if project_id not in got["project_ids"]:
-            raise pi.NotFound("event")
-        return {"event_id": event_id, "evidence_refs": got["evidence_refs"], "label": got["label"],
-                "link": navigate("event", project=project_id, event=event_id)}
 
 
 def payload_hash(payload: dict) -> str:
@@ -171,54 +119,3 @@ class ActionBoard:
             if p.state == "awaiting_approval":
                 out.append(p)
         return out
-
-
-@dataclass(frozen=True)
-class Notice:
-    key: str
-    priority: str          # urgent | normal
-    text: str
-    link: str
-
-
-class NotificationPlanner:
-    """Plans, never sends. Same key never re-notifies; quiet hours hold normal notices for the digest."""
-
-    def __init__(self, quiet_start: int = 22, quiet_end: int = 7):
-        self._qs, self._qe = quiet_start, quiet_end
-        self._sent: set[str] = set()
-        self.digest: list[Notice] = []
-
-    def _quiet(self, now: datetime) -> bool:
-        h = now.hour
-        return (h >= self._qs or h < self._qe) if self._qs > self._qe else self._qs <= h < self._qe
-
-    def plan(self, n: Notice, now: datetime) -> str:
-        if n.key in self._sent:
-            return "duplicate"
-        self._sent.add(n.key)
-        if n.priority == "urgent" or not self._quiet(now):
-            return "send_now"
-        self.digest.append(n)
-        return "held_for_digest"
-
-
-READ_OPS = frozenset({"projects_search", "timeline_query", "evidence_open"})
-
-
-def execute_read(tools: ReadTools, viewer: pi.Viewer | None, payload: dict) -> dict:
-    """Run one allowlisted read operation as ``viewer``. No viewer mapping means no data (deny-by-default)."""
-    if viewer is None:
-        raise pi.NotFound("no project-intelligence scope is configured for this user")
-    op = payload.get("operation")
-    if op not in READ_OPS:
-        raise ValueError(f"operation must be one of {sorted(READ_OPS)}")
-    if op == "projects_search":
-        return {"projects": tools.projects_search(viewer, str(payload.get("text") or "")[:100])}
-    project = str(payload.get("project") or "")
-    if not project:
-        raise ValueError("project is required")
-    if op == "evidence_open":
-        return tools.evidence_open(viewer, project, str(payload.get("event") or ""))
-    kw = {k: payload[k] for k in ("source", "category", "as_of") if isinstance(payload.get(k), str) and payload[k]}
-    return tools.timeline_query(viewer, project, **kw)

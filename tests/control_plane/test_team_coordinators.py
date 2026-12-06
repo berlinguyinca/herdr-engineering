@@ -26,7 +26,6 @@ from herdr_engineering.control_plane.repo import ControlPlaneRepo
 from tests.control_plane.test_collab import BASE, Api, Clock, _digest
 from tests.control_plane.test_team_rooms import USERS
 from tests.control_plane.wg_pg import wg, wg_pg  # noqa: F401
-from tests.io_timeouts import HTTP_TIMEOUT
 
 TEAM = "team-" + "c" * 20
 TEAM2 = "team-" + "d" * 20
@@ -803,65 +802,6 @@ def test_everything_an_external_coordinator_must_not_do_is_403_with_an_audit_den
     assert p.c("alice", "GET", f"{BASE}/rooms/{p.room}/guest-level")[1]["explicit"] is False
     # erin, a plain guest, still gets the old 404 from the owner-only routes (the 403 is for a known coordinator)
     assert p.c("erin", "POST", f"{BASE}/rooms/{p.room}/guest-level", {"level": "read_only"})[0] == 404
-
-
-def _http(port, method, path, body=None, headers=None):
-    import http.client
-    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=HTTP_TIMEOUT)
-    h = {"Content-Type": "application/json", **(headers or {})}
-    conn.request(method, path, body=json.dumps(body) if body is not None else None, headers=h)
-    resp = conn.getresponse()
-    raw = resp.read()
-    conn.close()
-    try:
-        return resp.status, json.loads(raw)
-    except ValueError:
-        return resp.status, None
-
-
-def test_no_coordinator_can_approve_an_external_action_only_the_owner_decides(tmp_path):
-    """A real assistant service on the same server: a pending approval, decided over real HTTP. The collaboration credentials
-    (an agent's, an external person's) do not authenticate on the assistant API at all, and the approval stays pending."""
-    from herdr_engineering.control_plane.assistant import AssistantService, assistant_config
-    clock = Clock()
-    svc = _service(tmp_path, clock)
-    asvc = AssistantService(config=assistant_config({"personal_assistant": {"enabled": True,
-                                                                           "actions": {"allow_self_approval": True}}}))
-    srv = ControlPlaneServer(ControlPlaneRepo(), host="127.0.0.1", port=0, collab=svc, assistant_service=asvc,
-                             api_keys={"op-key": "operator"})
-    threading.Thread(target=srv.serve, daemon=True).start()
-    srv.wait_until_ready()
-    svc.work_graph_handle = None
-    try:
-        p = CPlane(svc, srv, clock)
-        held, rev, coord = crew(p)
-        ext_team(p)
-        op = {"X-API-Key": "op-key"}
-        s, a = _http(srv.port, "POST", "/api/v1/assistants", {"name": "A"}, op)
-        assert s in (200, 201), a
-        aid = a["assistant_id"]
-        _, t = _http(srv.port, "POST", f"/api/v1/assistants/{aid}/threads", {}, op)
-        _, r = _http(srv.port, "POST", f"/api/v1/assistants/{aid}/threads/{t['thread_id']}/messages", {"content": "hi"}, op)
-        run = r["run"]["run_id"]
-        assert _http(srv.port, "POST", f"/api/v1/assistants/{aid}/permissions", {"tool_id": "edit_shared", "scope": "rec"}, op)[0] == 201
-        s, need = _http(srv.port, "POST", f"/api/v1/assistant-runs/{run}/tool",
-                        {"tool_id": "edit_shared", "scope": "rec", "idempotency_key": "k1",
-                         "payload": {"record": "rec", "field": "f", "value": "v"}}, op)
-        assert s == 403 and need.get("approval_id"), need
-        path = f"/api/v1/assistant-approvals/{need['approval_id']}/decision"
-        agent_headers = {"Authorization": f"Agent {coord['credential']}", "X-Herdr-Device": coord["device_id"]}
-        for headers in (agent_headers, {"Authorization": f"Bearer {USERS['dave']}"}, {"Authorization": f"Bearer {USERS['alice']}"}, {}):
-            s, _ = _http(srv.port, "POST", path, {"decision": "approved"}, headers)
-            assert s in (401, 403, 404), headers
-        for route in ("/api/v1/assistants", "/api/v1/assistant-approvals", "/api/v1/assistant-memory"):
-            assert _http(srv.port, "GET", route, None, {"Authorization": f"Bearer {USERS['dave']}"})[0] in (401, 403, 404), route
-            assert _http(srv.port, "GET", route, None, agent_headers)[0] in (401, 403, 404), route
-        _, listing = _http(srv.port, "GET", "/api/v1/assistant-approvals", None, op)
-        assert [x["decision"] for x in listing["approvals"]] == ["pending"]
-        s, done = _http(srv.port, "POST", path, {"decision": "approved"}, op)
-        assert s == 200 and done["decision"] == "approved", done
-    finally:
-        srv.shutdown()
 
 
 # -- revocation: the opt-in, the removal, the identity provider, a detach

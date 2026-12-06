@@ -71,8 +71,8 @@ def test_a_browser_post_must_be_json(server, path):
         assert status == 415, (path, ctype, body)
 
 
-@pytest.mark.parametrize("method,path", [("PUT", "/api/v1/assistant-apps/a/client"), ("PATCH", "/api/v1/assistants/a"),
-                                         ("DELETE", "/api/v1/assistants/a"), ("DELETE", "/api/v1/assistant-memory/m")])
+@pytest.mark.parametrize("method,path", [("PATCH", "/api/v1/sessions/a"),
+                                         ("DELETE", "/api/v1/sessions/a")])
 def test_put_patch_and_delete_are_guarded_too(server, method, path):
     status, body = call(server, method, path, {**JSON, "Origin": "https://evil.example"})
     assert status == 403 and "cross-origin" in json.dumps(body)
@@ -101,7 +101,7 @@ def test_agents_and_the_cli_send_no_origin_and_still_work(server, path):
 
 @pytest.mark.parametrize("host", ["evil.example", "evil.example:8080", "attacker.dev.lan", "127.0.0.1.evil.example"])
 @pytest.mark.parametrize("method,path", [("GET", "/api/v1/sessions"), ("POST", "/api/v1/llm/keys"), ("GET", "/"),
-                                         ("DELETE", "/api/v1/assistants/a")])
+                                         ("DELETE", "/api/v1/sessions/a")])
 def test_a_rebound_host_is_refused_on_every_method(server, host, method, path):
     status, body = call(server, method, path, {**JSON, "Host": host})
     assert status == 403 and "host" in json.dumps(body).lower()

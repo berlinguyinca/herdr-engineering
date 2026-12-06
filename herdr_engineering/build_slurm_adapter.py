@@ -2,8 +2,7 @@
 
 Nothing here invokes Slurm. There is no runner: :class:`NullRunner` always reports
 ``runner_unavailable`` and the sbatch builder only renders argv/script text as DATA
-for review. A read-only placement probe (control_plane/slurm_placement.py) is not
-runner support and is deliberately not used.
+for review.
 
 Contract summary (what a future, separately approved runner must satisfy):
 

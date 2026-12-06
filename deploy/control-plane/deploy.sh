@@ -299,47 +299,10 @@ check_github_app_dir() {   # nothing printed but names; never the key
 }
 check_github_app_dir || exit 1
 
-# Assistant app connections (personal_assistant.apps): the AES key that encrypts stored Google refresh tokens, in its
-# OWN read-only mount. deploy.sh creates the (empty) directory; the operator creates apps.key, never this script.
-APPS_DIR="$HOME/.config/herdr-engineering/apps"
-check_apps_dir() {   # names and sizes only, never content
-  local d="$APPS_DIR" mode others f
-  [ -e "$d" ] || [ -L "$d" ] || return 0
-  if [ -L "$d" ] || [ ! -d "$d" ]; then
-    echo "$d must be a real directory (not a symlink or a file)" >&2; return 1
-  fi
-  if [ "$(stat -c %u "$d")" != "$(id -u)" ]; then
-    echo "$d must be owned by the deploying user (uid $(id -u))" >&2; return 1
-  fi
-  mode="$(stat -c %a "$d")"
-  if [ "$mode" != 700 ]; then
-    echo "$d must be mode 0700 (it is $mode): chmod 700 $d" >&2; return 1
-  fi
-  others="$(find "$d" -mindepth 1 -maxdepth 1 ! -name apps.key -printf '%f ' 2>/dev/null || true)"
-  if [ -n "$others" ]; then
-    echo "$d must hold only apps.key (the directory is mounted into control-plane-web); also found: $others" >&2
-    return 1
-  fi
-  f="$d/apps.key"
-  [ -e "$f" ] || [ -L "$f" ] || return 0
-  if [ -L "$f" ] || [ ! -f "$f" ]; then
-    echo "$f must be a regular file (not a symlink)" >&2; return 1
-  fi
-  if [ "$(stat -c %u "$f")" != "$(id -u)" ]; then
-    echo "$f must be owned by the deploying user (uid $(id -u))" >&2; return 1
-  fi
-  mode="$(stat -c %a "$f")"
-  if [ "$mode" != 600 ]; then
-    echo "$f must be mode 0600 (it is $mode): chmod 600 $f" >&2; return 1
-  fi
-  if [ "$(stat -c %s "$f")" != 32 ]; then
-    echo "$f must be exactly 32 bytes (it is $(stat -c %s "$f")): head -c 32 /dev/urandom > $f" >&2; return 1
-  fi
-}
-check_apps_dir || exit 1
-
 # Deployment definitions: their OWN read-only mount, refreshed by pipelines-sync.sh.
 PIPELINES_DIR="$HOME/.local/share/herdr-engineering/pipelines"
+# Transition only: the removed assistant's apps directory; compose_run keeps mounting it while it exists.
+APPS_DIR="$HOME/.config/herdr-engineering/apps"
 check_pipelines_dir() {   # names only, never content
   local d="$PIPELINES_DIR" bad n
   [ -e "$d" ] || [ -L "$d" ] || return 0
@@ -790,7 +753,7 @@ if [ "$DRY" = 1 ]; then
   if docker compose version >/dev/null 2>&1; then
     # -q prints nothing on success; errors are withheld so no value can leak.
     if HERDR_CP_FLEET_DIR="$FLEET_DIR" HERDR_CP_GITHUB_APP_DIR="$GITHUB_APP_DIR" \
-        HERDR_CP_APPS_DIR="$APPS_DIR" HERDR_CP_PIPELINES_DIR="$PIPELINES_DIR" HERDR_CP_IMAGE_TAG="$TAG" HERDR_CP_GIT_COMMIT="$SHA" \
+        HERDR_CP_PIPELINES_DIR="$PIPELINES_DIR" HERDR_CP_IMAGE_TAG="$TAG" HERDR_CP_GIT_COMMIT="$SHA" \
         docker compose --env-file "$ENV_FILE" -p "$PROJECT" "${COMPOSE_FILES[@]}" config -q >/dev/null 2>&1; then
       echo "[dry-run] docker compose config: valid"
     else
@@ -811,7 +774,7 @@ if [ "$DRY" = 1 ]; then
   if [ "$MEMORY" = 1 ]; then
     if docker compose version >/dev/null 2>&1; then
       if HERDR_CP_FLEET_DIR="$FLEET_DIR" HERDR_CP_GITHUB_APP_DIR="$GITHUB_APP_DIR" \
-          HERDR_CP_APPS_DIR="$APPS_DIR" HERDR_CP_PIPELINES_DIR="$PIPELINES_DIR" HERDR_CP_IMAGE_TAG="$TAG" HERDR_CP_GIT_COMMIT="$SHA" \
+          HERDR_CP_PIPELINES_DIR="$PIPELINES_DIR" HERDR_CP_IMAGE_TAG="$TAG" HERDR_CP_GIT_COMMIT="$SHA" \
           docker compose --env-file "$ENV_FILE" -p "$PROJECT" --profile memory "${COMPOSE_FILES[@]}" config -q >/dev/null 2>&1; then
         echo "[dry-run] docker compose --profile memory config: valid"
       else
@@ -838,7 +801,6 @@ if [ "$DRY" = 1 ]; then
   echo "[dry-run] would run: herdr-eng fleet config render-compose --path <central> --out <file>"
   echo "[dry-run] control-plane-web and worker mount $FLEET_DIR read-only; the file is $MOUNT_TARGET"
   echo "[dry-run] control-plane-web mounts $GITHUB_APP_DIR read-only at /etc/herdr/github-app$([ -d "$GITHUB_APP_DIR" ] || echo ' (would create it empty, 0700)')"
-  echo "[dry-run] control-plane-web mounts $APPS_DIR read-only at /etc/herdr/apps$([ -d "$APPS_DIR" ] || echo ' (missing: a real deploy makes it empty, 0700; the operator adds apps.key)')"
   echo "[dry-run] control-plane-web mounts $PIPELINES_DIR read-only at /etc/herdr/pipelines$([ -d "$PIPELINES_DIR" ] || echo ' (missing: a real deploy creates it empty, 0755)'); after the build would install the herdr-pipelines-sync ${DRY_PIPES_UNIT}"
   echo "[dry-run] would dump the control-plane database before the migration (predeploy-controlplane-*.dump, newest 5)$([ "$JOBS" = 0 ] && echo ' and, after the deploy, install the herdr-controlplane-backup timer')"
   echo "[dry-run] llm-proxy mounts only the llm slice (rendered to a temp dir; would install it at ~/.config/herdr-engineering/llm-proxy/)"
@@ -858,6 +820,72 @@ if [ "$DRY" = 1 ]; then
   echo "[dry-run] would build herdr-engineering:$TAG and recreate ${APP_SERVICES[*]} ${EDGE_SERVICE[*]}${SHARE_SERVICE[*]:+ ${SHARE_SERVICE[*]}}"
   exit 0
 fi
+
+# TRANSITION (remove with the apps mount fallback below): the old check_apps_dir rules, as a predicate. The apps directory
+# is mounted into a rolled-back control-plane-web, so it must be a real directory owned by the deploying user, mode 0700,
+# holding only apps.key, and apps.key must be a regular file owned by that user, mode 0600, exactly 32 bytes.
+# Names and sizes only, never content. The owner is always the deploying user (id -u).
+apps_dir_usable() {
+  local d="$APPS_DIR" uid; uid="$(id -u)"; local others f
+  if [ -L "$d" ] || [ ! -d "$d" ]; then
+    echo "deploy: $d must be a real directory (not a symlink or a file)" >&2; return 1
+  fi
+  if [ "$(stat -c %u "$d")" != "$uid" ]; then
+    echo "deploy: $d must be owned by the deploying user (uid $uid)" >&2; return 1
+  fi
+  if [ "$(stat -c %a "$d")" != 700 ]; then
+    echo "deploy: $d must be mode 0700 (it is $(stat -c %a "$d")): chmod 700 $d" >&2; return 1
+  fi
+  others="$(find "$d" -mindepth 1 -maxdepth 1 ! -name apps.key -print -quit)"
+  if [ -n "$others" ]; then
+    echo "deploy: $d must hold only apps.key; also found: ${others##*/}" >&2; return 1
+  fi
+  f="$d/apps.key"
+  if [ ! -e "$f" ] && [ ! -L "$f" ]; then
+    echo "deploy: $f is missing; a pre-removal release rolled back onto this directory would not find its key" >&2; return 1
+  fi
+  if [ -L "$f" ] || [ ! -f "$f" ]; then
+    echo "deploy: $f must be a regular file (not a symlink)" >&2; return 1
+  fi
+  if [ "$(stat -c %u "$f")" != "$uid" ]; then
+    echo "deploy: $f must be owned by the deploying user (uid $uid)" >&2; return 1
+  fi
+  if [ "$(stat -c %a "$f")" != 600 ]; then
+    echo "deploy: $f must be mode 0600 (it is $(stat -c %a "$f")): chmod 600 $f" >&2; return 1
+  fi
+  if [ "$(stat -c %s "$f")" != 32 ]; then
+    echo "deploy: $f must be exactly 32 bytes (it is $(stat -c %s "$f"))" >&2; return 1
+  fi
+}
+
+# The decision is made once per deploy (not per compose_run call), so the warning prints once. The memo is a plain global,
+# so it only survives when apps_mount_dir runs in the main shell: every compose_run call site does (compose_up_retry copies
+# stderr back with `cat`, not a subshell); keep it that way, a `$(compose_run ...)` would repeat the warning.
+APPS_MOUNT_DIR=""; APPS_DIR_UNUSABLE=0
+apps_mount_dir() {
+  if [ -z "$APPS_MOUNT_DIR" ]; then
+    APPS_MOUNT_DIR="$PIPELINES_DIR"
+    # An empty real directory (older deploys created it without ever adding apps.key) has no key to lose: fall back quietly.
+    # Only one this user can read and search counts as empty: find prints nothing for an unreadable one, which gets checked.
+    if [ -d "$APPS_DIR" ] && [ ! -L "$APPS_DIR" ] && [ -r "$APPS_DIR" ] && [ -x "$APPS_DIR" ] \
+       && [ -z "$(find "$APPS_DIR" -mindepth 1 -maxdepth 1 -print -quit)" ]; then :
+    elif [ -e "$APPS_DIR" ] || [ -L "$APPS_DIR" ]; then
+      if apps_dir_usable; then APPS_MOUNT_DIR="$APPS_DIR"
+      else APPS_DIR_UNUSABLE=1; echo "deploy: not mounting $APPS_DIR (see above); using $PIPELINES_DIR for the rollback apps mount. Fix the apps directory BEFORE rolling back to a pre-removal release" >&2; fi
+    fi
+  fi
+}
+
+# TRANSITION (with the apps mount fallback): refuse up front, before any host, database or container change, when the
+# automatic rollback target is a pre-removal release (its compose.yaml still mounts HERDR_CP_APPS_DIR) and the apps
+# directory is unusable but not empty. That release would refuse to start without apps.key, so the rollback could not work.
+guard_apps_dir_for_old_release() {
+  apps_mount_dir
+  if [ "$APPS_DIR_UNUSABLE" = 1 ] && [[ "$PREV_COMPOSE" == *HERDR_CP_APPS_DIR* ]]; then
+    echo "deploy: refusing to deploy: the automatic rollback target is a release from before the personal assistant removal, which refuses to start unless $APPS_DIR is a usable apps directory (see above). Fix $APPS_DIR (or empty it) and run the deploy again" >&2
+    exit 1
+  fi
+}
 
 PREVIOUS_IMAGE="$(docker inspect -f '{{.Config.Image}}' herdr-cp-web 2>/dev/null || true)"
 echo "currently running: ${PREVIOUS_IMAGE:-nothing}"
@@ -904,6 +932,7 @@ else
   fi
 fi
 if [ -n "$PREV_COMMIT" ]; then
+  guard_apps_dir_for_old_release
   echo "automatic rollback target: $PREVIOUS_IMAGE (commit $PREV_SHA)"
 else
   echo "no automatic rollback for this deploy: $ROLLBACK_NOTE"
@@ -1122,10 +1151,6 @@ if [ ! -e "$GITHUB_APP_DIR" ]; then
   mkdir -p "$(dirname "$GITHUB_APP_DIR")" && mkdir -m 700 "$GITHUB_APP_DIR"
 fi
 check_github_app_dir || exit 1
-if [ ! -e "$APPS_DIR" ]; then
-  mkdir -p "$(dirname "$APPS_DIR")" && mkdir -m 700 "$APPS_DIR"
-fi
-check_apps_dir || exit 1
 if [ ! -e "$PIPELINES_DIR" ]; then
   mkdir -p "$(dirname "$PIPELINES_DIR")" && mkdir -m 755 "$PIPELINES_DIR"
 fi
@@ -1239,12 +1264,16 @@ compose_run() {
   fi
   if [ "$WEB_EGRESS_COMPOSE_ENABLED" = 1 ]; then files+=(-f "$WEB_EGRESS_OVERLAY"); fi
   if [ -n "$ROLLBACK_IMAGES" ]; then files+=(-f "$ROLLBACK_IMAGES"); fi
-  # TRANSITION: a rollback to the release BEFORE the apps mount builds that release's compose.yaml, which still
-  # requires HERDR_CP_GOOGLE_DIR (mounted at /etc/herdr/google:ro). Docker would create a missing bind source as
-  # root, so point it at $APPS_DIR (exists, read-only, harmless). Remove after the next release.
+  # TRANSITION: a rollback to the release BEFORE the apps mount was removed builds that release's compose.yaml, which
+  # still requires HERDR_CP_APPS_DIR (mounted read-only) and needs apps.key in it. Keep it on the operator's real apps
+  # directory while that exists, so the rolled-back release still finds apps.key. Only when it is absent point it at
+  # $PIPELINES_DIR (exists, read-only, harmless), since Docker would create a missing bind source as root. Remove after
+  # the next release. TRANSITION: HERDR_CP_GOOGLE_DIR is the older compose.yaml's second variable (the same directory
+  # there); it is exported only so that older file still renders on rollback.
+  apps_mount_dir
   HERDR_CP_WEB_EGRESS_CIDR="$MEMORY_PRIVATE_EGRESS_CIDR" HERDR_CP_WEB_EGRESS_GENERATION="$WEB_EGRESS_GENERATION" \
   HERDR_CP_FLEET_DIR="$FLEET_DIR" HERDR_LLM_SLICE_DIR="$LLM_DIR" \
-    HERDR_CP_GITHUB_APP_DIR="$GITHUB_APP_DIR" HERDR_CP_APPS_DIR="$APPS_DIR" HERDR_CP_GOOGLE_DIR="$APPS_DIR" HERDR_CP_PIPELINES_DIR="$PIPELINES_DIR" HERDR_CP_IMAGE_TAG="$tag" HERDR_CP_GIT_COMMIT="$commit" \
+    HERDR_CP_GITHUB_APP_DIR="$GITHUB_APP_DIR" HERDR_CP_APPS_DIR="$APPS_MOUNT_DIR" HERDR_CP_GOOGLE_DIR="$APPS_MOUNT_DIR" HERDR_CP_PIPELINES_DIR="$PIPELINES_DIR" HERDR_CP_IMAGE_TAG="$tag" HERDR_CP_GIT_COMMIT="$commit" \
     docker compose --env-file "$envf" -p "$PROJECT" "${files[@]}" "$@"
 }
 

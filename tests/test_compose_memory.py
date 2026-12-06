@@ -63,7 +63,7 @@ def _config(central, envfile, *, profile, fmt="json", env_file=True):
     cmd += (["--profile", "memory"] if profile else []) + ["config"] + (["--format", fmt] if fmt else ["-q"])
     d = central.parent
     env = {**os.environ, "DOCKER_CONFIG": REAL_DOCKER_CONFIG, "HERDR_CP_FLEET_DIR": str(d), "HERDR_LLM_SLICE_DIR": str(d), "HERDR_CP_IMAGE_TAG": "t",
-           "HERDR_CP_GIT_COMMIT": "t", "HERDR_CP_GITHUB_APP_DIR": str(d), "HERDR_CP_APPS_DIR": str(d),
+           "HERDR_CP_GIT_COMMIT": "t", "HERDR_CP_GITHUB_APP_DIR": str(d),
            "HERDR_CP_PIPELINES_DIR": str(d), "HERDR_SHARES_DIR": str(d), "HERDR_SHARE_EVENTS_DIR": str(d),
            "HERDR_COLLAB_MIRROR_DIR": str(d), "HERDR_COLLAB_OUTBOX_DIR": str(d), "HERDR_COLLAB_SPOOL_DIR": str(d)}
     for k in list(env):

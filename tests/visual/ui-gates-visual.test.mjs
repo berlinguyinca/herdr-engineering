@@ -121,7 +121,7 @@ test('the baselines do not depend on the host time zone: surfaces that print a d
   // the baselines were made in a UTC container; a CI host in America/Los_Angeles moved the clock text on collab-chat and the
   // dashboard approvals page (the fixed clock is an instant, the page prints it in the browser's zone), so the capture pins its own zone
   for (const TZ of ['America/Los_Angeles', 'Pacific/Kiritimati']) {
-    for (const slug of ['collab-chat', 'dashboard-assistant-approvals', 'dashboard-assistant-notifications']) {
+    for (const slug of ['collab-chat', 'dashboard-missions']) {
       const r = spawnSync(process.execPath, [path.join(FONT_DIR, '..', 'visual-baselines.mjs'), 'check', slug], { encoding: 'utf8', env: { ...process.env, TZ }, maxBuffer: 1 << 26, timeout: 300000 });
       assert.equal(r.status, 0, `${slug} under TZ=${TZ}:\n${(r.stdout + r.stderr).split('\n').filter((l) => !l.startsWith('ok')).slice(0, 12).join('\n')}`);
     }
@@ -149,9 +149,7 @@ const TEETH = [
   ['the steering request buttons are hidden', 'collab-lineage', 'ul.wb-steers button { visibility: hidden !important }', ['wbsteers']],
   ['the steering form submit button is hidden', 'collab-lineage', 'form[data-wb-form="propose"] > button { visibility: hidden !important }', ['wbpropose']],
   ['the lineage node boxes lost their borders', 'collab-lineage', '.lin-box { stroke: transparent !important }', ['node', 'graph']],
-  ['the Approve and Reject buttons of the assistant proposals are hidden', 'dashboard-assistant-proposals', '[data-papprove], [data-preject] { visibility: hidden !important }', ['panel']],
   ['the Missions progress bars are hidden', 'dashboard-missions', '.mc-progress progress { visibility: hidden !important }', ['groups']],
-  ['the notification acknowledge buttons are hidden', 'dashboard-assistant-notifications', '[data-nack] { visibility: hidden !important }', ['panel']],
   ['a failed node is painted the wrong colour', 'collab-lineage', '.lin-node--failed .lin-box { fill: #ccc !important }', ['graph']],
 ];
 for (const [name, slug, css, regions] of TEETH) {

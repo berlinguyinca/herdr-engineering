@@ -1,5 +1,5 @@
 // /api/v1 fixtures: agents. See ../dashboard-fixtures.mjs for the contract.
-// Sessions, session inspector/summary/evolution, mission detail/story/tests/reviews, assistant sub-resources.
+// Sessions, session inspector/summary/evolution, mission detail/story/tests/reviews.
 
 const RUNTIME_PI = { runtime_kind: 'standard-pi', js_engine: 'node', js_engine_version: '22.11.0', fallback_reason: '' };
 const RUNTIME_BOLT = { runtime_kind: 'pi-bolt', js_engine: 'bolt', js_engine_version: '0.9.2', fallback_reason: '' };
@@ -262,40 +262,6 @@ export function answer(pathname, method, params, ctx) {
       { verdict: 'approved', reviewer: 'claude', completed_at: ago(3000), findings: [] }] };
     if (sub === '/pulls') return { pulls: [{ number: 7, status: 'open', url: 'https://github.com/org/repo/pull/7', branch: 'feat/gateway-scheduling-image', base: 'main', repository: 'org/repo' }] };
     return undefined;
-  }
-  if (get && pathname === '/api/v1/assistant-graph') return { nodes: [
-    { id: 'asst_1', kind: 'assistant', name: 'Personal Assistant', type: 'personal', status: 'ready', enabled: true, can_delegate: true, delegate_scopes: ['research'], parent_id: '',
-      setup: [{ id: 'identity', state: 'ok', detail: '' }, { id: 'connector', state: 'pending', detail: 'No mailbox connected' }], placement: { state: 'planned', host: 'bender', reasons: ['free GPU'] } },
-    { id: 'd-1', kind: 'delegation', name: 'Summarise inbox', status: 'running' },
-    { id: 'sp-1', kind: 'specialist', name: 'Researcher', bound: true, role: 'research' },
-    { id: 'bender', kind: 'host', name: 'bender', status: 'ok', backend: 'omlx', free: { cpus: 8, memory_mb: 24000, gpus: 1 }, capabilities: ['vision'] }],
-    edges: [{ from: 'asst_1', to: 'd-1', kind: 'delegated' }, { from: 'asst_1', to: 'sp-1', kind: 'linked' }, { from: 'asst_1', to: 'bender', kind: 'runs_on' }] };
-  if (get && pathname === '/api/v1/assistant-types') return { types: [{ type: 'personal', label: 'Personal' }] };
-  if (get && pathname === '/api/v1/assistant-routines') return { routines: [
-    { routine_id: 'r-1', assistant_id: 'asst_1', name: 'Morning briefing', trigger_type: 'cron', timezone: 'America/Los_Angeles', next_at: ago(-3600), last_result: 'ok', enabled: true },
-    { routine_id: 'r-2', assistant_id: 'asst_1', name: 'Weekly digest of failed missions across every host and repository', trigger_type: 'cron', timezone: 'UTC', next_at: ago(-86400), last_result: 'failed', enabled: false },
-    { routine_id: 'r-3', assistant_id: 'asst_1', name: 'On mission failure', trigger_type: 'event', timezone: '', next_at: null, last_result: '', enabled: true }] };
-  if (get && pathname === '/api/v1/assistant-delegations') return { delegations: [
-    { delegation_id: 'dl-1', assistant_id: 'asst_1', status: 'running', task: 'Summarise the unread inbox and flag anything from the gateway team', artifact_refs: [] },
-    { delegation_id: 'dl-2', assistant_id: 'asst_1', status: 'queued', task: 'Draft the capacity note', artifact_refs: ['art-1'] },
-    { delegation_id: 'dl-3', assistant_id: 'asst_1', status: 'failed', task: 'Book travel', artifact_refs: [] }] };
-  m = pathname.match(/^\/api\/v1\/assistants\/asst_1\/(.+)$/);
-  if (m && get) {
-    if (m[1] === 'threads/thr_1') return { messages: [
-      { role: 'user', content: 'What is blocking the gateway rollout?', provenance: null },
-      { role: 'assistant', content: 'Two scheduler tests fail on sticky bias (TestSchedulerStickyBias, TestCanaryPromote). The canary on zapp is healthy, so only the bender promotion is held.', provenance: 'mission M-301' },
-      { role: 'user', content: 'Ok, remind me tomorrow.', provenance: null }] };
-    if (m[1] === 'permissions') return { tools: [
-      { tool_id: 'mail.read', sensitive: false, granted: true }, { tool_id: 'mail.send', sensitive: true, granted: false },
-      { tool_id: 'calendar.write', sensitive: true, granted: true }, { tool_id: 'files.read', sensitive: false, granted: true }],
-      grants: [{ tool_id: 'calendar.write', scope: 'work calendar', expires_at: ago(-86400), constraints: { preauthorized: true } }, { tool_id: 'mail.read', scope: 'all', expires_at: null, constraints: {} }] };
-    if (m[1] === 'memory') {
-      const q = (params.get('q') || '').toLowerCase();
-      const all = [{ memory_id: 'mem-1', content: 'Prefers terse status updates.' }, { memory_id: 'mem-2', content: 'Gateway rollout owner is the zapp team; escalate to them for canary decisions and any change that touches the scheduling image.' },
-        { memory_id: 'mem-3', content: 'Timezone: America/Los_Angeles.' }];
-      return { memory: all.filter((x) => x.content.toLowerCase().includes(q)) };
-    }
-    if (m[1] === 'diagnostics') return { assistant_id: 'asst_1', status: 'ready', model_policy: 'auto', last_run_state: 'ok', last_run_at: ago(900), open_delegations: 2, grants: 2, memory_items: 3, connectors: 0, placement_host: 'bender' };
   }
   return undefined;
 }

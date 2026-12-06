@@ -8,8 +8,6 @@ here re-implements Herdr or another owner system.
 from __future__ import annotations
 
 import argparse
-import contextlib
-import io
 import json
 import logging
 import math
@@ -48,9 +46,6 @@ def _build_parser() -> argparse.ArgumentParser:
                         version=f"herdr-eng {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("communications", help="install, sync or inspect native agent communication audit")
-
-    from .assistant_cli import register as register_assistant_cli
-    register_assistant_cli(sub)
 
     from .agent_ops_tui import register as register_agent_ops_tui
     register_agent_ops_tui(sub)
@@ -280,9 +275,6 @@ def _build_parser() -> argparse.ArgumentParser:
     from .corrections_cli import register as _register_corrections
     _register_corrections(sub)
 
-    # google ---------------------------------------------------------------
-    from .google_setup_cli import register as _register_google
-    _register_google(sub)
     from .fleet_watch.cli import register as _register_fleet_watch
     _register_fleet_watch(sub)
     from .settings_cli import register as _register_settings
@@ -4777,6 +4769,28 @@ def _collab_grant_wiring(cp: dict, dsn: str | None):
     return artifact_adapter.SyncArtifactAdapter(create), True
 
 
+def _warn_unrevoked_assistant_tokens(dsn: str) -> None:
+    """One stderr line while the retired assistant_app_* tables still hold stored Google credentials. Best effort: a
+    database without the tables, or one that cannot be reached, prints nothing (startup reports its own failures)."""
+    import asyncio
+
+    async def count() -> int:
+        conn = await _cp_connect(dsn, timeout=5, command_timeout=5)
+        try:
+            return sum([await conn.fetchval(f"SELECT count(*) FROM {t}")
+                        for t in ("assistant_app_clients", "assistant_app_connections")])
+        finally:
+            await conn.close()
+
+    try:
+        rows = asyncio.run(count())
+    except Exception:  # noqa: BLE001 - advisory only
+        return
+    if rows:
+        print("herdr-eng: assistant_app_* tables still hold stored Google credentials; revoke the grants "
+              "(Google account permissions) and delete the rows before the table-drop migration", file=sys.stderr)
+
+
 def _cmd_cp_web(args) -> int:
     """Serve the control-plane UI + structured /api/v1 + SSE (private-by-default).
 
@@ -5067,14 +5081,12 @@ def _cmd_cp_web(args) -> int:
         fabric_listen = (collab.fabric_trust["listen_host"], collab.fabric_trust["listen_port"])
     if cp.get("rakazo_bridge") is not None:
         print("herdr-eng: control_plane.rakazo_bridge is ignored; the Shepherd phone bridge was removed", file=sys.stderr)
-    pa = cp.get("personal_assistant")
-    hub_keys = [k for k in ("hub", "grants", "judge", "slack", "deploy") if isinstance(pa, dict) and k in pa]
-    if hub_keys:
-        print(f"herdr-eng: control_plane.personal_assistant.{{{','.join(hub_keys)}}} is ignored; the assistant hub was removed",
-              file=sys.stderr)
+    if cp.get("personal_assistant") is not None:
+        print("herdr-eng: control_plane.personal_assistant is ignored; the personal assistant was removed", file=sys.stderr)
+    if dsn and not args.collab_only:
+        _warn_unrevoked_assistant_tokens(dsn)
     member_web = _member_web(cp, collab, args)
     svr = ControlPlaneServer(repo, api_keys=api_keys, lineage_key_scopes=lineage_key_scopes,
-                             assistant_apps_dsn=dsn,
                              federation_source=federation_source,
                              system_graph=system_graph,
                              host=args.host, port=args.port, source=source,
@@ -5099,7 +5111,6 @@ def _cmd_cp_web(args) -> int:
                              unified_workspace_config=cp.get("unified_workspace") if isinstance(cp.get("unified_workspace"), dict) else None,
                              work_center_config=cp.get("work_center") if isinstance(cp.get("work_center"), dict) else None,
                              agent_ops_config=cp.get("agent_ops") if isinstance(cp.get("agent_ops"), dict) else None,
-                             assistant_config=_assistant_config(cp),
                              review_quorum=_review_quorum_config(cp),
                              single_operator=cp.get("single_operator") is True,
                              usage_retention=usage_retention, usage_prices=usage_prices, evolution=evolution, learning=learning, attention=attention,
@@ -5708,18 +5719,6 @@ def _cmd_fabric_whois_proxy(args):
     return 0
 
 
-def _assistant_config(cp):
-    """``{"personal_assistant": ...}`` from the fleet section. In single-operator mode the owner's own approval of the
-    assistant's sensitive actions is allowed (there is only one person); otherwise the section is passed through."""
-    pa = cp.get("personal_assistant")
-    if not isinstance(pa, dict):
-        return None
-    if cp.get("single_operator") is True:
-        actions = pa.get("actions")
-        pa = {**pa, "actions": {**(actions if isinstance(actions, dict) else {}), "allow_self_approval": True}}
-    return {"personal_assistant": pa}
-
-
 def _fabric_compaction_settings(cp):
     """``control_plane.fabric_compaction`` as CompactionSettings. Off unless ``enabled`` is exactly true, and a dry run
     (counts only) unless ``dry_run`` is exactly false."""
@@ -6278,21 +6277,7 @@ def main(argv: list[str] | None = None) -> int:
         return _retired_context_hook()  # hidden: not a registered subcommand, so it takes any arguments
     parser = _build_parser()
     effective_argv = list(sys.argv[1:] if argv is None else argv)
-    if effective_argv and effective_argv[0] == "assistant":
-        parse_errors = io.StringIO()
-        try:
-            with contextlib.redirect_stderr(parse_errors):
-                args = parser.parse_args(effective_argv)
-        except SystemExit as exc:
-            if not exc.code:
-                raise
-            lines = [line.strip() for line in parse_errors.getvalue().splitlines() if line.strip()]
-            reason = lines[-1].split("error:", 1)[-1].strip() if lines else "invalid arguments"
-            _print_json({"schema_version": 1, "ok": False,
-                         "error": {"code": "argument_error", "message": reason}})
-            return int(exc.code)
-    else:
-        args = parser.parse_args(effective_argv)
+    args = parser.parse_args(effective_argv)
     try:
         return int(args.func(args) or 0)
     except KeyboardInterrupt:
