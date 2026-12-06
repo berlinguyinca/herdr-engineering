@@ -1846,6 +1846,22 @@ Key files must be mode 0600 and are refused otherwise; the key is never printed.
 
 - herdr-engineering moves to `mode: on` in `.herdr/pipeline.yaml` (owner-approved): a non-risky head is approved by its trusted local review result, a risky head also needs CI's own Opus review, and CI merges once the required checks are green; nobody runs `gh pr merge` or arms auto-merge here any more. Test: `tests/ship/test_enrolment.py`.
 
+### Change: reduce Postgres memory footprint (control-plane memory design W4a)
+
+- `deploy/control-plane/compose.yaml`: `shared_buffers` 8GB → 1GB, `maintenance_work_mem` 1GB → 256MB. `effective_cache_size` unchanged (96GB, planner hint only).
+- **Scope note:** This change implements only the Postgres settings part of W4a. The safety-cap container memory limits (mem_limit on postgres, web, worker) are deferred to a later work item.
+- **Rollout note:** `deploy.sh` does not recreate Postgres (it only recreates app services with `--no-deps`). To apply these settings, run `deploy.sh` with a `--postgres` flag (add this feature to deploy.sh) or manually recreate Postgres with the full deploy-time environment. The compose.yaml requires `HERDR_CP_IMAGE_TAG`, `HERDR_CP_FLEET_DIR`, `HERDR_CP_GITHUB_APP_DIR`, `HERDR_CP_APPS_DIR`, `HERDR_CP_PIPELINES_DIR`, and others that deploy.sh exports inline; these are not in the rendered env file from `render-compose`. A complete manual procedure:
+  1. Find the deployed commit's sha: `docker inspect -f '{{.Config.Image}}' herdr-cp-web` (the tag is the first 12 characters).
+  2. Create a worktree at that sha: `git -C ~/IdeaProjects/herdr-engineering worktree add /tmp/herdr-w4a-rollout <sha12>`.
+  3. From that worktree, render the compose env into a secure temp dir: `cd /tmp/herdr-w4a-rollout/deploy/control-plane && ENV_DIR=$(mktemp -d -m 0700) && PYTHONPATH=. python -m herdr_engineering.cli fleet config render-compose --path ~/.config/herdr-engineering/fleet/fleet-config.yaml --out $ENV_DIR/compose.env`.
+  4. Export the deploy-time variables (copy these from `deploy.sh:792-793,1246-1247` or inspect a running deploy) and recreate Postgres: `HERDR_CP_IMAGE_TAG=<sha12> HERDR_CP_FLEET_DIR=<path> HERDR_CP_GITHUB_APP_DIR=<path> HERDR_CP_APPS_DIR=<path> HERDR_CP_PIPELINES_DIR=<path> docker compose --env-file $ENV_DIR/compose.env -p herdr-control-plane -f compose.yaml up -d --no-deps --no-build postgres`.
+  5. Remove the temp dir: `rm -rf $ENV_DIR`.
+  6. Verify `/api/v1/health` and check that control-plane-web, llm-proxy, and control-plane-worker reconnected (restart them manually if needed; the worker runs migrations and the lease/GC loops). Schedule the restart.
+- **Cold start warning:** The 1GB buffer pool starts cold; the first queries after restart will be slower until the cache warms.
+- **Rollback:** Set `shared_buffers=8GB` and `maintenance_work_mem=1GB` back in compose.yaml, then recreate Postgres with the same procedure as rollout (steps 1-6 above), ensuring you export all the deploy-time variables.
+- Test: `tests/control_plane/test_compose_postgres_settings.py` parses compose.yaml and pins all three values.
+
+
 ## [0.1.0] - 2026-09-24
 
 First public-quality release of the HerdR Engineering integration layer.
