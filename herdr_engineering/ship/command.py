@@ -371,6 +371,13 @@ def run_ship(
     report = _write_report(repo, sha, _report(outcome, branch, round_no))
     if outcome.verdict == "block":
         approval.record_round(repo, branch)
+        # A prior approval for this SHA must not survive a blocking re-review: the report just written replaces the
+        # one the old approval points at, and a later auto run would otherwise publish the blocked commit under a
+        # stale approval. Record the block so the cache can never hand back the old verdict.
+        if earlier is not None:
+            approval.write_approval(
+                repo, approval.Approval(sha, "block", outcome.reviewer, round_no, str(report), review_base)
+            )
         print(f"Review of {sha}: {len(outcome.findings)} finding(s), round {round_no}.", file=out)
         for f in outcome.findings:
             print(f"- {_location(f)}: {f['why']}", file=out)

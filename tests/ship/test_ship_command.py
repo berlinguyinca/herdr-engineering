@@ -67,6 +67,19 @@ def test_clean_review_writes_approval_for_exact_head(tmp_path: Path, repo: Path,
     assert approval.rounds_used(repo, "feat/x") == 0
 
 
+def test_a_blocking_re_review_invalidates_a_prior_approval(tmp_path: Path, repo: Path, gh: Gh) -> None:
+    opus, _ = make_stand_in(tmp_path, "opus", {"answer": verdict()})
+    assert ship(repo, opus, gh).returncode == ShipExit.OK          # approved and published
+    codex, _ = make_stand_in(tmp_path, "codex", {"answer": verdict(verdict="block", findings=[note()])})
+    done = ship(repo, opus, gh, "--reviewer", "codex", codex=codex)
+    assert done.returncode == ShipExit.FINDINGS, done.stdout
+    assert approval.read_approval(repo, head(repo)).verdict == "block"   # the old approval is gone
+    blocking, _ = make_stand_in(tmp_path, "opus2", {"answer": verdict(verdict="block", findings=[note()])})
+    done2 = ship(repo, blocking, gh)
+    assert done2.returncode == ShipExit.FINDINGS, done2.stdout     # auto re-reviewed; did not publish the block
+    assert "already approved" not in done2.stdout
+
+
 def test_an_explicit_reviewer_is_not_bypassed_by_a_cached_approval(tmp_path: Path, repo: Path, gh: Gh) -> None:
     opus, _ = make_stand_in(tmp_path, "opus", {"answer": verdict()})
     assert ship(repo, opus, gh).returncode == ShipExit.OK  # auto: Opus approves and the approval is cached

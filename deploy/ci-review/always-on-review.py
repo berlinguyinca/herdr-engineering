@@ -1710,7 +1710,14 @@ class CodexTierBackend:
             raise ReviewFailed(why)
         # The documented risky.codex settings are the codex tier's: its time cap bounds every pass, whatever the
         # tier's (larger) cap would allow.
-        raw = self.backend.review(req, min(time_cap_s, self.cfg["risky"]["codex"]["time_cap_s"]))
+        try:
+            raw = self.backend.review(req, min(time_cap_s, self.cfg["risky"]["codex"]["time_cap_s"]))
+        except ReviewFailed as e:
+            # A pass that died after reporting tokens still billed: add its spend to the running total, or the
+            # next pass would start against a budget this pass already exhausted.
+            if (cost := (getattr(e, "usage", None) or {}).get("cost_usd")) is not None:
+                self.spent += cost
+            raise
         if self.cfg["risky"]["codex"]["daily_budget_usd"] is not None and raw.usage.get("cost_usd") is None:
             # the budget counts what Codex spent; a review Codex cannot price must not approve under a set budget
             raise ReviewFailed("codex reported no token usage, so its cost cannot be counted against the budget")
@@ -2488,6 +2495,8 @@ def _review_tier(cfg: dict, repo: str, n: int, tier_name: str, post_flag: bool, 
     post_on = post_allowed(cfg, post_flag)
     gh = ai.Gh(dry_run=not post_on)
     state, key, started, sha = State(cfg), f"{repo}#{n}#{tier_name}", time.monotonic(), ""
+    backend = None                           # the handlers below may run before a backend exists (ensemble, early
+                                             # failures); None logs as no backend rather than crashing the handler
     try:
         pr = gh.pr(repo, n)
         sha = str(pr.get("headRefOid", ""))
@@ -2550,15 +2559,17 @@ def _review_tier(cfg: dict, repo: str, n: int, tier_name: str, post_flag: bool, 
                 old = state.get(key)
                 count = old.get("failures", 0) + 1 if old.get("failure_sha") == sha else 1
                 state.put(key, failures=count, last_failure=time.time(), failure_sha=sha)
-            log_line(cfg, repo=repo, pr=n, sha=sha, tier=tier_name, backend=backend.name, state="not-run",
-                     model=tier["model"], duration_s=round(time.monotonic() - started, 1), dry_run=not post_on,
-                     why=str(e)[:200], **({"usage": e.usage} if getattr(e, "usage", None) else {}))
+            log_line(cfg, repo=repo, pr=n, sha=sha, tier=tier_name, backend=backend.name if backend else None,
+                     state="not-run", model=tier["model"], duration_s=round(time.monotonic() - started, 1),
+                     dry_run=not post_on, why=str(e)[:200],
+                     **({"usage": e.usage} if getattr(e, "usage", None) else {}))
             raise
     except HeadMoved as e:
         ai.say(f"{repo}#{n}: {e}; nothing posted (a new run handles the new head)")
-        log_line(cfg, repo=repo, pr=n, sha=sha, tier=tier_name, backend=backend.name, state="head-moved",
-                 model=tier["model"], duration_s=round(time.monotonic() - started, 1), dry_run=not post_on,
-                 why=str(e)[:200], **({"usage": e.usage} if getattr(e, "usage", None) else {}))
+        log_line(cfg, repo=repo, pr=n, sha=sha, tier=tier_name, backend=backend.name if backend else None,
+                 state="head-moved", model=tier["model"], duration_s=round(time.monotonic() - started, 1),
+                 dry_run=not post_on, why=str(e)[:200],
+                 **({"usage": e.usage} if getattr(e, "usage", None) else {}))
         return MOVED
     finally:
         slot.close()
@@ -2722,7 +2733,8 @@ def _run(cfg, gh, pr, repo, n, sha, tier_name, tier, backend, post_on, state, ke
                              or ("codex is out of quota for this poll run" if codex_blocked else None)):
         ai.say(f"{key} @ {sha[:12]}: {why}; review skipped, status unchanged")
         return SKIPPED
-    if backend.name == "codex" and (why := codex_budget_left(cfg)):
+    if backend.name == "codex" and (why := codex_budget_left(cfg)
+                                    or ("codex is out of quota for this poll run" if codex_blocked else None)):
         ai.say(f"{key} @ {sha[:12]}: {why}; review skipped, status unchanged")
         return SKIPPED
     def post_pending() -> None:

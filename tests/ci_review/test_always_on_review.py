@@ -1178,6 +1178,42 @@ def test_a_codex_tier_failure_log_counts_toward_the_codex_budget(env):
     assert spent_codex(env) == 7.0                        # the failure record carries the backend and the spend
 
 
+def test_a_codex_tier_failed_pass_spend_blocks_the_next_pass(env):
+    env.config(CODEX_TIER + 'risky: {codex: {daily_budget_usd: 10' + PRICES + '}}\n', post=True)
+    cfg = env.mod.load_config(str(env.cfg_path))
+
+    class Flaky:
+        name, needs_worktree = "codex", False
+        calls = 0
+
+        def review(self, req, time_cap_s):
+            Flaky.calls += 1
+            if Flaky.calls == 1:
+                answer = {"head_sha": req.sha, "verdict": "approve", "findings": [], "checked": ["code"]}
+                return env.mod.RawReview(answer, "m", 0.1, {"cost_usd": 5.0})
+            e = env.mod.ReviewFailed("died after reporting tokens")
+            e.usage = {"input_tokens": 1000000, "cached_input_tokens": 0, "output_tokens": 500000, "cost_usd": 5.0}
+            raise e
+
+    tier = {**cfg["tiers"]["tier2"], "passes": [{"name": "a", "focus": ""}, {"name": "b", "focus": ""}]}
+    tb = env.mod.CodexTierBackend(cfg, tier)
+    tb.backend = Flaky()
+    req = env.mod.ReviewRequest(REPO, 7, env.head, "t", "", "", "", [])
+    result = env.mod.run_passes(cfg, tier, tb, req, None)
+    assert result.partial and Flaky.calls == 2 and tb.spent == 10.0   # the failed pass's $5 joins the running total
+    with pytest.raises(env.mod.ReviewFailed):                        # a third pass must not start: budget is spent
+        tb.review(req, 60)
+    assert Flaky.calls == 2
+
+
+def test_a_codex_tier_skips_when_the_poll_reports_codex_out_of_quota(env):
+    env.config(CODEX_TIER, post=True)
+    env.reviewer("codex", answer=APPROVE)
+    rc = env.mod.review_tier(env.mod.load_config(str(env.cfg_path)), REPO, 7, "tier2", True, False, True)
+    assert rc == env.mod.SKIPPED
+    assert codex_calls(env) == []                                    # no quota, no launch
+
+
 def test_a_codex_tier_timeout_spend_counts_toward_the_codex_budget(env):
     env.config(CODEX_TIER + 'risky: {codex: {time_cap_s: 10' + PRICES + '}}\n', post=True)
     env.reviewer("codex", answer=APPROVE, sleep=30, usage_on_fail=True)
