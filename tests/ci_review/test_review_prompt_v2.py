@@ -1049,6 +1049,32 @@ def test_replay_logs_codex_spend_so_the_daily_budget_sees_it(env):
     assert not (env.bin / "gh.log").exists()               # replay still never posts
 
 
+def test_replay_does_not_count_logged_spend_twice_against_the_budget(env):
+    # The backend is reused across cases: once a case's spend is in the log it must stop counting as unlogged,
+    # or the next case is checked against double the real spend and refused on a phantom.
+    env.config(TA.CODEX_TIER + 'risky: {codex: {daily_budget_usd: 10' + TA.PRICES + '}}\n', post=True)
+    env.reviewer("codex", answer=APPROVE)
+    write_case(env.tmp / "corpus", env, "case-a")
+    write_case(env.tmp / "corpus", env, "case-b")
+    rc, out = replay(env, env.tmp / "corpus")
+    assert rc == 0
+    assert [c["state"] for c in json.loads(out.read_text())["cases"]] == ["scored", "scored"]
+    assert TA.spent_codex(env) == 14.0
+
+
+def test_replay_logs_the_spend_of_a_case_that_failed_verdict_parsing(env):
+    # A failed pass can still have billed: without a spend record a fresh process sees $0 spent and starts
+    # another paid review against a budget this replay already exhausted.
+    env.config(TA.CODEX_TIER + 'risky: {codex: {daily_budget_usd: 5' + TA.PRICES + '}}\n', post=True)
+    env.reviewer("codex", answer="not a verdict")
+    write_case(env.tmp / "corpus", env)
+    rc, out = replay(env, env.tmp / "corpus")
+    assert rc == 1                                                  # a failed case fails the replay run
+    (case,) = json.loads(out.read_text())["cases"]
+    assert case["state"] == "failed"
+    assert TA.spent_codex(env) == 7.0
+
+
 def test_skipped_cases_do_not_use_up_the_limit(env):
     corpus = env.tmp / "corpus"
     p = write_case(corpus, env, "case-a")

@@ -92,6 +92,21 @@ def test_a_blocking_re_review_voids_the_published_status(tmp_path: Path, repo: P
     assert "Voided the published approval" in done.stdout
 
 
+def test_a_blocking_re_review_voids_a_status_published_from_another_branch(
+    tmp_path: Path, repo: Path, gh: Gh
+) -> None:
+    # The status belongs to the SHA, the push record to the branch: the same commit shipped from another branch
+    # leaves the published status reachable for the first branch's PR even though this branch never pushed it.
+    opus, _ = make_stand_in(tmp_path, "opus", {"answer": verdict()})
+    assert ship(repo, opus, gh).returncode == ShipExit.OK          # approved and published from feat/x
+    sha = head(repo)
+    git(repo, "checkout", "-q", "-b", "feat/y")                    # same commit, a branch with no push record
+    codex, _ = make_stand_in(tmp_path, "codex", {"answer": verdict(verdict="block", findings=[note()])})
+    done = ship(repo, opus, gh, "--reviewer", "codex", codex=codex)
+    assert done.returncode == ShipExit.FINDINGS, done.stdout
+    assert gh.data()["statuses"][sha][0]["state"] == "failure"     # the feat/x PR can no longer merge this commit
+
+
 def test_an_explicit_reviewer_is_not_bypassed_by_a_cached_approval(tmp_path: Path, repo: Path, gh: Gh) -> None:
     opus, _ = make_stand_in(tmp_path, "opus", {"answer": verdict()})
     assert ship(repo, opus, gh).returncode == ShipExit.OK  # auto: Opus approves and the approval is cached

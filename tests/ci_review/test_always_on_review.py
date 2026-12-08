@@ -180,7 +180,9 @@ if cfg.get("exit"):
     else:
         sys.stderr.write("boom")
     sys.exit(cfg["exit"])
-ans = cfg["answer"]
+ans = cfg.get("answer")
+if isinstance(cfg.get("answers"), list):                 # a different answer per call, in order
+    ans = cfg["answers"][min(sum(1 for _ in open(os.path.join(d, "reviewer.log"))) - 1, len(cfg["answers"]) - 1)]
 if isinstance(ans, dict) and ans.get("head_sha") == "@HEAD":
     ans = {**ans, "head_sha": head}
 if name == "claude":
@@ -1225,6 +1227,18 @@ def test_an_opus_backend_is_still_asked_for_tier1_decisions(env):
     (call,) = env.reviewer_calls()
     system = call["argv"][call["argv"].index("--append-system-prompt") + 1]   # claude carries instructions there
     assert "TIER-1 FINDINGS TO CHECK" in system
+
+
+def test_a_verified_blocker_survives_a_later_unverifiable_block(env):
+    # A codex pass that blocks citing only a file not in the PR verifies nothing itself — but the strict contract
+    # is that a block verifying NOTHING stays pending, not that one such pass discards an earlier pass's
+    # evidence-backed blocker, which must still fail the review.
+    env.config('tiers: {tier2: {backend: codex, model: gpt-5.2-codex, '
+               'passes: [{name: a, focus: "x"}, {name: b, focus: "y"}]}}\n', post=True)
+    env.reviewer("codex", answers=[block(file="src/a.py", line=2), block(file="src/not_in_pr.py", line=2)])
+    assert env.review("tier2", post=True) == 0
+    assert env.statuses_posted()[-1]["state"] == "failure"          # the first pass's verified blocker still fails it
+    assert len(codex_calls(env)) == 2                               # both passes ran; neither was discarded
 
 
 def test_a_codex_tier_failed_pass_spend_blocks_the_next_pass(env):

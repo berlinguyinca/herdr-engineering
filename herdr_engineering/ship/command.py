@@ -289,9 +289,10 @@ def _publish_approved(
 
 
 def _revoke_published(repo: Path, sha: str, reviewer: str, gh: Sequence[str], out: TextIO, err: TextIO) -> None:
-    """Void the published success status when a later re-review blocks an already-published head: the pipeline merges
-    on that status, so leaving it up would merge a commit this review blocked. Best effort, but a status that cannot
-    be voided is shouted about, not swallowed: the block verdict and the recorded approval are already local."""
+    """Void the published success status when a later re-review blocks a head that once held an approval: the
+    pipeline merges on that status, so leaving it up would merge a commit this review blocked. The status is keyed
+    by SHA and the approval is too, so the revocation does not depend on which branch pushed it. Best effort, but a
+    status that cannot be voided is shouted about, not swallowed: the block verdict is already local."""
     try:
         url = _git(repo, "config", "remote.origin.url").stdout.strip()
         slug = REPO_SLUG.search(url)
@@ -399,8 +400,11 @@ def run_ship(
             approval.write_approval(
                 repo, approval.Approval(sha, "block", outcome.reviewer, round_no, str(report), review_base)
             )
-            if approval.read_pushed(repo, branch) == sha:
-                _revoke_published(repo, sha, outcome.reviewer, gh, out, err)
+            # The status belongs to the SHA; the push record belongs to the branch. The same commit shipped from
+            # another branch (or a newer commit pushed since) leaves the published status reachable for the PR
+            # while this branch has no push record — so revoke on the SHA-keyed approval alone. A failure status
+            # on a head that was never published is harmless: it matches the latest verdict.
+            _revoke_published(repo, sha, outcome.reviewer, gh, out, err)
         print(f"Review of {sha}: {len(outcome.findings)} finding(s), round {round_no}.", file=out)
         for f in outcome.findings:
             print(f"- {_location(f)}: {f['why']}", file=out)

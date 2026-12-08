@@ -2674,14 +2674,6 @@ def run_passes(cfg: dict, tier: dict, backend: Backend, req: ReviewRequest, root
         n, blockers = 0, in_pr_blockers(v, req.diff)
         if p["require_evidence"]:
             v, n = apply_evidence(v, req.diff, root)
-        if getattr(backend, "strict_block", False) and v.verdict == "block" and in_pr_blockers(v, req.diff) == 0:
-            # the codex contract (as in codex_review): a block whose blockers were all downgraded or cite no file
-            # of the PR must never become a success. Fail the review (the status stays pending) and carry every
-            # pass's spend, this one included, so the budget counts it.
-            usages.append(raw.usage)
-            exc = ReviewFailed("the reviewer said block but none of its blockers could be verified in this PR")
-            exc.usage = _sum_usage(usages)
-            raise exc
         said_block = said_block or (v.verdict == "block" and blockers > 0 and n == blockers)
         verdicts.append(v)
         usages.append(raw.usage)
@@ -2693,6 +2685,15 @@ def run_passes(cfg: dict, tier: dict, backend: Backend, req: ReviewRequest, root
                      "downgraded": n})
     merged = merge_verdicts(verdicts, req.sha)
     unverified = said_block and in_pr_blockers(merged, req.diff) == 0
+    if (getattr(backend, "strict_block", False) and merged.verdict == "block"
+            and in_pr_blockers(merged, req.diff) == 0 and not unverified):
+        # the codex contract (as in codex_review): a block that verifies no in-PR blocker must never become a
+        # success — nor a failure, since it verified nothing; leave the review pending. Checked on the MERGED
+        # verdict, not per pass: a pass that verifies nothing must not discard an earlier pass's evidence-backed
+        # blocker, which keeps failing the review. Every pass's spend is in `usages` already.
+        exc = ReviewFailed("the reviewer said block but none of its blockers could be verified in this PR")
+        exc.usage = _sum_usage(usages)
+        raise exc
     return PassesResult(merged, "+".join(dict.fromkeys(models)), _sum_usage(usages), info, down, "; ".join(failed), unverified)
 
 
@@ -3079,6 +3080,18 @@ def case_hash(case: dict) -> str:
     return hashlib.sha256(json.dumps({k: case.get(k) for k in keys}, sort_keys=True).encode()).hexdigest()[:16]
 
 
+def _log_replay_spend(cfg, backend, case, sha, tier_name, state, cost) -> None:
+    """A replay case's codex spend must reach reviews.jsonl: the backend's in-memory total dies with this process,
+    and the next case (or a fresh replay, or a live poller) checks the shared budget against the log. Once it is
+    logged it is no longer unlogged spend: reset the running total, or the next budget check counts it twice."""
+    if getattr(backend, "name", None) != "codex" or cost is None:
+        return
+    log_line(cfg, repo=case["repo"], pr=case["pr"], sha=sha, tier=tier_name, backend="codex",
+             state=state, model=getattr(backend, "model", ""), dry_run=True, usage={"cost_usd": cost})
+    if hasattr(backend, "spent"):
+        backend.spent = 0.0
+
+
 def replay_case(cfg: dict, tier: dict, backend: Backend, cid: str, case: dict, tier_name: str = "") -> dict:
     """Run the tier on the case's head in a detached read-only worktree and score it. Nothing is posted."""
     started = time.monotonic()
@@ -3110,13 +3123,11 @@ def replay_case(cfg: dict, tier: dict, backend: Backend, cid: str, case: dict, t
                                 "", wt.base_sha, diff, sorted(f.path for f in files), worktree=wt.path)
             req.log = git(["log", "--format=%h %s", f"{wt.base_sha}..{sha}"], wt.path)
             result = run_passes(cfg, tier, backend, req, wt.path)
-            if getattr(backend, "name", None) == "codex" and (cost := result.usage.get("cost_usd")) is not None:
-                # replay spends real money: log it so the shared daily budget sees it in a fresh process too. The
-                # backend's in-memory total dies with this process, and spent_today_usd reads the log.
-                log_line(cfg, repo=case["repo"], pr=case["pr"], sha=sha, tier=tier_name, backend="codex",
-                         state="replay", model=getattr(backend, "model", tier["model"]), dry_run=True,
-                         usage={"cost_usd": cost})
+            _log_replay_spend(cfg, backend, case, sha, tier_name, "replay", result.usage.get("cost_usd"))
     except (ReviewFailed, HeadMoved) as e:
+        # a failed pass can still have billed (tokens reported before the parse failed): that spend must reach the
+        # log too, or a fresh process sees $0 spent and starts another paid review against an exhausted budget.
+        _log_replay_spend(cfg, backend, case, sha, tier_name, "failed", (getattr(e, "usage", None) or {}).get("cost_usd"))
         return {**base, "state": "failed", "error": ai.redact(str(e))[:300],
                 "duration_s": round(time.monotonic() - started, 1)}
     if note:
