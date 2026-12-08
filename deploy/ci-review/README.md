@@ -168,8 +168,10 @@ Backends (`tiers.<t>.backend`, settings under `backends.<name>`):
   (wrapper, command, time cap, diff bytes, daily budget) come from `risky.codex`; the tier's `model` overrides the
   codex config's model, and the codex `time_cap_s` bounds every pass whatever the tier's cap. The `risky.codex`
   daily budget applies to a codex tier too: with a budget set, a review Codex cannot price (no token usage) is
-  refused rather than approved, and the tier's spend is logged with backend `codex`, so
-  `spent_today_usd(..., "codex")` counts it.
+  refused rather than approved, and the tier's spend is logged with backend `codex` (including on failed or
+  timed-out passes), so `spent_today_usd(..., "codex")` counts it. A codex `block` whose blockers verify no file
+  of the PR fails the review and leaves the status pending — the same contract the risky-path codex review
+  enforces — and a codex tier never lets a cached Opus approval decide its status.
 
 ### Review prompt v2, passes, evidence and replay
 
