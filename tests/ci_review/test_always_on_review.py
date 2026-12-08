@@ -1129,6 +1129,31 @@ def test_a_codex_tier_spend_counts_toward_the_codex_budget(env):
     assert env.mod.spent_today_usd(env.mod.load_config(str(env.cfg_path)), "codex") == 7.0
 
 
+def test_a_codex_tier_never_lets_a_cached_opus_approval_decide_it(env):
+    env.config('risky: {globs: ["src/**"]}\n', post=True)
+    env.reviewer("claude", answer=APPROVE)
+    env.reviewer("codex", answer=APPROVE, exit=3)
+    env.review("tier2", post=True)                        # Opus approves, Codex hits a usage limit: the approve is cached
+    env.config('risky: {globs: ["src/**"]}\n' + CODEX_TIER, post=True)
+    env.reviewer("codex", answer=APPROVE)
+    assert env.review("tier2", post=True) == env.mod.OK   # the codex tier runs Codex itself ...
+    assert len(opus_calls(env)) == 1 and len(codex_calls(env)) == 2   # ... never trusting the cached Opus approval
+
+
+def test_a_codex_tier_with_a_budget_refuses_a_review_codex_cannot_price(env):
+    env.config(CODEX_TIER + 'risky: {globs: ["src/**"], codex: {daily_budget_usd: 5' + PRICES + '}}\n', post=True)
+    env.reviewer("codex", answer=APPROVE, no_usage=True)
+    assert env.review("tier2", post=True) == env.mod.FAILED
+    assert only_pending(env)                              # an unpriced review never posts success under a set budget
+
+
+def test_a_codex_tier_honours_the_risky_codex_time_cap(env):
+    env.config(CODEX_TIER + 'risky: {globs: ["src/**"], codex: {time_cap_s: 10}}\n', post=True)
+    env.reviewer("codex", answer=APPROVE, sleep=30)
+    assert env.review("tier2", post=True) == env.mod.FAILED
+    assert {s["state"] for s in env.statuses_posted()} == {"pending"}
+
+
 @pytest.mark.parametrize("bad", [
     'risky: {globs: "deploy/**"}', 'risky: {globs: [""]}', 'risky: {globs: ["/etc/**"]}',
     'risky: {globs: ["../x"]}', 'risky: {codex: {daily_budget_usd: 5}}',

@@ -166,8 +166,10 @@ Backends (`tiers.<t>.backend`, settings under `backends.<name>`):
 - `codex`: `codex exec --sandbox read-only` in the same detached worktree, the switch that makes Codex a tier's
   primary reviewer instead of only the risky-path second reviewer or the Opus-out-of-usage fallback. Its settings
   (wrapper, command, time cap, diff bytes, daily budget) come from `risky.codex`; the tier's `model` overrides the
-  codex config's model. The `risky.codex` daily budget applies to a codex tier too, and its spend is logged with
-  backend `codex`, so `spent_today_usd(..., "codex")` counts it.
+  codex config's model, and the codex `time_cap_s` bounds every pass whatever the tier's cap. The `risky.codex`
+  daily budget applies to a codex tier too: with a budget set, a review Codex cannot price (no token usage) is
+  refused rather than approved, and the tier's spend is logged with backend `codex`, so
+  `spent_today_usd(..., "codex")` counts it.
 
 ### Review prompt v2, passes, evidence and replay
 

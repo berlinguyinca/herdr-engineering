@@ -7,8 +7,8 @@ YYYY-MM-DD. The format follows Keep a Changelog.
 
 ### Feature: the review backend is switchable on demand (Codex can be the primary reviewer)
 
-- `herdr-eng ship --reviewer auto|opus|codex` (or `$HERDR_REVIEWER`): `auto`/`opus` keep today's behaviour (Opus reviews, Codex only stands in after a usage limit); `codex` makes Codex the primary reviewer, with Opus only as a usage-limit fallback (`claude=()` disables it). The verdict records who reviewed (`codex`, `opus-fallback`); an unknown value is refused before any reviewer runs.
-- `always-on-review.py`: `tiers.<t>.backend: codex` makes Codex a tier's primary reviewer (same read-only sandbox, strict schema and worktree as the risky-path review; settings from `risky.codex`, the tier's `model` overrides theirs). The `risky.codex` daily budget applies and a codex tier's spend is logged with backend `codex`, so it counts toward that budget. Operator step: redeploy the script to the review host to use it.
+- `herdr-eng ship --reviewer auto|opus|codex` (or `$HERDR_REVIEWER`): `auto` keeps today's behaviour (Opus reviews, Codex only stands in after a usage limit); `opus` is Opus alone with no fallback; `codex` makes Codex the primary reviewer, with Opus only as a usage-limit fallback (`claude=()` disables it). The verdict records who reviewed (`codex`, `opus-fallback`); an unknown value is refused before any reviewer runs.
+- `always-on-review.py`: `tiers.<t>.backend: codex` makes Codex a tier's primary reviewer (same read-only sandbox, strict schema and worktree as the risky-path review; settings from `risky.codex` — including its `time_cap_s`, which bounds every pass — and the tier's `model` overrides theirs). The `risky.codex` daily budget applies: a codex tier with a budget set refuses a review Codex cannot price, and a codex tier's spend is logged with backend `codex`, so it counts toward that budget. Operator step: redeploy the script to the review host to use it.
 
 ### Fix: two flaky tests (a lost SIGWINCH wake-up in the pane viewer, a reset socket in the raw HTTP helper)
 

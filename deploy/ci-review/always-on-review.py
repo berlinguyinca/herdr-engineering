@@ -1703,7 +1703,13 @@ class CodexTierBackend:
         why = codex_budget_left(self.cfg)
         if why:
             raise ReviewFailed(why)
-        return self.backend.review(req, time_cap_s)
+        # The documented risky.codex settings are the codex tier's: its time cap bounds every pass, whatever the
+        # tier's (larger) cap would allow.
+        raw = self.backend.review(req, min(time_cap_s, self.cfg["risky"]["codex"]["time_cap_s"]))
+        if self.cfg["risky"]["codex"]["daily_budget_usd"] is not None and raw.usage.get("cost_usd") is None:
+            # the budget counts what Codex spent; a review Codex cannot price must not approve under a set budget
+            raise ReviewFailed("codex reported no token usage, so its cost cannot be counted against the budget")
+        return raw
 
 
 def make_backend(cfg: dict, tier: dict) -> Backend:
@@ -2744,7 +2750,9 @@ def _run(cfg, gh, pr, repo, n, sha, tier_name, tier, backend, post_on, state, ke
                 post_pending()
             req.worktree, req.base_sha = wt.path, wt.base_sha
             req.log = git(["log", "--format=%h %s", f"{wt.base_sha}..{sha}"], wt.path)
-            result = None if (force or not risky or on) else remembered_opus(state, key, sha, wt.base_sha, tier)
+            # A remembered Opus approval stands in only for the risky-path Codex run; a codex tier must run Codex
+            # itself, or a cached Opus approval would post success without the configured reviewer ever running.
+            result = None if (force or not risky or on or backend.name == "codex") else remembered_opus(state, key, sha, wt.base_sha, tier)
             if result is not None:
                 ai.say(f"{key} @ {sha[:12]}: Opus already approved this head; running Codex only")
             else:

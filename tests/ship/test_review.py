@@ -365,6 +365,13 @@ def test_an_unknown_reviewer_is_a_value_error(tmp_path: Path, repo: Path) -> Non
         review_commit(repo, sha, "main", claude=[str(script)], codex=None, reviewer_choice="gemini")
 
 
+def test_reviewer_codex_without_a_codex_command_is_a_reviewer_failure(tmp_path: Path, repo: Path) -> None:
+    sha = commit(repo, "b.txt")
+    script, _ = make_stand_in(tmp_path, "opus", {"answer": verdict()})
+    with pytest.raises(ReviewerFailed, match="no codex command"):
+        review_commit(repo, sha, "main", claude=[str(script)], codex=None, reviewer_choice="codex")
+
+
 def test_codex_gets_only_the_remaining_budget(tmp_path: Path, repo: Path) -> None:
     sha = commit(repo, "b.txt")
     opus, _ = make_stand_in(

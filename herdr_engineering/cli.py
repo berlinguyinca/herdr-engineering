@@ -778,8 +778,9 @@ def _build_parser() -> argparse.ArgumentParser:
         "--reviewer",
         default=None,
         choices=("auto", "opus", "codex"),
-        help="who reviews locally (default: $HERDR_REVIEWER, else auto): auto/opus run Opus with Codex only as a "
-        "usage-limit fallback; codex runs Codex with Opus only as a usage-limit fallback",
+        help="who reviews locally (default: $HERDR_REVIEWER, else auto): auto runs Opus with Codex only as a "
+        "usage-limit fallback; opus runs Opus alone (no fallback); codex runs Codex with Opus only as a "
+        "usage-limit fallback",
     )
     p.add_argument("--claude-cmd", default="claude", help=argparse.SUPPRESS)
     p.add_argument("--codex-cmd", default="codex", help=argparse.SUPPRESS)

@@ -272,6 +272,8 @@ def review_commit(
     for `sha` or the review failed."""
     if reviewer_choice not in ("auto", "opus", "codex"):
         raise ValueError(f"reviewer must be auto, opus or codex, not {reviewer_choice!r}")
+    if reviewer_choice == "codex" and not codex:
+        raise ReviewerFailed("the reviewer is codex but no codex command was configured")
     start = time.monotonic()
     local = reviewer.LocalReview(
         branch=_git(repo, "rev-parse", "--abbrev-ref", "HEAD").strip(), base=base
@@ -289,7 +291,6 @@ def review_commit(
         primary = "Codex" if codex_first else "Opus"
         try:
             if codex_first:
-                assert codex is not None
                 answer = _run_codex(codex, req, copy, local, time_cap_s, primary=True)
                 return parse_verdict(answer, sha, "codex")
             answer = _run_claude(claude, req, copy, local, time_cap_s)
@@ -307,7 +308,6 @@ def review_commit(
                 ) from limit
             try:
                 if codex_first:
-                    assert stand_in is not None
                     answer = _run_claude(stand_in, req, copy, local, remaining)
                     return parse_verdict(answer, sha, "opus-fallback")
                 answer = _run_codex(stand_in, req, copy, local, remaining)
