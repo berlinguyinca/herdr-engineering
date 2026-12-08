@@ -62,9 +62,25 @@ def load_review_models_config() -> dict[str, Any]:
 
 def _normalize_config(data: dict[str, Any]) -> dict[str, Any]:
     """Normalize the config structure."""
+    available = data.get("available", DEFAULT_MODELS)
+    
+    # Reject scalar strings - must be a list
+    if isinstance(available, str):
+        raise ValueError("'available' must be a list of model names, not a string")
+    
+    # Ensure it's actually a list
+    if not isinstance(available, list):
+        raise ValueError(f"'available' must be a list, got {type(available).__name__}")
+    
+    # Only set default if explicitly provided, otherwise use first available
+    if "default" in data:
+        default = data["default"]
+    else:
+        default = available[0] if available else DEFAULT_MODELS[0]
+    
     result = {
-        "available": data.get("available", DEFAULT_MODELS),
-        "default": data.get("default", DEFAULT_MODELS[0])
+        "available": available,
+        "default": default
     }
     
     # Ensure default is in available list
