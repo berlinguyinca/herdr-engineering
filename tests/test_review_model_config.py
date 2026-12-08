@@ -1,0 +1,80 @@
+"""Tests for configurable review models."""
+import pytest
+from herdr_engineering.review_models import (
+    load_review_models_config,
+    validate_model,
+    _normalize_config,
+    DEFAULT_MODELS,
+)
+
+
+def test_normalize_config():
+    """Test config normalization."""
+    data = {"available": ["opus", "codex"], "default": "opus"}
+    result = _normalize_config(data)
+    
+    assert result["available"] == ["opus", "codex"]
+    assert result["default"] == "opus"
+
+
+def test_normalize_config_adds_default_if_missing():
+    """Default should be added to available if not present."""
+    data = {"available": ["opus", "codex"], "default": "sonnet"}
+    result = _normalize_config(data)
+    
+    assert "sonnet" in result["available"]
+    assert result["default"] == "sonnet"
+
+
+def test_normalize_config_defaults():
+    """Should use defaults when config is empty."""
+    result = _normalize_config({})
+    
+    assert result["available"] == DEFAULT_MODELS
+    assert result["default"] == DEFAULT_MODELS[0]
+
+
+def test_validate_model_valid():
+    """Valid models should pass validation."""
+    config = {"available": ["opus", "codex", "sonnet"]}
+    
+    valid, err = validate_model("opus", config)
+    assert valid is True
+    assert err is None
+    
+    valid, err = validate_model("codex", config)
+    assert valid is True
+    assert err is None
+
+
+def test_validate_model_invalid():
+    """Invalid models should fail validation."""
+    config = {"available": ["opus", "codex"]}
+    
+    valid, err = validate_model("invalid", config)
+    assert valid is False
+    assert "invalid" in err
+    assert "opus" in err
+
+
+def test_load_review_models_config(monkeypatch, tmp_path):
+    """Test loading from dedicated config file."""
+    config_file = tmp_path / "review-models.yaml"
+    config_file.write_text("""
+available:
+  - test-model-1
+  - test-model-2
+default: test-model-1
+""")
+    
+    # Patch the config path
+    monkeypatch.setattr(
+        "herdr_engineering.review_models.DEFAULT_CONFIG_PATH",
+        config_file
+    )
+    
+    config = load_review_models_config()
+    
+    assert "test-model-1" in config["available"]
+    assert "test-model-2" in config["available"]
+    assert config["default"] == "test-model-1"

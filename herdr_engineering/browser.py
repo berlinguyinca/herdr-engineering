@@ -117,13 +117,15 @@ class PlannotatorAdapter:
         )
 
     def request_review(self, *, repository=None, session_id=None, candidate_id=None,
-                       evidence_links=None, **metadata):
+                       evidence_links=None, model=None, **metadata):
         from uuid import uuid4
 
         from .session_env import _post
         payload = dict(metadata, repository=repository, session_id=session_id,
                        candidate_id=candidate_id)
         payload.setdefault("instance_id", uuid4().hex)
+        if model:
+            payload["model"] = model
         if evidence_links:
             payload.setdefault("review_url", evidence_links[0])
         row = (self._store.register(payload) if self._store is not None else
