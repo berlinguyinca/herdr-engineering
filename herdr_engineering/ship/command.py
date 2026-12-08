@@ -341,6 +341,7 @@ def run_ship(
     review_base = _base(repo, base)
     if (
         earlier is not None
+        and reviewer == "auto"  # an explicit --reviewer selection always runs the chosen reviewer, cache or not
         and earlier.verdict == "approve"
         and earlier.base
         == review_base  # an approval for another base (or from before bases were recorded) is stale

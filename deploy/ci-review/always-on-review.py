@@ -1567,6 +1567,7 @@ def codex_usage(stdout: str) -> dict:
 
 
 class CodexBackend:
+    strict_block = True                    # run_passes: a codex block that verifies no in-PR blocker fails the review
     """`codex exec` in the read-only sandbox, in a detached worktree of the PR head. Same boundary as the others:
     scrubbed environment, own process group killed on the time cap, bounded output, strict verdict schema
     (--output-schema), the answer taken from --output-last-message. The user's codex config is ignored (only its
@@ -1635,10 +1636,11 @@ class CodexBackend:
         return e
 
 
-def codex_budget_left(cfg: dict) -> str | None:
-    """None when Codex may run; else the reason it may not (today's logged codex cost has reached the budget)."""
+def codex_budget_left(cfg: dict, extra: float = 0.0) -> str | None:
+    """None when Codex may run; else the reason it may not (today's logged codex cost has reached the budget).
+    `extra` is spend a review has already made but not logged yet (a finished pass of the same review)."""
     budget = cfg["risky"]["codex"]["daily_budget_usd"]
-    if budget is not None and (spent := spent_today_usd(cfg, "codex")) >= budget:
+    if budget is not None and (spent := spent_today_usd(cfg, "codex") + extra) >= budget:
         return f"codex daily budget exhausted (${spent:.2f} of ${budget:.2f} spent today, UTC)"
     return None
 
@@ -1694,13 +1696,16 @@ class CodexTierBackend:
     model, and the risky.codex daily budget still applies (the spend is logged with backend "codex", so
     spent_today_usd(..., "codex") counts it)."""
     name, needs_worktree = "codex", True
+    strict_block = True                    # the codex contract: a block that verifies nothing must never become success
 
     def __init__(self, cfg: dict, tier: dict):
         self.cfg = cfg
         self.backend = CodexBackend({**cfg["risky"]["codex"], "model": tier["model"]}, primary=True)
+        self.spent = 0.0                   # completed passes of THIS review: logged only when it ends, but the
+                                           # next pass must not spend against a budget they already exhausted
 
     def review(self, req: ReviewRequest, time_cap_s: float) -> RawReview:
-        why = codex_budget_left(self.cfg)
+        why = codex_budget_left(self.cfg, self.spent)
         if why:
             raise ReviewFailed(why)
         # The documented risky.codex settings are the codex tier's: its time cap bounds every pass, whatever the
@@ -1709,6 +1714,7 @@ class CodexTierBackend:
         if self.cfg["risky"]["codex"]["daily_budget_usd"] is not None and raw.usage.get("cost_usd") is None:
             # the budget counts what Codex spent; a review Codex cannot price must not approve under a set budget
             raise ReviewFailed("codex reported no token usage, so its cost cannot be counted against the budget")
+        self.spent += raw.usage.get("cost_usd") or 0.0
         return raw
 
 
@@ -2544,15 +2550,15 @@ def _review_tier(cfg: dict, repo: str, n: int, tier_name: str, post_flag: bool, 
                 old = state.get(key)
                 count = old.get("failures", 0) + 1 if old.get("failure_sha") == sha else 1
                 state.put(key, failures=count, last_failure=time.time(), failure_sha=sha)
-            log_line(cfg, repo=repo, pr=n, sha=sha, tier=tier_name, state="not-run", model=tier["model"],
-                     duration_s=round(time.monotonic() - started, 1), dry_run=not post_on, why=str(e)[:200],
-                     **({"usage": e.usage} if getattr(e, "usage", None) else {}))
+            log_line(cfg, repo=repo, pr=n, sha=sha, tier=tier_name, backend=backend.name, state="not-run",
+                     model=tier["model"], duration_s=round(time.monotonic() - started, 1), dry_run=not post_on,
+                     why=str(e)[:200], **({"usage": e.usage} if getattr(e, "usage", None) else {}))
             raise
     except HeadMoved as e:
         ai.say(f"{repo}#{n}: {e}; nothing posted (a new run handles the new head)")
-        log_line(cfg, repo=repo, pr=n, sha=sha, tier=tier_name, state="head-moved", model=tier["model"],
-                 duration_s=round(time.monotonic() - started, 1), dry_run=not post_on, why=str(e)[:200],
-                 **({"usage": e.usage} if getattr(e, "usage", None) else {}))
+        log_line(cfg, repo=repo, pr=n, sha=sha, tier=tier_name, backend=backend.name, state="head-moved",
+                 model=tier["model"], duration_s=round(time.monotonic() - started, 1), dry_run=not post_on,
+                 why=str(e)[:200], **({"usage": e.usage} if getattr(e, "usage", None) else {}))
         return MOVED
     finally:
         slot.close()
@@ -2635,6 +2641,8 @@ def run_passes(cfg: dict, tier: dict, backend: Backend, req: ReviewRequest, root
         except ReviewFailed as e:
             if raw is not None:                         # the model ran and billed even though its answer was unusable
                 usages.append(raw.usage)
+            elif getattr(e, "usage", None):             # the pass itself billed (e.g. a timeout after work): keep it
+                usages.append(e.usage)
             if not verdicts:
                 e.usage = _sum_usage(usages)
                 raise
@@ -2644,6 +2652,14 @@ def run_passes(cfg: dict, tier: dict, backend: Backend, req: ReviewRequest, root
         n, blockers = 0, in_pr_blockers(v, req.diff)
         if p["require_evidence"]:
             v, n = apply_evidence(v, req.diff, root)
+        if getattr(backend, "strict_block", False) and v.verdict == "block" and in_pr_blockers(v, req.diff) == 0:
+            # the codex contract (as in codex_review): a block whose blockers were all downgraded or cite no file
+            # of the PR must never become a success. Fail the review (the status stays pending) and carry every
+            # pass's spend, this one included, so the budget counts it.
+            usages.append(raw.usage)
+            exc = ReviewFailed("the reviewer said block but none of its blockers could be verified in this PR")
+            exc.usage = _sum_usage(usages)
+            raise exc
         said_block = said_block or (v.verdict == "block" and blockers > 0 and n == blockers)
         verdicts.append(v)
         usages.append(raw.usage)

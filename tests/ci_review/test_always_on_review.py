@@ -1154,6 +1154,37 @@ def test_a_codex_tier_honours_the_risky_codex_time_cap(env):
     assert {s["state"] for s in env.statuses_posted()} == {"pending"}
 
 
+def test_a_codex_tier_block_that_verifies_nothing_stays_pending(env):
+    env.config(CODEX_TIER + 'risky: {codex: {time_cap_s: 1800' + PRICES + '}}\n', post=True)
+    env.reviewer("codex", answer=block(file="src/other.py"))
+    assert env.review("tier2", post=True) == env.mod.FAILED
+    assert only_pending(env)                              # a block with no verifiable in-PR blocker is never success
+    assert spent_codex(env) == 7.0                        # and the spend still counts toward the budget
+
+
+def test_a_codex_tier_second_pass_sees_the_first_pass_spend(env):
+    env.config('tiers: {tier2: {backend: codex, model: gpt-5.2-codex, '
+               'passes: [{name: a, focus: "x"}, {name: b, focus: "y"}]}}\n'
+               'risky: {globs: ["src/**"], codex: {daily_budget_usd: 5' + PRICES + '}}\n', post=True)
+    assert env.review("tier2", post=True) != env.mod.OK
+    assert len(codex_calls(env)) == 1                     # pass 2 never ran: pass 1 already spent past the budget
+    assert {s["state"] for s in env.statuses_posted()} != {"success"}
+
+
+def test_a_codex_tier_failure_log_counts_toward_the_codex_budget(env):
+    env.config(CODEX_TIER + 'risky: {codex: {time_cap_s: 1800' + PRICES + '}}\n', post=True)
+    env.reviewer("codex", answer="not a verdict")
+    assert env.review("tier2", post=True) == env.mod.FAILED
+    assert spent_codex(env) == 7.0                        # the failure record carries the backend and the spend
+
+
+def test_a_codex_tier_timeout_spend_counts_toward_the_codex_budget(env):
+    env.config(CODEX_TIER + 'risky: {codex: {time_cap_s: 10' + PRICES + '}}\n', post=True)
+    env.reviewer("codex", answer=APPROVE, sleep=30, usage_on_fail=True)
+    assert env.review("tier2", post=True) == env.mod.FAILED
+    assert spent_codex(env) == 7.0                        # a timed-out pass billed tokens: the spend is kept
+
+
 @pytest.mark.parametrize("bad", [
     'risky: {globs: "deploy/**"}', 'risky: {globs: [""]}', 'risky: {globs: ["/etc/**"]}',
     'risky: {globs: ["../x"]}', 'risky: {codex: {daily_budget_usd: 5}}',

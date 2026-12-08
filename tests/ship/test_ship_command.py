@@ -67,6 +67,16 @@ def test_clean_review_writes_approval_for_exact_head(tmp_path: Path, repo: Path,
     assert approval.rounds_used(repo, "feat/x") == 0
 
 
+def test_an_explicit_reviewer_is_not_bypassed_by_a_cached_approval(tmp_path: Path, repo: Path, gh: Gh) -> None:
+    opus, _ = make_stand_in(tmp_path, "opus", {"answer": verdict()})
+    assert ship(repo, opus, gh).returncode == ShipExit.OK  # auto: Opus approves and the approval is cached
+    codex, codex_log = make_stand_in(tmp_path, "codex", {"answer": verdict()})
+    done = ship(repo, opus, gh, "--reviewer", "codex", codex=codex)
+    assert done.returncode == ShipExit.OK, done.stderr
+    assert "already approved" not in done.stdout          # the cache did not publish: the chosen reviewer ran
+    assert len(log_of(codex_log)) == 1
+
+
 def test_report_file_is_written_and_its_path_printed(tmp_path: Path, repo: Path, gh: Gh) -> None:
     bad, _ = make_stand_in(tmp_path, "bad", {"answer": verdict(verdict="block", findings=[note()])})
     done = ship(repo, bad, gh)
