@@ -1097,6 +1097,38 @@ def test_codex_without_token_usage_cannot_be_budgeted_so_it_stays_pending(env):
     assert only_pending(env)
 
 
+# ---------------- Codex as a tier's primary reviewer (the on-demand switch) ----------------
+
+CODEX_TIER = "tiers: {tier2: {backend: codex, model: gpt-5.2-codex}}\n"
+
+
+def test_a_codex_tier_reviews_with_codex_only(env):
+    env.config(CODEX_TIER, post=True)
+    assert env.review("tier2", post=True) == env.mod.OK
+    assert [c["tool"] for c in env.reviewer_calls()] == ["codex"]  # Opus never ran
+    assert env.statuses_posted() and not only_pending(env)
+
+
+def test_the_codex_tier_model_reaches_the_codex_argv(env):
+    env.config(CODEX_TIER, post=True)
+    env.review("tier2", post=True)
+    (call,) = codex_calls(env)
+    assert call["argv"][call["argv"].index("--model") + 1] == "gpt-5.2-codex"
+
+
+def test_the_codex_daily_budget_applies_to_a_codex_tier(env):
+    env.config(CODEX_TIER + 'risky: {globs: ["deploy/**"], codex: {daily_budget_usd: 5' + PRICES + '}}\n', post=True)
+    spend_codex(env, 5.0)
+    assert env.review("tier2", post=True) == env.mod.SKIPPED
+    assert env.reviewer_calls() == [] and env.statuses_posted() == []  # no spend, status unchanged
+
+
+def test_a_codex_tier_spend_counts_toward_the_codex_budget(env):
+    env.config(CODEX_TIER + 'risky: {globs: ["deploy/**"], codex: {daily_budget_usd: 10' + PRICES + '}}\n')
+    assert env.review("tier2") == env.mod.OK
+    assert env.mod.spent_today_usd(env.mod.load_config(str(env.cfg_path)), "codex") == 7.0
+
+
 @pytest.mark.parametrize("bad", [
     'risky: {globs: "deploy/**"}', 'risky: {globs: [""]}', 'risky: {globs: ["/etc/**"]}',
     'risky: {globs: ["../x"]}', 'risky: {codex: {daily_budget_usd: 5}}',

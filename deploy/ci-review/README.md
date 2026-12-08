@@ -163,6 +163,11 @@ Backends (`tiers.<t>.backend`, settings under `backends.<name>`):
   secrets: the pi provider key and the `gh auth token` value are added to the redaction set (best effort, exact
   strings only: other secrets are NOT covered), and a tier that uses pi with `comment: true` is refused unless
   `backends.pi.wrapper` is set (for example a `bwrap` prefix). Statuses and `reviews.jsonl` are redacted the same way.
+- `codex`: `codex exec --sandbox read-only` in the same detached worktree, the switch that makes Codex a tier's
+  primary reviewer instead of only the risky-path second reviewer or the Opus-out-of-usage fallback. Its settings
+  (wrapper, command, time cap, diff bytes, daily budget) come from `risky.codex`; the tier's `model` overrides the
+  codex config's model. The `risky.codex` daily budget applies to a codex tier too, and its spend is logged with
+  backend `codex`, so `spent_today_usd(..., "codex")` counts it.
 
 ### Review prompt v2, passes, evidence and replay
 

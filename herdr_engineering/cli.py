@@ -770,10 +770,17 @@ def _build_parser() -> argparse.ArgumentParser:
     # ship -----------------------------------------------------------------
     p = sub.add_parser(
         "ship",
-        help="review the current commit locally with Opus, then push it and open or update the pull request",
+        help="review the current commit locally (Opus by default, --reviewer to switch), then push it and open or update the pull request",
     )
     p.add_argument("--wip", action="store_true", help="push the branch WITHOUT review (work in progress): no pull request, nothing posted")
     p.add_argument("--base", default=None, help="base ref to diff against (default: origin/HEAD)")
+    p.add_argument(
+        "--reviewer",
+        default=None,
+        choices=("auto", "opus", "codex"),
+        help="who reviews locally (default: $HERDR_REVIEWER, else auto): auto/opus run Opus with Codex only as a "
+        "usage-limit fallback; codex runs Codex with Opus only as a usage-limit fallback",
+    )
     p.add_argument("--claude-cmd", default="claude", help=argparse.SUPPRESS)
     p.add_argument("--codex-cmd", default="codex", help=argparse.SUPPRESS)
     p.add_argument("--gh-cmd", default="gh", help=argparse.SUPPRESS)
@@ -1977,9 +1984,17 @@ def _cmd_ship(args) -> int:
     if args.hook:
         print(f"herdr-eng ship: unexpected argument(s): {' '.join(args.hook)}", file=sys.stderr)
         return 2
+    reviewer = args.reviewer or os.environ.get("HERDR_REVIEWER") or "auto"
+    if reviewer not in ("auto", "opus", "codex"):
+        print(
+            f"herdr-eng ship: --reviewer (or $HERDR_REVIEWER) must be auto, opus or codex, got {reviewer!r}",
+            file=sys.stderr,
+        )
+        return 2
     return int(run_ship(
         Path.cwd(), wip=args.wip, base=args.base, claude=shlex.split(args.claude_cmd),
         codex=shlex.split(args.codex_cmd) or None, gh=shlex.split(args.gh_cmd), out=sys.stdout,
+        reviewer=reviewer,
     ))
 
 

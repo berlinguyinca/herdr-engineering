@@ -320,6 +320,51 @@ def test_time_cap_is_a_total_budget_across_the_fallback(tmp_path: Path, repo: Pa
     assert not codex_log.exists()
 
 
+def test_reviewer_codex_makes_codex_the_primary(tmp_path: Path, repo: Path) -> None:
+    sha = commit(repo, "b.txt")
+    opus, opus_log = make_stand_in(tmp_path, "opus", {"answer": verdict()})
+    codex, codex_log = make_stand_in(tmp_path, "codex", {"answer": verdict()})
+    out = review_commit(repo, sha, "main", claude=[str(opus)], codex=[str(codex)], reviewer_choice="codex")
+    assert out.reviewer == "codex" and out.verdict == "approve" and out.head_sha == sha
+    assert not opus_log.exists()  # Opus is only a fallback; it never runs when Codex answers
+    (seen,) = log_of(codex_log)
+    assert seen["argv"][0] == "exec" and seen["head"] == sha
+
+
+def test_reviewer_codex_falls_back_to_opus_on_a_usage_limit(tmp_path: Path, repo: Path) -> None:
+    sha = commit(repo, "b.txt")
+    codex, _ = make_stand_in(tmp_path, "codex", {"exit": 1, "stdout": "usage limit reached"})
+    opus, opus_log = make_stand_in(tmp_path, "opus", {"answer": verdict()})
+    out = review_commit(repo, sha, "main", claude=[str(opus)], codex=[str(codex)], reviewer_choice="codex")
+    assert out.reviewer == "opus-fallback" and out.verdict == "approve"
+    assert len(log_of(opus_log)) == 1
+
+
+def test_reviewer_opus_never_runs_codex_even_on_a_usage_limit(tmp_path: Path, repo: Path) -> None:
+    sha = commit(repo, "b.txt")
+    opus, _ = make_stand_in(tmp_path, "opus", {"exit": 1, "stdout": "usage limit reached"})
+    codex, codex_log = make_stand_in(tmp_path, "codex", {"answer": verdict()})
+    with pytest.raises(ReviewerFailed) as e:
+        review_commit(repo, sha, "main", claude=[str(opus)], codex=[str(codex)], reviewer_choice="opus")
+    assert e.value.usage_limit is True
+    assert not codex_log.exists()
+
+
+def test_reviewer_codex_without_an_opus_fallback_is_reviewer_failure(tmp_path: Path, repo: Path) -> None:
+    sha = commit(repo, "b.txt")
+    codex, _ = make_stand_in(tmp_path, "codex", {"exit": 1, "stdout": "usage limit reached"})
+    with pytest.raises(ReviewerFailed) as e:
+        review_commit(repo, sha, "main", claude=(), codex=[str(codex)], reviewer_choice="codex")
+    assert e.value.usage_limit is True
+
+
+def test_an_unknown_reviewer_is_a_value_error(tmp_path: Path, repo: Path) -> None:
+    sha = commit(repo, "b.txt")
+    script, _ = make_stand_in(tmp_path, "opus", {"answer": verdict()})
+    with pytest.raises(ValueError, match="reviewer"):
+        review_commit(repo, sha, "main", claude=[str(script)], codex=None, reviewer_choice="gemini")
+
+
 def test_codex_gets_only_the_remaining_budget(tmp_path: Path, repo: Path) -> None:
     sha = commit(repo, "b.txt")
     opus, _ = make_stand_in(

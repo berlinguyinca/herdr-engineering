@@ -7,8 +7,8 @@
 
 Built on ai-review.py (same `gh` wrapper, diff parser, chunker, citation check, lock and redaction), with pluggable
 reviewer backends chosen in YAML only: `gateway` (an OpenAI-compatible chat completion, as ai-review.py), `claude`
-(headless Claude Code, read-only tools, a fresh detached worktree of the PR head) and `pi` (the pi harness, read-only
-tools, same worktree). Tier 1 is advisory and posts its own context; tier 2 posts the required context, and only for
+(headless Claude Code, read-only tools, a fresh detached worktree of the PR head), `pi` (the pi harness, read-only
+tools, same worktree) and `codex` (`codex exec` in the read-only sandbox, same worktree, settings from `risky.codex`). Tier 1 is advisory and posts its own context; tier 2 posts the required context, and only for
 the head it was asked about, without waiting for green checks unless `gates.wait_for_green` is set.
 
 DRY-RUN IS THE DEFAULT. Reviews run and are logged, and nothing is posted unless the config sets `post: true` AND the
@@ -71,7 +71,7 @@ OK, FAILED, REFUSED, MOVED, SKIPPED = ai.OK, ai.FAILED, ai.REFUSED, ai.MOVED, ai
 Refused, ReviewFailed, HeadMoved = ai.Refused, ai.ReviewFailed, ai.HeadMoved
 
 SEVERITIES, CATEGORIES = _reviewer.SEVERITIES, _reviewer.CATEGORIES
-BACKENDS = ("gateway", "claude", "pi")
+BACKENDS = ("gateway", "claude", "pi", "codex")
 REVIEWER_BACKENDS = ("gateway", "openai")      # what a tier-1 `reviewers:` entry may use
 CHILD_ENV_KEYS = _reviewer.CHILD_ENV_KEYS
 BASE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,199}")
@@ -1573,9 +1573,10 @@ class CodexBackend:
     login is used), so a stale config.toml cannot break or widen a review."""
     name, needs_worktree = "codex", True
 
-    def __init__(self, ccfg: dict, fallback: bool = False):
+    def __init__(self, ccfg: dict, fallback: bool = False, primary: bool = False):
         self.ccfg = ccfg
         self.fallback = fallback            # True: Codex stands in for Opus (out of usage), it is not a second reviewer
+        self.primary = primary              # True: Codex is the tier's chosen reviewer, nobody reviewed before it
 
     def argv(self, schema: Path, out: Path, worktree: Path) -> list[str]:
         c = self.ccfg
@@ -1588,7 +1589,8 @@ class CodexBackend:
 
     def prompt(self, req: ReviewRequest) -> str:
         fence = "=====UNTRUSTED-" + secrets.token_hex(8) + "====="
-        role = ("You are the reviewer of a change to risky paths (deploy, migrations, security), standing in "
+        role = ("You are the reviewer of this change in CI. Nobody has approved it yet. " if self.primary else
+                "You are the reviewer of a change to risky paths (deploy, migrations, security), standing in "
                 "because Opus is out of usage. Nobody has reviewed it in CI yet. " if self.fallback else
                 "You are the SECOND reviewer of a change to risky paths (deploy, migrations, security). Another "
                 "model has already approved it; assume nothing it said. ")
@@ -1686,8 +1688,28 @@ def codex_review(cfg: dict, req: ReviewRequest, tier_name: str, post_on: bool, s
     return v, usage, raw.model, n
 
 
+class CodexTierBackend:
+    """Codex as a tier's chosen reviewer (config: tiers.<name>.backend: codex). Same read-only sandbox, strict
+    schema and worktree boundary as the risky-path Codex review; the tier's model overrides the codex config's
+    model, and the risky.codex daily budget still applies (the spend is logged with backend "codex", so
+    spent_today_usd(..., "codex") counts it)."""
+    name, needs_worktree = "codex", True
+
+    def __init__(self, cfg: dict, tier: dict):
+        self.cfg = cfg
+        self.backend = CodexBackend({**cfg["risky"]["codex"], "model": tier["model"]}, primary=True)
+
+    def review(self, req: ReviewRequest, time_cap_s: float) -> RawReview:
+        why = codex_budget_left(self.cfg)
+        if why:
+            raise ReviewFailed(why)
+        return self.backend.review(req, time_cap_s)
+
+
 def make_backend(cfg: dict, tier: dict) -> Backend:
     name = tier["backend"]
+    if name == "codex":
+        return CodexTierBackend(cfg, tier)
     ctor: Callable[[dict, str], Backend] = {"gateway": GatewayBackend, "claude": ClaudeBackend, "pi": PiBackend}[name]
     return ctor(cfg["backends"][name], tier["model"])
 
@@ -2100,7 +2122,10 @@ def spent_today_usd(cfg: dict, tier_name: str) -> float:
             cost = e["usage"]["cost_usd"]
         except (ValueError, KeyError, TypeError):
             continue
-        if (isinstance(e, dict) and e.get("tier") == tier_name and str(e.get("ts", "")).startswith(today)
+        if (isinstance(e, dict)
+                and (e.get("tier") == tier_name
+                     or (tier_name == "codex" and e.get("backend") == "codex"))  # a codex tier's spend counts too
+                and str(e.get("ts", "")).startswith(today)
                 and isinstance(cost, (int, float)) and not isinstance(cost, bool)
                 and math.isfinite(cost)):                   # a NaN/inf cost would poison the sum: count it as zero
             total += cost
@@ -2675,6 +2700,9 @@ def _run(cfg, gh, pr, repo, n, sha, tier_name, tier, backend, post_on, state, ke
                              or ("codex is out of quota for this poll run" if codex_blocked else None)):
         ai.say(f"{key} @ {sha[:12]}: {why}; review skipped, status unchanged")
         return SKIPPED
+    if backend.name == "codex" and (why := codex_budget_left(cfg)):
+        ai.say(f"{key} @ {sha[:12]}: {why}; review skipped, status unchanged")
+        return SKIPPED
     def post_pending() -> None:
         if post_on:
             clear_agent_success(state, key)
@@ -2723,14 +2751,15 @@ def _run(cfg, gh, pr, repo, n, sha, tier_name, tier, backend, post_on, state, ke
                 try:
                     result = run_passes(cfg, tier, backend, req, wt.path if backend.needs_worktree else None)
                 except UsageLimit as e:
-                    if not (on and risky):
+                    if not (on and risky and backend.name != "codex"):  # a codex tier has nobody left to fall back to
                         raise
                     ai.say(f"{key} @ {sha[:12]}: Opus is out of usage; Codex reviews in its place")
                     result = codex_in_place_of_opus(cfg, req, tier_name, tier, post_on, started, e)
             # Risky paths: Opus must have approved cleanly first (a block already decides failure, and an incomplete
             # review stays pending), then Codex reviews the same head and its verdict is merged in.
-            if risky and not on and not result.partial and not result.unverified and decide(
-                    result.verdict, index, "", result.downgraded, cfg.get("strict_decide", False)).state == "success":
+            if (risky and not on and backend.name != "codex"  # a codex tier needs no second Codex review
+                    and not result.partial and not result.unverified and decide(
+                    result.verdict, index, "", result.downgraded, cfg.get("strict_decide", False)).state == "success"):
                 try:
                     codex = codex_review(cfg, req, tier_name, post_on, started)
                 except ReviewFailed as e:

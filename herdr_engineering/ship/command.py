@@ -31,6 +31,7 @@ PUSH_TIMEOUT = 120
 REPO_SLUG = GITHUB_URL
 FALLBACK_LABEL = "Codex fallback: Opus out of usage"
 CODEX_NOTE = f"{FALLBACK_LABEL}; this review was done by Codex."
+CODEX_PRIMARY_NOTE = "This review was done by Codex (the requested primary reviewer)."
 
 
 class ShipExit(IntEnum):
@@ -112,6 +113,8 @@ def _report(outcome: review.ReviewOutcome, branch: str, round_no: int) -> str:
     ]
     if outcome.reviewer == "codex-fallback":
         lines += [CODEX_NOTE, ""]
+    elif outcome.reviewer == "codex":
+        lines += [CODEX_PRIMARY_NOTE, ""]
     if outcome.findings:
         lines.append("## Findings")
         for f in outcome.findings:
@@ -306,8 +309,14 @@ def run_ship(
     gh: Sequence[str],
     out: TextIO,
     err: TextIO | None = None,
+    reviewer: str = "auto",
 ) -> ShipExit:
     err = err or sys.stderr
+    if reviewer not in ("auto", "opus", "codex"):
+        print(
+            f"ship refused: --reviewer must be auto, opus or codex, not {reviewer!r}", file=err
+        )
+        return ShipExit.REFUSED
     try:
         why = refusal(repo)
         branch = _branch(repo)
@@ -347,12 +356,16 @@ def run_ship(
         )
         return ShipExit.ROUND_LIMIT
     try:
-        outcome = review.review_commit(repo, sha, review_base, claude=claude, codex=codex)
+        outcome = review.review_commit(
+            repo, sha, review_base, claude=claude, codex=codex, reviewer_choice=reviewer  # validated above
+        )
     except review.ReviewerFailed as e:
         print(f"ship failed: the reviewer gave no verdict: {e}", file=err)
         return ShipExit.REVIEWER_FAILED
     if outcome.reviewer == "codex-fallback":
         print(CODEX_NOTE, file=out)
+    elif outcome.reviewer == "codex":
+        print(CODEX_PRIMARY_NOTE, file=out)
     round_no = approval.rounds_used(repo, branch) + 1
     report = _write_report(repo, sha, _report(outcome, branch, round_no))
     if outcome.verdict == "block":

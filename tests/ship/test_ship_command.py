@@ -117,6 +117,42 @@ def test_codex_fallback_is_marked_in_output_and_record(tmp_path: Path, repo: Pat
     assert status["description"] == "Codex fallback: Opus out of usage, round 1"
 
 
+def test_reviewer_codex_makes_codex_the_primary_end_to_end(
+    tmp_path: Path, repo: Path, gh: Gh
+) -> None:
+    opus, opus_log = make_stand_in(tmp_path, "opus", {"answer": verdict()})
+    codex, codex_log = make_stand_in(tmp_path, "codex", {"answer": verdict()})
+    done = ship(repo, opus, gh, "--reviewer", "codex", codex=codex)
+    assert done.returncode == ShipExit.OK, done.stderr
+    assert "review was done by Codex" in done.stdout
+    found = approval.read_approval(repo, head(repo))
+    assert found is not None and found.reviewer == "codex" and found.verdict == "approve"
+    assert not opus_log.exists() and len(log_of(codex_log)) == 1  # Opus never ran
+    (status,) = gh.data()["statuses"][found.sha]
+    assert status["description"] == "approved by codex, round 1"
+
+
+def test_the_reviewer_env_var_switches_the_primary(tmp_path: Path, repo: Path, gh: Gh) -> None:
+    opus, opus_log = make_stand_in(tmp_path, "opus", {"answer": verdict()})
+    codex, codex_log = make_stand_in(tmp_path, "codex", {"answer": verdict()})
+    done = ship(repo, opus, gh, codex=codex, env={"HERDR_REVIEWER": "codex"})
+    assert done.returncode == ShipExit.OK, done.stderr
+    found = approval.read_approval(repo, head(repo))
+    assert found is not None and found.reviewer == "codex"
+    assert not opus_log.exists() and len(log_of(codex_log)) == 1
+
+
+def test_an_invalid_reviewer_is_rejected_before_any_reviewer_runs(
+    tmp_path: Path, repo: Path, gh: Gh
+) -> None:
+    script, log = make_stand_in(tmp_path, "opus", {"answer": verdict()})
+    done = ship(repo, script, gh, "--reviewer", "gemini")  # argparse rejects the choice
+    assert done.returncode == 2 and "gemini" in done.stderr
+    done = ship(repo, script, gh, env={"HERDR_REVIEWER": "gemini"})  # the env value needs its own check
+    assert done.returncode == 2 and "auto, opus or codex" in done.stderr
+    assert not log.exists() and not gh.log.exists()
+
+
 def test_a_stray_positional_argument_is_rejected(tmp_path: Path, repo: Path, gh: Gh) -> None:
     opus, log = make_stand_in(tmp_path, "opus", {"answer": verdict()})
     done = ship(repo, opus, gh, "feat/x")
