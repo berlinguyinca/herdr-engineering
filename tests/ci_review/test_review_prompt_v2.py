@@ -1037,6 +1037,18 @@ def test_replay_rescores_a_case_whose_ground_truth_changed_but_not_an_unchanged_
     assert len(env.reviewer_calls()) == 2 and len(json.loads(out.read_text())["cases"]) == 1
 
 
+def test_replay_logs_codex_spend_so_the_daily_budget_sees_it(env):
+    # The backend's in-memory total dies with the replay process: the spend has to reach reviews.jsonl, or a fresh
+    # process would spend against a budget this replay already exhausted.
+    env.config(TA.CODEX_TIER + 'risky: {codex: {daily_budget_usd: 5' + TA.PRICES + '}}\n', post=True)
+    env.reviewer("codex", answer=APPROVE)
+    write_case(env.tmp / "corpus", env)
+    rc, out = replay(env, env.tmp / "corpus")
+    assert rc == 0
+    assert TA.spent_codex(env) == 7.0
+    assert not (env.bin / "gh.log").exists()               # replay still never posts
+
+
 def test_skipped_cases_do_not_use_up_the_limit(env):
     corpus = env.tmp / "corpus"
     p = write_case(corpus, env, "case-a")

@@ -288,6 +288,27 @@ def _publish_approved(
     return ShipExit.OK
 
 
+def _revoke_published(repo: Path, sha: str, reviewer: str, gh: Sequence[str], out: TextIO, err: TextIO) -> None:
+    """Void the published success status when a later re-review blocks an already-published head: the pipeline merges
+    on that status, so leaving it up would merge a commit this review blocked. Best effort, but a status that cannot
+    be voided is shouted about, not swallowed: the block verdict and the recorded approval are already local."""
+    try:
+        url = _git(repo, "config", "remote.origin.url").stdout.strip()
+        slug = REPO_SLUG.search(url)
+        if not slug:
+            raise GhError(f"cannot read owner/repo from remote origin {url}")
+        GhClient(slug.group(1), gh).post_status(
+            sha, LOCAL_CONTEXT, "failure", f"re-review by {reviewer} blocked this head; the earlier approval is void"
+        )
+        print(f"Voided the published approval for {sha}: this re-review blocked it.", file=out)
+    except (GhError, OSError, subprocess.SubprocessError) as e:
+        print(
+            f"ship warning: the re-review blocked {sha[:12]} but the published approval could not be voided ({e}); "
+            "the pipeline may still merge this head until the status is cleared by hand.",
+            file=err,
+        )
+
+
 def _repair_hook(repo: Path, err: TextIO) -> None:
     """Install or repair the pre-push hook when this repo's pipeline mode is on. It is an early warning, so a failure here
     never stops a ship."""
@@ -378,6 +399,8 @@ def run_ship(
             approval.write_approval(
                 repo, approval.Approval(sha, "block", outcome.reviewer, round_no, str(report), review_base)
             )
+            if approval.read_pushed(repo, branch) == sha:
+                _revoke_published(repo, sha, outcome.reviewer, gh, out, err)
         print(f"Review of {sha}: {len(outcome.findings)} finding(s), round {round_no}.", file=out)
         for f in outcome.findings:
             print(f"- {_location(f)}: {f['why']}", file=out)

@@ -80,6 +80,18 @@ def test_a_blocking_re_review_invalidates_a_prior_approval(tmp_path: Path, repo:
     assert "already approved" not in done2.stdout
 
 
+def test_a_blocking_re_review_voids_the_published_status(tmp_path: Path, repo: Path, gh: Gh) -> None:
+    opus, _ = make_stand_in(tmp_path, "opus", {"answer": verdict()})
+    assert ship(repo, opus, gh).returncode == ShipExit.OK          # approved and published
+    sha = head(repo)
+    assert gh.data()["statuses"][sha][0]["state"] == "success"     # the pipeline merges on this status
+    codex, _ = make_stand_in(tmp_path, "codex", {"answer": verdict(verdict="block", findings=[note()])})
+    done = ship(repo, opus, gh, "--reviewer", "codex", codex=codex)
+    assert done.returncode == ShipExit.FINDINGS, done.stdout
+    assert gh.data()["statuses"][sha][0]["state"] == "failure"     # a blocked head is no longer mergeable
+    assert "Voided the published approval" in done.stdout
+
+
 def test_an_explicit_reviewer_is_not_bypassed_by_a_cached_approval(tmp_path: Path, repo: Path, gh: Gh) -> None:
     opus, _ = make_stand_in(tmp_path, "opus", {"answer": verdict()})
     assert ship(repo, opus, gh).returncode == ShipExit.OK  # auto: Opus approves and the approval is cached

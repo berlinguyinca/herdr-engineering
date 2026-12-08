@@ -1692,15 +1692,23 @@ def codex_review(cfg: dict, req: ReviewRequest, tier_name: str, post_on: bool, s
 
 class CodexTierBackend:
     """Codex as a tier's chosen reviewer (config: tiers.<name>.backend: codex). Same read-only sandbox, strict
-    schema and worktree boundary as the risky-path Codex review; the tier's model overrides the codex config's
-    model, and the risky.codex daily budget still applies (the spend is logged with backend "codex", so
+    schema and worktree boundary as the risky-path Codex review. A tier that only flipped `backend` keeps the
+    claude/pi default model from the tier defaults, which Codex would be launched with and reject: unless the tier
+    names a model of its own, the codex-specific setting wins ("" there means the codex CLI's own default). The
+    risky.codex daily budget still applies (the spend is logged with backend "codex", so
     spent_today_usd(..., "codex") counts it)."""
     name, needs_worktree = "codex", True
     strict_block = True                    # the codex contract: a block that verifies nothing must never become success
+    answers_tier1 = False                  # its strict output schema carries no tier1_checks: never ask for them
 
     def __init__(self, cfg: dict, tier: dict):
         self.cfg = cfg
-        self.backend = CodexBackend({**cfg["risky"]["codex"], "model": tier["model"]}, primary=True)
+        model = tier.get("model") or ""
+        inherited = {DEFAULTS["tiers"][t].get("model", "") for t in ("tier1", "tier2")}
+        if not model or model in inherited:
+            model = cfg["risky"]["codex"].get("model") or ""
+        self.model = model
+        self.backend = CodexBackend({**cfg["risky"]["codex"], "model": model}, primary=True)
         self.spent = 0.0                   # completed passes of THIS review: logged only when it ends, but the
                                            # next pass must not spend against a budget they already exhausted
 
@@ -2646,7 +2654,10 @@ def run_passes(cfg: dict, tier: dict, backend: Backend, req: ReviewRequest, root
         try:
             if remaining <= 0:
                 raise ReviewFailed(f"the review took longer than the time cap ({tier['time_cap_s']:.0f}s)")
-            raw = backend.review(dataclasses.replace(req, focus=ps["focus"], verify=i == 0 and bool(req.candidates)),
+            # a backend whose strict schema carries no tier1_checks must not be asked for tier-1 decisions: the
+            # request would be unanswered, and its candidates would sit unverified behind a prompt that asked.
+            verify = i == 0 and bool(req.candidates) and getattr(backend, "answers_tier1", True)
+            raw = backend.review(dataclasses.replace(req, focus=ps["focus"], verify=verify),
                                  remaining / (len(passes) - i))
             v = parse_verdict(raw.answer, req.sha)
         except ReviewFailed as e:
@@ -3068,7 +3079,7 @@ def case_hash(case: dict) -> str:
     return hashlib.sha256(json.dumps({k: case.get(k) for k in keys}, sort_keys=True).encode()).hexdigest()[:16]
 
 
-def replay_case(cfg: dict, tier: dict, backend: Backend, cid: str, case: dict) -> dict:
+def replay_case(cfg: dict, tier: dict, backend: Backend, cid: str, case: dict, tier_name: str = "") -> dict:
     """Run the tier on the case's head in a detached read-only worktree and score it. Nothing is posted."""
     started = time.monotonic()
     base = {"id": cid, "repo": case["repo"], "pr": case["pr"], "head_sha": case["head_sha"], "source": case["source"],
@@ -3099,6 +3110,12 @@ def replay_case(cfg: dict, tier: dict, backend: Backend, cid: str, case: dict) -
                                 "", wt.base_sha, diff, sorted(f.path for f in files), worktree=wt.path)
             req.log = git(["log", "--format=%h %s", f"{wt.base_sha}..{sha}"], wt.path)
             result = run_passes(cfg, tier, backend, req, wt.path)
+            if getattr(backend, "name", None) == "codex" and (cost := result.usage.get("cost_usd")) is not None:
+                # replay spends real money: log it so the shared daily budget sees it in a fresh process too. The
+                # backend's in-memory total dies with this process, and spent_today_usd reads the log.
+                log_line(cfg, repo=case["repo"], pr=case["pr"], sha=sha, tier=tier_name, backend="codex",
+                         state="replay", model=getattr(backend, "model", tier["model"]), dry_run=True,
+                         usage={"cost_usd": cost})
     except (ReviewFailed, HeadMoved) as e:
         return {**base, "state": "failed", "error": ai.redact(str(e))[:300],
                 "duration_s": round(time.monotonic() - started, 1)}
@@ -3162,7 +3179,7 @@ def replay(cfg: dict, corpus: Path, tier_name: str, out: Path, limit: int | None
                     continue
                 if limit is not None and ran >= limit:
                     break
-                rec = replay_case(cfg, tier, backend, cid, case)
+                rec = replay_case(cfg, tier, backend, cid, case, tier_name)
                 report["cases"] = [c for c in report["cases"] if c["id"] != cid] + [rec]
                 _write_report(out, report)
                 ran += rec["state"] != "skipped"

@@ -1178,6 +1178,55 @@ def test_a_codex_tier_failure_log_counts_toward_the_codex_budget(env):
     assert spent_codex(env) == 7.0                        # the failure record carries the backend and the spend
 
 
+CANDIDATE = ({"id": "c1", "file": "src/a.py", "line": 1, "severity": "blocking", "category": "security",
+                  "title": "t", "explanation": "e", "found_by": ["pi"]},)
+
+
+def test_a_codex_tier_without_an_explicit_model_uses_the_codex_model(env):
+    # A tier that only flipped `backend` keeps the claude default model from the tier defaults: codex would be
+    # launched with it and reject it. The codex-specific setting has to win.
+    env.config('tiers: {tier2: {backend: codex}}\nrisky: {codex: {model: gpt-5.1-codex-mini}}\n', post=True)
+    env.reviewer("codex", answer=APPROVE)
+    assert env.review("tier2", post=True) == env.mod.OK
+    (call,) = codex_calls(env)
+    assert call["argv"][call["argv"].index("--model") + 1] == "gpt-5.1-codex-mini"
+
+
+def test_a_codex_tier_without_any_model_uses_the_codex_cli_default(env):
+    env.config('tiers: {tier2: {backend: codex}}\n', post=True)
+    env.reviewer("codex", answer=APPROVE)
+    assert env.review("tier2", post=True) == env.mod.OK
+    (call,) = codex_calls(env)
+    assert "--model" not in call["argv"]                  # the codex CLI's own default, not the claude tier default
+
+
+def test_a_codex_backend_is_never_asked_for_tier1_decisions_it_cannot_return(env):
+    # The strict codex schema carries no tier1_checks: asking for them would leave every tier-1 candidate
+    # unverified behind a prompt that said they would be checked.
+    env.config(CODEX_TIER, post=True)
+    env.reviewer("codex", answer=APPROVE)
+    cfg = env.mod.load_config(str(env.cfg_path))
+    tier = cfg["tiers"]["tier2"]
+    req = env.mod.ReviewRequest(REPO, 7, env.head, "t", "", "", "d", ["src/a.py"], worktree=env.clone,
+                                candidates=CANDIDATE)
+    env.mod.run_passes(cfg, tier, env.mod.CodexTierBackend(cfg, tier), req, None)
+    (call,) = codex_calls(env)
+    assert "TIER-1 FINDINGS TO CHECK" not in call["stdin"]
+
+
+def test_an_opus_backend_is_still_asked_for_tier1_decisions(env):
+    env.config(post=True)
+    env.reviewer("claude", answer=APPROVE)
+    cfg = env.mod.load_config(str(env.cfg_path))
+    tier = cfg["tiers"]["tier2"]
+    req = env.mod.ReviewRequest(REPO, 7, env.head, "t", "", "", "d", ["src/a.py"], worktree=env.clone,
+                                candidates=CANDIDATE)
+    env.mod.run_passes(cfg, tier, env.mod.ClaudeBackend(cfg["backends"]["claude"], tier["model"]), req, None)
+    (call,) = env.reviewer_calls()
+    system = call["argv"][call["argv"].index("--append-system-prompt") + 1]   # claude carries instructions there
+    assert "TIER-1 FINDINGS TO CHECK" in system
+
+
 def test_a_codex_tier_failed_pass_spend_blocks_the_next_pass(env):
     env.config(CODEX_TIER + 'risky: {codex: {daily_budget_usd: 10' + PRICES + '}}\n', post=True)
     cfg = env.mod.load_config(str(env.cfg_path))
