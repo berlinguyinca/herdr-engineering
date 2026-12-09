@@ -5,6 +5,16 @@ YYYY-MM-DD. The format follows Keep a Changelog.
 
 ## [Unreleased]
 
+### Add: verification skill set (spec-contract, verify-web, verify-functional, verify-deploy, evidence-report)
+
+- Why: an analysis of 12,940 pi/claude/codex sessions on beast, bender, macbook-pro and bigmac found ~950 owner corrections. The largest class (~90) was "done" claims about a system that was still broken or never observed. Of 504 web/UI sessions, only 31% ever opened a browser (codex 27%, pi 47%, claude 53%). In the worst case (pi/qwen4, specdenoise), the scientific engine was replaced on the production host by a stub that keeps every peak. The service reported `"status":"success","denoising_applied":true` and the agent reported "DEPLOYMENT COMPLETE".
+- `skills/spec-contract`: ACCEPTANCE.md with one verifiable row per deliverable and the owner's invariants, written before coding.
+- `skills/verify-web` + `scripts/crawl.py`: a Playwright crawl with desktop and phone screenshots, console errors, failed sub-requests, spec-required `--routes`, and reference side-by-side. Exits 3 when Playwright is missing, never a silent fallback. On specdenoise it reports 7 defects; on the denoise reference, 0.
+- `skills/verify-functional` + `scripts/stub_scan.sh`: known-answer fixtures that must change the input, black-box REST/MCP tests, and a stub scan of shipped code. It flags the stub on the deployed specdenoise tree; the repo itself scans clean.
+- `skills/verify-deploy` + `scripts/probe.sh`: an outside-in probe of DNS, TLS, redirect, routes, deployed commit and MCP initialize. On denoise all checks pass; on specdenoise it fails (/compare, /batch 404, no MCP).
+- `skills/evidence-report`: the final report is a criterion/evidence table; status is NOT DONE while any row lacks fresh evidence.
+- `scripts/install-verify-skills.py [--activate]`: links all five into claude/codex/pi/opencode and never replaces a foreign path. `--activate` adds a managed trigger block to each global instruction file. Tests: `tests/test_verify_skills.py`.
+
 ### Fix: two flaky tests (a lost SIGWINCH wake-up in the pane viewer, a reset socket in the raw HTTP helper)
 
 - `herdr_engineering/pane_viewer.py`: a resize that landed just before `select()` blocked set Python's signal flag without interrupting the syscall, so the redraw waited for the next key or timer (a keypress redrew immediately). The viewer now also hands the wake pipe to `signal.set_wakeup_fd`, so the C-level handler wakes `select()` itself; the previous fd is restored on exit. `test_resize_redraws_at_the_new_width` failed about 1 in 150 runs under CPU load before, 0 in 900 after.

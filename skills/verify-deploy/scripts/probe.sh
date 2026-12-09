@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Post-deploy probe, run from OUTSIDE the server.
+# Usage: [MCP_URL=https://x/mcp] probe.sh https://host.example [expected_commit_sha] [route ...]
+# Checks DNS, TLS validity and expiry, HTTP->HTTPS redirect, /healthz, each route (2xx), the
+# reported version/commit, and an MCP initialize on /mcp when present. Exit 2 on any failure.
+set -u
+url="${1:?usage: probe.sh URL [sha] [routes...]}"; sha="${2:-}"; shift; [ $# -gt 0 ] && shift
+host=$(echo "$url" | sed -E 's#https?://([^/:]+).*#\1#')
+fail=0; ok(){ echo "PASS  $*"; }; bad(){ echo "FAIL  $*"; fail=1; }
+
+ip=$(dig +short "$host" 2>/dev/null | tail -1); [ -z "$ip" ] && ip=$(host "$host" 2>/dev/null | awk '/has address/{print $4; exit}')
+[ -n "$ip" ] && ok "DNS $host -> $ip" || bad "DNS: $host does not resolve"
+
+exp=$(echo | openssl s_client -servername "$host" -connect "$host:443" 2>/dev/null | openssl x509 -noout -enddate -subject 2>/dev/null)
+if echo "$exp" | grep -q notAfter; then
+  echo | openssl s_client -servername "$host" -connect "$host:443" -verify_return_error >/dev/null 2>&1 \
+    && ok "TLS valid ($(echo "$exp" | tr '\n' ' '))" || bad "TLS chain does not verify for $host"
+else bad "TLS: no certificate on $host:443"; fi
+
+code=$(curl -s -o /dev/null -w '%{http_code}' "http://$host/")
+case "$code" in 301|302|307|308) ok "HTTP redirects to HTTPS ($code)";; *) bad "HTTP on :80 returned $code (expected redirect)";; esac
+
+for path in /healthz / "$@"; do
+  c=$(curl -s -o /dev/null -w '%{http_code}' "$url$path")
+  [[ "$c" =~ ^2 ]] && ok "GET $path $c" || bad "GET $path $c"
+done
+
+body=$(curl -s "$url/healthz" "$url/version" "$url/v1/capabilities" 2>/dev/null)
+if echo "$body" | grep -qiE 'stub|mock|fake|placeholder'; then bad "service reports stub/mock/placeholder in its version or capabilities"; fi
+if [ -n "$sha" ]; then
+  echo "$body" | grep -q "${sha:0:7}" && ok "deployed commit ${sha:0:7} reported" || bad "deployed commit ${sha:0:7} not reported by /healthz,/version,/v1/capabilities"
+fi
+
+# MCP: pass the endpoint explicitly (MCP_URL=https://x.mcp.metabolomics.us/mcp). It often lives on its own host.
+if [ -n "${MCP_URL:-}" ]; then
+  tmp=$(mktemp)
+  mc=$(curl -s -o "$tmp" -w '%{http_code}' -X POST "$MCP_URL" -H 'content-type: application/json' \
+    -H 'accept: application/json, text/event-stream' \
+    -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"probe","version":"0"}}}')
+  grep -q '"serverInfo"' "$tmp" && ok "MCP initialize $MCP_URL ($mc)" || bad "MCP $MCP_URL answered $mc without serverInfo"
+  rm -f "$tmp"
+else
+  echo "SKIP  MCP not probed: set MCP_URL if this service has an MCP surface (then it is a required check)"
+fi
+
+[ $fail = 0 ] && echo "DEPLOY PROBE: all checks passed for $url" || { echo "DEPLOY PROBE: FAILED for $url"; exit 2; }

@@ -1,0 +1,135 @@
+#!/usr/bin/env python3
+"""Link the verification skill set into every harness and (optionally) activate it.
+
+Skills: spec-contract, verify-web, verify-functional, verify-deploy, evidence-report.
+Each is symlinked from this checkout into the claude, codex, pi and opencode skill
+directories. An existing path that is not our link is preserved and reported as a conflict;
+nothing is replaced. With --activate a managed block in each harness's global instruction
+file tells the agent when to load the skills, so a weak model that never browses its skill
+list still gets them.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+
+SKILLS = ("spec-contract", "verify-web", "verify-functional", "verify-deploy", "evidence-report")
+DIRS = {
+    "claude": ".claude/skills",
+    "codex": ".codex/skills",
+    "pi": ".pi/agent/skills",
+    "opencode": ".config/opencode/skills",
+}
+INSTRUCTIONS = {
+    "claude": ".claude/CLAUDE.md",
+    "codex": ".codex/AGENTS.md",
+    "pi": ".pi/agent/AGENTS.md",
+    "opencode": ".config/opencode/AGENTS.md",
+}
+START = "<!-- HERDR:VERIFY:START -->"
+END = "<!-- HERDR:VERIFY:END -->"
+
+
+def block(harness: str) -> str:
+    base = Path("~") / DIRS[harness]
+    skill = lambda n: json.dumps(str(base / n / "SKILL.md"))  # noqa: E731
+    return f"""{START}
+## Build, verify, report (herdr-engineering verification skills)
+
+- Before building or deploying an application, website, API, MCP server or pipeline, or when
+  given a spec longer than a few lines: read {skill("spec-contract")} and write ACCEPTANCE.md first.
+- After any web/UI change or deploy: read {skill("verify-web")}. Crawl it, screenshot it, open the
+  screenshots and compare them with the reference. `curl | head` is not a check.
+- Before claiming a feature, algorithm or API works: read {skill("verify-functional")}. Use
+  known-answer tests against the running service with real dependencies, and scan for stubs.
+  Never write a stub, mock or stand-in module to make something start.
+- When asked to deploy, or before saying "deployed/live": read {skill("verify-deploy")}.
+- Before every "done / complete / deployed / fixed" message: read {skill("evidence-report")}.
+  Status is NOT DONE while any acceptance row lacks fresh evidence.
+{END}"""
+
+
+def instruction_path(home: Path, harness: str) -> Path:
+    path = home / INSTRUCTIONS[harness]
+    if harness in {"pi", "codex"}:
+        names = ["AGENTS.override.md", "AGENTS.md"] + (["AGENTS.MD", "CLAUDE.md", "CLAUDE.MD"] if harness == "pi" else [])
+        path = next((path.parent / n for n in names if (path.parent / n).is_file()), path)
+    return path
+
+
+def activated(original: str, harness: str) -> str:
+    new = block(harness)
+    if START in original or END in original:
+        if original.count(START) != 1 or original.count(END) != 1 or original.index(END) < original.index(START):
+            raise ValueError("malformed HERDR:VERIFY block")
+        a, b = original.index(START), original.index(END) + len(END)
+        return original[:a] + new + original[b:]
+    return original + ("\n\n" if original else "") + new + "\n"
+
+
+def install(home: Path, source: Path, harnesses: list[str], *, dry_run=False, activate=False) -> dict:
+    home, source = home.expanduser().absolute(), source.expanduser().resolve()
+    res: dict = {"ok": False, "source": str(source), "links": {}, "activation": {}}
+    missing = [s for s in SKILLS if not (source / s / "SKILL.md").is_file()]
+    if missing:
+        res["error"] = f"source lacks {missing}"
+        return res
+    plan = []
+    for h in dict.fromkeys(harnesses):
+        for s in SKILLS:
+            target, src = home / DIRS[h] / s, source / s
+            if target.is_symlink() and target.resolve() == src:
+                st = "unchanged"
+            elif target.exists() or target.is_symlink():
+                st = "conflict"
+            else:
+                st = "would-install"
+            res["links"][f"{h}/{s}"] = {"path": str(target), "status": st}
+            plan.append((target, src, st))
+    if any(st == "conflict" for *_, st in plan):
+        res["error"] = "existing skill paths were preserved; nothing installed"
+        return res
+    updates = []
+    if activate:
+        for h in dict.fromkeys(harnesses):
+            p = instruction_path(home, h)
+            orig = p.read_text(encoding="utf-8") if p.exists() else ""
+            try:
+                upd = activated(orig, h)
+            except ValueError as exc:
+                res["error"] = f"{p}: {exc}"
+                return res
+            updates.append((h, p, orig, upd))
+            res["activation"][h] = {"path": str(p), "status": "unchanged" if orig == upd else "would-update"}
+    if not dry_run:
+        for (target, src, st), key in zip(plan, res["links"]):
+            if st == "unchanged":
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.symlink_to(src, target_is_directory=True)
+            res["links"][key]["status"] = "installed"
+        for h, p, orig, upd in updates:
+            if orig != upd:
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(upd, encoding="utf-8")  # through symlinks, keeps shared files shared
+                res["activation"][h]["status"] = "updated"
+    res["ok"] = True
+    return res
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--home", type=Path, default=Path.home())
+    ap.add_argument("--source", type=Path, default=Path(__file__).resolve().parents[1] / "skills")
+    ap.add_argument("--harness", action="append", choices=tuple(DIRS))
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--activate", action="store_true", help="add the managed trigger block to global instructions")
+    a = ap.parse_args(argv)
+    r = install(a.home, a.source, a.harness or list(DIRS), dry_run=a.dry_run, activate=a.activate)
+    print(json.dumps(r, indent=1))
+    return 0 if r["ok"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
