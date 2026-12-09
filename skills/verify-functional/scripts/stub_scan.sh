@@ -15,7 +15,8 @@ if [ -n "$hits" ]; then
   echo "$hits" | head -100
   echo
   echo "STUB SCAN: $(echo "$hits" | wc -l | tr -d ' ') suspicious line(s) in shipped code under $dir."
-  echo "Each one must be removed or justified in the final report. A stub in a deployed service is a release blocker."
+  echo "Next: replace each stand-in with the real implementation (or the real dependency), then run this scan again."
+  echo "A line that is genuinely fine (e.g. a UI placeholder attribute) goes in the final report with the reason."
   exit 2
 fi
 echo "STUB SCAN: clean ($dir)"

@@ -20,9 +20,14 @@ else bad "TLS: no certificate on $host:443"; fi
 code=$(curl -s -o /dev/null -w '%{http_code}' "http://$host/")
 case "$code" in 301|302|307|308) ok "HTTP redirects to HTTPS ($code)";; *) bad "HTTP on :80 returned $code (expected redirect)";; esac
 
+# A default server page answers 200 but means the vhost is not routing to the service.
+DEFAULT_PAGE='HTTP Server Test Page|Welcome to nginx|Apache2 [A-Za-z ]*Default Page|<title>It works!|Test Page for the (Apache|Nginx)|Welcome to CentOS|Rocky Linux</title>'
 for path in /healthz / "$@"; do
-  c=$(curl -s -o /dev/null -w '%{http_code}' "$url$path")
-  [[ "$c" =~ ^2 ]] && ok "GET $path $c" || bad "GET $path $c"
+  page=$(curl -sL -w '\n%{http_code}' "$url$path")
+  c=$(printf '%s' "$page" | tail -n1)
+  if ! [[ "$c" =~ ^2 ]]; then bad "GET $path $c"
+  elif printf '%s' "$page" | grep -qiE "$DEFAULT_PAGE"; then bad "GET $path $c serves the web server's default page, not this service (add a location for it in the vhost)"
+  else ok "GET $path $c"; fi
 done
 
 body=$(curl -s "$url/healthz" "$url/version" "$url/v1/capabilities" 2>/dev/null)

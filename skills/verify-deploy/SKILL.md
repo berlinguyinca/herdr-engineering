@@ -19,7 +19,9 @@ description: Deploy a service the way the existing infrastructure does it and pr
 4. **Runtime mismatch** (e.g. host has Python 3.9, code needs 3.10+): bring the right
    runtime (`uv python install`, a container on a container host, the sibling's runtime). Never strip a
    dependency (e.g. removing MCP from requirements) or write a stub module to make the
-   service start. If you cannot get the real dependency running, the deployment is blocked. Say so.
+   service start. Find the real runtime first: the sibling's runtime, `uv python install`,
+   a container on a container host. Only if none of those works is it the owner's call:
+   report NOT DONE with what you tried and keep the old version serving.
 5. **DNS and TLS are part of the deployment**, not a follow-up. The lab manages DNS in
    Route53 (`aws route53 change-resource-record-sets`) and certificates with certbot on the
    serving host. Use them. Write change files under the repo's gitignored `.deploy/`, not `/tmp`.
@@ -36,6 +38,11 @@ python3 "$SK/../verify-web/scripts/crawl.py" https://svc.metabolomics.us/ .verif
 
 The service should expose its git commit in `/healthz` or `/version`, so you can prove which code is
 live. Add that if it is missing.
+
+Open the bare hostname (`https://<host>/`) in a browser too, for API and MCP hosts as well.
+A 200 is not enough: one MCP rollout passed every `/mcp` check while its hostname served
+nginx's default "HTTP Server Test Page". `probe.sh` now fails on default server pages; the
+fix is a `location /` in the vhost that redirects to the service's docs, as sibling vhosts do.
 
 A deployment is complete only when all of these pass. Report each result separately: DNS, TLS,
 redirect, routes, commit, MCP, stub scan, crawl, golden fixtures. "Service is up" and

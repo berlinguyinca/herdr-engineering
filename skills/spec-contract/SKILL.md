@@ -29,6 +29,9 @@ Reference to match: <repo/URL/screenshot>    (visual + API + behaviour parity re
 | A3 | Denoising removes known-impossible peaks | golden fixture test against the deployed URL | open |
 | A4 | MCP server answers initialize + tools/list | verify-deploy mcp probe | open |
 ...
+| D1 | It compiles / builds | `<the repo's build or typecheck command>` exit 0 after the last change | open |
+| D2 | All local tests pass | `<the repo's test command>`: the LATEST run, after the last change, 0 failures | open |
+| D3 | CI is green (when the work is pushed) | `gh pr checks <pr>` all pass, on the last pushed commit | open |
 
 ## Invariants (owner's standing rules that apply here)
 - <copied from AGENTS.md, repo docs, memory, and earlier turns: "never/always" statements>
@@ -38,6 +41,12 @@ Reference to match: <repo/URL/screenshot>    (visual + API + behaviour parity re
 ```
 
 Rules for the criteria:
+- D1-D3 are always present. They are the owner's definition of done: **it compiles, all
+  local tests pass and, if the work was pushed, CI is green, all after your last change.**
+  A project with no build drops D1, one with no tests says so in D2, unpushed work drops D3.
+  Find the commands in the repo (package.json scripts, Makefile, Cargo.toml, go.mod, pom.xml,
+  pyproject.toml, `.woodpecker.yml`), not from memory. Code that was never compiled is not
+  written yet: one session shipped adapters that read fields which do not exist on the class.
 - One row per deliverable in the spec. If the spec lists 7 deliverables there are at least 7 rows.
   Re-read the spec top to bottom and tick each noun phrase off against a row.
 - Every row names an executable check. "Looks good" or "works" is not a check.
@@ -69,18 +78,37 @@ Re-read this section before the final report. A violated invariant means the wor
 Before deploying, write down the host, how you reached it, and the evidence that it is the
 host the reference service runs on (e.g. `aws route53 list-resource-record-sets` for the reference
 domain, then `ssh <that host> systemctl status <reference service>`). Find the existing
-mechanism (Route53, certbot role, ansible role, deploy script in the reference repo). Use
-it before declaring a blocker. "Needs the infra team" is only acceptable after you have
-tried the existing channel and quote its error.
+mechanism (Route53, certbot role, ansible role, deploy script in the reference repo) and
+use it. "Needs the infra team" is only acceptable after you have tried the existing channel
+and can quote its error. Never deploy onto a CI runner or build host because ssh worked there.
 
 ## 4. Plan in criteria order, then execute without stopping
 
-Work through the criteria. The owner wants autonomy: do not stop to ask permission for
-actions the rules already allow, and do not hand back `!`-commands to run. Stop only for a
-missing credential that no existing channel provides, an unapproved destructive or production
-action, or a real product decision. When you stop, name the criterion it blocks.
+Work through the criteria. The owner wants autonomous work: do not stop to ask permission
+for actions the rules already allow, do not hand back `!`-commands to run, and do not end
+your turn while a criterion you can still work on is open.
+
+When something is in the way, find the way through it yourself before anything else:
+the existing channel (Route53, the ansible role, the sibling's deploy script, a vault, the
+runtime manager), a different host of the right class, the right runtime instead of a
+stripped dependency. Keep working on every other criterion meanwhile.
+
+Only three things are the owner's to decide: a credential no existing channel provides,
+an unapproved destructive or production action, and a real product choice. For those,
+finish everything else first, then ask once, naming the criterion, what you tried (with
+the error you got), and the exact action you need approved.
 
 ## 5. Update the Status column as evidence arrives
 
 Each row moves `open -> verified (<evidence path or command>)` or `-> failed (<why>)`.
+A failed row is the next thing to work on, not a reason to stop: fix it and run its check again.
+Any change to the code puts D1-D3 back to `open`.
+
+## Questions and research tasks
+
+When the request is a question ("tell me all about X", "which studies..."), the answer is
+the deliverable. Gather it, record each claim once (a ledger or notes is for keeping track,
+not a goal; a recorded claim does not need recording again), then write the answer with its
+sources. If the same call keeps returning the same result, you already have what it can
+give you: use it, or answer with what you have and say what is missing.
 The final report is produced with `evidence-report`, from this table.

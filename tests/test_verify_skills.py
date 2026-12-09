@@ -68,3 +68,49 @@ def test_stub_scan_flags_a_stand_in_module_and_passes_clean_code(tmp_path):
     r = subprocess.run(["bash", str(STUB_SCAN), str(dirty)], capture_output=True, text=True)
     assert r.returncode == 2
     assert "denoise.py:1" in r.stdout
+
+
+def test_definition_of_done_is_in_the_contract_and_the_report():
+    contract = (ROOT / "skills" / "spec-contract" / "SKILL.md").read_text()
+    report = (ROOT / "skills" / "evidence-report" / "SKILL.md").read_text()
+    for row in ("| D1 |", "| D2 |", "| D3 |"):
+        assert row in contract and row in report
+    assert "it compiles, all\n  local tests pass" in contract
+
+
+def test_skills_guide_rather_than_block():
+    for s in SKILLS:
+        text = (ROOT / "skills" / s / "SKILL.md").read_text()
+        assert "BLOCKED" not in text and "is blocked" not in text and "blocker" not in text, s
+    assert "blocker" not in STUB_SCAN.read_text()
+
+
+def _serve(directory, index_html):
+    import http.server
+    import threading
+    from functools import partial
+
+    (directory / "index.html").write_text(index_html)
+    (directory / "healthz").write_text("ok")
+    handler = partial(http.server.SimpleHTTPRequestHandler, directory=str(directory))
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+def test_probe_fails_on_a_default_server_page_and_passes_a_real_one(tmp_path):
+    probe = ROOT / "skills" / "verify-deploy" / "scripts" / "probe.sh"
+    default_dir, real_dir = tmp_path / "default", tmp_path / "real"
+    default_dir.mkdir()
+    real_dir.mkdir()
+    default = _serve(default_dir, "<html><title>HTTP Server Test Page powered by: Rocky Linux</title></html>")
+    real = _serve(real_dir, "<html><title>GC-BinBase MCP</title></html>")
+    try:
+        for server, want in ((default, "serves the web server's default page"), (real, "PASS  GET / 200")):
+            url = f"http://127.0.0.1:{server.server_address[1]}"
+            out = subprocess.run(["bash", str(probe), url], capture_output=True, text=True).stdout
+            line = next(x for x in out.splitlines() if "GET / " in x)
+            assert want in line, out
+    finally:
+        default.shutdown()
+        real.shutdown()

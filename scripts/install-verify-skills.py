@@ -45,8 +45,10 @@ def block(harness: str) -> str:
   known-answer tests against the running service with real dependencies, and scan for stubs.
   Never write a stub, mock or stand-in module to make something start.
 - When asked to deploy, or before saying "deployed/live": read {skill("verify-deploy")}.
-- Before every "done / complete / deployed / fixed" message: read {skill("evidence-report")}.
-  Status is NOT DONE while any acceptance row lacks fresh evidence.
+- Done means: it compiles, all local tests pass and, if pushed, CI is green, all after your
+  last change, plus every acceptance row checked. Before every "done / complete / deployed /
+  fixed" message: read {skill("evidence-report")}. An open row is your next task: fix it and
+  check again yourself; ask the owner only for credentials, destructive actions or product choices.
 {END}"""
 
 
