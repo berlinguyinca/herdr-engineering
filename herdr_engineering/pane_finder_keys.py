@@ -1,7 +1,9 @@
 """``herdr-eng panes --install-keys``: add the pane finder's key bindings to herdr's ``config.toml``.
 
-Two ``[[keys.command]]`` entries inside one marked block: a popup (``prefix+f``, the finder with its preview drawn inside the
-popup) and a docked pane (``prefix+shift+f``, the finder with a preview pane split to its right). Merging is idempotent (a
+Two ``[[keys.command]]`` entries inside one marked block: the overview popup (``prefix+o``, the finder with its preview drawn
+inside the popup) and a docked pane (``prefix+shift+o``, the finder with a preview pane split to its right). The owner asked
+for ``prefix+o``; herdr's defaults bind it to ``open_notification_target``, so that action is moved to a free chord with
+one marked line in ``[keys]``. A chord the USER bound is never taken or moved. Merging is idempotent (a
 current block is left alone, an older one is replaced), never touches anything outside the block, picks a free key when the
 wanted one is already bound (by herdr's defaults or by the user), backs the file up before writing and writes atomically.
 """
@@ -19,8 +21,10 @@ from pathlib import Path
 
 MARKER = "herdr-eng-panes:managed"
 BEGIN, END = f"# {MARKER} begin", f"# {MARKER} end"
-POPUP_KEYS = ("prefix+f", "prefix+alt+f", "prefix+ctrl+f")
-PANE_KEYS = ("prefix+shift+f", "prefix+alt+shift+f", "prefix+ctrl+shift+f")
+POPUP_KEYS = ("prefix+o", "prefix+f", "prefix+alt+f")
+PANE_KEYS = ("prefix+shift+o", "prefix+shift+f", "prefix+alt+shift+f")
+RELOCATE_KEYS = ("prefix+alt+o", "prefix+ctrl+o", "prefix+alt+n")
+_MANAGED_LINE = re.compile(rf"^[a-z_]+[ \t]*=[ \t]*\"[^\"\n]*\"[ \t]*# {re.escape(MARKER)} \(moved[^\n]*\n?", re.M)
 
 
 def default_config_path() -> Path:
@@ -29,7 +33,19 @@ def default_config_path() -> Path:
 
 def default_bound_keys(default_text: str) -> set[str]:
     """Every ``"prefix+..."`` chord in herdr's own default config (commented defaults count: they are bound)."""
-    return {m.group(1).lower() for m in re.finditer(r'^#?\s*[a-z_]+\s*=\s*"([^"]*\+[^"]*)"', default_text, re.M)}
+    return set(default_actions(default_text))
+
+
+def default_actions(default_text: str) -> dict[str, str]:
+    """chord -> herdr action name, from herdr's own default config (commented defaults count: they are bound)."""
+    return {m.group(2).lower(): m.group(1)
+            for m in re.finditer(r'^#?\s*([a-z_]+)\s*=\s*"([^"]*\+[^"]*)"', default_text, re.M)}
+
+
+def user_actions(text: str) -> set[str]:
+    data = tomllib.loads(strip_block(text))
+    keys = data.get("keys", {}) if isinstance(data.get("keys"), dict) else {}
+    return {k for k, v in keys.items() if isinstance(v, str)}
 
 
 def user_bound_keys(text: str) -> set[str]:
@@ -42,6 +58,8 @@ def user_bound_keys(text: str) -> set[str]:
 
 
 def strip_block(text: str) -> str:
+    """``text`` without our block and without our marked relocation lines."""
+    text = _MANAGED_LINE.sub("", text)
     lines, out, skip = text.splitlines(True), [], False
     for ln in lines:
         if ln.startswith(BEGIN):
@@ -57,9 +75,11 @@ def pick(candidates, taken: set[str]) -> str | None:
     return next((c for c in candidates if c not in taken), None)
 
 
-def render_block(popup_key: str | None, pane_key: str | None, exe: str) -> str:
+def render_block(popup_key: str | None, pane_key: str | None, exe: str, keys_table: str = "") -> str:
     q = shlex.quote(exe)
     parts = [BEGIN]
+    if keys_table:
+        parts.append(f"[keys]\n{keys_table}")
     if popup_key:
         parts.append(f'[[keys.command]]\nkey = "{popup_key}"\ntype = "popup"\ncommand = "{q} panes --popup"\nwidth = "90%"\nheight = "90%"\n')
     if pane_key:
@@ -70,10 +90,33 @@ def render_block(popup_key: str | None, pane_key: str | None, exe: str) -> str:
 
 def merge(text: str, default_text: str, exe: str) -> tuple[str, dict]:
     """(new config text, {"popup": key|None, "pane": key|None}). ``text`` must be valid TOML; the result is validated."""
-    taken = default_bound_keys(default_text) | user_bound_keys(text)
+    defaults, user = default_actions(default_text), user_bound_keys(text)
+    taken = set(defaults) | user
+    moved = None
+    want = POPUP_KEYS[0]
+    action = defaults.get(want)
+    if want not in user and action and action not in user_actions(text):
+        to = pick(RELOCATE_KEYS, taken)
+        if to:   # free the owner's chosen chord by moving herdr's default action to a free chord
+            moved = (action, want, to)
+            taken = (taken - {want}) | {to}
     popup, pane = pick(POPUP_KEYS, taken), pick(PANE_KEYS, taken)
-    block = render_block(popup, pane, exe)
-    base = strip_block(text)
+    line = f'{moved[0]} = "{moved[2]}"  # {MARKER} (moved from {moved[1]})\n' if moved else ""
+    text = _MANAGED_LINE.sub("", text)
+
+    def user_keys_header(t: str):
+        b0, b1 = t.find(BEGIN), t.find(END)
+        return next((m for m in re.finditer(r"^\[keys\][ \t]*\n?", t, re.M)
+                     if not (0 <= b0 <= m.start() <= b1)), None)   # the user's own [keys], never the one in our block
+
+    def with_line(t: str) -> str:   # the user already has a [keys] table: the moved action must live inside it
+        m = user_keys_header(t)
+        return t[:m.end()] + line + t[m.end():] if line and m else t
+
+    in_user_table = bool(line and user_keys_header(text))
+    block = render_block(popup, pane, exe, line if line and not in_user_table else "")
+    base = with_line(strip_block(text))
+    text = with_line(text)
     had = BEGIN in text
     if had:   # replace in place so the block keeps its position
         lines, out, done = text.splitlines(True), [], False
@@ -91,7 +134,7 @@ def merge(text: str, default_text: str, exe: str) -> tuple[str, dict]:
     else:
         new = base + ("" if not base or base.endswith("\n") else "\n") + ("\n" if base else "") + block
     tomllib.loads(new)
-    return new, {"popup": popup, "pane": pane}
+    return new, {"popup": popup, "pane": pane, "moved": moved}
 
 
 def install(path: Path, *, exe: str | None = None, dry_run: bool = False, reload: bool = True,

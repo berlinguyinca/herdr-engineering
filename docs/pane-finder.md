@@ -70,10 +70,13 @@ The request goes through `control_plane.agent_summaries.OpenAICompatibleSummaryC
 
 ## Herdr shortcuts
 
-`herdr-eng panes --install-keys` merges two `[[keys.command]]` entries into `~/.config/herdr/config.toml`: `prefix+f` runs
-`herdr-eng panes --popup` as a 90% x 90% popup (session-modal, tab layout untouched), and `prefix+shift+f` opens the docked pane
-variant. Inside a marked block (`# herdr-eng-panes:managed begin/end`), so it is idempotent, never edits anything else, picks a
-free chord when one is already bound (by herdr's defaults or yours), writes a timestamped `config.toml.bak-*` first, writes
+`herdr-eng panes --install-keys` merges two `[[keys.command]]` entries into `~/.config/herdr/config.toml`: **`prefix+o` opens
+the overview**, `herdr-eng panes --popup` as a 90% x 90% popup (session-modal, tab layout untouched), and `prefix+shift+o` opens
+the docked pane variant. herdr's defaults bind `prefix+o` to `open_notification_target`; the installer moves that action to
+`prefix+alt+o` (or the next free chord) with one line marked `# herdr-eng-panes:managed (moved from prefix+o)`, placed in your
+own `[keys]` table if you have one. A chord or action you bound yourself is never taken or moved; then the overview falls back to
+`prefix+f`. Everything else lives inside a marked block (`# herdr-eng-panes:managed begin/end`), so it is idempotent, never
+edits anything else, writes a timestamped `config.toml.bak-*` first, writes
 atomically and runs `herdr server reload-config`. `--dry-run` prints the diff only; `--config PATH` edits another file (no
 reload). The installed `herdr-eng` must include this command: reinstall the package first (see AGENTS.md, "Installed copy").
 

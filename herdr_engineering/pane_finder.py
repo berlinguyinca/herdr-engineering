@@ -1080,7 +1080,11 @@ def run(args) -> int:
         path = Path(args.config).expanduser() if args.config else keys.default_config_path()
         diff, chosen = keys.install(path, dry_run=args.dry_run, reload=not args.no_reload and not args.config)
         print(diff or "no changes (the bindings are already current)")
-        print(f"popup: {chosen['popup'] or 'none free'}   pane: {chosen['pane'] or 'none free'}" + ("   (dry run)" if args.dry_run else ""))
+        print(f"overview popup: {chosen['popup'] or 'none free'}   docked pane: {chosen['pane'] or 'none free'}"
+              + ("   (dry run)" if args.dry_run else ""))
+        if chosen.get("moved"):
+            action, frm, to = chosen["moved"]
+            print(f"herdr's {action} moved from {frm} to {to} to free {frm} for the overview")
         return 0
     if args.mirror:
         return run_mirror(args)
