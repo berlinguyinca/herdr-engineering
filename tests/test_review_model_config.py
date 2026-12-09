@@ -160,3 +160,12 @@ def test_config_does_not_mutate_fallback():
     
     # DEFAULT_MODELS should be unchanged
     assert DEFAULT_MODELS == original, f"DEFAULT_MODELS was mutated: {DEFAULT_MODELS}"
+
+
+def test_config_rejects_non_string_default():
+    """Non-string default should be rejected during normalization."""
+    from herdr_engineering.review_models import _normalize_config
+    
+    # This should raise ValueError for non-string default
+    with pytest.raises(ValueError, match="must be a string"):
+        _normalize_config({"available": ["codex"], "default": 42})

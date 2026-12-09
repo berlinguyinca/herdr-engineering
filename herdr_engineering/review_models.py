@@ -80,6 +80,9 @@ def _normalize_config(data: dict[str, Any]) -> dict[str, Any]:
     # Only set default if explicitly provided, otherwise use first available
     if "default" in data:
         default = data["default"]
+        # Validate default is a string
+        if not isinstance(default, str):
+            raise ValueError(f"'default' must be a string, got {type(default).__name__}")
     else:
         default = available[0] if available else DEFAULT_MODELS[0]
     
