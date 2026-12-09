@@ -386,7 +386,9 @@ def test_no_earlier_section_on_the_first_round(tmp_path: Path, repo: Path) -> No
 
 def test_the_codex_fallback_also_receives_the_earlier_findings(tmp_path: Path, repo: Path) -> None:
     sha = commit(repo, "b.txt")
-    opus, _ = make_stand_in(tmp_path, "opus", {"exit": 1, "stdout": "You've hit your weekly limit", "answer": None})
+    opus, _ = make_stand_in(
+        tmp_path, "opus", {"exit": 1, "stdout": "You've hit your weekly limit", "answer": None}
+    )
     codex, log = make_stand_in(tmp_path, "codex", {"answer": verdict()})
     review_commit(
         repo, sha, "main", claude=[str(opus)], codex=[str(codex)],

@@ -9,8 +9,8 @@ Every PR gets a local Opus review (`claude -p --model opus`) in every harness, C
 
 1. When your work is committed on its branch, run `herdr-eng ship`. Never ship from main.
 2. On exit 0: reviewed clean, pushed, PR open. Read the "Next:" line `ship` printed: at mode on, stop (CI merges); otherwise arm `gh pr merge --auto --squash` as the repository's AGENTS.md says, then stop. A Codex-fallback run that comes back clean also exits 0; the PR and status then carry "Codex fallback: Opus out of usage".
-3. On exit 2: the review has findings. Fix every one, commit, run `herdr-eng ship` again. Each run starts a fresh reviewer. The limit is 5 rounds.
-4. On exit 4: the 5 rounds are used up. Stop and tell the owner; do not run `ship` again.
+3. On exit 2: the review has findings. Fix every one, commit, run `herdr-eng ship` again. Each run starts a fresh reviewer. The limit is 50 rounds. Each fresh reviewer is shown the findings of earlier rounds: do not undo a change you made for an earlier finding.
+4. On exit 4: the 50 rounds are used up, or `ship` stopped because the review is oscillating (rounds undoing earlier fixes, or one finding unchanged in 4 rounds in a row). Stop and tell the owner; do not run `ship` again.
 5. On exit 3 (the reviewer failed) and exit 5 (the push or PR failed): report the message `ship` printed. Do not retry in a loop.
 6. On exit 1: `ship` refused: on the default branch, with uncommitted changes, or with no GitHub remote. Read the message, fix the cause, run it once more.
 7. `herdr-eng ship --wip` pushes the branch without review, opens no pull request and posts nothing; use it for work in progress only.

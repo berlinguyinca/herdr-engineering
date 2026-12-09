@@ -14,17 +14,17 @@ from herdr_engineering.ship.approval import (
     ApprovalStoreError,
     fingerprint,
     oscillation,
-    regression_of,
-    unchanged_streak,
-    read_ledger,
-    record_findings,
-    reset_ledger,
     read_approval,
+    read_ledger,
     read_pushed,
+    record_findings,
     record_round,
+    regression_of,
+    reset_ledger,
     reset_rounds,
     rounds_used,
     store_dir,
+    unchanged_streak,
     write_approval,
     write_pushed,
 )
@@ -256,7 +256,9 @@ def finding(file: str = "b.txt", why: str = "a nit", line: int | None = 1) -> di
 def test_fingerprint_ignores_case_whitespace_line_numbers_and_regression_prefix() -> None:
     base = fingerprint("./src/a.py", "The  value is NOT checked (line 12)")
     assert base == fingerprint("src/a.py", "the value is not checked (line 99)")
-    assert base == fingerprint("src\\a.py", "REGRESSION of round 3: the value is not checked (line 5)")
+    assert base == fingerprint(
+        "src\\a.py", "REGRESSION of round 3: the value is not checked (line 5)"
+    )
     assert base != fingerprint("src/b.py", "the value is not checked")
     assert base != fingerprint("src/a.py", "the value is checked twice")
 
@@ -307,7 +309,14 @@ def test_regression_is_raised_absent_then_raised_again() -> None:
 
 
 def test_three_regression_rounds_is_oscillation() -> None:
-    ledger = [entry(1, "A"), entry(2, "B"), entry(3, "A"), entry(4, "B"), entry(5, "A"), entry(6, "B")]
+    ledger = [
+        entry(1, "A"),
+        entry(2, "B"),
+        entry(3, "A"),
+        entry(4, "B"),
+        entry(5, "A"),
+        entry(6, "B"),
+    ]
     assert oscillation(ledger[:4]) is None  # round 3 regressed A, round 4 regressed B: two
     assert "undid" in (oscillation(ledger) or "")  # rounds 3, 4, 5, 6 regressed
 

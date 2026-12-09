@@ -7,8 +7,8 @@ linked worktree of the repository. An approval counts only for its exact head co
 from __future__ import annotations
 
 import fcntl
-import json
 import hashlib
+import json
 import os
 import re
 import subprocess
@@ -20,7 +20,9 @@ from pathlib import Path
 
 MAX_ROUNDS = 50
 MAX_REGRESSION_ROUNDS = 3  # regression rounds on one branch before the review is called oscillating
-MAX_UNCHANGED_ROUNDS = 4  # consecutive rounds raising one fingerprint before the fix is called not landing
+MAX_UNCHANGED_ROUNDS = (
+    4  # consecutive rounds raising one fingerprint before the fix is called not landing
+)
 GIT_TIMEOUT = 30
 
 
