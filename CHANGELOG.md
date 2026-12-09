@@ -5,6 +5,14 @@ YYYY-MM-DD. The format follows Keep a Changelog.
 
 ## [Unreleased]
 
+### Feature: `herdr-eng panes`, a searchable list of every pane on every host with a live read-only preview and a local-model summary
+
+- `herdr_engineering/pane_finder.py`: a full-screen list of all panes on the local server and on every enabled saved machine (`herdr machine list`), polled in parallel with per-host timeouts and no authentication prompts; an unreachable host is one dim row. Columns: state, host, agent, workspace/tab, task, directory and git branch. Sorted attention/working first, then idle, shells, unreachable. `/` filters (all words, any field), mouse click/right-click/wheel, Enter or click = summary popup, `g` or double-click = jump, `x` closes the preview, `r` refreshes, `q` quits.
+- The preview is a read-only mirror (`panes --mirror`, `pane.read` only) in a pane split off the finder (`pane.split`, state file under `~/.local/state/herdr-engineering/pane-finder/`), or drawn inside the popup with `--popup`. Remote hosts are only ever read (and their workspace/tab focused); nothing is split, closed or typed there.
+- `herdr_engineering/pane_summary.py`: the popup's plain-English, newest-first "what has this pane done", written by a local model through `OpenAICompatibleSummaryClient` (config `HERDR_PANES_LLM_URL/MODEL/API_KEY[_FILE]`, default model `qwen3.8-flash`), with the pane's scrollback tail redacted and capped (6000 characters in, 300 tokens out, 20 s), cached per pane revision, never a paid vendor; without a model it shows the raw tail.
+- `herdr-eng panes --install-keys` (`herdr_engineering/pane_finder_keys.py`) merges `prefix+f` (popup) and `prefix+shift+f` (docked pane) into herdr's `config.toml`: idempotent, free-chord selection, backup, atomic write, `server reload-config`.
+- Docs: `docs/pane-finder.md`. Tests: `tests/test_pane_finder.py`, `tests/test_pane_summary.py`, `tests/test_pane_finder_keys.py` (pure logic, plus a real isolated Herdr server and a real pty for the socket, split, mirror, close and popup loop).
+
 ### Fix: two flaky tests (a lost SIGWINCH wake-up in the pane viewer, a reset socket in the raw HTTP helper)
 
 - `herdr_engineering/pane_viewer.py`: a resize that landed just before `select()` blocked set Python's signal flag without interrupting the syscall, so the redraw waited for the next key or timer (a keypress redrew immediately). The viewer now also hands the wake pipe to `signal.set_wakeup_fd`, so the C-level handler wakes `select()` itself; the previous fd is restored on exit. `test_resize_redraws_at_the_new_width` failed about 1 in 150 runs under CPU load before, 0 in 900 after.
