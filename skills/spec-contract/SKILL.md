@@ -47,6 +47,8 @@ Rules for the criteria:
   Find the commands in the repo (package.json scripts, Makefile, Cargo.toml, go.mod, pom.xml,
   pyproject.toml, `.woodpecker.yml`), not from memory. Code that was never compiled is not
   written yet: one session shipped adapters that read fields which do not exist on the class.
+  If the build tool is missing (no `mvn`, `go`, `cargo`), install it (`brew install maven`,
+  the repo's `./mvnw`, `uv`, `rustup`) and build. Writing a document instead is not D1.
 - One row per deliverable in the spec. If the spec lists 7 deliverables there are at least 7 rows.
   Re-read the spec top to bottom and tick each noun phrase off against a row.
 - Every row names an executable check. "Looks good" or "works" is not a check.
@@ -70,10 +72,30 @@ task into the Invariants section. Examples the owner has had to repeat many time
 - all Go code lives in go-modules; one inferweave binary, no new binaries
 - browser goes through the backend, never straight to a data store
 - reuse existing infra (Cognito pools, Route53 zone, nginx/deploy roles, AGAR rooms) - never create a parallel one
+- never guess an interface (REST path, query syntax, field, flag): read it from the code
 
 Re-read this section before the final report. A violated invariant means the work is not done.
 
-## 3. Resolve the environment, don't guess it
+## 3. Resolve interfaces from code, not memory
+
+Every endpoint, query syntax, request/response field, class field, CLI flag and config key
+you use comes from a source you can point to, in this order:
+1. **The code.** The client or server that already talks to it (our MCP server, the sibling
+   service, the SDK), or the class definition itself. Clone it if it is on GitHub and not local.
+2. **The contract.** OpenAPI/Swagger (`/v3/api-docs`, `/openapi.json`, `/docs`), README, the docs site.
+3. **The running app.** Open the real web app and read the requests it makes (browser network
+   log, `crawl.py` output). That is how the owner uses it, so it is the ground truth.
+
+Write the source next to the call in your notes. Two failures from one day: a session declared
+MoNA "down" from REST paths it guessed, while the owner's search worked and our own MCP server's
+code showed the real calls; another wrote adapters reading class fields that do not exist and
+never compiled them.
+
+Before reporting another system as broken, reproduce with the exact call your code makes and
+with what a user does, and rule out your own side. Only then is it an outage, and the report
+quotes both reproductions.
+
+## 4. Resolve the environment, don't guess it
 
 Before deploying, write down the host, how you reached it, and the evidence that it is the
 host the reference service runs on (e.g. `aws route53 list-resource-record-sets` for the reference
@@ -82,7 +104,7 @@ mechanism (Route53, certbot role, ansible role, deploy script in the reference r
 use it. "Needs the infra team" is only acceptable after you have tried the existing channel
 and can quote its error. Never deploy onto a CI runner or build host because ssh worked there.
 
-## 4. Plan in criteria order, then execute without stopping
+## 5. Plan in criteria order, then execute without stopping
 
 Work through the criteria. The owner wants autonomous work: do not stop to ask permission
 for actions the rules already allow, do not hand back `!`-commands to run, and do not end
@@ -98,7 +120,7 @@ an unapproved destructive or production action, and a real product choice. For t
 finish everything else first, then ask once, naming the criterion, what you tried (with
 the error you got), and the exact action you need approved.
 
-## 5. Update the Status column as evidence arrives
+## 6. Update the Status column as evidence arrives
 
 Each row moves `open -> verified (<evidence path or command>)` or `-> failed (<why>)`.
 A failed row is the next thing to work on, not a reason to stop: fix it and run its check again.

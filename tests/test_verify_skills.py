@@ -114,3 +114,11 @@ def test_probe_fails_on_a_default_server_page_and_passes_a_real_one(tmp_path):
     finally:
         default.shutdown()
         real.shutdown()
+
+
+def test_interfaces_come_from_code_not_guesses(tmp_path):
+    contract = (ROOT / "skills" / "spec-contract" / "SKILL.md").read_text()
+    assert "## 3. Resolve interfaces from code, not memory" in contract
+    assert run("--home", str(tmp_path), "--harness", "claude", "--activate").returncode == 0
+    block = (tmp_path / ".claude" / "CLAUDE.md").read_text()
+    assert "Never guess an interface" in block and "install" in block

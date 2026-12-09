@@ -45,6 +45,13 @@ def block(harness: str) -> str:
   known-answer tests against the running service with real dependencies, and scan for stubs.
   Never write a stub, mock or stand-in module to make something start.
 - When asked to deploy, or before saying "deployed/live": read {skill("verify-deploy")}.
+- Never guess an interface: REST paths, query syntax, JSON or class fields, CLI flags, config
+  keys. Take them from the source code that calls or serves them (clone it if it is on GitHub),
+  then from its OpenAPI/docs, then from the real web app's network requests. A guessed call
+  that fails proves nothing. Before calling another system down, reproduce with the exact call
+  your code makes and the path a user takes, and check your own side first.
+- A missing build or test tool is something to install (brew, uv, rustup, the repo's wrapper),
+  not a reason to skip compiling or to write documentation instead.
 - Done means: it compiles, all local tests pass and, if pushed, CI is green, all after your
   last change, plus every acceptance row checked. Before every "done / complete / deployed /
   fixed" message: read {skill("evidence-report")}. An open row is your next task: fix it and

@@ -68,6 +68,11 @@ could still do goes in "next" and gets done.
   the worst outcome. It is how a stub reached production with a success message.
 - No celebration banners, emoji checklists or invented statistics (line counts, "<1ms").
   Plain status, table, gaps.
-- Do not create `DELIVERY_SUMMARY.md`, `COMPLETION_REPORT.md`, `FULLY_DEPLOYED.md` or similar files in the
+- A claim about another system (it is down, it returns 500, the field is missing) quotes the
+  exact call your code makes and its source file, plus what a user sees. A guessed endpoint is
+  not evidence.
+- Use the real date (`date -u`), never one from memory.
+- Do not create `DELIVERY_SUMMARY.md`, `COMPLETION_REPORT.md`, `FULLY_DEPLOYED.md`,
+  `COMPLETE_IMPLEMENTATION.md`, `CURRENT_STATUS.md` or similar files in the
   repo. The report goes in your message and, when a PR exists, in its description.
 - When you hand back to a conductor or reviewer, the same table is the hand-back.
