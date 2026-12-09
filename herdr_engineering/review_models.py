@@ -62,7 +62,7 @@ def load_review_models_config() -> dict[str, Any]:
 
 def _normalize_config(data: dict[str, Any]) -> dict[str, Any]:
     """Normalize the config structure."""
-    available = data.get("available", DEFAULT_MODELS)
+    available = data.get("available", DEFAULT_MODELS.copy())
     
     # Reject scalar strings - must be a list
     if isinstance(available, str):
@@ -72,14 +72,22 @@ def _normalize_config(data: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(available, list):
         raise ValueError(f"'available' must be a list, got {type(available).__name__}")
     
+    # Ensure all elements are strings
+    for i, item in enumerate(available):
+        if not isinstance(item, str):
+            raise ValueError(f"'available'[{i}] must be a string, got {type(item).__name__}")
+    
     # Only set default if explicitly provided, otherwise use first available
     if "default" in data:
         default = data["default"]
     else:
         default = available[0] if available else DEFAULT_MODELS[0]
     
+    # Make a copy to avoid mutating the fallback list
+    available_copy = available.copy()
+    
     result = {
-        "available": available,
+        "available": available_copy,
         "default": default
     }
     
@@ -103,4 +111,6 @@ def validate_model(model: str, config: dict[str, Any] | None = None) -> tuple[bo
     if model in available:
         return True, None
     
-    return False, f"Model '{model}' not in available list: {', '.join(available)}"
+    # Filter to only strings for the error message
+    available_strs = [str(x) for x in available if isinstance(x, str)]
+    return False, f"Model '{model}' not in available list: {', '.join(available_strs)}"
