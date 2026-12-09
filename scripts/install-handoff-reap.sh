@@ -70,6 +70,11 @@ linux() {
   fi
 }
 
+# launchd hands an agent none, and the job shells out twice (herdr-eng -> herdr-handoff -> herdr), so the
+# agent PATH is captured from the installing host and baked into the plist. Without it reap exits 1 with
+# "needs a running herdr server (FileNotFoundError)" and closes nothing. Mirrors install-disk-hygiene.sh.
+AGENT_PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+
 macos() {
   local dir="${HERDR_LAUNCH_AGENT_DIR:-$HOME/Library/LaunchAgents}" label=com.herdr-engineering.handoff-reap
   local plist="$dir/com.herdr-engineering.handoff-reap.plist" logs="$HOME/.local/state/herdr-engineering"
@@ -79,7 +84,7 @@ macos() {
   fi
   if [ "$ACTION" = status ]; then launchctl print "gui/$(id -u)/$label" 2>/dev/null | sed -n '1,4p' || echo "$label: not loaded"; return 0; fi
   write "$plist" "$(sed -e "s|__HERDR_ENG__|${HERDR_ENG//|/\\|}|g" -e "s|__HOME__|$HOME|g" \
-      -e "s|__INTERVAL_SECONDS__|$((INTERVAL * 60))|g" "$REPO_ROOT/scripts/$label.plist")"
+      -e "s|__INTERVAL_SECONDS__|$((INTERVAL * 60))|g" -e "s|__PATH__|${AGENT_PATH//|/\\|}|g" "$REPO_ROOT/scripts/$label.plist")"
   [ "$DRY" = 1 ] && return 0
   [ "$LOAD" = 1 ] || { echo "handoff-reap: agent written, not loaded (--no-load); policy enabled=$ENABLED"; return 0; }
   launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true

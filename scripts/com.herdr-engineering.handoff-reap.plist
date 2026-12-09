@@ -3,8 +3,15 @@
 <!--
   Closes the panes that confirmed handoffs replaced (herdr-handoff reap with the apply flag, never its unrecorded-records flag).
   Rendered by scripts/install-handoff-reap.sh: __HERDR_ENG__ is the herdr-eng path, __HOME__ the home
-  directory, __INTERVAL_SECONDS__ handoff_reap.interval_minutes * 60. Policy is the handoff_reap section of
-  ~/.config/herdr-engineering/config.yaml; the agent is only loaded on a host whose YAML enables it.
+  directory, __INTERVAL_SECONDS__ handoff_reap.interval_minutes * 60, __PATH__ the installing host's PATH.
+  Policy is the handoff_reap section of ~/.config/herdr-engineering/config.yaml; the agent is only loaded
+  on a host whose YAML enables it.
+
+  PATH is named explicitly because launchd hands an agent none, and the job shells out twice - herdr-eng
+  runs herdr-handoff, which runs herdr - so on the default agent PATH neither resolves and reap exits 1
+  with "needs a running herdr server (FileNotFoundError)", closing no pane at all. Measured 2026-12-08:
+  the agent loaded and fired on schedule yet reported that error, while the same command run from a shell
+  (which has ~/.local/bin on PATH) closed panes normally. Same fix the disk-hygiene agents carry.
 -->
 <plist version="1.0">
 <dict>
@@ -18,6 +25,11 @@
   </array>
   <key>WorkingDirectory</key>
   <string>__HOME__</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>__PATH__</string>
+  </dict>
   <key>StartInterval</key>
   <integer>__INTERVAL_SECONDS__</integer>
   <key>RunAtLoad</key>
