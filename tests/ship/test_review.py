@@ -333,3 +333,64 @@ def test_codex_gets_only_the_remaining_budget(tmp_path: Path, repo: Path) -> Non
         review_commit(repo, sha, "main", claude=[str(opus)], codex=[str(codex)], time_cap_s=12)
     # Codex got the remainder (about 11 s), not a fresh 12 s cap, and was cut by it.
     assert time.monotonic() - t < 16
+
+
+def ledger_entry(rnd: int, why: str, file: str = "b.txt") -> dict:
+    return {"round": rnd, "file": file, "fingerprint": f"fp{rnd}", "text": why}
+
+
+def test_earlier_rounds_section_is_empty_without_a_ledger() -> None:
+    assert review.earlier_rounds_section([], "=====F=====") == ""
+
+
+def test_earlier_rounds_section_lists_findings_newest_first_with_rules() -> None:
+    text = review.earlier_rounds_section(
+        [ledger_entry(1, "first problem"), ledger_entry(2, "second problem")], "=====F====="
+    )
+    assert "Earlier rounds" in text
+    assert "REGRESSION of round N:" in text
+    assert "never ask to undo a change" in text.lower()
+    assert "do not re-raise" in text.lower()
+    assert text.index("second problem") < text.index("first problem")
+    assert text.count("=====F=====") == 2  # the entries are fenced as data
+
+
+def test_earlier_rounds_section_is_bounded() -> None:
+    entries = [ledger_entry(n, "x" * 5000 + f" end{n}") for n in range(1, 200)]
+    text = review.earlier_rounds_section(entries, "=====F=====")
+    assert len(text) < review.EARLIER_ROUNDS_BYTES + 2000
+    assert "[round 199]" in text  # newest kept
+    assert "[round 1]" not in text  # oldest dropped
+    assert "omitted" in text
+    assert "x" * (review.EARLIER_ENTRY_CHARS + 1) not in text
+
+
+def test_the_reviewer_receives_the_earlier_findings(tmp_path: Path, repo: Path) -> None:
+    sha = commit(repo, "b.txt")
+    script, log = make_stand_in(tmp_path, "opus", {"answer": verdict()})
+    review_commit(
+        repo, sha, "main", claude=[str(script)], codex=None,
+        earlier=[ledger_entry(1, "ZEBRA-FINDING")],
+    )  # fmt: skip
+    (seen,) = log_of(log)
+    assert "Earlier rounds" in seen["stdin"] and "ZEBRA-FINDING" in seen["stdin"]
+
+
+def test_no_earlier_section_on_the_first_round(tmp_path: Path, repo: Path) -> None:
+    sha = commit(repo, "b.txt")
+    script, log = make_stand_in(tmp_path, "opus", {"answer": verdict()})
+    review_commit(repo, sha, "main", claude=[str(script)], codex=None)
+    (seen,) = log_of(log)
+    assert "Earlier rounds" not in seen["stdin"]
+
+
+def test_the_codex_fallback_also_receives_the_earlier_findings(tmp_path: Path, repo: Path) -> None:
+    sha = commit(repo, "b.txt")
+    opus, _ = make_stand_in(tmp_path, "opus", {"exit": 1, "stdout": "You've hit your weekly limit", "answer": None})
+    codex, log = make_stand_in(tmp_path, "codex", {"answer": verdict()})
+    review_commit(
+        repo, sha, "main", claude=[str(opus)], codex=[str(codex)],
+        earlier=[ledger_entry(1, "ZEBRA-FINDING")],
+    )  # fmt: skip
+    (seen,) = log_of(log)
+    assert "ZEBRA-FINDING" in seen["stdin"]
