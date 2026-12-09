@@ -240,6 +240,15 @@ def fingerprint(file: str, why: str) -> str:
     return hashlib.sha256(f"{path}\0{text}".encode()).hexdigest()[:16]
 
 
+def _valid_entry(e: object) -> bool:
+    return (
+        isinstance(e, dict)
+        and type(e.get("round")) is int
+        and e["round"] >= 1
+        and all(isinstance(e.get(k), str) for k in ("file", "fingerprint", "text"))
+    )
+
+
 def _ledger_entries(repo: Path, branch: str, data: dict) -> list[dict]:
     entry = data.get(branch)
     if entry is None:
@@ -251,7 +260,14 @@ def _ledger_entries(repo: Path, branch: str, data: dict) -> list[dict]:
     created = _creation_entry(repo, branch)
     if created is not None and entry.get("created") not in (None, created):
         return []  # branch deleted and recreated: a fresh ledger
-    return list(entry.get("entries", []))
+    entries = entry.get("entries", [])
+    for e in entries:
+        if not _valid_entry(e):
+            raise ApprovalStoreError(
+                f"ledger.json: an entry for {branch!r} is malformed (needs an integer round >= 1 and string "
+                "file, fingerprint and text); fix or delete it"
+            )
+    return list(entries)
 
 
 def read_ledger(repo: Path, branch: str) -> list[dict]:
@@ -283,6 +299,9 @@ def reset_ledger(repo: Path, branch: str) -> None:
 
 
 def _by_round(entries: Sequence[dict]) -> dict[int, set[str]]:
+    """Fingerprints per round that has entries. A block round with no findings leaves no entry, so the analysis
+    ignores it entirely: it is neither evidence that a finding was fixed nor a break in a streak. Rounds are
+    compared by their position among the rounds that have entries, never by round-number arithmetic."""
     rounds: dict[int, set[str]] = {}
     for e in entries:
         rounds.setdefault(int(e["round"]), set()).add(str(e["fingerprint"]))
@@ -290,26 +309,31 @@ def _by_round(entries: Sequence[dict]) -> dict[int, set[str]]:
 
 
 def regression_of(entries: Sequence[dict], new: set[str], round_no: int) -> int | None:
-    """The earlier round whose fix the findings `new` of round `round_no` broke, or None. A fingerprint raised in
-    round k, absent in some round after k and raised again now is a regression of round k (the latest such k)."""
+    """The earlier round whose fix the findings `new` of round `round_no` broke, or None. A finding is a
+    regression when its latest earlier raise (round k) is followed by at least one round in which it was absent
+    and it is raised again now. If the previous round still raised it, it is unfixed, not regressed."""
     seen = _by_round(entries)
+    prior = sorted(r for r in seen if r < round_no)
     best: int | None = None
     for fp in new:
-        raised = sorted(r for r, fps in seen.items() if fp in fps and r < round_no)
-        for k in reversed(raised):
-            if any(fp not in seen.get(j, set()) for j in range(k + 1, round_no)):
-                best = max(best or 0, k)
-                break
+        raised = [i for i, r in enumerate(prior) if fp in seen[r]]
+        if raised and raised[-1] < len(prior) - 1:
+            best = max(best or 0, prior[raised[-1]])
     return best
 
 
 def unchanged_streak(entries: Sequence[dict], round_no: int) -> int:
-    """The longest run of consecutive rounds ending at `round_no` that raised one same fingerprint."""
+    """The longest run of consecutive rounds (with entries) ending at `round_no` that raised one same fingerprint."""
     seen = _by_round(entries)
+    if round_no not in seen:
+        return 0
+    chain = [r for r in sorted(seen) if r <= round_no]
     longest = 0
-    for fp in seen.get(round_no, set()):
+    for fp in seen[round_no]:
         n = 0
-        while fp in seen.get(round_no - n, set()):
+        for r in reversed(chain):
+            if fp not in seen[r]:
+                break
             n += 1
         longest = max(longest, n)
     return longest

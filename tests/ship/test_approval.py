@@ -20,6 +20,7 @@ from herdr_engineering.ship.approval import (
     record_findings,
     record_round,
     regression_of,
+    regression_rounds,
     reset_ledger,
     reset_rounds,
     rounds_used,
@@ -326,3 +327,46 @@ def test_unchanged_four_rounds_is_stuck_fix() -> None:
     assert unchanged_streak(ledger, 3) == 3 and oscillation(ledger) is None
     ledger.append(entry(4, "A"))
     assert "not landing" in (oscillation(ledger) or "")
+
+
+def test_a_regression_that_persists_is_counted_once() -> None:
+    ledger = [entry(1, "A"), entry(2, "B"), entry(3, "A"), entry(4, "A"), entry(5, "A")]
+    assert regression_of(ledger[:2], fps("A"), 3) == 1
+    assert regression_of(ledger[:3], fps("A"), 4) is None  # still unfixed, nothing was undone
+    assert regression_of(ledger[:4], fps("A"), 5) is None
+    assert regression_rounds(ledger) == [3]
+    assert unchanged_streak(ledger, 5) == 3
+    assert oscillation(ledger) is None
+    assert "not landing" in (oscillation([*ledger, entry(6, "A")]) or "")
+
+
+def test_a_round_without_entries_is_ignored_by_the_analysis() -> None:
+    # round 2 was a block with no findings: it neither fixes A nor breaks A's streak
+    ledger = [entry(1, "A"), entry(3, "A")]
+    assert regression_of(ledger[:1], fps("A"), 3) is None
+    assert regression_rounds(ledger) == []
+    assert unchanged_streak(ledger, 3) == 2
+    long = [entry(1, "A"), entry(3, "A"), entry(4, "A"), entry(6, "A")]
+    assert "not landing" in (oscillation(long) or "")
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        [{"fingerprint": "f", "file": "b", "text": "t"}],
+        [{"round": 0, "fingerprint": "f", "file": "b", "text": "t"}],
+        [{"round": "1", "fingerprint": "f", "file": "b", "text": "t"}],
+        [{"round": 1, "fingerprint": 3, "file": "b", "text": "t"}],
+        [{"round": 1, "fingerprint": "f", "file": "b"}],
+        ["nope"],
+    ],
+)
+def test_a_corrupt_ledger_element_raises_the_store_error(tmp_path: Path, bad: list) -> None:
+    repo = make_repo(tmp_path / "r")
+    record_findings(repo, "feat/x", 1, [finding()])
+    path = store_dir(repo) / "ledger.json"
+    data = json.loads(path.read_text())
+    data["feat/x"]["entries"] = bad
+    path.write_text(json.dumps(data))
+    with pytest.raises(ApprovalStoreError, match="fix or delete it"):
+        read_ledger(repo, "feat/x")
