@@ -298,6 +298,10 @@ class Env:
                             "body": json.loads(e["stdin"])})
         return out
 
+    def comment_bodies(self):
+        """Every comment body the run left on the PR (posted or updated)."""
+        return [c["body"] for c in self.gh_state().get("comments", [])]
+
     def statuses_posted(self):
         return [w["body"] for w in self.gh_writes() if "/statuses/" in w["path"]]
 
@@ -1927,3 +1931,35 @@ def test_the_managed_clone_resets_inherited_credential_helpers_first(env, tmp_pa
     listed = sh("git", "config", "--local", "--list", cwd=managed).splitlines()
     assert [x for x in listed if x.startswith("credential.helper=")] == ["credential.helper=",
                                                                            "credential.helper=!gh auth git-credential"]
+
+
+def test_a_codex_review_names_codex_in_the_comment_and_the_status(env):
+    # Finding 3: with codex as the tier-2 reviewer, nothing the reviewer posted may credit Opus. The comment names
+    # the reviewer model; the status context is the tier's own setting, so it must say codex too.
+    env.config(CODEX_TIER.replace("model: gpt-5.2-codex", "model: gpt-5.2-codex, context: Codex agent review"), post=True)
+    env.reviewer("codex", answer=block(file="src/a.py", line=2, why="x = eval(y)"))
+    assert env.review("tier2", post=True) == env.mod.OK
+    bodies = env.comment_bodies()
+    assert bodies, "the review posted no comment"
+    assert "Opus" not in bodies[-1], f"codex-reviewed comment must not name Opus: {bodies[-1][:300]}"
+    assert "gpt-5.2-codex" in bodies[-1]
+    assert env.statuses_posted()[-1]["context"] == "Codex agent review"
+
+
+def test_a_codex_block_comment_names_the_reviewer_not_opus(env):
+    # a block verdict posts the block comment: same rule, no Opus credit when codex reviewed
+    env.config(CODEX_TIER.replace("model: gpt-5.2-codex",
+                                  "model: gpt-5.2-codex, context: Codex agent review"), post=True)
+    env.reviewer("codex", answer=block(file="src/a.py", line=2))
+    assert env.review("tier2", post=True) == env.mod.OK
+    bodies = env.comment_bodies()
+    assert bodies and all("Opus" not in b for b in bodies), bodies
+
+
+def test_an_opus_review_comment_still_names_opus(env):
+    # regression guard: the default (Opus) comment text is unchanged
+    env.config(post=True)
+    env.reviewer("claude", answer=block(file="src/a.py", line=2))
+    assert env.review("tier2", post=True) == env.mod.OK
+    bodies = env.comment_bodies()
+    assert bodies and "Opus" in bodies[-1]

@@ -687,6 +687,7 @@ class Decision:
     claims: tuple[str, ...]
     label: str
     verdict: Verdict | None
+    context: str = ""                   # the tier's review context, shown as the comment heading
     downgraded: int = 0                 # blockers the evidence rule turned into notes
 
 
@@ -696,7 +697,8 @@ def _as_dict(f: Finding) -> dict:
             **({"how_it_fails": f.how_it_fails} if f.how_it_fails else {})}
 
 
-def decide(verdict: Verdict, index: dict, label: str, downgraded: int = 0, strict: bool = False) -> Decision:
+def decide(verdict: Verdict, index: dict, label: str, downgraded: int = 0, strict: bool = False,
+           context: str = "") -> Decision:
     """The poster's decision: blocking findings that cite no file of the PR are dropped; success only when none
     remain. `strict` (pipeline mode on): any finding of any severity blocks, and so does any dropped or downgraded
     one; nothing is let through as a note."""
@@ -716,7 +718,7 @@ def decide(verdict: Verdict, index: dict, label: str, downgraded: int = 0, stric
     claims = tuple(c for c in ai.CLAIMABLE if c in verdict.checked)
     s = "s" if downgraded != 1 else ""
     if strict and downgraded and not blocking:
-        return Decision("failure", ai.blocked_text(label, downgraded), (), (), (), (), label, verdict, downgraded)
+        return Decision("failure", ai.blocked_text(label, downgraded), (), (), (), (), label, verdict, context, downgraded)
     if blocking:
         desc = ai.blocked_text(label, len(blocking))
         if downgraded and len(desc) + len(f", {downgraded} downgraded") <= ai.DESC_MAX:
@@ -729,7 +731,7 @@ def decide(verdict: Verdict, index: dict, label: str, downgraded: int = 0, stric
                     desc += extra
                     break
     return Decision("failure" if blocking else "success", desc, tuple(blocking), tuple(dropped), tuple(notes),
-                    claims, label, verdict, downgraded)
+                    claims, label, verdict, context, downgraded)
 
 
 REPLAYING = False                       # True only inside replay_guard(): replay can never post anything
@@ -1355,8 +1357,8 @@ def load_tier1(cfg: dict, repo: str, n: int, sha: str) -> dict | None:
 
 
 def split_checks(candidates: list[dict], checks: tuple[dict, ...]) -> tuple[list, list, list]:
-    """(confirmed, rejected, unchecked) as (candidate, reason) pairs: Opus's decision per id. A candidate Opus did not
-    answer is unchecked, never confirmed."""
+    """(confirmed, rejected, unchecked) as (candidate, reason) pairs: the tier-2 reviewer's decision per id. A
+    candidate the reviewer did not answer is unchecked, never confirmed."""
     by_id = {c["id"]: c for c in checks}
     out: tuple[list, list, list] = ([], [], [])
     for c in candidates:
@@ -1365,10 +1367,22 @@ def split_checks(candidates: list[dict], checks: tuple[dict, ...]) -> tuple[list
     return out
 
 
+def reviewer_word(label: str) -> str:
+    """The reviewer's name for posted text: the model id from the label ("opus", "gpt-5.2-codex", a merge of
+    both), or "the reviewer" when the label carries no model. A comment must name who actually checked it —
+    "Opus" hardcoded made a codex-tier review read as if Opus had verified the findings."""
+    for part in str(label).split("+"):
+        part = part.strip()
+        if part:
+            return part
+    return "the reviewer"
+
+
 def checked_comment_text(sha: str, d: Decision, t1: dict, confirmed: list, rejected: list, unchecked: list) -> str:
-    """The one comment per head: confirmed tier-1 findings, Opus's own, rejected ones collapsed. All model text goes
-    through ai.safe (one line, no HTML, links or mentions)."""
+    """The one comment per head: confirmed tier-1 findings, the reviewer's own, rejected ones collapsed. All model
+    text goes through ai.safe (one line, no HTML, links or mentions)."""
     s = ai.safe
+    who = reviewer_word(d.label)
 
     def line(c: dict, reason: str, tag: str) -> str:
         loc = f"`{s(c['file'], 200)}:{c['line'] or 0}`"
@@ -1376,9 +1390,9 @@ def checked_comment_text(sha: str, d: Decision, t1: dict, confirmed: list, rejec
                 + (f" {tag}: {s(reason, 300)}" if reason else "") + f" _(found by {s(', '.join(c['found_by']), 120)})_")
 
     head = "blocked" if d.state == "failure" else "no blocking findings"
-    lines = [checked_marker(sha), f"### Opus-checked review -- {head}", "",
+    lines = [checked_marker(sha), f"### {s(d.context, 100)} -- {head}", "",
              f"Commit `{sha[:12]}`, final reviewer **{s(d.label, 80)}**. Open-weight reviewers proposed "
-             f"{len(t1['candidates'])} finding(s); Opus checked each against the code.", ""]
+             f"{len(t1['candidates'])} finding(s); {s(who, 60)} checked each against the code.", ""]
     lines.append("**Tier-1 reviewers:** " + "; ".join(
         f"{s(r['name'], 40)} ({s(r['model'], 60)}) " + (f"ok, {r['findings']} finding(s)" if r["ok"]
                                                          else "unavailable: " + s(r["error"], 120))
@@ -1388,20 +1402,20 @@ def checked_comment_text(sha: str, d: Decision, t1: dict, confirmed: list, rejec
         lines += [f"- `{s(f['file'], 200)}:{f['line']}` ({s(f['category'], 20)}): {s(f['why'], 800)}"
                   + (f" Fails when: {s(f['how_it_fails'], 400)}" if f.get("how_it_fails") else "") for f in d.blocking]
     if confirmed:
-        lines += ["", f"**Confirmed by Opus ({len(confirmed)})**"] + [line(c, r, "Opus") for c, r in confirmed]
+        lines += ["", f"**Confirmed by {s(who, 60)} ({len(confirmed)})**"] + [line(c, r, who) for c, r in confirmed]
     if d.notes:
-        lines += ["", f"**Opus's own notes ({len(d.notes)})**"] + [
+        lines += ["", f"**{s(who, 60)}'s own notes ({len(d.notes)})**"] + [
             f"- `{s(f['file'], 200)}:{f['line']}` ({s(f['category'], 20)}): {s(f['why'], 600)}" for f in d.notes[:15]]
     if unchecked:
-        lines += ["", f"**Not checked by Opus ({len(unchecked)})**: the answer did not cover these ids: "
+        lines += ["", f"**Not checked by {s(who, 60)} ({len(unchecked)})**: the answer did not cover these ids: "
                   + ", ".join(s(c["id"], 10) for c, _ in unchecked)]
     if rejected:
-        lines += ["", f"<details><summary>Rejected by Opus ({len(rejected)})</summary>", ""]
+        lines += ["", f"<details><summary>Rejected by {s(who, 60)} ({len(rejected)})</summary>", ""]
         lines += [line(c, r, "Rejected because") for c, r in rejected] + ["", "</details>"]
     if d.downgraded:
         lines += ["", f"_{d.downgraded} blocking finding(s) were downgraded to notes: their evidence was not found._"]
-    lines += ["", "_Advisory text from AI reviewers; it can be wrong or misled by the PR. The status is decided by a "
-              "script, from Opus's verdict._"]
+    lines += ["", f"_Advisory text from AI reviewers; it can be wrong or misled by the PR. The status is decided by a "
+              f"script, from {s(who, 60)}'s verdict._"]
     body = "\n".join(lines)
     return body if len(body) <= ai.COMMENT_MAX else body[:ai.COMMENT_MAX] + "\n...(cut)"
 
@@ -2397,7 +2411,7 @@ def local_gate(p: PassCtx, pipeline: PipelineConfig, risky: bool | None = None, 
     ok = outcome == LOCAL_STATE_OK
     verdict = Verdict(p.sha, "approve", (), ("local-review",)) if ok else None
     decision = Decision("success" if ok else "failure", reason if ok else LOCAL_FAILURE_PREFIX + reason,
-                        (), (), (), (), "local", verdict)
+                        (), (), (), (), "local", verdict, context)
     mine = next((s for s in statuses if s.get("context") == context), None)
     if not ok and mine and mine.get("state") == "failure" and mine.get("description") == ai.fit(decision.description):
         return SKIPPED                                  # already says exactly this: no re-post, no max_per_run slot
@@ -2824,7 +2838,7 @@ def _run(cfg, gh, pr, repo, n, sha, tier_name, tier, backend, post_on, state, ke
     if codex is not None:
         verdict = merge_verdicts([verdict, codex[0]], sha)
         label, downgraded = f"{label}+{ai.redact(codex[2])}", downgraded + codex[3]
-    decision = decide(verdict, index, label, downgraded, cfg.get("strict_decide", False))
+    decision = decide(verdict, index, label, downgraded, cfg.get("strict_decide", False), context)
     incomplete = result.partial or (result.unverified and tier_name == "tier2")
     if incomplete and decision.state != "failure":
         # Never success: the findings are kept in the log, the status stays pending (a partial review, or a block

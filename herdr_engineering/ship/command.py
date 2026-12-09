@@ -288,6 +288,23 @@ def _publish_approved(
     return ShipExit.OK
 
 
+def _published_success(repo: Path, sha: str, gh: Sequence[str]) -> bool:
+    """Does GitHub already carry a success status on this SHA? Asked of the remote, never of the local approval
+    cache: the cache lives in this worktree's git dir, so a fresh clone of the same commit has none even though the
+    status it must void was published from another checkout. Best effort — an unanswerable question counts as
+    "not published", which leaves the status alone rather than posting a failure that was never earned."""
+    try:
+        url = _git(repo, "config", "remote.origin.url").stdout.strip()
+        slug = REPO_SLUG.search(url)
+        if not slug:
+            return False
+        return any(
+            s.get("state") == "success" and s.get("context") == LOCAL_CONTEXT for s in GhClient(slug.group(1), gh).statuses(sha)
+        )
+    except (GhError, OSError, subprocess.SubprocessError):
+        return False
+
+
 def _revoke_published(repo: Path, sha: str, reviewer: str, gh: Sequence[str], out: TextIO, err: TextIO) -> None:
     """Void the published success status when a later re-review blocks a head that once held an approval: the
     pipeline merges on that status, so leaving it up would merge a commit this review blocked. The status is keyed
@@ -400,10 +417,12 @@ def run_ship(
             approval.write_approval(
                 repo, approval.Approval(sha, "block", outcome.reviewer, round_no, str(report), review_base)
             )
-            # The status belongs to the SHA; the push record belongs to the branch. The same commit shipped from
-            # another branch (or a newer commit pushed since) leaves the published status reachable for the PR
-            # while this branch has no push record — so revoke on the SHA-keyed approval alone. A failure status
-            # on a head that was never published is harmless: it matches the latest verdict.
+        # The status belongs to the SHA; the push record belongs to the branch, and so does the approval cache.
+        # The same commit shipped from another checkout (or from another branch) leaves the published status
+        # reachable for the PR while this worktree holds no approval for it at all — so what decides the revocation
+        # is the remote's own state, never the local cache. A failure status on a head that was never published is
+        # harmless: it matches the latest verdict.
+        if _published_success(repo, sha, gh):
             _revoke_published(repo, sha, outcome.reviewer, gh, out, err)
         print(f"Review of {sha}: {len(outcome.findings)} finding(s), round {round_no}.", file=out)
         for f in outcome.findings:

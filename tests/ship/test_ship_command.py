@@ -249,3 +249,27 @@ def test_the_repo_slug_is_read_only_from_a_github_remote(repo: Path) -> None:
         assert slug and slug.group(1) == "o/r", url
     for url in ("https://evil.example/github.com/o/r", "/srv/github.com:o/r.git", "https://notgithub.com/a/b"):
         assert not REPO_SLUG.search(url), url
+
+
+def test_a_blocking_re_review_voids_a_status_published_from_a_fresh_clone(
+    tmp_path: Path, repo: Path, gh: Gh
+) -> None:
+    # The approval cache lives in the worktree's git dir; a fresh clone of the same commit has none. The status
+    # belongs to the SHA on GitHub, so a blocking re-review there must revoke it even with no local approval at all.
+    opus, _ = make_stand_in(tmp_path, "opus", {"answer": verdict()})
+    assert ship(repo, opus, gh).returncode == ShipExit.OK          # approved and published from feat/x
+    sha = head(repo)
+    assert gh.data()["statuses"][sha][0]["state"] == "success"
+    clone = tmp_path / "fresh-clone"
+    git(tmp_path, "init", "-q", str(clone))                        # a checkout that never reviewed anything
+    git(clone, "remote", "add", "origin", "https://github.com/o/r.git")
+    git(clone, "config", f"url.{repo}.insteadOf", "https://github.com/o/r.git")
+    git(clone, "fetch", "-q", "origin", "main:refs/remotes/origin/main")
+    git(clone, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")  # what a real clone sets
+    git(clone, "fetch", "-q", "origin", "feat/x")
+    git(clone, "checkout", "-q", "-b", "feat/x", "FETCH_HEAD")     # same commit, empty approval cache
+    codex, _ = make_stand_in(tmp_path, "codex", {"answer": verdict(verdict="block", findings=[note()])})
+    done = ship(clone, opus, gh, "--reviewer", "codex", codex=codex)
+    assert done.returncode == ShipExit.FINDINGS, done.stdout
+    assert gh.data()["statuses"][sha][0]["state"] == "failure"     # revoked on the strength of the SHA alone
+    assert approval.read_approval(clone, sha) is None or approval.read_approval(clone, sha).verdict == "block"
