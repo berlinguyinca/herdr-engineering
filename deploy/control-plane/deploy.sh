@@ -12,7 +12,14 @@
 #                                  [--no-memory-private-egress]
 #                                  [--memory-private-egress-cidr CIDR]
 #                                  [--memory-private-egress-recover SAVED_ATTEMPT]
-#                                  [--allow-divergent]
+#                                  [--allow-divergent] [--no-reexec]
+#   The script that runs is this checkout's, but it deploys --ref's compose files and helpers. When this
+#   deploy.sh differs from the one at the target commit (a stale checkout), it re-execs the TARGET's own
+#   deploy.sh from a detached worktree under the state dir, with the same arguments and --ref <full sha>
+#   --no-fetch, BEFORE any lock is taken; the child removes that worktree on exit and never re-execs again
+#   (HERDR_DEPLOY_REEXEC marks it). --dry-run only warns. --no-reexec refuses instead: exit 1 with
+#   "local deploy.sh differs from <sha>'s; git pull or drop --no-reexec". Rollback is unaffected: it uses
+#   the previous commit's files from its own worktree and never starts another deploy.sh.
 #   HEAD expressions use the caller worktree only after common-repository proof.
 #   Normal rollouts must descend from the verified deployed commit; intentional
 #   manual rollback requires --allow-divergent (automatic rollback is unchanged).
@@ -150,12 +157,28 @@ MEMORY_PRIVATE_EGRESS_GATEWAY="${HERDR_CP_MEMORY_PRIVATE_EGRESS_GATEWAY:-}"
 MEMORY=0; MEMORY_CHECKOUT="${HERDR_MEMORY_CHECKOUT:-}"
 MEMORY_CLIENT_CONFIG="${HERDR_CP_MEMORY_CLIENT_CONFIG:-}"
 CENTRAL="$HOME/.config/herdr-engineering/fleet/fleet-config.yaml"
+NO_REEXEC=0
+ORIG_ARGS=("$@")
+# A re-exec'd child owns a worktree of the target commit (path in HERDR_DEPLOY_REEXEC_WORKTREE): remove it on ANY
+# exit, including the early ones before the main trap below replaces this one (cleanup() repeats it at the end).
+REEXEC_WORKTREE="${HERDR_DEPLOY_REEXEC_WORKTREE:-}"
+# shellcheck disable=SC2317
+remove_reexec_worktree() {
+  [ -n "$REEXEC_WORKTREE" ] || return 0
+  local common
+  common="$(git -C "$REEXEC_WORKTREE" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
+  [ -z "$common" ] || git --git-dir="$common" worktree remove --force "$REEXEC_WORKTREE" >/dev/null 2>&1 || true
+  rm -rf "$REEXEC_WORKTREE"
+  REEXEC_WORKTREE=""
+}
+[ -z "$REEXEC_WORKTREE" ] || trap remove_reexec_worktree EXIT
 while [ $# -gt 0 ]; do
   case "$1" in
     --ref) REF="${2:?--ref needs a value}"; shift 2 ;;
     --dry-run) DRY=1; shift ;;
     --no-fetch) FETCH=0; shift ;;
     --allow-divergent) ALLOW_DIVERGENT=1; shift ;;
+    --no-reexec) NO_REEXEC=1; shift ;;
     --fleet-config) CENTRAL="${2:?--fleet-config needs a value}"; shift 2 ;;
     --collab-lock-wait) COLLAB_LOCK_WAIT="${2:?--collab-lock-wait needs a value}"; shift 2 ;;
     --deploy-lock-wait) DEPLOY_LOCK_WAIT="${2:?--deploy-lock-wait needs a value}"; shift 2 ;;
@@ -387,6 +410,7 @@ cleanup() {
     else git -C "$REPO" worktree remove --force "$WORK" >/dev/null 2>&1 || rm -rf "$WORK"; fi
   fi
   deploy_lock_cleanup
+  remove_reexec_worktree
 }
 # shellcheck disable=SC2317
 finish() {
@@ -424,6 +448,48 @@ trap finish EXIT
 trap 'trap "" INT TERM HUP; exit 130' INT
 trap 'trap "" INT TERM HUP; exit 143' TERM HUP
 
+# Resolve the target BEFORE any lock: a stale checkout's deploy.sh must not deploy a newer commit's compose files.
+if [ "$DRY" = 0 ] && [ "$FETCH" = 1 ]; then git -C "$REPO" fetch -q origin; fi
+FULL="$(git -C "$REF_REPO" rev-parse --verify "$REF^{commit}")"
+SHA="${FULL:0:12}"
+TAG="$SHA"
+
+# Compare the running script with the target's. If they differ, run the target's own deploy.sh instead. This must
+# happen before the locks are taken: flock belongs to the open file description, which exec keeps, so a lock taken here
+# would make the child's own acquire wait on its parent forever. Rollback needs no guard: it reads the previous commit's
+# files from its own worktree and never starts another deploy.sh.
+reexec_if_stale() {
+  local target_blob local_blob wt
+  target_blob="$(git -C "$REF_REPO" rev-parse --verify -q "$FULL:deploy/control-plane/deploy.sh" 2>/dev/null || true)"
+  local_blob="$(git hash-object "$(readlink -f "${BASH_SOURCE[0]}")")"
+  [ -n "$target_blob" ] || { echo "WARNING: $SHA has no deploy/control-plane/deploy.sh; running the local one" >&2; return 0; }
+  [ "$target_blob" != "$local_blob" ] || return 0
+  if [ "$DRY" = 1 ]; then
+    echo "WARNING: local deploy.sh (${local_blob:0:12}) differs from $SHA's (${target_blob:0:12}); a real deploy would run the target's" >&2
+    return 0
+  fi
+  if [ "$NO_REEXEC" = 1 ]; then
+    echo "local deploy.sh differs from $SHA's; git pull or drop --no-reexec" >&2
+    exit 1
+  fi
+  if [ "${HERDR_DEPLOY_REEXEC:-}" = "$FULL" ]; then
+    echo "internal error: deploy.sh would re-exec again for $SHA (it is the re-exec'd child but differs from the target's blob); refusing" \
+         "(unset HERDR_DEPLOY_REEXEC if it was inherited from an earlier run)" >&2
+    exit 1
+  fi
+  echo "local deploy.sh (${local_blob:0:12}) differs from $SHA's (${target_blob:0:12}); re-exec'ing the target's own deploy.sh for $FULL"
+  (umask 077 && mkdir -p "$STATE_DIR") && chmod 700 "$STATE_DIR"
+  wt="$(umask 077 && mktemp -d "$STATE_DIR/reexec.XXXXXX")"
+  if ! git -C "$REF_REPO" worktree add -q --detach "$wt" "$FULL"; then
+    rm -rf "$wt"
+    echo "cannot check out $SHA for the re-exec" >&2
+    exit 1
+  fi
+  export HERDR_DEPLOY_REEXEC="$FULL" HERDR_DEPLOY_REEXEC_WORKTREE="$wt" HERDR_DEPLOY_PYTHON="$PY"
+  exec bash "$wt/deploy/control-plane/deploy.sh" "${ORIG_ARGS[@]}" --ref "$FULL" --no-fetch
+}
+reexec_if_stale
+
 # One deploy at a time (both locks released by the kernel on any exit). A dry run changes
 # nothing, so it neither takes nor waits for the lock.
 if [ "$DRY" = 0 ]; then
@@ -434,11 +500,6 @@ if [ "$DRY" = 0 ]; then
     exit 1
   fi
 fi
-
-if [ "$DRY" = 0 ] && [ "$FETCH" = 1 ]; then git -C "$REPO" fetch -q origin; fi
-FULL="$(git -C "$REF_REPO" rev-parse --verify "$REF^{commit}")"
-SHA="${FULL:0:12}"
-TAG="$SHA"
 
 WORK="$(mktemp -d)"
 if [ "$DRY" = 1 ]; then
