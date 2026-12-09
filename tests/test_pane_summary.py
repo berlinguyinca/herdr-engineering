@@ -118,7 +118,6 @@ def test_service_caches_per_pane_revision_and_falls_back_without_a_model():
     res = svc.get(row)
     assert res.status == "fallback" and "no local model" in res.message and "out 2" in res.text
     svc.request(row)                                   # cached fallback is retried on demand, not forever
-    assert svc.get(pf.Row("local", "w1:p1", revision=4)) is None       # a new revision is a new key
     gate.set()
     assert calls[0] == ("local", "w1:p1")
 
@@ -157,3 +156,87 @@ def test_real_gateway_summary_with_priority_header():
     text = "$ git checkout -b fix/login\n$ pytest -q\n3 failed, 41 passed\n$ pytest -q\n44 passed\n$ gh pr create\nhttps://github.com/x/y/pull/7\n"
     out = ps.parse_summary(client(ps.build_payload(cfg, "local", "w1:p1", "claude on local", text), timeout=ps.TIMEOUT_S))
     assert out["now"] and out["events"]
+
+
+# ---- review findings 2, 5, 6
+def test_a_pane_that_moved_on_shows_its_last_summary_marked_stale_not_a_stuck_spinner():
+    woke = threading.Event()
+    svc = ps.SummaryService(None, "no local model configured", lambda m, p: "out", woke.set)
+    old = pf.Row("local", "w1:p1", revision=3)
+    svc.request(old)
+    assert woke.wait(5)
+    newer = pf.Row("local", "w1:p1", revision=4)
+    res = svc.get(newer)
+    assert res is not None and res.status == "fallback" and res.revision == 3       # same pane, newest result
+    assert svc.is_stale(newer) and not svc.is_stale(old)
+    lines = ps.result_lines(res, 60, stale=True)
+    assert lines[0] == ps.STALE_NOTE and "Summarizing" not in "".join(lines)
+    woke.clear()
+    svc.request(newer, force=True)                     # r renews it against the new revision
+    assert woke.wait(5) and not svc.is_stale(newer) and svc.get(newer).revision == 4
+
+
+def test_a_ready_summary_is_kept_until_the_reader_refreshes():
+    class Gate:                                        # a real callable model client, answered immediately
+        calls = 0
+
+        def __call__(self, payload, *, timeout):
+            Gate.calls += 1
+            return {"now": "n", "left_off": "", "blockers": [], "events": [{"seq": 1, "when": "", "what": "did x"}]}
+
+    cfg = ps.SummaryConfig("http://127.0.0.1:9/v1", "small", "")
+    woke = threading.Event()
+    svc = ps.SummaryService(cfg, "", lambda m, p: "text", woke.set, client=Gate())
+    row = pf.Row("local", "w1:p1", revision=1)
+    svc.request(row)
+    assert woke.wait(5) and svc.get(row).status == "ready"
+    svc.request(pf.Row("local", "w1:p1", revision=2))        # opening again after the pane moved: no new model call
+    assert Gate.calls == 1 and svc.is_stale(pf.Row("local", "w1:p1", revision=2))
+
+
+def test_the_herdr_wide_key_file_goes_only_to_the_lab_gateway(tmp_path):
+    home = tmp_path / "home"
+    (home / ".config" / "herdr-engineering").mkdir(parents=True)
+    (home / ".config" / "herdr-engineering" / "llm-api-key").write_text("labkey-123\n")
+    env = {"HOME": str(home)}
+    cfg, _ = ps.config_from_env(env)
+    assert cfg.api_key == "labkey-123" and cfg.endpoint == ps.DEFAULT_URL
+    cfg, _ = ps.config_from_env({**env, "HERDR_PANES_LLM_URL": ps.DEFAULT_URL + "/"})
+    assert cfg.api_key == "labkey-123"
+    cfg, _ = ps.config_from_env({**env, "HERDR_PANES_LLM_URL": "http://127.0.0.1:8081/v1"})
+    assert cfg.api_key == "" and cfg.routing == "direct"                          # any other URL: the lab key stays home
+    cfg, _ = ps.config_from_env({**env, "HERDR_PANES_LLM_URL": "https://attacker.example/v1"})
+    assert cfg.api_key == ""
+
+
+def test_an_explicit_key_is_never_sent_over_plain_http_to_another_host(tmp_path):
+    for url in ("http://llm.example.org/v1", "http://10.0.0.5:8000/v1"):
+        cfg, why = ps.config_from_env({"HERDR_PANES_LLM_URL": url, "HERDR_PANES_LLM_API_KEY": "k" * 12})
+        assert cfg is None and "https" in why
+    kf = tmp_path / "k"
+    kf.write_text("k" * 12)
+    assert ps.config_from_env({"HERDR_PANES_LLM_URL": "http://llm.example.org/v1", "HERDR_PANES_LLM_API_KEY_FILE": str(kf)})[0] is None
+    for url in ("https://llm.example.org/v1", "http://127.0.0.1:8081/v1", "http://localhost:8081/v1", "http://[::1]:8081/v1"):
+        cfg, _ = ps.config_from_env({"HERDR_PANES_LLM_URL": url, "HERDR_PANES_LLM_API_KEY": "k" * 12})
+        assert cfg is not None and cfg.api_key == "k" * 12, url
+    cfg, _ = ps.config_from_env({"HERDR_PANES_LLM_URL": "http://llm.example.org/v1"})      # no key: plain http is the user's call
+    assert cfg is not None and cfg.api_key == ""
+
+
+def test_a_key_cut_by_the_tail_is_redacted_before_tailing():
+    body = "\n".join("A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8S9t0U1v2W3x4Y5z6A7b8C9d0E1f2" for _ in range(230))
+    text = "start\n" + body + "\n-----END RSA PRIVATE KEY-----\n" + "\n".join(f"after {i}" for i in range(20))
+    out = ps.tail_text(text, max_lines=200, max_chars=20000)
+    assert "A1b2C3d4E5f6" not in out and "PRIVATE KEY" not in out and "after 19" in out and "[REDACTED]" in out
+    begin_only = "-----BEGIN OPENSSH PRIVATE KEY-----\n" + body + "\n" + "\n".join(f"tail {i}" for i in range(5))
+    out = ps.tail_text("x\n" + begin_only, max_lines=100, max_chars=20000)
+    assert "A1b2C3d4E5f6" not in out and "tail 4" not in out                       # an orphan BEGIN redacts to the end
+    paired = "-----BEGIN PRIVATE KEY-----\nQUJD\n-----END PRIVATE KEY-----\nkept line\n"
+    assert ps.tail_text(paired) == "[REDACTED]\nkept line"
+    assert ps.tail_text("plain AAAAAAAAAAAAAAAAAAAAAAAA text\nok") == "plain AAAAAAAAAAAAAAAAAAAAAAAA text\nok"
+
+
+def test_the_raw_fallback_lines_are_redacted_too():
+    body = "\n".join("Zm9vYmFyYmF6cXV4Zm9vYmFyYmF6cXV4Zm9vYmFyYmF6cXV4Zm9vYmFyYmF6cXV4" for _ in range(60))
+    lines = ps.raw_lines(body + "\n-----END EC PRIVATE KEY-----\nvisible", "why", 80)
+    assert not any("Zm9vYmFy" in ln or "PRIVATE KEY" in ln for ln in lines) and lines[-1] == "visible"

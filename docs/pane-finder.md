@@ -39,7 +39,7 @@ Selecting a row shows that pane's screen next to the list without touching the a
 
 * **Docked** (`herdr-eng panes` in a pane): the finder splits its own pane to the right (`pane.split`, `direction: right`,
   `ratio: 0.4`, the share the finder keeps) once, and runs `herdr-eng panes --mirror` there. Selecting another row only rewrites a
-  small state file, `~/.local/state/herdr-engineering/pane-finder/<finder-pane-id>.json` (atomic write; machine, pane id,
+  small state file, `~/.local/state/herdr-engineering/pane-finder/<socket-hash>-<finder-pane-id>.json` (the hash of the herdr socket path keeps two herdr sessions on one host apart; the finder passes the exact path to the mirror with `--state-file`) (atomic write; machine, pane id,
   header); the mirror re-reads it every cycle (~0.4 s local, ~1 s remote). `x` or quitting the finder closes the preview pane
   (`pane.close`); if you closed it yourself it is re-created on the next selection.
 * **Popup** (`herdr-eng panes --popup`): there is no pane to split, so the preview is drawn inside the popup as a right-hand
@@ -53,7 +53,7 @@ It reads the last 400 lines of the pane's scrollback (`pane.read` with `source: 
 `redact_text`, keeps only the tail (200 lines / 6000 characters) and asks a **local model** for JSON
 (`now`, `events: [{seq, when, what}]`, `left_off`, `blockers`; at most 800 output tokens, 90 s timeout, sent with `X-InferWeave-Priority: interactive`, which the gateway does not honour yet: berlinguyinca/inferweave#3). The finder orders events
 newest first by `seq`. The call runs on a background thread ("Summarizing..." shows at once) and results are cached per
-(host, pane id, pane revision), so reopening is instant; `r` forces a new one.
+(host, pane id), so reopening is instant. When the pane has moved on since, the old summary stays up marked as stale; `r` writes a new one.
 
 Model configuration (environment; nothing is read from other tools' config files):
 
@@ -61,7 +61,7 @@ Model configuration (environment; nothing is read from other tools' config files
 | --- | --- |
 | `HERDR_PANES_LLM_URL` | OpenAI-compatible base URL (a local server, or the Tern gateway). Default `https://llm.metabolomics.us/v1` when a key is set |
 | `HERDR_PANES_LLM_MODEL` | model id; default `qwen4` on the Tern gateway |
-| `HERDR_PANES_LLM_API_KEY` / `HERDR_PANES_LLM_API_KEY_FILE` | bearer key if the endpoint needs one (the file form keeps it out of `ps` and the environment). With neither set, `~/.config/herdr-engineering/llm-api-key` (mode 600), the herdr-wide gateway key, is used if present |
+| `HERDR_PANES_LLM_API_KEY` / `HERDR_PANES_LLM_API_KEY_FILE` | bearer key if the endpoint needs one (the file form keeps it out of `ps` and the environment). With neither set, `~/.config/herdr-engineering/llm-api-key` (mode 600), the herdr-wide gateway key, is used if present, and only when talking to the lab gateway (no URL, or the default URL). A key is never sent over plain http except to this machine |
 
 The request goes through `control_plane.agent_summaries.OpenAICompatibleSummaryClient`. With a key it uses that client's
 "fabric" routing (bearer token plus the `X-InferWeave-*` headers); without one, a plain direct call. Hosted vendor API hosts
@@ -77,7 +77,7 @@ the docked pane variant. herdr's defaults bind `prefix+o` to `open_notification_
 own `[keys]` table if you have one. A chord or action you bound yourself is never taken or moved; then the overview falls back to
 `prefix+f`. Everything else lives inside a marked block (`# herdr-eng-panes:managed begin/end`), so it is idempotent, never
 edits anything else, writes a timestamped `config.toml.bak-*` first, writes
-atomically and runs `herdr server reload-config`. `--dry-run` prints the diff only; `--config PATH` edits another file (no
+atomically (a symlinked `config.toml` is followed, the link stays) and runs `herdr server reload-config`. It refuses, writing nothing, when herdr's default bindings cannot be read (`HERDR_BIN_PATH` is honoured), when the file is not valid TOML, or when the marker block is damaged (a begin without its end). `--dry-run` prints the diff only; `--config PATH` edits another file (no
 reload). The installed `herdr-eng` must include this command: reinstall the package first (see AGENTS.md, "Installed copy").
 
 ## Limits

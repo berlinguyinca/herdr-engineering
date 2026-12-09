@@ -1,11 +1,18 @@
 """``panes --install-keys`` merged into copies of a herdr config (never the real one)."""
 from __future__ import annotations
 
+import os
+import shutil
+import stat
 import tomllib
 from pathlib import Path
 
+import pytest
+
 from herdr_engineering import pane_finder_keys as keys
 
+HERDR = shutil.which("herdr")
+needs_herdr = pytest.mark.skipif(HERDR is None, reason="herdr binary not installed")
 DEFAULTS = '# help = "prefix+?"\n# zoom = "prefix+z"\n# focus_pane_right = "prefix+l"\n'
 
 
@@ -72,22 +79,90 @@ def test_an_action_the_user_rebound_keeps_prefix_o_free_without_moving_it():
     assert chosen["moved"] is None and tomllib.loads(new)["keys"]["open_notification_target"] == "prefix+n"
 
 
+@needs_herdr
 def test_install_backs_up_writes_atomically_and_dry_run_changes_nothing(tmp_path):
     cfg = tmp_path / "config.toml"
     cfg.write_text('[ui]\ntheme = "x"\n')
-    diff, _ = keys.install(cfg, exe="herdr-eng", dry_run=True, reload=False, herdr="/nonexistent-herdr")
+    diff, _ = keys.install(cfg, exe="herdr-eng", dry_run=True, reload=False, herdr=HERDR)
     assert "+key = " in diff and cfg.read_text() == '[ui]\ntheme = "x"\n'
     assert not [p for p in tmp_path.iterdir() if ".bak" in p.name]
-    keys.install(cfg, exe="herdr-eng", reload=False, herdr="/nonexistent-herdr")
+    keys.install(cfg, exe="herdr-eng", reload=False, herdr=HERDR)
     backups = [p for p in tmp_path.iterdir() if ".bak" in p.name]
     assert len(backups) == 1 and backups[0].read_text() == '[ui]\ntheme = "x"\n'
     assert "prefix+o" in cmds(cfg.read_text()) and not [p for p in tmp_path.iterdir() if p.name.startswith(".tmp")]
-    diff, _ = keys.install(cfg, exe="herdr-eng", reload=False, herdr="/nonexistent-herdr")
+    diff, _ = keys.install(cfg, exe="herdr-eng", reload=False, herdr=HERDR)
     assert diff == "" and len([p for p in tmp_path.iterdir() if ".bak" in p.name]) == 1       # second run: no change, no new backup
 
 
+@needs_herdr
 def test_install_creates_a_missing_config(tmp_path):
     cfg = tmp_path / "sub" / "config.toml"
-    keys.install(cfg, exe="herdr-eng", reload=False, herdr="/nonexistent-herdr")
+    keys.install(cfg, exe="herdr-eng", reload=False, herdr=HERDR)
     assert set(cmds(cfg.read_text())) == {"prefix+o", "prefix+shift+o"}
     assert isinstance(Path(cfg).stat().st_mode, int)
+
+
+# ---- review findings 4, 9, 10, 11
+FULL_DEFAULTS = '# open_notification_target = "prefix+o"\n# help = "prefix+?"\n'
+
+
+def test_keys_header_with_a_trailing_comment_still_gets_the_moved_line_inside_it():
+    for header in ("[keys]  # my keys\n", "[keys]# x\n", "[keys]   \n", "[keys]"):
+        user = header + ("\n" if not header.endswith("\n") else "") + 'prefix = "ctrl+a"\n'
+        new, chosen = keys.merge(user, FULL_DEFAULTS, "herdr-eng")
+        assert chosen["moved"] and tomllib.loads(new)["keys"]["open_notification_target"] == "prefix+alt+o", header
+        assert tomllib.loads(new)["keys"]["prefix"] == "ctrl+a"
+    new, _ = keys.merge("[keys]", FULL_DEFAULTS, "herdr-eng")           # header as the very last line, no newline
+    assert tomllib.loads(new)["keys"]["open_notification_target"] == "prefix+alt+o"
+
+
+def test_run_reports_invalid_toml_and_damaged_blocks_without_a_traceback_or_a_write(tmp_path, capsys):
+    from types import SimpleNamespace
+
+    from herdr_engineering import pane_finder as pf
+    bad = tmp_path / "config.toml"
+    bad.write_text("[keys\nbroken")
+    args = SimpleNamespace(install_keys=True, config=str(bad), dry_run=False, no_reload=True)
+    assert pf.run(args) == 1 and "not valid TOML" in capsys.readouterr().err
+    assert bad.read_text() == "[keys\nbroken" and not [p for p in tmp_path.iterdir() if ".bak" in p.name]
+
+
+def test_a_begin_marker_without_its_end_refuses_and_keeps_the_rest_of_the_file():
+    damaged = f'[ui]\ntheme = "x"\n\n{keys.BEGIN}\n[[keys.command]]\nkey = "prefix+o"\n\n[extra]\nimportant = 1\n'
+    with pytest.raises(keys.ConfigError, match="unbalanced"):
+        keys.merge(damaged, FULL_DEFAULTS, "herdr-eng")
+    with pytest.raises(keys.ConfigError):
+        keys.merge(f"{keys.END}\n", FULL_DEFAULTS, "herdr-eng")
+    with pytest.raises(keys.ConfigError):
+        keys.merge(f"{keys.END}\n{keys.BEGIN}\n", FULL_DEFAULTS, "herdr-eng")
+
+
+@needs_herdr
+def test_install_refuses_when_herdrs_defaults_cannot_be_read_and_writes_nothing(tmp_path, monkeypatch):
+    cfg = tmp_path / "config.toml"
+    cfg.write_text('[ui]\ntheme = "x"\n')
+    for herdr in (str(tmp_path / "no-such-herdr"), "/usr/bin/false"):
+        with pytest.raises(keys.ConfigError, match="default key bindings"):
+            keys.install(cfg, exe="herdr-eng", reload=False, herdr=herdr)
+    assert cfg.read_text() == '[ui]\ntheme = "x"\n' and [p.name for p in tmp_path.iterdir()] == ["config.toml"]
+    monkeypatch.setenv("HERDR_BIN_PATH", str(tmp_path / "nope"))           # the env override is what install() uses by default
+    with pytest.raises(keys.ConfigError):
+        keys.install(cfg, exe="herdr-eng", reload=False)
+    monkeypatch.setenv("HERDR_BIN_PATH", HERDR)
+    keys.install(cfg, exe="herdr-eng", reload=False)
+    assert "prefix+o" in cmds(cfg.read_text())
+
+
+@needs_herdr
+def test_install_through_a_symlinked_config_keeps_the_link_and_edits_the_real_file(tmp_path):
+    real_dir = tmp_path / "dotfiles"
+    real_dir.mkdir()
+    real = real_dir / "herdr.toml"
+    real.write_text('[ui]\ntheme = "x"\n')
+    real.chmod(0o640)
+    link = tmp_path / "config.toml"
+    link.symlink_to(real)
+    keys.install(link, exe="herdr-eng", reload=False, herdr=HERDR)
+    assert link.is_symlink() and os.readlink(link) == str(real)
+    assert "prefix+o" in cmds(real.read_text()) and stat.S_IMODE(real.stat().st_mode) == 0o640
+    assert [p.name for p in real_dir.iterdir() if ".bak" in p.name] and not [p for p in tmp_path.iterdir() if ".bak" in p.name]

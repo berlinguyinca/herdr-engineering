@@ -4,6 +4,8 @@ from __future__ import annotations
 import os
 import re
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -145,6 +147,20 @@ def test_second_click_on_the_popup_within_the_double_click_time_jumps():
     assert action is None and ui2.mode == "summary"
 
 
+def test_double_click_whose_second_click_lands_beside_the_popup_jumps():
+    rows = pf.sort_rows(ROWS)
+    ui, action = step(UI(), ("click", 3, 4), rows, now=1.0)                 # first click: row 1, opens the popup
+    assert (ui.mode, action) == ("summary", "summary_open")
+    top, left, w, h = pf.popup_geom(W, H)
+    assert not pf.inside((top, left, w, h), 3, 4)                           # the list is visible to the left of the box
+    done, action = step(ui, ("click", 3, 4), rows, now=1.2)                 # same row, in time, outside the box
+    assert action == "jump" and done.mode == "list"
+    late, action = step(ui, ("click", 3, 4), rows, now=2.0)                 # too slow: an ordinary click outside closes
+    assert action is None and late.mode == "list"
+    other, action = step(ui, ("click", 3, 5), rows, now=1.1)                # a different row closes, no jump
+    assert action is None and other.mode == "list"
+
+
 def test_summary_popup_keys():
     rows = pf.sort_rows(ROWS)
     ui = UI(mode="summary", sel=rows[0].key)
@@ -247,7 +263,7 @@ def test_mirror_frame_header_tail_and_error():
 
 def test_state_file_round_trip_is_atomic_and_validated(tmp_path):
     path = pf.state_path("w1:p3", tmp_path)
-    assert path.name == "w1_p3.json"
+    assert path.name.endswith("-w1_p3.json") and len(path.name) == len("xxxxxxxx-w1_p3.json")
     pf.write_state(path, {"machine": "bender", "pane_id": "w2:p1", "header": "h\x1b[31m", "ref": "bender/w2:p1"})
     assert not [p for p in tmp_path.iterdir() if p.name.startswith(".tmp-")]
     st = pf.read_state(path)
@@ -303,11 +319,13 @@ def test_local_socket_listing_preview_split_mirror_and_close(monkeypatch, tmp_pa
         assert [r.pane_id for r in rows] == [finder]
         assert pf.fetch_host(pf.LOCAL, 0, exclude=frozenset({finder}), timeout=5.0) == []
 
-        state_dir = tmp_path / "st"
-        launcher = (f"env XDG_STATE_HOME={state_dir} PYTHONPATH={REPO} {sys.executable} -m herdr_engineering.cli")
-        preview = pf.Preview(finder, pf.state_path(finder, state_dir / "herdr-engineering" / "pane-finder"), launcher)
+        launcher = f"env PYTHONPATH={REPO} {sys.executable} -m herdr_engineering.cli"      # no XDG_STATE_HOME: the mirror must use --state-file
+        preview = pf.Preview(finder, pf.state_path(finder, tmp_path / "st"), launcher)
+        sh = pf.Shared()
+        sh.exclude = lambda: frozenset({finder, preview.pane_id} - {None})
+        pf.refresh_hosts(sh, [], {pf.LOCAL})
         target = rows[0]
-        preview.show(target, set())
+        preview.show(target, set(sh.live_local))
         assert preview.pane_id and preview.pane_id != finder
         lay = pf.call(pf.LOCAL, "pane.list")["panes"]
         assert {p["pane_id"] for p in lay} == {finder, preview.pane_id}
@@ -315,9 +333,15 @@ def test_local_socket_listing_preview_split_mirror_and_close(monkeypatch, tmp_pa
         layout = pf.HerdrPaneClient()._call("pane.layout", {"pane_id": finder})["layout"]["panes"]
         rect = {p["pane_id"]: p["rect"] for p in layout}
         assert rect[preview.pane_id]["x"] > rect[finder]["x"] and rect[preview.pane_id]["width"] > rect[finder]["width"]
-        # selecting again retargets the same pane (no second split) while it is alive
-        preview.show(target, {preview.pane_id})
-        assert len(pf.call(pf.LOCAL, "pane.list")["panes"]) == 2
+        # review finding 1: through the real refresh path the preview pane is "live" yet never listed
+        pf.refresh_hosts(sh, [], {pf.LOCAL})
+        assert preview.pane_id in sh.live_local and finder in sh.live_local
+        assert pf._all_rows(sh) == []                                    # finder and preview are both left out of the list
+        first = preview.pane_id
+        for _ in range(3):                                               # three more selections: retarget, never re-split
+            preview.show(target, set(sh.live_local))
+        preview.show(target, set())                                      # even with a stale live set (pane.get fallback)
+        assert preview.pane_id == first and len(pf.call(pf.LOCAL, "pane.list")["panes"]) == 2
 
         # the real mirror process, running in that pane, names the target in its header
         def mirrored() -> bool:
@@ -333,6 +357,86 @@ def test_local_socket_listing_preview_split_mirror_and_close(monkeypatch, tmp_pa
         assert isinstance(pf.fetch_history(pf.LOCAL, finder), str)
         # jump on a local pane focuses its workspace and tab
         assert pf.jump(target, []) == (f"focused {target.pane_id}'s tab", "")
+
+
+@herdr_server
+def test_a_failed_launch_closes_the_new_preview_pane_instead_of_leaving_a_blank_one(monkeypatch, tmp_path):
+    from tests.handoff_controller_herdr import isolated_herdr
+
+    with isolated_herdr("pane-finder-launch") as h:
+        monkeypatch.chdir(h.root)
+        monkeypatch.setenv("HERDR_SOCKET_PATH", "s.sock")
+        finder = h.start()
+        row = pf.fetch_host(pf.LOCAL, 0, timeout=5.0)[0]
+        preview = pf.Preview(finder, pf.state_path(finder, tmp_path), launcher="x" * 5000)   # send_text refuses > 4096 bytes
+        with pytest.raises(ValueError):
+            preview.show(row, set())
+        assert preview.pane_id is None and not preview.alive(set())
+        assert [p["pane_id"] for p in pf.call(pf.LOCAL, "pane.list")["panes"]] == [finder]   # the split pane was closed again
+
+
+def test_state_file_names_carry_the_herdr_socket_so_sessions_do_not_collide(monkeypatch, tmp_path):
+    monkeypatch.setenv("HERDR_SOCKET_PATH", str(tmp_path / "a.sock"))
+    a = pf.state_path("w1:p1", tmp_path)
+    assert pf.state_path("w1:p1", tmp_path) == a
+    monkeypatch.setenv("HERDR_SOCKET_PATH", str(tmp_path / "b.sock"))
+    b = pf.state_path("w1:p1", tmp_path)
+    assert a != b and a.parent == b.parent
+    monkeypatch.delenv("HERDR_SOCKET_PATH")
+    assert pf.state_path("w1:p1", tmp_path) not in (a, b)
+
+
+def fake_herdr(tmp_path, body: str) -> str:
+    """A stand-in `herdr` executable (a test double for a misbehaving or slow machine CLI; the real one never does this)."""
+    path = tmp_path / "herdr-stand-in"
+    path.write_text("#!/bin/sh\n" + body)
+    path.chmod(0o755)
+    return str(path)
+
+
+def test_a_malformed_reply_makes_that_host_unreachable_and_never_kills_the_refresher(monkeypatch, tmp_path):
+    monkeypatch.setenv("HERDR_SOCKET_PATH", str(tmp_path / "none.sock"))
+    monkeypatch.setenv("HERDR_BIN_PATH", fake_herdr(tmp_path, 'case "$*" in\n'
+        '  *"machine list"*) echo \'[{"id":"1","label":"odd","target":"odd","session":"default","enabled":true}]\';;\n'
+        '  *) echo \'{"id":"x","result":{"panes":[1,"two",null],"tabs":"nope","workspaces":[{"workspace_id":5}]}}\';;\n'
+        'esac\n'))
+    rows = pf.fetch_host("odd", 1, timeout=5.0)
+    assert len(rows) == 1 and rows[0].error and rows[0].machine == "odd"
+    sh = pf.Shared()
+    stop = threading.Event()
+    r, w = os.pipe()
+    t = threading.Thread(target=pf._refresher, args=(sh, w, stop), daemon=True)
+    t.start()
+    try:
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline and not {"local", "odd"} <= set(sh.per_host):
+            time.sleep(0.1)
+        assert {"local", "odd"} <= set(sh.per_host) and t.is_alive()
+        assert sh.per_host["odd"][0].error
+    finally:
+        stop.set()
+        os.close(r)
+        os.close(w)
+
+
+def test_listing_machines_never_holds_the_lock_the_ui_needs(monkeypatch, tmp_path):
+    monkeypatch.setenv("HERDR_SOCKET_PATH", str(tmp_path / "none.sock"))
+    monkeypatch.setenv("HERDR_BIN_PATH", fake_herdr(tmp_path, 'case "$*" in *"machine list"*) sleep 3; echo "[]";; *) exit 1;; esac\n'))
+    sh = pf.Shared()
+    stop = threading.Event()
+    r, w = os.pipe()
+    threading.Thread(target=pf._refresher, args=(sh, w, stop), daemon=True).start()
+    try:
+        time.sleep(0.5)                                                 # the slow `machine list` is running now
+        started = time.monotonic()
+        assert sh.lock.acquire(timeout=1.0), "the refresher holds the UI lock while it runs a subprocess"
+        sh.lock.release()
+        assert time.monotonic() - started < 0.5
+        assert pf._all_rows(sh) == []                                   # and the UI's own read of the rows is not blocked
+    finally:
+        stop.set()
+        os.close(r)
+        os.close(w)
 
 
 def test_unreachable_host_is_one_dim_row_and_never_raises(monkeypatch, tmp_path):

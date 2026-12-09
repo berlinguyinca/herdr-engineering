@@ -27,6 +27,21 @@ RELOCATE_KEYS = ("prefix+alt+o", "prefix+ctrl+o", "prefix+alt+n")
 _MANAGED_LINE = re.compile(rf"^[a-z_]+[ \t]*=[ \t]*\"[^\"\n]*\"[ \t]*# {re.escape(MARKER)} \(moved[^\n]*\n?", re.M)
 
 
+class ConfigError(Exception):
+    """The config cannot be edited safely; nothing was written."""
+
+
+def check_block(text: str) -> None:
+    """Our block must be absent or exactly one begin followed by its end; anything else is refused, never guessed at."""
+    begins = [m.start() for m in re.finditer(rf"^{re.escape(BEGIN)}", text, re.M)]
+    ends = [m.start() for m in re.finditer(rf"^{re.escape(END)}", text, re.M)]
+    if not begins and not ends:
+        return
+    if len(begins) != 1 or len(ends) != 1 or ends[0] < begins[0]:
+        raise ConfigError(f"the config has an unbalanced '{BEGIN}' / '{END}' marker pair; fix or remove it by hand first "
+                          "(nothing was changed)")
+
+
 def default_config_path() -> Path:
     return Path(os.environ.get("HERDR_CONFIG_PATH") or Path.home() / ".config" / "herdr" / "config.toml")
 
@@ -90,6 +105,7 @@ def render_block(popup_key: str | None, pane_key: str | None, exe: str, keys_tab
 
 def merge(text: str, default_text: str, exe: str) -> tuple[str, dict]:
     """(new config text, {"popup": key|None, "pane": key|None}). ``text`` must be valid TOML; the result is validated."""
+    check_block(text)
     defaults, user = default_actions(default_text), user_bound_keys(text)
     taken = set(defaults) | user
     moved = None
@@ -106,12 +122,15 @@ def merge(text: str, default_text: str, exe: str) -> tuple[str, dict]:
 
     def user_keys_header(t: str):
         b0, b1 = t.find(BEGIN), t.find(END)
-        return next((m for m in re.finditer(r"^\[keys\][ \t]*\n?", t, re.M)
+        return next((m for m in re.finditer(r"^\[keys\][ \t]*(?:#[^\n]*)?(?:\n|\Z)", t, re.M)
                      if not (0 <= b0 <= m.start() <= b1)), None)   # the user's own [keys], never the one in our block
 
     def with_line(t: str) -> str:   # the user already has a [keys] table: the moved action must live inside it
         m = user_keys_header(t)
-        return t[:m.end()] + line + t[m.end():] if line and m else t
+        if not (line and m):
+            return t
+        head = t[:m.end()]
+        return head + ("" if head.endswith("\n") else "\n") + line + t[m.end():]
 
     in_user_table = bool(line and user_keys_header(text))
     block = render_block(popup, pane, exe, line if line and not in_user_table else "")
@@ -138,15 +157,24 @@ def merge(text: str, default_text: str, exe: str) -> tuple[str, dict]:
 
 
 def install(path: Path, *, exe: str | None = None, dry_run: bool = False, reload: bool = True,
-            herdr: str = "herdr") -> tuple[str, dict]:
-    """Merge into ``path``. Returns (unified diff, chosen keys). Backs up and reloads unless ``dry_run``/``reload`` say no."""
+            herdr: str | None = None) -> tuple[str, dict]:
+    """Merge into ``path`` (a symlink is followed, so the link survives). Returns (unified diff, chosen keys). Backs up and
+    reloads unless ``dry_run``/``reload`` say no. Raises ConfigError, writing nothing, when herdr's defaults cannot be read
+    (without them a chord herdr already binds could be taken) or our marker block is damaged."""
+    from .pane_finder import herdr_bin
+    herdr = herdr or herdr_bin()
     exe = exe or shutil.which("herdr-eng") or "herdr-eng"
+    path = path.resolve()
     old = path.read_text() if path.exists() else ""
     try:
-        default_text = subprocess.run([herdr, "--default-config"], capture_output=True, text=True, timeout=10,
-                                      stdin=subprocess.DEVNULL, check=False).stdout
+        done = subprocess.run([herdr, "--default-config"], capture_output=True, text=True, timeout=10,
+                              stdin=subprocess.DEVNULL, check=False)
+        default_text = done.stdout if done.returncode == 0 else ""
     except (OSError, subprocess.TimeoutExpired):
         default_text = ""
+    if not default_actions(default_text):
+        raise ConfigError(f"cannot read herdr's default key bindings from '{herdr} --default-config'; refusing to edit the "
+                          "config without them (set HERDR_BIN_PATH to the herdr binary)")
     new, chosen = merge(old, default_text, exe)
     diff = "".join(difflib.unified_diff(old.splitlines(True), new.splitlines(True), str(path), str(path) + " (new)"))
     if dry_run or new == old:

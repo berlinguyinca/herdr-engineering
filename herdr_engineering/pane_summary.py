@@ -93,24 +93,40 @@ def _is_paid_host(url: str) -> bool:
     return any(host == h or host.endswith("." + h) for h in _PAID_HOSTS)
 
 
+_LOOPBACK = ("127.0.0.1", "::1", "localhost")
+
+
+def _sends_key_safely(url: str) -> bool:
+    """A bearer key may only travel over https, or over http to this machine."""
+    parts = urllib.parse.urlsplit(url)
+    return parts.scheme == "https" or (parts.scheme == "http" and (parts.hostname or "").lower() in _LOOPBACK)
+
+
 def config_from_env(env=None) -> tuple[SummaryConfig | None, str]:
-    """(config, reason). ``config`` is None when no local model is configured or the configuration is refused."""
+    """(config, reason). ``config`` is None when no local model is configured or the configuration is refused.
+
+    The herdr-wide key file is the lab gateway's key, so it is only ever used with the lab gateway (no URL set, or the
+    default URL). A key you name yourself (``HERDR_PANES_LLM_API_KEY[_FILE]``) goes to the URL you name. No key is sent over
+    plain http to another host."""
     env = os.environ if env is None else env
     key = (env.get("HERDR_PANES_LLM_API_KEY") or "").strip()
     key_file = env.get("HERDR_PANES_LLM_API_KEY_FILE")
-    if not key and not key_file and env.get("HOME") and (Path(env["HOME"]) / DEFAULT_KEY_FILE).is_file():
+    url = (env.get("HERDR_PANES_LLM_URL") or "").strip()
+    if (not key and not key_file and env.get("HOME") and (not url or url.rstrip("/") == DEFAULT_URL)
+            and (Path(env["HOME"]) / DEFAULT_KEY_FILE).is_file()):
         key_file = str(Path(env["HOME"]) / DEFAULT_KEY_FILE)
     if not key and key_file:
         try:
             key = Path(key_file).expanduser().read_text().strip()
         except OSError:
-            return None, "HERDR_PANES_LLM_API_KEY_FILE cannot be read"
-    url = (env.get("HERDR_PANES_LLM_URL") or "").strip()
+            return None, "the API key file cannot be read"
     if not url and not key:
         return None, "no local model configured (set HERDR_PANES_LLM_URL, or HERDR_PANES_LLM_API_KEY for the lab gateway)"
     url = url or DEFAULT_URL
     if _is_paid_host(url):
         return None, "refused: the summary model must be a local or lab model, not a paid vendor API"
+    if key and not _sends_key_safely(url):
+        return None, "refused: an API key is only sent over https (or http to this machine)"
     try:
         OpenAICompatibleSummaryClient(url, routing="fabric" if key else "direct", api_key=key)
     except ValueError as e:
@@ -119,15 +135,50 @@ def config_from_env(env=None) -> tuple[SummaryConfig | None, str]:
 
 
 # ------------------------------------------------------------------------------------------------ prompt
+_PEM_MARK = re.compile(r"-----(BEGIN|END)[ A-Z]*PRIVATE KEY-----")
+_B64_LINE = re.compile(r"[A-Za-z0-9+/=]{16,}")
+_B64_RUN = re.compile(r"[A-Za-z0-9+/=]*")
+
+
+def redact_orphan_pem_ends(text: str) -> str:
+    """A scrollback read can start in the middle of a key: base64 lines then ``-----END ... PRIVATE KEY-----`` with no BEGIN.
+    The base64 run directly above such an END (and the END) is replaced; matched BEGIN/END pairs and an orphan BEGIN are left
+    to ``redact_text``."""
+    spans, open_ = [], False
+    for m in _PEM_MARK.finditer(text):
+        if m.group(1) == "BEGIN":
+            open_ = True
+        elif open_:
+            open_ = False
+        else:
+            start = text.rfind("\n", 0, m.start()) + 1
+            if not _B64_RUN.fullmatch(text[start:m.start()]):
+                start = m.start()
+            while start > 0:
+                prev = text.rfind("\n", 0, start - 1) + 1
+                if not _B64_LINE.fullmatch(text[prev:start - 1].strip()):
+                    break
+                start = prev
+            spans.append((start, m.end()))
+    for start, end in reversed(spans):
+        text = text[:start] + "[REDACTED]" + text[end:]
+    return text
+
+
+def redact_all(text: str) -> str:
+    """Escapes removed, then every secret rule applied to the WHOLE text (before any tailing, so a key cut by the tail
+    cannot slip through half-redacted)."""
+    return redact_text(redact_orphan_pem_ends(_ANSI_ALL.sub("", text).replace("\r", "")))
+
+
 def tail_text(text: str, max_lines: int = MAX_LINES, max_chars: int = MAX_CHARS) -> str:
-    """Escapes removed, secrets redacted, blank runs collapsed, then only the TAIL (newest output) kept."""
-    plain = _ANSI_ALL.sub("", text).replace("\r", "")
+    """The whole text redacted first, then blank runs collapsed, then only the TAIL (newest output) kept."""
     lines: list[str] = []
-    for ln in plain.split("\n"):
+    for ln in redact_all(text).split("\n"):
         ln = "".join(ch for ch in ln.rstrip() if ch == "\t" or ch >= " ")
         if ln or (lines and lines[-1]):
             lines.append(ln)
-    out = redact_text("\n".join(lines[-max_lines:]).strip())
+    out = "\n".join(lines[-max_lines:]).strip()
     return out if len(out) <= max_chars else out[-max_chars:]
 
 
@@ -221,14 +272,17 @@ class Result:
     summary: dict | None = None
     text: str = ""
     message: str = ""
+    revision: int = 0               # the pane revision the text was read at
 
 
-def result_lines(result: Result | None, width: int) -> list[str]:
+STALE_NOTE = "(the pane has changed since this was written; press r to refresh)"
+
+
+def result_lines(result: Result | None, width: int, stale: bool = False) -> list[str]:
     if result is None or result.status == "loading":
         return ["Summarizing…"]
-    if result.status == "ready" and result.summary:
-        return summary_lines(result.summary, width)
-    return raw_lines(result.text, result.message, width)
+    body = summary_lines(result.summary, width) if result.status == "ready" and result.summary else raw_lines(result.text, result.message, width)
+    return ([STALE_NOTE, ""] if stale else []) + body
 
 
 # ------------------------------------------------------------------------------------------------ overlay drawing
@@ -288,7 +342,9 @@ def cell_len(text: str) -> int:
 
 # ------------------------------------------------------------------------------------------------ service
 class SummaryService:
-    """Runs summaries on background threads; ``get`` never blocks. Cache key (machine, pane id, pane revision)."""
+    """Runs summaries on background threads; ``get`` never blocks. One entry per (host, pane id) holding the newest result;
+    ``Result.revision`` says which pane revision it describes, so a pane that moved on shows its last summary marked stale
+    (``r`` renews it) instead of a blank "Summarizing..."."""
 
     def __init__(self, cfg: SummaryConfig | None, reason: str, fetch_history, wake=lambda: None, client=None):
         self.cfg, self.reason, self._fetch, self._wake = cfg, reason, fetch_history, wake
@@ -300,19 +356,25 @@ class SummaryService:
 
     @staticmethod
     def key(row) -> tuple:
-        return (row.machine, row.pane_id, row.revision)
+        return (row.machine, row.pane_id)
 
     def get(self, row) -> Result | None:
         with self._lock:
             return self._cache.get(self.key(row))
 
+    def is_stale(self, row) -> bool:
+        res = self.get(row)
+        return res is not None and res.status != "loading" and res.revision != row.revision
+
     def request(self, row, force: bool = False) -> None:
+        """Start a summary unless one is running, or a ready one exists and ``force`` is off (a ready summary of an older
+        pane revision is shown as stale rather than silently replaced: each model call costs gateway time)."""
         k = self.key(row)
         with self._lock:
             cur = self._cache.get(k)
             if cur is not None and (cur.status == "loading" or (cur.status == "ready" and not force)):
                 return
-            self._cache[k] = Result("loading")
+            self._cache[k] = Result("loading", revision=row.revision)
             self._cache.move_to_end(k)
             while len(self._cache) > CACHE_SIZE:
                 self._cache.popitem(last=False)
@@ -324,17 +386,19 @@ class SummaryService:
         self._wake()
 
     def _work(self, k, row) -> None:
+        rev = row.revision
         try:
             text = self._fetch(row.machine, row.pane_id)
         except Exception as e:  # noqa: BLE001 - any read failure is shown, never raised into the UI
-            self._set(k, Result("fallback", text="", message=f"Could not read the pane output: {clean(getattr(e, 'message', e), 80)}"))
+            self._set(k, Result("fallback", text="", message=f"Could not read the pane output: {clean(getattr(e, 'message', e), 80)}", revision=rev))
             return
         if self.cfg is None or self._client is None:
-            self._set(k, Result("fallback", text=text, message=f"No summary: {self.reason}."))
+            self._set(k, Result("fallback", text=text, message=f"No summary: {self.reason}.", revision=rev))
             return
         header = f"{row.agent or 'shell'} on {row.machine}, {row.workspace}/{row.tab}: {row.task}"
         try:
             raw = self._client(build_payload(self.cfg, row.machine, row.pane_id, header, text), timeout=TIMEOUT_S)
-            self._set(k, Result("ready", summary=parse_summary(raw), text=text))
+            self._set(k, Result("ready", summary=parse_summary(raw), text=text, revision=rev))
         except Exception as e:  # noqa: BLE001 - unreachable model, bad JSON, timeout: fall back to raw output
-            self._set(k, Result("fallback", text=text, message=f"No summary: the local model did not answer ({e.__class__.__name__})."))
+            self._set(k, Result("fallback", text=text, revision=rev,
+                                message=f"No summary: the local model did not answer ({e.__class__.__name__})."))

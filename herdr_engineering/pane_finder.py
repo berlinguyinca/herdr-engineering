@@ -18,6 +18,7 @@ parameter, so remote hosts go through ``herdr --machine <label> <pane|tab|worksp
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -31,6 +32,7 @@ import tempfile
 import termios
 import threading
 import time
+import tomllib
 import tty
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
@@ -315,16 +317,19 @@ def menu_lines(idx: int, w: int) -> list[str]:
     return ["┌" + "─" * (w - 2) + "┐"] + [f"│{ln}│" for ln in body] + ["└" + "─" * (w - 2) + "┘"]
 
 
-def _popup_event(ui: UI, ev: tuple, width: int, height: int, now: float) -> tuple[UI, str | None]:
+def _popup_event(ui: UI, ev: tuple, rows: list[Row], width: int, height: int, now: float) -> tuple[UI, str | None]:
     kind = ev[0]
     close = replace(ui, mode="list", pscroll=0)
     if kind == "wheel":
         return replace(ui, pscroll=max(ui.pscroll + 3 * ev[1], 0)), None
     if kind in ("click", "rclick"):
+        recent = kind == "click" and ui.last_click is not None and now - ui.last_click[1] <= DOUBLE_CLICK_S
         if not inside(popup_geom(width, height), ev[1], ev[2]):
+            # the second click of a double-click may land on the list beside the box: same row, in time = jump
+            if recent and row_at(ev[2], ui, rows) == ui.last_click[0]:
+                return replace(close, last_click=None), "jump"
             return close, None
-        double = kind == "click" and ui.last_click is not None and now - ui.last_click[1] <= DOUBLE_CLICK_S
-        return (replace(close, last_click=None), "jump") if double else (ui, None)
+        return (replace(close, last_click=None), "jump") if recent else (ui, None)
     if kind == "key":
         name = ev[1]
         step = {"up": -1, "down": 1, "pgup": -10, "pgdn": 10, "home": -10**6, "end": 10**6}.get(name)
@@ -391,7 +396,7 @@ def apply_event(ui: UI, ev: tuple, rows: list[Row], width: int, height: int, now
     its right, on an inline preview, are ignored). Actions: quit, jump, summary_open, summary_refresh, refresh,
     close_preview, preview, copy_id, copy_ref."""
     if ui.mode == "summary":
-        return _popup_event(ui, ev, width, height, now)
+        return _popup_event(ui, ev, rows, width, height, now)
     if ui.mode == "menu":
         return _menu_event(ui, ev, width, height)
     cur = selected_index(ui, rows)
@@ -455,9 +460,16 @@ def apply_event(ui: UI, ev: tuple, rows: list[Row], width: int, height: int, now
 
 
 # ------------------------------------------------------------------------------------------------ preview state file
+def socket_tag() -> str:
+    """Short hash of the herdr socket this process talks to: pane ids (``w1:p1``) repeat across herdr sessions on one host, so
+    the state file name carries it."""
+    sock = os.environ.get("HERDR_SOCKET_PATH") or os.path.join(os.path.expanduser("~"), ".config", "herdr", "herdr.sock")
+    return hashlib.sha256(os.path.abspath(sock).encode()).hexdigest()[:8]
+
+
 def state_path(finder_id: str, base: Path | None = None) -> Path:
     base = base or Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "herdr-engineering" / "pane-finder"
-    return base / f"{_pane(finder_id).replace(':', '_')}.json"
+    return base / f"{socket_tag()}-{_pane(finder_id).replace(':', '_')}.json"
 
 
 def write_state(path: Path, state: dict) -> None:
@@ -610,8 +622,8 @@ def fetch_host(machine: str, host_index: int, *, exclude: frozenset[str] = froze
             panes, tabs, wss = (f.result() for f in futs)
         return build_rows(machine, host_index, panes.get("panes") or [], wss.get("workspaces") or [], tabs.get("tabs") or [],
                           exclude=exclude, branch_of=git_branch if machine == LOCAL else (lambda c: ""))
-    except (HerdrError, ValueError, OSError) as e:
-        return [unreachable_row(machine, host_index, getattr(e, "message", None) or str(e))]
+    except Exception as e:  # noqa: BLE001 - a bad reply (wrong shapes, odd JSON) is this host's problem, never the list's
+        return [unreachable_row(machine, host_index, getattr(e, "message", None) or f"unexpected reply ({e.__class__.__name__})")]
 
 
 def fetch_all(machines: list[dict], *, exclude: frozenset[str] = frozenset(), due: set[str] | None = None,
@@ -622,7 +634,13 @@ def fetch_all(machines: list[dict], *, exclude: frozenset[str] = frozenset(), du
     with ThreadPoolExecutor(max_workers=max(len(todo), 1)) as pool:
         futs = {n: pool.submit(fetch_host, n, i, exclude=exclude if n == LOCAL else frozenset(),
                                timeout=2.0 if n == LOCAL else timeout_remote) for i, n in todo}
-        return {n: f.result() for n, f in futs.items()}
+        out = {}
+        for n, f in futs.items():
+            try:
+                out[n] = f.result()
+            except Exception as e:  # noqa: BLE001 - fetch_host already catches; this is the last line of defence
+                out[n] = [unreachable_row(n, names.index(n), f"unexpected failure ({e.__class__.__name__})")]
+        return out
 
 
 # ------------------------------------------------------------------------------------------------ preview controller
@@ -634,7 +652,17 @@ class Preview:
         self.launcher = launcher or f"{shlex.quote(sys.executable)} -m herdr_engineering.cli"
 
     def alive(self, live_ids: set[str]) -> bool:
-        return self.pane_id is not None and self.pane_id in live_ids
+        """Is the preview pane still there? ``live_ids`` can be a refresh behind (a pane created a moment ago is not in it
+        yet), so a pane missing from it is asked about directly."""
+        if self.pane_id is None:
+            return False
+        if self.pane_id in live_ids:
+            return True
+        try:
+            HerdrPaneClient(timeout=3.0)._call("pane.get", {"pane_id": self.pane_id})
+            return True
+        except HerdrError:
+            return False
 
     def show(self, row: Row, live_ids: set[str]) -> None:
         write_state(self.path, {"machine": row.machine, "pane_id": row.pane_id, "ref": f"{row.machine}/{row.pane_id}",
@@ -647,8 +675,12 @@ class Preview:
                                                                  "ratio": 0.4, "focus": False})
         self.pane_id = (res.get("pane") or {}).get("pane_id")
         if self.pane_id:
-            client = HerdrPaneClient(timeout=3.0)
-            client.send_text(self.pane_id, f"exec {self.launcher} panes --mirror --finder {shlex.quote(self.finder_id)}\n")
+            try:
+                HerdrPaneClient(timeout=3.0).send_text(
+                    self.pane_id, f"exec {self.launcher} panes --mirror --state-file {shlex.quote(str(self.path))}\n")
+            except BaseException:
+                self.close()          # a blank pane that no mirror will ever fill must not be mistaken for a live preview
+                raise
 
     def close(self) -> None:
         pid, self.pane_id = self.pane_id, None
@@ -749,37 +781,48 @@ class Shared:
         self.lock = threading.Lock()
         self.per_host: dict[str, list[Row]] = {}
         self.machines: list[dict] = []
-        self.live_local: set[str] = set()
+        self.live_local: set[str] = set()         # EVERY local pane id the server reports, the finder's own and its preview included
+        self.exclude = lambda: frozenset()        # panes never listed (the finder's own and its preview); applied when listing
         self.target: Row | None = None            # popup mode: the row the inline preview mirrors
         self.target_text, self.target_err = "", ""
         self.poke = threading.Event()             # refresh everything now
 
 
-def _refresher(sh: Shared, exclude_fn, wake_w: int, stop: threading.Event) -> None:
+def refresh_hosts(sh: Shared, machines: list[dict], due: set[str]) -> None:
+    """Poll ``due`` hosts (in parallel) and store the rows. No I/O happens under ``sh.lock``."""
+    got = fetch_all(machines, due=due)
+    names = [LOCAL] + [m["label"] for m in machines]
+    with sh.lock:
+        sh.per_host.update(got)
+        sh.per_host = {n: r for n, r in sh.per_host.items() if n in names}
+        if LOCAL in got:
+            sh.live_local = {r.pane_id for r in got[LOCAL] if r.selectable}
+
+
+def _refresher(sh: Shared, wake_w: int, stop: threading.Event) -> None:
     last: dict[str, float] = {}
     last_machines = 0.0
     while not stop.is_set():
-        now = time.monotonic()
-        forced = sh.poke.is_set()
-        sh.poke.clear()
-        if now - last_machines > 60 or not last_machines:
+        try:
+            now = time.monotonic()
+            forced = sh.poke.is_set()
+            sh.poke.clear()
+            if now - last_machines > 60 or not last_machines:
+                found = list_machines()           # a subprocess: never run it holding the lock the UI needs
+                with sh.lock:
+                    sh.machines = found
+                last_machines = now
             with sh.lock:
-                sh.machines = list_machines()
-            last_machines = now
-        with sh.lock:
-            names = [LOCAL] + [m["label"] for m in sh.machines]
-            machines = list(sh.machines)
-        due = {n for n in names if forced or now - last.get(n, -1e9) >= (LOCAL_REFRESH_S if n == LOCAL else REMOTE_REFRESH_S)}
-        if due:
-            got = fetch_all(machines, exclude=exclude_fn(), due=due)
-            with sh.lock:
-                sh.per_host.update(got)
-                sh.per_host = {n: r for n, r in sh.per_host.items() if n in names}
-                if LOCAL in got:
-                    sh.live_local = {r.pane_id for r in got[LOCAL] if r.selectable}
-            for n in due:
-                last[n] = time.monotonic()
-            _wake(wake_w)
+                machines = list(sh.machines)
+            names = [LOCAL] + [m["label"] for m in machines]
+            due = {n for n in names if forced or now - last.get(n, -1e9) >= (LOCAL_REFRESH_S if n == LOCAL else REMOTE_REFRESH_S)}
+            if due:
+                refresh_hosts(sh, machines, due)
+                for n in due:
+                    last[n] = time.monotonic()
+                _wake(wake_w)
+        except Exception:  # noqa: BLE001 - the refresher is the list's heartbeat: whatever went wrong, try again next round
+            stop.wait(1.0)
         sh.poke.wait(0.5)
 
 
@@ -814,8 +857,9 @@ def _inline_preview(sh: Shared, wake_w: int, stop: threading.Event) -> None:
 
 
 def _all_rows(sh: Shared) -> list[Row]:
+    skip = sh.exclude()
     with sh.lock:
-        return sort_rows([r for rows in sh.per_host.values() for r in rows])
+        return sort_rows([r for rows in sh.per_host.values() for r in rows if not (r.machine == LOCAL and r.pane_id in skip)])
 
 
 def terminal_size(fd: int = 1) -> tuple[int, int]:
@@ -867,9 +911,10 @@ def run_finder(args) -> int:
         return frozenset(x for x in (os.environ.get("HERDR_PANE_ID") if not popup else None,
                                      preview.pane_id if preview else None) if x)
 
+    sh.exclude = exclude
     if args.once:
         sh.machines = list_machines()
-        sh.per_host = fetch_all(sh.machines, exclude=exclude())
+        sh.per_host = fetch_all(sh.machines)
         rows = filter_rows(_all_rows(sh), args.filter or "")
         width = args.width or terminal_size()[0]
         if args.summarize:
@@ -885,7 +930,7 @@ def run_finder(args) -> int:
     out = sys.stdout
     ui, notice, notice_until = UI(), "", 0.0
     prev_handler = signal.signal(signal.SIGWINCH, lambda *_: _wake(wake_w))
-    threads = [threading.Thread(target=_refresher, args=(sh, exclude, wake_w, stop), daemon=True)]
+    threads = [threading.Thread(target=_refresher, args=(sh, wake_w, stop), daemon=True)]
     if popup:
         threads.append(threading.Thread(target=_inline_preview, args=(sh, wake_w, stop), daemon=True))
 
@@ -930,7 +975,7 @@ def run_finder(args) -> int:
                 row = next((r for r in all_rows if r.key == ui.sel and r.selectable), None)
                 if ui.mode == "summary" and row is None:
                     ui = replace(ui, mode="list")
-                body = result_lines(svc.get(row), popup_geom(cols, height)[2] - 4) if (ui.mode == "summary" and row) else []
+                body = result_lines(svc.get(row), popup_geom(cols, height)[2] - 4, svc.is_stale(row)) if (ui.mode == "summary" and row) else []
                 title = f"{row.machine} · {row.agent or 'shell'} · {row.workspace}/{row.tab}" if row else ""
                 frame, scroll = render_screen(rows, ui, cols, height, total=len(all_rows), notice=shown, preview=pv,
                                               popup_title=title, popup_body=body)
@@ -1010,7 +1055,7 @@ def run_finder(args) -> int:
 # ------------------------------------------------------------------------------------------------ mirror loop
 def run_mirror(args) -> int:
     """Read-only: polls ``pane.read`` of the target named in the finder's state file. Never writes to any pane."""
-    path = state_path(args.finder) if args.finder else None
+    path = Path(args.state_file) if args.state_file else (state_path(args.finder) if args.finder else None)
     if args.once:
         machine, pane = args.target_machine or LOCAL, args.target_pane
         cols, rows = (args.width or terminal_size()[0]), (args.height or 20)
@@ -1078,7 +1123,14 @@ def run(args) -> int:
     if args.install_keys:
         from . import pane_finder_keys as keys
         path = Path(args.config).expanduser() if args.config else keys.default_config_path()
-        diff, chosen = keys.install(path, dry_run=args.dry_run, reload=not args.no_reload and not args.config)
+        try:
+            diff, chosen = keys.install(path, dry_run=args.dry_run, reload=not args.no_reload and not args.config)
+        except keys.ConfigError as e:
+            print(f"herdr-eng panes --install-keys: {e}", file=sys.stderr)
+            return 1
+        except tomllib.TOMLDecodeError as e:
+            print(f"herdr-eng panes --install-keys: {path} is not valid TOML ({e}); fix it first (nothing was changed)", file=sys.stderr)
+            return 1
         print(diff or "no changes (the bindings are already current)")
         print(f"overview popup: {chosen['popup'] or 'none free'}   docked pane: {chosen['pane'] or 'none free'}"
               + ("   (dry run)" if args.dry_run else ""))
@@ -1108,6 +1160,7 @@ def register(sub) -> None:
     p.add_argument("--dry-run", action="store_true", help="--install-keys: print the diff only")
     p.add_argument("--no-reload", action="store_true", help="--install-keys: do not run 'herdr server reload-config'")
     p.add_argument("--mirror", action="store_true", help="preview mode (started by the finder in the pane it splits off)")
+    p.add_argument("--state-file", help="mirror: the finder's state file (exact path; the finder passes it)")
     p.add_argument("--finder", help="mirror: pane id of the finder whose state file names the target")
     p.add_argument("--target-machine", help="mirror --once: host of the pane to read (default local)")
     p.add_argument("--target-pane", help="mirror --once: pane id to read")
