@@ -23,6 +23,11 @@ when:
 
 skip_clone: true
 
+# Pin to the Linux Slurm agents: an unlabelled workflow is also taken by the darwin local agent, which has
+# no /etc/woodpecker-git-credentials and fails at checkout.
+labels:
+  cluster: hive
+
 steps:
   - name: checkout
     image: bash

@@ -22,6 +22,10 @@ runs_on: [success, failure]
 
 skip_clone: true
 
+# Pin to the Linux Slurm agents (see artifact-handoff.yml).
+labels:
+  cluster: hive
+
 steps:
   - name: unit-gates
     image: bash
