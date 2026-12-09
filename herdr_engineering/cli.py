@@ -4358,13 +4358,16 @@ def _cmd_review_request(args) -> int:
     
     # Load config and validate model if provided
     config = load_review_models_config()
-    model = args.model or config.get("default")
     
-    if args.model:
+    # Explicitly check if --model was provided (even if empty string)
+    if args.model is not None:
         is_valid, error = validate_model(args.model, config)
         if not is_valid:
             print(f"Error: {error}", file=sys.stderr)
             return 1
+        model = args.model
+    else:
+        model = config.get("default")
     
     review = PlannotatorAdapter().request_review(
         repository=args.repo, session_id=args.session, candidate_id=args.candidate,

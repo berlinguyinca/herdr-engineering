@@ -38,15 +38,7 @@ def load_review_models_config() -> dict[str, Any]:
     """
     from .config import load_config
     
-    # Try loading from main config first
-    try:
-        cfg = load_config()
-        if "review_models" in cfg:
-            return _normalize_config(cfg["review_models"])
-    except Exception as e:
-        logger.debug("Could not load review_models from main config: %s", e)
-    
-    # Try dedicated config file
+    # Dedicated config file takes precedence (more specific)
     if DEFAULT_CONFIG_PATH.exists():
         try:
             import yaml
@@ -55,6 +47,14 @@ def load_review_models_config() -> dict[str, Any]:
             return _normalize_config(data)
         except Exception as e:
             logger.warning("Could not load %s: %s", DEFAULT_CONFIG_PATH, e)
+    
+    # Try loading from main config as fallback
+    try:
+        cfg = load_config()
+        if "review_models" in cfg:
+            return _normalize_config(cfg["review_models"])
+    except Exception as e:
+        logger.debug("Could not load review_models from main config: %s", e)
     
     # Fallback to defaults
     return {"available": DEFAULT_MODELS, "default": DEFAULT_MODELS[0]}

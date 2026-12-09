@@ -169,3 +169,33 @@ def test_config_rejects_non_string_default():
     # This should raise ValueError for non-string default
     with pytest.raises(ValueError, match="must be a string"):
         _normalize_config({"available": ["codex"], "default": 42})
+
+
+def test_dedicated_config_takes_precedence(tmp_path, monkeypatch):
+    """Dedicated config file should take precedence over main config."""
+    from herdr_engineering.review_models import load_review_models_config, DEFAULT_CONFIG_PATH
+    
+    # Create dedicated config with only codex
+    dedicated = tmp_path / "review-models.yaml"
+    dedicated.write_text("available: [codex]\ndefault: codex\n")
+    
+    # Patch the path
+    monkeypatch.setattr("herdr_engineering.review_models.DEFAULT_CONFIG_PATH", dedicated)
+    
+    config = load_review_models_config()
+    
+    # Should use dedicated config, not main config
+    assert config["available"] == ["codex"]
+    assert config["default"] == "codex"
+
+
+def test_empty_model_string_is_rejected():
+    """Empty string model should be rejected by validation."""
+    from herdr_engineering.review_models import validate_model
+    
+    config = {"available": ["opus", "codex"]}
+    
+    # Empty string should fail validation
+    valid, err = validate_model("", config)
+    assert valid is False
+    assert "not in available list" in err
