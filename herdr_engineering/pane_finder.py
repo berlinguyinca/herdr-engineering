@@ -830,6 +830,24 @@ def row_header(row: Row) -> str:
     return f"{_STATE_DOT.get(row.state, '?')} {row.machine}  {row.agent or 'shell'}  {row.workspace}/{row.tab}  {row.task or row.pane_id}"
 
 
+def _print_summary(rows, args, width: int) -> int:
+    """``--once --summarize``: the popup's summary for one pane (``--target-pane``/``--target-machine``, else the first match)."""
+    from .pane_summary import SummaryService, config_from_env, result_lines
+    pick = [r for r in rows if (not args.target_pane or r.pane_id == args.target_pane)
+            and (not args.target_machine or r.machine == args.target_machine) and r.pane_id]
+    if not pick:
+        print("no matching pane", file=sys.stderr)
+        return 1
+    row, done = pick[0], threading.Event()
+    cfg, reason = config_from_env()
+    svc = SummaryService(cfg, reason, fetch_history, done.set)
+    svc.request(row)
+    done.wait(timeout=180)
+    print(f"{row.machine} {row.pane_id}  {row.agent or 'shell'}  {row.workspace}/{row.tab}  {row.task}")
+    print("\n".join(_ANSI.sub("", ln) for ln in result_lines(svc.get(row), width)))
+    return 0
+
+
 def run_finder(args) -> int:
     popup = bool(args.popup)
     finder_id = None if popup else (os.environ.get("HERDR_PANE_ID") or None)
@@ -854,6 +872,8 @@ def run_finder(args) -> int:
         sh.per_host = fetch_all(sh.machines, exclude=exclude())
         rows = filter_rows(_all_rows(sh), args.filter or "")
         width = args.width or terminal_size()[0]
+        if args.summarize:
+            return _print_summary(rows, args, width)
         print("\n".join(_ANSI.sub("", ln) for ln in render_list(rows, UI(query=args.filter or ""), width, len(rows) + 4,
                                                                 total=len(_all_rows(sh)), color=False)))
         return 0
@@ -1076,6 +1096,8 @@ def register(sub) -> None:
     p.add_argument("--filter", help="with --once: only rows matching these words")
     p.add_argument("--width", type=int, default=0, help="frame width for --once (default: the terminal)")
     p.add_argument("--height", type=int, default=0, help="mirror --once: frame height")
+    p.add_argument("--summarize", action="store_true", help="with --once: print the local-model summary of one pane "
+                   "(--target-pane/--target-machine, or the first --filter match)")
     p.add_argument("--popup", action="store_true", help="running inside a herdr popup: draw the preview inside it, no pane split")
     p.add_argument("--install-keys", action="store_true", help="add the herdr key bindings (popup and docked pane) to config.toml")
     p.add_argument("--config", help="--install-keys: config.toml to edit (default the herdr config; no server reload for a custom path)")

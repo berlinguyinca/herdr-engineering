@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import pathlib
 import threading
 
 import pytest
@@ -41,7 +42,7 @@ def test_tail_text_strips_escapes_redacts_and_keeps_the_newest_output():
 def test_build_payload_is_capped_structured_and_carries_only_the_tail():
     cfg = ps.SummaryConfig("http://127.0.0.1:1/v1", "small", "")
     p = ps.build_payload(cfg, "local", "w1:p1", "claude on local", "x" * 100000 + "THE END")
-    assert p["model"] == "small" and p["max_tokens"] == ps.MAX_TOKENS == 300 and p["temperature"] == 0
+    assert p["model"] == "small" and p["max_tokens"] == ps.MAX_TOKENS <= 800 and p["temperature"] == 0
     assert p["response_format"]["json_schema"]["schema"]["required"] == ["now", "events", "left_off", "blockers"]
     user = json.loads(p["messages"][1]["content"])
     assert len(user["terminal_tail"]) <= ps.MAX_CHARS and user["terminal_tail"].endswith("THE END")
@@ -131,3 +132,28 @@ def test_service_with_an_unreachable_model_shows_why_and_the_raw_tail():
     assert woke.wait(30)
     res = svc.get(row)
     assert res.status == "fallback" and "did not answer" in res.message and res.text == "some output"
+
+
+def test_herdr_wide_key_file_and_qwen4_default(tmp_path):
+    key = tmp_path / ".config/herdr-engineering/llm-api-key"
+    key.parent.mkdir(parents=True)
+    key.write_text("k" * 20 + "\n")
+    cfg, why = ps.config_from_env({"HOME": str(tmp_path)})
+    assert cfg is not None, why
+    assert cfg.model == "qwen4" and cfg.api_key == "k" * 20 and cfg.endpoint == ps.DEFAULT_URL
+    assert ps.config_from_env({"HOME": str(tmp_path / "nokey")})[0] is None
+
+
+
+@pytest.mark.skipif(not (pathlib.Path.home() / ps.DEFAULT_KEY_FILE).is_file(), reason="no herdr gateway key on this host")
+def test_real_gateway_summary_with_priority_header():
+    """One real qwen4 call through the lab gateway, with the priority header, end to end."""
+    import os
+    cfg, why = ps.config_from_env({"HOME": os.environ["HOME"]})
+    assert cfg is not None, why
+    from herdr_engineering.control_plane.agent_summaries import OpenAICompatibleSummaryClient
+    client = OpenAICompatibleSummaryClient(cfg.endpoint, routing=cfg.routing, api_key=cfg.api_key,
+                                           extra_headers=ps.PRIORITY_HEADERS)
+    text = "$ git checkout -b fix/login\n$ pytest -q\n3 failed, 41 passed\n$ pytest -q\n44 passed\n$ gh pr create\nhttps://github.com/x/y/pull/7\n"
+    out = ps.parse_summary(client(ps.build_payload(cfg, "local", "w1:p1", "claude on local", text), timeout=ps.TIMEOUT_S))
+    assert out["now"] and out["events"]

@@ -51,7 +51,7 @@ Enter or a click opens a box over the list: a "Right now" line, what the pane di
 It reads the last 400 lines of the pane's scrollback (`pane.read` with `source: recent`; remote hosts via
 `herdr --machine <m> pane read --source recent --lines 400`), strips escapes, redacts secrets with the control plane's
 `redact_text`, keeps only the tail (200 lines / 6000 characters) and asks a **local model** for JSON
-(`now`, `events: [{seq, when, what}]`, `left_off`, `blockers`; at most 300 output tokens, 20 s timeout). The finder orders events
+(`now`, `events: [{seq, when, what}]`, `left_off`, `blockers`; at most 800 output tokens, 90 s timeout, sent with `X-InferWeave-Priority: interactive`, which the gateway does not honour yet: berlinguyinca/inferweave#3). The finder orders events
 newest first by `seq`. The call runs on a background thread ("Summarizing..." shows at once) and results are cached per
 (host, pane id, pane revision), so reopening is instant; `r` forces a new one.
 
@@ -60,8 +60,8 @@ Model configuration (environment; nothing is read from other tools' config files
 | Variable | Meaning |
 | --- | --- |
 | `HERDR_PANES_LLM_URL` | OpenAI-compatible base URL (a local server, or the Tern gateway). Default `https://llm.metabolomics.us/v1` when a key is set |
-| `HERDR_PANES_LLM_MODEL` | model id; default `qwen3.8-flash`, the small fast one on the Tern gateway |
-| `HERDR_PANES_LLM_API_KEY` / `HERDR_PANES_LLM_API_KEY_FILE` | bearer key if the endpoint needs one (the file form keeps it out of `ps` and the environment) |
+| `HERDR_PANES_LLM_MODEL` | model id; default `qwen4` on the Tern gateway |
+| `HERDR_PANES_LLM_API_KEY` / `HERDR_PANES_LLM_API_KEY_FILE` | bearer key if the endpoint needs one (the file form keeps it out of `ps` and the environment). With neither set, `~/.config/herdr-engineering/llm-api-key` (mode 600), the herdr-wide gateway key, is used if present |
 
 The request goes through `control_plane.agent_summaries.OpenAICompatibleSummaryClient`. With a key it uses that client's
 "fabric" routing (bearer token plus the `X-InferWeave-*` headers); without one, a plain direct call. Hosted vendor API hosts
