@@ -8,15 +8,19 @@ from __future__ import annotations
 
 import fcntl
 import json
+import hashlib
 import os
+import re
 import subprocess
 import tempfile
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-MAX_ROUNDS = 5
+MAX_ROUNDS = 50
+MAX_REGRESSION_ROUNDS = 3  # regression rounds on one branch before the review is called oscillating
+MAX_UNCHANGED_ROUNDS = 4  # consecutive rounds raising one fingerprint before the fix is called not landing
 GIT_TIMEOUT = 30
 
 
@@ -219,3 +223,112 @@ def write_pushed(repo: Path, branch: str, sha: str) -> None:
 def clear_pushed(repo: Path, branch: str) -> None:
     """Forget the last-pushed SHA of `branch` (its remote ref is gone)."""
     _update(repo, "pushed.json", branch, lambda path, data: (None, None))
+
+
+_REGRESSION_PREFIX = re.compile(r"^\s*regression of round \d+\s*:\s*")
+_LINE_REF = re.compile(r"\b(?:lines?|l)\s*\d+(?:\s*[-\u2013]\s*\d+)?|:\d+(?::\d+)?\b")
+
+
+def fingerprint(file: str, why: str) -> str:
+    """Stable id of a finding: sha256 of the normalized path and the lowercased, whitespace-collapsed text with line
+    references and a leading `REGRESSION of round N:` removed, so a re-worded line number does not change it."""
+    path = file.strip().replace("\\", "/").removeprefix("./")
+    text = _REGRESSION_PREFIX.sub("", why.lower())
+    text = " ".join(_LINE_REF.sub(" ", text).split())
+    return hashlib.sha256(f"{path}\0{text}".encode()).hexdigest()[:16]
+
+
+def _ledger_entries(repo: Path, branch: str, data: dict) -> list[dict]:
+    entry = data.get(branch)
+    if entry is None:
+        return []
+    if not isinstance(entry, dict) or not isinstance(entry.get("entries", []), list):
+        raise ApprovalStoreError(
+            f"ledger.json: the entry for {branch!r} must be an object with a list; fix or delete it"
+        )
+    created = _creation_entry(repo, branch)
+    if created is not None and entry.get("created") not in (None, created):
+        return []  # branch deleted and recreated: a fresh ledger
+    return list(entry.get("entries", []))
+
+
+def read_ledger(repo: Path, branch: str) -> list[dict]:
+    """Every finding of earlier blocking rounds on `branch`: `{round, file, fingerprint, text}`, oldest first."""
+    path = store_dir(repo) / "ledger.json"
+    return _ledger_entries(repo, branch, _read_state(path))
+
+
+def record_findings(repo: Path, branch: str, round_no: int, findings: Sequence[dict]) -> None:
+    new = [
+        {
+            "round": round_no,
+            "file": str(f["file"]),
+            "fingerprint": fingerprint(str(f["file"]), str(f["why"])),
+            "text": str(f["why"]),
+        }
+        for f in findings
+    ]
+
+    def make(path: Path, data: dict) -> tuple[dict, None]:
+        entries = _ledger_entries(repo, branch, data)
+        return {"created": _creation_entry(repo, branch), "entries": [*entries, *new]}, None
+
+    _update(repo, "ledger.json", branch, make)
+
+
+def reset_ledger(repo: Path, branch: str) -> None:
+    _update(repo, "ledger.json", branch, lambda path, data: (None, None))
+
+
+def _by_round(entries: Sequence[dict]) -> dict[int, set[str]]:
+    rounds: dict[int, set[str]] = {}
+    for e in entries:
+        rounds.setdefault(int(e["round"]), set()).add(str(e["fingerprint"]))
+    return rounds
+
+
+def regression_of(entries: Sequence[dict], new: set[str], round_no: int) -> int | None:
+    """The earlier round whose fix the findings `new` of round `round_no` broke, or None. A fingerprint raised in
+    round k, absent in some round after k and raised again now is a regression of round k (the latest such k)."""
+    seen = _by_round(entries)
+    best: int | None = None
+    for fp in new:
+        raised = sorted(r for r, fps in seen.items() if fp in fps and r < round_no)
+        for k in reversed(raised):
+            if any(fp not in seen.get(j, set()) for j in range(k + 1, round_no)):
+                best = max(best or 0, k)
+                break
+    return best
+
+
+def unchanged_streak(entries: Sequence[dict], round_no: int) -> int:
+    """The longest run of consecutive rounds ending at `round_no` that raised one same fingerprint."""
+    seen = _by_round(entries)
+    longest = 0
+    for fp in seen.get(round_no, set()):
+        n = 0
+        while fp in seen.get(round_no - n, set()):
+            n += 1
+        longest = max(longest, n)
+    return longest
+
+
+def regression_rounds(entries: Sequence[dict]) -> list[int]:
+    """Rounds of this ledger that were themselves regressions (recomputed, so nothing extra is stored)."""
+    seen = _by_round(entries)
+    return [
+        r for r in sorted(seen) if regression_of([e for e in entries if e["round"] < r], seen[r], r)
+    ]
+
+
+def oscillation(entries: Sequence[dict]) -> str | None:
+    """Why the review is oscillating (regression rounds or a fix that is not landing), or None."""
+    seen = _by_round(entries)
+    if not seen:
+        return None
+    regressions = regression_rounds(entries)
+    if len(regressions) >= MAX_REGRESSION_ROUNDS:
+        return f"{len(regressions)} rounds undid what an earlier round fixed (rounds {', '.join(map(str, regressions))})"
+    if unchanged_streak(entries, max(seen)) >= MAX_UNCHANGED_ROUNDS:
+        return f"one finding came back unchanged in {MAX_UNCHANGED_ROUNDS} consecutive rounds (a fix is not landing)"
+    return None
