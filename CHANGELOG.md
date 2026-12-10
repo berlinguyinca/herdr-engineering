@@ -1855,7 +1855,7 @@ Key files must be mode 0600 and are refused otherwise; the key is never printed.
 ### Fix: unit gates on a node holding an unreadable herdr process
 
 - `tests/test_cleanup_round8.py`: the zombie-scan test reads a view of `/proc` holding only its own two processes, not the whole node, so an unrelated process named herdr that this user cannot read no longer fails it.
-- `scripts/ci/host-facts.sh`: the gate's host banner lists each process of this user whose `/proc/<pid>/exe` is unreadable, with its name and parent. One of them named herdr, or a parent of the scanned process, makes every sweep scan refuse ("process list unreadable: Permission denied: '/proc/N/exe'"); it failed the size-cap, lease and zombie tests on kvm-node-9 (pipelines 2612, 2629, 2633) with nothing in the log naming the cause. The sweep tests still scan the whole node, by design; the banner names the node to fix.
+- `scripts/ci/host-facts.sh`: the gate's host banner lists each process of this user whose `/proc/<pid>/exe` is unreadable, with its name and parent. One of them named herdr, or descending from a process named herdr, makes every sweep scan refuse ("process list unreadable: Permission denied: '/proc/N/exe'"); it failed the size-cap, lease and zombie tests on kvm-node-9 (pipelines 2612, 2629, 2633) with nothing in the log naming the cause. The sweep tests still scan the whole node, by design; the banner names the node to fix.
 
 ## [0.1.0] - 2026-09-24
 
