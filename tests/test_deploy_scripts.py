@@ -2016,7 +2016,11 @@ def test_web_absent_at_capture_aborts_preparation(env):
 
 
 def _candidate_with_old_file(e, old_commit, path):
-    """A commit of HEAD's tree with `path` taken from `old_commit`; the objects are real and unreferenced."""
+    """A commit of the candidate ref's tree with `path` taken from `old_commit`.
+
+    deploy.sh resolves the candidate commit only in the repository it runs in, so the commit, tree and blob objects
+    are written to this repository's object store. They are unreferenced (no ref, branch or tag is created) and
+    `git gc` collects them."""
     blob = _git("rev-parse", f"{old_commit}:{path}")
     index = e["tmp"] / "candidate-index"
     index_env = dict(os.environ, GIT_INDEX_FILE=str(index))
@@ -2024,11 +2028,11 @@ def _candidate_with_old_file(e, old_commit, path):
         def git_idx(*args):
             return subprocess.run(["git", *args], cwd=ROOT, env=index_env, capture_output=True,
                                   text=True, check=True).stdout.strip()
-        git_idx("read-tree", "HEAD")
+        git_idx("read-tree", e["ref"])
         git_idx("update-index", "--cacheinfo", f"100755,{blob},{path}")
         tree = git_idx("write-tree")
         return git_idx("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit-tree", tree,
-                       "-p", "HEAD", "-m", "candidate with an old file")
+                       "-p", e["ref"], "-m", "candidate with an old file")
     finally:
         index.unlink(missing_ok=True)
 

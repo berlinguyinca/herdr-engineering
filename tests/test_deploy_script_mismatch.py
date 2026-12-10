@@ -49,8 +49,17 @@ class Repo:
         git(self.root, "checkout", "-q", "main")
         return sha
 
-    def blobs(self, target):
-        return (git(self.root, "hash-object", REL)[:12], git(self.root, "rev-parse", f"{target}:{REL}")[:12])
+    def target_with(self, *names, text="# newer\n"):
+        """Like target(), but commit changes to the named files (helpers included) instead of deploy.sh."""
+        git(self.root, "checkout", "-q", "-b", "target")
+        for name in names:
+            path = self.root / "deploy/control-plane" / name
+            path.write_text((path.read_text() if path.exists() else "") + text)
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-q", "-m", "target")
+        sha = git(self.root, "rev-parse", "HEAD")
+        git(self.root, "checkout", "-q", "main")
+        return sha
 
     def run(self, *args, env=None):
         e = dict(os.environ, HOME=str(self.home))
@@ -78,10 +87,10 @@ def test_identical_script_is_silent(repo):
 def test_a_mismatch_from_a_checkout_is_refused_before_any_deploy_step(repo):
     target = repo.target()
     r = repo.run("--no-fetch", "--ref", target)
-    local_blob, target_blob = repo.blobs(target)
     assert r.returncode == 1, r.stdout + r.stderr
-    assert (f"this deploy.sh ({local_blob}) differs from {target[:12]}'s ({target_blob}): deploy with "
-            "~/.local/bin/herdr-deploy, or git pull this checkout; --allow-script-mismatch overrides") in r.stderr
+    assert (f"differs from {target[:12]}'s in 1 path(s): deploy.sh: deploy with the pinned tool "
+            f"{repo.home}/.local/bin/herdr-deploy, or git pull this checkout; "
+            "--allow-script-mismatch overrides") in r.stderr
     # the refusal came before any deploy step: no receipt or attempt, no worktree of the target, nothing running
     assert not list(repo.state.glob("*.json")) and not list(repo.state.glob("attempt-*"))
     assert git(repo.root, "worktree", "list", "--porcelain").count("worktree ") == 1
@@ -113,9 +122,8 @@ def test_the_pinned_tool_warns_and_proceeds(repo, tmp_path):
     tool.parent.mkdir()
     tool.symlink_to(repo.script)
     r = repo.run("--no-fetch", "--ref", target, env={"HERDR_DEPLOY_TOOL": str(tool)})
-    local_blob, target_blob = repo.blobs(target)
     assert r.returncode == 1 and PAST_THE_CHECK in r.stderr, r.stdout + r.stderr
-    assert f"WARNING: this deploy.sh ({local_blob}) differs from {target[:12]}'s ({target_blob})" in r.stderr
+    assert f"WARNING: this deploy/control-plane ({repo.root}/deploy/control-plane) differs from {target[:12]}'s in 1 path(s): deploy.sh" in r.stderr
     assert "pinned tool" in r.stderr
 
 
@@ -125,7 +133,7 @@ def test_a_tool_link_to_another_script_does_not_make_this_one_canonical(repo, tm
     tool.parent.mkdir()
     tool.symlink_to(SRC / "deploy.sh")
     r = repo.run("--no-fetch", "--ref", target, env={"HERDR_DEPLOY_TOOL": str(tool)})
-    assert r.returncode == 1 and "deploy with ~/.local/bin/herdr-deploy" in r.stderr
+    assert r.returncode == 1 and f"deploy with the pinned tool {tool}" in r.stderr
 
 
 def test_dry_run_warns_and_never_refuses(repo):
@@ -141,3 +149,32 @@ def test_a_ref_that_does_not_resolve_still_fails_cleanly(repo):
     r = repo.run("--no-fetch", "--ref", "no-such-ref")
     assert r.returncode != 0
     assert "differs" not in r.stderr
+
+
+def test_a_differing_helper_is_refused_even_when_deploy_sh_is_identical(repo):
+    target = repo.target_with("deploy-state.py")
+    r = repo.run("--no-fetch", "--ref", target)
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "in 1 path(s): deploy-state.py: deploy with the pinned tool" in r.stderr
+
+
+def test_an_uncommitted_edit_counts(repo):
+    repo.script.write_text(repo.script.read_text() + "# uncommitted\n")
+    r = repo.run("--no-fetch", "--ref", repo.local)
+    assert r.returncode == 1 and "in 1 path(s): deploy.sh:" in r.stderr, r.stdout + r.stderr
+
+
+def test_an_untracked_file_counts(repo):
+    (repo.root / "deploy/control-plane/stray-helper.sh").write_text("echo hi\n")
+    r = repo.run("--no-fetch", "--ref", repo.local)
+    assert r.returncode == 1 and "in 1 path(s): stray-helper.sh:" in r.stderr, r.stdout + r.stderr
+
+
+def test_more_than_five_paths_names_five_and_a_count(repo):
+    names = [f"extra-{i}.sh" for i in range(8)]
+    target = repo.target_with(*names)
+    r = repo.run("--no-fetch", "--ref", target)
+    assert r.returncode == 1, r.stdout + r.stderr
+    line = next(l for l in r.stderr.splitlines() if "differs from" in l)
+    assert "in 8 path(s):" in line and "and 3 more" in line
+    assert sum(n in line for n in names) == 5
