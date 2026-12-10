@@ -942,7 +942,7 @@ def test_ssh_accepts_a_read_only_config_mounted_from_the_host(jobs_image: str, t
 
 
 def test_an_unreachable_control_plane_keeps_the_relay_timer(tmp_path: Path) -> None:
-    # key file and ssh key present, so only the reachability probe decides; no docker here, so the probe fails
+    # key file and ssh key present, so only the reachability probe decides; the docker shim answers 000 to curl, so the probe fails
     key = tmp_path / ".config/herdr-engineering/ci-report-relay.env"
     key.parent.mkdir(parents=True)
     key.write_text("HERDR_ENGINEERING_API_KEY=placeholder-for-test\n")
@@ -967,6 +967,30 @@ def test_a_kept_relay_timer_that_is_enabled_is_left_alone(tmp_path: Path) -> Non
 
 
 STAMP = ".local/state/herdr-jobs/retired-timers/herdr-ci-report-relay.timer"
+
+
+def _manual_hint(tmp_path: Path, *, stamped: bool) -> subprocess.CompletedProcess:
+    """deploy.sh's own ci_relay_manual_hint (extracted verbatim) with HOME at tmp_path."""
+    deploy = (CP / "deploy.sh").read_text(encoding="utf-8")
+    pieces = [re.search(rf"^{name}\(\) \{{.*?^\}}\n", deploy, re.M | re.S).group(0) for name in ("retired_by_deploy", "ci_relay_manual_hint")]
+    if stamped:
+        (tmp_path / STAMP).parent.mkdir(parents=True)
+        (tmp_path / STAMP).write_text("")
+    return subprocess.run(["bash", "-c", "set -euo pipefail\n" + "".join(pieces) + "ci_relay_manual_hint\n"],
+                          env={"PATH": os.environ["PATH"], "HOME": str(tmp_path)}, capture_output=True, text=True, timeout=30)
+
+
+def test_the_manual_rollback_hint_names_the_relay_timer_recipe_when_a_deploy_disabled_it(tmp_path: Path) -> None:
+    run = _manual_hint(tmp_path, stamped=True)
+    assert run.returncode == 0, run.stderr
+    assert "systemctl --user enable --now herdr-ci-report-relay.timer" in run.stderr
+    assert "retired-timers/herdr-ci-report-relay.timer" in run.stderr
+
+
+def test_the_manual_rollback_hint_is_silent_without_a_stamp(tmp_path: Path) -> None:
+    run = _manual_hint(tmp_path, stamped=False)
+    assert run.returncode == 0, run.stderr
+    assert run.stdout == "" and run.stderr == ""
 
 
 def test_a_rollback_re_enables_the_relay_timer_only_if_a_deploy_disabled_it(tmp_path: Path) -> None:

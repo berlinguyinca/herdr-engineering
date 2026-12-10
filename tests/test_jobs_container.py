@@ -303,6 +303,45 @@ def test_the_ci_report_relay_wrapper_skips_on_a_host_without_the_relay(jobs_imag
     assert "0 published" not in run.stdout, "the relay itself never ran"
 
 
+def _key_usable_snippet() -> str:
+    """The python source deploy.sh's ci_relay_key_usable runs in the container, read from deploy.sh so the two cannot drift."""
+    deploy = (ROOT / "deploy" / "control-plane" / "deploy.sh").read_text(encoding="utf-8")
+    body = re.search(r"^ci_relay_key_usable\(\) \{.*?^\}\n", deploy, re.M | re.S).group(0)  # type: ignore[union-attr]
+    return re.search(r"python3 -c '(.*?)' \"", body, re.S).group(1)  # type: ignore[union-attr]
+
+
+def _run_key_check(image: str, key: Path) -> subprocess.CompletedProcess:
+    return _docker(
+        "run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}", "--read-only", "--network", "none",
+        "-v", f"{key}:/key/ci-report-relay.env:ro", "--entrypoint", "python3", image,
+        "-c", _key_usable_snippet(), "/key/ci-report-relay.env", check=False,
+    )  # fmt: skip
+
+
+def test_the_deploy_key_check_accepts_a_named_key_and_refuses_another_variable_in_the_real_image(jobs_image: str, tmp_path: Path) -> None:
+    secret = "sEcReT-key-0123456789"
+    good = tmp_path / "good.env"
+    good.write_text(f"HERDR_ENGINEERING_API_KEY={secret}\n", encoding="utf-8")
+    good.chmod(0o600)
+    run = _run_key_check(jobs_image, good)
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert secret not in run.stdout + run.stderr
+
+    other = tmp_path / "other.env"
+    other.write_text(f"OTHER_VARIABLE={secret}\n", encoding="utf-8")
+    other.chmod(0o600)
+    run = _run_key_check(jobs_image, other)
+    assert run.returncode != 0
+    assert "another variable" in run.stderr
+    assert secret not in run.stdout + run.stderr
+
+    open_mode = tmp_path / "open.env"
+    open_mode.write_text(f"HERDR_ENGINEERING_API_KEY={secret}\n", encoding="utf-8")
+    open_mode.chmod(0o644)
+    run = _run_key_check(jobs_image, open_mode)
+    assert run.returncode != 0 and secret not in run.stdout + run.stderr
+
+
 def test_the_scripts_are_present_and_executable(jobs_image: str) -> None:
     for script in ("monitor-fabric-gateway.sh", "memory-backup.sh"):
         _docker("run", "--rm", "--entrypoint", "test", jobs_image, "-x", f"/opt/herdr-jobs/{script}")

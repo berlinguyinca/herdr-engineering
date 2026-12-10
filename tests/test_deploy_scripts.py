@@ -276,6 +276,8 @@ esac
     for k in list(e):
         if k.startswith(("HERDR_CP_", "FABRIC_")):
             del e[k]
+    for k in ("HERDR_JOBS_CI_RELAY_KEY_FILE", "HERDR_JOBS_SSH_KEY"):   # a developer shell must not change what deploy.sh mounts
+        e.pop(k, None)
     e.update(HERDR_CP_HEALTH_URL="http://stub.invalid/api/v1/health", HERDR_CP_HEALTH_TRIES="2",
              HERDR_CP_HEALTH_INTERVAL="0", STUB_FLEET_DIR=str(central.parent))
     # deploy.sh reads the herdr-jobs docker gid from the docker socket's group and refuses a host with no socket (CI hosts may

@@ -1452,7 +1452,9 @@ forward() {
     mkdir -p "$HOME/.local/state/herdr-jobs/ci-report-relay" && chmod 700 "$HOME/.local/state/herdr-jobs" "$HOME/.local/state/herdr-jobs/ci-report-relay" || return 1
     # first deploy only: seed it with a COPY of the host relay's checkpoints, so the container does not re-post every report on Hive
     if [ -z "$(ls -A "$HOME/.local/state/herdr-jobs/ci-report-relay")" ] && [ -d "$HOME/.local/state/herdr-ci-report-relay" ]; then
-      cp -a "$HOME/.local/state/herdr-ci-report-relay/." "$HOME/.local/state/herdr-jobs/ci-report-relay/" \
+      # only the checkpoint file the relay reads (checkpoint.json), not its temp files; -p keeps owner and mode (0600, which it demands)
+      { [ ! -e "$HOME/.local/state/herdr-ci-report-relay/checkpoint.json" ] \
+        || cp -p "$HOME/.local/state/herdr-ci-report-relay/checkpoint.json" "$HOME/.local/state/herdr-jobs/ci-report-relay/checkpoint.json"; } \
         || echo "WARNING: could not seed the container relay's checkpoints; its first run re-posts reports the control plane already holds (harmless)" >&2
     fi
     # the invite provisioner's ledger directory (mounted read-write: the container's root is read-only)
@@ -1599,7 +1601,7 @@ ci_relay_reaches_hive() {
     if [ -n "$lib" ] && [ -f /tmp/herdr-jobs.passwd ]; then
       export NSS_WRAPPER_PASSWD=/tmp/herdr-jobs.passwd NSS_WRAPPER_GROUP=/tmp/herdr-jobs.group LD_PRELOAD="$lib"
     fi
-    exec timeout 60 ssh -T -oBatchMode=yes -oConnectTimeout=15 -- hive "timeout 20 test -d $1"' sh "$CI_RELAY_SOURCE_DIR" >/dev/null 2>&1
+    exec timeout 60 ssh -T -oBatchMode=yes -oConnectTimeout=15 -- hive "timeout 20 test -d $1"' sh "$(printf %q "$CI_RELAY_SOURCE_DIR")" >/dev/null 2>&1
 }
 
 # ci_relay_reaches_control_plane: does the relay's control-plane URL answer HTTP from INSIDE the running herdr-jobs container?
