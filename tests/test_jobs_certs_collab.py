@@ -634,7 +634,7 @@ def _timer_fn(tmp_path: Path, label: str | None, *, enabled: tuple[str, ...], ke
               re.search(r"^CI_RELAY_CONTROL_PLANE=.*\n", deploy, re.M).group(0),
               re.search(r"^CI_RELAY_SOURCE_DIR=.*\n", deploy, re.M).group(0)]
     for name in ("jobs_label", "ci_relay_reaches_control_plane", "ci_relay_reaches_hive", "retired_by_deploy",
-                 "retire_superseded_timers"):
+                 "ci_relay_keep_host", "retire_superseded_timers"):
         pieces.append(re.search(rf"^{name}\(\) \{{.*?^\}}\n", deploy, re.M | re.S).group(0))
     work = tmp_path / "release"
     (work / "deploy/control-plane").mkdir(parents=True)

@@ -222,6 +222,31 @@ def test_the_ci_report_relay_timer_is_kept_when_the_container_cannot_read_hive_o
     assert 'hive "timeout 20 test -d $1"' in log, "read-only, and capped on Hive"
 
 
+def _stamp(env):
+    return env["home"] / ".local/state/herdr-jobs/retired-timers/herdr-ci-report-relay.timer"
+
+
+def test_a_relay_timer_an_earlier_deploy_disabled_comes_back_when_the_container_cannot_relay(env) -> None:
+    _systemctl(env, UNITS, disabled=("herdr-ci-report-relay.timer",))
+    _stamp(env).parent.mkdir(parents=True)
+    _stamp(env).write_text("")
+    env["env"]["STUB_JOBS_HIVE_RC"] = "255"
+    r = _ds.deploy(env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "systemctl --user enable --now herdr-ci-report-relay.timer" in _log(env)
+    assert "re-enabled timer: herdr-ci-report-relay.timer" in r.stdout
+    assert not _stamp(env).exists()
+
+
+def test_a_relay_timer_the_operator_left_off_stays_off_when_the_container_cannot_relay(env) -> None:
+    _systemctl(env, UNITS, disabled=("herdr-ci-report-relay.timer",))
+    env["env"]["STUB_JOBS_HIVE_RC"] = "255"
+    r = _ds.deploy(env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert not any("herdr-ci-report-relay.timer" in ln and (" enable " in ln or " disable " in ln) for ln in _log(env))
+    assert "leaving herdr-ci-report-relay.timer as it is" in r.stderr
+
+
 def test_the_ci_report_relay_probe_uses_the_wrappers_control_plane_url() -> None:
     root = Path(__file__).resolve().parents[1]
     wrapper = (root / "deploy/control-plane/jobs/ci-report-relay.sh").read_text()
