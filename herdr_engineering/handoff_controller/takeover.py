@@ -104,6 +104,14 @@ class TakeoverResult:
     status: str | None = None  # herdr-handoff's status word, when it answered with one
 
 
+def first_prompt_note(handoff_id: str, source_pane: str) -> str:
+    """The ask/release commands for the successor's first prompt (`herdr-handoff takeover --successor-note`); short, since
+    the whole typed command must stay under herdr-handoff's 900-byte limit."""
+    return (f"Pane {source_pane} still answers questions about this work: before you start, ask it anything the briefing "
+            f'leaves unclear with herdr-eng handoff ask {handoff_id} "<question>", then run '
+            f"herdr-eng handoff release {handoff_id} to close it.")
+
+
 def retry_can_help(result: TakeoverResult) -> bool:
     """`source_dirty` repeats until the work is committed or pushed, which nothing here does: do not ask again."""
     return result.status != "source_dirty"
@@ -170,11 +178,16 @@ def run_takeover(ref: SessionRef, adapter: HarnessAdapter, handoff_id: str, cfg:
                 pass
         return made
 
+    # The ask/release commands ride in the successor's first prompt when herdr-handoff can carry them, so it can ask
+    # before it starts work; otherwise `qa.service_kept` types them once the successor is idle.
+    note = first_prompt_note(handoff_id, ref.pane_id) if handoff.supports_successor_note() else None
+
     def succeeded(view: RecordView, pane: str | None, *, kept: bool) -> HandoffEvent:
         if kept:  # recorded before the event: a crash in between leaves a record the next tick services
             kept_store.write(store_root, kept_store.KeptSource(
                 handoff_id, chain, ref.pane_id, ref.session_id, ref.harness.value, view.child_pane or pane,
-                view.child_session_id, str(worktree), time.time(), dirty_allowed=not push_allowed))
+                view.child_session_id, str(worktree), time.time(), dirty_allowed=not push_allowed,
+                successor_told=note is not None))
         made = HandoffEvent("handoff.succeeded", now_iso(), chain, ref.pane_id, ref.session_id, ref.harness, handoff_id,
                             predecessor_id, view.successor_id, Colour.GREEN, SOURCE_KEPT if kept else None, context_pct,
                             view.child_pane or pane, view.child_session_id)
@@ -211,7 +224,10 @@ def run_takeover(ref: SessionRef, adapter: HarnessAdapter, handoff_id: str, cfg:
         event("handoff.takeover_started", reason=ATTEMPT)  # counted in the log: a later call never exceeds `max_attempts`
         result = classify(handoff.takeover(store_root, handoff_id, parent_pane=ref.pane_id, worktree=worktree,
                                            exit_plan=exit_plan, allow_dirty=not push_allowed,
-                                           confirm_timeout_s=confirm_timeout_s, keep_source=True, timeout_s=timeout_s))
+                                           confirm_timeout_s=confirm_timeout_s, keep_source=True, timeout_s=timeout_s,
+                                           successor_note=note))
+        if note is not None and result.outcome is not Outcome.KEPT and "--successor-note" in (result.reason or ""):
+            note = None  # the note made the typed command too long: the next attempt goes without it (typed later)
         if result.outcome is Outcome.KEPT:
             return succeeded(record_view(handoff.inspect(store_root, handoff_id)), result.child_pane, kept=True)
         if result.outcome is Outcome.CLOSED:

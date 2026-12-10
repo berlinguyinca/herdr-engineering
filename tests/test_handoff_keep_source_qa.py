@@ -366,3 +366,39 @@ def test_install_runs_the_real_herdr_integrations_under_the_given_home_only(tmp_
     lonely = tmp_path / "lonely"
     lonely.mkdir()
     assert all(i.action == "skipped" for i in hi.install(lonely))  # a harness that is not there is skipped, not failed
+
+
+# --- successor note in the first prompt (herdr-handoff >= 0.6.1 `takeover --successor-note`) ---
+
+def test_takeover_args_pass_the_successor_note_only_when_given(tmp_path):
+    from herdr_engineering.handoff_adapters.base import ExitPlan
+    from herdr_engineering.handoff_controller.handoff_cli import takeover_args
+    common = dict(parent_pane="w1:p1", worktree=tmp_path, exit_plan=ExitPlan("", (), 5.0), allow_dirty=False,
+                  confirm_timeout_s=60.0, keep_source=True)
+    without = takeover_args(tmp_path, "handoff_x", **common)
+    assert "--successor-note" not in without
+    with_note = takeover_args(tmp_path, "handoff_x", successor_note="ask me", **common)
+    assert with_note[-2:] == ["--successor-note", "ask me"] and "--keep-source" in with_note
+
+
+def test_successor_note_support_is_read_from_the_real_cli_help_once(tmp_path):
+    from herdr_engineering.handoff_controller.handoff_cli import HandoffCli
+    count = tmp_path / "count"
+    script = ("import pathlib,sys; p=pathlib.Path(sys.argv[1]); p.write_text(p.read_text()+'x' if p.exists() else 'x');"
+              " print('usage: takeover [--keep-source] [--successor-note TEXT]')")
+    cli = HandoffCli([sys.executable, "-c", script, str(count)])
+    assert cli.supports_successor_note() and cli.supports_successor_note()
+    assert count.read_text() == "x"  # asked once
+    old = HandoffCli([sys.executable, "-c", "print('usage: takeover [--keep-source]')"])
+    assert old.supports_successor_note() is False
+    broken = HandoffCli([sys.executable, "-c", "import sys; sys.exit(2)"])
+    assert broken.supports_successor_note() is False
+
+
+def test_first_prompt_note_names_both_commands_and_fits_the_typed_budget():
+    from herdr_engineering.handoff_controller.takeover import first_prompt_note
+    hid = "handoff_" + "f" * 32
+    note = first_prompt_note(hid, "w123:p456")
+    assert f'herdr-eng handoff ask {hid} "<question>"' in note and f"herdr-eng handoff release {hid}" in note
+    assert "w123:p456" in note and "\n" not in note
+    assert len(note.encode()) <= 320  # herdr-handoff's prompt + env prefix leave roughly 300-400 bytes
