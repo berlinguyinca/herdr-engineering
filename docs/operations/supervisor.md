@@ -217,6 +217,11 @@ layers agree. Opus is for orchestration only; max/ultra effort and Fable are nev
   (never an unknown, quarantined or open-breaker machine). Routing is validated on every plan and again at run:
   `/autospec-define` runs under claude only; `/autospec-run` runs under pi with qwen4 only. A violation names the
   step and says to escalate. The qwen4 model and autospec profile come from the policy `dispatch:` section.
+  Every orchestrator cwd and step worktree must be an absolute, resolved path of plain segments under the policy
+  `dispatch.worktree_root` (default `~/.local/share/worktrees`). With `--apply`, each launched step's worktree is
+  created first (`git -C <repo> worktree add <path> -b feat/<name>` off the repo's default branch; `--repo` must then
+  be a local checkout path); if that fails or the path already holds something else, the apply is refused and audited
+  with nothing launched.
 * `supervisor restart plan [--pane P|--machine M] [--json]` and `restart run <plan.json> [--apply]`: the minimal
   ladder per stalled pane (send resume prompt; clear and re-prompt through a handoff briefing; restart the harness
   through the handoff; spawn a fresh pane on a better machine). Every ladder starts with a durability check
@@ -235,7 +240,7 @@ layers agree. Opus is for orchestration only; max/ultra effort and Fable are nev
 | Path | Default | Needs flag | Needs policy | Guard layers checked | Executes |
 | --- | --- | --- | --- | --- | --- |
 | `supervisor run` (approve prompts) | dry-run | `--apply` | rule says APPROVE | pause, heartbeat, human lock, rate limit, breakers, screen re-read | allow-listed keys to the pane |
-| `supervisor dispatch run` | validate and audit only | `--apply` | `dispatch.allow_apply: true` | routing re-validated, pause, heartbeat, breakers on used machines, pane caps, unplaced steps refuse | create tab, start agent, send prompt (orchestrator plus dependency-free steps, or `--only`) |
+| `supervisor dispatch run` | validate and audit only | `--apply` | `dispatch.allow_apply: true` | routing re-validated, pause, heartbeat, breakers on used machines, pane caps, unplaced steps refuse | create worktree, create tab, start agent, send prompt (orchestrator plus dependency-free steps, or `--only`) |
 | `supervisor restart run` | validate and audit only | `--apply` | `restart.allow_apply: true` | pause, heartbeat, human lock re-checked per pane, durability re-checked before destructive rungs, plan re-validated | first rung per pane only, through a `RestartSink` |
 | `supervisor permsync apply` | refuses | n/a | `permsync.allow_apply` (still refuses) | n/a | nothing; use `ai-sync` |
 | `supervisor policy apply-proposal` | prints the proposal | `--yes` | n/a | human only | merges into the policy file |

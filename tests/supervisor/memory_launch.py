@@ -6,8 +6,27 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 
+class MemoryWorktreeSink:
+    """A real in-memory WorktreeSink: records created worktrees; `unrelated` paths already exist with other content."""
+
+    def __init__(self, timeline: list[str] | None = None) -> None:
+        self.created: dict[str, tuple[str, str]] = {}  # path -> (repo, branch)
+        self.unrelated: set[str] = set()
+        self.fail = False
+        self.timeline = timeline if timeline is not None else []
+
+    def create(self, repo: str, path: str, branch: str) -> None:
+        if self.fail:
+            raise OSError("worktree add failed")
+        if path in self.unrelated or (path in self.created and self.created[path] != (repo, branch)):
+            raise OSError(f"{path} already exists with unrelated content")
+        self.created[path] = (repo, branch)
+        self.timeline.append(f"worktree:{path}")
+
+
 class MemoryLaunchSink:
-    def __init__(self) -> None:
+    def __init__(self, timeline: list[str] | None = None) -> None:
+        self.timeline = timeline if timeline is not None else []
         self.calls: list[tuple[str, ...]] = []
         self._next = 0
         self.fail_on: str | None = None
@@ -16,6 +35,8 @@ class MemoryLaunchSink:
         if self.fail_on == name:
             raise OSError(f"{name} failed")
         self.calls.append((name, *args))
+        if name == "create_tab":
+            self.timeline.append(f"tab:{args[1]}")
 
     def create_tab(self, machine: str, cwd: str, label: str) -> str:
         self._do("create_tab", machine, cwd, label)

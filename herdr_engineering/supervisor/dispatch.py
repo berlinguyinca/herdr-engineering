@@ -31,6 +31,7 @@ _PANE_ID = re.compile(r"\bw[\w-]*:p[\w-]*\b")
 _IDENT = re.compile(r"[A-Za-z0-9_][\w.@:-]*")  # ids and machine names: no spaces, newlines, leading dash
 ORCHESTRATOR_ROLE = ("orchestration only: it never edits, builds or runs executor work; it dispatches and watches")
 _SEGMENT = re.compile(r"[A-Za-z0-9_][\w.@+-]*")  # one path segment below the worktree root: plain characters only
+_BRANCH = re.compile(r"[a-z]+/[a-z0-9][a-z0-9-]{0,80}")  # `<type>/<description>`, plain characters only
 _HIGH_EFFORT = frozenset({"max", "ultra"})
 
 
@@ -217,6 +218,14 @@ def _slug(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-") or "work"
 
 
+def branch_for(worktree: str) -> str:
+    """The branch a step's worktree is created on: `feat/<slug of the worktree's directory name>`, always plain."""
+    branch = f"feat/{_slug(Path(worktree).name)[-80:].lstrip('-')}"  # keep the distinguishing tail
+    if not _BRANCH.fullmatch(branch):
+        raise LimitViolation(f"{worktree!r}: cannot derive a plain branch name")
+    return branch
+
+
 def pane_room(c: MachineCapacity, max_panes: int) -> int:
     """Free pane slots on a machine. An unknown pane count has NO room (same answer as placement.py)."""
     return 0 if c.panes_by_harness is None else max_panes - sum(c.panes_by_harness.values())
@@ -271,6 +280,13 @@ class LaunchSink(Protocol):
     def send_prompt(self, machine: str, pane: str, text: str) -> None: ...
 
 
+class WorktreeSink(Protocol):
+    """Creates a step's worktree before its tab opens. It raises OSError when it cannot, or when the path already holds
+    something that is not that worktree; the step is then refused and nothing is launched."""
+
+    def create(self, repo: str, path: str, branch: str) -> None: ...
+
+
 class GateLike(Protocol):
     def refusal(self) -> str | None: ...
 
@@ -317,6 +333,56 @@ class HerdrLaunchSink:
         self._run(machine, ["agent", "prompt", pane, text])
 
 
+class GitWorktreeSink:
+    """The real seam: `git -C <repo> worktree add <path> -b <branch> <default branch>`. `repo` must be a local checkout."""
+
+    def _git(self, repo: str, *args: str) -> str:
+        try:
+            done = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, timeout=LAUNCH_TIMEOUT_S,
+                                  check=False)
+        except subprocess.TimeoutExpired as exc:
+            raise OSError(f"git {args[0]} timed out") from exc
+        if done.returncode != 0:
+            raise OSError(f"git {' '.join(args[:2])} failed: {done.stderr.strip()[:200]}")
+        return done.stdout
+
+    def _default_branch(self, repo: str) -> str:
+        try:
+            return self._git(repo, "symbolic-ref", "--short", "refs/remotes/origin/HEAD").strip()
+        except OSError:
+            for name in ("main", "master"):
+                try:
+                    self._git(repo, "rev-parse", "--verify", "--quiet", f"refs/heads/{name}")
+                except OSError:
+                    continue
+                return name
+        raise OSError(f"{repo}: no default branch (origin/HEAD, main or master)")
+
+    def _is_that_worktree(self, repo: str, path: Path, branch: str) -> bool:
+        current: Path | None = None
+        for line in self._git(repo, "worktree", "list", "--porcelain").splitlines():
+            if line.startswith("worktree "):
+                current = Path(line.removeprefix("worktree ")).resolve()
+            elif line == f"branch refs/heads/{branch}" and current == path.resolve():
+                return True
+        return False
+
+    def create(self, repo: str, path: str, branch: str) -> None:
+        if not Path(repo).is_absolute() or not Path(repo).is_dir():
+            raise OSError(f"{repo!r} is not a local git checkout (an absolute path is needed to create worktrees)")
+        if not _BRANCH.fullmatch(branch) or not Path(path).is_absolute():
+            raise OSError(f"refusing branch {branch!r} / path {path!r}")
+        self._git(repo, "rev-parse", "--git-dir")
+        target = Path(path)
+        if target.exists():
+            if self._is_that_worktree(repo, target, branch):
+                return
+            if not target.is_dir() or any(target.iterdir()):
+                raise OSError(f"{path} already exists with unrelated content")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        self._git(repo, "worktree", "add", path, "-b", branch, self._default_branch(repo))
+
+
 def _machine_of(breaker: OpenBreaker) -> str:
     return breaker.pane.split("/", 1)[0]
 
@@ -340,8 +406,8 @@ def _refusal(plan: DispatchPlan, policy: Policy, gate: GateLike, breakers: Itera
     return None
 
 
-def run_plan(plan: DispatchPlan, policy: Policy, sink: LaunchSink, audit: AuditLog, *, apply: bool, gate: GateLike,
-             breakers: Iterable[OpenBreaker] = (), pane_room: Mapping[str, int] | None = None,
+def run_plan(plan: DispatchPlan, policy: Policy, sink: LaunchSink, audit: AuditLog, *, apply: bool,
+             worktrees: WorktreeSink, gate: GateLike, breakers: Iterable[OpenBreaker] = (), pane_room: Mapping[str, int] | None = None,
              only: Sequence[str] = ()) -> RunOutcome:
     """Validate (always), audit, and launch only with `apply` and every gate open. Without `only`, the orchestrator and
     the steps with no dependencies launch; the rest are deferred to the orchestrator. With `only`, just those steps."""
@@ -363,6 +429,13 @@ def run_plan(plan: DispatchPlan, policy: Policy, sink: LaunchSink, audit: AuditL
                   for o in plan.orchestrators]
     items += [(s.id, s.machine or "", s.worktree, s.harness.value, s.model, ["--model", s.model], s.prompt)
               for s in chosen]
+    for s in chosen:  # every step's worktree exists before anything is launched; a failure refuses the lot
+        try:
+            worktrees.create(plan.repo, s.worktree, branch_for(s.worktree))
+        except (OSError, LimitViolation) as exc:
+            why = f"worktree for {s.id} refused: {exc}"
+            audit.record_event("dispatch_refused", reason=why, item=s.id, worktree=s.worktree)
+            return RunOutcome(False, why)
     launched: list[str] = []
     for ident, machine, cwd, kind, _model, args, prompt in items:
         try:

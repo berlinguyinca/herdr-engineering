@@ -26,6 +26,7 @@ from .digest import DEFAULT_SINCE_S, build_digest, cached_contexts, parse_durati
 from .dispatch import (
     DispatchError,
     DispatchPlan,
+    GitWorktreeSink,
     HerdrLaunchSink,
     build_plan,
     pane_room,
@@ -108,6 +109,7 @@ class Services:
     home: Path | None = None  # where claude/pi/codex transcripts live; None skips the token ledger
     ci_reader: CiReader | None = None  # read-only gh/Woodpecker reader; None means the live one
     launch_sink: Any = None  # dispatch LaunchSink; None means the real herdr CLI
+    worktree_sink: Any = None  # dispatch WorktreeSink; None means real `git worktree add`
     config_sources: Callable[[str], Any] | None = None  # permsync: machine -> read-only ConfigSource; None means ssh
 
 
@@ -666,7 +668,8 @@ def _cmd_dispatch_run(args, svc: Services) -> int:
         room = {c.machine: pane_room(c, args.max_panes) for c in _fresh_capacity(args, svc, machines)}
     try:
         out = run_plan(plan, policy, svc.launch_sink or HerdrLaunchSink(), audit_mod.AuditLog(svc.state / "audit.jsonl"),
-                       apply=args.apply, gate=gate, only=args.only or (),
+                       apply=args.apply, worktrees=svc.worktree_sink or GitWorktreeSink(), gate=gate,
+                       only=args.only or (),
                        breakers=LimitGuard(svc.state / "limits.json", Limits(), svc.clock).open_breakers(), pane_room=room)
     except DispatchError as exc:
         print(f"refused: {exc}", file=sys.stderr)
