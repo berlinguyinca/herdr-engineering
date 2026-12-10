@@ -222,6 +222,16 @@ def test_the_ci_report_relay_timer_is_kept_when_the_container_cannot_read_hive_o
     assert 'hive "timeout 20 test -d $1"' in log, "read-only, and capped on Hive"
 
 
+def test_the_ci_report_relay_timer_is_kept_when_the_key_file_holds_no_usable_key(env) -> None:
+    _systemctl(env, UNITS)
+    env["env"]["STUB_JOBS_KEY_RC"] = "1"   # e.g. the file sets only HERDR_ENGINEERING_CONTROL_PLANE
+    r = _ds.deploy(env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "herdr-ci-report-relay.timer" not in _disables(env)
+    assert "holds no usable key" in r.stderr
+    assert "docker exec herdr-jobs python3 -c" in env["log"].read_text()
+
+
 def _stamp(env):
     return env["home"] / ".local/state/herdr-jobs/retired-timers/herdr-ci-report-relay.timer"
 

@@ -454,6 +454,7 @@ class Relay:
 
 
 API_KEY_VARIABLE = 'HERDR_ENGINEERING_API_KEY'
+_OTHER_VARIABLE = re.compile(r'^(?:export\s+)?[A-Z_][A-Z0-9_]*\s*=')   # an env-file line, UPPER_SNAKE name
 _ASSIGNMENT = re.compile(r'^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$')
 
 
@@ -480,6 +481,9 @@ def read_api_key_file(path):
                 value = value[1:-1].strip()
             named.append(value)
     candidates = named or lines
+    if not named and len(lines) == 1 and _OTHER_VARIABLE.match(lines[0]):
+        # one env-file line that names another variable: not a key, and sending it would only fail authentication
+        raise ValueError('API key file sets another variable, not HERDR_ENGINEERING_API_KEY')
     if len(candidates) != 1 or not candidates[0]:
         raise ValueError('API key file must hold exactly one non-empty key (bare, or HERDR_ENGINEERING_API_KEY=value)')
     return candidates[0]

@@ -1579,6 +1579,17 @@ CI_RELAY_CONTROL_PLANE=http://dev.lan
 # Where the relay reads the reports on Hive (jobs/ci-report-relay.sh passes the same path; a test keeps them in step).
 CI_RELAY_SOURCE_DIR=/quobyte/metabolomicsgrp/it/server/woodpecker/artifacts/herdr-inferweave-v1
 
+# ci_relay_key_usable: does the relay's own key reader, inside the running herdr-jobs container, accept the mounted key file?
+# (Non-empty is not enough: a file that sets only another variable would fail every run with an authentication error.)
+ci_relay_key_usable() {
+  docker exec herdr-jobs python3 -c 'import sys
+from herdr_engineering.ci_report_relay import read_api_key_file
+try:
+    read_api_key_file(sys.argv[1])
+except ValueError as exc:
+    sys.exit(str(exc))' "$HOME/.config/herdr-engineering/ci-report-relay.env" >/dev/null
+}
+
 # ci_relay_reaches_hive: can the running herdr-jobs container read the report directory over `ssh hive` (alias, ProxyJump,
 # known_hosts and route from its bridge)? A read-only `test -d`, capped on Hive as well. `docker exec` bypasses the entrypoint,
 # so it loads the same nss_wrapper identity the entrypoint gave supercronic (ssh refuses a uid without a passwd entry).
@@ -1660,6 +1671,12 @@ retire_superseded_timers() {
           || [ ! -s "${HERDR_JOBS_SSH_KEY:-$HOME/.ssh/id_ed25519}" ]; }; then
         echo "WARNING: the herdr-jobs container has no CI report relay key file or no ssh key (~/.config/herdr-engineering/ci-report-relay.env" \
           "or ~/.ssh/id_ed25519 is missing or empty): leaving $unit as it is (enable it if nothing else relays: systemctl --user enable --now $unit)" >&2
+        ci_relay_keep_host "$unit"
+        continue
+      fi
+      if [ "$job" = ci-report-relay ] && ! ci_relay_key_usable; then
+        echo "WARNING: the CI report relay's key file holds no usable key (see the reason above; it never contains the key):" \
+          "leaving $unit as it is (enable it if nothing else relays: systemctl --user enable --now $unit)" >&2
         ci_relay_keep_host "$unit"
         continue
       fi

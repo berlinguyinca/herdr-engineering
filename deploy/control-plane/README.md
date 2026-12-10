@@ -62,7 +62,8 @@ herdr-collab-edge nginx -s reload`), `pipelines-sync` (every 5 min: InferWeave `
 ssh key and config). The relay's checkpoint directory `~/.local/state/herdr-jobs/ci-report-relay` (its own; seeded once from the host timer's `~/.local/state/herdr-ci-report-relay`, never shared) is mounted read-write (`deploy.sh` creates it 0700), and
 its operator key is the existing `~/.config/herdr-engineering/ci-report-relay.env` (source `HERDR_JOBS_CI_RELAY_KEY_FILE`, an empty placeholder
 when absent), mounted read-only as that one file and read by `--api-key-file` (a bare key or `HERDR_ENGINEERING_API_KEY=value`; the file wins over
-the environment variable; an empty or unreadable file fails the run with a message that never contains the key). Each wrapper
+the environment variable; an unreadable, ambiguous or other-variable-only file fails the run with a message that never contains the key,
+and an empty file, the placeholder mounted when the host has none, makes the job log "not deployed on this host" and exit 0). Each wrapper
 exits 0 with one log line on a host where its feature is not deployed. `herdr-collab-spawn.timer` stays native. Network: its own bridge
 `herdr-jobs` (outbound NAT only, no published port, no other container, not the host's network); it reaches the internet, Hive over
 ssh and the control plane at `http://dev.lan` (the CI report relay), and `tailscale cert` needs only the socket. Names resolve through
