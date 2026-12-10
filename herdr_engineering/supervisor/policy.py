@@ -310,6 +310,10 @@ def _parse_section(name: str, raw: Any, cls: type) -> Any:
             ok = isinstance(value, bool)
         elif isinstance(default, str):
             ok = isinstance(value, str) and bool(value.strip())
+        elif isinstance(default, int):
+            if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+                raise PolicyError(f"{name}: {key} must be a positive whole number (got {value!r})")
+            ok = True
         else:
             ok = isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0
         if not ok:
