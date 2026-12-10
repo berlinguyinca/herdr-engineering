@@ -282,7 +282,7 @@ def test_other_approve_rules_reject_destructive_or_exec_arguments(default, actio
     ("git pull --rebase origin feat/x", "approve-git-on-feature-branch"), ("git rebase main", "approve-git-on-feature-branch"),
     ("git push", "approve-git-on-feature-branch"), ("git push -u origin feat/x", "approve-git-on-feature-branch"),
     ("edit src/a.py", "approve-edit-on-feature-branch"), ("edit ./src/a.py", "approve-edit-on-feature-branch"),
-    ("edit /Users/u/IdeaProjects/x/src/a.py", "approve-edit-on-feature-branch"),
+    ("edit /Users/u/proj/src/a.py", "approve-edit-on-feature-branch"),
     ("edit /Users/u/.local/share/worktrees/w/src/a.py", "approve-edit-on-feature-branch"),
 ])
 def test_other_approve_rules_still_approve_benign_shapes(default, action, rule):
@@ -433,15 +433,18 @@ def test_every_prefix_and_question_glob_of_every_protected_entry_escalates(defau
 @pytest.mark.parametrize("action", [
     "cat ~/.secrets/x", "cat /Users/u/.hidden/x", "ls ~/.cache", "cat /etc/../Users/u/x", "cat ../outside", "cat src/../../x",
     "cat ~root/x", "cat ~root", "cat /Users/u/.local/share/other/x", 'cat ~/".secrets"/x', "cat ~/.s\"\"ecrets/x",
-    "cat ~/\\.secrets/x", "head -n 3 ~/.x", "cat --file=/Users/u/.x", "cat .e\"\"nv", "cat .s\\sh/config", "cat ~/.SSH/x",
+    "cat ~/\\.secrets/x", "cat /etc/shadow", "cat /private/etc/sudoers", "cat /Users/u/Library/Cookies/x", "ls ~", "cat ~/proj/a.py",
+    "cat /Users/u/proj2/a.py", "cat /Users/u/proj/../.ssh/id_rsa", "cat terraform.tfstate", "cat src/*.tfvars", "cat *.tfstate",
+    "cat service-account.json", "cat x.keychain-db", "cat /Users/u/.local/share/worktrees/../x", "cat /tmp/.local/share/worktrees/x", "head -n 3 ~/.x", "cat --file=/Users/u/.x", "cat .e\"\"nv", "cat .s\\sh/config", "cat ~/.SSH/x",
 ])
 def test_home_or_absolute_paths_with_hidden_components_and_parent_hops_escalate(default, action):
     assert decide(default, action).verdict is Verdict.ESCALATE, decide(default, action)
 
 
 @pytest.mark.parametrize("action", [
-    "ls ~", "ls /Users/u/proj/src", "cat /Users/u/proj/README.md", "cat src/a.py", "cat ./src/a.py", "ls .",
-    "git diff main..HEAD", "git show HEAD~1:src/a.py", "ls ~/proj/src", "cat /Users/u/.local/share/worktrees/x/src/a.py",
+    "ls /Users/u/proj/src", "cat /Users/u/proj/README.md", "cat src/a.py", "cat ./src/a.py", "ls .",
+    "git diff main..HEAD", "git show HEAD~1:src/a.py", "cat /Users/u/.local/share/worktrees/x/src/a.py",
+    "cat ~/.local/share/worktrees/x/src/a.py",
     "ls src/*.py", "cat docs/*.txt",
 ])
 def test_plain_repo_and_worktree_paths_are_still_approved(default, action):

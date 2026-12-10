@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fnmatch
+import posixpath
 import re
 import unicodedata
 from dataclasses import dataclass, field
@@ -52,6 +53,8 @@ PROTECTED_PATH_RULE_ID = "guard-protected-path"
 CREDENTIAL_PATHS: tuple[str, ...] = (
     ".ssh", ".aws", ".azure", ".gcloud", ".config/gcloud", ".gnupg", ".kube", ".docker/config.json", ".config/gh",
     ".netrc", ".npmrc", ".pypirc", ".pgpass", ".git-credentials", ".env*", "authorized_keys",
+    "*.tfstate", "*.tfstate.backup", "*.tfvars", "service-account*.json", "*.keychain", "*.keychain-db", "*.kdbx",
+    "Library/Keychains", "Library/Cookies",
     "*.pem", "*.key", "*.p12", "*.pfx", "id_rsa*", "id_dsa*", "id_ecdsa*", "id_ed25519*",
 )
 PROTECTED_PATHS: tuple[str, ...] = CREDENTIAL_PATHS + (
@@ -179,7 +182,7 @@ class Policy:
                     return Decision(Verdict.ESCALATE, "guard-program-case",
                                     f"rule {rule.id} matched but the program name is not in its lowercase form")
                 if rule.verdict is Verdict.APPROVE and action and (
-                        _protected_path_in(action) or _glob_may_hit_guarded_path(action) or _leaves_the_repo(action)):
+                        _protected_path_in(action) or _glob_may_hit_guarded_path(action) or _leaves_the_repo(action, pane.cwd)):
                     return Decision(Verdict.ESCALATE, PROTECTED_PATH_RULE_ID,
                                     f"rule {rule.id} matched but the action touches an agent, git, CI, policy or secret path,"
                                     " a hidden or parent path, or a ~user home")
@@ -225,11 +228,17 @@ def _protected_path_in(action: str) -> bool:
 
 # The worktree root is under a hidden directory, and an agent legitimately works in it.
 _WORKTREE_ROOT = (".local", "share", "worktrees")
+_WORKTREE_PATH = re.compile(r"(?:~|/Users/[^/]+|/home/[^/]+)/\.local/share/worktrees/")
 
 
-def _leaves_the_repo(action: str) -> bool:
-    """Default-deny for paths that are not plain repo-relative: a `..` hop, a `~user` home, or an absolute or `~/` path
-    with any hidden component (except `.`). Relative repo paths and non-hidden absolute paths are fine."""
+def _under(path: str, root: str) -> bool:
+    root = root.rstrip("/")
+    return bool(root) and (path == root or path.startswith(root + "/"))
+
+
+def _leaves_the_repo(action: str, cwd: str | None) -> bool:
+    """Default-deny for paths that are not plainly inside the pane's repo: a `..` hop, a `~user` home, a hidden component
+    (except `.`), or an absolute or `~` path outside the pane's cwd and the worktree root. Relative paths are fine."""
     for word in action.split()[1:]:
         word = re.sub(r"[\"'\\]", "", word)
         if word.startswith("-") and "=" in word:
@@ -239,10 +248,13 @@ def _leaves_the_repo(action: str) -> bool:
         comps = word.split("/")
         if ".." in comps:
             return True
-        if word.startswith(("/", "~")):
-            for i, comp in enumerate(comps):
-                if comp.startswith(".") and comp != "." and tuple(comps[i:i + 3]) != _WORKTREE_ROOT:
-                    return True
+        if not word.startswith(("/", "~")):
+            continue
+        if any(c.startswith(".") and c != "." and tuple(comps[i:i + 3]) != _WORKTREE_ROOT for i, c in enumerate(comps)):
+            return True
+        norm = posixpath.normpath(word)
+        if not (_WORKTREE_PATH.match(norm) or (cwd and _under(norm, cwd))):
+            return True
     return False
 
 
