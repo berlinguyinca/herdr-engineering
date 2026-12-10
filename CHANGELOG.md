@@ -21,6 +21,15 @@ YYYY-MM-DD. The format follows Keep a Changelog.
 - Tests that forced pressure with a fixed 1% line or a 99% reserve (`test_build_hygiene.py`, `test_cargo_host.py`) derive it from the filesystem's real usage; a whiteale CI node's `/tmp` is 0.7% used. Reproduced on a 20 GB HFS+ image at 0.5% used: 6 failures before, 0 after.
 - `scratch_safety` and `build_cleanup` run `ps`/`lsof` under `C.UTF-8` and decode UTF-8. Under a locale the host lacks (a CI agent leaking `LANG=en_US.UTF-8` into an image without it), `ps` printed `café` as `caf?`, so a live process using `.../dd-café` no longer named it and the scratch reaper judged the directory unused. Whiteale: 3/3 failures under en_US before, 3/3 passes after.
 - `test_foreign_owner_refused` picks a directory really owned by another user (`/usr/bin` shows the caller's uid inside an unprivileged apptainer image); the fleet-watch timeout test uses 15 s, not 1 s, against its 60 s hang; the two ReDoS/linear-scan timing bounds allow a loaded CI node (measured 1.05 s and 3.02 s for linear work; the regressions took 7 s+ and minutes).
+### Added: session restart plans (item 16)
+
+- `supervisor restart plan [--pane P|--machine M] [--json]` proposes the minimal ladder per stalled pane (resume prompt,
+  clear and re-prompt, restart through the handoff, spawn on a better machine) after two checks: a durability check
+  (uncommitted, unpushed or unknown state gets a handoff artifact first) and the human-first lock. Usage-limit and
+  login panes are escalated, never restarted; a switch proposal only goes to an equal or larger context window.
+- `supervisor restart run <plan.json>` is a dry-run; `--apply` needs policy `restart.allow_apply: true`, re-checks the
+  human lock and durability per pane, and executes only the first rung per pane through a `RestartSink`.
+
 ### Added: orchestrator dispatch plans (item 15)
 
 - `supervisor dispatch plan --goal <text|file> [--repo R] [--json]` builds a deterministic plan: one Opus orchestrator

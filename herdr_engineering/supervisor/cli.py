@@ -42,7 +42,7 @@ from .learn import (
 )
 from .ledger import PricingError, build_ledger, load_pricing, render_ledger
 from .limits import LimitGuard
-from .models import LOCAL_MACHINE, STALL_KINDS, ContextRecord, Finding, PaneRef, Verdict
+from .models import LOCAL_MACHINE, STALL_KINDS, ContextRecord, Finding, Harness, PaneRef, Verdict
 from .notify import EscalationNotifier, default_notifier
 from .placement import (
     DEFAULT_MAX_PANES,
@@ -63,6 +63,15 @@ from .policy import (
     load_policy,
     resolve_policy_path,
     user_policy_file,
+)
+from .restart import (
+    HANDLED_KINDS,
+    HerdrRestartSink,
+    RestartError,
+    RestartPlan,
+    build_restart_plan,
+    read_durability,
+    run_restart_plan,
 )
 from .scan import HerdrFleet, ScanResult, StallTracker, evaluate, scan_panes
 from .state import JOURNAL, Followups, build_state, render_brief, render_journal
@@ -667,7 +676,86 @@ def _cmd_dispatch(args, svc: Services) -> int:
     return {"plan": _cmd_dispatch_plan, "run": _cmd_dispatch_run}[args.dispatch_command](args, svc)
 
 
-_HANDLERS = {"dispatch": _cmd_dispatch, "placement": _cmd_placement, "state": _cmd_state, "handoff-brief": _cmd_handoff_brief, "followup": _cmd_followup, "scan": _cmd_scan, "run": _cmd_run, "policy": _cmd_policy, "context": _cmd_context,
+def _spawn_machine(args, svc: Services) -> str | None:
+    from ..disk_hygiene import load_policy as disk_policy
+    machines = [LOCAL_MACHINE, *[m for m in svc.fleet.machines() if m != LOCAL_MACHINE]]
+    best = choose_machine(_fresh_capacity(args, svc, machines),
+                          Requirement(disk_policy().lowdisk_min_free_gb, DEFAULT_MAX_PANES)).best
+    return best
+
+
+def _live_pane(svc: Services, key: str) -> PaneRef | None:
+    machine, _, pane_id = key.partition("/")
+    try:
+        return next((p for p in svc.fleet.list_panes(machine) if p.pane_id == pane_id), None)
+    except Exception:  # noqa: BLE001 - an unreadable machine means the pane cannot be shown to be free
+        return None
+
+
+def _cmd_restart_plan(args, svc: Services) -> int:
+    got = _collect(args, svc)
+    if isinstance(got, int):
+        return got
+    result, findings, policy = got
+    wanted = [f for f in findings if f.kind in HANDLED_KINDS and (not args.pane or args.pane in (f.pane.key, f.pane.pane_id))]
+    human = HumanGuard(svc.state / "human.json", policy.restart.human_quiet_s, args.human_probe, svc.clock)
+    plan = build_restart_plan(
+        wanted, {f.pane.key: read_durability(f.pane, policy.restart, svc.clock) for f in wanted},
+        {f.pane.key: human.check(f.pane, svc.fleet) for f in wanted}, policy.restart,
+        spawn_machine=_spawn_machine(args, svc) if wanted else None)
+    if args.json:
+        print(json.dumps(plan.to_dict(), indent=1))
+        return EXIT_OK
+    for p in plan.panes:
+        print(f"{p.pane} ({p.harness}, {p.kind}): "
+              + (p.blocked or " -> ".join(r.value for r in p.rungs))
+              + (f"  [{p.escalation}]" if p.escalation else ""))
+    print(f"{len(plan.panes)} pane(s). plan only: nothing was sent. `supervisor restart run <plan.json>` is a dry-run by default.")
+    return EXIT_OK
+
+
+def _cmd_restart_run(args, svc: Services) -> int:
+    try:
+        policy = load_policy(args.policy)
+        plan = RestartPlan.from_dict(json.loads(Path(args.plan).read_text()))
+    except (PolicyError, OSError, ValueError, RestartError) as exc:
+        print(f"cannot load: {exc}", file=sys.stderr)
+        return EXIT_USAGE
+    human = HumanGuard(svc.state / "human.json", policy.restart.human_quiet_s, args.human_probe, svc.clock)
+
+    def free(key: str) -> str | None:
+        pane = _live_pane(svc, key)
+        return "pane not found or machine unreadable" if pane is None else human.check(pane, svc.fleet)
+
+    def durable(key: str):
+        pane = _live_pane(svc, key)
+        return read_durability(pane, policy.restart, svc.clock) if pane else read_durability(
+            PaneRef(key.partition("/")[0], "", "", Harness.OTHER, None, None, ""), policy.restart, svc.clock)
+
+    try:
+        out = run_restart_plan(plan, policy, svc.launch_sink or HerdrRestartSink(),
+                               audit_mod.AuditLog(svc.state / "audit.jsonl"), apply=args.apply,
+                               gate=SendGate(Control(svc.state, svc.clock), HEARTBEAT_CYCLES * DEFAULT_CYCLE_S),
+                               human_check=free, durability_now=durable)
+    except RestartError as exc:
+        print(f"refused: {exc}", file=sys.stderr)
+        return EXIT_USAGE
+    if out.refusal:
+        print(out.refusal, file=sys.stderr)
+        return EXIT_USAGE
+    if not args.apply:
+        print("dry-run: validated and audited the plan; nothing was sent (pass --apply, with policy restart.allow_apply)")
+        return EXIT_OK
+    print(f"did: {', '.join(f'{k}:{r.value}' for k, r in out.actions) or '-'}; "
+          f"skipped: {', '.join(f'{k} ({why})' for k, why in out.skipped) or '-'}")
+    return EXIT_OK
+
+
+def _cmd_restart(args, svc: Services) -> int:
+    return {"plan": _cmd_restart_plan, "run": _cmd_restart_run}[args.restart_command](args, svc)
+
+
+_HANDLERS = {"restart": _cmd_restart, "dispatch": _cmd_dispatch, "placement": _cmd_placement, "state": _cmd_state, "handoff-brief": _cmd_handoff_brief, "followup": _cmd_followup, "scan": _cmd_scan, "run": _cmd_run, "policy": _cmd_policy, "context": _cmd_context,
              "digest": _cmd_digest, "learn": _cmd_learn, "ci": _cmd_ci, "conflicts": _cmd_conflicts, "ledger": _cmd_ledger, "pause": _cmd_pause, "resume": _cmd_resume, "status": _cmd_status,
              "breaker": _cmd_breaker}
 
@@ -802,6 +890,18 @@ def register(sub) -> None:
     dpr.add_argument("--only", action="append", metavar="STEP_ID", help="launch just this step (repeatable)")
     dpr.add_argument("--max-panes", type=int, default=DEFAULT_MAX_PANES)
     dp.set_defaults(func=_dispatch)
+    rs = ssub.add_parser("restart", help="restart plans for stalled panes (plan is read-only; run is dry-run unless --apply)")
+    rsub = rs.add_subparsers(dest="restart_command", required=True)
+    rsp = rsub.add_parser("plan", help="minimal restart ladder per stalled pane, after a durability check and the human lock")
+    _common(rsp)
+    rsp.add_argument("--pane", default=None, help="only this pane (key or pane id)")
+    rsp.add_argument("--human-probe", type=float, default=DEFAULT_PROBE_S, help="seconds between the two human-activity reads")
+    rsr = rsub.add_parser("run", help="validate and audit a saved plan; sends only with --apply and policy restart.allow_apply")
+    _common(rsr, machine=False)
+    rsr.add_argument("plan", help="plan.json from `restart plan --json`")
+    rsr.add_argument("--apply", action="store_true", help="actually act (also needs policy restart.allow_apply: true)")
+    rsr.add_argument("--human-probe", type=float, default=DEFAULT_PROBE_S)
+    rs.set_defaults(func=_dispatch)
     hb = ssub.add_parser("handoff-brief", help="print a self-sufficient, secret-free briefing for a successor supervisor")
     hb.add_argument("--policy", default=None)
     hb.set_defaults(func=_dispatch)

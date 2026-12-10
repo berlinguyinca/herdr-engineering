@@ -32,5 +32,5 @@ class MemoryLaunchSink:
     def send_resume(self, machine: str, pane: str, text: str) -> None:
         self._do("send_resume", machine, pane, text)
 
-    def handoff(self, machine: str, pane: str, target_harness: str) -> None:
-        self._do("handoff", machine, pane, target_harness)
+    def handoff(self, machine: str, pane: str, mode: str, target_harness: str) -> None:
+        self._do("handoff", machine, pane, mode, target_harness)

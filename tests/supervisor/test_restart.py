@@ -1,0 +1,274 @@
+"""Restart plans: the minimal ladder per stalled pane, a durability check and the human-first lock before anything
+destructive, usage limits escalated instead of restarted, and an apply path that is gated and uses a RestartSink
+(in-memory here). Durability facts come from real git repos in tmp_path."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import subprocess
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from herdr_engineering.supervisor.audit import AuditLog
+from herdr_engineering.supervisor.cli import Services, execute, register
+from herdr_engineering.supervisor.models import Finding, PromptKind, Verdict
+from herdr_engineering.supervisor.placement import ShellProbeRunner
+from herdr_engineering.supervisor.policy import DEFAULT_POLICY_FILE, RestartPolicy, load_policy
+from herdr_engineering.supervisor.restart import (
+    Durability,
+    RestartPlan,
+    RestartRung,
+    RestartViolation,
+    build_restart_plan,
+    read_durability,
+    run_restart_plan,
+    validate_restart_plan,
+)
+from tests.supervisor.memory_fleet import MemoryFleet, make_pane
+from tests.supervisor.memory_launch import MemoryLaunchSink
+
+POLICY = RestartPolicy()
+SAFE = Durability(dirty=False, unpushed=False, handoff_artifact=False)
+DIRTY = Durability(dirty=True, unpushed=False, handoff_artifact=False)
+
+
+def finding(kind: PromptKind, *, agent="pi", pane_id="w1:p1", machine="local") -> Finding:
+    return Finding(make_pane(pane_id, machine=machine, agent=agent), kind, "x", (), Verdict.ESCALATE, "r", "why")
+
+
+def plan_for(kind, *, agent="pi", durability=SAFE, human=None, spawn="beast") -> RestartPlan:
+    f = finding(kind, agent=agent)
+    return build_restart_plan([f], {f.pane.key: durability}, {f.pane.key: human}, POLICY, spawn_machine=spawn)
+
+
+# --- the ladder ------------------------------------------------------------------------------------------------------
+
+def test_a_stalled_working_pane_starts_with_a_resume_prompt_then_escalates_up_the_ladder() -> None:
+    item = plan_for(PromptKind.WORKING_STALLED).panes[0]
+    assert item.rungs == (RestartRung.SEND_RESUME, RestartRung.CLEAR_REPROMPT, RestartRung.RESTART_HARNESS,
+                          RestartRung.SPAWN_FRESH)
+
+
+@pytest.mark.parametrize("kind", [PromptKind.STREAM_ENDED_LOOP, PromptKind.REDRAW_GARBLED])
+def test_a_looping_or_garbled_pane_skips_the_resume_prompt(kind) -> None:
+    assert plan_for(kind).panes[0].rungs[0] is RestartRung.CLEAR_REPROMPT
+
+
+def test_a_pane_with_uncommitted_work_gets_a_handoff_artifact_before_any_destructive_rung() -> None:
+    rungs = plan_for(PromptKind.STREAM_ENDED_LOOP, durability=DIRTY).panes[0].rungs
+    assert rungs[0] is RestartRung.HANDOFF_ARTIFACT
+    assert rungs.index(RestartRung.HANDOFF_ARTIFACT) < rungs.index(RestartRung.CLEAR_REPROMPT)
+
+
+def test_a_resume_prompt_is_not_destructive_so_it_may_precede_the_handoff() -> None:
+    rungs = plan_for(PromptKind.WORKING_STALLED, durability=DIRTY).panes[0].rungs
+    assert rungs[:2] == (RestartRung.SEND_RESUME, RestartRung.HANDOFF_ARTIFACT)
+
+
+def test_unknown_durability_is_treated_as_not_durable() -> None:
+    unknown = Durability(dirty=None, unpushed=None, handoff_artifact=False)
+    assert unknown.safe is False
+    assert plan_for(PromptKind.STREAM_ENDED_LOOP, durability=unknown).panes[0].rungs[0] is RestartRung.HANDOFF_ARTIFACT
+    assert Durability(True, True, True).safe is True  # a fresh handoff artifact makes it safe
+
+
+def test_a_pane_a_human_touched_is_blocked_with_no_actions() -> None:
+    item = plan_for(PromptKind.STREAM_ENDED_LOOP, human="pane is focused: a person is looking at it").panes[0]
+    assert item.rungs == () and "focused" in (item.blocked or "")
+
+
+def test_ci_hangs_are_not_pane_restarts() -> None:
+    item = plan_for(PromptKind.CI_UNIT_GATES_HANG).panes[0]
+    assert item.rungs == (RestartRung.ESCALATE,)
+
+
+# --- usage limits and auth: escalate, never restart into the same limit ----------------------------------------------
+
+def test_usage_limit_escalates_and_proposes_an_equal_or_larger_context_switch() -> None:
+    item = plan_for(PromptKind.USAGE_LIMIT, agent="pi").panes[0]  # pi: 131072 tokens
+    assert item.rungs == (RestartRung.ESCALATE,)
+    assert item.switch is not None and item.switch.context_tokens >= item.context_tokens
+    assert item.switch.harness != "pi"
+
+
+def test_work_never_moves_to_a_smaller_context() -> None:
+    small = replace(POLICY, claude_context_tokens=1000, codex_context_tokens=1000)
+    f = finding(PromptKind.USAGE_LIMIT, agent="pi")
+    item = build_restart_plan([f], {f.pane.key: SAFE}, {}, small, spawn_machine=None).panes[0]
+    assert item.switch is None and "no equal-or-larger" in (item.escalation or "")
+    unknown = finding(PromptKind.USAGE_LIMIT, agent="other")
+    item = build_restart_plan([unknown], {unknown.pane.key: SAFE}, {}, POLICY, spawn_machine=None).panes[0]
+    assert item.switch is None
+
+
+def test_auth_required_escalates_without_a_switch() -> None:
+    item = plan_for(PromptKind.AUTH_REQUIRED, agent="claude").panes[0]
+    assert item.rungs == (RestartRung.ESCALATE,) and item.switch is None
+
+
+# --- the validator -----------------------------------------------------------------------------------------------------
+
+def test_the_validator_refuses_a_tampered_plan() -> None:
+    good = plan_for(PromptKind.STREAM_ENDED_LOOP, durability=DIRTY)
+    validate_restart_plan(good, POLICY)
+    item = good.panes[0]
+    for bad in (replace(item, rungs=(RestartRung.RESTART_HARNESS,)),  # destructive, not durable, no artifact first
+                replace(item, kind=PromptKind.USAGE_LIMIT.value, rungs=(RestartRung.RESTART_HARNESS,), durable=True),
+                replace(item, blocked="human", rungs=(RestartRung.SEND_RESUME,)),
+                replace(item, switch=replace(plan_for(PromptKind.USAGE_LIMIT).panes[0].switch, context_tokens=1))):
+        with pytest.raises(RestartViolation):
+            validate_restart_plan(replace(good, panes=(bad,)), POLICY)
+
+
+def test_plan_json_round_trips() -> None:
+    p = plan_for(PromptKind.USAGE_LIMIT)
+    assert RestartPlan.from_dict(json.loads(json.dumps(p.to_dict()))) == p
+
+
+# --- durability from real git repos --------------------------------------------------------------------------------------
+
+def git(cwd: Path, *args: str) -> None:
+    subprocess.run(["git", "-C", str(cwd), "-c", "user.name=t", "-c", "user.email=t@t", *args], check=True,
+                   capture_output=True)
+
+
+def repo_with_remote(tmp_path: Path) -> Path:
+    bare, work = tmp_path / "remote.git", tmp_path / "work"
+    subprocess.run(["git", "init", "-q", "--bare", str(bare)], check=True)
+    subprocess.run(["git", "init", "-q", "-b", "main", str(work)], check=True)
+    (work / "a.txt").write_text("a\n")
+    git(work, "add", "a.txt")
+    git(work, "commit", "-qm", "init")
+    git(work, "remote", "add", "origin", str(bare))
+    git(work, "push", "-q", "-u", "origin", "main")
+    return work
+
+
+def test_durability_reads_dirty_unpushed_and_artifact_from_git(tmp_path: Path) -> None:
+    work = repo_with_remote(tmp_path)
+    pane = make_pane(cwd=str(work))
+    assert read_durability(pane, POLICY) == Durability(False, False, False)
+    (work / "a.txt").write_text("changed\n")
+    assert read_durability(pane, POLICY).dirty is True
+    git(work, "commit", "-qam", "local only")
+    now = read_durability(pane, POLICY)
+    assert (now.dirty, now.unpushed) == (False, True) and now.safe is False
+    handoffs = work / ".herdr" / "handoffs"
+    handoffs.mkdir(parents=True)
+    (handoffs / "h.md").write_text("briefing")
+    assert read_durability(pane, POLICY).safe is True
+
+
+def test_a_remote_or_missing_directory_is_unknown_not_safe(tmp_path: Path) -> None:
+    assert read_durability(make_pane(machine="bender"), POLICY).safe is False
+    assert read_durability(make_pane(cwd=str(tmp_path / "absent")), POLICY).dirty is None
+
+
+# --- run: dry-run by default, apply behind every gate --------------------------------------------------------------------
+
+class Gate:
+    def __init__(self, refusal: str | None = None) -> None:
+        self._refusal = refusal
+
+    def refusal(self) -> str | None:
+        return self._refusal
+
+
+def policy_with(apply: bool):
+    pol = load_policy(DEFAULT_POLICY_FILE)
+    return replace(pol, restart=replace(pol.restart, allow_apply=apply))
+
+
+def apply(plan, tmp_path, *, allow=True, gate=None, human=lambda key: None, durable=lambda key: SAFE, sink=None, do=True):
+    sink = sink or MemoryLaunchSink()
+    audit = AuditLog(tmp_path / "a.jsonl")
+    out = run_restart_plan(plan, policy_with(allow), sink, audit, apply=do, gate=gate or Gate(), human_check=human,
+                           durability_now=durable)
+    return out, sink, audit
+
+
+def test_dry_run_sends_nothing_and_audits_the_plan(tmp_path: Path) -> None:
+    out, sink, audit = apply(plan_for(PromptKind.WORKING_STALLED), tmp_path, do=False)
+    assert out.applied is False and sink.calls == [] and audit.read()[0]["event"] == "restart_plan"
+
+
+@pytest.mark.parametrize(("allow", "gate", "why"), [(False, Gate(), "allow_apply"),
+                                                    (True, Gate("supervisor is paused: x"), "paused")])
+def test_apply_is_refused_by_each_global_gate(tmp_path: Path, allow, gate, why) -> None:
+    out, sink, audit = apply(plan_for(PromptKind.WORKING_STALLED), tmp_path, allow=allow, gate=gate)
+    assert why in (out.refusal or "") and sink.calls == [] and audit.read()[-1]["event"] == "restart_refused"
+
+
+def test_apply_runs_only_the_first_rung_per_pane(tmp_path: Path) -> None:
+    out, sink, audit = apply(plan_for(PromptKind.WORKING_STALLED), tmp_path)
+    assert out.applied and [c[0] for c in sink.calls] == ["send_resume"]
+    assert [r["event"] for r in audit.read()] == ["restart_plan", "restart_action"]
+
+
+def test_apply_restart_of_a_dirty_pane_does_the_handoff_first(tmp_path: Path) -> None:
+    out, sink, _ = apply(plan_for(PromptKind.STREAM_ENDED_LOOP, durability=DIRTY), tmp_path, durable=lambda k: DIRTY)
+    assert sink.calls == [("handoff", "local", "w1:p1", "artifact", "pi")]
+
+
+def test_a_human_who_appears_after_planning_skips_the_pane(tmp_path: Path) -> None:
+    out, sink, audit = apply(plan_for(PromptKind.STREAM_ENDED_LOOP), tmp_path, human=lambda key: "pane is focused")
+    assert sink.calls == [] and out.skipped and audit.read()[-1]["event"] == "restart_skipped"
+
+
+def test_a_pane_that_became_dirty_after_planning_is_not_restarted(tmp_path: Path) -> None:
+    out, sink, _ = apply(plan_for(PromptKind.STREAM_ENDED_LOOP), tmp_path, durable=lambda key: DIRTY)
+    assert sink.calls == [] and out.skipped and "not durable" in out.skipped[0][1]
+
+
+def test_escalate_rungs_are_audited_and_never_touch_the_pane(tmp_path: Path) -> None:
+    out, sink, audit = apply(plan_for(PromptKind.USAGE_LIMIT), tmp_path)
+    assert sink.calls == [] and audit.read()[-1]["event"] == "restart_escalate"
+
+
+def test_a_sink_failure_is_audited_and_reported(tmp_path: Path) -> None:
+    sink = MemoryLaunchSink()
+    sink.fail_on = "send_resume"
+    out, _, audit = apply(plan_for(PromptKind.WORKING_STALLED), tmp_path, sink=sink)
+    assert out.applied is False and "send_resume failed" in (out.refusal or "")
+    assert audit.read()[-1]["event"] == "restart_failed"
+
+
+def test_a_tampered_plan_is_refused_even_in_a_dry_run(tmp_path: Path) -> None:
+    good = plan_for(PromptKind.STREAM_ENDED_LOOP, durability=DIRTY)
+    bad = replace(good, panes=(replace(good.panes[0], rungs=(RestartRung.RESTART_HARNESS,)),))
+    with pytest.raises(RestartViolation):
+        apply(bad, tmp_path, do=False)
+
+
+# --- CLI ------------------------------------------------------------------------------------------------------------------
+
+FIX = Path(__file__).parent / "fixtures"
+
+
+def parse(*argv: str) -> argparse.Namespace:
+    parser = argparse.ArgumentParser()
+    register(parser.add_subparsers(dest="cmd"))
+    return parser.parse_args(["supervisor", *argv])
+
+
+def test_cli_plan_json_from_a_real_scan_and_dry_run(tmp_path: Path, capsys) -> None:
+    fleet = MemoryFleet()
+    fleet.add(make_pane("w1:p1", agent="pi", cwd=str(tmp_path)), (FIX / "synthetic_pi_stream_ended_loop.txt").read_text())
+    fleet.add(make_pane("w1:p2", agent="codex", cwd=str(tmp_path)), (FIX / "codex_usage_limit.txt").read_text())
+    sink = MemoryLaunchSink()
+    svc = Services(fleet=fleet, state=tmp_path / "state", load_context=lambda p: None, launch_sink=sink,
+                   probe_runner=ShellProbeRunner({}))
+    assert execute(parse("restart", "plan", "--json", "--no-context", "--human-probe", "0"), svc) == 0
+    data = json.loads(capsys.readouterr().out)
+    by_kind = {p["kind"]: p for p in data["panes"]}
+    assert by_kind["usage_limit"]["rungs"] == ["escalate"] and by_kind["usage_limit"]["switch"] is not None
+    assert by_kind["stream_ended_loop"]["rungs"][0] in ("clear_reprompt", "handoff_artifact")
+    plan_file = tmp_path / "plan.json"
+    plan_file.write_text(json.dumps(data))
+    assert execute(parse("restart", "run", str(plan_file)), svc) == 0
+    assert "dry-run" in capsys.readouterr().out and sink.calls == []
+    assert execute(parse("restart", "run", str(plan_file), "--apply"), svc) != 0  # restart.allow_apply is false
+    assert "allow_apply" in capsys.readouterr().err and sink.calls == []

@@ -124,6 +124,16 @@ class RestartPolicy:
 
     allow_apply: bool = False
     human_quiet_s: float = 300.0
+    handoff_max_age_s: float = 3600.0
+    resume_prompt: str = "Continue from where you stopped. If something failed, say what, then retry once."
+    pi_context_tokens: int = 131072
+    claude_context_tokens: int = 200000
+    codex_context_tokens: int = 200000
+
+    def context_tokens(self, harness: str) -> int:
+        """The context window configured for a harness; 0 (unknown) never qualifies as a switch target."""
+        return {"pi": self.pi_context_tokens, "claude": self.claude_context_tokens,
+                "codex": self.codex_context_tokens}.get(harness, 0)
 
 
 @dataclass(frozen=True)
