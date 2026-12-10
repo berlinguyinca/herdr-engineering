@@ -244,3 +244,36 @@ def test_ci_command_timing_cache_and_budget_flags(tmp_path: Path, capsys) -> Non
     args = parser.parse_args(["supervisor", "ci", "--json", "--no-context", "--no-cache"])
     assert execute(args, svc) == 0
     assert "timing" not in json.loads(capsys.readouterr().out)
+
+
+def test_digest_ci_section_gets_the_same_budget_as_the_ci_command(tmp_path: Path, capsys) -> None:  # noqa: ANN001
+    from herdr_engineering.cli import _build_parser
+    from herdr_engineering.supervisor.cli import Services, execute
+    from tests.supervisor.memory_fleet import MemoryFleet
+    from tests.supervisor.test_ci_watch import make_pane, make_repo
+
+    parser = _build_parser()
+    assert parser.parse_args(["supervisor", "digest"]).max_seconds == 80.0  # same documented default as `supervisor ci`
+    assert parser.parse_args(["supervisor", "ci"]).max_seconds == 80.0
+
+    feature = make_repo(tmp_path / "wt", "feat/x")
+    fleet = MemoryFleet()
+    fleet.add(make_pane("w1:p1", cwd=str(feature)), "idle")
+    reader = SlowReader({1082: rows()[1082]}, delay_s=3.0)
+    reader.read_pr = lambda target: (time.sleep(3.0), copy.deepcopy(rows()[1082]))[1]  # type: ignore[method-assign]
+    svc = Services(fleet=fleet, state=tmp_path / "state", load_context=lambda pane: None, clock=lambda: NOW,
+                   ci_reader=reader)
+    started = time.monotonic()
+    args = parser.parse_args(["supervisor", "digest", "--json", "--no-context", "--max-seconds", "0.2"])
+    assert execute(args, svc) == 0
+    digest = json.loads(capsys.readouterr().out)
+    assert time.monotonic() - started < 2.5  # did not wait for the 3 s read
+    assert digest["ci"]["partial"] is True and digest["ci"]["not_read"]
+
+    args = parser.parse_args(["supervisor", "digest", "--no-context", "--max-seconds", "0.2", "--no-ci"])
+    assert execute(args, svc) == 0
+    assert "PARTIAL" not in capsys.readouterr().out
+
+    args = parser.parse_args(["supervisor", "digest", "--no-context", "--max-seconds", "0.2"])
+    assert execute(args, svc) == 0
+    assert "PARTIAL: time budget reached" in capsys.readouterr().out

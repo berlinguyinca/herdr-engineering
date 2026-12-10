@@ -665,6 +665,7 @@ def register(sub) -> None:
     dg.add_argument("--drift-window", type=int, default=DEFAULT_WINDOW, metavar="N", help="compare the last N prompts with the first")
     dg.add_argument("--drift-threshold", type=float, default=DEFAULT_THRESHOLD, metavar="SIM", help="flag a session when the similarity (0 to 1) falls below this")
     dg.add_argument("--no-ci", action="store_true", help="skip the read-only PR and CI watch")
+    dg.add_argument("--max-seconds", type=float, default=80.0, help="wall-clock budget for the CI section (as `supervisor ci`); unread targets are flagged")
     dg.set_defaults(func=_dispatch)
     ci = ssub.add_parser("ci", help="read-only PR and CI watch for the repos the fleet works on; PROPOSED actions only")
     _common(ci, machine=False)

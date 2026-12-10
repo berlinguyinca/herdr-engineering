@@ -164,7 +164,11 @@ def render_markdown(d: dict[str, Any]) -> str:
         lines += ["## Conflicts (recommendations only; nothing is changed)",
                   *_bullets(render_conflicts(d["conflicts"]), "none"), ""]
     if d.get("ci") is not None:
-        lines += ["## PR and CI watch (proposed actions; nothing is executed)", *_bullets(render_ci(d["ci"]), "none"), ""]
+        lines += ["## PR and CI watch (proposed actions; nothing is executed)", *_bullets(render_ci(d["ci"]), "none")]
+        if d["ci"].get("partial"):
+            lines.append("PARTIAL: time budget reached; not read: "
+                         + ", ".join(d["ci"]["not_read"] + d["ci"]["no_evidence"]))
+        lines.append("")
     if d.get("drift") is not None:
         lines += ["## Drift watch (consider a fresh session)", *_bullets(render_drift(d["drift"]), "none"), ""]
     if d.get("ledger") is not None:
