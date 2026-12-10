@@ -88,3 +88,41 @@ def test_escalation_raises_one_deduped_attention_item(tmp_path):
     items = attention.open_items()
     assert len(items) == 1 and items[0].dedupe_key.startswith("supervisor:local/w1:p1:")
     assert rows[-1]["result"] == "escalated"
+
+
+def run_with_human(tmp_path, f, fleet):
+    from herdr_engineering.supervisor.human import HumanGuard
+    audit = AuditLog(tmp_path / "audit.jsonl")
+    guard = HumanGuard(tmp_path / "human.json", quiet_s=0, probe_s=0, sleep=lambda s: None)
+    out = act(f, apply=True, screens=fleet, sink=fleet, audit=audit, human=guard, settle_s=0, attempts=2)
+    return out, audit.read()
+
+
+def test_screen_that_changes_during_the_human_probe_sends_nothing_even_for_a_working_pane(tmp_path):
+    fleet = MemoryFleet()
+    # reads: fresh check, probe 1, probe 2 (a working pane may change, so the probe lets it through), re-check
+    pane = fleet.add(make_pane(status="working"), PROMPT, PROMPT, OTHER, OTHER, after_keys=IDLE)
+    out, rows = run_with_human(tmp_path, finding(pane), fleet)
+    assert out.result is ActResult.ABORTED_SCREEN_CHANGED and fleet.sent == []
+    assert rows[-1]["result"] == "aborted_screen_changed" and rows[-1]["keys"] == []
+
+
+def test_screen_unreadable_after_the_human_probe_sends_nothing(tmp_path):
+    class Vanishing(MemoryFleet):
+        def read_screen(self, pane):
+            if len(self.reads) >= 3:
+                raise OSError("pane gone")
+            return super().read_screen(pane)
+
+    fleet = Vanishing()
+    pane = fleet.add(make_pane(), PROMPT, PROMPT, PROMPT, after_keys=IDLE)
+    out, rows = run_with_human(tmp_path, finding(pane), fleet)
+    assert out.result is ActResult.ABORTED_SCREEN_CHANGED and fleet.sent == []
+    assert "unreadable" in out.detail and rows[-1]["result"] == "aborted_screen_changed"
+
+
+def test_unchanged_screen_after_the_human_probe_is_sent(tmp_path):
+    fleet = MemoryFleet()
+    pane = fleet.add(make_pane(), PROMPT, PROMPT, PROMPT, PROMPT, PROMPT, after_keys=IDLE)
+    out, _ = run_with_human(tmp_path, finding(pane), fleet)
+    assert out.result is ActResult.SENT_VERIFIED and fleet.sent == [("local/w1:p1", ("enter",))]

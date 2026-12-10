@@ -160,9 +160,24 @@ def _decide(finding: Finding, apply: bool, screens: ScreenSource, sink: KeySink,
     occupied = human.check(finding.pane, screens) if human else None
     if occupied:
         return ActOutcome(ActResult.HUMAN_ACTIVE, occupied + "; no keys sent")
+    if human is not None:  # the probe slept and read twice: look once more so the keys go to the approved prompt
+        changed = _changed_since_approval(finding, screens)
+        if changed:
+            return ActOutcome(ActResult.ABORTED_SCREEN_CHANGED, changed + "; no keys sent")
     if not sink.send_keys(finding.pane, keys):
         return ActOutcome(ActResult.SEND_FAILED, "herdr refused or failed to send keys", keys)
     return _verify(finding, screens, keys, settle_s, attempts)
+
+
+def _changed_since_approval(finding: Finding, screens: ScreenSource) -> str | None:
+    """None when the pane still shows exactly the approved prompt; otherwise why keys must not be sent."""
+    try:
+        fresh = classify(screens.read_screen(finding.pane), finding.pane.harness)
+    except Exception:
+        return "pane unreadable after the human check"
+    if fresh.kind is not finding.kind or excerpt_hash(fresh.excerpt) != excerpt_hash(finding.excerpt):
+        return "prompt changed during the human check"
+    return None
 
 
 def _verify(finding: Finding, screens: ScreenSource, keys: Sequence[str], settle_s: float,
