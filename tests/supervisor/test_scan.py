@@ -66,3 +66,12 @@ def test_evaluate_applies_policy_and_context(tmp_path):
     assert by_pane["p3"].kind is PromptKind.DONE_IDLE and by_pane["p3"].verdict is Verdict.IGNORE
     assert by_pane["p4"].kind is PromptKind.USAGE_LIMIT
     assert "p3" not in seen  # idle panes never trigger a transcript read
+
+
+def test_a_command_box_with_a_description_line_is_escalated_not_approved(tmp_path):
+    # The description line cannot be told from a second shell command in the rendered box, so such a prompt goes to a human.
+    fleet = MemoryFleet()
+    fleet.add(make_pane("p1"), fx("synthetic_claude_bash_permission_with_description.txt"))
+    scanned = scan_panes(fleet, fleet, ["local"], StallTracker(tmp_path / "s.json"), 10)
+    (finding,) = evaluate(scanned.panes, load_policy(DEFAULT_POLICY_FILE), lambda pane: None)
+    assert (finding.verdict, finding.rule_id) == (Verdict.ESCALATE, "default")

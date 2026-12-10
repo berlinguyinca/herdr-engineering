@@ -4,7 +4,6 @@
 │ Bash command                                                                 │
 │                                                                              │
 │   python -m pytest tests/test_widget.py -q                                   │
-│   Run the widget tests                                                       │
 │                                                                              │
 │ Do you want to proceed?                                                      │
 │ ❯ 1. Yes                                                                     │

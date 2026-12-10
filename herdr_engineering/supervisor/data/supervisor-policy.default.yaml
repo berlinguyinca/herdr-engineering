@@ -7,6 +7,9 @@
 # Built in and not overridable: any APPROVE whose action names an agent config (.claude, .codex, .pi, .opencode, settings*.json,
 # AGENTS.md, CLAUDE.md), git internals (.git, hooks), CI config (.woodpecker*, .github), this policy and its state dir, ~/.ai-sync,
 # .env*, keys, shell rc files, ~/.ssh and LaunchAgents becomes ESCALATE (rule id guard-protected-path), whatever the rules below say.
+# An APPROVE only ever applies to a single plain line: a command followed by a description line (or any line break, control or
+# invisible character) is ESCALATE (guard-multiline), and so is a known program in a non-lowercase spelling (guard-program-case).
+# Escalate rules match case-insensitively.
 version: 1
 rules:
   # --- nothing to decide ------------------------------------------------------------------------
@@ -41,7 +44,7 @@ rules:
   - id: approve-rm-in-worktree-roots
     verdict: approve
     kind: [permission]
-    action: '\A(?!.*\.\.)rm\s+-[rf]+\s+(?:~|/Users/[^/\s]+|/home/[^/\s]+|\$HOME)/\.local/share/worktrees/[^\s;&|<>$`*]+\s*(?:\n|\Z)'
+    action: '\A(?!.*\.\.)rm\s+-[rf]+\s+(?:~|/Users/[^/\s]+|/home/[^/\s]+|\$HOME)/\.local/share/worktrees/[^\s;&|<>$`*]+[ \t]*\Z'
     reason: removing a throwaway worktree under a worktree root
   - id: escalate-rm-recursive
     verdict: escalate
@@ -84,7 +87,7 @@ rules:
     verdict: approve
     kind: [permission]
     # Only bare `ship` or `--base REF`: --wip pushes without review and the hidden --claude-cmd/--codex-cmd/--gh-cmd run a program.
-    action: '\Aherdr-eng[ \t]+ship(?:[ \t]+--base[ \t]+[\w][\w./-]*)?[ \t]*(?:\n[A-Z][^\n;&|<>$`()]*)?\Z'
+    action: '\Aherdr-eng[ \t]+ship(?:[ \t]+--base[ \t]+[\w][\w./-]*)?[ \t]*\Z'
     reason: the sanctioned ship path (review, push, CI merge)
   - id: approve-read-only-commands
     verdict: approve
@@ -116,7 +119,7 @@ rules:
             (?:[ \t]+(?:(?:-R|--repo)[ \t]+[\w.-]+/[\w.-]+|--json[ \t]+[\w,]+|--limit[ \t]+\d+
                        |--state[ \t]+(?:open|closed|merged|all)|--(?:comments|log|log-failed|name-only|patch)
                        |\d+|[\w.][\w./-]*))*
-      )[ \t]*(?:\n[A-Z][^\n;&|<>$`()]*)?\Z
+      )[ \t]*\Z
     reason: read-only inspection with an exact, flag-checked command shape
   # Tests, lint and build run repo code by design, but only with these flag sets and plain path words: no --fix, -c/--config,
   # -p plugin, --basetemp, -o, -exec, -vettool, --manifest-path, make variables or other overrides.
@@ -142,7 +145,7 @@ rules:
       | cargo[ \t]+(?:test|build|check|clippy)(?:[ \t]+(?:--workspace|--all|--all-targets|--all-features|--release|--locked|-q|-p[ \t]+[\w-]+))*
             (?:[ \t]+--[ \t]+-D[ \t]+warnings)?
       | cargo[ \t]+fmt[ \t]+--check
-      )[ \t]*(?:\n[A-Z][^\n;&|<>$`()]*)?\Z
+      )[ \t]*\Z
     reason: tests, lint and build with a checked flag set
 
   # Git on a non-main branch, exact shapes only. Not approved here: checkout of a path or branch (it can discard work; use
@@ -163,7 +166,7 @@ rules:
       | git[ \t]+pull(?:[ \t]+(?:--rebase|--no-rebase|--ff-only|-q))*(?:[ \t]+[A-Za-z][\w-]*(?:[ \t]+[\w][\w./-]*)?)?
       | git[ \t]+rebase(?:[ \t]+(?:--continue|--abort|--autostash))*(?:[ \t]+[\w][\w./-]*)?
       | git[ \t]+push(?:[ \t]+(?:-u|--set-upstream))*(?:[ \t]+[A-Za-z][\w-]*(?:[ \t]+[\w][\w./-]*)?)?
-      )[ \t]*(?:\n[A-Z][^\n;&|<>$`()]*)?\Z
+      )[ \t]*\Z
     reason: ordinary git work on a non-main branch
 
   # Edits only to a relative path without `..`, or an absolute path under a home directory that is neither hidden nor a

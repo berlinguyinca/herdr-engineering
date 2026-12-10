@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import fnmatch
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from enum import StrEnum
 from importlib import resources
@@ -31,9 +32,16 @@ _RULE_KEYS = {"id", "verdict", "reason", "harness", "kind", "action", "cwd_glob"
 _TOP_KEYS = {"version", "rules", "limits", "remediations", "ci", "permsync"}
 _CI_KEYS = {"pending_too_long_minutes", "actions"}
 _LIMIT_KEYS = ("per_pane_per_hour", "global_per_hour", "breaker_threshold", "breaker_window_s")
-# A permission box shows the command, then at most one prose description line. A second line that does
-# not look like prose could be another shell command, so an APPROVE on such an action is refused.
-_DESCRIPTION = re.compile(r"[A-Z][^;&|<>$`()]*")
+# An APPROVE applies to exactly one physical line. A permission box may carry a description line under the command, but
+# free text cannot be told from a second shell command (`Git push --force` runs on a case-insensitive filesystem), so any
+# line break, other control or format character, or non-ASCII space in the action downgrades an approval to ESCALATE.
+_UNSAFE_CHAR_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"})
+# Programs whose capitalised spelling still runs them on a case-insensitive filesystem (macOS APFS default).
+_KNOWN_PROGRAMS = frozenset({
+    "git", "gh", "rm", "sudo", "su", "docker", "kubectl", "terraform", "helm", "ansible-playbook", "ssh", "scp", "curl", "wget",
+    "make", "python", "python3", "pytest", "uv", "ruff", "npm", "npx", "node", "go", "cargo", "ls", "cat", "head", "tail", "wc",
+    "which", "grep", "rg", "pwd", "mv", "cp", "chmod", "chown", "dd", "find", "xargs", "sed", "sh", "bash", "zsh", "env",
+    "herdr-eng", "herdr-deploy", "edit"})
 # Agent permission and config files, git internals and hooks, CI config, the supervisor's own policy and state, and
 # secrets. An edit to any of these changes what an agent or the pipeline may do later, so a human decides. This guard is
 # built in: it runs after the rules match and no policy file can lift it.
@@ -150,7 +158,10 @@ class Policy:
             if rule.matches(pane, kind, action, branch):
                 if rule.verdict is Verdict.APPROVE and not _single_command(action):
                     return Decision(Verdict.ESCALATE, "guard-multiline",
-                                    f"rule {rule.id} matched but the action has extra non-prose lines")
+                                    f"rule {rule.id} matched but an approval needs a single plain line")
+                if rule.verdict is Verdict.APPROVE and _odd_program_case(action):
+                    return Decision(Verdict.ESCALATE, "guard-program-case",
+                                    f"rule {rule.id} matched but the program name is not in its lowercase form")
                 if rule.verdict is Verdict.APPROVE and action and _PROTECTED_PATH.search(action):
                     return Decision(Verdict.ESCALATE, PROTECTED_PATH_RULE_ID,
                                     f"rule {rule.id} matched but the action touches an agent, git, CI, policy or secret path")
@@ -159,8 +170,16 @@ class Policy:
 
 
 def _single_command(action: str | None) -> bool:
-    lines = (action or "").split("\n")
-    return len(lines) == 1 or (len(lines) == 2 and bool(_DESCRIPTION.fullmatch(lines[1])))
+    """One physical line with no line break, control or invisible character (a tab and an ASCII space are fine)."""
+    text = action or ""
+    return not any(ch != "\t" and (unicodedata.category(ch) in _UNSAFE_CHAR_CATEGORIES
+                                     or (ch.isspace() and ch != " ")) for ch in text)
+
+
+def _odd_program_case(action: str | None) -> bool:
+    """True when the first word is a known program in a case other than lowercase (`Git`, `RM`, `Sudo`)."""
+    words = (action or "").split(None, 1)
+    return bool(words) and words[0] != words[0].lower() and words[0].lower() in _KNOWN_PROGRAMS
 
 
 def _enum_set(rule_id: str, key: str, raw: Any, enum: type) -> frozenset:
@@ -175,9 +194,9 @@ def _enum_set(rule_id: str, key: str, raw: Any, enum: type) -> frozenset:
     return values
 
 
-def _regex(rule_id: str, key: str, raw: Any) -> re.Pattern[str]:
+def _regex(rule_id: str, key: str, raw: Any, flags: int = 0) -> re.Pattern[str]:
     try:
-        return re.compile(str(raw))
+        return re.compile(str(raw), flags)
     except re.error as exc:
         raise PolicyError(f"rule {rule_id}: {key} is not a valid regex ({exc})") from exc
 
@@ -204,7 +223,8 @@ def _parse_rule(raw: Any, seen: set[str]) -> Rule:
         id=rule_id, verdict=verdict, reason=str(raw.get("reason") or rule_id),
         harness=_enum_set(rule_id, "harness", raw["harness"], Harness) if "harness" in raw else None,
         kind=_enum_set(rule_id, "kind", raw["kind"], PromptKind) if "kind" in raw else None,
-        action=_regex(rule_id, "action", raw["action"]) if "action" in raw else None,
+        action=_regex(rule_id, "action", raw["action"], re.IGNORECASE if verdict is Verdict.ESCALATE else 0)
+        if "action" in raw else None,
         cwd_glob=tuple(str(g) for g in glob) if isinstance(glob, list) and glob else None,
         machine=frozenset(str(m) for m in machine) if isinstance(machine, list) and machine else None,
         branch=_regex(rule_id, "branch", raw["branch"]) if "branch" in raw else None)

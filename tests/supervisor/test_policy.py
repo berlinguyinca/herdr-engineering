@@ -70,7 +70,8 @@ def test_strict_validation(text, needle):
 
 def test_multiline_action_guard_downgrades_approve():
     policy = parse_policy("version: 1\nrules:\n  - {id: a, verdict: approve, action: '\\Als'}\n")
-    assert decide(policy, "ls\nShow files").verdict is Verdict.APPROVE
+    assert decide(policy, "ls").verdict is Verdict.APPROVE
+    assert decide(policy, "ls\nShow files").rule_id == "guard-multiline"
     guarded = decide(policy, "ls\nrm file")
     assert (guarded.verdict, guarded.rule_id) == (Verdict.ESCALATE, "guard-multiline")
     assert decide(policy, "ls\nShow files\nand more").rule_id == "guard-multiline"
@@ -86,7 +87,7 @@ def default():
 
 @pytest.mark.parametrize("action, verdict", [
     ("git status --short", Verdict.APPROVE),
-    ("git status --short\nShow working tree status", Verdict.APPROVE),
+    ("git status --short\nShow working tree status", Verdict.ESCALATE),
     ("python -m pytest tests/test_x.py -q", Verdict.APPROVE),
     ("make -C cdf2ms lint", Verdict.APPROVE),
     ("ruff check herdr_engineering", Verdict.APPROVE),
@@ -210,7 +211,6 @@ def test_read_only_rule_rejects_destructive_or_exec_arguments(default, action):
     "git rev-parse --abbrev-ref HEAD", "git fetch", "git fetch origin", "git remote -v",
     "gh pr view 12", "gh pr view 12 --json state,title", "gh pr checks 12", "gh issue list --limit 5",
     "gh run view 99 --log-failed", "gh pr diff 12 -R owner/repo",
-    "git status\nShow working tree status",
 ])
 def test_read_only_rule_still_approves_benign_shapes(default, action):
     assert decide(default, action).rule_id == "approve-read-only-commands", decide(default, action)
@@ -287,3 +287,51 @@ def test_other_approve_rules_reject_destructive_or_exec_arguments(default, actio
 ])
 def test_other_approve_rules_still_approve_benign_shapes(default, action, rule):
     assert decide(default, action).rule_id == rule, decide(default, action)
+
+
+# ---- second-line and case bypasses ---------------------------------------------------------------
+
+_SAFE_FIRST_LINES = ["git status", "ls", "herdr-eng ship", "pytest -q", "git commit --amend",
+                     "rm -rf /Users/u/.local/share/worktrees/herdr-engineering-foo"]
+_CAPITALISED_SECOND_LINES = ["Git push --force origin main", "Rm -rf ~", "Sudo make install", "Docker rm -f db",
+                             "Show working tree status"]
+
+
+@pytest.mark.parametrize("first", _SAFE_FIRST_LINES)
+@pytest.mark.parametrize("second", _CAPITALISED_SECOND_LINES)
+def test_a_second_line_never_gets_approved_even_when_it_reads_like_prose_or_a_capitalised_command(default, first, second):
+    got = decide(default, f"{first}\n{second}")
+    assert got.verdict is Verdict.ESCALATE, (got, first, second)
+
+
+@pytest.mark.parametrize("separator", ["\r", "\r\n", " ", " ", "\x0b", "\x0c", "\x85", "\\\n", "\n\n"])
+def test_every_line_break_variant_defeats_approval(default, separator):
+    assert decide(default, f"git status{separator}Show files").verdict is Verdict.ESCALATE
+
+
+@pytest.mark.parametrize("action", ["git status\n", "ls\n", "ls\r"])
+def test_a_trailing_line_break_is_not_a_single_line(default, action):
+    assert decide(default, action).verdict is Verdict.ESCALATE
+
+
+@pytest.mark.parametrize("action", [
+    "GIT PUSH --FORCE", "Git push --force origin feat/x", "Git push origin main", "GIT push -f origin feat/x",
+    "Rm -rf /Users/u/IdeaProjects", "RM -RF ~", "Rm -rf", "Sudo make install", "SUDO ls", "Docker rm -f db",
+    "DOCKER SYSTEM PRUNE", "Gh pr merge 3", "GH PR MERGE 3", "Kubectl apply -f x", "TERRAFORM apply",
+])
+def test_case_variants_of_escalated_commands_still_escalate(default, action):
+    assert decide(default, action).verdict is Verdict.ESCALATE, action
+
+
+@pytest.mark.parametrize("action", ["Git status", "LS", "Ls -la", "Pytest -q", "Git commit -m x", "Herdr-eng ship", "Make test"])
+def test_a_capitalised_program_token_is_never_approved(default, action):
+    assert decide(default, action).verdict is Verdict.ESCALATE, action
+
+
+def test_a_loose_user_rule_cannot_approve_a_capitalised_known_program_or_an_escalate_regex_in_another_case():
+    user = parse_policy("version: 1\nrules:\n  - {id: all, verdict: approve, kind: [permission], action: '.'}\n")
+    assert decide(user, "git status").verdict is Verdict.APPROVE
+    for action in ("Git status", "Rm file", "SUDO ls"):
+        assert decide(user, action).verdict is Verdict.ESCALATE, action
+    user_escalate = parse_policy("version: 1\nrules:\n  - {id: e, verdict: escalate, action: 'danger'}\n")
+    assert decide(user_escalate, "DANGER now").rule_id == "e"

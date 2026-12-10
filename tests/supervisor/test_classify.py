@@ -19,6 +19,7 @@ EXPECTED = {
     "synthetic_claude_bash_permission_pytest.txt": (Harness.CLAUDE, PromptKind.PERMISSION),
     "synthetic_claude_bash_permission_force_push.txt": (Harness.CLAUDE, PromptKind.PERMISSION),
     "synthetic_claude_bash_permission_git_status.txt": (Harness.CLAUDE, PromptKind.PERMISSION),
+    "synthetic_claude_bash_permission_with_description.txt": (Harness.CLAUDE, PromptKind.PERMISSION),
     "synthetic_claude_edit_permission.txt": (Harness.CLAUDE, PromptKind.PERMISSION),
     "synthetic_claude_question_choice.txt": (Harness.CLAUDE, PromptKind.QUESTION_CHOICE),
     "synthetic_claude_freeform_question.txt": (Harness.CLAUDE, PromptKind.QUESTION_FREEFORM),

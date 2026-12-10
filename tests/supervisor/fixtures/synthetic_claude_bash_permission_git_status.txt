@@ -2,7 +2,6 @@
 │ Bash command                                                                 │
 │                                                                              │
 │   git status --short                                                         │
-│   Show working tree status                                                   │
 │                                                                              │
 │ Do you want to proceed?                                                      │
 │ ❯ 1. Yes                                                                     │
