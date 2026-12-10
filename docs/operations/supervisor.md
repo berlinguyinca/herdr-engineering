@@ -21,6 +21,9 @@ APPROVE.
 | `herdr-eng supervisor pause [--reason R]` / `resume` | kill switch: while paused no key is sent; scan and digest still work |
 | `herdr-eng supervisor status [--json]` | pause state, the run loop's heartbeat and pid, open circuit breakers |
 | `herdr-eng supervisor breaker reset <pane>` | close one pane's circuit breaker (`w1:p1` means local, or `machine/w1:p1`) |
+| `herdr-eng supervisor state [--json]` | the whole state directory, what exists in it; refreshes `journal.md` |
+| `herdr-eng supervisor handoff-brief` | print a self-sufficient, secret-free briefing for a successor supervisor |
+| `herdr-eng supervisor followup add <pane> <note>` / `done <id>` / `list` | things to check later, per pane |
 
 `run` options for the safeguards below: `--heartbeat-max-age S` (default 3 cycles), `--human-quiet S` (default
 120), `--human-probe S` (default 2).
@@ -70,6 +73,17 @@ Exit codes: `0` ok; `2` invalid policy or usage; `3` no machine could be queried
   same prompt (excerpt hash) was approved `breaker_threshold` times in the window the pane's breaker opens:
   `act` returns `breaker_open`, raises an attention item and audits it, and nothing more is sent to that pane
   until `supervisor breaker reset <pane>`. State is in `limits.json`; `supervisor status` lists open breakers.
+
+## Self-handoff at 50% context
+
+The supervisor agent runs for days, so it hands itself off. Each round it runs `herdr-eng handoff context`
+and, at 50% or more, runs `supervisor state` and `supervisor handoff-brief`, then starts a fresh supervisor
+through the existing `herdr-eng handoff` machinery with that brief. All durable state lives in the one state
+directory; `journal.md` there is generated from it: open escalations (escalate findings from the audit log in
+the last 24 hours, latest per pane and kind; a fresh scan confirms whether they still stand), pending
+follow-ups per pane (`followups.json`) and the rules in force (policy rules and limits). The brief adds the
+pause state, loop heartbeat, open breakers and action counts, and the commands to continue. It never includes
+screen excerpts, and free text (follow-up notes, pause reasons) is redacted for token, key and password shapes.
 
 ## Policy
 

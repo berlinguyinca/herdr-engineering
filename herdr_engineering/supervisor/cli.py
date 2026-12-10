@@ -32,6 +32,7 @@ from .policy import (
     user_policy_file,
 )
 from .scan import HerdrFleet, ScanResult, StallTracker, evaluate, scan_panes
+from .state import JOURNAL, Followups, build_state, render_brief, render_journal
 
 EXIT_OK = 0
 EXIT_POLICY = 2
@@ -304,7 +305,60 @@ def _cmd_digest(args, svc: Services) -> int:
     return EXIT_OK
 
 
-_HANDLERS = {"scan": _cmd_scan, "run": _cmd_run, "policy": _cmd_policy, "context": _cmd_context,
+def _journal_state(args, svc: Services):
+    st = build_state(svc.state, resolve_policy_path(args.policy), svc.clock)
+    svc.state.mkdir(parents=True, exist_ok=True)
+    (svc.state / JOURNAL).write_text(render_journal(st))
+    return st
+
+
+def _cmd_state(args, svc: Services) -> int:
+    try:
+        st = _journal_state(args, svc)
+    except PolicyError as exc:
+        print(f"policy error: {exc}", file=sys.stderr)
+        return EXIT_POLICY
+    if args.json:
+        print(json.dumps({"state_dir": str(st.state_dir), "paused": st.paused, "pause_reason": st.pause_reason,
+                          "loop_pid": st.loop_pid, "loop_alive": st.loop_alive, "loop_cycle": st.loop_cycle,
+                          "breakers": [{"pane": p, "reason": r} for p, r in st.breakers],
+                          "escalations": [asdict(e) for e in st.escalations],
+                          "followups": [asdict(f) for f in st.followups], "rules": [asdict(r) for r in st.rules],
+                          "audit_counts": st.audit_counts, "files": [asdict(f) for f in st.files]}, indent=1))
+        return EXIT_OK
+    print(f"state directory: {st.state_dir}")
+    for f in st.files:
+        print(f"  {f.name:16} {'present' if f.exists else 'absent ':7} {f.purpose}")
+    print(f"open escalations {len(st.escalations)}, follow-ups {len(st.followups)}, rules {len(st.rules)}")
+    return EXIT_OK
+
+
+def _cmd_handoff_brief(args, svc: Services) -> int:
+    try:
+        print(render_brief(_journal_state(args, svc)))
+    except PolicyError as exc:
+        print(f"policy error: {exc}", file=sys.stderr)
+        return EXIT_POLICY
+    return EXIT_OK
+
+
+def _cmd_followup(args, svc: Services) -> int:
+    store = Followups(svc.state / "followups.json", svc.clock)
+    if args.followup_command == "add":
+        item = store.add(args.pane if "/" in args.pane else f"{LOCAL_MACHINE}/{args.pane}", args.note)
+        print(f"follow-up #{item.id} added for {item.pane}")
+    elif args.followup_command == "done":
+        if not store.done(args.id):
+            print(f"no open follow-up #{args.id}")
+            return 1
+        print(f"follow-up #{args.id} closed")
+    else:
+        for f in store.open():
+            print(f"#{f.id} {f.pane}: {f.note}")
+    return EXIT_OK
+
+
+_HANDLERS = {"state": _cmd_state, "handoff-brief": _cmd_handoff_brief, "followup": _cmd_followup, "scan": _cmd_scan, "run": _cmd_run, "policy": _cmd_policy, "context": _cmd_context,
              "digest": _cmd_digest, "pause": _cmd_pause, "resume": _cmd_resume, "status": _cmd_status,
              "breaker": _cmd_breaker}
 
@@ -377,3 +431,19 @@ def register(sub) -> None:
     dg = ssub.add_parser("digest", help="one compact digest: counts by machine, who waits, goals")
     _common(dg)
     dg.set_defaults(func=_dispatch)
+    sta = ssub.add_parser("state", help="all durable supervisor state in one tree; refreshes journal.md")
+    sta.add_argument("--policy", default=None)
+    sta.add_argument("--json", action="store_true")
+    sta.set_defaults(func=_dispatch)
+    hb = ssub.add_parser("handoff-brief", help="print a self-sufficient, secret-free briefing for a successor supervisor")
+    hb.add_argument("--policy", default=None)
+    hb.set_defaults(func=_dispatch)
+    fu = ssub.add_parser("followup", help="things to check later, per pane (shown in the journal and the brief)")
+    fsub = fu.add_subparsers(dest="followup_command", required=True)
+    fa = fsub.add_parser("add")
+    fa.add_argument("pane", help="pane key, e.g. bender/w1:p2")
+    fa.add_argument("note")
+    fd = fsub.add_parser("done")
+    fd.add_argument("id", type=int)
+    fsub.add_parser("list")
+    fu.set_defaults(func=_dispatch)
