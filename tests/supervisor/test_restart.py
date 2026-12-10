@@ -392,3 +392,25 @@ def test_cli_apply_sends_nothing_to_a_forged_kind_matching_the_live_screen(tmp_p
     code = execute(parse("restart", "run", str(plan_file), "--apply", "--policy", str(policy_file),
                          "--human-probe", "0"), svc)
     assert code != 0 and sink.calls == []
+
+
+# --- plan fields that are typed into a pane ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("field,value", [("harness", "claude; rm -rf ~"), ("harness", "bogus"),
+                                         ("spawn_machine", "beast\n/clear"), ("spawn_machine", "--machine x"),
+                                         ("pane_id", "-w1:p1"), ("machine", "beast; id")])
+def test_the_validator_refuses_plan_fields_that_would_be_typed_into_a_pane(field, value) -> None:
+    item = plan_for(PromptKind.STREAM_ENDED_LOOP).panes[0]
+    bad = replace(item, **{field: value}, **({"pane": f"{value}/{item.pane_id}"} if field == "machine" else {}))
+    if field == "pane_id":
+        bad = replace(bad, pane=f"{item.machine}/{value}")
+    with pytest.raises(RestartViolation):
+        validate_restart_plan(RestartPlan((bad,)), POLICY)
+
+
+def test_a_forged_harness_is_never_typed_into_the_pane(tmp_path: Path) -> None:
+    item = plan_for(PromptKind.STREAM_ENDED_LOOP).panes[0]
+    sink = MemoryLaunchSink()
+    with pytest.raises(RestartViolation):
+        apply(RestartPlan((replace(item, harness="claude; rm -rf ~"),)), tmp_path, sink=sink)
+    assert sink.calls == []

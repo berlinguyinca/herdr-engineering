@@ -12,6 +12,7 @@ lock and durability per pane at that moment, and executes only the first rung pe
 
 from __future__ import annotations
 
+import re
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -22,7 +23,7 @@ from typing import Any, Protocol
 from .audit import AuditLog
 from .conflicts import _git
 from .dispatch import GateLike
-from .models import LOCAL_MACHINE, Finding, PaneRef, PromptKind
+from .models import LOCAL_MACHINE, Finding, Harness, PaneRef, PromptKind
 from .policy import Policy, RestartPolicy
 
 
@@ -50,6 +51,7 @@ _LADDERS: dict[PromptKind, tuple[RestartRung, ...]] = {
 HANDLED_KINDS = frozenset(_LADDERS)
 ESCALATE_ONLY = frozenset({PromptKind.USAGE_LIMIT, PromptKind.AUTH_REQUIRED, PromptKind.CI_UNIT_GATES_HANG})
 _NEVER_RESTART = ESCALATE_ONLY | {PromptKind.SUSPECT_INJECTION}
+_IDENT = re.compile(r"[A-Za-z0-9_][\w.@:-]*")  # machine, pane and spawn-machine names: no spaces, newlines, leading dash
 _SWITCH_ORDER = ("claude", "codex", "pi")
 
 
@@ -117,6 +119,7 @@ class RestartPlan:
         except (KeyError, TypeError, ValueError) as exc:
             raise RestartError(f"not a restart plan: {exc}") from exc
         for p in plan.panes:
+            _check_typed_fields(p)
             _check_kind_and_rungs(p)
         return plan
 
@@ -183,6 +186,16 @@ def build_restart_plan(findings: Sequence[Finding], durability: Mapping[str, Dur
     return RestartPlan(tuple(panes))
 
 
+def _check_typed_fields(p: PanePlan) -> None:
+    """Plan-file strings that reach `herdr` arguments or the text typed into the pane must be plain names and a known
+    harness, never free text a hand-edited plan could smuggle a command through."""
+    for name, value in (("machine", p.machine), ("pane_id", p.pane_id), ("spawn_machine", p.spawn_machine)):
+        if value is not None and not _IDENT.fullmatch(value):
+            raise RestartViolation(f"{p.pane}: {name} {value!r} is not a plain name")
+    if p.harness not in {h.value for h in Harness}:
+        raise RestartViolation(f"{p.pane}: {p.harness!r} is not a known harness")
+
+
 def _check_kind_and_rungs(p: PanePlan) -> None:
     """The kind must be one the restart ladder handles (never suspect_injection, a permission or a question), and every
     rung must be one that kind's ladder permits (plus the handoff artifact the durability rule inserts)."""
@@ -196,6 +209,7 @@ def _check_kind_and_rungs(p: PanePlan) -> None:
 
 def validate_restart_plan(plan: RestartPlan, policy: RestartPolicy) -> None:
     for p in plan.panes:
+        _check_typed_fields(p)
         _check_kind_and_rungs(p)
         if p.pane != f"{p.machine}/{p.pane_id}":
             raise RestartViolation(f"{p.pane}: pane key does not match the targeted pane {p.machine}/{p.pane_id}")
