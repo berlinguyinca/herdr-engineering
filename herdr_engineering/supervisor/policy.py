@@ -40,7 +40,10 @@ _DESCRIPTION = re.compile(r"[A-Z][^;&|<>$`()]*")
 PROTECTED_PATH_RULE_ID = "guard-protected-path"
 _PROTECTED_PATH = re.compile(r"""(?ix)(?<![\w.-])(?:
     \.(?:claude|codex|pi|opencode|git|github|woodpecker[\w.-]*|husky|ai-sync|gitlab-ci[\w.-]*|gitattributes|gitmodules
-        |pre-commit-config[\w.-]*|env[\w.-]*)(?![\w.-])
+        |pre-commit-config[\w.-]*|env[\w.-]*|ssh|aws|gnupg
+        |(?:bash|zsh)(?:rc|_profile|env|_login)|zprofile|profile)(?![\w.-])
+  | Library/Launch(?:Agents|Daemons)
+  | authorized_keys|crontab
   | settings[\w.-]*\.json
   | (?:AGENTS|CLAUDE)\.md
   | supervisor-(?:policy|pricing)[\w.-]*

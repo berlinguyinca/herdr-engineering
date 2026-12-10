@@ -220,7 +220,7 @@ def test_read_only_rule_still_approves_benign_shapes(default, action):
     ".git/hooks/pre-commit", ".git/config", "AGENTS.md", "CLAUDE.md", "docs/CLAUDE.md", ".woodpecker.yml",
     ".woodpecker/ci.yaml", ".github/workflows/ci.yml", "~/.config/herdr-eng/supervisor-policy.yaml",
     "supervisor-policy.yaml", "~/.local/share/herdr-engineering/state/limits.json", "~/.ai-sync/config.yml",
-    ".env", ".env.local", "deploy/.env.production", "server.pem", "id_rsa", "id_ed25519", "src/../.claude/settings.json",
+    ".env", ".env.local", "deploy/.env.production", "~/.zshrc", ".bashrc", ".ssh/config", "Library/LaunchAgents/x.plist", "server.pem", "id_rsa", "id_ed25519", "src/../.claude/settings.json",
 ])
 @pytest.mark.parametrize("branch", ["feat/x", "fix/y"])
 def test_edits_to_guarded_paths_always_escalate(default, path, branch):
@@ -242,3 +242,48 @@ def test_guarded_paths_cannot_be_approved_by_a_user_policy_rule_placed_first():
 ])
 def test_ordinary_edits_are_still_approved(default, action):
     assert decide(default, action).verdict is Verdict.APPROVE, action
+
+
+# ---- adversarial pass: the other approve rules are argument-aware too ------------------------------
+
+@pytest.mark.parametrize("action", [
+    "herdr-eng ship --wip", "herdr-eng ship --gh-cmd ./x", "herdr-eng ship --claude-cmd=./x", "herdr-eng ship hook x",
+    "pytest --basetemp=/Users/u", "pytest -p evil", "pytest -c /x/pytest.ini", "python -m pytest --rootdir=/",
+    "uv run pytest -p x", "ruff check --fix", "ruff check --config x.toml", "ruff format --check --config x",
+    "make test SHELL=./x", "make -C x test CC=y", "go build -o /x ./...", "go test -exec ./x ./...",
+    "go vet -vettool=./x ./...", "cargo clippy --fix", "cargo test --manifest-path /x/Cargo.toml",
+    "npm run lint -- --fix", "npm test -- --script x", "npx eslint --fix src", "npx eslint --rulesdir x src",
+    "npx tsc --outFile x", "npx playwright test --config x",
+    "git checkout .", "git checkout -- .", "git checkout README.md", "git checkout -f feat/y", "git switch -f feat/y",
+    "git switch --discard-changes feat/y", "git stash drop", "git stash clear", "git rebase -x ./x main",
+    "git rebase --exec ./x main", "git rebase -i main", "git push --delete origin feat/x", "git push origin :feat/x",
+    "git push origin --mirror", "git push --all", "git push --tags", "git push --receive-pack=./x",
+    "git commit --no-verify -m x", "git commit -n -m x", 'git commit -m "$(rm x)"', "git pull --upload-pack=./x",
+    "git add -A; id", "git reset --hard", "git clean -fd", "git branch -D x", "git restore .",
+    "edit /etc/hosts", "edit ~/.zshrc", "edit /Users/u/.zshrc", "edit /Users/u/.ssh/config", "edit ../x.py",
+    "edit src/../../x.py", "edit /Users/u/Library/LaunchAgents/x.plist", "edit /Users/u/.bashrc", "edit /tmp/x",
+    "edit ~/.profile", "edit /home/u/.config/fish/config.fish", "edit /Users/u/.local/bin/tool",
+])
+def test_other_approve_rules_reject_destructive_or_exec_arguments(default, action):
+    assert decide(default, action).verdict is Verdict.ESCALATE, decide(default, action)
+
+
+@pytest.mark.parametrize("action, rule", [
+    ("herdr-eng ship", "approve-herdr-ship"), ("herdr-eng ship --base origin/main", "approve-herdr-ship"),
+    ("pytest -q tests/a.py::test_x", "approve-test-lint-build"), ("uv run pytest -q", "approve-test-lint-build"),
+    ("ruff check herdr_engineering", "approve-test-lint-build"), ("make -C cdf2ms test", "approve-test-lint-build"),
+    ("go test ./...", "approve-test-lint-build"), ("go test -race -count=1 ./pkg/...", "approve-test-lint-build"),
+    ("cargo test --workspace", "approve-test-lint-build"), ("npm test", "approve-test-lint-build"),
+    ("npm run lint", "approve-test-lint-build"), ("npx tsc --noEmit", "approve-test-lint-build"),
+    ("git add -A", "approve-git-on-feature-branch"), ("git add src/a.py tests/b.py", "approve-git-on-feature-branch"),
+    ("git commit -m 'fix parser'", "approve-git-on-feature-branch"), ("git commit -am 'x'", "approve-git-on-feature-branch"),
+    ("git switch -c feat/z", "approve-git-on-feature-branch"), ("git checkout -b feat/z", "approve-git-on-feature-branch"),
+    ("git stash", "approve-git-on-feature-branch"), ("git stash pop", "approve-git-on-feature-branch"),
+    ("git pull --rebase origin feat/x", "approve-git-on-feature-branch"), ("git rebase main", "approve-git-on-feature-branch"),
+    ("git push", "approve-git-on-feature-branch"), ("git push -u origin feat/x", "approve-git-on-feature-branch"),
+    ("edit src/a.py", "approve-edit-on-feature-branch"), ("edit ./src/a.py", "approve-edit-on-feature-branch"),
+    ("edit /Users/u/IdeaProjects/x/src/a.py", "approve-edit-on-feature-branch"),
+    ("edit /Users/u/.local/share/worktrees/w/src/a.py", "approve-edit-on-feature-branch"),
+])
+def test_other_approve_rules_still_approve_benign_shapes(default, action, rule):
+    assert decide(default, action).rule_id == rule, decide(default, action)
