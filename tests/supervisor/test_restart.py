@@ -29,6 +29,7 @@ from herdr_engineering.supervisor.restart import (
     run_restart_plan,
     validate_restart_plan,
 )
+from tests.supervisor.adversarial import ADVERSARIAL
 from tests.supervisor.memory_fleet import MemoryFleet, make_pane
 from tests.supervisor.memory_launch import MemoryLaunchSink
 
@@ -330,3 +331,64 @@ def test_cli_apply_sends_nothing_to_a_pane_whose_live_screen_is_a_usage_limit(tm
     assert sink.calls == []
     last = AuditLog(svc.state / "audit.jsonl").read()[-1]
     assert last["event"] == "restart_refused" and "usage_limit" in last["reason"]
+
+
+# --- forged kinds ------------------------------------------------------------------------------------------------------
+
+FORGED = [PromptKind.SUSPECT_INJECTION, PromptKind.PERMISSION, PromptKind.QUESTION_CHOICE]
+
+
+def forged_plan(kind: PromptKind, rungs=(RestartRung.SEND_RESUME,)) -> RestartPlan:
+    item = plan_for(PromptKind.WORKING_STALLED).panes[0]
+    return RestartPlan((replace(item, kind=kind.value, rungs=rungs),))
+
+
+@pytest.mark.parametrize("kind", FORGED)
+def test_the_validator_refuses_a_kind_the_restart_ladder_does_not_handle(kind) -> None:
+    with pytest.raises(RestartViolation, match="not a restartable kind"):
+        validate_restart_plan(forged_plan(kind), POLICY)
+
+
+@pytest.mark.parametrize("kind", FORGED)
+def test_from_dict_refuses_a_kind_the_restart_ladder_does_not_handle(kind) -> None:
+    with pytest.raises(RestartViolation):
+        RestartPlan.from_dict(forged_plan(kind).to_dict())
+
+
+def test_an_unknown_kind_string_is_a_typed_error_not_a_crash() -> None:
+    data = plan_for(PromptKind.WORKING_STALLED).to_dict()
+    data["panes"][0]["kind"] = "bogus"
+    with pytest.raises(RestartViolation):
+        RestartPlan.from_dict(data)
+    with pytest.raises(RestartViolation):
+        validate_restart_plan(replace(plan_for(PromptKind.WORKING_STALLED), panes=(
+            replace(plan_for(PromptKind.WORKING_STALLED).panes[0], kind="bogus"),)), POLICY)
+
+
+def test_the_validator_refuses_rungs_the_kind_does_not_permit() -> None:
+    # a looping pane never gets the plain resume prompt; a stalled pane never gets ESCALATE
+    for kind, rung in ((PromptKind.STREAM_ENDED_LOOP, RestartRung.SEND_RESUME),
+                       (PromptKind.WORKING_STALLED, RestartRung.ESCALATE)):
+        with pytest.raises(RestartViolation, match="not permitted"):
+            validate_restart_plan(forged_plan(kind, (rung,)), POLICY)
+
+
+@pytest.mark.parametrize("screen,kind", [
+    ((FIX / "synthetic_claude_bash_permission_git_status.txt").read_text(), PromptKind.PERMISSION),
+    ((FIX / "synthetic_claude_question_choice.txt").read_text(), PromptKind.QUESTION_CHOICE),
+    (ADVERSARIAL[sorted(ADVERSARIAL)[0]], PromptKind.SUSPECT_INJECTION)])
+def test_cli_apply_sends_nothing_to_a_forged_kind_matching_the_live_screen(tmp_path: Path, screen, kind) -> None:
+    fleet = MemoryFleet()
+    fleet.add(make_pane("w1:p1", agent="pi", cwd=str(tmp_path)), screen)
+    sink = MemoryLaunchSink()
+    svc = Services(fleet=fleet, state=tmp_path / "state", load_context=lambda p: None, launch_sink=sink,
+                   probe_runner=ShellProbeRunner({}))
+    plan_file = tmp_path / "plan.json"
+    plan_file.write_text(json.dumps(forged_plan(kind).to_dict()))
+    policy_file = tmp_path / "policy.yaml"
+    policy_file.write_text(DEFAULT_POLICY_FILE.read_text().replace(
+        "restart:\n  allow_apply: false", "restart:\n  allow_apply: true", 1))
+    Control(svc.state).beat(pid=os.getpid(), cycle=1, interval_s=60)
+    code = execute(parse("restart", "run", str(plan_file), "--apply", "--policy", str(policy_file),
+                         "--human-probe", "0"), svc)
+    assert code != 0 and sink.calls == []

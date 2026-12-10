@@ -110,12 +110,15 @@ class RestartPlan:
     @staticmethod
     def from_dict(data: Mapping[str, Any]) -> RestartPlan:
         try:
-            return RestartPlan(tuple(
+            plan = RestartPlan(tuple(
                 PanePlan(**{**p, "rungs": tuple(RestartRung(r) for r in p["rungs"]),
                             "switch": Switch(**p["switch"]) if p.get("switch") else None})
                 for p in data["panes"]))
         except (KeyError, TypeError, ValueError) as exc:
             raise RestartError(f"not a restart plan: {exc}") from exc
+        for p in plan.panes:
+            _check_kind_and_rungs(p)
+        return plan
 
 
 # --- facts -----------------------------------------------------------------------------------------------------------
@@ -180,8 +183,20 @@ def build_restart_plan(findings: Sequence[Finding], durability: Mapping[str, Dur
     return RestartPlan(tuple(panes))
 
 
+def _check_kind_and_rungs(p: PanePlan) -> None:
+    """The kind must be one the restart ladder handles (never suspect_injection, a permission or a question), and every
+    rung must be one that kind's ladder permits (plus the handoff artifact the durability rule inserts)."""
+    handled = {k.value: k for k in HANDLED_KINDS}
+    if p.kind not in handled:
+        raise RestartViolation(f"{p.pane}: {p.kind!r} is not a restartable kind")
+    allowed = {*_LADDERS[handled[p.kind]], RestartRung.HANDOFF_ARTIFACT}
+    if bad := [r.value for r in p.rungs if r not in allowed]:
+        raise RestartViolation(f"{p.pane}: rung(s) {', '.join(bad)} not permitted for {p.kind}")
+
+
 def validate_restart_plan(plan: RestartPlan, policy: RestartPolicy) -> None:
     for p in plan.panes:
+        _check_kind_and_rungs(p)
         if p.pane != f"{p.machine}/{p.pane_id}":
             raise RestartViolation(f"{p.pane}: pane key does not match the targeted pane {p.machine}/{p.pane_id}")
         if p.kind in {k.value for k in ESCALATE_ONLY} and p.rungs != (RestartRung.ESCALATE,):
@@ -270,7 +285,7 @@ def run_restart_plan(plan: RestartPlan, policy: Policy, sink: RestartSink, audit
             continue
         if rung is not None:
             live = live_kind(key)
-            if live != PromptKind(p.kind):
+            if live not in HANDLED_KINDS or live in _NEVER_RESTART or live != PromptKind(p.kind):
                 reason = (f"live screen is {live.value if live else 'unreadable'}, not the planned {p.kind}: "
                           "no rung applies")
                 audit.record_event("restart_refused" if live in _NEVER_RESTART else "restart_skipped",
