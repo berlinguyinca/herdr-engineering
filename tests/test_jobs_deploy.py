@@ -138,6 +138,7 @@ def _systemctl(env, present: tuple[str, ...], fail_disable: bool = False, disabl
     key = env["home"] / ".config/herdr-engineering/ci-report-relay.env"   # with a key file the container can run the CI report relay
     key.parent.mkdir(parents=True, exist_ok=True)
     key.write_text("HERDR_ENGINEERING_API_KEY=placeholder-for-test\n")
+    key.chmod(0o600)
     body = f"""echo "systemctl $*" >> {log}
 case "$*" in
   "--user cat "*) case " {' '.join(present)} " in *" $3 "*) exit 0 ;; *) echo "No files found for $3." >&2; exit 1 ;; esac ;;
@@ -241,6 +242,8 @@ def test_a_relay_timer_the_operator_left_off_gets_no_stamp_even_when_every_check
     r = _ds.deploy(env)
     assert r.returncode == 0, r.stdout + r.stderr
     assert not _stamp(env).exists(), "a later failed check or rollback must not switch on what the operator left off"
+    assert "herdr-ci-report-relay.timer" in _disables(env), "the already-disabled timer still gets `disable --now` (harmless, pinned)"
+    assert not any(ln.startswith("systemctl --user enable") and "herdr-ci-report-relay" in ln for ln in _log(env))
 
 
 def test_an_unwritable_stamp_keeps_the_relay_timer_and_the_deploy_succeeds(env) -> None:
@@ -293,10 +296,24 @@ def test_the_ci_report_relay_state_dir_is_private_and_an_absent_key_becomes_an_e
     assert placeholder.is_file() and placeholder.stat().st_size == 0
 
 
+def test_the_first_deploy_seeds_only_the_relays_checkpoint_file_keeping_its_mode(env) -> None:
+    host = env["home"] / ".local/state/herdr-ci-report-relay"
+    host.mkdir(parents=True, mode=0o700)
+    (host / "checkpoint.json").write_text('{"version":1,"reports":{}}')
+    (host / "checkpoint.json").chmod(0o600)
+    (host / ".checkpoint.json.tmp123").write_text("partial")
+    assert _ds.deploy(env).returncode == 0
+    seeded = env["home"] / ".local/state/herdr-jobs/ci-report-relay"
+    assert sorted(p.name for p in seeded.iterdir()) == ["checkpoint.json"]
+    assert stat.S_IMODE((seeded / "checkpoint.json").stat().st_mode) == 0o600
+    assert (seeded / "checkpoint.json").read_text() == '{"version":1,"reports":{}}'
+
+
 def test_a_present_key_file_is_the_mount_source_and_no_placeholder_is_made(env) -> None:
     key = env["home"] / ".config/herdr-engineering/ci-report-relay.env"
     key.parent.mkdir(parents=True, exist_ok=True)
     key.write_text("HERDR_ENGINEERING_API_KEY=placeholder-for-test\n")
+    key.chmod(0o600)
     assert _ds.deploy(env).returncode == 0
     assert not (env["home"] / ".local/share/herdr-engineering/jobs-placeholder/ci-relay-key").exists()
 

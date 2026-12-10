@@ -298,12 +298,18 @@ def _write_private(path, raw):
             os.unlink(temporary)
 
 
+def check_operator_key(key):
+    """Refuse a key that is not printable ASCII (33..126); the message never carries the key."""
+    if not key.isascii() or any(ord(char) < 33 or ord(char) > 126 for char in key):
+        raise ValueError('Invalid operator key')
+
+
 class Relay:
     def __init__(self, control_plane, state_dir, *, key='', allow_open=False):
         if not key and not allow_open:
             raise ValueError('Set an operator key or explicitly allow the open trusted-network server')
-        if key and (not key.isascii() or any(ord(char) < 33 or ord(char) > 126 for char in key)):
-            raise ValueError('Invalid operator key')
+        if key:
+            check_operator_key(key)
         self.endpoint = _endpoint(control_plane)
         self.key = key
         self.opener = urllib.request.build_opener(_NoRedirect)
@@ -454,8 +460,8 @@ class Relay:
 
 
 API_KEY_VARIABLE = 'HERDR_ENGINEERING_API_KEY'
-_OTHER_VARIABLE = re.compile(r'^(?:export\s+)?[A-Z_][A-Z0-9_]*\s*=')   # an env-file line, UPPER_SNAKE name
 _ASSIGNMENT = re.compile(r'^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$')
+_ANY_VARIABLE = re.compile(r'^(?:export\s+)?[A-Za-z_][A-Za-z0-9_]*\s*=(.*)$')   # IDENT=REST; REST of only '=' is base64 padding
 
 
 def read_api_key_file(path):
@@ -466,7 +472,10 @@ def read_api_key_file(path):
     nor the key ever appear in it.
     """
     try:
-        text = Path(path).read_text(encoding='utf-8')
+        with open(path, 'rb') as stream:
+            if os.fstat(stream.fileno()).st_mode & 0o077:
+                raise ValueError('API key file must not be accessible to group or others (chmod 600)')
+            text = stream.read().decode('utf-8')
     except (OSError, UnicodeDecodeError) as exc:
         reason = type(exc).__name__ + (f' ({errno.errorcode.get(exc.errno, exc.errno)})' if isinstance(exc, OSError) else '')
         raise ValueError(f'API key file cannot be read: {reason}') from None
@@ -481,11 +490,14 @@ def read_api_key_file(path):
                 value = value[1:-1].strip()
             named.append(value)
     candidates = named or lines
-    if not named and len(lines) == 1 and _OTHER_VARIABLE.match(lines[0]):
-        # one env-file line that names another variable: not a key, and sending it would only fail authentication
-        raise ValueError('API key file sets another variable, not HERDR_ENGINEERING_API_KEY')
+    if not named and len(lines) == 1:
+        other = _ANY_VARIABLE.match(lines[0])
+        if other is not None and other.group(1).strip('='):
+            # one env-file line that names another variable: not a key, and sending it would only fail authentication
+            raise ValueError('API key file sets another variable, not HERDR_ENGINEERING_API_KEY')
     if len(candidates) != 1 or not candidates[0]:
         raise ValueError('API key file must hold exactly one non-empty key (bare, or HERDR_ENGINEERING_API_KEY=value)')
+    check_operator_key(candidates[0])
     return candidates[0]
 
 
