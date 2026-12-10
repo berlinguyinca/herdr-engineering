@@ -17,8 +17,7 @@ APPROVE.
 | `herdr-eng supervisor digest [--since 24h] [--json] [--capacity]` | periodic digest: shipped PRs/branches, blocked panes, open escalations, approvals and refusals, breakers, stalls with proposed fixes, per-machine load, token ledger, drift watch |
 | `herdr-eng supervisor ci [--json] [--repo OWNER/NAME]` | read-only PR and CI watch for the repos the local panes work on; PROPOSED actions only (also a digest section, `--no-ci` skips it) |
 | `herdr-eng supervisor conflicts [--json]` | read-only: agent panes sharing a worktree, a repo and branch, a mismatched branch or uncommitted files; recommendations only (also a digest section) |
-| `herdr-eng supervisor learn [--json]` | record human takeovers of escalated prompts and write PROPOSED policy rules to `proposals.json`; nothing is applied |
-| `herdr-eng supervisor policy apply-proposal <id> --yes` | a human merges one proposal into the user policy; refused without `--yes` and for anything on the hard-escalate list |
+| `herdr-eng supervisor learn [--json]` | record human takeovers of escalated prompts and write PROPOSED policy rules to `proposals.json`; nothing is applied, the human edits the policy file by hand |
 | `herdr-eng supervisor ledger [--since 24h] [--json] [--pricing F]` | read-only token usage and cost estimate per session, pane, harness and model; orchestrator vs executor vs other |
 | `herdr-eng supervisor context <pane>` | big-picture record for `<pane id>` or `<machine>/<pane id>` |
 | `herdr-eng supervisor policy check\|show [--policy F]` | validate or print the policy |
@@ -176,9 +175,8 @@ recommendation is serialize, separate worktree (under `~/.local/share/worktrees`
 is a human takeover. `supervisor run` and `supervisor learn` log it to `takeovers.jsonl` (harness, prompt kind, command
 shape, repo, what the pane did next; no screen text). `learn` clusters takeovers (three or more, two followed by work)
 into PROPOSED approve rules in `proposals.json` with evidence counts; the human's answer is not observed, so a human
-reviews each one. `supervisor policy apply-proposal <id> --yes` appends one rule after the existing rules, validates the
-merged strict YAML, and refuses any rule that would approve force-push, main, production deploys, credentials, sudo,
-`rm -rf`, payments, the bender rollout or a suspected injection.
+reviews each one. Proposals are shown to the human, who edits the policy file by hand; there is no command that merges
+one.
 
 ## Policy
 
@@ -200,34 +198,20 @@ prompt. An APPROVE whose action has a second line that is not a plain sentence i
 * Fail closed: unknown prompt, unknown branch, changed screen or unlisted key means no send.
 * Screens are never sent anywhere; the audit log keeps a 400 character excerpt and its hash.
 * The supervisor must not edit its own permission settings or the policy without human approval.
-* v2 plans (dispatch, restart, permsync) are proposals; see the apply-path table below.
+* The permsync plan is a proposal; see the apply-path table below.
 
-## v2: plan generators
+## Plan generators
 
 Everything below is a PLAN generator. Plans are read-only, deterministic (no LLM call inside the supervisor) and
-audited; nothing is executed unless a human passes an explicit flag AND the policy section allows it AND the guard
-layers agree. Opus is for orchestration only; max/ultra effort and Fable are never selected unless the policy flags
-`dispatch.allow_max_effort` / `dispatch.allow_fable` are set.
+audited; nothing is executed.
+
+**Not in this branch.** `supervisor dispatch`, `supervisor restart` and `supervisor policy apply-proposal` (with their
+`dispatch:` and `restart:` policy sections) were never run live. They live on `feat/supervisor-v1` pending review and
+are not part of what is described here.
 
 * `supervisor ci [--timing] [--max-seconds N] [--workers N] [--no-cache]`: bounded concurrent PR and CI reads, a TTL
   cache in the state directory, partial results flagged when the budget runs out, and a distinct `ci_unreachable`
   cause when Woodpecker cannot be read.
-* `supervisor dispatch plan --goal <text|file> [--repo R] [--json]` and `dispatch run <plan.json> [--apply]`: one
-  `/autospec-define` step on claude and N `/autospec-run` steps on pi with qwen4, each placed on the best machine
-  (never an unknown, quarantined or open-breaker machine). Routing is validated on every plan and again at run:
-  `/autospec-define` runs under claude only; `/autospec-run` runs under pi with qwen4 only. A violation names the
-  step and says to escalate. The qwen4 model and autospec profile come from the policy `dispatch:` section.
-  Every orchestrator cwd and step worktree must be an absolute, resolved path of plain segments under the policy
-  `dispatch.worktree_root` (default `~/.local/share/worktrees`). With `--apply`, each launched step's worktree is
-  created first (`git -C <repo> worktree add <path> -b feat/<name>` off the repo's default branch; `--repo` must then
-  be a local checkout path); if that fails or the path already holds something else, the apply is refused and audited
-  with nothing launched.
-* `supervisor restart plan [--pane P|--machine M] [--json]` and `restart run <plan.json> [--apply]`: the minimal
-  ladder per stalled pane (send resume prompt; clear and re-prompt through a handoff briefing; restart the harness
-  through the handoff; spawn a fresh pane on a better machine). Every ladder starts with a durability check
-  (uncommitted, unpushed or unknown state needs a handoff artifact first) and the human-first lock (a pane a human
-  focused or typed in recently is never touched). Usage-limit and login panes are escalated, never restarted; a
-  model or harness switch is only proposed to an equal or larger context window, never smaller.
 * `supervisor permsync plan [--json] [--sync-repo P] [--local-only]`: compares the permission allow lists of claude,
   codex, opencode and pi across saved machines with the canonical `policy/permissions.yaml` of the ai-sync repo
   (default `~/.ai-sync`). With no canonical policy it refuses; it never guesses. It never proposes broadening beyond
@@ -240,10 +224,7 @@ layers agree. Opus is for orchestration only; max/ultra effort and Fable are nev
 | Path | Default | Needs flag | Needs policy | Guard layers checked | Executes |
 | --- | --- | --- | --- | --- | --- |
 | `supervisor run` (approve prompts) | dry-run | `--apply` | rule says APPROVE | pause, heartbeat, human lock, rate limit, breakers, screen re-read | allow-listed keys to the pane |
-| `supervisor dispatch run` | validate and audit only | `--apply` | `dispatch.allow_apply: true` | routing re-validated, pause, heartbeat, breakers on used machines, pane caps, unplaced steps refuse | create worktree, create tab, start agent, send prompt (orchestrator plus dependency-free steps, or `--only`) |
-| `supervisor restart run` | validate and audit only | `--apply` | `restart.allow_apply: true` | pause, heartbeat, human lock re-checked per pane, durability re-checked before destructive rungs, plan re-validated | first rung per pane only, through a `RestartSink` |
 | `supervisor permsync apply` | refuses | n/a | `permsync.allow_apply` (still refuses) | n/a | nothing; use `ai-sync` |
-| `supervisor policy apply-proposal` | prints the proposal | `--yes` | n/a | human only | merges into the policy file |
 
 Never pass `--apply` from an agent pane: the agent proposes plans and shows them to the human.
 

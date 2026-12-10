@@ -21,6 +21,13 @@ YYYY-MM-DD. The format follows Keep a Changelog.
 - Tests that forced pressure with a fixed 1% line or a 99% reserve (`test_build_hygiene.py`, `test_cargo_host.py`) derive it from the filesystem's real usage; a whiteale CI node's `/tmp` is 0.7% used. Reproduced on a 20 GB HFS+ image at 0.5% used: 6 failures before, 0 after.
 - `scratch_safety` and `build_cleanup` run `ps`/`lsof` under `C.UTF-8` and decode UTF-8. Under a locale the host lacks (a CI agent leaking `LANG=en_US.UTF-8` into an image without it), `ps` printed `café` as `caf?`, so a live process using `.../dd-café` no longer named it and the scratch reaper judged the directory unused. Whiteale: 3/3 failures under en_US before, 3/3 passes after.
 - `test_foreign_owner_refused` picks a directory really owned by another user (`/usr/bin` shows the caller's uid inside an unprivileged apptainer image); the fleet-watch timeout test uses 15 s, not 1 s, against its 60 s hang; the two ReDoS/linear-scan timing bounds allow a loaded CI node (measured 1.05 s and 3.02 s for linear work; the regressions took 7 s+ and minutes).
+### Note: supervisor dispatch, restart and `policy apply-proposal` are not in this branch
+
+- `supervisor dispatch` (plan and run), `supervisor restart` (plan and run), `supervisor policy apply-proposal`, their
+  `dispatch:` and `restart:` policy sections and `memory_launch.py` live on `feat/supervisor-v1`, pending review. They
+  were never run live. This branch keeps the read-only and dry-run-by-default parts only: nothing here launches a pane,
+  restarts a session or edits the policy file.
+
 ### Added: permission sync plans (item 17)
 
 - `supervisor permsync plan [--json] [--sync-repo P] [--local-only] [--machines a,b]` compares the allow lists of claude,
@@ -29,26 +36,7 @@ YYYY-MM-DD. The format follows Keep a Changelog.
   rules. It never proposes broadening beyond canonical, never proposes a hard-escalate rule (force-push, main,
   production, credentials, sudo, rm -rf, payments, bender rollouts), never reads credential files and masks
   credential-bearing rules. With no canonical policy it refuses rather than guess.
-- `supervisor permsync apply` is a documented stub: it refuses and points at the existing `ai-sync` tool.
-
-### Added: session restart plans (item 16)
-
-- `supervisor restart plan [--pane P|--machine M] [--json]` proposes the minimal ladder per stalled pane (resume prompt,
-  clear and re-prompt, restart through the handoff, spawn on a better machine) after two checks: a durability check
-  (uncommitted, unpushed or unknown state gets a handoff artifact first) and the human-first lock. Usage-limit and
-  login panes are escalated, never restarted; a switch proposal only goes to an equal or larger context window.
-- `supervisor restart run <plan.json>` is a dry-run; `--apply` needs policy `restart.allow_apply: true`, re-checks the
-  human lock and durability per pane, and executes only the first rung per pane through a `RestartSink`.
-
-### Added: orchestrator dispatch plans (item 15)
-
-- `supervisor dispatch plan --goal <text|file> [--repo R] [--json]` builds a deterministic plan: one Opus orchestrator
-  (orchestration only) plus `/autospec-define` (claude only) and `/autospec-run` (pi with the qwen4 model only) steps,
-  placed through `placement.py`, each in a new tab with a worktree under `~/.local/share/worktrees`, each with a
-  restart, Sonnet takeover, escalate ladder. A routing validator refuses any mis-routed plan with a typed error.
-- `supervisor dispatch run <plan.json>` is a dry-run; `--apply` composes only `herdr tab create`, `agent start` and
-  `agent prompt`, and only with policy `dispatch.allow_apply: true` (default false), an unpaused live supervisor, no open
-  breaker and pane room. New policy sections `dispatch:`, `restart:` and `permsync:` (all apply gates default false).
+- `supervisor permsync apply` is a documented stub: it refuses and points at the existing `ai-sync` tool. New policy section `permsync:` (`allow_apply`, default false).
 
 ### Changed: `supervisor ci` is fast and explains red PRs (item 14)
 
@@ -62,11 +50,11 @@ YYYY-MM-DD. The format follows Keep a Changelog.
   `ci_unreachable`, not `unknown`.
 - `redact` now also hides the value in `Authorization: Bearer <token>`.
 
-### Added: supervisor learning loop (`supervisor learn`, `policy apply-proposal`)
+### Added: supervisor learning loop (`supervisor learn`)
 
 - An escalated prompt that disappears from a pane that is still there, with no key sent by the supervisor (the audit log shows no send), is recorded as a human takeover in `takeovers.jsonl` (harness, prompt kind, the requested command reduced to its shape, repo, what the pane did next; never screen text). `supervisor run` records them each cycle and `supervisor learn [--json]` does too.
 - `supervisor learn` clusters repeated takeovers (3 or more, at least 2 followed by work) and writes PROPOSED approve rules with evidence counts to `proposals.json`; nothing is applied.
-- `supervisor policy apply-proposal <id> --yes` validates and merges one proposal into the user policy, after every existing rule. It refuses without `--yes`, and refuses any rule that would approve a force push, main, a production deploy, credentials, sudo, `rm -rf`, payments, the bender rollout or a suspected injection.
+- Proposals are only shown to the human, who edits the policy file by hand; nothing merges them (`policy apply-proposal` is on `feat/supervisor-v1`).
 
 ### Added: supervisor conflict detection (`supervisor conflicts`)
 

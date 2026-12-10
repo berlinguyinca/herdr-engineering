@@ -23,21 +23,9 @@ from .conflicts import render_conflicts, scan_conflicts
 from .context import DEFAULT_TTL_S, ContextStore, load_context
 from .control import DEFAULT_CYCLE_S, HEARTBEAT_CYCLES, Control, SendGate, pid_alive
 from .digest import DEFAULT_SINCE_S, build_digest, cached_contexts, parse_duration, render_markdown
-from .dispatch import (
-    DispatchError,
-    DispatchPlan,
-    GitWorktreeSink,
-    HerdrLaunchSink,
-    build_plan,
-    pane_room,
-    run_plan,
-)
 from .drift import DEFAULT_MIN_PROMPTS, DEFAULT_THRESHOLD, DEFAULT_WINDOW, scan_drift
 from .human import DEFAULT_PROBE_S, DEFAULT_QUIET_S, HumanGuard
 from .learn import (
-    ProposalRefused,
-    ProposalStore,
-    apply_proposal,
     learn_report,
     record_takeovers,
     render_learn,
@@ -46,12 +34,9 @@ from .ledger import PricingError, build_ledger, load_pricing, render_ledger
 from .limits import LimitGuard
 from .models import (
     LOCAL_MACHINE,
-    STALL_KINDS,
     ContextRecord,
     Finding,
-    Harness,
     PaneRef,
-    PromptKind,
     Verdict,
 )
 from .notify import EscalationNotifier, default_notifier
@@ -76,15 +61,6 @@ from .policy import (
     resolve_policy_path,
     user_policy_file,
 )
-from .restart import (
-    HANDLED_KINDS,
-    HerdrRestartSink,
-    RestartError,
-    RestartPlan,
-    build_restart_plan,
-    read_durability,
-    run_restart_plan,
-)
 from .scan import HerdrFleet, ScanResult, StallTracker, evaluate, scan_panes
 from .state import JOURNAL, Followups, build_state, render_brief, render_journal
 
@@ -108,8 +84,6 @@ class Services:
     notifier: EscalationNotifier | None = None
     home: Path | None = None  # where claude/pi/codex transcripts live; None skips the token ledger
     ci_reader: CiReader | None = None  # read-only gh/Woodpecker reader; None means the live one
-    launch_sink: Any = None  # dispatch LaunchSink; None means the real herdr CLI
-    worktree_sink: Any = None  # dispatch WorktreeSink; None means real `git worktree add`
     config_sources: Callable[[str], Any] | None = None  # permsync: machine -> read-only ConfigSource; None means ssh
 
 
@@ -299,24 +273,6 @@ def _cmd_breaker(args, svc: Services) -> int:
     return 1
 
 
-def _cmd_apply_proposal(args, svc: Services) -> int:
-    if not args.proposal_id:
-        print("apply-proposal needs a proposal id (see `supervisor learn`)", file=sys.stderr)
-        return EXIT_USAGE
-    if not args.yes:
-        print("refusing without --yes: a proposed rule changes what the supervisor may approve; review it first "
-              "(`supervisor learn`), then repeat with --yes", file=sys.stderr)
-        return EXIT_USAGE
-    try:
-        target = apply_proposal(ProposalStore(svc.state / "proposals.json"), args.proposal_id,
-                                Path(args.policy) if args.policy else None)
-    except ProposalRefused as exc:
-        print(str(exc), file=sys.stderr)
-        return EXIT_USAGE
-    print(f"applied proposal {args.proposal_id} to {target}")
-    return EXIT_OK
-
-
 def _cmd_learn(args, svc: Services) -> int:
     got = _collect(args, svc)
     if isinstance(got, int):
@@ -334,8 +290,6 @@ def _cmd_learn(args, svc: Services) -> int:
 
 
 def _cmd_policy(args, svc: Services) -> int:
-    if args.policy_command == "apply-proposal":
-        return _cmd_apply_proposal(args, svc)
     if args.policy_command == "init":
         dest = Path(args.to) if args.to else None
         target = dest or user_policy_file()
@@ -597,193 +551,6 @@ def _cmd_placement(args, svc: Services) -> int:
     return EXIT_OK
 
 
-def _goal_text(value: str) -> str:
-    path = Path(value).expanduser()
-    return (path.read_text() if len(value) < 512 and path.is_file() else value).strip()
-
-
-def _avoid_map(svc: Services, machines: list[str], policy: Policy) -> dict[str, str]:
-    """Machines a new executor must not land on: an open breaker, a stalled pane, or a worktree/branch conflict."""
-    avoid: dict[str, str] = {}
-    for b in LimitGuard(svc.state / "limits.json", Limits(), svc.clock).open_breakers():
-        avoid.setdefault(b.pane.split("/", 1)[0], f"open circuit breaker on {b.pane}")
-    try:
-        result = scan_panes(svc.fleet, svc.fleet, machines, StallTracker(svc.state / "stall.json"), DEFAULT_STALL_MINUTES)
-        for f in evaluate(result.panes, policy, None):
-            if f.kind in STALL_KINDS:
-                avoid.setdefault(f.pane.machine, f"stalled pane {f.pane.key} ({f.kind.value})")
-        for c in scan_conflicts(_local_panes(svc), {}):
-            avoid.setdefault(LOCAL_MACHINE, f"{c.kind.value} conflict on {c.where}")
-    except Exception as exc:  # noqa: BLE001 - a failed look is reported, never silently treated as clean
-        print(f"warning: stall/conflict scan failed: {exc}", file=sys.stderr)
-    return avoid
-
-
-def _fresh_capacity(args, svc: Services, machines: list[str]) -> list[Any]:
-    return collect(svc.fleet, svc.probe_runner or _default_probe_runner(), machines, read_quarantined(svc.state))
-
-
-def _cmd_dispatch_plan(args, svc: Services) -> int:
-    from ..disk_hygiene import load_policy as disk_policy
-    try:
-        policy = load_policy(args.policy)
-    except PolicyError as exc:
-        print(f"policy error: {exc}", file=sys.stderr)
-        return EXIT_POLICY
-    machines = args.machine or [LOCAL_MACHINE, *[m for m in svc.fleet.machines() if m != LOCAL_MACHINE]]
-    min_free = args.min_free_gb if args.min_free_gb is not None else disk_policy().lowdisk_min_free_gb
-    try:
-        plan = build_plan(_goal_text(args.goal), args.repo or "unspecified", policy.dispatch,
-                          _fresh_capacity(args, svc, machines), executors=args.executors,
-                          worktrees_root=Path(args.worktrees_root).expanduser(), min_free_gb=min_free,
-                          max_panes=args.max_panes, avoid=_avoid_map(svc, machines, policy))
-    except DispatchError as exc:
-        print(f"refused: {exc}", file=sys.stderr)
-        return EXIT_USAGE
-    if args.json:
-        print(json.dumps(plan.to_dict(), indent=1))
-        return EXIT_OK
-    for o in plan.orchestrators:
-        print(f"orchestrator {o.id}: {o.harness.value}/{o.model} on {o.machine or 'UNPLACED'} (orchestration only)")
-    for st in plan.steps:
-        print(f"{st.id}: {st.command.value} -> {st.harness.value}/{st.model} on {st.machine or 'UNPLACED'} in {st.worktree}"
-              + (f" after {', '.join(st.depends_on)}" if st.depends_on else ""))
-    print("\n".join([*(f"note: {n}" for n in plan.notes), *(f"ESCALATE: {e}" for e in plan.escalations)]))
-    print("plan only: nothing was launched. Review it, then `supervisor dispatch run <plan.json>` (dry-run by default).")
-    return EXIT_OK
-
-
-def _cmd_dispatch_run(args, svc: Services) -> int:
-    try:
-        policy = load_policy(args.policy)
-        plan = DispatchPlan.from_dict(json.loads(Path(args.plan).read_text()))
-    except (PolicyError, OSError, ValueError, DispatchError) as exc:
-        print(f"cannot load: {exc}", file=sys.stderr)
-        return EXIT_USAGE
-    control = Control(svc.state, svc.clock)
-    gate = SendGate(control, HEARTBEAT_CYCLES * DEFAULT_CYCLE_S)
-    machines = sorted({x.machine for x in (*plan.orchestrators, *plan.steps) if x.machine})
-    room = None
-    if args.apply and machines:
-        room = {c.machine: pane_room(c, args.max_panes) for c in _fresh_capacity(args, svc, machines)}
-    try:
-        out = run_plan(plan, policy, svc.launch_sink or HerdrLaunchSink(), audit_mod.AuditLog(svc.state / "audit.jsonl"),
-                       apply=args.apply, worktrees=svc.worktree_sink or GitWorktreeSink(), gate=gate,
-                       only=args.only or (),
-                       breakers=LimitGuard(svc.state / "limits.json", Limits(), svc.clock).open_breakers(), pane_room=room)
-    except DispatchError as exc:
-        print(f"refused: {exc}", file=sys.stderr)
-        return EXIT_USAGE
-    if out.refusal:
-        print(out.refusal, file=sys.stderr)
-        return EXIT_USAGE
-    if not args.apply:
-        print("dry-run: validated and audited the plan; nothing was launched (pass --apply, with policy dispatch.allow_apply)")
-        return EXIT_OK
-    print(f"launched: {', '.join(out.launched)}; deferred to the orchestrator: {', '.join(s.id for s in out.deferred) or '-'}")
-    return EXIT_OK
-
-
-def _cmd_dispatch(args, svc: Services) -> int:
-    return {"plan": _cmd_dispatch_plan, "run": _cmd_dispatch_run}[args.dispatch_command](args, svc)
-
-
-def _spawn_machine(args, svc: Services) -> str | None:
-    from ..disk_hygiene import load_policy as disk_policy
-    machines = [LOCAL_MACHINE, *[m for m in svc.fleet.machines() if m != LOCAL_MACHINE]]
-    best = choose_machine(_fresh_capacity(args, svc, machines),
-                          Requirement(disk_policy().lowdisk_min_free_gb, DEFAULT_MAX_PANES)).best
-    return best
-
-
-def _live_pane(svc: Services, key: str) -> PaneRef | None:
-    machine, _, pane_id = key.partition("/")
-    try:
-        return next((p for p in svc.fleet.list_panes(machine) if p.pane_id == pane_id), None)
-    except Exception:  # noqa: BLE001 - an unreadable machine means the pane cannot be shown to be free
-        return None
-
-
-def _cmd_restart_plan(args, svc: Services) -> int:
-    got = _collect(args, svc)
-    if isinstance(got, int):
-        return got
-    result, findings, policy = got
-    wanted = [f for f in findings if f.kind in HANDLED_KINDS and (not args.pane or args.pane in (f.pane.key, f.pane.pane_id))]
-    human = HumanGuard(svc.state / "human.json", policy.restart.human_quiet_s, args.human_probe, svc.clock)
-    plan = build_restart_plan(
-        wanted, {f.pane.key: read_durability(f.pane, policy.restart, svc.clock) for f in wanted},
-        {f.pane.key: human.check(f.pane, svc.fleet) for f in wanted}, policy.restart,
-        spawn_machine=_spawn_machine(args, svc) if wanted else None)
-    if args.json:
-        print(json.dumps(plan.to_dict(), indent=1))
-        return EXIT_OK
-    for p in plan.panes:
-        print(f"{p.pane} ({p.harness}, {p.kind}): "
-              + (p.blocked or " -> ".join(r.value for r in p.rungs))
-              + (f"  [{p.escalation}]" if p.escalation else ""))
-    print(f"{len(plan.panes)} pane(s). plan only: nothing was sent. `supervisor restart run <plan.json>` is a dry-run by default.")
-    return EXIT_OK
-
-
-def _cmd_restart_run(args, svc: Services) -> int:
-    try:
-        policy = load_policy(args.policy)
-        plan = RestartPlan.from_dict(json.loads(Path(args.plan).read_text()))
-    except (PolicyError, OSError, ValueError, RestartError) as exc:
-        print(f"cannot load: {exc}", file=sys.stderr)
-        return EXIT_USAGE
-    human = HumanGuard(svc.state / "human.json", policy.restart.human_quiet_s, args.human_probe, svc.clock)
-
-    def free(key: str) -> str | None:
-        pane = _live_pane(svc, key)
-        return "pane not found or machine unreadable" if pane is None else human.check(pane, svc.fleet)
-
-    def durable(key: str):
-        pane = _live_pane(svc, key)
-        return read_durability(pane, policy.restart, svc.clock) if pane else read_durability(
-            PaneRef(key.partition("/")[0], "", "", Harness.OTHER, None, None, ""), policy.restart, svc.clock)
-
-    def live_kind(key: str) -> PromptKind | None:
-        machine = key.partition("/")[0]
-        try:
-            scanned = scan_panes(svc.fleet, svc.fleet, [machine], StallTracker(svc.state / "stall.json"),
-                                 DEFAULT_STALL_MINUTES)
-            hit = [f for f in evaluate(scanned.panes, load_policy(args.policy), None) if f.pane.key == key]
-        except Exception:  # noqa: BLE001 - a pane that cannot be re-read is not restarted
-            return None
-        if hit:
-            return hit[0].kind
-        listed = machine in scanned.listed and key not in scanned.errors
-        return PromptKind.NONE if listed and _live_pane(svc, key) is not None else None  # working again: recovered
-
-    def live_harness(key: str) -> str | None:
-        pane = _live_pane(svc, key)
-        return None if pane is None else pane.harness.value
-
-    try:
-        out = run_restart_plan(plan, policy, svc.launch_sink or HerdrRestartSink(),
-                               audit_mod.AuditLog(svc.state / "audit.jsonl"), apply=args.apply,
-                               gate=SendGate(Control(svc.state, svc.clock), HEARTBEAT_CYCLES * DEFAULT_CYCLE_S),
-                               human_check=free, durability_now=durable, live_kind=live_kind, live_harness=live_harness)
-    except RestartError as exc:
-        print(f"refused: {exc}", file=sys.stderr)
-        return EXIT_USAGE
-    if out.refusal:
-        print(out.refusal, file=sys.stderr)
-        return EXIT_USAGE
-    if not args.apply:
-        print("dry-run: validated and audited the plan; nothing was sent (pass --apply, with policy restart.allow_apply)")
-        return EXIT_OK
-    print(f"did: {', '.join(f'{k}:{r.value}' for k, r in out.actions) or '-'}; "
-          f"skipped: {', '.join(f'{k} ({why})' for k, why in out.skipped) or '-'}")
-    return EXIT_OK
-
-
-def _cmd_restart(args, svc: Services) -> int:
-    return {"plan": _cmd_restart_plan, "run": _cmd_restart_run}[args.restart_command](args, svc)
-
-
 def _cmd_permsync_plan(args, svc: Services) -> int:
     home = Path(args.home) if args.home else (svc.home or Path.home())
     repo = Path(args.sync_repo) if args.sync_repo else Path.home() / ".ai-sync"
@@ -820,7 +587,7 @@ def _cmd_permsync(args, svc: Services) -> int:
     return {"plan": _cmd_permsync_plan, "apply": _cmd_permsync_apply}[args.permsync_command](args, svc)
 
 
-_HANDLERS = {"permsync": _cmd_permsync, "restart": _cmd_restart, "dispatch": _cmd_dispatch, "placement": _cmd_placement, "state": _cmd_state, "handoff-brief": _cmd_handoff_brief, "followup": _cmd_followup, "scan": _cmd_scan, "run": _cmd_run, "policy": _cmd_policy, "context": _cmd_context,
+_HANDLERS = {"permsync": _cmd_permsync, "placement": _cmd_placement, "state": _cmd_state, "handoff-brief": _cmd_handoff_brief, "followup": _cmd_followup, "scan": _cmd_scan, "run": _cmd_run, "policy": _cmd_policy, "context": _cmd_context,
              "digest": _cmd_digest, "learn": _cmd_learn, "ci": _cmd_ci, "conflicts": _cmd_conflicts, "ledger": _cmd_ledger, "pause": _cmd_pause, "resume": _cmd_resume, "status": _cmd_status,
              "breaker": _cmd_breaker}
 
@@ -869,9 +636,7 @@ def register(sub) -> None:
                     help="refuse to send when this loop's heartbeat is older (default 3 cycles)")
     ru.set_defaults(func=_dispatch)
     po = ssub.add_parser("policy", help="validate or print the policy")
-    po.add_argument("policy_command", choices=("check", "show", "init", "apply-proposal"))
-    po.add_argument("proposal_id", nargs="?", default=None, help="apply-proposal: the id shown by `supervisor learn`")
-    po.add_argument("--yes", action="store_true", help="apply-proposal: confirm the merge into the policy file")
+    po.add_argument("policy_command", choices=("check", "show", "init"))
     po.add_argument("--policy", default=None)
     po.add_argument("--to", default=None, help="init: destination (default ~/.config/herdr-eng/supervisor-policy.yaml)")
     po.set_defaults(func=_dispatch)
@@ -938,35 +703,6 @@ def register(sub) -> None:
     pl.add_argument("--max-panes", type=int, default=DEFAULT_MAX_PANES, help="pane cap per machine")
     pl.add_argument("--json", action="store_true")
     pl.set_defaults(func=_dispatch)
-    dp = ssub.add_parser("dispatch", help="orchestrator dispatch: plan (read-only) and run (dry-run unless --apply)")
-    dsub = dp.add_subparsers(dest="dispatch_command", required=True)
-    dpp = dsub.add_parser("plan", help="deterministic plan: Opus orchestrator + routed executor steps; launches nothing")
-    _common(dpp)
-    dpp.add_argument("--goal", required=True, help="the goal text, or a path to a file holding it")
-    dpp.add_argument("--repo", default=None, help="owner/name the goal targets")
-    dpp.add_argument("--executors", type=int, default=1, help="parallel /autospec-run executors")
-    dpp.add_argument("--min-free-gb", type=float, default=None)
-    dpp.add_argument("--max-panes", type=int, default=DEFAULT_MAX_PANES)
-    dpp.add_argument("--worktrees-root", default="~/.local/share/worktrees")
-    dpr = dsub.add_parser("run", help="validate and audit a saved plan; launch only with --apply and policy dispatch.allow_apply")
-    _common(dpr, machine=False)
-    dpr.add_argument("plan", help="plan.json from `dispatch plan --json`")
-    dpr.add_argument("--apply", action="store_true", help="actually launch (also needs policy dispatch.allow_apply: true)")
-    dpr.add_argument("--only", action="append", metavar="STEP_ID", help="launch just this step (repeatable)")
-    dpr.add_argument("--max-panes", type=int, default=DEFAULT_MAX_PANES)
-    dp.set_defaults(func=_dispatch)
-    rs = ssub.add_parser("restart", help="restart plans for stalled panes (plan is read-only; run is dry-run unless --apply)")
-    rsub = rs.add_subparsers(dest="restart_command", required=True)
-    rsp = rsub.add_parser("plan", help="minimal restart ladder per stalled pane, after a durability check and the human lock")
-    _common(rsp)
-    rsp.add_argument("--pane", default=None, help="only this pane (key or pane id)")
-    rsp.add_argument("--human-probe", type=float, default=DEFAULT_PROBE_S, help="seconds between the two human-activity reads")
-    rsr = rsub.add_parser("run", help="validate and audit a saved plan; sends only with --apply and policy restart.allow_apply")
-    _common(rsr, machine=False)
-    rsr.add_argument("plan", help="plan.json from `restart plan --json`")
-    rsr.add_argument("--apply", action="store_true", help="actually act (also needs policy restart.allow_apply: true)")
-    rsr.add_argument("--human-probe", type=float, default=DEFAULT_PROBE_S)
-    rs.set_defaults(func=_dispatch)
     ps = ssub.add_parser("permsync", help="compare harness permission allow lists against the canonical ai-sync policy")
     psub = ps.add_subparsers(dest="permsync_command", required=True)
     psp = psub.add_parser("plan", help="read-only diff plan per machine and harness (never broadens beyond canonical)")

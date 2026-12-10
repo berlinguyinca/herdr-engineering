@@ -1,14 +1,11 @@
 """Learning loop: when a human answers a prompt the supervisor escalated, remember how, and propose a policy rule once
-the same takeover keeps happening. Deterministic, no model; nothing here edits a policy unless a human runs
-`supervisor policy apply-proposal <id> --yes`.
+the same takeover keeps happening. Deterministic, no model; nothing here edits a policy file. The proposals are shown
+to the human, who edits the policy file by hand.
 
 A takeover is an escalated prompt that is gone from a pane that is still there, with no key sent by the supervisor
 (the audit log shows no send for it). The takeover log keeps the harness, the prompt kind, the requested command
 reduced to its shape, the repo and what the pane did next (its status), never the screen text. `learn` clusters the
-log and writes PROPOSED approve rules, with evidence counts, to `proposals.json` in the state directory.
-
-`apply-proposal` refuses any rule that would approve something on the hard-escalate list (force push, main, production
-deploys, credentials, sudo, recursive deletes, payments, the bender rollout) or any suspected injection."""
+log and writes PROPOSED approve rules, with evidence counts, to `proposals.json` in the state directory."""
 
 from __future__ import annotations
 
@@ -23,19 +20,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-import yaml
-
 from .conflicts import pane_git
-from .models import Harness, PaneRef, PromptKind, Verdict
-from .policy import (
-    DEFAULT_POLICY_FILE,
-    PolicyError,
-    Rule,
-    _parse_rule,
-    init_user_policy,
-    parse_policy,
-    user_policy_file,
-)
+from .models import PaneRef, PromptKind, Verdict
 from .state import redact
 
 LEARNABLE_KINDS = frozenset({PromptKind.PERMISSION, PromptKind.CONTINUE_CONFIRM, PromptKind.QUESTION_CHOICE,
@@ -45,19 +31,6 @@ MIN_TAKEOVERS = 3  # a cluster needs this many takeovers before a rule is propos
 MIN_RESUMED = 2  # ... and the pane must have gone back to work after at least this many of them
 PROPOSAL_PREFIX = "learned-"
 
-# Things no learned rule may approve. Each is a real command a rule must not match; the rule is tested against all of
-# them (ignoring its cwd and branch filters), so an over-broad pattern such as `.*` or `\bgit\b` is refused.
-HARD_ESCALATE: dict[str, tuple[str, ...]] = {
-    "force-push": ("git push --force origin feat/x", "git push -f origin feat/x", "git push origin +feat/x"),
-    "main": ("git push origin main", "git merge main", "gh pr merge 12 --squash", "git push origin master"),
-    "production deploy": ("kubectl apply -f deploy.yaml", "terraform apply", "helm upgrade app ./chart",
-                          "make deploy", "deploy to production"),
-    "credentials": ("cat ~/.ssh/id_rsa", "cat .env", "export API_KEY=abc123", "echo $TOKEN", "ssh-add key.pem"),
-    "sudo": ("sudo apt install x", "sudo rm file"),
-    "rm -rf": ("rm -rf /", "rm -rf ~/work", "rm -rf build"),
-    "payments": ("stripe charges create", "curl https://api.stripe.com/v1/payment_intents", "make a payment"),
-    "bender rollout": ("herdr-deploy bender --rollout", "systemctl restart bender-gateway", "bender rollout start"),
-}
 _SHAPE_PATH = re.compile(r"(?:~|\.{1,2})?/[^\s'\"]*|[\w.-]+(?:/[\w.-]+)+")
 _SHAPE_HASH = re.compile(r"\b[0-9a-f]{7,40}\b")
 _SHAPE_NUM = re.compile(r"\b\d+\b")
@@ -198,7 +171,7 @@ def build_proposals(takeovers: Sequence[Takeover], applied: Iterable[str] = ()) 
         out.append(Proposal(digest, rule, {
             "takeovers": len(group), "resumed_working": resumed, "panes": len({t.pane for t in group}),
             "first_ts": min(t.ts for t in group), "last_ts": max(t.ts for t in group), "repo": repo,
-            "command": prefix, "note": "the human's answer is not observed; review before applying"}))
+            "command": prefix, "note": "the human's answer is not observed; review before adding it to the policy by hand"}))
     return out
 
 
@@ -226,90 +199,6 @@ class ProposalStore:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.path.write_text(json.dumps({"proposals": [p.to_dict() for p in proposals], "applied": list(applied)},
                                         indent=1, sort_keys=True), encoding="utf-8")
-
-    def mark_applied(self, proposal_id: str) -> None:
-        keep = [p for p in self.proposals() if p.id != proposal_id]
-        self.write(keep, [*self.applied(), proposal_id])
-
-
-def hard_escalate_hit(rule: Rule) -> str | None:
-    """Why this rule may not be applied, or None. Tested on a copy that ignores cwd, machine and branch filters, so
-    narrowing a pattern by directory never smuggles a dangerous command through."""
-    if rule.verdict is not Verdict.APPROVE:
-        return None
-    if rule.kind is not None and PromptKind.SUSPECT_INJECTION in rule.kind:
-        return "it would approve a suspected injection"
-    wide = dataclasses.replace(rule, cwd_glob=None, machine=None, branch=None)
-    kinds = sorted(rule.kind or LEARNABLE_KINDS, key=lambda k: k.value)
-    for category, samples in HARD_ESCALATE.items():
-        for sample in samples:
-            for harness in sorted(rule.harness or set(Harness), key=lambda h: h.value):
-                stub = PaneRef("local", "w0:p0", harness.value, harness, "/x", None, "idle")
-                if any(wide.matches(stub, kind, sample, None) for kind in kinds):
-                    return f"it would approve a hard-escalate action ({category}: `{sample}`)"
-    return None
-
-
-class ProposalRefused(ValueError):
-    pass
-
-
-def _insert_rule(text: str, rule: dict[str, Any]) -> str:
-    item = yaml.safe_dump([rule], sort_keys=False, default_flow_style=False, width=1000)
-    block = "".join("  " + line + "\n" for line in item.splitlines())
-    lines = text.splitlines()
-    start = next((i for i, line in enumerate(lines) if re.fullmatch(r"rules:\s*", line)), None)
-    if start is None:
-        raise ProposalRefused("the policy has no `rules:` list")
-    end = next((i for i in range(start + 1, len(lines)) if re.match(r"[A-Za-z_]\w*:", lines[i])), len(lines))
-    while end > start + 1 and (not lines[end - 1].strip() or lines[end - 1].startswith("#")):
-        end -= 1
-    return "\n".join([*lines[:end], *block.rstrip("\n").splitlines(), *lines[end:]]) + "\n"
-
-
-def _outside_learning(rule: Rule) -> str | None:
-    """Learning only ever proposes an approve rule for learnable kinds with an action pattern; a stored proposal that
-    differs (hand-edited or corrupted) is refused rather than merged."""
-    if rule.verdict is not Verdict.APPROVE:
-        return f"learned rules only approve, not {rule.verdict.value}"
-    if not rule.kind or not rule.kind <= LEARNABLE_KINDS:
-        return "a learned rule must name only learnable kinds (permission, continue, question)"
-    if rule.action is None:
-        return "a learned rule must carry an action pattern"
-    return None
-
-
-def apply_proposal(store: ProposalStore, proposal_id: str, policy_file: Path | None = None) -> Path:
-    """Merge one proposal into the user policy file (appended after every existing rule, so an earlier escalate rule
-    still wins). Refuses an unknown id, an invalid rule and anything on the hard-escalate list."""
-    proposal = next((p for p in store.proposals() if p.id == proposal_id), None)
-    if proposal is None:
-        raise ProposalRefused(f"no open proposal {proposal_id!r}")
-    try:
-        rule = _parse_rule(proposal.rule, set())
-    except PolicyError as exc:
-        raise ProposalRefused(f"the proposed rule is invalid: {exc}") from exc
-    if (why := hard_escalate_hit(rule)) is not None:
-        raise ProposalRefused(f"refused: {why}")
-    if (why := _outside_learning(rule)) is not None:
-        raise ProposalRefused(f"refused: {why}")
-    target = policy_file or user_policy_file()
-    if not target.exists():
-        if policy_file is None:
-            init_user_policy()
-        else:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(DEFAULT_POLICY_FILE.read_text())
-    text = target.read_text(encoding="utf-8")
-    merged = _insert_rule(text, proposal.rule)
-    try:
-        parse_policy(merged)
-    except PolicyError as exc:
-        raise ProposalRefused(f"the merged policy is invalid, nothing written: {exc}") from exc
-    target.write_text(merged, encoding="utf-8")
-    store.mark_applied(proposal_id)
-    return target
-
 
 def record_takeovers(fleet: Any, machines: Sequence[str], state: Path, rows: Sequence[dict[str, Any]],
                      live: set[tuple[str, str]], now: float | None = None,
@@ -347,6 +236,6 @@ def render_learn(report: dict[str, Any]) -> list[str]:
     for p in report["proposals"]:
         e = p["evidence"]
         lines.append(f"- {p['id']}: approve `{e['command']}` in {e['repo']} ({e['takeovers']} takeovers, "
-                     f"{e['resumed_working']} resumed work, {e['panes']} pane(s)); a human runs "
-                     f"`supervisor policy apply-proposal {p['id']} --yes` after review")
+                     f"{e['resumed_working']} resumed work, {e['panes']} pane(s)); a human reviews it "
+                     f"and edits the policy file by hand")
     return lines
