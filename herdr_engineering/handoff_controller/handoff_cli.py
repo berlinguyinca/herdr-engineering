@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -55,10 +56,12 @@ class HandoffCli:
         self._note_support: bool | None = None
 
     def supports_successor_note(self) -> bool:
-        """Whether this herdr-handoff takes `takeover --successor-note` (0.6.1+); asked once, False when it cannot say."""
+        """Whether this herdr-handoff takes `takeover --successor-note` (0.6.1+), from `--version`; asked once, False when
+        it cannot say. (`--version`, not `takeover --help`: nothing that looks like a takeover is ever run to find out.)"""
         if self._note_support is None:
-            done = self.run(["takeover", "--help"], timeout_s=30.0)
-            self._note_support = done.returncode == 0 and "--successor-note" in done.stdout
+            done = self.run(["--version"], timeout_s=30.0)
+            found = re.fullmatch(r"\s*(\d+)\.(\d+)\.(\d+)\S*\s*", done.stdout) if done.returncode == 0 else None
+            self._note_support = found is not None and tuple(int(g) for g in found.groups()) >= (0, 6, 1)
         return self._note_support
 
     def run(self, args: Sequence[str], *, timeout_s: float, input_text: str | None = None) -> HandoffCliResult:

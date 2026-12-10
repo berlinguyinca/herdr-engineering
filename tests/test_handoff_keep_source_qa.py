@@ -381,18 +381,17 @@ def test_takeover_args_pass_the_successor_note_only_when_given(tmp_path):
     assert with_note[-2:] == ["--successor-note", "ask me"] and "--keep-source" in with_note
 
 
-def test_successor_note_support_is_read_from_the_real_cli_help_once(tmp_path):
+def test_successor_note_support_is_read_from_the_cli_version_once(tmp_path):
     from herdr_engineering.handoff_controller.handoff_cli import HandoffCli
     count = tmp_path / "count"
     script = ("import pathlib,sys; p=pathlib.Path(sys.argv[1]); p.write_text(p.read_text()+'x' if p.exists() else 'x');"
-              " print('usage: takeover [--keep-source] [--successor-note TEXT]')")
+              " print('0.6.1')")
     cli = HandoffCli([sys.executable, "-c", script, str(count)])
     assert cli.supports_successor_note() and cli.supports_successor_note()
     assert count.read_text() == "x"  # asked once
-    old = HandoffCli([sys.executable, "-c", "print('usage: takeover [--keep-source]')"])
-    assert old.supports_successor_note() is False
-    broken = HandoffCli([sys.executable, "-c", "import sys; sys.exit(2)"])
-    assert broken.supports_successor_note() is False
+    for version, expected in (("0.6.0", False), ("0.7.0", True), ("1.0.0rc1", True), ("garbage", False)):
+        assert HandoffCli([sys.executable, "-c", f"print({version!r})"]).supports_successor_note() is expected
+    assert HandoffCli([sys.executable, "-c", "import sys; sys.exit(2)"]).supports_successor_note() is False
 
 
 def test_first_prompt_note_names_both_commands_and_fits_the_typed_budget():
