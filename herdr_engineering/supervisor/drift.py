@@ -71,15 +71,17 @@ _BOILERPLATE = re.compile(
     r"^\s*(?:resume (?:this private )?herdr(?:-eng)? handoff|# handoff\b|# supervisor handoff brief|"
     r"first read the full handoff|your briefing is |goal:\s|the handoff briefing|handoff briefing|"
     r"this session is being continued|base directory for this skill|caveat: the messages below|"
-    r"\[request interrupted|<[a-z-]+[ >]|continue from where you left off)", re.IGNORECASE)
+    r"\[request interrupted|<[a-z-]+[ >]|continue from where you left off|# \S)", re.IGNORECASE)
+# "Read BRIEF.md and carry it out": the objective lives in the file, not in the prompt.
+_POINTER = re.compile(r"^\s*(?:read|see|open|follow|carry out)\b[^\n]{0,80}?\S+\.(?:md|txt)\b", re.IGNORECASE)
 _SLASH_ONLY = re.compile(r"^\s*/[\w:.-]+(?:\s+\S{1,40})?\s*$")
-MIN_OBJECTIVE_TERMS = 4
-DEFAULT_MIN_RECENT = 2
+MIN_OBJECTIVE_TERMS = 6
+DEFAULT_MIN_RECENT = 3
 
 
 def is_real_prompt(text: str, *, min_terms: int = MIN_OBJECTIVE_TERMS) -> bool:
     """A prompt the user wrote about the work: not boilerplate, not a bare slash command, and long enough."""
-    return not (_BOILERPLATE.match(text) or _SLASH_ONLY.match(text)) and len(_terms(text)) >= min_terms
+    return not (_BOILERPLATE.match(text) or _SLASH_ONLY.match(text) or _POINTER.match(text)) and len(_terms(text)) >= min_terms
 
 
 def _objective(prompts: list[dict[str, Any]]) -> dict[str, Any] | None:

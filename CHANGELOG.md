@@ -23,7 +23,7 @@ YYYY-MM-DD. The format follows Keep a Changelog.
 - `test_foreign_owner_refused` picks a directory really owned by another user (`/usr/bin` shows the caller's uid inside an unprivileged apptainer image); the fleet-watch timeout test uses 15 s, not 1 s, against its 60 s hang; the two ReDoS/linear-scan timing bounds allow a loaded CI node (measured 1.05 s and 3.02 s for linear work; the regressions took 7 s+ and minutes).
 ### Fix: supervisor drift watch no longer flags handoff-first sessions
 
-- The objective anchor is now the first real user prompt: handoff briefings (herdr-handoff resume/takeover prompts and document headings, supervisor briefs), injected or compaction text, bare slash commands and prompts under four meaningful words are skipped. A session is flagged only when it has at least `--drift-min-prompts` real prompts, at least two real prompts in the recent window, and a low similarity. A prompt without kept text before the first real one means no verdict. Fixtures cover handoff-first sessions that must not flag.
+- The objective anchor is now the first real user prompt: handoff briefings (herdr-handoff resume/takeover prompts and document headings, supervisor briefs), injected or compaction text, bare slash commands, `# Heading` skill expansions, `Read X.md and ...` file pointers and prompts under six meaningful words are skipped. A session is flagged only when it has at least `--drift-min-prompts` real prompts, at least three real prompts in the recent window, and a low similarity. A prompt without kept text before the first real one means no verdict. Fixtures cover handoff-first sessions that must not flag.
 
 ### Feat: supervisor drift watch
 

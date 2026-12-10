@@ -129,7 +129,13 @@ def test_slash_commands_and_short_acks_are_not_real_prompts():
     assert assess_history(load("slash_first"), min_prompts=10, window=5, threshold=0.10) is None
     for text in ("/compact", "/review-pr 12", "ok", "continue please", "yes do it"):
         assert not is_real_prompt(text)
-    assert is_real_prompt("Fix the flaky retry logic in the Kafka consumer")
+    assert is_real_prompt("Fix the flaky retry logic in the Kafka consumer so offset commits survive rebalance")
+
+
+def test_file_pointers_and_injected_skill_text_are_not_objectives():
+    assert not is_real_prompt("Read TEST-BRIEF-4.md in this folder and carry it out now.")
+    assert not is_real_prompt("Read ~/.herdr-handoffs/shepherd-app-followups.md and do items 1-4 in this repo")
+    assert not is_real_prompt("# Claude in Chrome browser automation You have access to browser automation tools")
 
 
 def test_too_few_real_prompts_in_the_window_is_not_flagged():
