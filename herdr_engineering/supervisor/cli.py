@@ -5,6 +5,7 @@ Exit codes: 0 ok; 2 invalid policy or usage; 3 no machine could be queried; 4 pa
 from __future__ import annotations
 
 import json
+import os
 import sys
 import time
 from collections import Counter
@@ -17,6 +18,7 @@ from ..attention import AttentionCenter
 from . import audit as audit_mod
 from .act import ActOutcome, EscalationLedger, act
 from .context import DEFAULT_TTL_S, ContextStore, load_context
+from .control import DEFAULT_CYCLE_S, HEARTBEAT_CYCLES, Control, SendGate, pid_alive
 from .models import LOCAL_MACHINE, ContextRecord, Finding, PaneRef, Verdict
 from .policy import (
     Policy,
@@ -40,6 +42,8 @@ class Services:
     fleet: Any
     state: Path
     load_context: Callable[[PaneRef], ContextRecord | None] = load_context
+    clock: Callable[[], float] = time.time
+    pid: Callable[[], int] = os.getpid
 
 
 def default_services() -> Services:
@@ -112,7 +116,12 @@ def _cmd_scan(args, svc: Services) -> int:
     return EXIT_OK
 
 
-def _run_once(args, svc: Services, attention: AttentionCenter) -> tuple[int, list[Finding], list[tuple[Finding, ActOutcome]]]:
+def _run_once(args, svc: Services, attention: AttentionCenter,
+              cycle: int = 1) -> tuple[int, list[Finding], list[tuple[Finding, ActOutcome]]]:
+    control = Control(svc.state, svc.clock)
+    interval = args.interval or DEFAULT_CYCLE_S
+    control.beat(pid=svc.pid(), cycle=cycle, interval_s=interval)
+    gate = SendGate(control, args.heartbeat_max_age or HEARTBEAT_CYCLES * interval)
     got = _collect(args, svc)
     if isinstance(got, int):
         return got, [], []
@@ -126,14 +135,16 @@ def _run_once(args, svc: Services, attention: AttentionCenter) -> tuple[int, lis
         if not ledger.already(f):
             audit.record_finding(f)
         outcomes.append((f, act(f, apply=args.apply, screens=svc.fleet, sink=svc.fleet, audit=audit,
-                                attention=attention, ledger=ledger)))
+                                attention=attention, ledger=ledger, gate=gate)))
     return EXIT_OK, findings, outcomes
 
 
 def _cmd_run(args, svc: Services) -> int:
     attention = AttentionCenter()
+    cycle = 0
     while True:
-        code, findings, outcomes = _run_once(args, svc, attention)
+        cycle += 1
+        code, findings, outcomes = _run_once(args, svc, attention, cycle)
         if code != EXIT_OK:
             return code
         payload = {"apply": args.apply,
@@ -151,6 +162,43 @@ def _cmd_run(args, svc: Services) -> int:
             return EXIT_OK
         sys.stdout.flush()
         time.sleep(args.interval)
+
+
+def _status(svc: Services) -> dict[str, Any]:
+    control = Control(svc.state, svc.clock)
+    pause = control.pause_info()
+    beat = control.heartbeat()
+    return {"paused": pause is not None, "reason": pause.reason if pause else None,
+            "paused_since": pause.since if pause else None,
+            "heartbeat_age_s": round(control.now() - beat.ts, 1) if beat else None,
+            "loop_pid": beat.pid if beat else None, "loop_cycle": beat.cycle if beat else None,
+            "loop_alive": bool(beat and pid_alive(beat.pid))}
+
+
+def _cmd_pause(args, svc: Services) -> int:
+    Control(svc.state, svc.clock).pause(args.reason)
+    print(f"paused: no keys will be sent until `supervisor resume` ({args.reason or 'no reason given'})")
+    return EXIT_OK
+
+
+def _cmd_resume(args, svc: Services) -> int:
+    Control(svc.state, svc.clock).resume()
+    print("resumed: APPROVE findings may be sent again (subject to the heartbeat check)")
+    return EXIT_OK
+
+
+def _cmd_status(args, svc: Services) -> int:
+    status = _status(svc)
+    if args.json:
+        print(json.dumps(status, indent=1))
+        return EXIT_OK
+    print(f"paused: {status['reason']}" if status["paused"] else "not paused")
+    if status["loop_pid"] is None:
+        print("loop: no heartbeat (no `supervisor run` has started here; sends fail closed)")
+    else:
+        print(f"loop: pid {status['loop_pid']} {'alive' if status['loop_alive'] else 'NOT alive'}, cycle "
+              f"{status['loop_cycle']}, heartbeat {status['heartbeat_age_s']}s ago")
+    return EXIT_OK
 
 
 def _cmd_policy(args, svc: Services) -> int:
@@ -239,7 +287,7 @@ def _cmd_digest(args, svc: Services) -> int:
 
 
 _HANDLERS = {"scan": _cmd_scan, "run": _cmd_run, "policy": _cmd_policy, "context": _cmd_context,
-             "digest": _cmd_digest}
+             "digest": _cmd_digest, "pause": _cmd_pause, "resume": _cmd_resume, "status": _cmd_status}
 
 
 def execute(args, services: Services) -> int:
@@ -278,6 +326,8 @@ def register(sub) -> None:
     mode.add_argument("--once", action="store_true", help="one pass (default when no --interval)")
     mode.add_argument("--interval", type=float, default=None, metavar="SECONDS", help="loop forever")
     ru.add_argument("--apply", action="store_true", help="really send keys for APPROVE findings")
+    ru.add_argument("--heartbeat-max-age", type=float, default=None, metavar="SECONDS",
+                    help="refuse to send when this loop's heartbeat is older (default 3 cycles)")
     ru.set_defaults(func=_dispatch)
     po = ssub.add_parser("policy", help="validate or print the policy")
     po.add_argument("policy_command", choices=("check", "show", "init"))
@@ -289,6 +339,13 @@ def register(sub) -> None:
     cx.add_argument("--json", action="store_true")
     cx.add_argument("--context-ttl", type=float, default=DEFAULT_TTL_S)
     cx.set_defaults(func=_dispatch)
+    pa = ssub.add_parser("pause", help="kill switch: refuse to send any key until `resume` (scan/digest still work)")
+    pa.add_argument("--reason", default=None)
+    pa.set_defaults(func=_dispatch)
+    ssub.add_parser("resume", help="lift the pause").set_defaults(func=_dispatch)
+    st = ssub.add_parser("status", help="pause state and the run loop's heartbeat")
+    st.add_argument("--json", action="store_true")
+    st.set_defaults(func=_dispatch)
     dg = ssub.add_parser("digest", help="one compact digest: counts by machine, who waits, goals")
     _common(dg)
     dg.set_defaults(func=_dispatch)
