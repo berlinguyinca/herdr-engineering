@@ -151,3 +151,66 @@ def test_ints_for_int_fields_and_ints_or_floats_for_float_fields_still_parse() -
     policy = parse_policy("version: 1\nrules: []\nlimits:\n  per_pane_per_hour: 3\n  breaker_window_s: 12.5\n")
     assert policy.limits.per_pane_per_hour == 3
     assert policy.limits.breaker_window_s == 12.5
+
+
+# ---- argument-aware read-only rule and guarded paths ---------------------------------------------
+
+@pytest.mark.parametrize("action", [
+    "git branch -D some-feature",
+    "git branch -d some-feature",
+    "git branch --delete some-feature",
+    "git branch -m old new",
+    "git branch newbranch",
+    "git diff --output=src/app.py",
+    "git diff --output src/app.py",
+    "git log --output=x",
+    "git show -o x",
+    "rg --pre ./x.sh foo",
+    "rg --pre=./x.sh foo",
+    "rg -z foo",
+    "rg foo --hostname-bin ./x",
+    "git -c core.pager=./x log",
+    "git -c core.fsmonitor=./x status",
+    "git --exec-path=/x status",
+    "git fetch --upload-pack=./x /some/path",
+    "git fetch ../other",
+    "git fetch --prune",
+    "git remote add x /y",
+    "find . -delete",
+    "find . -exec rm {} +",
+    "xargs rm",
+    "sed -i s/a/b/ file",
+    "ls > out.txt",
+    "cat file > other",
+    "grep foo file >> log",
+    "ls ; rm -rf x",
+    "ls && touch x",
+    "ls | sh",
+    "ls $(touch x)",
+    "ls `touch x`",
+    "cat <(echo x)",
+    "tail -f log",
+    "head -c 5 -o x f",
+    "gh pr view 1 --web",
+    "gh pr checks 1 --watch",
+    "gh run view 1 --exit-status -o x",
+    "gh pr diff 1 -- ; id",
+    "gh api repos/x/y -X DELETE",
+    "which -a ls; id",
+])
+def test_read_only_rule_rejects_destructive_or_exec_arguments(default, action):
+    assert decide(default, action).verdict is Verdict.ESCALATE, decide(default, action)
+
+
+@pytest.mark.parametrize("action", [
+    "ls", "ls -la src", "pwd", "cat README.md", "head -n 20 src/a.py", "tail -20 log.txt", "wc -l a.py",
+    "grep -rn foo src", "grep -n 'foo bar' a.py", "rg -n foo src", "rg -i -t py foo", "which python",
+    "git status", "git status -sb", "git diff", "git diff --stat HEAD~1", "git diff --cached -- src/a.py",
+    "git log --oneline -n 5", "git show HEAD:src/a.py", "git branch", "git branch -a", "git branch --show-current",
+    "git rev-parse --abbrev-ref HEAD", "git fetch", "git fetch origin", "git remote -v",
+    "gh pr view 12", "gh pr view 12 --json state,title", "gh pr checks 12", "gh issue list --limit 5",
+    "gh run view 99 --log-failed", "gh pr diff 12 -R owner/repo",
+    "git status\nShow working tree status",
+])
+def test_read_only_rule_still_approves_benign_shapes(default, action):
+    assert decide(default, action).rule_id == "approve-read-only-commands", decide(default, action)

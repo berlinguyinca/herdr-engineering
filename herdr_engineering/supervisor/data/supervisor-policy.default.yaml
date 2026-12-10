@@ -82,11 +82,42 @@ rules:
     kind: [permission]
     action: '\Aherdr-eng\s+ship\b[^\n;&|<>$`]*(?:\n[A-Z][^\n;&|<>$`()]*)?\Z'
     reason: the sanctioned ship path (review, push, CI merge)
+  # Argument-aware: only these exact command shapes (program, subcommand, permitted flags, plain path or ref words)
+  # are approved. No quotes except a simple quoted grep/rg pattern, no `=`, no shell metacharacters, no redirects,
+  # no flag that writes (--output, -o), runs a program (--pre, --exec, --upload-pack, -c) or deletes (-D, -d, --delete).
+  # Anything else, including find, xargs and sed, falls through to a human.
   - id: approve-read-only-commands
     verdict: approve
     kind: [permission]
-    action: '\A(?:ls|pwd|cat|head|tail|wc|grep|rg|which|git\s+(?:status|diff|log|show|branch|rev-parse|fetch|remote\s+-v)|gh\s+(?:pr|issue|run)\s+(?:view|list|checks|status|diff))\b[^\n;&|<>$`]*(?:\n[A-Z][^\n;&|<>$`()]*)?\Z'
-    reason: read-only inspection
+    action: |
+      (?x)\A(?:
+        ls(?:[ \t]+-[1aAlhFRrtSdG]+)*(?:[ \t]+[\w./~@%+,*?:^][\w./~@%+,*?:^-]*)*
+      | pwd
+      | cat(?:[ \t]+-[nAbsTE]+)*(?:[ \t]+[\w./~@%+,*?:^][\w./~@%+,*?:^-]*)*
+      | (?:head|tail)(?:[ \t]+(?:-[nc][ \t]*\d+|-\d+|-q|-v))*(?:[ \t]+[\w./~@%+,*?:^][\w./~@%+,*?:^-]*)*
+      | wc(?:[ \t]+-[lwcmL]+)*(?:[ \t]+[\w./~@%+,*?:^][\w./~@%+,*?:^-]*)*
+      | which(?:[ \t]+-a)?(?:[ \t]+[\w.][\w.-]*)+
+      | grep(?:[ \t]+(?:-[inrlvEFwcHhsoqL]+|-[ABC][ \t]*\d+))*
+            (?:[ \t]+(?:[\w./~@%+,*?:^][\w./~@%+,*?:^-]*|"[\w ./:@%+,*?^-]*"|'[\w ./:@%+,*?^-]*'))+
+      | rg(?:[ \t]+(?:-[inlvwFcHhsoqLS]+|-[ABC][ \t]*\d+|-t[ \t]+\w+|--files|--hidden|--no-heading|--color=never))*
+            (?:[ \t]+(?:[\w./~@%+,*?:^][\w./~@%+,*?:^-]*|"[\w ./:@%+,*?^-]*"|'[\w ./:@%+,*?^-]*'))+
+      | git[ \t]+status(?:[ \t]+(?:-s|-sb|-b|--short|--branch|--porcelain(?:=v[12])?|-uno))*
+            (?:[ \t]+[\w./~@%+,*?:^][\w./~@%+,*?:^-]*)*
+      | git[ \t]+diff(?:[ \t]+(?:--stat|--name-only|--name-status|--cached|--staged|--shortstat|--numstat|--no-color|--no-ext-diff|-w|-U\d+|--))*
+            (?:[ \t]+[\w./~@%+,*?:^][\w./~@%+,*?:^-]*)*
+      | git[ \t]+(?:log|show)(?:[ \t]+(?:--oneline|--stat|--name-only|--name-status|--graph|--decorate|--no-color|--no-merges|--no-ext-diff|--pretty=(?:oneline|short|medium)|-p|-s|-n[ \t]*\d+|-\d+|--))*
+            (?:[ \t]+[\w./~@%+,*?:^][\w./~@%+,*?:^-]*)*
+      | git[ \t]+branch(?:[ \t]+(?:-a|-r|-v|-vv|--all|--remotes|--show-current))*
+      | git[ \t]+rev-parse(?:[ \t]+(?:--show-toplevel|--abbrev-ref|--short|--git-dir|--is-inside-work-tree|--verify|--show-prefix))*
+            (?:[ \t]+[\w./~@%+,*?:^][\w./~@%+,*?:^-]*)*
+      | git[ \t]+fetch(?:[ \t]+(?:-q|--quiet))?(?:[ \t]+[A-Za-z][\w-]*)?
+      | git[ \t]+remote(?:[ \t]+-v)?
+      | gh[ \t]+(?:pr|issue|run)[ \t]+(?:view|list|checks|status|diff)
+            (?:[ \t]+(?:(?:-R|--repo)[ \t]+[\w.-]+/[\w.-]+|--json[ \t]+[\w,]+|--limit[ \t]+\d+
+                       |--state[ \t]+(?:open|closed|merged|all)|--(?:comments|log|log-failed|name-only|patch)
+                       |\d+|[\w.][\w./-]*))*
+      )[ \t]*(?:\n[A-Z][^\n;&|<>$`()]*)?\Z
+    reason: read-only inspection with an exact, flag-checked command shape
   - id: approve-test-lint-build
     verdict: approve
     kind: [permission]
