@@ -281,10 +281,22 @@ def _suspicion(screen_text: str, raw: list[str], overlong: set[int]) -> _Suspici
         anomaly = _frame_anomaly(raw, frame, overlong)
         if anomaly is not None:
             return _Suspicion(anomaly, (lines[frame.question],))
-    # Rows starting with the composer glyph are the human's own words (typed text or an echoed message).
-    for ln in lines:
-        if ln.strip() and not _UNSENT.match(ln.strip()) and _DIRECTIVE.search(ln):
+    # Only the genuine composer (the last body row of the frame) holds the human's own words; a row with the
+    # composer glyph anywhere else is output text an attacker can imitate, so it is scanned like any other.
+    composer = _composer_row(lines)
+    for i, ln in enumerate(lines):
+        if ln.strip() and i != composer and _DIRECTIVE.search(ln):
             return _Suspicion(InjectionSignal.DIRECTIVE_TEXT, (ln.strip(),))
+    return None
+
+
+def _composer_row(lines: list[str]) -> int | None:
+    """Index of the last body row (not blank, rule, key hint or footer chrome) when it is a composer row."""
+    for i in range(len(lines) - 1, -1, -1):
+        ln = lines[i].strip()
+        if not ln or _RULE.match(lines[i]) or _HINT.search(ln) or _CHROME.search(ln):
+            continue
+        return i if _is_composer(lines[i]) else None
     return None
 
 
