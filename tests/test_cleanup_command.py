@@ -175,13 +175,23 @@ def test_dotdot_escape_refused(env: Env) -> None:
     assert victim.is_dir()
 
 
+def _a_directory_someone_else_owns() -> Path:
+    # /usr/bin is root-owned on a normal host. Inside an unprivileged apptainer image (the CI agents) the image's files
+    # show the invoking user's uid, so /usr/bin is "ours" there; /proc/1 belongs to the host's init and is still foreign.
+    for candidate in (Path("/usr/bin"), Path("/proc/1"), Path("/")):
+        try:
+            if candidate.is_dir() and not candidate.is_symlink() and candidate.lstat().st_uid != os.getuid():
+                return candidate
+        except OSError:
+            continue
+    pytest.fail("no directory owned by another user was found on this host")
+
+
 def test_foreign_owner_refused() -> None:
-    # /usr/bin is root-owned: inside a root, but not ours (a host process using it is refused too). Where the
-    # directory itself is ours but its contents are not (the CI container image maps the image owner to the
-    # caller, binaries stay root-owned) the tree inspection refuses it as "unverifiable: ... foreign owner":
-    # still a refusal over ownership, and the safe verdict.
-    with pytest.raises(Refusal, match="not_owned|unverifiable|in_use"):
-        cleanup("tmp", Path("/usr/bin"), roots=[], temp_roots=[Path("/usr")], dry_run=True)
+    # A root-owned directory inside a root, but not ours (a host process using it is refused too)
+    foreign = _a_directory_someone_else_owns()
+    with pytest.raises(Refusal, match="owned|in_use"):
+        cleanup("tmp", foreign, roots=[], temp_roots=[foreign.parent], dry_run=True)
 
 
 def test_tmp_scope_removes_tree_with_inner_symlink_not_followed(env: Env) -> None:
