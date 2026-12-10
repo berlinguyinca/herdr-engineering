@@ -178,3 +178,15 @@ def test_more_than_five_paths_names_five_and_a_count(repo):
     line = next(l for l in r.stderr.splitlines() if "differs from" in l)
     assert "in 8 path(s):" in line and "and 3 more" in line
     assert sum(n in line for n in names) == 5
+
+
+def test_a_path_list_bigger_than_the_pipe_buffer_is_still_refused_with_the_message(repo):
+    # a stray untracked tree (a venv, node_modules) lists thousands of paths: listing only the first 5 must not close the
+    # pipe early (SIGPIPE under pipefail would end the deploy with status 141 and no message)
+    stray = repo.root / "deploy/control-plane/stray-venv"
+    stray.mkdir()
+    for i in range(3000):
+        (stray / f"module-with-a-long-enough-name-{i:05d}.py").write_text("")
+    r = repo.run("--no-fetch", "--ref", repo.local)
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "in 3000 path(s):" in r.stderr and "and 2995 more" in r.stderr
