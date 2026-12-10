@@ -693,7 +693,7 @@ def test_the_reserve_check_and_the_sweep_use_the_one_df_figure(root):
 
 
 def test_a_reserve_cleanup_is_not_pressure_mode(root, state_env):
-    """The reserve line (here 1%) must not make the short idle floor apply: only ``pressure_percent`` does."""
+    """The reserve line (here half the disk's real usage) must not make the short idle floor apply: only ``pressure_percent`` does."""
     recent = make_target(root, "recent", age_hours=3)
     old = make_target(root, "old", age_hours=48)
     ran = disk_guard.relieve(_policy(root), state_env, _pressure_line(root), pressure=False)
