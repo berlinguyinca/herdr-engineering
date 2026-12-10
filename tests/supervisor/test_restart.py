@@ -203,12 +203,14 @@ def policy_with(apply: bool):
 
 
 def apply(plan, tmp_path, *, allow=True, gate=None, human=lambda key: None, durable=lambda key: SAFE, sink=None, do=True,
-          live=None):
+          live=None, live_harness=None):
     sink = sink or MemoryLaunchSink()
     audit = AuditLog(tmp_path / "a.jsonl")
     kinds = {p.pane: PromptKind(p.kind) for p in plan.panes}
+    harnesses = {p.pane: p.harness for p in plan.panes}
     out = run_restart_plan(plan, policy_with(allow), sink, audit, apply=do, gate=gate or Gate(), human_check=human,
-                           durability_now=durable, live_kind=live or (lambda key: kinds.get(key)))
+                           durability_now=durable, live_kind=live or (lambda key: kinds.get(key)),
+                           live_harness=live_harness or (lambda key: harnesses.get(key)))
     return out, sink, audit
 
 
@@ -414,3 +416,40 @@ def test_a_forged_harness_is_never_typed_into_the_pane(tmp_path: Path) -> None:
     with pytest.raises(RestartViolation):
         apply(RestartPlan((replace(item, harness="claude; rm -rf ~"),)), tmp_path, sink=sink)
     assert sink.calls == []
+
+
+# --- a spawn_fresh rung needs a plain spawn machine; the planned harness must be the live pane's ------------------------------
+
+@pytest.mark.parametrize("spawn", [None, "", "beast; id", "be ast", "-beast", "beast\n/clear"])
+def test_a_spawn_fresh_rung_without_a_plain_spawn_machine_is_refused(spawn) -> None:
+    item = plan_for(PromptKind.STREAM_ENDED_LOOP).panes[0]
+    bad = replace(item, spawn_machine=spawn, rungs=(RestartRung.SPAWN_FRESH, RestartRung.ESCALATE)[:1])
+    with pytest.raises(RestartViolation):
+        validate_restart_plan(RestartPlan((bad,)), POLICY)
+
+
+def test_a_spawn_fresh_rung_with_a_plain_spawn_machine_is_valid() -> None:
+    item = plan_for(PromptKind.STREAM_ENDED_LOOP, spawn="beast").panes[0]
+    validate_restart_plan(RestartPlan((replace(item, rungs=(RestartRung.SPAWN_FRESH,)),)), POLICY)
+
+
+def test_a_forged_spawn_fresh_with_no_machine_sends_nothing(tmp_path: Path) -> None:
+    item = plan_for(PromptKind.STREAM_ENDED_LOOP).panes[0]
+    sink = MemoryLaunchSink()
+    with pytest.raises(RestartViolation):
+        apply(RestartPlan((replace(item, spawn_machine=None, rungs=(RestartRung.SPAWN_FRESH,)),)), tmp_path, sink=sink)
+    assert sink.calls == []
+
+
+@pytest.mark.parametrize("live", ["claude", "codex", None])
+def test_a_planned_harness_that_is_not_the_live_panes_sends_nothing_and_is_audited(tmp_path: Path, live) -> None:
+    plan = plan_for(PromptKind.STREAM_ENDED_LOOP, agent="pi")
+    out, sink, audit = apply(plan, tmp_path, live_harness=lambda key: live)
+    assert sink.calls == [] and out.skipped and not out.actions
+    last = audit.read()[-1]
+    assert last["event"] == "restart_refused" and "harness" in last["reason"]
+
+
+def test_a_matching_live_harness_proceeds(tmp_path: Path) -> None:
+    out, sink, _ = apply(plan_for(PromptKind.STREAM_ENDED_LOOP, agent="pi"), tmp_path, live_harness=lambda key: "pi")
+    assert [c[0] for c in sink.calls] == ["handoff"] and sink.calls[0][-1] == "pi"

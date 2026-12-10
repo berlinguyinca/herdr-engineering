@@ -757,11 +757,15 @@ def _cmd_restart_run(args, svc: Services) -> int:
         listed = machine in scanned.listed and key not in scanned.errors
         return PromptKind.NONE if listed and _live_pane(svc, key) is not None else None  # working again: recovered
 
+    def live_harness(key: str) -> str | None:
+        pane = _live_pane(svc, key)
+        return None if pane is None else pane.harness.value
+
     try:
         out = run_restart_plan(plan, policy, svc.launch_sink or HerdrRestartSink(),
                                audit_mod.AuditLog(svc.state / "audit.jsonl"), apply=args.apply,
                                gate=SendGate(Control(svc.state, svc.clock), HEARTBEAT_CYCLES * DEFAULT_CYCLE_S),
-                               human_check=free, durability_now=durable, live_kind=live_kind)
+                               human_check=free, durability_now=durable, live_kind=live_kind, live_harness=live_harness)
     except RestartError as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return EXIT_USAGE

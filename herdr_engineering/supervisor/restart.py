@@ -194,6 +194,8 @@ def _check_typed_fields(p: PanePlan) -> None:
             raise RestartViolation(f"{p.pane}: {name} {value!r} is not a plain name")
     if p.harness not in {h.value for h in Harness}:
         raise RestartViolation(f"{p.pane}: {p.harness!r} is not a known harness")
+    if RestartRung.SPAWN_FRESH in p.rungs and not (p.spawn_machine and _IDENT.fullmatch(p.spawn_machine)):
+        raise RestartViolation(f"{p.pane}: spawn_fresh needs a plain spawn machine name (got {p.spawn_machine!r})")
 
 
 def _check_kind_and_rungs(p: PanePlan) -> None:
@@ -270,10 +272,12 @@ def _execute(sink: RestartSink, policy: RestartPolicy, p: PanePlan, rung: Restar
 def run_restart_plan(plan: RestartPlan, policy: Policy, sink: RestartSink, audit: AuditLog, *, apply: bool,
                      gate: GateLike, human_check: Callable[[str], str | None],
                      durability_now: Callable[[str], Durability],
-                     live_kind: Callable[[str], PromptKind | None]) -> RestartOutcome:
+                     live_kind: Callable[[str], PromptKind | None],
+                     live_harness: Callable[[str], str | None]) -> RestartOutcome:
     """Validate (always) and audit. With `apply`, and every gate open, run the first rung of each pane's ladder.
     `live_kind` re-derives the pane's CURRENT kind from its live screen; a pane whose live kind is not the plan's kind
-    (recovered, unreadable, or escalate-only such as a usage limit) gets nothing sent."""
+    (recovered, unreadable, or escalate-only such as a usage limit) gets nothing sent. `live_harness` re-reads the
+    pane's CURRENT harness: a plan whose harness differs (or is unreadable) is refused before it becomes a handoff target."""
     validate_restart_plan(plan, policy.restart)
     audit.record_event("restart_plan", apply=apply, plan=plan.to_dict())
     if not apply:
@@ -304,6 +308,11 @@ def run_restart_plan(plan: RestartPlan, policy: Policy, sink: RestartSink, audit
                           "no rung applies")
                 audit.record_event("restart_refused" if live in _NEVER_RESTART else "restart_skipped",
                                    pane=key, reason=reason)
+                skipped.append((key, reason))
+                continue
+            if (now := live_harness(key)) != p.harness:
+                reason = f"live harness is {now or 'unreadable'}, not the planned {p.harness}: nothing sent"
+                audit.record_event("restart_refused", pane=key, reason=reason)
                 skipped.append((key, reason))
                 continue
             skip = human_check(key)
