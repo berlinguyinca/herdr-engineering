@@ -368,5 +368,7 @@ def run_ship(
     approval.write_approval(repo, recorded)
     approval.reset_rounds(repo, branch)
     print(f"Review of {sha}: approved by {outcome.reviewer}.", file=out)
+    for f in outcome.findings:  # only notes can remain on an approve; the author should see them
+        print(f"- note: {_location(f)}: {f['why']}", file=out)
     print(f"Report: {report}", file=out)
     return _publish_approved(repo, branch, sha, base, gh, recorded, out, err)

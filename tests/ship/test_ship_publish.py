@@ -9,7 +9,7 @@ from herdr_engineering.ship import approval
 from herdr_engineering.ship.command import ShipExit
 from herdr_engineering.ship.local_result import parse_block
 from tests.ship.shiphelp import Gh, commit, git, origin_tip, ship
-from tests.ship.test_review import log_of, make_stand_in, note, verdict
+from tests.ship.test_review import blocker, log_of, make_stand_in, verdict
 
 
 def test_a_commit_made_during_the_review_does_not_ride_along(
@@ -50,7 +50,18 @@ def test_amend_pushes_with_lease_and_never_overwrites_a_foreign_push(
     foreign = commit(other, "foreign.txt")
     git(other, "push", "-q", "origin", "feat/x")
 
-    git(repo, "-c", "user.name=t", "-c", "user.email=t@e.x", "commit", "-q", "--amend", "-m", "amended")
+    git(
+        repo,
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@e.x",
+        "commit",
+        "-q",
+        "--amend",
+        "-m",
+        "amended",
+    )
     good2, _ = make_stand_in(tmp_path, "good2", {"answer": verdict()})
     done = ship(repo, good2, gh)
     assert done.returncode == ShipExit.PUBLISH_FAILED, done.stdout
@@ -199,7 +210,9 @@ def test_gh_failure_exits_5(tmp_path: Path, repo: Path, gh: Gh) -> None:
 
 
 def test_findings_post_nothing_and_push_nothing(tmp_path: Path, repo: Path, gh: Gh) -> None:
-    bad, _ = make_stand_in(tmp_path, "bad", {"answer": verdict(verdict="block", findings=[note()])})
+    bad, _ = make_stand_in(
+        tmp_path, "bad", {"answer": verdict(verdict="block", findings=[blocker()])}
+    )
     done = ship(repo, bad, gh)
     assert done.returncode == ShipExit.FINDINGS
     assert not gh.log.exists()
@@ -211,7 +224,18 @@ def test_amend_then_ship_again_pushes_with_the_lease(tmp_path: Path, repo: Path,
     good, _ = make_stand_in(tmp_path, "good", {"answer": verdict()})
     assert ship(repo, good, gh).returncode == ShipExit.OK
     first = git(repo, "rev-parse", "HEAD")
-    git(repo, "-c", "user.name=t", "-c", "user.email=t@e.x", "commit", "-q", "--amend", "-m", "amended")
+    git(
+        repo,
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@e.x",
+        "commit",
+        "-q",
+        "--amend",
+        "-m",
+        "amended",
+    )
     new = git(repo, "rev-parse", "HEAD")
     assert new != first
     trace = tmp_path / "trace.txt"
@@ -267,7 +291,9 @@ def test_a_stale_wip_variable_does_not_leak_into_a_reviewed_push(
 
 
 def test_wip_ignores_the_round_limit(tmp_path: Path, repo: Path, gh: Gh) -> None:
-    bad, _ = make_stand_in(tmp_path, "bad", {"answer": verdict(verdict="block", findings=[note()])})
+    bad, _ = make_stand_in(
+        tmp_path, "bad", {"answer": verdict(verdict="block", findings=[blocker()])}
+    )
     for _ in range(approval.MAX_ROUNDS):
         assert ship(repo, bad, gh).returncode == ShipExit.FINDINGS
     assert ship(repo, bad, gh).returncode == ShipExit.ROUND_LIMIT
