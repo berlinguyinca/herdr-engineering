@@ -30,6 +30,7 @@ LAUNCH_TIMEOUT_S = 90
 _PANE_ID = re.compile(r"\bw[\w-]*:p[\w-]*\b")
 _IDENT = re.compile(r"[A-Za-z0-9_][\w.@:-]*")  # ids and machine names: no spaces, newlines, leading dash
 ORCHESTRATOR_ROLE = ("orchestration only: it never edits, builds or runs executor work; it dispatches and watches")
+_SEGMENT = re.compile(r"[A-Za-z0-9_][\w.@+-]*")  # one path segment below the worktree root: plain characters only
 _HIGH_EFFORT = frozenset({"max", "ultra"})
 
 
@@ -154,6 +155,7 @@ def validate_plan(plan: DispatchPlan, policy: DispatchPolicy) -> None:
             raise LimitViolation(f"orchestrator {o.id} must be claude/{policy.orchestrator_model} and never execute")
         _check_effort_and_model(o.id, o.effort, o.model, policy)
         _check_names(o.id, o.machine)
+        _check_path(o.id, o.cwd, policy, allow_root=True)
         if o.role != ORCHESTRATOR_ROLE:
             raise LimitViolation(f"orchestrator {o.id}: the role text is fixed and was edited")
     runs = [s for s in plan.steps if s.command is Command.RUN]
@@ -163,7 +165,28 @@ def validate_plan(plan: DispatchPlan, policy: DispatchPolicy) -> None:
         validate_routing(s.command, s.harness, s.model, policy)
         _check_effort_and_model(s.id, s.effort, s.model, policy)
         _check_names(s.id, s.machine)
+        _check_path(s.id, s.worktree, policy, allow_root=False)
         _check_prompt(s, plan.goal, policy)
+
+
+def _check_path(ident: str, value: str, policy: DispatchPolicy, *, allow_root: bool) -> None:
+    """A cwd or worktree is an absolute, already-resolved path of plain segments strictly under the policy root (the
+    root itself only for an orchestrator): no `..`, no symlink out, nothing a CLI could read as a flag."""
+    root = Path(policy.worktree_root).expanduser().resolve()
+    path = Path(value) if isinstance(value, str) else Path()
+    why = None
+    if not isinstance(value, str) or not value or not path.is_absolute():
+        why = "is not an absolute path"
+    elif str(path) != value or path.resolve() != path or "\x00" in value:
+        why = "is not a resolved path (no `..`, `.`, symlinks or repeated slashes)"
+    elif path == root:
+        why = None if allow_root else "must be a worktree below the root, not the root itself"
+    elif not path.is_relative_to(root):
+        why = f"is outside the worktree root {root}"
+    elif not all(_SEGMENT.fullmatch(part) for part in path.relative_to(root).parts):
+        why = "has a path segment that is not plain"
+    if why is not None:
+        raise LimitViolation(f"{ident}: {value!r} {why} (policy dispatch.worktree_root)")
 
 
 def _check_names(ident: str, machine: str | None) -> None:

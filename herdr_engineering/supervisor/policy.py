@@ -116,6 +116,7 @@ class DispatchPolicy:
     orchestrator_model: str = "opus"
     allow_max_effort: bool = False
     allow_fable: bool = False
+    worktree_root: str = "~/.local/share/worktrees"  # every orchestrator cwd and step worktree must be under it
 
 
 @dataclass(frozen=True)
