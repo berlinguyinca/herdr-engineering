@@ -232,9 +232,9 @@ def comment_writes(env) -> list[str]:
     return [w["body"]["body"] for w in env.gh_writes() if "/comments" in w["path"]]
 
 
-def on_env(env, globs="['deploy/**']"):
+def on_env(env, globs="['deploy/**']", extra=""):
     set_base_file(env, f"mode: on\nrisky_globs: {globs}\n")
-    env.config(post=True)
+    env.config(extra, post=True)
 
 
 def prev_sha(env) -> str:
@@ -351,11 +351,11 @@ def notes_answer(n=2, file="deploy/x.sh"):
                          for i in range(n)]}
 
 
-def run_risky_on(env, answer, body="echo hi\n"):
+def run_risky_on(env, answer, body="echo hi\n", extra=""):
     make_deploy_head(env, body)
     for tool in ("claude", "codex"):
         env.reviewer(tool, answer=answer)
-    on_env(env)
+    on_env(env, extra=extra)
     add_status(env), add_comment(env)
     return env.review("tier2", post=True)
 
@@ -366,6 +366,21 @@ def test_notes_only_result_succeeds_at_mode_on_and_lists_the_notes_in_the_commen
     (comment,) = comment_writes(env)
     assert "Notes (non-blocking)" in comment and "no blocking findings" in comment
     assert "**Blocking (" not in comment and comment.count("acceptable as stated") == 4
+
+
+def test_a_notes_only_success_never_spends_the_comments_kept_for_a_blocker(env):
+    # cap 1: notes-only comments may use half of it (none); the status is still success
+    assert run_risky_on(env, notes_answer(2), extra="max_comments_per_hour: 1\n") == env.mod.OK
+    assert [s["state"] for s in agent_writes(env)] == ["pending", "success"]
+    assert comment_writes(env) == []
+
+
+def test_a_blocker_still_gets_its_comment_at_the_same_cap(env):
+    answer = B.block("deploy/x.sh", 1, why="eval of input")
+    assert run_risky_on(env, answer, body="def f(x):\n    return eval(x)\n",
+                        extra="max_comments_per_hour: 1\n") == env.mod.OK
+    assert [s["state"] for s in agent_writes(env)] == ["pending", "failure"]
+    assert len(comment_writes(env)) == 1
 
 
 def test_one_verified_blocking_finding_fails_at_mode_on_and_notes_ride_along(env):
@@ -421,12 +436,29 @@ def test_local_and_ci_apply_the_same_severity_rule(env):
     for severities in ([], ["note"], ["note", "note", "note"], ["blocking"], ["note", "blocking"]):
         rows = [row(v) for v in severities]
         blocks = "blocking" in severities
-        local = review.parse_verdict({"head_sha": sha, "verdict": "approve", "findings": rows,
+        said = "block" if blocks else "approve"
+        local = review.parse_verdict({"head_sha": sha, "verdict": said, "findings": rows,
                                       "checked": ["code"]}, sha, "opus")
-        ci = env.mod.decide(env.mod.Verdict(sha, "approve", tuple(
+        ci = env.mod.decide(env.mod.Verdict(sha, said, tuple(
             env.mod.Finding("src/a.py", 2, v, "code", "w", "return eval(x)", "x") for v in severities), ("code",)),
             index, "m")
         assert (local.verdict == "block") == blocks == (ci.state == "failure"), severities
+
+
+def test_local_and_ci_agree_on_a_block_without_a_blocker(env):
+    """A `block` that carries no blocking finding (bare, or notes only) and an `approve` that carries a blocker are
+    refused by both parsers; neither posts success or failure for them."""
+    from herdr_engineering.ship import review
+
+    sha = env.head
+    note = {"file": "src/a.py", "line": 2, "severity": "note", "category": "code", "why": "w"}
+    blocker = {**note, "severity": "blocking", "evidence": "return eval(x)", "how_it_fails": "x"}
+    for verdict, findings in (("block", []), ("block", [note]), ("approve", [blocker])):
+        answer = {"head_sha": sha, "verdict": verdict, "findings": findings, "checked": ["code"]}
+        with pytest.raises(review.ReviewerFailed):
+            review.parse_verdict(answer, sha, "opus")
+        with pytest.raises(env.mod.ReviewFailed):
+            env.mod.parse_verdict(answer, sha)
 
 
 def test_decide_function_severity_decides(env):

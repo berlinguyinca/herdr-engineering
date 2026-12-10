@@ -1416,6 +1416,13 @@ def comment_allowed(cfg: dict, state: State) -> bool:
     return cap is None or comments_this_hour(state) < cap
 
 
+def notes_comment_allowed(cfg: dict, state: State) -> bool:
+    """A success comment that only lists notes may use the first half of the hourly cap; the rest is kept for the
+    comments of a failure, so a stream of notes-only successes can never crowd out a blocker's details."""
+    cap = cfg["max_comments_per_hour"]
+    return cap is None or comments_this_hour(state) < cap // 2
+
+
 def record_comment(state: State) -> None:
     now = time.time()
     state.put("_comments", at=[t for t in state.get("_comments").get("at", []) if now - t < 3600] + [now])
@@ -2778,7 +2785,7 @@ def _run(cfg, gh, pr, repo, n, sha, tier_name, tier, backend, post_on, state, ke
         else:
             ai.say(f"{key} @ {sha[:12]}: max_comments_per_hour reached; comment skipped, status still posted")
     elif tier["comment"] and (decision.state == "failure" or (decision.notes and cfg.get("pipeline_on"))):
-        if comment_allowed(cfg, state):
+        if comment_allowed(cfg, state) and (decision.state == "failure" or notes_comment_allowed(cfg, state)):
             url = upsert_comment(gh, repo, n, context, comment_text(context, sha, decision))
             if post_on:
                 record_comment(state)

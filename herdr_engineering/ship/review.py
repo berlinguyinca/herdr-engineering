@@ -177,10 +177,15 @@ def parse_verdict(raw: Any, sha: str, who: Literal["opus", "codex-fallback"]) ->
     if not isinstance(checked, list) or not all(isinstance(c, str) for c in checked):
         raise ReviewerFailed("verdict.checked must be a list of strings")
     blocking = any(f["severity"] == "blocking" for f in findings)
-    # severity decides: notes never block; a bare `block` with no finding at all still does (nothing to dismiss)
-    blocked = blocking or (d["verdict"] == "block" and not findings)
-    if not blocked and not checked:
-        raise ReviewerFailed("an approve verdict must say what was checked")
+    # the same shape rules as the CI parser: a verdict agrees with its findings, so a `block` that carries no blocking
+    # finding (a bare block, or notes only) is an unusable answer, not a block and not an approve
+    if d["verdict"] == "block" and not blocking:
+        raise ReviewerFailed("a block verdict must carry a blocking finding")
+    if d["verdict"] == "approve" and (blocking or not checked):
+        raise ReviewerFailed(
+            "an approve verdict must have no blocking finding and say what was checked"
+        )
+    blocked = blocking
     return ReviewOutcome("block" if blocked else "approve", sha, findings, tuple(checked), who)
 
 

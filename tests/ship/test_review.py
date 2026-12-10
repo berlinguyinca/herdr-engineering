@@ -175,20 +175,26 @@ def test_a_blocking_finding_blocks_even_beside_notes(tmp_path: Path, repo: Path)
     assert out.verdict == "block" and len(out.findings) == 2
 
 
-def test_a_notes_only_answer_that_says_block_is_still_an_approve(
+def test_a_block_verdict_without_a_blocking_finding_is_an_unusable_answer(
+    tmp_path: Path, repo: Path
+) -> None:
+    """The CI parser refuses these too (test_local_and_ci_agree_on_a_block_without_a_blocker)."""
+    sha = commit(repo, "b.txt")
+    for name, findings in (("bare", []), ("notes", [note()])):
+        script, _ = make_stand_in(
+            tmp_path, name, {"answer": verdict(verdict="block", findings=findings)}
+        )
+        with pytest.raises(ReviewerFailed, match="must carry a blocking finding"):
+            review_commit(repo, sha, "main", claude=[str(script)], codex=None)
+
+
+def test_an_approve_verdict_carrying_a_blocker_is_an_unusable_answer(
     tmp_path: Path, repo: Path
 ) -> None:
     sha = commit(repo, "b.txt")
-    script, _ = make_stand_in(
-        tmp_path, "opus", {"answer": verdict(verdict="block", findings=[note()])}
-    )
-    assert review_commit(repo, sha, "main", claude=[str(script)], codex=None).verdict == "approve"
-
-
-def test_a_bare_block_without_any_finding_still_blocks(tmp_path: Path, repo: Path) -> None:
-    sha = commit(repo, "b.txt")
-    script, _ = make_stand_in(tmp_path, "opus", {"answer": verdict(verdict="block")})
-    assert review_commit(repo, sha, "main", claude=[str(script)], codex=None).verdict == "block"
+    script, _ = make_stand_in(tmp_path, "opus", {"answer": verdict(findings=[blocker()])})
+    with pytest.raises(ReviewerFailed, match="approve verdict must have no blocking finding"):
+        review_commit(repo, sha, "main", claude=[str(script)], codex=None)
 
 
 def test_local_and_ci_prompts_carry_the_same_blocking_definition(
@@ -246,6 +252,17 @@ def test_the_review_diff_is_from_the_merge_base_when_the_base_moved_on(
     review_commit(repo, sha, "main", claude=[str(script)], codex=None)
     (seen,) = log_of(log)
     assert "my-own-change" in seen["stdin"] and "someone-elses-change" not in seen["stdin"]
+
+
+def test_the_request_records_the_merge_base_as_its_base_sha(repo: Path) -> None:
+    """Regression pin: base_sha is the merge base, not the moved tip of the base branch."""
+    branch_point = git(repo, "rev-parse", "main").strip()
+    sha = commit(repo, "mine.txt", "my-own-change\n")
+    git(repo, "checkout", "-q", "main")
+    commit(repo, "elsewhere.txt", "someone-elses-change\n")
+    git(repo, "checkout", "-q", "feat/x")
+    with clean_copy(repo, sha) as copy:
+        assert review._request(repo, copy, sha, "main").base_sha == branch_point
 
 
 def test_head_sha_mismatch_is_reviewer_failure(tmp_path: Path, repo: Path) -> None:
@@ -368,7 +385,7 @@ def test_failed_worktree_add_leaves_nothing_behind(repo: Path) -> None:
     assert git(repo, "worktree", "list").count("\n") == 0
 
 
-def test_local_prompt_describes_the_commit_and_says_any_finding_blocks(
+def test_local_prompt_names_the_commit_and_says_only_a_blocking_finding_blocks(
     tmp_path: Path, repo: Path
 ) -> None:
     sha = commit(repo, "b.txt")
