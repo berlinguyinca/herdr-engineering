@@ -178,7 +178,7 @@ def test_dotdot_escape_refused(env: Env) -> None:
 def _a_directory_someone_else_owns() -> Path:
     # /usr/bin is root-owned on a normal host. Inside an unprivileged apptainer image (the CI agents) the image's files
     # show the invoking user's uid, so /usr/bin is "ours" there; /proc/1 belongs to the host's init and is still foreign.
-    for candidate in (Path("/usr/bin"), Path("/proc/1"), Path("/")):
+    for candidate in (Path("/usr/bin"), Path("/proc/1"), Path("/etc")):  # each has a parent to pass as the root
         try:
             if candidate.is_dir() and not candidate.is_symlink() and candidate.lstat().st_uid != os.getuid():
                 return candidate
