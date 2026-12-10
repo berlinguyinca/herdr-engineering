@@ -21,6 +21,11 @@ YYYY-MM-DD. The format follows Keep a Changelog.
 - Tests that forced pressure with a fixed 1% line or a 99% reserve (`test_build_hygiene.py`, `test_cargo_host.py`) derive it from the filesystem's real usage; a whiteale CI node's `/tmp` is 0.7% used. Reproduced on a 20 GB HFS+ image at 0.5% used: 6 failures before, 0 after.
 - `scratch_safety` and `build_cleanup` run `ps`/`lsof` under `C.UTF-8` and decode UTF-8. Under a locale the host lacks (a CI agent leaking `LANG=en_US.UTF-8` into an image without it), `ps` printed `café` as `caf?`, so a live process using `.../dd-café` no longer named it and the scratch reaper judged the directory unused. Whiteale: 3/3 failures under en_US before, 3/3 passes after.
 - `test_foreign_owner_refused` picks a directory really owned by another user (`/usr/bin` shows the caller's uid inside an unprivileged apptainer image); the fleet-watch timeout test uses 15 s, not 1 s, against its 60 s hang; the two ReDoS/linear-scan timing bounds allow a loaded CI node (measured 1.05 s and 3.02 s for linear work; the regressions took 7 s+ and minutes).
+### Feat: `herdr-eng supervisor` (v1, read-only by default)
+
+- New `herdr_engineering/supervisor/` package and `herdr-eng supervisor scan|run|policy|context|digest`: enumerates agents on this host and every enabled saved machine, classifies each idle pane's visible screen (permission, continue-confirm, question, error/stall, idle), applies a strict YAML policy (first match wins, default ESCALATE, unknown keys rejected; shipped default in `config/supervisor-policy.default.yaml`), attaches per-session context (objective, repo, branch, PRs, handoff origin) cached on disk with a TTL, and writes an append-only JSONL audit log.
+- Dry-run by default. `run --apply` sends allowlisted keys only for APPROVE findings, after re-reading the screen and aborting when the prompt changed, then verifies the pane left the prompt; ESCALATE findings raise one deduplicated attention item.
+- Docs: `docs/operations/supervisor.md`; agent prompt: `templates/supervisor-agent-prompt.md`. Tests: `tests/supervisor/` (claude/codex/pi fixtures; permission prompts are synthetic, idle/error screens are real captures).
 
 ### Fix: two flaky tests (a lost SIGWINCH wake-up in the pane viewer, a reset socket in the raw HTTP helper)
 
