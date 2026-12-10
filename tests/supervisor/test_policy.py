@@ -335,3 +335,33 @@ def test_a_loose_user_rule_cannot_approve_a_capitalised_known_program_or_an_esca
         assert decide(user, action).verdict is Verdict.ESCALATE, action
     user_escalate = parse_policy("version: 1\nrules:\n  - {id: e, verdict: escalate, action: 'danger'}\n")
     assert decide(user_escalate, "DANGER now").rule_id == "e"
+
+
+# ---- adversarial pass over the matching pipeline ---------------------------------------------------
+
+@pytest.mark.parametrize("action", [
+    "cat .e*", "cat .en?", "cat .*", "cat ~/.s*h/id_rsa", "cat ~/.ss?/config", "cat ~/.cl*/settings.json",
+    "cat ~/.c*ude/CLAUDE.md", "head -n 5 .gi*/config", "cat ~/.aw*/credentials", "wc -l .env*", "cat id_*", "cat ~/.zs*",
+    "cat AGENT*.md", "cat CLAUD?.md", "cat sett*.json", "grep -n x .e*", "rg -n x .claud?", "ls .ssh*",
+])
+def test_a_glob_that_can_name_a_guarded_path_is_never_approved(default, action):
+    assert decide(default, action).verdict is Verdict.ESCALATE, decide(default, action)
+
+
+@pytest.mark.parametrize("action", ["ls src/*.py", "cat docs/*.txt", "wc -l tests/test_?.py", "grep -n 'a.*b' src/a.py",
+                                    "ls -la", "cat src/a*.py"])
+def test_plain_globs_are_still_approved(default, action):
+    assert decide(default, action).verdict is Verdict.APPROVE, decide(default, action)
+
+
+@pytest.mark.parametrize("action", [
+    "git status", "git​status", "git status​", "git status", "git status　", " git status",
+    "git status ‮", "gi̇t status", "ｇｉｔ status", "git\tstatus\x00", "git status\x1b", "git\x7fstatus",
+])
+def test_invisible_nbsp_and_unicode_variants_are_never_approved(default, action):
+    assert decide(default, action).verdict is Verdict.ESCALATE, repr(action)
+
+
+def test_a_tab_between_words_is_still_a_single_plain_line(default):
+    assert decide(default, "git\tstatus").verdict is Verdict.APPROVE
+    assert decide(default, "git status\t").verdict is Verdict.APPROVE

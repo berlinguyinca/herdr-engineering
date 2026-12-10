@@ -62,6 +62,15 @@ _PROTECTED_PATH = re.compile(r"""(?ix)(?<![\w.-])(?:
 )""")
 
 
+# Names the guard above protects, for testing whether an unquoted glob (`.e*`, `~/.s?h`, `CLAUD?.md`) could expand to one.
+_GUARDED_DOT_NAMES = (".env", ".env.local", ".ssh", ".claude", ".codex", ".pi", ".opencode", ".git", ".github", ".gitattributes",
+                      ".gitmodules", ".woodpecker.yml", ".husky", ".ai-sync", ".pre-commit-config.yaml", ".aws", ".gnupg",
+                      ".zshrc", ".bashrc", ".zprofile", ".profile", ".bash_profile", ".zshenv", ".config", ".local")
+_GUARDED_PLAIN_NAMES = ("AGENTS.md", "CLAUDE.md", "settings.json", "settings.local.json", "id_rsa", "id_ed25519", "id_ecdsa",
+                        "authorized_keys", "server.pem", "server.key", "supervisor-policy.yaml", "supervisor-pricing.yaml",
+                        "crontab")
+
+
 class PolicyError(ValueError):
     pass
 
@@ -162,7 +171,8 @@ class Policy:
                 if rule.verdict is Verdict.APPROVE and _odd_program_case(action):
                     return Decision(Verdict.ESCALATE, "guard-program-case",
                                     f"rule {rule.id} matched but the program name is not in its lowercase form")
-                if rule.verdict is Verdict.APPROVE and action and _PROTECTED_PATH.search(action):
+                if rule.verdict is Verdict.APPROVE and action and (
+                        _PROTECTED_PATH.search(action) or _glob_may_hit_guarded_path(action)):
                     return Decision(Verdict.ESCALATE, PROTECTED_PATH_RULE_ID,
                                     f"rule {rule.id} matched but the action touches an agent, git, CI, policy or secret path")
                 return Decision(rule.verdict, rule.id, rule.reason)
@@ -174,6 +184,19 @@ def _single_command(action: str | None) -> bool:
     text = action or ""
     return not any(ch != "\t" and (unicodedata.category(ch) in _UNSAFE_CHAR_CATEGORIES
                                      or (ch.isspace() and ch != " ")) for ch in text)
+
+
+def _glob_may_hit_guarded_path(action: str | None) -> bool:
+    """True when an unquoted word has a `*` or `?` path component that could expand to a guarded name."""
+    for word in (action or "").split():
+        if word[0] in "\"'" or not ("*" in word or "?" in word):
+            continue
+        for part in word.split("/"):
+            if "*" in part or "?" in part:
+                names = _GUARDED_DOT_NAMES if part.startswith(".") else _GUARDED_PLAIN_NAMES
+                if any(fnmatch.fnmatchcase(name.lower(), part.lower()) for name in names):
+                    return True
+    return False
 
 
 def _odd_program_case(action: str | None) -> bool:
