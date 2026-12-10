@@ -22,6 +22,7 @@ APPROVE.
 | `herdr-eng supervisor status [--json]` | pause state, the run loop's heartbeat and pid, open circuit breakers |
 | `herdr-eng supervisor breaker reset <pane>` | close one pane's circuit breaker (`w1:p1` means local, or `machine/w1:p1`) |
 | `herdr-eng supervisor state [--json]` | the whole state directory, what exists in it; refreshes `journal.md` |
+| `herdr-eng supervisor placement [--json]` | read-only: rank machines (disk, memory, panes, builds) for a new pi/qwen4 executor |
 | `herdr-eng supervisor handoff-brief` | print a self-sufficient, secret-free briefing for a successor supervisor |
 | `herdr-eng supervisor followup add <pane> <note>` / `done <id>` / `list` | things to check later, per pane |
 
@@ -97,6 +98,17 @@ without a finish reason twice or past its retry budget; one occurrence stays `er
 propose. The default is `escalate` for every kind. The section is strict (unknown kind, non-stall kind or unknown
 remediation is a policy error). A stall finding always escalates, whatever the rules say, and **nothing executes a
 remediation**: it is only shown in `scan --json`, `digest` and the findings.
+
+## Placement
+
+`supervisor placement` probes each enabled machine read-only (`df`, `free` or `memory_pressure`, and
+`herdr-eng build-coordinate --status` where a build-gates directory exists; remote machines over
+`ssh -o BatchMode=yes`, since `herdr --machine` forwards only herdr subcommands) and counts panes by
+harness. `choose_machine` returns the best machine and a reason. A machine needs disk headroom (default
+the disk-hygiene `lowdisk_min_free_gb`, override `--min-free-gb`), to be under the pane cap
+(`--max-panes`, default 12), and not be unreachable, quarantined, memory-critical or have every build
+slot busy. Anything a probe cannot report is `unknown`, and an unknown machine is never ranked first.
+List machines to park, one label per line, in `<state>/quarantined.txt`.
 
 ## Policy
 

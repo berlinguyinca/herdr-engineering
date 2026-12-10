@@ -22,6 +22,15 @@ from .control import DEFAULT_CYCLE_S, HEARTBEAT_CYCLES, Control, SendGate, pid_a
 from .human import DEFAULT_PROBE_S, DEFAULT_QUIET_S, HumanGuard
 from .limits import LimitGuard
 from .models import LOCAL_MACHINE, ContextRecord, Finding, PaneRef, Verdict
+from .placement import (
+    DEFAULT_MAX_PANES,
+    Requirement,
+    ShellProbeRunner,
+    capacity_dict,
+    choose_machine,
+    collect,
+    read_quarantined,
+)
 from .policy import (
     Limits,
     Policy,
@@ -48,6 +57,7 @@ class Services:
     load_context: Callable[[PaneRef], ContextRecord | None] = load_context
     clock: Callable[[], float] = time.time
     pid: Callable[[], int] = os.getpid
+    probe_runner: Any = None
 
 
 def default_services() -> Services:
@@ -363,7 +373,36 @@ def _cmd_followup(args, svc: Services) -> int:
     return EXIT_OK
 
 
-_HANDLERS = {"state": _cmd_state, "handoff-brief": _cmd_handoff_brief, "followup": _cmd_followup, "scan": _cmd_scan, "run": _cmd_run, "policy": _cmd_policy, "context": _cmd_context,
+def _default_probe_runner() -> ShellProbeRunner:
+    from ..herdr_adapter import NativeHerdrAdapter
+    try:
+        return ShellProbeRunner({m.label: m.target for m in NativeHerdrAdapter().list_machines()})
+    except Exception:  # noqa: BLE001 - no machine list: probe by label, unreachable ones report unknown
+        return ShellProbeRunner({})
+
+
+def _cmd_placement(args, svc: Services) -> int:
+    from ..disk_hygiene import load_policy
+    machines = args.machine or [LOCAL_MACHINE, *[m for m in svc.fleet.machines() if m != LOCAL_MACHINE]]
+    min_free = args.min_free_gb if args.min_free_gb is not None else load_policy().lowdisk_min_free_gb
+    result = choose_machine(
+        caps := collect(svc.fleet, svc.probe_runner or _default_probe_runner(), machines, read_quarantined(svc.state)),
+        Requirement(min_free, args.max_panes))
+    by_machine = {r.machine: r for r in result.ranked}
+    rows = [capacity_dict(c, by_machine[c.machine]) for c in caps]
+    if args.json:
+        print(json.dumps({"best": result.best, "reason": result.reason, "machines": rows}, indent=1))
+        return EXIT_OK
+    for r in rows:
+        panes = "unknown" if r["panes_by_harness"] is None else sum(r["panes_by_harness"].values())
+        print(f"{'*' if r['machine'] == result.best else ' '} {r['machine']:<10} disk={r['free_disk_gb']} GB "
+              f"mem={r['memory_pressure']} panes={panes} builds={r['builds_running']}/{r['build_slots']} "
+              f"{'ok' if r['eligible'] else 'NO'}: {r['reason']}")
+    print(f"\nplace a new pi/qwen4 executor on: {result.best or 'nowhere (see reasons)'}")
+    return EXIT_OK
+
+
+_HANDLERS = {"placement": _cmd_placement, "state": _cmd_state, "handoff-brief": _cmd_handoff_brief, "followup": _cmd_followup, "scan": _cmd_scan, "run": _cmd_run, "policy": _cmd_policy, "context": _cmd_context,
              "digest": _cmd_digest, "pause": _cmd_pause, "resume": _cmd_resume, "status": _cmd_status,
              "breaker": _cmd_breaker}
 
@@ -440,6 +479,12 @@ def register(sub) -> None:
     sta.add_argument("--policy", default=None)
     sta.add_argument("--json", action="store_true")
     sta.set_defaults(func=_dispatch)
+    pl = ssub.add_parser("placement", help="read-only: rank machines for a new pi/qwen4 executor (disk, memory, panes, builds)")
+    pl.add_argument("--machine", action="append", metavar="LABEL", help="only this machine; repeatable")
+    pl.add_argument("--min-free-gb", type=float, default=None, help="disk headroom (default: disk-hygiene lowdisk_min_free_gb)")
+    pl.add_argument("--max-panes", type=int, default=DEFAULT_MAX_PANES, help="pane cap per machine")
+    pl.add_argument("--json", action="store_true")
+    pl.set_defaults(func=_dispatch)
     hb = ssub.add_parser("handoff-brief", help="print a self-sufficient, secret-free briefing for a successor supervisor")
     hb.add_argument("--policy", default=None)
     hb.set_defaults(func=_dispatch)

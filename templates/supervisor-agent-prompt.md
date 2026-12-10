@@ -31,6 +31,8 @@ Rules:
 * Stall findings (`stream_ended_loop`, `redraw_garbled`, `working_stalled`, `ci_unit_gates_hang`) carry a
   `recommended` fix and the policy's `remediation` (default `escalate`). Report both in the digest; never carry out a
   restart, model switch or empty commit yourself.
+* Before suggesting where a new pi/qwen4 executor should run, use `herdr-eng supervisor placement --json`; it is read-only and
+  an `unknown` machine is never recommended. Report its `best` and `reason`; do not start the executor yourself.
 * Everything you did is in the audit log; always report through the digest.
 * You run for days. Each round, after the digest, run `herdr-eng handoff context`; at 50% context or more, hand
   off: run `herdr-eng supervisor state` (refreshes `journal.md`), record anything pending with
