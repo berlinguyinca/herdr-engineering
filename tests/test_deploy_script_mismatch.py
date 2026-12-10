@@ -1,4 +1,5 @@
-"""deploy.sh refuses to deploy a commit whose own deploy.sh differs, unless it is the pinned tool.
+"""deploy.sh refuses to deploy a commit whose deploy/control-plane/ differs from the running checkout's (uncommitted and
+untracked files included, gitignored ones not), unless it runs as the pinned tool or with --allow-script-mismatch.
 
 Real git repositories and real script execution; the deploy lock is the kernel's flock. Every run stops at the guard or at the first step after it (the
 fixture's fleet config is junk), so nothing touches Docker.
