@@ -78,6 +78,7 @@ from .cargo_target_storage import (
     write_cachedir_tag,
 )
 from .disk_guard import measure
+from .scratch_safety import utf8_env
 
 log = logging.getLogger(__name__)
 _PRUNE = {".git", "node_modules", ".venv", "venv", ".cache", "__pycache__"}
@@ -257,7 +258,8 @@ def _lsof_holds() -> list[Hold]:
     """
     try:
         result = subprocess.run(["lsof", "-w", "-n", "-P", "-u", str(os.getuid()), "-Fpcn"],
-                                capture_output=True, text=True, timeout=120, check=False)
+                                capture_output=True, text=True, timeout=120, check=False,
+                                env=utf8_env(), encoding="utf-8", errors="surrogateescape")
     except (OSError, subprocess.SubprocessError) as exc:
         raise OSError(f"Cannot inspect running processes: {exc}") from exc
     if result.returncode > 1 or (result.returncode == 1 and not result.stdout):
@@ -278,7 +280,8 @@ def _ps(columns: str, *flags: str) -> list[tuple[int, str]]:
     """``ps`` rows (pid, rest of the line) of this user; a ``ps`` that cannot run is an OSError."""
     try:
         listing = subprocess.run(["ps", *flags, "-U", str(os.getuid()), "-o", columns],
-                                 capture_output=True, text=True, timeout=60, check=False)
+                                 capture_output=True, text=True, timeout=60, check=False,
+                                 env=utf8_env(), encoding="utf-8", errors="surrogateescape")
     except (OSError, subprocess.SubprocessError) as exc:
         raise OSError(f"Cannot list running processes: {exc}") from exc
     if listing.returncode != 0:
