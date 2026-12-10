@@ -1,0 +1,305 @@
+"""Orchestrator dispatch: a deterministic plan generator, a routing validator tested over the whole harness x command
+matrix, limits, and an apply path that only composes herdr calls through the LaunchSink seam (in-memory here)."""
+
+from __future__ import annotations
+
+import argparse
+import itertools
+import json
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from herdr_engineering.supervisor.audit import AuditLog
+from herdr_engineering.supervisor.cli import Services, execute, register
+from herdr_engineering.supervisor.dispatch import (
+    Command,
+    DispatchError,
+    DispatchPlan,
+    ExecHarness,
+    LimitViolation,
+    RoutingViolation,
+    build_plan,
+    run_plan,
+    validate_plan,
+    validate_routing,
+)
+from herdr_engineering.supervisor.limits import OpenBreaker
+from herdr_engineering.supervisor.models import Harness
+from herdr_engineering.supervisor.placement import MachineCapacity, MemoryPressure
+from herdr_engineering.supervisor.policy import (
+    DEFAULT_POLICY_FILE,
+    DispatchPolicy,
+    PolicyError,
+    load_policy,
+    parse_policy,
+)
+from tests.supervisor.memory_fleet import MemoryFleet
+from tests.supervisor.memory_launch import MemoryLaunchSink
+
+POLICY = DispatchPolicy()
+QWEN = POLICY.qwen4_model
+ROOT = Path("/home/u/.local/share/worktrees")
+
+
+def cap(machine: str, *, panes: int | None = 2, disk: float = 400.0, reachable: bool | None = True,
+        quarantined: bool = False) -> MachineCapacity:
+    return MachineCapacity(machine, reachable, disk, MemoryPressure.NORMAL,
+                           None if panes is None else {Harness.PI: panes}, 0, 4, quarantined)
+
+
+def plan(caps=None, *, executors=1, policy=POLICY, avoid=None, goal="add a /health endpoint") -> DispatchPlan:
+    return build_plan(goal, "acme/app", policy, caps if caps is not None else [cap("local"), cap("beast")],
+                      executors=executors, worktrees_root=ROOT, min_free_gb=10.0, max_panes=12, avoid=avoid or {})
+
+
+# --- the routing rule, exhaustively -------------------------------------------------------------------------------
+
+@pytest.mark.parametrize(("command", "harness", "model"),
+                         list(itertools.product(Command, ExecHarness, [QWEN, "sonnet", "opus", "other/model"])))
+def test_routing_matrix_allows_only_define_on_claude_and_run_on_pi_qwen4(command, harness, model) -> None:
+    allowed = (command is Command.DEFINE and harness is ExecHarness.CLAUDE and model != QWEN) or (
+        command is Command.RUN and harness is ExecHarness.PI and model == QWEN)
+    if command is Command.DEFINE and harness is ExecHarness.CLAUDE and model == "opus":
+        allowed = False  # opus is orchestration only
+    if allowed:
+        validate_routing(command, harness, model, POLICY)
+    else:
+        with pytest.raises(RoutingViolation) as err:
+            validate_routing(command, harness, model, POLICY)
+        assert err.value.command is command and err.value.harness is harness
+        assert "escalate" in str(err.value).lower()
+
+
+def test_routing_violation_is_a_typed_dispatch_error() -> None:
+    assert issubclass(RoutingViolation, DispatchError) and issubclass(LimitViolation, DispatchError)
+
+
+# --- plan shape ---------------------------------------------------------------------------------------------------------
+
+def test_plan_has_an_opus_orchestrator_that_never_executes_and_correctly_routed_steps() -> None:
+    p = plan()
+    orch = p.orchestrators[0]
+    assert (orch.harness, orch.model, orch.executes) == (ExecHarness.CLAUDE, "opus", False)
+    assert "orchestration only" in orch.role
+    define, run = p.steps
+    assert (define.command, define.harness, define.model) == (Command.DEFINE, ExecHarness.CLAUDE, "sonnet")
+    assert (run.command, run.harness, run.model, run.profile) == (
+        Command.RUN, ExecHarness.PI, QWEN, "qwen4-35b-w4a8-gateway")
+    assert run.depends_on == (define.id,)
+    validate_plan(p, POLICY)
+
+
+def test_plan_is_deterministic_and_round_trips_through_json() -> None:
+    a, b = plan(), plan()
+    assert json.dumps(a.to_dict(), sort_keys=True) == json.dumps(b.to_dict(), sort_keys=True)
+    assert DispatchPlan.from_dict(json.loads(json.dumps(a.to_dict()))) == a
+
+
+def test_model_ids_come_from_policy_not_code() -> None:
+    p = plan(policy=replace(POLICY, qwen4_model="acme/other-qwen", autospec_profile="prof-x"))
+    run = p.steps[-1]
+    assert run.model == "acme/other-qwen" and run.profile == "prof-x"
+
+
+def test_every_executor_step_has_the_fallback_ladder() -> None:
+    run = plan().steps[-1]
+    assert [r.value for r in run.ladder] == ["restart", "sonnet_takeover_after_2_blocked_rounds", "escalate"]
+
+
+def test_worktrees_are_under_the_worktree_root_and_each_step_is_a_new_tab() -> None:
+    for step in plan(executors=2).steps:
+        assert Path(step.worktree).parent == ROOT and step.new_tab is True
+
+
+# --- placement ------------------------------------------------------------------------------------------------------------
+
+def test_an_unknown_machine_is_never_placed_first() -> None:
+    p = plan([cap("mystery", panes=None, reachable=None), cap("beast", panes=9)])
+    assert {s.machine for s in p.steps} == {"beast"}
+    assert "mystery" not in {s.machine for s in p.steps}
+
+
+def test_the_pane_cap_is_honoured_across_the_steps_of_one_plan() -> None:
+    p = build_plan("g", "acme/app", POLICY, [cap("local", panes=10), cap("beast", panes=9)], executors=3,
+                   worktrees_root=ROOT, min_free_gb=10.0, max_panes=12, avoid={})
+    placed = [s.machine for s in p.steps]
+    assert placed.count("local") <= 2 and placed.count("beast") <= 3 and None not in placed
+
+
+def test_machines_with_breakers_stalls_or_conflicts_are_avoided() -> None:
+    p = plan([cap("local"), cap("beast")], avoid={"local": "open circuit breaker on local/w1:p1"})
+    assert {s.machine for s in p.steps} == {"beast"}
+    assert any("local" in n and "breaker" in n for n in p.notes)
+
+
+def test_no_eligible_machine_leaves_the_step_unplaced_and_escalated() -> None:
+    p = plan([cap("local", quarantined=True)])
+    assert all(s.machine is None for s in p.steps) and p.escalations
+
+
+# --- limits ---------------------------------------------------------------------------------------------------------------
+
+def test_max_concurrent_executors_is_enforced() -> None:
+    with pytest.raises(LimitViolation):
+        plan(executors=POLICY.max_executors + 1)
+
+
+def test_orchestrator_cap_defaults_to_two() -> None:
+    p = plan()
+    validate_plan(replace(p, orchestrators=p.orchestrators * 2), POLICY)
+    with pytest.raises(LimitViolation):
+        validate_plan(replace(p, orchestrators=p.orchestrators * 3), POLICY)
+
+
+def test_opus_is_for_orchestration_only() -> None:
+    p = plan()
+    bad = replace(p, steps=(replace(p.steps[0], model="opus"), *p.steps[1:]))
+    with pytest.raises(RoutingViolation):
+        validate_plan(bad, POLICY)
+
+
+@pytest.mark.parametrize(("field", "value", "flag"), [("effort", "max", "allow_max_effort"),
+                                                     ("effort", "ultra", "allow_max_effort"),
+                                                     ("model", "fable", "allow_fable")])
+def test_max_effort_and_fable_need_the_human_flag(field, value, flag) -> None:
+    p = plan()
+    bad = replace(p, steps=(replace(p.steps[0], **{field: value}), *p.steps[1:]))
+    with pytest.raises(LimitViolation):
+        validate_plan(bad, POLICY)
+    validate_plan(bad, replace(POLICY, **{flag: True}))
+
+
+# --- policy -----------------------------------------------------------------------------------------------------------------
+
+def test_default_policy_has_all_apply_gates_closed_and_unknown_keys_are_errors() -> None:
+    pol = load_policy(DEFAULT_POLICY_FILE)
+    assert (pol.dispatch.allow_apply, pol.restart.allow_apply, pol.permsync.allow_apply) == (False, False, False)
+    assert pol.dispatch.qwen4_model == QWEN and pol.dispatch.max_orchestrators == 2
+    text = DEFAULT_POLICY_FILE.read_text()
+    for bad in ("dispatch:\n  allow_apply: yes-please\n", "dispatch:\n  bogus: 1\n", "restart:\n  human_quiet_s: -3\n"):
+        with pytest.raises(PolicyError):
+            parse_policy(text.split("\ndispatch:")[0] + "\n" + bad)
+
+
+# --- run: dry-run by default, apply behind every gate -------------------------------------------------------------------------
+
+class Gate:
+    def __init__(self, refusal: str | None = None) -> None:
+        self._refusal = refusal
+
+    def refusal(self) -> str | None:
+        return self._refusal
+
+
+def policy_with(apply: bool):
+    pol = load_policy(DEFAULT_POLICY_FILE)
+    return replace(pol, dispatch=replace(pol.dispatch, allow_apply=apply))
+
+
+def test_a_tampered_plan_is_refused_even_in_a_dry_run(tmp_path: Path) -> None:
+    p = plan()
+    bad = replace(p, steps=(replace(p.steps[-1], harness=ExecHarness.CLAUDE), *p.steps[1:]))
+    sink = MemoryLaunchSink()
+    with pytest.raises(RoutingViolation):
+        run_plan(DispatchPlan.from_dict(bad.to_dict()), policy_with(True), sink, AuditLog(tmp_path / "a.jsonl"),
+                 apply=False, gate=Gate())
+    assert sink.calls == []
+
+
+def test_dry_run_launches_nothing_and_audits_the_plan(tmp_path: Path) -> None:
+    sink, audit = MemoryLaunchSink(), AuditLog(tmp_path / "a.jsonl")
+    out = run_plan(plan(), policy_with(True), sink, audit, apply=False, gate=Gate())
+    assert out.applied is False and sink.calls == []
+    assert [r["event"] for r in audit.read()] == ["dispatch_plan"]
+
+
+@pytest.mark.parametrize(("allow", "gate", "breakers", "why"), [
+    (False, Gate(), [], "allow_apply"),
+    (True, Gate("supervisor is paused: x"), [], "paused"),
+    (True, Gate(), [OpenBreaker("beast/w1:p1", 0.0, "loop")], "breaker"),
+])
+def test_apply_is_refused_by_each_gate(tmp_path: Path, allow, gate, breakers, why) -> None:
+    sink, audit = MemoryLaunchSink(), AuditLog(tmp_path / "a.jsonl")
+    p = plan([cap("beast")])
+    out = run_plan(p, policy_with(allow), sink, audit, apply=True, gate=gate, breakers=breakers)
+    assert out.applied is False and why in (out.refusal or "") and sink.calls == []
+    assert audit.read()[-1]["event"] == "dispatch_refused"
+
+
+def test_apply_composes_tab_create_agent_start_and_prompt_for_the_orchestrator_and_the_first_step(tmp_path: Path) -> None:
+    sink, audit = MemoryLaunchSink(), AuditLog(tmp_path / "a.jsonl")
+    p = plan([cap("beast")])
+    out = run_plan(p, policy_with(True), sink, audit, apply=True, gate=Gate())
+    assert out.applied and out.refusal is None
+    names = [c[0] for c in sink.calls]
+    assert names == ["create_tab", "start_agent", "send_prompt"] * 2  # orchestrator + the define step; run is deferred
+    start = [c for c in sink.calls if c[0] == "start_agent"]
+    assert start[0][4] == "claude" and "opus" in start[0]
+    assert start[1][4] == "claude" and "sonnet" in start[1]
+    assert [s.id for s in out.deferred] == [p.steps[-1].id]
+    assert [r["event"] for r in audit.read()] == ["dispatch_plan", "dispatch_launch", "dispatch_launch"]
+
+
+def test_a_named_run_step_launches_pi_with_the_qwen4_model_and_profile(tmp_path: Path) -> None:
+    sink = MemoryLaunchSink()
+    p = plan([cap("beast")])
+    out = run_plan(p, policy_with(True), sink, AuditLog(tmp_path / "a.jsonl"), apply=True, gate=Gate(),
+                   only=(p.steps[-1].id,))
+    assert out.applied
+    start = [c for c in sink.calls if c[0] == "start_agent"][0]
+    assert start[4] == "pi" and QWEN in start
+    prompt = [c for c in sink.calls if c[0] == "send_prompt"][0]
+    assert prompt[3].startswith("/autospec-run") and "qwen4-35b-w4a8-gateway" in prompt[3]
+
+
+def test_a_launch_failure_stops_the_plan_and_is_audited(tmp_path: Path) -> None:
+    sink, audit = MemoryLaunchSink(), AuditLog(tmp_path / "a.jsonl")
+    sink.fail_on = "start_agent"
+    out = run_plan(plan([cap("beast")]), policy_with(True), sink, audit, apply=True, gate=Gate())
+    assert out.applied is False and "start_agent failed" in (out.refusal or "")
+    assert audit.read()[-1]["event"] == "dispatch_failed"
+
+
+def test_an_unplaced_step_blocks_apply(tmp_path: Path) -> None:
+    sink = MemoryLaunchSink()
+    out = run_plan(plan([cap("local", quarantined=True)]), policy_with(True), sink, AuditLog(tmp_path / "a.jsonl"),
+                   apply=True, gate=Gate())
+    assert out.applied is False and "unplaced" in (out.refusal or "") and sink.calls == []
+
+
+# --- CLI ---------------------------------------------------------------------------------------------------------------------
+
+def parse(*argv: str) -> argparse.Namespace:
+    parser = argparse.ArgumentParser()
+    register(parser.add_subparsers(dest="cmd"))
+    return parser.parse_args(["supervisor", *argv])
+
+
+def services(tmp_path: Path, sink=None) -> Services:
+    from herdr_engineering.supervisor.placement import ShellProbeRunner
+    return Services(fleet=MemoryFleet(), state=tmp_path / "state", load_context=lambda p: None,
+                    probe_runner=ShellProbeRunner({}), launch_sink=sink)
+
+
+def test_cli_plan_json_reads_the_goal_from_a_file_and_writes_nothing(tmp_path: Path, capsys) -> None:
+    goal = tmp_path / "goal.md"
+    goal.write_text("ship the thing\n")
+    assert execute(parse("dispatch", "plan", "--goal", str(goal), "--repo", "acme/app", "--json",
+                         "--min-free-gb", "0.001"), services(tmp_path)) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["goal"] == "ship the thing" and data["steps"][0]["command"] == "/autospec-define"
+    assert not (tmp_path / "state" / "audit.jsonl").exists() or "dispatch_launch" not in (
+        tmp_path / "state" / "audit.jsonl").read_text()
+
+
+def test_cli_run_is_a_dry_run_unless_apply_and_policy_allows(tmp_path: Path, capsys) -> None:
+    svc = services(tmp_path, MemoryLaunchSink())
+    execute(parse("dispatch", "plan", "--goal", "g", "--repo", "acme/app", "--json", "--min-free-gb", "0.001"), svc)
+    plan_file = tmp_path / "plan.json"
+    plan_file.write_text(capsys.readouterr().out)
+    assert execute(parse("dispatch", "run", str(plan_file)), svc) == 0
+    assert "dry-run" in capsys.readouterr().out and svc.launch_sink.calls == []
+    assert execute(parse("dispatch", "run", str(plan_file), "--apply"), svc) != 0  # policy.dispatch.allow_apply is false
+    assert "allow_apply" in capsys.readouterr().err and svc.launch_sink.calls == []

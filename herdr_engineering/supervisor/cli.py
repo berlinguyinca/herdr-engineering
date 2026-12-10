@@ -23,6 +23,13 @@ from .conflicts import render_conflicts, scan_conflicts
 from .context import DEFAULT_TTL_S, ContextStore, load_context
 from .control import DEFAULT_CYCLE_S, HEARTBEAT_CYCLES, Control, SendGate, pid_alive
 from .digest import DEFAULT_SINCE_S, build_digest, cached_contexts, parse_duration, render_markdown
+from .dispatch import (
+    DispatchError,
+    DispatchPlan,
+    HerdrLaunchSink,
+    build_plan,
+    run_plan,
+)
 from .drift import DEFAULT_MIN_PROMPTS, DEFAULT_THRESHOLD, DEFAULT_WINDOW, scan_drift
 from .human import DEFAULT_PROBE_S, DEFAULT_QUIET_S, HumanGuard
 from .learn import (
@@ -35,7 +42,7 @@ from .learn import (
 )
 from .ledger import PricingError, build_ledger, load_pricing, render_ledger
 from .limits import LimitGuard
-from .models import LOCAL_MACHINE, ContextRecord, Finding, PaneRef, Verdict
+from .models import LOCAL_MACHINE, STALL_KINDS, ContextRecord, Finding, PaneRef, Verdict
 from .notify import EscalationNotifier, default_notifier
 from .placement import (
     DEFAULT_MAX_PANES,
@@ -80,6 +87,7 @@ class Services:
     notifier: EscalationNotifier | None = None
     home: Path | None = None  # where claude/pi/codex transcripts live; None skips the token ledger
     ci_reader: CiReader | None = None  # read-only gh/Woodpecker reader; None means the live one
+    launch_sink: Any = None  # dispatch LaunchSink; None means the real herdr CLI
 
 
 def default_services() -> Services:
@@ -568,7 +576,98 @@ def _cmd_placement(args, svc: Services) -> int:
     return EXIT_OK
 
 
-_HANDLERS = {"placement": _cmd_placement, "state": _cmd_state, "handoff-brief": _cmd_handoff_brief, "followup": _cmd_followup, "scan": _cmd_scan, "run": _cmd_run, "policy": _cmd_policy, "context": _cmd_context,
+def _goal_text(value: str) -> str:
+    path = Path(value).expanduser()
+    return (path.read_text() if len(value) < 512 and path.is_file() else value).strip()
+
+
+def _avoid_map(svc: Services, machines: list[str]) -> dict[str, str]:
+    """Machines a new executor must not land on: an open breaker, a stalled pane, or a worktree/branch conflict."""
+    avoid: dict[str, str] = {}
+    for b in LimitGuard(svc.state / "limits.json", Limits(), svc.clock).open_breakers():
+        avoid.setdefault(b.pane.split("/", 1)[0], f"open circuit breaker on {b.pane}")
+    try:
+        result = scan_panes(svc.fleet, svc.fleet, machines, StallTracker(svc.state / "stall.json"), DEFAULT_STALL_MINUTES)
+        for f in evaluate(result.panes, load_policy(None), None):
+            if f.kind in STALL_KINDS:
+                avoid.setdefault(f.pane.machine, f"stalled pane {f.pane.key} ({f.kind.value})")
+        for c in scan_conflicts(_local_panes(svc), {}):
+            avoid.setdefault(LOCAL_MACHINE, f"{c.kind.value} conflict on {c.where}")
+    except Exception as exc:  # noqa: BLE001 - a failed look is reported, never silently treated as clean
+        print(f"warning: stall/conflict scan failed: {exc}", file=sys.stderr)
+    return avoid
+
+
+def _fresh_capacity(args, svc: Services, machines: list[str]) -> list[Any]:
+    return collect(svc.fleet, svc.probe_runner or _default_probe_runner(), machines, read_quarantined(svc.state))
+
+
+def _cmd_dispatch_plan(args, svc: Services) -> int:
+    from ..disk_hygiene import load_policy as disk_policy
+    try:
+        policy = load_policy(args.policy)
+    except PolicyError as exc:
+        print(f"policy error: {exc}", file=sys.stderr)
+        return EXIT_POLICY
+    machines = args.machine or [LOCAL_MACHINE, *[m for m in svc.fleet.machines() if m != LOCAL_MACHINE]]
+    min_free = args.min_free_gb if args.min_free_gb is not None else disk_policy().lowdisk_min_free_gb
+    try:
+        plan = build_plan(_goal_text(args.goal), args.repo or "unspecified", policy.dispatch,
+                          _fresh_capacity(args, svc, machines), executors=args.executors,
+                          worktrees_root=Path(args.worktrees_root).expanduser(), min_free_gb=min_free,
+                          max_panes=args.max_panes, avoid=_avoid_map(svc, machines))
+    except DispatchError as exc:
+        print(f"refused: {exc}", file=sys.stderr)
+        return EXIT_USAGE
+    if args.json:
+        print(json.dumps(plan.to_dict(), indent=1))
+        return EXIT_OK
+    for o in plan.orchestrators:
+        print(f"orchestrator {o.id}: {o.harness.value}/{o.model} on {o.machine or 'UNPLACED'} (orchestration only)")
+    for st in plan.steps:
+        print(f"{st.id}: {st.command.value} -> {st.harness.value}/{st.model} on {st.machine or 'UNPLACED'} in {st.worktree}"
+              + (f" after {', '.join(st.depends_on)}" if st.depends_on else ""))
+    print("\n".join([*(f"note: {n}" for n in plan.notes), *(f"ESCALATE: {e}" for e in plan.escalations)]))
+    print("plan only: nothing was launched. Review it, then `supervisor dispatch run <plan.json>` (dry-run by default).")
+    return EXIT_OK
+
+
+def _cmd_dispatch_run(args, svc: Services) -> int:
+    try:
+        policy = load_policy(args.policy)
+        plan = DispatchPlan.from_dict(json.loads(Path(args.plan).read_text()))
+    except (PolicyError, OSError, ValueError, DispatchError) as exc:
+        print(f"cannot load: {exc}", file=sys.stderr)
+        return EXIT_USAGE
+    control = Control(svc.state, svc.clock)
+    gate = SendGate(control, HEARTBEAT_CYCLES * DEFAULT_CYCLE_S)
+    machines = sorted({x.machine for x in (*plan.orchestrators, *plan.steps) if x.machine})
+    room = None
+    if args.apply and machines:
+        room = {c.machine: args.max_panes - sum((c.panes_by_harness or {}).values())
+                for c in _fresh_capacity(args, svc, machines)}
+    try:
+        out = run_plan(plan, policy, svc.launch_sink or HerdrLaunchSink(), audit_mod.AuditLog(svc.state / "audit.jsonl"),
+                       apply=args.apply, gate=gate, only=args.only or (),
+                       breakers=LimitGuard(svc.state / "limits.json", Limits(), svc.clock).open_breakers(), pane_room=room)
+    except DispatchError as exc:
+        print(f"refused: {exc}", file=sys.stderr)
+        return EXIT_USAGE
+    if out.refusal:
+        print(out.refusal, file=sys.stderr)
+        return EXIT_USAGE
+    if not args.apply:
+        print("dry-run: validated and audited the plan; nothing was launched (pass --apply, with policy dispatch.allow_apply)")
+        return EXIT_OK
+    print(f"launched: {', '.join(out.launched)}; deferred to the orchestrator: {', '.join(s.id for s in out.deferred) or '-'}")
+    return EXIT_OK
+
+
+def _cmd_dispatch(args, svc: Services) -> int:
+    return {"plan": _cmd_dispatch_plan, "run": _cmd_dispatch_run}[args.dispatch_command](args, svc)
+
+
+_HANDLERS = {"dispatch": _cmd_dispatch, "placement": _cmd_placement, "state": _cmd_state, "handoff-brief": _cmd_handoff_brief, "followup": _cmd_followup, "scan": _cmd_scan, "run": _cmd_run, "policy": _cmd_policy, "context": _cmd_context,
              "digest": _cmd_digest, "learn": _cmd_learn, "ci": _cmd_ci, "conflicts": _cmd_conflicts, "ledger": _cmd_ledger, "pause": _cmd_pause, "resume": _cmd_resume, "status": _cmd_status,
              "breaker": _cmd_breaker}
 
@@ -686,6 +785,23 @@ def register(sub) -> None:
     pl.add_argument("--max-panes", type=int, default=DEFAULT_MAX_PANES, help="pane cap per machine")
     pl.add_argument("--json", action="store_true")
     pl.set_defaults(func=_dispatch)
+    dp = ssub.add_parser("dispatch", help="orchestrator dispatch: plan (read-only) and run (dry-run unless --apply)")
+    dsub = dp.add_subparsers(dest="dispatch_command", required=True)
+    dpp = dsub.add_parser("plan", help="deterministic plan: Opus orchestrator + routed executor steps; launches nothing")
+    _common(dpp)
+    dpp.add_argument("--goal", required=True, help="the goal text, or a path to a file holding it")
+    dpp.add_argument("--repo", default=None, help="owner/name the goal targets")
+    dpp.add_argument("--executors", type=int, default=1, help="parallel /autospec-run executors")
+    dpp.add_argument("--min-free-gb", type=float, default=None)
+    dpp.add_argument("--max-panes", type=int, default=DEFAULT_MAX_PANES)
+    dpp.add_argument("--worktrees-root", default="~/.local/share/worktrees")
+    dpr = dsub.add_parser("run", help="validate and audit a saved plan; launch only with --apply and policy dispatch.allow_apply")
+    _common(dpr, machine=False)
+    dpr.add_argument("plan", help="plan.json from `dispatch plan --json`")
+    dpr.add_argument("--apply", action="store_true", help="actually launch (also needs policy dispatch.allow_apply: true)")
+    dpr.add_argument("--only", action="append", metavar="STEP_ID", help="launch just this step (repeatable)")
+    dpr.add_argument("--max-panes", type=int, default=DEFAULT_MAX_PANES)
+    dp.set_defaults(func=_dispatch)
     hb = ssub.add_parser("handoff-brief", help="print a self-sufficient, secret-free briefing for a successor supervisor")
     hb.add_argument("--policy", default=None)
     hb.set_defaults(func=_dispatch)

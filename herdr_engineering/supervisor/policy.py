@@ -28,7 +28,7 @@ POLICY_VERSION = 1
 SUSPECT_RULE_ID = "suspect-injection"
 STALL_RULE_ID = "stall"
 _RULE_KEYS = {"id", "verdict", "reason", "harness", "kind", "action", "cwd_glob", "machine", "branch"}
-_TOP_KEYS = {"version", "rules", "limits", "remediations", "ci"}
+_TOP_KEYS = {"version", "rules", "limits", "remediations", "ci", "dispatch", "restart", "permsync"}
 _CI_KEYS = {"pending_too_long_minutes", "actions"}
 _LIMIT_KEYS = ("per_pane_per_hour", "global_per_hour", "breaker_threshold", "breaker_window_s")
 # A permission box shows the command, then at most one prose description line. A second line that does
@@ -103,11 +103,45 @@ class CiPolicy:
 
 
 @dataclass(frozen=True)
+class DispatchPolicy:
+    """The `dispatch:` section. `allow_apply` (default false) is the policy gate on launching anything; the model ids
+    live here (not in code) so a model change is a config change; effort max/ultra and Fable need a human flag."""
+
+    allow_apply: bool = False
+    max_executors: int = 4
+    max_orchestrators: int = 2
+    qwen4_model: str = "metabolomics/qwen4-35b_a3b-modality-text-quant-w4a8"
+    autospec_profile: str = "qwen4-35b-w4a8-gateway"
+    define_model: str = "sonnet"
+    orchestrator_model: str = "opus"
+    allow_max_effort: bool = False
+    allow_fable: bool = False
+
+
+@dataclass(frozen=True)
+class RestartPolicy:
+    """The `restart:` section: `allow_apply` (default false) gates every restart action."""
+
+    allow_apply: bool = False
+    human_quiet_s: float = 300.0
+
+
+@dataclass(frozen=True)
+class PermsyncPolicy:
+    """The `permsync:` section: `allow_apply` (default false) gates `permsync apply`, which is only a stub here."""
+
+    allow_apply: bool = False
+
+
+@dataclass(frozen=True)
 class Policy:
     rules: tuple[Rule, ...]
     limits: Limits = Limits()
     remediations: dict[PromptKind, Remediation] = field(default_factory=dict)
     ci: CiPolicy = CiPolicy()
+    dispatch: DispatchPolicy = DispatchPolicy()
+    restart: RestartPolicy = RestartPolicy()
+    permsync: PermsyncPolicy = PermsyncPolicy()
 
     def remediation_for(self, kind: PromptKind) -> Remediation | None:
         """What may be proposed for a stall of this kind; anything the policy does not list is ESCALATE."""
@@ -249,6 +283,31 @@ def _parse_ci(raw: Any) -> CiPolicy:
     return CiPolicy(float(minutes), actions)
 
 
+def _parse_section(name: str, raw: Any, cls: type) -> Any:
+    """A flat `name:` mapping onto a frozen dataclass: unknown keys and wrong types are errors."""
+    if raw is None:
+        return cls()
+    if not isinstance(raw, dict):
+        raise PolicyError(f"{name} must be a mapping")
+    defaults = cls()
+    unknown = set(raw) - set(defaults.__dict__)
+    if unknown:
+        raise PolicyError(f"{name}: unknown key(s) {sorted(unknown)}")
+    values: dict[str, Any] = {}
+    for key, value in raw.items():
+        default = getattr(defaults, key)
+        if isinstance(default, bool):
+            ok = isinstance(value, bool)
+        elif isinstance(default, str):
+            ok = isinstance(value, str) and bool(value.strip())
+        else:
+            ok = isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0
+        if not ok:
+            raise PolicyError(f"{name}: {key} must be a {'boolean' if isinstance(default, bool) else 'non-empty string' if isinstance(default, str) else 'positive number'}")
+        values[key] = type(default)(value)
+    return cls(**values)
+
+
 def parse_policy(text: str) -> Policy:
     try:
         data = yaml.safe_load(text)
@@ -266,7 +325,10 @@ def parse_policy(text: str) -> Policy:
         raise PolicyError("rules must be a list")
     seen: set[str] = set()
     return Policy(tuple(_parse_rule(r, seen) for r in rules), _parse_limits(data.get("limits")),
-                  _parse_remediations(data.get("remediations")), _parse_ci(data.get("ci")))
+                  _parse_remediations(data.get("remediations")), _parse_ci(data.get("ci")),
+                  _parse_section("dispatch", data.get("dispatch"), DispatchPolicy),
+                  _parse_section("restart", data.get("restart"), RestartPolicy),
+                  _parse_section("permsync", data.get("permsync"), PermsyncPolicy))
 
 
 def user_policy_file() -> Path:

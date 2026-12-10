@@ -50,6 +50,10 @@ class AuditLog:
             "excerpt_hash": excerpt_hash(finding.excerpt), "rule_id": finding.rule_id,
             "verdict": finding.verdict.value, "keys": list(keys), "result": result, "detail": detail})
 
+    def record_event(self, event: str, **fields: Any) -> None:
+        """A non-finding record (a v2 plan, a launch, a refusal): `event` names it, `fields` must be JSON values."""
+        self._append({"event": event, **fields})
+
     def read(self, limit: int | None = None) -> list[dict[str, Any]]:
         if not self.path.is_file():
             return []
