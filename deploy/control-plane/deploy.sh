@@ -1611,6 +1611,19 @@ retired_by_deploy() {
   esac
 }
 
+# ci_relay_keep_host UNIT: the container cannot run the relay (key, dev.lan or Hive missing), so the host timer must. If a deploy
+# turned it off (its stamp), turn it back on: nothing else would relay. A timer the operator left off stays off.
+ci_relay_keep_host() {
+  if retired_by_deploy "$1" && ! systemctl --user is-enabled "$1" >/dev/null 2>&1; then
+    if systemctl --user enable --now "$1" >/dev/null 2>&1; then
+      retired_by_deploy "$1" no
+      echo "re-enabled timer: $1 (an earlier deploy disabled it, and the herdr-jobs container cannot relay now)"
+    else
+      echo "WARNING: could not enable $1; run: systemctl --user enable --now $1 (nothing else runs the CI report relay)" >&2
+    fi
+  fi
+}
+
 # The jobs the herdr-jobs container can schedule, each named like its user timer (herdr-<job>.timer).
 SUPERSEDED_JOBS=(gateway-monitor hindsight-backup controlplane-backup fabric-certs collab-cert-renew collab-sync pipelines-sync ci-report-relay)
 
@@ -1647,16 +1660,19 @@ retire_superseded_timers() {
           || [ ! -s "${HERDR_JOBS_SSH_KEY:-$HOME/.ssh/id_ed25519}" ]; }; then
         echo "WARNING: the herdr-jobs container has no CI report relay key file or no ssh key (~/.config/herdr-engineering/ci-report-relay.env" \
           "or ~/.ssh/id_ed25519 is missing or empty): leaving $unit as it is (enable it if nothing else relays: systemctl --user enable --now $unit)" >&2
+        ci_relay_keep_host "$unit"
         continue
       fi
       if [ "$job" = ci-report-relay ] && ! ci_relay_reaches_control_plane; then
         echo "WARNING: the herdr-jobs container cannot reach $CI_RELAY_CONTROL_PLANE (no name or no route from its bridge network):" \
           "leaving $unit as it is (enable it if nothing else relays: systemctl --user enable --now $unit)" >&2
+        ci_relay_keep_host "$unit"
         continue
       fi
       if [ "$job" = ci-report-relay ] && ! ci_relay_reaches_hive; then
         echo "WARNING: the herdr-jobs container cannot read $CI_RELAY_SOURCE_DIR over ssh hive (alias, key, known_hosts or route):" \
           "leaving $unit as it is (enable it if nothing else relays: systemctl --user enable --now $unit)" >&2
+        ci_relay_keep_host "$unit"
         continue
       fi
       if systemctl --user disable --now "$unit" >/dev/null 2>&1; then
