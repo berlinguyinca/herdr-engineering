@@ -5,6 +5,12 @@ YYYY-MM-DD. The format follows Keep a Changelog.
 
 ## [Unreleased]
 
+### Fix: the disk guard relieves below 1% used; tests no longer assume the CI disk's shape
+
+- `herdr_engineering/disk_guard.py`: `relieve()` floored the sweep's high water at 1%, so a refusal line under 1% (or a free-space reserve above 99%) on a large, nearly empty disk refused the build yet swept with no pressure and freed nothing. The floor is now just above 0; at and above 1% nothing changes.
+- Tests that forced pressure with a fixed 1% line or a 99% reserve (`test_build_hygiene.py`, `test_cargo_host.py`) derive it from the filesystem's real usage; a whiteale CI node's `/tmp` is 0.7% used. Reproduced on a 20 GB HFS+ image at 0.5% used: 6 failures before, 0 after.
+- `test_foreign_owner_refused` picks a directory really owned by another user (`/usr/bin` shows the caller's uid inside an unprivileged apptainer image); the fleet-watch timeout test uses 15 s, not 1 s, against its 60 s hang; the two ReDoS/linear-scan timing bounds allow a loaded CI node (measured 1.05 s and 3.02 s for linear work; the regressions took 7 s+ and minutes).
+
 ### Fix: two flaky tests (a lost SIGWINCH wake-up in the pane viewer, a reset socket in the raw HTTP helper)
 
 - `herdr_engineering/pane_viewer.py`: a resize that landed just before `select()` blocked set Python's signal flag without interrupting the syscall, so the redraw waited for the next key or timer (a keypress redrew immediately). The viewer now also hands the wake pipe to `signal.set_wakeup_fd`, so the C-level handler wakes `select()` itself; the previous fd is restored on exit. `test_resize_redraws_at_the_new_width` failed about 1 in 150 runs under CPU load before, 0 in 900 after.
