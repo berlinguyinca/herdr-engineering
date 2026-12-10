@@ -13,8 +13,9 @@
 #                                  [--memory-private-egress-cidr CIDR]
 #                                  [--memory-private-egress-recover SAVED_ATTEMPT]
 #                                  [--allow-divergent] [--allow-script-mismatch]
-#   The script that runs is not the target's: it deploys --ref's compose files and helpers. Before any lock,
-#   its git blob is compared with deploy/control-plane/deploy.sh at the target commit. Identical: silent.
+#   The script that runs is not the target's: it deploys --ref's compose files and helpers. Right after it
+#   resolves --ref (under the lock, before any deploy step), its git blob is compared with
+#   deploy/control-plane/deploy.sh at the target commit. Identical: silent.
 #   Different, and this IS the pinned tool (realpath of ${HERDR_DEPLOY_TOOL:-~/.local/bin/herdr-deploy}): one
 #   WARNING, then it deploys (the tool was tested before it was installed). Different from any other checkout
 #   or worktree: refused, exit 1 (git pull it, or use herdr-deploy); --allow-script-mismatch continues with a
@@ -429,13 +430,8 @@ trap finish EXIT
 trap 'trap "" INT TERM HUP; exit 130' INT
 trap 'trap "" INT TERM HUP; exit 143' TERM HUP
 
-# Resolve the target BEFORE any lock: a stale checkout's deploy.sh must not deploy a newer commit's compose files.
-if [ "$DRY" = 0 ] && [ "$FETCH" = 1 ]; then git -C "$REPO" fetch -q origin; fi
-FULL="$(git -C "$REF_REPO" rev-parse --verify "$REF^{commit}")"
-SHA="${FULL:0:12}"
-TAG="$SHA"
-
-# Compare the running script with the target's. This runs before the locks so a refusal takes none.
+# Compare the running script with the target's (called right after FULL is resolved, before any deploy step; a refusal
+# exits holding the deploy lock, which the kernel releases).
 check_script_matches_target() {
   local target_blob local_blob self msg
   target_blob="$(git -C "$REF_REPO" rev-parse --verify -q "$FULL:deploy/control-plane/deploy.sh" 2>/dev/null || true)"
@@ -455,8 +451,6 @@ check_script_matches_target() {
     exit 1
   fi
 }
-check_script_matches_target
-
 # One deploy at a time (both locks released by the kernel on any exit). A dry run changes
 # nothing, so it neither takes nor waits for the lock.
 if [ "$DRY" = 0 ]; then
@@ -467,6 +461,12 @@ if [ "$DRY" = 0 ]; then
     exit 1
   fi
 fi
+
+if [ "$DRY" = 0 ] && [ "$FETCH" = 1 ]; then git -C "$REPO" fetch -q origin; fi
+FULL="$(git -C "$REF_REPO" rev-parse --verify "$REF^{commit}")"
+SHA="${FULL:0:12}"
+TAG="$SHA"
+check_script_matches_target
 
 WORK="$(mktemp -d)"
 if [ "$DRY" = 1 ]; then
@@ -1762,7 +1762,7 @@ rollback() {
   PREV_CONFIG="$ATTEMPT/previous/fleet-config.yaml"
   FLEET_DIR="$(dirname "$PREV_CONFIG")"
   ROLLBACK_IMAGES="$ATTEMPT/rollback-images.json"
-  printf -v MANUAL '%q --ref %q --no-fetch --allow-divergent --fleet-config %q' \
+  printf -v MANUAL '%q --ref %q --no-fetch --allow-divergent --allow-script-mismatch --fleet-config %q' \
     "$REPO/deploy/control-plane/deploy.sh" "$PREV_COMMIT" "$PREV_CONFIG"
   PREV_WORK="$ENV_DIR/rollback-worktree"
   PREV_ENV="$ENV_DIR/rollback-compose.env"

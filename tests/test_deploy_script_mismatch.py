@@ -1,7 +1,7 @@
 """deploy.sh refuses to deploy a commit whose own deploy.sh differs, unless it is the pinned tool.
 
-Real git repositories and real script execution; the deploy lock is the kernel's flock, held by the
-test. The runs stop at the guard or at the busy lock (exit 75), so nothing touches Docker.
+Real git repositories and real script execution; the deploy lock is the kernel's flock. Every run stops at the guard or at the first step after it (the
+fixture's fleet config is junk), so nothing touches Docker.
 """
 import fcntl
 import os
@@ -66,41 +66,43 @@ def repo(tmp_path):
     return Repo(tmp_path)
 
 
-def hold_lock(repo):
-    repo.state.mkdir(parents=True, exist_ok=True)
-    handle = open(repo.state / "rollout.lock", "a")
-    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    return handle
-
-
-def run_with_busy_lock(repo, *args, env=None):
-    handle = hold_lock(repo)
-    try:
-        return repo.run(*args, env=env)
-    finally:
-        handle.close()
+PAST_THE_CHECK = "central fleet config is invalid"  # the first step after the check: the fixture's config is junk
 
 
 def test_identical_script_is_silent(repo):
-    r = run_with_busy_lock(repo, "--no-fetch", "--ref", repo.local)
-    assert r.returncode == 75, r.stdout + r.stderr  # got past the guard to the lock
+    r = repo.run("--no-fetch", "--ref", repo.local)
+    assert r.returncode == 1 and PAST_THE_CHECK in r.stderr, r.stdout + r.stderr
     assert "differs" not in r.stdout + r.stderr
 
 
-def test_a_mismatch_from_a_checkout_is_refused_before_any_lock(repo):
+def test_a_mismatch_from_a_checkout_is_refused_before_any_deploy_step(repo):
     target = repo.target()
     r = repo.run("--no-fetch", "--ref", target)
     local_blob, target_blob = repo.blobs(target)
     assert r.returncode == 1, r.stdout + r.stderr
     assert (f"this deploy.sh ({local_blob}) differs from {target[:12]}'s ({target_blob}): deploy with "
             "~/.local/bin/herdr-deploy, or git pull this checkout; --allow-script-mismatch overrides") in r.stderr
-    assert not repo.state.exists()  # no lock, no state
+    # the refusal came before any deploy step: no receipt or attempt, no worktree of the target, nothing running
+    assert not list(repo.state.glob("*.json")) and not list(repo.state.glob("attempt-*"))
+    assert git(repo.root, "worktree", "list", "--porcelain").count("worktree ") == 1
+    assert not (repo.state / "rollout-owner.json").exists()  # the lock was released on exit
+
+
+def test_a_refusal_happens_under_the_lock_and_releases_it_on_exit(repo):
+    target = repo.target()
+    assert repo.run("--no-fetch", "--ref", target).returncode == 1
+    assert (repo.state / "rollout.lock").exists()  # it did take the lock
+    handle = open(repo.state / "rollout.lock", "a")
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)  # would raise if the refused deploy leaked the lock
+    finally:
+        handle.close()
 
 
 def test_allow_script_mismatch_continues_with_a_warning(repo):
     target = repo.target()
-    r = run_with_busy_lock(repo, "--no-fetch", "--ref", target, "--allow-script-mismatch")
-    assert r.returncode == 75, r.stdout + r.stderr
+    r = repo.run("--no-fetch", "--ref", target, "--allow-script-mismatch")
+    assert r.returncode == 1 and PAST_THE_CHECK in r.stderr, r.stdout + r.stderr
     warning = [l for l in r.stderr.splitlines() if "differs from" in l]
     assert len(warning) == 1 and warning[0].startswith("WARNING") and "--allow-script-mismatch" in warning[0]
 
@@ -110,9 +112,9 @@ def test_the_pinned_tool_warns_and_proceeds(repo, tmp_path):
     tool = tmp_path / "bin" / "herdr-deploy"
     tool.parent.mkdir()
     tool.symlink_to(repo.script)
-    r = run_with_busy_lock(repo, "--no-fetch", "--ref", target, env={"HERDR_DEPLOY_TOOL": str(tool)})
+    r = repo.run("--no-fetch", "--ref", target, env={"HERDR_DEPLOY_TOOL": str(tool)})
     local_blob, target_blob = repo.blobs(target)
-    assert r.returncode == 75, r.stdout + r.stderr
+    assert r.returncode == 1 and PAST_THE_CHECK in r.stderr, r.stdout + r.stderr
     assert f"WARNING: this deploy.sh ({local_blob}) differs from {target[:12]}'s ({target_blob})" in r.stderr
     assert "pinned tool" in r.stderr
 
@@ -132,7 +134,7 @@ def test_dry_run_warns_and_never_refuses(repo):
     warning = [l for l in (r.stdout + r.stderr).splitlines() if "differs from" in l]
     assert len(warning) == 1 and warning[0].startswith("WARNING") and target[:12] in warning[0]
     assert "overrides" not in r.stdout + r.stderr
-    assert not repo.state.exists()
+    assert not repo.state.exists()  # a dry run never takes the lock
 
 
 def test_a_ref_that_does_not_resolve_still_fails_cleanly(repo):

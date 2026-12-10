@@ -270,6 +270,9 @@ esac
     for k in list(e):
         if k.startswith(("HERDR_CP_", "FABRIC_")):
             del e[k]
+    # The script under test is the working tree's: make it the canonical tool (it warns, never refuses, on a target whose
+    # deploy.sh differs), which also keeps uncommitted hardening under test and overrides a developer's exported value.
+    e["HERDR_DEPLOY_TOOL"] = str(DEPLOY)
     e.update(HERDR_CP_HEALTH_URL="http://stub.invalid/api/v1/health", HERDR_CP_HEALTH_TRIES="2",
              HERDR_CP_HEALTH_INTERVAL="0", STUB_FLEET_DIR=str(central.parent))
     # deploy.sh reads the herdr-jobs docker gid from the docker socket's group and refuses a host with no socket (CI hosts may
@@ -926,6 +929,9 @@ def test_failed_rollback_is_non_zero_and_honest(env):
     assert r.returncode == 3
     assert "FAILED TO ROLL BACK" in r.stderr and "and healthy" not in r.stderr
     assert f"--ref {prev_full}" in r.stderr         # the manual command
+    # it runs THIS script against the previous commit, which the script-mismatch guard would otherwise refuse
+    manual = next(l for l in r.stderr.splitlines() if f"--ref {prev_full}" in l and "deploy.sh" in l)
+    assert "--allow-script-mismatch" in manual and "--allow-divergent" in manual
     _assert_deploy_worktrees_removed(env)
     for secret in env["secrets"]:
         assert secret not in r.stdout + r.stderr
