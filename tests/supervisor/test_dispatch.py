@@ -346,3 +346,20 @@ def test_cli_plan_fails_closed_on_an_invalid_policy_and_places_nothing(tmp_path:
     assert execute(parse("dispatch", "plan", "--goal", "g", "--repo", "acme/app", "--json", "--policy", str(bad)), svc) == 2
     out = capsys.readouterr()
     assert "policy error" in out.err and out.out == ""
+
+
+def test_an_only_step_id_that_matches_no_step_is_refused_and_audited(tmp_path: Path) -> None:
+    sink, audit = MemoryLaunchSink(), AuditLog(tmp_path / "a.jsonl")
+    p = plan([cap("beast")])
+    with pytest.raises(DispatchError, match="step-9"):
+        run_plan(p, policy_with(True), sink, audit, apply=True, gate=Gate(), only=("step-9", p.steps[-1].id))
+    assert sink.calls == [] and audit.read()[-1]["event"] == "dispatch_refused"
+
+
+def test_cli_run_with_an_unknown_only_step_exits_nonzero_and_launches_nothing(tmp_path: Path, capsys) -> None:
+    svc = services(tmp_path, MemoryLaunchSink())
+    execute(parse("dispatch", "plan", "--goal", "g", "--repo", "acme/app", "--json", "--min-free-gb", "0.001"), svc)
+    plan_file = tmp_path / "plan.json"
+    plan_file.write_text(capsys.readouterr().out)
+    assert execute(parse("dispatch", "run", str(plan_file), "--apply", "--only", "step-9"), svc) != 0
+    assert "step-9" in capsys.readouterr().err and svc.launch_sink.calls == []

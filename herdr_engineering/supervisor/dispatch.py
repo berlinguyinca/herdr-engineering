@@ -302,6 +302,10 @@ def run_plan(plan: DispatchPlan, policy: Policy, sink: LaunchSink, audit: AuditL
     the steps with no dependencies launch; the rest are deferred to the orchestrator. With `only`, just those steps."""
     validate_plan(plan, policy.dispatch)
     audit.record_event("dispatch_plan", goal=plan.goal, repo=plan.repo, apply=apply, plan=plan.to_dict())
+    if unknown := [i for i in only if i not in {s.id for s in plan.steps}]:
+        why = f"--only names no step in the plan: {', '.join(unknown)}"
+        audit.record_event("dispatch_refused", reason=why)
+        raise DispatchError(why)
     if not apply:
         return RunOutcome(False)
     if (why := _refusal(plan, policy, gate, list(breakers), pane_room)) is not None:
