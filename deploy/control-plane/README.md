@@ -57,9 +57,16 @@ settings are mounted as read-only FILES (`~/.aws/credentials`, `~/.aws/config`, 
 The container also runs `fabric-certs` (hourly: `certs-sync.sh renew`: Let's Encrypt via Route 53 with the dedicated key, `tailscale cert`
 over the mounted tailscaled socket directory, the private-CA leaf), `collab-cert-renew` (03:00 and 15:00: `certbot renew` of the collab
 edge lineage, umask 077), `collab-sync` (every minute: Cognito membership and keys, edge certificate hand-over, `docker exec
-herdr-collab-edge nginx -s reload`) and `pipelines-sync` (every 5 min: InferWeave `deploy/pipelines` over ssh, 10 min cap). Each wrapper
+herdr-collab-edge nginx -s reload`), `pipelines-sync` (every 5 min: InferWeave `deploy/pipelines` over ssh, 10 min cap) and `ci-report-relay`
+(every 2 min, umask 077, 7 min cap: native Hive CI test reports to the control plane at `http://dev.lan`, read over `ssh hive` with the mounted
+ssh key and config). The relay's checkpoint directory `~/.local/state/herdr-jobs/ci-report-relay` (its own; seeded once from the host timer's `~/.local/state/herdr-ci-report-relay`, never shared) is mounted read-write (`deploy.sh` creates it 0700), and
+its operator key is the existing `~/.config/herdr-engineering/ci-report-relay.env` (source `HERDR_JOBS_CI_RELAY_KEY_FILE`, an empty placeholder
+when absent), mounted read-only as that one file and read by `--api-key-file` (a bare key or `HERDR_ENGINEERING_API_KEY=value`; the file wins over
+the environment variable; an empty or unreadable file fails the run with a message that never contains the key). Each wrapper
 exits 0 with one log line on a host where its feature is not deployed. `herdr-collab-spawn.timer` stays native. Network: its own bridge
-`herdr-jobs` (outbound NAT only, no published port, no other container, not the host's network); `tailscale cert` needs only the socket.
+`herdr-jobs` (outbound NAT only, no published port, no other container, not the host's network); it reaches the internet, Hive over
+ssh and the control plane at `http://dev.lan` (the CI report relay), and `tailscale cert` needs only the socket. Names resolve through
+Docker's DNS, so `deploy.sh` keeps `herdr-ci-report-relay.timer` enabled unless `dev.lan` answers from inside the container.
 `collab-sync.sh install --jobs-container` (what `deploy.sh` passes) writes the jobs' flags, including the certificate name and ACME directory, to
 `~/.config/herdr-engineering/collab-jobs/jobs.env` (the slice directory itself must hold only the slice: collab-public mounts it whole);
 a deploy with collab disabled removes that file, and the collab jobs then skip. The pipelines sync, in the container and in the
@@ -71,10 +78,11 @@ verified are in `jobs/Dockerfile`'s header; certbot and its plugin come from `jo
 
 Cutover is automatic and follows the jobs the deployed release schedules (the `herdr.jobs` label of its `compose.jobs.yaml`):
 once `herdr-jobs` is up and healthy (the deploy's readiness check), `deploy.sh` runs `systemctl --user disable --now` on the timer of
-each of `gateway-monitor`, `hindsight-backup`, `controlplane-backup`, `fabric-certs`, `collab-cert-renew`, `collab-sync` and
-`pipelines-sync` (`herdr-<job>.timer`) that the release schedules, where it exists (absent units are ignored, no other unit is touched,
+each of `gateway-monitor`, `hindsight-backup`, `controlplane-backup`, `fabric-certs`, `collab-cert-renew`, `collab-sync`,
+`pipelines-sync` and `ci-report-relay` (`herdr-<job>.timer`) that the release schedules, where it exists (absent units are ignored, no other unit is touched,
 each one is logged as `disabled superseded timer: ...`, and a failure only warns). Two guards keep a job running: the pipelines
-timer stays enabled, with a warning, while `~/.ssh/id_ed25519` is missing or empty (the container would have no key); and a timer
+timer stays enabled, with a warning, while `~/.ssh/id_ed25519` is missing or empty (the container would have no key), and so does the
+CI report relay timer while that key or `ci-report-relay.env` is missing or empty; and a timer
 whose job the release does NOT schedule (an older release with the jobs container but fewer jobs, or none) is enabled again if an
 earlier deploy disabled it (`re-enabled timer: ...`). A rollback re-enables the same way for the release it returns to and never
 disables anything. `--with-memory` no longer installs the Hindsight timer when the container exists, and `deploy.sh` never installs the

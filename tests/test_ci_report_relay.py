@@ -580,3 +580,82 @@ def test_well_formed_read_errors_survive_next_to_malformed_rows():
     from herdr_engineering.ci_report_relay import _read_errors
     rows = [None, [GOOD_NAME, 'EACCES'], ['junk'], (GOOD_NAME, 'EIO')]
     assert _read_errors({'read_errors': rows}) == [(GOOD_NAME, 'EACCES'), (GOOD_NAME, 'EIO')]
+
+
+# --- --api-key-file: credentials reach the container as read-only files, never env ---
+
+KEY_FILE_SECRET = 'file-key-0123456789'
+ENV_SECRET = 'env-key-9876543210'
+
+
+@pytest.mark.parametrize('content', [
+    f'{KEY_FILE_SECRET}\n',
+    f'  {KEY_FILE_SECRET}  ',
+    f'HERDR_ENGINEERING_API_KEY={KEY_FILE_SECRET}\n',
+    f'\n# operator key\n  HERDR_ENGINEERING_API_KEY = {KEY_FILE_SECRET}  \n\n',
+    f'export HERDR_ENGINEERING_API_KEY="{KEY_FILE_SECRET}"\n',
+    f"OTHER=1\nHERDR_ENGINEERING_API_KEY='{KEY_FILE_SECRET}'\n",
+])
+def test_read_api_key_file_accepts_a_bare_key_or_the_env_file_format(tmp_path, content):
+    from herdr_engineering.ci_report_relay import read_api_key_file
+
+    path = tmp_path / 'key'
+    path.write_text(content)
+    assert read_api_key_file(path) == KEY_FILE_SECRET
+
+
+@pytest.mark.parametrize('content', ['', '\n  \n', '# only a comment\n', 'HERDR_ENGINEERING_API_KEY=\n', 'OTHER=1\n',
+                                     f'{KEY_FILE_SECRET}\nsecond-line-key\n'])
+def test_read_api_key_file_rejects_empty_or_ambiguous_files_without_leaking(tmp_path, content):
+    from herdr_engineering.ci_report_relay import read_api_key_file
+
+    path = tmp_path / 'key'
+    path.write_text(content)
+    with pytest.raises(ValueError) as caught:
+        read_api_key_file(path)
+    assert KEY_FILE_SECRET not in str(caught.value) and 'second-line-key' not in str(caught.value)
+
+
+def test_the_key_file_wins_over_the_env_var_and_the_env_var_is_the_fallback(tmp_path):
+    from herdr_engineering.ci_report_relay import select_api_key
+
+    key_file = tmp_path / 'ci-report-relay.env'
+    key_file.write_text(f'HERDR_ENGINEERING_API_KEY={KEY_FILE_SECRET}\n')
+    environ = {'HERDR_ENGINEERING_API_KEY': ENV_SECRET}
+    assert select_api_key(str(key_file), environ) == KEY_FILE_SECRET
+    assert select_api_key(None, environ) == ENV_SECRET
+    assert select_api_key(None, {}) == ''
+
+
+def test_an_unusable_key_file_is_an_error_even_when_the_env_var_is_set(tmp_path):
+    from herdr_engineering.ci_report_relay import select_api_key
+
+    with pytest.raises(ValueError):
+        select_api_key(str(tmp_path / 'missing'), {'HERDR_ENGINEERING_API_KEY': ENV_SECRET})
+
+
+@pytest.mark.parametrize('setup', ['missing', 'empty', 'ambiguous', 'unreadable'])
+def test_the_module_fails_the_run_with_a_clear_message_when_the_key_file_is_unusable(tmp_path, setup):
+    import subprocess
+    import sys
+
+    key_file = tmp_path / 'key'
+    if setup == 'empty':
+        key_file.write_text('\n')
+    elif setup == 'ambiguous':
+        key_file.write_text(f'{KEY_FILE_SECRET}\nsecond-line-key\n')
+    elif setup == 'unreadable':
+        if os.getuid() == 0:
+            pytest.skip('File permission checks require a non-root test user')
+        key_file.write_text(KEY_FILE_SECRET)
+        key_file.chmod(0)
+    run = subprocess.run(
+        [sys.executable, '-m', 'herdr_engineering.ci_report_relay', '--source-host', 'hive', '--source-dir', str(tmp_path),
+         '--control-plane', 'http://127.0.0.1:1', '--state-dir', str(tmp_path / 'state'), '--api-key-file', str(key_file),
+         '--once'],
+        capture_output=True, text=True, timeout=60, env={**os.environ, 'HERDR_ENGINEERING_API_KEY': ENV_SECRET})
+    assert run.returncode == 1
+    assert 'CI report relay: 0 published, 1 failed, 0 skipped' in run.stdout
+    assert 'API key file' in run.stderr
+    for secret in (KEY_FILE_SECRET, ENV_SECRET, 'second-line-key'):
+        assert secret not in run.stdout + run.stderr
