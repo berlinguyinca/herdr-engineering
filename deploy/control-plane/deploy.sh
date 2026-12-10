@@ -775,6 +775,7 @@ if [ -f "$WORK/deploy/control-plane/compose.jobs.yaml" ] && [ -f "$WORK/deploy/c
   jobs_source HERDR_JOBS_SSH_KNOWN_HOSTS f "$HOME/.ssh/known_hosts" ssh-known-hosts
   jobs_source HERDR_JOBS_SSH_CONFIG f "$HOME/.ssh/config" ssh-config
   jobs_source HERDR_JOBS_TAILSCALE_DIR d /var/run/tailscale tailscale
+  jobs_source HERDR_JOBS_CI_RELAY_KEY_FILE f "$HOME/.config/herdr-engineering/ci-report-relay.env" ci-relay-key
 fi
 export HERDR_CP_WEB_EGRESS_CIDR="$MEMORY_PRIVATE_EGRESS_CIDR"
 export HERDR_CP_WEB_EGRESS_GENERATION="$WEB_EGRESS_GENERATION"
@@ -852,7 +853,7 @@ if [ "$DRY" = 1 ]; then
     echo "[dry-run] artifact host enabled: rendered its configuration to a temp dir (would install it in a 0700 $AH_DIR), the edge conf gains its server block and /mcp/artifacts, would build herdr-artifact-host:$TAG, create the database roles, back the database up, run migrate, and bring up project $AH_PROJECT (db, public, internal, relay) healthy BEFORE the control plane's compose up"
   fi
   if [ "$JOBS" = 1 ]; then
-    echo "[dry-run] herdr-jobs: would build herdr-jobs:$TAG on herdr-engineering:$TAG (gateway monitor, both backups, fabric and collab certificates, collab sync and pipelines sync under supercronic, running as uid $HERDR_JOBS_UID with docker gid $HERDR_JOBS_DOCKER_GID), create its bind-mounted directories, and install NO systemd backup timer; once it is healthy would disable the superseded user timers herdr-gateway-monitor.timer, herdr-hindsight-backup.timer, herdr-controlplane-backup.timer, herdr-fabric-certs.timer, herdr-collab-cert-renew.timer, herdr-collab-sync.timer and herdr-pipelines-sync.timer if present; herdr-collab-spawn stays native"
+    echo "[dry-run] herdr-jobs: would build herdr-jobs:$TAG on herdr-engineering:$TAG (gateway monitor, both backups, fabric and collab certificates, collab sync, pipelines sync and the CI report relay under supercronic, running as uid $HERDR_JOBS_UID with docker gid $HERDR_JOBS_DOCKER_GID), create its bind-mounted directories, and install NO systemd backup timer; once it is healthy would disable the superseded user timers herdr-gateway-monitor.timer, herdr-hindsight-backup.timer, herdr-controlplane-backup.timer, herdr-fabric-certs.timer, herdr-collab-cert-renew.timer, herdr-collab-sync.timer, herdr-pipelines-sync.timer and herdr-ci-report-relay.timer if present; herdr-collab-spawn stays native"
   fi
   echo "[dry-run] would prewarm the target image checkpoint on an existing deployment when its CLI supports it, before host or service changes (waiting up to ${CHECKPOINT_LOCK_WAIT}s for the worker's materializer lock; stopped after ${CHECKPOINT_TIMEOUT}s or at ${CHECKPOINT_MEMORY} of memory$([ "$PAUSE_WORKER" = 1 ] && echo '; --pause-worker: herdr-cp-worker is stopped for the prewarm and started again after'))"
   echo "[dry-run] would build herdr-engineering:$TAG and recreate ${APP_SERVICES[*]} ${EDGE_SERVICE[*]}${SHARE_SERVICE[*]:+ ${SHARE_SERVICE[*]}}"
@@ -1445,6 +1446,15 @@ forward() {
       [ -d "$d" ] || mkdir -p -m 700 "$d" || return 1
     done
     for d in "$shr/pipelines-work" "$shr/inferweave-pipelines.git"; do mkdir -p "$d" || return 1; done
+    # the container CI report relay's OWN checkpoint directory (private; the relay refuses one that is not 0700 and owned). Not the
+    # host timer's ~/.local/state/herdr-ci-report-relay: the two never share checkpoints, and a report both post is idempotent
+    # (the control plane returns the original receipt for a report_id it already holds)
+    mkdir -p "$HOME/.local/state/herdr-jobs/ci-report-relay" && chmod 700 "$HOME/.local/state/herdr-jobs" "$HOME/.local/state/herdr-jobs/ci-report-relay" || return 1
+    # first deploy only: seed it with a COPY of the host relay's checkpoints, so the container does not re-post every report on Hive
+    if [ -z "$(ls -A "$HOME/.local/state/herdr-jobs/ci-report-relay")" ] && [ -d "$HOME/.local/state/herdr-ci-report-relay" ]; then
+      cp -a "$HOME/.local/state/herdr-ci-report-relay/." "$HOME/.local/state/herdr-jobs/ci-report-relay/" \
+        || echo "WARNING: could not seed the container relay's checkpoints; its first run re-posts reports the control plane already holds (harmless)" >&2
+    fi
     # the invite provisioner's ledger directory (mounted read-write: the container's root is read-only)
     [ -d "$shr/collab-provision" ] || mkdir -p -m 700 "$shr/collab-provision" || return 1
     # collab off: no job reads a stale jobs.env (collab-sync-job.sh skips without one, instead of failing every minute)
@@ -1563,8 +1573,28 @@ forward() {
   memory_client_promote
 }
 
+# The control plane the CI report relay posts to (jobs/ci-report-relay.sh passes the same URL; a test keeps them in step).
+CI_RELAY_CONTROL_PLANE=http://dev.lan
+
+# ci_relay_keep_host_timer UNIT: the container cannot run the relay yet, so the host timer must: enable it if an earlier deploy
+# disabled it (otherwise neither would run).
+ci_relay_keep_host_timer() {
+  systemctl --user is-enabled "$1" >/dev/null 2>&1 && return 0
+  if systemctl --user enable --now "$1" >/dev/null 2>&1; then echo "re-enabled timer: $1 (the herdr-jobs container cannot run the relay yet)"
+  else echo "WARNING: could not enable $1; run: systemctl --user enable --now $1 (nothing else runs the CI report relay)" >&2; fi
+}
+
+# ci_relay_reaches_control_plane: does the relay's control-plane URL answer HTTP from INSIDE the running herdr-jobs container?
+# The container sits alone on its own bridge with Docker's DNS, not the host's resolver, so a name the host resolves may not
+# resolve there. Any status counts (401 without a key is fine); curl's 000 means no name or no route.
+ci_relay_reaches_control_plane() {
+  local code
+  code="$(docker exec herdr-jobs curl -sS -o /dev/null -m 10 -w '%{http_code}' "$CI_RELAY_CONTROL_PLANE/health" 2>/dev/null)" || true
+  [ -n "$code" ] && [ "$code" != 000 ]
+}
+
 # The jobs the herdr-jobs container can schedule, each named like its user timer (herdr-<job>.timer).
-SUPERSEDED_JOBS=(gateway-monitor hindsight-backup controlplane-backup fabric-certs collab-cert-renew collab-sync pipelines-sync)
+SUPERSEDED_JOBS=(gateway-monitor hindsight-backup controlplane-backup fabric-certs collab-cert-renew collab-sync pipelines-sync ci-report-relay)
 
 # jobs_label <release checkout>: the comma list in the `herdr.jobs` label of that release's compose.jobs.yaml (empty: no overlay).
 jobs_label() {
@@ -1576,7 +1606,9 @@ jobs_label() {
 # (herdr-collab-spawn.timer stays: it runs host harnesses); each action is logged and a failure only warns.
 #  - a job the release schedules: its timer is disabled (forward only, after services_settled proved the container healthy; left
 #    enabled it would run the job twice). Exception: pipelines-sync while the container has no ssh key (HERDR_JOBS_SSH_KEY is
-#    an empty placeholder): the host timer is the only one that works, so it stays.
+#    an empty placeholder): the host timer is the only one that works, so it stays. Likewise ci-report-relay while it has no
+#    ssh key or its key file (HERDR_JOBS_CI_RELAY_KEY_FILE, a placeholder when ci-report-relay.env is absent) is missing or empty,
+#    or while $CI_RELAY_CONTROL_PLANE does not answer from inside the container (ci_relay_reaches_control_plane).
 #  - a job the release does NOT schedule (an older release with the jobs container but fewer jobs, or none): its timer is
 #    enabled again if an earlier deploy disabled it, since nothing else would run the job.
 retire_superseded_timers() {
@@ -1593,8 +1625,24 @@ retire_superseded_timers() {
           "pipelines refresh would otherwise stop" >&2
         continue
       fi
+      if [ "$job" = ci-report-relay ] && { [ ! -s "${HERDR_JOBS_CI_RELAY_KEY_FILE:-$HOME/.config/herdr-engineering/ci-report-relay.env}" ] \
+          || [ ! -s "${HERDR_JOBS_SSH_KEY:-$HOME/.ssh/id_ed25519}" ]; }; then
+        echo "WARNING: the herdr-jobs container has no CI report relay key file or no ssh key (~/.config/herdr-engineering/ci-report-relay.env" \
+          "or ~/.ssh/id_ed25519 is missing or empty): keeping $unit enabled, since the relay would otherwise stop" >&2
+        ci_relay_keep_host_timer "$unit"
+        continue
+      fi
+      if [ "$job" = ci-report-relay ] && ! ci_relay_reaches_control_plane; then
+        echo "WARNING: the herdr-jobs container cannot reach $CI_RELAY_CONTROL_PLANE (no name or no route from its bridge network):" \
+          "keeping $unit enabled, since the relay would otherwise stop" >&2
+        ci_relay_keep_host_timer "$unit"
+        continue
+      fi
       if systemctl --user disable --now "$unit" >/dev/null 2>&1; then
         echo "disabled superseded timer: $unit (its job now runs in the herdr-jobs container)"
+        # a host run in flight (a oneshot of up to 7 min) ends now rather than beside the container's (harmless either way: separate
+        # checkpoints, idempotent reports), so the logs show one relay from here on
+        [ "$job" != ci-report-relay ] || systemctl --user stop herdr-ci-report-relay.service >/dev/null 2>&1 || true
       else
         echo "WARNING: could not disable $unit; run: systemctl --user disable --now $unit (the herdr-jobs container already runs its job)" >&2
       fi

@@ -119,13 +119,14 @@ def test_the_labels_name_the_scheduled_jobs_as_the_doctor_reads_them() -> None:
         jc.COLLAB_CERT_RENEW,
         jc.COLLAB_SYNC,
         jc.PIPELINES_SYNC,
+        jc.CI_REPORT_RELAY,
     }
 
 
 # ----------------------------------------------------------------------------------------------------- crontab
 
 
-def test_the_crontab_schedules_the_seven_jobs() -> None:
+def test_the_crontab_schedules_the_eight_jobs() -> None:
     jobs = dict((cmd, sched) for sched, cmd in _jobs())
     mon = next(c for c in jobs if "monitor-fabric-gateway.sh --json" in c)
     hind = next(c for c in jobs if "memory-backup.sh backup" in c and "--target" not in c)
@@ -133,7 +134,32 @@ def test_the_crontab_schedules_the_seven_jobs() -> None:
     assert jobs[mon] == "*/5 * * * *"
     assert jobs[hind] == "17 3 * * *"
     assert jobs[cp] == "47 3 * * *"
-    assert len(jobs) == 7
+    assert len(jobs) == 8
+
+
+def test_the_ci_report_relay_runs_every_two_minutes_umask_077_under_a_seven_minute_cap() -> None:
+    jobs = dict((cmd, sched) for sched, cmd in _jobs())
+    relay = next(c for c in jobs if "ci-report-relay.sh" in c)
+    assert jobs[relay] == "*/2 * * * *"
+    assert relay.startswith("umask 077 && timeout -k 30 420 /opt/herdr-jobs/ci-report-relay.sh")
+    assert _timeout_seconds(relay) == 450
+
+
+def test_the_ci_report_relay_mounts_its_state_read_write_and_its_key_as_one_read_only_file() -> None:
+    vols = _service()["volumes"]
+    state = f"{HOME_VAR}/.local/state/herdr-jobs/ci-report-relay"
+    assert f"{state}:{state}" in vols
+    key = [v for v in vols if v.startswith("${HERDR_JOBS_CI_RELAY_KEY_FILE:?run deploy.sh}:")]
+    assert key == [f"${{HERDR_JOBS_CI_RELAY_KEY_FILE:?run deploy.sh}}:{HOME_VAR}/.config/herdr-engineering/ci-report-relay.env:ro"]
+
+
+def test_the_ci_report_relay_wrapper_reads_the_key_from_the_mounted_file_never_the_environment() -> None:
+    script = (JOBS / "ci-report-relay.sh").read_text(encoding="utf-8")
+    code = [ln for ln in script.splitlines() if not ln.lstrip().startswith("#")]
+    assert any("--api-key-file" in ln for ln in code)
+    assert not any("HERDR_ENGINEERING_API_KEY" in ln for ln in code)
+    assert "--allow-open" not in script
+    assert re.search(r"^umask 077$", script, re.M)
 
 
 def _timeout_seconds(cmd: str) -> int:
@@ -250,6 +276,31 @@ def test_the_pinned_binaries_run_and_report_the_pinned_versions(jobs_image: str)
     assert sc.lstrip("v") in run.stdout + run.stderr
     run = _docker("run", "--rm", "--entrypoint", "docker", jobs_image, "--version")
     assert cli in run.stdout
+
+
+def test_the_image_can_run_the_ci_report_relay_and_reach_hive_over_ssh(jobs_image: str) -> None:
+    _docker("run", "--rm", "--entrypoint", "test", jobs_image, "-x", "/opt/herdr-jobs/ci-report-relay.sh")
+    run = _docker("run", "--rm", "--entrypoint", "python3", jobs_image, "-m", "herdr_engineering.ci_report_relay", "--help")
+    assert "--api-key-file" in run.stdout
+    _docker("run", "--rm", "--entrypoint", "ssh", jobs_image, "-V")
+
+
+def test_the_ci_report_relay_wrapper_skips_on_a_host_without_the_relay(jobs_image: str, tmp_path: Path) -> None:
+    """The real wrapper in the real image: the placeholder deploy.sh mounts for an absent key is an EMPTY file, which means the
+    relay is not deployed on this host: one log line and exit 0, like the other wrappers (never a failure every 2 minutes)."""
+    home = tmp_path / "home"
+    (home / ".config/herdr-engineering").mkdir(parents=True)
+    (home / ".local/state/herdr-jobs/ci-report-relay").mkdir(parents=True, mode=0o700)
+    key = home / ".config/herdr-engineering/ci-report-relay.env"
+    key.write_text("", encoding="utf-8")
+    run = _docker(
+        "run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}", "--read-only", "--network", "none", "--tmpfs", "/tmp",
+        "-e", f"HOME={home}", "-v", f"{home}:{home}", "--entrypoint", "/opt/herdr-jobs/ci-report-relay.sh", jobs_image,
+        check=False,
+    )  # fmt: skip
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert "CI report relay: not deployed on this host" in run.stdout
+    assert "0 published" not in run.stdout, "the relay itself never ran"
 
 
 def test_the_scripts_are_present_and_executable(jobs_image: str) -> None:

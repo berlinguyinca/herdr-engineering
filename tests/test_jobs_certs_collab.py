@@ -148,6 +148,7 @@ def test_writable_mounts_are_exactly_what_the_jobs_write() -> None:
             "~/.local/share/herdr-engineering/pipelines",
             "~/.local/share/herdr-engineering/pipelines-work",
             "~/.local/share/herdr-engineering/inferweave-pipelines.git",
+            "~/.local/state/herdr-jobs/ci-report-relay",
         ]
     )
 
@@ -165,7 +166,7 @@ def test_the_label_names_every_scheduled_job() -> None:
 
     assert set(_service()["labels"][jc.LABEL].split(",")) == {
         jc.GATEWAY_MONITOR, jc.HINDSIGHT_BACKUP, jc.CONTROLPLANE_BACKUP,
-        jc.FABRIC_CERTS, jc.COLLAB_CERT_RENEW, jc.COLLAB_SYNC, jc.PIPELINES_SYNC,
+        jc.FABRIC_CERTS, jc.COLLAB_CERT_RENEW, jc.COLLAB_SYNC, jc.PIPELINES_SYNC, jc.CI_REPORT_RELAY,
     }  # fmt: skip
 
 
@@ -502,7 +503,10 @@ def test_collab_spawn_stays_a_native_timer() -> None:
 
 
 def test_pipelines_sync_keeps_lock_staging_and_commit_in_a_separate_work_dir(tmp_path: Path) -> None:
-    from tests.test_pipelines_sync import _definition, _git  # reuse the local bare-origin harness helpers
+    from tests.test_pipelines_sync import (  # reuse the local bare-origin harness helpers
+        _definition,
+        _git,
+    )
 
     origin = tmp_path / "origin.git"
     _git(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
@@ -607,12 +611,13 @@ def test_an_empty_acme_credentials_placeholder_still_refuses_the_ambient_aws_fal
     assert not (tmp_path / "ran").exists()
 
 
-def test_deploy_script_retires_exactly_the_seven_timers_and_never_the_spawn_timer() -> None:
+def test_deploy_script_retires_exactly_the_eight_timers_and_never_the_spawn_timer() -> None:
     deploy = (CP / "deploy.sh").read_text(encoding="utf-8")
     array = re.search(r"^SUPERSEDED_JOBS=\(([^)]*)\)", deploy, re.M)
     assert array
     assert set(array.group(1).split()) == {
         "gateway-monitor", "hindsight-backup", "controlplane-backup", "fabric-certs", "collab-cert-renew", "collab-sync", "pipelines-sync",
+        "ci-report-relay",
     }
     assert "herdr-collab-spawn" not in deploy[deploy.index("retire_superseded_timers() {") : deploy.index("rollback_services() {")]
 
@@ -625,8 +630,9 @@ def _timer_fn(tmp_path: Path, label: str | None, *, enabled: tuple[str, ...], ke
     """deploy.sh's own retire_superseded_timers (extracted verbatim) against a release checkout whose compose.jobs.yaml carries
     `label` (None: no overlay at all) and a systemctl recording executable that knows which timers are enabled."""
     deploy = (CP / "deploy.sh").read_text(encoding="utf-8")
-    pieces = [re.search(r"^SUPERSEDED_JOBS=\(.*?\)\n", deploy, re.M | re.S).group(0)]
-    for name in ("jobs_label", "retire_superseded_timers"):
+    pieces = [re.search(r"^SUPERSEDED_JOBS=\(.*?\)\n", deploy, re.M | re.S).group(0),
+              re.search(r"^CI_RELAY_CONTROL_PLANE=.*\n", deploy, re.M).group(0)]
+    for name in ("jobs_label", "ci_relay_keep_host_timer", "ci_relay_reaches_control_plane", "retire_superseded_timers"):
         pieces.append(re.search(rf"^{name}\(\) \{{.*?^\}}\n", deploy, re.M | re.S).group(0))
     work = tmp_path / "release"
     (work / "deploy/control-plane").mkdir(parents=True)
@@ -644,6 +650,7 @@ case "$*" in
 esac
 exit 0""",
     )
+    e["DOCKER_HOST"] = f"unix://{tmp_path}/no-docker.sock"   # never the host's daemon: no herdr-jobs container answers the relay's probe
     ssh = tmp_path / "id_ed25519"
     ssh.write_text("k" if key else "")
     mode = "rollback" if rollback else "forward"
@@ -653,7 +660,7 @@ exit 0""",
     return run, [c for c in calls if " disable " in c or " enable " in c]
 
 
-ALL_JOBS = "gateway-monitor,hindsight-backup,controlplane-backup,fabric-certs,collab-cert-renew,collab-sync,pipelines-sync"
+ALL_JOBS = "gateway-monitor,hindsight-backup,controlplane-backup,fabric-certs,collab-cert-renew,collab-sync,pipelines-sync,ci-report-relay"
 OLD_JOBS = "gateway-monitor,hindsight-backup,controlplane-backup"
 
 
@@ -667,7 +674,7 @@ def test_a_target_that_lacks_a_job_gets_its_disabled_timer_back(tmp_path: Path) 
     # an older release with the jobs container but without the four newer jobs: nothing would renew fabric certificates
     run, calls = _timer_fn(tmp_path, OLD_JOBS, enabled=("herdr-gateway-monitor.timer",))
     assert run.returncode == 0, run.stderr
-    for job in ("fabric-certs", "collab-cert-renew", "collab-sync", "pipelines-sync"):
+    for job in ("fabric-certs", "collab-cert-renew", "collab-sync", "pipelines-sync", "ci-report-relay"):
         assert f"systemctl --user enable --now herdr-{job}.timer" in calls, (job, calls)
     assert "systemctl --user disable --now herdr-gateway-monitor.timer" in calls
     assert not any("enable --now herdr-gateway-monitor" in c for c in calls)
@@ -675,7 +682,7 @@ def test_a_target_that_lacks_a_job_gets_its_disabled_timer_back(tmp_path: Path) 
 
 def test_a_target_without_the_jobs_overlay_gets_every_timer_back(tmp_path: Path) -> None:
     _run, calls = _timer_fn(tmp_path, None, enabled=())
-    assert sum(" enable --now " in c for c in calls) == 7 and not any(" disable " in c for c in calls)
+    assert sum(" enable --now " in c for c in calls) == 8 and not any(" disable " in c for c in calls)
 
 
 def test_an_already_enabled_timer_of_a_job_the_target_lacks_is_left_alone(tmp_path: Path) -> None:
@@ -922,3 +929,30 @@ def test_ssh_accepts_a_read_only_config_mounted_from_the_host(jobs_image: str, t
                extra=("-e", f"HOME={home}", "-v", f"{cfg}:{home}/.ssh/config:ro"))  # fmt: skip
     assert run.returncode == 0, run.stderr
     assert "hostname git.example.test" in run.stdout, "ssh read the mounted config (its owner and mode checks passed)"
+
+
+# ---------------------------------------- the relay's host timer stays while the container cannot relay
+
+
+def test_an_unreachable_control_plane_keeps_the_relay_timer(tmp_path: Path) -> None:
+    # key file and ssh key present, so only the reachability probe decides; no docker here, so the probe fails
+    key = tmp_path / ".config/herdr-engineering/ci-report-relay.env"
+    key.parent.mkdir(parents=True)
+    key.write_text("HERDR_ENGINEERING_API_KEY=placeholder-for-test\n")
+    run, calls = _timer_fn(tmp_path, ALL_JOBS, enabled=("herdr-ci-report-relay.timer",))
+    assert run.returncode == 0, run.stderr
+    assert "cannot reach http://dev.lan" in run.stderr
+    assert not any("herdr-ci-report-relay.timer" in c for c in calls)
+
+
+def test_a_kept_relay_timer_that_an_earlier_deploy_disabled_is_enabled_again(tmp_path: Path) -> None:
+    # no key file here, so the container cannot relay: the host timer must run, not just the marker be set
+    run, calls = _timer_fn(tmp_path, ALL_JOBS, enabled=())
+    assert run.returncode == 0, run.stderr
+    assert "systemctl --user enable --now herdr-ci-report-relay.timer" in calls
+
+
+def test_a_kept_relay_timer_that_is_enabled_is_left_alone(tmp_path: Path) -> None:
+    run, calls = _timer_fn(tmp_path, ALL_JOBS, enabled=("herdr-ci-report-relay.timer",))
+    assert run.returncode == 0, run.stderr
+    assert not any("herdr-ci-report-relay" in c for c in calls)
