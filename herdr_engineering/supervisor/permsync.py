@@ -19,6 +19,8 @@ from typing import Any, Protocol
 
 import yaml
 
+from .policy import CREDENTIAL_PATHS, path_regex
+
 MASKED = "<credential-bearing rule masked>"
 
 
@@ -38,7 +40,7 @@ _FILES: dict[ConfigHarness, tuple[str, ...]] = {
 }
 
 _CREDENTIAL = re.compile(r"password|passwd|pgpassword|token|secret|bearer|authorization|api[_-]?key|credential|"
-                         r"\.ssh|id_rsa|\.aws|\.netrc|\.gnupg", re.I)
+                         + path_regex(CREDENTIAL_PATHS).pattern, re.I)
 _HARD_ESCALATE = (
     _CREDENTIAL,
     re.compile(r"git\s+push\b.*(--force|--force-with-lease|\s-f\b)", re.I),

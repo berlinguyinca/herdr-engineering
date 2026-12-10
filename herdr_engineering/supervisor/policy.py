@@ -179,9 +179,10 @@ class Policy:
                     return Decision(Verdict.ESCALATE, "guard-program-case",
                                     f"rule {rule.id} matched but the program name is not in its lowercase form")
                 if rule.verdict is Verdict.APPROVE and action and (
-                        _PROTECTED_PATH.search(action) or _glob_may_hit_guarded_path(action)):
+                        _protected_path_in(action) or _glob_may_hit_guarded_path(action) or _leaves_the_repo(action)):
                     return Decision(Verdict.ESCALATE, PROTECTED_PATH_RULE_ID,
-                                    f"rule {rule.id} matched but the action touches an agent, git, CI, policy or secret path")
+                                    f"rule {rule.id} matched but the action touches an agent, git, CI, policy or secret path,"
+                                    " a hidden or parent path, or a ~user home")
                 return Decision(rule.verdict, rule.id, rule.reason)
         return Decision(Verdict.ESCALATE, "default", "no rule matched; unknown prompts go to a human")
 
@@ -215,6 +216,34 @@ def _comp_hits(word: str, entry: str) -> bool:
         return False
     return ((w_pre.startswith(e_pre) or e_pre.startswith(w_pre))
             and (w_suf.endswith(e_suf) or e_suf.endswith(w_suf)))
+
+
+def _protected_path_in(action: str) -> bool:
+    """The protected-path regex, tried on the line as written and with quotes and backslashes removed (`.e""nv`)."""
+    return bool(PROTECTED_PATH.search(action) or PROTECTED_PATH.search(re.sub(r"[\"'\\]", "", action)))
+
+
+# The worktree root is under a hidden directory, and an agent legitimately works in it.
+_WORKTREE_ROOT = (".local", "share", "worktrees")
+
+
+def _leaves_the_repo(action: str) -> bool:
+    """Default-deny for paths that are not plain repo-relative: a `..` hop, a `~user` home, or an absolute or `~/` path
+    with any hidden component (except `.`). Relative repo paths and non-hidden absolute paths are fine."""
+    for word in action.split()[1:]:
+        word = re.sub(r"[\"'\\]", "", word)
+        if word.startswith("-") and "=" in word:
+            word = word.split("=", 1)[1]
+        if word.startswith("~") and len(word) > 1 and word[1] != "/":
+            return True
+        comps = word.split("/")
+        if ".." in comps:
+            return True
+        if word.startswith(("/", "~")):
+            for i, comp in enumerate(comps):
+                if comp.startswith(".") and comp != "." and tuple(comps[i:i + 3]) != _WORKTREE_ROOT:
+                    return True
+    return False
 
 
 def _glob_may_hit_guarded_path(action: str | None) -> bool:

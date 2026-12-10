@@ -426,3 +426,30 @@ def test_every_prefix_and_question_glob_of_every_protected_entry_escalates(defau
                     if decide(default, f"cat {prefix}{path}").verdict is not Verdict.ESCALATE:
                         failures.append(f"{prefix}{path}")
     assert not failures, failures[:20]
+
+
+# ---- default-deny structural rule for home and absolute paths --------------------------------------
+
+@pytest.mark.parametrize("action", [
+    "cat ~/.secrets/x", "cat /Users/u/.hidden/x", "ls ~/.cache", "cat /etc/../Users/u/x", "cat ../outside", "cat src/../../x",
+    "cat ~root/x", "cat ~root", "cat /Users/u/.local/share/other/x", 'cat ~/".secrets"/x', "cat ~/.s\"\"ecrets/x",
+    "cat ~/\\.secrets/x", "head -n 3 ~/.x", "cat --file=/Users/u/.x", "cat .e\"\"nv", "cat .s\\sh/config", "cat ~/.SSH/x",
+])
+def test_home_or_absolute_paths_with_hidden_components_and_parent_hops_escalate(default, action):
+    assert decide(default, action).verdict is Verdict.ESCALATE, decide(default, action)
+
+
+@pytest.mark.parametrize("action", [
+    "ls ~", "ls /Users/u/proj/src", "cat /Users/u/proj/README.md", "cat src/a.py", "cat ./src/a.py", "ls .",
+    "git diff main..HEAD", "git show HEAD~1:src/a.py", "ls ~/proj/src", "cat /Users/u/.local/share/worktrees/x/src/a.py",
+    "ls src/*.py", "cat docs/*.txt",
+])
+def test_plain_repo_and_worktree_paths_are_still_approved(default, action):
+    assert decide(default, action).verdict is Verdict.APPROVE, decide(default, action)
+
+
+def test_permsync_credential_mask_uses_the_same_credential_list():
+    from herdr_engineering.supervisor.permsync import is_credential
+    from herdr_engineering.supervisor.policy import CREDENTIAL_PATHS
+    for entry in CREDENTIAL_PATHS:
+        assert is_credential(f"Bash(cat ~/{entry.replace('*', 'x')})"), entry
