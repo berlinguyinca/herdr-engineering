@@ -7,8 +7,8 @@
 
 Built on ai-review.py (same `gh` wrapper, diff parser, chunker, citation check, lock and redaction), with pluggable
 reviewer backends chosen in YAML only: `gateway` (an OpenAI-compatible chat completion, as ai-review.py), `claude`
-(headless Claude Code, read-only tools, a fresh detached worktree of the PR head) and `pi` (the pi harness, read-only
-tools, same worktree). Tier 1 is advisory and posts its own context; tier 2 posts the required context, and only for
+(headless Claude Code, read-only tools, a fresh detached worktree of the PR head), `pi` (the pi harness, read-only
+tools, same worktree) and `codex` (`codex exec` in the read-only sandbox, same worktree, settings from `risky.codex`). Tier 1 is advisory and posts its own context; tier 2 posts the required context, and only for
 the head it was asked about, without waiting for green checks unless `gates.wait_for_green` is set.
 
 DRY-RUN IS THE DEFAULT. Reviews run and are logged, and nothing is posted unless the config sets `post: true` AND the
@@ -71,7 +71,7 @@ OK, FAILED, REFUSED, MOVED, SKIPPED = ai.OK, ai.FAILED, ai.REFUSED, ai.MOVED, ai
 Refused, ReviewFailed, HeadMoved = ai.Refused, ai.ReviewFailed, ai.HeadMoved
 
 SEVERITIES, CATEGORIES = _reviewer.SEVERITIES, _reviewer.CATEGORIES
-BACKENDS = ("gateway", "claude", "pi")
+BACKENDS = ("gateway", "claude", "pi", "codex")
 REVIEWER_BACKENDS = ("gateway", "openai")      # what a tier-1 `reviewers:` entry may use
 CHILD_ENV_KEYS = _reviewer.CHILD_ENV_KEYS
 BASE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,199}")
@@ -687,6 +687,7 @@ class Decision:
     claims: tuple[str, ...]
     label: str
     verdict: Verdict | None
+    context: str = ""                   # the tier's review context, shown as the comment heading
     downgraded: int = 0                 # blockers the evidence rule turned into notes
 
 
@@ -696,7 +697,8 @@ def _as_dict(f: Finding) -> dict:
             **({"how_it_fails": f.how_it_fails} if f.how_it_fails else {})}
 
 
-def decide(verdict: Verdict, index: dict, label: str, downgraded: int = 0, strict: bool = False) -> Decision:
+def decide(verdict: Verdict, index: dict, label: str, downgraded: int = 0, strict: bool = False,
+           context: str = "") -> Decision:
     """The poster's decision: blocking findings that cite no file of the PR are dropped; success only when none
     remain. `strict` (pipeline mode on): any finding of any severity blocks, and so does any dropped or downgraded
     one; nothing is let through as a note."""
@@ -716,7 +718,7 @@ def decide(verdict: Verdict, index: dict, label: str, downgraded: int = 0, stric
     claims = tuple(c for c in ai.CLAIMABLE if c in verdict.checked)
     s = "s" if downgraded != 1 else ""
     if strict and downgraded and not blocking:
-        return Decision("failure", ai.blocked_text(label, downgraded), (), (), (), (), label, verdict, downgraded)
+        return Decision("failure", ai.blocked_text(label, downgraded), (), (), (), (), label, verdict, context, downgraded)
     if blocking:
         desc = ai.blocked_text(label, len(blocking))
         if downgraded and len(desc) + len(f", {downgraded} downgraded") <= ai.DESC_MAX:
@@ -729,7 +731,7 @@ def decide(verdict: Verdict, index: dict, label: str, downgraded: int = 0, stric
                     desc += extra
                     break
     return Decision("failure" if blocking else "success", desc, tuple(blocking), tuple(dropped), tuple(notes),
-                    claims, label, verdict, downgraded)
+                    claims, label, verdict, context, downgraded)
 
 
 REPLAYING = False                       # True only inside replay_guard(): replay can never post anything
@@ -1355,8 +1357,8 @@ def load_tier1(cfg: dict, repo: str, n: int, sha: str) -> dict | None:
 
 
 def split_checks(candidates: list[dict], checks: tuple[dict, ...]) -> tuple[list, list, list]:
-    """(confirmed, rejected, unchecked) as (candidate, reason) pairs: Opus's decision per id. A candidate Opus did not
-    answer is unchecked, never confirmed."""
+    """(confirmed, rejected, unchecked) as (candidate, reason) pairs: the tier-2 reviewer's decision per id. A
+    candidate the reviewer did not answer is unchecked, never confirmed."""
     by_id = {c["id"]: c for c in checks}
     out: tuple[list, list, list] = ([], [], [])
     for c in candidates:
@@ -1365,10 +1367,22 @@ def split_checks(candidates: list[dict], checks: tuple[dict, ...]) -> tuple[list
     return out
 
 
+def reviewer_word(label: str) -> str:
+    """The reviewer's name for posted text: the model id from the label ("opus", "gpt-5.2-codex", a merge of
+    both), or "the reviewer" when the label carries no model. A comment must name who actually checked it —
+    "Opus" hardcoded made a codex-tier review read as if Opus had verified the findings."""
+    for part in str(label).split("+"):
+        part = part.strip()
+        if part:
+            return part
+    return "the reviewer"
+
+
 def checked_comment_text(sha: str, d: Decision, t1: dict, confirmed: list, rejected: list, unchecked: list) -> str:
-    """The one comment per head: confirmed tier-1 findings, Opus's own, rejected ones collapsed. All model text goes
-    through ai.safe (one line, no HTML, links or mentions)."""
+    """The one comment per head: confirmed tier-1 findings, the reviewer's own, rejected ones collapsed. All model
+    text goes through ai.safe (one line, no HTML, links or mentions)."""
     s = ai.safe
+    who = reviewer_word(d.label)
 
     def line(c: dict, reason: str, tag: str) -> str:
         loc = f"`{s(c['file'], 200)}:{c['line'] or 0}`"
@@ -1376,9 +1390,9 @@ def checked_comment_text(sha: str, d: Decision, t1: dict, confirmed: list, rejec
                 + (f" {tag}: {s(reason, 300)}" if reason else "") + f" _(found by {s(', '.join(c['found_by']), 120)})_")
 
     head = "blocked" if d.state == "failure" else "no blocking findings"
-    lines = [checked_marker(sha), f"### Opus-checked review -- {head}", "",
+    lines = [checked_marker(sha), f"### {s(d.context, 100)} -- {head}", "",
              f"Commit `{sha[:12]}`, final reviewer **{s(d.label, 80)}**. Open-weight reviewers proposed "
-             f"{len(t1['candidates'])} finding(s); Opus checked each against the code.", ""]
+             f"{len(t1['candidates'])} finding(s); {s(who, 60)} checked each against the code.", ""]
     lines.append("**Tier-1 reviewers:** " + "; ".join(
         f"{s(r['name'], 40)} ({s(r['model'], 60)}) " + (f"ok, {r['findings']} finding(s)" if r["ok"]
                                                          else "unavailable: " + s(r["error"], 120))
@@ -1388,20 +1402,20 @@ def checked_comment_text(sha: str, d: Decision, t1: dict, confirmed: list, rejec
         lines += [f"- `{s(f['file'], 200)}:{f['line']}` ({s(f['category'], 20)}): {s(f['why'], 800)}"
                   + (f" Fails when: {s(f['how_it_fails'], 400)}" if f.get("how_it_fails") else "") for f in d.blocking]
     if confirmed:
-        lines += ["", f"**Confirmed by Opus ({len(confirmed)})**"] + [line(c, r, "Opus") for c, r in confirmed]
+        lines += ["", f"**Confirmed by {s(who, 60)} ({len(confirmed)})**"] + [line(c, r, who) for c, r in confirmed]
     if d.notes:
-        lines += ["", f"**Opus's own notes ({len(d.notes)})**"] + [
+        lines += ["", f"**{s(who, 60)}'s own notes ({len(d.notes)})**"] + [
             f"- `{s(f['file'], 200)}:{f['line']}` ({s(f['category'], 20)}): {s(f['why'], 600)}" for f in d.notes[:15]]
     if unchecked:
-        lines += ["", f"**Not checked by Opus ({len(unchecked)})**: the answer did not cover these ids: "
+        lines += ["", f"**Not checked by {s(who, 60)} ({len(unchecked)})**: the answer did not cover these ids: "
                   + ", ".join(s(c["id"], 10) for c, _ in unchecked)]
     if rejected:
-        lines += ["", f"<details><summary>Rejected by Opus ({len(rejected)})</summary>", ""]
+        lines += ["", f"<details><summary>Rejected by {s(who, 60)} ({len(rejected)})</summary>", ""]
         lines += [line(c, r, "Rejected because") for c, r in rejected] + ["", "</details>"]
     if d.downgraded:
         lines += ["", f"_{d.downgraded} blocking finding(s) were downgraded to notes: their evidence was not found._"]
-    lines += ["", "_Advisory text from AI reviewers; it can be wrong or misled by the PR. The status is decided by a "
-              "script, from Opus's verdict._"]
+    lines += ["", f"_Advisory text from AI reviewers; it can be wrong or misled by the PR. The status is decided by a "
+              f"script, from {s(who, 60)}'s verdict._"]
     body = "\n".join(lines)
     return body if len(body) <= ai.COMMENT_MAX else body[:ai.COMMENT_MAX] + "\n...(cut)"
 
@@ -1567,15 +1581,17 @@ def codex_usage(stdout: str) -> dict:
 
 
 class CodexBackend:
+    strict_block = True                    # run_passes: a codex block that verifies no in-PR blocker fails the review
     """`codex exec` in the read-only sandbox, in a detached worktree of the PR head. Same boundary as the others:
     scrubbed environment, own process group killed on the time cap, bounded output, strict verdict schema
     (--output-schema), the answer taken from --output-last-message. The user's codex config is ignored (only its
     login is used), so a stale config.toml cannot break or widen a review."""
     name, needs_worktree = "codex", True
 
-    def __init__(self, ccfg: dict, fallback: bool = False):
+    def __init__(self, ccfg: dict, fallback: bool = False, primary: bool = False):
         self.ccfg = ccfg
         self.fallback = fallback            # True: Codex stands in for Opus (out of usage), it is not a second reviewer
+        self.primary = primary              # True: Codex is the tier's chosen reviewer, nobody reviewed before it
 
     def argv(self, schema: Path, out: Path, worktree: Path) -> list[str]:
         c = self.ccfg
@@ -1588,7 +1604,8 @@ class CodexBackend:
 
     def prompt(self, req: ReviewRequest) -> str:
         fence = "=====UNTRUSTED-" + secrets.token_hex(8) + "====="
-        role = ("You are the reviewer of a change to risky paths (deploy, migrations, security), standing in "
+        role = ("You are the reviewer of this change in CI. Nobody has approved it yet. " if self.primary else
+                "You are the reviewer of a change to risky paths (deploy, migrations, security), standing in "
                 "because Opus is out of usage. Nobody has reviewed it in CI yet. " if self.fallback else
                 "You are the SECOND reviewer of a change to risky paths (deploy, migrations, security). Another "
                 "model has already approved it; assume nothing it said. ")
@@ -1633,10 +1650,11 @@ class CodexBackend:
         return e
 
 
-def codex_budget_left(cfg: dict) -> str | None:
-    """None when Codex may run; else the reason it may not (today's logged codex cost has reached the budget)."""
+def codex_budget_left(cfg: dict, extra: float = 0.0) -> str | None:
+    """None when Codex may run; else the reason it may not (today's logged codex cost has reached the budget).
+    `extra` is spend a review has already made but not logged yet (a finished pass of the same review)."""
     budget = cfg["risky"]["codex"]["daily_budget_usd"]
-    if budget is not None and (spent := spent_today_usd(cfg, "codex")) >= budget:
+    if budget is not None and (spent := spent_today_usd(cfg, "codex") + extra) >= budget:
         return f"codex daily budget exhausted (${spent:.2f} of ${budget:.2f} spent today, UTC)"
     return None
 
@@ -1686,8 +1704,53 @@ def codex_review(cfg: dict, req: ReviewRequest, tier_name: str, post_on: bool, s
     return v, usage, raw.model, n
 
 
+class CodexTierBackend:
+    """Codex as a tier's chosen reviewer (config: tiers.<name>.backend: codex). Same read-only sandbox, strict
+    schema and worktree boundary as the risky-path Codex review. A tier that only flipped `backend` keeps the
+    claude/pi default model from the tier defaults, which Codex would be launched with and reject: unless the tier
+    names a model of its own, the codex-specific setting wins ("" there means the codex CLI's own default). The
+    risky.codex daily budget still applies (the spend is logged with backend "codex", so
+    spent_today_usd(..., "codex") counts it)."""
+    name, needs_worktree = "codex", True
+    strict_block = True                    # the codex contract: a block that verifies nothing must never become success
+    answers_tier1 = False                  # its strict output schema carries no tier1_checks: never ask for them
+
+    def __init__(self, cfg: dict, tier: dict):
+        self.cfg = cfg
+        model = tier.get("model") or ""
+        inherited = {DEFAULTS["tiers"][t].get("model", "") for t in ("tier1", "tier2")}
+        if not model or model in inherited:
+            model = cfg["risky"]["codex"].get("model") or ""
+        self.model = model
+        self.backend = CodexBackend({**cfg["risky"]["codex"], "model": model}, primary=True)
+        self.spent = 0.0                   # completed passes of THIS review: logged only when it ends, but the
+                                           # next pass must not spend against a budget they already exhausted
+
+    def review(self, req: ReviewRequest, time_cap_s: float) -> RawReview:
+        why = codex_budget_left(self.cfg, self.spent)
+        if why:
+            raise ReviewFailed(why)
+        # The documented risky.codex settings are the codex tier's: its time cap bounds every pass, whatever the
+        # tier's (larger) cap would allow.
+        try:
+            raw = self.backend.review(req, min(time_cap_s, self.cfg["risky"]["codex"]["time_cap_s"]))
+        except ReviewFailed as e:
+            # A pass that died after reporting tokens still billed: add its spend to the running total, or the
+            # next pass would start against a budget this pass already exhausted.
+            if (cost := (getattr(e, "usage", None) or {}).get("cost_usd")) is not None:
+                self.spent += cost
+            raise
+        if self.cfg["risky"]["codex"]["daily_budget_usd"] is not None and raw.usage.get("cost_usd") is None:
+            # the budget counts what Codex spent; a review Codex cannot price must not approve under a set budget
+            raise ReviewFailed("codex reported no token usage, so its cost cannot be counted against the budget")
+        self.spent += raw.usage.get("cost_usd") or 0.0
+        return raw
+
+
 def make_backend(cfg: dict, tier: dict) -> Backend:
     name = tier["backend"]
+    if name == "codex":
+        return CodexTierBackend(cfg, tier)
     ctor: Callable[[dict, str], Backend] = {"gateway": GatewayBackend, "claude": ClaudeBackend, "pi": PiBackend}[name]
     return ctor(cfg["backends"][name], tier["model"])
 
@@ -2100,7 +2163,10 @@ def spent_today_usd(cfg: dict, tier_name: str) -> float:
             cost = e["usage"]["cost_usd"]
         except (ValueError, KeyError, TypeError):
             continue
-        if (isinstance(e, dict) and e.get("tier") == tier_name and str(e.get("ts", "")).startswith(today)
+        if (isinstance(e, dict)
+                and (e.get("tier") == tier_name
+                     or (tier_name == "codex" and e.get("backend") == "codex"))  # a codex tier's spend counts too
+                and str(e.get("ts", "")).startswith(today)
                 and isinstance(cost, (int, float)) and not isinstance(cost, bool)
                 and math.isfinite(cost)):                   # a NaN/inf cost would poison the sum: count it as zero
             total += cost
@@ -2345,7 +2411,7 @@ def local_gate(p: PassCtx, pipeline: PipelineConfig, risky: bool | None = None, 
     ok = outcome == LOCAL_STATE_OK
     verdict = Verdict(p.sha, "approve", (), ("local-review",)) if ok else None
     decision = Decision("success" if ok else "failure", reason if ok else LOCAL_FAILURE_PREFIX + reason,
-                        (), (), (), (), "local", verdict)
+                        (), (), (), (), "local", verdict, context)
     mine = next((s for s in statuses if s.get("context") == context), None)
     if not ok and mine and mine.get("state") == "failure" and mine.get("description") == ai.fit(decision.description):
         return SKIPPED                                  # already says exactly this: no re-post, no max_per_run slot
@@ -2451,6 +2517,8 @@ def _review_tier(cfg: dict, repo: str, n: int, tier_name: str, post_flag: bool, 
     post_on = post_allowed(cfg, post_flag)
     gh = ai.Gh(dry_run=not post_on)
     state, key, started, sha = State(cfg), f"{repo}#{n}#{tier_name}", time.monotonic(), ""
+    backend = None                           # the handlers below may run before a backend exists (ensemble, early
+                                             # failures); None logs as no backend rather than crashing the handler
     try:
         pr = gh.pr(repo, n)
         sha = str(pr.get("headRefOid", ""))
@@ -2513,14 +2581,16 @@ def _review_tier(cfg: dict, repo: str, n: int, tier_name: str, post_flag: bool, 
                 old = state.get(key)
                 count = old.get("failures", 0) + 1 if old.get("failure_sha") == sha else 1
                 state.put(key, failures=count, last_failure=time.time(), failure_sha=sha)
-            log_line(cfg, repo=repo, pr=n, sha=sha, tier=tier_name, state="not-run", model=tier["model"],
-                     duration_s=round(time.monotonic() - started, 1), dry_run=not post_on, why=str(e)[:200],
+            log_line(cfg, repo=repo, pr=n, sha=sha, tier=tier_name, backend=backend.name if backend else None,
+                     state="not-run", model=tier["model"], duration_s=round(time.monotonic() - started, 1),
+                     dry_run=not post_on, why=str(e)[:200],
                      **({"usage": e.usage} if getattr(e, "usage", None) else {}))
             raise
     except HeadMoved as e:
         ai.say(f"{repo}#{n}: {e}; nothing posted (a new run handles the new head)")
-        log_line(cfg, repo=repo, pr=n, sha=sha, tier=tier_name, state="head-moved", model=tier["model"],
-                 duration_s=round(time.monotonic() - started, 1), dry_run=not post_on, why=str(e)[:200],
+        log_line(cfg, repo=repo, pr=n, sha=sha, tier=tier_name, backend=backend.name if backend else None,
+                 state="head-moved", model=tier["model"], duration_s=round(time.monotonic() - started, 1),
+                 dry_run=not post_on, why=str(e)[:200],
                  **({"usage": e.usage} if getattr(e, "usage", None) else {}))
         return MOVED
     finally:
@@ -2598,12 +2668,17 @@ def run_passes(cfg: dict, tier: dict, backend: Backend, req: ReviewRequest, root
         try:
             if remaining <= 0:
                 raise ReviewFailed(f"the review took longer than the time cap ({tier['time_cap_s']:.0f}s)")
-            raw = backend.review(dataclasses.replace(req, focus=ps["focus"], verify=i == 0 and bool(req.candidates)),
+            # a backend whose strict schema carries no tier1_checks must not be asked for tier-1 decisions: the
+            # request would be unanswered, and its candidates would sit unverified behind a prompt that asked.
+            verify = i == 0 and bool(req.candidates) and getattr(backend, "answers_tier1", True)
+            raw = backend.review(dataclasses.replace(req, focus=ps["focus"], verify=verify),
                                  remaining / (len(passes) - i))
             v = parse_verdict(raw.answer, req.sha)
         except ReviewFailed as e:
             if raw is not None:                         # the model ran and billed even though its answer was unusable
                 usages.append(raw.usage)
+            elif getattr(e, "usage", None):             # the pass itself billed (e.g. a timeout after work): keep it
+                usages.append(e.usage)
             if not verdicts:
                 e.usage = _sum_usage(usages)
                 raise
@@ -2624,6 +2699,15 @@ def run_passes(cfg: dict, tier: dict, backend: Backend, req: ReviewRequest, root
                      "downgraded": n})
     merged = merge_verdicts(verdicts, req.sha)
     unverified = said_block and in_pr_blockers(merged, req.diff) == 0
+    if (getattr(backend, "strict_block", False) and merged.verdict == "block"
+            and in_pr_blockers(merged, req.diff) == 0 and not unverified):
+        # the codex contract (as in codex_review): a block that verifies no in-PR blocker must never become a
+        # success — nor a failure, since it verified nothing; leave the review pending. Checked on the MERGED
+        # verdict, not per pass: a pass that verifies nothing must not discard an earlier pass's evidence-backed
+        # blocker, which keeps failing the review. Every pass's spend is in `usages` already.
+        exc = ReviewFailed("the reviewer said block but none of its blockers could be verified in this PR")
+        exc.usage = _sum_usage(usages)
+        raise exc
     return PassesResult(merged, "+".join(dict.fromkeys(models)), _sum_usage(usages), info, down, "; ".join(failed), unverified)
 
 
@@ -2675,6 +2759,10 @@ def _run(cfg, gh, pr, repo, n, sha, tier_name, tier, backend, post_on, state, ke
                              or ("codex is out of quota for this poll run" if codex_blocked else None)):
         ai.say(f"{key} @ {sha[:12]}: {why}; review skipped, status unchanged")
         return SKIPPED
+    if backend.name == "codex" and (why := codex_budget_left(cfg)
+                                    or ("codex is out of quota for this poll run" if codex_blocked else None)):
+        ai.say(f"{key} @ {sha[:12]}: {why}; review skipped, status unchanged")
+        return SKIPPED
     def post_pending() -> None:
         if post_on:
             clear_agent_success(state, key)
@@ -2716,21 +2804,24 @@ def _run(cfg, gh, pr, repo, n, sha, tier_name, tier, backend, post_on, state, ke
                 post_pending()
             req.worktree, req.base_sha = wt.path, wt.base_sha
             req.log = git(["log", "--format=%h %s", f"{wt.base_sha}..{sha}"], wt.path)
-            result = None if (force or not risky or on) else remembered_opus(state, key, sha, wt.base_sha, tier)
+            # A remembered Opus approval stands in only for the risky-path Codex run; a codex tier must run Codex
+            # itself, or a cached Opus approval would post success without the configured reviewer ever running.
+            result = None if (force or not risky or on or backend.name == "codex") else remembered_opus(state, key, sha, wt.base_sha, tier)
             if result is not None:
                 ai.say(f"{key} @ {sha[:12]}: Opus already approved this head; running Codex only")
             else:
                 try:
                     result = run_passes(cfg, tier, backend, req, wt.path if backend.needs_worktree else None)
                 except UsageLimit as e:
-                    if not (on and risky):
+                    if not (on and risky and backend.name != "codex"):  # a codex tier has nobody left to fall back to
                         raise
                     ai.say(f"{key} @ {sha[:12]}: Opus is out of usage; Codex reviews in its place")
                     result = codex_in_place_of_opus(cfg, req, tier_name, tier, post_on, started, e)
             # Risky paths: Opus must have approved cleanly first (a block already decides failure, and an incomplete
             # review stays pending), then Codex reviews the same head and its verdict is merged in.
-            if risky and not on and not result.partial and not result.unverified and decide(
-                    result.verdict, index, "", result.downgraded, cfg.get("strict_decide", False)).state == "success":
+            if (risky and not on and backend.name != "codex"  # a codex tier needs no second Codex review
+                    and not result.partial and not result.unverified and decide(
+                    result.verdict, index, "", result.downgraded, cfg.get("strict_decide", False)).state == "success"):
                 try:
                     codex = codex_review(cfg, req, tier_name, post_on, started)
                 except ReviewFailed as e:
@@ -2747,7 +2838,7 @@ def _run(cfg, gh, pr, repo, n, sha, tier_name, tier, backend, post_on, state, ke
     if codex is not None:
         verdict = merge_verdicts([verdict, codex[0]], sha)
         label, downgraded = f"{label}+{ai.redact(codex[2])}", downgraded + codex[3]
-    decision = decide(verdict, index, label, downgraded, cfg.get("strict_decide", False))
+    decision = decide(verdict, index, label, downgraded, cfg.get("strict_decide", False), context)
     incomplete = result.partial or (result.unverified and tier_name == "tier2")
     if incomplete and decision.state != "failure":
         # Never success: the findings are kept in the log, the status stays pending (a partial review, or a block
@@ -3003,7 +3094,19 @@ def case_hash(case: dict) -> str:
     return hashlib.sha256(json.dumps({k: case.get(k) for k in keys}, sort_keys=True).encode()).hexdigest()[:16]
 
 
-def replay_case(cfg: dict, tier: dict, backend: Backend, cid: str, case: dict) -> dict:
+def _log_replay_spend(cfg, backend, case, sha, tier_name, state, cost) -> None:
+    """A replay case's codex spend must reach reviews.jsonl: the backend's in-memory total dies with this process,
+    and the next case (or a fresh replay, or a live poller) checks the shared budget against the log. Once it is
+    logged it is no longer unlogged spend: reset the running total, or the next budget check counts it twice."""
+    if getattr(backend, "name", None) != "codex" or cost is None:
+        return
+    log_line(cfg, repo=case["repo"], pr=case["pr"], sha=sha, tier=tier_name, backend="codex",
+             state=state, model=getattr(backend, "model", ""), dry_run=True, usage={"cost_usd": cost})
+    if hasattr(backend, "spent"):
+        backend.spent = 0.0
+
+
+def replay_case(cfg: dict, tier: dict, backend: Backend, cid: str, case: dict, tier_name: str = "") -> dict:
     """Run the tier on the case's head in a detached read-only worktree and score it. Nothing is posted."""
     started = time.monotonic()
     base = {"id": cid, "repo": case["repo"], "pr": case["pr"], "head_sha": case["head_sha"], "source": case["source"],
@@ -3034,7 +3137,11 @@ def replay_case(cfg: dict, tier: dict, backend: Backend, cid: str, case: dict) -
                                 "", wt.base_sha, diff, sorted(f.path for f in files), worktree=wt.path)
             req.log = git(["log", "--format=%h %s", f"{wt.base_sha}..{sha}"], wt.path)
             result = run_passes(cfg, tier, backend, req, wt.path)
+            _log_replay_spend(cfg, backend, case, sha, tier_name, "replay", result.usage.get("cost_usd"))
     except (ReviewFailed, HeadMoved) as e:
+        # a failed pass can still have billed (tokens reported before the parse failed): that spend must reach the
+        # log too, or a fresh process sees $0 spent and starts another paid review against an exhausted budget.
+        _log_replay_spend(cfg, backend, case, sha, tier_name, "failed", (getattr(e, "usage", None) or {}).get("cost_usd"))
         return {**base, "state": "failed", "error": ai.redact(str(e))[:300],
                 "duration_s": round(time.monotonic() - started, 1)}
     if note:
@@ -3097,7 +3204,7 @@ def replay(cfg: dict, corpus: Path, tier_name: str, out: Path, limit: int | None
                     continue
                 if limit is not None and ran >= limit:
                     break
-                rec = replay_case(cfg, tier, backend, cid, case)
+                rec = replay_case(cfg, tier, backend, cid, case, tier_name)
                 report["cases"] = [c for c in report["cases"] if c["id"] != cid] + [rec]
                 _write_report(out, report)
                 ran += rec["state"] != "skipped"

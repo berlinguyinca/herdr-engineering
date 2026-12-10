@@ -64,7 +64,7 @@ tiers:
   tier1:                                 # advisory: never posts the required context
     enabled: true
     context: Open-weight pre-review
-    backend: pi                          # gateway | claude | pi
+    backend: pi                          # gateway | claude | pi | codex
     model: metabolomics/qwen3.8-27b      # pi: provider/alias or id from `pi --list-models` (see README)
     time_cap_s: 900
     comment: false                       # true: one marked PR comment when it blocks; with pi it is REFUSED unless
@@ -95,6 +95,11 @@ tiers:
     context: Opus agent review
     backend: claude
     model: opus                          # claude: any --model value (alias or full id)
+    # CODEX as the primary reviewer (the on-demand switch): `backend: codex` runs `codex exec` in the read-only
+    # sandbox with the `risky.codex` settings below (this tier's `model` overrides their model); the risky.codex
+    # daily budget applies to a codex tier too. Opus stays the fallback only where it is configured (pipeline mode).
+    # backend: codex
+    # model: gpt-5.2-codex
     time_cap_s: 3600                     # ONE cap shared by all passes: each pass may use an equal share of what is left
                                          # (four passes ~ 900 s each; unused time passes on to the later ones)
     comment: true                        # one marked PR comment (updated in place) when it blocks

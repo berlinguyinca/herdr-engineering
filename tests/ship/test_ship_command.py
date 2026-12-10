@@ -67,6 +67,56 @@ def test_clean_review_writes_approval_for_exact_head(tmp_path: Path, repo: Path,
     assert approval.rounds_used(repo, "feat/x") == 0
 
 
+def test_a_blocking_re_review_invalidates_a_prior_approval(tmp_path: Path, repo: Path, gh: Gh) -> None:
+    opus, _ = make_stand_in(tmp_path, "opus", {"answer": verdict()})
+    assert ship(repo, opus, gh).returncode == ShipExit.OK          # approved and published
+    codex, _ = make_stand_in(tmp_path, "codex", {"answer": verdict(verdict="block", findings=[note()])})
+    done = ship(repo, opus, gh, "--reviewer", "codex", codex=codex)
+    assert done.returncode == ShipExit.FINDINGS, done.stdout
+    assert approval.read_approval(repo, head(repo)).verdict == "block"   # the old approval is gone
+    blocking, _ = make_stand_in(tmp_path, "opus2", {"answer": verdict(verdict="block", findings=[note()])})
+    done2 = ship(repo, blocking, gh)
+    assert done2.returncode == ShipExit.FINDINGS, done2.stdout     # auto re-reviewed; did not publish the block
+    assert "already approved" not in done2.stdout
+
+
+def test_a_blocking_re_review_voids_the_published_status(tmp_path: Path, repo: Path, gh: Gh) -> None:
+    opus, _ = make_stand_in(tmp_path, "opus", {"answer": verdict()})
+    assert ship(repo, opus, gh).returncode == ShipExit.OK          # approved and published
+    sha = head(repo)
+    assert gh.data()["statuses"][sha][0]["state"] == "success"     # the pipeline merges on this status
+    codex, _ = make_stand_in(tmp_path, "codex", {"answer": verdict(verdict="block", findings=[note()])})
+    done = ship(repo, opus, gh, "--reviewer", "codex", codex=codex)
+    assert done.returncode == ShipExit.FINDINGS, done.stdout
+    assert gh.data()["statuses"][sha][0]["state"] == "failure"     # a blocked head is no longer mergeable
+    assert "Voided the published approval" in done.stdout
+
+
+def test_a_blocking_re_review_voids_a_status_published_from_another_branch(
+    tmp_path: Path, repo: Path, gh: Gh
+) -> None:
+    # The status belongs to the SHA, the push record to the branch: the same commit shipped from another branch
+    # leaves the published status reachable for the first branch's PR even though this branch never pushed it.
+    opus, _ = make_stand_in(tmp_path, "opus", {"answer": verdict()})
+    assert ship(repo, opus, gh).returncode == ShipExit.OK          # approved and published from feat/x
+    sha = head(repo)
+    git(repo, "checkout", "-q", "-b", "feat/y")                    # same commit, a branch with no push record
+    codex, _ = make_stand_in(tmp_path, "codex", {"answer": verdict(verdict="block", findings=[note()])})
+    done = ship(repo, opus, gh, "--reviewer", "codex", codex=codex)
+    assert done.returncode == ShipExit.FINDINGS, done.stdout
+    assert gh.data()["statuses"][sha][0]["state"] == "failure"     # the feat/x PR can no longer merge this commit
+
+
+def test_an_explicit_reviewer_is_not_bypassed_by_a_cached_approval(tmp_path: Path, repo: Path, gh: Gh) -> None:
+    opus, _ = make_stand_in(tmp_path, "opus", {"answer": verdict()})
+    assert ship(repo, opus, gh).returncode == ShipExit.OK  # auto: Opus approves and the approval is cached
+    codex, codex_log = make_stand_in(tmp_path, "codex", {"answer": verdict()})
+    done = ship(repo, opus, gh, "--reviewer", "codex", codex=codex)
+    assert done.returncode == ShipExit.OK, done.stderr
+    assert "already approved" not in done.stdout          # the cache did not publish: the chosen reviewer ran
+    assert len(log_of(codex_log)) == 1
+
+
 def test_report_file_is_written_and_its_path_printed(tmp_path: Path, repo: Path, gh: Gh) -> None:
     bad, _ = make_stand_in(tmp_path, "bad", {"answer": verdict(verdict="block", findings=[note()])})
     done = ship(repo, bad, gh)
@@ -117,6 +167,42 @@ def test_codex_fallback_is_marked_in_output_and_record(tmp_path: Path, repo: Pat
     assert status["description"] == "Codex fallback: Opus out of usage, round 1"
 
 
+def test_reviewer_codex_makes_codex_the_primary_end_to_end(
+    tmp_path: Path, repo: Path, gh: Gh
+) -> None:
+    opus, opus_log = make_stand_in(tmp_path, "opus", {"answer": verdict()})
+    codex, codex_log = make_stand_in(tmp_path, "codex", {"answer": verdict()})
+    done = ship(repo, opus, gh, "--reviewer", "codex", codex=codex)
+    assert done.returncode == ShipExit.OK, done.stderr
+    assert "review was done by Codex" in done.stdout
+    found = approval.read_approval(repo, head(repo))
+    assert found is not None and found.reviewer == "codex" and found.verdict == "approve"
+    assert not opus_log.exists() and len(log_of(codex_log)) == 1  # Opus never ran
+    (status,) = gh.data()["statuses"][found.sha]
+    assert status["description"] == "approved by codex, round 1"
+
+
+def test_the_reviewer_env_var_switches_the_primary(tmp_path: Path, repo: Path, gh: Gh) -> None:
+    opus, opus_log = make_stand_in(tmp_path, "opus", {"answer": verdict()})
+    codex, codex_log = make_stand_in(tmp_path, "codex", {"answer": verdict()})
+    done = ship(repo, opus, gh, codex=codex, env={"HERDR_REVIEWER": "codex"})
+    assert done.returncode == ShipExit.OK, done.stderr
+    found = approval.read_approval(repo, head(repo))
+    assert found is not None and found.reviewer == "codex"
+    assert not opus_log.exists() and len(log_of(codex_log)) == 1
+
+
+def test_an_invalid_reviewer_is_rejected_before_any_reviewer_runs(
+    tmp_path: Path, repo: Path, gh: Gh
+) -> None:
+    script, log = make_stand_in(tmp_path, "opus", {"answer": verdict()})
+    done = ship(repo, script, gh, "--reviewer", "gemini")  # argparse rejects the choice
+    assert done.returncode == 2 and "gemini" in done.stderr
+    done = ship(repo, script, gh, env={"HERDR_REVIEWER": "gemini"})  # the env value needs its own check
+    assert done.returncode == 2 and "auto, opus or codex" in done.stderr
+    assert not log.exists() and not gh.log.exists()
+
+
 def test_a_stray_positional_argument_is_rejected(tmp_path: Path, repo: Path, gh: Gh) -> None:
     opus, log = make_stand_in(tmp_path, "opus", {"answer": verdict()})
     done = ship(repo, opus, gh, "feat/x")
@@ -163,3 +249,27 @@ def test_the_repo_slug_is_read_only_from_a_github_remote(repo: Path) -> None:
         assert slug and slug.group(1) == "o/r", url
     for url in ("https://evil.example/github.com/o/r", "/srv/github.com:o/r.git", "https://notgithub.com/a/b"):
         assert not REPO_SLUG.search(url), url
+
+
+def test_a_blocking_re_review_voids_a_status_published_from_a_fresh_clone(
+    tmp_path: Path, repo: Path, gh: Gh
+) -> None:
+    # The approval cache lives in the worktree's git dir; a fresh clone of the same commit has none. The status
+    # belongs to the SHA on GitHub, so a blocking re-review there must revoke it even with no local approval at all.
+    opus, _ = make_stand_in(tmp_path, "opus", {"answer": verdict()})
+    assert ship(repo, opus, gh).returncode == ShipExit.OK          # approved and published from feat/x
+    sha = head(repo)
+    assert gh.data()["statuses"][sha][0]["state"] == "success"
+    clone = tmp_path / "fresh-clone"
+    git(tmp_path, "init", "-q", str(clone))                        # a checkout that never reviewed anything
+    git(clone, "remote", "add", "origin", "https://github.com/o/r.git")
+    git(clone, "config", f"url.{repo}.insteadOf", "https://github.com/o/r.git")
+    git(clone, "fetch", "-q", "origin", "main:refs/remotes/origin/main")
+    git(clone, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")  # what a real clone sets
+    git(clone, "fetch", "-q", "origin", "feat/x")
+    git(clone, "checkout", "-q", "-b", "feat/x", "FETCH_HEAD")     # same commit, empty approval cache
+    codex, _ = make_stand_in(tmp_path, "codex", {"answer": verdict(verdict="block", findings=[note()])})
+    done = ship(clone, opus, gh, "--reviewer", "codex", codex=codex)
+    assert done.returncode == ShipExit.FINDINGS, done.stdout
+    assert gh.data()["statuses"][sha][0]["state"] == "failure"     # revoked on the strength of the SHA alone
+    assert approval.read_approval(clone, sha) is None or approval.read_approval(clone, sha).verdict == "block"

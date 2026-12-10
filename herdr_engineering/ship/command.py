@@ -31,6 +31,7 @@ PUSH_TIMEOUT = 120
 REPO_SLUG = GITHUB_URL
 FALLBACK_LABEL = "Codex fallback: Opus out of usage"
 CODEX_NOTE = f"{FALLBACK_LABEL}; this review was done by Codex."
+CODEX_PRIMARY_NOTE = "This review was done by Codex (the requested primary reviewer)."
 
 
 class ShipExit(IntEnum):
@@ -112,6 +113,8 @@ def _report(outcome: review.ReviewOutcome, branch: str, round_no: int) -> str:
     ]
     if outcome.reviewer == "codex-fallback":
         lines += [CODEX_NOTE, ""]
+    elif outcome.reviewer == "codex":
+        lines += [CODEX_PRIMARY_NOTE, ""]
     if outcome.findings:
         lines.append("## Findings")
         for f in outcome.findings:
@@ -285,6 +288,45 @@ def _publish_approved(
     return ShipExit.OK
 
 
+def _published_success(repo: Path, sha: str, gh: Sequence[str]) -> bool:
+    """Does GitHub already carry a success status on this SHA? Asked of the remote, never of the local approval
+    cache: the cache lives in this worktree's git dir, so a fresh clone of the same commit has none even though the
+    status it must void was published from another checkout. Best effort — an unanswerable question counts as
+    "not published", which leaves the status alone rather than posting a failure that was never earned."""
+    try:
+        url = _git(repo, "config", "remote.origin.url").stdout.strip()
+        slug = REPO_SLUG.search(url)
+        if not slug:
+            return False
+        return any(
+            s.get("state") == "success" and s.get("context") == LOCAL_CONTEXT for s in GhClient(slug.group(1), gh).statuses(sha)
+        )
+    except (GhError, OSError, subprocess.SubprocessError):
+        return False
+
+
+def _revoke_published(repo: Path, sha: str, reviewer: str, gh: Sequence[str], out: TextIO, err: TextIO) -> None:
+    """Void the published success status when a later re-review blocks a head that once held an approval: the
+    pipeline merges on that status, so leaving it up would merge a commit this review blocked. The status is keyed
+    by SHA and the approval is too, so the revocation does not depend on which branch pushed it. Best effort, but a
+    status that cannot be voided is shouted about, not swallowed: the block verdict is already local."""
+    try:
+        url = _git(repo, "config", "remote.origin.url").stdout.strip()
+        slug = REPO_SLUG.search(url)
+        if not slug:
+            raise GhError(f"cannot read owner/repo from remote origin {url}")
+        GhClient(slug.group(1), gh).post_status(
+            sha, LOCAL_CONTEXT, "failure", f"re-review by {reviewer} blocked this head; the earlier approval is void"
+        )
+        print(f"Voided the published approval for {sha}: this re-review blocked it.", file=out)
+    except (GhError, OSError, subprocess.SubprocessError) as e:
+        print(
+            f"ship warning: the re-review blocked {sha[:12]} but the published approval could not be voided ({e}); "
+            "the pipeline may still merge this head until the status is cleared by hand.",
+            file=err,
+        )
+
+
 def _repair_hook(repo: Path, err: TextIO) -> None:
     """Install or repair the pre-push hook when this repo's pipeline mode is on. It is an early warning, so a failure here
     never stops a ship."""
@@ -306,8 +348,14 @@ def run_ship(
     gh: Sequence[str],
     out: TextIO,
     err: TextIO | None = None,
+    reviewer: str = "auto",
 ) -> ShipExit:
     err = err or sys.stderr
+    if reviewer not in ("auto", "opus", "codex"):
+        print(
+            f"ship refused: --reviewer must be auto, opus or codex, not {reviewer!r}", file=err
+        )
+        return ShipExit.REFUSED
     try:
         why = refusal(repo)
         branch = _branch(repo)
@@ -332,6 +380,7 @@ def run_ship(
     review_base = _base(repo, base)
     if (
         earlier is not None
+        and reviewer == "auto"  # an explicit --reviewer selection always runs the chosen reviewer, cache or not
         and earlier.verdict == "approve"
         and earlier.base
         == review_base  # an approval for another base (or from before bases were recorded) is stale
@@ -347,16 +396,34 @@ def run_ship(
         )
         return ShipExit.ROUND_LIMIT
     try:
-        outcome = review.review_commit(repo, sha, review_base, claude=claude, codex=codex)
+        outcome = review.review_commit(
+            repo, sha, review_base, claude=claude, codex=codex, reviewer_choice=reviewer  # validated above
+        )
     except review.ReviewerFailed as e:
         print(f"ship failed: the reviewer gave no verdict: {e}", file=err)
         return ShipExit.REVIEWER_FAILED
     if outcome.reviewer == "codex-fallback":
         print(CODEX_NOTE, file=out)
+    elif outcome.reviewer == "codex":
+        print(CODEX_PRIMARY_NOTE, file=out)
     round_no = approval.rounds_used(repo, branch) + 1
     report = _write_report(repo, sha, _report(outcome, branch, round_no))
     if outcome.verdict == "block":
         approval.record_round(repo, branch)
+        # A prior approval for this SHA must not survive a blocking re-review: the report just written replaces the
+        # one the old approval points at, and a later auto run would otherwise publish the blocked commit under a
+        # stale approval. Record the block so the cache can never hand back the old verdict.
+        if earlier is not None:
+            approval.write_approval(
+                repo, approval.Approval(sha, "block", outcome.reviewer, round_no, str(report), review_base)
+            )
+        # The status belongs to the SHA; the push record belongs to the branch, and so does the approval cache.
+        # The same commit shipped from another checkout (or from another branch) leaves the published status
+        # reachable for the PR while this worktree holds no approval for it at all — so what decides the revocation
+        # is the remote's own state, never the local cache. A failure status on a head that was never published is
+        # harmless: it matches the latest verdict.
+        if _published_success(repo, sha, gh):
+            _revoke_published(repo, sha, outcome.reviewer, gh, out, err)
         print(f"Review of {sha}: {len(outcome.findings)} finding(s), round {round_no}.", file=out)
         for f in outcome.findings:
             print(f"- {_location(f)}: {f['why']}", file=out)

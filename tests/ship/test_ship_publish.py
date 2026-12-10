@@ -202,7 +202,10 @@ def test_findings_post_nothing_and_push_nothing(tmp_path: Path, repo: Path, gh: 
     bad, _ = make_stand_in(tmp_path, "bad", {"answer": verdict(verdict="block", findings=[note()])})
     done = ship(repo, bad, gh)
     assert done.returncode == ShipExit.FINDINGS
-    assert not gh.log.exists()
+    # A first-ever block on a never-published head posts nothing and pushes nothing. The only gh call is the
+    # read of the remote's status list (to check whether a published success needs voiding); no POST is made.
+    calls = gh.calls()
+    assert all(c["argv"][0] == "api" and "-X" not in c["argv"] for c in calls), calls
     ls = git(repo, "ls-remote", "origin", "refs/heads/feat/x")
     assert ls == ""
 

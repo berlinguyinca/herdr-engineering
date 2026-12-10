@@ -1,9 +1,10 @@
-"""Local Opus review of the exact commit, in a clean copy, with Codex only when Opus is out of quota.
+"""Local review of the exact commit, in a clean copy, with the other reviewer only when one is out of quota.
 
 `herdr-eng ship` calls `review_commit` before it pushes. The reviewer sees a detached `git worktree` of the commit
 (never the dirty working tree) under `<git-common-dir>/herdr-review/work/<sha>`, with the diff and commit log in the
-prompt, fenced as untrusted. Any finding, of any severity, makes the verdict `block`. Codex runs only after a usage
-limit; a timeout, a bad answer or any other failure raises `ReviewerFailed` and never falls back.
+prompt, fenced as untrusted. Any finding, of any severity, makes the verdict `block`. `reviewer` picks the primary
+on demand ("opus", the default "auto", or "codex"); the other reviewer runs only after a usage limit. A timeout, a
+bad answer or any other failure raises `ReviewerFailed` and never falls back.
 
 Stdlib only. `reviewer.py` (shared with deploy/ci-review/always-on-review.py) owns the argv, the prompt and the
 subprocess boundary.
@@ -50,6 +51,11 @@ CODEX_TOOLS = (
     "checked-out commit in the current directory (callers, tests, migrations, config). The diff and commit log are "
     "in the message.\n"
 )
+CODEX_PRIMARY_TOOLS = (
+    "You are the reviewing agent: this commit is reviewed by you, alone unless you are out of quota. Your sandbox is "
+    "read-only: you may read the checked-out commit in the current directory (callers, tests, migrations, config). "
+    "The diff and commit log are in the message.\n"
+)
 _FENCED_JSON = re.compile(r"\A\s*```(?:json)?\s*(.*?)\s*```\s*\Z", re.S)
 
 
@@ -67,7 +73,7 @@ class ReviewOutcome:
     head_sha: str
     findings: tuple[dict[str, Any], ...]
     checked: tuple[str, ...]
-    reviewer: Literal["opus", "codex-fallback"]
+    reviewer: Literal["opus", "codex-fallback", "codex", "opus-fallback"]
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -154,7 +160,9 @@ def _check_finding(f: Any) -> dict[str, Any]:
     return f
 
 
-def parse_verdict(raw: Any, sha: str, who: Literal["opus", "codex-fallback"]) -> ReviewOutcome:
+def parse_verdict(
+    raw: Any, sha: str, who: Literal["opus", "codex-fallback", "codex", "opus-fallback"]
+) -> ReviewOutcome:
     """The reviewer's whole answer, strictly, for exactly `sha`. Any finding of any severity makes the verdict block."""
     d = _answer_object(raw)
     allowed = {*reviewer.VERDICT_KEYS, *reviewer.VERDICT_OPTIONAL}
@@ -218,10 +226,14 @@ def _run_codex(
     copy: Path,
     local: reviewer.LocalReview,
     time_cap_s: float,
+    *,
+    primary: bool = False,
 ) -> Any:
     fence = "=====UNTRUSTED-" + secrets.token_hex(8) + "====="
     prompt = (
-        reviewer.instructions(req, fence, CODEX_TOOLS, local)
+        reviewer.instructions(
+            req, fence, CODEX_PRIMARY_TOOLS if primary else CODEX_TOOLS, local
+        )
         + "\n"
         + reviewer.untrusted(req, fence, DIFF_BYTES)
     )
@@ -249,39 +261,62 @@ def review_commit(
     claude: Sequence[str] = ("claude",),
     codex: Sequence[str] | None = ("codex",),
     time_cap_s: float = 1800,
+    reviewer_choice: Literal["auto", "opus", "codex"] = "auto",
 ) -> ReviewOutcome:
-    """Opus reviews `base...sha` in a clean copy.
+    """The primary reviewer reviews `base...sha` in a clean copy, switchable on demand.
 
-    `time_cap_s` is the total budget for Opus and any Codex fallback. Only a usage limit moves on to Codex (if given);
-    anything else raises ReviewerFailed. The verdict is for `sha` or the review failed."""
+    `reviewer_choice` picks the primary: "auto" (the default) and "opus" run Opus; "codex" runs Codex. The other
+    reviewer stands in only after a usage limit of the primary: "auto" falls back to Codex (unless `codex` is None),
+    "opus" never falls back, and "codex" falls back to Opus (unless `claude` is empty). `time_cap_s` is the total
+    budget for both. Anything other than a usage limit raises ReviewerFailed and never falls back. The verdict is
+    for `sha` or the review failed."""
+    if reviewer_choice not in ("auto", "opus", "codex"):
+        raise ValueError(f"reviewer must be auto, opus or codex, not {reviewer_choice!r}")
+    if reviewer_choice == "codex" and not codex:
+        raise ReviewerFailed("the reviewer is codex but no codex command was configured")
     start = time.monotonic()
     local = reviewer.LocalReview(
         branch=_git(repo, "rev-parse", "--abbrev-ref", "HEAD").strip(), base=base
     )
     with clean_copy(repo, sha) as copy:
         req = _request(repo, copy, sha, base)
+        codex_first = reviewer_choice == "codex"
+        # The reviewer that stands in when the primary hits a usage limit; None disables the fallback.
+        if reviewer_choice == "opus":
+            stand_in: Sequence[str] | None = None
+        elif codex_first:
+            stand_in = tuple(claude) if claude else None
+        else:
+            stand_in = codex
+        primary = "Codex" if codex_first else "Opus"
         try:
+            if codex_first:
+                answer = _run_codex(codex, req, copy, local, time_cap_s, primary=True)
+                return parse_verdict(answer, sha, "codex")
             answer = _run_claude(claude, req, copy, local, time_cap_s)
             return parse_verdict(answer, sha, "opus")
         except reviewer.UsageLimit as limit:
-            if codex is None:
+            if stand_in is None:
                 raise ReviewerFailed(
-                    f"Opus hit a usage limit: {limit}", usage_limit=True
+                    f"{primary} hit a usage limit: {limit}", usage_limit=True
                 ) from limit
             remaining = time_cap_s - (time.monotonic() - start)
             if remaining < MIN_FALLBACK_S:
                 raise ReviewerFailed(
-                    f"Opus hit a usage limit and the {time_cap_s:.0f}s time budget is spent",
+                    f"{primary} hit a usage limit and the {time_cap_s:.0f}s time budget is spent",
                     usage_limit=True,
                 ) from limit
             try:
-                answer = _run_codex(codex, req, copy, local, remaining)
+                if codex_first:
+                    answer = _run_claude(stand_in, req, copy, local, remaining)
+                    return parse_verdict(answer, sha, "opus-fallback")
+                answer = _run_codex(stand_in, req, copy, local, remaining)
                 return parse_verdict(answer, sha, "codex-fallback")
             except reviewer.UsageLimit as both:
                 raise ReviewerFailed(
-                    f"Opus and Codex both hit a usage limit: {both}", usage_limit=True
+                    f"{primary} and its fallback both hit a usage limit: {both}", usage_limit=True
                 ) from both
             except reviewer.ReviewFailed as e:
-                raise ReviewerFailed(f"Codex fallback failed: {e}") from e
+                raise ReviewerFailed(f"{primary} fallback failed: {e}") from e
         except reviewer.ReviewFailed as e:
             raise ReviewerFailed(str(e)) from e

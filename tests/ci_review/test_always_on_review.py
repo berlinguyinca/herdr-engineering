@@ -180,7 +180,9 @@ if cfg.get("exit"):
     else:
         sys.stderr.write("boom")
     sys.exit(cfg["exit"])
-ans = cfg["answer"]
+ans = cfg.get("answer")
+if isinstance(cfg.get("answers"), list):                 # a different answer per call, in order
+    ans = cfg["answers"][min(sum(1 for _ in open(os.path.join(d, "reviewer.log"))) - 1, len(cfg["answers"]) - 1)]
 if isinstance(ans, dict) and ans.get("head_sha") == "@HEAD":
     ans = {**ans, "head_sha": head}
 if name == "claude":
@@ -295,6 +297,10 @@ class Env:
                 out.append({"path": next(a for a in e["argv"] if a.startswith("repos/")),
                             "body": json.loads(e["stdin"])})
         return out
+
+    def comment_bodies(self):
+        """Every comment body the run left on the PR (posted or updated)."""
+        return [c["body"] for c in self.gh_state().get("comments", [])]
 
     def statuses_posted(self):
         return [w["body"] for w in self.gh_writes() if "/statuses/" in w["path"]]
@@ -1097,6 +1103,191 @@ def test_codex_without_token_usage_cannot_be_budgeted_so_it_stays_pending(env):
     assert only_pending(env)
 
 
+# ---------------- Codex as a tier's primary reviewer (the on-demand switch) ----------------
+
+CODEX_TIER = "tiers: {tier2: {backend: codex, model: gpt-5.2-codex}}\n"
+
+
+def test_a_codex_tier_reviews_with_codex_only(env):
+    env.config(CODEX_TIER, post=True)
+    assert env.review("tier2", post=True) == env.mod.OK
+    assert [c["tool"] for c in env.reviewer_calls()] == ["codex"]  # Opus never ran
+    assert env.statuses_posted() and not only_pending(env)
+
+
+def test_the_codex_tier_model_reaches_the_codex_argv(env):
+    env.config(CODEX_TIER, post=True)
+    env.review("tier2", post=True)
+    (call,) = codex_calls(env)
+    assert call["argv"][call["argv"].index("--model") + 1] == "gpt-5.2-codex"
+
+
+def test_the_codex_daily_budget_applies_to_a_codex_tier(env):
+    env.config(CODEX_TIER + 'risky: {globs: ["deploy/**"], codex: {daily_budget_usd: 5' + PRICES + '}}\n', post=True)
+    spend_codex(env, 5.0)
+    assert env.review("tier2", post=True) == env.mod.SKIPPED
+    assert env.reviewer_calls() == [] and env.statuses_posted() == []  # no spend, status unchanged
+
+
+def test_a_codex_tier_spend_counts_toward_the_codex_budget(env):
+    env.config(CODEX_TIER + 'risky: {globs: ["deploy/**"], codex: {daily_budget_usd: 10' + PRICES + '}}\n')
+    assert env.review("tier2") == env.mod.OK
+    assert env.mod.spent_today_usd(env.mod.load_config(str(env.cfg_path)), "codex") == 7.0
+
+
+def test_a_codex_tier_never_lets_a_cached_opus_approval_decide_it(env):
+    env.config('risky: {globs: ["src/**"]}\n', post=True)
+    env.reviewer("claude", answer=APPROVE)
+    env.reviewer("codex", answer=APPROVE, exit=3)
+    env.review("tier2", post=True)                        # Opus approves, Codex hits a usage limit: the approve is cached
+    env.config('risky: {globs: ["src/**"]}\n' + CODEX_TIER, post=True)
+    env.reviewer("codex", answer=APPROVE)
+    assert env.review("tier2", post=True) == env.mod.OK   # the codex tier runs Codex itself ...
+    assert len(opus_calls(env)) == 1 and len(codex_calls(env)) == 2   # ... never trusting the cached Opus approval
+
+
+def test_a_codex_tier_with_a_budget_refuses_a_review_codex_cannot_price(env):
+    env.config(CODEX_TIER + 'risky: {globs: ["src/**"], codex: {daily_budget_usd: 5' + PRICES + '}}\n', post=True)
+    env.reviewer("codex", answer=APPROVE, no_usage=True)
+    assert env.review("tier2", post=True) == env.mod.FAILED
+    assert only_pending(env)                              # an unpriced review never posts success under a set budget
+
+
+def test_a_codex_tier_honours_the_risky_codex_time_cap(env):
+    env.config(CODEX_TIER + 'risky: {globs: ["src/**"], codex: {time_cap_s: 10}}\n', post=True)
+    env.reviewer("codex", answer=APPROVE, sleep=30)
+    assert env.review("tier2", post=True) == env.mod.FAILED
+    assert {s["state"] for s in env.statuses_posted()} == {"pending"}
+
+
+def test_a_codex_tier_block_that_verifies_nothing_stays_pending(env):
+    env.config(CODEX_TIER + 'risky: {codex: {time_cap_s: 1800' + PRICES + '}}\n', post=True)
+    env.reviewer("codex", answer=block(file="src/other.py"))
+    assert env.review("tier2", post=True) == env.mod.FAILED
+    assert only_pending(env)                              # a block with no verifiable in-PR blocker is never success
+    assert spent_codex(env) == 7.0                        # and the spend still counts toward the budget
+
+
+def test_a_codex_tier_second_pass_sees_the_first_pass_spend(env):
+    env.config('tiers: {tier2: {backend: codex, model: gpt-5.2-codex, '
+               'passes: [{name: a, focus: "x"}, {name: b, focus: "y"}]}}\n'
+               'risky: {globs: ["src/**"], codex: {daily_budget_usd: 5' + PRICES + '}}\n', post=True)
+    assert env.review("tier2", post=True) != env.mod.OK
+    assert len(codex_calls(env)) == 1                     # pass 2 never ran: pass 1 already spent past the budget
+    assert {s["state"] for s in env.statuses_posted()} != {"success"}
+
+
+def test_a_codex_tier_failure_log_counts_toward_the_codex_budget(env):
+    env.config(CODEX_TIER + 'risky: {codex: {time_cap_s: 1800' + PRICES + '}}\n', post=True)
+    env.reviewer("codex", answer="not a verdict")
+    assert env.review("tier2", post=True) == env.mod.FAILED
+    assert spent_codex(env) == 7.0                        # the failure record carries the backend and the spend
+
+
+CANDIDATE = ({"id": "c1", "file": "src/a.py", "line": 1, "severity": "blocking", "category": "security",
+                  "title": "t", "explanation": "e", "found_by": ["pi"]},)
+
+
+def test_a_codex_tier_without_an_explicit_model_uses_the_codex_model(env):
+    # A tier that only flipped `backend` keeps the claude default model from the tier defaults: codex would be
+    # launched with it and reject it. The codex-specific setting has to win.
+    env.config('tiers: {tier2: {backend: codex}}\nrisky: {codex: {model: gpt-5.1-codex-mini}}\n', post=True)
+    env.reviewer("codex", answer=APPROVE)
+    assert env.review("tier2", post=True) == env.mod.OK
+    (call,) = codex_calls(env)
+    assert call["argv"][call["argv"].index("--model") + 1] == "gpt-5.1-codex-mini"
+
+
+def test_a_codex_tier_without_any_model_uses_the_codex_cli_default(env):
+    env.config('tiers: {tier2: {backend: codex}}\n', post=True)
+    env.reviewer("codex", answer=APPROVE)
+    assert env.review("tier2", post=True) == env.mod.OK
+    (call,) = codex_calls(env)
+    assert "--model" not in call["argv"]                  # the codex CLI's own default, not the claude tier default
+
+
+def test_a_codex_backend_is_never_asked_for_tier1_decisions_it_cannot_return(env):
+    # The strict codex schema carries no tier1_checks: asking for them would leave every tier-1 candidate
+    # unverified behind a prompt that said they would be checked.
+    env.config(CODEX_TIER, post=True)
+    env.reviewer("codex", answer=APPROVE)
+    cfg = env.mod.load_config(str(env.cfg_path))
+    tier = cfg["tiers"]["tier2"]
+    req = env.mod.ReviewRequest(REPO, 7, env.head, "t", "", "", "d", ["src/a.py"], worktree=env.clone,
+                                candidates=CANDIDATE)
+    env.mod.run_passes(cfg, tier, env.mod.CodexTierBackend(cfg, tier), req, None)
+    (call,) = codex_calls(env)
+    assert "TIER-1 FINDINGS TO CHECK" not in call["stdin"]
+
+
+def test_an_opus_backend_is_still_asked_for_tier1_decisions(env):
+    env.config(post=True)
+    env.reviewer("claude", answer=APPROVE)
+    cfg = env.mod.load_config(str(env.cfg_path))
+    tier = cfg["tiers"]["tier2"]
+    req = env.mod.ReviewRequest(REPO, 7, env.head, "t", "", "", "d", ["src/a.py"], worktree=env.clone,
+                                candidates=CANDIDATE)
+    env.mod.run_passes(cfg, tier, env.mod.ClaudeBackend(cfg["backends"]["claude"], tier["model"]), req, None)
+    (call,) = env.reviewer_calls()
+    system = call["argv"][call["argv"].index("--append-system-prompt") + 1]   # claude carries instructions there
+    assert "TIER-1 FINDINGS TO CHECK" in system
+
+
+def test_a_verified_blocker_survives_a_later_unverifiable_block(env):
+    # A codex pass that blocks citing only a file not in the PR verifies nothing itself — but the strict contract
+    # is that a block verifying NOTHING stays pending, not that one such pass discards an earlier pass's
+    # evidence-backed blocker, which must still fail the review.
+    env.config('tiers: {tier2: {backend: codex, model: gpt-5.2-codex, '
+               'passes: [{name: a, focus: "x"}, {name: b, focus: "y"}]}}\n', post=True)
+    env.reviewer("codex", answers=[block(file="src/a.py", line=2), block(file="src/not_in_pr.py", line=2)])
+    assert env.review("tier2", post=True) == 0
+    assert env.statuses_posted()[-1]["state"] == "failure"          # the first pass's verified blocker still fails it
+    assert len(codex_calls(env)) == 2                               # both passes ran; neither was discarded
+
+
+def test_a_codex_tier_failed_pass_spend_blocks_the_next_pass(env):
+    env.config(CODEX_TIER + 'risky: {codex: {daily_budget_usd: 10' + PRICES + '}}\n', post=True)
+    cfg = env.mod.load_config(str(env.cfg_path))
+
+    class Flaky:
+        name, needs_worktree = "codex", False
+        calls = 0
+
+        def review(self, req, time_cap_s):
+            Flaky.calls += 1
+            if Flaky.calls == 1:
+                answer = {"head_sha": req.sha, "verdict": "approve", "findings": [], "checked": ["code"]}
+                return env.mod.RawReview(answer, "m", 0.1, {"cost_usd": 5.0})
+            e = env.mod.ReviewFailed("died after reporting tokens")
+            e.usage = {"input_tokens": 1000000, "cached_input_tokens": 0, "output_tokens": 500000, "cost_usd": 5.0}
+            raise e
+
+    tier = {**cfg["tiers"]["tier2"], "passes": [{"name": "a", "focus": ""}, {"name": "b", "focus": ""}]}
+    tb = env.mod.CodexTierBackend(cfg, tier)
+    tb.backend = Flaky()
+    req = env.mod.ReviewRequest(REPO, 7, env.head, "t", "", "", "", [])
+    result = env.mod.run_passes(cfg, tier, tb, req, None)
+    assert result.partial and Flaky.calls == 2 and tb.spent == 10.0   # the failed pass's $5 joins the running total
+    with pytest.raises(env.mod.ReviewFailed):                        # a third pass must not start: budget is spent
+        tb.review(req, 60)
+    assert Flaky.calls == 2
+
+
+def test_a_codex_tier_skips_when_the_poll_reports_codex_out_of_quota(env):
+    env.config(CODEX_TIER, post=True)
+    env.reviewer("codex", answer=APPROVE)
+    rc = env.mod.review_tier(env.mod.load_config(str(env.cfg_path)), REPO, 7, "tier2", True, False, True)
+    assert rc == env.mod.SKIPPED
+    assert codex_calls(env) == []                                    # no quota, no launch
+
+
+def test_a_codex_tier_timeout_spend_counts_toward_the_codex_budget(env):
+    env.config(CODEX_TIER + 'risky: {codex: {time_cap_s: 10' + PRICES + '}}\n', post=True)
+    env.reviewer("codex", answer=APPROVE, sleep=30, usage_on_fail=True)
+    assert env.review("tier2", post=True) == env.mod.FAILED
+    assert spent_codex(env) == 7.0                        # a timed-out pass billed tokens: the spend is kept
+
+
 @pytest.mark.parametrize("bad", [
     'risky: {globs: "deploy/**"}', 'risky: {globs: [""]}', 'risky: {globs: ["/etc/**"]}',
     'risky: {globs: ["../x"]}', 'risky: {codex: {daily_budget_usd: 5}}',
@@ -1740,3 +1931,35 @@ def test_the_managed_clone_resets_inherited_credential_helpers_first(env, tmp_pa
     listed = sh("git", "config", "--local", "--list", cwd=managed).splitlines()
     assert [x for x in listed if x.startswith("credential.helper=")] == ["credential.helper=",
                                                                            "credential.helper=!gh auth git-credential"]
+
+
+def test_a_codex_review_names_codex_in_the_comment_and_the_status(env):
+    # Finding 3: with codex as the tier-2 reviewer, nothing the reviewer posted may credit Opus. The comment names
+    # the reviewer model; the status context is the tier's own setting, so it must say codex too.
+    env.config(CODEX_TIER.replace("model: gpt-5.2-codex", "model: gpt-5.2-codex, context: Codex agent review"), post=True)
+    env.reviewer("codex", answer=block(file="src/a.py", line=2, why="x = eval(y)"))
+    assert env.review("tier2", post=True) == env.mod.OK
+    bodies = env.comment_bodies()
+    assert bodies, "the review posted no comment"
+    assert "Opus" not in bodies[-1], f"codex-reviewed comment must not name Opus: {bodies[-1][:300]}"
+    assert "gpt-5.2-codex" in bodies[-1]
+    assert env.statuses_posted()[-1]["context"] == "Codex agent review"
+
+
+def test_a_codex_block_comment_names_the_reviewer_not_opus(env):
+    # a block verdict posts the block comment: same rule, no Opus credit when codex reviewed
+    env.config(CODEX_TIER.replace("model: gpt-5.2-codex",
+                                  "model: gpt-5.2-codex, context: Codex agent review"), post=True)
+    env.reviewer("codex", answer=block(file="src/a.py", line=2))
+    assert env.review("tier2", post=True) == env.mod.OK
+    bodies = env.comment_bodies()
+    assert bodies and all("Opus" not in b for b in bodies), bodies
+
+
+def test_an_opus_review_comment_still_names_opus(env):
+    # regression guard: the default (Opus) comment text is unchanged
+    env.config(post=True)
+    env.reviewer("claude", answer=block(file="src/a.py", line=2))
+    assert env.review("tier2", post=True) == env.mod.OK
+    bodies = env.comment_bodies()
+    assert bodies and "Opus" in bodies[-1]
