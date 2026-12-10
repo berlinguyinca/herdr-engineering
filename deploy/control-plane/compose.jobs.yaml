@@ -57,7 +57,7 @@
 #                              seeds it once from the host timer's ~/.local/state/herdr-ci-report-relay)
 #       ~/.config/herdr-engineering/ci-report-relay.env   (read-only FILE, source HERDR_JOBS_CI_RELAY_KEY_FILE) the operator key, a bare key or
 #                              `HERDR_ENGINEERING_API_KEY=value`: the file the old unit used as EnvironmentFile, mounted unchanged and read by
-#                              `--api-key-file`; an absent file becomes an empty placeholder and the job then fails with a clear message
+#                              `--api-key-file`; an absent file becomes an empty placeholder and the job then logs "not deployed on this host" and exits 0
 #       /var/run/tailscale     (read-only directory) tailscaled's socket, for `tailscale cert` and `status`
 #     Single FILES are bind-mounted by inode: if one is replaced, `docker restart herdr-jobs` (every deploy recreates it anyway).
 #   * Logs: `docker logs herdr-jobs`, each line tagged with its job.
