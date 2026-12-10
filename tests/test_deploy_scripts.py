@@ -270,6 +270,9 @@ esac
     for k in list(e):
         if k.startswith(("HERDR_CP_", "FABRIC_")):
             del e[k]
+    # The script under test is the working tree's: make it the canonical tool (it warns, never refuses, on a target whose
+    # deploy.sh differs), which also keeps uncommitted hardening under test and overrides a developer's exported value.
+    e["HERDR_DEPLOY_TOOL"] = str(DEPLOY)
     e.update(HERDR_CP_HEALTH_URL="http://stub.invalid/api/v1/health", HERDR_CP_HEALTH_TRIES="2",
              HERDR_CP_HEALTH_INTERVAL="0", STUB_FLEET_DIR=str(central.parent))
     # deploy.sh reads the herdr-jobs docker gid from the docker socket's group and refuses a host with no socket (CI hosts may
@@ -926,6 +929,9 @@ def test_failed_rollback_is_non_zero_and_honest(env):
     assert r.returncode == 3
     assert "FAILED TO ROLL BACK" in r.stderr and "and healthy" not in r.stderr
     assert f"--ref {prev_full}" in r.stderr         # the manual command
+    # it runs THIS script against the previous commit, which the script-mismatch guard would otherwise refuse
+    manual = next(l for l in r.stderr.splitlines() if f"--ref {prev_full}" in l and "deploy.sh" in l)
+    assert "--allow-script-mismatch" in manual and "--allow-divergent" in manual
     _assert_deploy_worktrees_removed(env)
     for secret in env["secrets"]:
         assert secret not in r.stdout + r.stderr
@@ -2009,10 +2015,35 @@ def test_web_absent_at_capture_aborts_preparation(env):
     assert "docker inspect --type container herdr-cp-web" in env["log"].read_text()
 
 
+def _candidate_with_old_file(e, old_commit, path):
+    """A commit of the candidate ref's tree with `path` taken from `old_commit`.
+
+    deploy.sh resolves the candidate commit only in the repository it runs in, so the commit, tree and blob objects
+    are written to this repository's object store. They are unreferenced (no ref, branch or tag is created) and
+    `git gc` collects them."""
+    blob = _git("rev-parse", f"{old_commit}:{path}")
+    index = e["tmp"] / "candidate-index"
+    index_env = dict(os.environ, GIT_INDEX_FILE=str(index))
+    try:
+        def git_idx(*args):
+            return subprocess.run(["git", *args], cwd=ROOT, env=index_env, capture_output=True,
+                                  text=True, check=True).stdout.strip()
+        git_idx("read-tree", e["ref"])
+        git_idx("update-index", "--cacheinfo", f"100755,{blob},{path}")
+        tree = git_idx("write-tree")
+        return git_idx("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit-tree", tree,
+                       "-p", e["ref"], "-m", "candidate with an old file")
+    finally:
+        index.unlink(missing_ok=True)
+
+
 def test_candidate_without_lock_held_support_warns_and_leaves_refresh_to_the_timer(env):
     added = _git("log", env["ref"], "--format=%H", "-S", "--lock-held", "--",
                  "deploy/control-plane/collab-sync.sh").splitlines()[-1]
     old = _git("rev-parse", f"{added}^")
+    # The candidate differs from HEAD only by the old collab-sync.sh, which lacks --lock-held. (This suite runs deploy.sh as
+    # the pinned tool, HERDR_DEPLOY_TOOL, so a differing deploy/control-plane only warns; see test_deploy_script_mismatch.py.)
+    old = _candidate_with_old_file(env, old, "deploy/control-plane/collab-sync.sh")
     _with_collab(env)
     r = run(DEPLOY, env, "--no-fetch", "--ref", old, "--fleet-config", str(env["central"]))
     assert r.returncode == 0, r.stdout + r.stderr
