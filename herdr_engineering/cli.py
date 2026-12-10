@@ -285,6 +285,8 @@ def _build_parser() -> argparse.ArgumentParser:
     _register_google(sub)
     from .fleet_watch.cli import register as _register_fleet_watch
     _register_fleet_watch(sub)
+    from .supervisor.cli import register as _register_supervisor
+    _register_supervisor(sub)
     from .settings_cli import register as _register_settings
     _register_settings(sub)
 
@@ -4050,7 +4052,7 @@ def _cmd_dev_serve(args) -> int:
     import signal
     import time
 
-    from .devfabric import DevServiceRegistry, _normalize_routes, forwarder_for
+    from .devfabric import DevServiceRegistry, forwarder_for
     from .errors import ConflictError
     lease = DevServiceRegistry().get(args.lease_id)
     if lease is None:
@@ -6130,8 +6132,13 @@ def _cmd_cp_worker(args) -> int:
     from .control_plane.artifact_renderers import RendererRegistry
     from .control_plane.artifacts import ArtifactStore
     from .control_plane.db import Migrator
-    from .control_plane.worker import (BRIDGE_TEARDOWN_SECONDS, CONNECTION_CLOSE_SECONDS, WorkerGaveUp,
-                                       run_one_pass, run_worker)
+    from .control_plane.worker import (
+        BRIDGE_TEARDOWN_SECONDS,
+        CONNECTION_CLOSE_SECONDS,
+        WorkerGaveUp,
+        run_one_pass,
+        run_worker,
+    )
     logging.basicConfig(level=logging.INFO,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     # validated before anything connects: an invalid collab_artifacts section refuses the start (also with --once)

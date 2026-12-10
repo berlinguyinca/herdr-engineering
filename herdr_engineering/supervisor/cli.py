@@ -1,0 +1,276 @@
+"""`herdr-eng supervisor`: read-only fleet view and (only with --apply) policy-approved key sending.
+
+Exit codes: 0 ok; 2 invalid policy or usage; 3 no machine could be queried; 4 pane not found."""
+
+from __future__ import annotations
+
+import json
+import sys
+import time
+from collections import Counter
+from collections.abc import Callable
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any
+
+from ..attention import AttentionCenter
+from . import audit as audit_mod
+from .act import ActOutcome, act
+from .context import DEFAULT_TTL_S, ContextStore, load_context
+from .models import LOCAL_MACHINE, ContextRecord, Finding, PaneRef, Verdict
+from .policy import Policy, PolicyError, load_policy, resolve_policy_path
+from .scan import HerdrFleet, ScanResult, StallTracker, evaluate, scan_panes
+
+EXIT_OK = 0
+EXIT_POLICY = 2
+EXIT_NO_FLEET = 3
+EXIT_NO_PANE = 4
+DEFAULT_STALL_MINUTES = 20.0
+
+
+@dataclass
+class Services:
+    fleet: Any
+    state: Path
+    load_context: Callable[[PaneRef], ContextRecord | None] = load_context
+
+
+def default_services() -> Services:
+    return Services(fleet=HerdrFleet(), state=audit_mod.state_dir())
+
+
+def _finding_dict(f: Finding) -> dict[str, Any]:
+    return {"pane": f.pane.key, "agent": f.pane.agent, "cwd": f.pane.cwd, "kind": f.kind.value,
+            "verdict": f.verdict.value, "rule_id": f.rule_id, "reason": f.reason, "action": f.action,
+            "proposed_keys": list(f.proposed_keys), "excerpt": f.excerpt,
+            "excerpt_hash": audit_mod.excerpt_hash(f.excerpt),
+            "context": asdict(f.context) if f.context else None}
+
+
+def _collect(args, svc: Services) -> tuple[ScanResult, list[Finding], Policy] | int:
+    try:
+        policy = load_policy(args.policy)
+    except PolicyError as exc:
+        print(f"policy error: {exc}", file=sys.stderr)
+        return EXIT_POLICY
+    machines = list(args.machine) if args.machine else None
+    if machines is None:
+        machines = [LOCAL_MACHINE]
+        try:
+            machines += [m for m in svc.fleet.machines() if m != LOCAL_MACHINE]
+        except Exception as exc:
+            print(f"cannot list machines: {exc}", file=sys.stderr)
+    stall = StallTracker(svc.state / "stall.json")
+    result = scan_panes(svc.fleet, svc.fleet, machines, stall, args.stall_minutes)
+    if not result.panes and result.errors and all(m in result.errors for m in machines):
+        print("no machine could be queried: " + "; ".join(f"{k}: {v}" for k, v in result.errors.items()),
+              file=sys.stderr)
+        return EXIT_NO_FLEET
+    store = ContextStore(svc.state / "context", ttl_s=args.context_ttl, loader=svc.load_context)
+    context_for = None if args.no_context else store.get
+    return result, evaluate(result.panes, policy, context_for), policy
+
+
+def _summary(result: ScanResult, findings: list[Finding]) -> dict[str, Any]:
+    return {"panes_read": len(result.panes), "working_skipped": result.working_skipped,
+            "by_kind": dict(Counter(f.kind.value for f in findings)),
+            "by_verdict": dict(Counter(f.verdict.value for f in findings)), "errors": result.errors}
+
+
+def _table(findings: list[Finding]) -> str:
+    rows = [("PANE", "AGENT", "KIND", "VERDICT", "RULE", "ACTION")]
+    for f in findings:
+        rows.append((f.pane.key, f.pane.agent, f.kind.value, f.verdict.value, f.rule_id,
+                     (f.action or "-").replace("\n", " ⏎ ")[:60]))
+    widths = [max(len(r[i]) for r in rows) for i in range(len(rows[0]))]
+    return "\n".join("  ".join(c.ljust(w) for c, w in zip(r, widths, strict=True)).rstrip() for r in rows)
+
+
+def _cmd_scan(args, svc: Services) -> int:
+    got = _collect(args, svc)
+    if isinstance(got, int):
+        return got
+    result, findings, _ = got
+    audit = audit_mod.AuditLog(svc.state / "audit.jsonl")
+    for f in findings:
+        if f.verdict is not Verdict.IGNORE:
+            audit.record_finding(f)
+    if args.json:
+        print(json.dumps({"summary": _summary(result, findings),
+                          "findings": [_finding_dict(f) for f in findings]}, indent=1))
+    else:
+        shown = findings if args.all else [f for f in findings if f.verdict is not Verdict.IGNORE]
+        print(_table(shown) if shown else "nothing is waiting")
+        print(f"\n{json.dumps(_summary(result, findings))}")
+    return EXIT_OK
+
+
+def _run_once(args, svc: Services, attention: AttentionCenter) -> tuple[int, list[Finding], list[tuple[Finding, ActOutcome]]]:
+    got = _collect(args, svc)
+    if isinstance(got, int):
+        return got, [], []
+    result, findings, _ = got
+    audit = audit_mod.AuditLog(svc.state / "audit.jsonl")
+    outcomes = []
+    for f in findings:
+        if f.verdict is Verdict.IGNORE:
+            continue
+        audit.record_finding(f)
+        outcomes.append((f, act(f, apply=args.apply, screens=svc.fleet, sink=svc.fleet, audit=audit,
+                                attention=attention)))
+    return EXIT_OK, findings, outcomes
+
+
+def _cmd_run(args, svc: Services) -> int:
+    attention = AttentionCenter()
+    while True:
+        code, findings, outcomes = _run_once(args, svc, attention)
+        if code != EXIT_OK:
+            return code
+        payload = {"apply": args.apply,
+                   "actions": [{"pane": f.pane.key, "verdict": f.verdict.value, "rule_id": f.rule_id,
+                                "result": o.result.value, "detail": o.detail, "keys": list(o.keys)}
+                               for f, o in outcomes],
+                   "attention_open": len(attention.open_items())}
+        if args.json:
+            print(json.dumps(payload, indent=1))
+        else:
+            mode = "APPLY" if args.apply else "dry-run"
+            print(f"[{mode}] " + (", ".join(f"{o['pane']}:{o['result']}" for o in payload["actions"])
+                                  or "nothing waiting"))
+        if args.once or not args.interval:
+            return EXIT_OK
+        sys.stdout.flush()
+        time.sleep(args.interval)
+
+
+def _cmd_policy(args, svc: Services) -> int:
+    path = resolve_policy_path(args.policy)
+    try:
+        policy = load_policy(path)
+    except PolicyError as exc:
+        print(f"policy error: {exc}", file=sys.stderr)
+        return EXIT_POLICY
+    if args.policy_command == "check":
+        print(f"ok: {path} ({len(policy.rules)} rules, default escalate)")
+        return EXIT_OK
+    print(f"# {path}")
+    for i, r in enumerate(policy.rules, 1):
+        print(f"{i:2}. {r.verdict.value:8} {r.id:36} {r.reason}")
+    print(f"{len(policy.rules) + 1:2}. escalate default                              no rule matched")
+    return EXIT_OK
+
+
+def _cmd_context(args, svc: Services) -> int:
+    machine, _, pane_id = args.pane.rpartition("/")
+    wanted_machine = machine or LOCAL_MACHINE
+    try:
+        panes = svc.fleet.list_panes(wanted_machine)
+    except Exception as exc:
+        print(f"cannot list {wanted_machine}: {exc}", file=sys.stderr)
+        return EXIT_NO_FLEET
+    pane = next((p for p in panes if p.pane_id == pane_id), None)
+    if pane is None:
+        print(f"pane {args.pane} not found", file=sys.stderr)
+        return EXIT_NO_PANE
+    record = ContextStore(svc.state / "context", ttl_s=args.context_ttl, loader=svc.load_context).get(pane)
+    payload = {"pane": pane.key, "agent": pane.agent, "cwd": pane.cwd, "context": asdict(record) if record else None}
+    if args.json:
+        print(json.dumps(payload, indent=1))
+    else:
+        print(f"{pane.key} ({pane.agent}) {pane.cwd}")
+        for k, v in (payload["context"] or {}).items():
+            print(f"  {k}: {v}")
+    return EXIT_OK
+
+
+def _digest(result: ScanResult, findings: list[Finding]) -> dict[str, Any]:
+    machines: dict[str, dict[str, Any]] = {}
+    for f in findings:
+        m = machines.setdefault(f.pane.machine, {"panes": 0, "waiting": 0})
+        m["panes"] += 1
+        m["waiting"] += f.verdict is not Verdict.IGNORE
+    waiting = [{"pane": f.pane.key, "agent": f.pane.agent, "kind": f.kind.value, "verdict": f.verdict.value,
+                "rule_id": f.rule_id, "action": f.action,
+                "objective": f.context.objective if f.context else None,
+                "branch": f.context.branch if f.context else None}
+               for f in findings if f.verdict is not Verdict.IGNORE]
+    return {"machines": machines, "waiting": waiting, "unreachable": result.errors,
+            "working_skipped": result.working_skipped,
+            "approved": [w["pane"] for w in waiting if w["verdict"] == "approve"],
+            "escalated": [w["pane"] for w in waiting if w["verdict"] == "escalate"]}
+
+
+def _cmd_digest(args, svc: Services) -> int:
+    got = _collect(args, svc)
+    if isinstance(got, int):
+        return got
+    result, findings, _ = got
+    digest = _digest(result, findings)
+    if args.json:
+        print(json.dumps(digest, indent=1))
+        return EXIT_OK
+    print("Fleet: " + ", ".join(f"{m} {v['panes']} idle/{v['waiting']} waiting" for m, v in digest["machines"].items())
+          + f"; {digest['working_skipped']} working skipped")
+    for m, err in digest["unreachable"].items():
+        print(f"UNREACHABLE {m}: {err}")
+    print(f"Waiting: {len(digest['waiting'])} (approvable {len(digest['approved'])}, escalate {len(digest['escalated'])})")
+    for w in digest["waiting"]:
+        goal = f" | goal: {w['objective'][:100]}" if w["objective"] else ""
+        print(f"- [{w['verdict']}] {w['pane']} {w['agent']} {w['kind']} {(w['action'] or '').splitlines()[0][:70] if w['action'] else ''}{goal}")
+    return EXIT_OK
+
+
+_HANDLERS = {"scan": _cmd_scan, "run": _cmd_run, "policy": _cmd_policy, "context": _cmd_context,
+             "digest": _cmd_digest}
+
+
+def execute(args, services: Services) -> int:
+    return _HANDLERS[args.supervisor_command](args, services)
+
+
+def _dispatch(args) -> int:
+    try:
+        return execute(args, default_services())
+    except KeyboardInterrupt:
+        return 130
+
+
+def _common(p, *, machine: bool = True) -> None:
+    p.add_argument("--policy", default=None, help="policy YAML (default ~/.config/herdr-eng/supervisor-policy.yaml, else shipped default)")
+    if machine:
+        p.add_argument("--machine", action="append", metavar="LABEL",
+                       help="only this machine ('local' or a saved label); repeatable")
+        p.add_argument("--stall-minutes", type=float, default=DEFAULT_STALL_MINUTES,
+                       help="read a 'working' pane only when its state has not changed this long")
+        p.add_argument("--no-context", action="store_true", help="skip session-context lookups")
+        p.add_argument("--context-ttl", type=float, default=DEFAULT_TTL_S, help="context cache TTL seconds")
+        p.add_argument("--json", action="store_true")
+
+
+def register(sub) -> None:
+    p = sub.add_parser("supervisor", help="fleet supervisor: see which agents wait on a human and what to answer (dry-run by default)")
+    ssub = p.add_subparsers(dest="supervisor_command", required=True)
+    sc = ssub.add_parser("scan", help="enumerate agents, classify prompts, apply policy (never sends keys)")
+    _common(sc)
+    sc.add_argument("--all", action="store_true", help="include idle panes with nothing waiting")
+    sc.set_defaults(func=_dispatch)
+    ru = ssub.add_parser("run", help="scan, classify, decide, then act or escalate (dry-run unless --apply)")
+    _common(ru)
+    mode = ru.add_mutually_exclusive_group()
+    mode.add_argument("--once", action="store_true", help="one pass (default when no --interval)")
+    mode.add_argument("--interval", type=float, default=None, metavar="SECONDS", help="loop forever")
+    ru.add_argument("--apply", action="store_true", help="really send keys for APPROVE findings")
+    ru.set_defaults(func=_dispatch)
+    po = ssub.add_parser("policy", help="validate or print the policy")
+    po.add_argument("policy_command", choices=("check", "show"))
+    po.add_argument("--policy", default=None)
+    po.set_defaults(func=_dispatch)
+    cx = ssub.add_parser("context", help="print one pane's big-picture record")
+    cx.add_argument("pane", help="pane id, or <machine>/<pane id>")
+    cx.add_argument("--json", action="store_true")
+    cx.add_argument("--context-ttl", type=float, default=DEFAULT_TTL_S)
+    cx.set_defaults(func=_dispatch)
+    dg = ssub.add_parser("digest", help="one compact digest: counts by machine, who waits, goals")
+    _common(dg)
+    dg.set_defaults(func=_dispatch)

@@ -34,7 +34,7 @@ class MemoryFleet:
         return pane
 
     def machines(self) -> list[str]:
-        return [m for m in self.panes if m != LOCAL_MACHINE] if LOCAL_MACHINE in self.panes else list(self.panes)
+        return [m for m in self.panes if m != LOCAL_MACHINE]
 
     def list_panes(self, machine: str) -> list[PaneRef]:
         if machine in self.broken:
