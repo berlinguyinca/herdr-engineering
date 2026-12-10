@@ -78,15 +78,6 @@ PROTECTED_PATH = path_regex(PROTECTED_PATHS)
 _PROTECTED_PATH = PROTECTED_PATH
 
 
-# Names the guard above protects, for testing whether an unquoted glob (`.e*`, `~/.s?h`, `CLAUD?.md`) could expand to one.
-_GUARDED_DOT_NAMES = (".env", ".env.local", ".ssh", ".claude", ".codex", ".pi", ".opencode", ".git", ".github", ".gitattributes",
-                      ".gitmodules", ".woodpecker.yml", ".husky", ".ai-sync", ".pre-commit-config.yaml", ".aws", ".gnupg",
-                      ".zshrc", ".bashrc", ".zprofile", ".profile", ".bash_profile", ".zshenv", ".config", ".local")
-_GUARDED_PLAIN_NAMES = ("AGENTS.md", "CLAUDE.md", "settings.json", "settings.local.json", "id_rsa", "id_ed25519", "id_ecdsa",
-                        "authorized_keys", "server.pem", "server.key", "supervisor-policy.yaml", "supervisor-pricing.yaml",
-                        "crontab")
-
-
 class PolicyError(ValueError):
     pass
 
@@ -202,15 +193,46 @@ def _single_command(action: str | None) -> bool:
                                      or (ch.isspace() and ch != " ")) for ch in text)
 
 
+_GLOB_META = "*?["
+_PROTECTED_COMPONENTS = tuple(tuple(e.lower().split("/")) for e in PROTECTED_PATHS)
+
+
+def _comp_hits(word: str, entry: str) -> bool:
+    """True when a path component (possibly a glob) can name the protected component (possibly with `*`)."""
+    word_glob = any(c in word for c in _GLOB_META)
+    if entry.startswith(".") and word[:1] in ("*", "?"):  # a shell glob never matches a leading dot there
+        return False
+    if not word_glob:
+        return fnmatch.fnmatchcase(word, entry)
+    if "*" not in entry:
+        return fnmatch.fnmatchcase(entry, word)
+    # Both sides have wildcards: be conservative and ask whether the literal ends are compatible.
+    first = min(word.index(c) if c in word else len(word) for c in _GLOB_META)
+    last = max(word.rfind(c) for c in "*?]")
+    w_pre, w_suf = word[:first], word[last + 1:]
+    e_pre, e_suf = entry[:entry.index("*")], entry[entry.rindex("*") + 1:]
+    if not w_pre and not e_suf and "." in w_suf:  # `*.py` is an extension glob, not a way to spell `id_rsa*`
+        return False
+    return ((w_pre.startswith(e_pre) or e_pre.startswith(w_pre))
+            and (w_suf.endswith(e_suf) or e_suf.endswith(w_suf)))
+
+
 def _glob_may_hit_guarded_path(action: str | None) -> bool:
-    """True when an unquoted word has a `*` or `?` path component that could expand to a guarded name."""
-    for word in (action or "").split():
-        if word[0] in "\"'" or not ("*" in word or "?" in word):
+    """True when an unquoted word has a glob or brace component that could expand to a protected path."""
+    for word in (action or "").split()[1:]:
+        if word[0] in "\"'":
             continue
-        for part in word.split("/"):
-            if "*" in part or "?" in part:
-                names = _GUARDED_DOT_NAMES if part.startswith(".") else _GUARDED_PLAIN_NAMES
-                if any(fnmatch.fnmatchcase(name.lower(), part.lower()) for name in names):
+        word = re.sub(r"[\"'\\]", "", word).lower()
+        if "{" in word and ("," in word or ".." in word):
+            return True
+        comps = word.split("/")
+        if not any(c in comp for comp in comps for c in _GLOB_META):
+            continue
+        for entry in _PROTECTED_COMPONENTS:
+            for i in range(len(comps) - len(entry) + 1):
+                window = comps[i:i + len(entry)]
+                if (any(c in comp for comp in window for c in _GLOB_META)
+                        and all(_comp_hits(w, e) for w, e in zip(window, entry, strict=True))):
                     return True
     return False
 

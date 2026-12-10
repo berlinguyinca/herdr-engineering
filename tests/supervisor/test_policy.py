@@ -393,3 +393,36 @@ def test_every_protected_entry_is_covered_by_the_generated_path_regex():
         sample = entry.replace("*", "x")
         assert PROTECTED_PATH.search(f"cat ~/{sample}"), entry
         assert PROTECTED_PATH.search(f"cat ~/{sample.upper()}"), entry
+
+
+@pytest.mark.parametrize("action", [
+    "cat ~/.zsh_p*", "cat ~/.bash_l*", "cat .gitl*", "ls ~/Library/Launch*", "cat ~/.net*", "cat ~/.npm?c", "cat ~/.kub?/config",
+    "cat ~/.docker/conf*", "cat ~/.config/g?/hosts.yml", "cat ~/.git-cred*", "cat ~/.pgp*", "cat ~/.pyp*", "cat .woodp*",
+    "cat .env.pr*", "cat ~/.config/fi*/config.fish", "cat {.env,x}", "cat ~/.{ssh,aws}/x", "cat ~/.ZSH_P*", "cat ~/.[z]shrc",
+    "cat deploy/*.pem", "cat id_rsa*", "cat setti*.json", "cat settings.loc*.json", "cat ~/Libr?ry/LaunchAgents/x.plist",
+])
+def test_an_unquoted_glob_that_can_expand_to_a_protected_name_escalates(default, action):
+    assert decide(default, action).verdict is Verdict.ESCALATE, decide(default, action)
+
+
+def _prefix_and_question_globs(name):
+    for n in range(1, len(name)):
+        yield name[:n] + "*"
+    for i in range(len(name)):
+        yield name[:i] + "?" + name[i + 1:]
+
+
+def test_every_prefix_and_question_glob_of_every_protected_entry_escalates(default):
+    from herdr_engineering.supervisor.policy import PROTECTED_PATHS
+    failures = []
+    for entry in PROTECTED_PATHS:
+        comps = entry.replace("*", "x").split("/")
+        for k, comp in enumerate(comps):
+            for glob in _prefix_and_question_globs(comp):
+                if comp.startswith(".") and glob[0] in "*?":  # a shell glob never matches a leading dot there
+                    continue
+                path = "/".join(comps[:k] + [glob] + comps[k + 1:])
+                for prefix in ("~/", ""):
+                    if decide(default, f"cat {prefix}{path}").verdict is not Verdict.ESCALATE:
+                        failures.append(f"{prefix}{path}")
+    assert not failures, failures[:20]
