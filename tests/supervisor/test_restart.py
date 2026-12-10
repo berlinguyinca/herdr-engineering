@@ -123,6 +123,23 @@ def test_the_validator_refuses_a_tampered_plan() -> None:
             validate_restart_plan(replace(good, panes=(bad,)), POLICY)
 
 
+def test_the_validator_refuses_a_pane_key_that_is_not_the_targeted_pane() -> None:
+    good = plan_for(PromptKind.STREAM_ENDED_LOOP)
+    item = good.panes[0]
+    assert item.pane == f"{item.machine}/{item.pane_id}"
+    with pytest.raises(RestartViolation, match="does not match"):
+        validate_restart_plan(replace(good, panes=(replace(item, pane="local/w9:p9"),)), POLICY)
+
+
+def test_guards_run_on_the_pane_that_is_targeted(tmp_path: Path) -> None:
+    good = plan_for(PromptKind.STREAM_ENDED_LOOP)
+    forged = replace(good, panes=(replace(good.panes[0], pane="local/w9:p9"),))
+    checked: list[str] = []
+    with pytest.raises(RestartViolation):
+        apply(forged, tmp_path, human=lambda key: checked.append(key))
+    assert checked == []
+
+
 def test_plan_json_round_trips() -> None:
     p = plan_for(PromptKind.USAGE_LIMIT)
     assert RestartPlan.from_dict(json.loads(json.dumps(p.to_dict()))) == p

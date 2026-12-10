@@ -181,6 +181,8 @@ def build_restart_plan(findings: Sequence[Finding], durability: Mapping[str, Dur
 
 def validate_restart_plan(plan: RestartPlan, policy: RestartPolicy) -> None:
     for p in plan.panes:
+        if p.pane != f"{p.machine}/{p.pane_id}":
+            raise RestartViolation(f"{p.pane}: pane key does not match the targeted pane {p.machine}/{p.pane_id}")
         if p.kind in {k.value for k in ESCALATE_ONLY} and p.rungs != (RestartRung.ESCALATE,):
             raise RestartViolation(f"{p.pane}: {p.kind} is escalated, never restarted")
         if p.blocked and p.rungs:
@@ -254,26 +256,27 @@ def run_restart_plan(plan: RestartPlan, policy: Policy, sink: RestartSink, audit
     actions: list[tuple[str, RestartRung]] = []
     skipped: list[tuple[str, str]] = []
     for p in plan.panes:
+        key = f"{p.machine}/{p.pane_id}"  # the pane actually targeted, whatever the plan file says
         rung = p.rungs[0] if p.rungs else None
         skip = p.blocked if rung is None else None
         if rung is RestartRung.ESCALATE:
-            audit.record_event("restart_escalate", pane=p.pane, kind=p.kind, reason=p.escalation,
+            audit.record_event("restart_escalate", pane=key, kind=p.kind, reason=p.escalation,
                                switch=None if p.switch is None else dict(p.switch.__dict__))
-            actions.append((p.pane, rung))
+            actions.append((key, rung))
             continue
         if rung is not None:
-            skip = human_check(p.pane)
-            if skip is None and rung in DESTRUCTIVE and not durability_now(p.pane).safe:
+            skip = human_check(key)
+            if skip is None and rung in DESTRUCTIVE and not durability_now(key).safe:
                 skip = "not durable now: uncommitted or unpushed work and no handoff artifact"
         if skip is not None or rung is None:
-            skipped.append((p.pane, skip or "no action"))
-            audit.record_event("restart_skipped", pane=p.pane, reason=skip or "no action")
+            skipped.append((key, skip or "no action"))
+            audit.record_event("restart_skipped", pane=key, reason=skip or "no action")
             continue
         try:
             _execute(sink, policy.restart, p, rung)
         except OSError as exc:
-            audit.record_event("restart_failed", pane=p.pane, rung=rung.value, error=str(exc))
-            return RestartOutcome(False, f"{rung.value} on {p.pane} failed: {exc}", tuple(actions), tuple(skipped))
-        actions.append((p.pane, rung))
-        audit.record_event("restart_action", pane=p.pane, machine=p.machine, rung=rung.value)
+            audit.record_event("restart_failed", pane=key, rung=rung.value, error=str(exc))
+            return RestartOutcome(False, f"{rung.value} on {key} failed: {exc}", tuple(actions), tuple(skipped))
+        actions.append((key, rung))
+        audit.record_event("restart_action", pane=key, machine=p.machine, rung=rung.value)
     return RestartOutcome(True, None, tuple(actions), tuple(skipped))
