@@ -37,7 +37,7 @@ def _compose_ok():
         return False
 
 
-pytestmark = pytest.mark.skipif(not _compose_ok(), reason="docker compose not available")
+docker_required = pytest.mark.skipif(not _compose_ok(), reason="docker compose not available")
 
 
 ANSWERS = {
@@ -82,6 +82,7 @@ def _config(central, envfile, extra_env=None):
     return subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=60)
 
 
+@docker_required
 def test_limits_default_unlimited(tmp_path):
     """All three services have mem_limit that resolves to no limit (absent) by default.
 
@@ -104,6 +105,7 @@ def test_limits_default_unlimited(tmp_path):
         )
 
 
+@docker_required
 def test_limits_read_env(tmp_path):
     """The mem_limit values respect env var overrides."""
     central, envfile = _setup(tmp_path)
