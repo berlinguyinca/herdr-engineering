@@ -6,6 +6,8 @@ at the deploy lock (exit 75, held by the test) or at a marker script, so nothing
 import fcntl
 import os
 import shutil
+import signal
+import time
 import subprocess
 from pathlib import Path
 
@@ -22,13 +24,23 @@ MARKER = """#!/usr/bin/env bash
 echo "MARKER-TARGET-SCRIPT script=$0"
 echo "MARKER-ARGS $*"
 echo "MARKER-REEXEC ${HERDR_DEPLOY_REEXEC:-unset}"
-echo "MARKER-WORKTREE ${HERDR_DEPLOY_REEXEC_WORKTREE:-unset}"
+echo "MARKER-REPO ${HERDR_DEPLOY_REPO:-unset}"
 state="$HOME/.local/state/herdr-engineering/deploys"
 mkdir -p "$state"
 exec 9>>"$state/rollout.lock"
 if flock -n 9; then echo "MARKER-LOCK free"; else echo "MARKER-LOCK held"; fi
-exit 0
+if [ -n "${MARKER_WAIT_FILE:-}" ]; then
+  trap 'echo MARKER-GOT-TERM; exit 7' TERM
+  touch "$MARKER_WAIT_FILE"
+  sleep 30 & wait $!
+fi
+exit "${MARKER_EXIT:-0}"
 """
+
+# printed by the real deploy.sh right after it resolves REPO, when MARKER_REPO is set
+REPO_PROBE = '''REF_REPO="$REPO"
+if [ "${MARKER_REPO:-}" = 1 ] || { [ "${MARKER_REPO:-}" = child ] && [ -n "${HERDR_DEPLOY_REEXEC:-}" ]; }; then echo "RESOLVED-REPO=$REPO"; exit 0; fi
+'''
 
 
 def git(repo, *args):
@@ -37,7 +49,7 @@ def git(repo, *args):
 
 
 class Repo:
-    def __init__(self, tmp_path):
+    def __init__(self, tmp_path, probe=False):
         self.root = tmp_path / "checkout"
         self.home = tmp_path / "home"
         self.home.mkdir()
@@ -45,6 +57,11 @@ class Repo:
         self.central.parent.mkdir()
         self.central.write_text("not: validated before the lock\n")
         shutil.copytree(SRC, self.root / "deploy" / "control-plane")
+        if probe:
+            f = self.root / REL
+            text = f.read_text()
+            assert text.count('REF_REPO="$REPO"\n') == 1
+            f.write_text(text.replace('REF_REPO="$REPO"\n', REPO_PROBE, 1))
         for args in (("init", "-q", "-b", "main"), ("config", "user.email", "t@example.test"),
                      ("config", "user.name", "t"), ("add", "-A")):
             git(self.root, *args)
@@ -62,10 +79,16 @@ class Repo:
         git(self.root, "checkout", "-q", "main")
         return sha
 
+    def popen(self, *args, env=None):
+        e = dict(os.environ, HOME=str(self.home), **(env or {}))
+        return subprocess.Popen(["bash", str(self.script), *args, "--fleet-config", str(self.central)],
+                                cwd=self.root, env=e, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                text=True)
+
     def run(self, *args, env=None):
         e = dict(os.environ, HOME=str(self.home))
         e.pop("HERDR_DEPLOY_REEXEC", None)
-        e.pop("HERDR_DEPLOY_REEXEC_WORKTREE", None)
+        e.pop("HERDR_DEPLOY_REPO", None)
         e.update(env or {})
         return subprocess.run(["bash", str(self.script), *args, "--fleet-config", str(self.central)],
                               cwd=self.root, env=e, capture_output=True, text=True,
@@ -131,7 +154,7 @@ def test_the_deploy_lock_is_not_held_across_the_exec(repo):
     assert "MARKER-LOCK free" in r.stdout, r.stdout + r.stderr
 
 
-def test_child_takes_the_lock_itself_and_removes_its_worktree(repo):
+def test_child_takes_the_lock_itself(repo):
     target = repo.target()  # the real deploy.sh plus a comment: the child is a real deploy
     handle = hold_lock(repo)
     try:
@@ -139,9 +162,77 @@ def test_child_takes_the_lock_itself_and_removes_its_worktree(repo):
     finally:
         handle.close()
     assert r.returncode == 75, r.stdout + r.stderr  # the CHILD reached the lock and found it busy
-    assert "re-exec" in r.stdout + r.stderr
+
+
+def test_failed_child_status_is_propagated_and_its_worktree_kept_with_a_note(repo):
+    target = repo.target()
+    handle = hold_lock(repo)
+    try:
+        r = repo.run("--no-fetch", "--ref", target)
+    finally:
+        handle.close()
+    kept = repo.reexec_dirs()
+    assert r.returncode == 75 and len(kept) == 1, r.stdout + r.stderr
+    assert str(kept[0]) in r.stderr and "herdr-eng cleanup --scope worktree --path" in r.stderr
+    assert str(kept[0]) in repo.worktrees()
+
+
+def test_successful_child_status_is_propagated_and_the_parent_removes_the_worktree(repo):
+    target = repo.target(MARKER)
+    r = repo.run("--no-fetch", "--ref", target)
+    assert r.returncode == 0 and "MARKER-TARGET-SCRIPT" in r.stdout, r.stdout + r.stderr
     assert repo.reexec_dirs() == []
     assert "reexec." not in repo.worktrees()
+    assert "kept at" not in r.stderr
+
+
+def test_an_old_style_target_that_knows_no_new_variable_is_still_cleaned_up_by_the_parent(repo):
+    old_style = "#!/usr/bin/env bash\necho old-style; exit 0\n"
+    target = repo.target(old_style)
+    r = repo.run("--no-fetch", "--ref", target)
+    assert r.returncode == 0 and "old-style" in r.stdout, r.stdout + r.stderr
+    assert repo.reexec_dirs() == []
+
+
+def test_a_nonzero_exit_of_an_old_style_target_is_propagated_and_kept(repo):
+    target = repo.target(MARKER)
+    r = repo.run("--no-fetch", "--ref", target, env={"MARKER_EXIT": "9"})
+    assert r.returncode == 9, r.stdout + r.stderr
+    assert len(repo.reexec_dirs()) == 1 and "is kept at" in r.stderr
+
+
+def test_a_signal_sent_to_the_parent_reaches_the_child(repo, tmp_path):
+    target = repo.target(MARKER)
+    ready = tmp_path / "ready"
+    proc = repo.popen("--no-fetch", "--ref", target, env={"MARKER_WAIT_FILE": str(ready)})
+    try:
+        deadline = time.monotonic() + 60
+        while not ready.exists():
+            assert proc.poll() is None and time.monotonic() < deadline
+            time.sleep(0.02)
+        proc.send_signal(signal.SIGTERM)
+        out, err = proc.communicate(timeout=PROCESS_TIMEOUT)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+    assert "MARKER-GOT-TERM" in out
+    assert proc.returncode == 7, out + err
+
+
+def test_no_path_from_the_environment_is_ever_deleted(repo, tmp_path):
+    precious = tmp_path / "precious"
+    precious.mkdir()
+    (precious / "keep").write_text("x")
+    env = {"HERDR_DEPLOY_REEXEC_WORKTREE": str(precious)}
+    ok = repo.run("--no-fetch", "--ref", repo.target(MARKER), env=env)
+    assert ok.returncode == 0, ok.stdout + ok.stderr
+    handle = hold_lock(repo)
+    try:
+        busy = repo.run("--no-fetch", "--ref", repo.local, env=env)
+    finally:
+        handle.close()
+    assert busy.returncode == 75
+    assert (precious / "keep").read_text() == "x"
 
 
 def test_child_never_reexecs_again(repo):
@@ -186,3 +277,39 @@ def test_a_ref_that_does_not_resolve_still_fails_cleanly(repo):
     r = repo.run("--no-fetch", "--ref", "no-such-ref")
     assert r.returncode != 0
     assert "MARKER" not in r.stdout
+
+
+@pytest.fixture
+def probe_repo(tmp_path):
+    (tmp_path / "p").mkdir()
+    return Repo(tmp_path / "p", probe=True)
+
+
+def test_repo_probe_end_to_end_names_the_real_checkout(probe_repo):
+    target = probe_repo.target()
+    r = probe_repo.run("--no-fetch", "--ref", target, env={"MARKER_REPO": "child"})
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert f"RESOLVED-REPO={probe_repo.root}\n" in r.stdout
+
+
+def test_deploy_repo_is_honoured_for_a_sibling_worktree_of_the_same_repository(probe_repo, tmp_path):
+    sibling = tmp_path / "sibling"
+    git(probe_repo.root, "worktree", "add", "-q", "--detach", str(sibling), "HEAD")
+    r = probe_repo.run("--no-fetch", "--ref", probe_repo.local,
+                       env={"MARKER_REPO": "1", "HERDR_DEPLOY_REPO": str(sibling)})
+    assert f"RESOLVED-REPO={sibling}\n" in r.stdout, r.stdout + r.stderr
+
+
+def test_deploy_repo_is_ignored_when_it_points_at_another_repository(probe_repo, tmp_path):
+    other = tmp_path / "other"
+    other.mkdir()
+    git(other, "init", "-q")
+    r = probe_repo.run("--no-fetch", "--ref", probe_repo.local,
+                       env={"MARKER_REPO": "1", "HERDR_DEPLOY_REPO": str(other)})
+    assert f"RESOLVED-REPO={probe_repo.root}\n" in r.stdout, r.stdout + r.stderr
+
+
+def test_deploy_repo_is_ignored_when_it_is_not_a_toplevel(probe_repo):
+    r = probe_repo.run("--no-fetch", "--ref", probe_repo.local,
+                       env={"MARKER_REPO": "1", "HERDR_DEPLOY_REPO": str(probe_repo.root / "deploy")})
+    assert f"RESOLVED-REPO={probe_repo.root}\n" in r.stdout, r.stdout + r.stderr

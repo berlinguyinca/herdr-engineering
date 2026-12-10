@@ -14,15 +14,15 @@
 #                                  [--memory-private-egress-recover SAVED_ATTEMPT]
 #                                  [--allow-divergent] [--no-reexec]
 #   The script that runs is this checkout's, but it deploys --ref's compose files and helpers. When this
-#   deploy.sh differs from the one at the target commit (a stale checkout), it re-execs the TARGET's own
-#   deploy.sh from a detached worktree under the state dir, with the same arguments and --ref <full sha>
-#   --no-fetch, BEFORE any lock is taken; the child removes that worktree on exit and never re-execs again
-#   (HERDR_DEPLOY_REEXEC marks it). --dry-run only warns. --no-reexec refuses instead: exit 1 with
-#   "local deploy.sh differs from <sha>'s; git pull or drop --no-reexec". Rollback is unaffected: it uses
-#   the previous commit's files from its own worktree and never starts another deploy.sh.
-#   HEAD expressions use the caller worktree only after common-repository proof.
-#   Normal rollouts must descend from the verified deployed commit; intentional
-#   manual rollback requires --allow-divergent (automatic rollback is unchanged).
+#   deploy.sh differs from the one at the target commit (a stale checkout), it runs the TARGET's own
+#   deploy.sh from a detached worktree under the state dir as a child process (same arguments plus
+#   --ref <full sha> --no-fetch), BEFORE any lock is taken, forwards INT/TERM/HUP to it and exits with its
+#   status. The parent owns that worktree: it removes it after a child that exited 0 and keeps it (naming
+#   its path) after a failure, because recovery commands printed by an older target may refer to it.
+#   HERDR_DEPLOY_REEXEC marks the child, which never re-execs again; HERDR_DEPLOY_REPO names the real
+#   checkout so a newer child prints recovery commands for it. --dry-run only warns. --no-reexec refuses
+#   instead: exit 1 with "local deploy.sh differs from <sha>'s; git pull or drop --no-reexec". Rollback
+#   is unaffected: it uses the previous commit's files from its own worktree, never another deploy.sh.
 #
 # What it does, in order:
 #   1. checks the central fleet config (default
@@ -159,19 +159,6 @@ MEMORY_CLIENT_CONFIG="${HERDR_CP_MEMORY_CLIENT_CONFIG:-}"
 CENTRAL="$HOME/.config/herdr-engineering/fleet/fleet-config.yaml"
 NO_REEXEC=0
 ORIG_ARGS=("$@")
-# A re-exec'd child owns a worktree of the target commit (path in HERDR_DEPLOY_REEXEC_WORKTREE): remove it on ANY
-# exit, including the early ones before the main trap below replaces this one (cleanup() repeats it at the end).
-REEXEC_WORKTREE="${HERDR_DEPLOY_REEXEC_WORKTREE:-}"
-# shellcheck disable=SC2317
-remove_reexec_worktree() {
-  [ -n "$REEXEC_WORKTREE" ] || return 0
-  local common
-  common="$(git -C "$REEXEC_WORKTREE" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
-  [ -z "$common" ] || git --git-dir="$common" worktree remove --force "$REEXEC_WORKTREE" >/dev/null 2>&1 || true
-  rm -rf "$REEXEC_WORKTREE"
-  REEXEC_WORKTREE=""
-}
-[ -z "$REEXEC_WORKTREE" ] || trap remove_reexec_worktree EXIT
 while [ $# -gt 0 ]; do
   case "$1" in
     --ref) REF="${2:?--ref needs a value}"; shift 2 ;;
@@ -209,6 +196,17 @@ fi
 
 HERE="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 REPO="$(git -C "$HERE" rev-parse --show-toplevel)"
+# A re-exec'd child lives in a temporary worktree; the parent passes the real checkout so recovery commands name it.
+# Honoured only for a git toplevel that shares this script's own repository.
+if [ -n "${HERDR_DEPLOY_REPO:-}" ]; then
+  _top="$(git -C "$HERDR_DEPLOY_REPO" rev-parse --show-toplevel 2>/dev/null || true)"
+  if [ -n "$_top" ] && [ "$_top" -ef "$HERDR_DEPLOY_REPO" ] \
+      && [ "$(git -C "$_top" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" \
+         = "$(git -C "$REPO" rev-parse --path-format=absolute --git-common-dir)" ]; then
+    REPO="$_top"
+  fi
+  unset _top
+fi
 REF_REPO="$REPO"
 # The interpreter for every python helper below: the repository's own virtualenv when it has one (the fleet config needs
 # PyYAML and pydantic, which a bare system python3 may lack), else python3. HERDR_DEPLOY_PYTHON overrides.
@@ -410,7 +408,6 @@ cleanup() {
     else git -C "$REPO" worktree remove --force "$WORK" >/dev/null 2>&1 || rm -rf "$WORK"; fi
   fi
   deploy_lock_cleanup
-  remove_reexec_worktree
 }
 # shellcheck disable=SC2317
 finish() {
@@ -485,8 +482,29 @@ reexec_if_stale() {
     echo "cannot check out $SHA for the re-exec" >&2
     exit 1
   fi
-  export HERDR_DEPLOY_REEXEC="$FULL" HERDR_DEPLOY_REEXEC_WORKTREE="$wt" HERDR_DEPLOY_PYTHON="$PY"
-  exec bash "$wt/deploy/control-plane/deploy.sh" "${ORIG_ARGS[@]}" --ref "$FULL" --no-fetch
+  # Run (not exec) so this process can remove the worktree. It holds no lock while it waits: the child takes them.
+  # Job control puts the child in its own process group so SIGINT is not ignored for it; signals are forwarded.
+  local child rc=0
+  set -m
+  HERDR_DEPLOY_REEXEC="$FULL" HERDR_DEPLOY_PYTHON="$PY" HERDR_DEPLOY_REPO="$REPO" \
+    bash "$wt/deploy/control-plane/deploy.sh" "${ORIG_ARGS[@]}" --ref "$FULL" --no-fetch &
+  child=$!
+  set +m
+  trap 'kill -s INT "$child" 2>/dev/null || true' INT
+  trap 'kill -s TERM "$child" 2>/dev/null || true' TERM
+  trap 'kill -s HUP "$child" 2>/dev/null || true' HUP
+  while :; do
+    wait "$child" && rc=0 || rc=$?
+    kill -0 "$child" 2>/dev/null || break
+  done
+  trap '' INT TERM HUP
+  if [ "$rc" = 0 ]; then
+    git -C "$REF_REPO" worktree remove --force "$wt" >/dev/null 2>&1 || rm -rf "$wt"
+  else
+    echo "the re-exec'd deploy exited $rc; its worktree is kept at $wt (recovery commands printed above may refer to it);" \
+         "remove it with: herdr-eng cleanup --scope worktree --path $wt" >&2
+  fi
+  exit "$rc"
 }
 reexec_if_stale
 
