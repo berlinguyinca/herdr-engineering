@@ -5,6 +5,12 @@ YYYY-MM-DD. The format follows Keep a Changelog.
 
 ## [Unreleased]
 
+### Change: safety-cap memory limits on control-plane web, worker and Postgres (W4a)
+
+- `deploy/control-plane/compose.yaml`: the three main control-plane services now carry `mem_limit` entries that default to unlimited: `postgres: ${FABRIC_MEM_LIMIT_POSTGRES:-0}`, `control-plane-web: ${FABRIC_MEM_LIMIT_WEB:-0}`, `control-plane-worker: ${FABRIC_MEM_LIMIT_WORKER:-0}` (0 = no limit, so current behavior is unchanged until an operator opts in). Per the memory design (`docs/specs/2026-12-05-control-plane-memory-design.md`, section 3 Budget), W4a safety caps are sized from today's measured peaks plus 30%; the variable names are the ones issue #1034 prescribes.
+- How an operator applies a cap: export the variable before deploying, e.g. `FABRIC_MEM_LIMIT_WEB=12g FABRIC_MEM_LIMIT_WORKER=12g FABRIC_MEM_LIMIT_POSTGRES=11g deploy/control-plane/deploy.sh`. The compose wrapper inherits the shell environment, so no config-file change is needed; the values then run observe-only for a week before enforcement, like every limit in the design. Caps are container limits and are independent of the optional memory services' hardcoded `hindsight-db` (4g) and `hindsight-api` (6g) limits, which are unchanged.
+- Test: `tests/control_plane/test_compose_mem_limits.py` renders the compose file with `docker compose config` and asserts the defaults resolve to no limit and that the three variables override to the expected byte values.
+
 ### Fix: two flaky tests (a lost SIGWINCH wake-up in the pane viewer, a reset socket in the raw HTTP helper)
 
 - `herdr_engineering/pane_viewer.py`: a resize that landed just before `select()` blocked set Python's signal flag without interrupting the syscall, so the redraw waited for the next key or timer (a keypress redrew immediately). The viewer now also hands the wake pipe to `signal.set_wakeup_fd`, so the C-level handler wakes `select()` itself; the previous fd is restored on exit. `test_resize_redraws_at_the_new_width` failed about 1 in 150 runs under CPU load before, 0 in 900 after.
