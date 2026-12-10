@@ -24,6 +24,14 @@ from .control import DEFAULT_CYCLE_S, HEARTBEAT_CYCLES, Control, SendGate, pid_a
 from .digest import DEFAULT_SINCE_S, build_digest, cached_contexts, parse_duration, render_markdown
 from .drift import DEFAULT_MIN_PROMPTS, DEFAULT_THRESHOLD, DEFAULT_WINDOW, scan_drift
 from .human import DEFAULT_PROBE_S, DEFAULT_QUIET_S, HumanGuard
+from .learn import (
+    ProposalRefused,
+    ProposalStore,
+    apply_proposal,
+    learn_report,
+    record_takeovers,
+    render_learn,
+)
 from .ledger import PricingError, build_ledger, load_pricing, render_ledger
 from .limits import LimitGuard
 from .models import LOCAL_MACHINE, ContextRecord, Finding, PaneRef, Verdict
@@ -146,6 +154,16 @@ def _cmd_scan(args, svc: Services) -> int:
     return EXIT_OK
 
 
+def _note_takeovers(svc: Services, result: ScanResult, findings: list[Finding], audit: audit_mod.AuditLog) -> None:
+    """Remember escalated prompts a human answered themselves. Best effort: it never fails a cycle."""
+    try:
+        machines = sorted({sp.pane.machine for sp in result.panes} | {LOCAL_MACHINE})
+        live = {(f.pane.key, audit_mod.excerpt_hash(f.excerpt)) for f in findings}
+        record_takeovers(svc.fleet, machines, svc.state, audit.read(), live, svc.clock())
+    except Exception:
+        return
+
+
 def _run_once(args, svc: Services, attention: AttentionCenter,
               cycle: int = 1) -> tuple[int, list[Finding], list[tuple[Finding, ActOutcome]]]:
     control = Control(svc.state, svc.clock)
@@ -171,6 +189,7 @@ def _run_once(args, svc: Services, attention: AttentionCenter,
         outcomes.append((f, outcome))
         if svc.notifier and outcome.result in NOTIFY_RESULTS:
             svc.notifier.escalation(f)
+    _note_takeovers(svc, result, findings, audit)
     return EXIT_OK, findings, outcomes
 
 
@@ -249,7 +268,44 @@ def _cmd_breaker(args, svc: Services) -> int:
     return 1
 
 
+def _cmd_apply_proposal(args, svc: Services) -> int:
+    if not args.proposal_id:
+        print("apply-proposal needs a proposal id (see `supervisor learn`)", file=sys.stderr)
+        return EXIT_USAGE
+    if not args.yes:
+        print("refusing without --yes: a proposed rule changes what the supervisor may approve; review it first "
+              "(`supervisor learn`), then repeat with --yes", file=sys.stderr)
+        return EXIT_USAGE
+    try:
+        target = apply_proposal(ProposalStore(svc.state / "proposals.json"), args.proposal_id,
+                                Path(args.policy) if args.policy else None)
+    except ProposalRefused as exc:
+        print(str(exc), file=sys.stderr)
+        return EXIT_USAGE
+    print(f"applied proposal {args.proposal_id} to {target}")
+    return EXIT_OK
+
+
+def _cmd_learn(args, svc: Services) -> int:
+    got = _collect(args, svc)
+    if isinstance(got, int):
+        return got
+    result, findings, _ = got
+    machines = sorted({sp.pane.machine for sp in result.panes} | {LOCAL_MACHINE})
+    live = {(f.pane.key, audit_mod.excerpt_hash(f.excerpt)) for f in findings}
+    audit = audit_mod.AuditLog(svc.state / "audit.jsonl")
+    new = record_takeovers(svc.fleet, machines, svc.state, audit.read(), live, svc.clock())
+    report = {**learn_report(svc.state), "new_takeovers": len(new)}
+    if args.json:
+        print(json.dumps(report, indent=1))
+    else:
+        print("\n".join(render_learn(report)))
+    return EXIT_OK
+
+
 def _cmd_policy(args, svc: Services) -> int:
+    if args.policy_command == "apply-proposal":
+        return _cmd_apply_proposal(args, svc)
     if args.policy_command == "init":
         dest = Path(args.to) if args.to else None
         target = dest or user_policy_file()
@@ -497,7 +553,7 @@ def _cmd_placement(args, svc: Services) -> int:
 
 
 _HANDLERS = {"placement": _cmd_placement, "state": _cmd_state, "handoff-brief": _cmd_handoff_brief, "followup": _cmd_followup, "scan": _cmd_scan, "run": _cmd_run, "policy": _cmd_policy, "context": _cmd_context,
-             "digest": _cmd_digest, "ci": _cmd_ci, "conflicts": _cmd_conflicts, "ledger": _cmd_ledger, "pause": _cmd_pause, "resume": _cmd_resume, "status": _cmd_status,
+             "digest": _cmd_digest, "learn": _cmd_learn, "ci": _cmd_ci, "conflicts": _cmd_conflicts, "ledger": _cmd_ledger, "pause": _cmd_pause, "resume": _cmd_resume, "status": _cmd_status,
              "breaker": _cmd_breaker}
 
 
@@ -545,7 +601,9 @@ def register(sub) -> None:
                     help="refuse to send when this loop's heartbeat is older (default 3 cycles)")
     ru.set_defaults(func=_dispatch)
     po = ssub.add_parser("policy", help="validate or print the policy")
-    po.add_argument("policy_command", choices=("check", "show", "init"))
+    po.add_argument("policy_command", choices=("check", "show", "init", "apply-proposal"))
+    po.add_argument("proposal_id", nargs="?", default=None, help="apply-proposal: the id shown by `supervisor learn`")
+    po.add_argument("--yes", action="store_true", help="apply-proposal: confirm the merge into the policy file")
     po.add_argument("--policy", default=None)
     po.add_argument("--to", default=None, help="init: destination (default ~/.config/herdr-eng/supervisor-policy.yaml)")
     po.set_defaults(func=_dispatch)
@@ -582,6 +640,9 @@ def register(sub) -> None:
     ci.add_argument("--context-ttl", type=float, default=DEFAULT_TTL_S, help="context cache TTL seconds")
     ci.add_argument("--json", action="store_true")
     ci.set_defaults(func=_dispatch)
+    lp = ssub.add_parser("learn", help="record human takeovers of escalated prompts and write PROPOSED policy rules (never applied)")
+    _common(lp)
+    lp.set_defaults(func=_dispatch)
     cf = ssub.add_parser("conflicts", help="read-only: agent panes that share a worktree, branch or uncommitted files; recommendations only")
     _common(cf, machine=False)
     cf.add_argument("--no-context", action="store_true", help="skip session-context lookups (recorded branches)")
