@@ -925,27 +925,28 @@ def test_host_facts_prints_the_same_load_file_the_worker_bound_reads(tmp_path: P
     assert "loadavg: 7.25 7.25 7.25" in done.stdout, done.stdout
 
 
-def test_host_facts_names_a_herdr_process_this_user_cannot_inspect(tmp_path: Path) -> None:
-    """A non-dumpable process named herdr makes the cleanup scan refuse; the gate's host banner must say which one."""
+def test_host_facts_names_each_process_of_this_user_whose_exe_it_cannot_read(tmp_path: Path) -> None:
+    """The cleanup scan refuses on an unreadable herdr process or one under it; the gate's host banner must name them."""
+    if os.geteuid() == 0:
+        pytest.skip("root reads every /proc entry")
     facts = f'. "{ROOT}/scripts/ci/host-facts.sh"; ci_host_facts'
-    done = subprocess.run(["bash", "-c", facts], capture_output=True, text=True, cwd=ROOT)
-    assert done.returncode == 0, done.stderr
-    assert "herdr-named processes this user cannot inspect:" in done.stdout, done.stdout
-    if not sys.platform.startswith("linux"):
-        return
-    herdr = tmp_path / "herdr"
-    herdr.symlink_to(sys.executable)  # a real process whose argv[0] is herdr, as the cleanup ancestry check looks for
-    hidden = "import ctypes, time; ctypes.CDLL(None).prctl(4, 0, 0, 0, 0); time.sleep(60)"
-    proc = subprocess.Popen([str(herdr), "-c", hidden], start_new_session=True)
+    proc = tmp_path / "proc"
+    for number, readable in ((7, False), (8, True)):
+        entry = proc / str(number)
+        entry.mkdir(parents=True)
+        (entry / "comm").write_text("herdr\n")
+        (entry / "status").write_text(f"Name:\therdr\nPPid:\t{number - 6}\n")
+        (entry / "exe").symlink_to("/bin/sh")
+        if not readable:
+            entry.chmod(0)  # readlink of 7/exe now fails with EACCES, as for a non-dumpable process
     try:
-        deadline = time.time() + 10
-        while time.time() < deadline:
-            done = subprocess.run(["bash", "-c", facts], capture_output=True, text=True, cwd=ROOT)
-            if "pid " in done.stdout.split("cannot inspect:")[1]:
-                break
-            time.sleep(0.2)
-        line = done.stdout.split("cannot inspect:")[1].splitlines()[0]
-        assert "none" not in line, done.stdout
+        done = subprocess.run(["bash", "-c", facts], capture_output=True, text=True, cwd=ROOT, env={**os.environ, "HERDR_HOST_FACTS_PROC": str(proc)})
+        line = next(l for l in done.stdout.splitlines() if l.startswith("processes of this user whose exe is unreadable:"))
+        assert "pid 7" in line and "pid 8" not in line, done.stdout
+        (proc / "7").chmod(0o755)
+        done = subprocess.run(["bash", "-c", facts], capture_output=True, text=True, cwd=ROOT, env={**os.environ, "HERDR_HOST_FACTS_PROC": str(proc)})
+        assert "unreadable: none" in done.stdout, done.stdout
     finally:
-        os.killpg(proc.pid, 9)
-        proc.wait()
+        (proc / "7").chmod(0o755)
+    done = subprocess.run(["bash", "-c", facts], capture_output=True, text=True, cwd=ROOT)  # the real /proc (or none): always a verdict
+    assert done.returncode == 0 and "whose exe is unreadable:" in done.stdout, done.stdout

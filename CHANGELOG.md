@@ -5,11 +5,6 @@ YYYY-MM-DD. The format follows Keep a Changelog.
 
 ## [Unreleased]
 
-### Fix: unit gates on a node holding an uninspectable herdr process
-
-- `tests/test_cleanup_round8.py`: the zombie-scan test reads a view of `/proc` holding only its own two processes, not the whole node, so an unrelated process named herdr that this user cannot read no longer fails it.
-- `scripts/ci/host-facts.sh`: the gate's host banner names any herdr-named process of this user whose `/proc/<pid>/exe` is unreadable. That process makes every sweep scan refuse ("process list unreadable: Permission denied: '/proc/N/exe'") and failed the size-cap, lease and zombie tests on kvm-node-9 with nothing in the log naming the cause.
-
 ### Fix: two flaky tests (a lost SIGWINCH wake-up in the pane viewer, a reset socket in the raw HTTP helper)
 
 - `herdr_engineering/pane_viewer.py`: a resize that landed just before `select()` blocked set Python's signal flag without interrupting the syscall, so the redraw waited for the next key or timer (a keypress redrew immediately). The viewer now also hands the wake pipe to `signal.set_wakeup_fd`, so the C-level handler wakes `select()` itself; the previous fd is restored on exit. `test_resize_redraws_at_the_new_width` failed about 1 in 150 runs under CPU load before, 0 in 900 after.
@@ -1856,6 +1851,11 @@ Key files must be mode 0600 and are refused otherwise; the key is never printed.
 - `deploy/control-plane/compose.yaml`: `shared_buffers` 8GB → 1GB and `maintenance_work_mem` 1GB → 256MB; `effective_cache_size` is unchanged (a planner hint, no memory is allocated). This is the Postgres-settings half of W4a; the safety-cap container memory limits follow in their own work item.
 - The settings take effect only when the Postgres container is recreated. `deploy.sh` recreates the app services with `--no-deps` and leaves Postgres running, so a normal deploy does not apply them. Recreating Postgres on the live host is an operator step outside this change. It restarts Postgres, and the smaller buffer pool starts cold. Rollback is reverting this commit and recreating Postgres the same way.
 - Test: `tests/control_plane/test_compose_postgres_settings.py` pins the three values in compose.yaml.
+
+### Fix: unit gates on a node holding an unreadable herdr process
+
+- `tests/test_cleanup_round8.py`: the zombie-scan test reads a view of `/proc` holding only its own two processes, not the whole node, so an unrelated process named herdr that this user cannot read no longer fails it.
+- `scripts/ci/host-facts.sh`: the gate's host banner lists each process of this user whose `/proc/<pid>/exe` is unreadable, with its name and parent. One of them named herdr, or a parent of the scanned process, makes every sweep scan refuse ("process list unreadable: Permission denied: '/proc/N/exe'"); it failed the size-cap, lease and zombie tests on kvm-node-9 (pipelines 2612, 2629, 2633) with nothing in the log naming the cause. The sweep tests still scan the whole node, by design; the banner names the node to fix.
 
 ## [0.1.0] - 2026-09-24
 
