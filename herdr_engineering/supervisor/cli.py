@@ -44,6 +44,7 @@ from .ledger import PricingError, build_ledger, load_pricing, render_ledger
 from .limits import LimitGuard
 from .models import LOCAL_MACHINE, STALL_KINDS, ContextRecord, Finding, Harness, PaneRef, Verdict
 from .notify import EscalationNotifier, default_notifier
+from .permsync import DirSource, SshSource, build_permsync_plan, load_canonical
 from .placement import (
     DEFAULT_MAX_PANES,
     Ranked,
@@ -97,6 +98,7 @@ class Services:
     home: Path | None = None  # where claude/pi/codex transcripts live; None skips the token ledger
     ci_reader: CiReader | None = None  # read-only gh/Woodpecker reader; None means the live one
     launch_sink: Any = None  # dispatch LaunchSink; None means the real herdr CLI
+    config_sources: Callable[[str], Any] | None = None  # permsync: machine -> read-only ConfigSource; None means ssh
 
 
 def default_services() -> Services:
@@ -755,7 +757,43 @@ def _cmd_restart(args, svc: Services) -> int:
     return {"plan": _cmd_restart_plan, "run": _cmd_restart_run}[args.restart_command](args, svc)
 
 
-_HANDLERS = {"restart": _cmd_restart, "dispatch": _cmd_dispatch, "placement": _cmd_placement, "state": _cmd_state, "handoff-brief": _cmd_handoff_brief, "followup": _cmd_followup, "scan": _cmd_scan, "run": _cmd_run, "policy": _cmd_policy, "context": _cmd_context,
+def _cmd_permsync_plan(args, svc: Services) -> int:
+    home = Path(args.home) if args.home else (svc.home or Path.home())
+    repo = Path(args.sync_repo) if args.sync_repo else Path.home() / ".ai-sync"
+    sources: dict[str, Any] = {LOCAL_MACHINE: DirSource(home)}
+    if not args.local_only:
+        names = [m for m in (args.machines.split(",") if args.machines else svc.fleet.machines())
+                 if m and m != LOCAL_MACHINE]
+        factory = svc.config_sources or SshSource
+        sources.update({m: factory(m) for m in names})
+    plan = build_permsync_plan(load_canonical(repo), sources)
+    if args.json:
+        print(json.dumps(plan.to_dict(), indent=1))
+        return EXIT_OK
+    if plan.refused:
+        print(plan.refused, file=sys.stderr)
+        return EXIT_OK
+    for m in plan.machines:
+        state = "in sync" if m.in_sync else f"add {len(m.add)}, remove {len(m.remove)}"
+        print(f"{m.machine}/{m.harness.value}: {state if m.present else 'not present'}"
+              f"; {len(m.harness_specific)} harness-specific" + (f"; {m.note}" if m.note else ""))
+    for m in plan.unreachable:
+        print(f"{m}: unreachable, not compared")
+    print("plan only: nothing was changed. Apply with `ai-sync`; `supervisor permsync apply` refuses.")
+    return EXIT_OK
+
+
+def _cmd_permsync_apply(args, svc: Services) -> int:
+    print("permsync apply is not implemented and is gated by policy permsync.allow_apply (default false): "
+          "use the existing `ai-sync` tool (push/pull) to change permission config", file=sys.stderr)
+    return EXIT_USAGE
+
+
+def _cmd_permsync(args, svc: Services) -> int:
+    return {"plan": _cmd_permsync_plan, "apply": _cmd_permsync_apply}[args.permsync_command](args, svc)
+
+
+_HANDLERS = {"permsync": _cmd_permsync, "restart": _cmd_restart, "dispatch": _cmd_dispatch, "placement": _cmd_placement, "state": _cmd_state, "handoff-brief": _cmd_handoff_brief, "followup": _cmd_followup, "scan": _cmd_scan, "run": _cmd_run, "policy": _cmd_policy, "context": _cmd_context,
              "digest": _cmd_digest, "learn": _cmd_learn, "ci": _cmd_ci, "conflicts": _cmd_conflicts, "ledger": _cmd_ledger, "pause": _cmd_pause, "resume": _cmd_resume, "status": _cmd_status,
              "breaker": _cmd_breaker}
 
@@ -902,6 +940,17 @@ def register(sub) -> None:
     rsr.add_argument("--apply", action="store_true", help="actually act (also needs policy restart.allow_apply: true)")
     rsr.add_argument("--human-probe", type=float, default=DEFAULT_PROBE_S)
     rs.set_defaults(func=_dispatch)
+    ps = ssub.add_parser("permsync", help="compare harness permission allow lists against the canonical ai-sync policy")
+    psub = ps.add_subparsers(dest="permsync_command", required=True)
+    psp = psub.add_parser("plan", help="read-only diff plan per machine and harness (never broadens beyond canonical)")
+    _common(psp, machine=False)
+    psp.add_argument("--json", action="store_true")
+    psp.add_argument("--sync-repo", default=None, help="the ai-sync repo holding policy/permissions.yaml (default ~/.ai-sync)")
+    psp.add_argument("--home", default=None, help="home directory to read for this machine (default: the real one)")
+    psp.add_argument("--local-only", action="store_true", help="read only this machine's files")
+    psp.add_argument("--machines", default=None, help="comma-separated saved machines (default: all)")
+    psub.add_parser("apply", help="refuses: points at the existing ai-sync tool")
+    ps.set_defaults(func=_dispatch)
     hb = ssub.add_parser("handoff-brief", help="print a self-sufficient, secret-free briefing for a successor supervisor")
     hb.add_argument("--policy", default=None)
     hb.set_defaults(func=_dispatch)
