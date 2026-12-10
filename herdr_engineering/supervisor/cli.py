@@ -17,6 +17,7 @@ from typing import Any
 from ..attention import AttentionCenter
 from . import audit as audit_mod
 from .act import ActOutcome, ActResult, EscalationLedger, act
+from .ci_watch import CiReader, LiveCiReader, collect_targets, render_ci, watch_ci
 from .context import DEFAULT_TTL_S, ContextStore, load_context
 from .control import DEFAULT_CYCLE_S, HEARTBEAT_CYCLES, Control, SendGate, pid_alive
 from .digest import DEFAULT_SINCE_S, build_digest, cached_contexts, parse_duration, render_markdown
@@ -37,6 +38,7 @@ from .placement import (
     read_quarantined,
 )
 from .policy import (
+    DEFAULT_POLICY_FILE,
     Limits,
     Policy,
     PolicyError,
@@ -67,6 +69,7 @@ class Services:
     probe_runner: Any = None
     notifier: EscalationNotifier | None = None
     home: Path | None = None  # where claude/pi/codex transcripts live; None skips the token ledger
+    ci_reader: CiReader | None = None  # read-only gh/Woodpecker reader; None means the live one
 
 
 def default_services() -> Services:
@@ -308,7 +311,40 @@ def _digest_extras(args, svc: Services, result: ScanResult) -> dict[str, Any]:
             print(f"ledger skipped: {exc}", file=sys.stderr)
         extras["drift"] = scan_drift(svc.home, _local_panes(svc), min_prompts=args.drift_min_prompts,
                                      window=args.drift_window, threshold=args.drift_threshold)
+    if not args.no_ci:
+        extras["ci"] = _ci_report(args, svc, None).to_dict()
     return extras
+
+
+def _ci_report(args, svc: Services, repos: list[str] | None):
+    """PR and CI state for the repos the local panes work on. Read-only; proposed actions only."""
+    panes = _local_panes(svc)
+    store = ContextStore(svc.state / "context", ttl_s=args.context_ttl, loader=svc.load_context)
+    links = {} if args.no_context else {p.key: (r.pr_links if (r := store.get(p)) else ()) for p in panes}
+    try:
+        policy = load_policy(args.policy)
+    except PolicyError:
+        policy = load_policy(DEFAULT_POLICY_FILE)
+    targets = collect_targets(panes, links, repos)
+    return watch_ci(targets, svc.ci_reader or LiveCiReader(), policy.ci, svc.clock())
+
+
+def _cmd_ci(args, svc: Services) -> int:
+    try:
+        load_policy(args.policy)
+    except PolicyError as exc:
+        print(f"policy error: {exc}", file=sys.stderr)
+        return EXIT_POLICY
+    report = _ci_report(args, svc, args.repo).to_dict()
+    if args.json:
+        print(json.dumps(report, indent=1))
+    else:
+        print(f"{report['prs']} open pull request(s) across {report['targets']} target(s); proposed actions only, "
+              "nothing is executed")
+        print("\n".join(render_ci(report)) or "- none")
+        if report["unread"]:
+            print("unread (gh found no pull request): " + ", ".join(report["unread"]))
+    return EXIT_OK
 
 
 def _local_panes(svc: Services) -> list[PaneRef]:
@@ -442,7 +478,7 @@ def _cmd_placement(args, svc: Services) -> int:
 
 
 _HANDLERS = {"placement": _cmd_placement, "state": _cmd_state, "handoff-brief": _cmd_handoff_brief, "followup": _cmd_followup, "scan": _cmd_scan, "run": _cmd_run, "policy": _cmd_policy, "context": _cmd_context,
-             "digest": _cmd_digest, "ledger": _cmd_ledger, "pause": _cmd_pause, "resume": _cmd_resume, "status": _cmd_status,
+             "digest": _cmd_digest, "ci": _cmd_ci, "ledger": _cmd_ledger, "pause": _cmd_pause, "resume": _cmd_resume, "status": _cmd_status,
              "breaker": _cmd_breaker}
 
 
@@ -518,7 +554,15 @@ def register(sub) -> None:
     dg.add_argument("--drift-min-prompts", type=int, default=DEFAULT_MIN_PROMPTS, metavar="N", help="only sessions with at least N prompts are checked for topic drift")
     dg.add_argument("--drift-window", type=int, default=DEFAULT_WINDOW, metavar="N", help="compare the last N prompts with the first")
     dg.add_argument("--drift-threshold", type=float, default=DEFAULT_THRESHOLD, metavar="SIM", help="flag a session when the similarity (0 to 1) falls below this")
+    dg.add_argument("--no-ci", action="store_true", help="skip the read-only PR and CI watch")
     dg.set_defaults(func=_dispatch)
+    ci = ssub.add_parser("ci", help="read-only PR and CI watch for the repos the fleet works on; PROPOSED actions only")
+    _common(ci, machine=False)
+    ci.add_argument("--repo", action="append", metavar="OWNER/NAME", help="only this repo; repeatable")
+    ci.add_argument("--no-context", action="store_true", help="skip session-context lookups (PR links)")
+    ci.add_argument("--context-ttl", type=float, default=DEFAULT_TTL_S, help="context cache TTL seconds")
+    ci.add_argument("--json", action="store_true")
+    ci.set_defaults(func=_dispatch)
     lg = ssub.add_parser("ledger", help="read-only token usage and cost estimate per session, harness and model (orchestrator vs executor)")
     lg.add_argument("--json", action="store_true")
     lg.add_argument("--since", default=f"{DEFAULT_SINCE_S:.0f}", metavar="DURATION", help="window, e.g. 90m, 24h, 2d (default 24h)")

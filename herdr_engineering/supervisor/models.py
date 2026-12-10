@@ -67,6 +67,22 @@ def recommend(kind: PromptKind, harness: Harness) -> Remediation | None:
     return Remediation.RETRY_PROMPT if kind is PromptKind.WORKING_STALLED else Remediation.RESTART_PI_SESSION
 
 
+class CiAction(StrEnum):
+    """What the supervisor may PROPOSE for a pull request. Nothing in this version executes any of them."""
+
+    RETRIGGER_EMPTY_COMMIT = "retrigger_empty_commit"
+    FIX_AND_PUSH = "fix_and_push"
+    SHIP_VIA_HERDR_ENG = "ship_via_herdr_eng"
+    MERGE_WHEN_GREEN = "merge_when_green"
+    ESCALATE = "escalate"
+    NONE = "none"  # nothing for the supervisor or a human to do now (waiting, or CI merges)
+
+
+# The actions that push a commit or merge: the `ci:` policy section decides whether each is proposed or escalated.
+CI_PUSHING_ACTIONS = frozenset({CiAction.RETRIGGER_EMPTY_COMMIT, CiAction.FIX_AND_PUSH, CiAction.SHIP_VIA_HERDR_ENG,
+                                CiAction.MERGE_WHEN_GREEN})
+
+
 class Verdict(StrEnum):
     APPROVE = "approve"
     ESCALATE = "escalate"

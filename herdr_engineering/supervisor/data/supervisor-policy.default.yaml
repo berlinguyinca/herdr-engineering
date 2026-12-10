@@ -123,3 +123,15 @@ remediations:
   redraw_garbled: escalate
   working_stalled: escalate
   ci_unit_gates_hang: escalate
+
+# CI watch (`supervisor ci`): what the supervisor may PROPOSE for a pull request. Nothing executes these in this version.
+# Anything that pushes a commit or merges stays `escalate` (a human decides) unless you change it to `propose`.
+# A held, draft or --admin/force case always escalates, and where .herdr/pipeline.yaml is `mode: on` merging is never
+# proposed (CI merges). Actions: retrigger_empty_commit, fix_and_push, ship_via_herdr_eng, merge_when_green.
+ci:
+  pending_too_long_minutes: 60
+  actions:
+    retrigger_empty_commit: escalate
+    fix_and_push: escalate
+    ship_via_herdr_eng: escalate
+    merge_when_green: escalate

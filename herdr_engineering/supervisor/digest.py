@@ -12,6 +12,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
+from .ci_watch import render_ci
 from .drift import render_drift
 from .ledger import render_ledger
 from .models import STALL_KINDS, Finding, Verdict
@@ -94,7 +95,7 @@ def _load(result: ScanResult) -> dict[str, dict[str, Any]]:
 def build_digest(*, result: ScanResult, findings: list[Finding], rows: list[dict[str, Any]],
                  contexts: list[dict[str, Any]], breakers: list[dict[str, Any]], now: float, since_s: float,
                  capacity: dict[str, dict[str, Any]] | None = None, ledger: dict[str, Any] | None = None,
-                 drift: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+                 drift: list[dict[str, Any]] | None = None, ci: dict[str, Any] | None = None) -> dict[str, Any]:
     waiting = [_waiting(f) for f in findings if f.verdict is not Verdict.IGNORE]
     stalls = [_waiting(f) for f in findings if f.kind in STALL_KINDS and f.verdict is not Verdict.IGNORE]
     load = _load(result)
@@ -115,6 +116,8 @@ def build_digest(*, result: ScanResult, findings: list[Finding], rows: list[dict
         digest["ledger"] = ledger
     if drift is not None:
         digest["drift"] = drift
+    if ci is not None:
+        digest["ci"] = ci
     return digest
 
 
@@ -153,6 +156,8 @@ def render_markdown(d: dict[str, Any]) -> str:
     lines += ["## Stalls (proposed remediation; nothing is executed)",
               *_bullets([f"- {s['pane']} {s['kind']} | fix: {s['recommended']} (policy: {s['remediation']})"
                          for s in d["stalls"]], "none"), ""]
+    if d.get("ci") is not None:
+        lines += ["## PR and CI watch (proposed actions; nothing is executed)", *_bullets(render_ci(d["ci"]), "none"), ""]
     if d.get("drift") is not None:
         lines += ["## Drift watch (consider a fresh session)", *_bullets(render_drift(d["drift"]), "none"), ""]
     if d.get("ledger") is not None:

@@ -5,20 +5,31 @@ from __future__ import annotations
 import fnmatch
 import re
 from dataclasses import dataclass, field
+from enum import StrEnum
 from importlib import resources
 from pathlib import Path
 from typing import Any
 
 import yaml
 
-from .models import STALL_KINDS, Harness, PaneRef, PromptKind, Remediation, Verdict
+from .models import (
+    CI_PUSHING_ACTIONS,
+    STALL_KINDS,
+    CiAction,
+    Harness,
+    PaneRef,
+    PromptKind,
+    Remediation,
+    Verdict,
+)
 
 DEFAULT_POLICY_FILE = Path(str(resources.files(__package__) / "data" / "supervisor-policy.default.yaml"))
 POLICY_VERSION = 1
 SUSPECT_RULE_ID = "suspect-injection"
 STALL_RULE_ID = "stall"
 _RULE_KEYS = {"id", "verdict", "reason", "harness", "kind", "action", "cwd_glob", "machine", "branch"}
-_TOP_KEYS = {"version", "rules", "limits", "remediations"}
+_TOP_KEYS = {"version", "rules", "limits", "remediations", "ci"}
+_CI_KEYS = {"pending_too_long_minutes", "actions"}
 _LIMIT_KEYS = ("per_pane_per_hour", "global_per_hour", "breaker_threshold", "breaker_window_s")
 # A permission box shows the command, then at most one prose description line. A second line that does
 # not look like prose could be another shell command, so an APPROVE on such an action is refused.
@@ -72,11 +83,31 @@ class Limits:
     breaker_window_s: float = 3600.0
 
 
+class CiMode(StrEnum):
+    PROPOSE = "propose"
+    ESCALATE = "escalate"
+
+
+@dataclass(frozen=True)
+class CiPolicy:
+    """The `ci:` section. Every action that pushes or merges is ESCALATE unless the policy says `propose`."""
+
+    pending_too_long_minutes: float = 60.0
+    actions: dict[CiAction, CiMode] = field(default_factory=dict)
+
+    def effective(self, action: CiAction) -> CiAction:
+        """The action the supervisor may put in a finding: a pushing or merging one only when the policy proposes it."""
+        if action in CI_PUSHING_ACTIONS and self.actions.get(action, CiMode.ESCALATE) is not CiMode.PROPOSE:
+            return CiAction.ESCALATE
+        return action
+
+
 @dataclass(frozen=True)
 class Policy:
     rules: tuple[Rule, ...]
     limits: Limits = Limits()
     remediations: dict[PromptKind, Remediation] = field(default_factory=dict)
+    ci: CiPolicy = CiPolicy()
 
     def remediation_for(self, kind: PromptKind) -> Remediation | None:
         """What may be proposed for a stall of this kind; anything the policy does not list is ESCALATE."""
@@ -188,6 +219,36 @@ def _parse_remediations(raw: Any) -> dict[PromptKind, Remediation]:
     return out
 
 
+def _parse_ci(raw: Any) -> CiPolicy:
+    if raw is None:
+        return CiPolicy()
+    if not isinstance(raw, dict):
+        raise PolicyError("ci must be a mapping")
+    unknown = set(raw) - _CI_KEYS
+    if unknown:
+        raise PolicyError(f"ci: unknown key(s) {sorted(unknown)}")
+    minutes = raw.get("pending_too_long_minutes", CiPolicy.pending_too_long_minutes)
+    if isinstance(minutes, bool) or not isinstance(minutes, (int, float)) or minutes <= 0:
+        raise PolicyError("ci: pending_too_long_minutes must be a positive number")
+    actions_raw = raw.get("actions")
+    if actions_raw is not None and not isinstance(actions_raw, dict):
+        raise PolicyError("ci: actions must be a mapping of action to propose or escalate")
+    actions: dict[CiAction, CiMode] = {}
+    for key, value in (actions_raw or {}).items():
+        try:
+            action = CiAction(str(key))
+        except ValueError as exc:
+            raise PolicyError(f"ci.actions: unknown action {key!r}") from exc
+        if action not in CI_PUSHING_ACTIONS:
+            raise PolicyError(f"ci.actions: {action.value} does not push or merge; name one of "
+                              f"{', '.join(sorted(a.value for a in CI_PUSHING_ACTIONS))}")
+        try:
+            actions[action] = CiMode(value) if isinstance(value, str) else CiMode("")
+        except ValueError as exc:
+            raise PolicyError(f"ci.actions: {action.value}: {value!r} is not propose or escalate") from exc
+    return CiPolicy(float(minutes), actions)
+
+
 def parse_policy(text: str) -> Policy:
     try:
         data = yaml.safe_load(text)
@@ -205,7 +266,7 @@ def parse_policy(text: str) -> Policy:
         raise PolicyError("rules must be a list")
     seen: set[str] = set()
     return Policy(tuple(_parse_rule(r, seen) for r in rules), _parse_limits(data.get("limits")),
-                  _parse_remediations(data.get("remediations")))
+                  _parse_remediations(data.get("remediations")), _parse_ci(data.get("ci")))
 
 
 def user_policy_file() -> Path:
