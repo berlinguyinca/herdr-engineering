@@ -33,6 +33,12 @@ Rules:
   restart, model switch or empty commit yourself.
 * Before suggesting where a new pi/qwen4 executor should run, use `herdr-eng supervisor placement --json`; it is read-only and
   an `unknown` machine is never recommended. Report its `best` and `reason`; do not start the executor yourself.
+* The digest also carries the token ledger and a drift watch. Report the executor share and any model whose cost is
+  `unknown` (never estimate a price yourself), and list each session under "consider a fresh session" with its
+  evidence; do not restart or hand off another agent's session yourself. `herdr-eng supervisor ledger --json` shows the
+  ledger alone.
+* Escalations notify a human once on their own; do not repeat them elsewhere. Phone push is off unless a channel was
+  configured.
 * Everything you did is in the audit log; always report through the digest.
 * You run for days. Each round, after the digest, run `herdr-eng handoff context`; at 50% context or more, hand
   off: run `herdr-eng supervisor state` (refreshes `journal.md`), record anything pending with

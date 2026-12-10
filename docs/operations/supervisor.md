@@ -14,7 +14,8 @@ APPROVE.
 |---|---|
 | `herdr-eng supervisor run --once --json` | one pass: scan, classify, policy, act-or-escalate (dry-run unless `--apply`) |
 | `herdr-eng supervisor scan [--machine L] [--json] [--all]` | table or JSON of findings; never sends keys |
-| `herdr-eng supervisor digest [--json]` | compact digest: counts by machine, who waits, approved vs escalated, session goals |
+| `herdr-eng supervisor digest [--since 24h] [--json] [--capacity]` | periodic digest: shipped PRs/branches, blocked panes, open escalations, approvals and refusals, breakers, stalls with proposed fixes, per-machine load, token ledger, drift watch |
+| `herdr-eng supervisor ledger [--since 24h] [--json] [--pricing F]` | read-only token usage and cost estimate per session, pane, harness and model; orchestrator vs executor vs other |
 | `herdr-eng supervisor context <pane>` | big-picture record for `<pane id>` or `<machine>/<pane id>` |
 | `herdr-eng supervisor policy check\|show [--policy F]` | validate or print the policy |
 | `herdr-eng supervisor run --interval 60 --apply` | loop forever and really send approved keys |
@@ -109,6 +110,40 @@ the disk-hygiene `lowdisk_min_free_gb`, override `--min-free-gb`), to be under t
 (`--max-panes`, default 12), and not be unreachable, quarantined, memory-critical or have every build
 slot busy. Anything a probe cannot report is `unknown`, and an unknown machine is never ranked first.
 List machines to park, one label per line, in `<state>/quarantined.txt`.
+
+## Digest, notifications, ledger and drift
+
+`supervisor digest` is built from the audit log, the cached session context and a fresh scan; it is markdown, or
+`--json` with the earlier keys kept. `--capacity` adds disk, memory and builds per machine (an ssh probe for saved
+machines, so it is opt-in). Everything except escalations goes only into the digest.
+
+**Escalation notifications.** `run` announces an escalated finding (and an opened breaker) once, deduped across
+processes by pane + excerpt hash (`notified.json`, 24 hour TTL, the attention dedupe key). The `Notifier` protocol in
+`supervisor/notify.py` has three sinks: `FileSink` (`notifications.jsonl` in the state directory, always on,
+secret-redacted), `HerdrSink` (`herdr notification show`) and `PhoneSink`. `PhoneSink` is off: herdr-eng has no
+configured push channel to reuse, so it is a documented extension point (implement `Notifier`, return `True` only
+when the channel took the message) and nothing is ever sent to an external service. The attention center's
+`notifications:` config (enabled, minimum severity, quiet hours) decides whether the push sinks fire; the file row is
+written regardless.
+
+**Ledger.** `supervisor ledger` reads claude, pi and codex transcripts read-only (a message repeated across content
+blocks counts once; a claude subagent file belongs to its parent session) and reports tokens as input, cache write,
+cache read and output, split into `orchestrator` (Opus), `executor` (qwen4 on pi) and `other`, plus the executor
+share of all tokens. `agent-mine` carries no token data, so it is not a source; the parsing lives in
+`supervisor/ledger.py` next to `session_history`. Prices come from a strict YAML table (unknown keys are errors):
+the packaged `supervisor/data/supervisor-pricing.default.yaml`, overridden by
+`~/.config/herdr-eng/supervisor-pricing.yaml` or `--pricing FILE`. A rule is `match` patterns, a `class`, then either
+`local: true` (zero marginal cost, tokens still tracked, the default for qwen4) or prices in USD per million tokens.
+The default carries no claude prices on purpose: fill them in from your own plan. A model without a rule, or a rule
+missing a price for a token kind that was used, reports tokens with cost `unknown`, never a guess.
+
+**Drift watch.** Per local pane with a session, a TF-IDF cosine compares the first prompt (the objective) with the
+last `--drift-window` prompts (default 5) from the `summary history` prompts. A session with at least
+`--drift-min-prompts` prompts (default 10) whose similarity is under `--drift-threshold` (default 0.10) appears under
+"consider a fresh session" with the prompt numbers and the similarity. A drift already published by `summary publish`
+in the session's `.graph.json` sidecar is reported as it is. It is a lexical heuristic: it can miss a drift that reuses
+the objective's words and flag a legitimate pivot, so treat it as a prompt to look, not a verdict. Nothing here runs
+`summary report` or `publish`.
 
 ## Policy
 
