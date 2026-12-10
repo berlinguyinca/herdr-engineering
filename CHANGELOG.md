@@ -21,6 +21,11 @@ YYYY-MM-DD. The format follows Keep a Changelog.
 - Tests that forced pressure with a fixed 1% line or a 99% reserve (`test_build_hygiene.py`, `test_cargo_host.py`) derive it from the filesystem's real usage; a whiteale CI node's `/tmp` is 0.7% used. Reproduced on a 20 GB HFS+ image at 0.5% used: 6 failures before, 0 after.
 - `scratch_safety` and `build_cleanup` run `ps`/`lsof` under `C.UTF-8` and decode UTF-8. Under a locale the host lacks (a CI agent leaking `LANG=en_US.UTF-8` into an image without it), `ps` printed `café` as `caf?`, so a live process using `.../dd-café` no longer named it and the scratch reaper judged the directory unused. Whiteale: 3/3 failures under en_US before, 3/3 passes after.
 - `test_foreign_owner_refused` picks a directory really owned by another user (`/usr/bin` shows the caller's uid inside an unprivileged apptainer image); the fleet-watch timeout test uses 15 s, not 1 s, against its 60 s hang; the two ReDoS/linear-scan timing bounds allow a loaded CI node (measured 1.05 s and 3.02 s for linear work; the regressions took 7 s+ and minutes).
+### Feat: supervisor token and cost ledger (`supervisor ledger`)
+
+- `supervisor ledger [--json] [--since 24h] [--pricing FILE]` reads claude, pi and codex transcripts (read-only, messages de-duplicated by id, claude subagent files attributed to the parent session) and reports tokens per session, pane, harness and model, split into orchestrator (Opus), executor (qwen4 on pi) and other, with the executor share of all tokens. The same section appears in `supervisor digest`.
+- Prices live in a strict YAML table (`supervisor/data/supervisor-pricing.default.yaml`, override `~/.config/herdr-eng/supervisor-pricing.yaml`): qwen4 is local, zero marginal cost with tokens tracked; a model without a price reports tokens with cost `unknown`, never a guessed price.
+
 ### Feat: supervisor digest and escalation notifications
 
 - `supervisor digest [--since 24h] [--json] [--capacity]` is now a periodic digest in markdown (for the supervisor agent) or JSON: PRs and branches seen in session records, blocked panes, open escalations, approvals sent/dry-run/refused and escalated counts in the window, open breakers, stalls with their proposed remediation, and per-machine pane load (`--capacity` adds disk, memory and builds from the placement probe). The earlier JSON keys are kept.

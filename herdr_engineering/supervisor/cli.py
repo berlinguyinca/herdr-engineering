@@ -21,6 +21,7 @@ from .context import DEFAULT_TTL_S, ContextStore, load_context
 from .control import DEFAULT_CYCLE_S, HEARTBEAT_CYCLES, Control, SendGate, pid_alive
 from .digest import DEFAULT_SINCE_S, build_digest, cached_contexts, parse_duration, render_markdown
 from .human import DEFAULT_PROBE_S, DEFAULT_QUIET_S, HumanGuard
+from .ledger import PricingError, build_ledger, load_pricing, render_ledger
 from .limits import LimitGuard
 from .models import LOCAL_MACHINE, ContextRecord, Finding, PaneRef, Verdict
 from .notify import EscalationNotifier, default_notifier
@@ -64,11 +65,12 @@ class Services:
     pid: Callable[[], int] = os.getpid
     probe_runner: Any = None
     notifier: EscalationNotifier | None = None
+    home: Path | None = None  # where claude/pi/codex transcripts live; None skips the token ledger
 
 
 def default_services() -> Services:
     state = audit_mod.state_dir()
-    return Services(fleet=HerdrFleet(), state=state, notifier=default_notifier(state))
+    return Services(fleet=HerdrFleet(), state=state, notifier=default_notifier(state), home=Path.home())
 
 
 def _finding_dict(f: Finding) -> dict[str, Any]:
@@ -298,7 +300,39 @@ def _digest_extras(args, svc: Services, result: ScanResult) -> dict[str, Any]:
         extras["capacity"] = {c.machine: {k: v for k, v in capacity_dict(c, Ranked(c.machine, True, "")).items()
                                           if k in ("free_disk_gb", "memory_pressure", "builds_running", "build_slots")}
                               for c in caps}
+    if svc.home is not None:
+        try:
+            extras["ledger"] = _ledger(args, svc, parse_duration(args.since))
+        except PricingError as exc:
+            print(f"ledger skipped: {exc}", file=sys.stderr)
     return extras
+
+
+def _local_panes(svc: Services) -> list[PaneRef]:
+    try:
+        return svc.fleet.list_panes(LOCAL_MACHINE)
+    except Exception:
+        return []
+
+
+def _ledger(args, svc: Services, since_s: float) -> dict[str, Any]:
+    assert svc.home is not None
+    return build_ledger(svc.home, load_pricing(getattr(args, "pricing", None)), now=svc.clock(), since_s=since_s,
+                        panes=_local_panes(svc))
+
+
+def _cmd_ledger(args, svc: Services) -> int:
+    try:
+        since_s = parse_duration(args.since)
+        ledger = _ledger(args, svc, since_s) if svc.home is not None else None
+    except (ValueError, PricingError) as exc:
+        print(str(exc), file=sys.stderr)
+        return EXIT_USAGE
+    if ledger is None:
+        print("no home directory to read transcripts from", file=sys.stderr)
+        return EXIT_USAGE
+    print(json.dumps(ledger, indent=1) if args.json else render_ledger(ledger), end="" if not args.json else "\n")
+    return EXIT_OK
 
 
 def _cmd_digest(args, svc: Services) -> int:
@@ -405,7 +439,7 @@ def _cmd_placement(args, svc: Services) -> int:
 
 
 _HANDLERS = {"placement": _cmd_placement, "state": _cmd_state, "handoff-brief": _cmd_handoff_brief, "followup": _cmd_followup, "scan": _cmd_scan, "run": _cmd_run, "policy": _cmd_policy, "context": _cmd_context,
-             "digest": _cmd_digest, "pause": _cmd_pause, "resume": _cmd_resume, "status": _cmd_status,
+             "digest": _cmd_digest, "ledger": _cmd_ledger, "pause": _cmd_pause, "resume": _cmd_resume, "status": _cmd_status,
              "breaker": _cmd_breaker}
 
 
@@ -479,6 +513,11 @@ def register(sub) -> None:
     dg.add_argument("--since", default=f"{DEFAULT_SINCE_S:.0f}", metavar="DURATION", help="window, e.g. 90m, 24h, 2d (default 24h)")
     dg.add_argument("--capacity", action="store_true", help="also probe each machine's disk, memory and builds (ssh for saved machines)")
     dg.set_defaults(func=_dispatch)
+    lg = ssub.add_parser("ledger", help="read-only token usage and cost estimate per session, harness and model (orchestrator vs executor)")
+    lg.add_argument("--json", action="store_true")
+    lg.add_argument("--since", default=f"{DEFAULT_SINCE_S:.0f}", metavar="DURATION", help="window, e.g. 90m, 24h, 2d (default 24h)")
+    lg.add_argument("--pricing", default=None, metavar="FILE", help="pricing YAML (default ~/.config/herdr-eng/supervisor-pricing.yaml, else the packaged default)")
+    lg.set_defaults(func=_dispatch)
     sta = ssub.add_parser("state", help="all durable supervisor state in one tree; refreshes journal.md")
     sta.add_argument("--policy", default=None)
     sta.add_argument("--json", action="store_true")

@@ -12,6 +12,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
+from .ledger import render_ledger
 from .models import STALL_KINDS, Finding, Verdict
 from .scan import ScanResult
 from .state import open_escalations, redact
@@ -151,6 +152,8 @@ def render_markdown(d: dict[str, Any]) -> str:
     lines += ["## Stalls (proposed remediation; nothing is executed)",
               *_bullets([f"- {s['pane']} {s['kind']} | fix: {s['recommended']} (policy: {s['remediation']})"
                          for s in d["stalls"]], "none"), ""]
+    if d.get("ledger") is not None:
+        lines += [render_ledger(d["ledger"], heading="## Token usage").rstrip("\n"), ""]
     lines += ["## Machines", *_bullets([_machine_line(m, v) for m, v in d["load"].items()], "no machines read"), ""]
     return "\n".join(lines)
 
