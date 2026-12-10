@@ -14,12 +14,13 @@
 #                                  [--memory-private-egress-recover SAVED_ATTEMPT]
 #                                  [--allow-divergent] [--allow-script-mismatch]
 #   The script that runs is not the target's: it deploys --ref's compose files and helpers. Right after it
-#   resolves --ref (under the lock, before any deploy step), its git blob is compared with
-#   deploy/control-plane/deploy.sh at the target commit. Identical: silent.
+#   resolves --ref (under the lock, before any deploy step), the whole deploy/control-plane/ directory it runs
+#   from (deploy.sh and the helpers it sources) is compared with that directory at the target commit, working
+#   tree included: uncommitted edits and untracked files count. Identical: silent.
 #   Different, and this IS the pinned tool (realpath of ${HERDR_DEPLOY_TOOL:-~/.local/bin/herdr-deploy}): one
-#   WARNING, then it deploys (the tool was tested before it was installed). Different from any other checkout
-#   or worktree: refused, exit 1 (git pull it, or use herdr-deploy); --allow-script-mismatch continues with a
-#   WARNING. --dry-run only warns.
+#   WARNING naming up to 5 differing paths and the count, then it deploys (the tool was tested before it was
+#   installed). Different from any other checkout or worktree: refused, exit 1, naming the pinned tool path
+#   (git pull it, or use the tool); --allow-script-mismatch continues with a WARNING. --dry-run only warns.
 #
 # What it does, in order:
 #   1. checks the central fleet config (default
@@ -430,24 +431,40 @@ trap finish EXIT
 trap 'trap "" INT TERM HUP; exit 130' INT
 trap 'trap "" INT TERM HUP; exit 143' TERM HUP
 
-# Compare the running script with the target's (called right after FULL is resolved, before any deploy step; a refusal
-# exits holding the deploy lock, which the kernel releases).
-check_script_matches_target() {
-  local target_blob local_blob self msg
-  target_blob="$(git -C "$REF_REPO" rev-parse --verify -q "$FULL:deploy/control-plane/deploy.sh" 2>/dev/null || true)"
+# Compare this deploy/control-plane/ directory (deploy.sh and the helpers it sources or runs from $HERE) with the
+# target's: tracked edits, committed differences and untracked files all count. Called right after FULL is resolved,
+# before any deploy step; a refusal exits holding the deploy lock, which the kernel releases.
+differing_control_plane_paths() {
+  # The target's objects may live in another repository (REF_REPO); borrow them read-only for the diff.
+  local objs
+  objs="$(git -C "$REF_REPO" rev-parse --path-format=absolute --git-path objects)"
+  {
+    GIT_ALTERNATE_OBJECT_DIRECTORIES="$objs" git -C "$HERE" diff --relative --name-only "$FULL" -- . \
+      || echo "(could not compare with $SHA)"
+    git -C "$HERE" ls-files --others --exclude-standard -- . || true
+  } | sort -u
+}
+
+check_control_plane_matches_target() {
+  local self msg tool paths count shown
+  git -C "$REF_REPO" rev-parse --verify -q "$FULL:deploy/control-plane/deploy.sh" >/dev/null 2>&1 \
+    || { echo "WARNING: $SHA has no deploy/control-plane/deploy.sh; running this one" >&2; return 0; }
+  paths="$(differing_control_plane_paths)"
+  [ -n "$paths" ] || return 0
+  count="$(printf '%s\n' "$paths" | wc -l)"
+  shown="$(printf '%s\n' "$paths" | head -n 5 | paste -sd, - | sed 's/,/, /g')"
+  [ "$count" -le 5 ] || shown="$shown, and $((count - 5)) more"
   self="$(readlink -f "${BASH_SOURCE[0]}")"
-  local_blob="$(git hash-object "$self")"
-  [ -n "$target_blob" ] || { echo "WARNING: $SHA has no deploy/control-plane/deploy.sh; running this one" >&2; return 0; }
-  [ "$target_blob" != "$local_blob" ] || return 0
-  msg="this deploy.sh (${local_blob:0:12}) differs from $SHA's (${target_blob:0:12})"
+  tool="${HERDR_DEPLOY_TOOL:-$HOME/.local/bin/herdr-deploy}"
+  msg="this deploy/control-plane ($HERE) differs from $SHA's in $count path(s): $shown"
   if [ "$DRY" = 1 ]; then
     echo "WARNING: $msg; a real deploy from here would be refused unless it is the pinned tool" >&2
-  elif [ "$self" = "$(readlink -f "${HERDR_DEPLOY_TOOL:-$HOME/.local/bin/herdr-deploy}" 2>/dev/null || true)" ]; then
-    echo "WARNING: $msg; deploying with the pinned tool's own script" >&2
+  elif [ "$self" = "$(readlink -f "$tool" 2>/dev/null || true)" ]; then
+    echo "WARNING: $msg; deploying with the pinned tool's own scripts" >&2
   elif [ "$ALLOW_SCRIPT_MISMATCH" = 1 ]; then
     echo "WARNING: $msg; continuing because of --allow-script-mismatch" >&2
   else
-    echo "$msg: deploy with ~/.local/bin/herdr-deploy, or git pull this checkout; --allow-script-mismatch overrides" >&2
+    echo "$msg: deploy with the pinned tool $tool, or git pull this checkout; --allow-script-mismatch overrides" >&2
     exit 1
   fi
 }
@@ -466,7 +483,7 @@ if [ "$DRY" = 0 ] && [ "$FETCH" = 1 ]; then git -C "$REPO" fetch -q origin; fi
 FULL="$(git -C "$REF_REPO" rev-parse --verify "$REF^{commit}")"
 SHA="${FULL:0:12}"
 TAG="$SHA"
-check_script_matches_target
+check_control_plane_matches_target
 
 WORK="$(mktemp -d)"
 if [ "$DRY" = 1 ]; then
