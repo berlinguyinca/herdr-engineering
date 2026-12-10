@@ -172,8 +172,9 @@ def _slug(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-") or "work"
 
 
-def _room(c: MachineCapacity, max_panes: int) -> int:
-    return max_panes - sum((c.panes_by_harness or {}).values())
+def pane_room(c: MachineCapacity, max_panes: int) -> int:
+    """Free pane slots on a machine. An unknown pane count has NO room (same answer as placement.py)."""
+    return 0 if c.panes_by_harness is None else max_panes - sum(c.panes_by_harness.values())
 
 
 def build_plan(goal: str, repo: str, policy: DispatchPolicy, caps: Sequence[MachineCapacity], *, executors: int,

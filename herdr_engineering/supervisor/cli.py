@@ -28,6 +28,7 @@ from .dispatch import (
     DispatchPlan,
     HerdrLaunchSink,
     build_plan,
+    pane_room,
     run_plan,
 )
 from .drift import DEFAULT_MIN_PROMPTS, DEFAULT_THRESHOLD, DEFAULT_WINDOW, scan_drift
@@ -653,8 +654,7 @@ def _cmd_dispatch_run(args, svc: Services) -> int:
     machines = sorted({x.machine for x in (*plan.orchestrators, *plan.steps) if x.machine})
     room = None
     if args.apply and machines:
-        room = {c.machine: 0 if c.panes_by_harness is None else args.max_panes - sum(c.panes_by_harness.values())
-                for c in _fresh_capacity(args, svc, machines)}  # an unknown pane count has no room
+        room = {c.machine: pane_room(c, args.max_panes) for c in _fresh_capacity(args, svc, machines)}
     try:
         out = run_plan(plan, policy, svc.launch_sink or HerdrLaunchSink(), audit_mod.AuditLog(svc.state / "audit.jsonl"),
                        apply=args.apply, gate=gate, only=args.only or (),

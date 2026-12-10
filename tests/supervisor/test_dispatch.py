@@ -23,6 +23,7 @@ from herdr_engineering.supervisor.dispatch import (
     LimitViolation,
     RoutingViolation,
     build_plan,
+    pane_room,
     run_plan,
     validate_plan,
     validate_routing,
@@ -320,3 +321,9 @@ def test_cli_apply_gives_no_room_to_a_machine_whose_pane_listing_failed(tmp_path
     svc.fleet.broken.add("local")  # the pane count of the planned machine is now unknown
     assert execute(parse("dispatch", "run", str(plan_file), "--apply", "--policy", str(policy_file)), svc) != 0
     assert "pane cap" in capsys.readouterr().err and sink.calls == []
+
+
+def test_pane_room_unknown_count_has_no_room_and_known_counts_subtract():
+    assert pane_room(cap("m", panes=None), 12) == 0
+    assert pane_room(cap("m", panes=5), 12) == 7
+    assert pane_room(cap("m", panes=12), 12) == 0
