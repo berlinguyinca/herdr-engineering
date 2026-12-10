@@ -539,16 +539,22 @@ def test_managed_build_honours_free_space_reserve_override_and_cleanup_policy(tm
     config = tmp_path / "config.yaml"
     cache = tmp_path / "cache"
     cache.mkdir()
-    # A reserve of 99% free can never be met; cleanup is off, so the tiers are not retried after a sweep.
+    # A reserve this disk cannot keep (half its usage short of 100% free; a fixed 99% is kept by a large, nearly
+    # empty CI disk at 0.7% used); cleanup is off, so the tiers are not retried after a sweep.
+    from herdr_engineering.build_cleanup import _usage
+    usage = _usage(cache)
+    if usage <= 0:
+        pytest.skip("the filesystem reports no usage at all")
+    reserve = 100 - usage / 2
     config.write_text(yaml.safe_dump({
         "build_cleanup": {"enabled": False},
         "fabric_build_cache": {"enabled": True, "local": {
-            "manage_targets": True, "min_free_disk_percent": 99,
+            "manage_targets": True, "min_free_disk_percent": reserve,
             "storage_tiers": [{"name": "internal", "directory": str(cache)}]}}}))
     launcher = str(home / ".local/bin/cargo")
     refused = subprocess.run([launcher, "build", "--offline"], cwd=workspace, text=True, capture_output=True,
                              timeout=60, env=_launcher_env(home, config, tmp_path / "state"))
-    assert refused.returncode != 0 and "keeps 99% of its disk free" in refused.stderr
+    assert refused.returncode != 0 and f"keeps {reserve:g}% of its disk free" in refused.stderr, refused.stderr
     assert not (workspace / "target").exists()
     allowed = subprocess.run([launcher, "build", "--offline"], cwd=workspace, text=True, capture_output=True,
                              timeout=90, env=_launcher_env(home, config, tmp_path / "state",
