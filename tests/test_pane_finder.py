@@ -515,3 +515,13 @@ def test_popup_finder_in_a_real_terminal_lists_previews_and_opens_the_summary(mo
                 except (ProcessLookupError, ChildProcessError):
                     pass
             os.close(fd)
+
+
+def test_a_finished_agent_has_its_own_mark_and_sorts_with_the_idle_ones():
+    # herdr reports "done" for an agent that finished its turn; it showed "?" and sorted with the shells.
+    done = row(pane="w9:p1", state="done", agent="claude", task="finished the review", order=(0, 9, "w9:p1"))
+    shell = row(pane="w9:p2", state="unknown", agent="", task="", order=(0, 9, "w9:p2"))
+    ordered = [r.pane_id for r in pf.sort_rows([shell, done])]
+    assert ordered == ["w9:p1", "w9:p2"]
+    line = next(ln for ln in pf.render_list([done], UI(), 120, 6, color=False) if "finished" in ln)
+    assert "✓" in line and "?" not in line

@@ -57,7 +57,11 @@ HEADER_ROWS = 2          # title line + column heads; the body starts on screen 
 DOUBLE_CLICK_S = 0.4
 LOCAL_REFRESH_S, REMOTE_REFRESH_S = 2.0, 6.0
 MIRROR_LOCAL_S, MIRROR_REMOTE_S = 0.4, 1.0
-_RANK = {"attention": 0, "blocked": 0, "working": 1, "idle": 2}
+_RANK = {"attention": 0, "blocked": 0, "working": 1, "done": 2, "idle": 2}
+# herdr also reports "done" (an agent that finished its turn); the shared TUI tables do not know it, so it showed "?"
+# and sorted with the shells.
+_DOT = {**_STATE_DOT, "done": "✓"}
+_COLOR = {**_STATE_COLOR, "done": "green"}
 
 
 # ------------------------------------------------------------------------------------------------ data model
@@ -201,14 +205,14 @@ def render_list(rows: list[Row], ui: UI, width: int, height: int, *, total: int 
         if r.error:
             lines.append(_paint(pad(f"  · {pad(r.machine, host_w)} host unreachable: {r.error}", width), "gray", color))
             continue
-        dot = _STATE_DOT.get(r.state, "?")
+        dot = _DOT.get(r.state, "?")
         where = f"{r.workspace}/{r.tab}" if r.tab else r.workspace
         place = r.cwd + (f" ({r.branch})" if r.branch else "")
         # A pane with no agent is a plain shell (the popup header already says so); one with no title says that too.
         text = (pad(r.machine, host_w) + " " + pad(r.agent or "shell", agent_w) + " " + pad(where, where_w) + " "
                 + pad(r.task or "(no title)", task_w) + (" " + pad(place, cwd_w) if cwd_w else ""))
         mark = "▸ " if i == sel else "  "
-        line = _paint(mark, "bold", color) + _paint(dot, _STATE_COLOR.get(r.state, "gray"), color) + " " + text
+        line = _paint(mark, "bold", color) + _paint(dot, _COLOR.get(r.state, "gray"), color) + " " + text
         if i == sel and color:
             line = "\x1b[7m" + _ANSI.sub("", line) + RESET
         lines.append(fit_line(line, width))
@@ -667,7 +671,7 @@ class Preview:
 
     def show(self, row: Row, live_ids: set[str]) -> None:
         write_state(self.path, {"machine": row.machine, "pane_id": row.pane_id, "ref": f"{row.machine}/{row.pane_id}",
-                                "header": f"{_STATE_DOT.get(row.state, '?')} {row.machine}  {row.agent or 'shell'}  "
+                                "header": f"{_DOT.get(row.state, '?')} {row.machine}  {row.agent or 'shell'}  "
                                           f"{row.workspace}/{row.tab}  {row.task or row.pane_id}"})
         if self.alive(live_ids):
             return
@@ -879,7 +883,7 @@ def terminal_size(fd: int = 1) -> tuple[int, int]:
 
 
 def row_header(row: Row) -> str:
-    return f"{_STATE_DOT.get(row.state, '?')} {row.machine}  {row.agent or 'shell'}  {row.workspace}/{row.tab}  {row.task or row.pane_id}"
+    return f"{_DOT.get(row.state, '?')} {row.machine}  {row.agent or 'shell'}  {row.workspace}/{row.tab}  {row.task or row.pane_id}"
 
 
 def _print_summary(rows, args, width: int) -> int:
