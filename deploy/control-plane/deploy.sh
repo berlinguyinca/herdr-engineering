@@ -1600,6 +1600,17 @@ ci_relay_reaches_control_plane() {
   [ -n "$code" ] && [ "$code" != 000 ]
 }
 
+# retired_by_deploy UNIT [yes|no]: record (yes), forget (no) or ask (no argument) whether a deploy disabled UNIT. A rollback
+# re-enables such a timer, but must not switch on one the operator left off.
+retired_by_deploy() {
+  local stamp="$HOME/.local/state/herdr-jobs/retired-timers/$1"
+  case "${2:-}" in
+    yes) mkdir -p -m 700 "${stamp%/*}" && : > "$stamp" ;;
+    no) rm -f "$stamp" ;;
+    *) [ -e "$stamp" ] ;;
+  esac
+}
+
 # The jobs the herdr-jobs container can schedule, each named like its user timer (herdr-<job>.timer).
 SUPERSEDED_JOBS=(gateway-monitor hindsight-backup controlplane-backup fabric-certs collab-cert-renew collab-sync pipelines-sync ci-report-relay)
 
@@ -1653,11 +1664,18 @@ retire_superseded_timers() {
         # a host run in flight (a oneshot of up to 7 min) ends now rather than beside the container's (harmless either way: separate
         # checkpoints, idempotent reports), so the logs show one relay from here on
         [ "$job" != ci-report-relay ] || systemctl --user stop herdr-ci-report-relay.service >/dev/null 2>&1 || true
+        [ "$job" != ci-report-relay ] || retired_by_deploy "$unit" yes
       else
         echo "WARNING: could not disable $unit; run: systemctl --user disable --now $unit (the herdr-jobs container already runs its job)" >&2
       fi
     elif ! systemctl --user is-enabled "$unit" >/dev/null 2>&1; then
+      # the relay's timer comes back only if a deploy turned it off: a host where the operator left it off (no key) keeps it off
+      if [ "$job" = ci-report-relay ] && ! retired_by_deploy "$unit"; then
+        echo "left $unit off: no deploy disabled it (enable it if this host should relay: systemctl --user enable --now $unit)"
+        continue
+      fi
       if systemctl --user enable --now "$unit" >/dev/null 2>&1; then
+        [ "$job" != ci-report-relay ] || retired_by_deploy "$unit" no
         echo "re-enabled timer: $unit (this release's herdr-jobs container does not run the $job job)"
       else
         echo "WARNING: could not enable $unit; run: systemctl --user enable --now $unit (nothing else runs the $job job)" >&2

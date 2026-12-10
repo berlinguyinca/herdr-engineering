@@ -5,6 +5,14 @@ YYYY-MM-DD. The format follows Keep a Changelog.
 
 ## [Unreleased]
 
+### Feature: the CI report relay moves into the herdr-jobs container
+
+- `herdr-jobs` now also runs the InferWeave Hive CI report relay every 2 minutes (`jobs/ci-report-relay.sh`, `timeout -k 30 420`, umask 077), replacing the host's `herdr-ci-report-relay.timer`. The operator key comes from `~/.config/herdr-engineering/ci-report-relay.env`, mounted read-only as one file (`HERDR_JOBS_CI_RELAY_KEY_FILE`; an empty placeholder when absent, and the job then logs "not deployed on this host" and exits 0).
+- `herdr_engineering/ci_report_relay.py` gains `--api-key-file PATH`: `HERDR_ENGINEERING_API_KEY=value` (other lines ignored) or a single line taken verbatim as the key; the file wins over the environment, and an unusable file fails the run with a message that never contains the key.
+- The container relay keeps its OWN checkpoints in `~/.local/state/herdr-jobs/ci-report-relay` (0700 bind mount), seeded once from the host timer's directory and never shared; a report both relays post is idempotent (the control plane returns the original receipt), so the cutover needs no coordination.
+- Cutover: after a healthy deploy, `deploy.sh` disables the host timer (and stops a run in flight) only when the key file and ssh key exist and, from inside the running container, `http://dev.lan` answers and `ssh hive` reads the report directory (a read-only `test -d`, capped on Hive); otherwise it leaves the timer as it is. A rollback re-enables the timer only if a deploy had disabled it (a stamp under `~/.local/state/herdr-jobs/retired-timers/`), never one the operator left off.
+- The isolation notes now list the jobs' reachable destinations: the internet, Hive over ssh and the control plane. `docs/ci-test-reports.md` describes the container relay and keeps the host timer as the fallback for a host without the jobs container.
+
 ### Fix: two flaky tests (a lost SIGWINCH wake-up in the pane viewer, a reset socket in the raw HTTP helper)
 
 - `herdr_engineering/pane_viewer.py`: a resize that landed just before `select()` blocked set Python's signal flag without interrupting the syscall, so the redraw waited for the next key or timer (a keypress redrew immediately). The viewer now also hands the wake pipe to `signal.set_wakeup_fd`, so the C-level handler wakes `select()` itself; the previous fd is restored on exit. `test_resize_redraws_at_the_new_width` failed about 1 in 150 runs under CPU load before, 0 in 900 after.
