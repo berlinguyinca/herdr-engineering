@@ -459,7 +459,7 @@ check_control_plane_matches_target() {
   tool="${HERDR_DEPLOY_TOOL:-$HOME/.local/bin/herdr-deploy}"
   msg="this deploy/control-plane ($HERE) differs from $SHA's in $count path(s): $shown"
   if [ "$DRY" = 1 ]; then
-    echo "WARNING: $msg; a real deploy from here would be refused unless it is the pinned tool" >&2
+    echo "WARNING: $msg; a real deploy from a checkout is refused (the pinned tool $tool only warns, and --allow-script-mismatch deploys anyway)" >&2
   elif [ "$self" = "$(readlink -f "$tool" 2>/dev/null || true)" ]; then
     echo "WARNING: $msg; deploying with the pinned tool's own scripts" >&2
   elif [ "$ALLOW_SCRIPT_MISMATCH" = 1 ]; then

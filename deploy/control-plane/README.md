@@ -125,7 +125,7 @@ herdr-eng fleet config init --from-env ~/.config/herdr-engineering/control-plane
 deploy/control-plane/deploy.sh --dry-run        # validate, render to a temp dir, `docker compose config -q`
 deploy/control-plane/deploy.sh                  # --ref, --no-fetch, --fleet-config PATH
 # Run from a checkout, deploy.sh refuses (exit 1) when this deploy/control-plane differs from the target's (uncommitted and
-# untracked files included): git pull, or deploy with the pinned tool ~/.local/bin/herdr-deploy (HERDR_DEPLOY_TOOL overrides
+# untracked files included, gitignored ones not): git pull, or deploy with the pinned tool ~/.local/bin/herdr-deploy (HERDR_DEPLOY_TOOL overrides
 # the path), which only warns; --allow-script-mismatch deploys anyway with a warning; --dry-run only warns.
 
 # apply migrations / run one pass from the host (needs asyncpg + reachable db; the DSN

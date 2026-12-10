@@ -2041,8 +2041,8 @@ def test_candidate_without_lock_held_support_warns_and_leaves_refresh_to_the_tim
     added = _git("log", env["ref"], "--format=%H", "-S", "--lock-held", "--",
                  "deploy/control-plane/collab-sync.sh").splitlines()[-1]
     old = _git("rev-parse", f"{added}^")
-    # The candidate keeps THIS deploy.sh (a ref whose deploy.sh differs is refused, see
-    # test_deploy_script_mismatch.py) and differs from HEAD only by the old collab-sync.sh, which lacks --lock-held.
+    # The candidate differs from HEAD only by the old collab-sync.sh, which lacks --lock-held. (This suite runs deploy.sh as
+    # the pinned tool, HERDR_DEPLOY_TOOL, so a differing deploy/control-plane only warns; see test_deploy_script_mismatch.py.)
     old = _candidate_with_old_file(env, old, "deploy/control-plane/collab-sync.sh")
     _with_collab(env)
     r = run(DEPLOY, env, "--no-fetch", "--ref", old, "--fleet-config", str(env["central"]))
