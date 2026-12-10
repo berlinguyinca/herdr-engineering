@@ -32,6 +32,7 @@ class PromptKind(StrEnum):
     USAGE_LIMIT = "usage_limit"
     AUTH_REQUIRED = "auth_required"
     UNSENT_INPUT = "unsent_input"
+    SUSPECT_INJECTION = "suspect_injection"
     DONE_IDLE = "done_idle"
     NONE = "none"
 

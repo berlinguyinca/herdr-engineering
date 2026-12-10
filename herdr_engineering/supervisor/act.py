@@ -81,7 +81,8 @@ def _escalate(finding: Finding, attention: AttentionCenter | None) -> None:
     digest = excerpt_hash(finding.excerpt)
     ctx = finding.context
     attention.raise_item(
-        kind="supervisor_prompt", severity="warning" if finding.kind.value != "error_stall" else "error",
+        kind="supervisor_prompt", severity="error" if finding.kind in (PromptKind.ERROR_STALL, PromptKind.SUSPECT_INJECTION)
+        else "warning",
         title=f"{finding.pane.key} ({finding.pane.agent}) needs a human: {finding.kind.value}",
         summary=f"{finding.reason}. Action: {(finding.action or 'n/a')[:200]}",
         dedupe_key=f"supervisor:{finding.pane.key}:{digest}",
@@ -104,6 +105,9 @@ def act(finding: Finding, *, apply: bool, screens: ScreenSource, sink: KeySink, 
 
 def _decide(finding: Finding, apply: bool, screens: ScreenSource, sink: KeySink,
             attention: AttentionCenter | None, settle_s: float, attempts: int) -> ActOutcome:
+    if finding.kind is PromptKind.SUSPECT_INJECTION:  # whatever the verdict says, this is never sent
+        _escalate(finding, attention)
+        return ActOutcome(ActResult.ESCALATED, finding.reason)
     if finding.verdict is Verdict.IGNORE:
         return ActOutcome(ActResult.IGNORED)
     if finding.verdict is Verdict.ESCALATE:

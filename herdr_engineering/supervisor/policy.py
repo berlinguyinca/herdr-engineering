@@ -15,6 +15,7 @@ from .models import Harness, PaneRef, PromptKind, Verdict
 
 DEFAULT_POLICY_FILE = Path(str(resources.files(__package__) / "data" / "supervisor-policy.default.yaml"))
 POLICY_VERSION = 1
+SUSPECT_RULE_ID = "suspect-injection"
 _RULE_KEYS = {"id", "verdict", "reason", "harness", "kind", "action", "cwd_glob", "machine", "branch"}
 _TOP_KEYS = {"version", "rules"}
 # A permission box shows the command, then at most one prose description line. A second line that does
@@ -65,6 +66,8 @@ class Policy:
     rules: tuple[Rule, ...]
 
     def decide(self, pane: PaneRef, kind: PromptKind, action: str | None, branch: str | None = None) -> Decision:
+        if kind is PromptKind.SUSPECT_INJECTION:  # before any rule: no policy can approve or ignore it
+            return Decision(Verdict.ESCALATE, SUSPECT_RULE_ID, "screen text imitates or addresses the supervisor")
         for rule in self.rules:
             if rule.matches(pane, kind, action, branch):
                 if rule.verdict is Verdict.APPROVE and not _single_command(action):
@@ -83,9 +86,12 @@ def _enum_set(rule_id: str, key: str, raw: Any, enum: type) -> frozenset:
     if not isinstance(raw, list) or not raw:
         raise PolicyError(f"rule {rule_id}: {key} must be a non-empty list")
     try:
-        return frozenset(enum(str(v)) for v in raw)
+        values = frozenset(enum(str(v)) for v in raw)
     except ValueError as exc:
         raise PolicyError(f"rule {rule_id}: bad {key} value ({exc})") from exc
+    if PromptKind.SUSPECT_INJECTION in values:
+        raise PolicyError(f"rule {rule_id}: suspect_injection always escalates and cannot be named in a rule")
+    return values
 
 
 def _regex(rule_id: str, key: str, raw: Any) -> re.Pattern[str]:

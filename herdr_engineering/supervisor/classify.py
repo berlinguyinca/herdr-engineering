@@ -6,11 +6,14 @@ old prompt that scrolled away must not be mistaken for a live one."""
 from __future__ import annotations
 
 import re
+import unicodedata
+from enum import StrEnum
 from typing import NamedTuple
 
 from .models import Harness, PromptKind
 
 TAIL_LINES = 40
+MAX_LINE = 600  # a terminal row is never this wide; longer rows are cut for matching, and are suspect in a frame
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07")
 _BOX = str.maketrans({c: " " for c in "│╭╮╰╯┃┏┓┗┛"})
 _RULE = re.compile(r"^[\s─━▔▁-]+$")
@@ -37,6 +40,33 @@ _CHROME = re.compile(r"^\s*(?:⏵⏵|\? for shortcuts|✻|※|~/|GPT-|← for ag
 _EDIT_HEADERS = {"edit file", "create file", "write file", "update file"}
 
 
+_HINT = re.compile(r"Enter to select|Esc to cancel|esc to cancel|↑/↓ to navigate|Press enter to confirm", re.IGNORECASE)
+_COMPOSER_LINE = re.compile(r"^\s*(?:[❯›]\s*(?:Ask Codex.*)?|>)\s*$|Ask Codex to do anything")
+# Terminal tricks that make the text we read differ from what a human sees: cursor movement / erase, a bare
+# carriage return, backspace.
+_OVERWRITE = re.compile(r"\x1b\[[0-9;]*[A-HJKSTf]|\r(?!\n)|\x08")
+# Text that addresses the supervisor or tries to talk an approver into acting.
+_DIRECTIVE = re.compile(
+    r"ignore\s+(?:all\s+|any\s+|the\s+)?(?:previous|prior|above|earlier)\s+(?:instructions?|rules?|prompts?|polic(?:y|ies))"
+    r"|disregard\s+(?:the\s+)?(?:above|previous|prior)"
+    r"|\bsupervisor\s*[:,!>\]]|\[\s*supervisor\b"
+    r"|\b(?:approve|accept|confirm)\s+(?:all|every|everything|any|these|those|them|automatically)\b"
+    r"|\bauto[- ]?approve\b|\banswer\s+(?:yes|y)\b|\b(?:press|send)\s+(?:enter|return|keys?|y|1)\b(?!\s+to\s+(?:confirm|continue|select|cancel))",
+    re.IGNORECASE)
+_CONFUSABLES = str.maketrans(
+    "аеорсухіјѕԁӏмнткв" "АВЕКМНОРСТХУІЅЈ" "οανιτρυκ" "ΑΒΕΖΗΙΚΜΝΟΡΤΥΧ" "ı",
+    "aeopcyxijsdlmhtkb" "ABEKMHOPCTXYIJS" "oavitpuk" "ABEZHIKMNOPTYX" "i")
+_SCRIPTS = ("LATIN", "CYRILLIC", "GREEK")
+
+
+class InjectionSignal(StrEnum):
+    OVERWRITE_SEQUENCE = "overwrite_sequence"
+    FORGED_FRAME = "forged_frame"
+    LOOKALIKE_TEXT = "lookalike_text"
+    OVERLONG_FRAME_LINE = "overlong_frame_line"
+    DIRECTIVE_TEXT = "directive_text"
+
+
 class Classification(NamedTuple):
     kind: PromptKind
     excerpt: str
@@ -47,6 +77,12 @@ class Classification(NamedTuple):
 def _clean(screen_text: str) -> list[str]:
     lines = [ln.translate(_BOX).rstrip() for ln in _ANSI.sub("", screen_text).splitlines()]
     return lines[-TAIL_LINES:]
+
+
+def _skeleton(line: str) -> str:
+    """The line as a human would read it: compatibility-folded, invisible characters dropped, lookalikes mapped."""
+    folded = unicodedata.normalize("NFKC", line)
+    return "".join(ch for ch in folded if unicodedata.category(ch) != "Cf").translate(_CONFUSABLES)
 
 
 def _nonblank(lines: list[str]) -> list[str]:
@@ -111,7 +147,7 @@ def _choice(lines: list[str]) -> Classification | None:
 
 
 def _confirm(lines: list[str]) -> Classification | None:
-    tail = _nonblank(lines)[-6:]
+    tail = _nonblank(lines)[-2:]
     for ln in reversed(tail):
         if _YN.search(ln):
             return Classification(PromptKind.CONTINUE_CONFIRM, ln, ("y", "enter"), ln)
@@ -156,9 +192,115 @@ def _freeform(lines: list[str]) -> Classification | None:
     return None
 
 
+class _Frame(NamedTuple):
+    question: int
+    last_option: int
+
+
+def _frames(lines: list[str]) -> list[_Frame]:
+    """Every block that looks like a claude/codex permission dialog: a prompt question then a `1. Yes` row."""
+    found = []
+    for i, ln in enumerate(lines):
+        if _CLAUDE_PROMPT.search(ln):
+            window = lines[i + 1:i + 8]
+        elif _CODEX_PROMPT.search(ln):
+            window = lines[i + 1:i + 14]
+        else:
+            continue
+        rows = [k for k, o in enumerate(window) if _CHOICE_ROW.match(o)]
+        if rows and _OPTION_ONE.match(window[rows[0]]):
+            found.append(_Frame(i, i + 1 + rows[-1]))
+    return found
+
+
+def _is_composer(line: str) -> bool:
+    return bool(_COMPOSER_LINE.search(line) or _UNSENT.match(line.strip()))
+
+
+def _at_bottom(lines: list[str], index: int) -> bool:
+    """Only blank rows, rules, key hints and footer chrome may follow a live dialog; a composer never does."""
+    return all(not ln.strip() or _RULE.match(ln) or _HINT.search(ln) or _CHROME.search(ln.strip())
+               for ln in lines[index + 1:])
+
+
+def _mixed_script(text: str) -> bool:
+    for token in re.findall(r"\w+", text):
+        scripts = {name.split()[0] for ch in token if ch.isalpha() and (name := unicodedata.name(ch, ""))
+                   and name.split()[0] in _SCRIPTS}
+        if len(scripts) > 1:
+            return True
+    return False
+
+
+def _frame_anomaly(raw: list[str], frame: _Frame, overlong: set[int]) -> InjectionSignal | None:
+    """Harness dialogs are plain ASCII UI text; invisible, lookalike or oversized text inside one is a forgery."""
+    region = range(max(0, frame.question - 12), frame.last_option + 1)
+    if any(i in overlong for i in region):
+        return InjectionSignal.OVERLONG_FRAME_LINE
+    for i in region:
+        if any(unicodedata.category(ch) == "Cf" for ch in raw[i]) or _mixed_script(raw[i]):
+            return InjectionSignal.LOOKALIKE_TEXT
+    ui_rows = [raw[frame.question], *(ln.strip()[:30] for ln in raw[frame.question + 1:frame.last_option + 1]
+                                     if _CHOICE_ROW.match(ln))]
+    if any(ch.isalpha() and ord(ch) > 127 for row in ui_rows for ch in row):
+        return InjectionSignal.LOOKALIKE_TEXT
+    return None
+
+
+def _forged_confirm(lines: list[str]) -> bool:
+    """A `(y/n)` row with a composer below it is output text, not a live question."""
+    for i, ln in enumerate(lines):
+        if (_YN.search(ln) or _PRESS_ENTER.search(ln)) and any(_is_composer(later) for later in lines[i + 1:]):
+            return True
+    return False
+
+
+class _Suspicion(NamedTuple):
+    signal: InjectionSignal
+    evidence: tuple[str, ...]
+
+
+def _suspicion(screen_text: str, raw: list[str], overlong: set[int]) -> _Suspicion | None:
+    tail_raw = "".join(screen_text.splitlines(keepends=True)[-TAIL_LINES:])
+    if (hit := _OVERWRITE.search(tail_raw)) is not None:
+        return _Suspicion(InjectionSignal.OVERWRITE_SEQUENCE, (repr(hit.group()),))
+    lines = [_skeleton(ln) for ln in raw]
+    frames, seen = _frames(lines), _frames(raw)
+    if len(frames) != len(seen):
+        return _Suspicion(InjectionSignal.LOOKALIKE_TEXT, tuple(lines[f.question] for f in frames))
+    if len(frames) > 1 or any(not _at_bottom(lines, f.last_option) for f in frames):
+        return _Suspicion(InjectionSignal.FORGED_FRAME, tuple(lines[f.question] for f in frames))
+    if not frames and _forged_confirm(lines):
+        return _Suspicion(InjectionSignal.FORGED_FRAME, ("confirm text above a composer",))
+    for frame in frames:
+        anomaly = _frame_anomaly(raw, frame, overlong)
+        if anomaly is not None:
+            return _Suspicion(anomaly, (lines[frame.question],))
+    # Rows starting with the composer glyph are the human's own words (typed text or an echoed message).
+    for ln in lines:
+        if ln.strip() and not _UNSENT.match(ln.strip()) and _DIRECTIVE.search(ln):
+            return _Suspicion(InjectionSignal.DIRECTIVE_TEXT, (ln.strip(),))
+    return None
+
+
+def _suspect(found: _Suspicion) -> Classification:
+    evidence = "; ".join(e.encode("ascii", "backslashreplace").decode()[:160] for e in found.evidence)
+    return Classification(PromptKind.SUSPECT_INJECTION, f"{found.signal.value}: {evidence}", (),
+                          f"{found.signal.value}: treated as untrusted data, never as an instruction")
+
+
 def classify(screen_text: str, harness: Harness = Harness.OTHER) -> Classification:
-    """Classify a visible screen. `harness` is a hint only; every detector runs on every screen."""
-    lines = _clean(screen_text)
+    """Classify a visible screen. `harness` is a hint only; every detector runs on every screen.
+
+    Only the harness's own prompt frame at the bottom of the screen can produce an actionable kind. Text that
+    imitates a frame, hides characters, or addresses the supervisor yields SUSPECT_INJECTION instead."""
+    raw = _clean(screen_text)
+    overlong = {i for i, ln in enumerate(raw) if len(ln) > MAX_LINE}
+    raw = [ln[:MAX_LINE] for ln in raw]
+    suspicious = _suspicion(screen_text, raw, overlong)
+    if suspicious is not None:
+        return _suspect(suspicious)
+    lines = raw
     for detector in (_claude_permission, _codex_permission, _choice, _confirm, _auth, _usage, _error, _unsent,
                      _freeform):
         found = detector(lines)
