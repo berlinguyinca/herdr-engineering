@@ -923,3 +923,29 @@ def test_host_facts_prints_the_same_load_file_the_worker_bound_reads(tmp_path: P
     done = subprocess.run(["bash", "-c", f'. "{ROOT}/scripts/ci/host-facts.sh"; ci_host_facts'], capture_output=True, text=True, cwd=ROOT,
                           env={**os.environ, **loadavg(tmp_path, 7.25)})
     assert "loadavg: 7.25 7.25 7.25" in done.stdout, done.stdout
+
+
+def test_host_facts_names_a_herdr_process_this_user_cannot_inspect(tmp_path: Path) -> None:
+    """A non-dumpable process named herdr makes the cleanup scan refuse; the gate's host banner must say which one."""
+    facts = f'. "{ROOT}/scripts/ci/host-facts.sh"; ci_host_facts'
+    done = subprocess.run(["bash", "-c", facts], capture_output=True, text=True, cwd=ROOT)
+    assert done.returncode == 0, done.stderr
+    assert "herdr-named processes this user cannot inspect:" in done.stdout, done.stdout
+    if not sys.platform.startswith("linux"):
+        return
+    herdr = tmp_path / "herdr"
+    herdr.symlink_to(sys.executable)  # a real process whose argv[0] is herdr, as the cleanup ancestry check looks for
+    hidden = "import ctypes, time; ctypes.CDLL(None).prctl(4, 0, 0, 0, 0); time.sleep(60)"
+    proc = subprocess.Popen([str(herdr), "-c", hidden], start_new_session=True)
+    try:
+        deadline = time.time() + 10
+        while time.time() < deadline:
+            done = subprocess.run(["bash", "-c", facts], capture_output=True, text=True, cwd=ROOT)
+            if "pid " in done.stdout.split("cannot inspect:")[1]:
+                break
+            time.sleep(0.2)
+        line = done.stdout.split("cannot inspect:")[1].splitlines()[0]
+        assert "none" not in line, done.stdout
+    finally:
+        os.killpg(proc.pid, 9)
+        proc.wait()
