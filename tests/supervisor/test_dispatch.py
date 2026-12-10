@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import itertools
 import json
+import os
 from dataclasses import replace
 from pathlib import Path
 
@@ -13,6 +14,7 @@ import pytest
 
 from herdr_engineering.supervisor.audit import AuditLog
 from herdr_engineering.supervisor.cli import Services, execute, register
+from herdr_engineering.supervisor.control import Control
 from herdr_engineering.supervisor.dispatch import (
     Command,
     DispatchError,
@@ -303,3 +305,18 @@ def test_cli_run_is_a_dry_run_unless_apply_and_policy_allows(tmp_path: Path, cap
     assert "dry-run" in capsys.readouterr().out and svc.launch_sink.calls == []
     assert execute(parse("dispatch", "run", str(plan_file), "--apply"), svc) != 0  # policy.dispatch.allow_apply is false
     assert "allow_apply" in capsys.readouterr().err and svc.launch_sink.calls == []
+
+
+def test_cli_apply_gives_no_room_to_a_machine_whose_pane_listing_failed(tmp_path: Path, capsys) -> None:
+    sink = MemoryLaunchSink()
+    svc = services(tmp_path, sink)
+    execute(parse("dispatch", "plan", "--goal", "g", "--repo", "acme/app", "--json", "--min-free-gb", "0.001"), svc)
+    plan_file = tmp_path / "plan.json"
+    plan_file.write_text(capsys.readouterr().out)
+    policy_file = tmp_path / "policy.yaml"
+    policy_file.write_text(DEFAULT_POLICY_FILE.read_text().replace(
+        "dispatch:\n  allow_apply: false", "dispatch:\n  allow_apply: true", 1))
+    Control(svc.state).beat(pid=os.getpid(), cycle=1, interval_s=60)
+    svc.fleet.broken.add("local")  # the pane count of the planned machine is now unknown
+    assert execute(parse("dispatch", "run", str(plan_file), "--apply", "--policy", str(policy_file)), svc) != 0
+    assert "pane cap" in capsys.readouterr().err and sink.calls == []
