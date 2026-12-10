@@ -423,8 +423,15 @@ questions only" notice into a kept source that has no control socket, and the as
 below). It never types a compact command. The source harness's exit command is typed by `herdr-handoff takeover` when the
 successor releases the source, and only when Herdr reports an agent in the pane. The drain order is:
 
-> Context is nearly full; hand off now. 1) Start no new work. 2) Wait for your subagents to finish. 3) Commit and push to
-> the feature branch, never main. 4) Write the briefing with herdr-handoff create, target <harness>. 5) Stop.
+> Context is nearly full; hand off now. 1) Start no new work. 2) Wait for your subagents to finish. 3) If you changed files,
+> commit and push them to the feature branch, never main. 4) Always, even with nothing to commit, write the briefing:
+> herdr-handoff create --source-pane "$HERDR_PANE_ID" --target-harness <harness> --goal "<the task>" --resume-point "<the
+> next step>", plus one --completed, --remaining, --decision, --risk or --next-command per item. 5) Stop. Your successor may
+> ask you questions; answer them.
+
+Step 4 is spelled out because a session that finds nothing to commit otherwise stops without a briefing (qwen4 did in the
+end-to-end run), and the controller finds a briefing by its recorded source pane, which `herdr-handoff create` records only
+with `--source-pane`. Without a briefing the controller writes the fallback one from the transcript.
 
 (When the controller does not know whether subagents run, step 2 says to list the background agents first.) It is submitted
 with `herdr agent prompt` (Herdr's own submission, bracketed paste), and only when Herdr reports the agent idle or done and
