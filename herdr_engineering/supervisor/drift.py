@@ -64,24 +64,58 @@ def similarity(a: str, b: str, corpus: Sequence[str]) -> float:
     return round(dot / norm, 4) if norm else 0.0
 
 
+# Prompts that are not the user's own objective: a handoff briefing (herdr-handoff's resume and takeover prompts
+# and document headings, a supervisor brief), text a harness injected, a compaction continuation. Matched on the
+# prompt's start because history clips each prompt to its first 120 characters.
+_BOILERPLATE = re.compile(
+    r"^\s*(?:resume (?:this private )?herdr(?:-eng)? handoff|# handoff\b|# supervisor handoff brief|"
+    r"first read the full handoff|your briefing is |goal:\s|the handoff briefing|handoff briefing|"
+    r"this session is being continued|base directory for this skill|caveat: the messages below|"
+    r"\[request interrupted|<[a-z-]+[ >]|continue from where you left off)", re.IGNORECASE)
+_SLASH_ONLY = re.compile(r"^\s*/[\w:.-]+(?:\s+\S{1,40})?\s*$")
+MIN_OBJECTIVE_TERMS = 4
+DEFAULT_MIN_RECENT = 2
+
+
+def is_real_prompt(text: str, *, min_terms: int = MIN_OBJECTIVE_TERMS) -> bool:
+    """A prompt the user wrote about the work: not boilerplate, not a bare slash command, and long enough."""
+    return not (_BOILERPLATE.match(text) or _SLASH_ONLY.match(text)) and len(_terms(text)) >= min_terms
+
+
+def _objective(prompts: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The first real prompt; None when a prompt without kept text comes before it (it might have been the objective)."""
+    for p in sorted(prompts, key=lambda p: p["n"]):
+        text = p.get("text")
+        if not isinstance(text, str) or not text.strip():
+            return None
+        if is_real_prompt(text):
+            return p
+    return None
+
+
 def assess_history(history: dict[str, Any], *, min_prompts: int = DEFAULT_MIN_PROMPTS, window: int = DEFAULT_WINDOW,
-                   threshold: float = DEFAULT_THRESHOLD) -> DriftFinding | None:
-    """A finding when the last `window` prompts share less than `threshold` with the first one, else None."""
+                   threshold: float = DEFAULT_THRESHOLD, min_recent: int = DEFAULT_MIN_RECENT) -> DriftFinding | None:
+    """A finding when the recent real prompts share less than `threshold` with the first real prompt, else None.
+
+    Conservative on purpose: the objective is the first real prompt (handoff briefings, injected text, bare slash
+    commands and very short prompts are skipped), the session needs `min_prompts` real prompts (prompts whose text
+    was not kept count as real, those recognised as boilerplate do not) and the window needs `min_recent` of them."""
     prompts = [p for p in history.get("prompts") or [] if isinstance(p, dict) and isinstance(p.get("n"), int)]
     total = history.get("prompts_total")
     total = total if isinstance(total, int) else len(prompts)
-    first = next((p for p in prompts if p["n"] == 1), None)
-    if total < min_prompts or not first or not isinstance(first.get("text"), str) or not first["text"].strip():
+    texts = [p for p in prompts if isinstance(p.get("text"), str) and p["text"].strip()]
+    skipped = [p for p in texts if not is_real_prompt(p["text"])]
+    first = _objective(prompts)
+    if total - len(skipped) < min_prompts or first is None:
         return None
-    recent = [p for p in prompts if p["n"] > total - window and p["n"] > 1 and isinstance(p.get("text"), str)
-              and p["text"].strip()]
-    if not recent:
+    recent = [p for p in texts if p["n"] > total - window and p["n"] > first["n"] and is_real_prompt(p["text"])]
+    if len(recent) < min_recent:
         return None
-    corpus = [p["text"] for p in prompts if isinstance(p.get("text"), str)]
+    corpus = [p["text"] for p in texts]
     score = similarity(first["text"], " ".join(p["text"] for p in recent), corpus)
     if score >= threshold:
         return None
-    return DriftFinding(DriftSource.LEXICAL, total, similarity=score, objective_prompt=1,
+    return DriftFinding(DriftSource.LEXICAL, total, similarity=score, objective_prompt=first["n"],
                         objective=" ".join(first["text"].split())[:160], recent_prompts=[p["n"] for p in recent])
 
 

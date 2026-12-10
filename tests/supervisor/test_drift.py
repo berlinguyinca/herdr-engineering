@@ -8,6 +8,7 @@ from herdr_engineering.supervisor.cli import Services, execute
 from herdr_engineering.supervisor.drift import (
     DriftSource,
     assess_history,
+    is_real_prompt,
     published_drift,
     similarity,
 )
@@ -109,3 +110,30 @@ def test_digest_markdown_says_consider_a_fresh_session(tmp_path, capsys):
     execute(args, Services(fleet=fleet, state=tmp_path / "state", home=home, clock=lambda: NOW))
     out = capsys.readouterr().out
     assert "## Drift watch" in out and "consider a fresh session" in out and "local/w1:p1" in out
+
+
+def test_handoff_briefing_is_not_taken_as_the_objective():
+    finding = assess_history(load("handoff_first_drifted"), min_prompts=10, window=5, threshold=0.10)
+    assert finding is not None and finding.objective_prompt == 2 and "offset commit loss" in finding.objective
+
+
+def test_handoff_first_session_that_stays_on_topic_is_not_flagged():
+    assert assess_history(load("handoff_first_steady"), min_prompts=10, window=5, threshold=0.10) is None
+
+
+def test_session_of_a_handoff_and_chatter_has_no_objective_and_is_not_flagged():
+    assert assess_history(load("handoff_only"), min_prompts=10, window=5, threshold=0.10) is None
+
+
+def test_slash_commands_and_short_acks_are_not_real_prompts():
+    assert assess_history(load("slash_first"), min_prompts=10, window=5, threshold=0.10) is None
+    for text in ("/compact", "/review-pr 12", "ok", "continue please", "yes do it"):
+        assert not is_real_prompt(text)
+    assert is_real_prompt("Fix the flaky retry logic in the Kafka consumer")
+
+
+def test_too_few_real_prompts_in_the_window_is_not_flagged():
+    history = load("handoff_first_drifted")
+    for p in history["prompts"][-4:]:
+        p["text"] = "ok"
+    assert assess_history(history, min_prompts=10, window=5, threshold=0.10) is None
