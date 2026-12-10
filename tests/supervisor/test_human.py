@@ -120,3 +120,18 @@ def test_cli_run_backs_off_a_focused_pane_and_reports_it(tmp_path, capsys):
     code = execute(args, Services(fleet=fleet, state=tmp_path / "s", load_context=lambda p: None))
     [action] = json.loads(capsys.readouterr().out)["actions"]
     assert code == 0 and action["result"] == "human_active" and fleet.sent == []
+
+
+ANSI_BOXED_TYPING = IDLE + "\n\x1b[2m╭──────────────╮\x1b[0m\n\x1b[1m│\x1b[0m \x1b[36m❯\x1b[0m half a thought\x1b[0m │\n"
+
+
+def test_composer_text_is_seen_through_ansi_escapes_and_box_borders():
+    from herdr_engineering.supervisor.classify import composer_has_text
+    assert composer_has_text(ANSI_BOXED_TYPING)
+    assert not composer_has_text(IDLE)
+
+
+def test_the_human_guard_detects_typing_on_an_ansi_and_box_bordered_screen(tmp_path):
+    pane = make_pane()
+    reason = guard(tmp_path, Clock()).check(pane, fleet_with(pane, ANSI_BOXED_TYPING, ANSI_BOXED_TYPING))
+    assert reason and "unsent" in reason

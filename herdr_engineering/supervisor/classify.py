@@ -188,7 +188,7 @@ def _unsent(lines: list[str]) -> Classification | None:
 
 def composer_has_text(screen: str) -> bool:
     """True when the input box holds text nobody has sent yet (a person is typing)."""
-    return _unsent(screen.splitlines()) is not None
+    return _unsent(_clean(screen)) is not None
 
 
 def _error(lines: list[str]) -> Classification | None:
