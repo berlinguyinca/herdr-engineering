@@ -34,6 +34,21 @@ _LIMIT_KEYS = ("per_pane_per_hour", "global_per_hour", "breaker_threshold", "bre
 # A permission box shows the command, then at most one prose description line. A second line that does
 # not look like prose could be another shell command, so an APPROVE on such an action is refused.
 _DESCRIPTION = re.compile(r"[A-Z][^;&|<>$`()]*")
+# Agent permission and config files, git internals and hooks, CI config, the supervisor's own policy and state, and
+# secrets. An edit to any of these changes what an agent or the pipeline may do later, so a human decides. This guard is
+# built in: it runs after the rules match and no policy file can lift it.
+PROTECTED_PATH_RULE_ID = "guard-protected-path"
+_PROTECTED_PATH = re.compile(r"""(?ix)(?<![\w.-])(?:
+    \.(?:claude|codex|pi|opencode|git|github|woodpecker[\w.-]*|husky|ai-sync|gitlab-ci[\w.-]*|gitattributes|gitmodules
+        |pre-commit-config[\w.-]*|env[\w.-]*)(?![\w.-])
+  | settings[\w.-]*\.json
+  | (?:AGENTS|CLAUDE)\.md
+  | supervisor-(?:policy|pricing)[\w.-]*
+  | \.config/herdr-eng(?![\w.-])
+  | \.local/share/herdr-engineering(?![\w.-])
+  | [\w.-]*\.(?:pem|key|p12|pfx)
+  | id_(?:rsa|dsa|ecdsa|ed25519)[\w.-]*
+)""")
 
 
 class PolicyError(ValueError):
@@ -133,6 +148,9 @@ class Policy:
                 if rule.verdict is Verdict.APPROVE and not _single_command(action):
                     return Decision(Verdict.ESCALATE, "guard-multiline",
                                     f"rule {rule.id} matched but the action has extra non-prose lines")
+                if rule.verdict is Verdict.APPROVE and action and _PROTECTED_PATH.search(action):
+                    return Decision(Verdict.ESCALATE, PROTECTED_PATH_RULE_ID,
+                                    f"rule {rule.id} matched but the action touches an agent, git, CI, policy or secret path")
                 return Decision(rule.verdict, rule.id, rule.reason)
         return Decision(Verdict.ESCALATE, "default", "no rule matched; unknown prompts go to a human")
 

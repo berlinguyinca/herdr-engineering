@@ -4,6 +4,9 @@
 # Rule keys: id, verdict (approve|escalate|ignore), reason, harness[], kind[], action (regex searched in
 # the requested command/action), cwd_glob[], machine[], branch (regex that must match the session's git
 # branch; no known branch = no match).
+# Built in and not overridable: any APPROVE whose action names an agent config (.claude, .codex, .pi, .opencode, settings*.json,
+# AGENTS.md, CLAUDE.md), git internals (.git, hooks), CI config (.woodpecker*, .github), this policy and its state dir, ~/.ai-sync,
+# .env* or keys becomes ESCALATE (rule id guard-protected-path), whatever the rules below say.
 version: 1
 rules:
   # --- nothing to decide ------------------------------------------------------------------------
@@ -134,7 +137,7 @@ rules:
     kind: [permission]
     branch: '(?!(?:main|master)\Z).+'
     action: '\Aedit\s+[^\n]+\Z'
-    reason: file edit on a non-main branch (credential-looking paths are escalated above)
+    reason: file edit on a non-main branch (agent, git, CI, policy and secret paths are always escalated by the built-in guard-protected-path)
 
 # Blast-radius caps. A send is refused (and escalated) past either hourly cap. The circuit breaker opens for a pane
 # when the same prompt is approved breaker_threshold times within breaker_window_s; clear it with

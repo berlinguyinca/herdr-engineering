@@ -214,3 +214,31 @@ def test_read_only_rule_rejects_destructive_or_exec_arguments(default, action):
 ])
 def test_read_only_rule_still_approves_benign_shapes(default, action):
     assert decide(default, action).rule_id == "approve-read-only-commands", decide(default, action)
+@pytest.mark.parametrize("path", [
+    ".claude/settings.json", ".claude/commands/x.md", "~/.claude/CLAUDE.md", ".codex/rules/default.rules",
+    ".pi/settings.json", ".opencode/opencode.json", "settings.json", "settings.local.json", "app/settings.dev.json",
+    ".git/hooks/pre-commit", ".git/config", "AGENTS.md", "CLAUDE.md", "docs/CLAUDE.md", ".woodpecker.yml",
+    ".woodpecker/ci.yaml", ".github/workflows/ci.yml", "~/.config/herdr-eng/supervisor-policy.yaml",
+    "supervisor-policy.yaml", "~/.local/share/herdr-engineering/state/limits.json", "~/.ai-sync/config.yml",
+    ".env", ".env.local", "deploy/.env.production", "server.pem", "id_rsa", "id_ed25519", "src/../.claude/settings.json",
+])
+@pytest.mark.parametrize("branch", ["feat/x", "fix/y"])
+def test_edits_to_guarded_paths_always_escalate(default, path, branch):
+    for verb in ("edit", "edit  "):
+        assert decide(default, f"{verb}{path}", branch=branch).verdict is Verdict.ESCALATE, path
+
+
+def test_guarded_paths_cannot_be_approved_by_a_user_policy_rule_placed_first():
+    user = parse_policy("version: 1\nrules:\n  - {id: all, verdict: approve, kind: [permission], action: '\\Aedit\\s'}\n")
+    assert decide(user, "edit src/a.py").verdict is Verdict.APPROVE
+    for path in (".claude/settings.json", ".git/hooks/pre-commit", "AGENTS.md", ".github/workflows/ci.yml"):
+        got = decide(user, f"edit {path}")
+        assert (got.verdict, got.rule_id) == (Verdict.ESCALATE, "guard-protected-path"), path
+
+
+@pytest.mark.parametrize("action", [
+    "edit src/widget.py", "edit tests/test_a.py", "edit docs/notes.md", "edit src/claude_helper.py",
+    "edit .gitignore", "edit src/settings.py", "edit README.md",
+])
+def test_ordinary_edits_are_still_approved(default, action):
+    assert decide(default, action).verdict is Verdict.APPROVE, action
