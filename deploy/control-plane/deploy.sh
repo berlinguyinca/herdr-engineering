@@ -1576,12 +1576,19 @@ forward() {
 # The control plane the CI report relay posts to (jobs/ci-report-relay.sh passes the same URL; a test keeps them in step).
 CI_RELAY_CONTROL_PLANE=http://dev.lan
 
-# ci_relay_keep_host_timer UNIT: the container cannot run the relay yet, so the host timer must: enable it if an earlier deploy
-# disabled it (otherwise neither would run).
-ci_relay_keep_host_timer() {
-  systemctl --user is-enabled "$1" >/dev/null 2>&1 && return 0
-  if systemctl --user enable --now "$1" >/dev/null 2>&1; then echo "re-enabled timer: $1 (the herdr-jobs container cannot run the relay yet)"
-  else echo "WARNING: could not enable $1; run: systemctl --user enable --now $1 (nothing else runs the CI report relay)" >&2; fi
+# Where the relay reads the reports on Hive (jobs/ci-report-relay.sh passes the same path; a test keeps them in step).
+CI_RELAY_SOURCE_DIR=/quobyte/metabolomicsgrp/it/server/woodpecker/artifacts/herdr-inferweave-v1
+
+# ci_relay_reaches_hive: can the running herdr-jobs container read the report directory over `ssh hive` (alias, ProxyJump,
+# known_hosts and route from its bridge)? A read-only `test -d`, capped on Hive as well. `docker exec` bypasses the entrypoint,
+# so it loads the same nss_wrapper identity the entrypoint gave supercronic (ssh refuses a uid without a passwd entry).
+ci_relay_reaches_hive() {
+  docker exec herdr-jobs sh -c '
+    lib="$(ls /usr/lib/*/libnss_wrapper.so 2>/dev/null | head -n 1)"
+    if [ -n "$lib" ] && [ -f /tmp/herdr-jobs.passwd ]; then
+      export NSS_WRAPPER_PASSWD=/tmp/herdr-jobs.passwd NSS_WRAPPER_GROUP=/tmp/herdr-jobs.group LD_PRELOAD="$lib"
+    fi
+    exec timeout 60 ssh -T -oBatchMode=yes -oConnectTimeout=15 -- hive "timeout 20 test -d $1"' sh "$CI_RELAY_SOURCE_DIR" >/dev/null 2>&1
 }
 
 # ci_relay_reaches_control_plane: does the relay's control-plane URL answer HTTP from INSIDE the running herdr-jobs container?
@@ -1628,14 +1635,17 @@ retire_superseded_timers() {
       if [ "$job" = ci-report-relay ] && { [ ! -s "${HERDR_JOBS_CI_RELAY_KEY_FILE:-$HOME/.config/herdr-engineering/ci-report-relay.env}" ] \
           || [ ! -s "${HERDR_JOBS_SSH_KEY:-$HOME/.ssh/id_ed25519}" ]; }; then
         echo "WARNING: the herdr-jobs container has no CI report relay key file or no ssh key (~/.config/herdr-engineering/ci-report-relay.env" \
-          "or ~/.ssh/id_ed25519 is missing or empty): keeping $unit enabled, since the relay would otherwise stop" >&2
-        ci_relay_keep_host_timer "$unit"
+          "or ~/.ssh/id_ed25519 is missing or empty): leaving $unit as it is (enable it if nothing else relays: systemctl --user enable --now $unit)" >&2
         continue
       fi
       if [ "$job" = ci-report-relay ] && ! ci_relay_reaches_control_plane; then
         echo "WARNING: the herdr-jobs container cannot reach $CI_RELAY_CONTROL_PLANE (no name or no route from its bridge network):" \
-          "keeping $unit enabled, since the relay would otherwise stop" >&2
-        ci_relay_keep_host_timer "$unit"
+          "leaving $unit as it is (enable it if nothing else relays: systemctl --user enable --now $unit)" >&2
+        continue
+      fi
+      if [ "$job" = ci-report-relay ] && ! ci_relay_reaches_hive; then
+        echo "WARNING: the herdr-jobs container cannot read $CI_RELAY_SOURCE_DIR over ssh hive (alias, key, known_hosts or route):" \
+          "leaving $unit as it is (enable it if nothing else relays: systemctl --user enable --now $unit)" >&2
         continue
       fi
       if systemctl --user disable --now "$unit" >/dev/null 2>&1; then

@@ -33,7 +33,8 @@
 #     The container sits alone on its own bridge network (`jobs`): outbound NAT only, no published port, no other container
 #     on it (inter-container traffic is also disabled), and NOT the host's network. Its names resolve through Docker's DNS,
 #     not the host's resolver, so before deploy.sh retires herdr-ci-report-relay.timer it checks from INSIDE the container
-#     that dev.lan answers (ci_relay_reaches_control_plane); otherwise the host timer stays. `tailscale cert`/`status` need
+#     that dev.lan answers and that `ssh hive` reads the report directory (ci_relay_reaches_control_plane,
+#     ci_relay_reaches_hive); otherwise the host timer is left as it is. `tailscale cert`/`status` need
 #     only the tailscaled unix socket, which is a mounted file, not network access. (Per-destination egress filtering would
 #     need a host firewall rule: out of scope here.)
 #   * Only the directories the jobs need are bind-mounted, at the IDENTICAL absolute path as on the host, so the scripts'

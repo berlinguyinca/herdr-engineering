@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import re
 import stat
 from pathlib import Path
 
@@ -181,7 +182,7 @@ def test_the_ci_report_relay_timer_is_kept_when_the_container_has_no_key_file(en
     r = _ds.deploy(env)
     assert r.returncode == 0, r.stdout + r.stderr
     assert "herdr-ci-report-relay.timer" not in _disables(env)
-    assert "keeping herdr-ci-report-relay.timer enabled" in r.stderr
+    assert "leaving herdr-ci-report-relay.timer as it is" in r.stderr
     assert len(_disables(env)) == 7
 
 
@@ -191,7 +192,7 @@ def test_the_ci_report_relay_timer_is_kept_when_the_container_has_no_ssh_key(env
     r = _ds.deploy(env)
     assert r.returncode == 0, r.stdout + r.stderr
     assert "herdr-ci-report-relay.timer" not in _disables(env)
-    assert "keeping herdr-ci-report-relay.timer enabled" in r.stderr
+    assert "leaving herdr-ci-report-relay.timer as it is" in r.stderr
 
 
 def test_the_ci_report_relay_timer_is_kept_when_the_container_cannot_reach_the_control_plane(env) -> None:
@@ -203,9 +204,20 @@ def test_the_ci_report_relay_timer_is_kept_when_the_container_cannot_reach_the_c
     assert r.returncode == 0, r.stdout + r.stderr
     assert "herdr-ci-report-relay.timer" not in _disables(env)
     assert "cannot reach http://dev.lan" in r.stderr
-    assert "keeping herdr-ci-report-relay.timer enabled" in r.stderr
+    assert "leaving herdr-ci-report-relay.timer as it is" in r.stderr
     assert len(_disables(env)) == 7
     assert any(ln.startswith("docker exec herdr-jobs curl") and "http://dev.lan/" in ln for ln in _log(env))
+
+
+def test_the_ci_report_relay_timer_is_kept_when_the_container_cannot_read_hive_over_ssh(env) -> None:
+    _systemctl(env, UNITS)
+    env["env"]["STUB_JOBS_HIVE_RC"] = "255"   # ssh's own failure status: no alias, key, known_hosts entry or route
+    r = _ds.deploy(env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "herdr-ci-report-relay.timer" not in _disables(env)
+    assert "over ssh hive" in r.stderr and "leaving herdr-ci-report-relay.timer as it is" in r.stderr
+    probe = [ln for ln in _log(env) if ln.startswith("docker exec herdr-jobs sh -c")]
+    assert probe and "timeout 20 test -d" in probe[0], "read-only, and capped on Hive"
 
 
 def test_the_ci_report_relay_probe_uses_the_wrappers_control_plane_url() -> None:
@@ -214,6 +226,8 @@ def test_the_ci_report_relay_probe_uses_the_wrappers_control_plane_url() -> None
     deploy = (root / "deploy/control-plane/deploy.sh").read_text()
     assert "--control-plane http://dev.lan " in wrapper
     assert "CI_RELAY_CONTROL_PLANE=http://dev.lan" in deploy
+    source = re.search(r"^CI_RELAY_SOURCE_DIR=(\S+)$", deploy, re.M).group(1)
+    assert f"--source-dir {source} " in wrapper
 
 
 def test_the_ci_report_relay_state_dir_is_private_and_an_absent_key_becomes_an_empty_placeholder(env) -> None:

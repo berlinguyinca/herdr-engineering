@@ -458,30 +458,28 @@ _ASSIGNMENT = re.compile(r'^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$')
 
 
 def read_api_key_file(path):
-    """Operator key from a file: a bare key, or the env-file format ``HERDR_ENGINEERING_API_KEY=value``.
+    """Operator key from a file: the env-file format ``HERDR_ENGINEERING_API_KEY=value`` (other lines ignored), or else a
+    single line that IS the key, taken verbatim (a bare key may contain ``=``, e.g. base64 padding).
 
-    Blank lines and ``#`` comments are ignored, as are assignments to other variables. Failures raise ValueError with a fixed
-    message: neither the path's contents nor the key ever appear in it.
+    Blank lines and ``#`` comments are ignored. Failures raise ValueError with a fixed message: neither the path's contents
+    nor the key ever appear in it.
     """
     try:
         text = Path(path).read_text(encoding='utf-8')
     except (OSError, UnicodeDecodeError) as exc:
         reason = type(exc).__name__ + (f' ({errno.errorcode.get(exc.errno, exc.errno)})' if isinstance(exc, OSError) else '')
         raise ValueError(f'API key file cannot be read: {reason}') from None
-    named, bare = [], []
-    for raw in text.splitlines():
-        line = raw.strip()
-        if not line or line.startswith('#'):
-            continue
+    lines = [raw.strip() for raw in text.splitlines()]
+    lines = [line for line in lines if line and not line.startswith('#')]
+    named = []
+    for line in lines:
         match = _ASSIGNMENT.match(line)
-        if match is None:
-            bare.append(line)
-        elif match.group(1) == API_KEY_VARIABLE:
+        if match is not None and match.group(1) == API_KEY_VARIABLE:
             value = match.group(2).strip()
             if len(value) >= 2 and value[0] == value[-1] and value[0] in '"\'':
                 value = value[1:-1].strip()
             named.append(value)
-    candidates = named or bare
+    candidates = named or lines
     if len(candidates) != 1 or not candidates[0]:
         raise ValueError('API key file must hold exactly one non-empty key (bare, or HERDR_ENGINEERING_API_KEY=value)')
     return candidates[0]

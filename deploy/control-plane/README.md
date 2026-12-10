@@ -66,7 +66,8 @@ the environment variable; an empty or unreadable file fails the run with a messa
 exits 0 with one log line on a host where its feature is not deployed. `herdr-collab-spawn.timer` stays native. Network: its own bridge
 `herdr-jobs` (outbound NAT only, no published port, no other container, not the host's network); it reaches the internet, Hive over
 ssh and the control plane at `http://dev.lan` (the CI report relay), and `tailscale cert` needs only the socket. Names resolve through
-Docker's DNS, so `deploy.sh` keeps `herdr-ci-report-relay.timer` enabled unless `dev.lan` answers from inside the container.
+Docker's DNS, so `deploy.sh` retires `herdr-ci-report-relay.timer` only when `dev.lan` answers and `ssh hive` reads the report directory from
+inside the container; otherwise it leaves the timer as it is and says how to enable it.
 `collab-sync.sh install --jobs-container` (what `deploy.sh` passes) writes the jobs' flags, including the certificate name and ACME directory, to
 `~/.config/herdr-engineering/collab-jobs/jobs.env` (the slice directory itself must hold only the slice: collab-public mounts it whole);
 a deploy with collab disabled removes that file, and the collab jobs then skip. The pipelines sync, in the container and in the
