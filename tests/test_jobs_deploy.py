@@ -162,6 +162,7 @@ def test_the_superseded_timers_are_disabled_after_the_container_is_up_and_health
     assert all(i > last_up for i, ln in enumerate(log) if ln.startswith("systemctl --user disable")), "not before the container is up"
     for u in UNITS:
         assert f"disabled superseded timer: {u}" in r.stdout
+    assert (env["home"] / ".local/state/herdr-jobs/retired-timers/herdr-ci-report-relay.timer").exists(), "a rollback may restore it"
     stop = log.index("systemctl --user stop herdr-ci-report-relay.service")   # a host run in flight ends before the container's
     assert stop > log.index("systemctl --user disable --now herdr-ci-report-relay.timer")
 

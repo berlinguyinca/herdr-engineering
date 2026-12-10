@@ -633,7 +633,8 @@ def _timer_fn(tmp_path: Path, label: str | None, *, enabled: tuple[str, ...], ke
     pieces = [re.search(r"^SUPERSEDED_JOBS=\(.*?\)\n", deploy, re.M | re.S).group(0),
               re.search(r"^CI_RELAY_CONTROL_PLANE=.*\n", deploy, re.M).group(0),
               re.search(r"^CI_RELAY_SOURCE_DIR=.*\n", deploy, re.M).group(0)]
-    for name in ("jobs_label", "ci_relay_reaches_control_plane", "ci_relay_reaches_hive", "retire_superseded_timers"):
+    for name in ("jobs_label", "ci_relay_reaches_control_plane", "ci_relay_reaches_hive", "retired_by_deploy",
+                 "retire_superseded_timers"):
         pieces.append(re.search(rf"^{name}\(\) \{{.*?^\}}\n", deploy, re.M | re.S).group(0))
     work = tmp_path / "release"
     (work / "deploy/control-plane").mkdir(parents=True)
@@ -675,15 +676,17 @@ def test_a_target_that_lacks_a_job_gets_its_disabled_timer_back(tmp_path: Path) 
     # an older release with the jobs container but without the four newer jobs: nothing would renew fabric certificates
     run, calls = _timer_fn(tmp_path, OLD_JOBS, enabled=("herdr-gateway-monitor.timer",))
     assert run.returncode == 0, run.stderr
-    for job in ("fabric-certs", "collab-cert-renew", "collab-sync", "pipelines-sync", "ci-report-relay"):
+    for job in ("fabric-certs", "collab-cert-renew", "collab-sync", "pipelines-sync"):
         assert f"systemctl --user enable --now herdr-{job}.timer" in calls, (job, calls)
+    assert not any("herdr-ci-report-relay.timer" in c for c in calls), "no deploy disabled it: see the rollback tests below"
     assert "systemctl --user disable --now herdr-gateway-monitor.timer" in calls
     assert not any("enable --now herdr-gateway-monitor" in c for c in calls)
 
 
 def test_a_target_without_the_jobs_overlay_gets_every_timer_back(tmp_path: Path) -> None:
     _run, calls = _timer_fn(tmp_path, None, enabled=())
-    assert sum(" enable --now " in c for c in calls) == 8 and not any(" disable " in c for c in calls)
+    # every timer but the relay's, which comes back only when a deploy disabled it
+    assert sum(" enable --now " in c for c in calls) == 7 and not any(" disable " in c for c in calls)
 
 
 def test_an_already_enabled_timer_of_a_job_the_target_lacks_is_left_alone(tmp_path: Path) -> None:
@@ -958,3 +961,24 @@ def test_a_kept_relay_timer_that_is_enabled_is_left_alone(tmp_path: Path) -> Non
     run, calls = _timer_fn(tmp_path, ALL_JOBS, enabled=("herdr-ci-report-relay.timer",))
     assert run.returncode == 0, run.stderr
     assert not any("herdr-ci-report-relay" in c for c in calls)
+
+
+STAMP = ".local/state/herdr-jobs/retired-timers/herdr-ci-report-relay.timer"
+
+
+def test_a_rollback_re_enables_the_relay_timer_only_if_a_deploy_disabled_it(tmp_path: Path) -> None:
+    (tmp_path / STAMP).parent.mkdir(parents=True)
+    (tmp_path / STAMP).write_text("")
+    run, calls = _timer_fn(tmp_path, OLD_JOBS, enabled=(), rollback=True)
+    assert run.returncode == 0, run.stderr
+    assert "systemctl --user enable --now herdr-ci-report-relay.timer" in calls
+    assert not (tmp_path / STAMP).exists(), "forgotten once the timer runs again"
+
+
+def test_a_rollback_leaves_a_relay_timer_the_operator_left_off(tmp_path: Path) -> None:
+    run, calls = _timer_fn(tmp_path, OLD_JOBS, enabled=(), rollback=True)
+    assert run.returncode == 0, run.stderr
+    assert not any("herdr-ci-report-relay.timer" in c for c in calls)
+    assert "left herdr-ci-report-relay.timer off" in run.stdout
+    for job in ("fabric-certs", "collab-sync"):   # the other jobs' timers still come back
+        assert f"systemctl --user enable --now herdr-{job}.timer" in calls
