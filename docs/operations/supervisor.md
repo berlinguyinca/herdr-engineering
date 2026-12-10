@@ -71,4 +71,4 @@ The same directory holds the context cache and `stall.json`.
 
 * Permission prompt fixtures for claude and codex are synthetic (`synthetic_*.txt`); no live prompt was on any screen when they were captured. Pi has no known permission dialog; only `(y/n)` style confirms are recognised.
 * Attention items live in the in-process attention center, so they are visible to a long-running `run --interval`, not across processes.
-* The default policy file is not part of the installed wheel; an install without the repo falls back to an unreadable-policy error, so copy it to the user policy path.
+* The default policy file is not part of the installed wheel; an install without the repo checkout has no default policy and fails with a policy error (exit 2) until it is copied to the user policy path.
