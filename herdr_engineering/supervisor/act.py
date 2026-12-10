@@ -13,6 +13,7 @@ from ..attention import AttentionCenter
 from .audit import AuditLog, excerpt_hash
 from .classify import classify
 from .control import SendGate
+from .human import HumanGuard
 from .models import Finding, PromptKind, Verdict
 from .scan import KeySink, ScreenSource
 
@@ -34,6 +35,7 @@ class ActResult(StrEnum):
     ALREADY_ESCALATED = "already_escalated"
     PAUSED = "paused"
     SUPERVISOR_STALLED = "supervisor_stalled"
+    HUMAN_ACTIVE = "human_active"
     IGNORED = "ignored"
 
 
@@ -95,12 +97,13 @@ def _escalate(finding: Finding, attention: AttentionCenter | None) -> None:
 
 def act(finding: Finding, *, apply: bool, screens: ScreenSource, sink: KeySink, audit: AuditLog,
         attention: AttentionCenter | None = None, settle_s: float = 1.0, attempts: int = 3,
-        ledger: EscalationLedger | None = None, gate: SendGate | None = None) -> ActOutcome:
+        ledger: EscalationLedger | None = None, gate: SendGate | None = None,
+        human: HumanGuard | None = None) -> ActOutcome:
     if ledger is not None and finding.verdict is Verdict.ESCALATE:
         if ledger.already(finding):
             return ActOutcome(ActResult.ALREADY_ESCALATED, "escalated earlier; not raised again")
         ledger.mark(finding)
-    outcome = _decide(finding, apply, screens, sink, attention, settle_s, attempts, gate)
+    outcome = _decide(finding, apply, screens, sink, attention, settle_s, attempts, gate, human)
     if outcome.result is not ActResult.IGNORED:
         audit.record_action(finding, keys=outcome.keys, result=outcome.result.value, detail=outcome.detail)
     return outcome
@@ -108,7 +111,7 @@ def act(finding: Finding, *, apply: bool, screens: ScreenSource, sink: KeySink, 
 
 def _decide(finding: Finding, apply: bool, screens: ScreenSource, sink: KeySink,
             attention: AttentionCenter | None, settle_s: float, attempts: int,
-            gate: SendGate | None = None) -> ActOutcome:
+            gate: SendGate | None = None, human: HumanGuard | None = None) -> ActOutcome:
     if finding.kind is PromptKind.SUSPECT_INJECTION:  # whatever the verdict says, this is never sent
         _escalate(finding, attention)
         return ActOutcome(ActResult.ESCALATED, finding.reason)
@@ -134,6 +137,9 @@ def _decide(finding: Finding, apply: bool, screens: ScreenSource, sink: KeySink,
     if refusal:
         return ActOutcome(ActResult.PAUSED if gate and gate.paused() else ActResult.SUPERVISOR_STALLED,
                           refusal + "; no keys sent")
+    occupied = human.check(finding.pane, screens) if human else None
+    if occupied:
+        return ActOutcome(ActResult.HUMAN_ACTIVE, occupied + "; no keys sent")
     if not sink.send_keys(finding.pane, keys):
         return ActOutcome(ActResult.SEND_FAILED, "herdr refused or failed to send keys", keys)
     return _verify(finding, screens, keys, settle_s, attempts)

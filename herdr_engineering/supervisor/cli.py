@@ -19,6 +19,7 @@ from . import audit as audit_mod
 from .act import ActOutcome, EscalationLedger, act
 from .context import DEFAULT_TTL_S, ContextStore, load_context
 from .control import DEFAULT_CYCLE_S, HEARTBEAT_CYCLES, Control, SendGate, pid_alive
+from .human import DEFAULT_PROBE_S, DEFAULT_QUIET_S, HumanGuard
 from .models import LOCAL_MACHINE, ContextRecord, Finding, PaneRef, Verdict
 from .policy import (
     Policy,
@@ -122,6 +123,7 @@ def _run_once(args, svc: Services, attention: AttentionCenter,
     interval = args.interval or DEFAULT_CYCLE_S
     control.beat(pid=svc.pid(), cycle=cycle, interval_s=interval)
     gate = SendGate(control, args.heartbeat_max_age or HEARTBEAT_CYCLES * interval)
+    human = HumanGuard(svc.state / "human.json", args.human_quiet, args.human_probe, svc.clock)
     got = _collect(args, svc)
     if isinstance(got, int):
         return got, [], []
@@ -135,7 +137,7 @@ def _run_once(args, svc: Services, attention: AttentionCenter,
         if not ledger.already(f):
             audit.record_finding(f)
         outcomes.append((f, act(f, apply=args.apply, screens=svc.fleet, sink=svc.fleet, audit=audit,
-                                attention=attention, ledger=ledger, gate=gate)))
+                                attention=attention, ledger=ledger, gate=gate, human=human)))
     return EXIT_OK, findings, outcomes
 
 
@@ -326,6 +328,10 @@ def register(sub) -> None:
     mode.add_argument("--once", action="store_true", help="one pass (default when no --interval)")
     mode.add_argument("--interval", type=float, default=None, metavar="SECONDS", help="loop forever")
     ru.add_argument("--apply", action="store_true", help="really send keys for APPROVE findings")
+    ru.add_argument("--human-quiet", type=float, default=DEFAULT_QUIET_S, metavar="SECONDS",
+                    help="back off a pane this long after a sign of a human (focus, typing, screen churn)")
+    ru.add_argument("--human-probe", type=float, default=DEFAULT_PROBE_S, metavar="SECONDS",
+                    help="gap between the two screen reads that detect a human typing")
     ru.add_argument("--heartbeat-max-age", type=float, default=None, metavar="SECONDS",
                     help="refuse to send when this loop's heartbeat is older (default 3 cycles)")
     ru.set_defaults(func=_dispatch)

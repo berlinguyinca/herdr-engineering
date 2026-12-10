@@ -73,6 +73,7 @@ class AgentState:
     interactive_ready: bool | None = None
     launch_pending: bool | None = None
     state_change_seq: int | None = None
+    focused: bool | None = None
     machine: str | None = None
     session: str | None = None
 
@@ -263,7 +264,7 @@ class NativeHerdrAdapter:
                 agent_session=a.get("agent_session"), revision=a.get("revision"),
                 interactive_ready=a.get("interactive_ready"),
                 launch_pending=a.get("launch_pending"),
-                state_change_seq=a.get("state_change_seq"),
+                state_change_seq=a.get("state_change_seq"), focused=a.get("focused"),
                 machine=machine, session=session))
         return agents
 

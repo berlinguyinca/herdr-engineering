@@ -24,3 +24,10 @@ def test_real_herdr_agent_list_and_read_only_screen_read():
     idle = next((p for p in panes if p.status != "working"), None)
     if idle is not None:
         assert isinstance(fleet.read_screen(idle), str)
+
+
+@pytest.mark.skipif(not _herdr_answers(), reason="no live local herdr")
+def test_real_herdr_reports_the_focused_flag_for_every_pane():
+    panes = HerdrFleet().list_panes(LOCAL_MACHINE)
+    assert panes and all(isinstance(p.focused, bool) for p in panes)
+    assert sum(p.focused for p in panes) <= 1  # one human, one focused pane

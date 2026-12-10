@@ -177,6 +177,11 @@ def _unsent(lines: list[str]) -> Classification | None:
     return None
 
 
+def composer_has_text(screen: str) -> bool:
+    """True when the input box holds text nobody has sent yet (a person is typing)."""
+    return _unsent(screen.splitlines()) is not None
+
+
 def _error(lines: list[str]) -> Classification | None:
     tail = _nonblank(lines)[-9:]
     hits = [ln for ln in tail if _ERROR.search(ln) and not ln.startswith(("⏺", "●"))]

@@ -8,9 +8,9 @@ from herdr_engineering.supervisor.models import LOCAL_MACHINE, Harness, PaneRef
 
 
 def make_pane(pane_id="w1:p1", machine=LOCAL_MACHINE, agent="claude", status="idle", cwd="/work/proj",
-              seq=1, session="s-1") -> PaneRef:
+              seq=1, session="s-1", focused=False) -> PaneRef:
     return PaneRef(machine, pane_id, agent, Harness.from_agent(agent), cwd, "title", status,
-                   session_id=session, state_change_seq=seq)
+                   session_id=session, state_change_seq=seq, focused=focused)
 
 
 class MemoryFleet:

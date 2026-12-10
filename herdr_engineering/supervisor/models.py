@@ -54,6 +54,7 @@ class PaneRef:
     status: str
     session_id: str | None = None
     state_change_seq: int | None = None
+    focused: bool = False
 
     @property
     def key(self) -> str:

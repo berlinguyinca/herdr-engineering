@@ -21,6 +21,12 @@ YYYY-MM-DD. The format follows Keep a Changelog.
 - Tests that forced pressure with a fixed 1% line or a 99% reserve (`test_build_hygiene.py`, `test_cargo_host.py`) derive it from the filesystem's real usage; a whiteale CI node's `/tmp` is 0.7% used. Reproduced on a 20 GB HFS+ image at 0.5% used: 6 failures before, 0 after.
 - `scratch_safety` and `build_cleanup` run `ps`/`lsof` under `C.UTF-8` and decode UTF-8. Under a locale the host lacks (a CI agent leaking `LANG=en_US.UTF-8` into an image without it), `ps` printed `café` as `caf?`, so a live process using `.../dd-café` no longer named it and the scratch reaper judged the directory unused. Whiteale: 3/3 failures under en_US before, 3/3 passes after.
 - `test_foreign_owner_refused` picks a directory really owned by another user (`/usr/bin` shows the caller's uid inside an unprivileged apptainer image); the fleet-watch timeout test uses 15 s, not 1 s, against its 60 s hang; the two ReDoS/linear-scan timing bounds allow a loaded CI node (measured 1.05 s and 3.02 s for linear work; the regressions took 7 s+ and minutes).
+### Feat: supervisor human-first locking
+
+- `act` never sends keys to a pane a person is using. A `HumanGuard` looks for three signs: the pane is focused (the `focused` flag from herdr, now carried on `PaneRef`), its screen changed between two reads `--human-probe` seconds apart (default 2) while the agent was not working, or the composer holds unsent text.
+- Any sign starts a quiet period (`--human-quiet`, default 120 s) kept in `human.json`; during it the pane is not read or touched and `act` returns `human_active`, which is written to the audit log. The next cycle re-checks once the period is over.
+- A real read-only test checks the `focused` flag against a live herdr and is skipped without one.
+
 ### Feat: supervisor kill switch and dead-man heartbeat
 
 - `supervisor pause [--reason]`, `resume` and `status [--json]`. The pause is a file in the state directory (`pause.json`) and survives restarts; a damaged pause file still pauses. While paused, `act` sends no key (result `paused`, with the reason; the dry-run reports it too); `scan`, `digest` and escalations keep working.
