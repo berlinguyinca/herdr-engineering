@@ -21,6 +21,11 @@ YYYY-MM-DD. The format follows Keep a Changelog.
 - Tests that forced pressure with a fixed 1% line or a 99% reserve (`test_build_hygiene.py`, `test_cargo_host.py`) derive it from the filesystem's real usage; a whiteale CI node's `/tmp` is 0.7% used. Reproduced on a 20 GB HFS+ image at 0.5% used: 6 failures before, 0 after.
 - `scratch_safety` and `build_cleanup` run `ps`/`lsof` under `C.UTF-8` and decode UTF-8. Under a locale the host lacks (a CI agent leaking `LANG=en_US.UTF-8` into an image without it), `ps` printed `café` as `caf?`, so a live process using `.../dd-café` no longer named it and the scratch reaper judged the directory unused. Whiteale: 3/3 failures under en_US before, 3/3 passes after.
 - `test_foreign_owner_refused` picks a directory really owned by another user (`/usr/bin` shows the caller's uid inside an unprivileged apptainer image); the fleet-watch timeout test uses 15 s, not 1 s, against its 60 s hang; the two ReDoS/linear-scan timing bounds allow a loaded CI node (measured 1.05 s and 3.02 s for linear work; the regressions took 7 s+ and minutes).
+### Added: supervisor conflict detection (`supervisor conflicts`)
+
+- `herdr-eng supervisor conflicts [--json]` and a digest section find agent panes that would trample each other, from read-only `git --no-optional-locks` facts about each pane's foreground directory: two or more panes in one worktree, one repo and branch in different checkouts, a pane whose branch differs from the branch its session recorded, and overlapping uncommitted files across worktrees. Each conflict carries a recommendation (serialize, separate worktree under `~/.local/share/worktrees`, or escalate); nothing is changed.
+- The pane inventory now carries `foreground_cwd` (`AgentState` and `PaneRef`).
+
 ### Added: supervisor PR and CI watch (`supervisor ci`)
 
 - `herdr-eng supervisor ci [--json] [--repo OWNER/NAME]` and a digest section ("PR and CI watch") read, with the user's own `gh` login and the read-only Woodpecker token file, the pull requests of the repos and branches the local panes work on, and classify each as converged-and-green, red, pending, pending-too-long, blocked-on-human or no-required-checks. Only `ci/woodpecker/*` contexts are CI; GitHub Actions runs are ignored and never recommended.

@@ -101,6 +101,7 @@ class PaneRef:
     session_id: str | None = None
     state_change_seq: int | None = None
     focused: bool = False
+    foreground_cwd: str | None = None  # where the foreground process runs; may differ from the pane's start cwd
 
     @property
     def key(self) -> str:

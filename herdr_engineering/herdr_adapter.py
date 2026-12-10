@@ -62,6 +62,7 @@ class AgentState:
     agent: str
     status: str
     cwd: str | None = None
+    foreground_cwd: str | None = None
     pane_id: str | None = None
     tab_id: str | None = None
     workspace_id: str | None = None
@@ -256,6 +257,7 @@ class NativeHerdrAdapter:
                 agent=a.get("agent", ""),
                 status=a.get("agent_status", "unknown"),
                 cwd=a.get("cwd"),
+                foreground_cwd=a.get("foreground_cwd"),
                 pane_id=a.get("pane_id"),
                 tab_id=a.get("tab_id"),
                 workspace_id=a.get("workspace_id"),

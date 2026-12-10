@@ -49,7 +49,7 @@ class HerdrFleet:
             value = (a.agent_session or {}).get("value")
             panes.append(PaneRef(machine, a.pane_id or "", a.agent, Harness.from_agent(a.agent), a.cwd,
                                  a.terminal_title, a.status, value if isinstance(value, str) else None,
-                                 a.state_change_seq, a.focused is True))
+                                 a.state_change_seq, a.focused is True, a.foreground_cwd))
         return [p for p in panes if p.pane_id]
 
     def read_screen(self, pane: PaneRef) -> str:

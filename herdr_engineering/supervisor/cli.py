@@ -18,6 +18,7 @@ from ..attention import AttentionCenter
 from . import audit as audit_mod
 from .act import ActOutcome, ActResult, EscalationLedger, act
 from .ci_watch import CiReader, LiveCiReader, collect_targets, render_ci, watch_ci
+from .conflicts import render_conflicts, scan_conflicts
 from .context import DEFAULT_TTL_S, ContextStore, load_context
 from .control import DEFAULT_CYCLE_S, HEARTBEAT_CYCLES, Control, SendGate, pid_alive
 from .digest import DEFAULT_SINCE_S, build_digest, cached_contexts, parse_duration, render_markdown
@@ -311,9 +312,27 @@ def _digest_extras(args, svc: Services, result: ScanResult) -> dict[str, Any]:
             print(f"ledger skipped: {exc}", file=sys.stderr)
         extras["drift"] = scan_drift(svc.home, _local_panes(svc), min_prompts=args.drift_min_prompts,
                                      window=args.drift_window, threshold=args.drift_threshold)
+    extras["conflicts"] = [c.to_dict() for c in scan_conflicts(_local_panes(svc), _recorded_branches(args, svc))]
     if not args.no_ci:
         extras["ci"] = _ci_report(args, svc, None).to_dict()
     return extras
+
+
+def _recorded_branches(args, svc: Services) -> dict[str, str | None]:
+    if args.no_context:
+        return {}
+    store = ContextStore(svc.state / "context", ttl_s=args.context_ttl, loader=svc.load_context)
+    return {p.key: (r.branch if (r := store.get(p)) else None) for p in _local_panes(svc)}
+
+
+def _cmd_conflicts(args, svc: Services) -> int:
+    found = [c.to_dict() for c in scan_conflicts(_local_panes(svc), _recorded_branches(args, svc))]
+    if args.json:
+        print(json.dumps({"conflicts": found}, indent=1))
+    else:
+        print(f"{len(found)} conflict(s); recommendations only, nothing is changed")
+        print("\n".join(render_conflicts(found)) or "- none")
+    return EXIT_OK
 
 
 def _ci_report(args, svc: Services, repos: list[str] | None):
@@ -478,7 +497,7 @@ def _cmd_placement(args, svc: Services) -> int:
 
 
 _HANDLERS = {"placement": _cmd_placement, "state": _cmd_state, "handoff-brief": _cmd_handoff_brief, "followup": _cmd_followup, "scan": _cmd_scan, "run": _cmd_run, "policy": _cmd_policy, "context": _cmd_context,
-             "digest": _cmd_digest, "ci": _cmd_ci, "ledger": _cmd_ledger, "pause": _cmd_pause, "resume": _cmd_resume, "status": _cmd_status,
+             "digest": _cmd_digest, "ci": _cmd_ci, "conflicts": _cmd_conflicts, "ledger": _cmd_ledger, "pause": _cmd_pause, "resume": _cmd_resume, "status": _cmd_status,
              "breaker": _cmd_breaker}
 
 
@@ -563,6 +582,12 @@ def register(sub) -> None:
     ci.add_argument("--context-ttl", type=float, default=DEFAULT_TTL_S, help="context cache TTL seconds")
     ci.add_argument("--json", action="store_true")
     ci.set_defaults(func=_dispatch)
+    cf = ssub.add_parser("conflicts", help="read-only: agent panes that share a worktree, branch or uncommitted files; recommendations only")
+    _common(cf, machine=False)
+    cf.add_argument("--no-context", action="store_true", help="skip session-context lookups (recorded branches)")
+    cf.add_argument("--context-ttl", type=float, default=DEFAULT_TTL_S, help="context cache TTL seconds")
+    cf.add_argument("--json", action="store_true")
+    cf.set_defaults(func=_dispatch)
     lg = ssub.add_parser("ledger", help="read-only token usage and cost estimate per session, harness and model (orchestrator vs executor)")
     lg.add_argument("--json", action="store_true")
     lg.add_argument("--since", default=f"{DEFAULT_SINCE_S:.0f}", metavar="DURATION", help="window, e.g. 90m, 24h, 2d (default 24h)")
