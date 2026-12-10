@@ -175,6 +175,32 @@ def test_a_blocking_finding_blocks_even_beside_notes(tmp_path: Path, repo: Path)
     assert out.verdict == "block" and len(out.findings) == 2
 
 
+def test_a_blocker_without_evidence_or_how_it_fails_becomes_a_note(
+    tmp_path: Path, repo: Path
+) -> None:
+    """CI downgrades the same finding (apply_evidence); locally it must not block, or ship never converges."""
+    sha = commit(repo, "b.txt")
+    for i, empty in enumerate(("evidence", "how_it_fails")):
+        weak = {**blocker(), empty: ""}
+        script, _ = make_stand_in(tmp_path, f"weak{i}", {"answer": verdict(findings=[weak])})
+        out = review_commit(repo, sha, "main", claude=[str(script)], codex=None)
+        assert out.verdict == "approve" and [f["severity"] for f in out.findings] == ["note"]
+    script, _ = make_stand_in(
+        tmp_path,
+        "mixed",
+        {"answer": verdict(verdict="block", findings=[{**blocker(), "evidence": ""}, blocker()])},
+    )
+    out = review_commit(repo, sha, "main", claude=[str(script)], codex=None)
+    assert out.verdict == "block" and [f["severity"] for f in out.findings] == ["note", "blocking"]
+    script, _ = make_stand_in(
+        tmp_path,
+        "only",
+        {"answer": verdict(verdict="block", findings=[{**blocker(), "evidence": ""}])},
+    )
+    with pytest.raises(ReviewerFailed, match="must carry a blocking finding"):
+        review_commit(repo, sha, "main", claude=[str(script)], codex=None)
+
+
 def test_a_block_verdict_without_a_blocking_finding_is_an_unusable_answer(
     tmp_path: Path, repo: Path
 ) -> None:

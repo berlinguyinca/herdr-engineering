@@ -180,3 +180,31 @@ def test_an_approve_with_notes_prints_the_notes(tmp_path: Path, repo: Path, gh: 
     script, _ = make_stand_in(tmp_path, "opus", {"answer": verdict(findings=[note()])})
     done = ship(repo, script, gh)
     assert done.returncode == ShipExit.OK and "- note: b.txt:1: a nit" in done.stdout
+
+
+def test_reviewer_text_with_an_escape_character_prints_no_escape(
+    tmp_path: Path, repo: Path, gh: Gh
+) -> None:
+    hostile = {**note(), "why": "\x1b]0;pwn\x07x", "file": "b\x1b.txt"}
+    script, _ = make_stand_in(tmp_path, "opus", {"answer": verdict(findings=[hostile])})
+    done = ship(repo, script, gh)
+    assert (
+        done.returncode == ShipExit.OK and "\x1b" not in done.stdout and "\x07" not in done.stdout
+    )
+    assert "?]0;pwn?x" in done.stdout
+
+
+def test_a_blocking_why_with_an_escape_character_prints_no_escape(
+    tmp_path: Path, repo: Path, gh: Gh
+) -> None:
+    script, _ = make_stand_in(
+        tmp_path,
+        "opus",
+        {"answer": verdict(verdict="block", findings=[{**blocker(), "why": "\x1b[31mred"}])},
+    )
+    done = ship(repo, script, gh)
+    assert (
+        done.returncode == ShipExit.FINDINGS
+        and "\x1b" not in done.stdout
+        and "?[31mred" in done.stdout
+    )

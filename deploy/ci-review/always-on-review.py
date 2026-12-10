@@ -2757,7 +2757,10 @@ def _run(cfg, gh, pr, repo, n, sha, tier_name, tier, backend, post_on, state, ke
         verdict = merge_verdicts([verdict, codex[0]], sha)
         label, downgraded = f"{label}+{ai.redact(codex[2])}", downgraded + codex[3]
     decision = decide(verdict, index, label, downgraded)
-    incomplete = result.partial or (result.unverified and tier_name == "tier2")
+    # a block whose blockers were all dropped (they cite files outside the PR) leaves nothing standing: at mode on
+    # that is as unverifiable as one that failed the evidence rule, never a success
+    nothing_stands = on and verdict.verdict == "block" and bool(decision.dropped) and not decision.blocking
+    incomplete = result.partial or (tier_name == "tier2" and (result.unverified or nothing_stands))
     if incomplete and decision.state != "failure":
         # Never success: the findings are kept in the log, the status stays pending (a partial review, or a block
         # verdict whose blockers all failed the evidence rule on the tier that decides).
@@ -2789,6 +2792,9 @@ def _run(cfg, gh, pr, repo, n, sha, tier_name, tier, backend, post_on, state, ke
             url = upsert_comment(gh, repo, n, context, comment_text(context, sha, decision))
             if post_on:
                 record_comment(state)
+        elif comment_allowed(cfg, state):
+            ai.say(f"{key} @ {sha[:12]}: the notes share (half, rounded down) of max_comments_per_hour is used up; "
+                   "comment skipped, status still posted")
         else:
             ai.say(f"{key} @ {sha[:12]}: max_comments_per_hour reached; comment skipped, status still posted")
     post_status(gh, repo, sha, context, decision, url, status_app_from(cfg))

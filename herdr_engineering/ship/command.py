@@ -63,8 +63,13 @@ def _origin_head(repo: Path) -> str | None:
     return ref if done.returncode == 0 and "/" in ref else None
 
 
+def _plain(text: object) -> str:
+    """Reviewer text for a terminal: anything not printable (ESC, BEL, ...) becomes `?`."""
+    return "".join(c if c.isprintable() else "?" for c in str(text))
+
+
 def _location(f: dict) -> str:
-    return f"{f['file']}:{f['line']}" if f["line"] else str(f["file"])
+    return _plain(f"{f['file']}:{f['line']}" if f["line"] else f["file"])
 
 
 def _default_branch(repo: Path) -> str | None:
@@ -359,7 +364,7 @@ def run_ship(
         approval.record_round(repo, branch)
         print(f"Review of {sha}: {len(outcome.findings)} finding(s), round {round_no}.", file=out)
         for f in outcome.findings:
-            print(f"- {_location(f)}: {f['why']}", file=out)
+            print(f"- {_location(f)}: {_plain(f['why'])}", file=out)
         print(f"Report: {report}", file=out)
         return ShipExit.FINDINGS
     recorded = approval.Approval(
@@ -369,6 +374,6 @@ def run_ship(
     approval.reset_rounds(repo, branch)
     print(f"Review of {sha}: approved by {outcome.reviewer}.", file=out)
     for f in outcome.findings:  # only notes can remain on an approve; the author should see them
-        print(f"- note: {_location(f)}: {f['why']}", file=out)
+        print(f"- note: {_location(f)}: {_plain(f['why'])}", file=out)
     print(f"Report: {report}", file=out)
     return _publish_approved(repo, branch, sha, base, gh, recorded, out, err)

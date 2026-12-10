@@ -376,7 +376,7 @@ def test_a_notes_only_success_never_spends_the_comments_kept_for_a_blocker(env):
 
 
 def test_a_blocker_still_gets_its_comment_at_the_same_cap(env):
-    answer = B.block("deploy/x.sh", 1, why="eval of input")
+    answer = B.block("deploy/x.sh", 2, why="eval of input")
     assert run_risky_on(env, answer, body="def f(x):\n    return eval(x)\n",
                         extra="max_comments_per_hour: 1\n") == env.mod.OK
     assert [s["state"] for s in agent_writes(env)] == ["pending", "failure"]
@@ -384,29 +384,38 @@ def test_a_blocker_still_gets_its_comment_at_the_same_cap(env):
 
 
 def test_one_verified_blocking_finding_fails_at_mode_on_and_notes_ride_along(env):
-    answer = B.block("deploy/x.sh", 1, why="eval of input")
+    answer = B.block("deploy/x.sh", 2, why="eval of input")
     answer["findings"] += notes_answer(1)["findings"]
     assert run_risky_on(env, answer, body="def f(x):\n    return eval(x)\n") == env.mod.OK
     assert [s["state"] for s in agent_writes(env)] == ["pending", "failure"]
     (comment,) = comment_writes(env)
     assert "Blocking (1)" in comment and "eval of input" in comment and "Notes (non-blocking) (1)" in comment
+    assert "(line unverified)" not in comment
 
 
 def test_an_unverified_blocking_finding_is_handled_by_the_evidence_rule_not_waved_through(env):
     # the quote is not in the file: apply_evidence turns it into a note; the block verdict with no verified
     # blocker is never a success (the status stays pending) and the unverified claim is never posted as a blocker
     assert run_risky_on(env, B.block("deploy/x.sh", 1, why="eval of input")) == env.mod.FAILED
-    assert "success" not in [s["state"] for s in agent_writes(env)]
+    assert [s["state"] for s in agent_writes(env)] == ["pending"]
     assert not any("Blocking (" in c for c in comment_writes(env))
 
 
+def test_a_block_whose_blockers_all_cite_files_outside_the_pr_stays_pending_at_mode_on(env):
+    # the reviewer said block, decide() drops the out-of-PR blocker and nothing stands: never a success
+    answer = B.block("src/elsewhere.py", 2, why="breaks the caller")
+    assert run_risky_on(env, answer, body="def f(x):\n    return eval(x)\n") == env.mod.FAILED
+    assert [s["state"] for s in agent_writes(env)] == ["pending"]
+
+
 def test_an_unverified_blocker_beside_a_verified_one_is_downgraded_to_a_note(env):
-    answer = B.block("deploy/x.sh", 1, why="eval of input")
+    answer = B.block("deploy/x.sh", 2, why="eval of input")
     answer["findings"].append({**answer["findings"][0], "why": "invented claim", "evidence": "not in the file"})
     assert run_risky_on(env, answer, body="def f(x):\n    return eval(x)\n") == env.mod.OK
     assert [s["state"] for s in agent_writes(env)] == ["pending", "failure"]
     (comment,) = comment_writes(env)
     assert "Blocking (1)" in comment and "Downgraded (1)" in comment and "invented claim" in comment.split("Notes")[1]
+    assert "(line unverified)" not in comment
 
 
 def test_notes_do_not_block_at_mode_off_either(env):
@@ -453,11 +462,13 @@ def test_local_and_ci_agree_on_a_block_without_a_blocker(env):
     sha = env.head
     note = {"file": "src/a.py", "line": 2, "severity": "note", "category": "code", "why": "w"}
     blocker = {**note, "severity": "blocking", "evidence": "return eval(x)", "how_it_fails": "x"}
-    for verdict, findings in (("block", []), ("block", [note]), ("approve", [blocker])):
+    block_msg, approve_msg = "must carry a blocking finding", "approve verdict must have no blocking finding"
+    for verdict, findings, msg in (("block", [], block_msg), ("block", [note], block_msg),
+                                   ("approve", [blocker], approve_msg)):
         answer = {"head_sha": sha, "verdict": verdict, "findings": findings, "checked": ["code"]}
-        with pytest.raises(review.ReviewerFailed):
+        with pytest.raises(review.ReviewerFailed, match=msg):
             review.parse_verdict(answer, sha, "opus")
-        with pytest.raises(env.mod.ReviewFailed):
+        with pytest.raises(env.mod.ReviewFailed, match=msg):
             env.mod.parse_verdict(answer, sha)
 
 

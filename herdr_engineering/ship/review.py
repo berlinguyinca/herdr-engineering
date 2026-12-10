@@ -160,6 +160,16 @@ def _check_finding(f: Any) -> dict[str, Any]:
     return f
 
 
+def _demote_unsupported(f: dict) -> dict:
+    """A blocker without `evidence` and `how_it_fails` is a claim nobody can check: CI downgrades it to a note, so
+    the local review does too, or ship could never converge on it."""
+    if f["severity"] == "blocking" and not (
+        str(f.get("evidence") or "").strip() and str(f.get("how_it_fails") or "").strip()
+    ):
+        return {**f, "severity": "note"}
+    return f
+
+
 def parse_verdict(raw: Any, sha: str, who: Literal["opus", "codex-fallback"]) -> ReviewOutcome:
     """The reviewer's whole answer, strictly, for exactly `sha`. Only a blocking finding makes the verdict block."""
     d = _answer_object(raw)
@@ -172,7 +182,7 @@ def parse_verdict(raw: Any, sha: str, who: Literal["opus", "codex-fallback"]) ->
         raise ReviewerFailed("verdict.verdict must be approve or block")
     if not isinstance(d["findings"], list):
         raise ReviewerFailed("verdict.findings must be a list")
-    findings = tuple(_check_finding(f) for f in d["findings"])
+    findings = tuple(_demote_unsupported(_check_finding(f)) for f in d["findings"])
     checked = d["checked"]
     if not isinstance(checked, list) or not all(isinstance(c, str) for c in checked):
         raise ReviewerFailed("verdict.checked must be a list of strings")
