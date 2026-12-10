@@ -65,13 +65,13 @@ services:
     command:
       - postgres
       - -c
-      - shared_buffers=8GB
+      - shared_buffers=1GB
       - -c
       - effective_cache_size=96GB
       - -c
       - work_mem=32MB
       - -c
-      - maintenance_work_mem=1GB
+      - maintenance_work_mem=256MB
       - -c
       - random_page_cost=1.1
       - -c
