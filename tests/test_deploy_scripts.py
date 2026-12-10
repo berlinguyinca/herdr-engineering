@@ -2009,10 +2009,30 @@ def test_web_absent_at_capture_aborts_preparation(env):
     assert "docker inspect --type container herdr-cp-web" in env["log"].read_text()
 
 
+def _candidate_with_old_file(old_commit, path):
+    """A commit of HEAD's tree with `path` taken from `old_commit`; the objects are real and unreferenced."""
+    blob = _git("rev-parse", f"{old_commit}:{path}")
+    index = ROOT / ".scratch-index"
+    index_env = dict(os.environ, GIT_INDEX_FILE=str(index))
+    try:
+        def git_idx(*args):
+            return subprocess.run(["git", *args], cwd=ROOT, env=index_env, capture_output=True,
+                                  text=True, check=True).stdout.strip()
+        git_idx("read-tree", "HEAD")
+        git_idx("update-index", "--cacheinfo", f"100755,{blob},{path}")
+        tree = git_idx("write-tree")
+        return git_idx("commit-tree", tree, "-p", "HEAD", "-m", "candidate with an old file")
+    finally:
+        index.unlink(missing_ok=True)
+
+
 def test_candidate_without_lock_held_support_warns_and_leaves_refresh_to_the_timer(env):
     added = _git("log", env["ref"], "--format=%H", "-S", "--lock-held", "--",
                  "deploy/control-plane/collab-sync.sh").splitlines()[-1]
     old = _git("rev-parse", f"{added}^")
+    # The candidate keeps THIS deploy.sh (a ref whose deploy.sh differs is deployed by its own script, see
+    # test_deploy_reexec.py) and differs from HEAD only by the old collab-sync.sh, which lacks --lock-held.
+    old = _candidate_with_old_file(old, "deploy/control-plane/collab-sync.sh")
     _with_collab(env)
     r = run(DEPLOY, env, "--no-fetch", "--ref", old, "--fleet-config", str(env["central"]))
     assert r.returncode == 0, r.stdout + r.stderr
