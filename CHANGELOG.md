@@ -150,7 +150,7 @@ YYYY-MM-DD. The format follows Keep a Changelog.
 
 ### Feat: `herdr-eng supervisor` (v1, read-only by default)
 
-- New `herdr_engineering/supervisor/` package and `herdr-eng supervisor scan|run|policy|context|digest`: enumerates agents on this host and every enabled saved machine, classifies each idle pane's visible screen (permission, continue-confirm, question, error/stall, idle), applies a strict YAML policy (first match wins, default ESCALATE, unknown keys rejected; shipped default in `config/supervisor-policy.default.yaml`), attaches per-session context (objective, repo, branch, PRs, handoff origin) cached on disk with a TTL, and writes an append-only JSONL audit log.
+- New `herdr_engineering/supervisor/` package and `herdr-eng supervisor scan|run|policy|context|digest`: enumerates agents on this host and every enabled saved machine, classifies each idle pane's visible screen (permission, continue-confirm, question, error/stall, idle), applies a strict YAML policy (first match wins, default ESCALATE, unknown keys rejected; shipped default in `herdr_engineering/supervisor/data/supervisor-policy.default.yaml`), attaches per-session context (objective, repo, branch, PRs, handoff origin) cached on disk with a TTL, and writes an append-only JSONL audit log.
 - Dry-run by default. `run --apply` sends allowlisted keys only for APPROVE findings, after re-reading the screen and aborting when the prompt changed, then verifies the pane left the prompt; ESCALATE findings raise one deduplicated attention item.
 - Docs: `docs/operations/supervisor.md`; agent prompt: `templates/supervisor-agent-prompt.md`. Tests: `tests/supervisor/` (claude/codex/pi fixtures; permission prompts are synthetic, idle/error screens are real captures).
 
