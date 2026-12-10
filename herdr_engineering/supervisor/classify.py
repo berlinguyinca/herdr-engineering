@@ -22,10 +22,14 @@ _CHOICE_ROW = re.compile(r"^\s*[❯›>]?\s*\d+\.\s+\S")
 _CHOICE_HINT = re.compile(r"Enter to select|Esc to cancel|↑/↓ to navigate")
 _YN = re.compile(r"(?:\((?:y/n|Y/n|y/N|yes/no)\)|\[(?:y/n|Y/n|y/N)\])\s*[:?]?\s*$")
 _PRESS_ENTER = re.compile(r"Press enter to continue", re.IGNORECASE)
-_ERROR = re.compile(
-    r"^\s*■ |You've hit your (?:usage|weekly|session|5-hour|monthly) limit|retryable:|\(retry \d+/\d+\)"
-    r"|API Error:|Credit balance is too low|Paste code here|Browser didn't open",
-    re.IGNORECASE)
+_ERROR = re.compile(r"^\s*■ |retryable:|\(retry \d+/\d+\)|API Error:", re.IGNORECASE)
+_USAGE = re.compile(
+    r"You[’']ve hit your (?:usage|weekly|session|5-hour|monthly) limit|Goal hit usage limits"
+    r"|Credit balance is too low", re.IGNORECASE)
+_AUTH = re.compile(
+    r"Paste code here|Browser didn't open|Please run /login|Not logged in|Invalid API key|Select login method"
+    r"|oauth/authorize", re.IGNORECASE)
+_UNSENT = re.compile(r"^[❯›>]\s+(?!\d+\.\s|Ask Codex)\S")
 _COMPOSER = re.compile(r"^\s*(?:[❯›]\s*(?:Ask Codex.*)?|>)\s*$|ctx \d+k/\d+k|^Memory:|Ask Codex to do anything")
 _HEADER = re.compile(r"^\s*(Bash command|Edit file|Create file|Write file|Read file|Update file|Fetch|Web Fetch|"
                      r"Web Search|Tool use|[A-Z][\w ]* command)\s*$")
@@ -116,6 +120,27 @@ def _confirm(lines: list[str]) -> Classification | None:
     return None
 
 
+def _tail_hits(lines: list[str], pattern: re.Pattern[str], size: int) -> list[str]:
+    return [ln for ln in _nonblank(lines)[-size:] if pattern.search(ln) and not ln.startswith(("⏺", "●"))]
+
+
+def _auth(lines: list[str]) -> Classification | None:
+    hits = _tail_hits(lines, _AUTH, 14)
+    return Classification(PromptKind.AUTH_REQUIRED, "\n".join(hits), (), hits[0]) if hits else None
+
+
+def _usage(lines: list[str]) -> Classification | None:
+    hits = _tail_hits(lines, _USAGE, 9)
+    return Classification(PromptKind.USAGE_LIMIT, "\n".join(hits), (), hits[0]) if hits else None
+
+
+def _unsent(lines: list[str]) -> Classification | None:
+    body = [ln for ln in _nonblank(lines) if not _CHROME.search(ln)]
+    if body and _UNSENT.match(body[-1]):
+        return Classification(PromptKind.UNSENT_INPUT, "", (), None)  # the human's text is never copied
+    return None
+
+
 def _error(lines: list[str]) -> Classification | None:
     tail = _nonblank(lines)[-9:]
     hits = [ln for ln in tail if _ERROR.search(ln) and not ln.startswith(("⏺", "●"))]
@@ -134,7 +159,8 @@ def _freeform(lines: list[str]) -> Classification | None:
 def classify(screen_text: str, harness: Harness = Harness.OTHER) -> Classification:
     """Classify a visible screen. `harness` is a hint only; every detector runs on every screen."""
     lines = _clean(screen_text)
-    for detector in (_claude_permission, _codex_permission, _choice, _confirm, _error, _freeform):
+    for detector in (_claude_permission, _codex_permission, _choice, _confirm, _auth, _usage, _error, _unsent,
+                     _freeform):
         found = detector(lines)
         if found is not None:
             return found

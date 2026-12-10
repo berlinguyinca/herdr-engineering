@@ -29,6 +29,9 @@ class PromptKind(StrEnum):
     QUESTION_CHOICE = "question_choice"
     QUESTION_FREEFORM = "question_freeform"
     ERROR_STALL = "error_stall"
+    USAGE_LIMIT = "usage_limit"
+    AUTH_REQUIRED = "auth_required"
+    UNSENT_INPUT = "unsent_input"
     DONE_IDLE = "done_idle"
     NONE = "none"
 

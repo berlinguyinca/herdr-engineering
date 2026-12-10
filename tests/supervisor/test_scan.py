@@ -64,5 +64,5 @@ def test_evaluate_applies_policy_and_context(tmp_path):
     assert by_pane["p1"].verdict is Verdict.APPROVE  # tests need no branch
     assert by_pane["p2"].rule_id == "escalate-force-push"
     assert by_pane["p3"].kind is PromptKind.DONE_IDLE and by_pane["p3"].verdict is Verdict.IGNORE
-    assert by_pane["p4"].kind is PromptKind.ERROR_STALL
+    assert by_pane["p4"].kind is PromptKind.USAGE_LIMIT
     assert "p3" not in seen  # idle panes never trigger a transcript read

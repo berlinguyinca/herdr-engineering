@@ -2,18 +2,23 @@
 
 from __future__ import annotations
 
+import json
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
+from pathlib import Path
 
 from ..attention import AttentionCenter
 from .audit import AuditLog, excerpt_hash
 from .classify import classify
-from .models import Finding, Verdict
+from .models import Finding, PromptKind, Verdict
 from .scan import KeySink, ScreenSource
 
 SAFE_KEYS = frozenset({"enter", "y", "1"})
+# A login prompt or a usage limit stays on a stale pane for days and its text drifts; escalate once per pane.
+STICKY_KINDS = frozenset({PromptKind.AUTH_REQUIRED, PromptKind.USAGE_LIMIT})
+LEDGER_TTL_S = 24 * 3600.0
 
 
 class ActResult(StrEnum):
@@ -25,6 +30,7 @@ class ActResult(StrEnum):
     SENT_VERIFIED = "sent_verified"
     SENT_UNVERIFIED = "sent_unverified"
     ESCALATED = "escalated"
+    ALREADY_ESCALATED = "already_escalated"
     IGNORED = "ignored"
 
 
@@ -33,6 +39,40 @@ class ActOutcome:
     result: ActResult
     detail: str = ""
     keys: tuple[str, ...] = ()
+
+
+class EscalationLedger:
+    """Persisted record of sticky escalations (pane + kind), so a new process does not raise them again."""
+
+    def __init__(self, path: Path, ttl_s: float = LEDGER_TTL_S, clock: Callable[[], float] = time.time) -> None:
+        self._path = path
+        self._ttl_s = ttl_s
+        self._clock = clock
+
+    def _load(self) -> dict[str, float]:
+        try:
+            raw = json.loads(self._path.read_text())
+        except (OSError, ValueError):
+            return {}
+        return {k: v for k, v in raw.items() if isinstance(v, (int, float))} if isinstance(raw, dict) else {}
+
+    @staticmethod
+    def _key(finding: Finding) -> str:
+        return f"{finding.pane.key}|{finding.kind.value}"
+
+    def already(self, finding: Finding) -> bool:
+        if finding.kind not in STICKY_KINDS:
+            return False
+        since = self._load().get(self._key(finding))
+        return since is not None and self._clock() - since < self._ttl_s
+
+    def mark(self, finding: Finding) -> None:
+        if finding.kind not in STICKY_KINDS:
+            return
+        entries = self._load()
+        entries[self._key(finding)] = self._clock()
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        self._path.write_text(json.dumps(entries))
 
 
 def _escalate(finding: Finding, attention: AttentionCenter | None) -> None:
@@ -50,7 +90,12 @@ def _escalate(finding: Finding, attention: AttentionCenter | None) -> None:
 
 
 def act(finding: Finding, *, apply: bool, screens: ScreenSource, sink: KeySink, audit: AuditLog,
-        attention: AttentionCenter | None = None, settle_s: float = 1.0, attempts: int = 3) -> ActOutcome:
+        attention: AttentionCenter | None = None, settle_s: float = 1.0, attempts: int = 3,
+        ledger: EscalationLedger | None = None) -> ActOutcome:
+    if ledger is not None and finding.verdict is Verdict.ESCALATE:
+        if ledger.already(finding):
+            return ActOutcome(ActResult.ALREADY_ESCALATED, "escalated earlier; not raised again")
+        ledger.mark(finding)
     outcome = _decide(finding, apply, screens, sink, attention, settle_s, attempts)
     if outcome.result is not ActResult.IGNORED:
         audit.record_action(finding, keys=outcome.keys, result=outcome.result.value, detail=outcome.detail)

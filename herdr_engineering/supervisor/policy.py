@@ -5,6 +5,7 @@ from __future__ import annotations
 import fnmatch
 import re
 from dataclasses import dataclass
+from importlib import resources
 from pathlib import Path
 from typing import Any
 
@@ -12,8 +13,7 @@ import yaml
 
 from .models import Harness, PaneRef, PromptKind, Verdict
 
-DEFAULT_POLICY_FILE = Path(__file__).resolve().parents[2] / "config" / "supervisor-policy.default.yaml"
-USER_POLICY_FILE = Path("~/.config/herdr-eng/supervisor-policy.yaml").expanduser()
+DEFAULT_POLICY_FILE = Path(str(resources.files(__package__) / "data" / "supervisor-policy.default.yaml"))
 POLICY_VERSION = 1
 _RULE_KEYS = {"id", "verdict", "reason", "harness", "kind", "action", "cwd_glob", "machine", "branch"}
 _TOP_KEYS = {"version", "rules"}
@@ -142,9 +142,24 @@ def parse_policy(text: str) -> Policy:
     return Policy(tuple(_parse_rule(r, seen) for r in rules))
 
 
+def user_policy_file() -> Path:
+    return Path.home() / ".config" / "herdr-eng" / "supervisor-policy.yaml"
+
+
 def resolve_policy_path(path: Path | str | None = None) -> Path:
-    """`path`, else the user's policy file, else the shipped default."""
-    return Path(path) if path else (USER_POLICY_FILE if USER_POLICY_FILE.is_file() else DEFAULT_POLICY_FILE)
+    """`path`, else the user's policy file, else the packaged default."""
+    user = user_policy_file()
+    return Path(path) if path else (user if user.is_file() else DEFAULT_POLICY_FILE)
+
+
+def init_user_policy(dest: Path | None = None) -> bool:
+    """Copy the packaged default to `dest` (the user path) unless something is already there."""
+    target = dest or user_policy_file()
+    if target.exists():
+        return False
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(DEFAULT_POLICY_FILE.read_text())
+    return True
 
 
 def load_policy(path: Path | str | None = None) -> Policy:

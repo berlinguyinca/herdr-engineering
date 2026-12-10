@@ -11,11 +11,11 @@ FIXTURES = Path(__file__).parent / "fixtures"
 EXPECTED = {
     "claude_idle.txt": (Harness.CLAUDE, PromptKind.DONE_IDLE),
     "claude_done.txt": (Harness.CLAUDE, PromptKind.DONE_IDLE),
-    "claude_login_prompt.txt": (Harness.CLAUDE, PromptKind.ERROR_STALL),
+    "claude_login_prompt.txt": (Harness.CLAUDE, PromptKind.AUTH_REQUIRED),
     "pi_idle.txt": (Harness.PI, PromptKind.DONE_IDLE),
     "pi_retryable_error.txt": (Harness.PI, PromptKind.ERROR_STALL),
     "codex_idle.txt": (Harness.CODEX, PromptKind.DONE_IDLE),
-    "codex_usage_limit.txt": (Harness.CODEX, PromptKind.ERROR_STALL),
+    "codex_usage_limit.txt": (Harness.CODEX, PromptKind.USAGE_LIMIT),
     "synthetic_claude_bash_permission_pytest.txt": (Harness.CLAUDE, PromptKind.PERMISSION),
     "synthetic_claude_bash_permission_force_push.txt": (Harness.CLAUDE, PromptKind.PERMISSION),
     "synthetic_claude_bash_permission_git_status.txt": (Harness.CLAUDE, PromptKind.PERMISSION),
@@ -25,6 +25,9 @@ EXPECTED = {
     "synthetic_codex_command_approval.txt": (Harness.CODEX, PromptKind.PERMISSION),
     "synthetic_codex_command_approval_rm.txt": (Harness.CODEX, PromptKind.PERMISSION),
     "synthetic_pi_continue_confirm.txt": (Harness.PI, PromptKind.CONTINUE_CONFIRM),
+    "synthetic_claude_usage_limit_banner.txt": (Harness.CLAUDE, PromptKind.USAGE_LIMIT),
+    "synthetic_claude_unsent_input.txt": (Harness.CLAUDE, PromptKind.UNSENT_INPUT),
+    "synthetic_claude_stale_login_old_error.txt": (Harness.CLAUDE, PromptKind.AUTH_REQUIRED),
 }
 
 

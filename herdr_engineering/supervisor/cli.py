@@ -15,10 +15,17 @@ from typing import Any
 
 from ..attention import AttentionCenter
 from . import audit as audit_mod
-from .act import ActOutcome, act
+from .act import ActOutcome, EscalationLedger, act
 from .context import DEFAULT_TTL_S, ContextStore, load_context
 from .models import LOCAL_MACHINE, ContextRecord, Finding, PaneRef, Verdict
-from .policy import Policy, PolicyError, load_policy, resolve_policy_path
+from .policy import (
+    Policy,
+    PolicyError,
+    init_user_policy,
+    load_policy,
+    resolve_policy_path,
+    user_policy_file,
+)
 from .scan import HerdrFleet, ScanResult, StallTracker, evaluate, scan_panes
 
 EXIT_OK = 0
@@ -111,13 +118,15 @@ def _run_once(args, svc: Services, attention: AttentionCenter) -> tuple[int, lis
         return got, [], []
     result, findings, _ = got
     audit = audit_mod.AuditLog(svc.state / "audit.jsonl")
+    ledger = EscalationLedger(svc.state / "escalated.json")
     outcomes = []
     for f in findings:
         if f.verdict is Verdict.IGNORE:
             continue
-        audit.record_finding(f)
+        if not ledger.already(f):
+            audit.record_finding(f)
         outcomes.append((f, act(f, apply=args.apply, screens=svc.fleet, sink=svc.fleet, audit=audit,
-                                attention=attention)))
+                                attention=attention, ledger=ledger)))
     return EXIT_OK, findings, outcomes
 
 
@@ -145,6 +154,14 @@ def _cmd_run(args, svc: Services) -> int:
 
 
 def _cmd_policy(args, svc: Services) -> int:
+    if args.policy_command == "init":
+        dest = Path(args.to) if args.to else None
+        target = dest or user_policy_file()
+        if init_user_policy(dest):
+            print(f"wrote {target}")
+        else:
+            print(f"{target} exists; not overwritten")
+        return EXIT_OK
     path = resolve_policy_path(args.policy)
     try:
         policy = load_policy(path)
@@ -237,7 +254,7 @@ def _dispatch(args) -> int:
 
 
 def _common(p, *, machine: bool = True) -> None:
-    p.add_argument("--policy", default=None, help="policy YAML (default ~/.config/herdr-eng/supervisor-policy.yaml, else shipped default)")
+    p.add_argument("--policy", default=None, help="policy YAML (default ~/.config/herdr-eng/supervisor-policy.yaml, else the packaged default)")
     if machine:
         p.add_argument("--machine", action="append", metavar="LABEL",
                        help="only this machine ('local' or a saved label); repeatable")
@@ -263,8 +280,9 @@ def register(sub) -> None:
     ru.add_argument("--apply", action="store_true", help="really send keys for APPROVE findings")
     ru.set_defaults(func=_dispatch)
     po = ssub.add_parser("policy", help="validate or print the policy")
-    po.add_argument("policy_command", choices=("check", "show"))
+    po.add_argument("policy_command", choices=("check", "show", "init"))
     po.add_argument("--policy", default=None)
+    po.add_argument("--to", default=None, help="init: destination (default ~/.config/herdr-eng/supervisor-policy.yaml)")
     po.set_defaults(func=_dispatch)
     cx = ssub.add_parser("context", help="print one pane's big-picture record")
     cx.add_argument("pane", help="pane id, or <machine>/<pane id>")

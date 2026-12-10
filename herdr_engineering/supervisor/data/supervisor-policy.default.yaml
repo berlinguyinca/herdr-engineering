@@ -11,6 +11,18 @@ rules:
     verdict: ignore
     kind: [done_idle, none]
     reason: the agent is idle or finished; nothing is waiting on a human
+  - id: ignore-unsent-input
+    verdict: ignore
+    kind: [unsent_input]
+    reason: the composer holds text a human typed but has not sent; never touch it
+  - id: escalate-usage-limit
+    verdict: escalate
+    kind: [usage_limit]
+    reason: usage or weekly limit reached; a human decides about waiting, another account or credits
+  - id: escalate-auth-required
+    verdict: escalate
+    kind: [auth_required]
+    reason: the agent is at a login prompt and needs a human to sign in
 
   # --- always a human: destructive, outward-facing, credentials, money -----------------------------
   - id: escalate-force-push
@@ -52,6 +64,7 @@ rules:
     reason: bender, rollouts and herdr-deploy are operator-owned
   - id: escalate-payments
     verdict: escalate
+    kind: [permission, continue_confirm]
     action: '(?i)(?:payment|stripe|billing|invoice|paypal|purchase)'
     reason: involves payments
   - id: escalate-sudo

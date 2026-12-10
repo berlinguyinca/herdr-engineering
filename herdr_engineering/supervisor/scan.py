@@ -16,6 +16,7 @@ from .models import LOCAL_MACHINE, ContextRecord, Finding, Harness, PaneRef, Pro
 from .policy import Policy
 
 WORKING = "working"
+_QUIET = (PromptKind.DONE_IDLE, PromptKind.NONE, PromptKind.UNSENT_INPUT)
 
 
 class PaneLister(Protocol):
@@ -142,7 +143,7 @@ def evaluate(scanned: Sequence[ScannedPane], policy: Policy,
         kind = c.kind
         if item.stalled_minutes and kind in (PromptKind.DONE_IDLE, PromptKind.NONE):
             kind, c = PromptKind.ERROR_STALL, c._replace(excerpt=f"working but silent {item.stalled_minutes:.0f} min")
-        context = context_for(item.pane) if context_for and kind not in (PromptKind.DONE_IDLE, PromptKind.NONE) else None
+        context = context_for(item.pane) if context_for and kind not in _QUIET else None
         decision = policy.decide(item.pane, kind, c.action, context.branch if context else None)
         findings.append(Finding(item.pane, kind, c.excerpt, c.proposed_keys, decision.verdict,
                                 decision.rule_id, decision.reason, c.action, context))

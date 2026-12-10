@@ -27,7 +27,7 @@ Exit codes: `0` ok; `2` invalid policy or usage; `3` no machine could be queried
    status is `working` is skipped unless its `state_change_seq` has not moved for `--stall-minutes` (default 20).
    An unreachable machine is reported under `errors`, the rest are still scanned.
 2. **Classify** (`classify.py`, pure): the visible screen becomes a `PromptKind` (permission, continue_confirm,
-   question_choice, question_freeform, error_stall, done_idle, none), an excerpt, the keys that would answer it
+   question_choice, question_freeform, error_stall, usage_limit, auth_required, unsent_input, done_idle, none), an excerpt, the keys that would answer it
    and the requested command or action.
 3. **Context** (`context.py`): for every pane that is waiting, the session's objective, repo, branch, PR links,
    handoff origin, last assistant sentence and a drift note, from the session transcript (read-only), cached
@@ -41,7 +41,7 @@ Exit codes: `0` ok; `2` invalid policy or usage; `3` no machine could be queried
 ## Policy
 
 Default file: `~/.config/herdr-eng/supervisor-policy.yaml` (override with `--policy`); when absent the shipped
-`config/supervisor-policy.default.yaml` applies. Keys per rule: `id`, `verdict` (approve|escalate|ignore), `reason`,
+packaged default (`herdr_engineering/supervisor/data/supervisor-policy.default.yaml`) applies; `supervisor policy init` copies it to the user path without overwriting. Keys per rule: `id`, `verdict` (approve|escalate|ignore), `reason`,
 `harness[]`, `kind[]`, `action` (regex on the requested command), `cwd_glob[]`, `machine[]`, `branch` (regex that
 must match the session's git branch; unknown branch never matches). Unknown keys are an error.
 
@@ -71,4 +71,3 @@ The same directory holds the context cache and `stall.json`.
 
 * Permission prompt fixtures for claude and codex are synthetic (`synthetic_*.txt`); no live prompt was on any screen when they were captured. Pi has no known permission dialog; only `(y/n)` style confirms are recognised.
 * Attention items live in the in-process attention center, so they are visible to a long-running `run --interval`, not across processes.
-* The default policy file is not part of the installed wheel; an install without the repo checkout has no default policy and fails with a policy error (exit 2) until it is copied to the user policy path.
