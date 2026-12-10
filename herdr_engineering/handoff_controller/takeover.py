@@ -179,15 +179,15 @@ def run_takeover(ref: SessionRef, adapter: HarnessAdapter, handoff_id: str, cfg:
         return made
 
     # The ask/release commands ride in the successor's first prompt when herdr-handoff can carry them, so it can ask
-    # before it starts work; otherwise `qa.service_kept` types them once the successor is idle.
+    # before it starts work; `qa.service_kept` still types them once the successor is idle, unless it has asked by then
+    # (the end-to-end run: qwen4 ignored them in the first prompt and acted on the idle reminder).
     note = first_prompt_note(handoff_id, ref.pane_id) if handoff.supports_successor_note() else None
 
     def succeeded(view: RecordView, pane: str | None, *, kept: bool) -> HandoffEvent:
         if kept:  # recorded before the event: a crash in between leaves a record the next tick services
             kept_store.write(store_root, kept_store.KeptSource(
                 handoff_id, chain, ref.pane_id, ref.session_id, ref.harness.value, view.child_pane or pane,
-                view.child_session_id, str(worktree), time.time(), dirty_allowed=not push_allowed,
-                successor_told=note is not None))
+                view.child_session_id, str(worktree), time.time(), dirty_allowed=not push_allowed))
         made = HandoffEvent("handoff.succeeded", now_iso(), chain, ref.pane_id, ref.session_id, ref.harness, handoff_id,
                             predecessor_id, view.successor_id, Colour.GREEN, SOURCE_KEPT if kept else None, context_pct,
                             view.child_pane or pane, view.child_session_id)

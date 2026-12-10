@@ -148,7 +148,7 @@ def _service_one(store_root: Path, cfg: ControllerConfig, herdr: HerdrCli, hando
             kept = kept_store.update(store_root, kept.handoff_id, source_marked=True) or kept
             emit(log, kept, "handoff.source_kept", how, now)
     child = listed.get(kept.successor_pane or "")
-    if (not kept.successor_told and child is not None and child.status in READY_STATUSES
+    if (not kept.successor_told and kept.last_ask_at is None and child is not None and child.status in READY_STATUSES
             and not _throttled(tried, f"tell:{kept.handoff_id}", now)
             and herdr.prompt(child.pane_id, successor_notice(kept)) is PromptResult.SENT):
         kept = kept_store.update(store_root, kept.handoff_id, successor_told=True) or kept

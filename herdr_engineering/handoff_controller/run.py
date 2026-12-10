@@ -286,6 +286,7 @@ class Controller:
     _generation: int = 0  # the log's `generation` `_events` was read at
     _absent: dict[str, float] = field(default_factory=dict)  # since when (credited) a pane with an open chain is not listed
     _events: list[HandoffEvent] = field(default_factory=list)
+    _successor_base: dict[tuple[str, str | None], int] = field(default_factory=dict)  # (pane, session) -> first tokens seen
     _kept_tried: dict[str, float] = field(default_factory=dict)  # throttle of the kept-source steps that could not be done yet
 
     def adapter(self, harness: Harness) -> HarnessAdapter:
@@ -766,7 +767,22 @@ def _tick_pane(ctl: Controller, pane: AgentPane, events: Sequence[HandoffEvent],
             return
         _advance(ctl, pane, ref, rt, Decision.NONE, None, mine, now)
         return
-    _advance(ctl, pane, ref, rt, decide(reading, ctl.cfg, harness), reading.percent, mine, now)
+    decision = decide(reading, ctl.cfg, harness)
+    if decision is not Decision.NONE and chain is None and _successor_not_grown(ctl, events, pane, ref, reading.used_tokens):
+        _skip_once(ctl, mine, pane, harness, "successor_not_grown", ref.session_id)
+        return
+    _advance(ctl, pane, ref, rt, decision, reading.percent, mine, now)
+
+
+def _successor_not_grown(ctl: Controller, events: Sequence[HandoffEvent], pane: AgentPane, ref: SessionRef,
+                         used: int) -> bool:
+    """True for a handoff successor whose context has not grown `successor_min_growth_tokens` past its first reading: its
+    starting context alone (system prompt, briefing, answers) can sit above a low trigger point, and handing it off again
+    would only start a chain of successors that each hand off at once."""
+    if not any(e.event == "handoff.succeeded" and e.successor_pane_id == pane.pane_id for e in events):
+        return False
+    base = ctl._successor_base.setdefault((pane.pane_id, ref.session_id), used)
+    return used < base + ctl.cfg.successor_min_growth_tokens
 
 
 def read_reading(ctl: Controller, harness: Harness, ref: SessionRef) -> ContextReading | None:

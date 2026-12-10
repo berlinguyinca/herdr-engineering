@@ -577,3 +577,27 @@ def test_restart_resumes_from_event_log(tmp_path: Path) -> None:
         assert [e.event for e in later[len(before):]] in ([], ["handoff.waiting"])  # no second drain_started; a busy pane is said once
         assert h.submitted.read_text().count("Context is nearly full") == 1
         assert restarted.runtime[pane].typed
+
+
+def test_a_successor_is_not_handed_off_again_until_its_context_grew(tmp_path: Path) -> None:
+    """End-to-end run: with a trigger point below a fresh Claude session's own starting context, the successor was
+    triggered three seconds after it started. A successor now waits until it grew `successor_min_growth_tokens`."""
+    w = World(tmp_path)
+    w.ctl.log.append(HandoffEvent("handoff.succeeded", "2026-12-10T00:00:00Z", "c0", "p1", "s-p1", Harness.CLAUDE,
+                                  "handoff_" + "0" * 32, None, None, Colour.GREEN, "source_kept", 90.0, "p2", "s-p2"))
+    w.session("p2", 95.0)  # starts over the trigger point and the ceiling
+    w.tick(w.pane("p2"))
+    w.tick(w.pane("p2"))
+    assert "handoff.triggered" not in w.names("p2")
+    assert [e.reason for e in w.events("p2") if e.event == "handoff.skipped"] == ["successor_not_grown"]
+    w.session("p2", 95.0 + 100 * CFG.successor_min_growth_tokens / WINDOW)  # grew by exactly the minimum
+    w.tick(w.pane("p2"))
+    assert "handoff.triggered" in w.names("p2")
+
+
+def test_a_session_that_is_no_successor_triggers_on_its_first_reading(tmp_path: Path) -> None:
+    w = World(tmp_path)
+    w.session("p1", 95.0)
+    w.tick(w.pane("p1"))
+    assert "handoff.triggered" in w.names("p1")
+    assert "successor_not_grown" not in [e.reason for e in w.events("p1")]

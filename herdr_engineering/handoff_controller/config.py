@@ -32,6 +32,9 @@ class ControllerConfig:
     # (`herdr-eng handoff release`); with no question and no release for this long the operator is notified and the source
     # is closed only when its worktree is clean.
     source_keep_hours: float = 24.0
+    # A successor is handed off again only after its context grew this much past its first reading: a trigger point below a
+    # fresh session's own starting context (system prompt + briefing) would otherwise hand off forever.
+    successor_min_growth_tokens: int = 20_000
     no_session_recheck_s: float = 60.0  # a live agent pane whose session cannot be located is looked at again after this long
 
     @property

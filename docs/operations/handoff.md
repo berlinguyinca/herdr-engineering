@@ -365,6 +365,12 @@ A catalogue window is not where a harness compacts, so the percentage alone neve
 Every trigger is also capped at 80 percent of the window. pi suppresses all in-place compaction itself when `HERDR_PANE_ID`
 is set (opt out with `PI_HERDR_HANDOFF=0`); the controller does not rely on that.
 
+A handoff successor is handed off again only after its context grew `successor_min_growth_tokens` (20000) past the first
+reading the controller took of it; until then it is skipped as `successor_not_grown`. Without this, a trigger point below a
+fresh session's own starting context (system prompt, briefing, answers) hands every successor off at once: in the
+end-to-end run with a 30000-token Claude trigger, the successor started at about 44000 tokens and was triggered three
+seconds in.
+
 ### Sessions the controller can see
 
 `herdr agent get|list` reports an agent's session only when Herdr's agent-state integration for that harness is installed
