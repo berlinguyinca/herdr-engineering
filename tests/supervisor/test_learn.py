@@ -357,3 +357,21 @@ def test_screen_read_errors_are_not_takeovers(tmp_path: Path, command: str) -> N
     extra = ["--once"] if command == "run" else []
     assert execute(parse(command, "--no-context", *extra), svc) == 0
     assert not (state / "takeovers.jsonl").exists() or TakeoverLog(state / "takeovers.jsonl").read() == []
+
+
+@pytest.mark.parametrize("rule", [
+    {"verdict": "approve", "kind": ["auth_required"], "action": r"\Aexample\b"},
+    {"verdict": "approve", "kind": ["usage_limit"], "action": r"\Aexample\b"},
+    {"verdict": "approve", "action": r"\Aexample\b"},  # no kind: would apply to every kind
+    {"verdict": "approve", "kind": ["permission"]},  # no action pattern
+    {"verdict": "ignore", "kind": ["permission"], "action": r"\Aexample\b"},  # silences prompts
+    {"verdict": "escalate", "kind": ["permission"], "action": r"\Aexample\b"}])
+def test_apply_refuses_a_stored_proposal_outside_what_learning_ever_proposes(tmp_path: Path, rule) -> None:
+    bad = Proposal("forged01", {"id": "learned-forged01", "reason": "t", **rule}, {})
+    store = stored(tmp_path, [bad])
+    policy_file = tmp_path / "user-policy.yaml"
+    policy_file.write_text(DEFAULT_POLICY_FILE.read_text())
+    before = policy_file.read_text()
+    with pytest.raises(ProposalRefused):
+        apply_proposal(store, "forged01", policy_file)
+    assert policy_file.read_text() == before and store.applied() == []

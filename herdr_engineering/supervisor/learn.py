@@ -267,6 +267,18 @@ def _insert_rule(text: str, rule: dict[str, Any]) -> str:
     return "\n".join([*lines[:end], *block.rstrip("\n").splitlines(), *lines[end:]]) + "\n"
 
 
+def _outside_learning(rule: Rule) -> str | None:
+    """Learning only ever proposes an approve rule for learnable kinds with an action pattern; a stored proposal that
+    differs (hand-edited or corrupted) is refused rather than merged."""
+    if rule.verdict is not Verdict.APPROVE:
+        return f"learned rules only approve, not {rule.verdict.value}"
+    if not rule.kind or not rule.kind <= LEARNABLE_KINDS:
+        return "a learned rule must name only learnable kinds (permission, continue, question)"
+    if rule.action is None:
+        return "a learned rule must carry an action pattern"
+    return None
+
+
 def apply_proposal(store: ProposalStore, proposal_id: str, policy_file: Path | None = None) -> Path:
     """Merge one proposal into the user policy file (appended after every existing rule, so an earlier escalate rule
     still wins). Refuses an unknown id, an invalid rule and anything on the hard-escalate list."""
@@ -278,6 +290,8 @@ def apply_proposal(store: ProposalStore, proposal_id: str, policy_file: Path | N
     except PolicyError as exc:
         raise ProposalRefused(f"the proposed rule is invalid: {exc}") from exc
     if (why := hard_escalate_hit(rule)) is not None:
+        raise ProposalRefused(f"refused: {why}")
+    if (why := _outside_learning(rule)) is not None:
         raise ProposalRefused(f"refused: {why}")
     target = policy_file or user_policy_file()
     if not target.exists():
