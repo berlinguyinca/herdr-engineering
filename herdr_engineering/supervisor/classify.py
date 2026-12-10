@@ -141,7 +141,7 @@ def _codex_permission(lines: list[str]) -> Classification | None:
         if "following command" in lines[i]:
             action = "\n".join(commands) or None
         else:
-            action = "edit " + " ".join(r.strip() for r in rows if r.strip() and not _CHOICE_ROW.match(r))[:200]
+            action = "edit " + " ".join(r.strip() for r in rows if r.strip() and not _CHOICE_ROW.match(r))
         return Classification(PromptKind.PERMISSION, excerpt, ("y",), action)
     return None
 

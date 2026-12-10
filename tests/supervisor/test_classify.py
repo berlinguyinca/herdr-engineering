@@ -97,3 +97,12 @@ def test_prose_mentioning_limits_is_not_an_error():
 
 def test_empty_screen_is_none():
     assert classify("", Harness.CLAUDE).kind is PromptKind.NONE
+
+
+def test_a_long_codex_edit_prompt_is_not_cut_before_a_guarded_path_can_show():
+    filler = "  " + " ".join(f"file{i}.py" for i in range(40))
+    screen = ("  Would you like to make the following edits?\n\n" + filler + "\n  .claude/settings.json\n\n"
+              "› 1. Yes, proceed (y)\n  2. No, and tell Codex what to do differently (esc)\n")
+    result = classify(screen, Harness.CODEX)
+    assert result.kind is PromptKind.PERMISSION and result.action is not None
+    assert ".claude/settings.json" in result.action
