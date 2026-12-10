@@ -17,7 +17,8 @@ from typing import Any
 from ..attention import AttentionCenter
 from . import audit as audit_mod
 from .act import ActOutcome, ActResult, EscalationLedger, act
-from .ci_watch import CiReader, LiveCiReader, collect_targets, render_ci, watch_ci
+from .ci_cache import CiCache
+from .ci_watch import CiReader, LiveCiReader, TimingReader, collect_targets, render_ci, watch_ci
 from .conflicts import render_conflicts, scan_conflicts
 from .context import DEFAULT_TTL_S, ContextStore, load_context
 from .control import DEFAULT_CYCLE_S, HEARTBEAT_CYCLES, Control, SendGate, pid_alive
@@ -401,7 +402,16 @@ def _ci_report(args, svc: Services, repos: list[str] | None):
     except PolicyError:
         policy = load_policy(DEFAULT_POLICY_FILE)
     targets = collect_targets(panes, links, repos)
-    return watch_ci(targets, svc.ci_reader or LiveCiReader(), policy.ci, svc.clock())
+    reader: CiReader = svc.ci_reader or LiveCiReader(call_timeout_s=getattr(args, "call_timeout", 20.0))
+    timed = TimingReader(reader) if getattr(args, "timing", False) else None
+    cache = None if getattr(args, "no_cache", False) else CiCache(svc.state / "ci-cache.json",
+                                                                  getattr(args, "cache_ttl", 120.0))
+    started = time.monotonic()
+    report = watch_ci(targets, timed or reader, policy.ci, svc.clock(), workers=getattr(args, "workers", 8),
+                      max_seconds=getattr(args, "max_seconds", None), cache=cache)
+    if timed:
+        report.timing = timed.summary(time.monotonic() - started)
+    return report
 
 
 def _cmd_ci(args, svc: Services) -> int:
@@ -419,6 +429,12 @@ def _cmd_ci(args, svc: Services) -> int:
         print("\n".join(render_ci(report)) or "- none")
         if report["unread"]:
             print("unread (gh found no pull request): " + ", ".join(report["unread"]))
+        if report["partial"]:
+            print("PARTIAL: time budget reached; not read: " + ", ".join(report["not_read"] + report["no_evidence"]))
+        if report.get("timing"):
+            t = report["timing"]
+            print(f"timing: {t['wall_s']}s wall; " + ", ".join(
+                f"{op} x{v['n']} {v['total_s']}s (max {v['max_s']}s)" for op, v in t["by_op"].items()))
     return EXIT_OK
 
 
@@ -638,6 +654,12 @@ def register(sub) -> None:
     ci.add_argument("--repo", action="append", metavar="OWNER/NAME", help="only this repo; repeatable")
     ci.add_argument("--no-context", action="store_true", help="skip session-context lookups (PR links)")
     ci.add_argument("--context-ttl", type=float, default=DEFAULT_TTL_S, help="context cache TTL seconds")
+    ci.add_argument("--timing", action="store_true", help="record the duration of every gh/Woodpecker call")
+    ci.add_argument("--max-seconds", type=float, default=80.0, help="wall-clock budget; unread targets are flagged")
+    ci.add_argument("--workers", type=int, default=8, help="concurrent read workers")
+    ci.add_argument("--call-timeout", type=float, default=20.0, help="timeout seconds for one gh call")
+    ci.add_argument("--cache-ttl", type=float, default=120.0, help="pull-request row cache TTL seconds")
+    ci.add_argument("--no-cache", action="store_true", help="do not read or write the CI cache")
     ci.add_argument("--json", action="store_true")
     ci.set_defaults(func=_dispatch)
     lp = ssub.add_parser("learn", help="record human takeovers of escalated prompts and write PROPOSED policy rules (never applied)")

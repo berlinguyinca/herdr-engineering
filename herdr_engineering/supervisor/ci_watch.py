@@ -15,8 +15,10 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+import threading
 import time
 from collections.abc import Sequence
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
@@ -26,22 +28,22 @@ from typing import Any, Protocol
 import yaml
 
 from ..side_pane.ci_fetch import repo_slug
+from .ci_cache import CiCache
 from .models import LOCAL_MACHINE, CiAction, PaneRef
 from .policy import CiPolicy
-from .state import redact
+from .woodpecker import TOKEN_FILE, LogEvidence, WoodpeckerLogReader
 
 PR_FIELDS = ("number,url,state,isDraft,mergeStateStatus,mergeable,reviewDecision,labels,headRefName,headRefOid,"
              "baseRefName,statusCheckRollup,autoMergeRequest,updatedAt,mergedAt,title")
 PROTECTED = frozenset({"main", "master"})
 HOLD_LABELS = frozenset({"hold", "on-hold", "held", "do-not-merge", "dont-merge", "wip", "blocked", "needs-human"})
-LOG_TAIL_LINES = 25
-TOKEN_FILE = Path("~/.config/woodpecker/token")
+CALL_TIMEOUT_S = 20.0
+DEFAULT_WORKERS = 8
 _PR_LINK = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)")
 _PIPELINE_URL = re.compile(r"/repos/(\d+)/pipeline/(\d+)(?:/(\d+))?")
 _WOODPECKER_CONTEXT = "ci/woodpecker/"
 _REVIEW_CONTEXT = re.compile(r"review", re.IGNORECASE)
 _GIT_S = 8.0
-_GH_S = 30.0
 
 
 class CiSystem(StrEnum):
@@ -63,6 +65,7 @@ class RedCause(StrEnum):
     LINT = "lint"
     TEST = "test"
     INFRA = "infra"
+    CI_UNREACHABLE = "ci_unreachable"
     UNKNOWN = "unknown"
 
 
@@ -83,15 +86,6 @@ class Check:
     state: CheckState
     started_at: float | None = None
     url: str | None = None
-
-
-@dataclass(frozen=True)
-class LogEvidence:
-    """The tail of a failing step's log, already redacted, and whether the stored log was cut short."""
-
-    step: str
-    tail: tuple[str, ...]
-    truncated: bool = False
 
 
 @dataclass(frozen=True)
@@ -140,7 +134,8 @@ class CiFinding:
                 "pipeline_mode_on": self.pipeline_mode_on, "cause": self.cause.value if self.cause else None,
                 "failing": list(self.failing), "panes": list(self.panes),
                 "evidence": ({"step": self.evidence.step, "truncated": self.evidence.truncated,
-                              "tail": list(self.evidence.tail)} if self.evidence else None)}
+                              "tail": list(self.evidence.tail), "log_url": self.evidence.log_url,
+                              "unreachable": self.evidence.unreachable} if self.evidence else None)}
 
 
 # --- parsing the gh JSON -------------------------------------------------------------------------------------------
@@ -218,6 +213,8 @@ def step_name(check: Check) -> str:
 def classify_cause(step: str, evidence: LogEvidence | None) -> RedCause:
     """Why a CI step failed, from its name and the tail of its log. `unit-gates` that ends without a test summary, in a
     log that was cut short, is the known hang (see AGENTS.md): retrigger, do not assume a code failure."""
+    if evidence is not None and evidence.unreachable:
+        return RedCause.CI_UNREACHABLE
     text = "\n".join(evidence.tail) if evidence else ""
     if text and _TEST_FAIL.search(text) and _TEST_DONE.search(text):
         return RedCause.TEST
@@ -276,6 +273,8 @@ def _red(facts: PrFacts, failing: list[Check], evidence: dict[str, LogEvidence])
     elif cause in (RedCause.LINT, RedCause.TEST):
         action = CiAction.SHIP_VIA_HERDR_ENG if facts.pipeline_mode_on else CiAction.FIX_AND_PUSH
         why = f"{step} failed on {cause.value}: fix and push"
+    elif cause is RedCause.CI_UNREACHABLE:
+        action, why = CiAction.ESCALATE, f"{step} failed; Woodpecker is unreachable from here, so the log was not read"
     else:
         action, why = CiAction.ESCALATE, f"{step} failed, cause {cause.value}: a human looks"
     return _Verdict(CiClass.RED, why, action, cause, names, log)
@@ -400,16 +399,18 @@ class CiReader(Protocol):
 
 class LiveCiReader:
     """`gh` with the user's own login (read-only verbs only), the checkout's `.herdr/pipeline.yaml`, and the stored log
-    of a failing Woodpecker step read with the read-only token file. The token is held by the provider for the call and
-    is never printed, stored or put in a finding: tails are redacted twice."""
+    of a failing Woodpecker step read by a `WoodpeckerLogReader` (read-only token file, allowed origin only). The token
+    is never printed, stored or put in a finding: tails are redacted twice. Every call has a timeout."""
 
-    def __init__(self, token_file: Path = TOKEN_FILE) -> None:
-        self._token_file = token_file.expanduser()
-        self._provider: Any = None
+    def __init__(self, token_file: Path = TOKEN_FILE, *, logs: LogTail | None = None,
+                 call_timeout_s: float = CALL_TIMEOUT_S) -> None:
+        self._call_timeout_s = call_timeout_s
+        self._logs: LogTail = logs or WoodpeckerLogReader(token_file, timeout_s=min(call_timeout_s, 6.0))
 
     def _gh(self, *args: str) -> Any:
         try:
-            done = subprocess.run(["gh", *args], capture_output=True, text=True, timeout=_GH_S, check=False)
+            done = subprocess.run(["gh", *args], capture_output=True, text=True, timeout=self._call_timeout_s,
+                                  check=False)
             return json.loads(done.stdout) if done.returncode == 0 and done.stdout.strip() else None
         except (OSError, subprocess.SubprocessError, ValueError):
             return None
@@ -425,38 +426,57 @@ class LiveCiReader:
     def pipeline_mode_on(self, target: Target) -> bool:
         return pipeline_mode_on(target.worktree)
 
-    def _woodpecker(self) -> Any:
-        if self._provider is None:
-            from ..ci import WoodpeckerProvider
-            try:
-                token = self._token_file.read_text().strip()
-            except OSError:
-                token = ""
-            self._provider = WoodpeckerProvider(token=token or None)
-        return self._provider
-
     def failure_evidence(self, repo: str, check: Check) -> LogEvidence | None:
-        ref = pipeline_ref(check)
-        if ref is None:
+        if not check.url:
             return None
-        _, number, workflow = ref
         try:
-            provider = self._woodpecker()
-            if not provider.available:
-                return None
-            detail = provider.pipeline(repo, number) or {}
-            steps = [t for t in detail.get("tasks", []) if t.get("workflow_id") == workflow
-                     and t.get("state") in {"failure", "error", "killed"}] or [
-                t for t in detail.get("tasks", []) if t.get("workflow_id") == workflow]
-            if not steps:
-                return None
-            step = steps[0]
-            text = provider.step_log(repo, number, str(step["id"])) or ""
+            return self._logs.tail(check.url)
         except Exception:  # an unreadable log only means no evidence
             return None
-        lines = [redact(line)[:240] for line in text.splitlines() if line.strip()]
-        return LogEvidence(str(step.get("name") or step_name(check)), tuple(lines[-LOG_TAIL_LINES:]),
-                           "[log truncated" in text or not lines)
+
+
+class LogTail(Protocol):
+    def tail(self, url: str | None) -> LogEvidence | None: ...
+
+
+class TimingReader:
+    """Wraps a CiReader and records how long every call took (thread-safe), for `supervisor ci --timing`."""
+
+    def __init__(self, inner: CiReader) -> None:
+        self._inner = inner
+        self._lock = threading.Lock()
+        self._calls: list[dict[str, Any]] = []
+
+    def _timed(self, op: str, target: str, fn: Any, *args: Any) -> Any:
+        started = time.monotonic()
+        result = None
+        try:
+            result = fn(*args)
+            return result
+        finally:
+            took = round(time.monotonic() - started, 3)
+            with self._lock:
+                self._calls.append({"op": op, "target": target, "seconds": took, "ok": result is not None})
+
+    def read_pr(self, target: Target) -> dict[str, Any] | None:
+        return self._timed("read_pr", _label(target), self._inner.read_pr, target)
+
+    def pipeline_mode_on(self, target: Target) -> bool:
+        return self._timed("pipeline_mode_on", _label(target), self._inner.pipeline_mode_on, target)
+
+    def failure_evidence(self, repo: str, check: Check) -> LogEvidence | None:
+        return self._timed("failure_evidence", f"{repo} {step_name(check)}", self._inner.failure_evidence, repo, check)
+
+    def summary(self, wall_s: float) -> dict[str, Any]:
+        with self._lock:
+            calls = sorted(self._calls, key=lambda c: -c["seconds"])
+        by_op: dict[str, dict[str, Any]] = {}
+        for c in calls:
+            o = by_op.setdefault(c["op"], {"n": 0, "total_s": 0.0, "max_s": 0.0})
+            o["n"] += 1
+            o["total_s"] = round(o["total_s"] + c["seconds"], 3)
+            o["max_s"] = max(o["max_s"], c["seconds"])
+        return {"wall_s": round(wall_s, 3), "by_op": by_op, "calls": calls}
 
 
 def pipeline_mode_on(worktree: Path | None) -> bool:
@@ -472,47 +492,137 @@ def pipeline_mode_on(worktree: Path | None) -> bool:
 
 # --- the watch -----------------------------------------------------------------------------------------------------
 
+def _label(target: Target) -> str:
+    return f"{target.repo}#{target.number}" if target.number else f"{target.repo}@{target.branch}"
+
+
+def _key(target: Target) -> str:
+    return f"{target.repo.lower()}#{target.number}" if target.number else f"{target.repo.lower()}@{target.branch}"
+
+
 @dataclass
 class CiReport:
     findings: list[CiFinding] = field(default_factory=list)
     targets: int = 0
     unread: list[str] = field(default_factory=list)
     skipped_closed: int = 0
+    skipped_closed_known: int = 0
+    cache_hits: int = 0
+    partial: bool = False
+    not_read: list[str] = field(default_factory=list)
+    no_evidence: list[str] = field(default_factory=list)
+    timing: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         classes: dict[str, int] = {}
         for f in self.findings:
             classes[f.klass.value] = classes.get(f.klass.value, 0) + 1
-        return {"targets": self.targets, "prs": len(self.findings), "by_class": classes, "unread": self.unread,
-                "skipped_closed": self.skipped_closed, "findings": [f.to_dict() for f in self.findings]}
+        out: dict[str, Any] = {
+            "targets": self.targets, "prs": len(self.findings), "by_class": classes, "unread": self.unread,
+            "skipped_closed": self.skipped_closed, "skipped_closed_known": self.skipped_closed_known,
+            "cache_hits": self.cache_hits, "partial": self.partial, "not_read": self.not_read,
+            "no_evidence": self.no_evidence,
+            "ci_unreachable": sum(1 for f in self.findings if f.cause is RedCause.CI_UNREACHABLE),
+            "findings": [f.to_dict() for f in self.findings]}
+        if self.timing is not None:
+            out["timing"] = self.timing
+        return out
 
 
-def watch_ci(targets: Sequence[Target], reader: CiReader, policy: CiPolicy | None = None,
-             now: float | None = None) -> CiReport:
+def _result(future: Future[Any]) -> Any:
+    try:
+        return future.result()
+    except Exception:  # a reader that raises is an unread target, not a crashed watch
+        return None
+
+
+def watch_ci(targets: Sequence[Target], reader: CiReader, policy: CiPolicy | None = None, now: float | None = None,
+             *, workers: int = DEFAULT_WORKERS, max_seconds: float | None = None,
+             cache: CiCache | None = None) -> CiReport:
+    """Read every target on a bounded worker pool in two phases (pull-request rows, then the log of each red one) and
+    classify in input order, so the result is deterministic. With `max_seconds` the phases stop waiting at the deadline:
+    whatever was not read is listed (`not_read`, `no_evidence`) and the report is flagged `partial`."""
     now = time.time() if now is None else now
     report = CiReport(targets=len(targets))
-    seen: set[tuple[str, int]] = set()
-    for target in targets:
-        row = reader.read_pr(target)
-        label = f"{target.repo}#{target.number}" if target.number else f"{target.repo}@{target.branch}"
-        if row is None:
-            report.unread.append(label)
-            continue
-        facts = parse_pr(row, target.repo, pipeline_mode_on=reader.pipeline_mode_on(target))
-        if (key := (target.repo.lower(), facts.number)) in seen:
-            continue
-        seen.add(key)
-        failing = [c for c in facts.woodpecker if c.state is CheckState.FAILURE]
-        evidence: dict[str, LogEvidence] = {}
-        for check in [primary_failure(failing)] if failing and facts.open else []:
-            got = reader.failure_evidence(target.repo, check)
+    deadline = None if max_seconds is None else time.monotonic() + max_seconds
+
+    def left() -> float | None:
+        return None if deadline is None else max(0.0, deadline - time.monotonic())
+
+    pool = ThreadPoolExecutor(max_workers=max(1, workers), thread_name_prefix="ci-watch")
+    try:
+        slots: list[tuple[Target, dict[str, Any] | Future[Any] | None, bool]] = []
+        for target in targets:
+            key = _key(target)
+            if cache and target.number and cache.is_closed(key):
+                report.skipped_closed += 1
+                report.skipped_closed_known += 1
+                continue
+            cached = cache.row(key) if cache else None
+            if cached is not None:
+                report.cache_hits += 1
+                slots.append((target, cached, False))
+            else:
+                slots.append((target, pool.submit(reader.read_pr, target), True))
+        wait([s for _, s, _ in slots if isinstance(s, Future)], timeout=left())
+
+        seen: set[tuple[str, int]] = set()
+        resolved: list[tuple[Target, PrFacts]] = []
+        for target, slot, fresh in slots:
+            if isinstance(slot, Future):
+                if not slot.done():
+                    report.not_read.append(_label(target))
+                    report.partial = True
+                    continue
+                slot = _result(slot)
+            if slot is None:
+                report.unread.append(_label(target))
+                continue
+            facts = parse_pr(slot, target.repo, pipeline_mode_on=reader.pipeline_mode_on(target))
+            if not facts.open:
+                if cache and target.number:
+                    cache.mark_closed(_key(target))
+            elif cache and fresh:
+                cache.put_row(_key(target), slot)
+            if (dedupe := (target.repo.lower(), facts.number)) in seen:
+                continue
+            seen.add(dedupe)
+            resolved.append((target, facts))
+
+        evidence_jobs: dict[int, tuple[Check, str, Future[Any]]] = {}
+        evidence: dict[int, dict[str, LogEvidence]] = {}
+        for i, (target, facts) in enumerate(resolved):
+            failing = [c for c in facts.woodpecker if c.state is CheckState.FAILURE]
+            if not (failing and facts.open):
+                continue
+            check = primary_failure(failing)
+            ekey = f"{target.repo.lower()}#{facts.number}|{check.name}|{check.url or ''}"
+            if cache and (hit := cache.evidence(ekey)) is not None:
+                evidence[i] = {check.name: hit}
+            else:
+                evidence_jobs[i] = (check, ekey, pool.submit(reader.failure_evidence, target.repo, check))
+        wait([f for _, _, f in evidence_jobs.values()], timeout=left())
+        for i, (check, ekey, future) in evidence_jobs.items():
+            if not future.done():
+                report.no_evidence.append(_label(resolved[i][0]))
+                report.partial = True
+                continue
+            got = _result(future)
             if got is not None:
-                evidence[check.name] = got
-        finding = classify_pr(facts, now, policy, evidence)
-        if finding is None:
-            report.skipped_closed += 1
-            continue
-        report.findings.append(CiFinding(**{**finding.__dict__, "panes": target.panes}))
+                evidence[i] = {check.name: got}
+                if cache:
+                    cache.put_evidence(ekey, got)
+
+        for i, (target, facts) in enumerate(resolved):
+            finding = classify_pr(facts, now, policy, evidence.get(i))
+            if finding is None:
+                report.skipped_closed += 1
+                continue
+            report.findings.append(CiFinding(**{**finding.__dict__, "panes": target.panes}))
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+        if cache:
+            cache.save()
     report.findings.sort(key=lambda f: (f.klass is CiClass.GREEN, f.repo, f.number))
     return report
 
