@@ -696,18 +696,16 @@ def _as_dict(f: Finding) -> dict:
             **({"how_it_fails": f.how_it_fails} if f.how_it_fails else {})}
 
 
-def decide(verdict: Verdict, index: dict, label: str, downgraded: int = 0, strict: bool = False) -> Decision:
-    """The poster's decision: blocking findings that cite no file of the PR are dropped; success only when none
-    remain. `strict` (pipeline mode on): any finding of any severity blocks, and so does any dropped or downgraded
-    one; nothing is let through as a note."""
+def decide(verdict: Verdict, index: dict, label: str, downgraded: int = 0) -> Decision:
+    """The poster's decision: severity decides. Only a finding of severity `blocking` that cites a file of the PR
+    blocks; a blocking finding that cites no file of the PR is dropped; every other finding is a note. Success when no
+    blocking finding remains. apply_evidence has already turned an unverified blocker into a note, so an unverified
+    claim never blocks and never passes as verified (the count of those is `downgraded`)."""
     blocking, dropped, notes = [], [], []
     for f in verdict.findings:
         d = _as_dict(f)
         fd = cited_in_pr(f.file, index)
-        if strict:
-            blocking.append({**d, "file": fd.path if fd else f.file,
-                             **({} if fd is None or ai.line_shown(d, fd) else {"line_unverified": True})})
-        elif f.severity != "blocking":
+        if f.severity != "blocking":
             notes.append(d)
         elif fd is None:
             dropped.append(d)
@@ -715,8 +713,6 @@ def decide(verdict: Verdict, index: dict, label: str, downgraded: int = 0, stric
             blocking.append({**d, "file": fd.path, **({} if ai.line_shown(d, fd) else {"line_unverified": True})})
     claims = tuple(c for c in ai.CLAIMABLE if c in verdict.checked)
     s = "s" if downgraded != 1 else ""
-    if strict and downgraded and not blocking:
-        return Decision("failure", ai.blocked_text(label, downgraded), (), (), (), (), label, verdict, downgraded)
     if blocking:
         desc = ai.blocked_text(label, len(blocking))
         if downgraded and len(desc) + len(f", {downgraded} downgraded") <= ai.DESC_MAX:
@@ -1526,7 +1522,7 @@ def with_pipeline_globs(cfg: dict, pipeline: PipelineConfig | None) -> dict:
     pipeline file. Shadow, off and no file keep the host's `risky.globs`, so the decision and the status are today's."""
     if pipeline is None or pipeline.mode is not Mode.ON:
         return cfg
-    return {**cfg, "risky": {**cfg["risky"], "globs": list(pipeline.risky_globs)}, "strict_decide": True, "pipeline_on": True}
+    return {**cfg, "risky": {**cfg["risky"], "globs": list(pipeline.risky_globs)}, "pipeline_on": True}
 
 
 def codex_cost_usd(ccfg: dict, usage: dict) -> float | None:
@@ -2123,13 +2119,19 @@ def marker(context: str) -> str:
 
 
 def comment_text(context: str, sha: str, d: Decision) -> str:
-    lines = [marker(context), f"### {ai.safe(context, 100)} -- blocked", "",
+    verdict = "blocked" if d.state == "failure" else "no blocking findings"
+    lines = [marker(context), f"### {ai.safe(context, 100)} -- {verdict}", "",
              f"Commit `{sha[:12]}`, reviewer **{ai.safe(d.label, 80)}**.", ""]
-    lines.append(f"**Blocking ({len(d.blocking)})**")
-    lines += [f"- `{ai.safe(f['file'], 200)}:{f['line']}` ({ai.safe(f['category'], 20)})"
-              + (" (line unverified)" if f.get("line_unverified") else "") + f": {ai.safe(f['why'], 800)}"
-              + (f" Fails when: {ai.safe(f['how_it_fails'], 400)}" if f.get("how_it_fails") else "")
-              for f in d.blocking]
+    if d.blocking:
+        lines.append(f"**Blocking ({len(d.blocking)})**")
+        lines += [f"- `{ai.safe(f['file'], 200)}:{f['line']}` ({ai.safe(f['category'], 20)})"
+                  + (" (line unverified)" if f.get("line_unverified") else "") + f": {ai.safe(f['why'], 800)}"
+                  + (f" Fails when: {ai.safe(f['how_it_fails'], 400)}" if f.get("how_it_fails") else "")
+                  for f in d.blocking]
+    if d.notes:
+        lines += ["", f"**Notes (non-blocking) ({len(d.notes)})**: they inform the author and do not fail the status."]
+        lines += [f"- `{ai.safe(f['file'], 200)}:{f['line']}` ({ai.safe(f['category'], 20)}, {ai.safe(f['severity'], 10)}): "
+                  f"{ai.safe(f['why'], 600)}" for f in d.notes[:25]]
     if d.downgraded:
         lines += ["", f"**Downgraded ({d.downgraded})**: blocking findings turned into notes because their evidence "
                       "or how-it-fails was missing or not found in the cited file."]
@@ -2730,7 +2732,7 @@ def _run(cfg, gh, pr, repo, n, sha, tier_name, tier, backend, post_on, state, ke
             # Risky paths: Opus must have approved cleanly first (a block already decides failure, and an incomplete
             # review stays pending), then Codex reviews the same head and its verdict is merged in.
             if risky and not on and not result.partial and not result.unverified and decide(
-                    result.verdict, index, "", result.downgraded, cfg.get("strict_decide", False)).state == "success":
+                    result.verdict, index, "", result.downgraded).state == "success":
                 try:
                     codex = codex_review(cfg, req, tier_name, post_on, started)
                 except ReviewFailed as e:
@@ -2747,7 +2749,7 @@ def _run(cfg, gh, pr, repo, n, sha, tier_name, tier, backend, post_on, state, ke
     if codex is not None:
         verdict = merge_verdicts([verdict, codex[0]], sha)
         label, downgraded = f"{label}+{ai.redact(codex[2])}", downgraded + codex[3]
-    decision = decide(verdict, index, label, downgraded, cfg.get("strict_decide", False))
+    decision = decide(verdict, index, label, downgraded)
     incomplete = result.partial or (result.unverified and tier_name == "tier2")
     if incomplete and decision.state != "failure":
         # Never success: the findings are kept in the log, the status stays pending (a partial review, or a block
@@ -2775,7 +2777,7 @@ def _run(cfg, gh, pr, repo, n, sha, tier_name, tier, backend, post_on, state, ke
                 record_comment(state)
         else:
             ai.say(f"{key} @ {sha[:12]}: max_comments_per_hour reached; comment skipped, status still posted")
-    elif decision.state == "failure" and tier["comment"]:
+    elif tier["comment"] and (decision.state == "failure" or (decision.notes and cfg.get("pipeline_on"))):
         if comment_allowed(cfg, state):
             url = upsert_comment(gh, repo, n, context, comment_text(context, sha, decision))
             if post_on:

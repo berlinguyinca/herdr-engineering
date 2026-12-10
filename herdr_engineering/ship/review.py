@@ -2,7 +2,7 @@
 
 `herdr-eng ship` calls `review_commit` before it pushes. The reviewer sees a detached `git worktree` of the commit
 (never the dirty working tree) under `<git-common-dir>/herdr-review/work/<sha>`, with the diff and commit log in the
-prompt, fenced as untrusted. Any finding, of any severity, makes the verdict `block`. Codex runs only after a usage
+prompt, fenced as untrusted. Only a finding of severity `blocking` makes the verdict `block`; notes are kept in the report. Codex runs only after a usage
 limit; a timeout, a bad answer or any other failure raises `ReviewerFailed` and never falls back.
 
 Stdlib only. `reviewer.py` (shared with deploy/ci-review/always-on-review.py) owns the argv, the prompt and the
@@ -41,9 +41,11 @@ SYSTEM = (
     "tests of every changed module and the related migrations and config schemas; do not judge from the diff alone. "
     "Review for correctness bugs, security problems and missing or wrong tests. Report every defect you find as a "
     "finding, minor ones with severity note and real defects with severity blocking (a blocking finding needs "
-    "`evidence`, an exact quote of the offending code, and `how_it_fails`); any finding stops the push. Answer with "
-    "ONE JSON object of the given schema and nothing else: `head_sha` is the commit named in the trusted line, "
-    "`verdict` is approve only when there is no finding, `checked` lists what you checked (code, security, tests)."
+    "`evidence`, an exact quote of the offending code, and `how_it_fails`); only a blocking finding stops the push. "
+    + reviewer.BLOCKING_DEFINITION
+    + " Answer with ONE JSON object of the given schema and nothing else: `head_sha` is the commit named in the "
+    "trusted line, `verdict` is approve unless there is a blocking finding, `checked` lists what you checked (code, "
+    "security, tests)."
 )
 CODEX_TOOLS = (
     "You are the fallback reviewer: another reviewer is out of quota. Your sandbox is read-only: you may read the "
@@ -109,18 +111,22 @@ def clean_copy(repo: Path, sha: str) -> Iterator[Path]:
 
 
 def _request(repo: Path, copy: Path, sha: str, base: str) -> reviewer.ReviewRequest:
-    names = _git(copy, "diff", "--name-only", f"{base}...{sha}").split()
+    """The request for the branch's FULL change: everything from the merge base of `base` and `sha` to `sha`, the same
+    diff the pull request shows and CI reviews. It never depends on what an earlier round approved or on which
+    commits are new; the merge base is computed here, named in the prompt and used for the diff, file list and log."""
+    merge_base = _git(copy, "merge-base", base, sha).strip()
+    names = _git(copy, "diff", "--name-only", merge_base, sha).split()
     return reviewer.ReviewRequest(
         repo=repo.name,
         pr=0,
         sha=sha,
         title="Local pre-push review (not a pull request yet)",
         body="",
-        base_sha=_git(copy, "rev-parse", base).strip(),
-        diff=_git(copy, "diff", f"{base}...{sha}"),
+        base_sha=merge_base,
+        diff=_git(copy, "diff", merge_base, sha),
         files=names,
         worktree=copy,
-        log=_git(copy, "log", "--format=%h %s", f"{base}..{sha}"),
+        log=_git(copy, "log", "--format=%h %s", f"{merge_base}..{sha}"),
     )
 
 
@@ -155,7 +161,7 @@ def _check_finding(f: Any) -> dict[str, Any]:
 
 
 def parse_verdict(raw: Any, sha: str, who: Literal["opus", "codex-fallback"]) -> ReviewOutcome:
-    """The reviewer's whole answer, strictly, for exactly `sha`. Any finding of any severity makes the verdict block."""
+    """The reviewer's whole answer, strictly, for exactly `sha`. Only a blocking finding makes the verdict block."""
     d = _answer_object(raw)
     allowed = {*reviewer.VERDICT_KEYS, *reviewer.VERDICT_OPTIONAL}
     if not set(reviewer.VERDICT_KEYS) <= set(d) <= allowed:
@@ -170,7 +176,9 @@ def parse_verdict(raw: Any, sha: str, who: Literal["opus", "codex-fallback"]) ->
     checked = d["checked"]
     if not isinstance(checked, list) or not all(isinstance(c, str) for c in checked):
         raise ReviewerFailed("verdict.checked must be a list of strings")
-    blocked = d["verdict"] == "block" or bool(findings)
+    blocking = any(f["severity"] == "blocking" for f in findings)
+    # severity decides: notes never block; a bare `block` with no finding at all still does (nothing to dismiss)
+    blocked = blocking or (d["verdict"] == "block" and not findings)
     if not blocked and not checked:
         raise ReviewerFailed("an approve verdict must say what was checked")
     return ReviewOutcome("block" if blocked else "approve", sha, findings, tuple(checked), who)

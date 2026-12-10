@@ -145,13 +145,107 @@ def test_prompt_carries_the_diff_fenced_as_untrusted(tmp_path: Path, repo: Path)
     assert sha in seen["stdin"]
 
 
-def test_findings_of_any_severity_make_it_block(tmp_path: Path, repo: Path) -> None:
+def blocker() -> dict:
+    return {
+        "file": "b.txt",
+        "line": 1,
+        "severity": "blocking",
+        "category": "code",
+        "why": "wrong result",
+        "evidence": "x",
+        "how_it_fails": "input -> wrong",
+    }
+
+
+def test_notes_only_approve_and_stay_in_the_outcome(tmp_path: Path, repo: Path) -> None:
     sha = commit(repo, "b.txt")
     script, _ = make_stand_in(tmp_path, "opus", {"answer": verdict(findings=[note()])})
     out = review_commit(repo, sha, "main", claude=[str(script)], codex=None)
-    assert out.verdict == "block"
+    assert out.verdict == "approve"
     assert len(out.findings) == 1 and out.findings[0]["severity"] == "note"
     assert out.checked == ("code", "security", "tests")
+
+
+def test_a_blocking_finding_blocks_even_beside_notes(tmp_path: Path, repo: Path) -> None:
+    sha = commit(repo, "b.txt")
+    script, _ = make_stand_in(
+        tmp_path, "opus", {"answer": verdict(verdict="block", findings=[note(), blocker()])}
+    )
+    out = review_commit(repo, sha, "main", claude=[str(script)], codex=None)
+    assert out.verdict == "block" and len(out.findings) == 2
+
+
+def test_a_notes_only_answer_that_says_block_is_still_an_approve(
+    tmp_path: Path, repo: Path
+) -> None:
+    sha = commit(repo, "b.txt")
+    script, _ = make_stand_in(
+        tmp_path, "opus", {"answer": verdict(verdict="block", findings=[note()])}
+    )
+    assert review_commit(repo, sha, "main", claude=[str(script)], codex=None).verdict == "approve"
+
+
+def test_a_bare_block_without_any_finding_still_blocks(tmp_path: Path, repo: Path) -> None:
+    sha = commit(repo, "b.txt")
+    script, _ = make_stand_in(tmp_path, "opus", {"answer": verdict(verdict="block")})
+    assert review_commit(repo, sha, "main", claude=[str(script)], codex=None).verdict == "block"
+
+
+def test_local_and_ci_prompts_carry_the_same_blocking_definition(
+    tmp_path: Path, repo: Path
+) -> None:
+    sha = commit(repo, "b.txt")
+    script, log = make_stand_in(tmp_path, "opus", {"answer": verdict()})
+    review_commit(repo, sha, "main", claude=[str(script)], codex=None)
+    (seen,) = log_of(log)
+    assert reviewer.BLOCKING_DEFINITION in " ".join(seen["argv"])
+    req = reviewer.ReviewRequest("acme/w", 7, "a" * 40, "t", "b", "c" * 40, "d", ["x.py"])
+    ci = reviewer.instructions(req, "FENCE", "TOOLS\n")
+    local = reviewer.instructions(req, "FENCE", "TOOLS\n", reviewer.LocalReview("b", "main"))
+    for text in (ci, local):
+        assert reviewer.BLOCKING_DEFINITION in text
+    for never in (
+        "operational or live-host procedures",
+        "scope beyond",
+        "style preference",
+        "confirmation",
+    ):
+        assert never in reviewer.BLOCKING_DEFINITION
+
+
+def test_the_review_sees_the_whole_branch_not_only_the_last_commit(
+    tmp_path: Path, repo: Path
+) -> None:
+    git(repo, "update-ref", "refs/remotes/origin/main", "main")
+    commit(repo, "first-change.txt", "line-from-the-first-commit\n")
+    commit(repo, "second-change.txt", "line-from-the-second-commit\n")
+    sha = commit(repo, "CHANGELOG.md", "only the changelog in the last commit\n")
+    script, log = make_stand_in(tmp_path, "opus", {"answer": verdict()})
+    review_commit(repo, sha, "origin/main", claude=[str(script)], codex=None)
+    (seen,) = log_of(log)
+    for needle in (
+        "line-from-the-first-commit",
+        "line-from-the-second-commit",
+        "only the changelog",
+    ):
+        assert needle in seen["stdin"]
+    for name in ("first-change.txt", "second-change.txt", "CHANGELOG.md"):
+        assert name in seen["stdin"].split("DIFF:")[0]
+
+
+def test_the_review_diff_is_from_the_merge_base_when_the_base_moved_on(
+    tmp_path: Path, repo: Path
+) -> None:
+    sha = commit(repo, "mine.txt", "my-own-change\n")
+    git(repo, "checkout", "-q", "main")
+    commit(
+        repo, "elsewhere.txt", "someone-elses-change\n"
+    )  # the base advanced after the branch point
+    git(repo, "checkout", "-q", "feat/x")
+    script, log = make_stand_in(tmp_path, "opus", {"answer": verdict()})
+    review_commit(repo, sha, "main", claude=[str(script)], codex=None)
+    (seen,) = log_of(log)
+    assert "my-own-change" in seen["stdin"] and "someone-elses-change" not in seen["stdin"]
 
 
 def test_head_sha_mismatch_is_reviewer_failure(tmp_path: Path, repo: Path) -> None:
@@ -291,11 +385,11 @@ def test_local_prompt_describes_the_commit_and_says_any_finding_blocks(
         "not a pull request yet", ""
     )
     assert f"commit {sha} on branch feat/x against main" in prompt
-    assert "ANY finding, blocking or note, blocks the push" in prompt
+    assert "only a blocking finding blocks the push" in prompt
     assert "the PR's author" not in prompt
 
 
-def test_the_server_prompt_is_unchanged_byte_for_byte() -> None:
+def test_the_server_prompt_is_pinned_byte_for_byte() -> None:
     import hashlib
 
     req = reviewer.ReviewRequest(
@@ -304,7 +398,7 @@ def test_the_server_prompt_is_unchanged_byte_for_byte() -> None:
     text = reviewer.instructions(req, "FENCE", "TOOLS\n")
     assert (
         hashlib.sha256(text.encode()).hexdigest()
-        == "71141af0e6ec53ab939c2949491c4d14683eb4fef613ed9fbdb1b1bf3634264b"
+        == "2cbcd3f9da54183562b53bfae75a2aa42bfbc7903f4be3ecdb86eb15e69fe5a8"
     )
 
 

@@ -1852,6 +1852,14 @@ Key files must be mode 0600 and are refused otherwise; the key is never printed.
 - The settings take effect only when the Postgres container is recreated. `deploy.sh` recreates the app services with `--no-deps` and leaves Postgres running, so a normal deploy does not apply them. Recreating Postgres on the live host is an operator step outside this change. It restarts Postgres, and the smaller buffer pool starts cold. Rollback is reverting this commit and recreating Postgres the same way.
 - Test: `tests/control_plane/test_compose_postgres_settings.py` pins the three values in compose.yaml.
 
+### Fix: the review gate converges: severity decides what blocks, local and CI agree
+
+- Pull request #1073 was blocked by 9 CI findings, none of them a defect (several said "fine" or "acceptable", three asked for live-host procedures outside the issue). At `mode: on` `decide()` in `deploy/ci-review/always-on-review.py` made every finding of every severity block. It now blocks only on a finding of severity `blocking` that cites a file of the PR and survived `apply_evidence`; notes are posted in the PR comment under "Notes (non-blocking)" and a pull request with no blocking finding gets success. The `strict` parameter and the `strict_decide` config key are gone. An unverified blocker is still downgraded to a note by `apply_evidence` and a block verdict with no verified blocker still leaves the status pending.
+- Both reviewers get one definition of `blocking` (`reviewer.BLOCKING_DEFINITION`, also in the checklist instruction): a defect in the change itself. Operational or live-host procedures, scope beyond the issue, style preferences and confirmations that something is fine are never blocking. The CI prompt is therefore no longer byte-identical to before (the pin in `tests/ship/test_review.py` is updated).
+- `herdr-eng ship` (`ship/review.py`): `parse_verdict` blocks only on a blocking finding (notes stay in the report); `_request` diffs from the computed merge base to the commit and names it in the prompt, so the local review covers the branch's full change, the same as CI. In the #1073 record the local review did read `compose.yaml` and the new test; the gap was the prompt and the any-finding rule, not a CHANGELOG-only diff.
+- No override path: no label, owner login or manual approval was added. CI stays the only merger.
+- Tests: `tests/ci_review/test_always_on_review_pipeline.py` (notes-only success, verified blocker failure, unverified blocker, local/CI parity) and `tests/ship/test_review.py` (notes approve, blocker blocks, full branch diff, merge-base diff). Docs: `docs/operations/unified-pipeline.md`, "What blocks a pull request".
+
 ## [0.1.0] - 2026-09-24
 
 First public-quality release of the HerdR Engineering integration layer.
