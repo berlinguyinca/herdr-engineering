@@ -604,7 +604,17 @@ def test_read_api_key_file_accepts_a_bare_key_or_the_env_file_format(tmp_path, c
     assert read_api_key_file(path) == KEY_FILE_SECRET
 
 
-@pytest.mark.parametrize('content', ['', '\n  \n', '# only a comment\n', 'HERDR_ENGINEERING_API_KEY=\n', 'OTHER=1\n',
+@pytest.mark.parametrize('key', ['abcDEF0123456789==', 'Zm9vYmFy=', 'K3Y=with=equals'])
+def test_a_bare_key_containing_equals_signs_is_taken_verbatim(tmp_path, key):
+    # base64 padding makes a bare key look like IDENT=...; only the named variable is ever read as an assignment
+    from herdr_engineering.ci_report_relay import read_api_key_file
+
+    path = tmp_path / 'key'
+    path.write_text(f'# operator key\n{key}\n')
+    assert read_api_key_file(path) == key
+
+
+@pytest.mark.parametrize('content', ['', '\n  \n', '# only a comment\n', 'HERDR_ENGINEERING_API_KEY=\n', 'OTHER=1\nB=2\n',
                                      f'{KEY_FILE_SECRET}\nsecond-line-key\n'])
 def test_read_api_key_file_rejects_empty_or_ambiguous_files_without_leaking(tmp_path, content):
     from herdr_engineering.ci_report_relay import read_api_key_file

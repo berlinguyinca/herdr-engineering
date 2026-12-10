@@ -90,6 +90,8 @@ if [ "$1 $2" = "exec herdr-cp-postgres" ] || [ "$1 $2 $3" = "exec -i herdr-cp-po
 fi
 # the CI report relay's reachability probe from inside herdr-jobs: the HTTP status, $STUB_JOBS_CP_CODE (default 401, unkeyed)
 if [ "$1 $2 $3" = "exec herdr-jobs curl" ]; then printf '%s' "${{STUB_JOBS_CP_CODE:-401}}"; exit 0; fi
+# ...and its ssh probe of the Hive report directory: exit $STUB_JOBS_HIVE_RC (default 0, readable)
+if [ "$1 $2 $3" = "exec herdr-jobs sh" ]; then exit "${{STUB_JOBS_HIVE_RC:-0}}"; fi
 # deploy-state.py asks for `inspect --type container NAME`: answer it like `inspect NAME`
 if [ "$1 ${{2:-}} ${{3:-}}" = "inspect --type container" ] && [ "$#" = 4 ]; then set -- inspect "$4"; fi
 is_missing() {{ case " $(cat {missing} 2>/dev/null) " in *" $1 "*) return 0 ;; esac; return 1; }}

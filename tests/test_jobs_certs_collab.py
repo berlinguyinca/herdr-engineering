@@ -631,8 +631,9 @@ def _timer_fn(tmp_path: Path, label: str | None, *, enabled: tuple[str, ...], ke
     `label` (None: no overlay at all) and a systemctl recording executable that knows which timers are enabled."""
     deploy = (CP / "deploy.sh").read_text(encoding="utf-8")
     pieces = [re.search(r"^SUPERSEDED_JOBS=\(.*?\)\n", deploy, re.M | re.S).group(0),
-              re.search(r"^CI_RELAY_CONTROL_PLANE=.*\n", deploy, re.M).group(0)]
-    for name in ("jobs_label", "ci_relay_keep_host_timer", "ci_relay_reaches_control_plane", "retire_superseded_timers"):
+              re.search(r"^CI_RELAY_CONTROL_PLANE=.*\n", deploy, re.M).group(0),
+              re.search(r"^CI_RELAY_SOURCE_DIR=.*\n", deploy, re.M).group(0)]
+    for name in ("jobs_label", "ci_relay_reaches_control_plane", "ci_relay_reaches_hive", "retire_superseded_timers"):
         pieces.append(re.search(rf"^{name}\(\) \{{.*?^\}}\n", deploy, re.M | re.S).group(0))
     work = tmp_path / "release"
     (work / "deploy/control-plane").mkdir(parents=True)
@@ -945,11 +946,12 @@ def test_an_unreachable_control_plane_keeps_the_relay_timer(tmp_path: Path) -> N
     assert not any("herdr-ci-report-relay.timer" in c for c in calls)
 
 
-def test_a_kept_relay_timer_that_an_earlier_deploy_disabled_is_enabled_again(tmp_path: Path) -> None:
-    # no key file here, so the container cannot relay: the host timer must run, not just the marker be set
+def test_a_kept_relay_timer_that_is_disabled_is_left_disabled(tmp_path: Path) -> None:
+    # it cannot tell a timer an earlier deploy disabled from one the operator left off (e.g. no key on this host): never enable it
     run, calls = _timer_fn(tmp_path, ALL_JOBS, enabled=())
     assert run.returncode == 0, run.stderr
-    assert "systemctl --user enable --now herdr-ci-report-relay.timer" in calls
+    assert not any("herdr-ci-report-relay.timer" in c for c in calls)
+    assert "systemctl --user enable --now herdr-ci-report-relay.timer" in run.stderr, "the warning says how, if it is wanted"
 
 
 def test_a_kept_relay_timer_that_is_enabled_is_left_alone(tmp_path: Path) -> None:
