@@ -182,20 +182,28 @@ def parse_verdict(raw: Any, sha: str, who: Literal["opus", "codex-fallback"]) ->
         raise ReviewerFailed("verdict.verdict must be approve or block")
     if not isinstance(d["findings"], list):
         raise ReviewerFailed("verdict.findings must be a list")
-    findings = tuple(_demote_unsupported(_check_finding(f)) for f in d["findings"])
+    checked_findings = tuple(_check_finding(f) for f in d["findings"])
     checked = d["checked"]
     if not isinstance(checked, list) or not all(isinstance(c, str) for c in checked):
         raise ReviewerFailed("verdict.checked must be a list of strings")
-    blocking = any(f["severity"] == "blocking" for f in findings)
-    # the same shape rules as the CI parser: a verdict agrees with its findings, so a `block` that carries no blocking
-    # finding (a bare block, or notes only) is an unusable answer, not a block and not an approve
+    blocking = any(f["severity"] == "blocking" for f in checked_findings)
+    # the same shape rules as the CI parser, checked on the raw severities (CI's apply_evidence runs later): a verdict
+    # agrees with its findings, so a `block` that carries no blocking finding (a bare block, or notes only) and an
+    # `approve` that carries a blocker are unusable answers, not a block and not an approve
     if d["verdict"] == "block" and not blocking:
         raise ReviewerFailed("a block verdict must carry a blocking finding")
     if d["verdict"] == "approve" and (blocking or not checked):
         raise ReviewerFailed(
             "an approve verdict must have no blocking finding and say what was checked"
         )
-    blocked = blocking
+    # then CI's evidence rule, locally: a blocker without `evidence` and `how_it_fails` becomes a note, and a block
+    # left with no blocker is unusable (CI leaves such a head pending), so ship never converges on an unsupported claim
+    findings = tuple(_demote_unsupported(f) for f in checked_findings)
+    blocked = any(f["severity"] == "blocking" for f in findings)
+    if d["verdict"] == "block" and not blocked:
+        raise ReviewerFailed(
+            "a block verdict must carry a blocking finding with evidence and how_it_fails"
+        )
     return ReviewOutcome("block" if blocked else "approve", sha, findings, tuple(checked), who)
 
 

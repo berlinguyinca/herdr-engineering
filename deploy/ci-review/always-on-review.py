@@ -2758,15 +2758,18 @@ def _run(cfg, gh, pr, repo, n, sha, tier_name, tier, backend, post_on, state, ke
         label, downgraded = f"{label}+{ai.redact(codex[2])}", downgraded + codex[3]
     decision = decide(verdict, index, label, downgraded)
     # a block whose blockers were all dropped (they cite files outside the PR) leaves nothing standing: at mode on
-    # that is as unverifiable as one that failed the evidence rule, never a success
+    # that stays pending too (with its own reason), never a success
     nothing_stands = on and verdict.verdict == "block" and bool(decision.dropped) and not decision.blocking
     incomplete = result.partial or (tier_name == "tier2" and (result.unverified or nothing_stands))
     if incomplete and decision.state != "failure":
         # Never success: the findings are kept in the log, the status stays pending (a partial review, or a block
-        # verdict whose blockers all failed the evidence rule on the tier that decides).
-        why = result.partial or "the reviewer said block but none of its blockers could be verified"
+        # verdict whose blockers all failed the evidence rule or all cite files outside the PR, on the tier that
+        # decides).
+        why = result.partial or (
+            "the reviewer said block but none of its blockers could be verified" if result.unverified
+            else "the reviewer said block but every blocker cites a file outside the pull request")
         log_line(cfg, repo=repo, pr=n, sha=sha, tier=tier_name, backend=backend.name,
-                 state="partial" if result.partial else "unverified", model=decision.label,
+                 state="partial" if result.partial else "unverified" if result.unverified else "out_of_pr", model=decision.label,
                  duration_s=round(time.monotonic() - started, 1), dry_run=not post_on, why=why[:200],
                  partial=result.partial, blocking=0, usage=result.usage, downgraded=result.downgraded,
                  passes=result.passes, checked_items=list(verdict.checked_items),
