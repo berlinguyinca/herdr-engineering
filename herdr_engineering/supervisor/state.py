@@ -141,7 +141,7 @@ def _file_info(state: Path, now: float) -> list[StateFile]:
     return out
 
 
-def _escalations(rows: list[dict[str, Any]], now: float) -> list[Escalation]:
+def open_escalations(rows: list[dict[str, Any]], now: float) -> list[Escalation]:
     latest: dict[tuple[str, str], dict[str, Any]] = {}
     for row in rows:
         if row.get("event") == "finding" and row.get("verdict") == "escalate" \
@@ -163,7 +163,7 @@ def build_state(state: Path, policy_path: Path | str | None, clock: Callable[[],
         loop_pid=beat.pid if beat else None, loop_alive=bool(beat and pid_alive(beat.pid)),
         loop_cycle=beat.cycle if beat else None, heartbeat_age_s=now - beat.ts if beat else None,
         breakers=[(b.pane, redact(b.reason)) for b in LimitGuard(state / "limits.json", policy.limits, clock).open_breakers()],
-        escalations=_escalations(rows, now), followups=Followups(state / "followups.json", clock).open(),
+        escalations=open_escalations(rows, now), followups=Followups(state / "followups.json", clock).open(),
         rules=[RuleInForce(r.id, r.verdict.value, r.reason) for r in policy.rules], limits=policy.limits,
         audit_counts=dict(counts), files=_file_info(state, now), now=now)
 

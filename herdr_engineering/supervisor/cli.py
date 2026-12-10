@@ -16,14 +16,17 @@ from typing import Any
 
 from ..attention import AttentionCenter
 from . import audit as audit_mod
-from .act import ActOutcome, EscalationLedger, act
+from .act import ActOutcome, ActResult, EscalationLedger, act
 from .context import DEFAULT_TTL_S, ContextStore, load_context
 from .control import DEFAULT_CYCLE_S, HEARTBEAT_CYCLES, Control, SendGate, pid_alive
+from .digest import DEFAULT_SINCE_S, build_digest, cached_contexts, parse_duration, render_markdown
 from .human import DEFAULT_PROBE_S, DEFAULT_QUIET_S, HumanGuard
 from .limits import LimitGuard
 from .models import LOCAL_MACHINE, ContextRecord, Finding, PaneRef, Verdict
+from .notify import EscalationNotifier, default_notifier
 from .placement import (
     DEFAULT_MAX_PANES,
+    Ranked,
     Requirement,
     ShellProbeRunner,
     capacity_dict,
@@ -47,7 +50,9 @@ EXIT_OK = 0
 EXIT_POLICY = 2
 EXIT_NO_FLEET = 3
 EXIT_NO_PANE = 4
+EXIT_USAGE = 2
 DEFAULT_STALL_MINUTES = 20.0
+NOTIFY_RESULTS = frozenset({ActResult.ESCALATED, ActResult.BREAKER_OPEN})
 
 
 @dataclass
@@ -58,10 +63,12 @@ class Services:
     clock: Callable[[], float] = time.time
     pid: Callable[[], int] = os.getpid
     probe_runner: Any = None
+    notifier: EscalationNotifier | None = None
 
 
 def default_services() -> Services:
-    return Services(fleet=HerdrFleet(), state=audit_mod.state_dir())
+    state = audit_mod.state_dir()
+    return Services(fleet=HerdrFleet(), state=state, notifier=default_notifier(state))
 
 
 def _finding_dict(f: Finding) -> dict[str, Any]:
@@ -152,8 +159,11 @@ def _run_once(args, svc: Services, attention: AttentionCenter,
             continue
         if not ledger.already(f):
             audit.record_finding(f)
-        outcomes.append((f, act(f, apply=args.apply, screens=svc.fleet, sink=svc.fleet, audit=audit,
-                                attention=attention, ledger=ledger, gate=gate, human=human, limits=limits)))
+        outcome = act(f, apply=args.apply, screens=svc.fleet, sink=svc.fleet, audit=audit,
+                      attention=attention, ledger=ledger, gate=gate, human=human, limits=limits)
+        outcomes.append((f, outcome))
+        if svc.notifier and outcome.result in NOTIFY_RESULTS:
+            svc.notifier.escalation(f)
     return EXIT_OK, findings, outcomes
 
 
@@ -280,43 +290,35 @@ def _cmd_context(args, svc: Services) -> int:
     return EXIT_OK
 
 
-def _digest(result: ScanResult, findings: list[Finding]) -> dict[str, Any]:
-    machines: dict[str, dict[str, Any]] = {}
-    for f in findings:
-        m = machines.setdefault(f.pane.machine, {"panes": 0, "waiting": 0})
-        m["panes"] += 1
-        m["waiting"] += f.verdict is not Verdict.IGNORE
-    waiting = [{"pane": f.pane.key, "agent": f.pane.agent, "kind": f.kind.value, "verdict": f.verdict.value,
-                "rule_id": f.rule_id, "action": f.action,
-                "recommended": f.recommended.value if f.recommended else None,
-                "remediation": f.remediation.value if f.remediation else None,
-                "objective": f.context.objective if f.context else None,
-                "branch": f.context.branch if f.context else None}
-               for f in findings if f.verdict is not Verdict.IGNORE]
-    return {"machines": machines, "waiting": waiting, "unreachable": result.errors,
-            "working_skipped": result.working_skipped,
-            "approved": [w["pane"] for w in waiting if w["verdict"] == "approve"],
-            "escalated": [w["pane"] for w in waiting if w["verdict"] == "escalate"]}
+def _digest_extras(args, svc: Services, result: ScanResult) -> dict[str, Any]:
+    extras: dict[str, Any] = {}
+    if args.capacity:
+        machines = [m for m in {sp.pane.machine for sp in result.panes}] or [LOCAL_MACHINE]
+        caps = collect(svc.fleet, svc.probe_runner or _default_probe_runner(), machines, read_quarantined(svc.state))
+        extras["capacity"] = {c.machine: {k: v for k, v in capacity_dict(c, Ranked(c.machine, True, "")).items()
+                                          if k in ("free_disk_gb", "memory_pressure", "builds_running", "build_slots")}
+                              for c in caps}
+    return extras
 
 
 def _cmd_digest(args, svc: Services) -> int:
+    try:
+        since_s = parse_duration(args.since)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return EXIT_USAGE
     got = _collect(args, svc)
     if isinstance(got, int):
         return got
-    result, findings, _ = got
-    digest = _digest(result, findings)
-    if args.json:
-        print(json.dumps(digest, indent=1))
-        return EXIT_OK
-    print("Fleet: " + ", ".join(f"{m} {v['panes']} idle/{v['waiting']} waiting" for m, v in digest["machines"].items())
-          + f"; {digest['working_skipped']} working skipped")
-    for m, err in digest["unreachable"].items():
-        print(f"UNREACHABLE {m}: {err}")
-    print(f"Waiting: {len(digest['waiting'])} (approvable {len(digest['approved'])}, escalate {len(digest['escalated'])})")
-    for w in digest["waiting"]:
-        goal = f" | goal: {w['objective'][:100]}" if w["objective"] else ""
-        fix = f" | fix: {w['recommended']} (policy: {w['remediation']})" if w["recommended"] else ""
-        print(f"- [{w['verdict']}] {w['pane']} {w['agent']} {w['kind']} {(w['action'] or '').splitlines()[0][:70] if w['action'] else ''}{goal}{fix}")
+    result, findings, policy = got
+    now = svc.clock()
+    guard = LimitGuard(svc.state / "limits.json", policy.limits, svc.clock)
+    digest = build_digest(
+        result=result, findings=findings, rows=audit_mod.AuditLog(svc.state / "audit.jsonl").read(),
+        contexts=cached_contexts(svc.state / "context", now - since_s),
+        breakers=[{"pane": b.pane, "since": b.since, "reason": b.reason} for b in guard.open_breakers()],
+        now=now, since_s=since_s, **_digest_extras(args, svc, result))
+    print(json.dumps(digest, indent=1) if args.json else render_markdown(digest))
     return EXIT_OK
 
 
@@ -472,8 +474,10 @@ def register(sub) -> None:
     rs = bsub.add_parser("reset", help="close a pane's open breaker and forget its approval history")
     rs.add_argument("pane", help="pane key, e.g. local/w1:p1 (a bare w1:p1 means local)")
     br.set_defaults(func=_dispatch)
-    dg = ssub.add_parser("digest", help="one compact digest: counts by machine, who waits, goals")
+    dg = ssub.add_parser("digest", help="periodic digest (markdown, or --json): shipped, blocked, escalations, counts, stalls, load")
     _common(dg)
+    dg.add_argument("--since", default=f"{DEFAULT_SINCE_S:.0f}", metavar="DURATION", help="window, e.g. 90m, 24h, 2d (default 24h)")
+    dg.add_argument("--capacity", action="store_true", help="also probe each machine's disk, memory and builds (ssh for saved machines)")
     dg.set_defaults(func=_dispatch)
     sta = ssub.add_parser("state", help="all durable supervisor state in one tree; refreshes journal.md")
     sta.add_argument("--policy", default=None)

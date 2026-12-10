@@ -83,18 +83,27 @@ class EscalationLedger:
         self._path.write_text(json.dumps(entries))
 
 
+def escalation_key(finding: Finding) -> str:
+    """The attention dedupe key of one live prompt: pane plus the hash of its excerpt."""
+    return f"supervisor:{finding.pane.key}:{excerpt_hash(finding.excerpt)}"
+
+
+def escalation_text(finding: Finding) -> tuple[str, str, str]:
+    """(severity, title, summary) of the attention item an escalated finding raises."""
+    severity = "error" if finding.kind in (PromptKind.ERROR_STALL, PromptKind.SUSPECT_INJECTION) else "warning"
+    return (severity, f"{finding.pane.key} ({finding.pane.agent}) needs a human: {finding.kind.value}",
+            f"{finding.reason}. Action: {(finding.action or 'n/a')[:200]}")
+
+
 def _escalate(finding: Finding, attention: AttentionCenter | None) -> None:
     if attention is None:
         return
-    digest = excerpt_hash(finding.excerpt)
     ctx = finding.context
+    severity, title, summary = escalation_text(finding)
     attention.raise_item(
-        kind="supervisor_prompt", severity="error" if finding.kind in (PromptKind.ERROR_STALL, PromptKind.SUSPECT_INJECTION)
-        else "warning",
-        title=f"{finding.pane.key} ({finding.pane.agent}) needs a human: {finding.kind.value}",
-        summary=f"{finding.reason}. Action: {(finding.action or 'n/a')[:200]}",
-        dedupe_key=f"supervisor:{finding.pane.key}:{digest}",
-        evidence={"rule_id": finding.rule_id, "excerpt_hash": digest,
+        kind="supervisor_prompt", severity=severity, title=title, summary=summary,
+        dedupe_key=escalation_key(finding),
+        evidence={"rule_id": finding.rule_id, "excerpt_hash": excerpt_hash(finding.excerpt),
                   "objective": ctx.objective if ctx else None})
 
 
