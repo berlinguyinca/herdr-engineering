@@ -52,7 +52,6 @@ from .placement import (
     read_quarantined,
 )
 from .policy import (
-    DEFAULT_POLICY_FILE,
     Limits,
     Policy,
     PolicyError,
@@ -337,7 +336,7 @@ def _cmd_context(args, svc: Services) -> int:
     return EXIT_OK
 
 
-def _digest_extras(args, svc: Services, result: ScanResult) -> dict[str, Any]:
+def _digest_extras(args, svc: Services, result: ScanResult, policy: Policy) -> dict[str, Any]:
     extras: dict[str, Any] = {}
     if args.capacity:
         machines = [m for m in {sp.pane.machine for sp in result.panes}] or [LOCAL_MACHINE]
@@ -354,7 +353,7 @@ def _digest_extras(args, svc: Services, result: ScanResult) -> dict[str, Any]:
                                      window=args.drift_window, threshold=args.drift_threshold)
     extras["conflicts"] = [c.to_dict() for c in scan_conflicts(_local_panes(svc), _recorded_branches(args, svc))]
     if not args.no_ci:
-        extras["ci"] = _ci_report(args, svc, None).to_dict()
+        extras["ci"] = _ci_report(args, svc, None, policy).to_dict()
     return extras
 
 
@@ -375,15 +374,15 @@ def _cmd_conflicts(args, svc: Services) -> int:
     return EXIT_OK
 
 
-def _ci_report(args, svc: Services, repos: list[str] | None):
-    """PR and CI state for the repos the local panes work on. Read-only; proposed actions only."""
+def _ci_report(args, svc: Services, repos: list[str] | None, policy: Policy | None = None):
+    """PR and CI state for the repos the local panes work on. Read-only; proposed actions only.
+
+    The policy is the caller's already-loaded one, else `args.policy` is loaded here; a policy that does not parse raises
+    PolicyError (there is no fallback to the packaged default)."""
     panes = _local_panes(svc)
     store = ContextStore(svc.state / "context", ttl_s=args.context_ttl, loader=svc.load_context)
     links = {} if args.no_context else {p.key: (r.pr_links if (r := store.get(p)) else ()) for p in panes}
-    try:
-        policy = load_policy(args.policy)
-    except PolicyError:
-        policy = load_policy(DEFAULT_POLICY_FILE)
+    policy = policy or load_policy(args.policy)
     targets = collect_targets(panes, links, repos)
     reader: CiReader = svc.ci_reader or LiveCiReader(call_timeout_s=getattr(args, "call_timeout", 20.0))
     timed = TimingReader(reader) if getattr(args, "timing", False) else None
@@ -399,11 +398,11 @@ def _ci_report(args, svc: Services, repos: list[str] | None):
 
 def _cmd_ci(args, svc: Services) -> int:
     try:
-        load_policy(args.policy)
+        policy = load_policy(args.policy)
     except PolicyError as exc:
         print(f"policy error: {exc}", file=sys.stderr)
         return EXIT_POLICY
-    report = _ci_report(args, svc, args.repo).to_dict()
+    report = _ci_report(args, svc, args.repo, policy).to_dict()
     if args.json:
         print(json.dumps(report, indent=1))
     else:
@@ -464,7 +463,7 @@ def _cmd_digest(args, svc: Services) -> int:
         result=result, findings=findings, rows=audit_mod.AuditLog(svc.state / "audit.jsonl").read(),
         contexts=cached_contexts(svc.state / "context", now - since_s),
         breakers=[{"pane": b.pane, "since": b.since, "reason": b.reason} for b in guard.open_breakers()],
-        now=now, since_s=since_s, **_digest_extras(args, svc, result))
+        now=now, since_s=since_s, **_digest_extras(args, svc, result, policy))
     print(json.dumps(digest, indent=1) if args.json else render_markdown(digest))
     return EXIT_OK
 

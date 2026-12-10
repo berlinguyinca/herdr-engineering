@@ -115,3 +115,24 @@ def test_digest(fleet, tmp_path, capsys):
     code, js = run(["digest", "--json"], fleet, tmp_path, capsys)
     data = json.loads(js)
     assert data["machines"]["local"]["panes"] == 3 and data["waiting"]
+
+
+def test_a_broken_policy_fails_the_ci_report_instead_of_falling_back_to_the_default(fleet, tmp_path, capsys):
+    from herdr_engineering.supervisor.cli import _ci_report
+    from herdr_engineering.supervisor.policy import PolicyError
+    bad = tmp_path / "bad.yaml"
+    bad.write_text("version: 1\nrules: []\nci:\n  bogus: 1\n")
+    args = _build_parser().parse_args(["supervisor", "digest", "--policy", str(bad)])
+    services = Services(fleet=fleet, state=tmp_path / "state", load_context=lambda p: None)
+    with pytest.raises(PolicyError, match="bogus"):
+        _ci_report(args, services, None)
+
+
+@pytest.mark.parametrize("argv", [["digest"], ["digest", "--json"], ["ci"], ["ci", "--json"]])
+def test_digest_and_ci_exit_with_the_policy_error_for_an_unparsable_policy(fleet, tmp_path, capsys, argv):
+    bad = tmp_path / "bad.yaml"
+    bad.write_text("version: 1\nrules: []\nci:\n  bogus: 1\n")
+    args = _build_parser().parse_args(["supervisor", *argv, "--policy", str(bad)])
+    code = execute(args, Services(fleet=fleet, state=tmp_path / "state", load_context=lambda p: None))
+    captured = capsys.readouterr()
+    assert code == EXIT_POLICY and "policy error" in captured.err and "bogus" in captured.err and captured.out == ""
