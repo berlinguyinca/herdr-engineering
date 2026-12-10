@@ -46,20 +46,36 @@ _KNOWN_PROGRAMS = frozenset({
 # secrets. An edit to any of these changes what an agent or the pipeline may do later, so a human decides. This guard is
 # built in: it runs after the rules match and no policy file can lift it.
 PROTECTED_PATH_RULE_ID = "guard-protected-path"
-_PROTECTED_PATH = re.compile(r"""(?ix)(?<![\w.-])(?:
-    \.(?:claude|codex|pi|opencode|git|github|woodpecker[\w.-]*|husky|ai-sync|gitlab-ci[\w.-]*|gitattributes|gitmodules
-        |pre-commit-config[\w.-]*|env[\w.-]*|ssh|aws|gnupg
-        |(?:bash|zsh)(?:rc|_profile|env|_login)|zprofile|profile)(?![\w.-])
-  | Library/Launch(?:Agents|Daemons)
-  | authorized_keys|crontab
-  | settings[\w.-]*\.json
-  | (?:AGENTS|CLAUDE)\.md
-  | supervisor-(?:policy|pricing)[\w.-]*
-  | \.config/herdr-eng(?![\w.-])
-  | \.local/share/herdr-engineering(?![\w.-])
-  | [\w.-]*\.(?:pem|key|p12|pfx)
-  | id_(?:rsa|dsa|ecdsa|ed25519)[\w.-]*
-)""")
+# The single list of protected path patterns. Each entry is a `/`-separated path suffix; `*` inside a component is a
+# wildcard. Both the path regex below and the unquoted-glob guard are generated from these two tuples, so they cannot drift.
+# Credential stores first (permsync masks rules naming them too), then agent, git, CI, shell-startup and policy paths.
+CREDENTIAL_PATHS: tuple[str, ...] = (
+    ".ssh", ".aws", ".azure", ".gcloud", ".config/gcloud", ".gnupg", ".kube", ".docker/config.json", ".config/gh",
+    ".netrc", ".npmrc", ".pypirc", ".pgpass", ".git-credentials", ".env*", "authorized_keys",
+    "*.pem", "*.key", "*.p12", "*.pfx", "id_rsa*", "id_dsa*", "id_ecdsa*", "id_ed25519*",
+)
+PROTECTED_PATHS: tuple[str, ...] = CREDENTIAL_PATHS + (
+    ".claude", ".codex", ".pi", ".opencode", ".git", ".github", ".husky", ".ai-sync", ".gitconfig", ".gitattributes",
+    ".gitmodules", ".gitlab-ci*", ".woodpecker*", ".pre-commit-config*",
+    ".bashrc", ".bash_profile", ".bash_login", ".bash_logout", ".bashenv", ".profile", ".zshrc", ".zshenv", ".zprofile",
+    ".zlogin", ".zlogout", ".zsh_profile", ".zsh_login", ".config/fish",
+    "Library/LaunchAgents", "Library/LaunchDaemons", "crontab", "settings*.json", "AGENTS.md", "CLAUDE.md",
+    "supervisor-policy*", "supervisor-pricing*", ".config/herdr-eng", ".local/share/herdr-engineering",
+)
+
+
+def _entry_regex(entry: str) -> str:
+    body = "/".join("[\\w.-]*".join(re.escape(part) for part in comp.split("*")) for comp in entry.split("/"))
+    return body + (r"(?![\w.-])" if entry.startswith(".") else "")
+
+
+def path_regex(entries: tuple[str, ...]) -> re.Pattern[str]:
+    """A case-insensitive search regex that finds any of `entries` as a path suffix inside a command line."""
+    return re.compile(r"(?<![\w.-])(?:" + "|".join(_entry_regex(e) for e in entries) + ")", re.IGNORECASE)
+
+
+PROTECTED_PATH = path_regex(PROTECTED_PATHS)
+_PROTECTED_PATH = PROTECTED_PATH
 
 
 # Names the guard above protects, for testing whether an unquoted glob (`.e*`, `~/.s?h`, `CLAUD?.md`) could expand to one.

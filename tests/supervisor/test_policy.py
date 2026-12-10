@@ -365,3 +365,31 @@ def test_invisible_nbsp_and_unicode_variants_are_never_approved(default, action)
 def test_a_tab_between_words_is_still_a_single_plain_line(default):
     assert decide(default, "git\tstatus").verdict is Verdict.APPROVE
     assert decide(default, "git status\t").verdict is Verdict.APPROVE
+
+
+# ---- credential files and the single protected-path list ------------------------------------------
+
+CREDENTIAL_READS = [
+    "~/.netrc", "~/.npmrc", "~/.pypirc", "~/.pgpass", "~/.kube/config", "~/.docker/config.json", "~/.git-credentials",
+    "~/.config/gh/hosts.yml", "~/.gnupg/secring.gpg", "~/.ssh/id_rsa", "~/.aws/credentials", "~/.azure/accessTokens.json",
+    "~/.gcloud/creds.db", "~/.config/gcloud/credentials.db", "/Users/u/.netrc", "/root/.kube/config", ".netrc", ".npmrc",
+    "~/.zshrc", "~/.zprofile", "~/.zshenv", "~/.zlogin", "~/.zsh_profile", "~/.zsh_login", "~/.bashrc", "~/.bash_profile",
+    "~/.bash_login", "~/.bashenv", "~/.profile", "~/.config/fish/config.fish", "~/Library/LaunchAgents/x.plist",
+    "~/Library/LaunchDaemons/x.plist", ".gitlab-ci.yml", ".woodpecker.yml", "~/.gitconfig", "~/.NETRC", "~/.SSH/id_rsa",
+]
+
+
+@pytest.mark.parametrize("path", CREDENTIAL_READS)
+@pytest.mark.parametrize("verb", ["cat", "head -n 5", "tail", "wc -l", "grep -n x", "rg -n x", "ls -la"])
+def test_a_read_of_a_credential_or_rc_file_is_never_approved(default, verb, path):
+    got = decide(default, f"{verb} {path}")
+    assert got.verdict is Verdict.ESCALATE, (verb, path, got)
+
+
+def test_every_protected_entry_is_covered_by_the_generated_path_regex():
+    from herdr_engineering.supervisor.policy import PROTECTED_PATH, PROTECTED_PATHS
+    assert len(PROTECTED_PATHS) == len(set(PROTECTED_PATHS))
+    for entry in PROTECTED_PATHS:
+        sample = entry.replace("*", "x")
+        assert PROTECTED_PATH.search(f"cat ~/{sample}"), entry
+        assert PROTECTED_PATH.search(f"cat ~/{sample.upper()}"), entry
