@@ -21,6 +21,11 @@ YYYY-MM-DD. The format follows Keep a Changelog.
 - Tests that forced pressure with a fixed 1% line or a 99% reserve (`test_build_hygiene.py`, `test_cargo_host.py`) derive it from the filesystem's real usage; a whiteale CI node's `/tmp` is 0.7% used. Reproduced on a 20 GB HFS+ image at 0.5% used: 6 failures before, 0 after.
 - `scratch_safety` and `build_cleanup` run `ps`/`lsof` under `C.UTF-8` and decode UTF-8. Under a locale the host lacks (a CI agent leaking `LANG=en_US.UTF-8` into an image without it), `ps` printed `café` as `caf?`, so a live process using `.../dd-café` no longer named it and the scratch reaper judged the directory unused. Whiteale: 3/3 failures under en_US before, 3/3 passes after.
 - `test_foreign_owner_refused` picks a directory really owned by another user (`/usr/bin` shows the caller's uid inside an unprivileged apptainer image); the fleet-watch timeout test uses 15 s, not 1 s, against its 60 s hang; the two ReDoS/linear-scan timing bounds allow a loaded CI node (measured 1.05 s and 3.02 s for linear work; the regressions took 7 s+ and minutes).
+### Feat: supervisor stall and loop detection with known fixes
+
+- New kinds `stream_ended_loop` (pi/qwen4 "stream ended without finish_reason" repeated or past its retries), `redraw_garbled`, `working_stalled` (replaces the `error_stall` label for a silent working pane) and `ci_unit_gates_hang` (unit-gates pending 60 minutes or more).
+- Findings carry `recommended` (a `Remediation`: restart_pi_session, retry_prompt, empty_commit_retrigger_ci, fallback_sonnet, escalate) and `remediation`, chosen by the new strict `remediations:` policy section (default escalate for all). Stall findings always escalate; nothing executes a remediation yet. The fixtures are synthetic; the live scan held no stream-ended screen.
+
 ### Feat: supervisor self-handoff (`state`, `handoff-brief`, `followup`)
 
 - `supervisor state [--json]` lists the whole state directory and regenerates `journal.md` (open escalations, pending follow-ups per pane, rules in force). `supervisor handoff-brief` prints a briefing a successor agent can start from, built only from that state. `supervisor followup add|done|list` keeps the per-pane follow-ups.

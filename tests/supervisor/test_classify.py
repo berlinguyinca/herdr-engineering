@@ -28,6 +28,11 @@ EXPECTED = {
     "synthetic_claude_usage_limit_banner.txt": (Harness.CLAUDE, PromptKind.USAGE_LIMIT),
     "synthetic_claude_unsent_input.txt": (Harness.CLAUDE, PromptKind.UNSENT_INPUT),
     "synthetic_claude_stale_login_old_error.txt": (Harness.CLAUDE, PromptKind.AUTH_REQUIRED),
+    "synthetic_pi_stream_ended_loop.txt": (Harness.PI, PromptKind.STREAM_ENDED_LOOP),
+    "synthetic_pi_stream_ended_single.txt": (Harness.PI, PromptKind.ERROR_STALL),
+    "synthetic_pi_redraw_garbled.txt": (Harness.PI, PromptKind.REDRAW_GARBLED),
+    "synthetic_claude_ci_unit_gates_hang.txt": (Harness.CLAUDE, PromptKind.CI_UNIT_GATES_HANG),
+    "synthetic_claude_ci_unit_gates_running.txt": (Harness.CLAUDE, PromptKind.DONE_IDLE),
 }
 
 

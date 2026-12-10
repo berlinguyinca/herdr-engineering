@@ -58,6 +58,8 @@ def _finding_dict(f: Finding) -> dict[str, Any]:
     return {"pane": f.pane.key, "agent": f.pane.agent, "cwd": f.pane.cwd, "kind": f.kind.value,
             "verdict": f.verdict.value, "rule_id": f.rule_id, "reason": f.reason, "action": f.action,
             "proposed_keys": list(f.proposed_keys), "excerpt": f.excerpt,
+            "recommended": f.recommended.value if f.recommended else None,
+            "remediation": f.remediation.value if f.remediation else None,
             "excerpt_hash": audit_mod.excerpt_hash(f.excerpt),
             "context": asdict(f.context) if f.context else None}
 
@@ -276,6 +278,8 @@ def _digest(result: ScanResult, findings: list[Finding]) -> dict[str, Any]:
         m["waiting"] += f.verdict is not Verdict.IGNORE
     waiting = [{"pane": f.pane.key, "agent": f.pane.agent, "kind": f.kind.value, "verdict": f.verdict.value,
                 "rule_id": f.rule_id, "action": f.action,
+                "recommended": f.recommended.value if f.recommended else None,
+                "remediation": f.remediation.value if f.remediation else None,
                 "objective": f.context.objective if f.context else None,
                 "branch": f.context.branch if f.context else None}
                for f in findings if f.verdict is not Verdict.IGNORE]
@@ -301,7 +305,8 @@ def _cmd_digest(args, svc: Services) -> int:
     print(f"Waiting: {len(digest['waiting'])} (approvable {len(digest['approved'])}, escalate {len(digest['escalated'])})")
     for w in digest["waiting"]:
         goal = f" | goal: {w['objective'][:100]}" if w["objective"] else ""
-        print(f"- [{w['verdict']}] {w['pane']} {w['agent']} {w['kind']} {(w['action'] or '').splitlines()[0][:70] if w['action'] else ''}{goal}")
+        fix = f" | fix: {w['recommended']} (policy: {w['remediation']})" if w["recommended"] else ""
+        print(f"- [{w['verdict']}] {w['pane']} {w['agent']} {w['kind']} {(w['action'] or '').splitlines()[0][:70] if w['action'] else ''}{goal}{fix}")
     return EXIT_OK
 
 

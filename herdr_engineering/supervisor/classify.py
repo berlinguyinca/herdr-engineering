@@ -37,6 +37,15 @@ _COMPOSER = re.compile(r"^\s*(?:[❯›]\s*(?:Ask Codex.*)?|>)\s*$|ctx \d+k/\d+k
 _HEADER = re.compile(r"^\s*(Bash command|Edit file|Create file|Write file|Read file|Update file|Fetch|Web Fetch|"
                      r"Web Search|Tool use|[A-Z][\w ]* command)\s*$")
 _CHROME = re.compile(r"^\s*(?:⏵⏵|\? for shortcuts|✻|※|~/|GPT-|← for agents|Memory:|📊|Now:)|ctx \d+k/")
+_STREAM_ENDED = re.compile(r"stream ended without (?:a )?finish[_ ]reason", re.IGNORECASE)
+_RETRY = re.compile(r"\(retry (\d+)/(\d+)\)")
+# Escape sequences that arrived as text (a redraw that lost its ESC byte) and replacement characters.
+_GARBLE = re.compile(r"\[(?:\d{1,3}(?:;\d{1,3})*)m|\[\?\d{1,5}[hl]|\ufffd")
+_GARBLE_ROWS = 3
+_UNIT_GATES = re.compile(r"unit-gates\S*\s+(?:pending|running|in[_ ]progress)\b(.*)", re.IGNORECASE)
+_HOURS = re.compile(r"(\d+)\s*h")
+_MINUTES = re.compile(r"(\d+)\s*m(?:in)?\b")
+CI_HANG_MINUTES = 60  # unit-gates sometimes hangs at the one-hour limit (AGENTS.md)
 _EDIT_HEADERS = {"edit file", "create file", "write file", "update file"}
 
 
@@ -190,6 +199,38 @@ def _error(lines: list[str]) -> Classification | None:
     return Classification(PromptKind.ERROR_STALL, "\n".join(hits), (), hits[0])
 
 
+def _stream_ended(lines: list[str]) -> Classification | None:
+    """pi's qwen4 stream ending without a finish reason. Repeated, or past its retry budget, it is a loop."""
+    hits = [ln for ln in _nonblank(lines)[-30:] if _STREAM_ENDED.search(ln)]
+    if not hits:
+        return None
+    exhausted = any((m := _RETRY.search(ln)) and int(m.group(1)) > int(m.group(2)) for ln in hits)
+    if len(hits) >= 2 or exhausted:
+        return Classification(PromptKind.STREAM_ENDED_LOOP, "\n".join(hits[-3:]), (), hits[-1])
+    return Classification(PromptKind.ERROR_STALL, hits[0], (), hits[0])
+
+
+def _garbled(lines: list[str]) -> Classification | None:
+    rows = [ln for ln in _nonblank(lines)[-20:] if _GARBLE.search(ln)]
+    if len(rows) < _GARBLE_ROWS:
+        return None
+    return Classification(PromptKind.REDRAW_GARBLED, f"{len(rows)} rows with escape fragments or replacement characters",
+                          (), "garbled output")
+
+
+def _elapsed_minutes(rest: str) -> int:
+    hours, minutes = _HOURS.search(rest), _MINUTES.search(rest)
+    return (int(hours.group(1)) * 60 if hours else 0) + (int(minutes.group(1)) if minutes else 0)
+
+
+def _ci_hang(lines: list[str]) -> Classification | None:
+    for ln in reversed(_nonblank(lines)[-14:]):
+        found = _UNIT_GATES.search(ln)
+        if found and not ln.startswith(("⏺", "●")) and _elapsed_minutes(found.group(1)) >= CI_HANG_MINUTES:
+            return Classification(PromptKind.CI_UNIT_GATES_HANG, ln, (), ln)
+    return None
+
+
 def _freeform(lines: list[str]) -> Classification | None:
     prose = [ln for ln in _nonblank(lines) if not _COMPOSER.search(ln) and not _CHROME.search(ln)]
     if prose and prose[-1].rstrip(")").endswith("?"):
@@ -318,8 +359,8 @@ def classify(screen_text: str, harness: Harness = Harness.OTHER) -> Classificati
     if suspicious is not None:
         return _suspect(suspicious)
     lines = raw
-    for detector in (_claude_permission, _codex_permission, _choice, _confirm, _auth, _usage, _error, _unsent,
-                     _freeform):
+    for detector in (_claude_permission, _codex_permission, _choice, _confirm, _auth, _usage, _stream_ended, _garbled,
+                     _ci_hang, _error, _unsent, _freeform):
         found = detector(lines)
         if found is not None:
             return found

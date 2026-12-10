@@ -85,6 +85,19 @@ follow-ups per pane (`followups.json`) and the rules in force (policy rules and 
 pause state, loop heartbeat, open breakers and action counts, and the commands to continue. It never includes
 screen excerpts, and free text (follow-up notes, pause reasons) is redacted for token, key and password shapes.
 
+## Stalls and known fixes
+
+Four more kinds describe a stuck agent rather than a prompt: `stream_ended_loop` (a pi/qwen4 stream that ends
+without a finish reason twice or past its retry budget; one occurrence stays `error_stall`), `redraw_garbled`
+(three or more rows of escape fragments or replacement characters), `working_stalled` (a `working` pane whose
+`state_change_seq` has not moved for `--stall-minutes`; this replaces the earlier `error_stall` label for it) and
+`ci_unit_gates_hang` (a `unit-gates` check still pending or running after 60 minutes). Each finding carries
+`recommended`, the catalogued fix (`restart_pi_session`, `retry_prompt`, `empty_commit_retrigger_ci`,
+`fallback_sonnet`, `escalate`), and `remediation`, what the policy's `remediations:` section lets the supervisor
+propose. The default is `escalate` for every kind. The section is strict (unknown kind, non-stall kind or unknown
+remediation is a policy error). A stall finding always escalates, whatever the rules say, and **nothing executes a
+remediation**: it is only shown in `scan --json`, `digest` and the findings.
+
 ## Policy
 
 Default file: `~/.config/herdr-eng/supervisor-policy.yaml` (override with `--policy`); when absent the shipped

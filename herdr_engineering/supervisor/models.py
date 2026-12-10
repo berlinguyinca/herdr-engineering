@@ -33,8 +33,38 @@ class PromptKind(StrEnum):
     AUTH_REQUIRED = "auth_required"
     UNSENT_INPUT = "unsent_input"
     SUSPECT_INJECTION = "suspect_injection"
+    STREAM_ENDED_LOOP = "stream_ended_loop"
+    REDRAW_GARBLED = "redraw_garbled"
+    WORKING_STALLED = "working_stalled"
+    CI_UNIT_GATES_HANG = "ci_unit_gates_hang"
     DONE_IDLE = "done_idle"
     NONE = "none"
+
+
+class Remediation(StrEnum):
+    """A known fix for a stall. In this version a remediation is only proposed in a finding; nothing runs it."""
+
+    RESTART_PI_SESSION = "restart_pi_session"
+    RETRY_PROMPT = "retry_prompt"
+    EMPTY_COMMIT_RETRIGGER_CI = "empty_commit_retrigger_ci"
+    FALLBACK_SONNET = "fallback_sonnet"
+    ESCALATE = "escalate"
+
+
+# The stall kinds that carry a remediation, and the fix usually known for each (see `recommend`).
+STALL_KINDS = frozenset({PromptKind.STREAM_ENDED_LOOP, PromptKind.REDRAW_GARBLED, PromptKind.WORKING_STALLED,
+                         PromptKind.CI_UNIT_GATES_HANG})
+
+
+def recommend(kind: PromptKind, harness: Harness) -> Remediation | None:
+    """The catalogued fix for a stall: pi sessions restart, CI hangs get an empty commit (see AGENTS.md)."""
+    if kind not in STALL_KINDS:
+        return None
+    if kind is PromptKind.CI_UNIT_GATES_HANG:
+        return Remediation.EMPTY_COMMIT_RETRIGGER_CI
+    if harness is not Harness.PI:
+        return Remediation.ESCALATE
+    return Remediation.RETRY_PROMPT if kind is PromptKind.WORKING_STALLED else Remediation.RESTART_PI_SESSION
 
 
 class Verdict(StrEnum):
@@ -85,3 +115,5 @@ class Finding:
     reason: str
     action: str | None = None
     context: ContextRecord | None = None
+    recommended: Remediation | None = None  # the catalogued fix for a stall
+    remediation: Remediation | None = None  # what the policy lets the supervisor propose (default: escalate)

@@ -4,20 +4,21 @@ from __future__ import annotations
 
 import fnmatch
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from importlib import resources
 from pathlib import Path
 from typing import Any
 
 import yaml
 
-from .models import Harness, PaneRef, PromptKind, Verdict
+from .models import STALL_KINDS, Harness, PaneRef, PromptKind, Remediation, Verdict
 
 DEFAULT_POLICY_FILE = Path(str(resources.files(__package__) / "data" / "supervisor-policy.default.yaml"))
 POLICY_VERSION = 1
 SUSPECT_RULE_ID = "suspect-injection"
+STALL_RULE_ID = "stall"
 _RULE_KEYS = {"id", "verdict", "reason", "harness", "kind", "action", "cwd_glob", "machine", "branch"}
-_TOP_KEYS = {"version", "rules", "limits"}
+_TOP_KEYS = {"version", "rules", "limits", "remediations"}
 _LIMIT_KEYS = ("per_pane_per_hour", "global_per_hour", "breaker_threshold", "breaker_window_s")
 # A permission box shows the command, then at most one prose description line. A second line that does
 # not look like prose could be another shell command, so an APPROVE on such an action is refused.
@@ -75,10 +76,19 @@ class Limits:
 class Policy:
     rules: tuple[Rule, ...]
     limits: Limits = Limits()
+    remediations: dict[PromptKind, Remediation] = field(default_factory=dict)
+
+    def remediation_for(self, kind: PromptKind) -> Remediation | None:
+        """What may be proposed for a stall of this kind; anything the policy does not list is ESCALATE."""
+        if kind not in STALL_KINDS:
+            return None
+        return self.remediations.get(kind, Remediation.ESCALATE)
 
     def decide(self, pane: PaneRef, kind: PromptKind, action: str | None, branch: str | None = None) -> Decision:
         if kind is PromptKind.SUSPECT_INJECTION:  # before any rule: no policy can approve or ignore it
             return Decision(Verdict.ESCALATE, SUSPECT_RULE_ID, "screen text imitates or addresses the supervisor")
+        if kind in STALL_KINDS:  # a stall needs a human to pick the fix; remediations are only proposed
+            return Decision(Verdict.ESCALATE, STALL_RULE_ID, f"{kind.value}: a remediation is proposed, a human decides")
         for rule in self.rules:
             if rule.matches(pane, kind, action, branch):
                 if rule.verdict is Verdict.APPROVE and not _single_command(action):
@@ -156,6 +166,28 @@ def _parse_limits(raw: Any) -> Limits:
     return Limits(**values)
 
 
+def _parse_remediations(raw: Any) -> dict[PromptKind, Remediation]:
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise PolicyError("remediations must be a mapping of stall kind to remediation")
+    out: dict[PromptKind, Remediation] = {}
+    for key, value in raw.items():
+        try:
+            kind = PromptKind(str(key))
+        except ValueError as exc:
+            raise PolicyError(f"remediations: unknown kind {key!r}") from exc
+        if kind not in STALL_KINDS:
+            raise PolicyError(f"remediations: {kind.value} is not a stall kind "
+                              f"({', '.join(sorted(k.value for k in STALL_KINDS))})")
+        try:
+            out[kind] = Remediation(value) if isinstance(value, str) else Remediation("")
+        except ValueError as exc:
+            raise PolicyError(f"remediations: {kind.value}: unknown remediation {value!r} "
+                              f"(one of {', '.join(r.value for r in Remediation)})") from exc
+    return out
+
+
 def parse_policy(text: str) -> Policy:
     try:
         data = yaml.safe_load(text)
@@ -172,7 +204,8 @@ def parse_policy(text: str) -> Policy:
     if not isinstance(rules, list):
         raise PolicyError("rules must be a list")
     seen: set[str] = set()
-    return Policy(tuple(_parse_rule(r, seen) for r in rules), _parse_limits(data.get("limits")))
+    return Policy(tuple(_parse_rule(r, seen) for r in rules), _parse_limits(data.get("limits")),
+                  _parse_remediations(data.get("remediations")))
 
 
 def user_policy_file() -> Path:

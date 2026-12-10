@@ -12,7 +12,7 @@ from typing import Protocol
 from ..handoff_controller.herdr_cli import HerdrCli
 from ..herdr_adapter import NativeHerdrAdapter
 from .classify import classify
-from .models import LOCAL_MACHINE, ContextRecord, Finding, Harness, PaneRef, PromptKind
+from .models import LOCAL_MACHINE, ContextRecord, Finding, Harness, PaneRef, PromptKind, recommend
 from .policy import Policy
 
 WORKING = "working"
@@ -142,9 +142,10 @@ def evaluate(scanned: Sequence[ScannedPane], policy: Policy,
         c = classify(item.screen, item.pane.harness)
         kind = c.kind
         if item.stalled_minutes and kind in (PromptKind.DONE_IDLE, PromptKind.NONE):
-            kind, c = PromptKind.ERROR_STALL, c._replace(excerpt=f"working but silent {item.stalled_minutes:.0f} min")
+            kind, c = PromptKind.WORKING_STALLED, c._replace(excerpt=f"working but silent {item.stalled_minutes:.0f} min")
         context = context_for(item.pane) if context_for and kind not in _QUIET else None
         decision = policy.decide(item.pane, kind, c.action, context.branch if context else None)
         findings.append(Finding(item.pane, kind, c.excerpt, c.proposed_keys, decision.verdict,
-                                decision.rule_id, decision.reason, c.action, context))
+                                decision.rule_id, decision.reason, c.action, context,
+                                recommend(kind, item.pane.harness), policy.remediation_for(kind)))
     return findings

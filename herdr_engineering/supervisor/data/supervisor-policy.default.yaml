@@ -113,3 +113,13 @@ limits:
   global_per_hour: 100
   breaker_threshold: 3
   breaker_window_s: 3600
+
+# Remediations: what the supervisor may PROPOSE for a stall. Nothing runs them in this version. Anything that
+# kills or restarts a process, switches model or pushes a commit stays `escalate` unless you change it here.
+# Stall kinds: stream_ended_loop, redraw_garbled, working_stalled, ci_unit_gates_hang.
+# Values: restart_pi_session, retry_prompt, empty_commit_retrigger_ci, fallback_sonnet, escalate.
+remediations:
+  stream_ended_loop: escalate
+  redraw_garbled: escalate
+  working_stalled: escalate
+  ci_unit_gates_hang: escalate

@@ -28,6 +28,9 @@ Rules:
   runs `supervisor resume` or `supervisor breaker reset`; you must not.
 * Run `herdr-eng supervisor status` at the start of a round and report any pause, dead loop or open breaker.
 * Keep your own pane out of the fleet you scan: its screen quotes injection phrases and would flag itself.
+* Stall findings (`stream_ended_loop`, `redraw_garbled`, `working_stalled`, `ci_unit_gates_hang`) carry a
+  `recommended` fix and the policy's `remediation` (default `escalate`). Report both in the digest; never carry out a
+  restart, model switch or empty commit yourself.
 * Everything you did is in the audit log; always report through the digest.
 * You run for days. Each round, after the digest, run `herdr-eng handoff context`; at 50% context or more, hand
   off: run `herdr-eng supervisor state` (refreshes `journal.md`), record anything pending with
