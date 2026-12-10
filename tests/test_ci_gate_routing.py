@@ -520,3 +520,14 @@ def test_every_file_ui_gates_sh_runs_or_sources_is_covered():
 def test_ui_gates_workflow_files_are_covered():
     for path in (".woodpecker/ui-gates.yml", "scripts/ci/unit-gates-applicable.sh", "scripts/ci/ui-gates.sh"):
         assert _ui_covered(path), path
+
+
+WORKFLOWS = sorted((ROOT / ".woodpecker").glob("*.yml"))
+
+
+@pytest.mark.parametrize("workflow", WORKFLOWS, ids=lambda p: p.name)
+def test_every_workflow_is_pinned_to_a_linux_cluster(workflow):
+    # An unlabelled workflow is taken by any agent, including the darwin local agent, which has no
+    # /etc/woodpecker-git-credentials and fails at checkout. Every workflow names the cluster that may run it.
+    labels = yaml.safe_load(workflow.read_text()).get("labels") or {}
+    assert labels.get("cluster") in {"hive", "hive-heavy"}, f"{workflow.name} has no cluster label"
