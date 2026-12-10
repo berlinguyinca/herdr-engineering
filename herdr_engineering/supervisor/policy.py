@@ -1,0 +1,155 @@
+"""YAML policy: which prompts the supervisor may approve. First matching rule wins; no match = ESCALATE."""
+
+from __future__ import annotations
+
+import fnmatch
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from .models import Harness, PaneRef, PromptKind, Verdict
+
+DEFAULT_POLICY_FILE = Path(__file__).resolve().parents[2] / "config" / "supervisor-policy.default.yaml"
+USER_POLICY_FILE = Path("~/.config/herdr-eng/supervisor-policy.yaml").expanduser()
+POLICY_VERSION = 1
+_RULE_KEYS = {"id", "verdict", "reason", "harness", "kind", "action", "cwd_glob", "machine", "branch"}
+_TOP_KEYS = {"version", "rules"}
+# A permission box shows the command, then at most one prose description line. A second line that does
+# not look like prose could be another shell command, so an APPROVE on such an action is refused.
+_DESCRIPTION = re.compile(r"[A-Z][^;&|<>$`()]*")
+
+
+class PolicyError(ValueError):
+    pass
+
+
+@dataclass(frozen=True)
+class Rule:
+    id: str
+    verdict: Verdict
+    reason: str
+    harness: frozenset[Harness] | None = None
+    kind: frozenset[PromptKind] | None = None
+    action: re.Pattern[str] | None = None
+    cwd_glob: tuple[str, ...] | None = None
+    machine: frozenset[str] | None = None
+    branch: re.Pattern[str] | None = None
+
+    def matches(self, pane: PaneRef, kind: PromptKind, action: str | None, branch: str | None) -> bool:
+        if self.harness is not None and pane.harness not in self.harness:
+            return False
+        if self.kind is not None and kind not in self.kind:
+            return False
+        if self.machine is not None and pane.machine not in self.machine:
+            return False
+        if self.cwd_glob is not None and not (
+                pane.cwd and any(fnmatch.fnmatchcase(pane.cwd, g) for g in self.cwd_glob)):
+            return False
+        if self.action is not None and not (action and self.action.search(action)):
+            return False
+        return not (self.branch is not None and not (branch and self.branch.fullmatch(branch)))
+
+
+@dataclass(frozen=True)
+class Decision:
+    verdict: Verdict
+    rule_id: str
+    reason: str
+
+
+@dataclass(frozen=True)
+class Policy:
+    rules: tuple[Rule, ...]
+
+    def decide(self, pane: PaneRef, kind: PromptKind, action: str | None, branch: str | None = None) -> Decision:
+        for rule in self.rules:
+            if rule.matches(pane, kind, action, branch):
+                if rule.verdict is Verdict.APPROVE and not _single_command(action):
+                    return Decision(Verdict.ESCALATE, "guard-multiline",
+                                    f"rule {rule.id} matched but the action has extra non-prose lines")
+                return Decision(rule.verdict, rule.id, rule.reason)
+        return Decision(Verdict.ESCALATE, "default", "no rule matched; unknown prompts go to a human")
+
+
+def _single_command(action: str | None) -> bool:
+    lines = (action or "").split("\n")
+    return len(lines) == 1 or (len(lines) == 2 and bool(_DESCRIPTION.fullmatch(lines[1])))
+
+
+def _enum_set(rule_id: str, key: str, raw: Any, enum: type) -> frozenset:
+    if not isinstance(raw, list) or not raw:
+        raise PolicyError(f"rule {rule_id}: {key} must be a non-empty list")
+    try:
+        return frozenset(enum(str(v)) for v in raw)
+    except ValueError as exc:
+        raise PolicyError(f"rule {rule_id}: bad {key} value ({exc})") from exc
+
+
+def _regex(rule_id: str, key: str, raw: Any) -> re.Pattern[str]:
+    try:
+        return re.compile(str(raw))
+    except re.error as exc:
+        raise PolicyError(f"rule {rule_id}: {key} is not a valid regex ({exc})") from exc
+
+
+def _parse_rule(raw: Any, seen: set[str]) -> Rule:
+    if not isinstance(raw, dict):
+        raise PolicyError("each rule must be a mapping")
+    rule_id = raw.get("id")
+    if not isinstance(rule_id, str) or not rule_id:
+        raise PolicyError("every rule needs a non-empty string id")
+    unknown = set(raw) - _RULE_KEYS
+    if unknown:
+        raise PolicyError(f"rule {rule_id}: unknown key(s) {sorted(unknown)}")
+    if rule_id in seen:
+        raise PolicyError(f"duplicate rule id {rule_id}")
+    seen.add(rule_id)
+    try:
+        verdict = Verdict(str(raw.get("verdict")))
+    except ValueError as exc:
+        raise PolicyError(f"rule {rule_id}: verdict must be approve, escalate or ignore") from exc
+    glob = raw.get("cwd_glob")
+    machine = raw.get("machine")
+    return Rule(
+        id=rule_id, verdict=verdict, reason=str(raw.get("reason") or rule_id),
+        harness=_enum_set(rule_id, "harness", raw["harness"], Harness) if "harness" in raw else None,
+        kind=_enum_set(rule_id, "kind", raw["kind"], PromptKind) if "kind" in raw else None,
+        action=_regex(rule_id, "action", raw["action"]) if "action" in raw else None,
+        cwd_glob=tuple(str(g) for g in glob) if isinstance(glob, list) and glob else None,
+        machine=frozenset(str(m) for m in machine) if isinstance(machine, list) and machine else None,
+        branch=_regex(rule_id, "branch", raw["branch"]) if "branch" in raw else None)
+
+
+def parse_policy(text: str) -> Policy:
+    try:
+        data = yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        raise PolicyError(f"policy is not valid YAML: {exc}") from exc
+    if not isinstance(data, dict):
+        raise PolicyError("policy must be a mapping with version and rules")
+    unknown = set(data) - _TOP_KEYS
+    if unknown:
+        raise PolicyError(f"unknown key(s) at top level: {sorted(unknown)}")
+    if data.get("version") != POLICY_VERSION:
+        raise PolicyError(f"unsupported policy version {data.get('version')!r}; expected {POLICY_VERSION}")
+    rules = data.get("rules")
+    if not isinstance(rules, list):
+        raise PolicyError("rules must be a list")
+    seen: set[str] = set()
+    return Policy(tuple(_parse_rule(r, seen) for r in rules))
+
+
+def resolve_policy_path(path: Path | str | None = None) -> Path:
+    """`path`, else the user's policy file, else the shipped default."""
+    return Path(path) if path else (USER_POLICY_FILE if USER_POLICY_FILE.is_file() else DEFAULT_POLICY_FILE)
+
+
+def load_policy(path: Path | str | None = None) -> Policy:
+    chosen = resolve_policy_path(path)
+    try:
+        return parse_policy(chosen.read_text())
+    except OSError as exc:
+        raise PolicyError(f"cannot read policy {chosen}: {exc}") from exc

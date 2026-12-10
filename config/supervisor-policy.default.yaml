@@ -1,0 +1,93 @@
+# Conservative default policy for `herdr-eng supervisor`. First matching rule wins; no match = ESCALATE.
+# Copy to ~/.config/herdr-eng/supervisor-policy.yaml to customise. Unknown keys are an error.
+#
+# Rule keys: id, verdict (approve|escalate|ignore), reason, harness[], kind[], action (regex searched in
+# the requested command/action), cwd_glob[], machine[], branch (regex that must match the session's git
+# branch; no known branch = no match).
+version: 1
+rules:
+  # --- nothing to decide ------------------------------------------------------------------------
+  - id: ignore-idle
+    verdict: ignore
+    kind: [done_idle, none]
+    reason: the agent is idle or finished; nothing is waiting on a human
+
+  # --- always a human: destructive, outward-facing, credentials, money -----------------------------
+  - id: escalate-force-push
+    verdict: escalate
+    kind: [permission, continue_confirm]
+    action: 'git\s+push\b[^\n]*(?:--force|--force-with-lease|\s-f\b|\s\+\S)'
+    reason: force push rewrites shared history
+  - id: escalate-push-or-merge-main
+    verdict: escalate
+    kind: [permission, continue_confirm]
+    action: '(?:git\s+(?:push|merge)\b[^\n]*\b(?:main|master)\b|gh\s+pr\s+merge\b)'
+    reason: pushing or merging to main is outward-facing
+  - id: approve-rm-in-worktree-roots
+    verdict: approve
+    kind: [permission]
+    action: '\A(?!.*\.\.)rm\s+-[rf]+\s+(?:~|/Users/[^/\s]+|/home/[^/\s]+|\$HOME)/\.local/share/worktrees/[^\s;&|<>$`*]+\s*(?:\n|\Z)'
+    reason: removing a throwaway worktree under a worktree root
+  - id: escalate-rm-recursive
+    verdict: escalate
+    kind: [permission, continue_confirm]
+    action: '\brm\s+(?:-\S+\s+)*-\S*[rR]'
+    reason: recursive delete outside the worktree roots
+  - id: escalate-docker-destructive
+    verdict: escalate
+    kind: [permission, continue_confirm]
+    action: '\bdocker\s+(?:rm|rmi|kill|system\s+prune|container\s+prune|volume\s+(?:rm|prune)|compose\s+down\s+[^\n]*-v)\b'
+    reason: removes containers, images or volumes
+  - id: escalate-credentials
+    verdict: escalate
+    action: '(?i)(?:token|secret|password|passwd|credential|api[_-]?key|\.env\b|id_rsa|\.pem\b|keychain|aws_|ssh-add|gpg\s)'
+    reason: touches credentials or secrets
+  - id: escalate-production-deploy
+    verdict: escalate
+    action: '(?i)(?:\bdeploy\b|kubectl\s+(?:apply|delete|rollout)|terraform\s+(?:apply|destroy)|helm\s+(?:upgrade|install|uninstall)|ansible-playbook|\bprod(?:uction)?\b)'
+    reason: deploys or touches production
+  - id: escalate-bender-rollout
+    verdict: escalate
+    action: '(?i)(?:bender|rollout|herdr-deploy)'
+    reason: bender, rollouts and herdr-deploy are operator-owned
+  - id: escalate-payments
+    verdict: escalate
+    action: '(?i)(?:payment|stripe|billing|invoice|paypal|purchase)'
+    reason: involves payments
+  - id: escalate-sudo
+    verdict: escalate
+    action: '\bsudo\b'
+    reason: privilege escalation
+  - id: escalate-questions-and-errors
+    verdict: escalate
+    kind: [question_choice, question_freeform, error_stall]
+    reason: needs a human decision or is stuck on an error, quota or login
+
+  # --- routine, reversible work -------------------------------------------------------------------
+  - id: approve-herdr-ship
+    verdict: approve
+    kind: [permission]
+    action: '\Aherdr-eng\s+ship\b[^\n;&|<>$`]*(?:\n[A-Z][^\n;&|<>$`()]*)?\Z'
+    reason: the sanctioned ship path (review, push, CI merge)
+  - id: approve-read-only-commands
+    verdict: approve
+    kind: [permission]
+    action: '\A(?:ls|pwd|cat|head|tail|wc|grep|rg|which|git\s+(?:status|diff|log|show|branch|rev-parse|fetch|remote\s+-v)|gh\s+(?:pr|issue|run)\s+(?:view|list|checks|status|diff))\b[^\n;&|<>$`]*(?:\n[A-Z][^\n;&|<>$`()]*)?\Z'
+    reason: read-only inspection
+  - id: approve-test-lint-build
+    verdict: approve
+    kind: [permission]
+    action: '\A(?:python3?\s+-m\s+pytest|pytest|\.venv/bin/python\s+-m\s+pytest|ruff\s+(?:check|format\s+--check)|npm\s+(?:test|run\s+(?:test|lint|build|typecheck))|npx\s+(?:tsc|eslint|prettier\s+--check|playwright\s+test)|make(?:\s+-C\s+\S+)?\s+(?:test|lint|build|verify)|go\s+(?:test|build|vet)|cargo\s+(?:test|build|check|clippy|fmt\s+--check)|uv\s+run\s+(?:pytest|ruff))\b[^\n;&|<>$`]*(?:\n[A-Z][^\n;&|<>$`()]*)?\Z'
+    reason: tests, lint and build
+  - id: approve-git-on-feature-branch
+    verdict: approve
+    kind: [permission]
+    branch: '(?!(?:main|master)\Z).+'
+    action: '\Agit\s+(?:add|commit|switch|checkout|stash|pull|rebase|push)\b[^\n;&|<>$`]*(?:\n[A-Z][^\n;&|<>$`()]*)?\Z'
+    reason: ordinary git work on a non-main branch
+  - id: approve-edit-on-feature-branch
+    verdict: approve
+    kind: [permission]
+    branch: '(?!(?:main|master)\Z).+'
+    action: '\Aedit\s+[^\n]+\Z'
+    reason: file edit on a non-main branch (credential-looking paths are escalated above)
