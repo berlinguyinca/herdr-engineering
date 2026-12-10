@@ -37,7 +37,17 @@ from tests.io_timeouts import PROCESS_TIMEOUT
 
 REPO = Path(__file__).resolve().parents[1]
 PY = sys.executable
-FORCE = {"high_water": 1, "low_water": 0, "min_age_hours": 24}
+
+
+def _force(root: Path) -> dict:
+    """Thresholds relative to what the filesystem under ``root`` really shows. A fixed ``high_water=1`` assumes at
+    least 1% used, which a large, nearly empty disk (the CI container's /tmp: 0.7%) never reaches, so the sweep
+    judged nothing and every cleanup assertion saw an empty result."""
+    usage = cleanup._usage(root)
+    if usage <= 0:
+        pytest.skip("the filesystem reports no usage at all")
+    return {"high_water": usage / 2, "low_water": 0.0, "min_age_hours": 24}
+
 IS_ROOT = os.geteuid() == 0
 
 RUSTC = """rustc 1.97.0 (2d8144b78 2026-07-07)
@@ -629,7 +639,7 @@ def test_sigkilled_record_wrapper_lease_expiry_reconcile_cleanup_and_fencing(tmp
 
         # (a) lease live + maintenance lock held by the build: eviction refuses; a sweep shares the lock,
         # so it runs, and the live lease keeps it from deleting anything
-        res = cleanup.run_once([root], gates, **FORCE)
+        res = cleanup.run_once([root], gates, **_force(root))
         assert res["status"] != "error" and res["removed"] == [] and target.exists()
         ev = policy.run_eviction(_evict_cfg(), gates, apply=True)
         assert ev["status"] == "busy"
@@ -638,7 +648,7 @@ def test_sigkilled_record_wrapper_lease_expiry_reconcile_cleanup_and_fencing(tmp
         os.kill(wrapper.pid, signal.SIGKILL)
         assert wrapper.wait(timeout=10) == -signal.SIGKILL
         assert br.pid_alive(child)
-        res = cleanup.run_once([root], gates, **FORCE)
+        res = cleanup.run_once([root], gates, **_force(root))
         assert res["status"] != "error" and res["removed"] == [] and target.exists()
 
         # (c) lease expires (time travel only on the READER's clock); owner still alive -> untouched
@@ -658,7 +668,7 @@ def test_sigkilled_record_wrapper_lease_expiry_reconcile_cleanup_and_fencing(tmp
         assert br.active_scopes(gates) == []
 
         # (e) maintenance lock is free again; cleanup runs and nothing leased remains
-        assert _wait_for(lambda: cleanup.run_once([root], gates, **FORCE, dry_run=True)
+        assert _wait_for(lambda: cleanup.run_once([root], gates, **_force(root), dry_run=True)
                          ["status"] != "busy")
 
         # (f) a newer owner takes the scope; the stale epoch writer is fenced everywhere
@@ -698,7 +708,7 @@ def test_cleanup_refuses_on_live_lease_without_wrapper_and_ignores_expired(tmp_p
         reg.transition(a.attempt_id, "classified", "t")
         reg.transition(a.attempt_id, "admitted", "t")
         reg.acquire_lease(root / "project", a.attempt_id, 300)
-        res = cleanup.run_once([root], state, **FORCE)
+        res = cleanup.run_once([root], state, **_force(root))
         assert t.exists() and res["removed"] == []
         assert [s["reason"] for s in res["skipped"]] == ["active_lease"]
     finally:
@@ -709,7 +719,7 @@ def test_cleanup_refuses_on_live_lease_without_wrapper_and_ignores_expired(tmp_p
     expired.transition(b.attempt_id, "classified", "t")
     expired.transition(b.attempt_id, "admitted", "t")
     expired.acquire_lease(root / "project", b.attempt_id, 30)
-    res = cleanup.run_once([root], tmp_path / "gates2", **FORCE, dry_run=True)
+    res = cleanup.run_once([root], tmp_path / "gates2", **_force(root), dry_run=True)
     assert res["would_remove"] == [str(t)] and t.exists()
 
 
@@ -773,7 +783,7 @@ def test_unreadable_or_readonly_registry_never_fails_a_build_and_blocks_cleanup(
         if mode == 0o000:
             assert "registry_unavailable" in fin["unavailable"]
             # cleanup fails closed: the db exists but cannot be read -> nothing is removed
-            res = cleanup.run_once([root], gates, **FORCE)
+            res = cleanup.run_once([root], gates, **_force(root))
             assert t.exists() and res["removed"] == []
             assert [s["reason"] for s in res["skipped"]] == ["registry_unreadable"]
             ev = policy.run_eviction(_evict_cfg(), gates, apply=True)
@@ -790,7 +800,7 @@ def test_corrupt_registry_db_fails_cleanup_closed_but_not_builds(tmp_path):
     root = tmp_path / "projects"
     root.mkdir()
     t = _cargo_project(root)
-    res = cleanup.run_once([root], gates, **FORCE)
+    res = cleanup.run_once([root], gates, **_force(root))
     assert t.exists() and res["removed"] == []
     assert [s["reason"] for s in res["skipped"]] == ["registry_unreadable"]
     r = _cli(["--record", "--max-load", "0", "--", "sh", "-c", "exit 2"], tmp_path / "state", tmp_path)
@@ -809,7 +819,7 @@ def test_cleanup_on_unwritable_state_dir_errors_and_deletes_nothing(tmp_path):
         if IS_ROOT:
             pytest.skip("permission bits are not enforced for root")
         with pytest.raises(OSError):
-            cleanup.run_once([root], state, **FORCE)
+            cleanup.run_once([root], state, **_force(root))
     finally:
         state.chmod(0o700)
     assert t.exists()
@@ -902,7 +912,7 @@ def test_rollback_rehearsal_returns_to_legacy_exec_path(tmp_path):
     root = tmp_path / "projects"
     root.mkdir()
     t = _cargo_project(root)
-    res = cleanup.run_once([root], copy, **FORCE, dry_run=True)
+    res = cleanup.run_once([root], copy, **_force(root), dry_run=True)
     assert res["would_remove"] == [str(t)] and not res["errors"]  # legacy cleanup behaviour
 
 

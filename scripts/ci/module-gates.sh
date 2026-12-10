@@ -8,6 +8,9 @@
 # Gates that need a real Rust toolchain are skipped LOUDLY on a local host with none, and FAIL in CI unless HERDR_ALLOW_NO_CARGO=1
 # (scripts/ci/require-cargo.sh); the rest always run.
 set -euo pipefail
+# The CI agent leaks the host LANG/LC_* (en_US.UTF-8) into the apptainer SIF, which lacks that locale, and a bare `initdb` inherits it and
+# exits 1 (every unit-gates shard failed at setup from Dec 7). C.UTF-8 is always built in; runner/ci-steps/backend.sh pins it the same way.
+export LC_ALL=C.UTF-8 LANG=C.UTF-8
 cd "$(dirname "$0")/../.."
 
 mkdir -p .superpowers

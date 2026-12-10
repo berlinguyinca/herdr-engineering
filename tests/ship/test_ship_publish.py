@@ -50,7 +50,7 @@ def test_amend_pushes_with_lease_and_never_overwrites_a_foreign_push(
     foreign = commit(other, "foreign.txt")
     git(other, "push", "-q", "origin", "feat/x")
 
-    git(repo, "commit", "-q", "--amend", "-m", "amended")
+    git(repo, "-c", "user.name=t", "-c", "user.email=t@e.x", "commit", "-q", "--amend", "-m", "amended")
     good2, _ = make_stand_in(tmp_path, "good2", {"answer": verdict()})
     done = ship(repo, good2, gh)
     assert done.returncode == ShipExit.PUBLISH_FAILED, done.stdout
@@ -211,7 +211,7 @@ def test_amend_then_ship_again_pushes_with_the_lease(tmp_path: Path, repo: Path,
     good, _ = make_stand_in(tmp_path, "good", {"answer": verdict()})
     assert ship(repo, good, gh).returncode == ShipExit.OK
     first = git(repo, "rev-parse", "HEAD")
-    git(repo, "commit", "-q", "--amend", "-m", "amended")
+    git(repo, "-c", "user.name=t", "-c", "user.email=t@e.x", "commit", "-q", "--amend", "-m", "amended")
     new = git(repo, "rev-parse", "HEAD")
     assert new != first
     trace = tmp_path / "trace.txt"
