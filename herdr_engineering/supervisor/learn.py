@@ -18,7 +18,7 @@ import json
 import re
 import time
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -299,12 +299,14 @@ def apply_proposal(store: ProposalStore, proposal_id: str, policy_file: Path | N
 
 def record_takeovers(fleet: Any, machines: Sequence[str], state: Path, rows: Sequence[dict[str, Any]],
                      live: set[tuple[str, str]], now: float | None = None,
-                     repo: Callable[[PaneRef], str | None] = repo_of) -> list[Takeover]:
-    """Detect takeovers against the panes the fleet lists now and append the new ones to the takeover log."""
+                     repo: Callable[[PaneRef], str | None] = repo_of,
+                     unread: Collection[str] = ()) -> list[Takeover]:
+    """Detect takeovers against the panes the fleet lists now and append the new ones to the takeover log.
+    Panes in `unread` (their screen read failed this cycle) are left alone: their open escalations are unknown."""
     panes: dict[str, PaneRef] = {}
     for machine in machines:
         try:
-            panes.update({p.key: p for p in fleet.list_panes(machine)})
+            panes.update({p.key: p for p in fleet.list_panes(machine) if p.key not in unread})
         except Exception:  # an unreachable machine tells nothing about its panes
             continue
     log = TakeoverLog(state / "takeovers.jsonl")

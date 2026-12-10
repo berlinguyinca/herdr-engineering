@@ -177,9 +177,8 @@ def _cmd_scan(args, svc: Services) -> int:
 def _note_takeovers(svc: Services, result: ScanResult, findings: list[Finding], audit: audit_mod.AuditLog) -> None:
     """Remember escalated prompts a human answered themselves. Best effort: it never fails a cycle."""
     try:
-        machines = sorted({sp.pane.machine for sp in result.panes} | {LOCAL_MACHINE})
         live = {(f.pane.key, audit_mod.excerpt_hash(f.excerpt)) for f in findings}
-        record_takeovers(svc.fleet, machines, svc.state, audit.read(), live, svc.clock())
+        record_takeovers(svc.fleet, result.listed, svc.state, audit.read(), live, svc.clock(), unread=result.errors)
     except Exception:
         return
 
@@ -311,10 +310,9 @@ def _cmd_learn(args, svc: Services) -> int:
     if isinstance(got, int):
         return got
     result, findings, _ = got
-    machines = sorted({sp.pane.machine for sp in result.panes} | {LOCAL_MACHINE})
     live = {(f.pane.key, audit_mod.excerpt_hash(f.excerpt)) for f in findings}
     audit = audit_mod.AuditLog(svc.state / "audit.jsonl")
-    new = record_takeovers(svc.fleet, machines, svc.state, audit.read(), live, svc.clock())
+    new = record_takeovers(svc.fleet, result.listed, svc.state, audit.read(), live, svc.clock(), unread=result.errors)
     report = {**learn_report(svc.state), "new_takeovers": len(new)}
     if args.json:
         print(json.dumps(report, indent=1))

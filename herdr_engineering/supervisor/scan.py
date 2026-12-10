@@ -110,6 +110,7 @@ class ScanResult:
     panes: list[ScannedPane] = field(default_factory=list)
     errors: dict[str, str] = field(default_factory=dict)
     working_skipped: int = 0
+    listed: list[str] = field(default_factory=list)  # machines whose pane list was read
 
 
 def scan_panes(lister: PaneLister, screens: ScreenSource, machines: Sequence[str],
@@ -121,6 +122,7 @@ def scan_panes(lister: PaneLister, screens: ScreenSource, machines: Sequence[str
         except Exception as exc:  # one unreachable machine must not hide the rest of the fleet
             result.errors[machine] = str(exc)[:200]
             continue
+        result.listed.append(machine)
         for pane in panes:
             idle_for = stall.minutes_unchanged(pane)
             if pane.status == WORKING and idle_for < stall_minutes:

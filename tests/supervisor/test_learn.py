@@ -325,3 +325,35 @@ def test_learn_command_proposes_for_a_real_checkout(tmp_path: Path, capsys: pyte
     report = json.loads(capsys.readouterr().out)
     assert [p["evidence"]["takeovers"] for p in report["proposals"]] == [3]
     assert report["proposals"][0]["evidence"]["repo"] == "acme/widgets"
+
+
+def _open_escalation(audit: AuditLog, pane) -> None:
+    audit.record_finding(finding(pane, "git add src/a.py", excerpt="Allow git add?"))
+
+
+@pytest.mark.parametrize("command", ["run", "learn"])
+def test_unscanned_machine_panes_are_not_takeovers(tmp_path: Path, command: str) -> None:
+    state = tmp_path / "state"
+    audit = AuditLog(state / "audit.jsonl")
+    fleet = MemoryFleet()
+    local = fleet.add(make_pane("w1:p1", cwd=str(tmp_path)), "Allow git add?")
+    fleet.add(make_pane("w2:p1", machine="bender", cwd=str(tmp_path)), "idle")
+    _open_escalation(audit, local)
+    svc = Services(fleet=fleet, state=state, load_context=lambda p: None, clock=lambda: 50.0)
+    extra = ["--once"] if command == "run" else []
+    assert execute(parse(command, "--machine", "bender", "--no-context", *extra), svc) == 0
+    assert not (state / "takeovers.jsonl").exists() or TakeoverLog(state / "takeovers.jsonl").read() == []
+
+
+@pytest.mark.parametrize("command", ["run", "learn"])
+def test_screen_read_errors_are_not_takeovers(tmp_path: Path, command: str) -> None:
+    state = tmp_path / "state"
+    audit = AuditLog(state / "audit.jsonl")
+    fleet = MemoryFleet()
+    pane = fleet.add(make_pane("w1:p1", cwd=str(tmp_path)), "x")
+    del fleet.screens[pane.key]  # reading this pane's screen fails
+    _open_escalation(audit, pane)
+    svc = Services(fleet=fleet, state=state, load_context=lambda p: None, clock=lambda: 50.0)
+    extra = ["--once"] if command == "run" else []
+    assert execute(parse(command, "--no-context", *extra), svc) == 0
+    assert not (state / "takeovers.jsonl").exists() or TakeoverLog(state / "takeovers.jsonl").read() == []
