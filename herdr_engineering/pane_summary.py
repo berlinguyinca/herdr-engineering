@@ -59,19 +59,23 @@ SYSTEM_PROMPT = (
     "docs' or 'Tests failed in unit-gates, retriggered'). seq is 1 for the oldest event you list and increases with time; "
     "when is a short phrase like 'earlier' or 'just now', or '' if unknown. "
     "left_off: where it stopped or what is still unfinished, or ''. blockers: up to 3 obstacles it names, or []. "
+    "Keep every sentence complete and short: now and left_off under 200 characters, each event under 160, each "
+    "blocker under 120. Shorten the wording rather than stopping mid-sentence. "
     "Answer with JSON only."
 )
 SCHEMA = {
     "type": "object", "additionalProperties": False,
     "required": ["now", "events", "left_off", "blockers"],
     "properties": {
-        "now": {"type": "string", "maxLength": 240},
+        # Twice the displayed length: a gateway that enforces maxLength while decoding stops the model mid-word at
+        # the limit ("because Codex isn't"). The prompt asks for short sentences; parse_summary clips with an ellipsis.
+        "now": {"type": "string", "maxLength": 480},
         "events": {"type": "array", "maxItems": MAX_EVENTS, "items": {
             "type": "object", "additionalProperties": False, "required": ["seq", "when", "what"],
-            "properties": {"seq": {"type": "integer"}, "when": {"type": "string", "maxLength": 40},
-                           "what": {"type": "string", "maxLength": 200}}}},
-        "left_off": {"type": "string", "maxLength": 240},
-        "blockers": {"type": "array", "maxItems": 3, "items": {"type": "string", "maxLength": 160}},
+            "properties": {"seq": {"type": "integer"}, "when": {"type": "string", "maxLength": 80},
+                           "what": {"type": "string", "maxLength": 400}}}},
+        "left_off": {"type": "string", "maxLength": 480},
+        "blockers": {"type": "array", "maxItems": 3, "items": {"type": "string", "maxLength": 320}},
     },
 }
 

@@ -766,8 +766,15 @@ def fetch_history(machine: str, pane_id: str) -> str:
     from .pane_summary import HISTORY_LINES
     pane_id = _pane(pane_id)
     if machine == LOCAL:
-        res = HerdrPaneClient(timeout=4.0)._call("pane.read", {"pane_id": pane_id, "source": "recent", "lines": HISTORY_LINES,
-                                                                 "format": "text", "strip_ansi": True})
+        # A 400-line read takes ~1 s and more while the server is busy; 4 s failed a real summary ("herdr did not
+        # answer in time"). The summary is a one-off request, so allow 10 s and one retry of a timeout.
+        params = {"pane_id": pane_id, "source": "recent", "lines": HISTORY_LINES, "format": "text", "strip_ansi": True}
+        try:
+            res = HerdrPaneClient(timeout=10.0)._call("pane.read", params)
+        except HerdrError as e:
+            if e.code != "timeout":
+                raise
+            res = HerdrPaneClient(timeout=10.0)._call("pane.read", params)
         text = (res.get("read") or {}).get("text")
         if not isinstance(text, str):
             raise HerdrError("bad_reply", "pane.read has no text")

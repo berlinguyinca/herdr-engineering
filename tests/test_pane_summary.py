@@ -240,3 +240,19 @@ def test_the_raw_fallback_lines_are_redacted_too():
     body = "\n".join("Zm9vYmFyYmF6cXV4Zm9vYmFyYmF6cXV4Zm9vYmFyYmF6cXV4Zm9vYmFyYmF6cXV4" for _ in range(60))
     lines = ps.raw_lines(body + "\n-----END EC PRIVATE KEY-----\nvisible", "why", 80)
     assert not any("Zm9vYmFy" in ln or "PRIVATE KEY" in ln for ln in lines) and lines[-1] == "visible"
+
+
+def test_the_schema_never_stops_the_model_before_the_display_would_clip():
+    # A gateway that enforces maxLength while decoding cut a real blocker mid-sentence at 160 ("because Codex
+    # isn't"). The schema allows at least twice what is shown; the shown text is clipped with an ellipsis.
+    from herdr_engineering import pane_summary as ps
+    props = ps.SCHEMA["properties"]
+    event = props["events"]["items"]["properties"]
+    shown = {"now": 240, "left_off": 240, "what": 200, "blocker": 160}
+    assert props["now"]["maxLength"] >= 2 * shown["now"]
+    assert props["left_off"]["maxLength"] >= 2 * shown["left_off"]
+    assert event["what"]["maxLength"] >= 2 * shown["what"]
+    assert props["blockers"]["items"]["maxLength"] >= 2 * shown["blocker"]
+    long = "word " * 100
+    out = ps.parse_summary({"now": long, "events": [], "left_off": "", "blockers": [long]})
+    assert out["now"].endswith("…") and out["blockers"][0].endswith("…")
