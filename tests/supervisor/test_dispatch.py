@@ -327,3 +327,22 @@ def test_pane_room_unknown_count_has_no_room_and_known_counts_subtract():
     assert pane_room(cap("m", panes=None), 12) == 0
     assert pane_room(cap("m", panes=5), 12) == 7
     assert pane_room(cap("m", panes=12), 12) == 0
+
+
+def test_avoid_map_uses_the_policy_it_is_given_and_avoids_a_stalled_machine(tmp_path: Path) -> None:
+    from herdr_engineering.supervisor.cli import _avoid_map
+    from tests.supervisor.memory_fleet import make_pane
+    fixture = Path(__file__).parent / "fixtures" / "synthetic_pi_stream_ended_loop.txt"
+    svc = services(tmp_path)
+    svc.fleet.add(make_pane("w1:p1", agent="pi"), fixture.read_text())
+    avoid = _avoid_map(svc, ["local"], load_policy(DEFAULT_POLICY_FILE))
+    assert "local" in avoid and "stalled pane" in avoid["local"]
+
+
+def test_cli_plan_fails_closed_on_an_invalid_policy_and_places_nothing(tmp_path: Path, capsys) -> None:
+    bad = tmp_path / "bad.yaml"
+    bad.write_text("dispatch:\n  bogus: 1\n")
+    svc = services(tmp_path)
+    assert execute(parse("dispatch", "plan", "--goal", "g", "--repo", "acme/app", "--json", "--policy", str(bad)), svc) == 2
+    out = capsys.readouterr()
+    assert "policy error" in out.err and out.out == ""

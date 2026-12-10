@@ -600,14 +600,14 @@ def _goal_text(value: str) -> str:
     return (path.read_text() if len(value) < 512 and path.is_file() else value).strip()
 
 
-def _avoid_map(svc: Services, machines: list[str]) -> dict[str, str]:
+def _avoid_map(svc: Services, machines: list[str], policy: Policy) -> dict[str, str]:
     """Machines a new executor must not land on: an open breaker, a stalled pane, or a worktree/branch conflict."""
     avoid: dict[str, str] = {}
     for b in LimitGuard(svc.state / "limits.json", Limits(), svc.clock).open_breakers():
         avoid.setdefault(b.pane.split("/", 1)[0], f"open circuit breaker on {b.pane}")
     try:
         result = scan_panes(svc.fleet, svc.fleet, machines, StallTracker(svc.state / "stall.json"), DEFAULT_STALL_MINUTES)
-        for f in evaluate(result.panes, load_policy(None), None):
+        for f in evaluate(result.panes, policy, None):
             if f.kind in STALL_KINDS:
                 avoid.setdefault(f.pane.machine, f"stalled pane {f.pane.key} ({f.kind.value})")
         for c in scan_conflicts(_local_panes(svc), {}):
@@ -634,7 +634,7 @@ def _cmd_dispatch_plan(args, svc: Services) -> int:
         plan = build_plan(_goal_text(args.goal), args.repo or "unspecified", policy.dispatch,
                           _fresh_capacity(args, svc, machines), executors=args.executors,
                           worktrees_root=Path(args.worktrees_root).expanduser(), min_free_gb=min_free,
-                          max_panes=args.max_panes, avoid=_avoid_map(svc, machines))
+                          max_panes=args.max_panes, avoid=_avoid_map(svc, machines, policy))
     except DispatchError as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return EXIT_USAGE
