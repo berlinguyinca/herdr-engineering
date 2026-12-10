@@ -17,7 +17,8 @@ DEFAULT_POLICY_FILE = Path(str(resources.files(__package__) / "data" / "supervis
 POLICY_VERSION = 1
 SUSPECT_RULE_ID = "suspect-injection"
 _RULE_KEYS = {"id", "verdict", "reason", "harness", "kind", "action", "cwd_glob", "machine", "branch"}
-_TOP_KEYS = {"version", "rules"}
+_TOP_KEYS = {"version", "rules", "limits"}
+_LIMIT_KEYS = ("per_pane_per_hour", "global_per_hour", "breaker_threshold", "breaker_window_s")
 # A permission box shows the command, then at most one prose description line. A second line that does
 # not look like prose could be another shell command, so an APPROVE on such an action is refused.
 _DESCRIPTION = re.compile(r"[A-Z][^;&|<>$`()]*")
@@ -62,8 +63,18 @@ class Decision:
 
 
 @dataclass(frozen=True)
+class Limits:
+    """Blast-radius caps; the defaults apply when the policy file has no `limits:` section."""
+    per_pane_per_hour: int = 20
+    global_per_hour: int = 100
+    breaker_threshold: int = 3
+    breaker_window_s: float = 3600.0
+
+
+@dataclass(frozen=True)
 class Policy:
     rules: tuple[Rule, ...]
+    limits: Limits = Limits()
 
     def decide(self, pane: PaneRef, kind: PromptKind, action: str | None, branch: str | None = None) -> Decision:
         if kind is PromptKind.SUSPECT_INJECTION:  # before any rule: no policy can approve or ignore it
@@ -129,6 +140,22 @@ def _parse_rule(raw: Any, seen: set[str]) -> Rule:
         branch=_regex(rule_id, "branch", raw["branch"]) if "branch" in raw else None)
 
 
+def _parse_limits(raw: Any) -> Limits:
+    if raw is None:
+        return Limits()
+    if not isinstance(raw, dict):
+        raise PolicyError("limits must be a mapping")
+    unknown = set(raw) - set(_LIMIT_KEYS)
+    if unknown:
+        raise PolicyError(f"limits: unknown key(s) {sorted(unknown)}")
+    values: dict[str, float] = {}
+    for key, value in raw.items():
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+            raise PolicyError(f"limits: {key} must be a positive number")
+        values[key] = float(value) if key == "breaker_window_s" else int(value)
+    return Limits(**values)
+
+
 def parse_policy(text: str) -> Policy:
     try:
         data = yaml.safe_load(text)
@@ -145,7 +172,7 @@ def parse_policy(text: str) -> Policy:
     if not isinstance(rules, list):
         raise PolicyError("rules must be a list")
     seen: set[str] = set()
-    return Policy(tuple(_parse_rule(r, seen) for r in rules))
+    return Policy(tuple(_parse_rule(r, seen) for r in rules), _parse_limits(data.get("limits")))
 
 
 def user_policy_file() -> Path:

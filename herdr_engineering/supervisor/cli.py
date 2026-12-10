@@ -20,8 +20,10 @@ from .act import ActOutcome, EscalationLedger, act
 from .context import DEFAULT_TTL_S, ContextStore, load_context
 from .control import DEFAULT_CYCLE_S, HEARTBEAT_CYCLES, Control, SendGate, pid_alive
 from .human import DEFAULT_PROBE_S, DEFAULT_QUIET_S, HumanGuard
+from .limits import LimitGuard
 from .models import LOCAL_MACHINE, ContextRecord, Finding, PaneRef, Verdict
 from .policy import (
+    Limits,
     Policy,
     PolicyError,
     init_user_policy,
@@ -127,7 +129,8 @@ def _run_once(args, svc: Services, attention: AttentionCenter,
     got = _collect(args, svc)
     if isinstance(got, int):
         return got, [], []
-    result, findings, _ = got
+    result, findings, policy = got
+    limits = LimitGuard(svc.state / "limits.json", policy.limits, svc.clock)
     audit = audit_mod.AuditLog(svc.state / "audit.jsonl")
     ledger = EscalationLedger(svc.state / "escalated.json")
     outcomes = []
@@ -137,7 +140,7 @@ def _run_once(args, svc: Services, attention: AttentionCenter,
         if not ledger.already(f):
             audit.record_finding(f)
         outcomes.append((f, act(f, apply=args.apply, screens=svc.fleet, sink=svc.fleet, audit=audit,
-                                attention=attention, ledger=ledger, gate=gate, human=human)))
+                                attention=attention, ledger=ledger, gate=gate, human=human, limits=limits)))
     return EXIT_OK, findings, outcomes
 
 
@@ -174,7 +177,9 @@ def _status(svc: Services) -> dict[str, Any]:
             "paused_since": pause.since if pause else None,
             "heartbeat_age_s": round(control.now() - beat.ts, 1) if beat else None,
             "loop_pid": beat.pid if beat else None, "loop_cycle": beat.cycle if beat else None,
-            "loop_alive": bool(beat and pid_alive(beat.pid))}
+            "loop_alive": bool(beat and pid_alive(beat.pid)),
+            "breakers": [{"pane": b.pane, "since": b.since, "reason": b.reason}
+                         for b in LimitGuard(svc.state / "limits.json", Limits(), svc.clock).open_breakers()]}
 
 
 def _cmd_pause(args, svc: Services) -> int:
@@ -200,7 +205,18 @@ def _cmd_status(args, svc: Services) -> int:
     else:
         print(f"loop: pid {status['loop_pid']} {'alive' if status['loop_alive'] else 'NOT alive'}, cycle "
               f"{status['loop_cycle']}, heartbeat {status['heartbeat_age_s']}s ago")
+    for b in status["breakers"]:
+        print(f"breaker open: {b['pane']}: {b['reason']} (clear with `supervisor breaker reset {b['pane']}`)")
     return EXIT_OK
+
+
+def _cmd_breaker(args, svc: Services) -> int:
+    pane = args.pane if "/" in args.pane else f"{LOCAL_MACHINE}/{args.pane}"
+    if LimitGuard(svc.state / "limits.json", Limits(), svc.clock).reset(pane):
+        print(f"breaker reset for {pane}")
+        return EXIT_OK
+    print(f"no open breaker for {pane}")
+    return 1
 
 
 def _cmd_policy(args, svc: Services) -> int:
@@ -289,7 +305,8 @@ def _cmd_digest(args, svc: Services) -> int:
 
 
 _HANDLERS = {"scan": _cmd_scan, "run": _cmd_run, "policy": _cmd_policy, "context": _cmd_context,
-             "digest": _cmd_digest, "pause": _cmd_pause, "resume": _cmd_resume, "status": _cmd_status}
+             "digest": _cmd_digest, "pause": _cmd_pause, "resume": _cmd_resume, "status": _cmd_status,
+             "breaker": _cmd_breaker}
 
 
 def execute(args, services: Services) -> int:
@@ -352,6 +369,11 @@ def register(sub) -> None:
     st = ssub.add_parser("status", help="pause state and the run loop's heartbeat")
     st.add_argument("--json", action="store_true")
     st.set_defaults(func=_dispatch)
+    br = ssub.add_parser("breaker", help="circuit breaker for a pane that keeps getting the same approval")
+    bsub = br.add_subparsers(dest="breaker_command", required=True)
+    rs = bsub.add_parser("reset", help="close a pane's open breaker and forget its approval history")
+    rs.add_argument("pane", help="pane key, e.g. local/w1:p1 (a bare w1:p1 means local)")
+    br.set_defaults(func=_dispatch)
     dg = ssub.add_parser("digest", help="one compact digest: counts by machine, who waits, goals")
     _common(dg)
     dg.set_defaults(func=_dispatch)

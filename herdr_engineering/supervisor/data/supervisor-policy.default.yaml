@@ -104,3 +104,12 @@ rules:
     branch: '(?!(?:main|master)\Z).+'
     action: '\Aedit\s+[^\n]+\Z'
     reason: file edit on a non-main branch (credential-looking paths are escalated above)
+
+# Blast-radius caps. A send is refused (and escalated) past either hourly cap. The circuit breaker opens for a pane
+# when the same prompt is approved breaker_threshold times within breaker_window_s; clear it with
+# `herdr-eng supervisor breaker reset <pane>`.
+limits:
+  per_pane_per_hour: 20
+  global_per_hour: 100
+  breaker_threshold: 3
+  breaker_window_s: 3600
