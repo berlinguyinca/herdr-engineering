@@ -122,3 +122,18 @@ def test_interfaces_come_from_code_not_guesses(tmp_path):
     assert run("--home", str(tmp_path), "--harness", "claude", "--activate").returncode == 0
     block = (tmp_path / ".claude" / "CLAUDE.md").read_text()
     assert "Never guess an interface" in block and "install" in block
+
+
+def test_block_carries_the_unstuck_guidance_each_line_one_rule_and_action(tmp_path):
+    assert run("--home", str(tmp_path), "--harness", "codex", "--activate").returncode == 0
+    block = (tmp_path / ".codex" / "AGENTS.md").read_text()
+    for needle in ("- Waiting: never sleep-and-poll", "run_in_background + one Monitor `until <check>; do sleep 5; done`",
+                   "`gh pr checks <n> --watch --fail-fast`", "`gh run watch --exit-status`", "exit 8 means pending",
+                   "- Denied: if a tool call is denied or blocked, do not retry a variant",
+                   "- SSH: fleet ssh is `ssh -o BatchMode=yes <host> ...`", "`herdr-eng doctor ssh <host>`",
+                   "never search ~/.ssh, vaults or key paths", "- Help first:", "`herdr-eng <sub> --help`",
+                   "- Repetition:", "never a third identical call", "- Owner questions:", "take the\n  safe default",
+                   "- Secrets:", "~/.config/herdr-engineering/secrets/<NAME>", "`herdr-eng secret run --env VAR=NAME -- cmd`",
+                   "`herdr-eng secret path NAME`", "never print, cat or paste a value"):
+        assert needle in block, needle
+    assert len(block.splitlines()) < 60  # the block stays short

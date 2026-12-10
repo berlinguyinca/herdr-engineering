@@ -2,7 +2,7 @@
 
 Reuses the herdr-memory hook machinery (``ClaudeHooksUnit``) with its own marker, so
 foreign entries -- including the herdr-memory hooks -- are never touched.  The hooks
-only print a reminder; they never run anything, never block, and always exit 0.
+only print a reminder or guidance; they never run anything, never block, and always exit 0.
 """
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import IO
 
+from .agent_guidance import post_tool_guidance, pre_tool_guidance
 from .memory_install import (
     ABSENT,
     CURRENT,
@@ -32,7 +33,7 @@ from .workflow_guard import MATCHER as GUARD_MATCHER
 from .workflow_guard import decide
 
 MARKER = "herdr-workflow:managed"
-EVENTS = ("SessionStart", "PreToolUse")
+EVENTS = ("SessionStart", "PreToolUse", "PostToolUse", "PostToolUseFailure")
 RETIRED_EVENTS = ("PreCompact",)  # installed by older versions; install removes only our managed command
 
 REMINDER = """Engineering defaults (herdr-engineering managed hook):
@@ -260,11 +261,21 @@ def run_hook(event: str, stdin: IO[str], stdout: IO[str]) -> int:
         except (OSError, ValueError):
             raw = ""
         if event == "PreToolUse":
-            verdict = decide(json.loads(raw))
-            if verdict is None:
+            payload = json.loads(raw)
+            verdict = decide(payload)
+            if verdict is not None:
+                out = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": verdict[0],
+                                              "permissionDecisionReason": verdict[1]}}
+            else:  # guide, never decide: permissionDecision stays unset so Claude Code proceeds as it would
+                note = pre_tool_guidance(payload)
+                if note is None:
+                    return 0
+                out = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": note}}
+        elif event in ("PostToolUse", "PostToolUseFailure"):
+            note = post_tool_guidance(json.loads(raw))
+            if note is None:
                 return 0
-            out = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": verdict[0],
-                                          "permissionDecisionReason": verdict[1]}}
+            out = {"hookSpecificOutput": {"hookEventName": event, "additionalContext": note}}
         elif event == "SessionStart":
             out = {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": REMINDER}}
         else:

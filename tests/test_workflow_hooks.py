@@ -33,14 +33,14 @@ def test_install_creates_managed_entries(home):
     res = inst(home).install()
     assert res.ok and res.action == "create"
     hooks = json.loads(settings(home).read_text())["hooks"]
-    assert set(hooks) == {"SessionStart", "PreToolUse"}
+    assert set(hooks) == {"SessionStart", "PreToolUse", "PostToolUse", "PostToolUseFailure"}
     cmd = hooks["SessionStart"][0]["hooks"][0]["command"]
     assert wh.MARKER in cmd and cmd.startswith("[ -x /opt/herdr-eng ] && ") and cmd.count("|| true") == 1
     assert "workflow hook SessionStart" in cmd
 
 
 def test_precompact_not_installed(home):
-    assert wh.EVENTS == ("SessionStart", "PreToolUse")
+    assert wh.EVENTS == ("SessionStart", "PreToolUse", "PostToolUse", "PostToolUseFailure")
     inst(home).install()
     assert "PreCompact" not in json.loads(settings(home).read_text())["hooks"]
     assert not hasattr(wh, "PRECOMPACT_MESSAGE")
@@ -65,7 +65,7 @@ def test_install_removes_old_managed_precompact_only(home):
     data = json.loads(settings(home).read_text())
     assert data["hooks"]["PreCompact"] == [FOREIGN_PRECOMPACT]
     assert data["hooks"]["Stop"] == old["hooks"]["Stop"] and data["model"] == "x"
-    assert set(data["hooks"]) == {"PreCompact", "Stop", "SessionStart", "PreToolUse"}
+    assert set(data["hooks"]) == {"PreCompact", "Stop", "SessionStart", "PreToolUse", "PostToolUse", "PostToolUseFailure"}
     assert json.loads((home / ".local/share/herdr-engineering/workflow/backups/settings.json.bak").read_text()) == old
 
 

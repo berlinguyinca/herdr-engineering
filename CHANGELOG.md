@@ -5,6 +5,14 @@ YYYY-MM-DD. The format follows Keep a Changelog.
 
 ## [Unreleased]
 
+### Add: guide agents out of the places they get stuck (waiting, repetition, guessed flags, ssh)
+
+- Why: 14 days of real sessions showed sleep-and-poll waiting in 29 of 94 sessions (about 11 h idle), 21 classifier denials retried as variants in 12 sessions, repeated identical calls (59 signatures in 16 sessions), 22 guessed-flag errors in 11 sessions, ssh host-key/publickey/alias failures on several hosts, and agents parked 10 h and 69 h on owner questions. See `docs/operations/agent-guidance.md`.
+- The `HERDR:VERIFY` activation block gains one rule-plus-action line each for waiting, denied calls, ssh, `--help` first, repetition, owner questions and secrets.
+- `herdr-eng workflow install` now also registers managed `PostToolUse` and `PostToolUseFailure` hooks, and the `PreToolUse` hook adds waiting guidance for foreground sleep-and-poll Bash commands (guidance only; no decision). Repeated identical calls are counted per session under `$XDG_STATE_HOME/herdr-engineering/hooks/`. Run `herdr-eng workflow repair` to pick up the new events.
+- `herdr-eng doctor ssh [host...] [--json]`: probes the fleet with `ssh -o BatchMode=yes`, classifies each failure from real stderr and prints the fix. Never reads keys.
+- Tests: `tests/test_agent_guidance.py`, `tests/test_doctor_ssh.py` (real ssh, throwaway local sshd), updated `tests/test_workflow_hooks.py`, `tests/test_verify_skills.py`.
+
 ### Add: verification skill set (spec-contract, verify-web, verify-functional, verify-deploy, evidence-report)
 
 - Why: an analysis of 12,940 pi/claude/codex sessions on beast, bender, macbook-pro and bigmac found ~950 owner corrections. The largest class (~90) was "done" claims about a system that was still broken or never observed. Of 504 web/UI sessions, only 31% ever opened a browser (codex 27%, pi 47%, claude 53%). In the worst case (pi/qwen4, specdenoise), the scientific engine was replaced on the production host by a stub that keeps every peak. The service reported `"status":"success","denoising_applied":true` and the agent reported "DEPLOYMENT COMPLETE".
