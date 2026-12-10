@@ -236,6 +236,23 @@ def _stamp(env):
     return env["home"] / ".local/state/herdr-jobs/retired-timers/herdr-ci-report-relay.timer"
 
 
+def test_a_relay_timer_the_operator_left_off_gets_no_stamp_even_when_every_check_passes(env) -> None:
+    _systemctl(env, UNITS, disabled=("herdr-ci-report-relay.timer",))
+    r = _ds.deploy(env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert not _stamp(env).exists(), "a later failed check or rollback must not switch on what the operator left off"
+
+
+def test_an_unwritable_stamp_keeps_the_relay_timer_and_the_deploy_succeeds(env) -> None:
+    _systemctl(env, UNITS)
+    _stamp(env).parent.parent.mkdir(parents=True, exist_ok=True)
+    _stamp(env).parent.write_text("not a directory")
+    r = _ds.deploy(env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "herdr-ci-report-relay.timer" not in _disables(env)
+    assert "could not record" in r.stderr
+
+
 def test_a_relay_timer_an_earlier_deploy_disabled_comes_back_when_the_container_cannot_relay(env) -> None:
     _systemctl(env, UNITS, disabled=("herdr-ci-report-relay.timer",))
     _stamp(env).parent.mkdir(parents=True)

@@ -75,7 +75,7 @@ a deploy with collab disabled removes that file, and the collab jobs then skip. 
 manual fallback unit alike, uses the work directory `~/.local/share/herdr-engineering/pipelines-work`: ONE lock
 (`pipelines-work/pipelines.lock`) and ONE commit marker (`pipelines-work/pipelines.commit`, the file to watch for "last synced commit"), so a
 manual run never overlaps the container's. Single-file mounts follow the host file's inode: after
-rotating `~/.ssh/id_ed25519` or the AWS credentials, `docker restart herdr-jobs` (every deploy recreates it anyway). Pins and where they were
+rotating `~/.ssh/id_ed25519`, the AWS credentials or `~/.config/herdr-engineering/ci-report-relay.env`, `docker restart herdr-jobs` (every deploy recreates it anyway). Pins and where they were
 verified are in `jobs/Dockerfile`'s header; certbot and its plugin come from `jobs/constraints.txt` (`uv export`, checked by a test).
 
 Cutover is automatic and follows the jobs the deployed release schedules (the `herdr.jobs` label of its `compose.jobs.yaml`):
@@ -83,8 +83,11 @@ once `herdr-jobs` is up and healthy (the deploy's readiness check), `deploy.sh` 
 each of `gateway-monitor`, `hindsight-backup`, `controlplane-backup`, `fabric-certs`, `collab-cert-renew`, `collab-sync`,
 `pipelines-sync` and `ci-report-relay` (`herdr-<job>.timer`) that the release schedules, where it exists (absent units are ignored, no other unit is touched,
 each one is logged as `disabled superseded timer: ...`, and a failure only warns). Two guards keep a job running: the pipelines
-timer stays enabled, with a warning, while `~/.ssh/id_ed25519` is missing or empty (the container would have no key), and so does the
-CI report relay timer while that key or `ci-report-relay.env` is missing or empty; and a timer
+timer stays enabled, with a warning, while `~/.ssh/id_ed25519` is missing or empty (the container would have no key), and the
+CI report relay timer is left as it is while that key or `ci-report-relay.env` is missing, the relay's own reader rejects the key file, or
+the container cannot reach `http://dev.lan` or read the report directory over `ssh hive` (then a relay timer an earlier deploy
+disabled is enabled again; only an enabled relay timer is recorded as deploy-disabled, under `~/.local/state/herdr-jobs/retired-timers/`,
+so one the operator left off stays off); and a timer
 whose job the release does NOT schedule (an older release with the jobs container but fewer jobs, or none) is enabled again if an
 earlier deploy disabled it (`re-enabled timer: ...`). A rollback re-enables the same way for the release it returns to and never
 disables anything. `--with-memory` no longer installs the Hindsight timer when the container exists, and `deploy.sh` never installs the

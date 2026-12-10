@@ -1627,11 +1627,20 @@ retired_by_deploy() {
 ci_relay_keep_host() {
   if retired_by_deploy "$1" && ! systemctl --user is-enabled "$1" >/dev/null 2>&1; then
     if systemctl --user enable --now "$1" >/dev/null 2>&1; then
-      retired_by_deploy "$1" no
+      retired_by_deploy "$1" no || true
       echo "re-enabled timer: $1 (an earlier deploy disabled it, and the herdr-jobs container cannot relay now)"
     else
       echo "WARNING: could not enable $1; run: systemctl --user enable --now $1 (nothing else runs the CI report relay)" >&2
     fi
+  fi
+}
+
+# ci_relay_manual_hint: an older commit's own deploy.sh knows nothing of the stamp, so a manual rollback must restore the relay
+# timer by hand when a deploy disabled it (else neither the host nor that release's container relays CI reports).
+ci_relay_manual_hint() {
+  if retired_by_deploy herdr-ci-report-relay.timer; then
+    echo "  then, if that release's herdr-jobs does not run ci-report-relay: systemctl --user enable --now herdr-ci-report-relay.timer" \
+      "&& rm ~/.local/state/herdr-jobs/retired-timers/herdr-ci-report-relay.timer" >&2
   fi
 }
 
@@ -1640,7 +1649,8 @@ SUPERSEDED_JOBS=(gateway-monitor hindsight-backup controlplane-backup fabric-cer
 
 # jobs_label <release checkout>: the comma list in the `herdr.jobs` label of that release's compose.jobs.yaml (empty: no overlay).
 jobs_label() {
-  sed -n 's/^ *herdr\.jobs: *"\([^"]*\)".*/\1/p' "$1/deploy/control-plane/compose.jobs.yaml" 2>/dev/null | head -n 1
+  # a release without the overlay has no label: empty, not a failure (sed's exit 2 would end deploy.sh under set -e + pipefail)
+  { sed -n 's/^ *herdr\.jobs: *"\([^"]*\)".*/\1/p' "$1/deploy/control-plane/compose.jobs.yaml" 2>/dev/null | head -n 1; } || true
 }
 
 # retire_superseded_timers <release checkout> [forward|rollback]: reconcile the user timers with the jobs the herdr-jobs container
@@ -1650,7 +1660,9 @@ jobs_label() {
 #    enabled it would run the job twice). Exception: pipelines-sync while the container has no ssh key (HERDR_JOBS_SSH_KEY is
 #    an empty placeholder): the host timer is the only one that works, so it stays. Likewise ci-report-relay while it has no
 #    ssh key or its key file (HERDR_JOBS_CI_RELAY_KEY_FILE, a placeholder when ci-report-relay.env is absent) is missing or empty,
-#    or while $CI_RELAY_CONTROL_PLANE does not answer from inside the container (ci_relay_reaches_control_plane).
+#    or while, from inside the container, the relay's key reader rejects that file (ci_relay_key_usable), $CI_RELAY_CONTROL_PLANE
+#    does not answer (ci_relay_reaches_control_plane) or ssh hive cannot read $CI_RELAY_SOURCE_DIR (ci_relay_reaches_hive); then a
+#    relay timer an earlier deploy disabled (its stamp) is enabled again. Only a relay timer that was ENABLED gets the stamp.
 #  - a job the release does NOT schedule (an older release with the jobs container but fewer jobs, or none): its timer is
 #    enabled again if an earlier deploy disabled it, since nothing else would run the job.
 retire_superseded_timers() {
@@ -1692,13 +1704,21 @@ retire_superseded_timers() {
         ci_relay_keep_host "$unit"
         continue
       fi
+      if [ "$job" = ci-report-relay ] && systemctl --user is-enabled "$unit" >/dev/null 2>&1 \
+          && ! retired_by_deploy "$unit" yes 2>/dev/null; then
+        # the stamp is what lets a rollback bring the timer back: without it, keep the host relay rather than lose it for good
+        echo "WARNING: could not record under ~/.local/state/herdr-jobs/retired-timers that a deploy disabled $unit:" \
+          "leaving it enabled (the container relays too; reports are idempotent)" >&2
+        continue
+      fi
+      # (a relay timer that was already off gets no stamp above: the operator's choice, which no later deploy or rollback undoes)
       if systemctl --user disable --now "$unit" >/dev/null 2>&1; then
         echo "disabled superseded timer: $unit (its job now runs in the herdr-jobs container)"
         # a host run in flight (a oneshot of up to 7 min) ends now rather than beside the container's (harmless either way: separate
         # checkpoints, idempotent reports), so the logs show one relay from here on
         [ "$job" != ci-report-relay ] || systemctl --user stop herdr-ci-report-relay.service >/dev/null 2>&1 || true
-        [ "$job" != ci-report-relay ] || retired_by_deploy "$unit" yes
       else
+        [ "$job" != ci-report-relay ] || retired_by_deploy "$unit" no || true   # still enabled: nothing to restore
         echo "WARNING: could not disable $unit; run: systemctl --user disable --now $unit (the herdr-jobs container already runs its job)" >&2
       fi
     elif ! systemctl --user is-enabled "$unit" >/dev/null 2>&1; then
@@ -1708,7 +1728,7 @@ retire_superseded_timers() {
         continue
       fi
       if systemctl --user enable --now "$unit" >/dev/null 2>&1; then
-        [ "$job" != ci-report-relay ] || retired_by_deploy "$unit" no
+        [ "$job" != ci-report-relay ] || retired_by_deploy "$unit" no || true
         echo "re-enabled timer: $unit (this release's herdr-jobs container does not run the $job job)"
       else
         echo "WARNING: could not enable $unit; run: systemctl --user enable --now $unit (nothing else runs the $job job)" >&2
@@ -1832,8 +1852,10 @@ rollback() {
     if [ -n "${PREV_COMMIT_OLD:-}" ]; then
       echo "manual rollback (that commit's own deploy.sh reads ~/.config/herdr-engineering/control-plane.env):" >&2
       echo "  git -C $REPO worktree add /tmp/herdr-rollback $PREV_COMMIT_OLD && /tmp/herdr-rollback/deploy/control-plane/deploy.sh --ref $PREV_COMMIT_OLD --no-fetch" >&2
+      ci_relay_manual_hint
     elif [ -n "$PREVIOUS_IMAGE" ]; then
       echo "manual rollback: redeploy the commit $PREVIOUS_IMAGE was built from with that commit's deploy/control-plane/deploy.sh" >&2
+      ci_relay_manual_hint
     fi
     [ "$RESTORED" = 1 ] || return 3
     return 1

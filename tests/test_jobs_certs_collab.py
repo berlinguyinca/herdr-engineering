@@ -633,7 +633,7 @@ def _timer_fn(tmp_path: Path, label: str | None, *, enabled: tuple[str, ...], ke
     pieces = [re.search(r"^SUPERSEDED_JOBS=\(.*?\)\n", deploy, re.M | re.S).group(0),
               re.search(r"^CI_RELAY_CONTROL_PLANE=.*\n", deploy, re.M).group(0),
               re.search(r"^CI_RELAY_SOURCE_DIR=.*\n", deploy, re.M).group(0)]
-    for name in ("jobs_label", "ci_relay_reaches_control_plane", "ci_relay_reaches_hive", "retired_by_deploy",
+    for name in ("jobs_label", "ci_relay_key_usable", "ci_relay_reaches_control_plane", "ci_relay_reaches_hive", "retired_by_deploy",
                  "ci_relay_keep_host", "retire_superseded_timers"):
         pieces.append(re.search(rf"^{name}\(\) \{{.*?^\}}\n", deploy, re.M | re.S).group(0))
     work = tmp_path / "release"
@@ -652,11 +652,14 @@ case "$*" in
 esac
 exit 0""",
     )
-    e["DOCKER_HOST"] = f"unix://{tmp_path}/no-docker.sock"   # never the host's daemon: no herdr-jobs container answers the relay's probe
+    e["DOCKER_HOST"] = f"unix://{tmp_path}/no-docker.sock"   # never the host's daemon
+    # the relay's in-container checks, in order: key reader accepts the file, dev.lan does not answer (000), so it stops there
+    (tmp_path / "shims/docker").write_text('#!/usr/bin/env bash\ncase "$3" in python3) exit 0 ;; curl) echo 000; exit 0 ;; esac\nexit 255\n')
+    (tmp_path / "shims/docker").chmod(0o755)
     ssh = tmp_path / "id_ed25519"
     ssh.write_text("k" if key else "")
     mode = "rollback" if rollback else "forward"
-    script = "set -uo pipefail\n" + "".join(pieces) + f'HERDR_JOBS_SSH_KEY="{ssh}"\nretire_superseded_timers "{work}" {mode}\n'
+    script = "set -euo pipefail\n" + "".join(pieces) + f'HERDR_JOBS_SSH_KEY="{ssh}"\nretire_superseded_timers "{work}" {mode}\n'
     run = subprocess.run(["bash", "-c", script], env=e, capture_output=True, text=True, timeout=30)
     calls = (tmp_path / "calls").read_text().splitlines() if (tmp_path / "calls").exists() else []
     return run, [c for c in calls if " disable " in c or " enable " in c]
@@ -950,7 +953,7 @@ def test_an_unreachable_control_plane_keeps_the_relay_timer(tmp_path: Path) -> N
 
 
 def test_a_kept_relay_timer_that_is_disabled_is_left_disabled(tmp_path: Path) -> None:
-    # it cannot tell a timer an earlier deploy disabled from one the operator left off (e.g. no key on this host): never enable it
+    # no stamp: the operator left it off (e.g. no key on this host), so a failed check does not enable it
     run, calls = _timer_fn(tmp_path, ALL_JOBS, enabled=())
     assert run.returncode == 0, run.stderr
     assert not any("herdr-ci-report-relay.timer" in c for c in calls)
