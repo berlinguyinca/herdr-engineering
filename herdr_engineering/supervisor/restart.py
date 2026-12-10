@@ -49,6 +49,7 @@ _LADDERS: dict[PromptKind, tuple[RestartRung, ...]] = {
 }
 HANDLED_KINDS = frozenset(_LADDERS)
 ESCALATE_ONLY = frozenset({PromptKind.USAGE_LIMIT, PromptKind.AUTH_REQUIRED, PromptKind.CI_UNIT_GATES_HANG})
+_NEVER_RESTART = ESCALATE_ONLY | {PromptKind.SUSPECT_INJECTION}
 _SWITCH_ORDER = ("claude", "codex", "pi")
 
 
@@ -239,8 +240,11 @@ def _execute(sink: RestartSink, policy: RestartPolicy, p: PanePlan, rung: Restar
 
 def run_restart_plan(plan: RestartPlan, policy: Policy, sink: RestartSink, audit: AuditLog, *, apply: bool,
                      gate: GateLike, human_check: Callable[[str], str | None],
-                     durability_now: Callable[[str], Durability]) -> RestartOutcome:
-    """Validate (always) and audit. With `apply`, and every gate open, run the first rung of each pane's ladder."""
+                     durability_now: Callable[[str], Durability],
+                     live_kind: Callable[[str], PromptKind | None]) -> RestartOutcome:
+    """Validate (always) and audit. With `apply`, and every gate open, run the first rung of each pane's ladder.
+    `live_kind` re-derives the pane's CURRENT kind from its live screen; a pane whose live kind is not the plan's kind
+    (recovered, unreadable, or escalate-only such as a usage limit) gets nothing sent."""
     validate_restart_plan(plan, policy.restart)
     audit.record_event("restart_plan", apply=apply, plan=plan.to_dict())
     if not apply:
@@ -265,6 +269,14 @@ def run_restart_plan(plan: RestartPlan, policy: Policy, sink: RestartSink, audit
             actions.append((key, rung))
             continue
         if rung is not None:
+            live = live_kind(key)
+            if live != PromptKind(p.kind):
+                reason = (f"live screen is {live.value if live else 'unreadable'}, not the planned {p.kind}: "
+                          "no rung applies")
+                audit.record_event("restart_refused" if live in _NEVER_RESTART else "restart_skipped",
+                                   pane=key, reason=reason)
+                skipped.append((key, reason))
+                continue
             skip = human_check(key)
             if skip is None and rung in DESTRUCTIVE and not durability_now(key).safe:
                 skip = "not durable now: uncommitted or unpushed work and no handoff artifact"

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 from dataclasses import replace
 from pathlib import Path
@@ -14,6 +15,7 @@ import pytest
 
 from herdr_engineering.supervisor.audit import AuditLog
 from herdr_engineering.supervisor.cli import Services, execute, register
+from herdr_engineering.supervisor.control import Control
 from herdr_engineering.supervisor.models import Finding, PromptKind, Verdict
 from herdr_engineering.supervisor.placement import ShellProbeRunner
 from herdr_engineering.supervisor.policy import DEFAULT_POLICY_FILE, RestartPolicy, load_policy
@@ -199,11 +201,13 @@ def policy_with(apply: bool):
     return replace(pol, restart=replace(pol.restart, allow_apply=apply))
 
 
-def apply(plan, tmp_path, *, allow=True, gate=None, human=lambda key: None, durable=lambda key: SAFE, sink=None, do=True):
+def apply(plan, tmp_path, *, allow=True, gate=None, human=lambda key: None, durable=lambda key: SAFE, sink=None, do=True,
+          live=None):
     sink = sink or MemoryLaunchSink()
     audit = AuditLog(tmp_path / "a.jsonl")
+    kinds = {p.pane: PromptKind(p.kind) for p in plan.panes}
     out = run_restart_plan(plan, policy_with(allow), sink, audit, apply=do, gate=gate or Gate(), human_check=human,
-                           durability_now=durable)
+                           durability_now=durable, live_kind=live or (lambda key: kinds.get(key)))
     return out, sink, audit
 
 
@@ -243,6 +247,24 @@ def test_a_pane_that_became_dirty_after_planning_is_not_restarted(tmp_path: Path
 def test_escalate_rungs_are_audited_and_never_touch_the_pane(tmp_path: Path) -> None:
     out, sink, audit = apply(plan_for(PromptKind.USAGE_LIMIT), tmp_path)
     assert sink.calls == [] and audit.read()[-1]["event"] == "restart_escalate"
+
+
+@pytest.mark.parametrize("live", [PromptKind.USAGE_LIMIT, PromptKind.AUTH_REQUIRED, PromptKind.SUSPECT_INJECTION])
+def test_a_plan_that_relabels_an_escalate_only_pane_as_stalled_sends_nothing(tmp_path: Path, live) -> None:
+    out, sink, audit = apply(plan_for(PromptKind.WORKING_STALLED), tmp_path, live=lambda key: live)
+    assert sink.calls == [] and out.skipped and not out.actions
+    assert audit.read()[-1]["event"] == "restart_refused" and live.value in audit.read()[-1]["reason"]
+
+
+@pytest.mark.parametrize("live", [PromptKind.NONE, PromptKind.DONE_IDLE, None])
+def test_a_pane_that_recovered_or_cannot_be_read_sends_nothing(tmp_path: Path, live) -> None:
+    out, sink, audit = apply(plan_for(PromptKind.WORKING_STALLED), tmp_path, live=lambda key: live)
+    assert sink.calls == [] and out.skipped and audit.read()[-1]["event"] == "restart_skipped"
+
+
+def test_a_still_stalled_pane_proceeds_after_the_live_recheck(tmp_path: Path) -> None:
+    out, sink, _ = apply(plan_for(PromptKind.WORKING_STALLED), tmp_path, live=lambda key: PromptKind.WORKING_STALLED)
+    assert [c[0] for c in sink.calls] == ["send_resume"]
 
 
 def test_a_sink_failure_is_audited_and_reported(tmp_path: Path) -> None:
@@ -289,3 +311,22 @@ def test_cli_plan_json_from_a_real_scan_and_dry_run(tmp_path: Path, capsys) -> N
     assert "dry-run" in capsys.readouterr().out and sink.calls == []
     assert execute(parse("restart", "run", str(plan_file), "--apply"), svc) != 0  # restart.allow_apply is false
     assert "allow_apply" in capsys.readouterr().err and sink.calls == []
+
+
+def test_cli_apply_sends_nothing_to_a_pane_whose_live_screen_is_a_usage_limit(tmp_path: Path, capsys) -> None:
+    fleet = MemoryFleet()
+    fleet.add(make_pane("w1:p1", agent="codex", cwd=str(tmp_path)), (FIX / "codex_usage_limit.txt").read_text())
+    sink = MemoryLaunchSink()
+    svc = Services(fleet=fleet, state=tmp_path / "state", load_context=lambda p: None, launch_sink=sink,
+                   probe_runner=ShellProbeRunner({}))
+    forged = plan_for(PromptKind.WORKING_STALLED, agent="codex")  # a plan that relabels the login/limit pane as stalled
+    plan_file = tmp_path / "plan.json"
+    plan_file.write_text(json.dumps(forged.to_dict()))
+    policy_file = tmp_path / "policy.yaml"
+    policy_file.write_text(DEFAULT_POLICY_FILE.read_text().replace(
+        "restart:\n  allow_apply: false", "restart:\n  allow_apply: true", 1))
+    Control(svc.state).beat(pid=os.getpid(), cycle=1, interval_s=60)
+    execute(parse("restart", "run", str(plan_file), "--apply", "--policy", str(policy_file), "--human-probe", "0"), svc)
+    assert sink.calls == []
+    last = AuditLog(svc.state / "audit.jsonl").read()[-1]
+    assert last["event"] == "restart_refused" and "usage_limit" in last["reason"]

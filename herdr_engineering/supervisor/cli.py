@@ -43,7 +43,16 @@ from .learn import (
 )
 from .ledger import PricingError, build_ledger, load_pricing, render_ledger
 from .limits import LimitGuard
-from .models import LOCAL_MACHINE, STALL_KINDS, ContextRecord, Finding, Harness, PaneRef, Verdict
+from .models import (
+    LOCAL_MACHINE,
+    STALL_KINDS,
+    ContextRecord,
+    Finding,
+    Harness,
+    PaneRef,
+    PromptKind,
+    Verdict,
+)
 from .notify import EscalationNotifier, default_notifier
 from .permsync import DirSource, SshSource, build_permsync_plan, load_canonical
 from .placement import (
@@ -732,11 +741,24 @@ def _cmd_restart_run(args, svc: Services) -> int:
         return read_durability(pane, policy.restart, svc.clock) if pane else read_durability(
             PaneRef(key.partition("/")[0], "", "", Harness.OTHER, None, None, ""), policy.restart, svc.clock)
 
+    def live_kind(key: str) -> PromptKind | None:
+        machine = key.partition("/")[0]
+        try:
+            scanned = scan_panes(svc.fleet, svc.fleet, [machine], StallTracker(svc.state / "stall.json"),
+                                 DEFAULT_STALL_MINUTES)
+            hit = [f for f in evaluate(scanned.panes, load_policy(args.policy), None) if f.pane.key == key]
+        except Exception:  # noqa: BLE001 - a pane that cannot be re-read is not restarted
+            return None
+        if hit:
+            return hit[0].kind
+        listed = machine in scanned.listed and key not in scanned.errors
+        return PromptKind.NONE if listed and _live_pane(svc, key) is not None else None  # working again: recovered
+
     try:
         out = run_restart_plan(plan, policy, svc.launch_sink or HerdrRestartSink(),
                                audit_mod.AuditLog(svc.state / "audit.jsonl"), apply=args.apply,
                                gate=SendGate(Control(svc.state, svc.clock), HEARTBEAT_CYCLES * DEFAULT_CYCLE_S),
-                               human_check=free, durability_now=durable)
+                               human_check=free, durability_now=durable, live_kind=live_kind)
     except RestartError as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return EXIT_USAGE
