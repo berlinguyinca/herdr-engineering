@@ -1,0 +1,141 @@
+"""deploy.sh refuses to deploy a commit whose own deploy.sh differs, unless it is the pinned tool.
+
+Real git repositories and real script execution; the deploy lock is the kernel's flock, held by the
+test. The runs stop at the guard or at the busy lock (exit 75), so nothing touches Docker.
+"""
+import fcntl
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from tests.io_timeouts import PROCESS_TIMEOUT
+
+ROOT = Path(__file__).resolve().parents[1]
+SRC = ROOT / "deploy" / "control-plane"
+REL = "deploy/control-plane/deploy.sh"
+
+
+def git(repo, *args):
+    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True,
+                          check=True).stdout.strip()
+
+
+class Repo:
+    def __init__(self, tmp_path):
+        self.root = tmp_path / "checkout"
+        self.home = tmp_path / "home"
+        self.home.mkdir()
+        self.central = tmp_path / "central" / "fleet-config.yaml"
+        self.central.parent.mkdir()
+        self.central.write_text("not: validated before the lock\n")
+        shutil.copytree(SRC, self.root / "deploy" / "control-plane")
+        for args in (("init", "-q", "-b", "main"), ("config", "user.email", "t@example.test"),
+                     ("config", "user.name", "t"), ("add", "-A")):
+            git(self.root, *args)
+        git(self.root, "commit", "-q", "-m", "local")
+        self.local = git(self.root, "rev-parse", "HEAD")
+        self.script = self.root / REL
+        self.state = self.home / ".local/state/herdr-engineering/deploys"
+
+    def target(self):
+        """Commit a different deploy.sh on a side branch; the checkout stays on `local`."""
+        git(self.root, "checkout", "-q", "-b", "target")
+        self.script.write_text(self.script.read_text() + "# a newer deploy.sh\n")
+        git(self.root, "commit", "-q", "-am", "target")
+        sha = git(self.root, "rev-parse", "HEAD")
+        git(self.root, "checkout", "-q", "main")
+        return sha
+
+    def blobs(self, target):
+        return (git(self.root, "hash-object", REL)[:12], git(self.root, "rev-parse", f"{target}:{REL}")[:12])
+
+    def run(self, *args, env=None):
+        e = dict(os.environ, HOME=str(self.home))
+        e.pop("HERDR_DEPLOY_TOOL", None)
+        e.update(env or {})
+        return subprocess.run(["bash", str(self.script), *args, "--fleet-config", str(self.central)],
+                              cwd=self.root, env=e, capture_output=True, text=True,
+                              timeout=PROCESS_TIMEOUT)
+
+
+@pytest.fixture
+def repo(tmp_path):
+    return Repo(tmp_path)
+
+
+def hold_lock(repo):
+    repo.state.mkdir(parents=True, exist_ok=True)
+    handle = open(repo.state / "rollout.lock", "a")
+    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    return handle
+
+
+def run_with_busy_lock(repo, *args, env=None):
+    handle = hold_lock(repo)
+    try:
+        return repo.run(*args, env=env)
+    finally:
+        handle.close()
+
+
+def test_identical_script_is_silent(repo):
+    r = run_with_busy_lock(repo, "--no-fetch", "--ref", repo.local)
+    assert r.returncode == 75, r.stdout + r.stderr  # got past the guard to the lock
+    assert "differs" not in r.stdout + r.stderr
+
+
+def test_a_mismatch_from_a_checkout_is_refused_before_any_lock(repo):
+    target = repo.target()
+    r = repo.run("--no-fetch", "--ref", target)
+    local_blob, target_blob = repo.blobs(target)
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert (f"this deploy.sh ({local_blob}) differs from {target[:12]}'s ({target_blob}): deploy with "
+            "~/.local/bin/herdr-deploy, or git pull this checkout; --allow-script-mismatch overrides") in r.stderr
+    assert not repo.state.exists()  # no lock, no state
+
+
+def test_allow_script_mismatch_continues_with_a_warning(repo):
+    target = repo.target()
+    r = run_with_busy_lock(repo, "--no-fetch", "--ref", target, "--allow-script-mismatch")
+    assert r.returncode == 75, r.stdout + r.stderr
+    warning = [l for l in r.stderr.splitlines() if "differs from" in l]
+    assert len(warning) == 1 and warning[0].startswith("WARNING") and "--allow-script-mismatch" in warning[0]
+
+
+def test_the_pinned_tool_warns_and_proceeds(repo, tmp_path):
+    target = repo.target()
+    tool = tmp_path / "bin" / "herdr-deploy"
+    tool.parent.mkdir()
+    tool.symlink_to(repo.script)
+    r = run_with_busy_lock(repo, "--no-fetch", "--ref", target, env={"HERDR_DEPLOY_TOOL": str(tool)})
+    local_blob, target_blob = repo.blobs(target)
+    assert r.returncode == 75, r.stdout + r.stderr
+    assert f"WARNING: this deploy.sh ({local_blob}) differs from {target[:12]}'s ({target_blob})" in r.stderr
+    assert "pinned tool" in r.stderr
+
+
+def test_a_tool_link_to_another_script_does_not_make_this_one_canonical(repo, tmp_path):
+    target = repo.target()
+    tool = tmp_path / "bin" / "herdr-deploy"
+    tool.parent.mkdir()
+    tool.symlink_to(SRC / "deploy.sh")
+    r = repo.run("--no-fetch", "--ref", target, env={"HERDR_DEPLOY_TOOL": str(tool)})
+    assert r.returncode == 1 and "deploy with ~/.local/bin/herdr-deploy" in r.stderr
+
+
+def test_dry_run_warns_and_never_refuses(repo):
+    target = repo.target()
+    r = repo.run("--dry-run", "--ref", target)
+    warning = [l for l in (r.stdout + r.stderr).splitlines() if "differs from" in l]
+    assert len(warning) == 1 and warning[0].startswith("WARNING") and target[:12] in warning[0]
+    assert "overrides" not in r.stdout + r.stderr
+    assert not repo.state.exists()
+
+
+def test_a_ref_that_does_not_resolve_still_fails_cleanly(repo):
+    r = repo.run("--no-fetch", "--ref", "no-such-ref")
+    assert r.returncode != 0
+    assert "differs" not in r.stderr

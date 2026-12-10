@@ -12,17 +12,13 @@
 #                                  [--no-memory-private-egress]
 #                                  [--memory-private-egress-cidr CIDR]
 #                                  [--memory-private-egress-recover SAVED_ATTEMPT]
-#                                  [--allow-divergent] [--no-reexec]
-#   The script that runs is this checkout's, but it deploys --ref's compose files and helpers. When this
-#   deploy.sh differs from the one at the target commit (a stale checkout), it runs the TARGET's own
-#   deploy.sh from a detached worktree under the state dir as a child process (same arguments plus
-#   --ref <full sha> --no-fetch), BEFORE any lock is taken, forwards INT/TERM/HUP to it and exits with its
-#   status. The parent owns that worktree: it removes it after a child that exited 0 and keeps it (naming
-#   its path) after a failure, because recovery commands printed by an older target may refer to it.
-#   HERDR_DEPLOY_REEXEC marks the child, which never re-execs again; HERDR_DEPLOY_REPO names the real
-#   checkout so a newer child prints recovery commands for it. --dry-run only warns. --no-reexec refuses
-#   instead: exit 1 with "local deploy.sh differs from <sha>'s; git pull or drop --no-reexec". Rollback
-#   is unaffected: it uses the previous commit's files from its own worktree, never another deploy.sh.
+#                                  [--allow-divergent] [--allow-script-mismatch]
+#   The script that runs is not the target's: it deploys --ref's compose files and helpers. Before any lock,
+#   its git blob is compared with deploy/control-plane/deploy.sh at the target commit. Identical: silent.
+#   Different, and this IS the pinned tool (realpath of ${HERDR_DEPLOY_TOOL:-~/.local/bin/herdr-deploy}): one
+#   WARNING, then it deploys (the tool was tested before it was installed). Different from any other checkout
+#   or worktree: refused, exit 1 (git pull it, or use herdr-deploy); --allow-script-mismatch continues with a
+#   WARNING. --dry-run only warns.
 #
 # What it does, in order:
 #   1. checks the central fleet config (default
@@ -157,15 +153,14 @@ MEMORY_PRIVATE_EGRESS_GATEWAY="${HERDR_CP_MEMORY_PRIVATE_EGRESS_GATEWAY:-}"
 MEMORY=0; MEMORY_CHECKOUT="${HERDR_MEMORY_CHECKOUT:-}"
 MEMORY_CLIENT_CONFIG="${HERDR_CP_MEMORY_CLIENT_CONFIG:-}"
 CENTRAL="$HOME/.config/herdr-engineering/fleet/fleet-config.yaml"
-NO_REEXEC=0
-ORIG_ARGS=("$@")
+ALLOW_SCRIPT_MISMATCH=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --ref) REF="${2:?--ref needs a value}"; shift 2 ;;
     --dry-run) DRY=1; shift ;;
     --no-fetch) FETCH=0; shift ;;
     --allow-divergent) ALLOW_DIVERGENT=1; shift ;;
-    --no-reexec) NO_REEXEC=1; shift ;;
+    --allow-script-mismatch) ALLOW_SCRIPT_MISMATCH=1; shift ;;
     --fleet-config) CENTRAL="${2:?--fleet-config needs a value}"; shift 2 ;;
     --collab-lock-wait) COLLAB_LOCK_WAIT="${2:?--collab-lock-wait needs a value}"; shift 2 ;;
     --deploy-lock-wait) DEPLOY_LOCK_WAIT="${2:?--deploy-lock-wait needs a value}"; shift 2 ;;
@@ -196,17 +191,6 @@ fi
 
 HERE="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 REPO="$(git -C "$HERE" rev-parse --show-toplevel)"
-# A re-exec'd child lives in a temporary worktree; the parent passes the real checkout so recovery commands name it.
-# Honoured only for a git toplevel that shares this script's own repository.
-if [ -n "${HERDR_DEPLOY_REPO:-}" ]; then
-  _top="$(git -C "$HERDR_DEPLOY_REPO" rev-parse --show-toplevel 2>/dev/null || true)"
-  if [ -n "$_top" ] && [ "$_top" -ef "$HERDR_DEPLOY_REPO" ] \
-      && [ "$(git -C "$_top" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" \
-         = "$(git -C "$REPO" rev-parse --path-format=absolute --git-common-dir)" ]; then
-    REPO="$_top"
-  fi
-  unset _top
-fi
 REF_REPO="$REPO"
 # The interpreter for every python helper below: the repository's own virtualenv when it has one (the fleet config needs
 # PyYAML and pydantic, which a bare system python3 may lack), else python3. HERDR_DEPLOY_PYTHON overrides.
@@ -451,62 +435,27 @@ FULL="$(git -C "$REF_REPO" rev-parse --verify "$REF^{commit}")"
 SHA="${FULL:0:12}"
 TAG="$SHA"
 
-# Compare the running script with the target's. If they differ, run the target's own deploy.sh instead. This must
-# happen before the locks are taken: flock belongs to the open file description, which exec keeps, so a lock taken here
-# would make the child's own acquire wait on its parent forever. Rollback needs no guard: it reads the previous commit's
-# files from its own worktree and never starts another deploy.sh.
-reexec_if_stale() {
-  local target_blob local_blob wt
+# Compare the running script with the target's. This runs before the locks so a refusal takes none.
+check_script_matches_target() {
+  local target_blob local_blob self msg
   target_blob="$(git -C "$REF_REPO" rev-parse --verify -q "$FULL:deploy/control-plane/deploy.sh" 2>/dev/null || true)"
-  local_blob="$(git hash-object "$(readlink -f "${BASH_SOURCE[0]}")")"
-  [ -n "$target_blob" ] || { echo "WARNING: $SHA has no deploy/control-plane/deploy.sh; running the local one" >&2; return 0; }
+  self="$(readlink -f "${BASH_SOURCE[0]}")"
+  local_blob="$(git hash-object "$self")"
+  [ -n "$target_blob" ] || { echo "WARNING: $SHA has no deploy/control-plane/deploy.sh; running this one" >&2; return 0; }
   [ "$target_blob" != "$local_blob" ] || return 0
+  msg="this deploy.sh (${local_blob:0:12}) differs from $SHA's (${target_blob:0:12})"
   if [ "$DRY" = 1 ]; then
-    echo "WARNING: local deploy.sh (${local_blob:0:12}) differs from $SHA's (${target_blob:0:12}); a real deploy would run the target's" >&2
-    return 0
-  fi
-  if [ "$NO_REEXEC" = 1 ]; then
-    echo "local deploy.sh differs from $SHA's; git pull or drop --no-reexec" >&2
-    exit 1
-  fi
-  if [ "${HERDR_DEPLOY_REEXEC:-}" = "$FULL" ]; then
-    echo "internal error: deploy.sh would re-exec again for $SHA (it is the re-exec'd child but differs from the target's blob); refusing" \
-         "(unset HERDR_DEPLOY_REEXEC if it was inherited from an earlier run)" >&2
-    exit 1
-  fi
-  echo "local deploy.sh (${local_blob:0:12}) differs from $SHA's (${target_blob:0:12}); re-exec'ing the target's own deploy.sh for $FULL"
-  (umask 077 && mkdir -p "$STATE_DIR") && chmod 700 "$STATE_DIR"
-  wt="$(umask 077 && mktemp -d "$STATE_DIR/reexec.XXXXXX")"
-  if ! git -C "$REF_REPO" worktree add -q --detach "$wt" "$FULL"; then
-    rm -rf "$wt"
-    echo "cannot check out $SHA for the re-exec" >&2
-    exit 1
-  fi
-  # Run (not exec) so this process can remove the worktree. It holds no lock while it waits: the child takes them.
-  # Job control puts the child in its own process group so SIGINT is not ignored for it; signals are forwarded.
-  local child rc=0
-  set -m
-  HERDR_DEPLOY_REEXEC="$FULL" HERDR_DEPLOY_PYTHON="$PY" HERDR_DEPLOY_REPO="$REPO" \
-    bash "$wt/deploy/control-plane/deploy.sh" "${ORIG_ARGS[@]}" --ref "$FULL" --no-fetch &
-  child=$!
-  set +m
-  trap 'kill -s INT "$child" 2>/dev/null || true' INT
-  trap 'kill -s TERM "$child" 2>/dev/null || true' TERM
-  trap 'kill -s HUP "$child" 2>/dev/null || true' HUP
-  while :; do
-    wait "$child" && rc=0 || rc=$?
-    kill -0 "$child" 2>/dev/null || break
-  done
-  trap '' INT TERM HUP
-  if [ "$rc" = 0 ]; then
-    git -C "$REF_REPO" worktree remove --force "$wt" >/dev/null 2>&1 || rm -rf "$wt"
+    echo "WARNING: $msg; a real deploy from here would be refused unless it is the pinned tool" >&2
+  elif [ "$self" = "$(readlink -f "${HERDR_DEPLOY_TOOL:-$HOME/.local/bin/herdr-deploy}" 2>/dev/null || true)" ]; then
+    echo "WARNING: $msg; deploying with the pinned tool's own script" >&2
+  elif [ "$ALLOW_SCRIPT_MISMATCH" = 1 ]; then
+    echo "WARNING: $msg; continuing because of --allow-script-mismatch" >&2
   else
-    echo "the re-exec'd deploy exited $rc; its worktree is kept at $wt (recovery commands printed above may refer to it);" \
-         "remove it with: herdr-eng cleanup --scope worktree --path $wt" >&2
+    echo "$msg: deploy with ~/.local/bin/herdr-deploy, or git pull this checkout; --allow-script-mismatch overrides" >&2
+    exit 1
   fi
-  exit "$rc"
 }
-reexec_if_stale
+check_script_matches_target
 
 # One deploy at a time (both locks released by the kernel on any exit). A dry run changes
 # nothing, so it neither takes nor waits for the lock.
