@@ -216,8 +216,9 @@ def test_the_ci_report_relay_timer_is_kept_when_the_container_cannot_read_hive_o
     assert r.returncode == 0, r.stdout + r.stderr
     assert "herdr-ci-report-relay.timer" not in _disables(env)
     assert "over ssh hive" in r.stderr and "leaving herdr-ci-report-relay.timer as it is" in r.stderr
-    probe = [ln for ln in _log(env) if ln.startswith("docker exec herdr-jobs sh -c")]
-    assert probe and "timeout 20 test -d" in probe[0], "read-only, and capped on Hive"
+    log = env["log"].read_text()   # the probe's script spans several lines of the docker log
+    assert "docker exec herdr-jobs sh -c" in log
+    assert 'hive "timeout 20 test -d $1"' in log, "read-only, and capped on Hive"
 
 
 def test_the_ci_report_relay_probe_uses_the_wrappers_control_plane_url() -> None:
