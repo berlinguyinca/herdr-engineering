@@ -21,6 +21,10 @@ YYYY-MM-DD. The format follows Keep a Changelog.
 - Tests that forced pressure with a fixed 1% line or a 99% reserve (`test_build_hygiene.py`, `test_cargo_host.py`) derive it from the filesystem's real usage; a whiteale CI node's `/tmp` is 0.7% used. Reproduced on a 20 GB HFS+ image at 0.5% used: 6 failures before, 0 after.
 - `scratch_safety` and `build_cleanup` run `ps`/`lsof` under `C.UTF-8` and decode UTF-8. Under a locale the host lacks (a CI agent leaking `LANG=en_US.UTF-8` into an image without it), `ps` printed `café` as `caf?`, so a live process using `.../dd-café` no longer named it and the scratch reaper judged the directory unused. Whiteale: 3/3 failures under en_US before, 3/3 passes after.
 - `test_foreign_owner_refused` picks a directory really owned by another user (`/usr/bin` shows the caller's uid inside an unprivileged apptainer image); the fleet-watch timeout test uses 15 s, not 1 s, against its 60 s hang; the two ReDoS/linear-scan timing bounds allow a loaded CI node (measured 1.05 s and 3.02 s for linear work; the regressions took 7 s+ and minutes).
+### Docs: supervisor safeguards
+
+- `docs/operations/supervisor.md` and `templates/supervisor-agent-prompt.md` cover prompt-injection hardening, the kill switch, heartbeat, human-first locking, caps and the circuit breaker, and say the supervisor pane must not scan itself.
+
 ### Feat: supervisor blast-radius caps and circuit breaker
 
 - The policy file gains a `limits:` section (defaults 20 approvals per pane per hour, 100 fleet-wide, breaker after 3 identical approvals within 3600 s). Bad values are a policy error.

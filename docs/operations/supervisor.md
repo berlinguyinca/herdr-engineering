@@ -18,6 +18,12 @@ APPROVE.
 | `herdr-eng supervisor context <pane>` | big-picture record for `<pane id>` or `<machine>/<pane id>` |
 | `herdr-eng supervisor policy check\|show [--policy F]` | validate or print the policy |
 | `herdr-eng supervisor run --interval 60 --apply` | loop forever and really send approved keys |
+| `herdr-eng supervisor pause [--reason R]` / `resume` | kill switch: while paused no key is sent; scan and digest still work |
+| `herdr-eng supervisor status [--json]` | pause state, the run loop's heartbeat and pid, open circuit breakers |
+| `herdr-eng supervisor breaker reset <pane>` | close one pane's circuit breaker (`w1:p1` means local, or `machine/w1:p1`) |
+
+`run` options for the safeguards below: `--heartbeat-max-age S` (default 3 cycles), `--human-quiet S` (default
+120), `--human-probe S` (default 2).
 
 Exit codes: `0` ok; `2` invalid policy or usage; `3` no machine could be queried; `4` pane not found.
 
@@ -35,8 +41,35 @@ Exit codes: `0` ok; `2` invalid policy or usage; `3` no machine could be queried
    their records carry a note and no branch; branch-gated approvals therefore escalate there.
 4. **Policy** (`policy.py`): first matching rule wins; no match is ESCALATE.
 5. **Act** (`act.py`): ESCALATE raises one deduplicated attention item per pane and prompt. APPROVE without
-   `--apply` is only reported. APPROVE with `--apply` re-reads the screen, aborts when the prompt changed
-   (excerpt hash), sends only allowlisted keys (`enter`, `y`, `1`), then checks that the pane left the prompt.
+   `--apply` is only reported. APPROVE with `--apply` runs these checks in order and sends nothing at the first
+   that fails: not paused; only allowlisted keys (`enter`, `y`, `1`); the re-read screen still shows the same
+   prompt (excerpt hash); the heartbeat is fresh and its pid alive; no cap or breaker is hit; no human is using
+   the pane. Then it sends and checks that the pane left the prompt.
+
+## Safeguards
+
+* **Prompt-injection hardening.** Screen text is data. A dialog counts only as the single, last frame with no
+  composer after it; text that addresses or imitates the supervisor, forged confirm lines, mixed-script or
+  invisible-character lookalikes and overlong rows classify as `suspect_injection`, which always escalates:
+  no policy rule can name it, and `act` refuses to send for it whatever the verdict. A login prompt or usage
+  limit on a stale pane is escalated once per pane for 24 hours (`escalated.json`), not on every pass. The
+  supervisor pane's own screen quotes these phrases, so a supervisor that scans itself will flag itself: keep
+  it out of the fleet it supervises (a separate workspace, or ignore its pane).
+* **Kill switch.** `supervisor pause` writes `pause.json` in the state directory; it survives restarts and a
+  damaged file still pauses. While paused `act` returns `paused` with the reason, even for the dry-run.
+* **Dead-man heartbeat.** `run` writes `heartbeat.json` (pid, time, cycle) at the start of every cycle. `act`
+  returns `supervisor_stalled` and sends nothing when there is no heartbeat, it is older than
+  `--heartbeat-max-age` (default 3 cycles; 60 s per cycle when not looping) or its pid is not alive. A scan that
+  outlasts the limit therefore sends nothing.
+* **Human first.** The pane is left alone when it is focused in herdr, when its screen changed between two
+  reads `--human-probe` seconds apart while the agent was not working, or when the composer holds unsent text.
+  Any sign starts a quiet period (`--human-quiet`, default 120 s, kept in `human.json`) during which the pane
+  is not touched; `act` returns `human_active`, which is audited, and the next cycle re-checks.
+* **Caps and circuit breaker.** The policy's `limits:` section sets `per_pane_per_hour` (20), `global_per_hour`
+  (100), `breaker_threshold` (3) and `breaker_window_s` (3600). Past a cap `act` returns `rate_limited`. When the
+  same prompt (excerpt hash) was approved `breaker_threshold` times in the window the pane's breaker opens:
+  `act` returns `breaker_open`, raises an attention item and audits it, and nothing more is sent to that pane
+  until `supervisor breaker reset <pane>`. State is in `limits.json`; `supervisor status` lists open breakers.
 
 ## Policy
 
@@ -64,8 +97,10 @@ prompt. An APPROVE whose action has a second line that is not a plain sentence i
 `$HERDR_ENGINEERING_STATE/supervisor/audit.jsonl` (default `~/.local/share/herdr-engineering/state/supervisor/`),
 append-only JSONL: one `finding` row per non-ignored finding and one `action` row per action with `ts`, `pane`,
 `excerpt_hash`, `rule_id`, `verdict`, `keys` and `result`
-(`dry_run`, `escalated`, `aborted_screen_changed`, `sent_verified`, `sent_unverified`, `send_failed`, ...).
-The same directory holds the context cache and `stall.json`.
+(`dry_run`, `escalated`, `already_escalated`, `aborted_screen_changed`, `paused`, `supervisor_stalled`,
+`human_active`, `rate_limited`, `breaker_open`, `sent_verified`, `sent_unverified`, `send_failed`, ...).
+The same directory holds the context cache, `stall.json`, `escalated.json`, `pause.json`, `heartbeat.json`,
+`human.json` and `limits.json`.
 
 ## Known gaps (v1)
 
