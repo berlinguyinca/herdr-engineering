@@ -176,8 +176,11 @@ def test_dotdot_escape_refused(env: Env) -> None:
 
 
 def test_foreign_owner_refused() -> None:
-    # /usr/bin is root-owned: inside a root, but not ours (a host process using it is refused too)
-    with pytest.raises(Refusal, match="owned|in_use"):
+    # /usr/bin is root-owned: inside a root, but not ours (a host process using it is refused too). Where the
+    # directory itself is ours but its contents are not (the CI container image maps the image owner to the
+    # caller, binaries stay root-owned) the tree inspection refuses it as "unverifiable: ... foreign owner":
+    # still a refusal over ownership, and the safe verdict.
+    with pytest.raises(Refusal, match="not_owned|unverifiable|in_use"):
         cleanup("tmp", Path("/usr/bin"), roots=[], temp_roots=[Path("/usr")], dry_run=True)
 
 
