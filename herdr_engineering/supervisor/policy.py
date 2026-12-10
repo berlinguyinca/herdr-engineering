@@ -237,6 +237,8 @@ def _parse_limits(raw: Any) -> Limits:
     for key, value in raw.items():
         if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
             raise PolicyError(f"limits: {key} must be a positive number")
+        if key != "breaker_window_s" and not isinstance(value, int):
+            raise PolicyError(f"limits: {key} must be a positive whole number (got {value!r})")
         values[key] = float(value) if key == "breaker_window_s" else int(value)
     return Limits(**values)
 

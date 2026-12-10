@@ -767,10 +767,10 @@ def _cmd_permsync_plan(args, svc: Services) -> int:
     plan = build_permsync_plan(load_canonical(repo), sources)
     if args.json:
         print(json.dumps(plan.to_dict(), indent=1))
-        return EXIT_OK
+        return EXIT_POLICY if plan.refused else EXIT_OK
     if plan.refused:
         print(plan.refused, file=sys.stderr)
-        return EXIT_OK
+        return EXIT_POLICY
     for m in plan.machines:
         state = "in sync" if m.in_sync else f"add {len(m.add)}, remove {len(m.remove)}"
         print(f"{m.machine}/{m.harness.value}: {state if m.present else 'not present'}"

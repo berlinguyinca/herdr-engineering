@@ -59,7 +59,9 @@ def test_limits_are_read_from_the_policy_file():
 
 
 @pytest.mark.parametrize("bad", ["limits: {per_pane_per_hour: 0}", "limits: {global_per_hour: -1}",
-                                 "limits: {breaker_threshold: x}", "limits: {nope: 1}", "limits: [1]"])
+                                 "limits: {breaker_threshold: x}", "limits: {nope: 1}", "limits: [1]",
+                                 "limits: {per_pane_per_hour: 2.5}", "limits: {breaker_threshold: 0.5}",
+                                 "limits: {global_per_hour: 2.0}"])
 def test_bad_limits_are_a_policy_error(bad):
     with pytest.raises(PolicyError):
         parse_policy(RULES + bad + "\n")

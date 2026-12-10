@@ -247,7 +247,13 @@ def test_cli_plan_local_only_json(tmp_path: Path, capsys) -> None:  # noqa: ANN0
 def test_cli_plan_refuses_without_canonical_policy(tmp_path: Path, capsys) -> None:  # noqa: ANN001
     code, out, err = _run(["permsync", "plan", "--local-only", "--sync-repo", str(tmp_path / "none"),
                            "--home", str(tmp_path)], tmp_path, capsys)
-    assert code == 0 and "refus" in (out + err).lower() and "policy/permissions.yaml" in (out + err)
+    assert code != 0 and "refus" in (out + err).lower() and "policy/permissions.yaml" in (out + err)
+
+
+def test_cli_plan_refusal_exits_nonzero_in_json_mode_too(tmp_path: Path, capsys) -> None:  # noqa: ANN001
+    code, out, _ = _run(["permsync", "plan", "--json", "--local-only", "--sync-repo", str(tmp_path / "none"),
+                         "--home", str(tmp_path)], tmp_path, capsys)
+    assert code != 0 and json.loads(out)["refused"]
 
 
 def test_cli_plan_reads_saved_machines_through_injected_sources(tmp_path: Path, capsys) -> None:  # noqa: ANN001
