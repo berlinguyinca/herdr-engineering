@@ -20,6 +20,7 @@ from .act import ActOutcome, ActResult, EscalationLedger, act
 from .context import DEFAULT_TTL_S, ContextStore, load_context
 from .control import DEFAULT_CYCLE_S, HEARTBEAT_CYCLES, Control, SendGate, pid_alive
 from .digest import DEFAULT_SINCE_S, build_digest, cached_contexts, parse_duration, render_markdown
+from .drift import DEFAULT_MIN_PROMPTS, DEFAULT_THRESHOLD, DEFAULT_WINDOW, scan_drift
 from .human import DEFAULT_PROBE_S, DEFAULT_QUIET_S, HumanGuard
 from .ledger import PricingError, build_ledger, load_pricing, render_ledger
 from .limits import LimitGuard
@@ -305,6 +306,8 @@ def _digest_extras(args, svc: Services, result: ScanResult) -> dict[str, Any]:
             extras["ledger"] = _ledger(args, svc, parse_duration(args.since))
         except PricingError as exc:
             print(f"ledger skipped: {exc}", file=sys.stderr)
+        extras["drift"] = scan_drift(svc.home, _local_panes(svc), min_prompts=args.drift_min_prompts,
+                                     window=args.drift_window, threshold=args.drift_threshold)
     return extras
 
 
@@ -512,6 +515,9 @@ def register(sub) -> None:
     _common(dg)
     dg.add_argument("--since", default=f"{DEFAULT_SINCE_S:.0f}", metavar="DURATION", help="window, e.g. 90m, 24h, 2d (default 24h)")
     dg.add_argument("--capacity", action="store_true", help="also probe each machine's disk, memory and builds (ssh for saved machines)")
+    dg.add_argument("--drift-min-prompts", type=int, default=DEFAULT_MIN_PROMPTS, metavar="N", help="only sessions with at least N prompts are checked for topic drift")
+    dg.add_argument("--drift-window", type=int, default=DEFAULT_WINDOW, metavar="N", help="compare the last N prompts with the first")
+    dg.add_argument("--drift-threshold", type=float, default=DEFAULT_THRESHOLD, metavar="SIM", help="flag a session when the similarity (0 to 1) falls below this")
     dg.set_defaults(func=_dispatch)
     lg = ssub.add_parser("ledger", help="read-only token usage and cost estimate per session, harness and model (orchestrator vs executor)")
     lg.add_argument("--json", action="store_true")
