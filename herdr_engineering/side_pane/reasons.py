@@ -32,6 +32,7 @@ REASON_PHRASES: dict[StuckReason, str] = {
     StuckReason.COMPACTION_STATE_UNKNOWN: "compaction state unknown",
     StuckReason.NO_LONGER_MANAGED: "no longer managed",
     StuckReason.INTERNAL_ERROR: "internal error",
+    StuckReason.TAKEOVER_FAILED_SOURCE_KEPT: "takeover failed, session left running",
 }
 
 

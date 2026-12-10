@@ -16,7 +16,7 @@ from .herdr_cli import AgentPane
 
 class Colour(StrEnum):
     GREEN = "green"  # handed off
-    ORANGE = "orange"  # failed, continued in compaction
+    ORANGE = "orange"  # retired: a failed takeover used to continue in compaction; old logs still carry it
     RED = "red"  # stuck
 
 
@@ -46,6 +46,7 @@ class StuckReason(StrEnum):
     COMPACTION_STATE_UNKNOWN = "compaction_state_unknown"  # a restart found a compaction that may be running: never typed twice
     NO_LONGER_MANAGED = "no_longer_managed"  # the pane is still listed but the switch went off, or it became a side pane, mid-chain
     INTERNAL_ERROR = "internal_error"  # finishing the chain raised three times in a row; `internal_error:<exception type>`
+    TAKEOVER_FAILED_SOURCE_KEPT = "takeover_failed_source_kept"  # no successor was confirmed: the source runs on, untouched (never compacted)
 
 
 class IsSidePane(Protocol):
@@ -60,6 +61,8 @@ EVENT_NAMES = frozenset({
     "handoff.triggered", "handoff.drain_started", "handoff.drained", "handoff.briefing_written",
     "handoff.briefing_fallback", "handoff.wip_committed", "handoff.takeover_started", "handoff.succeeded",
     "handoff.failed_compacted", "handoff.stuck", "handoff.skipped", "handoff.waiting",
+    # the kept source (non-terminal; they follow the chain's `handoff.succeeded`): marked answer-only, asked, released, operator told
+    "handoff.source_kept", "handoff.asked", "handoff.released", "handoff.notified", "handoff.session_found",
 })
 TERMINAL = {
     "handoff.succeeded": Colour.GREEN,

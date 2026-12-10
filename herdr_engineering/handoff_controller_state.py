@@ -208,7 +208,18 @@ def check_items(env: Mapping[str, str] | None = None) -> list[Item]:
     def row(target: str, finding: Finding) -> Item:
         action = "missing" if finding.blocking else ("ok" if finding.state.value in ("running", "switched_off", "linked") else "skipped")
         return Item(target, action, finding.detail + (f"; fix: {finding.fix}" if finding.fix else ""))
-    return [row("controller", controller), row("side pane", side)]
+    return [row("controller", controller), row("side pane", side), *integration_items(env)]
+
+
+def integration_items(env: Mapping[str, str] | None = None) -> list[Item]:
+    """The agent-state integration rows of `handoff auto check` and the same findings as WARN lines for `controller status`."""
+    from . import handoff_integrations as hi
+    from .handoff_controller.events import EventLog
+    from .handoff_controller.herdr_cli import HerdrCli
+    from .handoff_controller.store import shared_store_root
+    env = os.environ if env is None else env
+    herdr = HerdrCli(env=dict(env))
+    return hi.findings(EventLog(shared_store_root(env)).read(), herdr.agents(), hi.integration_status(env))
 
 
 def render_manifest(text: str, herdr_eng: str) -> str:

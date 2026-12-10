@@ -292,9 +292,14 @@ def test_a_failed_lookup_is_retried_after_a_while_not_every_tick(tmp_path: Path)
     world.tick(world.pane())
     assert world.located == ["p1"]
     world.clock[0] += 31.0
+    world.tick(world.pane())
+    assert world.located == ["p1"]  # not yet: a pane with no session is looked at again every `no_session_recheck_s` (60 s)
+    world.clock[0] += 30.0
     world.session("p1", 10.0)
     world.tick(world.pane())
     assert world.located == ["p1", "p1"]
+    names = [(e.event, e.reason) for e in world.events()]
+    assert names == [("handoff.skipped", "no_session"), ("handoff.session_found", None)]  # the health check forgets the pane now
 
 
 def test_at_the_limit_a_working_session_is_triggered_once_and_nothing_is_typed(tmp_path: Path) -> None:

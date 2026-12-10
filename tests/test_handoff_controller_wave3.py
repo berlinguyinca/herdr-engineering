@@ -78,20 +78,21 @@ def test_there_is_one_timestamp_helper() -> None:
 
 
 def test_there_is_one_set_of_terminal_events_and_no_provenance_patcher() -> None:
-    for name in ("run", "takeover", "compaction"):
+    for name in ("run", "takeover", "qa"):
         assert "_TERMINAL" not in (ROOT / f"herdr_engineering/handoff_controller/{name}.py").read_text()
     assert not hasattr(briefingmod, "_mark_fallback")
 
 
-def test_the_log_remembers_that_the_compaction_fallback_began_once(tmp_path: Path) -> None:
+def test_a_takeover_that_cannot_be_confirmed_ends_red_and_never_compacts(tmp_path: Path) -> None:
     fake, calls = _fake(tmp_path, takeover_ok=False)
     log = EventLog(tmp_path / "store")
-    first = _run_takeover(tmp_path, fake)  # attempts fail, then compaction (no herdr here) fails
-    assert first.event == "handoff.stuck"
-    attempts = calls.read_text().split().count("takeover")
-    assert attempts >= 1
-    marks = [e for e in log.read() if e.event == "handoff.takeover_started" and e.reason == eventsmod.COMPACTING]
-    assert len(marks) == 1  # the log says that the fallback began
+    first = _run_takeover(tmp_path, fake)  # every attempt is refused
+    assert first.event == "handoff.stuck" and (first.reason or "").startswith("takeover_failed_source_kept")
+    assert calls.read_text().split().count("takeover") >= 1
+    assert not [e for e in log.read() if e.reason == eventsmod.COMPACTING]  # there is no compaction fallback any more
+    assert not (ROOT / "herdr_engineering/handoff_controller/compaction.py").exists()
+    for name in ("run", "takeover", "qa"):
+        assert "compact_with_pointer" not in (ROOT / f"herdr_engineering/handoff_controller/{name}.py").read_text()
 
 
 def test_a_refused_push_is_recorded_as_push_failed_and_the_chain_goes_on(tmp_path: Path) -> None:

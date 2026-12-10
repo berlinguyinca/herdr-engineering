@@ -90,7 +90,7 @@ def test_takeover_calls_never_exceed_max_attempts_however_often_ready_flips(tmp_
     _briefed(w, tmp_path)
     fake, calls = _fake(tmp_path, takeover_ok=False)  # every call is refused
     w.ctl.handoff = fake
-    w.ctl.takeover_kwargs = {"retry_delay_s": 0.0, "compact_ready_timeout_s": 0.1}  # no herdr here: compaction fails fast
+    w.ctl.takeover_kwargs = {"retry_delay_s": 0.0}
     answers: list[object] = [True, True, False] * 40  # ready for a call, ready, then not
     _look_that(w, answers)
     for _ in range(30):

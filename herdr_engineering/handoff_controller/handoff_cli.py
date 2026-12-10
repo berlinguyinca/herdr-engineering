@@ -20,15 +20,17 @@ class HandoffCliResult:
 def takeover_args(store_root: Path, handoff_id: str, *, parent_pane: str, worktree: Path, exit_plan: ExitPlan,
                   allow_dirty: bool, confirm_timeout_s: float, keep_source: bool = False) -> list[str]:
     """Arguments of `herdr-handoff takeover` (after the program name). The source harness is asked to exit by
-    herdr-handoff itself, which sends the plan's text and keys only when Herdr reports an agent in the pane."""
+    herdr-handoff itself, which sends the plan's text and keys only when Herdr reports an agent in the pane; with
+    `keep_source` nothing is sent and nothing is closed."""
     args = ["--root", str(store_root), "takeover", handoff_id, "--parent-pane", parent_pane, "--direction", "down",
             "--cwd", str(worktree), "--source-cwd", str(worktree), "--confirm-timeout", f"{confirm_timeout_s:g}"]
-    if exit_plan.text:
-        args += ["--source-exit-text", exit_plan.text]
-    for key in exit_plan.keys:
-        args += ["--source-exit-key", key.lower()]  # Herdr takes lowercase key names
-    if exit_plan.text or exit_plan.keys:
-        args += ["--source-exit-timeout", f"{exit_plan.process_end_timeout_s:g}"]
+    if not keep_source:  # a kept source is not asked to exit; `release` asks it later (see qa.release_source)
+        if exit_plan.text:
+            args += ["--source-exit-text", exit_plan.text]
+        for key in exit_plan.keys:
+            args += ["--source-exit-key", key.lower()]  # Herdr takes lowercase key names
+        if exit_plan.text or exit_plan.keys:
+            args += ["--source-exit-timeout", f"{exit_plan.process_end_timeout_s:g}"]
     if allow_dirty:
         args.append("--allow-dirty-source")
     if keep_source:

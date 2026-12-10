@@ -336,14 +336,45 @@ plugin is reported with `herdr plugin enable <id>`. If linking was skipped (no H
 
 ### When it acts
 
-The controller reads each session's context use from the session's own record. The limit is 80 percent of the
-context window; the hard ceiling is 12 points above it (92 percent); the drain timeout is 30 minutes and the briefing
-timeout is 5 minutes. A session with no usage yet is skipped; a session whose window is unknown is not skipped (the adapter
+A session in a Herdr pane is never compacted in place. The controller asks it to write a briefing before its harness
+would compact it, opens a successor in a new pane, keeps the original open so the successor can ask it follow-up
+questions, and closes it only when the successor releases it (below).
+
+The controller reads each session's context use from the session's own record. The trigger is the SMALLER of 80 percent
+of the context window and the harness's own compaction point minus a margin (next section); the hard ceiling is 12
+points above 80 percent, or a harness-specific margin above its own trigger; the drain timeout is 30 minutes and the
+briefing timeout is 5 minutes. A session with no usage yet is skipped; a session whose window is unknown is not skipped (the adapter
 falls back to a known window). Between the limit and the ceiling the controller tries a normal handoff. Above the
 ceiling the context is too full to wait for long, but a session that is busy is not given up on: the controller waits for
 it, tick by tick, up to the drain timeout (30 minutes from the trigger), and types the order as soon as the pane is ready.
 Only when that bound passes without the order typed, or when the pane was ready and typing still failed, does the
-controller take the last resort (see "Last resort").
+controller take the last resort (see "No compaction: when the handoff fails"): the same takeover, without waiting for
+the pane to be ready.
+
+### Triggers per harness
+
+A catalogue window is not where a harness compacts, so the percentage alone never fires in time. Limits are in
+`herdr_engineering/handoff_controller/config.py` (`ControllerConfig`):
+
+| Harness | Trigger | Ceiling | Configure |
+|---|---|---|---|
+| Claude Code | `claude_handoff_tokens`, default 180000 tokens, absolute (Claude Code auto-compacted at 238k and 374k of a 1M catalogue window) | trigger + `claude_ceiling_margin_tokens` (60000) | `HERDR_HANDOFF_CLAUDE_TOKENS` |
+| pi | its control socket's `status.data.context`: `handoffAtTokens`, or `handoffDue` true. Without it (an older pi, no socket): `window - reserve - pi_handoff_margin_tokens` (8192), with the reserve of pi-engineering's autoTune, `clamp(max(min(maxTokens, 32768), round(window x 0.125)), 16384, 65536)`, window and maxTokens from `~/.pi/agent/models.json`. A 131072 window with maxTokens 32768 triggers at 90112 tokens (69 percent), before pi's compaction at 98304 (75 percent) | trigger + `pi_ceiling_offset_tokens` (4096) | `pi_handoff_margin_tokens`, `pi_ceiling_offset_tokens` |
+| Codex, OpenCode | 80 percent of the window (`drain_limit_pct`) | 92 percent | |
+
+Every trigger is also capped at 80 percent of the window. pi suppresses all in-place compaction itself when `HERDR_PANE_ID`
+is set (opt out with `PI_HERDR_HANDOFF=0`); the controller does not rely on that.
+
+### Sessions the controller can see
+
+`herdr agent get|list` reports an agent's session only when Herdr's agent-state integration for that harness is installed
+(`herdr integration install pi|claude|codex|opencode`). Without it the pane is skipped as `no_session` and its session is
+never handed off. `herdr-eng handoff auto install` (and the installer) installs all four integrations. `handoff auto check`
+(exit 1), `handoff controller status` (a `WARN` line, exit 1) and `doctor` (`handoff_sessions`, warn, fail with `--strict`)
+report both a harness that runs in a pane without its integration (fix: `herdr integration install <name>`) and live agent
+panes the controller skipped as `no_session` (fix: `herdr-eng handoff auto install`, then restart the agent in the pane).
+The controller looks at a pane with no session again every `no_session_recheck_s` (60 s); when it finds the session it
+writes `handoff.session_found`, which clears the finding.
 
 ### The side pane
 
@@ -374,20 +405,23 @@ and nothing is created. `herdr-eng side-pane ensure --tab` is documented with pl
    rather than guessing. If the status shows tracked changes but `git add -u` stages none (a dirty submodule), nothing is
    committed (`NOTHING_STAGEABLE`) and the takeover goes on with `--allow-dirty-source`. So does a refused push (`push_failed`): the local checkpoint commit stays, and the event's `error` says why. The last resort (below) makes no
    checkpoint commit while the session is still working: that event has reason `session_working` and no commit.
-6. `handoff.takeover_started`: `herdr-handoff takeover` launches the same harness in a pane below the source, waits for proof
-   that it is live, asks the source session to exit, and closes the source pane. It is tried up to 3 times per chain (each call is counted in the log as a `handoff.takeover_started` with reason `attempt`, so
+6. `handoff.takeover_started`: `herdr-handoff takeover --keep-source` launches the same harness in a pane below the source and
+   waits for proof that it is live. It never asks the source to exit and never closes it. It is tried up to 3 times per chain (each call is counted in the log as a `handoff.takeover_started` with reason `attempt`, so
    a restart or a pane that keeps going busy never raises the number); a rerun for the
    same handoff reuses the recorded child pane and never launches a second one. Before every call to `herdr-handoff takeover` (the first,
    each retry, and one resumed after a restart) the controller reads the session afresh: idle or done, an empty input, the
    right agent and no live subagents. If it is not ready, no call is made and the chain keeps waiting (`handoff.waiting`) for
    up to 5 minutes after the briefing; after that it takes the last resort.
-7. One terminal event ends the chain. `handoff.skipped` is not a step: it records why a session was left alone.
+7. One terminal event ends the chain: `handoff.succeeded` (reason `source_kept`: the successor is confirmed and the source
+   stays open) or `handoff.stuck`. `handoff.skipped` is not a step: it records why a session was left alone. The kept source
+   is then looked after as described in "The kept source".
 
 ### What is typed, and when nothing is
 
-The controller types into a session in three cases only: the drain order (once per chain), and, in the last resort,
-the harness's compact command and then a short pointer to the briefing file. The source harness's exit command is typed by
-`herdr-handoff takeover`, not by the controller, and only when Herdr reports an agent in the pane. The drain order is:
+The controller types into a session in three cases only: the drain order (once per chain), the short "handed off, answer
+questions only" notice into a kept source that has no control socket, and the ask/release notice into the successor (both
+below). It never types a compact command. The source harness's exit command is typed by `herdr-handoff takeover` when the
+successor releases the source, and only when Herdr reports an agent in the pane. The drain order is:
 
 > Context is nearly full; hand off now. 1) Start no new work. 2) Wait for your subagents to finish. 3) Commit and push to
 > the feature branch, never main. 4) Write the briefing with herdr-handoff create, target <harness>. 5) Stop.
@@ -427,17 +461,17 @@ Every step is one JSON line in `events.jsonl` in the shared handoff store (below
 time, the chain id, the pane and session, the harness, the handoff id and the predecessor and successor ids, a colour on
 terminal events, a reason, the context percent, and (on events that name a successor) `successor_pane_id` and
 `successor_session_id`. `handoff.wip_committed` also carries the checkpoint `commit` (its `reason` is `committed`, or
-`push_not_allowed` or `push_failed` when the commit was not pushed; on `push_failed` the `error` key holds the line of git's output that gives the reason; `nothing_stageable` and `session_working` carry no commit). The twelve events are `handoff.triggered`, `handoff.drain_started`, `handoff.drained`,
+`push_not_allowed` or `push_failed` when the commit was not pushed; on `push_failed` the `error` key holds the line of git's output that gives the reason; `nothing_stageable` and `session_working` carry no commit). The events are `handoff.triggered`, `handoff.drain_started`, `handoff.drained`,
 `handoff.briefing_written`, `handoff.briefing_fallback`, `handoff.wip_committed`, `handoff.takeover_started`,
-`handoff.succeeded`, `handoff.failed_compacted`, `handoff.stuck`, `handoff.skipped` and `handoff.waiting`. A second
-`handoff.takeover_started` with reason `compacting` marks the start of the compaction fallback: a controller restarted after
-it does not try the takeover again. The last terminal event of a chain
+`handoff.succeeded`, `handoff.failed_compacted` (retired), `handoff.stuck`, `handoff.skipped` and `handoff.waiting`; the kept
+source adds `handoff.source_kept`, `handoff.asked`, `handoff.released`, `handoff.notified` and `handoff.session_found`
+(non-terminal). The last terminal event of a chain
 decides its colour:
 
 | Colour | Event | Meaning |
 |---|---|---|
-| green | `handoff.succeeded` | handed off: the successor is live and the source pane is closed |
-| orange | `handoff.failed_compacted` | the handoff could not be completed; the source session compacted and continues, pointed at the briefing; `reason` says why |
+| green | `handoff.succeeded` | handed off: the successor is live and the source pane is kept open for questions (`reason` `source_kept`; older logs: closed) |
+| orange | `handoff.failed_compacted` | retired: an earlier controller compacted the source in place after a failed takeover; no longer written |
 | red | `handoff.stuck` | the controller stopped and left the session as it was; `reason` is one of the values below |
 
 `herdr-eng handoff controller status` prints whether a controller runs (it holds the lock) and the last event of every chain
@@ -445,8 +479,8 @@ that has not ended.
 
 ### Terminal outcomes and what to do
 
-The controller never closes a pane itself; only `herdr-handoff takeover` does, after the successor is proven live. On every
-red or orange outcome the source session keeps running.
+The controller never closes a pane itself except through `herdr-handoff takeover` when the successor releases the source (or
+the idle timeout finds it clean). On every red outcome the source session keeps running, untouched, and the operator is notified.
 
 | `reason` of `handoff.stuck` | Meaning | What to do |
 |---|---|---|
@@ -461,17 +495,18 @@ red or orange outcome the source session keeps running.
 | `record_unreadable` | `herdr-handoff inspect` could not read the record | check the record with `herdr-handoff inspect`; run `/handoff` yourself |
 | `pane_gone` | the pane of an open chain was not listed, or held another session, for 60 seconds of credited time (`pane_gone_after_s`) | look at what replaced it; start a handoff by hand if work remains. It does not count towards `gave_up` |
 | `no_longer_managed` | the pane is still listed but the switch went off, or it became a side pane, while the chain was open | none; turn the switch on to start over. It does not count towards `gave_up` |
-| `compaction_state_unknown` | a controller restarted while a compaction had begun and no end was recorded | look at the pane; the controller never types `/compact` a second time |
+| `compaction_state_unknown` | a chain an earlier controller left in the middle of a compaction | look at the pane; the controller never types `/compact` |
 | `merge_in_progress` | a merge, cherry-pick, revert or rebase is unfinished, so nothing was committed | finish or abort it. Where pushing is not allowed the controller goes on without committing (`--allow-dirty-source`); where it is allowed the chain stops |
 | `on_main_with_changes` | the session is on main, master or a detached head with uncommitted or unpushed work (a repository with no remote has nothing it could push, so only uncommitted changes count there) | move the work to a feature branch; the controller will not commit on main |
 | `launch_state_unknown` | a takeover died while placing the successor, a child may or may not exist | look for a pane below the source before doing anything; the controller will not retry |
 | `successor_without_takeover` | the record names a successor but no launched child | inspect the record with `herdr-handoff inspect`; do not launch another |
-| `source_not_closed_successor_live` | the successor is live; only closing the source failed | close the source pane yourself; the controller marks it handed off and never drains it again |
-| `no_compact_command`, `compaction_not_ready`, `compaction_not_started`, `compaction_timeout`, `pointer_too_long` | the handoff failed and compaction, the last resort, could not run either | compact or hand off by hand; the briefing is in the store |
-| `takeover_refused_and_compaction_failed` | takeover was refused three times and compaction failed | same; the `reason` text carries herdr-handoff's last refusal |
+| `source_not_closed_successor_live` | retired: the successor was live and closing the source failed (the source is now kept, never closed by the takeover) | none |
+| `takeover_failed_source_kept` | no successor could be confirmed (takeover refused three times, launch unconfirmed); the source is untouched and was never compacted | the `reason` text carries herdr-handoff's last refusal; fix it and run `/handoff`; the briefing is in the store |
+| `no_compact_command`, `compaction_not_ready`, `compaction_not_started`, `compaction_timeout`, `pointer_too_long`, `takeover_refused_and_compaction_failed` | retired: written only by earlier controllers that compacted in place | none |
 | `internal_error:<Type>` | finishing the chain raised three times in a row | the controller has a bug; the session is untouched |
 
-`handoff.skipped` carries `switch_off`, `no_session` (the record could not be found), `no_record` (no usage yet) or
+`handoff.skipped` carries `switch_off`, `no_session` (the record could not be found: usually Herdr's agent-state integration is
+not installed, see "Sessions the controller can see"), `no_record` (no usage yet) or
 `gave_up` (below), once per pane and reason in a row.
 
 ### Retries and `gave_up`
@@ -479,8 +514,8 @@ red or orange outcome the source session keeps running.
 An orange or red chain may start again 30 minutes after it ended, then 60 minutes after the next one ended, and the
 third non-green end is final: `gave_up`. The controller writes one `handoff.skipped` with reason `gave_up`, only at a moment
 when it would otherwise have started a drain, and once per session. It then leaves the session alone until its session id
-changes or its switch is turned off and on. A session that would have succeeded on a fourth try is therefore left to the
-harness's own compaction. The waits count credited time (see below), so a laptop asleep for hours does not use them up.
+changes or its switch is turned off and on. A session that would have succeeded on a fourth try is therefore left running
+untouched (the pi and Claude Code harnesses may still compact it themselves outside a Herdr pane). The waits count credited time (see below), so a laptop asleep for hours does not use them up.
 
 ### What an event reason quotes
 
@@ -490,25 +525,51 @@ meaningful line, at most 120 characters. The full stderr of the failing git or `
 controller's own stderr, where the process supervisor logs it; it is never written to the event log or shown in the
 side pane.
 
-### Last resort: compaction
+### No compaction: when the handoff fails
 
-Compaction is used only in the fallback path: over the ceiling once the 30-minute bound passed without the order typed (or
-a ready pane could not be typed), or after takeover failed 3 times without a confirmed successor, or when the 5-minute wait for a ready pane before the takeover ran out. The controller types the harness's compact command and then a pointer to the briefing file, each only
-into a ready pane (idle, empty input); it may do so with live subagents. This is the orange
-outcome. The controller makes no checkpoint commit while the session is still working (not idle or done, or with a live
-subagent): a commit then could capture half-written files and change what the session's own next commit holds. The
-worktree stays as it is, `handoff.wip_committed` has reason `session_working` and no `commit`, and the uncommitted and
-unpushed state is recorded only when the briefing is a fallback one (it was given `git status --short` and
-`git log -n 20`); a briefing the session wrote itself may not mention it. Check the worktree after the compaction. A last resort that finds the pane ready commits as usual.
-If the successor is confirmed live but the source would not close, the controller does not compact (two sessions on
-one task is worse than one stale pane): that is red `source_not_closed_successor_live`.
+The controller never compacts a session. When no successor can be confirmed (takeover refused three times, a launch that
+was never confirmed, an unreadable record), the source keeps running untouched, the chain ends red with the reason
+(`takeover_failed_source_kept` plus herdr-handoff's last refusal) and the operator gets a Herdr notification (`herdr
+notification show`) carrying the same reason; every other red end (`drain_timeout`, `no_briefing`, ...) is notified the
+same way. Over the ceiling, when the order could not be typed, the controller writes a fallback briefing and takes the same
+`--keep-source` takeover without waiting for the pane to be ready (nothing is typed into the source, so there is nothing to
+protect). The controller makes no checkpoint commit while the session is still working (`handoff.wip_committed` reason
+`session_working`, no `commit`): then the uncommitted and unpushed state is recorded only when the briefing is a fallback one
+(it was given `git status --short` and `git log -n 20`). If the successor is confirmed but the call that said so did not get
+through, the record decides and the chain is green. Old logs may still carry `handoff.failed_compacted` (orange) and the
+reasons `compaction_*`, `pointer_too_long`, `no_compact_command` and `takeover_refused_and_compaction_failed`, written by an
+earlier controller.
 
-A controller restarted after the compaction began, with no end recorded, does not type again: the chain ends red
-(`compaction_state_unknown`).
+### The kept source: ask and release
 
-The whole compaction path is bounded at 735 seconds: 60 s for the compact command to become ready, 15 s to see it start,
-600 s for it to finish, 60 s for the pointer to be accepted, plus the short delays between typed keys. Past that the chain
-ends red (`compaction_timeout` and its relatives).
+After the successor is confirmed the controller writes `<store>/kept/<handoff-id>.json` (the source pane, session, harness,
+successor pane, worktree, when it was last asked) and then, once per tick, for each kept source:
+
+1. Puts the source in answer-only mode: for pi, the control socket's `handoff` op with state `handed_off` and the successor;
+   for every other harness (and a pi without the op) a typed notice, only into an idle source: "HANDOFF DONE ... do not edit
+   files, run commands or start new work; answer only messages that start with HANDOFF QUESTION" (`handoff.source_kept`).
+2. Tells the successor, once it is idle, the handoff id, the source pane and session id, and the exact commands, and to read
+   the briefing, ask the source anything unclear (as many questions as needed) and then release it.
+3. Applies the idle timeout (below).
+
+`herdr-eng handoff ask <handoff-id|source-pane> "<question>" [--timeout S] [--json]` asks the source and prints its answer
+(exit 0 answered, 1 no answer, 2 unknown source). pi answers over its control socket (`ask`, a question of at most 8192
+bytes): a `busy` reply is retried with a growing pause until the timeout, any other error (`timeout`, ...) is final. Every
+other harness, and a pi whose `status` has no `context` field (older builds), is prompted through Herdr (`herdr agent
+prompt`, only into an idle source) and the answer is read from the pane between a line `ANSWER-BEGIN <id>` and a line
+`ANSWER-END <id>`, or, when the source is idle again without them, from what follows the echoed question. Every ask is a
+`handoff.asked` event and restarts the idle timeout.
+
+`herdr-eng handoff release <handoff-id> [--force]` closes the source: it
+runs `herdr-handoff takeover` again without `--keep-source`, and the existing
+guard refuses (`source_dirty`, exit 1) while the source worktree holds uncommitted tracked changes or commits no remote has,
+unless `--force`; where the controller could not push (`push_allowed_repos`), the unpushed commits are in the briefing and do
+not block a release. Otherwise it waits for the source to be idle, asks its harness to exit (`/exit`, `/quit`), and closes
+the pane and its terminal (`handoff.released`). A source whose pane is gone is released as `source_gone`.
+
+Idle timeout: with no question and no release for `source_keep_hours` (24, `HERDR_HANDOFF_SOURCE_KEEP_HOURS`) the operator is
+notified (`handoff.notified`, reason `source_idle_timeout`) and the source is closed only if its worktree is clean; a dirty
+one is notified again (`source_idle_kept`) and kept, and the close is tried again at most once an hour.
 
 ### Pushing
 
@@ -526,8 +587,7 @@ turned off: Claude (`--tools ""`, `--setting-sources ""`, `--safe-mode` when off
 `--no-*` flags). Codex and OpenCode have no way to turn tools off from the command line, so they are not enabled. Codex has
 only `--sandbox read-only`, which stops writes but leaves its shell able to read any absolute path (`~/.ssh`, token files),
 and the transcript tail is untrusted text that could make it copy a secret into the stored briefing; an empty work
-directory does not stop that. For these two the fallback briefing is never written and the session compacts instead (red
-`no_briefing` when that fails). The record is created with `herdr-handoff create --fallback`,
+directory does not stop that. For these two the fallback briefing is never written (red `no_briefing`) and the session keeps running untouched. The record is created with `herdr-handoff create --fallback`,
 which stores `provenance.fallback = true`, so a briefing that the session did not write is always marked.
 
 ### The one-controller lock
@@ -575,13 +635,13 @@ with `herdr-eng handoff controller run`.
   if they grow. A poller reads new events with `EventLog.read_since`, which also notices a replaced file.
 * An open chain whose pane is gone, or whose session changed, ends with one `handoff.stuck` reason `pane_gone`, after 60
   seconds of credited absence.
-* Between the controller's last check and `herdr-handoff` typing the exit text (the successor split, launch and confirmation:
-  up to about 25 seconds) a session that starts a turn, or a user who starts typing, is not protected. `herdr-handoff`
-  types the exit text only when Herdr reports an agent, not when it is idle. The follow-up is a herdr-handoff 0.5.1 change.
-* The fallback writer runs inside the loop and can block every session's tick for up to 5 minutes, and so can the compaction
-  path (up to 735 seconds, see above): while one pane's chain is in either, no other pane is looked at.
-* A takeover killed after the child was launched but before it was confirmed counts as unconfirmed, so the last-resort
-  compaction can run while a slow child is still starting; the `successor_pane_id` on the orange event shows it.
+* `release` waits up to a minute for the source to be idle before `herdr-handoff` types the exit text; `herdr-handoff` types
+  it only when Herdr reports an agent, not when it is idle.
+* The fallback writer runs inside the loop and can block every session's tick for up to 5 minutes: while one pane's chain
+  is in it, no other pane is looked at.
+* A takeover killed after the child was launched but before it was confirmed counts as unconfirmed and may end red while a
+  slow child is still starting; the `successor_pane_id` on the event shows it. The source is untouched either way.
+* The pi `ask`/`handoff` ops and `status.data.context` exist only in pi-engineering builds that ship them; the pane path covers the rest.
 * An agent that turns `blocked` right after a failed prompt is reported as typed; the screen cannot say whether the text went in.
 * Tests that need Herdr (`herdr_server`, `herdr_live`) skip in CI, so CI does not cover those paths; the decision logic is
   unit-tested without Herdr.
@@ -640,7 +700,7 @@ outcomes and what to do").
 | compacting (last resort) | the handoff failed and the session is compacted in place |
 | handed off / continued in compaction / stuck | the chain's end (green, orange, red) |
 
-Reason phrases: "takeover refused, compaction failed", "session waits on a dialog", "pane runs another harness", "git state
+Reason phrases: "takeover failed, session left running", "takeover refused, compaction failed" (retired), "session waits on a dialog", "pane runs another harness", "git state
 unknown", "uncommitted work on main", "no briefing was written", "harness has no compact command", "session never ready to
 compact", "compaction never started", "compaction took too long", "briefing pointer too long", "successor without a
 takeover", "successor live, old pane not closed", "successor launch state unknown", "session never idle to take the

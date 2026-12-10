@@ -9,10 +9,12 @@ functions `open_chain`, `may_start` and `next_step`.
 
 A session that is still working is never acted on, and that includes the checkpoint commit: the last resort makes none
 (`handoff.wip_committed` with reason `session_working`; the worktree stays as it is; only a fallback briefing, which is written
-from `git status`, describes it). After the order is typed the briefing timeout counts only the time
+from `git status`, describes it). A session is never compacted: the takeover keeps the source open for the successor's
+questions (qa.py) and a failed takeover leaves it running, with the operator notified. After the order is typed the briefing timeout counts only the time
 the session is idle (or done) with no live subagent; until then the chain waits (`handoff.waiting`, once per change),
 bounded by `drain_timeout_s` from the trigger. The takeover is entered only into a ready pane (`_finish_when_ready`);
-past `briefing_timeout_s` of waiting for that, the chain takes the last-resort path, which types only into a ready pane.
+past `briefing_timeout_s` of waiting for that, the chain takes the last-resort path (the takeover goes ahead with the
+subagents live; the source is kept either way).
 """
 from __future__ import annotations
 
@@ -31,8 +33,14 @@ from enum import Enum, auto
 from functools import partial
 from pathlib import Path
 
-from ..handoff_adapters import adapter_for
-from ..handoff_adapters.base import READY_STATUSES, Harness, HarnessAdapter, SessionRef
+from ..handoff_adapters import adapter_for, pi_control
+from ..handoff_adapters.base import (
+    READY_STATUSES,
+    ContextReading,
+    Harness,
+    HarnessAdapter,
+    SessionRef,
+)
 from ..handoff_subagent_gate import prepare_drain
 from ..handoff_subagent_registry import live_entries, state_root
 from .briefing import HarnessRunner, headless_runner, wait_for_briefing, write_fallback_briefing
@@ -60,6 +68,7 @@ from .events import (
 from .handoff_cli import HandoffCli
 from .herdr_cli import AgentPane, HerdrCli, harness_for_agent_name
 from .proc import run_group, use_tool
+from .qa import service_kept
 from .store import shared_store_root
 from .switch import is_enabled, toggled_at
 from .takeover import run_takeover, stuck_reason
@@ -79,7 +88,6 @@ _MAX_ENSURE_FAILURES = 3  # consecutive failed calls for one tab before the side
 _FALLBACK_WORK_MAX_AGE_S = 3600.0
 _LOCK_TRIES = 4  # three pauses: another controller is assumed after about a second
 _LOCK_PAUSE_S = 0.35
-_LOCATE_RETRY_S = 30.0  # a session that could not be located is looked for again after this long (Codex's lookup forks ps/lsof)
 
 
 # --- pure decisions -------------------------------------------------------------------------------------------------
@@ -278,6 +286,7 @@ class Controller:
     _generation: int = 0  # the log's `generation` `_events` was read at
     _absent: dict[str, float] = field(default_factory=dict)  # since when (credited) a pane with an open chain is not listed
     _events: list[HandoffEvent] = field(default_factory=list)
+    _kept_tried: dict[str, float] = field(default_factory=dict)  # throttle of the kept-source steps that could not be done yet
 
     def adapter(self, harness: Harness) -> HarnessAdapter:
         if harness not in self.adapters:
@@ -291,7 +300,7 @@ class Controller:
         if cached and cached[0] == key and (cached[1] is not None or now < cached[2]):
             return cached[1]
         ref = self.locate(self.adapter(harness), pane)
-        self._refs[pane.pane_id] = (key, ref, now + _LOCATE_RETRY_S)
+        self._refs[pane.pane_id] = (key, ref, now + self.cfg.no_session_recheck_s)  # a pane with no session is looked at again (Codex's lookup forks ps/lsof)
         return ref
 
     def sync_events(self) -> list[HandoffEvent]:
@@ -353,8 +362,8 @@ def _emit(ctl: Controller, ref: SessionRef, name: str, chain_id: str, *, reason:
 def _skip_once(ctl: Controller, events: Sequence[HandoffEvent], pane: AgentPane, harness: Harness, reason: str,
                session_id: str | None = None) -> None:
     """`handoff.skipped` once per pane and reason in a row; the log is the memory, so a restart does not repeat it."""
-    last = next((e for e in reversed(events) if e.event == "handoff.skipped"), None)
-    if last is not None and last.reason == reason:
+    last = next((e for e in reversed(events) if e.event in ("handoff.skipped", "handoff.session_found")), None)
+    if last is not None and last.event == "handoff.skipped" and last.reason == reason:
         return
     ctl.log.append(HandoffEvent("handoff.skipped", iso(ctl.clock()), f"skipped:{pane.pane_id}", pane.pane_id,
                                 session_id, harness, None, None, None, None, reason, None))
@@ -437,6 +446,7 @@ def _has_changes(worktree: Path) -> bool | None:
 
 def _stuck(ctl: Controller, ref: SessionRef, chain_id: str, why: str, pct: float | None) -> None:
     _emit(ctl, ref, "handoff.stuck", chain_id, reason=why, colour=Colour.RED, pct=pct)
+    ctl.herdr.notify("Handoff stuck, session left running", f"pane {ref.pane_id} ({ref.harness.value}): {why}"[:300])
 
 
 def _checkpoint(ctl: Controller, ref: SessionRef, chain_id: str, worktree: Path, allowed: bool,
@@ -468,7 +478,7 @@ def _checkpoint(ctl: Controller, ref: SessionRef, chain_id: str, worktree: Path,
 
 def _finish(ctl: Controller, ref: SessionRef, chain: Chain, rt: PaneRuntime, pct: float | None, *,
             last_resort: bool = False) -> None:
-    if chain.compacting:  # a restart found a compaction that may be running: typing the command again could run it twice
+    if chain.compacting:  # an older controller began a compaction that may be running: this one never compacts, and never takes over mid-compaction
         _stuck(ctl, ref, chain.chain_id, StuckReason.COMPACTION_STATE_UNKNOWN.value, pct)
         return
     handoff_id = chain.handoff_id
@@ -489,15 +499,15 @@ def _finish(ctl: Controller, ref: SessionRef, chain: Chain, rt: PaneRuntime, pct
                 return
     unstageable = chain.unstageable or (not chain.takeover_started and wip is not None
                                         and wip.reason in (WipReason.NOTHING_STAGEABLE, WipReason.PUSH_FAILED))  # the log remembers it across a restart
-    cfg = replace(ctl.cfg, max_attempts=0) if last_resort else ctl.cfg  # no attempts: straight to compaction
-
     def ready() -> bool:  # a fresh read before every call to herdr-handoff; the user may have started typing since the last one
+        if last_resort:  # the source is kept, never typed into or closed by the takeover: nothing to protect by waiting
+            return True
         why = _not_ready(ctl, ref)
         if why is not None:
             _wait(ctl, ref, chain, rt, why[0], why[1], pct)
         return why is None
 
-    run_takeover(ref, ctl.adapter(ref.harness), handoff_id, cfg, ctl.log, ctl.handoff, ctl.herdr,
+    run_takeover(ref, ctl.adapter(ref.harness), handoff_id, ctl.cfg, ctl.log, ctl.handoff, ctl.herdr,
                  store_root=ctl.store_root, worktree=worktree, push_allowed=allowed and not unstageable, env=ctl.env,
                  chain_id=chain.chain_id, context_pct=pct, sleep=ctl.sleep, started=chain.takeover_started, ready=ready,
                  attempts_made=chain.attempts,
@@ -534,8 +544,8 @@ def _finish_when_ready(ctl: Controller, ref: SessionRef, chain: Chain, rt: PaneR
                        now: float) -> None:
     """Enter the takeover only into a ready pane (`_not_ready`); `run_takeover` looks again before every call to
     herdr-handoff. Until `briefing_timeout_s` after the briefing the chain waits; after that it takes the last-resort
-    path, whose compaction is typed only into a ready pane and may run with subagents live. A chain already in that
-    path, or in its compaction, is not held."""
+    path, which goes ahead with subagents live (the source is kept open, so nothing is destroyed). A chain already in
+    that path, or in a compaction an older controller began, is not held."""
     why = None
     if not chain.compacting and not chain.last_resort:
         try:
@@ -616,7 +626,7 @@ def _try_drain(ctl: Controller, pane: AgentPane, ref: SessionRef, chain_id: str,
 
 
 def _last_resort(ctl: Controller, ref: SessionRef, chain: Chain, rt: PaneRuntime, pct: float | None) -> None:
-    """Over the ceiling with no order typed: a fallback briefing, then compaction (typed only into a ready pane)."""
+    """Over the ceiling with no order typed: a fallback briefing, then the takeover."""
     found = _write_fallback(ctl, ref, chain.chain_id, pct, last_resort=True)
     if found is not None:
         _finish_guarded(ctl, ref, replace(chain, handoff_id=found, last_resort=True), rt, pct)
@@ -733,12 +743,15 @@ def _tick_pane(ctl: Controller, pane: AgentPane, events: Sequence[HandoffEvent],
     if ref is None:
         _skip_once(ctl, mine, pane, harness, "no_session")
         return
+    if mine and mine[-1].event == "handoff.skipped" and mine[-1].reason == "no_session":  # it was invisible, now it is not: the health check forgets it
+        ctl.log.append(HandoffEvent("handoff.session_found", iso(ctl.clock()), f"skipped:{pane.pane_id}", pane.pane_id,
+                                    ref.session_id, harness, None, None, None, None, None, None))
     if ref.session_id is not None:  # a chain of the session this pane held before can never finish
         _close_orphans(ctl, events, lambda e: e.pane_id == pane.pane_id and e.session_id not in (None, ref.session_id))
     mine = pane_events(events, pane.pane_id, ref.session_id)
     if source_is_handed_off(mine):
         return
-    reading = ctl.adapter(harness).read_context(ref)  # None: no usage yet (a missing window never gets here)
+    reading = read_reading(ctl, harness, ref)  # None: no usage yet (a missing window never gets here)
     chain = _open(ctl, mine)
     if reading is None and chain is None:
         _skip_once(ctl, mine, pane, harness, "no_record", ref.session_id)
@@ -753,7 +766,21 @@ def _tick_pane(ctl: Controller, pane: AgentPane, events: Sequence[HandoffEvent],
             return
         _advance(ctl, pane, ref, rt, Decision.NONE, None, mine, now)
         return
-    _advance(ctl, pane, ref, rt, decide(reading, ctl.cfg), reading.percent, mine, now)
+    _advance(ctl, pane, ref, rt, decide(reading, ctl.cfg, harness), reading.percent, mine, now)
+
+
+def read_reading(ctl: Controller, harness: Harness, ref: SessionRef) -> ContextReading | None:
+    """The adapter's reading, except for pi: its own control socket knows its tokens, window and handoff trigger exactly (an
+    older pi, or one without a socket, leaves the adapter's reading, whose trigger is computed from models.json)."""
+    reading = ctl.adapter(harness).read_context(ref)
+    if harness is not Harness.PI:
+        return reading
+    context = pi_control.parse_context(pi_control.status(ref.session_id, ctl.env))
+    if context is None:
+        return reading
+    return ContextReading(context.tokens, context.window, "pi-control", "recorded", ctl.clock(),
+                          handoff_at_tokens=context.handoff_at_tokens, handoff_due=context.handoff_due,
+                          compaction_tokens=reading.compaction_tokens if reading else None)
 
 
 def _oldest_open(events: Sequence[HandoffEvent]) -> float | None:
@@ -790,6 +817,10 @@ def run_once(ctl: Controller, panes: Sequence[AgentPane] | None = None) -> None:
             _tick_pane(ctl, pane, events, ctl.now())
         except Exception as exc:  # noqa: BLE001 - see the docstring
             _warn(f"{pane.pane_id}: {type(exc).__name__}: {exc}")
+    try:  # the sources kept for questions: mark, tell the successor, notice a gone one, idle timeout
+        service_kept(ctl.store_root, ctl.cfg, ctl.herdr, ctl.handoff, ctl.log, panes, ctl.env, ctl.clock(), ctl._kept_tried)
+    except Exception as exc:  # noqa: BLE001
+        _warn(f"kept sources: {type(exc).__name__}: {exc}")
 
 
 # --- host: lock, loop, status ---------------------------------------------------------------------------------------

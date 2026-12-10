@@ -5,6 +5,13 @@ YYYY-MM-DD. The format follows Keep a Changelog.
 
 ## [Unreleased]
 
+### Change: handoff instead of compaction (a Herdr-pane session is never compacted in place)
+
+- The handoff controller takes over with `herdr-handoff takeover --keep-source`: the original pane stays open and answers the successor's questions until it is released. New `herdr-eng handoff ask <handoff-id|source-pane> "<question>" [--timeout S] [--json]` (pi: its control socket `ask` op, retried while `busy`; other harnesses: `herdr agent prompt` and the pane's answer between `ANSWER-BEGIN`/`ANSWER-END` lines) and `herdr-eng handoff release <handoff-id> [--force]` (the existing `source_dirty` guard, then exit and close the pane). The controller marks the source answer-only (pi `handoff` op, else a typed notice), tells the successor the ids and both commands, and after `source_keep_hours` (24) without a question notifies the operator and closes the source only if clean.
+- Triggers per harness: Claude Code at `claude_handoff_tokens` (180000, absolute; `HERDR_HANDOFF_CLAUDE_TOKENS`), pi at its control socket's `handoffAtTokens`/`handoffDue` (else `window - reserve - 8192` from `models.json`), others at 80 percent; every trigger is capped at 80 percent.
+- Removed the compact-in-place last resort (`handoff_controller/compaction.py`): a failed takeover leaves the source running, ends the chain `handoff.stuck` (`takeover_failed_source_kept`) and notifies the operator through `herdr notification show`.
+- Session visibility: `herdr-eng handoff auto install` installs Herdr's agent-state integrations (pi, claude, codex, opencode); `handoff auto check`, `handoff controller status` and `doctor` report a running harness without its integration and live panes skipped as `no_session` (with the fix command); a pane with no session is re-checked every 60 s and `handoff.session_found` clears the finding.
+
 ### Fix: two flaky tests (a lost SIGWINCH wake-up in the pane viewer, a reset socket in the raw HTTP helper)
 
 - `herdr_engineering/pane_viewer.py`: a resize that landed just before `select()` blocked set Python's signal flag without interrupting the syscall, so the redraw waited for the next key or timer (a keypress redrew immediately). The viewer now also hands the wake pipe to `signal.set_wakeup_fd`, so the C-level handler wakes `select()` itself; the previous fd is restored on exit. `test_resize_redraws_at_the_new_width` failed about 1 in 150 runs under CPU load before, 0 in 900 after.

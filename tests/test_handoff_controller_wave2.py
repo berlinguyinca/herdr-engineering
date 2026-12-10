@@ -61,7 +61,8 @@ def _fake(tmp_path: Path, *, inspect_ok: bool = True, takeover_ok: bool = True) 
         "sub = args[2] if len(args) > 2 and args[0] == '--root' else ''\n"
         "if sub == 'takeover':\n"
         f"    if {takeover_ok!r}:\n"
-        "        print(json.dumps({'status': 'source_closed', 'source_closed': True, 'pane_id': 'child'}))\n"
+        "        kept = '--keep-source' in args\n"
+        "        print(json.dumps({'status': 'confirmed' if kept else 'source_closed', 'source_closed': not kept, 'pane_id': 'child'}))\n"
         "    else:\n"
         "        print(json.dumps({'status': 'refused', 'reason': 'no'})); sys.exit(1)\n"
         "elif sub == 'inspect':\n"
@@ -82,7 +83,7 @@ def _run_takeover(tmp_path: Path, handoff: HandoffCli) -> HandoffEvent:
     return takeovermod.run_takeover(
         ref, ClaudeAdapter(home=tmp_path / "home"), "handoff_" + "a" * 32, CFG, EventLog(tmp_path / "store"), handoff,
         HerdrCli("/nonexistent/herdr"), store_root=tmp_path / "store", worktree=tmp_path, push_allowed=False, env={},
-        retry_delay_s=0.0, compact_ready_timeout_s=0.1, sleep=lambda _s: None, ready=lambda: True)
+        retry_delay_s=0.0, sleep=lambda _s: None, ready=lambda: True)
 
 
 # --- I1 -------------------------------------------------------------------------------------------------------------

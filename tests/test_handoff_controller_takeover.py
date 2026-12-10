@@ -1,4 +1,4 @@
-"""Takeover, retries and the compaction fallback: a real isolated Herdr server, a real herdr-handoff 0.5.0 CLI, real git repos.
+"""Takeover (always `--keep-source`), retries, release and the failure path (never compaction): a real isolated Herdr server, a real herdr-handoff 0.5.0 CLI, real git repos.
 
 The composer-shaped fixture program is both the source harness and the child the takeover launches (herdr-handoff
 resolves the harness binary with `which`, and the CLI's PATH starts with the fixture's bin directory). herdr-handoff
@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import time
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -16,12 +17,7 @@ import pytest
 
 from herdr_engineering.handoff_adapters import adapter_for
 from herdr_engineering.handoff_adapters.base import ExitPlan, Harness, SessionRef, TypedInput
-from herdr_engineering.handoff_controller.compaction import (
-    CompactionResult,
-    compact_with_pointer,
-    not_ready_reason,
-    pointer_text,
-)
+from herdr_engineering.handoff_controller import kept as kept_store
 from herdr_engineering.handoff_controller.config import ControllerConfig
 from herdr_engineering.handoff_controller.events import (
     Colour,
@@ -36,6 +32,7 @@ from herdr_engineering.handoff_controller.handoff_cli import (
     takeover_args,
 )
 from herdr_engineering.handoff_controller.herdr_cli import HerdrCli
+from herdr_engineering.handoff_controller.qa import ask_source, release_source, service_kept
 from herdr_engineering.handoff_controller.takeover import (
     Action,
     Outcome,
@@ -55,8 +52,7 @@ from tests.test_handoff_controller_briefing import _cli_prefix
 
 ADAPTER = adapter_for(Harness.CLAUDE)
 herdr_server = pytest.mark.herdr_server
-FAST = {"ready": lambda: True, "confirm_timeout_s": 60.0, "retry_delay_s": 0.0, "poll_s": 0.1, "compact_ready_timeout_s": 30.0,
-        "compact_work_start_s": 30.0, "compact_work_end_s": 60.0}  # ceilings: each wait ends when its condition holds
+FAST = {"ready": lambda: True, "confirm_timeout_s": 60.0, "retry_delay_s": 0.0}  # a ceiling: the wait ends when the child is confirmed
 CHILD_ID = "handoff_" + "a" * 32
 
 
@@ -68,6 +64,13 @@ def test_takeover_args_pass_the_exit_plan_to_herdr_handoff_and_never_type_it() -
     assert args == ["--root", "/store", "takeover", CHILD_ID, "--parent-pane", "w1:p2", "--direction", "down",
                     "--cwd", "/work", "--source-cwd", "/work", "--confirm-timeout", "25",
                     "--source-exit-text", "/exit", "--source-exit-key", "enter", "--source-exit-timeout", "15"]
+
+
+def test_a_kept_source_is_not_asked_to_exit_and_the_flag_is_passed() -> None:
+    args = takeover_args(Path("/store"), CHILD_ID, parent_pane="w1:p2", worktree=Path("/work"),
+                         exit_plan=ExitPlan("/exit", ("Enter",), 15.0), allow_dirty=False, confirm_timeout_s=25.0,
+                         keep_source=True)
+    assert "--keep-source" in args and not [a for a in args if a.startswith("--source-exit")]
 
 
 def test_takeover_args_allow_dirty_only_when_asked_and_keys_only_plans_have_no_text() -> None:
@@ -123,12 +126,12 @@ def test_only_a_confirmed_child_makes_the_handoff_a_fact() -> None:
     def view(phase: str) -> RecordView:
         return record_view({"takeover": {"phase": phase, "child_pane": "w1:p9"}, "target": {"session_id": "s-9"}})
 
-    assert next_after_attempts(view("confirmed")) is Action.SUCCESSOR_LIVE  # e.g. after source_dirty
+    assert next_after_attempts(view("confirmed")) is Action.SUCCESSOR_LIVE
     assert next_after_attempts(view("source_exit_failed")) is Action.SUCCESSOR_LIVE
-    assert next_after_attempts(view("unconfirmed")) is Action.COMPACT  # launch_unconfirmed
-    assert next_after_attempts(view("launched")) is Action.COMPACT
+    assert next_after_attempts(view("unconfirmed")) is Action.FAILED  # launch_unconfirmed: the source keeps running untouched
+    assert next_after_attempts(view("launched")) is Action.FAILED
     assert next_after_attempts(view("source_closed")) is Action.DONE
-    assert next_after_attempts(record_view(None)) is Action.COMPACT  # nothing was ever launched
+    assert next_after_attempts(record_view(None)) is Action.FAILED  # nothing was ever launched
     assert view("confirmed").child_session_id == "s-9"
 
 
@@ -196,9 +199,11 @@ def test_classify_never_reads_silence_or_noise_as_success(done: HandoffCliResult
     assert classify(done).outcome is Outcome.FAILED
 
 
-def test_exit_status_zero_with_the_source_open_is_not_a_close() -> None:
-    assert classify(_result(0, {"status": "confirmed", "source_closed": False})).outcome is Outcome.REFUSED
+def test_a_confirmed_successor_with_the_source_open_is_a_kept_source_never_a_close() -> None:
+    assert classify(_result(0, {"status": "confirmed", "source_closed": False, "pane_id": "w1:p5"})).outcome is Outcome.KEPT
+    assert classify(_result(1, {"status": "confirmed", "source_closed": False})).outcome is Outcome.REFUSED
     assert classify(_result(1, {"status": "source_closed", "source_closed": True})).outcome is Outcome.REFUSED
+    assert classify(_result(0, {"status": "source_closed", "source_closed": False})).outcome is Outcome.REFUSED
 
 
 def test_stuck_reasons_name_what_failed_and_what_came_before() -> None:
@@ -207,14 +212,6 @@ def test_stuck_reasons_name_what_failed_and_what_came_before() -> None:
     assert stuck_reason(StuckReason.NO_BRIEFING, None, None) == "no_briefing"
     assert {r.value for r in StuckReason} >= {"takeover_refused_and_compaction_failed", "blocked", "wrong_agent",
                                               "git_state_unknown", "on_main_with_changes", "no_briefing"}
-
-
-def test_the_pointer_text_and_the_reasons_a_wait_can_end_with() -> None:
-    assert pointer_text(Path("/s/documents/h.md")) == "Your briefing is /s/documents/h.md; read it after compaction"
-    assert not_ready_reason("blocked") is StuckReason.BLOCKED
-    assert not_ready_reason("wrong_agent") is StuckReason.WRONG_AGENT
-    assert not_ready_reason("timeout") is StuckReason.COMPACTION_NOT_READY
-    assert not CompactionResult(False, StuckReason.BLOCKED) and CompactionResult(True)
 
 
 def test_the_cli_runs_in_the_environment_and_directory_it_was_given(tmp_path: Path) -> None:
@@ -307,32 +304,38 @@ def start_idle(server: IsolatedHerdr, extra_env: str = "") -> str:
     return pane
 
 
+def kept_of(store: Path, handoff_id: str) -> kept_store.KeptSource:
+    found = kept_store.read(store, handoff_id)
+    assert found is not None, "no kept-source record was written"
+    return found
+
+
 @herdr_server
-def test_success_emits_succeeded_and_closes_source_after_exit(server: IsolatedHerdr, handoff: HandoffCli,
-                                                              tmp_path: Path) -> None:
+def test_success_keeps_the_source_open_and_records_it(server: IsolatedHerdr, handoff: HandoffCli, tmp_path: Path) -> None:
     work, store = make_repo(tmp_path, dirty=False), tmp_path / "store"
     source = start_idle(server)
     handoff_id = new_record(handoff, store, source, work)
     log = EventLog(store)
     done = run_takeover(make_ref(source, work), ADAPTER, handoff_id, ControllerConfig(), log, handoff, server.cli,
                         store_root=store, worktree=work, push_allowed=True, env=server.env, **FAST)
-    assert (done.event, done.colour) == ("handoff.succeeded", Colour.GREEN), done
-    assert done.handoff_id == handoff_id and done.successor_id is None  # no successor handoff record was made
-    assert [e.event for e in log.read()] == ["handoff.takeover_started"] * 2 + ["handoff.succeeded"]  # the chain's, then one attempt
-    assert log.read()[-1] == done
-    assert submitted(server)[0] == "/exit"  # herdr-handoff typed the exit plan into the source; the controller did not
+    assert (done.event, done.colour, done.reason) == ("handoff.succeeded", Colour.GREEN, "source_kept"), done
+    assert [e.event for e in log.read()] == ["handoff.takeover_started"] * 2 + ["handoff.succeeded"]
+    assert submitted(server) == []  # nothing was typed into the source: no /exit, no /compact
     left = panes(server)
-    assert source not in left and len(left) == 1  # the source closed, exactly one successor
-    assert done.successor_pane_id == left[0] and done.successor_session_id is None
+    assert source in left and len(left) == 2  # the source is kept, exactly one successor
+    (child,) = [p for p in left if p != source]
+    assert done.successor_pane_id == child and source_is_handed_off(log.read())
+    kept = kept_of(store, handoff_id)
+    assert (kept.source_pane, kept.successor_pane, kept.harness, kept.worktree) == (source, child, "claude", str(work))
     record = json.loads((store / "outbox" / f"{handoff_id}.json").read_text())
-    assert record["takeover"]["phase"] == "source_closed" and record["takeover"]["child_pane"] == left[0]
+    assert record["takeover"]["phase"] == "confirmed" and record["takeover"]["close_options"]["keep_source"] is True
 
 
 @herdr_server
-def test_refusal_keeps_source_and_retries_then_compacts(server: IsolatedHerdr, handoff: HandoffCli,
-                                                        tmp_path: Path) -> None:
+def test_a_failed_takeover_keeps_the_source_untouched_and_never_compacts(server: IsolatedHerdr, handoff: HandoffCli,
+                                                                         tmp_path: Path) -> None:
     """The child is launched but never confirmed (herdr-handoff is given a confirm timeout shorter than the child's
-    start-up), so nothing proves the handoff happened: the source is compacted, and the event names the child."""
+    start-up): the chain ends red with the reason, the source keeps running, nothing is typed into it."""
     work, store = make_repo(tmp_path, dirty=False), tmp_path / "store"
     source = start_idle(server, "FAKE_TUI_COMPACT_S=6.0")
     server.start_delay(30.0)  # the child starts far later than the 0.5 s confirmation, however loaded the machine is
@@ -341,49 +344,75 @@ def test_refusal_keeps_source_and_retries_then_compacts(server: IsolatedHerdr, h
     done = run_takeover(make_ref(source, work), ADAPTER, handoff_id, ControllerConfig(max_attempts=2), log, handoff,
                         server.cli, store_root=store, worktree=work, push_allowed=True, env=server.env,
                         **{**FAST, "confirm_timeout_s": 0.5})
-    assert (done.event, done.colour) == ("handoff.failed_compacted", Colour.ORANGE), done.reason
-    assert done.reason and done.reason.startswith("launch_unconfirmed"), done.reason
-    assert [e.event for e in log.read()] == ["handoff.takeover_started"] * 4 + ["handoff.failed_compacted"]  # the chain's, two attempts, the compaction marker
-    document = handoff.document(store, handoff_id)
-    assert document is not None and document.is_file()
-    assert submitted(server)[:2] == ["/compact", pointer_text(document)]
-    (child,) = [p for p in panes(server) if p != source]  # the source stayed; the retry reused the one child
-    assert done.successor_pane_id == child and done.successor_id is None
+    assert (done.event, done.colour) == ("handoff.stuck", Colour.RED), done
+    assert done.reason and done.reason.startswith("takeover_failed_source_kept"), done.reason
+    assert "last takeover result: launch_unconfirmed" in done.reason
+    assert [e.event for e in log.read()] == ["handoff.takeover_started"] * 3 + ["handoff.stuck"]  # the chain's, two attempts
+    assert submitted(server) == []  # no /compact, no pointer, no /exit
+    assert source in panes(server) and not source_is_handed_off(log.read())
+    assert kept_store.read(store, handoff_id) is None
 
 
 @herdr_server
-def test_a_confirmed_child_with_a_dirty_source_is_red_and_never_compacted(server: IsolatedHerdr, handoff: HandoffCli,
-                                                                         tmp_path: Path) -> None:
+def test_release_honours_the_dirty_worktree_guard_and_force_closes(server: IsolatedHerdr, handoff: HandoffCli,
+                                                                  tmp_path: Path) -> None:
     work, store = make_repo(tmp_path, dirty=True), tmp_path / "store"
     source = start_idle(server)
     handoff_id = new_record(handoff, store, source, work)
     log = EventLog(store)
     done = run_takeover(make_ref(source, work), ADAPTER, handoff_id, ControllerConfig(max_attempts=3), log, handoff,
                         server.cli, store_root=store, worktree=work, push_allowed=True, env=server.env, **FAST)
-    (child,) = [p for p in panes(server) if p != source]
-    assert (done.event, done.colour) == ("handoff.stuck", Colour.RED), done
-    assert done.reason and done.reason.startswith(f"source_not_closed_successor_live: {child}"), done.reason
-    assert "last takeover result: source_dirty" in done.reason
-    assert done.successor_pane_id == child
-    assert submitted(server) == []  # no /compact, no pointer: the successor is already working
-    assert source in panes(server)  # the controller never closes the source
-    assert source_is_handed_off(log.read())
+    assert done.event == "handoff.succeeded"  # keeping the source is not blocked by a dirty worktree
+    refused = release_source(store, handoff_id, force=False, handoff=handoff, herdr=server.cli, env=server.env, log=log,
+                             idle_wait_s=30.0)
+    assert (refused.ok, refused.status) == (False, "source_dirty"), refused
+    assert source in panes(server) and kept_store.read(store, handoff_id) is not None and submitted(server) == []
+    forced = release_source(store, handoff_id, force=True, handoff=handoff, herdr=server.cli, env=server.env, log=log,
+                            idle_wait_s=30.0)
+    assert (forced.ok, forced.status) == (True, "source_closed"), forced
+    assert source not in panes(server) and len(panes(server)) == 1
+    assert submitted(server)[0] == "/exit"  # herdr-handoff typed the exit plan, on release only
+    assert kept_store.read(store, handoff_id) is None
+    assert [e.event for e in log.read()][-1] == "handoff.released"
 
 
 @herdr_server
-def test_a_source_that_ignores_exit_is_retried_on_the_same_child_then_red(server: IsolatedHerdr, handoff: HandoffCli,
-                                                                        tmp_path: Path) -> None:
+def test_release_of_a_clean_source_closes_it_and_purges_the_gate_registry(server: IsolatedHerdr, handoff: HandoffCli,
+                                                                         tmp_path: Path) -> None:
     work, store = make_repo(tmp_path, dirty=False), tmp_path / "store"
-    source = start_idle(server, "FAKE_TUI_IGNORE_EXIT=1")
+    source = start_idle(server)
     handoff_id = new_record(handoff, store, source, work)
-    done = run_takeover(make_ref(source, work), ShortExit(1.0), handoff_id, ControllerConfig(max_attempts=2),  # type: ignore[arg-type]
-                        EventLog(store), handoff, server.cli, store_root=store, worktree=work, push_allowed=True,
-                        env=server.env, **FAST)
-    (child,) = [p for p in panes(server) if p != source]  # one child, reused by the retry
-    assert (done.event, done.colour) == ("handoff.stuck", Colour.RED), done
-    assert done.reason and done.reason.startswith("source_not_closed_successor_live"), done.reason
-    assert "source_exit_failed" in done.reason and done.successor_pane_id == child
-    assert [t for t in submitted(server) if t != "/exit"] == []
+    state = {**server.env, "HERDR_ENGINEERING_STATE": str(tmp_path / "state"), "HERDR_PANE_ID": source}
+    record_subagent("start", json.dumps({"agent_id": "a1", "agent_type": "x"}), state)
+    record_subagent("stop", json.dumps({"agent_id": "a1", "agent_type": "x"}), state)
+    log = EventLog(store)
+    done = run_takeover(make_ref(source, work), ADAPTER, handoff_id, ControllerConfig(), log, handoff, server.cli,
+                        store_root=store, worktree=work, push_allowed=True, env=state, **FAST)
+    assert (done.event, done.colour) == ("handoff.succeeded", Colour.GREEN), done
+    assert subagent_status(source, state).known  # a kept source may still run subagents: its record stays
+    released = release_source(store, handoff_id, force=False, handoff=handoff, herdr=server.cli, env=state, log=log,
+                              idle_wait_s=30.0)
+    assert released.ok, released
+    assert source not in panes(server)
+    assert not subagent_status(source, state).known  # a reused pane id starts clean
+
+
+@herdr_server
+def test_a_dirty_source_is_released_without_force_when_the_controller_could_not_push(
+        server: IsolatedHerdr, handoff: HandoffCli, tmp_path: Path) -> None:
+    work, store = make_repo(tmp_path, dirty=True), tmp_path / "store"
+    source = start_idle(server)
+    handoff_id = new_record(handoff, store, source, work)
+    log = EventLog(store)
+    done = run_takeover(make_ref(source, work), ADAPTER, handoff_id, ControllerConfig(), log, handoff, server.cli,
+                        store_root=store, worktree=work, push_allowed=False, env=server.env, **FAST)
+    assert done.event == "handoff.succeeded" and kept_of(store, handoff_id).dirty_allowed
+    idle_style = release_source(store, handoff_id, force=False, handoff=handoff, herdr=server.cli, env=server.env,
+                                log=log, honour_recorded=False, idle_wait_s=30.0)
+    assert (idle_style.ok, idle_style.status) == (False, "source_dirty")  # the idle timeout closes only a clean source
+    assert release_source(store, handoff_id, force=False, handoff=handoff, herdr=server.cli, env=server.env, log=log,
+                          idle_wait_s=30.0).ok
+    assert source not in panes(server)
 
 
 @herdr_server
@@ -400,13 +429,13 @@ def test_retry_after_crash_does_not_launch_second_child(server: IsolatedHerdr, h
     done = run_takeover(make_ref(source, work), ADAPTER, handoff_id, ControllerConfig(), log, handoff, server.cli,
                         store_root=store, worktree=work, push_allowed=True, env=server.env, **FAST)
     assert done.event == "handoff.succeeded", done
-    assert panes(server) == [child]  # the source closed and no second child was launched
+    assert sorted(panes(server)) == sorted([source, child])  # no second child was launched
     assert done.successor_pane_id == child
 
 
 @herdr_server
-def test_a_closed_record_is_finished_without_calling_takeover(server: IsolatedHerdr, handoff: HandoffCli,
-                                                              tmp_path: Path) -> None:
+def test_a_repeated_takeover_of_a_kept_source_reuses_the_one_child(server: IsolatedHerdr, handoff: HandoffCli,
+                                                                  tmp_path: Path) -> None:
     work, store = make_repo(tmp_path, dirty=False), tmp_path / "store"
     source = start_idle(server)
     handoff_id = new_record(handoff, store, source, work)
@@ -416,106 +445,117 @@ def test_a_closed_record_is_finished_without_calling_takeover(server: IsolatedHe
     again = run_takeover(make_ref(source, work), ADAPTER, handoff_id, ControllerConfig(), EventLog(store), handoff,
                          server.cli, store_root=store, worktree=work, push_allowed=True, env=server.env, **FAST)
     assert (again.event, again.successor_pane_id) == ("handoff.succeeded", first.successor_pane_id)
-    assert len(panes(server)) == 1
+    assert len(panes(server)) == 2
 
 
 @herdr_server
-def test_push_not_allowed_passes_allow_dirty_and_the_dirty_source_is_closed(server: IsolatedHerdr, handoff: HandoffCli,
-                                                                           tmp_path: Path) -> None:
-    work, store = make_repo(tmp_path, dirty=True), tmp_path / "store"
-    source = start_idle(server)
-    handoff_id = new_record(handoff, store, source, work)
-    done = run_takeover(make_ref(source, work), ADAPTER, handoff_id, ControllerConfig(), EventLog(store), handoff,
-                        server.cli, store_root=store, worktree=work, push_allowed=False, env=server.env, **FAST)
-    assert done.event == "handoff.succeeded", done
-    assert source not in panes(server)
-
-
-@herdr_server
-def test_compaction_pointer_typed_after_compact(server: IsolatedHerdr, tmp_path: Path) -> None:
-    source = start_idle(server, "FAKE_TUI_COMPACT_S=6.0")
-    pointer = tmp_path / "documents" / "h.md"
-    done = compact_with_pointer(make_ref(source, tmp_path), ADAPTER, pointer, server.cli, poll_s=0.1,
-                                ready_timeout_s=30.0, work_start_timeout_s=30.0, work_end_timeout_s=60.0)
-    assert done and done.reason is None
-    assert submitted(server) == ["/compact", f"Your briefing is {pointer}; read it after compaction"]
-    assert "Compacted" in server.cli.read_visible(source)  # the pointer came after the compaction finished
-
-
-@herdr_server
-def test_compaction_is_not_typed_over_a_draft(server: IsolatedHerdr, tmp_path: Path) -> None:
-    source = start_idle(server, "FAKE_TUI_PREFILL=half-written")
-    done = compact_with_pointer(make_ref(source, tmp_path), ADAPTER, tmp_path / "h.md", server.cli, poll_s=0.1,
-                                ready_timeout_s=0.6)
-    assert not done and done.reason is StuckReason.COMPACTION_NOT_READY
-    assert submitted(server) == [] and "half-written" in server.cli.read_visible(source)
-
-
-@herdr_server
-def test_compaction_is_not_typed_into_a_blocked_agent_or_another_harness(server: IsolatedHerdr, tmp_path: Path) -> None:
-    blocked = server.start(extra_env="FAKE_TUI_BLOCKED=1")
-    assert wait_for(lambda: server.cli.agent_status(blocked) == "blocked", 15.0)
-    done = compact_with_pointer(make_ref(blocked, tmp_path), ADAPTER, tmp_path / "h.md", server.cli, poll_s=0.1,
-                                ready_timeout_s=0.5)
-    assert done.reason is StuckReason.BLOCKED
-    idle = start_idle(server)
-    codex = SessionRef(Harness.CODEX, idle, tmp_path, None, None)
-    other = compact_with_pointer(codex, adapter_for(Harness.CODEX), tmp_path / "h.md", server.cli, poll_s=0.1,
-                                 ready_timeout_s=0.5)
-    assert other.reason is StuckReason.WRONG_AGENT
-    assert submitted(server) == []
-
-
-@herdr_server
-def test_no_way_forward_is_red_with_reason(server: IsolatedHerdr, handoff: HandoffCli, tmp_path: Path) -> None:
+def test_no_way_forward_is_red_with_reason_and_the_source_is_untouched(server: IsolatedHerdr, handoff: HandoffCli,
+                                                                     tmp_path: Path) -> None:
     work, store = make_repo(tmp_path, dirty=False), tmp_path / "store"
-    source = start_idle(server, "FAKE_TUI_PREFILL=half-written")
-    server.start_delay(30.0)  # the child starts far later than the 0.5 s confirmation, however loaded the machine is
+    source = start_idle(server, "FAKE_TUI_PREFILL=half-written")  # a draft in the composer: nothing may be typed over it
+    server.start_delay(30.0)
     handoff_id = new_record(handoff, store, source, work)
     log = EventLog(store)
     done = run_takeover(make_ref(source, work), ADAPTER, handoff_id, ControllerConfig(max_attempts=2), log, handoff,
                         server.cli, store_root=store, worktree=work, push_allowed=True, env=server.env,
-                        **{**FAST, "confirm_timeout_s": 0.5, "compact_ready_timeout_s": 0.6})
+                        **{**FAST, "confirm_timeout_s": 0.5})
     assert (done.event, done.colour) == ("handoff.stuck", Colour.RED), done
-    assert done.reason and done.reason.startswith("takeover_refused_and_compaction_failed: compaction_not_ready")
+    assert done.reason and done.reason.startswith("takeover_failed_source_kept")
     assert "last takeover result: launch_unconfirmed" in done.reason
-    assert [e.event for e in log.read()] == ["handoff.takeover_started"] * 4 + ["handoff.stuck"]  # the chain's, two attempts, the compaction marker
     assert source in panes(server) and submitted(server) == []  # nothing typed, nothing closed
+    assert "half-written" in server.cli.read_visible(source)
     assert done.successor_pane_id in panes(server) and not source_is_handed_off(log.read())
 
 
 @herdr_server
-def test_a_terminal_event_that_leaves_the_source_open_keeps_the_gate_registry(
-        server: IsolatedHerdr, handoff: HandoffCli, tmp_path: Path) -> None:
-    """Red or orange leaves the source pane and its subagents running; only a close may purge their record."""
-    work, store = make_repo(tmp_path, dirty=True), tmp_path / "store"
+def test_a_failed_chain_leaves_the_source_subagent_registry_alone(server: IsolatedHerdr, handoff: HandoffCli,
+                                                                  tmp_path: Path) -> None:
+    """A red end leaves the source pane and its subagents running; only a close may purge their record."""
+    work, store = make_repo(tmp_path, dirty=False), tmp_path / "store"
     source = start_idle(server)
+    server.start_delay(30.0)
     handoff_id = new_record(handoff, store, source, work)
     state = {**server.env, "HERDR_ENGINEERING_STATE": str(tmp_path / "state"), "HERDR_PANE_ID": source}
     record_subagent("start", json.dumps({"agent_id": "a1", "agent_type": "x"}), state)
     registry = tmp_path / "state" / "subagents"
     assert any(registry.rglob("a1"))
     done = run_takeover(make_ref(source, work), ADAPTER, handoff_id, ControllerConfig(max_attempts=1), EventLog(store),
-                        handoff, server.cli, store_root=store, worktree=work, push_allowed=True, env=state, **FAST)
+                        handoff, server.cli, store_root=store, worktree=work, push_allowed=True, env=state,
+                        **{**FAST, "confirm_timeout_s": 0.5})
     assert done.event == "handoff.stuck"
     assert source in panes(server)
     assert any(registry.rglob("a1"))  # the subagent is still alive, so a later chain must still see it
 
 
 @herdr_server
-def test_a_closed_source_purges_the_gate_registry(server: IsolatedHerdr, handoff: HandoffCli, tmp_path: Path) -> None:
+def test_the_controller_marks_the_source_tells_the_successor_and_times_out_a_clean_source(
+        server: IsolatedHerdr, handoff: HandoffCli, tmp_path: Path) -> None:
     work, store = make_repo(tmp_path, dirty=False), tmp_path / "store"
     source = start_idle(server)
     handoff_id = new_record(handoff, store, source, work)
-    state = {**server.env, "HERDR_ENGINEERING_STATE": str(tmp_path / "state"), "HERDR_PANE_ID": source}
-    record_subagent("start", json.dumps({"agent_id": "a1", "agent_type": "x"}), state)
-    record_subagent("stop", json.dumps({"agent_id": "a1", "agent_type": "x"}), state)
-    assert subagent_status(source, state).known  # the pane's record exists, with nothing live in it
-    done = run_takeover(make_ref(source, work), ADAPTER, handoff_id, ControllerConfig(), EventLog(store), handoff,
-                        server.cli, store_root=store, worktree=work, push_allowed=True, env=state, **FAST)
-    assert (done.event, done.colour) == ("handoff.succeeded", Colour.GREEN), done
-    assert source not in panes(server)
-    assert not subagent_status(source, state).known  # a reused pane id starts clean
+    log = EventLog(store)
+    assert run_takeover(make_ref(source, work), ADAPTER, handoff_id, ControllerConfig(), log, handoff, server.cli,
+                        store_root=store, worktree=work, push_allowed=True, env=server.env, **FAST).event == "handoff.succeeded"
+    (child,) = [p for p in panes(server) if p != source]
+    assert wait_for(lambda: server.cli.agent_status(child) == "idle", 30.0), "the successor never became idle"
+    tried: dict[str, float] = {}
+    now = time.time()
+    service_kept(store, ControllerConfig(), server.cli, handoff, log, server.cli.agents() or [], server.env, now, tried)
+    kept = kept_of(store, handoff_id)
+    assert kept.source_marked and kept.successor_told
+    texts = submitted(server)
+    assert any(t.startswith("HANDOFF DONE") for t in texts) and any(t.startswith("HANDOFF Q&A") for t in texts), texts
+    notice = next(t for t in texts if t.startswith("HANDOFF Q&A"))
+    assert f"herdr-eng handoff release {handoff_id}" in notice and source in notice
+    assert [e.event for e in log.read()][-1] == "handoff.source_kept"
+    # nobody asked or released for source_keep_hours: the operator is told, and a clean source is closed
+    later = now + ControllerConfig().source_keep_hours * 3600 + 1
+    service_kept(store, ControllerConfig(), server.cli, handoff, log, server.cli.agents() or [], server.env, later, tried)
+    names = [e.event for e in log.read()]
+    assert "handoff.notified" in names and names[-1] == "handoff.released", names
+    assert source not in panes(server) and kept_store.read(store, handoff_id) is None
+    assert next(e for e in log.read() if e.event == "handoff.notified").reason.startswith("source_idle_timeout")
+
+
+@herdr_server
+def test_an_ask_restarts_the_idle_timeout_and_a_dirty_source_is_notified_and_kept(
+        server: IsolatedHerdr, handoff: HandoffCli, tmp_path: Path) -> None:
+    work, store = make_repo(tmp_path, dirty=True), tmp_path / "store"
+    source = start_idle(server)
+    handoff_id = new_record(handoff, store, source, work)
+    log = EventLog(store)
+    run_takeover(make_ref(source, work), ADAPTER, handoff_id, ControllerConfig(), log, handoff, server.cli,
+                 store_root=store, worktree=work, push_allowed=True, env=server.env, **FAST)
+    cfg = ControllerConfig()
+    start = kept_of(store, handoff_id).since
+    kept_store.update(store, handoff_id, last_ask_at=start + 20 * 3600)  # asked 4 hours before the timeout would have hit
+    at = start + cfg.source_keep_hours * 3600 + 60
+    service_kept(store, cfg, server.cli, handoff, log, server.cli.agents() or [], server.env, at, {})
+    assert "handoff.notified" not in [e.event for e in log.read()]  # the ask counts: nothing happens yet
+    service_kept(store, cfg, server.cli, handoff, log, server.cli.agents() or [], server.env, at + 20 * 3600, {})
+    reasons = [e.reason or "" for e in log.read() if e.event == "handoff.notified"]
+    assert [r.split(":")[0] for r in reasons] == ["source_idle_timeout", "source_idle_kept"], reasons
+    assert "source_dirty" in reasons[1]
+    assert source in panes(server) and kept_store.read(store, handoff_id) is not None  # dirty: notified, kept
+    assert "handoff.released" not in [e.event for e in log.read()]
+
+
+@herdr_server
+def test_ask_by_pane_types_the_question_into_an_idle_source_and_reads_back_what_follows(
+        server: IsolatedHerdr, tmp_path: Path) -> None:
+    source = start_idle(server)
+    kept = kept_store.KeptSource("", "", source, None, "claude", None, None, str(tmp_path), time.time())
+    done = ask_source(tmp_path / "store", kept, "which branch are you on?", herdr=server.cli, env=server.env, timeout_s=30.0,
+                      poll_s=0.2)
+    asked = [t for t in submitted(server) if t.startswith("HANDOFF QUESTION")]
+    assert len(asked) == 1 and "which branch are you on?" in asked[0]
+    assert done.via == "pane"  # the fixture program never answers: the call ends by its own bound, never hangs or raises
+    blocked = server.start(extra_env="FAKE_TUI_BLOCKED=1")
+    assert wait_for(lambda: server.cli.agent_status(blocked) == "blocked", 15.0)
+    refused = ask_source(tmp_path / "store", kept_store.KeptSource("", "", blocked, None, "claude", None, None, "", 0.0),
+                         "q", herdr=server.cli, env=server.env, timeout_s=1.0, poll_s=0.2)
+    assert not refused.ok and "never ready" in refused.error  # a blocked source is not typed into
+    assert [t for t in submitted(server) if t.startswith("HANDOFF QUESTION")] == asked
 
 
 # --- no herdr server: herdr-handoff that fails or hangs ---------------------------------------------------------------
@@ -546,7 +586,7 @@ def test_attempts_exhausted_by_failures_end_red_without_compacting(script: str, 
     log = EventLog(tmp_path / "store")
     done = run_takeover(ref, ShortExit(0.2), CHILD_ID, ControllerConfig(max_attempts=2), log, broken, HerdrCli("/nonexistent/herdr"),  # type: ignore[arg-type]
                         store_root=tmp_path / "store", worktree=tmp_path, push_allowed=True, env={}, confirm_timeout_s=0.1,
-                        call_margin_s=margin_s, retry_delay_s=0.0, poll_s=0.1, ready=lambda: True)
+                        call_margin_s=margin_s, retry_delay_s=0.0, ready=lambda: True)
     assert (done.event, done.colour) == ("handoff.stuck", Colour.RED), done
-    assert done.reason and done.reason.startswith("no_briefing") and expected in done.reason, done.reason
+    assert done.reason and done.reason.startswith("takeover_failed_source_kept") and expected in done.reason, done.reason
     assert [e.event for e in log.read()] == ["handoff.takeover_started"] * 3 + ["handoff.stuck"]  # the chain's, then one per attempt

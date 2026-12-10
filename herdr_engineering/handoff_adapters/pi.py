@@ -74,8 +74,8 @@ def last_usage(path: Path) -> tuple[int, str | None, str | None] | None:
     return None
 
 
-def _configured_window(models_json: Path, provider: str | None, model: str | None) -> int | None:
-    """contextWindow Pi's models.json lists for the provider's model, else None."""
+def _configured_model(models_json: Path, provider: str | None, model: str | None) -> tuple[int, int | None] | None:
+    """(contextWindow, maxTokens or None) Pi's models.json lists for the provider's model, else None."""
     try:
         providers = json.loads(models_json.read_text(encoding="utf-8"))["providers"]
         entries = providers[provider]["models"]
@@ -85,10 +85,33 @@ def _configured_window(models_json: Path, provider: str | None, model: str | Non
         return None
     for entry in entries:  # one malformed entry must not hide the others
         if isinstance(entry, dict) and entry.get("id") == model:
-            window = entry.get("contextWindow")
-            if isinstance(window, int) and window > 0:
-                return window
+            window, limit = entry.get("contextWindow"), entry.get("maxTokens")
+            if isinstance(window, int) and not isinstance(window, bool) and window > 0:
+                return window, limit if isinstance(limit, int) and not isinstance(limit, bool) and limit > 0 else None
     return None
+
+
+def _configured_window(models_json: Path, provider: str | None, model: str | None) -> int | None:
+    """contextWindow Pi's models.json lists for the provider's model, else None."""
+    found = _configured_model(models_json, provider, model)
+    return found[0] if found else None
+
+
+def compaction_reserve_tokens(window: int, max_tokens: int | None) -> int:
+    """The tokens pi-engineering's autoTune keeps free: clamp(max(min(maxTokens, 32768), round(window x 0.125)), 16384, 65536).
+    Pi compacts when the context passes `window - reserve`."""
+    allowance = min(max_tokens, 32_768) if max_tokens else 0
+    return min(65_536, max(16_384, max(allowance, round(window * 0.125))))
+
+
+def compaction_point_tokens(window: int, max_tokens: int | None) -> int:
+    """Where pi compacts a session of this window: `window - reserve`."""
+    return max(1, window - compaction_reserve_tokens(window, max_tokens))
+
+
+def handoff_at_tokens(window: int, max_tokens: int | None, margin_tokens: int = 8192) -> int:
+    """Where a session must hand off so that pi never compacts it: its compaction point minus a margin (at least 1)."""
+    return max(1, compaction_point_tokens(window, max_tokens) - margin_tokens)
 
 
 class PiAdapter:
@@ -125,13 +148,15 @@ class PiAdapter:
         if found is None:
             return None
         used, provider, model = found
-        recorded = _configured_window(self._home / ".pi" / "agent" / "models.json", provider, model)
+        configured = _configured_model(self._home / ".pi" / "agent" / "models.json", provider, model)
         window_source: WindowSource
-        if recorded is not None:  # Pi's own configuration for that model, not a figure written with the usage entry
-            window, window_source = recorded, "recorded"
+        if configured is not None:  # Pi's own configuration for that model, not a figure written with the usage entry
+            window, window_source = configured[0], "recorded"
         else:
             window, window_source = lookup_window(model)
-        return ContextReading(used, window, "pi-session", window_source, time.time())
+        # Without pi's control socket (an older pi) the trigger is computed from the same formula pi compacts by.
+        point = compaction_point_tokens(window, configured[1] if configured else None)
+        return ContextReading(used, window, "pi-session", window_source, time.time(), compaction_tokens=point)
 
     def drain_input(self, order: str) -> TypedInput:
         return TypedInput(order, ("Enter",))
