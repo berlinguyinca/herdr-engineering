@@ -28,6 +28,8 @@ from .policy import DispatchPolicy, Policy
 
 LAUNCH_TIMEOUT_S = 90
 _PANE_ID = re.compile(r"\bw[\w-]*:p[\w-]*\b")
+_IDENT = re.compile(r"[A-Za-z0-9_][\w.@:-]*")  # ids and machine names: no spaces, newlines, leading dash
+ORCHESTRATOR_ROLE = ("orchestration only: it never edits, builds or runs executor work; it dispatches and watches")
 _HIGH_EFFORT = frozenset({"max", "ultra"})
 
 
@@ -151,12 +153,32 @@ def validate_plan(plan: DispatchPlan, policy: DispatchPolicy) -> None:
         if o.harness is not ExecHarness.CLAUDE or o.model != policy.orchestrator_model or o.executes:
             raise LimitViolation(f"orchestrator {o.id} must be claude/{policy.orchestrator_model} and never execute")
         _check_effort_and_model(o.id, o.effort, o.model, policy)
+        _check_names(o.id, o.machine)
+        if o.role != ORCHESTRATOR_ROLE:
+            raise LimitViolation(f"orchestrator {o.id}: the role text is fixed and was edited")
     runs = [s for s in plan.steps if s.command is Command.RUN]
     if len(runs) > policy.max_executors:
         raise LimitViolation(f"{len(runs)} concurrent executors > max_executors {policy.max_executors}")
     for s in plan.steps:
         validate_routing(s.command, s.harness, s.model, policy)
         _check_effort_and_model(s.id, s.effort, s.model, policy)
+        _check_names(s.id, s.machine)
+        _check_prompt(s, plan.goal, policy)
+
+
+def _check_names(ident: str, machine: str | None) -> None:
+    for value in (ident, machine):
+        if value is not None and not _IDENT.fullmatch(value):
+            raise LimitViolation(f"{ident}: {value!r} is not a plain id or machine name")
+
+
+def _check_prompt(s: Step, goal: str, policy: DispatchPolicy) -> None:
+    """The prompt typed into the launched agent is exactly what build_plan composes for its command, never free text."""
+    if s.command is Command.RUN:
+        if s.profile != policy.autospec_profile or s.prompt != f"{Command.RUN.value} --profile {policy.autospec_profile}":
+            raise LimitViolation(f"{s.id}: a run step's prompt and profile are fixed by policy (autospec_profile)")
+    elif s.prompt != f"{Command.DEFINE.value} {goal}":
+        raise LimitViolation(f"{s.id}: a define step's prompt must be exactly `{Command.DEFINE.value} <goal>`")
 
 
 def _check_effort_and_model(what: str, effort: str, model: str, policy: DispatchPolicy) -> None:
@@ -200,7 +222,7 @@ def build_plan(goal: str, repo: str, policy: DispatchPolicy, caps: Sequence[Mach
         return best
 
     orch = Orchestrator("orchestrator-1", ExecHarness.CLAUDE, policy.orchestrator_model, "default",
-                        "orchestration only: it never edits, builds or runs executor work; it dispatches and watches",
+                        ORCHESTRATOR_ROLE,
                         str(worktrees_root), place("the orchestrator", Harness.CLAUDE))
     base = _slug(repo)
     define_id = "step-1-define"
