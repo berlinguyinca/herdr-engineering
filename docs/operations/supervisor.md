@@ -15,6 +15,10 @@ APPROVE.
 | `herdr-eng supervisor run --once --json` | one pass: scan, classify, policy, act-or-escalate (dry-run unless `--apply`) |
 | `herdr-eng supervisor scan [--machine L] [--json] [--all]` | table or JSON of findings; never sends keys |
 | `herdr-eng supervisor digest [--since 24h] [--json] [--capacity]` | periodic digest: shipped PRs/branches, blocked panes, open escalations, approvals and refusals, breakers, stalls with proposed fixes, per-machine load, token ledger, drift watch |
+| `herdr-eng supervisor ci [--json] [--repo OWNER/NAME]` | read-only PR and CI watch for the repos the local panes work on; PROPOSED actions only (also a digest section, `--no-ci` skips it) |
+| `herdr-eng supervisor conflicts [--json]` | read-only: agent panes sharing a worktree, a repo and branch, a mismatched branch or uncommitted files; recommendations only (also a digest section) |
+| `herdr-eng supervisor learn [--json]` | record human takeovers of escalated prompts and write PROPOSED policy rules to `proposals.json`; nothing is applied |
+| `herdr-eng supervisor policy apply-proposal <id> --yes` | a human merges one proposal into the user policy; refused without `--yes` and for anything on the hard-escalate list |
 | `herdr-eng supervisor ledger [--since 24h] [--json] [--pricing F]` | read-only token usage and cost estimate per session, pane, harness and model; orchestrator vs executor vs other |
 | `herdr-eng supervisor context <pane>` | big-picture record for `<pane id>` or `<machine>/<pane id>` |
 | `herdr-eng supervisor policy check\|show [--policy F]` | validate or print the policy |
@@ -137,13 +141,44 @@ the packaged `supervisor/data/supervisor-pricing.default.yaml`, overridden by
 The default carries no claude prices on purpose: fill them in from your own plan. A model without a rule, or a rule
 missing a price for a token kind that was used, reports tokens with cost `unknown`, never a guess.
 
-**Drift watch.** Per local pane with a session, a TF-IDF cosine compares the first prompt (the objective) with the
-last `--drift-window` prompts (default 5) from the `summary history` prompts. A session with at least
-`--drift-min-prompts` prompts (default 10) whose similarity is under `--drift-threshold` (default 0.10) appears under
+**Drift watch.** Per local pane with a session, a TF-IDF cosine compares the objective with the last `--drift-window`
+prompts (default 5) from the `summary history` prompts. The objective is the first REAL prompt: handoff briefings
+("Resume this private herdr handoff", `# Handoff`, "This session is being continued"), file pointers ("read
+/path/brief.md"), skill expansions (`# Title` text), slash-only commands and anything under six meaningful words are
+skipped, so a session that starts from a handoff is anchored on its first typed request. A session is flagged only when
+it has at least `--drift-min-prompts` real prompts (default 10), at least three real prompts in the window, and a
+similarity under `--drift-threshold` (default 0.10); a missed drift is preferred to a false alarm. It appears under
 "consider a fresh session" with the prompt numbers and the similarity. A drift already published by `summary publish`
 in the session's `.graph.json` sidecar is reported as it is. It is a lexical heuristic: it can miss a drift that reuses
 the objective's words and flag a legitimate pivot, so treat it as a prompt to look, not a verdict. Nothing here runs
 `summary report` or `publish`.
+
+**PR and CI watch.** `supervisor ci` takes the repos, branches and PR links of the local panes (read-only git facts and
+the session contexts), reads each pull request with `gh pr view/list` under the user's own login, and classifies it:
+converged-and-green, red, pending, pending-too-long (default 60 minutes, `ci.pending_too_long_minutes`),
+blocked-on-human (hold label, draft, conflict, changes requested, a failed review gate, or green CI that GitHub still
+reports blocked or behind) and no-required-checks. CI is per repo: only `ci/woodpecker/*` contexts count; GitHub
+Actions runs are ignored and never recommended. For a red PR the failing step's log tail is read from Woodpecker with the
+read-only token file (`~/.config/woodpecker/token`; the token is never printed or stored, tails are redacted) and the
+cause is classified as flaky/hang (a `unit-gates` log cut short with no test summary), lint, test or infra. Each finding
+carries the recommended action and the one the `ci:` policy allows: retrigger with an empty commit, fix and push, ship
+via `herdr-eng ship`, merge when green (arm `gh pr merge --auto --squash`), or escalate. Nothing is executed. Where
+`.herdr/pipeline.yaml` is `mode: on` CI merges, so a merge is never proposed and a fix goes through `herdr-eng ship`;
+held, draft, conflicting and `--admin`-only cases always escalate. The `ci:` section of the policy is strict YAML; every
+action that pushes or merges defaults to `escalate` until the policy says `propose`.
+
+**Conflicts.** `supervisor conflicts` uses each pane's foreground directory and `git --no-optional-locks` to find two or
+more agent panes in one worktree, panes on one repo and branch from different checkouts, a pane whose branch differs
+from the branch its session recorded, and panes in different worktrees with overlapping uncommitted files. The
+recommendation is serialize, separate worktree (under `~/.local/share/worktrees`) or escalate; nothing is changed.
+
+**Learning loop.** An escalated prompt that vanishes from a pane that is still there, with no key sent by the supervisor,
+is a human takeover. `supervisor run` and `supervisor learn` log it to `takeovers.jsonl` (harness, prompt kind, command
+shape, repo, what the pane did next; no screen text). `learn` clusters takeovers (three or more, two followed by work)
+into PROPOSED approve rules in `proposals.json` with evidence counts; the human's answer is not observed, so a human
+reviews each one. `supervisor policy apply-proposal <id> --yes` appends one rule after the existing rules, validates the
+merged strict YAML, and refuses any rule that would approve force-push, main, production deploys, credentials, sudo,
+`rm -rf`, payments, the bender rollout or a suspected injection.
 
 ## Policy
 

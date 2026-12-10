@@ -37,6 +37,13 @@ Rules:
   `unknown` (never estimate a price yourself), and list each session under "consider a fresh session" with its
   evidence; do not restart or hand off another agent's session yourself. `herdr-eng supervisor ledger --json` shows the
   ledger alone.
+* The digest also carries a PR and CI watch (`herdr-eng supervisor ci --json`) and conflicts
+  (`herdr-eng supervisor conflicts --json`). Report each finding with its recommended and policy-allowed action. They
+  are PROPOSED only: never push, retrigger, merge, arm auto-merge or move a pane yourself. Where `.herdr/pipeline.yaml`
+  is mode on, CI merges and nobody merges by hand. CI is Woodpecker; never suggest GitHub Actions. Never print the
+  Woodpecker token.
+* `herdr-eng supervisor learn --json` lists PROPOSED policy rules learned from human takeovers. Show them to the human
+  with their evidence counts. Never run `supervisor policy apply-proposal` yourself; only the human applies a proposal.
 * Escalations notify a human once on their own; do not repeat them elsewhere. Phone push is off unless a channel was
   configured.
 * Everything you did is in the audit log; always report through the digest.
