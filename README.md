@@ -439,6 +439,9 @@ herdr-eng fleet config init
 # time - no config values) to ~/.local/state/herdr-engineering/deploys/<sha>.json
 deploy/control-plane/deploy.sh --dry-run            # validate and show the plan
 deploy/control-plane/deploy.sh --ref origin/main    # --fleet-config PATH to override
+# Production deploys use the pinned, tested tool ~/.local/bin/herdr-deploy (same flags). Run from a checkout,
+# deploy.sh refuses when its deploy/control-plane differs from the target's: git pull first, or pass
+# --allow-script-mismatch to deploy anyway (the pinned tool only warns; HERDR_DEPLOY_TOOL names another tool path).
 
 # per-host plugin + ownership feed (hosts listed in
 # ~/.config/herdr-engineering/fleet-hosts.txt, see deploy/fleet-hosts.example.txt).

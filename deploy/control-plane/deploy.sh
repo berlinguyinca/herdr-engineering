@@ -452,7 +452,8 @@ check_control_plane_matches_target() {
   paths="$(differing_control_plane_paths)"
   [ -n "$paths" ] || return 0
   count="$(printf '%s\n' "$paths" | wc -l)"
-  shown="$(printf '%s\n' "$paths" | head -n 5 | paste -sd, - | sed 's/,/, /g')"
+  # awk reads all its input (head would close the pipe early: SIGPIPE, and set -e under pipefail would end the deploy silently)
+  shown="$(printf '%s\n' "$paths" | awk 'NR <= 5 { printf "%s%s", (NR > 1 ? ", " : ""), $0 }')"
   [ "$count" -le 5 ] || shown="$shown, and $((count - 5)) more"
   self="$(readlink -f "${BASH_SOURCE[0]}")"
   tool="${HERDR_DEPLOY_TOOL:-$HOME/.local/bin/herdr-deploy}"

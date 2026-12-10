@@ -5,6 +5,10 @@ YYYY-MM-DD. The format follows Keep a Changelog.
 
 ## [Unreleased]
 
+### Fix: deploy.sh refuses a checkout whose deploy/control-plane differs from the target's
+
+- `deploy/control-plane/deploy.sh` ran the LOCAL checkout's scripts while deploying the target ref's compose files and image, so a stale checkout (no `git pull`) deployed with missing variables and steps. After taking the deploy lock and resolving the target, it now compares the whole `deploy/control-plane/` directory (uncommitted edits and untracked files included) with the target's. Identical: silent. Different, run from a checkout or worktree: refused with exit 1, naming up to 5 differing paths, before any deploy step: deploy with the pinned tool (`~/.local/bin/herdr-deploy`, or `HERDR_DEPLOY_TOOL`) or `git pull` the checkout. Different, run as the pinned tool: a warning, then the deploy (the tool deliberately runs its own tested scripts against any ref). `--dry-run` only warns. The new `--allow-script-mismatch` deploys anyway with a warning; the manual recovery command printed after a failed rollback passes it.
+
 ### Fix: two flaky tests (a lost SIGWINCH wake-up in the pane viewer, a reset socket in the raw HTTP helper)
 
 - `herdr_engineering/pane_viewer.py`: a resize that landed just before `select()` blocked set Python's signal flag without interrupting the syscall, so the redraw waited for the next key or timer (a keypress redrew immediately). The viewer now also hands the wake pipe to `signal.set_wakeup_fd`, so the C-level handler wakes `select()` itself; the previous fd is restored on exit. `test_resize_redraws_at_the_new_width` failed about 1 in 150 runs under CPU load before, 0 in 900 after.
