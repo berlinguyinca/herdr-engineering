@@ -126,3 +126,48 @@ def test_unchanged_screen_after_the_human_probe_is_sent(tmp_path):
     pane = fleet.add(make_pane(), PROMPT, PROMPT, PROMPT, PROMPT, PROMPT, after_keys=IDLE)
     out, _ = run_with_human(tmp_path, finding(pane), fleet)
     assert out.result is ActResult.SENT_VERIFIED and fleet.sent == [("local/w1:p1", ("enter",))]
+
+
+class FailsOnNthRead(MemoryFleet):
+    """An in-memory fleet whose read_screen raises on the Nth call (1-based), as a remote machine can."""
+
+    def __init__(self, fail_on: int) -> None:
+        super().__init__()
+        self.fail_on = fail_on
+
+    def read_screen(self, pane):
+        if len(self.reads) + 1 == self.fail_on:
+            self.reads.append(pane.key)
+            raise OSError("remote read failed")
+        return super().read_screen(pane)
+
+
+def test_first_reread_raising_sends_nothing_and_is_audited(tmp_path):
+    fleet = FailsOnNthRead(1)
+    pane = fleet.add(make_pane(), PROMPT, after_keys=IDLE)
+    out, rows = run(tmp_path, finding(pane), fleet)
+    assert out.result is ActResult.ABORTED_SCREEN_CHANGED and fleet.sent == []
+    assert "unreadable" in out.detail and rows[-1]["result"] == "aborted_screen_changed" and rows[-1]["keys"] == []
+
+
+def test_human_probe_reads_raising_send_nothing_and_are_audited(tmp_path):
+    for nth in (2, 3):  # the two probe reads inside HumanGuard._sign_of_human
+        fleet = FailsOnNthRead(nth)
+        pane = fleet.add(make_pane(), PROMPT, PROMPT, PROMPT, PROMPT, PROMPT, after_keys=IDLE)
+        out, rows = run_with_human(tmp_path, finding(pane), fleet)
+        assert out.result is ActResult.ABORTED_SCREEN_CHANGED and fleet.sent == [], nth
+        assert "unreadable" in out.detail and rows[-1]["result"] == "aborted_screen_changed", nth
+
+
+def test_verify_read_raising_after_the_send_is_audited_not_raised(tmp_path):
+    from herdr_engineering.supervisor.limits import LimitGuard
+    from herdr_engineering.supervisor.policy import Limits
+    fleet = FailsOnNthRead(2)  # read 1 is the fresh check; read 2 is the first verify read, after the keys went out
+    pane = fleet.add(make_pane(), PROMPT, PROMPT, after_keys=IDLE)
+    audit = AuditLog(tmp_path / "audit.jsonl")
+    limits = LimitGuard(tmp_path / "limits.json", Limits())
+    out = act(finding(pane), apply=True, screens=fleet, sink=fleet, audit=audit, limits=limits, settle_s=0, attempts=2)
+    assert out.result is ActResult.SENT_UNVERIFIED and out.keys == ("enter",)
+    assert fleet.sent == [("local/w1:p1", ("enter",))]
+    rows = audit.read()
+    assert rows[-1]["result"] == "sent_unverified" and rows[-1]["keys"] == ["enter"] and "unreadable" in rows[-1]["detail"]

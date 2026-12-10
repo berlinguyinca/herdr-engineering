@@ -145,7 +145,10 @@ def _decide(finding: Finding, apply: bool, screens: ScreenSource, sink: KeySink,
         return ActOutcome(ActResult.NO_KEYS, "classifier proposed no keys")
     if not set(keys) <= SAFE_KEYS:
         return ActOutcome(ActResult.KEYS_NOT_ALLOWED, f"keys outside allowlist: {sorted(set(keys) - SAFE_KEYS)}")
-    fresh = classify(screens.read_screen(finding.pane), finding.pane.harness)
+    try:
+        fresh = classify(screens.read_screen(finding.pane), finding.pane.harness)
+    except Exception:  # a remote read can raise; an unreadable pane never gets keys
+        return ActOutcome(ActResult.ABORTED_SCREEN_CHANGED, "pane unreadable before sending; no keys sent")
     if fresh.kind is not finding.kind or excerpt_hash(fresh.excerpt) != excerpt_hash(finding.excerpt):
         return ActOutcome(ActResult.ABORTED_SCREEN_CHANGED, "prompt differs from the one that was approved")
     refusal = gate.refusal() if gate else None  # last look, right before the keys go out
@@ -157,7 +160,10 @@ def _decide(finding: Finding, apply: bool, screens: ScreenSource, sink: KeySink,
         _escalate(finding, attention)  # a capped or looping approval needs a person
         return ActOutcome(ActResult.BREAKER_OPEN if over.breaker else ActResult.RATE_LIMITED,
                           over.reason + "; no keys sent")
-    occupied = human.check(finding.pane, screens) if human else None
+    try:
+        occupied = human.check(finding.pane, screens) if human else None
+    except Exception:  # the probe reads the pane twice; if that fails nobody knows whether a person is typing
+        return ActOutcome(ActResult.ABORTED_SCREEN_CHANGED, "pane unreadable during the human check; no keys sent")
     if occupied:
         return ActOutcome(ActResult.HUMAN_ACTIVE, occupied + "; no keys sent")
     if human is not None:  # the probe slept and read twice: look once more so the keys go to the approved prompt
@@ -185,7 +191,10 @@ def _verify(finding: Finding, screens: ScreenSource, keys: Sequence[str], settle
     original = excerpt_hash(finding.excerpt)
     for _ in range(attempts):
         time.sleep(settle_s)
-        now = classify(screens.read_screen(finding.pane), finding.pane.harness)
+        try:
+            now = classify(screens.read_screen(finding.pane), finding.pane.harness)
+        except Exception:  # the keys are already out: report that, so the caps and the audit log count them
+            return ActOutcome(ActResult.SENT_UNVERIFIED, "pane unreadable after sending", tuple(keys))
         if now.kind is not finding.kind or excerpt_hash(now.excerpt) != original:
             return ActOutcome(ActResult.SENT_VERIFIED, "pane left the prompt", tuple(keys))
     return ActOutcome(ActResult.SENT_UNVERIFIED, "prompt still on screen after sending", tuple(keys))
