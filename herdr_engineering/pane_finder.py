@@ -135,7 +135,7 @@ def sort_rows(rows: list[Row]) -> list[Row]:
 def search_text(row: Row) -> str:
     if row.error:
         return f"{row.machine} host unreachable {row.error}".lower()
-    return " ".join((row.machine, row.state, row.agent, row.workspace, row.tab, row.task, row.cwd, row.branch,
+    return " ".join((row.machine, row.state, row.agent or "shell", row.workspace, row.tab, row.task, row.cwd, row.branch,
                      row.pane_id)).lower()
 
 
@@ -204,8 +204,9 @@ def render_list(rows: list[Row], ui: UI, width: int, height: int, *, total: int 
         dot = _STATE_DOT.get(r.state, "?")
         where = f"{r.workspace}/{r.tab}" if r.tab else r.workspace
         place = r.cwd + (f" ({r.branch})" if r.branch else "")
-        text = (pad(r.machine, host_w) + " " + pad(r.agent or "-", agent_w) + " " + pad(where, where_w) + " "
-                + pad(r.task or "-", task_w) + (" " + pad(place, cwd_w) if cwd_w else ""))
+        # A pane with no agent is a plain shell (the popup header already says so); one with no title says that too.
+        text = (pad(r.machine, host_w) + " " + pad(r.agent or "shell", agent_w) + " " + pad(where, where_w) + " "
+                + pad(r.task or "(no title)", task_w) + (" " + pad(place, cwd_w) if cwd_w else ""))
         mark = "▸ " if i == sel else "  "
         line = _paint(mark, "bold", color) + _paint(dot, _STATE_COLOR.get(r.state, "gray"), color) + " " + text
         if i == sel and color:

@@ -47,6 +47,15 @@ def test_filter_is_case_insensitive_and_every_word_must_match_any_field():
     assert [r.pane_id for r in pf.filter_rows(ROWS, "main")] == ["w1:p1", "w1:p2", "w3:p1"]   # git branch
 
 
+def test_a_pane_without_an_agent_is_listed_and_found_as_a_shell():
+    # A plain shell beside an agent (no agent, no title) used to read "? local - ruler of ci/1 -".
+    shell = [r for r in ROWS if r.pane_id == "w1:p2"]
+    frame = pf.render_list(shell, UI(), 120, 6, color=False)
+    line = next(ln for ln in frame if "w1" in ln or "shell" in ln)
+    assert "shell" in line and "(no title)" in line
+    assert [r.pane_id for r in pf.filter_rows(ROWS, "shell")] == ["w1:p2"]
+
+
 def test_build_rows_joins_workspace_and_tab_names_and_skips_excluded_panes():
     panes = [{"pane_id": "w1:p1", "workspace_id": "w1", "tab_id": "w1:t1", "agent": "claude", "agent_status": "working",
               "terminal_title_stripped": "Fix \x1b[31mthe\x07 thing", "label": "my label", "cwd": "/Users/u/src",
