@@ -5,6 +5,12 @@ YYYY-MM-DD. The format follows Keep a Changelog.
 
 ## [Unreleased]
 
+### Feat: standard local secret store (`herdr-eng secret`)
+
+- Plain files at one fixed path on every host, `~/.config/herdr-engineering/secrets/<NAME>` (dir 0700, files 0600, no encryption by owner decision). New `herdr_engineering/secrets.py` (`read_secret`, `secret_path`, atomic `write_secret`) and `herdr-eng secret dir|path|set|list|fix-perms|run|check|import`; no command prints a value. The legacy `llm-api-key` file is still read for `HERDR_LLM_API_KEY`.
+- Value-free registry `config/secrets.yaml`; `secret list` and a new `secrets` check in `herdr-eng doctor` report names missing on this host. The fabric and assistant tokens fall back to the store after env, `_FILE` and their existing files.
+- `ansible/playbooks/site.yml` creates the 0700 directory and sets the global git identity on every host. Docs: `docs/operations/secrets.md`.
+
 ### Fix: two flaky tests (a lost SIGWINCH wake-up in the pane viewer, a reset socket in the raw HTTP helper)
 
 - `herdr_engineering/pane_viewer.py`: a resize that landed just before `select()` blocked set Python's signal flag without interrupting the syscall, so the redraw waited for the next key or timer (a keypress redrew immediately). The viewer now also hands the wake pipe to `signal.set_wakeup_fd`, so the C-level handler wakes `select()` itself; the previous fd is restored on exit. `test_resize_redraws_at_the_new_width` failed about 1 in 150 runs under CPU load before, 0 in 900 after.

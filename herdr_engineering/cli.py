@@ -196,6 +196,10 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="env file to write (default ~/.config/herdr-engineering/llm-<project>.env)")
     p.set_defaults(func=_cmd_llm_env)
 
+    # secret ---------------------------------------------------------------
+    from .secrets_cli import register as _register_secret
+    _register_secret(sub)
+
     # session run ----------------------------------------------------------
     p = sub.add_parser("session", help="run a command as a project session with the fabric "
                                        "LLM env injected (per-project token tracking)")

@@ -1,0 +1,290 @@
+"""Standard local secret store: plain files at ONE fixed path on every host.
+
+    ~/.config/herdr-engineering/secrets/<NAME>     directory 0700, files 0600, content = the value
+
+NAME is ``[A-Z][A-Z0-9_]{1,63}`` (usually the env var the secret feeds). There is no encryption by
+design (owner decision 2026-12-09): the contract is a fixed, discoverable location and strict modes.
+
+Nothing in this module logs, prints or puts a value in an exception message.
+"""
+from __future__ import annotations
+
+import os
+import re
+import socket
+import stat
+import tempfile
+import time
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+NAME_RE = re.compile(r"[A-Z][A-Z0-9_]{1,63}")
+ENV_VAR_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+DIR_MODE = 0o700
+FILE_MODE = 0o600
+MAX_SECRET_BYTES = 64 * 1024
+LEGACY_LLM_NAME = "HERDR_LLM_API_KEY"
+LEGACY_LLM_FILE = ("~", ".config", "herdr-engineering", "llm-api-key")
+REGISTRY_ENV = "HERDR_SECRETS_REGISTRY"
+
+
+class SecretError(ValueError):
+    """Bad name, bad value or unsafe file. Messages never contain a secret value."""
+
+
+def validate_name(name: str) -> str:
+    if not isinstance(name, str) or not NAME_RE.fullmatch(name):
+        raise SecretError(f"invalid secret name {name!r}: must match [A-Z][A-Z0-9_]{{1,63}}")
+    return name
+
+
+def secrets_dir() -> Path:
+    """The store directory (not created). HOME is read at call time."""
+    return Path(os.path.expanduser("~")) / ".config" / "herdr-engineering" / "secrets"
+
+
+def ensure_secrets_dir() -> Path:
+    d = secrets_dir()
+    d.mkdir(parents=True, exist_ok=True)
+    if stat.S_IMODE(d.stat().st_mode) != DIR_MODE:
+        os.chmod(d, DIR_MODE)
+    return d
+
+
+def secret_path(name: str) -> Path:
+    return secrets_dir() / validate_name(name)
+
+
+def legacy_path(name: str) -> Path | None:
+    if name == LEGACY_LLM_NAME:
+        return Path(os.path.expanduser(os.path.join(*LEGACY_LLM_FILE)))
+    return None
+
+
+def _clean(raw: bytes) -> str | None:
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    if text.endswith("\r\n"):
+        text = text[:-2]
+    elif text.endswith("\n"):
+        text = text[:-1]
+    return text if text.strip() else None
+
+
+def _read_file(path: Path) -> str | None:
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        return _clean(os.read(fd, MAX_SECRET_BYTES + 1)[:MAX_SECRET_BYTES])
+    finally:
+        os.close(fd)
+
+
+def read_secret(name: str, env: Mapping[str, str] = os.environ) -> str | None:
+    """Value for NAME: ``env[NAME]``, then the file named by ``env[NAME_FILE]``, then the store file,
+    then (HERDR_LLM_API_KEY only) the legacy ``llm-api-key`` file. None when nothing is set."""
+    validate_name(name)
+    direct = env.get(name)
+    if direct and direct.strip():
+        return direct
+    file_env = env.get(f"{name}_FILE")
+    if file_env:
+        value = _read_file(Path(os.path.expanduser(file_env)))
+        if value is not None:
+            return value
+    value = _read_file(secret_path(name))
+    if value is not None:
+        return value
+    legacy = legacy_path(name)
+    return _read_file(legacy) if legacy else None
+
+
+def exists(name: str) -> bool:
+    p = secret_path(name)
+    if p.is_file():
+        return True
+    legacy = legacy_path(name)
+    return bool(legacy and legacy.is_file())
+
+
+def write_secret(name: str, value: str) -> Path:
+    """Atomic write: temp file in the store dir (0600), fsync, rename. Refuses empty values."""
+    validate_name(name)
+    if value.endswith("\r\n"):
+        value = value[:-2]
+    elif value.endswith("\n"):
+        value = value[:-1]
+    if not value.strip():
+        raise SecretError("refusing to store an empty value")
+    data = value.encode("utf-8")
+    if len(data) > MAX_SECRET_BYTES:
+        raise SecretError(f"value larger than {MAX_SECRET_BYTES} bytes")
+    d = ensure_secrets_dir()
+    target = d / name
+    fd, tmp = tempfile.mkstemp(prefix=".tmp-", dir=d)
+    try:
+        os.fchmod(fd, FILE_MODE)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, target)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    dfd = os.open(d, os.O_RDONLY)
+    try:
+        os.fsync(dfd)
+    finally:
+        os.close(dfd)
+    return target
+
+
+def fix_perms() -> list[str]:
+    """chmod dir 0700 and files 0600; returns what changed (names/paths only)."""
+    d = secrets_dir()
+    changed: list[str] = []
+    if not d.is_dir():
+        return changed
+    if stat.S_IMODE(d.stat().st_mode) != DIR_MODE:
+        os.chmod(d, DIR_MODE)
+        changed.append(str(d))
+    for p in sorted(d.iterdir()):
+        if p.is_file() and not p.is_symlink() and stat.S_IMODE(p.stat().st_mode) != FILE_MODE:
+            os.chmod(p, FILE_MODE)
+            changed.append(p.name)
+    return changed
+
+
+# ---- registry ---------------------------------------------------------------------------------
+
+def short_hostname() -> str:
+    return socket.gethostname().split(".")[0].lower()
+
+
+def registry_path() -> Path:
+    override = os.environ.get(REGISTRY_ENV)
+    if override:
+        return Path(override).expanduser()
+    return Path(__file__).resolve().parent.parent / "config" / "secrets.yaml"
+
+
+@dataclass(frozen=True)
+class RegistryEntry:
+    name: str
+    purpose: str = ""
+    env: tuple[str, ...] = ()
+    consumers: tuple[str, ...] = ()
+    hosts: tuple[str, ...] = ("all",)
+    optional: bool = False
+    external: bool = False       # lives outside the store (e.g. ~/.aws); documented only
+
+    def applies_to(self, host: str) -> bool:
+        return "all" in self.hosts or host in self.hosts
+
+
+def load_registry(path: Path | None = None) -> list[RegistryEntry]:
+    import yaml
+    p = path or registry_path()
+    try:
+        doc = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+    except OSError:
+        return []
+    out: list[RegistryEntry] = []
+    for item in doc.get("secrets", []) or []:
+        name = validate_name(str(item["name"]))
+        out.append(RegistryEntry(
+            name=name, purpose=str(item.get("purpose", "")),
+            env=tuple(item.get("env", []) or []), consumers=tuple(item.get("consumers", []) or []),
+            hosts=tuple(str(h).lower() for h in (item.get("hosts") or ["all"])),
+            optional=bool(item.get("optional", False)), external=bool(item.get("external", False))))
+    return out
+
+
+@dataclass
+class Entry:
+    name: str
+    status: str                      # ok | bad-mode | missing | optional-missing | unregistered | invalid-name | legacy
+    mode: str | None = None
+    size: int | None = None
+    mtime: float | None = None
+    age_seconds: int | None = None
+    fix: str | None = None
+    extra: dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"name": self.name, "status": self.status, "mode": self.mode, "size": self.size,
+                "mtime": self.mtime, "age_seconds": self.age_seconds, "fix": self.fix}
+
+
+FIX_PERMS = "herdr-eng secret fix-perms"
+
+
+def dir_problem() -> str | None:
+    d = secrets_dir()
+    try:
+        st = d.stat()
+    except OSError:
+        return None
+    if stat.S_IMODE(st.st_mode) != DIR_MODE:
+        return f"{d} mode {stat.S_IMODE(st.st_mode):04o}, want 0700 (fix: {FIX_PERMS})"
+    return None
+
+
+def _entry_for(path: Path, status_ok: str = "ok") -> Entry:
+    st = path.stat()
+    mode = stat.S_IMODE(st.st_mode)
+    entry = Entry(name=path.name, status=status_ok, mode=f"{mode:04o}", size=st.st_size,
+                  mtime=st.st_mtime, age_seconds=max(0, int(time.time() - st.st_mtime)))
+    if mode != FILE_MODE:
+        entry.status, entry.fix = "bad-mode", FIX_PERMS
+    return entry
+
+
+def list_entries(host: str | None = None, registry: list[RegistryEntry] | None = None) -> list[Entry]:
+    host = host or short_hostname()
+    registry = load_registry() if registry is None else registry
+    by_name = {r.name: r for r in registry}
+    entries: dict[str, Entry] = {}
+    d = secrets_dir()
+    if d.is_dir():
+        for p in sorted(d.iterdir()):
+            if p.name.startswith(".") or not p.is_file() or p.is_symlink():
+                continue
+            if not NAME_RE.fullmatch(p.name):
+                e = _entry_for(p)
+                e.status = "invalid-name"
+                entries[p.name] = e
+                continue
+            e = _entry_for(p)
+            if p.name not in by_name and e.status == "ok":
+                e.status = "unregistered"
+            entries[p.name] = e
+    for r in registry:
+        if r.external or r.name in entries or not r.applies_to(host):
+            continue
+        legacy = legacy_path(r.name)
+        if legacy and legacy.is_file():
+            e = _entry_for(legacy, "legacy")
+            e.name = r.name
+            entries[r.name] = e
+            continue
+        entries[r.name] = Entry(
+            name=r.name, status="optional-missing" if r.optional else "missing",
+            fix=f"herdr-eng secret set {r.name}")
+    return [entries[k] for k in sorted(entries)]
+
+
+def missing_for_host(host: str | None = None, registry: list[RegistryEntry] | None = None) -> list[str]:
+    return [e.name for e in list_entries(host, registry) if e.status == "missing"]

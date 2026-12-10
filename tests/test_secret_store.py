@@ -1,0 +1,252 @@
+"""Local secret store: real files under tmp_path with HOME pointed there; CLI exercised in-process and
+(for `secret run`, which execs) in a real subprocess. A sentinel value must never appear in output."""
+import json
+import os
+import stat
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import yaml
+
+from herdr_engineering import secrets as store
+from herdr_engineering.cli import main
+
+SENTINEL = "S3NT1NEL-value-9f2c"
+REPO = Path(__file__).resolve().parent.parent
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    reg = tmp_path / "reg.yaml"
+    reg.write_text(yaml.safe_dump({"secrets": [
+        {"name": "ALPHA_KEY", "hosts": ["all"]},
+        {"name": "BETA_KEY", "hosts": ["otherhost"]},
+        {"name": "GAMMA_KEY", "hosts": ["all"], "optional": True},
+        {"name": "EXT_CREDS", "hosts": ["all"], "external": True},
+    ]}))
+    monkeypatch.setenv("HERDR_SECRETS_REGISTRY", str(reg))
+    for v in ("ALPHA_KEY", "ALPHA_KEY_FILE", "HERDR_LLM_API_KEY", "HERDR_LLM_API_KEY_FILE"):
+        monkeypatch.delenv(v, raising=False)
+    return tmp_path
+
+
+def mode(p):
+    return stat.S_IMODE(os.stat(p).st_mode)
+
+
+def set_secret(monkeypatch, name, value=SENTINEL):
+    import io
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(value.encode())))
+    return main(["secret", "set", name])
+
+
+def test_dir_creates_0700(home, capsys):
+    assert main(["secret", "dir"]) == 0
+    out = capsys.readouterr().out.strip()
+    assert out == str(home / ".config/herdr-engineering/secrets")
+    assert mode(out) == 0o700
+
+
+def test_set_path_roundtrip_and_perms(home, monkeypatch, capsys):
+    assert set_secret(monkeypatch, "ALPHA_KEY", SENTINEL + "\n") == 0
+    p = home / ".config/herdr-engineering/secrets/ALPHA_KEY"
+    assert mode(p) == 0o600 and p.read_text() == SENTINEL      # one trailing newline stripped
+    capsys.readouterr()
+    assert main(["secret", "path", "ALPHA_KEY"]) == 0
+    assert capsys.readouterr().out.strip() == str(p)
+    assert store.read_secret("ALPHA_KEY", {}) == SENTINEL
+
+
+def test_path_missing_exits_1_with_fix(home, capsys):
+    assert main(["secret", "path", "ALPHA_KEY"]) == 1
+    assert "not set: run `herdr-eng secret set ALPHA_KEY`" in capsys.readouterr().err
+
+
+def test_set_refuses_empty_and_bad_name(home, monkeypatch, capsys):
+    assert set_secret(monkeypatch, "ALPHA_KEY", "\n") == 1
+    assert not (home / ".config/herdr-engineering/secrets/ALPHA_KEY").exists()
+    assert set_secret(monkeypatch, "lower") == 1
+    assert "invalid secret name" in capsys.readouterr().err
+
+
+def test_atomic_write_leaves_no_temp_and_replaces(home):
+    store.write_secret("ALPHA_KEY", "one")
+    store.write_secret("ALPHA_KEY", "two")
+    d = home / ".config/herdr-engineering/secrets"
+    assert [p.name for p in d.iterdir()] == ["ALPHA_KEY"]
+    assert (d / "ALPHA_KEY").read_text() == "two" and mode(d / "ALPHA_KEY") == 0o600
+
+
+def test_failed_rename_cleans_up_the_temp_file(home):
+    d = store.ensure_secrets_dir()
+    (d / "ALPHA_KEY").mkdir()                            # real failure: rename onto a directory
+    with pytest.raises(OSError):
+        store.write_secret("ALPHA_KEY", SENTINEL)
+    assert [p.name for p in d.iterdir()] == ["ALPHA_KEY"]
+
+
+def test_list_flags_and_never_values(home, capsys):
+    store.write_secret("ALPHA_KEY", SENTINEL)
+    store.write_secret("STRAY_ONE", SENTINEL)
+    os.chmod(home / ".config/herdr-engineering/secrets/STRAY_ONE", 0o644)
+    capsys.readouterr()
+    assert main(["secret", "list", "--json"]) == 0
+    raw = capsys.readouterr().out
+    assert SENTINEL not in raw
+    status = {e["name"]: e["status"] for e in json.loads(raw)["secrets"]}
+    assert status == {"ALPHA_KEY": "ok", "STRAY_ONE": "bad-mode", "GAMMA_KEY": "optional-missing"}
+    assert main(["secret", "list"]) == 0
+    text = capsys.readouterr().out
+    assert SENTINEL not in text and "fix: herdr-eng secret fix-perms" in text
+
+
+def test_list_missing_and_unregistered(home):
+    store.write_secret("STRAY_ONE", "x")
+    st = {e.name: e.status for e in store.list_entries("bigmac")}
+    assert st["ALPHA_KEY"] == "missing" and st["STRAY_ONE"] == "unregistered"
+    assert "BETA_KEY" not in st                       # other host's scope
+    assert {e.name for e in store.list_entries("otherhost")} >= {"BETA_KEY"}
+    assert "EXT_CREDS" not in st                      # external: documented only
+
+
+def test_fix_perms(home, capsys):
+    store.write_secret("ALPHA_KEY", "v")
+    d = home / ".config/herdr-engineering/secrets"
+    os.chmod(d, 0o755)
+    os.chmod(d / "ALPHA_KEY", 0o640)
+    assert main(["secret", "check", "ALPHA_KEY"]) == 1
+    assert main(["secret", "fix-perms"]) == 0
+    assert mode(d) == 0o700 and mode(d / "ALPHA_KEY") == 0o600
+    assert main(["secret", "check", "ALPHA_KEY"]) == 0
+
+
+def test_check_lists_missing(home, capsys):
+    store.write_secret("ALPHA_KEY", "v")
+    capsys.readouterr()
+    assert main(["secret", "check", "ALPHA_KEY", "BETA_KEY"]) == 1
+    out = capsys.readouterr().out
+    assert "BETA_KEY: missing" in out and "ALPHA_KEY" not in out
+
+
+def test_import_copies_without_printing(home, tmp_path, capsys):
+    src = tmp_path / "old-pass"
+    src.write_text(SENTINEL + "\n")
+    assert main(["secret", "import", "ALPHA_KEY", str(src)]) == 0
+    cap = capsys.readouterr()
+    assert SENTINEL not in cap.out + cap.err
+    assert store.read_secret("ALPHA_KEY", {}) == SENTINEL
+    assert main(["secret", "import", "ALPHA_KEY", str(tmp_path / "nope")]) == 1
+
+
+def _run_cli(home, *argv):
+    env = {**os.environ, "HOME": str(home)}
+    return subprocess.run([sys.executable, "-m", "herdr_engineering.cli", *argv],
+                          capture_output=True, text=True, env=env, cwd=REPO)
+
+
+def test_run_injects_env_into_child_only(home):
+    store.write_secret("ALPHA_KEY", SENTINEL)
+    store.write_secret("GAMMA_KEY", "second")
+    code = "import os,sys;sys.stdout.write(os.environ['A']+'|'+os.environ['GAMMA_KEY'])"
+    r = _run_cli(home, "secret", "run", "--env", "A=ALPHA_KEY", "--env", "GAMMA_KEY", "--",
+                 sys.executable, "-c", code)
+    assert r.returncode == 0 and r.stdout == f"{SENTINEL}|second"
+    assert SENTINEL not in r.stderr
+
+
+def test_run_missing_secret_exits_1_naming_it(home):
+    r = _run_cli(home, "secret", "run", "--env", "X=BETA_KEY", "--", sys.executable, "-c", "print(1)")
+    assert r.returncode == 1 and "BETA_KEY" in r.stderr and r.stdout == ""
+
+
+def test_run_ignores_parent_env_value(home, monkeypatch):
+    monkeypatch.setenv("BETA_KEY", SENTINEL)
+    r = _run_cli(home, "secret", "run", "--env", "X=BETA_KEY", "--", sys.executable, "-c", "print(1)")
+    assert r.returncode == 1
+
+
+def test_read_secret_precedence(home, tmp_path):
+    store.write_secret("ALPHA_KEY", "from-store")
+    f = tmp_path / "keyfile"
+    f.write_text("from-file\n")
+    assert store.read_secret("ALPHA_KEY", {}) == "from-store"
+    assert store.read_secret("ALPHA_KEY", {"ALPHA_KEY_FILE": str(f)}) == "from-file"
+    assert store.read_secret("ALPHA_KEY", {"ALPHA_KEY_FILE": str(f), "ALPHA_KEY": "from-env"}) == "from-env"
+    assert store.read_secret("ALPHA_KEY", {"ALPHA_KEY": " "}) == "from-store"
+    assert store.read_secret("BETA_KEY", {}) is None
+
+
+def test_llm_key_legacy_fallback(home):
+    legacy = home / ".config/herdr-engineering/llm-api-key"
+    legacy.parent.mkdir(parents=True)
+    legacy.write_text("legacy-val\n")
+    assert store.read_secret("HERDR_LLM_API_KEY", {}) == "legacy-val"
+    assert store.read_secret("ALPHA_KEY", {}) is None
+    store.write_secret("HERDR_LLM_API_KEY", "new-val")
+    assert store.read_secret("HERDR_LLM_API_KEY", {}) == "new-val"
+
+
+def test_real_registry_has_the_seeded_names_and_is_value_free():
+    reg = {r.name: r for r in store.load_registry(REPO / "config" / "secrets.yaml")}
+    for n in ("HERDR_LLM_API_KEY", "METABOLOMICS_LLM_API_KEY", "GH_TOKEN", "HERDR_ENGINEERING_FABRIC_TOKEN",
+              "HERDR_ASSISTANT_TOKEN", "HERDR_COLLAB_TOKEN", "HERDR_JOIN_TOKEN", "HERDR_AGENT_OPS_TOKEN",
+              "HERDR_CP_PG_PASSWORD", "HERDR_CP_MINIO_PASSWORD", "HERDR_MEMORY_DB_PASSWORD",
+              "FIEHNLAB_ANSIBLE_VAULT_PASS"):
+        assert n in reg
+    assert reg["AWS_CREDENTIALS"].external
+
+
+def test_registry_legacy_llm_key_counts_as_present(home, monkeypatch):
+    monkeypatch.setenv("HERDR_SECRETS_REGISTRY", str(REPO / "config" / "secrets.yaml"))
+    legacy = home / ".config/herdr-engineering/llm-api-key"
+    legacy.parent.mkdir(parents=True)
+    legacy.write_text("v")
+    os.chmod(legacy, 0o600)
+    st = {e.name: e.status for e in store.list_entries("zzz")}
+    assert st["HERDR_LLM_API_KEY"] == "legacy" and st["METABOLOMICS_LLM_API_KEY"] == "missing"
+
+
+def test_doctor_secrets_check(home):
+    from herdr_engineering.doctor import DoctorReport, _add_secrets
+    r = DoctorReport()
+    _add_secrets(r)
+    c = next(c for c in r.checks if c.name == "secrets")
+    assert c.status == "warn" and "herdr-eng secret set ALPHA_KEY" in c.detail
+    store.write_secret("ALPHA_KEY", SENTINEL)
+    os.chmod(home / ".config/herdr-engineering/secrets/ALPHA_KEY", 0o644)
+    r = DoctorReport()
+    _add_secrets(r)
+    c = next(c for c in r.checks if c.name == "secrets")
+    assert "fix-perms" in c.detail and SENTINEL not in json.dumps(c.to_dict())
+    main(["secret", "fix-perms"])
+    r = DoctorReport()
+    _add_secrets(r)
+    assert next(c for c in r.checks if c.name == "secrets").status == "ok"
+
+
+def test_fabric_and_assistant_tokens_fall_back_to_store(home, monkeypatch):
+    from herdr_engineering import fabric
+    from herdr_engineering.assistant_cli import AssistantConfig
+    for v in ("HERDR_ENGINEERING_FABRIC_TOKEN", "HERDR_ENGINEERING_FABRIC_TOKEN_FILE",
+              "HERDR_ASSISTANT_TOKEN", "HERDR_ASSISTANT_TOKEN_FILE"):
+        monkeypatch.delenv(v, raising=False)
+    store.write_secret("HERDR_ENGINEERING_FABRIC_TOKEN", "fab-tok")
+    store.write_secret("HERDR_ASSISTANT_TOKEN", "asst-tok")
+    assert fabric.read_fabric_token(strict=False) == "fab-tok"
+    assert AssistantConfig.from_env().token == "asst-tok"
+    monkeypatch.setenv("HERDR_ASSISTANT_TOKEN", "env-tok")
+    assert AssistantConfig.from_env().token == "env-tok"
+
+
+def test_fleet_setup_has_secret_dir_and_git_identity():
+    play = (REPO / "ansible" / "playbooks" / "site.yml").read_text()
+    tasks = {t["name"]: t for t in yaml.safe_load(play)[0]["tasks"]}
+    d = tasks["Create the local secret store directory (0700)"]["ansible.builtin.file"]
+    assert d["path"].endswith("/secrets") and d["mode"] == "0700" and d["state"] == "directory"
+    git = tasks["Set the global git identity for the fleet user"]
+    assert {(i["key"], i["value"]) for i in git["loop"]} == {
+        ("user.name", "Gert Wohlgemuth"), ("user.email", "berlinguyinca@gmail.com")}
+    assert git["become"] is False and "safe.directory" not in play
