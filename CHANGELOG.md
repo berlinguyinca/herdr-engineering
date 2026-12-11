@@ -5,6 +5,10 @@ YYYY-MM-DD. The format follows Keep a Changelog.
 
 ## [Unreleased]
 
+### Fix: the process scan skips the scanner's own unreadable wrapper chain
+
+- `herdr_engineering/build_cleanup.py`: a CI job runs as `slurm_script -> starter -> ... -> pytest` and its wrappers are non-dumpable, so their `/proc/<pid>/exe` is closed to the same user. `_scan` now skips an unreadable process that is an ancestor of the scanner (`_own_ancestors`, the `PPid` chain), keeping what its command line names, instead of walking its ancestry and failing the whole scan ("process list unreadable") when that walk reaches Herdr or cannot be completed. `_ancestry_is_herdr` also ends the walk, as "not Herdr", at an ancestor that exists but belongs to another user (`kill(pid, 0)` gives `EPERM`; `hidepid` hides a root `slurmstepd`), since only this user's process can be this user's Herdr. An unreadable process that is not an ancestor and descends from Herdr, a vanished ancestor and a cycle still fail closed. Tests: `tests/test_build_cleanup_own_ancestry.py`.
+
 ### Change: safety-cap memory limits on control-plane web, worker and Postgres (W4a)
 
 - `deploy/control-plane/compose.yaml`: the three main control-plane services now carry `mem_limit` entries that default to unlimited: `postgres: ${FABRIC_MEM_LIMIT_POSTGRES:-0}`, `control-plane-web: ${FABRIC_MEM_LIMIT_WEB:-0}`, `control-plane-worker: ${FABRIC_MEM_LIMIT_WORKER:-0}` (0 = no limit, so current behavior is unchanged until an operator opts in). Per the memory design (`docs/specs/2026-12-05-control-plane-memory-design.md`, section 3 Budget), W4a safety caps are sized from today's measured peaks plus 30%; the variable names are the ones issue #1034 prescribes.
@@ -1864,6 +1868,11 @@ Key files must be mode 0600 and are refused otherwise; the key is never printed.
 - `deploy/control-plane/compose.yaml`: `shared_buffers` 8GB → 1GB and `maintenance_work_mem` 1GB → 256MB; `effective_cache_size` is unchanged (a planner hint, no memory is allocated). This is the Postgres-settings half of W4a; the safety-cap container memory limits follow in their own work item.
 - The settings take effect only when the Postgres container is recreated. `deploy.sh` recreates the app services with `--no-deps` and leaves Postgres running, so a normal deploy does not apply them. Recreating Postgres on the live host is an operator step outside this change. It restarts Postgres, and the smaller buffer pool starts cold. Rollback is reverting this commit and recreating Postgres the same way.
 - Test: `tests/control_plane/test_compose_postgres_settings.py` pins the three values in compose.yaml.
+
+### Fix: unit gates on a node holding an unreadable herdr process
+
+- `tests/test_cleanup_round8.py`: the zombie-scan test reads a view of `/proc` holding only its own two processes, not the whole node, so an unrelated process named herdr that this user cannot read no longer fails it.
+- `scripts/ci/host-facts.sh`: the gate's host banner lists each process of this user whose `/proc/<pid>/exe` is unreadable, with its name and parent. One of them named herdr, or descending from a process named herdr, makes every sweep scan refuse ("process list unreadable: Permission denied: '/proc/N/exe'"); it failed the size-cap, lease and zombie tests on kvm-node-9 (pipelines 2612, 2629, 2633) with nothing in the log naming the cause. The sweep tests still scan the whole node, by design; the banner names the node to fix.
 
 ## [0.1.0] - 2026-09-24
 

@@ -122,8 +122,13 @@ def _ancestry_is_herdr(pid: Path, proc: Path) -> bool:
         if current.name in seen or len(seen) >= 256:
             raise OSError(f"Unverifiable process ancestry at {pid}")
         seen.add(current.name)
-        metadata = current.stat()
-        argv = (current / "cmdline").read_bytes().split(b"\0")
+        try:
+            metadata = current.stat()
+            argv = (current / "cmdline").read_bytes().split(b"\0")
+        except (FileNotFoundError, PermissionError):
+            if current != pid and _other_users(current):
+                return False  # the chain left this user (``hidepid`` hides a root parent such as slurmstepd)
+            raise
         if (metadata.st_uid == os.getuid() and argv and argv[0]
                 and Path(os.fsdecode(argv[0])).name == "herdr"
                 ):
@@ -138,6 +143,38 @@ def _ancestry_is_herdr(pid: Path, proc: Path) -> bool:
             raise OSError(f"Unverifiable process parent at {current}")
         current = proc / parents[0]
     return False
+
+
+def _other_users(entry: Path) -> bool:
+    """True when the process behind this ``/proc`` entry exists but is not this user's: ``kill(pid, 0)`` says
+    ``EPERM`` for it and ``ESRCH`` for one that is gone. A process of another uid cannot be this user's Herdr
+    (the ancestry rule requires our uid), so an ancestry walk that reaches one has left the user's tree. A
+    vanished one stays unknown: it may be a Herdr that just exited."""
+    try:
+        os.kill(int(entry.name), 0)
+    except PermissionError:
+        return True
+    except (OSError, ValueError):
+        pass
+    return False
+
+
+def _own_ancestors(proc: Path) -> frozenset[int]:
+    """The scanning process's own parent chain (``PPid`` from this ``proc`` upward), the scanner excluded. A
+    link that cannot be read ends the chain: what is unknown is never added."""
+    chain: set[int] = set()
+    current = os.getpid()
+    while len(chain) < 256:
+        try:
+            parent = int(next(line.split()[1] for line in (proc / str(current) / "status").read_text().splitlines()
+                              if line.startswith("PPid:")))
+        except (OSError, ValueError, IndexError, StopIteration):
+            break
+        if parent <= 0 or parent in chain:
+            break
+        chain.add(parent)
+        current = parent
+    return frozenset(chain)
 
 
 def _state(pid: Path) -> str:
@@ -323,6 +360,7 @@ def _scan(proc: Path = Path("/proc"), *, paths_only: bool = False) -> list[Hold]
     holds: list[Hold] = []
     with os.scandir(proc) as entries:
         pids = [Path(entry.path) for entry in entries if entry.name.isdigit()]
+    ancestors = _own_ancestors(proc)  # the scanner's own wrapper chain (Slurm, Apptainer, a shell): never a build in use
     for pid in pids:
         try:
             if int(pid.name) == os.getpid():
@@ -373,6 +411,11 @@ def _scan(proc: Path = Path("/proc"), *, paths_only: bool = False) -> list[Hold]
                 continue  # exited meanwhile
             if foreign:
                 continue  # another user's process: nothing of it can be read
+            if int(pid.name) in ancestors:
+                # An ancestor of this very scan is not a build using a target, however unreadable (a Slurm job's
+                # non-dumpable ``slurm_script``/``starter``): what its command line names still counts.
+                holds.extend(_cmdline_holds(pid, int(pid.name)))
+                continue
             if hidden:  # cwd, exe and fds are closed to us, the command line is not
                 if paths_only and _managed_process(pid, proc):
                     raise

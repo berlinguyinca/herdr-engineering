@@ -19,10 +19,14 @@ from pathlib import Path
 
 SEVERITIES = ("blocking", "note")
 CATEGORIES = ("code", "security", "tests", "docs", "performance", "migrations")
-# nothing else reaches a reviewer: no tokens, no proxies
+# nothing else reaches a reviewer: no tokens, no proxies. USER/LOGNAME are not secrets but are required: on macOS
+# Claude Code finds the logged-in account's keychain credential by user name; without USER it falls back to another
+# stored credential (measured 2026-12-10: that one reported "weekly limit" while the logged-in account had quota).
 CHILD_ENV_KEYS = (
     "PATH",
     "HOME",
+    "USER",
+    "LOGNAME",
     "LANG",
     "LC_ALL",
     "TMPDIR",
