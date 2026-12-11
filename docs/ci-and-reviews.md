@@ -43,7 +43,7 @@ Woodpecker reads the pipeline YAML from the PR head, so an open PR forked before
 
 `.gitattributes` sets `CHANGELOG.md merge=union`, so two branches that add different bullets under `## [Unreleased]` merge with both lines kept. The union driver applies to local merges, including the CI integrate step; it does not apply to GitHub's server-side merge button, which can still report a conflict.
 
-The CI merge sweep merges through GitHub (`gh pr merge --squash`), so a CHANGELOG conflict still blocks it. Pull requests therefore add a fragment file under `changelog.d/` instead of editing CHANGELOG.md (see `changelog.d/README.md`); `scripts/changelog.py collect` folds the fragments into CHANGELOG.md at release time, and `check` runs in the unit tests.
+The CI merge sweep merges through GitHub (`PUT /repos/{slug}/pulls/{number}/merge` with `merge_method: squash`, in `herdr_engineering/review_gate/github_app.py`), so a CHANGELOG conflict still blocks it. Pull requests therefore add a fragment file under `changelog.d/` instead of editing CHANGELOG.md (see `changelog.d/README.md`); `scripts/changelog.py collect` folds the fragments into CHANGELOG.md at release time, and `check` runs in the unit tests.
 
 ## Verification boundaries
 
