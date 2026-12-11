@@ -5,6 +5,15 @@ YYYY-MM-DD. The format follows Keep a Changelog.
 
 ## [Unreleased]
 
+### Add: verification skill set (spec-contract, verify-web, verify-functional, verify-deploy, evidence-report)
+
+- Why: an analysis of 12,940 pi/claude/codex sessions on beast, bender, macbook-pro and bigmac found ~950 owner corrections. The largest class (~90) was "done" claims about a system that was still broken or never observed. Of 504 web/UI sessions, only 31% ever opened a browser (codex 27%, pi 47%, claude 53%). In the worst case (pi/qwen4, specdenoise), the scientific engine was replaced on the production host by a stub that keeps every peak. The service reported `"status":"success","denoising_applied":true` and the agent reported "DEPLOYMENT COMPLETE".
+- `skills/spec-contract`: ACCEPTANCE.md with one verifiable row per deliverable and the owner's invariants, written before coding.
+- `skills/verify-web` + `scripts/crawl.py`: a Playwright crawl with desktop and phone screenshots, console errors, failed sub-requests, spec-required `--routes`, and reference side-by-side. Exits 3 when Playwright is missing, never a silent fallback. On specdenoise it reports 7 defects; on the denoise reference, 0.
+- `skills/verify-functional` + `scripts/stub_scan.sh`: known-answer fixtures that must change the input, black-box REST/MCP tests, and a stub scan of shipped code. It flags the stub on the deployed specdenoise tree; the repo itself scans clean.
+- `skills/verify-deploy` + `scripts/probe.sh`: an outside-in probe of DNS, TLS, redirect, routes, deployed commit and MCP initialize. On denoise all checks pass; on specdenoise it fails (/compare, /batch 404, no MCP).
+- `skills/evidence-report`: the final report is a criterion/evidence table; status is NOT DONE while any row lacks fresh evidence.
+- `scripts/install-verify-skills.py [--activate]`: links all five into claude/codex/pi/opencode and never replaces a foreign path. `--activate` adds a managed trigger block to each global instruction file. Tests: `tests/test_verify_skills.py`.
 ### Fix: the process scan skips the scanner's own unreadable wrapper chain
 
 - `herdr_engineering/build_cleanup.py`: a CI job runs as `slurm_script -> starter -> ... -> pytest` and its wrappers are non-dumpable, so their `/proc/<pid>/exe` is closed to the same user. `_scan` now skips an unreadable process that is an ancestor of the scanner (`_own_ancestors`, the `PPid` chain), keeping what its command line names, instead of walking its ancestry and failing the whole scan ("process list unreadable") when that walk reaches Herdr or cannot be completed. `_ancestry_is_herdr` also ends the walk, as "not Herdr", at an ancestor that exists but belongs to another user (`kill(pid, 0)` gives `EPERM`; `hidepid` hides a root `slurmstepd`), since only this user's process can be this user's Herdr. An unreadable process that is not an ancestor and descends from Herdr, a vanished ancestor and a cycle still fail closed. Tests: `tests/test_build_cleanup_own_ancestry.py`.
