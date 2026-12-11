@@ -147,6 +147,9 @@ def _repo_list_owner(rest: list[str]) -> str | None:
     i = 0
     while i < len(rest):
         a = rest[i]
+        if a == "--":  # end of options: the next argument is the owner
+            nxt = rest[i + 1] if i + 1 < len(rest) else ""
+            return nxt.lower() if _OWNER.match(nxt) else None
         if a.startswith("-"):
             name = a.split("=", 1)[0]
             if not a.startswith("--") and len(a) > 2 and a[:2] in _REPO_LIST_FLAGS:
@@ -164,15 +167,21 @@ def _repo_list_owner(rest: list[str]) -> str | None:
 
 
 def _configured_hosts() -> set[str]:
-    """The hosts saved in gh's hosts.yml (its top-level keys); an unreadable file counts as none."""
+    """The host names saved in gh's hosts.yml; a missing file counts as none, an unparsable one as unknown."""
     base = os.environ.get("GH_CONFIG_DIR") or os.path.join(
         os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "gh")
     try:
         with open(os.path.join(base, "hosts.yml")) as fh:
-            return {line.split(":", 1)[0].strip().strip("'\"").lower() for line in fh
-                    if line[:1] not in ("", " ", "\t", "#", "\n") and ":" in line}
+            text = fh.read()
     except OSError:
         return set()
+    # Flow-style YAML ({...}) or anchors cannot be read line by line: report an unknown host (fail closed).
+    if re.search(r"[{}&*]", text):
+        return {"<unparsed>"}
+    # Any key that looks like a host name, at any indentation: hosts.yml has no other dotted keys, and a
+    # false positive only means the operator's login is used.
+    return {m.group(1).lower() for m in re.finditer(
+        r"^[ \t]*['\"]?([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)['\"]?[ \t]*:", text, re.M)}
 
 
 def targets_github_com(args: list[str]) -> bool:
@@ -210,16 +219,23 @@ def targets_github_com(args: list[str]) -> bool:
 def owner_of(args: list[str], cwd: str | None = None) -> str | None:
     """The GitHub owner a gh invocation acts on, or None when it cannot be told."""
     env_repo = os.environ.get("GH_REPO")
-    i = 0
+    # gh (pflag) uses the LAST -R/--repo; "--" ends the flags.
+    repo_flag, i = None, 0
     while i < len(args):
         a = args[i]
+        if a == "--":
+            break
         if a in ("-R", "--repo") and i + 1 < len(args):
-            return _repo_owner(args[i + 1])
+            repo_flag, i = args[i + 1], i + 2
+            continue
         for prefix in ("--repo=", "-R=", "-R"):
             if a.startswith(prefix) and len(a) > len(prefix):
-                return _repo_owner(a[len(prefix):])
+                repo_flag = a[len(prefix):]
+                break
         # skip the value of a text flag, so a body or title that reads "-R" is not taken for the flag
-        i += 2 if a in TEXT_VALUE_FLAGS and a not in ("-R", "--repo") else 1
+        i += 2 if a in TEXT_VALUE_FLAGS else 1
+    if repo_flag is not None:
+        return _repo_owner(repo_flag)
     if args and args[0] == "api":
         path = _api_path(args[1:])
         if path is not None:

@@ -42,6 +42,9 @@ shim = _load()
     (["repo", "list", "--language", "go", "metabolomics-us"], "metabolomics-us"),
     (["repo", "list", "--unknown-flag", "x", "metabolomics-us"], None),
     (["repo", "list", "-L5", "-lgo", "metabolomics-us"], "metabolomics-us"),
+    (["repo", "list", "-L", "5", "--", "metabolomics-us"], "metabolomics-us"),
+    (["pr", "view", "1", "-R", "metabolomics-us/x", "--repo", "InferWeave/y"], "inferweave"),
+    (["pr", "view", "1", "--repo=metabolomics-us/x", "-RInferWeave/y"], "inferweave"),
 ])
 def test_owner_from_arguments(args, owner, monkeypatch):
     monkeypatch.delenv("GH_REPO", raising=False)
@@ -223,6 +226,9 @@ def test_only_github_com_gets_the_app_token(args, env, ok, monkeypatch, tmp_path
     ("github.com:\n    user: a\n", True),
     ("corp.ghe.com:\n    user: a\n", False),
     ("github.com:\n    user: a\ncorp.ghe.com:\n    user: b\n", False),
+    ("  corp.ghe.com:\n      user: a\n", False),
+    ("  github.com:\n      user: a\n", True),
+    ("{github.com: {user: a}, corp.ghe.com: {user: b}}\n", False),
     (None, True),
 ])
 def test_saved_default_host_is_respected(hosts, ok, monkeypatch, tmp_path):
