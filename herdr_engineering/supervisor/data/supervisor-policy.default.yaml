@@ -9,7 +9,7 @@
 # .env*, keys, shell rc files, ~/.ssh and LaunchAgents becomes ESCALATE (rule id guard-protected-path), whatever the rules below say.
 # An APPROVE only ever applies to a single plain line: a command followed by a description line (or any line break, control or
 # invisible character) is ESCALATE (guard-multiline), and so is a known program in a non-lowercase spelling (guard-program-case).
-# Escalate rules match case-insensitively.
+# Escalate rules and the branch regex match case-insensitively (a branch `Main` is `main` on a case-insensitive filesystem).
 version: 1
 rules:
   # --- nothing to decide ------------------------------------------------------------------------

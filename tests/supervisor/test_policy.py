@@ -542,3 +542,10 @@ def test_approvals_need_the_foreground_dir_to_be_the_start_checkout(default, tmp
     assert verdict(foreground_cwd=str(repo / "vendor")) is Verdict.ESCALATE  # nested repo, other toplevel
     assert verdict(foreground_cwd=str(tmp_path / "gone")) is Verdict.ESCALATE
     assert verdict(machine="bender", foreground_cwd="/elsewhere") is Verdict.ESCALATE
+
+
+@pytest.mark.parametrize("branch", ["Main", "MAIN", "Master", "TRUNK", "Develop", "Release-1.2", "PROD", "Production"])
+@pytest.mark.parametrize("action", ["git add -A", "git commit -m 'x'", "edit src/a.py"])
+def test_branch_gate_excludes_protected_names_in_any_case(default, branch, action):
+    assert decide(default, action, branch=branch).verdict is Verdict.ESCALATE
+    assert decide(default, action, branch="feat/main-fix").verdict is Verdict.APPROVE

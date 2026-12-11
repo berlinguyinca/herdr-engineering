@@ -343,7 +343,7 @@ def _parse_rule(raw: Any, seen: set[str]) -> Rule:
         if "action" in raw else None,
         cwd_glob=tuple(str(g) for g in glob) if isinstance(glob, list) and glob else None,
         machine=frozenset(str(m) for m in machine) if isinstance(machine, list) and machine else None,
-        branch=_regex(rule_id, "branch", raw["branch"]) if "branch" in raw else None)
+        branch=_regex(rule_id, "branch", raw["branch"], re.IGNORECASE) if "branch" in raw else None)
 
 
 def _parse_limits(raw: Any) -> Limits:
