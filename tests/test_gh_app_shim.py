@@ -90,6 +90,33 @@ def test_body_reading_dash_r_is_not_the_repo_flag(tmp_path, monkeypatch):
     assert shim.owner_of(args, cwd=str(tmp_path)) == "metabolomics-us"
 
 
+def test_real_gh_is_never_a_copy_of_the_shim(tmp_path, monkeypatch):
+    copy = tmp_path / "bin" / "gh"
+    copy.parent.mkdir()
+    copy.write_bytes(SHIM.read_bytes())
+    copy.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{copy.parent}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("HERDR_GH_REAL", str(copy))
+    found = shim.real_gh()
+    assert found is None or not shim._is_shim(found)
+
+
+def test_raw_graphql_run_never_looks_up_a_token(tmp_path):
+    """Runs the shim itself (real gh, --help so nothing reaches GitHub): no token lookup, cache untouched."""
+    gh = shim.real_gh()
+    if gh is None:
+        pytest.skip("gh is not installed")
+    cache = tmp_path / "cache"
+    assert not shim._is_shim(gh)
+    env = {**os.environ, "HERDR_GH_APP_CACHE": str(cache), "HERDR_GH_REAL": gh}
+    env.pop("GH_TOKEN", None)
+    env.pop("GITHUB_TOKEN", None)
+    out = subprocess.run([str(SHIM), "api", "graphql", "-f", 'query={ repository(owner: "a", name: "b") { id } }',
+                          "--help"], env=env, capture_output=True, text=True, timeout=30)
+    assert out.returncode == 0
+    assert not any(cache.glob("token-*")) and not any(cache.glob(".lock-*"))
+
+
 def test_raw_graphql_never_uses_the_app(monkeypatch):
     monkeypatch.setenv("GH_REPO", "metabolomics-us/go-modules")
     args = ["api", "graphql", "-f", 'query={ repository(owner: "InferWeave", name: "x") { id } }']
@@ -189,6 +216,11 @@ def test_read_classification(args, read):
     (["api", "repos/a/b/collaborators/x/permission"], False),
     (["api", "repos/a/b/notifications"], False),
     (["api", "repos/a/b/actions/secrets"], False),
+    (["api", "repos/a/b/actions/runs/5/pending_deployments"], False),
+    (["api", "repos/a/b/actions/runs/5/approvals"], False),
+    (["api", "repos/a/b/actions/runs/5/jobs"], True),
+    (["api", "repos/a/b/pulls/3/files?per_page=100"], True),
+    (["api", "repos/a/b/contents/src/main.go?ref=x"], True),
     (["api", "orgs/a/repos"], False),
     (["repo", "clone", "a/b"], False),
     (["repo", "view", "a/b"], False),

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""gh wrapper: run agent `gh` calls on the herdr-engineering GitHub App's own rate limit.
+"""gh wrapper: run agent `gh` calls on the herdr-engineering GitHub App's own rate limit (herdr-gh-app-shim).
 
 Installed as `gh` ahead of the real binary on PATH. For every call it works out the repository
 owner, mints (or reuses) an installation token of the App for that owner, and runs the real gh
@@ -79,17 +79,29 @@ def log(msg: str) -> None:
         pass
 
 
+_SHIM_MARK = b"herdr-gh-app-shim"
+
+
+def _is_shim(path: str) -> bool:
+    """True when path is a copy of this wrapper (any install location): exec'ing it would loop."""
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(4096)
+        # the mark, or the opening line of copies installed before the mark existed
+        return _SHIM_MARK in head or b"gh wrapper: run agent `gh` calls on the herdr-engineering" in head
+    except OSError:
+        return False
+
+
 def real_gh() -> str | None:
+    """The real gh binary: HERDR_GH_REAL, else the first gh on PATH, never a copy of this wrapper."""
     forced = os.environ.get("HERDR_GH_REAL")
-    if forced:
+    if forced and not _is_shim(forced):
         return forced
-    me = os.path.realpath(__file__)
-    for d in os.environ.get("PATH", "").split(os.pathsep):
-        cand = os.path.join(d, "gh")
-        if os.path.isfile(cand) and os.access(cand, os.X_OK) and os.path.realpath(cand) != me:
-            return cand
-    for cand in ("/opt/homebrew/bin/gh", "/usr/local/bin/gh", "/usr/bin/gh"):
-        if os.path.isfile(cand) and os.path.realpath(cand) != me:
+    candidates = [os.path.join(d, "gh") for d in os.environ.get("PATH", "").split(os.pathsep) if d]
+    candidates += ["/opt/homebrew/bin/gh", "/usr/local/bin/gh", "/usr/bin/gh"]
+    for cand in candidates:
+        if os.path.isfile(cand) and os.access(cand, os.X_OK) and not _is_shim(cand):
             return cand
     return None
 
@@ -412,13 +424,25 @@ APP_READS = {
     "label": {"list"},
     "cache": {"list"},
 }
-# gh api reads the App serves: repository data that is the same for every caller. Endpoints about the caller
-# (subscription, notifications, invitations, collaborators/<u>/permission, keys, ...) are not listed, nor the bare
-# repos/OWNER/REPO, whose `permissions` field describes the caller.
-_API_REPO_READ = re.compile(
-    r"^/?repos/[A-Za-z0-9{][A-Za-z0-9-}]*/[A-Za-z0-9_.{}-]+"
-    r"(?:/(?:pulls|issues|commits|statuses|status|check-runs|check-suites|contents|branches|compare|git|"
-    r"releases|labels|milestones|tags|readme|actions/(?:runs|jobs|workflows|artifacts))(?:[/?]|$))")
+# gh api reads the App serves: individually vetted routes of repository data that is the same for every caller.
+# Anything not listed (subscription, collaborators, pending deployments, approvals, the bare repository whose
+# `permissions` field describes the caller, ...) keeps the operator's login.
+_N = r"\d+"
+_SHA = r"[0-9A-Za-z._/-]+"
+_API_READ_ROUTES = [
+    r"pulls", rf"pulls/{_N}", rf"pulls/{_N}/(?:files|commits|comments|reviews)",
+    r"issues", rf"issues/{_N}", rf"issues/{_N}/(?:comments|labels|events)", rf"issues/comments/{_N}",
+    r"commits", rf"commits/{_SHA}", rf"commits/[0-9A-Za-z._-]+/(?:check-runs|check-suites|status|statuses|pulls)",
+    rf"check-runs/{_N}", rf"check-runs/{_N}/annotations", rf"check-suites/{_N}", rf"check-suites/{_N}/check-runs",
+    r"contents(?:/.*)?", r"branches", rf"branches/{_SHA}", r"compare/.+",
+    rf"git/(?:ref|refs|commits|trees|tags|blobs)/{_SHA}", r"git/refs",
+    r"releases", rf"releases/{_N}", r"releases/latest", r"releases/tags/.+",
+    r"labels", r"tags", r"readme",
+    r"actions/runs", rf"actions/runs/{_N}", rf"actions/runs/{_N}/jobs", rf"actions/jobs/{_N}",
+    rf"actions/jobs/{_N}/logs", r"actions/workflows", r"actions/workflows/[A-Za-z0-9_.-]+/runs",
+]
+_API_REPO_READ = re.compile(r"^/?repos/[A-Za-z0-9{][A-Za-z0-9-}]*/[A-Za-z0-9_.{}-]+/(?:"
+                            + "|".join(_API_READ_ROUTES) + r")/?(?:\?.*)?$")
 
 
 def app_read(args: list[str]) -> bool:
