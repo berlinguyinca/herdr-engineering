@@ -549,3 +549,21 @@ def test_approvals_need_the_foreground_dir_to_be_the_start_checkout(default, tmp
 def test_branch_gate_excludes_protected_names_in_any_case(default, branch, action):
     assert decide(default, action, branch=branch).verdict is Verdict.ESCALATE
     assert decide(default, action, branch="feat/main-fix").verdict is Verdict.APPROVE
+
+
+@pytest.mark.parametrize("action, verdict", [
+    ("rm -rf /Users/u/.local/share/worktrees/herdr-engineering-foo", Verdict.APPROVE),
+    ("rm -rf ~/.local/share/worktrees/foo", Verdict.APPROVE),
+    ("rm -rf /Users/u/.local/share/worktrees/herdr-engineering-[a-z]???", Verdict.ESCALATE),
+    ("rm -rf /Users/u/.local/share/worktrees/foo?", Verdict.ESCALATE),
+    ("rm -rf /Users/u/.local/share/worktrees/fo[ox]", Verdict.ESCALATE),
+    ("rm -rf /Users/u/.local/share/worktrees/{a,b}", Verdict.ESCALATE),
+    ("rm -rf /Users/u/.local/share/worktrees/foo*", Verdict.ESCALATE),
+    ("rm -rf /Users/u/.local/share/worktrees/foo/bar", Verdict.ESCALATE),
+    ("rm -rf /Users/u/.local/share/worktrees/foo/", Verdict.ESCALATE),
+    ("rm -rf /Users/u/.local/share/worktrees/", Verdict.ESCALATE),
+    ("rm -rf /Users/u/.local/share/worktrees", Verdict.ESCALATE),
+    ("rm -rf /Users/u/.local/share/worktrees/.", Verdict.ESCALATE),
+])
+def test_worktree_rm_takes_exactly_one_literal_component(default, action, verdict):
+    assert decide(default, action).verdict is verdict, decide(default, action)

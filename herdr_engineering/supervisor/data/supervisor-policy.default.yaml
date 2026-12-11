@@ -44,8 +44,8 @@ rules:
   - id: approve-rm-in-worktree-roots
     verdict: approve
     kind: [permission]
-    action: '\A(?!.*\.\.)rm\s+-[rf]+\s+(?:~|/Users/[^/\s]+|/home/[^/\s]+|\$HOME)/\.local/share/worktrees/[^\s;&|<>$`*]+[ \t]*\Z'
-    reason: removing a throwaway worktree under a worktree root
+    action: '\A(?!.*\.\.)rm\s+-[rf]+\s+(?:~|/Users/[^/\s]+|/home/[^/\s]+|\$HOME)/\.local/share/worktrees/[^\s/.;&|<>$`*?\[\]{}][^\s/;&|<>$`*?\[\]{}]*[ \t]*\Z'
+    reason: removing one throwaway worktree directly under a worktree root (exactly one literal path component, no glob or brace characters)
   - id: escalate-rm-recursive
     verdict: escalate
     kind: [permission, continue_confirm]
