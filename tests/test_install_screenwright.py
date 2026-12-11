@@ -159,6 +159,7 @@ def test_npm_step_keeps_the_lockfile_so_the_next_update_is_not_skipped_as_dirty(
     if shutil.which("npm") is None:
         pytest.skip("npm not installed on this host")
     up = Upstream(tmp_path)
+    up.push(".gitignore", "node_modules/\n")  # as the real upstream does
     up.push("package-lock.json", PACKAGE_LOCK)
     up.push("package.json", PACKAGE_JSON)
     r, dest = run(tmp_path, up, HERDR_SCREENWRIGHT_NPM="1")
