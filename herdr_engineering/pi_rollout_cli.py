@@ -149,6 +149,10 @@ def cmd_run(args) -> int:
     if args.canary and args.canary not in {p.pane_id for p in pr.Herdr(None).panes()
                                            if not args.pane or p.pane_id in args.pane}:
         raise pr.RolloutError(f"canary {args.canary} is not a selected pi pane; nothing was built or staged")
+    if args.canary and args.revision:
+        mine = next((p for p in pr.Herdr(None).panes() if p.pane_id == args.canary), None)
+        if mine and pr.pane_action(mine, args.revision) == "current":
+            raise pr.RolloutError(f"canary {args.canary} already runs {args.revision[:12]}; pick another")
     previous = pr.installed_info(_home(args)).get("revision")
     target = args.revision
     if not target:

@@ -111,8 +111,6 @@ def pane_action(pane: PiPane, target: str) -> str:
 
 def order_for_restart(panes: list[PiPane], target: str, canary: str | None = None) -> list[PiPane]:
     """Panes needing a restart, canary first. The canary is the requested pane, else the first idle one."""
-    if canary and len({p.machine for p in panes}) > 1:
-        raise RolloutError("an explicit canary is a pane id: use one --machine")
     todo = [p for p in panes if pane_action(p, target) != "current"]
     if canary and canary not in {p.pane_id for p in todo}:
         raise RolloutError(f"canary {canary} is not a pi pane that needs a restart")
@@ -475,6 +473,8 @@ def run_restart(machines: list[str | None], target: str, previous: str | None, s
                 log: Callable[[str], None] = lambda s: None) -> dict[str, Any]:
     """Canary first, then the rest. Returns {panes, rollback, stopped}. Failure of the canary stops the run."""
     herdrs = herdrs or {m: Herdr(m) for m in machines}
+    if canary and len(machines) > 1:
+        raise RolloutError("an explicit canary is a pane id: use one --machine")
     panes = [p for m in machines for p in herdrs[m].panes() if not only or p.pane_id in only]
     queue = order_for_restart(panes, target, canary)
     results: list[dict[str, Any]] = [{"pane": p.pane_id, "machine": p.machine, "result": "current"}
@@ -541,6 +541,9 @@ def rollback_canary(h: Herdr, pane: PiPane, failed: dict[str, Any], previous: st
                 return {"result": "failed", "revision": previous,
                         "reason": f"pi pid {fg_pi['pid']} did not exit; restaged but not restarted"}
             time.sleep(timing.poll)
+        deadline = time.monotonic() + timing.quit_timeout
+        while not at_shell(h.foreground(pane.pane_id)) and time.monotonic() < deadline:
+            time.sleep(timing.poll)
     fg_now = h.foreground(pane.pane_id)
     if not at_shell(fg_now):
         return {"result": "failed", "revision": previous, "reason": "pane is not at a shell; nothing typed"}
@@ -552,7 +555,7 @@ def rollback_canary(h: Herdr, pane: PiPane, failed: dict[str, Any], previous: st
         now = h.pane(pane.pane_id)
         fg = h.foreground(pane.pane_id)
         pid = fg["pid"] if fg else None
-        if pid is not None and settle_until is None:
+        if fg is not None and fg.get("argv0") == "pi" and settle_until is None:
             settle_until = time.monotonic() + min(15.0, timing.start_timeout / 4)   # from first sight of a process
         if settle_until is None or (time.monotonic() < settle_until and not (now and now.pi_eng_rev)):
             continue                                    # let a token-capable pi report before the PID fallback
