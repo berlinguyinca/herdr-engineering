@@ -38,20 +38,33 @@ def read_branch(cwd: str) -> str | None:
     return _git(cwd, "branch", "--show-current")
 
 
+def same_checkout(pane: PaneRef) -> bool:
+    """True when commands run in the pane's own checkout: the foreground directory is the start cwd, or sits inside it
+    and has the same git toplevel (a nested repo or worktree has another one). Unknown for a remote pane: False."""
+    fg = pane.foreground_cwd
+    if not fg or fg == pane.cwd:
+        return True
+    if pane.machine != LOCAL_MACHINE or not pane.cwd or not Path(pane.cwd).is_dir() or not Path(fg).is_dir():
+        return False
+    start, here = Path(pane.cwd).resolve(), Path(fg).resolve()
+    if here == start:
+        return True
+    if not here.is_relative_to(start):
+        return False
+    top, fg_top = _git(pane.cwd, "rev-parse", "--show-toplevel"), _git(fg, "rev-parse", "--show-toplevel")
+    return top is not None and fg_top is not None and Path(top).resolve() == Path(fg_top).resolve()
+
+
 def branch_of_pane(pane: PaneRef) -> str | None:
     """Live branch of a local pane's checkout; a remote pane's checkout cannot be read from here.
 
-    Commands run in the foreground process's directory, which may differ from the pane's start cwd. It must sit inside
-    the start cwd and both must be on the same branch, otherwise the branch is unknown."""
+    Commands run in the foreground process's directory, which may differ from the pane's start cwd. It must be the same
+    checkout (see same_checkout), otherwise the branch is unknown."""
     if pane.machine != LOCAL_MACHINE or not pane.cwd or not Path(pane.cwd).is_dir():
         return None
-    fg = pane.foreground_cwd
-    if not fg or fg == pane.cwd:
-        return read_branch(pane.cwd)
-    if not Path(fg).is_dir() or not Path(fg).resolve().is_relative_to(Path(pane.cwd).resolve()):
+    if not same_checkout(pane):
         return None
-    branch = read_branch(fg)
-    return branch if branch == read_branch(pane.cwd) else None
+    return read_branch(pane.foreground_cwd or pane.cwd)
 
 
 def _clip(text: str | None, limit: int) -> str | None:

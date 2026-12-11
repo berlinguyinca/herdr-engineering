@@ -140,3 +140,15 @@ def test_branch_of_pane_follows_the_foreground_checkout_and_refuses_one_that_dis
     assert branch_of_pane(dataclasses.replace(base, foreground_cwd=str(nested))) is None  # nested repo on main
     assert branch_of_pane(dataclasses.replace(base, foreground_cwd=str(outside))) is None  # not under the pane's cwd
     assert branch_of_pane(dataclasses.replace(base, foreground_cwd=str(tmp_path / "gone"))) is None
+
+
+def test_branch_of_pane_refuses_a_nested_repo_on_the_same_branch(tmp_path):
+    repo = tmp_path / "w"
+    git_repo(repo, "feat/q")
+    nested = repo / "vendor" / "lib"
+    git_repo(nested, "feat/q")
+    base = pane(str(repo))
+    assert branch_of_pane(dataclasses.replace(base, foreground_cwd=str(nested))) is None
+    sub = repo / "pkg"
+    sub.mkdir()
+    assert branch_of_pane(dataclasses.replace(base, foreground_cwd=str(sub))) == "feat/q"
