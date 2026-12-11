@@ -137,7 +137,7 @@ def owner_of(args: list[str], cwd: str | None = None) -> str | None:
         path = _api_path(args[1:])
         if path is not None:
             m = _API_OWNER.match(path)
-            if m and "{owner}" not in path:
+            if m and "{owner}" not in path.split("?", 1)[0]:
                 return m.group(1).lower()
     if args and args[0] == "repo":
         positional = _positionals(args[1:])
@@ -181,10 +181,11 @@ def _positionals(rest: list[str]) -> list[str]:
 
 
 def _api_path(rest: list[str]) -> str | None:
+    rest = _normalize_api(rest)
     i = 0
     while i < len(rest):
         a = rest[i]
-        if a in API_VALUE_FLAGS:
+        if a in API_VALUE_FLAGS or a in _API_LONG_VALUE:
             i += 2
             continue
         if a.startswith("-"):
@@ -194,52 +195,88 @@ def _api_path(rest: list[str]) -> str | None:
     return None
 
 
+# Short flags of `gh api`: the ones that take a value, and the boolean ones that may be grouped (-iXPOST).
+_API_SHORT_VALUE = set("XfFHqtp")
+_API_SHORT_BOOL = set("i")
+_API_LONG_VALUE = {"--method", "--raw-field", "--field", "--header", "--jq", "--template", "--hostname",
+                   "--preview", "--cache", "--input"}
+
+
+def _normalize_api(rest: list[str]) -> list[str]:
+    """Split every short-flag spelling (-iXPOST, -X=GET, -fkey=v) and --long=value into flag, value pairs,
+    without ever reading a flag's value as a flag."""
+    out, i = [], 0
+    while i < len(rest):
+        a = rest[i]
+        if a.startswith("--") and "=" in a and a.split("=", 1)[0] in _API_LONG_VALUE:
+            out.extend(a.split("=", 1))
+            i += 1
+            continue
+        if a in _API_LONG_VALUE:
+            out.extend(rest[i:i + 2])
+            i += 2
+            continue
+        if a.startswith("-") and not a.startswith("--") and len(a) > 1:
+            j = 1
+            while j < len(a):
+                c = a[j]
+                if c in _API_SHORT_VALUE:
+                    value = a[j + 1:]
+                    if value.startswith("="):
+                        value = value[1:]
+                    if value:
+                        out.extend(["-" + c, value])
+                        i += 1
+                    else:
+                        out.extend(["-" + c] + rest[i + 1:i + 2])
+                        i += 2
+                    break
+                out.append("-" + c)
+                j += 1
+            else:
+                i += 1
+            continue
+        out.append(a)
+        i += 1
+    return out
+
+
 def _api_parts(rest: list[str]) -> tuple[str, list[str], bool]:
     """(method, field values, body from --input) of a `gh api` argument list, in every flag spelling."""
     method, fields, has_input = "GET", [], False
+    norm = _normalize_api(rest)
     i = 0
-    while i < len(rest):
-        a = rest[i]
-        nxt = rest[i + 1] if i + 1 < len(rest) else ""
+    while i < len(norm):
+        a = norm[i]
+        nxt = norm[i + 1] if i + 1 < len(norm) else ""
         if a in ("-X", "--method"):
-            method, i = nxt.upper(), i + 2
-            continue
-        if a in ("-H", "--header", "-q", "--jq", "-t", "--template", "--hostname", "-p", "--preview", "--cache"):
-            i += 2  # the value is data (e.g. a template that reads "-X"), never a flag
-            continue
-        if a.startswith("--method="):
-            method = a.split("=", 1)[1].upper()
-        elif a.startswith("-X") and len(a) > 2:
-            method = a[2:].lstrip("=").upper()
+            method = nxt.upper()
         elif a in ("-f", "--raw-field", "-F", "--field"):
             fields.append(nxt)
+        elif a == "--input":
+            has_input = True
+        if a in API_VALUE_FLAGS or a in _API_LONG_VALUE:
             i += 2
             continue
-        elif a.startswith(("--raw-field=", "--field=")):
-            fields.append(a.split("=", 1)[1])
-        elif a.startswith(("-f", "-F")) and len(a) > 2 and not a.startswith("--"):
-            value = a[2:]
-            fields.append(value[1:] if value.startswith("=") else value)  # -fkey=v and -f=key=v
-        elif a == "--input" or a.startswith("--input="):
-            has_input = True
         i += 1
     return method, fields, has_input
 
 
 def _api_method_given(rest: list[str]) -> bool:
     """True when -X/--method appears as a flag (not inside another flag's value)."""
+    norm = _normalize_api(rest)
     i = 0
-    while i < len(rest):
-        a = rest[i]
+    while i < len(norm):
+        a = norm[i]
         if a in ("-X", "--method"):
             return True
-        if a.startswith("--method=") or (a.startswith("-X") and len(a) > 2):
-            return True
-        if a in API_VALUE_FLAGS:
-            i += 2
-            continue
-        i += 1
+        i += 2 if (a in API_VALUE_FLAGS or a in _API_LONG_VALUE) else 1
     return False
+
+
+def _subcommand(args: list[str]) -> str | None:
+    positional = _positionals(args[1:])
+    return positional[0] if positional else None
 
 
 def is_read(args: list[str]) -> bool:
@@ -261,7 +298,7 @@ def is_read(args: list[str]) -> bool:
             return False
         # With an explicit -X GET, gh sends the fields as query parameters; without it they make a POST.
         return method == "GET" and (not fields or explicit)
-    sub = next((a for a in args[1:] if not a.startswith("-")), None)
+    sub = _subcommand(args)
     allowed = READ_COMMANDS.get(group, set())
     if allowed is None:
         return True
@@ -277,7 +314,7 @@ WRITE_COMMANDS = {
     "issue": {"create": ("issues",), "edit": ("issues",), "comment": ("issues",), "close": ("issues",),
               "reopen": ("issues",)},
 }
-_API_WRITE = re.compile(r"^/?repos/[^/]+/[^/]+/(issues|pulls|statuses)(?:/|$)")
+_API_WRITE = re.compile(r"^/?repos/[^/]+/[^/]+/(issues|pulls|statuses)(?:[/?]|$)")
 # Endpoints under pulls/ that also change the branch, so they need contents write too.
 _API_PULL_BRANCH = re.compile(r"^/?repos/[^/]+/[^/]+/pulls/\d+/(merge|update-branch)/?(?:\?|$)")
 _API_WRITE_PERMS = {"issues": ("issues",), "pulls": ("pull_requests",), "statuses": ("statuses",)}
@@ -293,7 +330,7 @@ def write_permissions(args: list[str]) -> tuple[str, ...] | None:
             return ("pull_requests", "contents")
         m = _API_WRITE.match(path)
         return _API_WRITE_PERMS[m.group(1)] if m else None
-    sub = next((a for a in args[1:] if not a.startswith("-")), None)
+    sub = _subcommand(args)
     return WRITE_COMMANDS.get(args[0], {}).get(sub)
 
 
@@ -434,7 +471,7 @@ def needs_user_identity(args: list[str]) -> bool:
         return True
     # `gh status`, `gh pr status` and `gh issue status` report on the authenticated viewer.
     if args and (args[0] == "status" or (args[0] in ("pr", "issue") and
-                                         next((a for a in args[1:] if not a.startswith("-")), None) == "status")):
+                                         _subcommand(args) == "status")):
         return True
     if args and args[0] == "api" and _api_path(args[1:]) == "graphql":
         if any(re.search(r"\bviewer\b", a) for a in args[1:]):
