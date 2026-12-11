@@ -33,6 +33,8 @@ from pathlib import Path
 from typing import Any
 
 MARKER = "herdr-memory:managed"
+# Claude Code kills a hook after this many seconds; the memory hook measures 2-5 s over the tailnet.
+HOOK_TIMEOUT_S = 10
 ADAPTER_VERSION = 3
 # Pinned herdr-memory revision; must match lock/upstreams.yaml (tested).
 PINNED_REVISION = "eb1338a4067d4e17910a9f651fc7c08551f5b8a9"
@@ -218,7 +220,7 @@ class ClaudeHooksUnit(Unit):
         self.entries = entries   # event -> shell command (already marked)
 
     def _wrap(self, command, event=None):
-        entry = {"hooks": [{"type": "command", "command": command, "timeout": 3}]}
+        entry = {"hooks": [{"type": "command", "command": command, "timeout": HOOK_TIMEOUT_S}]}
         if event in self.matchers:
             entry = {"matcher": self.matchers[event], **entry}
         return entry
