@@ -159,6 +159,13 @@ def pre_quit_abort(planned_session: str | None, planned_pid: int | None, recheck
     return None
 
 
+def refuse_current_canary(canary: PiPane | None, target: str) -> str | None:
+    """Reason to refuse an explicit canary that already reports the target build (it would prove nothing)."""
+    if canary is not None and pane_action(canary, target) == "current":
+        return f"canary {canary.pane_id} already runs {target[:12]}; pick another"
+    return None
+
+
 def rollback_identity_ok(live_session: str | None, planned_session: str, fg_pid: int | None, failed_pid: int | None,
                          pid_started: float | None, restart_sent_at: float | None) -> bool:
     """Positive identity of the pi a rollback may quit: the planned session id, or the failed restart's pid
@@ -585,6 +592,16 @@ def rollback_canary(h: Herdr, pane: PiPane, failed: dict[str, Any], previous: st
         return {"result": "skipped", "reason": f"foreground pi pid {fg_pi['pid']} is not the failed restart; "
                 f"not touched; restaged {previous[:12]}"}
     if fg_pi and fg_pi.get("argv0") == "pi":
+        # fresh agent get + process-info immediately before sending, then identity again on the fresh values
+        fresh_pane, fresh_fg = h.pane(pane.pane_id), h.foreground(pane.pane_id)
+        why_not = pre_quit_abort(live.session_id if live else None, fg_pi["pid"], fresh_pane, fresh_fg)
+        if why_not is None and not rollback_identity_ok(
+                fresh_pane.session_id if fresh_pane else None, session, fresh_fg["pid"] if fresh_fg else None,
+                failed.get("new_pid"), pid_start_time(fresh_fg["pid"]) if fresh_fg and h.machine is None else None,
+                failed.get("started_sent_at")):
+            why_not = "identity of the running pi not confirmed just before /quit; nothing typed"
+        if why_not:
+            return {"result": "skipped", "reason": f"{why_not}; restaged {previous[:12]}"}
         h.type_command(pane.pane_id, "/quit")
         deadline = time.monotonic() + timing.quit_timeout
         while (cur := h.foreground(pane.pane_id)) and cur.get("pid") == fg_pi["pid"]:
@@ -598,6 +615,8 @@ def rollback_canary(h: Herdr, pane: PiPane, failed: dict[str, Any], previous: st
     fg_now = h.foreground(pane.pane_id)
     if not at_shell(fg_now):
         return {"result": "failed", "revision": previous, "reason": "pane is not at a shell; nothing typed"}
+    before = h.pane(pane.pane_id)
+    token_before = before.pi_eng_rev if before else None    # grace baseline captured right before the resume
     h.type_command(pane.pane_id, f"pi --session {shlex.quote(session)}")
     deadline = time.monotonic() + timing.start_timeout
     settle_until, settle_pid = None, None
@@ -615,7 +634,7 @@ def rollback_canary(h: Herdr, pane: PiPane, failed: dict[str, Any], previous: st
                                    pid_start_time(pid) if pid and h.machine is None else None, staged_at,
                                    failed.get("new_pid"), pid,
                                    new_is_pi=bool(fg and fg.get("argv0") == "pi" and now is not None),
-                                   token_before=failed.get("from_rev"), settled=time.monotonic() >= settle_until)
+                                   token_before=token_before, settled=time.monotonic() >= settle_until)
         if ok:
             return {"result": "restarted", "revision": previous, "verify": why}
     return {"result": "failed", "revision": previous, "reason": "canary did not come back on the previous build"}

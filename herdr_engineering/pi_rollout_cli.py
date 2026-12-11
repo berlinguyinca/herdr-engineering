@@ -136,6 +136,10 @@ def cmd_restart(args) -> int:
     return 1 if res["stopped"] or any(p["result"] == "failed" or p.get("continue_sent") is False for p in res["panes"]) else 0
 
 
+def _canary_agent(args):
+    return next((p for p in pr.Herdr(None).panes() if p.pane_id == args.canary), None)
+
+
 def cmd_run(args) -> int:
     if args.dry_run:
         rep = _plan(args)
@@ -150,9 +154,9 @@ def cmd_run(args) -> int:
                                            if not args.pane or p.pane_id in args.pane}:
         raise pr.RolloutError(f"canary {args.canary} is not a selected pi pane; nothing was built or staged")
     if args.canary and args.revision:
-        mine = next((p for p in pr.Herdr(None).panes() if p.pane_id == args.canary), None)
-        if mine and pr.pane_action(mine, args.revision) == "current":
-            raise pr.RolloutError(f"canary {args.canary} already runs {args.revision[:12]}; pick another")
+        why = pr.refuse_current_canary(_canary_agent(args), args.revision)
+        if why:
+            raise pr.RolloutError(why)
     previous = pr.installed_info(_home(args)).get("revision")
     target = args.revision
     if not target:
@@ -161,11 +165,9 @@ def cmd_run(args) -> int:
         if built["status"] != "built":
             return 1
         target = built["revision"]
-        if args.canary:
-            mine = next((p for p in pr.Herdr(None).panes() if p.pane_id == args.canary), None)
-            if mine and pr.pane_action(mine, target) == "current":
-                raise pr.RolloutError(f"canary {args.canary} already runs built revision {target[:12]}; "
-                                      "pick another (built, not staged)")
+        why = pr.refuse_current_canary(_canary_agent(args), target) if args.canary else None
+        if why:
+            raise pr.RolloutError(why + " (built and pushed, not staged)")
     staged_at = time.time()
     staged = pr.stage(target, _home(args), Path(args.stage_script) if args.stage_script else None)
     res = _restart(args, target, previous, staged_at)

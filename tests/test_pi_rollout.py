@@ -292,9 +292,15 @@ def test_stale_token_waits_for_the_grace_period():
     assert not v(T, None, 200, 100, 1, 2, settled=False)[0]                # fallback also waits
 
 
-def test_cli_run_checks_canary_against_built_target():
-    import inspect
+def test_refuse_current_canary_on_recorded_fixture():
+    on_target = pr.parse_pi_panes(with_fields(rev=T))[0]
+    behind = pr.parse_pi_panes(with_fields(rev=OLD))[0]
+    assert "already runs" in pr.refuse_current_canary(on_target, T)
+    assert pr.refuse_current_canary(behind, T) is None
+    assert pr.refuse_current_canary(None, T) is None
 
-    from herdr_engineering import pi_rollout_cli
-    src = inspect.getsource(pi_rollout_cli.cmd_run)
-    assert src.index('target = built["revision"]') < src.index("already runs built revision") < src.index("pr.stage(")
+
+@live
+def test_run_exits_before_staging_on_a_bad_canary(tmp_path, capsys):
+    assert main(["pi-rollout", "run", "--canary", "nope:p99", "--revision", T, "--home", str(tmp_path)]) == 1
+    assert not (tmp_path / ".local").exists()      # stage-release.py never ran: nothing under the temp home
