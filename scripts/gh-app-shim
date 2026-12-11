@@ -128,8 +128,8 @@ def owner_of(args: list[str], cwd: str | None = None) -> str | None:
         a = args[i]
         if a in ("-R", "--repo") and i + 1 < len(args):
             return _repo_owner(args[i + 1])
-        for prefix in ("--repo=", "-R="):
-            if a.startswith(prefix):
+        for prefix in ("--repo=", "-R=", "-R"):
+            if a.startswith(prefix) and len(a) > len(prefix):
                 return _repo_owner(a[len(prefix):])
         # skip the value of a text flag, so a body or title that reads "-R" is not taken for the flag
         i += 2 if a in TEXT_VALUE_FLAGS and a not in ("-R", "--repo") else 1
@@ -210,7 +210,7 @@ def _api_parts(rest: list[str]) -> tuple[str, list[str], bool]:
         if a.startswith("--method="):
             method = a.split("=", 1)[1].upper()
         elif a.startswith("-X") and len(a) > 2:
-            method = a[2:].upper()
+            method = a[2:].lstrip("=").upper()
         elif a in ("-f", "--raw-field", "-F", "--field"):
             fields.append(nxt)
             i += 2
@@ -372,13 +372,17 @@ def token_for(owner: str) -> tuple[str, dict] | None:
         try:
             with open(path) as fh:
                 cached = json.load(fh)
-            if float(cached.get("none_until", 0)) > time.time():
+            now = time.time()
+            none_until = float(cached.get("none_until", 0))
+            if now < none_until <= now + NEGATIVE_TTL:
                 return None
             token, perms = cached.get("token"), cached.get("permissions", {})
-            if (float(cached.get("expires", 0)) - REFRESH_MARGIN > time.time()
+            expires = float(cached.get("expires", 0))
+            # an expiry further out than a GitHub token can live is a corrupt entry, not a valid one
+            if (now + REFRESH_MARGIN < expires <= now + 3600
                     and isinstance(token, str) and token.startswith("ghs_") and isinstance(perms, dict)):
                 return token, perms
-        except (OSError, ValueError, TypeError, AttributeError):
+        except (OSError, ValueError, TypeError, AttributeError, OverflowError):
             pass  # a missing or malformed cache entry is minted again
         try:
             jwt = _jwt()

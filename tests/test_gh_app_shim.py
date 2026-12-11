@@ -29,6 +29,7 @@ shim = _load()
 @pytest.mark.parametrize("args,owner", [
     (["pr", "view", "12", "-R", "metabolomics-us/go-modules"], "metabolomics-us"),
     (["pr", "view", "--repo=InferWeave/inferweave"], "inferweave"),
+    (["pr", "view", "-RInferWeave/inferweave"], "inferweave"),
     (["pr", "view", "https://github.com/berlinguyinca/agar/pull/221"], "berlinguyinca"),
     (["api", "repos/metabolomics-us/woodpecker-slurm/pulls"], "metabolomics-us"),
     (["api", "-X", "GET", "/orgs/codingsandmore/repos"], "codingsandmore"),
@@ -90,6 +91,7 @@ def test_owner_unknown_outside_a_repo(tmp_path, monkeypatch):
     (["api", "graphql", "-f", "query={ repository(owner:\"a\", name:\"b\") { id } }"], True),
     (["api", "-X", "GET", "repos/a/b/pulls", "-f", "per_page=100"], True),
     (["api", "repos/a/b/pulls", "-X", "GET", "-F", "state=open"], True),
+    (["api", "repos/a/b/pulls", "-X=GET", "-f", "per_page=5"], True),
     (["api", "repos/a/b/issues", "-t", "-X", "-f", "title=x"], False),
     (["api", "repos/a/b/issues", "--jq", "-XGET", "-f", "title=x"], False),
     (["pr", "create", "--title", "t"], False),
@@ -166,7 +168,9 @@ def test_unwritable_cache_falls_back(tmp_path, monkeypatch):
     assert shim.token_for("metabolomics-us") is None
 
 
-@pytest.mark.parametrize("content", ['[]', '"x"', '{"expires": "soon", "token": 1}', '{"permissions": 3}'])
+@pytest.mark.parametrize("content", ['[]', '"x"', '{"expires": "soon", "token": 1}', '{"permissions": 3}',
+                                     '{"expires": 1' + '0' * 400 + ', "token": "ghs_aaaaaaaaaaaaaaaaaaaa"}',
+                                     '{"none_until": 1' + '0' * 400 + '}'])
 def test_malformed_cache_entry_is_ignored(tmp_path, monkeypatch, content):
     """A cache file of the wrong shape must not crash the shim: it is treated as absent."""
     cache = tmp_path / "cache"
