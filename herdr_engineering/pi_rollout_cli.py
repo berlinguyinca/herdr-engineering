@@ -90,6 +90,9 @@ def cmd_stage(args) -> int:
     if not args.revision:
         print("stage needs --revision <40hex>", file=sys.stderr)
         return 2
+    if args.dry_run:
+        print(json.dumps({"dry_run": True, "would_stage": args.revision}))
+        return 0
     res = pr.stage(args.revision, _home(args), Path(args.stage_script) if args.stage_script else None)
     print(json.dumps(res, indent=1, sort_keys=True))
     return 0

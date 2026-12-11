@@ -438,8 +438,6 @@ def _restart_pane(h: Herdr, pane: PiPane, target: str, staged_at: float, timing:
                                    new_is_pi=(fg.get("argv0") == "pi" and now is not None))
         if ok:
             break
-        if now and now.pi_eng_rev is not None:   # reported a different build: no point waiting longer
-            break
     rec.update(new_pid=new_pid, verify=why)
     rec["result"] = "restarted" if ok else "failed"
     if not ok:
@@ -503,15 +501,15 @@ def rollback_canary(h: Herdr, pane: PiPane, failed: dict[str, Any], previous: st
     live = h.pane(pane.pane_id)
     if live and live.status != "idle":
         return {"result": "skipped", "reason": f"canary status {live.status}; not interrupted; restaged {previous[:12]}"}
-    if h.foreground_pid(pane.pane_id) != failed.get("old_pid"):   # a (bad) new pi is the foreground
-        if failed.get("new_pid") and h.foreground_pid(pane.pane_id) == failed["new_pid"]:
-            h.type_command(pane.pane_id, "/quit")
-            deadline = time.monotonic() + timing.quit_timeout
-            while h.foreground_pid(pane.pane_id) == failed["new_pid"]:
-                if time.monotonic() > deadline:
-                    return {"result": "failed", "revision": previous,
-                            "reason": f"bad pi pid {failed['new_pid']} did not exit; restaged but not restarted"}
-                time.sleep(timing.poll)
+    fg_pi = h.foreground(pane.pane_id)
+    if fg_pi and fg_pi.get("argv0") == "pi":                      # whatever pi is running now is the bad one
+        h.type_command(pane.pane_id, "/quit")
+        deadline = time.monotonic() + timing.quit_timeout
+        while (cur := h.foreground(pane.pane_id)) and cur.get("pid") == fg_pi["pid"]:
+            if time.monotonic() > deadline:
+                return {"result": "failed", "revision": previous,
+                        "reason": f"pi pid {fg_pi['pid']} did not exit; restaged but not restarted"}
+            time.sleep(timing.poll)
     fg_now = h.foreground(pane.pane_id)
     if fg_now and fg_now.get("argv0") == "pi":
         return {"result": "failed", "revision": previous, "reason": "pane still runs pi; nothing typed"}
@@ -534,5 +532,5 @@ def rollback_canary(h: Herdr, pane: PiPane, failed: dict[str, Any], previous: st
 def doctor(h: Herdr) -> dict[str, Any]:
     status = h.integration_status()
     line = next((ln for ln in status.splitlines() if ln.startswith("pi")), "pi: unknown")
-    installed = line.startswith("pi:") and "not installed" not in line
+    installed = line.startswith("pi:") and "not installed" not in line and not line.startswith("pi: unknown")
     return {"machine": h.machine, "pi_integration_installed": installed, "line": line.strip()}
