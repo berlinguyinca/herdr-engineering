@@ -228,32 +228,10 @@ def targets_github_com(args: list[str]) -> bool:
     return True
 
 
-def graphql_owner(args: list[str]) -> str | None:
-    """The single owner a graphql query names: repository(owner: "X") literals and, for each $var used as an owner,
-    its one var=X field. None when it names none, several, or anything cannot be read: the operator's login is used."""
-    _method, fields, _ = _api_parts(args[1:])
-    text = " ".join(fields)
-    if "#" in text:
-        return None  # a GraphQL comment can sit anywhere, even between `owner` and its colon: do not parse
-    owners = {m.group(1).lower() for m in re.finditer(r'(?<![\w$])owner\s*:\s*\\?"([A-Za-z0-9-]{1,39})\\?"', text)}
-    variables = set(re.findall(r"(?<![\w$])owner\s*:\s*\$([A-Za-z_][A-Za-z0-9_]*)", text))
-    # owner arguments that are neither a literal nor a variable (an expression, an alias we cannot read)
-    if len(re.findall(r"(?<![\w$])owner\s*:", text)) != len(re.findall(
-            r'(?<![\w$])owner\s*:\s*(?:\\?"[A-Za-z0-9-]{1,39}\\?"|\$[A-Za-z_][A-Za-z0-9_]*)', text)):
-        return None
-    for var in variables:
-        # every variable used as an owner must be given exactly once, as a plain owner name
-        values = [f.split("=", 1)[1] for f in fields if f.split("=", 1)[0] == var]
-        if len(values) != 1 or not _OWNER.match(values[0]):
-            return None
-        owners.add(values[0].lower())
-    return owners.pop() if len(owners) == 1 else None
-
-
 def owner_of(args: list[str], cwd: str | None = None) -> str | None:
     """The GitHub owner a gh invocation acts on, or None when it cannot be told."""
     if args[:1] == ["api"] and _api_path(args[1:]) == "graphql":
-        return graphql_owner(args)  # never the cwd or GH_REPO: the query names its own owner
+        return None  # raw graphql keeps the operator's login (app_read); never guess an owner for it
     env_repo = os.environ.get("GH_REPO")
     # gh (pflag) uses the LAST -R/--repo; "--" ends the flags.
     repo_flag, i = None, 0
@@ -449,10 +427,8 @@ def app_read(args: list[str]) -> bool:
         return False
     if args[0] == "api":
         path = _api_path(args[1:]) or ""
-        if path == "graphql":
-            # only repository queries, and none that report on the caller (viewer*, rateLimit)
-            text = " ".join(args[1:])
-            return "repository(" in text.replace(" (", "(") and not re.search(r"viewer|ratelimit", text, re.I)
+        # Raw graphql is never served by the App: a query can name owners and the caller in too many ways to
+        # read safely. (gh's own commands that use graphql internally are routed by command name above.)
         return bool(_API_REPO_READ.match(path))
     return args[1] in APP_READS.get(args[0], set())  # the subcommand right after the group
 

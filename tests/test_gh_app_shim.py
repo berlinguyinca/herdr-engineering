@@ -90,31 +90,11 @@ def test_body_reading_dash_r_is_not_the_repo_flag(tmp_path, monkeypatch):
     assert shim.owner_of(args, cwd=str(tmp_path)) == "metabolomics-us"
 
 
-@pytest.mark.parametrize("args,owner", [
-    (["api", "graphql", "-f", 'query={ repository(owner: "InferWeave", name: "x") { id } }'], "inferweave"),
-    (["api", "graphql", "-f", "query=query($owner:String!){ repository(owner: $owner, name: \"x\") { id } }",
-      "-F", "owner=codingsandmore"], "codingsandmore"),
-    (["api", "graphql", "-f", 'query={ a: repository(owner: "x1", name: "y") { id } '
-                              'b: repository(owner: "x2", name: "y") { id } }'], None),
-    (["api", "graphql", "-f", "query=query($owner:String!){ repository(owner: $owner, name: \"x\") { id } }"],
-     None),
-    (["api", "graphql", "-f", "query=query($o1:String!,$o2:String!){ a: repository(owner: $o1, name: \"x\") "
-                              "{ id } b: repository(owner: $o2, name: \"y\") { id } }",
-      "-F", "o1=metabolomics-us"], None),
-    (["api", "graphql", "-f", "query=query($o1:String!,$o2:String!){ a: repository(owner: $o1, name: \"x\") "
-                              "{ id } b: repository(owner: $o2, name: \"y\") { id } }",
-      "-F", "o1=metabolomics-us", "-F", "o2=InferWeave"], None),
-    (["api", "graphql", "-f", "query=query($o1:String!,$o2:String!){ a: repository(owner: $o1, name: \"x\") "
-                              "{ id } b: repository(owner: $o2, name: \"y\") { id } }",
-      "-F", "o1=InferWeave", "-F", "o2=inferweave"], "inferweave"),
-    (["api", "graphql", "-f", 'query={ repository(owner: "InferWeave", name: "x") { id } }', "-F", "owner=x"],
-     "inferweave"),
-    (["api", "graphql", "-f", 'query={ a: repository(owner: "InferWeave", name: "x") { id } '
-                              'b: repository(owner # c\n : "metabolomics-us", name: "y") { id } }'], None),
-])
-def test_graphql_owner_comes_from_the_query(args, owner, monkeypatch):
+def test_raw_graphql_never_uses_the_app(monkeypatch):
     monkeypatch.setenv("GH_REPO", "metabolomics-us/go-modules")
-    assert shim.owner_of(args, cwd="/") == owner
+    args = ["api", "graphql", "-f", 'query={ repository(owner: "InferWeave", name: "x") { id } }']
+    assert shim.owner_of(args, cwd="/") is None
+    assert not shim.app_read(args)
 
 
 def test_merge_booleans_do_not_hide_the_repo_flag(monkeypatch):
@@ -196,7 +176,7 @@ def test_read_classification(args, read):
     (["run", "view", "9", "--log-failed"], True),
     (["api", "repos/a/b/pulls"], True),
     (["api", "repos/{owner}/{repo}/pulls"], True),
-    (["api", "graphql", "-f", "query={ repository(owner:\"a\", name:\"b\") { id } }"], True),
+    (["api", "graphql", "-f", "query={ repository(owner:\"a\", name:\"b\") { id } }"], False),
     (["api", "issues"], False),            # issues assigned to the authenticated user
     (["api", "repos/a/b"], False),         # its permissions field describes the caller
     (["api", "graphql", "-f", 'query={ rateLimit { remaining } repository(owner:"a", name:"b") { id } }'], False),
