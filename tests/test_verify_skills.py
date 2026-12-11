@@ -98,22 +98,257 @@ def _serve(directory, index_html):
     return server
 
 
+PROBE = ROOT / "skills" / "verify-deploy" / "scripts" / "probe.sh"
+CRAWL = ROOT / "skills" / "verify-web" / "scripts" / "crawl.py"
+# A local test cannot present a valid public TLS certificate, so the TLS lines always FAIL here and the
+# probe always exits 2. Every other check is asserted on its own PASS/FAIL line.
+TLS_FAILS = ("FAIL  TLS: no certificate on", "FAIL  TLS chain does not verify")
+
+
+def _probe(url, *args, **env):
+    import os
+
+    r = subprocess.run(["bash", str(PROBE), url, *args], capture_output=True, text=True, env={**os.environ, **env})
+    fails = [x for x in r.stdout.splitlines() if x.startswith("FAIL")]
+    return r, [x for x in fails if not x.startswith(TLS_FAILS)]
+
+
 def test_probe_fails_on_a_default_server_page_and_passes_a_real_one(tmp_path):
-    probe = ROOT / "skills" / "verify-deploy" / "scripts" / "probe.sh"
     default_dir, real_dir = tmp_path / "default", tmp_path / "real"
     default_dir.mkdir()
     real_dir.mkdir()
     default = _serve(default_dir, "<html><title>HTTP Server Test Page powered by: Rocky Linux</title></html>")
     real = _serve(real_dir, "<html><title>GC-BinBase MCP</title></html>")
     try:
-        for server, want in ((default, "serves the web server's default page"), (real, "PASS  GET / 200")):
-            url = f"http://127.0.0.1:{server.server_address[1]}"
-            out = subprocess.run(["bash", str(probe), url], capture_output=True, text=True).stdout
-            line = next(x for x in out.splitlines() if "GET / " in x)
-            assert want in line, out
+        r, other = _probe(f"http://127.0.0.1:{default.server_address[1]}")
+        assert r.returncode == 2 and "DEPLOY PROBE: FAILED" in r.stdout
+        assert any("GET / 200 serves the web server's default page" in x for x in other), r.stdout
+
+        r, other = _probe(f"http://127.0.0.1:{real.server_address[1]}")
+        assert "PASS  GET / 200" in r.stdout and "PASS  GET /healthz 200" in r.stdout
+        # the only failures left are the HTTP->HTTPS redirect (a plain server does not redirect) and TLS
+        assert [x for x in other if "HTTP on :80" not in x and not x.startswith("FAIL  DNS")] == [], r.stdout
+        assert r.returncode == 2
     finally:
         default.shutdown()
         real.shutdown()
+
+
+def _handler_server(handler):
+    import http.server
+    import threading
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+def test_probe_redirect_must_go_to_https_on_the_same_host():
+    import http.server
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            targets = {
+                "/good": "https://127.0.0.1/",
+                "/other-host": "https://evil.example/",
+                "/still-http": "http://127.0.0.1/",
+            }
+            if self.path in targets:
+                self.send_response(301)
+                self.send_header("Location", targets[self.path])
+            elif self.path == "/no-location":
+                self.send_response(301)
+            else:
+                self.send_response(200)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    server = _handler_server(H)
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        r, other = _probe(base, HTTP_URL=f"{base}/good")
+        assert "PASS  HTTP redirects to HTTPS on the same host (301 -> https://127.0.0.1/)" in r.stdout
+        assert not any("HTTP on :80" in x for x in other)
+        for path in ("/other-host", "/still-http", "/no-location", "/plain-200"):
+            r, other = _probe(base, HTTP_URL=f"{base}{path}")
+            assert any("HTTP on :80" in x for x in other), (path, r.stdout)
+            assert r.returncode == 2
+    finally:
+        server.shutdown()
+
+
+def test_probe_mcp_requires_2xx_and_a_jsonrpc_initialize_result():
+    import http.server
+
+    init = {"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-06-18", "serverInfo": {"name": "x", "version": "1"}}}
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def _send(self, code, ctype, body):
+            data = body.encode()
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_GET(self):
+            self._send(200, "text/plain", "ok")
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            j = json.dumps
+            routes = {
+                "/json": (200, "application/json", j(init)),
+                "/sse": (200, "text/event-stream", "event: message\ndata: " + j(init) + "\n\n"),
+                "/text-match": (200, "text/html", "<p>no \"serverInfo\" here, just a mention of serverInfo</p>"),
+                "/error-status": (500, "application/json", j(init)),
+                "/jsonrpc-error": (200, "application/json", j({"jsonrpc": "2.0", "id": 1, "error": {"code": -32601, "message": "serverInfo"}})),
+                "/empty-result": (200, "application/json", j({"jsonrpc": "2.0", "id": 1, "result": {}})),
+            }
+            self._send(*routes[self.path])
+
+    server = _handler_server(H)
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        for path in ("/json", "/sse"):
+            r, other = _probe(base, MCP_URL=f"{base}{path}")
+            assert f"PASS  MCP initialize {base}{path} (200)" in r.stdout, r.stdout
+            assert not any("MCP" in x for x in other)
+        for path in ("/text-match", "/error-status", "/jsonrpc-error", "/empty-result"):
+            r, other = _probe(base, MCP_URL=f"{base}{path}")
+            assert any("FAIL  MCP" in x for x in other), (path, r.stdout)
+            assert r.returncode == 2
+    finally:
+        server.shutdown()
+
+
+def _scan(*args):
+    return subprocess.run(["bash", str(STUB_SCAN), *args], capture_output=True, text=True)
+
+
+def test_stub_scan_fails_when_nothing_was_scanned_or_a_path_is_unreadable(tmp_path):
+    import os
+
+    missing = _scan(str(tmp_path / "nope"))
+    assert missing.returncode == 3 and "STUB SCAN: ERROR" in missing.stderr
+
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    r = _scan(str(empty))
+    assert r.returncode == 3 and "no source files were scanned" in r.stderr
+    assert "clean" not in r.stdout
+
+    only_tests = tmp_path / "only_tests"
+    (only_tests / "tests").mkdir(parents=True)
+    (only_tests / "tests" / "test_a.py").write_text("x = 1\n")
+    assert _scan(str(only_tests)).returncode == 3
+
+    tree = tmp_path / "tree"
+    (tree / "locked").mkdir(parents=True)
+    (tree / "ok.py").write_text("x = 1\n")
+    (tree / "locked" / "secret.py").write_text("# TODO\n")
+    os.chmod(tree / "locked", 0)
+    try:
+        if os.access(tree / "locked", os.R_OK):
+            return  # running as root: permissions cannot be withheld
+        r = _scan(str(tree))
+        assert r.returncode == 3 and "could not traverse" in r.stderr
+        assert "clean" not in r.stdout
+    finally:
+        os.chmod(tree / "locked", 0o755)
+
+    unreadable_file = tmp_path / "uf"
+    unreadable_file.mkdir()
+    (unreadable_file / "a.py").write_text("x = 1\n")
+    (unreadable_file / "b.py").write_text("x = 2\n")
+    os.chmod(unreadable_file / "b.py", 0)
+    try:
+        r = _scan(str(unreadable_file))
+        assert r.returncode == 3 and "grep failed" in r.stderr
+    finally:
+        os.chmod(unreadable_file / "b.py", 0o644)
+
+
+def test_stub_scan_clean_reports_how_many_files_it_read(tmp_path):
+    (tmp_path / "a.py").write_text("x = 1\n")
+    r = _scan(str(tmp_path))
+    assert r.returncode == 0 and "1 file(s) scanned" in r.stdout
+
+
+def _load_crawl():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("verify_crawl", CRAWL)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)  # must import without Playwright installed
+    return mod
+
+
+# Playwright and Chromium are not in the test venv, so crawl.py's browser loop is not run here; the pure
+# helpers that decide filenames, the required-route queue and the page cap are tested directly.
+def test_crawl_screenshot_names_are_unique_per_full_url():
+    crawl = _load_crawl()
+    urls = [
+        "http://h/a/b", "http://h/a_b", "http://h/a?x=1/2", "http://h/a?x=1_2", "http://h/", "http://h/index",
+        "http://other/a/b", "http://h/" + "long/" * 40 + "1", "http://h/" + "long/" * 40 + "2",
+    ]
+    names = [crawl.slug(u) for u in urls]
+    assert len(set(names)) == len(urls), names
+    assert all("/" not in n and len(n) < 90 for n in names)
+
+
+def test_crawl_required_routes_are_always_visited_and_the_cap_only_limits_discovery():
+    crawl = _load_crawl()
+    required = crawl.required_urls("http://h/", ["/compare", "/batch", "/compare#x"])
+    assert required == ["http://h/", "http://h/compare", "http://h/batch"]
+    req = set(required)
+    seen = {"http://h/", "http://h/x", "http://h/y"}  # already at the cap of 3
+    assert crawl.may_visit("http://h/compare", seen, req, 3)  # required: visited despite the cap
+    assert not crawl.may_visit("http://h/z", seen, req, 3)  # discovered: skipped, reported as unvisited
+    assert not crawl.may_visit("http://h/x", seen, req, 3)  # already seen
+    assert crawl.may_visit("http://h/z", {"http://h/"}, req, 3)
+
+
+def test_crawl_defects_cover_the_phone_pass():
+    crawl = _load_crawl()
+    page = dict(url="http://h/p", status=200, phone_status=500, console_errors=["[phone] boom"], failed_requests=[],
+                errors=["[phone] screenshot TimeoutError: x"], text_chars=100)
+    out = crawl.defects([page])
+    assert any("phone status 500" in d for d in out) and any("screenshot" in d for d in out)
+    assert any("console error" in d for d in out)
+
+
+def test_crawl_without_playwright_exits_3_not_a_silent_pass(tmp_path):
+    r = subprocess.run([sys.executable, str(CRAWL), "http://127.0.0.1:9/", str(tmp_path / "o")], capture_output=True, text=True)
+    if "playwright is not installed" in r.stderr:
+        assert r.returncode == 3
+    else:  # playwright present: an unreachable site must still be a failure, never exit 0
+        assert r.returncode != 0
+
+
+def test_shared_instruction_file_converges_across_harnesses(tmp_path):
+    shared = tmp_path / "shared.md"
+    shared.write_text("# mine\n")
+    for rel in (".claude/CLAUDE.md", ".codex/AGENTS.md", ".pi/agent/AGENTS.md"):
+        link = tmp_path / rel
+        link.parent.mkdir(parents=True)
+        link.symlink_to(shared)
+    first = json.loads(run("--home", str(tmp_path), "--activate").stdout)
+    assert first["ok"]
+    after_first = shared.read_text()
+    assert after_first.startswith("# mine\n") and after_first.count("<!-- HERDR:VERIFY:START -->") == 1
+    again = json.loads(run("--home", str(tmp_path), "--activate").stdout)
+    assert {v["status"] for v in again["activation"].values()} == {"unchanged"}, again["activation"]
+    assert shared.read_text() == after_first
+    assert shared.is_file() and not shared.is_symlink()
+    for rel in (".claude/CLAUDE.md", ".codex/AGENTS.md", ".pi/agent/AGENTS.md"):
+        assert (tmp_path / rel).is_symlink()  # the links were not replaced by copies
 
 
 def test_interfaces_come_from_code_not_guesses(tmp_path):

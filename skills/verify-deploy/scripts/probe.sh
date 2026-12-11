@@ -17,8 +17,16 @@ if echo "$exp" | grep -q notAfter; then
     && ok "TLS valid ($(echo "$exp" | tr '\n' ' '))" || bad "TLS chain does not verify for $host"
 else bad "TLS: no certificate on $host:443"; fi
 
-code=$(curl -s -o /dev/null -w '%{http_code}' "http://$host/")
-case "$code" in 301|302|307|308) ok "HTTP redirects to HTTPS ($code)";; *) bad "HTTP on :80 returned $code (expected redirect)";; esac
+# HTTP_URL overrides the plain-HTTP URL to test (default http://HOST/); for a non-standard port or a local test.
+http_url="${HTTP_URL:-http://$host/}"
+read -r code loc < <(curl -s -o /dev/null -w '%{http_code} %{redirect_url}\n' "$http_url")
+loc_host=$(echo "$loc" | sed -nE 's#^https://([^/:?]+).*#\1#p')
+case "$code" in
+  301|302|307|308)
+    if [ "$loc_host" = "$host" ]; then ok "HTTP redirects to HTTPS on the same host ($code -> $loc)"
+    else bad "HTTP on :80 redirected ($code) to '${loc:-no Location header}', expected https://$host/..."; fi;;
+  *) bad "HTTP on :80 returned $code (expected redirect)";;
+esac
 
 # A default server page answers 200 but means the vhost is not routing to the service.
 DEFAULT_PAGE='HTTP Server Test Page|Welcome to nginx|Apache2 [A-Za-z ]*Default Page|<title>It works!|Test Page for the (Apache|Nginx)|Welcome to CentOS|Rocky Linux</title>'
@@ -42,7 +50,28 @@ if [ -n "${MCP_URL:-}" ]; then
   mc=$(curl -s -o "$tmp" -w '%{http_code}' -X POST "$MCP_URL" -H 'content-type: application/json' \
     -H 'accept: application/json, text/event-stream' \
     -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"probe","version":"0"}}}')
-  grep -q '"serverInfo"' "$tmp" && ok "MCP initialize $MCP_URL ($mc)" || bad "MCP $MCP_URL answered $mc without serverInfo"
+  # Plain JSON or an SSE stream (`data:` lines); the JSON-RPC response must carry result.protocolVersion or result.serverInfo.
+  if [[ "$mc" =~ ^2 ]] && python3 - "$tmp" <<'PY'
+import json, sys
+text = open(sys.argv[1], encoding="utf-8", errors="replace").read()
+docs = []
+try:
+    docs.append(json.loads(text))
+except ValueError:
+    for line in text.splitlines():
+        if line.startswith("data:"):
+            try:
+                docs.append(json.loads(line[5:].strip()))
+            except ValueError:
+                pass
+for d in docs:
+    r = d.get("result") if isinstance(d, dict) else None
+    if isinstance(r, dict) and (r.get("protocolVersion") or isinstance(r.get("serverInfo"), dict)):
+        sys.exit(0)
+sys.exit(1)
+PY
+  then ok "MCP initialize $MCP_URL ($mc)"
+  else bad "MCP $MCP_URL answered $mc without a JSON-RPC initialize result (protocolVersion/serverInfo)"; fi
   rm -f "$tmp"
 else
   echo "SKIP  MCP not probed: set MCP_URL if this service has an MCP surface (then it is a required check)"

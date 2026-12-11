@@ -99,18 +99,26 @@ def install(home: Path, source: Path, harnesses: list[str], *, dry_run=False, ac
     if any(st == "conflict" for *_, st in plan):
         res["error"] = "existing skill paths were preserved; nothing installed"
         return res
-    updates = []
+    # Harness instruction paths may resolve to one real file (symlinked AGENTS/CLAUDE.md). Group by real
+    # path, apply every harness's block to a single text in order, and write once, so reruns converge.
+    updates = []  # (real path, [harnesses], original, updated)
     if activate:
+        groups: dict[Path, list[tuple[str, Path]]] = {}
         for h in dict.fromkeys(harnesses):
             p = instruction_path(home, h)
-            orig = p.read_text(encoding="utf-8") if p.exists() else ""
+            groups.setdefault(p.resolve(), []).append((h, p))
+        for real, members in groups.items():
+            orig = real.read_text(encoding="utf-8") if real.exists() else ""
+            upd = orig
             try:
-                upd = activated(orig, h)
+                for h, _ in members:
+                    upd = activated(upd, h)
             except ValueError as exc:
-                res["error"] = f"{p}: {exc}"
+                res["error"] = f"{members[0][1]}: {exc}"
                 return res
-            updates.append((h, p, orig, upd))
-            res["activation"][h] = {"path": str(p), "status": "unchanged" if orig == upd else "would-update"}
+            updates.append((real, [h for h, _ in members], orig, upd))
+            for h, p in members:
+                res["activation"][h] = {"path": str(p), "status": "unchanged" if orig == upd else "would-update"}
     if not dry_run:
         for (target, src, st), key in zip(plan, res["links"]):
             if st == "unchanged":
@@ -118,11 +126,12 @@ def install(home: Path, source: Path, harnesses: list[str], *, dry_run=False, ac
             target.parent.mkdir(parents=True, exist_ok=True)
             target.symlink_to(src, target_is_directory=True)
             res["links"][key]["status"] = "installed"
-        for h, p, orig, upd in updates:
+        for real, hs, orig, upd in updates:
             if orig != upd:
-                p.parent.mkdir(parents=True, exist_ok=True)
-                p.write_text(upd, encoding="utf-8")  # through symlinks, keeps shared files shared
-                res["activation"][h]["status"] = "updated"
+                real.parent.mkdir(parents=True, exist_ok=True)
+                real.write_text(upd, encoding="utf-8")  # the real file, so shared files stay shared
+                for h in hs:
+                    res["activation"][h]["status"] = "updated"
     res["ok"] = True
     return res
 
