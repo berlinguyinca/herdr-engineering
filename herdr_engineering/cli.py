@@ -294,6 +294,8 @@ def _build_parser() -> argparse.ArgumentParser:
     _register_google(sub)
     from .fleet_watch.cli import register as _register_fleet_watch
     _register_fleet_watch(sub)
+    from .supervisor.cli import register as _register_supervisor
+    _register_supervisor(sub)
     from .settings_cli import register as _register_settings
     _register_settings(sub)
 

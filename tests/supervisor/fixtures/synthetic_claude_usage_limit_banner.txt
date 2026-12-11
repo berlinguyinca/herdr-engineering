@@ -1,0 +1,8 @@
+⏺ Running the migration tests now.
+
+  You've hit your weekly limit · resets Dec 2 at 9am. Run /upgrade or purchase more credits to keep going.
+
+────────────────────────────────────────────────────────────────────────────────
+❯
+────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ auto mode on (shift+tab to cycle)

@@ -670,7 +670,8 @@ def test_block_carries_the_unstuck_guidance_each_line_one_rule_and_action(tmp_pa
                    "`gh pr checks <n> --watch --fail-fast`", "`gh run watch --exit-status`", "exit 8 means pending",
                    "- Denied: if a tool call is denied or blocked, do not retry a variant",
                    "- SSH: fleet ssh is `ssh -o BatchMode=yes <host> ...`", "`herdr-eng doctor ssh <host>`",
-                   "never search ~/.ssh, vaults or key paths", "- Help first:", "`herdr-eng <sub> --help`",
+                   "never search ~/.ssh, vaults or key paths", "never add or replace a host key",
+                   "report the fingerprint", "- Help first:", "`herdr-eng <sub> --help`",
                    "- Repetition:", "never a third identical call", "- Owner questions:", "take the\n  safe default",
                    "- Secrets:", "~/.config/herdr-engineering/secrets/<NAME>", "`herdr-eng secret run --env VAR=NAME -- cmd`",
                    "`herdr-eng secret path NAME`", "never print, cat or paste a value"):

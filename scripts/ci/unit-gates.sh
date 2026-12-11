@@ -34,6 +34,7 @@ need python3; need node; need git; need flock
 
 . scripts/ci/ensure-fd-limit.sh; herdr_ensure_fd_limit || exit 1
 . scripts/ci/host-facts.sh; ci_host_facts || true
+. scripts/ci/uv-hermetic.sh; herdr_uv_hermetic   # uv.lock checks must not depend on host UV_* settings or uv.toml
 . scripts/ci/pytest-parallel.sh
 . scripts/ci/pytest-rerun.sh
 herdr_pytest_report_load                 # --durations=40 and the per-file/per-worker time summary on both passes
