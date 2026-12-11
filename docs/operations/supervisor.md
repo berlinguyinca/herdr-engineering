@@ -194,6 +194,15 @@ anything mentioning bender, rollout or herdr-deploy, payments, sudo, questions, 
 prompt. An APPROVE whose action has a second line that is not a plain sentence is downgraded to ESCALATE
 (`guard-multiline`), because a second line could be another shell command.
 
+**What the read-only approval no longer covers.** These escalate: `git show`, `git blame`, `git cat-file`, `git grep`,
+`git log -p`, revision or range words in `git diff` and `git log`, `gh pr diff` without `--name-only`, and
+`gh run view --log` (each can print file contents without naming a path). `cat`, `head`, `tail`, `grep` and `rg` need a
+literal relative file word (no glob, brace, `~`, `$` or quote; globs escalate to a human) whose extension is allowlisted (`py pyi ts tsx js jsx mjs cjs go rs scala sbt java kt c h cpp hpp cc
+rb sh sql html css md rst txt toml yaml yml json ini cfg lock`, plus the bare names `README LICENSE Makefile Dockerfile
+CHANGELOG`); an absolute or `~` word escalates. The path is also checked on disk: a directory (a vendored `chart.js/`),
+a symlink that resolves outside the pane's cwd or to a protected path, an unknown cwd or a resolution error all escalate (`guard-protected-path`). A pane on a remote or unknown machine always escalates
+content-printing reads (`cat`, `head`, `tail`, `grep`, `rg`, `git diff`) because the supervisor cannot inspect its filesystem; name-only shapes are unchanged.
+
 ## Safety model
 
 * Dry-run by default; `--apply` is required to send anything.

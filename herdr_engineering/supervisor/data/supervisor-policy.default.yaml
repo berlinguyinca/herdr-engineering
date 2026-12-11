@@ -94,54 +94,80 @@ rules:
     kind: [permission]
     action: |
       (?x)\A(?:
-        ls(?:[ \t]+-[1aAlhFRrtSdG]+)*(?:[ \t]+[\w./~@%+,*?:^][\w./~@%+,*?:^-]*)*
+        ls(?:[ \t]+-[1aAlhFrtSdG]+)*(?:[ \t]+(?:\.|(?:\./)?[\w*?][\w.+@*?-]*(?:/[\w*?][\w.+@*?-]*)*|[/~][\w./~@%+,*?:^-]*))*
       | pwd
-      | cat(?:[ \t]+-[nAbsTE]+)*(?:[ \t]+[\w./~@%+,*?:^][\w./~@%+,*?:^-]*)*
-      | (?:head|tail)(?:[ \t]+(?:-[nc][ \t]*\d+|-\d+|-q|-v))*(?:[ \t]+[\w./~@%+,*?:^][\w./~@%+,*?:^-]*)*
-      | wc(?:[ \t]+-[lwcmL]+)*(?:[ \t]+[\w./~@%+,*?:^][\w./~@%+,*?:^-]*)*
+      | cat(?:[ \t]+-[nAbsTE]+)*(?:[ \t]+@@FILE_WORD@@)*
+      | (?:head|tail)(?:[ \t]+(?:-[nc][ \t]*\d+|-\d+|-q|-v))*(?:[ \t]+@@FILE_WORD@@)*
+      | wc(?:[ \t]+-[lwcmL]+)*(?:[ \t]+(?:(?:\./)?[\w*?][\w.+@*?-]*(?:/[\w*?][\w.+@*?-]*)*|[/~][\w./~@%+,*?:^-]*))*
       | which(?:[ \t]+-a)?(?:[ \t]+[\w.][\w.-]*)+
-      | grep(?:[ \t]+(?:-[inrlvEFwcHhsoqL]+|-[ABC][ \t]*\d+))*
-            (?:[ \t]+(?:[\w./~@%+,*?:^][\w./~@%+,*?:^-]*|"[\w ./:@%+,*?^-]*"|'[\w ./:@%+,*?^-]*'))+
-      | rg(?:[ \t]+(?:-[inlvwFcHhsoqLS]+|-[ABC][ \t]*\d+|-t[ \t]+\w+|--files|--hidden|--no-heading|--color=never))*
-            (?:[ \t]+(?:[\w./~@%+,*?:^][\w./~@%+,*?:^-]*|"[\w ./:@%+,*?^-]*"|'[\w ./:@%+,*?^-]*'))+
-      | git[ \t]+status(?:[ \t]+(?:-s|-sb|-b|--short|--branch|--porcelain(?:=v[12])?|-uno))*
+      # grep/rg: no recursive, hidden, no-ignore or follow flags, and a pattern plus at least one explicit path word that is
+      # not `.`, `..`, `~`, `/` (a bare search would read the whole cwd, .env and key files included).
+      | grep(?:[ \t]+(?:-[inlvEFwcHhsoqL]+|-[ABC][ \t]*\d+))*
+            [ \t]+(?:[\w./~@%+,:^][\w./~@%+,:^-]*|"(?:[\w ./:@%+,*?^][\w ./:@%+,*?^-]*)?"|'(?:[\w ./:@%+,*?^][\w ./:@%+,*?^-]*)?')
+            (?:[ \t]+@@FILE_WORD@@)+
+      | rg(?:[ \t]+(?:-[inlvwFcHhsoqS]+|-[ABC][ \t]*\d+|-t[ \t]+\w+|--no-heading|--color=never))*
+            [ \t]+(?:[\w./~@%+,:^][\w./~@%+,:^-]*|"(?:[\w ./:@%+,*?^][\w ./:@%+,*?^-]*)?"|'(?:[\w ./:@%+,*?^][\w ./:@%+,*?^-]*)?')
+            (?:[ \t]+@@FILE_WORD@@)+
+      | git[ \t]+status(?:[ \t]+(?:-s|-sb|-b|--short|--branch|--porcelain(?:=v1)?|-uno))*
             (?:[ \t]+[\w./~@%+,*?:^][\w./~@%+,*?:^-]*)*
-      | git[ \t]+diff(?:[ \t]+(?:--stat|--name-only|--name-status|--cached|--staged|--shortstat|--numstat|--no-color|--no-ext-diff|-w|-U\d+|--))*
-            (?:[ \t]+[\w./~@%+,*?:^][\w./~@%+,*?:^-]*)*
-      | git[ \t]+(?:log|show)(?:[ \t]+(?:--oneline|--stat|--name-only|--name-status|--graph|--decorate|--no-color|--no-merges|--no-ext-diff|--pretty=(?:oneline|short|medium)|-p|-s|-n[ \t]*\d+|-\d+|--))*
-            (?:[ \t]+[\w./~@%+,*?:^][\w./~@%+,*?:^-]*)*
+      # Path words are a POSITIVE allowlist, not a deny-list (git normalizes `.//`, `././/` etc. to the repo root): every word
+      # after `--`, every grep/rg path and every `rev:path` blob path must fully match `(?:\./)?\w[\w.+@-]*(?:/\w[\w.+@-]*)*`
+      # (non-empty components that start with a word character: no `.`/`..`/empty component, `//`, trailing `/`, or leading `/`,
+      # `:`, `~`, `*`). cat/head/tail take only that shape, LITERAL (no `*?[]{}~$` glob or expansion word: the shell's expansion differs from any checker's,
+      # so a glob escalates; never an absolute or `~` word either, that form skips the extension allowlist); ls/wc (names and counts, no contents) also take an absolute/`~` word that policy.py's
+      # _leaves_the_repo and protected-path checks judge. An unquoted grep/rg pattern has no `*?` (the shell would expand it into extra path words).
+      # Path words that can print content (grep/rg paths, a patch diff's pathspec, cat/head/tail) must also NAME A FILE: @@FILE_WORD@@
+      # expands (policy.py, CONTENT_EXTENSIONS) to that shape ending in an allowlisted text/source extension.
+      # Raw object contents can be printed without naming a path, so nothing here may print them: `git show`, `git blame`,
+      # `git cat-file` and `git grep` are not approved at all (show prints a blob named by object id whatever flags it has).
+      # The diff/log flag lists are an exact allowlist of output-shape-safe flags: nothing that implies a patch or context (-U<n>,
+      # --unified, -p/--patch*, -u, -W, -c/--cc, -m, --word-diff*, --color-words, --full-diff, --binary, -S/-G) is ever listed.
+      # diff needs a stat/name-only form or a `--` pathspec. diff and log take NO positional revision/range word at all (a spelling
+      # deny-list cannot stop `<blob>..<blob>`, `<blob>^0` or a tag naming a blob): flags, optional `-n N`/`-N` for log, then an
+      # optional `-- paths`. Revision-specific diffs go to a human. log never gets -p/--format. `--no-index`, --output, --textconv and
+      # --ext-diff are not in the flag list. status drops --porcelain=v2 (it prints blob ids).
+      | git[ \t]+diff(?=.*?[ \t](?:--stat|--name-only|--name-status|--shortstat|--numstat)(?:[ \t]|\Z))(?:[ \t]+(?:--stat|--name-only|--name-status|--cached|--staged|--shortstat|--numstat|--no-color|--no-ext-diff))*(?:[ \t]+--(?:[ \t]+(?:\./)?\w[\w.+@-]*(?:/\w[\w.+@-]*)*)*)?
+      | git[ \t]+diff(?:[ \t]+(?:--cached|--staged|--no-color|--no-ext-diff))*(?:[ \t]+--(?:[ \t]+@@FILE_WORD@@)+)
+      # a diff without a stat/name-only flag prints a patch, so its `--` pathspec words must name FILES (a directory word reaches every file beneath it); the stat/name forms print no contents, so a directory is fine there
+      | git[ \t]+log(?:[ \t]+(?:--oneline|--stat|--name-only|--name-status|--graph|--decorate|--no-color|--no-merges|--no-ext-diff|--pretty=(?:oneline|short|medium)|-s|-n[ \t]*\d+|-\d+))*
+            (?:[ \t]+--(?:[ \t]+(?:\./)?\w[\w.+@-]*(?:/\w[\w.+@-]*)*)*)?
       | git[ \t]+branch(?:[ \t]+(?:-a|-r|-v|-vv|--all|--remotes|--show-current))*
       | git[ \t]+rev-parse(?:[ \t]+(?:--show-toplevel|--abbrev-ref|--short|--git-dir|--is-inside-work-tree|--verify|--show-prefix))*
             (?:[ \t]+[\w./~@%+,*?:^][\w./~@%+,*?:^-]*)*
       | git[ \t]+fetch(?:[ \t]+(?:-q|--quiet))?(?:[ \t]+[A-Za-z][\w-]*)?
       | git[ \t]+remote(?:[ \t]+-v)?
-      | gh[ \t]+(?:pr|issue|run)[ \t]+(?:view|list|checks|status|diff)
+      # gh never prints a patch or a raw log: `pr diff` only with --name-only (paths, no bodies), and --patch/--log/--log-failed are
+      # not accepted anywhere (they print every changed file's contents or whole CI logs, the remote twin of `git log -p`).
+      | gh[ \t]+(?:pr|issue|run)[ \t]+(?:view|list|checks|status)
             (?:[ \t]+(?:(?:-R|--repo)[ \t]+[\w.-]+/[\w.-]+|--json[ \t]+[\w,]+|--limit[ \t]+\d+
-                       |--state[ \t]+(?:open|closed|merged|all)|--(?:comments|log|log-failed|name-only|patch)
+                       |--state[ \t]+(?:open|closed|merged|all)|--comments
                        |\d+|[\w.][\w./-]*))*
+      | gh[ \t]+pr[ \t]+diff(?=(?:[ \t]+\S+)*?[ \t]--name-only(?:[ \t]|\Z))
+            (?:[ \t]+(?:(?:-R|--repo)[ \t]+[\w.-]+/[\w.-]+|--name-only|\d+|[\w.][\w./-]*))*
       )[ \t]*\Z
     reason: read-only inspection with an exact, flag-checked command shape
-  # Tests, lint and build run repo code by design, but only with these flag sets and plain path words: no --fix, -c/--config,
-  # -p plugin, --basetemp, -o, -exec, -vettool, --manifest-path, make variables or other overrides.
+  # Tests, lint and build run repo code by design, but only with these flag sets and plain path words: no --fix, -c/--config, --rootdir/--confcutdir,
+  # -p plugin, tsc -p other than a bare tsconfig*.json filename, -C outside a dot-free relative dir, --basetemp, -o, -exec, -vettool, --manifest-path, make variables or other overrides. ruff/eslint/prettier print source
+  # snippets, so their path words are a dot-free directory-like word, `.`, or a file with an allowlisted extension (never absolute or `~`); pytest/playwright/go/make -C path words follow the same relative, no-`..` shape.
   - id: approve-test-lint-build
     verdict: approve
     kind: [permission]
     action: |
       (?x)\A(?:
         (?:python3?[ \t]+-m[ \t]+pytest|\.venv/bin/python[ \t]+-m[ \t]+pytest|pytest|uv[ \t]+run[ \t]+pytest)
-            (?:[ \t]+(?:-q|-qq|-v|-vv|-x|-s|-ra|--lf|--tb=(?:short|line|no)|--no-header|--maxfail=\d+|--cov=[\w./-]+
-                       |--cov-report=[\w:-]+|-k[ \t]+\w+|-m[ \t]+\w+|[\w./~@%+,:][\w./~@%+,:-]*))*
+            (?:[ \t]+(?:-q|-qq|-v|-vv|-x|-s|-ra|--lf|--tb=(?:short|line|no)|--no-header|--maxfail=\d+|--cov=\w[\w.-]*
+                       |--cov-report=[\w:-]+|-k[ \t]+\w+|-m[ \t]+\w+|(?:\./)?\w[\w.+@-]*(?:/\w[\w.+@-]*)*(?:::[\w\[\]-]+)*))*
       | (?:uv[ \t]+run[ \t]+)?ruff[ \t]+check(?:[ \t]+(?:--no-fix|--statistics|-q|--output-format=(?:concise|full)))*
-            (?:[ \t]+[\w./~@%+,:][\w./~@%+,:-]*)*
-      | (?:uv[ \t]+run[ \t]+)?ruff[ \t]+format[ \t]+--check(?:[ \t]+[\w./~@%+,:][\w./~@%+,:-]*)*
+            (?:[ \t]+(?:\.|(?:\./)?\w[\w+@-]*(?:/\w[\w+@-]*)*|@@FILE_WORD@@))*
+      | (?:uv[ \t]+run[ \t]+)?ruff[ \t]+format[ \t]+--check(?:[ \t]+(?:\.|(?:\./)?\w[\w+@-]*(?:/\w[\w+@-]*)*|@@FILE_WORD@@))*
       | npm[ \t]+test
       | npm[ \t]+run[ \t]+(?:test|lint|build|typecheck)
-      | npx[ \t]+tsc(?:[ \t]+(?:--noEmit|-p[ \t]+[\w./-]+))*
-      | npx[ \t]+eslint(?:[ \t]+--max-warnings=\d+)?(?:[ \t]+[\w./~@%+,:][\w./~@%+,:-]*)*
-      | npx[ \t]+prettier[ \t]+--check(?:[ \t]+[\w./~@%+,:][\w./~@%+,:-]*)*
-      | npx[ \t]+playwright[ \t]+test(?:[ \t]+[\w./~@%+,:][\w./~@%+,:-]*)*
-      | make(?:[ \t]+-C[ \t]+[\w./~@%+,:][\w./~@%+,:-]*)?[ \t]+(?:test|lint|build|verify)
-      | go[ \t]+(?:test|build|vet)(?:[ \t]+(?:-v|-race|-short|-cover|-count=\d+|-run[ \t]+\w+|\./[\w./.-]*|[\w][\w./-]*))*
+      | (?:npx[ \t]+)?tsc(?:[ \t]+(?:--noEmit|-p[ \t]+tsconfig(?:\.\w+)?\.json))*
+      | npx[ \t]+eslint(?:[ \t]+--max-warnings=\d+)?(?:[ \t]+(?:\.|(?:\./)?\w[\w+@-]*(?:/\w[\w+@-]*)*|@@FILE_WORD@@))*
+      | npx[ \t]+prettier[ \t]+--check(?:[ \t]+(?:\.|(?:\./)?\w[\w+@-]*(?:/\w[\w+@-]*)*|@@FILE_WORD@@))*
+      | npx[ \t]+playwright[ \t]+test(?:[ \t]+(?:\./)?\w[\w.+@-]*(?:/\w[\w.+@-]*)*(?:::[\w\[\]-]+)*)*
+      | make(?:[ \t]+-C[ \t]+(?:\./)?\w[\w+@-]*(?:/\w[\w+@-]*)*)?[ \t]+(?:test|lint|build|verify)
+      | go[ \t]+(?:test|build|vet)(?:[ \t]+(?:-v|-race|-short|-cover|-count=\d+|-run[ \t]+\w+|\./(?:\w[\w+@-]*/)*(?:\w[\w+@-]*|\.\.\.)))*
       | cargo[ \t]+(?:test|build|check|clippy)(?:[ \t]+(?:--workspace|--all|--all-targets|--all-features|--release|--locked|-q|-p[ \t]+[\w-]+))*
             (?:[ \t]+--[ \t]+-D[ \t]+warnings)?
       | cargo[ \t]+fmt[ \t]+--check

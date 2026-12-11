@@ -21,6 +21,17 @@ YYYY-MM-DD. The format follows Keep a Changelog.
 - Tests that forced pressure with a fixed 1% line or a 99% reserve (`test_build_hygiene.py`, `test_cargo_host.py`) derive it from the filesystem's real usage; a whiteale CI node's `/tmp` is 0.7% used. Reproduced on a 20 GB HFS+ image at 0.5% used: 6 failures before, 0 after.
 - `scratch_safety` and `build_cleanup` run `ps`/`lsof` under `C.UTF-8` and decode UTF-8. Under a locale the host lacks (a CI agent leaking `LANG=en_US.UTF-8` into an image without it), `ps` printed `café` as `caf?`, so a live process using `.../dd-café` no longer named it and the scratch reaper judged the directory unused. Whiteale: 3/3 failures under en_US before, 3/3 passes after.
 - `test_foreign_owner_refused` picks a directory really owned by another user (`/usr/bin` shows the caller's uid inside an unprivileged apptainer image); the fleet-watch timeout test uses 15 s, not 1 s, against its 60 s hang; the two ReDoS/linear-scan timing bounds allow a loaded CI node (measured 1.05 s and 3.02 s for linear work; the regressions took 7 s+ and minutes).
+### Changed: supervisor read-only approvals are narrower (review 2756811e)
+
+- These now escalate instead of being approved: `git show`, `git blame`, `git cat-file`, `git grep`, `git log -p`,
+  revision or range words in `git diff` and `git log`, `gh pr diff` without `--name-only` and `gh run view --log`.
+- `cat`, `head`, `tail`, `grep` and `rg` are approved only for relative file words with an allowlisted extension (no
+  absolute or `~` words). Words must be literal: a glob, brace, `~`, `$` or quoted word never approves (the shell's expansion differs
+  from any checker's). At decision time each word is checked on
+  disk: a directory (`vendor/chart.js`, `foo.json/`), a path whose real location is outside the pane's cwd or is a
+  protected path (a symlink to `.env`), an unknown cwd or a resolution error all escalate. A pane on a remote or unknown machine always escalates these
+  content-printing reads (the supervisor cannot inspect its filesystem); name-only shapes (`ls`, `wc`) are unchanged.
+
 ### Fixed: supervisor branch-gated approvals could be steered onto main (review f2481914)
 
 - The default policy no longer approves `git switch` or `git checkout -b`; any command naming main, master, trunk,

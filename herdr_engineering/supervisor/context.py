@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import subprocess
 import time
@@ -53,6 +54,23 @@ def same_checkout(pane: PaneRef) -> bool:
         return False
     top, fg_top = _git(pane.cwd, "rev-parse", "--show-toplevel"), _git(fg, "rev-parse", "--show-toplevel")
     return top is not None and fg_top is not None and Path(top).resolve() == Path(fg_top).resolve()
+
+
+def effective_cwd(pane: PaneRef) -> str | None:
+    """The directory the pane's commands really run in: the foreground directory when set, else the start cwd.
+    None (fail closed) when the foreground directory is gone or is not inside the pane's own checkout."""
+    fg = pane.foreground_cwd
+    if not fg:
+        return pane.cwd
+    return fg if Path(fg).is_dir() and same_checkout(pane) else None
+
+
+def checkout_root(pane: PaneRef) -> str | None:
+    """Real path of the pane's checkout root (git toplevel of the start cwd, else the start cwd itself)."""
+    if not pane.cwd:
+        return None
+    top = _git(pane.cwd, "rev-parse", "--show-toplevel") if Path(pane.cwd).is_dir() else None
+    return os.path.realpath(top or pane.cwd)
 
 
 def branch_of_pane(pane: PaneRef) -> str | None:

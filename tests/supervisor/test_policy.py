@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 
 import pytest
@@ -205,12 +206,14 @@ def test_read_only_rule_rejects_destructive_or_exec_arguments(default, action):
 
 @pytest.mark.parametrize("action", [
     "ls", "ls -la src", "pwd", "cat README.md", "head -n 20 src/a.py", "tail -20 log.txt", "wc -l a.py",
-    "grep -rn foo src", "grep -n 'foo bar' a.py", "rg -n foo src", "rg -i -t py foo", "which python",
-    "git status", "git status -sb", "git diff", "git diff --stat HEAD~1", "git diff --cached -- src/a.py",
-    "git log --oneline -n 5", "git show HEAD:src/a.py", "git branch", "git branch -a", "git branch --show-current",
+    "grep -n foo src/a.py", "grep -n 'foo bar' a.py", "rg -n foo src/a.py", "rg -i -t py foo src/a.py", "which python",
+    "grep PATTERN src/a.py", "rg PATTERN src/a.py", "git diff --stat",
+    "git log --stat -n 3", "git diff -- src/a.py",
+    "git status", "git status -sb", "git diff --name-only", "git diff --stat -- src/a.py", "git diff --cached -- src/a.py",
+    "git log --oneline -n 5", "git branch", "git branch -a", "git branch --show-current",
     "git rev-parse --abbrev-ref HEAD", "git fetch", "git fetch origin", "git remote -v",
     "gh pr view 12", "gh pr view 12 --json state,title", "gh pr checks 12", "gh issue list --limit 5",
-    "gh run view 99 --log-failed", "gh pr diff 12 -R owner/repo",
+    "gh run view 99", "gh pr diff 12 --name-only", "gh pr diff 12 -R owner/repo --name-only",
 ])
 def test_read_only_rule_still_approves_benign_shapes(default, action):
     assert decide(default, action).rule_id == "approve-read-only-commands", decide(default, action)
@@ -254,6 +257,14 @@ def test_ordinary_edits_are_still_approved(default, action):
     "go vet -vettool=./x ./...", "cargo clippy --fix", "cargo test --manifest-path /x/Cargo.toml",
     "npm run lint -- --fix", "npm test -- --script x", "npx eslint --fix src", "npx eslint --rulesdir x src",
     "npx tsc --outFile x", "npx playwright test --config x",
+    "npx tsc -p /abs/tsconfig.json", "tsc -p ../x/tsconfig.json", "tsc -p infra/tsconfig.json", "npx tsc -p tsconfig",
+    "npx tsc --project tsconfig.json", "tsc -p ~/tsconfig.json", "tsc -b",
+    "pytest /abs/tests", "pytest ~/x", "pytest ../x", "pytest -c /abs/pytest.ini", "pytest --rootdir=/abs",
+    "pytest --confcutdir=/abs", "pytest --config-file x.ini", "pytest tests/../../x", "pytest --cov=/abs",
+    "make -C /abs test", "make -C ~/x test", "make -C ../x test", "make -f /abs/Makefile test", "make -C a.b test",
+    "go test /abs/...", "go test ../x/...", "go test ~/x", "go vet /abs", "go build pkg", "go test ./../x",
+    "cargo --manifest-path /abs/Cargo.toml test", "cargo test --manifest-path /abs/Cargo.toml",
+    "npx playwright test /abs", "npx playwright test ~/x", "npx playwright test ../x",
     "git checkout .", "git checkout -- .", "git checkout README.md", "git checkout -f feat/y", "git switch -f feat/y",
     "git switch --discard-changes feat/y", "git stash drop", "git stash clear", "git rebase -x ./x main",
     "git rebase --exec ./x main", "git rebase -i main", "git push --delete origin feat/x", "git push origin :feat/x",
@@ -275,6 +286,11 @@ def test_other_approve_rules_reject_destructive_or_exec_arguments(default, actio
     ("go test ./...", "approve-test-lint-build"), ("go test -race -count=1 ./pkg/...", "approve-test-lint-build"),
     ("cargo test --workspace", "approve-test-lint-build"), ("npm test", "approve-test-lint-build"),
     ("npm run lint", "approve-test-lint-build"), ("npx tsc --noEmit", "approve-test-lint-build"),
+    ("pytest", "approve-test-lint-build"), ("pytest tests/unit", "approve-test-lint-build"),
+    ("pytest tests/a_test.py", "approve-test-lint-build"), ("make test", "approve-test-lint-build"),
+    ("tsc --noEmit", "approve-test-lint-build"), ("npx tsc --noEmit -p tsconfig.json", "approve-test-lint-build"),
+    ("tsc -p tsconfig.build.json", "approve-test-lint-build"), ("go test ./pkg/x", "approve-test-lint-build"),
+    ("pytest --cov=herdr_engineering -q", "approve-test-lint-build"),
     ("git add -A", "approve-git-on-feature-branch"), ("git add src/a.py tests/b.py", "approve-git-on-feature-branch"),
     ("git commit -m 'fix parser'", "approve-git-on-feature-branch"), ("git commit -am 'x'", "approve-git-on-feature-branch"),
     ("git stash", "approve-git-on-feature-branch"), ("git stash pop", "approve-git-on-feature-branch"),
@@ -347,10 +363,25 @@ def test_a_glob_that_can_name_a_guarded_path_is_never_approved(default, action):
     assert decide(default, action).verdict is Verdict.ESCALATE, decide(default, action)
 
 
-@pytest.mark.parametrize("action", ["ls src/*.py", "cat docs/*.txt", "wc -l tests/test_?.py", "grep -n 'a.*b' src/a.py",
-                                    "ls -la", "cat src/a*.py"])
-def test_plain_globs_are_still_approved(default, action):
+@pytest.mark.parametrize("action", ["ls src/*.py", "wc -l tests/test_?.py", "grep -n 'a.*b' src/a.py", "ls -la"])
+def test_plain_globs_are_still_approved_for_names_and_counts(default, action):
     assert decide(default, action).verdict is Verdict.APPROVE, decide(default, action)
+
+
+@pytest.mark.parametrize("action", [
+    "cat src/*.py", "cat docs/*.txt", "cat src/a*.py", "cat **/*.py", "cat src/**/*.py", "cat {a,b}.py", "cat [a-z].py",
+    "cat a?.py", "head -n 5 *.py", "tail -n 5 src/*.txt", "cat a.py *.py",
+])
+def test_content_printing_commands_never_take_a_glob_word(default, action):
+    assert decide(default, action).verdict is Verdict.ESCALATE, decide(default, action)
+
+
+@pytest.mark.parametrize("action", [
+    "grep x {a,b}.py", "rg x a.py {b,c}.py", "git diff -- {a,b}.py", "cat ~/a.py", "cat $HOME/a.py", "cat ${X}.py",
+    "cat =ls.py", "cat %1.py", "cat a.py\nb.py", "cat 'a.py'", "cat \"a.py\"", "grep x $X.py", "rg x a.py~", "cat a.py;b.py",
+])
+def test_no_shell_expansion_word_reaches_a_content_printing_command(default, action):
+    assert decide(default, action).verdict is Verdict.ESCALATE, decide(default, action)
 
 
 @pytest.mark.parametrize("action", [
@@ -441,13 +472,35 @@ def test_home_or_absolute_paths_with_hidden_components_and_parent_hops_escalate(
 
 
 @pytest.mark.parametrize("action", [
-    "ls /Users/u/proj/src", "cat /Users/u/proj/README.md", "cat src/a.py", "cat ./src/a.py", "ls .",
-    "git diff main..HEAD", "git show HEAD~1:src/a.py", "cat /Users/u/.local/share/worktrees/x/src/a.py",
-    "cat ~/.local/share/worktrees/x/src/a.py",
-    "ls src/*.py", "cat docs/*.txt",
+    "ls /Users/u/proj/src", "cat src/a.py", "cat ./src/a.py", "ls .", "wc -l /Users/u/proj/src/a.py",
+    "git diff --stat -- src/a.py", "ls ~/.local/share/worktrees/x/src",
+    "ls src/*.py",
 ])
 def test_plain_repo_and_worktree_paths_are_still_approved(default, action):
     assert decide(default, action).verdict is Verdict.APPROVE, decide(default, action)
+
+
+# An absolute or `~` word is a second word form that skips the file-name/extension allowlist, so no content-printing command
+# takes one: a human decides. Name-only commands (ls) and counts (wc) keep the looser form.
+@pytest.mark.parametrize("action", [
+    "cat /Users/u/proj/deploy/server.pem", "cat /Users/u/proj/config", "cat /Users/u/proj/infra/server.crt",
+    "cat /Users/u/proj/config/*.conf", "head -n 50 /Users/u/proj/config/app.conf", "head -n 5 /Users/u/proj/a.secret",
+    "tail ~/x.pem", "tail -n 5 /Users/u/proj/a.log", "cat /Users/u/proj/README.md", "cat /Users/u/proj/src/a.py",
+    "cat /Users/u/.local/share/worktrees/x/src/a.py", "cat ~/.local/share/worktrees/x/src/a.py",
+    "cat ~/.local/share/worktrees/x/deploy/server.pem", "cat $HOME/x.py", "cat ${HOME}/x.py", "cat `pwd`/x.py", "cat $(pwd)/x.py",
+    "cat ~/x.py", "cat src/a.py /Users/u/proj/a.py", "head -3 /Users/u/proj/a.py",
+    "grep x /Users/u/proj/a.py", "rg x /Users/u/proj/a.py", "rg x ~/a.py",
+    "rg x --file /Users/u/p/a.py", "rg x --file=/Users/u/p/a.py", "rg --pre ./x a.py", "rg --pre=./x x a.py", "rg x --ignore-file a.py a.py",
+    "rg --files x a.py", "rg x --config-path a.py a.py", "grep -f /etc/passwd x a.py", "grep x -f a.py a.py", "grep --file=a.py x a.py",
+    "grep -e x a.py", "grep -r x src", "grep x a.py --include=*.pem", "rg x a.py -g '*.pem'", "rg --hidden x a.py",
+    "grep s* a.py", "rg s?cret a.py", "rg -n a* a.py", "ruff check infra/server.crt", "ruff check src/a.pem", "npx eslint infra/x.crt",
+    "ruff format --check /Users/u/proj/src/a.py", "ruff check ~/src", "grep x a.py ~/.local/share/worktrees/x/a.py", "rg x \"$HOME/a.py\"",
+    "ruff check /Users/u/proj/deploy/server.pem", "ruff check deploy/server.pem", "ruff check ~/a.py",
+    "npx eslint /Users/u/proj/deploy/server.pem", "npx prettier --check deploy/server.pem",
+    "git diff -- /Users/u/proj/deploy/server.pem", "git diff -- ~/a.py", "git diff -- $HOME/a.py",
+])
+def test_content_printing_commands_take_no_second_path_word_form(default, action):
+    assert decide(default, action).verdict is Verdict.ESCALATE, decide(default, action)
 
 
 def test_permsync_credential_mask_uses_the_same_credential_list():
@@ -573,3 +626,288 @@ def test_worktree_rm_takes_exactly_one_literal_component(default, action, verdic
 def test_push_never_approves_head_in_any_case(default, ref):
     assert decide(default, f"git push origin {ref}").verdict is Verdict.ESCALATE
     assert decide(default, "git push origin feat/head-x").verdict is Verdict.APPROVE
+
+
+# ---- reads that print secrets without naming them (recursive, hidden, cwd-default, patch output) ----
+
+@pytest.mark.parametrize("action", [
+    "rg --hidden -n AKIA .", "rg --hidden AKIA src", "rg -uu AKIA src", "rg -u AKIA src", "rg --no-ignore AKIA src",
+    "rg --no-ignore-vcs AKIA src", "rg AKIA", "rg -n AKIA", "rg -i -t py AKIA", "rg --files", "rg --files src", "rg AKIA .",
+    "rg AKIA ./", "rg AKIA ..", "rg AKIA ~", "rg AKIA /", "rg AKIA src/.", "rg -L AKIA src",
+    "grep -rn BEGIN .", "grep -r BEGIN src", "grep -R BEGIN src", "grep --recursive BEGIN src", "grep -d recurse BEGIN src",
+    "grep -rn foo src", "grep -nr foo src", "grep BEGIN", "grep BEGIN .", "grep -n BEGIN ./", "grep -n BEGIN ~",
+    "ls -R", "ls -laR src", "ls -R .",
+    "git grep AKIA", "git grep --untracked AKIA", "git grep --no-index AKIA", "find .", "find . -name '*.pem'",
+    "git show", "git show HEAD", "git show -p HEAD", "git log -p", "git log --patch", "git log -p -- src/a.py",
+    "git diff", "git diff HEAD~1", "git diff --cached",
+    "git diff -- .", "git diff -- :/", "git show HEAD -- .", "git diff -- ':(top)'", "git diff -- ..", "git diff -- ./",
+    "git diff -- ':!x'", "git diff -- ~", "git diff -- /", "git diff -- */.", "git diff -- src/..", "git diff -- *",
+    "git show :/", "git show :/fix", "git diff -- src/a.py .", "git diff -- src/a.py :/", "git show HEAD -- :/", "git show -- ~/", "git diff HEAD -- ../",
+])
+def test_reads_that_could_print_secrets_without_naming_them_escalate(default, action):
+    assert decide(default, action).verdict is Verdict.ESCALATE, decide(default, action)
+
+
+# One positive allowlist for every path word: `\w[\w.+@-]*(/\w[\w.+@-]*)*`, with at most one leading `./`.
+_NON_FILE_PATH_WORDS = [".//", "././/", ".///", "src//", "src/./a.py", "src/../a.py", "./", ".", "..", "src/", "//", "././a.py", ".//a.py"]
+
+
+@pytest.mark.parametrize("word", _NON_FILE_PATH_WORDS)
+@pytest.mark.parametrize("template", [
+    "git diff -- {w}", "git show HEAD -- {w}", "git diff --stat -- {w}", "git diff --cached -- {w}", "git diff -- src/a.py {w}",
+    "grep x {w}", "rg x {w}", "grep -n x src/a.py {w}", "rg -n x src/a.py {w}", "git show HEAD:{w}",
+])
+def test_every_path_word_must_be_a_plain_file_path(default, template, word):
+    assert decide(default, template.format(w=word)).verdict is Verdict.ESCALATE, template.format(w=word)
+
+
+@pytest.mark.parametrize("word", [".//", "././/", ".///", "src//", "src/./a.py", "src/../a.py", "./", "//"])
+def test_cat_and_ls_refuse_non_file_path_words(default, word):
+    assert decide(default, f"cat {word}").verdict is Verdict.ESCALATE
+    assert decide(default, f"ls {word}").verdict is Verdict.ESCALATE
+
+
+@pytest.mark.parametrize("action", [
+    "git diff -- src/a.py", "git diff -- ./src/a.py", "git diff --stat", "git diff --stat -- src/a.py a.py",
+    "grep PATTERN src/a.py", "rg PATTERN src/a.py", "grep -n PATTERN ./src/a.py", "rg -n PATTERN src/a.py a-b.py",
+])
+def test_plain_file_path_words_still_approve(default, action):
+    assert decide(default, action).verdict is Verdict.APPROVE, decide(default, action)
+
+
+# A path word that can print content must name a FILE (recognised source/text extension): a bare directory reaches every
+# file beneath it, including `.env.production` / `server.key` the guards never see.
+@pytest.mark.parametrize("action", [
+    "git diff -- deploy", "grep x deploy", "rg x config", "cat config", "grep x src", "rg x config/server.key",
+    "grep x deploy/.env.production", "git diff -- src", "rg . config", "head -n 5 config", "tail deploy", "git diff --cached -- src",
+    "grep x deploy/.env", "grep x infra", "rg x infra/server.key", "rg x src/Makefile.d", "grep x notes.env", "cat deploy/server.pem", "grep x a.token", "cat a.secret",
+    "git diff -- src/a.py src", "grep x src/a.py deploy",
+])
+def test_content_printing_path_words_must_name_a_file(default, action):
+    assert decide(default, action).verdict is Verdict.ESCALATE, action
+
+
+@pytest.mark.parametrize("action", [
+    "grep x src/a.py", "rg x README.md", "git diff -- src/a.py", "git diff --stat -- src", "cat docs/a.md", "git diff --name-only -- infra",
+    "grep x Makefile", "rg x Dockerfile", "cat LICENSE", "git diff -- CHANGELOG", "grep x src/A.PY", "ls infra", "ls -la src",
+    "git log --stat -- src", "head -n 3 docs/a.md",
+])
+def test_content_printing_file_path_words_approve(default, action):
+    assert decide(default, action).verdict is Verdict.APPROVE, decide(default, action)
+
+
+# ---- adversarial path-word variants through the whole default policy ----------------------------------------
+
+_PLAIN_FILE = re.compile(r"(?:\./)?\w[\w.+@-]*(?:/\w[\w.+@-]*)*")
+_DOT_VARIANTS = [".", "\u2024", "\uff0e", "\u2025", "\u2026", "\u00b7", "%2e", "%2E", "\\.", "\\x2e"]
+_SLASH_VARIANTS = ["/", "\u2215", "\uff0f", "\u2044", "\\", "%2f", "\\/", "/\\", "//", "/./", "/ ", "/\t"]
+_VARIANT_WORDS = sorted({
+    f"{d}{sl}" for d in _DOT_VARIANTS for sl in _SLASH_VARIANTS
+} | {
+    f"{d}{d}{sl}" for d in _DOT_VARIANTS for sl in _SLASH_VARIANTS
+} | {
+    f"src{sl}{d}{sl}a.py" for d in _DOT_VARIANTS for sl in _SLASH_VARIANTS
+} | {".//\t", ".// ", ". ", ".\t", "\\.", "\\.//", ".\\/", "./\\", "~", "~/", ":/", ":(top)", "*", "*/", "/", "", "\u200b."})
+_PATH_COMMANDS = [
+    "git diff -- {w}", "git diff --stat -- {w}", "git diff --cached --name-only -- {w}", "git show HEAD -- {w}", "git show --stat HEAD -- {w}",
+    "git diff --\t{w}", "git diff -- src/a.py\t{w}", "grep x {w}", "rg x {w}", "grep -n x src/a.py {w}", "rg -n x src/a.py\t{w}",
+    "git show HEAD:{w}", "git show HEAD~1:{w}",
+]
+
+
+@pytest.mark.parametrize("template", _PATH_COMMANDS)
+def test_approved_read_commands_only_ever_carry_plain_file_path_words(default, template):
+    approved = []
+    for word in _VARIANT_WORDS:
+        action = template.format(w=word)
+        if decide(default, action).verdict is not Verdict.APPROVE:
+            continue
+        words = action.split()
+        paths = words[words.index("--") + 1:] if "--" in words else (
+            [w.split(":", 1)[1] for w in words if ":" in w] if ":" in action else words[3:] if action.startswith(("grep -n", "rg -n")) else words[2:])
+        if not all(_PLAIN_FILE.fullmatch(p) for p in paths if p):
+            approved.append(action)
+    assert not approved, approved[:10]
+
+
+# ---- no read-only approval can print raw object contents without naming a path -----------------------------------
+
+_BLOB = "3f2a9c1e5b7d4a6c8e0f1a2b3c4d5e6f7a8b9c0d"
+
+
+@pytest.mark.parametrize("action", [
+    f"git show -s {_BLOB}", f"git show --stat {_BLOB}", f"git show {_BLOB} -- a.py", "git show -s 3f2a9c1", "git show HEAD:src/a.py",
+    "git show HEAD", "git show --stat HEAD", "git show -s HEAD", "git show --name-only HEAD", "git show HEAD~1:src/a.py",
+    f"git diff --stat {_BLOB} {_BLOB}", f"git diff {_BLOB} {_BLOB} -- a.py", "git diff --stat 3f2a9c1 HEAD", "git diff --stat HEAD:a.py HEAD:b.py",
+    "git diff --no-index --stat a b", "git diff --textconv --stat", "git diff --ext-diff --stat", "git diff --stat --output=x",
+    "git blame f", "git blame -L 1,5 src/a.py", "git cat-file -p HEAD:a.py", f"git cat-file -p {_BLOB}", "git ls-tree HEAD", "git grep x",
+    "git log --format=%B", "git log --pretty=format:%B", "git log --format=%b -n 1", "git log --all -p", "git log --notes", "git log -p",
+    f"git log --stat {_BLOB}", "git log --stat HEAD:a.py", "git notes show HEAD", "git status --porcelain=v2",
+    "gh pr view --template '{{.body}}'", "gh pr view 1 --template {{.body}}", "gh pr view 1 -t x", "gh pr view 1 --jq .body",
+    "gh api repos/o/r/pulls/1", "gh api -F f=@.env repos/o/r", "gh pr diff 1 --color=always",
+    "gh pr diff 12", "gh pr diff 12 --patch", "gh pr diff 12 -R owner/repo", "gh pr diff --patch --name-only", "gh issue diff 1 --name-only",
+    "gh run view 99 --log", "gh run view 99 --log-failed", "gh pr view 12 --log", "gh run list --log-failed", "gh pr checks 1 --log",
+    # patch- or context-implying flags print whole file contents next to --stat: none may be in the diff/log flag set
+    "git diff --stat -U3", "git diff --cached --stat -U0", "git diff --stat --unified=3", "git diff --stat -p", "git diff -p --stat",
+    "git diff --stat --patch", "git diff --patch-with-stat", "git diff --patch-with-raw --stat", "git diff --word-diff --stat",
+    "git diff --color-words --stat", "git diff -W --stat", "git diff --function-context --stat", "git diff --inter-hunk-context=3 --stat",
+    "git diff -c --stat", "git diff --cc --stat", "git diff -m --stat", "git diff -u --stat", "git diff --raw -p --stat",
+    "git diff --full-diff --stat", "git diff --binary --stat", "git diff --stat -S x", "git diff --stat -G x", "git diff -U3 -- a.py",
+    "git log --stat -p", "git log -p --stat", "git log --patch --stat", "git log --stat -U3", "git log --stat -c", "git log --stat --cc",
+    "git log --stat --full-diff", "git log --stat -m", "git log --stat -W", "git log --stat --word-diff",
+    # no positional revision/range word is ever auto-approved: it can name a blob by any spelling (id, range, peel, tag, ref)
+    "git diff --stat HEAD", "git diff --stat main..HEAD", f"git diff {_BLOB}..{_BLOB} -- a.py", f"git diff {_BLOB}^0 {_BLOB}^0",
+    "git diff --stat HEAD~1", "git diff --stat a...b", "git diff --stat origin/main HEAD", "git diff HEAD -- a.py", "git diff --cached HEAD --stat",
+    "git diff --stat sometag", "git diff --stat v1.0",
+    "git log --oneline main..HEAD", "git log abc123", "git log --name-only HEAD~3..HEAD", "git log --oneline HEAD", "git log -n 5 sometag",
+    f"git log {_BLOB}..{_BLOB}",
+])
+def test_no_read_only_shape_prints_raw_objects_without_naming_a_path(default, action):
+    assert decide(default, action).verdict is Verdict.ESCALATE, decide(default, action)
+
+
+@pytest.mark.parametrize("action", [
+    "git diff --stat", "git diff --name-only", "git diff --cached --name-only", "git diff --cached --stat", "git diff --staged --stat",
+    "git diff --stat -- src/a.py", "git diff -- src/a.py", "git status", "git status -sb",
+    "git status --porcelain", "git log --oneline", "git log --oneline -n 5", "git log --stat -n 3", "git log --oneline -5", "git log --oneline -- src/a.py",
+    "git diff --cached --stat", "git diff --shortstat", "git diff --numstat", "git diff --name-status", "git diff --staged --name-only",
+    "git rev-parse HEAD", "git rev-parse --abbrev-ref HEAD", "gh pr view 12", "gh pr diff 12 --name-only", "gh pr checks 12",
+    "gh pr status", "gh run list", "gh run view 99",
+])
+def test_names_and_stat_only_shapes_still_approve(default, action):
+    assert decide(default, action).rule_id == "approve-read-only-commands", decide(default, action)
+
+
+# --- a grep/rg pattern can never begin with `-`, in any quoting form: quote removal would turn it into an option ---
+_DASH_PATTERNS = ["-r", "-rv", "-uuu", "-uuuv", "--hidden", "--files", "--no-ignore", "-R", "-e", "-f", "--include=x", "-", "--"]
+_DASH_ACTIONS = [
+    f"{prog} {q}{pat}{q} a.py"
+    for prog in ("grep", "rg") for pat in _DASH_PATTERNS for q in ('"', "'", "")
+] + ["grep -- -r a.py", "rg -- -r a.py", "grep -n \"-rv\" a.py", "rg -i '-uuu' a.py", "grep \"-rv\" x.py", "rg '-uuu' x.py",
+     "rg \"--hidden\" a.py", "grep '-r' a.py", "rg \"--files\" a.py"]
+
+
+@pytest.mark.parametrize("action", _DASH_ACTIONS)
+def test_grep_rg_pattern_with_leading_dash_escalates(default, action):
+    assert decide(default, action).verdict is Verdict.ESCALATE, decide(default, action)
+
+
+@pytest.mark.parametrize("action", [
+    "grep \"foo\" a.py", "rg 'foo bar' a.py", "grep 'a-b' a.py", "rg \"foo-rv\" a.py", "grep \"\" a.py", "rg -n 'x --hidden' a.py",
+])
+def test_grep_rg_quoted_patterns_without_leading_dash_still_approve(default, action):
+    assert decide(default, action).verdict is Verdict.APPROVE, decide(default, action)
+
+
+# --- content-printing approvals judge what each path word really is on disk (real files, dirs and symlinks) ---
+@pytest.fixture
+def repo(tmp_path):
+    root = tmp_path / "repo"
+    (root / "vendor" / "chart.js").mkdir(parents=True)
+    (root / "vendor" / "chart.js" / ".env").write_text("SECRET=1\n")
+    (root / "foo.json").mkdir()
+    (root / "src").mkdir()
+    (root / "a.py").write_text("x = 1\n")
+    (root / "src" / "m.py").write_text("y = 2\n")
+    (root / ".env").write_text("SECRET=2\n")
+    (root / "link.py").symlink_to(root / ".env")
+    (tmp_path / "outside.py").write_text("z = 3\n")
+    (root / "out.py").symlink_to(tmp_path / "outside.py")
+    return root
+
+
+def _decide_in(default, root, action, **kw):
+    pane = PaneRef("local", "w1:p1", "claude", Harness.CLAUDE, str(root), "t", "idle")
+    return decide(default, action, pane=pane, **kw).verdict
+
+
+@pytest.mark.parametrize("action", [
+    "rg x vendor/chart.js", "grep x foo.json", "git diff -- vendor/chart.js", "cat link.py", "head -n 5 link.py",
+    "cat out.py", "rg x link.py",
+])
+def test_a_directory_or_a_symlink_to_a_guarded_or_outside_path_escalates(default, repo, action):
+    assert _decide_in(default, repo, action) is Verdict.ESCALATE
+
+
+@pytest.mark.parametrize("action", ["cat a.py", "rg x a.py src/m.py", "cat nothing.py", "git diff -- a.py"])
+def test_plain_files_still_approve(default, repo, action):
+    assert _decide_in(default, repo, action) is Verdict.APPROVE
+
+
+def test_a_glob_word_escalates_even_when_every_match_is_harmless(default, repo):
+    for action in ("cat *.py", "cat src/*.py", "cat **/*.py"):
+        assert _decide_in(default, repo, action) is Verdict.ESCALATE, action
+
+
+def test_an_unknown_cwd_fails_closed(default):
+    pane = PaneRef("local", "w1:p1", "claude", Harness.CLAUDE, None, "t", "idle")
+    assert decide(default, "cat a.py", pane=pane).verdict is Verdict.ESCALATE
+
+
+# ---- content-path checks resolve against the directory the command runs in (foreground_cwd) ----
+
+def _fg_repo(tmp_path):
+    repo = tmp_path / "repo"
+    _git_init(repo)
+    (repo / "pkg" / "vendor").mkdir(parents=True)
+    (repo / ".env").write_text("SECRET=1\n")
+    (repo / "pkg" / "a.py").write_text("x = 1\n")
+    (repo / "pkg" / "link.py").symlink_to("../.env")
+    (repo / "pkg" / "vendor" / "x.js").mkdir()
+    return repo
+
+
+def _fg_verdict(default, repo, action, fg):
+    import dataclasses
+    pane = dataclasses.replace(PANE, cwd=str(repo), foreground_cwd=str(fg))
+    return decide(default, action, pane=pane).verdict
+
+
+@pytest.mark.parametrize("action, verdict", [
+    ("cat link.py", Verdict.ESCALATE),            # symlink to ../.env, only resolvable from pkg/
+    ("rg x vendor/x.js", Verdict.ESCALATE),       # a directory relative to pkg/
+    ("cat a.py", Verdict.APPROVE),
+    ("cat ../.env", Verdict.ESCALATE),
+    ("cat ../pkg/a.py", Verdict.ESCALATE),
+    ("cat *.py", Verdict.ESCALATE),               # a glob word is never approved
+])
+def test_content_checks_resolve_against_the_foreground_subdirectory(default, tmp_path, action, verdict):
+    repo = _fg_repo(tmp_path)
+    assert _fg_verdict(default, repo, action, repo / "pkg") is verdict
+
+
+def test_a_deleted_foreground_directory_escalates_even_for_a_plain_read(default, tmp_path):
+    repo = _fg_repo(tmp_path)
+    gone = repo / "pkg" / "gone"
+    gone.mkdir()
+    assert _fg_verdict(default, repo, "cat a.py", gone) is Verdict.APPROVE
+    gone.rmdir()
+    assert _fg_verdict(default, repo, "cat a.py", gone) is Verdict.ESCALATE
+
+
+def test_a_symlink_leaving_the_checkout_escalates_from_the_foreground_directory(default, tmp_path):
+    repo = _fg_repo(tmp_path)
+    (tmp_path / "outside.txt").write_text("o\n")
+    (repo / "pkg" / "out.txt").symlink_to(tmp_path / "outside.txt")
+    assert _fg_verdict(default, repo, "cat out.txt", repo / "pkg") is Verdict.ESCALATE
+
+
+def _on(machine):
+    return PaneRef(machine, "w1:p1", "claude", Harness.CLAUDE, "/Users/u/proj", "t", "idle")
+
+
+@pytest.mark.parametrize("machine", ["bender", "beast", "bigmac", "futurama", "somewhere-new", ""])
+@pytest.mark.parametrize("action", ["cat a.py", "rg x a.py", "git diff -- a.py", "head -n 5 a.py", "grep x a.py"])
+def test_a_remote_or_unknown_host_pane_never_gets_a_content_printing_approval(default, machine, action):
+    got = decide(default, action, pane=_on(machine))
+    assert got.verdict is Verdict.ESCALATE and got.rule_id == "guard-protected-path", got
+
+
+@pytest.mark.parametrize("action", ["cat a.py", "rg x a.py", "git diff -- a.py"])
+def test_the_same_content_printing_reads_on_a_local_pane_are_still_approved(default, action):
+    assert decide(default, action, pane=_on("local")).verdict is Verdict.APPROVE
+
+
+@pytest.mark.parametrize("action", ["ls src", "git status --short", "wc -l a.py"])
+def test_name_only_and_count_shapes_on_a_remote_pane_are_unchanged(default, action):
+    assert decide(default, action, pane=_on("bender")).verdict is Verdict.APPROVE

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fnmatch
+import os
 import posixpath
 import re
 import unicodedata
@@ -14,9 +15,10 @@ from typing import Any
 
 import yaml
 
-from .context import same_checkout
+from .context import checkout_root, effective_cwd, same_checkout
 from .models import (
     CI_PUSHING_ACTIONS,
+    LOCAL_MACHINE,
     STALL_KINDS,
     CiAction,
     Harness,
@@ -196,7 +198,8 @@ class Policy:
                                     f"rule {rule.id} matched but the command runs in {pane.foreground_cwd}, which is not the"
                                     " pane's own checkout; relative paths would be judged against the wrong directory")
                 if rule.verdict is Verdict.APPROVE and action and (
-                        _protected_path_in(action) or _glob_may_hit_guarded_path(action) or _leaves_the_repo(action, pane.cwd)):
+                        _protected_path_in(action) or _glob_may_hit_guarded_path(action) or _leaves_the_repo(action, pane.cwd)
+                        or _content_path_unsafe(action, effective_cwd(pane), checkout_root(pane), pane.machine == LOCAL_MACHINE)):
                     return Decision(Verdict.ESCALATE, PROTECTED_PATH_RULE_ID,
                                     f"rule {rule.id} matched but the action touches an agent, git, CI, policy or secret path,"
                                     " a hidden or parent path, or a ~user home")
@@ -252,7 +255,9 @@ def _under(path: str, root: str) -> bool:
 
 def _leaves_the_repo(action: str, cwd: str | None) -> bool:
     """Default-deny for paths that are not plainly inside the pane's repo: a `..` hop, a `~user` home, a hidden component
-    (except `.`), or an absolute or `~` path outside the pane's cwd and the worktree root. Relative paths are fine."""
+    (except `.`), or an absolute or `~` path outside the pane's cwd and the worktree root. Relative paths are fine.
+    Purely lexical: `..` always escalates, so no relative word is resolved against a directory; `cwd` is only the
+    containment prefix for absolute words (the start cwd contains the foreground directory, see same_checkout)."""
     for word in action.split()[1:]:
         word = re.sub(r"[\"'\\]", "", word)
         if word.startswith("-") and "=" in word:
@@ -269,6 +274,30 @@ def _leaves_the_repo(action: str, cwd: str | None) -> bool:
         norm = posixpath.normpath(word)
         if not (_WORKTREE_PATH.match(norm) or (cwd and _under(norm, cwd))):
             return True
+    return False
+
+
+def _content_path_unsafe(action: str, cwd: str | None, root: str | None, local: bool = False) -> bool:
+    """For cat/head/tail/grep/rg and `git diff`: every file-spelled word (literal: the policy never lets a glob reach these commands) must be an
+    existing-or-absent non-directory that resolves, symlinks included, inside the checkout `root` and not to a protected
+    path. Relative words resolve against `cwd`, the directory the command runs in (the foreground directory).
+    Fails closed: no cwd or root, a resolution error, or a pane that is not on this host (a remote or unknown machine, whose
+    filesystem the supervisor cannot inspect) all count as unsafe."""
+    words = action.split()
+    if not words or not (words[0] in ("cat", "head", "tail", "grep", "rg") or words[:2] == ["git", "diff"]):
+        return False
+    if not local or not cwd or not root:
+        return True
+    try:
+        here = os.path.realpath(cwd)
+        for word in (re.sub(r"[\"'\\]", "", w) for w in words[1:]):
+            if not _FILE_WORD.fullmatch(word):
+                continue
+            real = os.path.realpath(os.path.join(here, word))
+            if os.path.isdir(real) or not _under(real, root) or _protected_path_in(os.path.relpath(real, root)):
+                return True
+    except (OSError, ValueError):
+        return True
     return False
 
 
@@ -310,9 +339,28 @@ def _enum_set(rule_id: str, key: str, raw: Any, enum: type) -> frozenset:
     return values
 
 
+# The single extension allowlist for path words that can print file content (git diff patch, grep/rg/cat/head/tail). A bare
+# directory reaches every file beneath it, so these words must name a file with one of these text/source extensions (or a
+# well-known extensionless name). Credential extensions (env, key, pem, crt, p12, pfx, tfvars, ...) are deliberately absent.
+CONTENT_EXTENSIONS = (
+    "py|pyi|ts|tsx|js|jsx|mjs|cjs|go|rs|scala|sbt|java|kt|c|h|cpp|hpp|cc|rb|sh|sql|html|css|md|rst|txt|toml|yaml|yml|json|ini|cfg|lock"
+)
+CONTENT_BARE_NAMES = "README|LICENSE|Makefile|Dockerfile|CHANGELOG"
+# Policy regexes spell these tokens; they expand here so the allowlist exists once.
+_PATH_TOKENS = {
+    "@@FILE_WORD@@": rf"(?:\./)?(?:\w[\w.+@-]*/)*(?:\w[\w.+@-]*\.(?i:{CONTENT_EXTENSIONS})|{CONTENT_BARE_NAMES})",
+}
+
+
+_FILE_WORD = re.compile(_PATH_TOKENS["@@FILE_WORD@@"])
+
+
 def _regex(rule_id: str, key: str, raw: Any, flags: int = 0) -> re.Pattern[str]:
+    text = str(raw)
+    for token, expansion in _PATH_TOKENS.items():
+        text = text.replace(token, expansion)
     try:
-        return re.compile(str(raw), flags)
+        return re.compile(text, flags)
     except re.error as exc:
         raise PolicyError(f"rule {rule_id}: {key} is not a valid regex ({exc})") from exc
 
