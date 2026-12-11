@@ -364,6 +364,7 @@ def test_a_read_the_installation_cannot_serve_keeps_the_user_login():
     (["api", "-X", "POST", "repos/a/b/issues/3/comments", "-fbody=cc @me"], False),
     (["issue", "comment", "3", "-b", "--comments"], False),             # body text "--comments"
     (["issue", "comment", "3", "-b", "--json=comments"], False),        # body text "--json=comments"
+    (["api", "-X", "POST", "repos/a/b/issues/3/comments", "-f", "body=x", "-t", "--comments"], False),
     (["pr", "view", "1", "--json", "title,state"], False),
     (["pr", "view", "1", "-R", "acme/code-reviewer"], False),
     (["api", "-X", "POST", "repos/a/b/issues/3/comments", "-f", "body=x"], False),
@@ -423,6 +424,7 @@ def test_write_permissions(args, needed):
     (["pr", "list", "-R", "corp.ghe.com/a/b"], {}, False),
     (["pr", "view", "https://corp.ghe.com/a/b/pull/1"], {}, False),
     (["pr", "view", "https://github.com/a/b/pull/1"], {}, True),
+    (["pr", "comment", "1", "-b", "https://example.com/log is the cause"], {}, True),
     (["api", "--hostname", "corp.ghe.com", "repos/a/b"], {}, False),
     (["pr", "view", "1", "-wR", "corp.ghe.com/a/b"], {}, False),
     (["pr", "list"], {"GH_HOST": "corp.ghe.com"}, False),

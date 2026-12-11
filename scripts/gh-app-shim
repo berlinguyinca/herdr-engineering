@@ -232,13 +232,14 @@ def targets_github_com(args: list[str]) -> bool:
         elif a.startswith("-R") and len(a) > 2 and not a.startswith("--"):
             value = a[2:]
         if value is None:
-            if re.match(r"^https?://", a) and not re.match(r"^https?://(www\.)?github\.com(/|$)", a, re.I):
-                return False
             continue
         if a.startswith("--hostname") and value.lower() != "github.com":
             return False
         parts = value.split("/")
         if a.startswith(("-R", "--repo")) and len(parts) == 3 and parts[0].lower() != "github.com":
+            return False
+    for a in _positionals(args[1:]):  # a URL argument (never a body or title value) on another host
+        if re.match(r"^https?://", a) and not re.match(r"^https?://(www\.)?github\.com(/|$)", a, re.I):
             return False
     repo = os.environ.get("GH_REPO", "")
     if repo.count("/") == 2 and repo.split("/")[0].lower() != "github.com":
@@ -822,8 +823,11 @@ def needs_user_identity(args: list[str]) -> bool:
     # --json fields such as viewerPermission or viewerHasStarred describe the authenticated viewer; comments,
     # reviews and reaction groups carry viewer fields inside each item (viewerDidAuthor, viewerHasReacted), and
     # --comments prints them, so any of these keeps the operator's login.
-    if any(a == "--comments" or a.startswith("--comments=") for a in _flags_outside_values(args)) or any(re.search(r"viewer|comments|reviews|reaction", f, re.I)
-                                   for f in _json_fields(args)):
+    cli = args[:1] != ["api"]  # gh api has no --json/--comments: its values are data
+    flags = _flags_outside_values(args)
+    wants_comments = any(a == "--comments" or a.startswith("--comments=") for a in flags)
+    nested_viewer = any(re.search(r"viewer|comments|reviews|reaction", f, re.I) for f in _json_fields(args))
+    if cli and (wants_comments or nested_viewer):
         return True
     # `gh status`, `gh pr status` and `gh issue status` report on the authenticated viewer.
     if args and (args[0] == "status" or (args[0] in ("pr", "issue") and
