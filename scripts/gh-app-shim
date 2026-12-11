@@ -108,15 +108,31 @@ def _repo_owner(value: str) -> str | None:
     return None
 
 
-def _git_remote_owner(cwd: str | None = None) -> str | None:
+def _git(cwd: str | None, *args: str) -> str | None:
     try:
-        out = subprocess.run(["git", "remote", "get-url", "origin"], cwd=cwd, capture_output=True,
-                             text=True, timeout=5)
+        out = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, timeout=5)
     except (OSError, subprocess.TimeoutExpired):
         return None
-    if out.returncode != 0:
-        return None
-    m = _URL_OWNER.search(out.stdout.strip())
+    return out.stdout.strip() if out.returncode == 0 else None
+
+
+def _git_remote_owner(cwd: str | None = None) -> str | None:
+    """The owner gh itself would pick: the `gh repo set-default` choice (git config
+    remote.<name>.gh-resolved = base or OWNER/REPO), else the origin remote."""
+    resolved = _git(cwd, "config", "--get-regexp", r"^remote\..*\.gh-resolved$")
+    for line in (resolved or "").splitlines():
+        key, _, value = line.partition(" ")
+        value = value.strip()
+        if value and value != "base":
+            owner = _repo_owner(value)
+            if owner:
+                return owner
+        if value == "base":
+            remote = key[len("remote."):-len(".gh-resolved")]
+            m = _URL_OWNER.search(_git(cwd, "remote", "get-url", remote) or "")
+            if m:
+                return m.group(1).lower()
+    m = _URL_OWNER.search(_git(cwd, "remote", "get-url", "origin") or "")
     return m.group(1).lower() if m else None
 
 
@@ -331,6 +347,8 @@ def write_permissions(args: list[str]) -> tuple[str, ...] | None:
         m = _API_WRITE.match(path)
         return _API_WRITE_PERMS[m.group(1)] if m else None
     sub = _subcommand(args)
+    if any(a.startswith(("--add-project", "--remove-project")) for a in args):
+        return None  # project membership needs project permissions the App does not hold
     return WRITE_COMMANDS.get(args[0], {}).get(sub)
 
 

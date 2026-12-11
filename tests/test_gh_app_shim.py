@@ -83,6 +83,18 @@ def test_owner_from_git_remote(tmp_path, monkeypatch):
     assert shim.owner_of(["api", "repos/{owner}/{repo}/pulls"], cwd=str(tmp_path)) == "metabolomics-us"
 
 
+def test_repo_set_default_wins_over_origin(tmp_path, monkeypatch):
+    monkeypatch.delenv("GH_REPO", raising=False)
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    git = ["git", "-C", str(tmp_path)]
+    subprocess.run(git + ["remote", "add", "origin", "https://github.com/berlinguyinca/fork.git"], check=True)
+    subprocess.run(git + ["remote", "add", "upstream", "https://github.com/metabolomics-us/go-modules.git"],
+                   check=True)
+    assert shim.owner_of(["pr", "list"], cwd=str(tmp_path)) == "berlinguyinca"
+    subprocess.run(git + ["config", "remote.upstream.gh-resolved", "base"], check=True)
+    assert shim.owner_of(["pr", "list"], cwd=str(tmp_path)) == "metabolomics-us"
+
+
 def test_owner_unknown_outside_a_repo(tmp_path, monkeypatch):
     monkeypatch.delenv("GH_REPO", raising=False)
     assert shim.owner_of(["pr", "list"], cwd=str(tmp_path)) is None
@@ -156,6 +168,8 @@ def test_identity_dependent_calls_keep_the_user_token(args, user):
     (["api", "-X", "POST", "repos/a/b/issues?x=1"], ("issues",)),
     (["api", "-iX", "POST", "repos/a/b/issues"], ("issues",)),
     (["pr", "-R", "a/b", "create"], ("pull_requests",)),
+    (["pr", "edit", "1", "--add-project", "Roadmap"], None),
+    (["issue", "edit", "1", "--remove-project=Roadmap"], None),
     (["api", "-X", "PUT", "repos/a/b/pulls/7/update-branch"], ("pull_requests", "contents")),
     (["api", "-X", "POST", "repos/a/b/pulls/7/comments"], ("pull_requests",)),
 ])
