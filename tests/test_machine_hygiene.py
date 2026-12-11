@@ -37,6 +37,7 @@ from herdr_engineering.machine_hygiene import (
 
 from .control_plane.pg_stop import FAST_TEST_OPTIONS, stop_postgres
 from .test_cleanup_command import git
+from tests.pg_initdb import run_initdb
 
 HOUR = 3600
 DAY = 86400
@@ -245,8 +246,7 @@ class Pg:
         self.datadir, self.port = datadir, _free_port()
 
     def start(self, *, orphan: bool = True) -> int:
-        subprocess.run(["initdb", "-D", str(self.datadir), "-A", "trust", "-U", "postgres"],
-                       check=True, capture_output=True)
+        run_initdb("initdb", self.datadir, "-A", "trust", "-U", "postgres")
         opts = (f"-p {self.port} -c listen_addresses=127.0.0.1 -c unix_socket_directories= "
                 f"-c dynamic_shared_memory_type=mmap {FAST_TEST_OPTIONS}")
         if orphan:  # pg_ctl start daemonizes: the postmaster is reparented to init (ppid 1)
