@@ -23,13 +23,15 @@ find "$dir" \( -name node_modules -o -name .git -o -name .venv -o -name venv -o 
 [ -s "$work/find.err" ] && fail "could not traverse $dir: $(head -3 "$work/find.err" | tr '\n' ' ')"
 nfiles=$(grep -v -E '(_test\.go|\.(test|spec)\.[A-Za-z]+|/test_[^/]*\.py)$' "$work/files" | wc -l | tr -d ' ')
 [ "$nfiles" -gt 0 ] || fail "no source files were scanned under $dir (wrong directory?)"
-grep -rInE -i "$pat" "$dir" "${exts[@]}" "${excl[@]}" >"$work/raw" 2>"$work/grep.err"
+grep -rInE --null -i "$pat" "$dir" "${exts[@]}" "${excl[@]}" >"$work/raw" 2>"$work/grep.err"
 rc=$?
 { [ "$rc" -le 1 ] && [ ! -s "$work/grep.err" ]; } || fail "grep failed (exit $rc): $(head -3 "$work/grep.err" | tr '\n' ' ')"
 # A UI placeholder="..." attribute is fine, but only the attribute is exempt: strip it and re-test the rest of the
 # line, so a stub marker elsewhere on the same line is still reported.
-hits=$(grep -v -E '(_test\.go|\.(test|spec)\.[A-Za-z]+|/test_[^/]*\.py):[0-9]+:' "$work/raw" \
-  | sed -E 's/placeholder="[^"]*"//g' | grep -iE "^[^:]*:[0-9]+:.*($pat)" || true)
+# grep --null ends the file name with NUL, so colons in paths are safe: turn that NUL into SEP (\001) and match on it.
+SEP=$'\001'
+hits=$(tr '\0' '\001' <"$work/raw" | grep -v -E "(_test\.go|\.(test|spec)\.[A-Za-z]+|/test_[^/]*\.py)${SEP}[0-9]+:" \
+  | sed -E 's/placeholder="[^"]*"//g' | grep -iE "^[^${SEP}]*${SEP}[0-9]+:.*($pat)" | tr '\001' ':' || true)
 if [ -n "$hits" ]; then
   echo "$hits" | head -100
   echo

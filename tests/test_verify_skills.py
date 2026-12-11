@@ -527,3 +527,42 @@ def test_probe_works_for_a_service_under_a_path_prefix():
         assert not any("route " in x for x in other)
     finally:
         server.shutdown()
+
+
+def test_stub_scan_handles_colons_in_directory_and_file_names(tmp_path):
+    d = tmp_path / "a:b"
+    d.mkdir()
+    (d / "x:y.py").write_text("# TODO real work\n")
+    r = _scan(str(d))
+    assert r.returncode == 2 and "x:y.py:1:" in r.stdout, r.stdout + r.stderr
+    (d / "x:y.py").write_text("x = 1\n")
+    assert _scan(str(d)).returncode == 0
+
+
+def test_probe_times_out_on_a_hanging_server():
+    import http.server
+    import threading
+    import time
+
+    release = threading.Event()
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            release.wait(30)
+
+        do_POST = do_GET
+
+    server = _handler_server(H)
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        t = time.time()
+        r, other = _probe(base, MCP_URL=f"{base}/mcp", PROBE_MAX_TIME="1")
+        assert time.time() - t < 25, "probe hung on a server that never answers"
+        assert r.returncode == 2 and "DEPLOY PROBE: FAILED" in r.stdout
+        assert any("FAIL  MCP" in x for x in other)
+    finally:
+        release.set()
+        server.shutdown()

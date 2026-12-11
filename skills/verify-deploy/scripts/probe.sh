@@ -4,6 +4,7 @@
 # Checks DNS, TLS validity and expiry, HTTP->HTTPS redirect, /healthz, each route (2xx), the
 # reported version/commit, and an MCP initialize on /mcp when present. Exit 2 on any failure.
 set -u
+CURL_MAX_TIME="${PROBE_MAX_TIME:-20}"   # seconds per request; PROBE_MAX_TIME overrides
 url="${1:?usage: probe.sh URL [sha] [routes...]}"; sha="${2:-}"; shift; [ $# -gt 0 ] && shift
 host=$(echo "$url" | sed -E 's#https?://([^/:]+).*#\1#')
 fail=0; ok(){ echo "PASS  $*"; }; bad(){ echo "FAIL  $*"; fail=1; }
@@ -19,7 +20,7 @@ else bad "TLS: no certificate on $host:443"; fi
 
 # HTTP_URL overrides the plain-HTTP URL to test (default http://HOST/); for a non-standard port or a local test.
 http_url="${HTTP_URL:-http://$host/}"
-read -r code loc < <(curl -s -o /dev/null -w '%{http_code} %{redirect_url}\n' "$http_url")
+read -r code loc < <(curl --max-time "$CURL_MAX_TIME" -s -o /dev/null -w '%{http_code} %{redirect_url}\n' "$http_url")
 loc_host=$(echo "$loc" | sed -nE 's#^https://([^/:?]+).*#\1#p')
 case "$code" in
   301|302|307|308)
@@ -35,7 +36,7 @@ origin=$(echo "$url" | sed -E 's#^([a-z]+://[^/]+).*#\1#')
 base_path="${url#"$origin"}"   # a service mounted under a path prefix: routes are relative to it
 norm(){ local x="${1%%\?*}"; x="${x%%#*}"; [ "${#x}" -gt 1 ] && x="${x%/}"; echo "${x:-/}"; }
 for path in /healthz / "$@"; do
-  page=$(curl -sL -w '\n%{http_code} %{url_effective}' "$url$path")
+  page=$(curl --max-time "$CURL_MAX_TIME" -sL -w '\n%{http_code} %{url_effective}' "$url$path")
   last=$(printf '%s' "$page" | tail -n1); c=${last%% *}; eff=${last#* }
   eff_path="${eff#"$origin"}"
   if ! [[ "$c" =~ ^2 ]]; then bad "GET $path $c"
@@ -45,7 +46,7 @@ for path in /healthz / "$@"; do
   else ok "GET $path $c"; fi
 done
 
-body=$(curl -s "$url/healthz" "$url/version" "$url/v1/capabilities" 2>/dev/null)
+body=$(curl --max-time "$CURL_MAX_TIME" -s "$url/healthz" "$url/version" "$url/v1/capabilities" 2>/dev/null)
 if echo "$body" | grep -qiE 'stub|mock|fake|placeholder'; then bad "service reports stub/mock/placeholder in its version or capabilities"; fi
 if [ -n "$sha" ]; then
   # Only 2xx responses count. The reported commit is a token in a JSON string under a commit/sha/revision/
@@ -55,7 +56,7 @@ if [ -n "$sha" ]; then
     bad "commit: expected sha '$sha' is not at least 7 hex characters"
   else
     found=$(for ep in /healthz /version /v1/capabilities; do
-      resp=$(curl -s -w '\n%{http_code}' "$url$ep" 2>/dev/null); rc=$(printf '%s' "$resp" | tail -n1)
+      resp=$(curl --max-time "$CURL_MAX_TIME" -s -w '\n%{http_code}' "$url$ep" 2>/dev/null); rc=$(printf '%s' "$resp" | tail -n1)
       [[ "$rc" =~ ^2 ]] || continue
       printf '%s' "$resp" | sed '$d' | python3 -c '
 import json, re, sys
@@ -82,7 +83,7 @@ fi
 # MCP: pass the endpoint explicitly (MCP_URL=https://x.mcp.metabolomics.us/mcp). It often lives on its own host.
 if [ -n "${MCP_URL:-}" ]; then
   tmp=$(mktemp)
-  mc=$(curl -s -o "$tmp" -w '%{http_code}' -X POST "$MCP_URL" -H 'content-type: application/json' \
+  mc=$(curl --max-time "$CURL_MAX_TIME" -s -o "$tmp" -w '%{http_code}' -X POST "$MCP_URL" -H 'content-type: application/json' \
     -H 'accept: application/json, text/event-stream' \
     -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"probe","version":"0"}}}')
   # Plain JSON or an SSE stream (`data:` lines); the JSON-RPC response must carry result.protocolVersion or result.serverInfo.
