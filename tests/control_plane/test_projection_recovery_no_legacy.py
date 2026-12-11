@@ -66,6 +66,7 @@ def test_recovery_prepares_candidate_without_legacy_tables():
         code_fingerprint,
         policy_fingerprint,
     )
+    from herdr_engineering.control_plane.envelope import SourceLedger
     from herdr_engineering.control_plane.projection_store import ProjectionStore, encode_checkpoint
     from herdr_engineering.control_plane.repo import ControlPlaneRepo
 
@@ -82,39 +83,35 @@ def test_recovery_prepares_candidate_without_legacy_tables():
                 await conn.execute(f'DROP TABLE IF EXISTS {table} CASCADE')
             assert not await conn.fetchval("SELECT to_regclass('recovery_checkpoint_active') IS NOT NULL")
 
-            # Publish a complete capsule for the current identity, then verify
-            # the prepared-read path finds it without the legacy tables.
-            store = ProjectionStore(conn)
-            assert await store.available()
-            identity = code_fingerprint()
-            policy = policy_fingerprint(ControlPlaneRepo())
-            # A capsule whose coverage matches an empty journal: position 0,
-            # no legacy rows, so the candidate is accepted and the incremental
-            # path (no changes after the frontier) completes without a replay.
-            state = {'schema': 1, 'coverage': {'position': 0, 'legacy_rows': 0,
-                                               'raw_rows': 0, 'public_rows': 0},
-                     'repo': {}, 'inspector': {'replay': {'key': None}}}
-            packed, checksum = encode_checkpoint(state)
-            await conn.execute(
-                'INSERT INTO projection_checkpoints(code_fingerprint,policy_fingerprint,frontier,format_version,state,checksum) '
-                'VALUES($1,$2,0,$3,$4,$5)', identity, policy, 1, packed, checksum)
-            candidates = await store.candidates(identity, policy)
-            assert len(candidates) == 1
-
-            # The read path itself must not raise: call the guarded query path.
-            # projection_recovery._read_prepared_once is the entry point; the
-            # legacy guard means no UndefinedTableError can escape.
+            # No capsule published: the guarded branch (not candidates and not
+            # checkpoint_publish) runs the to_regclass check, and with no legacy
+            # tables the read must fall through to the complete-replay path
+            # instead of raising UndefinedTableError on recovery_checkpoint_active.
             from herdr_engineering.control_plane import projection_recovery
             from herdr_engineering.control_plane.bridge import PostgresSource
 
+            identity = code_fingerprint()
+            policy = policy_fingerprint(ControlPlaneRepo())
+            store = ProjectionStore(conn)
+            assert await store.available()
+            assert await store.candidates(identity, policy) == []
+
+            repo = ControlPlaneRepo()
             source = PostgresSource(conn, run=None, dsn=DSN,
                                     use_checkpoints=True, checkpoint_publish=False)
+            # The factories are normally set by _recover_repository; provide the
+            # same ones so the complete-replay path can run.
+            source._checkpoint_inspector_clock = repo.inspector._clock
+            source._checkpoint_inspector_factory = repo.inspector.empty_like
+            source._checkpoint_ledger_factory = lambda: SourceLedger(now=repo._now)
             result = await projection_recovery._read_prepared_once(source, identity, policy)
-            # The candidate must actually be prepared: an empty journal at
-            # position 0 matches the capsule coverage, so the incremental path
-            # returns the checkpoint (never None, never UndefinedTableError).
-            assert result is not None, 'the prepared candidate was not returned'
-            assert result['checkpoint']['coverage']['position'] == 0
+            # The complete-replay path ran (never None, never a legacy-table
+            # error): an empty journal yields checkpoint=None with the full
+            # journal scan (raw_rows == 0 here).
+            assert result is not None, 'the read path returned nothing'
+            assert result['checkpoint'] is None
+            assert result['rows'] == []
+            assert result['coverage']['raw_rows'] == 0
         finally:
             await conn.close()
             await admin.execute(f'DROP SCHEMA {schema} CASCADE')
