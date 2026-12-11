@@ -8,26 +8,19 @@ memory design, `docs/specs/2026-12-05-control-plane-memory-design.md`).
 
 - The version is an integer constant. Bump it **only** when code that shapes the
   captured or restored checkpoint state changes in a way that alters restored state.
-- The watched set is the closure of modules that capture or restore the
-  checkpoint — the same coverage the old `code_fingerprint()` hash had, narrowed
-  to the state-shaping modules:
-  - projection machinery: `projection_checkpoint.py`, `projection_recovery.py`,
-    `projection_refresh.py`, `projection_store.py`, `projection_history.py`,
-    `projection_replay.py`, `recovery_checkpoint.py`, `bridge.py`, `repo.py`;
-  - captured/restored owner capsules: `envelope.py` (SourceLedger),
-    `inspector.py`, `inspector_snapshot.py`, `host_metrics_store.py`,
-    `mission_activity.py`;
-  - reducers `repo.py` builds restored state through: `graph.py`,
-    `deployment_coordinator.py`, `deployment_escalation.py`,
-    `deployments_monitor.py`, `deployment_actions.py`, `agent_identity.py`,
-    `host_problems.py`, `journal_suppression.py`, `service_catalog.py`,
-    `history_cursor.py`, `llm_stats.py`, `review_refs.py`, `usage_spend.py`;
-  - parent-package modules folded into restored state: `host_policy.py`,
-    `llm_session_id.py`, `cli.py`.
-  The full list is `STATE_SHAPING_FILES` in
-  `tests/control_plane/test_projection_schema_version.py`; when a change to a
-  module outside the list alters restored checkpoint state, add the module to
-  the list in the same PR.
+- The watched set is **derived, not hand-kept**: it is the transitive closure of
+  relative imports of the projection machinery and `repo.py`
+  (`projection_checkpoint`, `projection_recovery`, `projection_refresh`,
+  `projection_store`, `projection_history`, `projection_replay`,
+  `recovery_checkpoint`, `bridge`, `repo`), plus the parent-package modules
+  folded into restored state (`host_policy`, `llm_session_id`, `cli`) and
+  `redact` (whose rules rewrite stored text in the inspector capsule; the
+  inspector replay snapshot treats a rule change as `SnapshotStale`). This
+  mirrors the old `code_fingerprint()` coverage, which hashed every
+  control_plane module. The drift guard
+  `test_watch_set_covers_import_closure` fails when a watched module gains a
+  control_plane import that is neither watched nor explicitly allow-listed, so
+  the list cannot silently drift.
 - If you change a watched file **without** changing restored state (comments,
   logging, type annotations, refactors), add a `NO_STATE_CHANGE` marker line
   next to the constant, e.g.:

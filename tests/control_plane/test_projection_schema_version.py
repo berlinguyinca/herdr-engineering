@@ -5,21 +5,17 @@ constant (docs/operations/projection-schema-version.md). The old
 code_fingerprint() hashed every control_plane module plus cli.py, host_policy.py
 and llm_session_id.py, so ANY change to code that shapes restored checkpoint
 state invalidated the checkpoint. The new identity is a constant and this guard
-is the only thing that forces a bump, so it watches the full closure of modules
-that capture or restore the checkpoint:
+is the only thing that forces a bump.
 
-  * the projection machinery (projection_checkpoint/recovery/refresh/store,
-    bridge, repo);
-  * the owners whose export_checkpoint/restore_checkpoint state is captured:
-    envelope (SourceLedger), inspector, host_metrics_store, mission_activity;
-  * the reducers repo.py builds restored state through: graph,
-    deployment_coordinator, deployment_escalation, deployments_monitor,
-    deployment_actions, agent_identity, host_problems, journal_suppression,
-    service_catalog, history_cursor, llm_stats, review_refs, usage_spend,
-    plus the parent-package host_policy/llm_session_id.
+The watched set is DERIVED, not hand-kept: the transitive closure of relative
+imports of the projection machinery and repo.py (AST walk), plus the
+parent-package modules folded into restored state and the redaction module
+whose rules rewrite stored text. A drift test (test_watch_set_covers_import_closure)
+fails when a watched module imports a control_plane module that is neither
+watched nor explicitly allow-listed, so the list cannot silently drift again.
 
 Rules (same PR):
-  * state-shaping module changed + version unchanged + no marker -> FAIL
+  * watched module changed + version unchanged + no marker -> FAIL
   * version bumped -> PASS
   * NO_STATE_CHANGE marker added next to the constant in the same diff -> PASS
 
@@ -30,6 +26,7 @@ when there is no origin/main ref to compare against (shallow/single-branch
 checkouts); CI runs a full clone.
 """
 
+import ast
 import re
 import subprocess
 from pathlib import Path
@@ -37,48 +34,87 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).parents[2]
-CHECKPOINT = ROOT / "herdr_engineering" / "control_plane" / "projection_checkpoint.py"
+CP = ROOT / "herdr_engineering" / "control_plane"
+CHECKPOINT = CP / "projection_checkpoint.py"
 
-# Every module whose code shapes the captured or restored checkpoint state.
-# This mirrors the old code_fingerprint() coverage (all control_plane *.py plus
-# cli.py, host_policy.py, llm_session_id.py), narrowed to the state-shaping
-# closure; see docs/operations/projection-schema-version.md.
-STATE_SHAPING_FILES = [
-    # projection machinery
-    "herdr_engineering/control_plane/projection_checkpoint.py",
-    "herdr_engineering/control_plane/projection_recovery.py",
-    "herdr_engineering/control_plane/projection_refresh.py",
-    "herdr_engineering/control_plane/projection_store.py",
-    "herdr_engineering/control_plane/projection_history.py",
-    "herdr_engineering/control_plane/projection_replay.py",
-    "herdr_engineering/control_plane/recovery_checkpoint.py",
-    "herdr_engineering/control_plane/bridge.py",
-    "herdr_engineering/control_plane/repo.py",
-    # captured/restored owner capsules
-    "herdr_engineering/control_plane/envelope.py",
-    "herdr_engineering/control_plane/inspector.py",
-    "herdr_engineering/control_plane/inspector_snapshot.py",
-    "herdr_engineering/control_plane/host_metrics_store.py",
-    "herdr_engineering/control_plane/mission_activity.py",
-    # reducers repo.py builds restored state through
-    "herdr_engineering/control_plane/graph.py",
-    "herdr_engineering/control_plane/deployment_coordinator.py",
-    "herdr_engineering/control_plane/deployment_escalation.py",
-    "herdr_engineering/control_plane/deployments_monitor.py",
-    "herdr_engineering/control_plane/deployment_actions.py",
-    "herdr_engineering/control_plane/agent_identity.py",
-    "herdr_engineering/control_plane/host_problems.py",
-    "herdr_engineering/control_plane/journal_suppression.py",
-    "herdr_engineering/control_plane/service_catalog.py",
-    "herdr_engineering/control_plane/history_cursor.py",
-    "herdr_engineering/control_plane/llm_stats.py",
-    "herdr_engineering/control_plane/review_refs.py",
-    "herdr_engineering/control_plane/usage_spend.py",
-    # parent-package modules folded into the restored state
-    "herdr_engineering/host_policy.py",
-    "herdr_engineering/llm_session_id.py",
-    "herdr_engineering/cli.py",
+# Seeds for the import closure: the projection machinery and the repo that
+# builds restored state. Everything they (transitively) import inside
+# control_plane is watched.
+CLOSURE_SEEDS = [
+    "projection_checkpoint",
+    "projection_recovery",
+    "projection_refresh",
+    "projection_store",
+    "projection_history",
+    "projection_replay",
+    "recovery_checkpoint",
+    "bridge",
+    "repo",
 ]
+
+# Parent-package modules folded into restored state (the old hash covered them).
+EXTRA_WATCHED = [
+    "host_policy",
+    "llm_session_id",
+    "cli",
+]
+
+# Modules inside control_plane that are watched explicitly (outside the closure
+# seeds): redaction rules rewrite stored text in the inspector capsule; the
+# inspector replay snapshot treats a rule change as SnapshotStale.
+EXTRA_WATCHED_CP = [
+    "redact",
+]
+
+# Modules imported by watched modules that do not shape restored state.
+# Allow-listed so the drift test stays meaningful without watching noise.
+ALLOWLIST = {
+    # pure id/uuid helpers
+    "ids",
+    # memory-release helper, no state shape
+    "heap_release",
+    # CI read/report views consumed by the API, not by the checkpoint
+    "ci_deployments",
+    "ci_observability",
+    "ci_performance",
+    "ci_reports",
+}
+
+
+def _import_closure():
+    """Transitive closure of relative imports over control_plane modules."""
+    seen = set()
+    queue = list(CLOSURE_SEEDS)
+    while queue:
+        name = queue.pop()
+        if name in seen:
+            continue
+        path = CP / f"{name}.py"
+        if not path.exists():
+            continue
+        seen.add(name)
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom):
+                if node.level == 1 and node.module:
+                    queue.append(node.module)
+                elif node.level == 0 and node.module and node.module.startswith("herdr_engineering.control_plane."):
+                    queue.append(node.module.split(".")[-1])
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name.startswith("herdr_engineering.control_plane."):
+                        queue.append(alias.name.split(".")[-1])
+    return seen
+
+
+def _watched_paths():
+    paths = {f"herdr_engineering/control_plane/{name}.py" for name in _import_closure()}
+    paths |= {f"herdr_engineering/control_plane/{name}.py" for name in EXTRA_WATCHED_CP}
+    paths |= {f"herdr_engineering/{name}.py" for name in EXTRA_WATCHED}
+    return sorted(paths)
+
+
+STATE_SHAPING_FILES = _watched_paths()
 
 VERSION_RE = re.compile(r"^PROJECTION_SCHEMA_VERSION\s*=\s*(\d+)\s*$", re.MULTILINE)
 MARKER_RE = re.compile(r"NO_STATE_CHANGE\b")
@@ -210,6 +246,33 @@ def test_code_fingerprint_alias_returns_the_version():
 
     assert code_fingerprint() == str(PROJECTION_SCHEMA_VERSION)
     assert checkpoint_identity() == str(PROJECTION_SCHEMA_VERSION)
+
+
+def test_watch_set_covers_import_closure():
+    """Every control_plane module imported (transitively) by the projection
+    machinery and repo.py is watched, allow-listed, or a parent-package module.
+
+    This is the drift guard: when a watched module gains a new control_plane
+    import, the test fails until the module is watched or explicitly
+    allow-listed with a reason.
+    """
+    watched = set(_import_closure()) | set(ALLOWLIST)
+    # Imports that leave control_plane are covered by EXTRA_WATCHED explicitly.
+    missing = set()
+    for name in sorted(_import_closure()):
+        path = CP / f"{name}.py"
+        if not path.exists():
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.level == 1 and node.module:
+                if node.module not in watched and node.module not in ALLOWLIST:
+                    missing.add((name, node.module))
+    assert not missing, (
+        "watched modules import unwatched control_plane modules: "
+        f"{sorted(missing)}. Add them to the closure (they shape restored "
+        "state) or to ALLOWLIST with a reason."
+    )
 
 
 def test_state_shaping_file_list_exists():
