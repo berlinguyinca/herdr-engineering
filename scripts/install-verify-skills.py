@@ -31,9 +31,15 @@ START = "<!-- HERDR:VERIFY:START -->"
 END = "<!-- HERDR:VERIFY:END -->"
 
 
-def block(harness: str) -> str:
-    base = Path("~") / DIRS[harness]
-    skill = lambda n: json.dumps(str(base / n / "SKILL.md"))  # noqa: E731
+def block(harness: str | tuple[str, ...]) -> str:
+    """The managed block. For one instruction file shared by several harnesses, every harness's
+    skill path is listed (the first, then "or" the others), so none of them is lost."""
+    harnesses = (harness,) if isinstance(harness, str) else tuple(harness)
+
+    def skill(n: str) -> str:
+        paths = [json.dumps(str(Path("~") / DIRS[h] / n / "SKILL.md")) for h in harnesses]
+        return paths[0] + "".join(f" (or {p})" for p in paths[1:])
+
     return f"""{START}
 ## Build, verify, report (herdr-engineering verification skills)
 
@@ -67,7 +73,7 @@ def instruction_path(home: Path, harness: str) -> Path:
     return path
 
 
-def activated(original: str, harness: str) -> str:
+def activated(original: str, harness: str | tuple[str, ...]) -> str:
     new = block(harness)
     if START in original or END in original:
         if original.count(START) != 1 or original.count(END) != 1 or original.index(END) < original.index(START):
@@ -100,7 +106,7 @@ def install(home: Path, source: Path, harnesses: list[str], *, dry_run=False, ac
         res["error"] = "existing skill paths were preserved; nothing installed"
         return res
     # Harness instruction paths may resolve to one real file (symlinked AGENTS/CLAUDE.md). Group by real
-    # path, apply every harness's block to a single text in order, and write once, so reruns converge.
+    # path, build one block naming every harness's skill paths, and write once, so reruns converge.
     updates = []  # (real path, [harnesses], original, updated)
     if activate:
         groups: dict[Path, list[tuple[str, Path]]] = {}
@@ -111,8 +117,7 @@ def install(home: Path, source: Path, harnesses: list[str], *, dry_run=False, ac
             orig = real.read_text(encoding="utf-8") if real.exists() else ""
             upd = orig
             try:
-                for h, _ in members:
-                    upd = activated(upd, h)
+                upd = activated(orig, tuple(h for h, _ in members))
             except ValueError as exc:
                 res["error"] = f"{members[0][1]}: {exc}"
                 return res

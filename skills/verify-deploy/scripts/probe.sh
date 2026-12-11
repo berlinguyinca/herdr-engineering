@@ -41,7 +41,25 @@ done
 body=$(curl -s "$url/healthz" "$url/version" "$url/v1/capabilities" 2>/dev/null)
 if echo "$body" | grep -qiE 'stub|mock|fake|placeholder'; then bad "service reports stub/mock/placeholder in its version or capabilities"; fi
 if [ -n "$sha" ]; then
-  echo "$body" | grep -q "${sha:0:7}" && ok "deployed commit ${sha:0:7} reported" || bad "deployed commit ${sha:0:7} not reported by /healthz,/version,/v1/capabilities"
+  # The reported commit must be a whole JSON string value (or a token in one) matching the expected sha:
+  # at least 7 hex chars, one a prefix of the other. A stray substring elsewhere in a body does not count.
+  found=$(for ep in /healthz /version /v1/capabilities; do curl -s "$url$ep" 2>/dev/null | python3 -c '
+import json, re, sys
+want = sys.argv[1].lower()
+def strings(o):
+    if isinstance(o, str): yield o
+    elif isinstance(o, dict):
+        for v in o.values(): yield from strings(v)
+    elif isinstance(o, list):
+        for v in o: yield from strings(v)
+try: doc = json.load(sys.stdin)
+except ValueError: sys.exit(0)
+for s in strings(doc):
+    for tok in re.findall(r"(?<![0-9a-zA-Z])[0-9a-f]{7,40}(?![0-9a-zA-Z])", s.lower()):
+        if want.startswith(tok) or tok.startswith(want):
+            print(tok); sys.exit(0)
+' "$sha"; done | head -1)
+  [ "${#sha}" -ge 7 ] && [ -n "$found" ] && ok "deployed commit ${found:0:7} reported" || bad "deployed commit ${sha:0:7} not reported as a JSON value by /healthz,/version,/v1/capabilities"
 fi
 
 # MCP: pass the endpoint explicitly (MCP_URL=https://x.mcp.metabolomics.us/mcp). It often lives on its own host.
@@ -65,7 +83,9 @@ except ValueError:
             except ValueError:
                 pass
 for d in docs:
-    r = d.get("result") if isinstance(d, dict) else None
+    if not (isinstance(d, dict) and d.get("jsonrpc") == "2.0" and d.get("id") == 1 and "error" not in d):
+        continue
+    r = d.get("result")
     if isinstance(r, dict) and (r.get("protocolVersion") or isinstance(r.get("serverInfo"), dict)):
         sys.exit(0)
 sys.exit(1)

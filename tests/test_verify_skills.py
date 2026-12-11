@@ -209,6 +209,8 @@ def test_probe_mcp_requires_2xx_and_a_jsonrpc_initialize_result():
                 "/text-match": (200, "text/html", "<p>no \"serverInfo\" here, just a mention of serverInfo</p>"),
                 "/error-status": (500, "application/json", j(init)),
                 "/jsonrpc-error": (200, "application/json", j({"jsonrpc": "2.0", "id": 1, "error": {"code": -32601, "message": "serverInfo"}})),
+                "/wrong-id": (200, "application/json", j({**init, "id": 99})),
+                "/wrong-version": (200, "application/json", j({**init, "jsonrpc": "1.0"})),
                 "/empty-result": (200, "application/json", j({"jsonrpc": "2.0", "id": 1, "result": {}})),
             }
             self._send(*routes[self.path])
@@ -220,7 +222,7 @@ def test_probe_mcp_requires_2xx_and_a_jsonrpc_initialize_result():
             r, other = _probe(base, MCP_URL=f"{base}{path}")
             assert f"PASS  MCP initialize {base}{path} (200)" in r.stdout, r.stdout
             assert not any("MCP" in x for x in other)
-        for path in ("/text-match", "/error-status", "/jsonrpc-error", "/empty-result"):
+        for path in ("/text-match", "/wrong-id", "/wrong-version", "/error-status", "/jsonrpc-error", "/empty-result"):
             r, other = _probe(base, MCP_URL=f"{base}{path}")
             assert any("FAIL  MCP" in x for x in other), (path, r.stdout)
             assert r.returncode == 2
@@ -315,6 +317,15 @@ def test_crawl_required_routes_are_always_visited_and_the_cap_only_limits_discov
     assert crawl.may_visit("http://h/z", {"http://h/"}, req, 3)
 
 
+def test_crawl_defects_flag_a_blank_phone_viewport():
+    crawl = _load_crawl()
+    page = dict(url="http://h/p", status=200, phone_status=200, console_errors=[], failed_requests=[], errors=[],
+                text_chars=500, phone_text_chars=3)
+    assert any("near-empty on the phone viewport" in d for d in crawl.defects([page]))
+    page["phone_text_chars"] = 500
+    assert crawl.defects([page]) == []
+
+
 def test_crawl_defects_cover_the_phone_pass():
     crawl = _load_crawl()
     page = dict(url="http://h/p", status=200, phone_status=500, console_errors=["[phone] boom"], failed_requests=[],
@@ -346,6 +357,8 @@ def test_shared_instruction_file_converges_across_harnesses(tmp_path):
     again = json.loads(run("--home", str(tmp_path), "--activate").stdout)
     assert {v["status"] for v in again["activation"].values()} == {"unchanged"}, again["activation"]
     assert shared.read_text() == after_first
+    for h in (".claude/skills", ".codex/skills", ".pi/agent/skills"):
+        assert f"~/{h}/evidence-report/SKILL.md" in after_first, h  # no harness's trigger paths are lost
     assert shared.is_file() and not shared.is_symlink()
     for rel in (".claude/CLAUDE.md", ".codex/AGENTS.md", ".pi/agent/AGENTS.md"):
         assert (tmp_path / rel).is_symlink()  # the links were not replaced by copies
@@ -357,3 +370,47 @@ def test_interfaces_come_from_code_not_guesses(tmp_path):
     assert run("--home", str(tmp_path), "--harness", "claude", "--activate").returncode == 0
     block = (tmp_path / ".claude" / "CLAUDE.md").read_text()
     assert "Never guess an interface" in block and "install" in block
+
+
+def test_stub_scan_excludes_js_ts_test_files_but_not_lookalikes(tmp_path):
+    (tmp_path / "app.ts").write_text("export const a = 1;\n")
+    (tmp_path / "app.test.ts").write_text("// TODO mock here is fine\n")
+    (tmp_path / "app.spec.js").write_text("// fake\n")
+    (tmp_path / "pkg_test.go").write_text("// stub\n")
+    r = _scan(str(tmp_path))
+    assert r.returncode == 0, r.stdout + r.stderr
+    (tmp_path / "latest_x.py").write_text("# TODO real work\n")
+    r = _scan(str(tmp_path))
+    assert r.returncode == 2 and "latest_x.py:1" in r.stdout
+
+
+def test_probe_commit_must_be_a_json_value_not_a_stray_substring():
+    import http.server
+
+    sha = "abcdef1234567890abcdef1234567890abcdef12"
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            body = {
+                "/ok/healthz": '{"status":"ok","commit":"abcdef1"}',
+                "/nonjson/version": "not json, abcdef1234",
+                "/short/healthz": '{"commit":"abc"}',
+            }.get(self.path, "{}").encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = _handler_server(H)
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        r, other = _probe(f"{base}/ok", sha)
+        assert "PASS  deployed commit abcdef1 reported" in r.stdout, r.stdout
+        for prefix in ("/short", "/missing", "/nonjson"):  # too short, absent, or only in a non-JSON body
+            r, other = _probe(f"{base}{prefix}", sha)
+            assert any("deployed commit" in x for x in other), (prefix, r.stdout)
+    finally:
+        server.shutdown()

@@ -21,12 +21,12 @@ find "$dir" \( -name node_modules -o -name .git -o -name .venv -o -name venv -o 
   \( -name '*.py' -o -name '*.ts' -o -name '*.tsx' -o -name '*.js' -o -name '*.go' -o -name '*.scala' -o -name '*.java' \
   -o -name '*.rs' -o -name '*.html' -o -name '*.vue' -o -name '*.svelte' \) -print >"$work/files" 2>"$work/find.err"
 [ -s "$work/find.err" ] && fail "could not traverse $dir: $(head -3 "$work/find.err" | tr '\n' ' ')"
-nfiles=$(grep -v -E '(_test\.go|\.test\.|\.spec\.|/test_[^/]*\.py)$' "$work/files" | wc -l | tr -d ' ')
+nfiles=$(grep -v -E '(_test\.go|\.(test|spec)\.[A-Za-z]+|/test_[^/]*\.py)$' "$work/files" | wc -l | tr -d ' ')
 [ "$nfiles" -gt 0 ] || fail "no source files were scanned under $dir (wrong directory?)"
 grep -rInE -i "$pat" "$dir" "${exts[@]}" "${excl[@]}" >"$work/raw" 2>"$work/grep.err"
 rc=$?
 { [ "$rc" -le 1 ] && [ ! -s "$work/grep.err" ]; } || fail "grep failed (exit $rc): $(head -3 "$work/grep.err" | tr '\n' ' ')"
-hits=$(grep -v -E '(_test\.go|\.test\.|\.spec\.|test_[^/]*\.py):' "$work/raw" | grep -v -E 'placeholder="' || true)
+hits=$(grep -v -E '(_test\.go|\.(test|spec)\.[A-Za-z]+|/test_[^/]*\.py):[0-9]+:' "$work/raw" | grep -v -E 'placeholder="' || true)
 if [ -n "$hits" ]; then
   echo "$hits" | head -100
   echo

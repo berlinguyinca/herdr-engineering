@@ -56,7 +56,7 @@ def crawl(browser, start, out, max_pages, routes=()):
             continue
         seen.add(url)
         rec = dict(url=url, status=None, phone_status=None, console_errors=[], failed_requests=[], errors=[],
-                   title="", text_chars=0, shots={})
+                   title="", text_chars=0, phone_text_chars=None, shots={})
         for vp, (w, h) in VIEWPORTS.items():
             tag = "" if vp == "desktop" else f"[{vp}] "
             ctx = browser.new_context(viewport={"width": w, "height": h})
@@ -79,6 +79,7 @@ def crawl(browser, start, out, max_pages, routes=()):
                             queue.append(link)
                 else:
                     rec["phone_status"] = status
+                    rec["phone_text_chars"] = len(pg.inner_text("body").strip())
             except Exception as e:
                 msg = f"ERROR {type(e).__name__}: {str(e)[:200]}"
                 if vp == "desktop":
@@ -106,6 +107,9 @@ def defects(pages):
         ps = p.get("phone_status")
         if ps is not None and not (isinstance(ps, int) and 200 <= ps < 300):
             out.append(f"{p['url']}: phone status {ps}")
+        pt = p.get("phone_text_chars")
+        if isinstance(ps, int) and ps < 300 and pt is not None and pt < 40:
+            out.append(f"{p['url']}: page is near-empty on the phone viewport ({pt} chars)")
         for e in p.get("errors", []):
             out.append(f"{p['url']}: {e}")
         if p["console_errors"]:
