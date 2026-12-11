@@ -34,6 +34,7 @@ shim = _load()
     (["api", "-X", "GET", "/orgs/codingsandmore/repos"], "codingsandmore"),
     (["api", "--jq", ".x", "repos/InferWeave/x/commits"], "inferweave"),
     (["repo", "view", "codingsandmore/site", "--json", "name"], "codingsandmore"),
+    (["repo", "list", "InferWeave", "-L", "5"], "inferweave"),
 ])
 def test_owner_from_arguments(args, owner, monkeypatch):
     monkeypatch.delenv("GH_REPO", raising=False)
@@ -75,6 +76,8 @@ def test_owner_unknown_outside_a_repo(tmp_path, monkeypatch):
     (["api", "graphql", "-f", "query={ repository(owner:\"a\", name:\"b\") { id } }"], True),
     (["api", "-X", "GET", "repos/a/b/pulls", "-f", "per_page=100"], True),
     (["api", "repos/a/b/pulls", "-X", "GET", "-F", "state=open"], True),
+    (["api", "repos/a/b/issues", "-t", "-X", "-f", "title=x"], False),
+    (["api", "repos/a/b/issues", "--jq", "-XGET", "-f", "title=x"], False),
     (["pr", "create", "--title", "t"], False),
     (["pr", "merge", "1", "--auto"], False),
     (["pr", "comment", "1", "-b", "x"], False),

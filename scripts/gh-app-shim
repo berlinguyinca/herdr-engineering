@@ -138,11 +138,15 @@ def owner_of(args: list[str], cwd: str | None = None) -> str | None:
     if env_repo:
         return _repo_owner(env_repo)
     if args and args[0] == "repo":
-        positional = [a for a in args[1:] if not a.startswith("-")]
-        if len(positional) >= 2 and "/" in positional[1]:
-            owner = _repo_owner(positional[1])
-            if owner:
-                return owner
+        positional = _positionals(args[1:])
+        if len(positional) >= 2:
+            target = positional[1]
+            if positional[0] == "list" and _OWNER.match(target):
+                return target.lower()
+            if "/" in target:
+                owner = _repo_owner(target)
+                if owner:
+                    return owner
     for a in _positionals(args[1:]):
         if a.startswith(("https://github.com/", "http://github.com/", "github.com/")):
             m = _URL_OWNER.search(a)
@@ -196,6 +200,9 @@ def _api_parts(rest: list[str]) -> tuple[str, list[str], bool]:
         if a in ("-X", "--method"):
             method, i = nxt.upper(), i + 2
             continue
+        if a in ("-H", "--header", "-q", "--jq", "-t", "--template", "--hostname", "-p", "--preview", "--cache"):
+            i += 2  # the value is data (e.g. a template that reads "-X"), never a flag
+            continue
         if a.startswith("--method="):
             method = a.split("=", 1)[1].upper()
         elif a.startswith("-X") and len(a) > 2:
@@ -214,6 +221,22 @@ def _api_parts(rest: list[str]) -> tuple[str, list[str], bool]:
     return method, fields, has_input
 
 
+def _api_method_given(rest: list[str]) -> bool:
+    """True when -X/--method appears as a flag (not inside another flag's value)."""
+    i = 0
+    while i < len(rest):
+        a = rest[i]
+        if a in ("-X", "--method"):
+            return True
+        if a.startswith("--method=") or (a.startswith("-X") and len(a) > 2):
+            return True
+        if a in API_VALUE_FLAGS:
+            i += 2
+            continue
+        i += 1
+    return False
+
+
 def is_read(args: list[str]) -> bool:
     """True when the invocation only reads from GitHub."""
     if not args:
@@ -222,6 +245,7 @@ def is_read(args: list[str]) -> bool:
     if group == "api":
         rest = args[1:]
         method, fields, has_input = _api_parts(rest)
+        explicit = _api_method_given(rest)
         if _api_path(rest) == "graphql":
             # gh api graphql always POSTs. Only an inline query with no mutation is a read; a body
             # from a file or stdin (--input, field=@file) cannot be inspected, so it counts as a write.
@@ -231,10 +255,7 @@ def is_read(args: list[str]) -> bool:
         if has_input:
             return False
         # With an explicit -X GET, gh sends the fields as query parameters; without it they make a POST.
-        explicit_get = any(a in ("-X", "--method") and rest[i + 1:i + 2] and rest[i + 1].upper() == "GET"
-                           for i, a in enumerate(rest)) or any(
-            a.upper() in ("-XGET", "--METHOD=GET") for a in rest)
-        return method == "GET" and (not fields or explicit_get)
+        return method == "GET" and (not fields or explicit)
     sub = next((a for a in args[1:] if not a.startswith("-")), None)
     allowed = READ_COMMANDS.get(group, set())
     if allowed is None:
