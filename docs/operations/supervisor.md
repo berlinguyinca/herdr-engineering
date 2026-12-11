@@ -185,9 +185,11 @@ packaged default (`herdr_engineering/supervisor/data/supervisor-policy.default.y
 `harness[]`, `kind[]`, `action` (regex on the requested command), `cwd_glob[]`, `machine[]`, `branch` (regex that
 must match the session's git branch; unknown branch never matches). Unknown keys are an error.
 
-The default approves read-only commands, test/lint/build, `herdr-eng ship`, git work and edits on non-main
-branches, and removing worktrees under `~/.local/share/worktrees`. It always escalates force push, push or merge
-to main, recursive deletes elsewhere, docker removal, credential or secret handling, deploys and production,
+The default approves read-only commands, test/lint/build, `herdr-eng ship`, git work and edits on non-protected
+branches (not main, master, trunk, develop, release*, prod*), and removing worktrees under `~/.local/share/worktrees`.
+No approval changes the current branch: `git switch` and `git checkout` always escalate. A `git push` is approved only
+with an explicit remote and ref (never bare, never `HEAD`). A command that names a protected branch as the target of a
+push, merge, switch, rebase or pull is escalated. It always escalates force push, recursive deletes elsewhere, docker removal, credential or secret handling, deploys and production,
 anything mentioning bender, rollout or herdr-deploy, payments, sudo, questions, errors and every unrecognised
 prompt. An APPROVE whose action has a second line that is not a plain sentence is downgraded to ESCALATE
 (`guard-multiline`), because a second line could be another shell command.

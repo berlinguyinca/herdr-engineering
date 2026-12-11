@@ -277,10 +277,9 @@ def test_other_approve_rules_reject_destructive_or_exec_arguments(default, actio
     ("npm run lint", "approve-test-lint-build"), ("npx tsc --noEmit", "approve-test-lint-build"),
     ("git add -A", "approve-git-on-feature-branch"), ("git add src/a.py tests/b.py", "approve-git-on-feature-branch"),
     ("git commit -m 'fix parser'", "approve-git-on-feature-branch"), ("git commit -am 'x'", "approve-git-on-feature-branch"),
-    ("git switch -c feat/z", "approve-git-on-feature-branch"), ("git checkout -b feat/z", "approve-git-on-feature-branch"),
     ("git stash", "approve-git-on-feature-branch"), ("git stash pop", "approve-git-on-feature-branch"),
-    ("git pull --rebase origin feat/x", "approve-git-on-feature-branch"), ("git rebase main", "approve-git-on-feature-branch"),
-    ("git push", "approve-git-on-feature-branch"), ("git push -u origin feat/x", "approve-git-on-feature-branch"),
+    ("git pull --rebase origin feat/x", "approve-git-on-feature-branch"), ("git rebase origin/feat/x", "approve-git-on-feature-branch"),
+    ("git push origin feat/x", "approve-git-on-feature-branch"), ("git push -u origin feat/x", "approve-git-on-feature-branch"),
     ("edit src/a.py", "approve-edit-on-feature-branch"), ("edit ./src/a.py", "approve-edit-on-feature-branch"),
     ("edit /Users/u/proj/src/a.py", "approve-edit-on-feature-branch"),
     ("edit /Users/u/.local/share/worktrees/w/src/a.py", "approve-edit-on-feature-branch"),
@@ -456,3 +455,32 @@ def test_permsync_credential_mask_uses_the_same_credential_list():
     from herdr_engineering.supervisor.policy import CREDENTIAL_PATHS
     for entry in CREDENTIAL_PATHS:
         assert is_credential(f"Bash(cat ~/{entry.replace('*', 'x')})"), entry
+
+
+# ---- no approval changes the branch, names a protected branch, or pushes without an explicit remote and ref -------------
+
+@pytest.mark.parametrize("action", [
+    "git switch main", "git switch master", "git switch trunk", "git switch develop", "git switch release/1.2",
+    "git switch prod", "git switch production", "git checkout main", "git checkout master", "git checkout -b main",
+    "git switch feat/z", "git switch -c feat/z", "git checkout -b feat/z", "git checkout -b feat/z origin/main",
+    "git switch --detach main", "git switch -", "git checkout feat/z", "git checkout -",
+    "git rebase main", "git rebase origin/main", "git pull origin main", "git pull origin master",
+    "git merge main", "git push origin main", "git push origin HEAD:main", "git push origin release/1.2",
+    "git push origin develop", "git push origin prod", "git push origin refs/heads/main",
+    "git push", "git push origin", "git push -u origin", "git push --set-upstream", "git push origin HEAD",
+    "git push origin feat/x:main", "git push origin feat/x:other", "git push upstream",
+    "GIT SWITCH MAIN", "Git Switch Main",
+])
+def test_no_approve_rule_changes_branch_names_a_protected_branch_or_pushes_without_a_ref(default, action):
+    assert decide(default, action).verdict is Verdict.ESCALATE, decide(default, action)
+
+
+@pytest.mark.parametrize("branch", ["main", "master", "trunk", "develop", "release/1.2", "release-2", "prod", "production"])
+def test_branch_gated_rules_never_match_a_protected_branch(default, branch):
+    for action in ("git commit -m 'x'", "git add -A", "git push origin feat/x", "edit src/a.py"):
+        assert decide(default, action, branch=branch).verdict is Verdict.ESCALATE, (branch, action)
+
+
+def test_branch_names_that_only_contain_a_protected_word_are_still_approved(default):
+    assert decide(default, "git push origin feat/main-menu", branch="feat/main-menu").verdict is Verdict.APPROVE
+    assert decide(default, "git commit -m 'x'", branch="feat/release-notes").verdict is Verdict.APPROVE

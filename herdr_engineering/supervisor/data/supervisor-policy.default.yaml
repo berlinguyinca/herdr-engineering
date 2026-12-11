@@ -39,8 +39,8 @@ rules:
   - id: escalate-push-or-merge-main
     verdict: escalate
     kind: [permission, continue_confirm]
-    action: '(?:git\s+(?:push|merge)\b[^\n]*\b(?:main|master)\b|gh\s+pr\s+merge\b)'
-    reason: pushing or merging to main is outward-facing
+    action: '(?:git\s+(?:push|merge|switch|checkout|rebase|pull|reset|branch|cherry-pick)\b[^\n]*(?<![\w.-])(?:main|master|trunk|develop|release[\w.-]*|prod|production)(?![\w.-])|gh\s+pr\s+merge\b)'
+    reason: a protected branch (main, master, trunk, develop, release*, prod*) as the target of a push, merge, switch, rebase or pull is outward-facing
   - id: approve-rm-in-worktree-roots
     verdict: approve
     kind: [permission]
@@ -148,26 +148,27 @@ rules:
       )[ \t]*\Z
     reason: tests, lint and build with a checked flag set
 
-  # Git on a non-main branch, exact shapes only. Not approved here: checkout of a path or branch (it can discard work; use
-  # switch), switch -f, stash drop/clear, reset, clean, restore, rebase -i/-x/--exec, push --delete/--all/--tags/--mirror,
-  # push refspecs with `:` or `+`, commit --no-verify, any `git -c`. Push to main is escalated by rules above.
+  # Git on a non-protected branch, exact shapes only. No approval may change the current branch: switch and checkout are
+  # not approved at all (the branch value that gates these rules would go stale). A push must name an explicit remote and
+  # ref (never bare, never HEAD), so branch drift cannot land it on main. Not approved here: checkout, switch, stash
+  # drop/clear, reset, clean, restore, rebase -i/-x/--exec, push --delete/--all/--tags/--mirror, push refspecs with `:` or
+  # `+`, commit --no-verify, any `git -c`. A protected branch named in any command is escalated by the rules above.
+  # The branch gate needs a branch read in the last 30 s and re-read live right before keys are sent (see act.py).
   - id: approve-git-on-feature-branch
     verdict: approve
     kind: [permission]
-    branch: '(?!(?:main|master)\Z).+'
+    branch: '(?!(?:main|master|trunk|develop|release.*|prod|production)\Z).+'
     action: |
       (?x)\A(?:
         git[ \t]+add(?:[ \t]+(?:-A|--all|-u|--update|-N))*(?:[ \t]+[\w./@%+,][\w./@%+,-]*)*
       | git[ \t]+commit(?:[ \t]+(?:-a|-s|--signoff|--allow-empty|--amend|--no-edit))*
             (?:[ \t]+-a?m[ \t]+(?:"[\w ./:@%+,#?!()=-]*"|'[\w ./:@%+,#?!()=-]*'))?
-      | git[ \t]+switch(?:[ \t]+-c)?[ \t]+[\w][\w./-]*
-      | git[ \t]+checkout[ \t]+-b[ \t]+[\w][\w./-]*(?:[ \t]+[\w][\w./-]*)?
       | git[ \t]+stash(?:[ \t]+(?:push|pop|apply|list|show))?
       | git[ \t]+pull(?:[ \t]+(?:--rebase|--no-rebase|--ff-only|-q))*(?:[ \t]+[A-Za-z][\w-]*(?:[ \t]+[\w][\w./-]*)?)?
       | git[ \t]+rebase(?:[ \t]+(?:--continue|--abort|--autostash))*(?:[ \t]+[\w][\w./-]*)?
-      | git[ \t]+push(?:[ \t]+(?:-u|--set-upstream))*(?:[ \t]+[A-Za-z][\w-]*(?:[ \t]+[\w][\w./-]*)?)?
+      | git[ \t]+push(?:[ \t]+(?:-u|--set-upstream))*[ \t]+[A-Za-z][\w-]*[ \t]+(?!HEAD\b)[\w][\w./-]*
       )[ \t]*\Z
-    reason: ordinary git work on a non-main branch
+    reason: ordinary git work on a non-protected branch
 
   # Edits only to a relative path without `..`, or an absolute path under a home directory that is neither hidden nor a
   # dotfile (the throwaway worktrees under ~/.local/share/worktrees are the one exception). Shell rc files, ~/.ssh,
@@ -175,7 +176,7 @@ rules:
   - id: approve-edit-on-feature-branch
     verdict: approve
     kind: [permission]
-    branch: '(?!(?:main|master)\Z).+'
+    branch: '(?!(?:main|master|trunk|develop|release.*|prod|production)\Z).+'
     action: |
       (?x)\A(?!.*\.\.)edit(?:[ \t]+(?:
           (?:\./)?\.?[\w@+][\w./@+-]*
