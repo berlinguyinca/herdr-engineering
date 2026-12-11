@@ -229,9 +229,15 @@ def targets_github_com(args: list[str]) -> bool:
     while i < len(rest):
         a = rest[i]
         if a == "--":
+            # everything after the end-of-options marker is positional: a URL there is still a target
+            if any(re.match(r"^https?://", x) and not re.match(r"^https?://(www\.)?github\.com(/|$)", x, re.I)
+                   for x in rest[i + 1:]):
+                return False
             break
-        # a grouped short flag that contains R (-wR host/o/r, -dRx) cannot be told apart safely: fail closed
-        if not api and re.match(r"^-[A-Za-z]+R", a) and not a.startswith("-R"):
+        # a grouped short flag that contains R (-wR host/o/r, -dRx) cannot be told apart safely: fail closed.
+        # A value-taking short flag with its value attached (-aRobert, -bRead) holds no flag after its letter.
+        if not api and re.match(r"^-[A-Za-z]+R", a) and not a.startswith("-R") \
+                and a[:2] not in (TEXT_VALUE_FLAGS | _IDENTITY_FLAGS):
             return False
         name, value = a, None
         if a in value_flags:
