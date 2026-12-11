@@ -133,6 +133,9 @@ def cmd_run(args) -> int:
             rep["build"] = _build(args)
         print(json.dumps(rep, indent=1, sort_keys=True) if args.json else _render_plan(rep))
         return 0
+    if any(m is not None for m in _machines(args)):
+        raise pr.RolloutError("run is local only (build and staging happen here): stage on each remote machine, "
+                              "then use `restart --machine LABEL --remote-staged`")
     previous = pr.installed_info(_home(args)).get("revision")
     target = args.revision
     if not target:

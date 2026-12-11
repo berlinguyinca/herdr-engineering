@@ -401,7 +401,10 @@ def _restart_pane(h: Herdr, pane: PiPane, target: str, staged_at: float, timing:
             return {**rec, "result": "skipped", "reason": f"status {current.status} after wait"}
     if current.pi_eng_rev == target:
         return {**rec, "result": "current"}
-    old_pid = h.foreground_pid(pane.pane_id)
+    fg = h.foreground(pane.pane_id)
+    if not fg or fg.get("argv0") != "pi":
+        return {**rec, "result": "skipped", "reason": "foreground process is not pi; nothing typed"}
+    old_pid = fg["pid"]
     rec["old_pid"] = old_pid
     h.type_command(pane.pane_id, "/quit")
     deadline = time.monotonic() + timing.quit_timeout
@@ -427,6 +430,7 @@ def _restart_pane(h: Herdr, pane: PiPane, target: str, staged_at: float, timing:
         new_pid = fg["pid"] if fg else None
         if new_pid is None or new_pid == old_pid:
             continue
+        rec["new_pid"] = new_pid
         now = h.pane(pane.pane_id)
         started = pid_start_time(new_pid) if h.machine is None else None
         ok, why = verify_new_build(target, now.pi_eng_rev if now else None, started, staged_at, old_pid, new_pid,
@@ -510,10 +514,12 @@ def rollback_canary(h: Herdr, pane: PiPane, failed: dict[str, Any], previous: st
     while time.monotonic() < deadline:
         time.sleep(timing.poll)
         now = h.pane(pane.pane_id)
-        pid = h.foreground_pid(pane.pane_id)
+        fg = h.foreground(pane.pane_id)
+        pid = fg["pid"] if fg else None
         ok, why = verify_new_build(previous, now.pi_eng_rev if now else None,
                                    pid_start_time(pid) if pid and h.machine is None else None, staged_at,
-                                   failed.get("new_pid"), pid)
+                                   failed.get("new_pid"), pid,
+                                   new_is_pi=bool(fg and fg.get("argv0") == "pi" and now is not None))
         if ok:
             return {"result": "restarted", "revision": previous, "verify": why}
     return {"result": "failed", "revision": previous, "reason": "canary did not come back on the previous build"}
