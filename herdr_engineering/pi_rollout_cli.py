@@ -1,6 +1,7 @@
 """CLI for `herdr-eng pi-rollout` (plan | build | stage | restart | doctor | run). See docs/operations/pi-rollout.md."""
 from __future__ import annotations
 
+import argparse
 import json
 import sys
 import time
@@ -142,6 +143,9 @@ def cmd_restart(args) -> int:
 
 def _restart_and_report(args, target, previous, staged_at, extra=None) -> int:
     """Restart, and always write the JSON record: an unexpected error is recorded as a stop, then re-raised."""
+    for label, rev in (("revision", target), ("previous revision", previous)):
+        if rev is not None and not pr.REV_RE.fullmatch(rev):   # checked before any pane is touched
+            raise pr.RolloutError(f"{label} must be 40 lowercase hex characters, got {rev!r}")
     res = {"panes": [], "rollback": None, "stopped": None}
     try:
         _restart(args, target, previous, staged_at, out=res)   # fills res in place: partial results survive an error
@@ -222,28 +226,33 @@ def register(sub) -> None:
     p.set_defaults(func=_wrap(cmd_plan), pi_cmd=None)
     csub = p.add_subparsers(dest="pi_rollout_command", required=False)
 
-    def common(sp):
-        sp.add_argument("--machine", action="append", metavar="LABEL", help="herdr saved machine (repeatable; default local)")
-        sp.add_argument("--revision", help="target 40-hex revision")
-        sp.add_argument("--home", help="home holding installed.json and ~/.pi (default: $HOME)")
-        sp.add_argument("--checkout", default=None, help="pi-engineering checkout, default ~/src/pi-engineering (never built in place)")
-        sp.add_argument("--canary", metavar="PANE", help="pane to restart first (default: first idle)")
-        sp.add_argument("--json", action="store_true")
-        sp.add_argument("--stage-script", help="stage-release.py path (default: checkout copy, else installed copy)")
-        sp.add_argument("--state-dir", help="record directory (default: $XDG_STATE_HOME/herdr-engineering/pi-rollout)")
-        sp.add_argument("--topic", default="rollout", help="deploy branch topic: deploy/<date>-<topic>")
-        sp.add_argument("--date", help="YYYY-MM-DD for the branch name (default today)")
-        sp.add_argument("--base", help="base origin/deploy/* branch (default: the one at the installed revision)")
-        sp.add_argument("--worktree-root", default=None, help="default ~/.local/share/worktrees/pi-engineering-rollout")
-        sp.add_argument("--no-push", action="store_true", help="build and verify but do not push")
-        sp.add_argument("--pane", action="append", help="restrict restart to this pane (repeatable)")
-        sp.add_argument("--idle-timeout", type=float, default=600.0, help="seconds to wait for a busy pane (then skipped)")
-        sp.add_argument("--continue", dest="cont", action="store_true", help="send the continue prompt to restarted panes")
-        sp.add_argument("--previous", help="previous revision for canary rollback (restart only)")
-        sp.add_argument("--remote-staged", action="store_true",
+    def common(sp, suppress=False):
+        """The options are accepted before and after the subcommand. On a subcommand parser they default to SUPPRESS,
+        so a value given before the subcommand (`pi-rollout --json plan`) is not overwritten by the subparser's default."""
+        def opt(*names, **kw):
+            sp.add_argument(*names, **({**kw, "default": argparse.SUPPRESS} if suppress else kw))
+
+        opt("--machine", action="append", metavar="LABEL", help="herdr saved machine (repeatable; default local)")
+        opt("--revision", help="target 40-hex revision")
+        opt("--home", help="home holding installed.json and ~/.pi (default: $HOME)")
+        opt("--checkout", default=None, help="pi-engineering checkout, default ~/src/pi-engineering (never built in place)")
+        opt("--canary", metavar="PANE", help="pane to restart first (default: first idle)")
+        opt("--json", action="store_true")
+        opt("--stage-script", help="stage-release.py path (default: checkout copy, else installed copy)")
+        opt("--state-dir", help="record directory (default: $XDG_STATE_HOME/herdr-engineering/pi-rollout)")
+        opt("--topic", default="rollout", help="deploy branch topic: deploy/<date>-<topic>")
+        opt("--date", help="YYYY-MM-DD for the branch name (default today)")
+        opt("--base", help="base origin/deploy/* branch (default: the one at the installed revision)")
+        opt("--worktree-root", default=None, help="default ~/.local/share/worktrees/pi-engineering-rollout")
+        opt("--no-push", action="store_true", help="build and verify but do not push")
+        opt("--pane", action="append", help="restrict restart to this pane (repeatable)")
+        opt("--idle-timeout", type=float, default=600.0, help="seconds to wait for a busy pane (then skipped)")
+        opt("--continue", dest="cont", action="store_true", help="send the continue prompt to restarted panes")
+        opt("--previous", help="previous revision for canary rollback (restart only)")
+        opt("--remote-staged", action="store_true",
                         help="restart: assert the target revision is already staged on every --machine")
-        sp.add_argument("--dry-run", action="store_true")
-        sp.add_argument("--install-integration", action="store_true", help="doctor: run `herdr integration install pi`")
+        opt("--dry-run", action="store_true")
+        opt("--install-integration", action="store_true", help="doctor: run `herdr integration install pi`")
 
     for name, fn, hlp in (("plan", cmd_plan, "dry run: list panes, revisions and the restart order; changes nothing"),
                           ("build", cmd_build, "deploy/<date>-<topic> from the installed deploy branch + origin/main, verify, push"),
@@ -252,6 +261,6 @@ def register(sub) -> None:
                           ("doctor", cmd_doctor, "report (and optionally install) the herdr pi integration"),
                           ("run", cmd_run, "build, stage, restart (--dry-run = plan)")):
         sp = csub.add_parser(name, help=hlp)
-        common(sp)
+        common(sp, suppress=True)
         sp.set_defaults(func=_wrap(fn))
     common(p)

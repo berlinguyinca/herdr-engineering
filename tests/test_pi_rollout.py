@@ -335,3 +335,25 @@ def test_refuse_current_canary_on_recorded_fixture():
 def test_run_exits_before_staging_on_a_bad_canary(live_herdr, tmp_path, capsys):
     assert main(["pi-rollout", "run", "--canary", "nope:p99", "--revision", T, "--home", str(tmp_path)]) == 1
     assert not (tmp_path / ".local").exists()      # stage-release.py never ran: nothing under the temp home
+
+
+# ---- review of b065ed16: parent-level options and the remote revision check ---------------------
+def test_options_before_the_subcommand_are_kept():
+    from herdr_engineering.cli import _build_parser
+    parse = _build_parser().parse_args
+    assert parse(["pi-rollout", "--json", "plan"]).json is True               # was silently reset by the subparser
+    assert parse(["pi-rollout", "plan", "--json"]).json is True
+    plain = parse(["pi-rollout", "plan"])
+    assert plain.json is False and plain.idle_timeout == 600.0 and plain.topic == "rollout" and plain.machine is None
+    assert parse(["pi-rollout", "--topic", "x", "build", "--no-push"]).topic == "x"
+    assert parse(["pi-rollout", "--topic", "x", "build", "--topic", "y"]).topic == "y"   # after the subcommand wins
+
+
+@pytest.mark.parametrize("bad", [["--revision", "../../etc/x" + "0" * 30], ["--revision", T, "--previous", "nothex"]])
+def test_remote_restart_rejects_a_malformed_revision_before_touching_panes(bad, tmp_path, capsys):
+    state = tmp_path / "records"
+    rc = main(["pi-rollout", "restart", "--machine", "nowhere", "--remote-staged", "--home", str(tmp_path),
+               "--state-dir", str(state), *bad])  # fmt: skip
+    assert rc == 1
+    assert "40 lowercase hex" in capsys.readouterr().err
+    assert not state.exists()                     # nothing ran, so nothing was recorded
