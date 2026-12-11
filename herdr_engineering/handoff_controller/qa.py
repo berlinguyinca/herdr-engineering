@@ -15,6 +15,7 @@ and a pi without the op, is prompted through Herdr and its answer is read from t
 from __future__ import annotations
 
 import re
+import subprocess
 import time
 import uuid
 from collections.abc import Callable, Mapping, Sequence
@@ -195,11 +196,20 @@ def release_source(store_root: Path, handoff_id: str, *, force: bool, handoff: H
     kept = kept_store.read(store_root, handoff_id)
     if kept is None:
         return ReleaseResult(False, "not_found", f"no kept source for {handoff_id}")
+    listed = herdr.agents()
+    if listed is None:
+        return ReleaseResult(False, "herdr_unavailable", "herdr could not list its agents; nothing was closed")
+    problem = source_identity_problem(kept, next((a for a in listed if a.pane_id == kept.source_pane), None))
+    if problem:
+        return ReleaseResult(False, "source_replaced", problem)
     plan = adapter_for(Harness(kept.harness)).exit_plan()
-    herdr.wait_idle(kept.source_pane, idle_wait_s)  # the exit text is typed only into a pane that is not mid-answer
+    if not herdr.wait_idle(kept.source_pane, idle_wait_s):  # the exit text is typed only into a pane that is not mid-answer
+        return ReleaseResult(False, "source_busy", f"pane {kept.source_pane} is still working; release it once it is idle")
+    # A controller that could not push leaves unpushed commits, which the briefing records; an uncommitted edit is never waived.
+    waive = force or (honour_recorded and kept.dirty_allowed and not uncommitted_changes(Path(kept.worktree)))
     timeout_s = confirm_timeout_s + plan.process_end_timeout_s + 60.0
     result = classify(handoff.takeover(store_root, handoff_id, parent_pane=kept.source_pane, worktree=Path(kept.worktree),
-                                       exit_plan=plan, allow_dirty=force or (honour_recorded and kept.dirty_allowed), confirm_timeout_s=confirm_timeout_s,
+                                       exit_plan=plan, allow_dirty=waive, confirm_timeout_s=confirm_timeout_s,
                                        keep_source=False, timeout_s=timeout_s))
     when = time.time() if now is None else now
     if result.outcome is Outcome.CLOSED:
@@ -211,6 +221,28 @@ def release_source(store_root: Path, handoff_id: str, *, force: bool, handoff: H
             pass
         return ReleaseResult(True, "source_closed")
     return ReleaseResult(False, result.status or "failed", result.reason)
+
+
+def source_identity_problem(kept: kept_store.KeptSource, pane: AgentPane | None) -> str | None:
+    """Why the pane may no longer hold the kept source, or None: no agent there, another harness, or (when herdr reported
+    one both times) another agent session. A release must never close a session that replaced the kept one."""
+    if pane is None:
+        return f"pane {kept.source_pane} runs no agent herdr can see; nothing was closed"
+    if harness_for_name(pane.name) is not Harness(kept.harness):
+        return f"pane {kept.source_pane} now runs {pane.name or 'another program'}, not the kept {kept.harness} session"
+    if kept.source_agent_session and pane.session and pane.session != kept.source_agent_session:
+        return f"pane {kept.source_pane} holds another {kept.harness} session than the one that handed off"
+    return None
+
+
+def uncommitted_changes(worktree: Path) -> bool:
+    """True when tracked files differ from HEAD, or git cannot tell (then nothing is waived)."""
+    try:
+        done = subprocess.run(["git", "-C", str(worktree), "status", "--porcelain", "--untracked-files=no"],
+                              capture_output=True, text=True, timeout=30, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return True
+    return done.returncode != 0 or bool(done.stdout.strip())
 
 
 # --- ask ------------------------------------------------------------------------------------------------------------

@@ -768,7 +768,11 @@ def _tick_pane(ctl: Controller, pane: AgentPane, events: Sequence[HandoffEvent],
         _advance(ctl, pane, ref, rt, Decision.NONE, None, mine, now)
         return
     decision = decide(reading, ctl.cfg, harness)
-    if decision is not Decision.NONE and chain is None and _successor_not_grown(ctl, events, pane, ref, reading.used_tokens):
+    # The baseline is taken at every reading, so it is the successor's first one, not the one that crossed the trigger (a
+    # successor that started at 40k and reached the trigger has grown, and hands off). Over the ceiling waits for growth too:
+    # a successor that STARTED there would only hand off to another one that starts there, in a loop.
+    not_grown = _successor_not_grown(ctl, events, pane, ref, reading.used_tokens)
+    if decision is not Decision.NONE and chain is None and not_grown:
         _skip_once(ctl, mine, pane, harness, "successor_not_grown", ref.session_id)
         return
     _advance(ctl, pane, ref, rt, decision, reading.percent, mine, now)

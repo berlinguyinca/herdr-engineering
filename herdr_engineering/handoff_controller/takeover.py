@@ -185,9 +185,11 @@ def run_takeover(ref: SessionRef, adapter: HarnessAdapter, handoff_id: str, cfg:
 
     def succeeded(view: RecordView, pane: str | None, *, kept: bool) -> HandoffEvent:
         if kept:  # recorded before the event: a crash in between leaves a record the next tick services
+            listed = next((a for a in herdr.agents() or [] if a.pane_id == ref.pane_id), None)
             kept_store.write(store_root, kept_store.KeptSource(
                 handoff_id, chain, ref.pane_id, ref.session_id, ref.harness.value, view.child_pane or pane,
-                view.child_session_id, str(worktree), time.time(), dirty_allowed=not push_allowed))
+                view.child_session_id, str(worktree), time.time(), dirty_allowed=not push_allowed,
+                source_agent_session=listed.session if listed else None))
         made = HandoffEvent("handoff.succeeded", now_iso(), chain, ref.pane_id, ref.session_id, ref.harness, handoff_id,
                             predecessor_id, view.successor_id, Colour.GREEN, SOURCE_KEPT if kept else None, context_pct,
                             view.child_pane or pane, view.child_session_id)

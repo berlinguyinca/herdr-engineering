@@ -407,12 +407,52 @@ def test_a_dirty_source_is_released_without_force_when_the_controller_could_not_
     done = run_takeover(make_ref(source, work), ADAPTER, handoff_id, ControllerConfig(), log, handoff, server.cli,
                         store_root=store, worktree=work, push_allowed=False, env=server.env, **FAST)
     assert done.event == "handoff.succeeded" and kept_of(store, handoff_id).dirty_allowed
+    # an uncommitted edit is never waived, even when the controller could not push
+    edited = release_source(store, handoff_id, force=False, handoff=handoff, herdr=server.cli, env=server.env, log=log,
+                            idle_wait_s=30.0)
+    assert (edited.ok, edited.status) == (False, "source_dirty"), edited
+    git(work, "commit", "-q", "-am", "the edit, committed but not pushed")
     idle_style = release_source(store, handoff_id, force=False, handoff=handoff, herdr=server.cli, env=server.env,
                                 log=log, honour_recorded=False, idle_wait_s=30.0)
     assert (idle_style.ok, idle_style.status) == (False, "source_dirty")  # the idle timeout closes only a clean source
     assert release_source(store, handoff_id, force=False, handoff=handoff, herdr=server.cli, env=server.env, log=log,
-                          idle_wait_s=30.0).ok
+                          idle_wait_s=30.0).ok  # unpushed commits are in the briefing: a release asked for waives them
     assert source not in panes(server)
+
+
+@herdr_server
+def test_release_refuses_a_pane_that_no_longer_holds_the_kept_session(server: IsolatedHerdr, handoff: HandoffCli,
+                                                                      tmp_path: Path) -> None:
+    work, store = make_repo(tmp_path, dirty=False), tmp_path / "store"
+    source = start_idle(server)
+    handoff_id = new_record(handoff, store, source, work)
+    log = EventLog(store)
+    done = run_takeover(make_ref(source, work), ADAPTER, handoff_id, ControllerConfig(), log, handoff, server.cli,
+                        store_root=store, worktree=work, push_allowed=True, env=server.env, **FAST)
+    assert done.event == "handoff.succeeded"
+    kept_store.update(store, handoff_id, harness=Harness.PI.value)  # the record is of a pi session; the pane runs claude
+    refused = release_source(store, handoff_id, force=True, handoff=handoff, herdr=server.cli, env=server.env, log=log,
+                             idle_wait_s=30.0)
+    assert (refused.ok, refused.status) == (False, "source_replaced"), refused
+    assert source in panes(server) and submitted(server) == [] and kept_store.read(store, handoff_id) is not None
+
+
+@herdr_server
+def test_release_waits_for_a_working_source_and_types_nothing_into_it(server: IsolatedHerdr, handoff: HandoffCli,
+                                                                      tmp_path: Path) -> None:
+    work, store = make_repo(tmp_path, dirty=False), tmp_path / "store"
+    source = start_idle(server, "FAKE_TUI_COMPACT_S=60.0")
+    handoff_id = new_record(handoff, store, source, work)
+    log = EventLog(store)
+    done = run_takeover(make_ref(source, work), ADAPTER, handoff_id, ControllerConfig(), log, handoff, server.cli,
+                        store_root=store, worktree=work, push_allowed=True, env=server.env, **FAST)
+    assert done.event == "handoff.succeeded"
+    server.cli.prompt(source, "/compact")  # the source is now working for a minute
+    assert wait_for(lambda: server.cli.agent_status(source) == "working", 15.0)
+    busy = release_source(store, handoff_id, force=True, handoff=handoff, herdr=server.cli, env=server.env, log=log,
+                          idle_wait_s=1.0)
+    assert (busy.ok, busy.status) == (False, "source_busy"), busy
+    assert source in panes(server) and submitted(server) == ["/compact"]  # no /exit was typed mid-answer
 
 
 @herdr_server

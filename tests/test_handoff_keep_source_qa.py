@@ -401,3 +401,44 @@ def test_first_prompt_note_names_both_commands_and_fits_the_typed_budget():
     assert f'herdr-eng handoff ask {hid} "<question>"' in note and f"herdr-eng handoff release {hid}" in note
     assert "w123:p456" in note and "\n" not in note
     assert len(note.encode()) <= 320  # herdr-handoff's prompt + env prefix leave roughly 300-400 bytes
+
+
+def _kept(tmp_path: Path, **extra: object) -> kept_store.KeptSource:
+    made = kept_store.KeptSource("handoff_" + "b" * 32, "c", "w1:p1", "s1", "claude", "w1:p2", None, str(tmp_path), 1.0,
+                                 **extra)  # type: ignore[arg-type]
+    kept_store.write(tmp_path, made)
+    return made
+
+
+def test_the_identity_check_refuses_a_missing_agent_another_harness_and_another_session(tmp_path: Path) -> None:
+    from herdr_engineering.handoff_controller.qa import source_identity_problem
+    kept = _kept(tmp_path, source_agent_session="conv-1")
+    same = AgentPane("w1:p1", "w1", "claude", "idle", tmp_path, "conv-1")
+    assert source_identity_problem(kept, same) is None
+    assert source_identity_problem(kept, AgentPane("w1:p1", "w1", "claude", "idle", tmp_path, None)) is None  # unknown
+    assert "runs no agent" in (source_identity_problem(kept, None) or "")
+    assert "not the kept claude" in (source_identity_problem(kept, AgentPane("w1:p1", "w1", "pi", "idle", tmp_path,
+                                                                             "conv-1")) or "")
+    assert "another claude session" in (source_identity_problem(kept, AgentPane("w1:p1", "w1", "claude", "idle",
+                                                                                tmp_path, "conv-2")) or "")
+
+
+def _set_field(root: str, handoff_id: str, field: str, rounds: int) -> None:
+    for i in range(rounds):
+        kept_store.update(Path(root), handoff_id, **{field: float(i + 1)})
+
+
+def test_concurrent_updates_of_one_kept_record_lose_nothing(tmp_path: Path) -> None:
+    """Review of #1082: the controller and an `ask` command update the same record from two processes."""
+    import multiprocessing
+    kept = _kept(tmp_path)
+    ctx = multiprocessing.get_context("spawn")
+    procs = [ctx.Process(target=_set_field, args=(str(tmp_path), kept.handoff_id, f, 600))
+             for f in ("last_ask_at", "idle_try_at")]
+    for proc in procs:
+        proc.start()
+    for proc in procs:
+        proc.join(120)
+        assert proc.exitcode == 0
+    final = kept_store.read(tmp_path, kept.handoff_id)
+    assert final is not None and (final.last_ask_at, final.idle_try_at) == (600.0, 600.0)

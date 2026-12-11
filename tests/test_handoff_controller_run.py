@@ -595,6 +595,21 @@ def test_a_successor_is_not_handed_off_again_until_its_context_grew(tmp_path: Pa
     assert "handoff.triggered" in w.names("p2")
 
 
+def test_the_successor_baseline_is_its_first_reading_not_the_one_that_crossed_the_trigger(tmp_path: Path) -> None:
+    """Review of #1082: a successor that started at 40% and later reached the trigger has grown; the baseline must not be
+    taken at the trigger crossing, which held the handoff back past the ceiling."""
+    w = World(tmp_path)
+    w.ctl.log.append(HandoffEvent("handoff.succeeded", "2026-12-10T00:00:00Z", "c0", "p1", "s-p1", Harness.CLAUDE,
+                                  "handoff_" + "0" * 32, None, None, Colour.GREEN, "source_kept", 90.0, "p2", "s-p2"))
+    w.session("p2", 40.0)
+    w.tick(w.pane("p2"))
+    assert "handoff.triggered" not in w.names("p2")
+    w.session("p2", 95.0)
+    w.tick(w.pane("p2"))
+    assert "handoff.triggered" in w.names("p2")
+    assert "successor_not_grown" not in [e.reason for e in w.events("p2")]
+
+
 def test_a_session_that_is_no_successor_triggers_on_its_first_reading(tmp_path: Path) -> None:
     w = World(tmp_path)
     w.session("p1", 95.0)
