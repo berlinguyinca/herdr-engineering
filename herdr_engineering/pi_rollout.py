@@ -122,9 +122,10 @@ def verify_new_build(target: str, pi_eng_rev: str | None, new_pid_started: float
                      staged_at: float, old_pid: int | None, new_pid: int | None,
                      new_is_pi: bool = True) -> tuple[bool, str]:
     """Reported build wins; a pane that reports none passes on a new pid started after staging."""
+    fresh = new_pid is not None and new_pid != old_pid and new_is_pi   # a stale token cannot certify a dead process
     if pi_eng_rev is not None:
-        return (pi_eng_rev == target, f"pi_eng_rev={pi_eng_rev[:12]}")
-    if new_pid is not None and new_pid != old_pid and new_is_pi and new_pid_started is not None and new_pid_started > staged_at:
+        return (pi_eng_rev == target and fresh, f"pi_eng_rev={pi_eng_rev[:12]}" + ("" if fresh else "; no new pi process"))
+    if fresh and new_pid_started is not None and new_pid_started >= int(staged_at):   # ps start time has 1 s resolution
         return True, "pi_eng_rev not reported; new pid started after staging"
     return False, "pi_eng_rev not reported and no new pid started after staging"
 
@@ -478,7 +479,7 @@ def run_restart(machines: list[str | None], target: str, previous: str | None, s
             out["stopped"] = f"canary {pane.pane_id} failed: {res.get('reason')}"
             if previous and restage and h.machine is not None:
                 out["rollback"] = {"result": "not_attempted", "reason": "remote machine: restage there, then restart"}
-            elif previous and restage and res.get("session_id"):
+            elif previous and restage:
                 try:
                     out["rollback"] = rollback_canary(h, pane, res, previous, restage, timing, log)
                 except HerdrEngineeringError as e:
@@ -494,9 +495,11 @@ def run_restart(machines: list[str | None], target: str, previous: str | None, s
 def rollback_canary(h: Herdr, pane: PiPane, failed: dict[str, Any], previous: str,
                     restage: Callable[[str], Any], timing: Timing, log: Callable[[str], None]) -> dict[str, Any]:
     """Restage the previous revision and bring the canary back on it (its pane is at a shell or on a bad pi)."""
-    restage(previous)
+    restage(previous)            # needs no session id: the previous release is back even if the canary cannot be
     staged_at = time.time()
-    session = failed["session_id"]
+    session = failed.get("session_id")
+    if not session:
+        return {"result": "restaged_only", "revision": previous, "reason": "canary has no session id; restart it by hand"}
     live = h.pane(pane.pane_id)
     if live and live.status != "idle":
         return {"result": "skipped", "reason": f"canary status {live.status}; not interrupted; restaged {previous[:12]}"}
@@ -509,6 +512,9 @@ def rollback_canary(h: Herdr, pane: PiPane, failed: dict[str, Any], previous: st
                     return {"result": "failed", "revision": previous,
                             "reason": f"bad pi pid {failed['new_pid']} did not exit; restaged but not restarted"}
                 time.sleep(timing.poll)
+    fg_now = h.foreground(pane.pane_id)
+    if fg_now and fg_now.get("argv0") == "pi":
+        return {"result": "failed", "revision": previous, "reason": "pane still runs pi; nothing typed"}
     h.type_command(pane.pane_id, f"pi --session {shlex.quote(session)}")
     deadline = time.monotonic() + timing.start_timeout
     while time.monotonic() < deadline:

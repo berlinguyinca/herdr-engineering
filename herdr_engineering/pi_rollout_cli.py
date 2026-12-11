@@ -118,8 +118,12 @@ def cmd_restart(args) -> int:
     if not target:
         print("no --revision and no installed revision", file=sys.stderr)
         return 2
-    pr.verify_staged(target, _home(args))      # installed.json AND settings.json packages must point at it
-    staged_at = (_home(args) / ".local/share/herdr-engineering/pi/installed.json").stat().st_mtime
+    if args.dry_run:
+        return cmd_plan(args)
+    if all(m is None for m in _machines(args)):
+        pr.verify_staged(target, _home(args))  # installed.json AND settings.json packages must point at it
+    installed_json = _home(args) / ".local/share/herdr-engineering/pi/installed.json"
+    staged_at = installed_json.stat().st_mtime if installed_json.exists() else time.time()
     res = _restart(args, target, args.previous, staged_at)
     path = _record(args, target, args.previous, res)
     print(json.dumps({**res, "record": str(path)}, indent=1, sort_keys=True))
