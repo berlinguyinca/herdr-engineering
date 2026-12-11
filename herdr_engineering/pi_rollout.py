@@ -184,16 +184,17 @@ def write_record(record: dict[str, Any], directory: Path | None = None) -> Path:
     directory = directory or state_dir()
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-    path = directory / f"{stamp}-{(record.get('revision') or 'none')[:12]}.json"
-    n = 1
-    while path.exists():
-        path = directory / f"{stamp}-{(record.get('revision') or 'none')[:12]}-{n}.json"
-        n += 1
-    tmp = path.with_suffix(f".{os.getpid()}.tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    n = 0
+    while True:                                   # claim the final name atomically (O_EXCL), then fill it
+        suffix = f"-{n}" if n else ""
+        path = directory / f"{stamp}-{(record.get('revision') or 'none')[:12]}{suffix}.json"
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            break
+        except FileExistsError:
+            n += 1
     with os.fdopen(fd, "w") as fh:
         fh.write(json.dumps(record, indent=1, sort_keys=True) + "\n")
-    os.replace(tmp, path)
     return path
 
 
@@ -487,6 +488,11 @@ def run_restart(machines: list[str | None], target: str, previous: str | None, s
             except HerdrEngineeringError as e:
                 res["continue_sent"] = False
                 res["continue_error"] = str(e)
+        if res["result"] == "skipped" and canary and pane.pane_id == canary:
+            out["stopped"] = f"requested canary {canary} skipped: {res.get('reason')}"
+            results.extend({"pane": r.pane_id, "machine": r.machine, "result": "not_started"}
+                           for r in queue[queue.index(pane) + 1:])
+            break
         if res["result"] in ("skipped", "current"):
             continue                      # such a pane never tested the release: the next one is the canary
         first, canary_pending = canary_pending, False
@@ -516,7 +522,7 @@ def rollback_canary(h: Herdr, pane: PiPane, failed: dict[str, Any], previous: st
     if not session:
         return {"result": "restaged_only", "revision": previous, "reason": "canary has no session id; restart it by hand"}
     live = h.pane(pane.pane_id)
-    if live is None or live.status != "idle":
+    if (live is None and not at_shell(h.foreground(pane.pane_id))) or (live is not None and live.status != "idle"):
         return {"result": "skipped", "reason": f"canary status {live.status if live else 'unknown'}; not interrupted; restaged {previous[:12]}"}
     fg_pi = h.foreground(pane.pane_id)
     if fg_pi and fg_pi.get("argv0") == "pi":                      # whatever pi is running now is the bad one
@@ -532,11 +538,14 @@ def rollback_canary(h: Herdr, pane: PiPane, failed: dict[str, Any], previous: st
         return {"result": "failed", "revision": previous, "reason": "pane is not at a shell; nothing typed"}
     h.type_command(pane.pane_id, f"pi --session {shlex.quote(session)}")
     deadline = time.monotonic() + timing.start_timeout
+    settle_until = time.monotonic() + min(15.0, timing.start_timeout / 4)
     while time.monotonic() < deadline:
         time.sleep(timing.poll)
         now = h.pane(pane.pane_id)
         fg = h.foreground(pane.pane_id)
         pid = fg["pid"] if fg else None
+        if time.monotonic() < settle_until and not (now and now.pi_eng_rev):
+            continue                                    # let a token-capable pi report before the PID fallback
         ok, why = verify_new_build(previous, now.pi_eng_rev if now else None,
                                    pid_start_time(pid) if pid and h.machine is None else None, staged_at,
                                    failed.get("new_pid"), pid,
