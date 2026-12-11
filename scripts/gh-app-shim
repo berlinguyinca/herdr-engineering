@@ -123,20 +123,22 @@ def _git_remote_owner(cwd: str | None = None) -> str | None:
 def owner_of(args: list[str], cwd: str | None = None) -> str | None:
     """The GitHub owner a gh invocation acts on, or None when it cannot be told."""
     env_repo = os.environ.get("GH_REPO")
-    for i, a in enumerate(args):
+    i = 0
+    while i < len(args):
+        a = args[i]
         if a in ("-R", "--repo") and i + 1 < len(args):
             return _repo_owner(args[i + 1])
         for prefix in ("--repo=", "-R="):
             if a.startswith(prefix):
                 return _repo_owner(a[len(prefix):])
+        # skip the value of a text flag, so a body or title that reads "-R" is not taken for the flag
+        i += 2 if a in TEXT_VALUE_FLAGS and a not in ("-R", "--repo") else 1
     if args and args[0] == "api":
         path = _api_path(args[1:])
         if path is not None:
             m = _API_OWNER.match(path)
             if m and "{owner}" not in path:
                 return m.group(1).lower()
-    if env_repo:
-        return _repo_owner(env_repo)
     if args and args[0] == "repo":
         positional = _positionals(args[1:])
         if len(positional) >= 2:
@@ -147,6 +149,8 @@ def owner_of(args: list[str], cwd: str | None = None) -> str | None:
                 owner = _repo_owner(target)
                 if owner:
                     return owner
+    if env_repo:
+        return _repo_owner(env_repo)
     for a in _positionals(args[1:]):
         if a.startswith(("https://github.com/", "http://github.com/", "github.com/")):
             m = _URL_OWNER.search(a)
@@ -160,7 +164,7 @@ TEXT_VALUE_FLAGS = {"-b", "--body", "-t", "--title", "-m", "--message", "--body-
                     "--raw-field", "-q", "--jq", "--template", "-H", "--header", "--subject", "-n", "--notes",
                     "--notes-file", "-X", "--method", "--input", "-B", "--base", "-H", "--head", "-l", "--label",
                     "-a", "--assignee", "-r", "--reviewer", "-L", "--limit", "-s", "--state", "--json", "-S",
-                    "--search", "-A", "--author", "-e", "--edit-last", "--repo", "-R"}
+                    "--search", "-A", "--author", "--repo", "-R"}
 
 
 def _positionals(rest: list[str]) -> list[str]:
@@ -393,13 +397,16 @@ def token_for(owner: str) -> tuple[str, dict] | None:
         except Exception as exc:  # noqa: BLE001 - fail open, never leak
             log(f"fallback owner={owner} reason={type(exc).__name__}")
             return None
-        token = got.get("token", "")
-        if not token.startswith("ghs_"):
-            log(f"fallback owner={owner} reason=bad_token_shape")
+        try:
+            token = got.get("token", "")
+            perms = got.get("permissions", {})
+            expires = calendar.timegm(time.strptime(got["expires_at"], "%Y-%m-%dT%H:%M:%SZ"))
+            if not isinstance(token, str) or not token.startswith("ghs_") or not isinstance(perms, dict):
+                raise ValueError
+        except (AttributeError, KeyError, TypeError, ValueError):
+            log(f"fallback owner={owner} reason=invalid_token_response")
             return None
-        expires = calendar.timegm(time.strptime(got["expires_at"], "%Y-%m-%dT%H:%M:%SZ"))
         expires = min(expires, time.time() + 3600)
-        perms = got.get("permissions", {})
         try:
             _write(path, {"token": token, "expires": expires, "permissions": perms})
         except OSError as exc:

@@ -50,6 +50,20 @@ def test_links_in_bodies_are_not_targets(tmp_path, monkeypatch):
     assert shim.owner_of(args, cwd=str(tmp_path)) == "metabolomics-us"
 
 
+def test_repo_list_owner_beats_gh_repo(monkeypatch):
+    monkeypatch.setenv("GH_REPO", "metabolomics-us/go-modules")
+    assert shim.owner_of(["repo", "list", "InferWeave"], cwd="/") == "inferweave"
+
+
+def test_body_reading_dash_r_is_not_the_repo_flag(tmp_path, monkeypatch):
+    monkeypatch.delenv("GH_REPO", raising=False)
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "remote", "add", "origin",
+                    "https://github.com/metabolomics-us/go-modules.git"], check=True)
+    args = ["pr", "comment", "5", "-b", "-R", "InferWeave/x"]
+    assert shim.owner_of(args, cwd=str(tmp_path)) == "metabolomics-us"
+
+
 def test_owner_from_git_remote(tmp_path, monkeypatch):
     monkeypatch.delenv("GH_REPO", raising=False)
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
