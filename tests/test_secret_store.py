@@ -686,8 +686,9 @@ def test_fix_perms_report_repairs_a_real_0000_file_with_no_failures(home):
     assert mode(p) == 0o600
 
 
-def test_fix_child_binds_the_repair_to_the_validated_inode(home):
-    """_fix_child refuses an object that is not the one it lstat-ed: here a different file stat result."""
+def test_same_object_tells_inodes_apart_and_fix_child_repairs_once(home):
+    """_same_object distinguishes two real files by (dev, inode); _fix_child repairs a 0640 file once and
+    then skips it. A swap between lstat and open cannot be triggered without a hook, so it is not tested here."""
     store.write_secret("ALPHA_KEY", "tok")
     p = store.secret_path("ALPHA_KEY")
     other = home / "other"
@@ -701,3 +702,49 @@ def test_fix_child_binds_the_repair_to_the_validated_inode(home):
         assert store._fix_child(dfd, "ALPHA_KEY") == "skipped"      # already 0600
     finally:
         os.close(dfd)
+
+
+@pytest.mark.parametrize("field,value", [("optional", "false"), ("optional", "no"), ("optional", 0),
+                                         ("external", "false"), ("env", ["A", 3]), ("consumers", {"a": 1}),
+                                         ("hosts", 5)])
+def test_registry_rejects_loosely_typed_fields(home, field, value):
+    reg = home / "loose.yaml"
+    reg.write_text(yaml.safe_dump({"secrets": [{"name": "ALPHA_KEY", field: value}]}))
+    with pytest.raises(store.SecretError, match=field):
+        store.load_registry(reg)
+
+
+def test_registry_wraps_scalar_env_and_consumers_instead_of_splitting_them(home):
+    reg = home / "scalar.yaml"
+    reg.write_text("secrets:\n  - name: ALPHA_KEY\n    env: ALPHA_ENV\n    consumers: herdr-eng\n"
+                   "    hosts: Beast\n    optional: true\n")
+    (e,) = store.load_registry(reg)
+    assert e.env == ("ALPHA_ENV",) and e.consumers == ("herdr-eng",) and e.hosts == ("beast",) and e.optional is True
+
+
+def test_doctor_suggests_fix_perms_for_a_bad_dir_mode_even_with_a_missing_secret(home):
+    from herdr_engineering.doctor import DoctorReport, _add_secrets
+    d = store.ensure_secrets_dir()
+    os.chmod(d, 0o755)
+    r = DoctorReport()
+    _add_secrets(r)
+    detail = next(c for c in r.checks if c.name == "secrets").detail
+    assert "missing on this host" in detail and "fix: " in detail
+    assert store.FIX_PERMS in detail.split(" | fix: ", 1)[1]
+
+
+def test_store_path_that_is_a_file_gets_move_aside_advice_and_fix_perms_fails(home, capsys):
+    from herdr_engineering.doctor import DoctorReport, _add_secrets
+    d = store.secrets_dir()
+    d.parent.mkdir(parents=True, exist_ok=True)
+    d.write_text("not a dir")
+    r = DoctorReport()
+    _add_secrets(r)
+    detail = next(c for c in r.checks if c.name == "secrets").detail
+    assert "not a directory" in detail and "move" in detail and "aside" in detail
+    assert store.FIX_PERMS not in detail.split(" | fix: ", 1)[1]
+    capsys.readouterr()
+    assert main(["secret", "fix-perms"]) == 1
+    err = capsys.readouterr()
+    assert "not a directory" in err.err and "nothing to fix" not in err.out
+    assert d.read_text() == "not a dir"      # nothing deleted or changed

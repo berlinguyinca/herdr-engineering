@@ -277,6 +277,9 @@ def fix_perms_report() -> tuple[list[str], list[str]]:
                 dfd = None
             if dfd is None:
                 raise SecretError(f"cannot repair {d}: chmod 700 it manually") from None
+        except NotADirectoryError:
+            raise SecretError(f"{d} exists but is not a directory: move it aside (mv {d} {d}.old), "
+                              "then run `herdr-eng secret set <NAME>`; nothing was changed") from None
         except OSError:
             dfd = None
     if dfd is None:
@@ -347,6 +350,26 @@ class RegistryEntry:
         return "all" in self.hosts or host in self.hosts
 
 
+def _registry_strings(item: dict, key: str, where: str, default: tuple[str, ...] = ()) -> tuple[str, ...]:
+    """A registry field that is a string or a list of strings; a scalar string is wrapped, never split."""
+    val = item.get(key)
+    if val is None or val == []:
+        return default
+    if isinstance(val, str):
+        return (val,)
+    if isinstance(val, list) and all(isinstance(v, str) for v in val):
+        return tuple(val)
+    raise SecretError(f"{where}: `{key}` must be a string or a list of strings")
+
+
+def _registry_bool(item: dict, key: str, where: str) -> bool:
+    """Only a real YAML boolean: the string "false" must not silently become True."""
+    val = item.get(key, False)
+    if not isinstance(val, bool):
+        raise SecretError(f"{where}: `{key}` must be true or false (an unquoted YAML boolean), not {type(val).__name__}")
+    return val
+
+
 def load_registry(path: Path | None = None) -> list[RegistryEntry]:
     import yaml
     p = path or registry_path()
@@ -369,12 +392,12 @@ def load_registry(path: Path | None = None) -> list[RegistryEntry]:
             name = validate_name(item["name"])
         except SecretError as exc:
             raise SecretError(f"secrets registry {p}: item {i}: {exc}") from None
+        where = f"secrets registry {p}: item {i} ({name})"
         out.append(RegistryEntry(
             name=name, purpose=str(item.get("purpose", "")),
-            env=tuple(item.get("env", []) or []), consumers=tuple(item.get("consumers", []) or []),
-            hosts=tuple(str(h).lower() for h in ([item["hosts"]] if isinstance(item.get("hosts"), str)
-                                                  else (item.get("hosts") or ["all"]))),
-            optional=bool(item.get("optional", False)), external=bool(item.get("external", False))))
+            env=_registry_strings(item, "env", where), consumers=_registry_strings(item, "consumers", where),
+            hosts=tuple(h.lower() for h in _registry_strings(item, "hosts", where, default=("all",))),
+            optional=_registry_bool(item, "optional", where), external=_registry_bool(item, "external", where)))
     return out
 
 

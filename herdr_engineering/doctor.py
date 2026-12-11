@@ -284,11 +284,17 @@ def _add_secrets(report: DoctorReport) -> None:
         dir_problem = store.dir_problem()
         if dir_problem:
             problems.append(dir_problem)
+            d = store.secrets_dir()
+            if d.is_symlink() or (d.exists() and not d.is_dir()):
+                fixes.append(f"move {d} aside (mv {d} {d}.old), then herdr-eng secret set <NAME>; nothing is deleted automatically")
+            else:
+                fixes.append(store.FIX_PERMS)
         entries = store.list_entries()
         bad = [e.name for e in entries if e.status == "bad-mode"]
         if bad:
             problems.append("files with mode != 0600: " + ", ".join(bad))
-            fixes.append(store.FIX_PERMS)
+            if store.FIX_PERMS not in fixes:
+                fixes.append(store.FIX_PERMS)
         unsafe = [e for e in entries if e.status == "unsafe"]
         for e in unsafe:       # not a permission problem: the reader refuses it; fix-perms would not help
             problems.append(f"{e.name} refused by the reader: {e.fix}")
