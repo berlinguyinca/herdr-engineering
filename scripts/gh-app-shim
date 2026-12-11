@@ -696,6 +696,14 @@ def token_for(owner: str) -> tuple[str, dict] | None:
         except Exception as exc:  # noqa: BLE001 - fail open, never leak
             log(f"fallback owner={owner} reason={type(exc).__name__}")
             return None
+        if not isinstance(got, dict) or got.get("repository_selection") != "all":
+            # an installation limited to selected repositories may not reach the target repository: do not guess
+            try:
+                _write(path, {"none_until": time.time() + NEGATIVE_TTL})
+            except OSError:
+                pass
+            log(f"fallback owner={owner} reason=selected_repositories")
+            return None
         try:
             token = got.get("token", "")
             perms = got.get("permissions", {})

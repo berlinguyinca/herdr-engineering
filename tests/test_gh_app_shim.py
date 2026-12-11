@@ -433,7 +433,7 @@ def test_live_mint_uses_the_app_budget(tmp_path, monkeypatch):
     got = shim.token_for("metabolomics-us")
     assert got is not None
     token, perms = got
-    assert token.startswith("ghs_")
+    assert token.startswith("ghs_")  # the installation grants all repositories (else token_for returns None)
     assert perms.get("metadata") == "read"
     req = urllib.request.Request("https://api.github.com/rate_limit",
                                  headers={"Authorization": f"Bearer {token}", "User-Agent": "test"})
