@@ -676,3 +676,35 @@ def test_block_carries_the_unstuck_guidance_each_line_one_rule_and_action(tmp_pa
                    "`herdr-eng secret path NAME`", "never print, cat or paste a value"):
         assert needle in block, needle
     assert len(block.splitlines()) < 60  # the block stays short
+
+
+def test_unstuck_block_in_a_shared_file_is_written_once_and_converges_across_subsets(tmp_path):
+    shared = tmp_path / "shared.md"
+    shared.write_text("owner notes\n")
+    for rel in (".claude/CLAUDE.md", ".codex/AGENTS.md", ".config/opencode/AGENTS.md"):
+        (tmp_path / rel).parent.mkdir(parents=True)
+        (tmp_path / rel).symlink_to(shared)
+    assert run("--home", str(tmp_path), "--activate").returncode == 0
+    first = shared.read_text()
+    assert first.startswith("owner notes") and first.count("HERDR:VERIFY:START") == 1
+    for marker in ("- Waiting: never sleep-and-poll", "- Denied:", "- SSH:", "- Repetition:", "- Secrets:"):
+        assert first.count(marker) == 1, marker
+    assert "~/.opencode" not in first and "~/.config/opencode/skills/" in first
+    for subset in (["claude"], ["codex", "opencode"], ["opencode"]):
+        args = [a for h in subset for a in ("--harness", h)]
+        assert run("--home", str(tmp_path), *args, "--activate").returncode == 0
+        assert shared.read_text() == first  # nothing dropped, nothing duplicated
+    assert run("--home", str(tmp_path), "--activate").returncode == 0
+    assert shared.read_text() == first
+
+
+def test_stale_block_in_a_shared_file_is_replaced_in_place_not_appended(tmp_path):
+    shared = tmp_path / "shared.md"
+    shared.write_text("top\n\n<!-- HERDR:VERIFY:START -->\nold block without the unstuck rules\n<!-- HERDR:VERIFY:END -->\n\nbottom\n")
+    for rel in (".claude/CLAUDE.md", ".codex/AGENTS.md"):
+        (tmp_path / rel).parent.mkdir(parents=True)
+        (tmp_path / rel).symlink_to(shared)
+    assert run("--home", str(tmp_path), "--harness", "claude", "--harness", "codex", "--activate").returncode == 0
+    text = shared.read_text()
+    assert text.startswith("top\n\n") and text.endswith("\n\nbottom\n")
+    assert text.count("HERDR:VERIFY:START") == 1 and text.count("- Waiting:") == 1 and "old block" not in text

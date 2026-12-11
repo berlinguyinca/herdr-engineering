@@ -7,6 +7,7 @@ produce the network ones. The stderr strings in CAPTURED are the literal OpenSSH
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import socket
 import subprocess
@@ -56,7 +57,7 @@ def test_unresolvable_host_real_ssh():
     r = ds.probe("doctor-ssh-nonexistent.invalid")
     assert r.status == ds.UNRESOLVABLE
     assert "Host doctor-ssh-nonexistent.invalid" in r.fix and "~/.ssh/config" in r.fix
-    assert r.command == "ssh -o BatchMode=yes -o ConnectTimeout=8 doctor-ssh-nonexistent.invalid true"
+    assert r.command == "ssh -o BatchMode=yes -o ConnectTimeout=8 -- doctor-ssh-nonexistent.invalid true"
 
 
 def test_cli_table_and_json_for_unresolvable():
@@ -138,7 +139,11 @@ def test_real_sshd_every_host_key_and_auth_outcome(sshd):
         assert r.status == want, (known, authorized, r)
         assert "PRIVATE KEY" not in r.detail and "SHA256:" not in r.detail
     unknown = ds.probe("local", ssh_config=sshd(known="none", authorized=True), connect_timeout=5)
-    assert "ssh-keyscan -H local >> ~/.ssh/known_hosts" in unknown.fix
+    assert ">> ~/.ssh/known_hosts" not in unknown.fix and "ssh-keyscan local | ssh-keygen -lf -" in unknown.fix
+    assert "report" in unknown.fix.lower() and "stop" in unknown.fix
+    changed = ds.probe("local", ssh_config=sshd(known="other", authorized=True), connect_timeout=5)
+    assert "never run `ssh-keygen -R`" in changed.fix and ">> ~/.ssh/known_hosts" not in changed.fix
+    assert " -- local true" in unknown.command  # the host operand follows `--`
     denied = ds.probe("local", ssh_config=sshd(known="good", authorized=False), connect_timeout=5)
     assert "do not search ~/.ssh" in denied.fix
 
@@ -158,3 +163,29 @@ def test_hosts_come_from_the_fleet_inventory(tmp_path, monkeypatch):
         "            doctor-ssh-a.invalid: {}\n        macos:\n          hosts:\n            doctor-ssh-b.invalid: {}\n")
     monkeypatch.setenv("HERDR_ENGINEERING_REPO", str(tmp_path))
     assert ds.fleet_hosts() == ["doctor-ssh-a.invalid", "doctor-ssh-b.invalid"]
+
+
+@pytest.mark.parametrize("host", ["-oProxyCommand=touch {marker}", "-oProxyCommand=touch{marker}", "-F/dev/null", "a b",
+                                  "host;id", "$(id)", ""])
+def test_hostile_host_is_rejected_and_ssh_never_runs(tmp_path, host):
+    marker = tmp_path / "pwned"
+    host = host.format(marker=marker)
+    r = ds.probe(host, connect_timeout=3)
+    assert r.status == ds.INVALID_HOST and r.command == "(not run)"
+    assert not marker.exists()
+
+
+def test_proxycommand_host_from_an_untrusted_inventory_does_not_execute(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    inv = repo / "ansible" / "inventory"
+    inv.mkdir(parents=True)
+    marker = tmp_path / "pwned"
+    (inv / "hosts.yml").write_text(
+        "all:\n  children:\n    herdr_fleet:\n      children:\n        linux:\n          hosts:\n"
+        f"            '-oProxyCommand=touch {marker}': {{}}\n")
+    env = {**os.environ, "HERDR_ENGINEERING_REPO": str(repo)}
+    r = subprocess.run([sys.executable, "-m", "herdr_engineering.cli", "doctor", "ssh", "--json"],
+                       capture_output=True, text=True, env=env)
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert json.loads(r.stdout)["hosts"][0]["status"] == "invalid_host"
+    assert not marker.exists()

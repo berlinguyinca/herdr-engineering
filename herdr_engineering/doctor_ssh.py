@@ -21,14 +21,15 @@ TIMEOUT = "timeout"
 REFUSED = "refused"
 UNREACHABLE = "unreachable"
 ERROR = "error"
+INVALID_HOST = "invalid_host"
 
 FIXES = {
     OK: "none",
-    HOST_KEY_UNKNOWN: ("verify the host's fingerprint with its owner (`ssh-keygen -lf` of the key from "
-                       "`ssh-keyscan {host}`), then `ssh-keyscan -H {host} >> ~/.ssh/known_hosts`"),
-    HOST_KEY_CHANGED: ("the host key differs from known_hosts: confirm the host was rebuilt, then "
-                       "`ssh-keygen -R {host}` and re-add it with `ssh-keyscan -H {host} >> ~/.ssh/known_hosts` "
-                       "after verifying the fingerprint; if it was not rebuilt, report it as a possible attack"),
+    HOST_KEY_UNKNOWN: ("do not add the key yourself: whatever answers would be trusted blindly. Report the "
+                       "fingerprint (`ssh-keyscan {host} | ssh-keygen -lf -`) and the host to the owner, then stop"),
+    HOST_KEY_CHANGED: ("the host key differs from known_hosts: never run `ssh-keygen -R` or replace the key, "
+                       "that destroys the evidence. Report the host and the new fingerprint "
+                       "(`ssh-keyscan {host} | ssh-keygen -lf -`) to the owner as a possible attack or rebuild, then stop"),
     AUTH_FAILED: ("this machine's public key is not authorised for the host: report the host and exact "
                   "command to the owner; do not search ~/.ssh, vaults or key paths and do not guess key files"),
     UNRESOLVABLE: ("the name does not resolve: add a `Host {host}` alias with `HostName <address>` to "
@@ -36,9 +37,11 @@ FIXES = {
     TIMEOUT: "no answer within the timeout: check the host is up and on the same network or tailnet, then retry once",
     REFUSED: "the host answered but nothing listens on the ssh port: check sshd is running and the Port in ~/.ssh/config",
     UNREACHABLE: "no route to the host: check network, VPN or tailnet membership",
+    INVALID_HOST: "not a plain hostname (it starts with '-' or has unsafe characters): ssh was not run; correct the host name or inventory entry",
     ERROR: "unclassified ssh failure: report the one-line detail and the exact command",
 }
 
+_HOSTNAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.:@%-]{0,252}")  # never starts with '-'; no whitespace or shell/option syntax
 _FINGERPRINT = re.compile(r"\b(?:SHA256|MD5):\S+")
 _PATTERNS = (  # order matters: a changed key also prints "Host key verification failed."
     (HOST_KEY_CHANGED, re.compile(r"REMOTE HOST IDENTIFICATION HAS CHANGED|Offending \w+ key in", re.I)),
@@ -82,12 +85,15 @@ class HostResult:
 
 def probe(host: str, *, ssh_config: str | None = None, extra_options: tuple[str, ...] = (),
           connect_timeout: int = 8, ssh: str = "ssh") -> HostResult:
+    if host.startswith("-") or not _HOSTNAME.fullmatch(host):
+        return HostResult(host, INVALID_HOST, "host name rejected before running ssh", FIXES[INVALID_HOST],
+                          "(not run)")
     argv = [ssh, "-o", "BatchMode=yes", "-o", f"ConnectTimeout={connect_timeout}"]
     if ssh_config:
         argv += ["-F", ssh_config]
     for opt in extra_options:
         argv += ["-o", opt]
-    argv += [host, "true"]
+    argv += ["--", host, "true"]
     shown = " ".join(a for a in argv if a != "-F" and a != ssh_config) if ssh_config else " ".join(argv)
     try:
         done = subprocess.run(argv, capture_output=True, text=True, timeout=connect_timeout + 10,

@@ -123,3 +123,17 @@ def test_installed_hooks_cover_all_four_events(tmp_path):
     hooks = json.loads((tmp_path / ".claude" / "settings.json").read_text())["hooks"]
     assert set(hooks) == {"SessionStart", "PreToolUse", "PostToolUse", "PostToolUseFailure"}
     assert "matcher" not in hooks["PostToolUse"][0] and "matcher" not in hooks["PostToolUseFailure"][0]
+
+
+def test_concurrent_hook_processes_do_not_lose_counts(tmp_path):
+    """Real processes hammering one session file: every increment must land (needs the flock)."""
+    code = ("import sys\nfrom pathlib import Path\nfrom herdr_engineering import agent_guidance as ag\n"
+            "for _ in range(int(sys.argv[2])):\n    ag.count_call('s1', 'sig', Path(sys.argv[1]))\n")
+    procs, per_proc, rounds = 8, 40, 3
+    for _ in range(rounds):
+        root = tmp_path / f"state{_}"
+        ps = [subprocess.Popen([sys.executable, "-c", code, str(root), str(per_proc)]) for _ in range(procs)]
+        assert [p.wait(timeout=120) for p in ps] == [0] * procs
+        counts = json.loads((root / "s1.json").read_text())
+        assert counts == {"sig": procs * per_proc}
+        assert not list(root.glob("*.tmp"))

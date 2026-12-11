@@ -10,6 +10,7 @@ exit 8 is read from ``error``. Evidence and ownership: docs/operations/agent-gui
 """
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import os
@@ -98,9 +99,9 @@ def _session_file(session_id: str, root: Path) -> Path:
 
 def _prune(root: Path, keep: Path, max_age_s: float = 7 * 86400) -> None:
     now = time.time()
-    for f in root.glob("*.json"):
+    for f in [*root.glob("*.json"), *root.glob("*.lock")]:
         try:
-            if f != keep and now - f.stat().st_mtime > max_age_s:
+            if f.stem != keep.stem and now - f.stat().st_mtime > max_age_s:
                 f.unlink()
         except OSError:
             pass
@@ -111,19 +112,23 @@ def count_call(session_id: str, sig: str, root: Path | None = None) -> int:
     root = root or state_dir()
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     path = _session_file(session_id, root)
-    try:
-        counts = json.loads(path.read_text(encoding="utf-8"))
-        counts = counts if isinstance(counts, dict) else {}
-    except (OSError, ValueError):
-        counts = {}
-    counts[sig] = int(counts.get(sig, 0)) + 1
-    if len(counts) > 500:
-        counts = dict(list(counts.items())[-250:])
-    tmp = path.with_suffix(f".{os.getpid()}.tmp")
-    tmp.write_text(json.dumps(counts), encoding="utf-8")
-    os.replace(tmp, path)
+    lock = path.with_suffix(".lock")
+    with open(lock, "a") as lock_fh:
+        fcntl.flock(lock_fh, fcntl.LOCK_EX)  # serialise read-modify-write across concurrent hook processes
+        try:
+            counts = json.loads(path.read_text(encoding="utf-8"))
+            counts = counts if isinstance(counts, dict) else {}
+        except (OSError, ValueError):
+            counts = {}
+        counts[sig] = int(counts.get(sig, 0)) + 1
+        if len(counts) > 500:
+            counts = dict(list(counts.items())[-250:])
+        tmp = path.with_suffix(f".{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(counts), encoding="utf-8")
+        os.replace(tmp, path)  # atomic: readers never see a partial file
+        result = counts[sig]
     _prune(root, path)
-    return counts[sig]
+    return result
 
 
 def _output_text(payload: dict) -> str:
