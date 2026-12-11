@@ -26,6 +26,9 @@ YYYY-MM-DD. The format follows Keep a Changelog.
 - The default policy no longer approves `git switch` or `git checkout -b`; any command naming main, master, trunk,
   develop, release* or prod* as a push, merge, switch, rebase or pull target escalates, and `git push` is approved only
   with an explicit remote and a non-`HEAD` ref. Branch-gated rules do not match a protected branch of any of those names.
+- A branch-gated approval now needs a branch read at most 30 s before the decision (the live checkout, not the 15-minute
+  context cache; `ContextRecord.branch_read_at`), and `act` re-reads it right before sending and aborts with
+  `aborted_branch_changed` if it differs, cannot be read or the pane is remote.
 
 ### Note: supervisor dispatch, restart and `policy apply-proposal` are not in this branch
 

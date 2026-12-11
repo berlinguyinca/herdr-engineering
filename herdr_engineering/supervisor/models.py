@@ -119,6 +119,7 @@ class ContextRecord:
     handed_off_from: str | None
     last_assistant_sentence: str | None
     drift_note: str | None = None
+    branch_read_at: float | None = None  # epoch seconds when `branch` was read from the checkout; None = unknown
 
 
 @dataclass(frozen=True)
@@ -134,3 +135,4 @@ class Finding:
     context: ContextRecord | None = None
     recommended: Remediation | None = None  # the catalogued fix for a stall
     remediation: Remediation | None = None  # what the policy lets the supervisor propose (default: escalate)
+    gated_branch: str | None = None  # the branch a branch-gated approval was decided on; act() re-reads it before sending

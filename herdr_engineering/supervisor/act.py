@@ -15,13 +15,14 @@ from .classify import classify
 from .control import SendGate
 from .human import HumanGuard
 from .limits import LimitGuard
-from .models import Finding, PromptKind, Verdict
+from .models import Finding, PaneRef, PromptKind, Verdict
 from .scan import KeySink, ScreenSource
 
 SAFE_KEYS = frozenset({"enter", "y", "1"})
 # A login prompt or a usage limit stays on a stale pane for days and its text drifts; escalate once per pane.
 STICKY_KINDS = frozenset({PromptKind.AUTH_REQUIRED, PromptKind.USAGE_LIMIT})
 LEDGER_TTL_S = 24 * 3600.0
+BranchReader = Callable[[PaneRef], str | None]
 
 
 class ActResult(StrEnum):
@@ -37,6 +38,7 @@ class ActResult(StrEnum):
     PAUSED = "paused"
     SUPERVISOR_STALLED = "supervisor_stalled"
     HUMAN_ACTIVE = "human_active"
+    ABORTED_BRANCH_CHANGED = "aborted_branch_changed"
     RATE_LIMITED = "rate_limited"
     BREAKER_OPEN = "breaker_open"
     IGNORED = "ignored"
@@ -110,12 +112,13 @@ def _escalate(finding: Finding, attention: AttentionCenter | None) -> None:
 def act(finding: Finding, *, apply: bool, screens: ScreenSource, sink: KeySink, audit: AuditLog,
         attention: AttentionCenter | None = None, settle_s: float = 1.0, attempts: int = 3,
         ledger: EscalationLedger | None = None, gate: SendGate | None = None,
-        human: HumanGuard | None = None, limits: LimitGuard | None = None) -> ActOutcome:
+        human: HumanGuard | None = None, limits: LimitGuard | None = None,
+        branch_reader: BranchReader | None = None) -> ActOutcome:
     if ledger is not None and finding.verdict is Verdict.ESCALATE:
         if ledger.already(finding):
             return ActOutcome(ActResult.ALREADY_ESCALATED, "escalated earlier; not raised again")
         ledger.mark(finding)
-    outcome = _decide(finding, apply, screens, sink, attention, settle_s, attempts, gate, human, limits)
+    outcome = _decide(finding, apply, screens, sink, attention, settle_s, attempts, gate, human, limits, branch_reader)
     if limits is not None and outcome.result in (ActResult.SENT_VERIFIED, ActResult.SENT_UNVERIFIED):
         limits.record(finding)
     if outcome.result is not ActResult.IGNORED:
@@ -126,7 +129,7 @@ def act(finding: Finding, *, apply: bool, screens: ScreenSource, sink: KeySink, 
 def _decide(finding: Finding, apply: bool, screens: ScreenSource, sink: KeySink,
             attention: AttentionCenter | None, settle_s: float, attempts: int,
             gate: SendGate | None = None, human: HumanGuard | None = None,
-            limits: LimitGuard | None = None) -> ActOutcome:
+            limits: LimitGuard | None = None, branch_reader: BranchReader | None = None) -> ActOutcome:
     if finding.kind is PromptKind.SUSPECT_INJECTION:  # whatever the verdict says, this is never sent
         _escalate(finding, attention)
         return ActOutcome(ActResult.ESCALATED, finding.reason)
@@ -170,9 +173,28 @@ def _decide(finding: Finding, apply: bool, screens: ScreenSource, sink: KeySink,
         changed = _changed_since_approval(finding, screens)
         if changed:
             return ActOutcome(ActResult.ABORTED_SCREEN_CHANGED, changed + "; no keys sent")
+    drifted = _branch_drift(finding, branch_reader)  # last check of all: nothing slow runs between it and the send
+    if drifted:
+        _escalate(finding, attention)
+        return ActOutcome(ActResult.ABORTED_BRANCH_CHANGED, drifted + "; no keys sent")
     if not sink.send_keys(finding.pane, keys):
         return ActOutcome(ActResult.SEND_FAILED, "herdr refused or failed to send keys", keys)
     return _verify(finding, screens, keys, settle_s, attempts)
+
+
+def _branch_drift(finding: Finding, branch_reader: BranchReader | None) -> str | None:
+    """None when no branch gated the approval or the live branch is still the one it was decided on."""
+    if finding.gated_branch is None:
+        return None
+    try:
+        live = branch_reader(finding.pane) if branch_reader else None
+    except Exception:
+        live = None
+    if live is None:
+        return f"the live branch could not be read; the approval was gated on {finding.gated_branch}"
+    if live != finding.gated_branch:
+        return f"the branch changed from {finding.gated_branch} to {live} after the approval was decided"
+    return None
 
 
 def _changed_since_approval(finding: Finding, screens: ScreenSource) -> str | None:

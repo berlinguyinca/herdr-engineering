@@ -20,7 +20,7 @@ from .act import ActOutcome, ActResult, EscalationLedger, act
 from .ci_cache import CiCache
 from .ci_watch import CiReader, LiveCiReader, TimingReader, collect_targets, render_ci, watch_ci
 from .conflicts import render_conflicts, scan_conflicts
-from .context import DEFAULT_TTL_S, ContextStore, load_context
+from .context import DEFAULT_TTL_S, ContextStore, branch_of_pane, load_context
 from .control import DEFAULT_CYCLE_S, HEARTBEAT_CYCLES, Control, SendGate, pid_alive
 from .digest import DEFAULT_SINCE_S, build_digest, cached_contexts, parse_duration, render_markdown
 from .drift import DEFAULT_MIN_PROMPTS, DEFAULT_THRESHOLD, DEFAULT_WINDOW, scan_drift
@@ -77,6 +77,7 @@ class Services:
     fleet: Any
     state: Path
     load_context: Callable[[PaneRef], ContextRecord | None] = load_context
+    branch_of_pane: Callable[[PaneRef], str | None] = branch_of_pane
     clock: Callable[[], float] = time.time
     pid: Callable[[], int] = os.getpid
     probe_runner: Any = None
@@ -122,7 +123,8 @@ def _collect(args, svc: Services) -> tuple[ScanResult, list[Finding], Policy] | 
         return EXIT_NO_FLEET
     store = ContextStore(svc.state / "context", ttl_s=args.context_ttl, loader=svc.load_context)
     context_for = None if args.no_context else store.get
-    return result, evaluate(result.panes, policy, context_for), policy
+    branch_for = None if args.no_context else svc.branch_of_pane
+    return result, evaluate(result.panes, policy, context_for, branch_for=branch_for, clock=svc.clock), policy
 
 
 def _summary(result: ScanResult, findings: list[Finding]) -> dict[str, Any]:
@@ -189,7 +191,8 @@ def _run_once(args, svc: Services, attention: AttentionCenter,
         if not ledger.already(f):
             audit.record_finding(f)
         outcome = act(f, apply=args.apply, screens=svc.fleet, sink=svc.fleet, audit=audit,
-                      attention=attention, ledger=ledger, gate=gate, human=human, limits=limits)
+                      attention=attention, ledger=ledger, gate=gate, human=human, limits=limits,
+                      branch_reader=svc.branch_of_pane)
         outcomes.append((f, outcome))
         if svc.notifier and outcome.result in NOTIFY_RESULTS:
             svc.notifier.escalation(f)

@@ -1,8 +1,14 @@
 import json
 import subprocess
+import time
 from pathlib import Path
 
-from herdr_engineering.supervisor.context import ContextStore, load_context
+from herdr_engineering.supervisor.context import (
+    ContextStore,
+    branch_of_pane,
+    load_context,
+    read_branch,
+)
 from herdr_engineering.supervisor.models import ContextRecord, Harness, PaneRef
 
 SESSION = "11111111-2222-3333-4444-555555555555"
@@ -95,3 +101,25 @@ def test_pane_without_session_is_never_cached(tmp_path):
     calls = []
     store = ContextStore(tmp_path, loader=lambda p: calls.append(1))
     assert store.get(pane("/x", session=None)) is None and not calls
+
+
+def test_read_branch_is_live_and_a_record_carries_when_its_branch_was_read(tmp_path):
+    repo = tmp_path / "work" / "widgets"
+    git_repo(repo, "feat/parser")
+    before = time.time()
+    record = load_context(pane(str(repo)), home=tmp_path / "home")
+    assert record is not None and record.branch_read_at is not None and before <= record.branch_read_at <= time.time()
+    assert read_branch(str(repo)) == "feat/parser"
+    subprocess.run(["git", "-C", str(repo), "switch", "-q", "-c", "feat/other"], check=True, capture_output=True)
+    assert read_branch(str(repo)) == "feat/other"
+    subprocess.run(["git", "-C", str(repo), "checkout", "-q", "--detach"], check=True, capture_output=True)
+    assert read_branch(str(repo)) is None
+    assert read_branch(str(tmp_path / "missing")) is None
+
+
+def test_branch_of_pane_reads_only_local_panes_with_a_checkout(tmp_path):
+    repo = tmp_path / "w"
+    git_repo(repo, "feat/q")
+    assert branch_of_pane(pane(str(repo))) == "feat/q"
+    assert branch_of_pane(pane(str(repo), machine="bender")) is None
+    assert branch_of_pane(pane(None)) is None

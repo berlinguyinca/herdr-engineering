@@ -171,3 +171,56 @@ def test_verify_read_raising_after_the_send_is_audited_not_raised(tmp_path):
     assert fleet.sent == [("local/w1:p1", ("enter",))]
     rows = audit.read()
     assert rows[-1]["result"] == "sent_unverified" and rows[-1]["keys"] == ["enter"] and "unreadable" in rows[-1]["detail"]
+
+
+# ---- the branch a gated approval was decided on is re-read right before the keys go out -------------------------------
+
+def gated(pane, branch="feat/x"):
+    return Finding(*(lambda c: (pane, c.kind, c.excerpt, c.proposed_keys, Verdict.APPROVE, "approve-git-on-feature-branch",
+                                "why", c.action, None, None, None, branch))(classify(PROMPT, pane.harness)))
+
+
+def run_with_branch(tmp_path, f, fleet, reader):
+    audit = AuditLog(tmp_path / "audit.jsonl")
+    out = act(f, apply=True, screens=fleet, sink=fleet, audit=audit, settle_s=0, attempts=2, branch_reader=reader)
+    return out, audit.read()
+
+
+def test_a_gated_approval_is_sent_when_the_live_branch_is_the_one_it_was_decided_on(tmp_path):
+    fleet = MemoryFleet()
+    pane = fleet.add(make_pane(), PROMPT, PROMPT, after_keys=IDLE)
+    out, _ = run_with_branch(tmp_path, gated(pane), fleet, lambda p: "feat/x")
+    assert out.result is ActResult.SENT_VERIFIED and fleet.sent == [("local/w1:p1", ("enter",))]
+
+
+def test_a_gated_approval_aborts_when_the_branch_changed_between_decision_and_send(tmp_path):
+    fleet = MemoryFleet()
+    pane = fleet.add(make_pane(), PROMPT)
+    out, rows = run_with_branch(tmp_path, gated(pane), fleet, lambda p: "main")
+    assert out.result is ActResult.ABORTED_BRANCH_CHANGED and fleet.sent == []
+    assert rows[-1]["result"] == "aborted_branch_changed"
+
+
+def test_a_gated_approval_aborts_when_the_live_branch_is_unreadable_or_no_reader_exists(tmp_path):
+    for reader in (lambda p: None, None):
+        fleet = MemoryFleet()
+        pane = fleet.add(make_pane(), PROMPT)
+        out, _ = run_with_branch(tmp_path, gated(pane), fleet, reader)
+        assert out.result is ActResult.ABORTED_BRANCH_CHANGED and fleet.sent == []
+
+
+def test_a_gated_approval_aborts_when_the_branch_reader_raises(tmp_path):
+    def boom(pane):
+        raise OSError("git gone")
+
+    fleet = MemoryFleet()
+    pane = fleet.add(make_pane(), PROMPT)
+    out, _ = run_with_branch(tmp_path, gated(pane), fleet, boom)
+    assert out.result is ActResult.ABORTED_BRANCH_CHANGED and fleet.sent == []
+
+
+def test_an_approval_that_is_not_branch_gated_never_reads_the_branch(tmp_path):
+    fleet = MemoryFleet()
+    pane = fleet.add(make_pane(), PROMPT, PROMPT, after_keys=IDLE)
+    out, _ = run_with_branch(tmp_path, finding(pane), fleet, None)
+    assert out.result is ActResult.SENT_VERIFIED

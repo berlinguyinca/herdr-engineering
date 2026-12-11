@@ -13,7 +13,7 @@ PANE = PaneRef("local", "w1:p1", "claude", Harness.CLAUDE, "/Users/u/proj", "t",
 
 
 def decide(policy, action, kind=PromptKind.PERMISSION, pane=PANE, branch="feat/x"):
-    return policy.decide(pane, kind, action, branch)
+    return policy.decide(pane, kind, action, branch, 0.0)
 
 
 def test_first_match_wins_and_default_escalates():
@@ -484,3 +484,33 @@ def test_branch_gated_rules_never_match_a_protected_branch(default, branch):
 def test_branch_names_that_only_contain_a_protected_word_are_still_approved(default):
     assert decide(default, "git push origin feat/main-menu", branch="feat/main-menu").verdict is Verdict.APPROVE
     assert decide(default, "git commit -m 'x'", branch="feat/release-notes").verdict is Verdict.APPROVE
+
+
+# ---- a branch-gated approval needs a branch read within the last 30 s ---------------------------------------------
+
+def aged(policy, action, branch="feat/x", age=0.0):
+    return policy.decide(PANE, PromptKind.PERMISSION, action, branch, age)
+
+
+@pytest.mark.parametrize("action", ["git commit -m 'x'", "git add -A", "git push origin feat/x", "edit src/a.py", "git stash"])
+def test_a_fresh_branch_approves_and_a_stale_unknown_or_future_branch_escalates(default, action):
+    assert aged(default, action, age=0.0).verdict is Verdict.APPROVE
+    assert aged(default, action, age=30.0).verdict is Verdict.APPROVE
+    for age in (30.1, 900.0, None, -5.0):
+        assert aged(default, action, age=age).verdict is Verdict.ESCALATE, (action, age)
+    assert aged(default, action, branch=None).verdict is Verdict.ESCALATE
+
+
+def test_a_stale_branch_that_is_really_main_cannot_approve_a_bare_push_or_a_commit(default):
+    for action in ("git push", "git commit -m 'x'"):
+        assert aged(default, action, branch="feat/x", age=900.0).verdict is Verdict.ESCALATE
+
+
+def test_an_approval_that_is_not_branch_gated_ignores_the_branch_age(default):
+    assert aged(default, "git status", branch=None, age=None).verdict is Verdict.APPROVE
+    assert aged(default, "pytest -q", branch="feat/x", age=900.0).verdict is Verdict.APPROVE
+
+
+def test_a_branch_gated_decision_records_the_branch_it_was_gated_on(default):
+    assert aged(default, "git add -A", branch="feat/x").gated_branch == "feat/x"
+    assert aged(default, "git status").gated_branch is None

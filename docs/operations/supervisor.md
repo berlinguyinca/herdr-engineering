@@ -183,7 +183,7 @@ one.
 Default file: `~/.config/herdr-eng/supervisor-policy.yaml` (override with `--policy`); when absent the shipped
 packaged default (`herdr_engineering/supervisor/data/supervisor-policy.default.yaml`) applies; `supervisor policy init` copies it to the user path without overwriting. Keys per rule: `id`, `verdict` (approve|escalate|ignore), `reason`,
 `harness[]`, `kind[]`, `action` (regex on the requested command), `cwd_glob[]`, `machine[]`, `branch` (regex that
-must match the session's git branch; unknown branch never matches). Unknown keys are an error.
+must match the session's git branch; an unknown branch, or one read more than 30 s before the decision, never matches). Unknown keys are an error.
 
 The default approves read-only commands, test/lint/build, `herdr-eng ship`, git work and edits on non-protected
 branches (not main, master, trunk, develop, release*, prod*), and removing worktrees under `~/.local/share/worktrees`.
@@ -197,7 +197,10 @@ prompt. An APPROVE whose action has a second line that is not a plain sentence i
 ## Safety model
 
 * Dry-run by default; `--apply` is required to send anything.
-* Fail closed: unknown prompt, unknown branch, changed screen or unlisted key means no send.
+* Fail closed: unknown prompt, unknown or stale branch, changed screen or unlisted key means no send.
+* A branch-gated approval (git work, edits) is decided on the branch read live from the pane's checkout in that scan, never on the
+  15-minute context cache, and `act` re-reads the branch immediately before sending: a changed, unreadable or remote branch
+  aborts the send (`aborted_branch_changed`) and raises an escalation.
 * Screens are never sent anywhere; the audit log keeps a 400 character excerpt and its hash.
 * The supervisor must not edit its own permission settings or the policy without human approval.
 * The permsync plan is a proposal; see the apply-path table below.

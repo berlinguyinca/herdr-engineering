@@ -33,6 +33,18 @@ def _git(cwd: str, *args: str) -> str | None:
     return done.stdout.strip() or None if done.returncode == 0 else None
 
 
+def read_branch(cwd: str) -> str | None:
+    """The branch checked out in `cwd` right now; None when detached, not a repo or unreadable."""
+    return _git(cwd, "branch", "--show-current")
+
+
+def branch_of_pane(pane: PaneRef) -> str | None:
+    """Live branch of a local pane's checkout; a remote pane's checkout cannot be read from here."""
+    if pane.machine != LOCAL_MACHINE or not pane.cwd or not Path(pane.cwd).is_dir():
+        return None
+    return read_branch(pane.cwd)
+
+
 def _clip(text: str | None, limit: int) -> str | None:
     if not text:
         return None
@@ -80,8 +92,8 @@ def _with_checkout(record: ContextRecord, cwd: str | None) -> ContextRecord:
         return record
     top = _git(cwd, "rev-parse", "--show-toplevel")
     return ContextRecord(
-        record.objective, Path(top).name if top else Path(cwd).name, _git(cwd, "branch", "--show-current"),
-        record.pr_links, record.handed_off_from, record.last_assistant_sentence, record.drift_note)
+        record.objective, Path(top).name if top else Path(cwd).name, read_branch(cwd),
+        record.pr_links, record.handed_off_from, record.last_assistant_sentence, record.drift_note, time.time())
 
 
 def load_context(pane: PaneRef, home: Path | None = None) -> ContextRecord | None:

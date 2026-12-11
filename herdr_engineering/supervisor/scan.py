@@ -137,8 +137,21 @@ def scan_panes(lister: PaneLister, screens: ScreenSource, machines: Sequence[str
     return result
 
 
+def _branch_and_age(pane: PaneRef, context: ContextRecord | None, branch_for: Callable[[PaneRef], str | None] | None,
+                    now: float) -> tuple[str | None, float | None]:
+    """The branch to gate on and its age. A live reader wins over the (up to 15 minutes old) cached context branch."""
+    if branch_for is not None:
+        live = branch_for(pane)
+        return (live, 0.0) if live else (None, None)
+    if context is None or context.branch is None or context.branch_read_at is None:
+        return None, None
+    return context.branch, now - context.branch_read_at
+
+
 def evaluate(scanned: Sequence[ScannedPane], policy: Policy,
-             context_for: Callable[[PaneRef], ContextRecord | None] | None = None) -> list[Finding]:
+             context_for: Callable[[PaneRef], ContextRecord | None] | None = None, *,
+             branch_for: Callable[[PaneRef], str | None] | None = None,
+             clock: Callable[[], float] = time.time) -> list[Finding]:
     findings = []
     for item in scanned:
         c = classify(item.screen, item.pane.harness)
@@ -146,8 +159,10 @@ def evaluate(scanned: Sequence[ScannedPane], policy: Policy,
         if item.stalled_minutes and kind in (PromptKind.DONE_IDLE, PromptKind.NONE):
             kind, c = PromptKind.WORKING_STALLED, c._replace(excerpt=f"working but silent {item.stalled_minutes:.0f} min")
         context = context_for(item.pane) if context_for and kind not in _QUIET else None
-        decision = policy.decide(item.pane, kind, c.action, context.branch if context else None)
+        branch, age = _branch_and_age(item.pane, context, branch_for, clock()) if kind not in _QUIET else (None, None)
+        decision = policy.decide(item.pane, kind, c.action, branch, age)
         findings.append(Finding(item.pane, kind, c.excerpt, c.proposed_keys, decision.verdict,
                                 decision.rule_id, decision.reason, c.action, context,
-                                recommend(kind, item.pane.harness), policy.remediation_for(kind)))
+                                recommend(kind, item.pane.harness), policy.remediation_for(kind),
+                                decision.gated_branch))
     return findings

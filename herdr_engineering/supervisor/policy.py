@@ -85,6 +85,9 @@ class PolicyError(ValueError):
     pass
 
 
+MAX_BRANCH_AGE_S = 30.0  # a branch-gated approval needs a branch read at most this long ago
+
+
 @dataclass(frozen=True)
 class Rule:
     id: str
@@ -117,6 +120,7 @@ class Decision:
     verdict: Verdict
     rule_id: str
     reason: str
+    gated_branch: str | None = None  # set when the matched rule is branch-gated: the branch it was decided on
 
 
 @dataclass(frozen=True)
@@ -168,7 +172,12 @@ class Policy:
             return None
         return self.remediations.get(kind, Remediation.ESCALATE)
 
-    def decide(self, pane: PaneRef, kind: PromptKind, action: str | None, branch: str | None = None) -> Decision:
+    def decide(self, pane: PaneRef, kind: PromptKind, action: str | None, branch: str | None = None,
+               branch_age_s: float | None = None) -> Decision:
+        """`branch_age_s` is how old the branch value is; a branch that is unknown, older than MAX_BRANCH_AGE_S or dated
+        in the future counts as no branch, so branch-gated rules do not match."""
+        if branch_age_s is None or not 0 <= branch_age_s <= MAX_BRANCH_AGE_S:
+            branch = None
         if kind is PromptKind.SUSPECT_INJECTION:  # before any rule: no policy can approve or ignore it
             return Decision(Verdict.ESCALATE, SUSPECT_RULE_ID, "screen text imitates or addresses the supervisor")
         if kind in STALL_KINDS:  # a stall needs a human to pick the fix; remediations are only proposed
@@ -186,7 +195,7 @@ class Policy:
                     return Decision(Verdict.ESCALATE, PROTECTED_PATH_RULE_ID,
                                     f"rule {rule.id} matched but the action touches an agent, git, CI, policy or secret path,"
                                     " a hidden or parent path, or a ~user home")
-                return Decision(rule.verdict, rule.id, rule.reason)
+                return Decision(rule.verdict, rule.id, rule.reason, branch if rule.branch is not None else None)
         return Decision(Verdict.ESCALATE, "default", "no rule matched; unknown prompts go to a human")
 
 
