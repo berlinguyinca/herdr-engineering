@@ -166,7 +166,7 @@ rules:
       | git[ \t]+stash(?:[ \t]+(?:push|pop|apply|list|show))?
       | git[ \t]+pull(?:[ \t]+(?:--rebase|--no-rebase|--ff-only|-q))*(?:[ \t]+[A-Za-z][\w-]*(?:[ \t]+[\w][\w./-]*)?)?
       | git[ \t]+rebase(?:[ \t]+(?:--continue|--abort|--autostash))*(?:[ \t]+[\w][\w./-]*)?
-      | git[ \t]+push(?:[ \t]+(?:-u|--set-upstream))*[ \t]+[A-Za-z][\w-]*[ \t]+(?!HEAD\b)[\w][\w./-]*
+      | git[ \t]+push(?:[ \t]+(?:-u|--set-upstream))*[ \t]+[A-Za-z][\w-]*[ \t]+(?!(?i:HEAD)\b)[\w][\w./-]*
       )[ \t]*\Z
     reason: ordinary git work on a non-protected branch
 

@@ -567,3 +567,9 @@ def test_branch_gate_excludes_protected_names_in_any_case(default, branch, actio
 ])
 def test_worktree_rm_takes_exactly_one_literal_component(default, action, verdict):
     assert decide(default, action).verdict is verdict, decide(default, action)
+
+
+@pytest.mark.parametrize("ref", ["HEAD", "head", "Head", "hEAD"])
+def test_push_never_approves_head_in_any_case(default, ref):
+    assert decide(default, f"git push origin {ref}").verdict is Verdict.ESCALATE
+    assert decide(default, "git push origin feat/head-x").verdict is Verdict.APPROVE
