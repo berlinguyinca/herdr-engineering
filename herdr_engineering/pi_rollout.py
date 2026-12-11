@@ -133,10 +133,13 @@ def at_shell(fg: dict[str, Any] | None) -> bool:
 def verify_new_build(target: str, pi_eng_rev: str | None, new_pid_started: float | None,
                      staged_at: float, old_pid: int | None, new_pid: int | None,
                      new_is_pi: bool = True, token_before: str | None = None,
-                     settled: bool = True) -> tuple[bool, str]:
+                     settled: bool = True, reported_session: str | None = None,
+                     expected_session: str | None = None) -> tuple[bool, str]:
     """Reported build wins; a pane that reports none passes on a new pid started after staging.
     A token equal to the one the pane carried before the restart may predate the new pid: it counts only
     once `settled` (the new pid has been observed for the reporting grace period)."""
+    if reported_session and expected_session and reported_session != expected_session:
+        return False, f"pane reports session {reported_session}, expected {expected_session}"
     fresh = new_pid is not None and new_pid != old_pid and new_is_pi   # a stale token cannot certify a dead process
     if pi_eng_rev is not None:
         if pi_eng_rev == token_before and not settled:
@@ -500,7 +503,8 @@ def _restart_pane(h: Herdr, pane: PiPane, target: str, staged_at: float, timing:
         started = pid_start_time(new_pid) if h.machine is None else None
         ok, why = verify_new_build(target, now.pi_eng_rev if now else None, started, staged_at, old_pid, new_pid,
                                    new_is_pi=(fg.get("argv0") == "pi" and now is not None),
-                                   token_before=pane.pi_eng_rev, settled=time.monotonic() >= settle_at)
+                                   token_before=pane.pi_eng_rev, settled=time.monotonic() >= settle_at,
+                                   reported_session=now.session_id if now else None, expected_session=session)
         if ok:
             break
     rec.update(new_pid=new_pid, verify=why)
@@ -633,7 +637,8 @@ def rollback_canary(h: Herdr, pane: PiPane, failed: dict[str, Any], previous: st
                                    pid_start_time(pid) if pid and h.machine is None else None, staged_at,
                                    failed.get("new_pid"), pid,
                                    new_is_pi=bool(fg and fg.get("argv0") == "pi" and now is not None),
-                                   token_before=token_before, settled=time.monotonic() >= settle_until)
+                                   token_before=token_before, settled=time.monotonic() >= settle_until,
+                                   reported_session=now.session_id if now else None, expected_session=session)
         if ok:
             return {"result": "restarted", "revision": previous, "verify": why}
     return {"result": "failed", "revision": previous, "reason": "canary did not come back on the previous build"}

@@ -97,6 +97,11 @@ def test_verify_and_canary_and_rollback_decisions():
     assert pr.canary_decision({"result": "failed"}) == "rollback"
     assert pr.canary_decision({"result": "current"}) == "proceed"      # became current after discovery
     assert not pr.verify_new_build(T, None, 200, 100, 1, 2, new_is_pi=False)[0]   # a shell is not pi
+    S1, S2 = "01a25c5f-3283-7213-a16b-c4e59a7edc75", "01a25801-3701-7564-b76b-6f4344a60f26"
+    ok, why = pr.verify_new_build(T, T, None, 100, 1, 2, reported_session=S2, expected_session=S1)
+    assert not ok and S2 in why                                                    # resumed the wrong session: fail
+    assert pr.verify_new_build(T, T, None, 100, 1, 2, reported_session=S1, expected_session=S1)[0]
+    assert pr.verify_new_build(T, T, None, 100, 1, 2, reported_session=None, expected_session=S1)[0]  # not reported
 
 
 def test_continue_message_never_approves():
