@@ -6,6 +6,7 @@ without changing anything. This is the observe-only tool for the W4a memory caps
 
 import importlib.util
 import math
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -21,8 +22,9 @@ def _module():
 
 
 def test_script_exists():
-    """The report script exists and is executable (CI invokes it via the interpreter)."""
+    """The report script exists and is executable (CI invokes it directly)."""
     assert SCRIPT.exists(), f"Script not found at {SCRIPT}"
+    assert os.access(SCRIPT, os.X_OK), "Script should be executable"
 
 
 def test_load_samples(tmp_path):
@@ -60,6 +62,17 @@ def test_propose():
     assert proposals[0]["proposed"] == math.ceil(2000 * 1.3)
     assert proposals[1]["peak"] == 1000, "web peak is the max of its samples"
     assert proposals[1]["proposed"] == math.ceil(1000 * 1.3)
+    assert proposals[2]["peak"] == 500
+    assert proposals[2]["proposed"] == math.ceil(500 * 1.3)
+
+
+def test_propose_ceil_rounds_up():
+    """ceil() must round fractional limits up, not truncate."""
+    # 1001 * 1.3 = 1301.3 -> ceil = 1302
+    proposals = _module().propose(
+        [{"container": "web", "rss_bytes": 1001, "ts": "2026-01-01T00:00:00Z"}]
+    )
+    assert proposals[0]["proposed"] == 1302
 
 
 def test_max_total_gib_warning(tmp_path):
@@ -135,6 +148,36 @@ def test_missing_key_error_and_exit_zero(tmp_path):
         text=True,
     )
     assert result.returncode == 0, "Observe-only: exit 0 even on a bad sample"
+    assert "ERROR" in result.stderr
+
+
+def test_non_object_line_error_and_exit_zero(tmp_path):
+    """A JSON line that is not an object (e.g. 123) prints ERROR and still exits 0."""
+    samples_file = tmp_path / "samples.jsonl"
+    samples_file.write_text("123\n")
+
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), str(samples_file)],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, "Observe-only: exit 0 even on a non-object line"
+    assert "ERROR" in result.stderr
+
+
+def test_non_numeric_rss_bytes_error_and_exit_zero(tmp_path):
+    """A sample whose rss_bytes is a string prints ERROR and still exits 0."""
+    samples_file = tmp_path / "samples.jsonl"
+    samples_file.write_text(
+        '{"container": "web", "rss_bytes": "many", "ts": "2026-01-01T00:00:00Z"}\n'
+    )
+
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), str(samples_file)],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, "Observe-only: exit 0 even on a non-numeric rss_bytes"
     assert "ERROR" in result.stderr
 
 

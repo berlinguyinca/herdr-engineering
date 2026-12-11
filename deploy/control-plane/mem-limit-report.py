@@ -31,9 +31,17 @@ def load_samples(path: str) -> list[dict[str, Any]]:
                 continue
             try:
                 sample = json.loads(line)
-                # Validate required keys
+                # Validate shape: must be a JSON object with the required keys,
+                # and rss_bytes must be numeric; anything else raises ValueError
+                # so main() reports it and still exits 0.
+                if not isinstance(sample, dict):
+                    raise ValueError(f"Line {line_num}: not a JSON object")
                 if not all(k in sample for k in ["container", "rss_bytes", "ts"]):
                     raise ValueError(f"Line {line_num}: missing required key")
+                if not isinstance(sample["rss_bytes"], (int, float)) or isinstance(
+                    sample["rss_bytes"], bool
+                ):
+                    raise ValueError(f"Line {line_num}: rss_bytes is not a number")
                 samples.append(sample)
             except json.JSONDecodeError as e:
                 raise ValueError(f"Line {line_num}: invalid JSON: {e}")
