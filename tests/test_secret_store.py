@@ -532,3 +532,34 @@ def test_unreadable_registry_is_an_error_not_an_empty_registry(home, monkeypatch
     _add_secrets(report)
     chk = [c for c in report.checks if c.name == "secrets"][0]
     assert chk.status == "warn" and "registry" in chk.detail
+
+
+def test_fix_perms_repairs_a_0000_file_and_children_via_dir_fd(home):
+    store.write_secret("ALPHA_KEY", "tok")
+    p = store.secret_path("ALPHA_KEY")
+    os.chmod(p, 0o000)
+    assert "ALPHA_KEY" in store.fix_perms()
+    assert mode(p) == 0o600 and store.read_secret("ALPHA_KEY", {}) == "tok"
+
+
+def test_scalar_hosts_is_one_host_not_characters(tmp_path):
+    reg = tmp_path / "r.yaml"
+    reg.write_text("secrets:\n  - name: ALPHA_KEY\n    hosts: bigmac\n")
+    (e,) = store.load_registry(reg)
+    assert e.hosts == ("bigmac",) and e.applies_to("bigmac") and not e.applies_to("gose")
+
+
+def test_dir_problem_requires_a_directory(home):
+    d = store.secrets_dir()
+    d.parent.mkdir(parents=True)
+    d.write_text("not a dir")
+    os.chmod(d, 0o700)
+    assert "not a directory" in store.dir_problem()
+
+
+def test_inventory_flags_a_nonregular_legacy_path(home, monkeypatch):
+    monkeypatch.setenv("HERDR_SECRETS_REGISTRY", str(REPO / "herdr_engineering" / "secrets_registry.yaml"))
+    legacy = home / ".config/herdr-engineering/llm-api-key"
+    legacy.mkdir(parents=True)
+    st = {e.name: e for e in store.list_entries("zzz")}
+    assert st["HERDR_LLM_API_KEY"].status == "unsafe"

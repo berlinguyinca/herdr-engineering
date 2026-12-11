@@ -203,38 +203,55 @@ def write_secret(name: str, value: str) -> Path:
     return target
 
 
-def _fchmod_checked(path: Path, want: int, directory: bool) -> bool:
-    """Open PATH once (no symlink, no FIFO block), validate that same object by fstat, fchmod it.
-    True when the mode changed. Foreign-owned or wrong-type objects are left alone."""
-    flags = os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0) | (getattr(os, "O_DIRECTORY", 0) if directory else 0)
+def _fix_child(dfd: int, name: str) -> bool:
+    """Repair one regular file in the store, addressed relative to the directory fd. Symlinks, FIFOs and
+    foreign-owned objects are left alone. A 0000 file cannot be opened: lstat-confirm, then chmod via dir_fd."""
     try:
-        fd = os.open(path, flags)
+        st = os.lstat(name, dir_fd=dfd)
+    except OSError:
+        return False
+    if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or stat.S_IMODE(st.st_mode) == FILE_MODE:
+        return False
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0), dir_fd=dfd)
+    except PermissionError:
+        os.chmod(name, FILE_MODE, dir_fd=dfd)       # confirmed above: regular, owned, not a symlink
+        return True
     except OSError:
         return False
     try:
-        st = os.fstat(fd)
-        kind_ok = stat.S_ISDIR(st.st_mode) if directory else stat.S_ISREG(st.st_mode)
-        if not kind_ok or st.st_uid != os.getuid() or stat.S_IMODE(st.st_mode) == want:
+        fst = os.fstat(fd)
+        if not stat.S_ISREG(fst.st_mode) or fst.st_uid != os.getuid():
             return False
-        os.fchmod(fd, want)
+        os.fchmod(fd, FILE_MODE)
         return True
     finally:
         os.close(fd)
 
 
 def fix_perms() -> list[str]:
-    """chmod dir 0700 and files 0600 (each through one fd, never via a symlink); returns what changed."""
+    """chmod dir 0700 and files 0600; children are repaired through the directory fd, never by a
+    second pathname lookup and never through a symlink. Returns what changed."""
     d = secrets_dir()
     changed: list[str] = []
     if d.is_symlink():
         raise SecretError(f"{d} is a symlink (refused): nothing was changed")
-    if not d.is_dir():
+    try:
+        dfd = os.open(d, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0))
+    except OSError:
         return changed
-    if _fchmod_checked(d, DIR_MODE, True):
-        changed.append(str(d))
-    for name in sorted(os.listdir(d)):
-        if _fchmod_checked(d / name, FILE_MODE, False):
-            changed.append(name)
+    try:
+        st = os.fstat(dfd)
+        if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
+            return changed
+        if stat.S_IMODE(st.st_mode) != DIR_MODE:
+            os.fchmod(dfd, DIR_MODE)
+            changed.append(str(d))
+        for name in sorted(os.listdir(dfd)):
+            if _fix_child(dfd, name):
+                changed.append(name)
+    finally:
+        os.close(dfd)
     return changed
 
 
@@ -280,7 +297,8 @@ def load_registry(path: Path | None = None) -> list[RegistryEntry]:
         out.append(RegistryEntry(
             name=name, purpose=str(item.get("purpose", "")),
             env=tuple(item.get("env", []) or []), consumers=tuple(item.get("consumers", []) or []),
-            hosts=tuple(str(h).lower() for h in (item.get("hosts") or ["all"])),
+            hosts=tuple(str(h).lower() for h in ([item["hosts"]] if isinstance(item.get("hosts"), str)
+                                                  else (item.get("hosts") or ["all"]))),
             optional=bool(item.get("optional", False)), external=bool(item.get("external", False))))
     return out
 
@@ -309,6 +327,8 @@ def dir_problem() -> str | None:
         st = d.stat()
     except OSError:
         return None
+    if not stat.S_ISDIR(st.st_mode):
+        return f"{d} is not a directory"
     if stat.S_IMODE(st.st_mode) != DIR_MODE:
         return f"{d} mode {stat.S_IMODE(st.st_mode):04o}, want 0700 (fix: {FIX_PERMS})"
     return None
@@ -354,6 +374,10 @@ def list_entries(host: str | None = None, registry: list[RegistryEntry] | None =
         if r.external or r.name in entries or not r.applies_to(host):
             continue
         legacy = legacy_path(r.name)
+        if legacy and os.path.lexists(legacy) and not legacy.is_file():
+            entries[r.name] = Entry(name=r.name, status="unsafe",
+                                    fix=file_problem(legacy) or f"{legacy} is not a regular file")
+            continue
         if legacy and legacy.is_file():
             e = _entry_for(legacy, "legacy")
             e.name = r.name
