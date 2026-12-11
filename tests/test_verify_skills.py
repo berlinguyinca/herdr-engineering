@@ -566,3 +566,45 @@ def test_probe_times_out_on_a_hanging_server():
     finally:
         release.set()
         server.shutdown()
+
+
+def test_crawl_defects_flag_a_phone_only_cross_origin_landing():
+    crawl = _load_crawl()
+    page = dict(url="http://h/p", final_url="http://h/p", phone_final_url="http://elsewhere/", status=200, phone_status=200,
+                console_errors=[], failed_requests=[], errors=[], text_chars=500, phone_text_chars=500)
+    assert any("another origin (phone)" in d for d in crawl.defects([page]))
+
+
+def test_stub_scan_placeholder_strip_does_not_rewrite_the_reported_path(tmp_path):
+    name = 'placeholder="a".html'
+    (tmp_path / name).write_text("<!-- TODO real work -->\n")
+    r = _scan(str(tmp_path))
+    assert r.returncode == 2 and f"/{name}:1:" in r.stdout, r.stdout
+
+
+def test_probe_route_fails_when_the_transfer_fails():
+    import socket
+    import threading
+
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(5)
+    port = srv.getsockname()[1]
+
+    def serve():  # promises 100 bytes, sends 2, then closes: curl exits 18 while the status line said 200
+        while True:
+            try:
+                c, _ = srv.accept()
+            except OSError:
+                return
+            c.recv(4096)
+            c.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\nok")
+            c.close()
+
+    threading.Thread(target=serve, daemon=True).start()
+    try:
+        r, other = _probe(f"http://127.0.0.1:{port}")
+        assert any("GET /healthz: curl failed" in x for x in other), r.stdout
+        assert not any("PASS  GET /healthz" in x for x in r.stdout.splitlines())
+    finally:
+        srv.close()

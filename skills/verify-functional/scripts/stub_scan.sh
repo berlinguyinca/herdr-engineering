@@ -31,7 +31,7 @@ rc=$?
 # grep --null ends the file name with NUL, so colons in paths are safe: turn that NUL into SEP (\001) and match on it.
 SEP=$'\001'
 hits=$(tr '\0' '\001' <"$work/raw" | grep -v -E "(_test\.go|\.(test|spec)\.[A-Za-z]+|/test_[^/]*\.py)${SEP}[0-9]+:" \
-  | sed -E 's/placeholder="[^"]*"//g' | grep -iE "^[^${SEP}]*${SEP}[0-9]+:.*($pat)" | tr '\001' ':' || true)
+  | sed -E -e ':a' -e "s/^(([^${SEP}]*)${SEP}[0-9]+:.*)placeholder=\"[^\"]*\"(.*)\$/\\1\\3/" -e 'ta' | grep -iE "^[^${SEP}]*${SEP}[0-9]+:.*($pat)" | tr '\001' ':' || true)
 if [ -n "$hits" ]; then
   echo "$hits" | head -100
   echo

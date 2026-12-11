@@ -79,10 +79,9 @@ def crawl(browser, start, out, max_pages, routes=()):
             try:
                 resp = pg.goto(url, wait_until="networkidle", timeout=45000)
                 status = resp.status if resp else None
-                if vp == "desktop":
-                    rec["final_url"] = pg.url
-                    if url not in explicit and pg.url.split("#")[0] != url.split("#")[0]:
-                        rec["redirect"] = pg.url
+                rec["final_url" if vp == "desktop" else "phone_final_url"] = pg.url
+                if url not in explicit and pg.url.split("#")[0] != url.split("#")[0]:
+                    rec.setdefault("redirects", []).append(dict(viewport=vp, url=url, final_url=pg.url))
                 if url in explicit and landing_mismatch(url, pg.url):
                     rec["errors"].append(f"{tag}required route redirected to {pg.url}")
                 # Links are collected on both viewports: a phone-only nav (hamburger menu) must be crawled too.
@@ -119,9 +118,10 @@ def crawl(browser, start, out, max_pages, routes=()):
 def defects(pages):
     out = []
     for p in pages:
-        fu = p.get("final_url")
-        if fu and urlparse(fu).netloc != urlparse(p["url"]).netloc:
-            out.append(f"{p['url']}: navigation ended on another origin: {fu}")
+        for key, label in (("final_url", ""), ("phone_final_url", " (phone)")):
+            fu = p.get(key)
+            if fu and urlparse(fu).netloc != urlparse(p["url"]).netloc:
+                out.append(f"{p['url']}: navigation ended on another origin{label}: {fu}")
         if not (isinstance(p["status"], int) and 200 <= p["status"] < 300):
             out.append(f"{p['url']}: status {p['status']}")
         ps = p.get("phone_status")
@@ -162,7 +162,7 @@ def main():
         ref = crawl(b, a.reference, f"{a.out}/reference", a.max_pages)[0] if a.reference else None
         b.close()
     d = defects(site)
-    redirects = [dict(url=x["url"], final_url=x["redirect"]) for x in site if x.get("redirect")]
+    redirects = [r for x in site for r in x.get("redirects", [])]
     report = dict(start=a.start, redirects=redirects, pages=site, defects=d, skipped_by_page_cap=skipped, max_pages=a.max_pages, reference=ref)
     if ref is not None:
         rp = {urlparse(r["url"]).path for r in ref}
@@ -175,7 +175,7 @@ def main():
         print(f"reference pages: {len(ref)}; routes missing here: {report['routes_in_reference_missing_here']}")
     print(f"\nscreenshots: {a.out}/site/*.png" + (f" and {a.out}/reference/*.png" if ref else ""))
     for rd in redirects:  # login and canonical-slash redirects are normal for discovered links: visible, not defects
-        print(f"WARN  {rd['url']} redirected to {rd['final_url']}")
+        print(f"WARN  {rd['url']} redirected to {rd['final_url']}" + ("" if rd["viewport"] == "desktop" else f" ({rd['viewport']})"))
     if skipped:
         print(f"\nWARNING: {len(skipped)} discovered page(s) NOT visited because of --max-pages {a.max_pages} (raise it or list them in --routes):")
         for u in skipped[:20]:
