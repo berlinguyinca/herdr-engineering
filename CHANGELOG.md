@@ -28,7 +28,9 @@ YYYY-MM-DD. The format follows Keep a Changelog.
   with an explicit remote and a non-`HEAD` ref. Branch-gated rules do not match a protected branch of any of those names.
 - A branch-gated approval now needs a branch read at most 30 s before the decision (the live checkout, not the 15-minute
   context cache; `ContextRecord.branch_read_at`), and `act` re-reads it right before sending and aborts with
-  `aborted_branch_changed` if it differs, cannot be read or the pane is remote.
+  `aborted_branch_changed` if it differs, cannot be read or the pane is remote. The branch is read in the foreground
+  directory too (it must agree with the pane's cwd), and `act` re-lists the pane right before sending so a changed
+  cwd, session, agent or a newly focused pane no longer gets keys from a scan-time snapshot.
 
 ### Note: supervisor dispatch, restart and `policy apply-proposal` are not in this branch
 

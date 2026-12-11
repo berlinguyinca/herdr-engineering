@@ -39,10 +39,19 @@ def read_branch(cwd: str) -> str | None:
 
 
 def branch_of_pane(pane: PaneRef) -> str | None:
-    """Live branch of a local pane's checkout; a remote pane's checkout cannot be read from here."""
+    """Live branch of a local pane's checkout; a remote pane's checkout cannot be read from here.
+
+    Commands run in the foreground process's directory, which may differ from the pane's start cwd. It must sit inside
+    the start cwd and both must be on the same branch, otherwise the branch is unknown."""
     if pane.machine != LOCAL_MACHINE or not pane.cwd or not Path(pane.cwd).is_dir():
         return None
-    return read_branch(pane.cwd)
+    fg = pane.foreground_cwd
+    if not fg or fg == pane.cwd:
+        return read_branch(pane.cwd)
+    if not Path(fg).is_dir() or not Path(fg).resolve().is_relative_to(Path(pane.cwd).resolve()):
+        return None
+    branch = read_branch(fg)
+    return branch if branch == read_branch(pane.cwd) else None
 
 
 def _clip(text: str | None, limit: int) -> str | None:

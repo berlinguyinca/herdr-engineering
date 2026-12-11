@@ -200,7 +200,9 @@ prompt. An APPROVE whose action has a second line that is not a plain sentence i
 * Fail closed: unknown prompt, unknown or stale branch, changed screen or unlisted key means no send.
 * A branch-gated approval (git work, edits) is decided on the branch read live from the pane's checkout in that scan, never on the
   15-minute context cache, and `act` re-reads the branch immediately before sending: a changed, unreadable or remote branch
-  aborts the send (`aborted_branch_changed`) and raises an escalation.
+  aborts the send (`aborted_branch_changed`) and raises an escalation. The branch is read from the foreground process's
+  directory (which must sit inside the pane's start cwd and be on the same branch). Right before sending, the pane is re-listed:
+  a changed agent, session or directory aborts the send, and a pane that gained focus since the scan is not sent to.
 * Screens are never sent anywhere; the audit log keeps a 400 character excerpt and its hash.
 * The supervisor must not edit its own permission settings or the policy without human approval.
 * The permsync plan is a proposal; see the apply-path table below.

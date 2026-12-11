@@ -1,3 +1,4 @@
+import dataclasses
 import json
 import subprocess
 import time
@@ -123,3 +124,19 @@ def test_branch_of_pane_reads_only_local_panes_with_a_checkout(tmp_path):
     assert branch_of_pane(pane(str(repo))) == "feat/q"
     assert branch_of_pane(pane(str(repo), machine="bender")) is None
     assert branch_of_pane(pane(None)) is None
+
+
+def test_branch_of_pane_follows_the_foreground_checkout_and_refuses_one_that_disagrees(tmp_path):
+    repo = tmp_path / "w"
+    git_repo(repo, "feat/q")
+    sub = repo / "pkg"
+    sub.mkdir()
+    nested = repo / "vendor"
+    git_repo(nested, "main")
+    outside = tmp_path / "elsewhere"
+    git_repo(outside, "feat/q")
+    base = pane(str(repo))
+    assert branch_of_pane(dataclasses.replace(base, foreground_cwd=str(sub))) == "feat/q"
+    assert branch_of_pane(dataclasses.replace(base, foreground_cwd=str(nested))) is None  # nested repo on main
+    assert branch_of_pane(dataclasses.replace(base, foreground_cwd=str(outside))) is None  # not under the pane's cwd
+    assert branch_of_pane(dataclasses.replace(base, foreground_cwd=str(tmp_path / "gone"))) is None

@@ -16,13 +16,21 @@ from .control import SendGate
 from .human import HumanGuard
 from .limits import LimitGuard
 from .models import Finding, PaneRef, PromptKind, Verdict
-from .scan import KeySink, ScreenSource
+from .scan import KeySink, PaneLister, ScreenSource
 
 SAFE_KEYS = frozenset({"enter", "y", "1"})
 # A login prompt or a usage limit stays on a stale pane for days and its text drifts; escalate once per pane.
 STICKY_KINDS = frozenset({PromptKind.AUTH_REQUIRED, PromptKind.USAGE_LIMIT})
 LEDGER_TTL_S = 24 * 3600.0
 BranchReader = Callable[[PaneRef], str | None]
+PaneRefresher = Callable[[PaneRef], PaneRef | None]
+
+
+def refresher(lister: PaneLister) -> PaneRefresher:
+    """Re-list one pane (same machine, same id) so act() sees its cwd, session and focus as of now, not of the scan."""
+    def refresh(pane: PaneRef) -> PaneRef | None:
+        return next((p for p in lister.list_panes(pane.machine) if p.pane_id == pane.pane_id), None)
+    return refresh
 
 
 class ActResult(StrEnum):
@@ -113,12 +121,13 @@ def act(finding: Finding, *, apply: bool, screens: ScreenSource, sink: KeySink, 
         attention: AttentionCenter | None = None, settle_s: float = 1.0, attempts: int = 3,
         ledger: EscalationLedger | None = None, gate: SendGate | None = None,
         human: HumanGuard | None = None, limits: LimitGuard | None = None,
-        branch_reader: BranchReader | None = None) -> ActOutcome:
+        branch_reader: BranchReader | None = None, pane_refresher: PaneRefresher | None = None) -> ActOutcome:
     if ledger is not None and finding.verdict is Verdict.ESCALATE:
         if ledger.already(finding):
             return ActOutcome(ActResult.ALREADY_ESCALATED, "escalated earlier; not raised again")
         ledger.mark(finding)
-    outcome = _decide(finding, apply, screens, sink, attention, settle_s, attempts, gate, human, limits, branch_reader)
+    outcome = _decide(finding, apply, screens, sink, attention, settle_s, attempts, gate, human, limits, branch_reader,
+                      pane_refresher)
     if limits is not None and outcome.result in (ActResult.SENT_VERIFIED, ActResult.SENT_UNVERIFIED):
         limits.record(finding)
     if outcome.result is not ActResult.IGNORED:
@@ -129,7 +138,8 @@ def act(finding: Finding, *, apply: bool, screens: ScreenSource, sink: KeySink, 
 def _decide(finding: Finding, apply: bool, screens: ScreenSource, sink: KeySink,
             attention: AttentionCenter | None, settle_s: float, attempts: int,
             gate: SendGate | None = None, human: HumanGuard | None = None,
-            limits: LimitGuard | None = None, branch_reader: BranchReader | None = None) -> ActOutcome:
+            limits: LimitGuard | None = None, branch_reader: BranchReader | None = None,
+            pane_refresher: PaneRefresher | None = None) -> ActOutcome:
     if finding.kind is PromptKind.SUSPECT_INJECTION:  # whatever the verdict says, this is never sent
         _escalate(finding, attention)
         return ActOutcome(ActResult.ESCALATED, finding.reason)
@@ -173,6 +183,10 @@ def _decide(finding: Finding, apply: bool, screens: ScreenSource, sink: KeySink,
         changed = _changed_since_approval(finding, screens)
         if changed:
             return ActOutcome(ActResult.ABORTED_SCREEN_CHANGED, changed + "; no keys sent")
+    moved = _pane_moved(finding, pane_refresher)
+    if moved:
+        refused = ActResult.HUMAN_ACTIVE if moved == _FOCUSED else ActResult.ABORTED_SCREEN_CHANGED
+        return ActOutcome(refused, moved + "; no keys sent")
     drifted = _branch_drift(finding, branch_reader)  # last check of all: nothing slow runs between it and the send
     if drifted:
         _escalate(finding, attention)
@@ -180,6 +194,25 @@ def _decide(finding: Finding, apply: bool, screens: ScreenSource, sink: KeySink,
     if not sink.send_keys(finding.pane, keys):
         return ActOutcome(ActResult.SEND_FAILED, "herdr refused or failed to send keys", keys)
     return _verify(finding, screens, keys, settle_s, attempts)
+
+
+_FOCUSED = "pane gained focus since the scan: a person is looking at it"
+
+
+def _pane_moved(finding: Finding, refresher_fn: PaneRefresher | None) -> str | None:
+    """None when the pane is still the one that was scanned (same agent, session and directories) and unfocused."""
+    if refresher_fn is None:
+        return None
+    try:
+        now = refresher_fn(finding.pane)
+    except Exception:
+        return "pane could not be listed right before sending"
+    if now is None:
+        return "pane is no longer listed"
+    was = finding.pane
+    if (now.agent, now.session_id, now.cwd, now.foreground_cwd) != (was.agent, was.session_id, was.cwd, was.foreground_cwd):
+        return "pane's agent, session or directory changed since the scan"
+    return _FOCUSED if now.focused else None
 
 
 def _branch_drift(finding: Finding, branch_reader: BranchReader | None) -> str | None:

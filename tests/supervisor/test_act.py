@@ -1,7 +1,10 @@
+import dataclasses
 from pathlib import Path
 
+import pytest
+
 from herdr_engineering.attention import AttentionCenter
-from herdr_engineering.supervisor.act import ActResult, act
+from herdr_engineering.supervisor.act import ActResult, act, refresher
 from herdr_engineering.supervisor.audit import AuditLog
 from herdr_engineering.supervisor.classify import classify
 from herdr_engineering.supervisor.models import Finding, Verdict
@@ -224,3 +227,50 @@ def test_an_approval_that_is_not_branch_gated_never_reads_the_branch(tmp_path):
     pane = fleet.add(make_pane(), PROMPT, PROMPT, after_keys=IDLE)
     out, _ = run_with_branch(tmp_path, finding(pane), fleet, None)
     assert out.result is ActResult.SENT_VERIFIED
+
+
+# ---- the pane itself is re-listed right before the keys go out: cwd, session and focus are not scan-time guesses ----------
+
+def run_refreshed(tmp_path, f, fleet, lister=None):
+    audit = AuditLog(tmp_path / "audit.jsonl")
+    out = act(f, apply=True, screens=fleet, sink=fleet, audit=audit, settle_s=0, attempts=2,
+              pane_refresher=refresher(lister or fleet))
+    return out
+
+
+def replace_listed(fleet, pane, **changes):
+    fleet.panes[pane.machine] = [dataclasses.replace(pane, **changes)]
+
+
+def test_an_unchanged_pane_is_sent(tmp_path):
+    fleet = MemoryFleet()
+    pane = fleet.add(make_pane(), PROMPT, PROMPT, after_keys=IDLE)
+    assert run_refreshed(tmp_path, finding(pane), fleet).result is ActResult.SENT_VERIFIED
+
+
+def test_a_pane_that_gained_focus_since_the_scan_is_not_sent_to(tmp_path):
+    fleet = MemoryFleet()
+    pane = fleet.add(make_pane(), PROMPT)
+    replace_listed(fleet, pane, focused=True)
+    out = run_refreshed(tmp_path, finding(pane), fleet)
+    assert out.result is ActResult.HUMAN_ACTIVE and fleet.sent == []
+
+
+@pytest.mark.parametrize("change", [{"cwd": "/Users/u/other"}, {"foreground_cwd": "/Users/u/other"},
+                                    {"session_id": "s-2"}, {"agent": "pi"}])
+def test_a_pane_whose_cwd_or_session_changed_since_the_scan_is_not_sent_to(tmp_path, change):
+    fleet = MemoryFleet()
+    pane = fleet.add(make_pane(), PROMPT)
+    replace_listed(fleet, pane, **change)
+    out = run_refreshed(tmp_path, finding(pane), fleet)
+    assert out.result is ActResult.ABORTED_SCREEN_CHANGED and fleet.sent == []
+
+
+def test_a_pane_that_vanished_or_cannot_be_listed_is_not_sent_to(tmp_path):
+    fleet = MemoryFleet()
+    pane = fleet.add(make_pane(), PROMPT)
+    fleet.panes[pane.machine] = []
+    assert run_refreshed(tmp_path, finding(pane), fleet).result is ActResult.ABORTED_SCREEN_CHANGED
+    fleet.broken.add(pane.machine)
+    assert run_refreshed(tmp_path, finding(pane), fleet).result is ActResult.ABORTED_SCREEN_CHANGED
+    assert fleet.sent == []

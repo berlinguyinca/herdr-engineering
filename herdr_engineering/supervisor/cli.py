@@ -16,7 +16,7 @@ from typing import Any
 
 from ..attention import AttentionCenter
 from . import audit as audit_mod
-from .act import ActOutcome, ActResult, EscalationLedger, act
+from .act import ActOutcome, ActResult, EscalationLedger, act, refresher
 from .ci_cache import CiCache
 from .ci_watch import CiReader, LiveCiReader, TimingReader, collect_targets, render_ci, watch_ci
 from .conflicts import render_conflicts, scan_conflicts
@@ -192,7 +192,7 @@ def _run_once(args, svc: Services, attention: AttentionCenter,
             audit.record_finding(f)
         outcome = act(f, apply=args.apply, screens=svc.fleet, sink=svc.fleet, audit=audit,
                       attention=attention, ledger=ledger, gate=gate, human=human, limits=limits,
-                      branch_reader=svc.branch_of_pane)
+                      branch_reader=svc.branch_of_pane, pane_refresher=refresher(svc.fleet))
         outcomes.append((f, outcome))
         if svc.notifier and outcome.result in NOTIFY_RESULTS:
             svc.notifier.escalation(f)
