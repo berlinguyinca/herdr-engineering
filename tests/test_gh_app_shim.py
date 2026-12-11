@@ -90,6 +90,26 @@ def test_body_reading_dash_r_is_not_the_repo_flag(tmp_path, monkeypatch):
     assert shim.owner_of(args, cwd=str(tmp_path)) == "metabolomics-us"
 
 
+@pytest.mark.parametrize("args,owner", [
+    (["api", "graphql", "-f", 'query={ repository(owner: "InferWeave", name: "x") { id } }'], "inferweave"),
+    (["api", "graphql", "-f", "query=query($owner:String!){ repository(owner: $owner, name: \"x\") { id } }",
+      "-F", "owner=codingsandmore"], "codingsandmore"),
+    (["api", "graphql", "-f", 'query={ a: repository(owner: "x1", name: "y") { id } '
+                              'b: repository(owner: "x2", name: "y") { id } }'], None),
+    (["api", "graphql", "-f", "query=query($owner:String!){ repository(owner: $owner, name: \"x\") { id } }"],
+     None),
+])
+def test_graphql_owner_comes_from_the_query(args, owner, monkeypatch):
+    monkeypatch.setenv("GH_REPO", "metabolomics-us/go-modules")
+    assert shim.owner_of(args, cwd="/") == owner
+
+
+def test_merge_booleans_do_not_hide_the_repo_flag(monkeypatch):
+    monkeypatch.delenv("GH_REPO", raising=False)
+    assert shim.owner_of(["pr", "merge", "1", "-r", "-R", "InferWeave/x"], cwd="/") == "inferweave"
+    assert shim.owner_of(["pr", "merge", "1", "-s", "-m", "-R", "InferWeave/x"], cwd="/") == "inferweave"
+
+
 def test_owner_from_git_remote(tmp_path, monkeypatch):
     monkeypatch.delenv("GH_REPO", raising=False)
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
@@ -165,7 +185,7 @@ def test_read_classification(args, read):
     (["api", "graphql", "-f", "query={ repository(owner:\"a\", name:\"b\") { id } }"], True),
     (["api", "issues"], False),            # issues assigned to the authenticated user
     (["api", "repos/a/b"], False),         # its permissions field describes the caller
-    (["api", "graphql", "-f", "query={ rateLimit { remaining } }"], False),
+    (["api", "graphql", "-f", 'query={ rateLimit { remaining } repository(owner:"a", name:"b") { id } }'], False),
     (["api", "repos/a/b/commits/abc/check-runs"], True),
     (["api", "repos/a/b/actions/runs?per_page=5"], True),
     (["api", "repos/a/b/subscription"], False),

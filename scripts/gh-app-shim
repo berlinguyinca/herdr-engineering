@@ -228,8 +228,24 @@ def targets_github_com(args: list[str]) -> bool:
     return True
 
 
+def graphql_owner(args: list[str]) -> str | None:
+    """The single owner a graphql query names: repository(owner: "X" ...) literals, or an owner=X field for an
+    $owner variable. None when it names none, several, or cannot be read: the query then keeps the operator's login."""
+    _method, fields, _ = _api_parts(args[1:])
+    text = " ".join(fields)
+    owners = {m.group(1).lower() for m in re.finditer(r'owner\s*:\s*\\?"([A-Za-z0-9-]{1,39})\\?"', text)}
+    if re.search(r"owner\s*:\s*\$", text):
+        owners |= {f.split("=", 1)[1].lower() for f in fields if f.startswith("owner=") and _OWNER.match(
+            f.split("=", 1)[1])}
+        if not any(f.startswith("owner=") for f in fields):
+            return None
+    return owners.pop() if len(owners) == 1 else None
+
+
 def owner_of(args: list[str], cwd: str | None = None) -> str | None:
     """The GitHub owner a gh invocation acts on, or None when it cannot be told."""
+    if args[:1] == ["api"] and _api_path(args[1:]) == "graphql":
+        return graphql_owner(args)  # never the cwd or GH_REPO: the query names its own owner
     env_repo = os.environ.get("GH_REPO")
     # gh (pflag) uses the LAST -R/--repo; "--" ends the flags.
     repo_flag, i = None, 0
@@ -276,10 +292,11 @@ def owner_of(args: list[str], cwd: str | None = None) -> str | None:
 
 
 # Flags whose value is free text or data, never the target (so a link in a comment body is not a target).
-TEXT_VALUE_FLAGS = {"-b", "--body", "-t", "--title", "-m", "--message", "--body-file", "-F", "--field", "-f",
+# (-r, -s and -m are left out: in `pr merge` they are booleans, and skipping a "value" there could hide -R.)
+TEXT_VALUE_FLAGS = {"-b", "--body", "-t", "--title", "--message", "--body-file", "-F", "--field", "-f",
                     "--raw-field", "-q", "--jq", "--template", "-H", "--header", "--subject", "-n", "--notes",
                     "--notes-file", "-X", "--method", "--input", "-B", "--base", "-H", "--head", "-l", "--label",
-                    "-a", "--assignee", "-r", "--reviewer", "-L", "--limit", "-s", "--state", "--json", "-S",
+                    "-a", "--assignee", "--reviewer", "-L", "--limit", "--state", "--json", "-S",
                     "-c", "--comment", "--reason", "--match-head-commit", "--add-label", "--remove-label",
                     "--branch", "--topic", "--visibility", "--language", "-u", "--upstream-remote-name",
                     "--search", "-A", "--author", "--repo", "-R"}
