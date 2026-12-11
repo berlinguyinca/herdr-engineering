@@ -20,8 +20,10 @@ for Woodpecker (webhooks, config fetch, statuses, clones), which stalls when it 
   unlisted flag, grouped short flags, `pr review`, project flags) uses the operator's login, as before the shim.
 - Kept on the operator's login: `gh auth` (so git's credential helper and pushes are unchanged), `gh api user`,
   anything with `@me`, and calls where `GH_TOKEN`/`GITHUB_TOKEN` is already set.
-- Fails open: no key, no installation or a GitHub error runs gh with the operator's login and logs one line to
-  `~/.cache/herdr-gh-app/shim.log` (no secrets). `HERDR_GH_APP=off` bypasses it.
+- Fails open while getting a token: no key, no installation, an installation limited to selected repositories,
+  or a GitHub error when minting runs gh with the operator's login and logs one line to
+  `~/.cache/herdr-gh-app/shim.log` (no secrets). Once gh runs with the App token, an error from GitHub (403, 404)
+  is gh's answer as usual; nothing is retried. `HERDR_GH_APP=off` bypasses the shim.
 - Tokens are cached per owner in `~/.cache/herdr-gh-app/token-<app id>-<owner>.json` (0600) until 5 min before expiry.
 
 ## The App key

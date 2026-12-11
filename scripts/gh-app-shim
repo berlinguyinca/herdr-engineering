@@ -524,8 +524,9 @@ _PR_CREATE = {**_COMMON, **_TEXT, "-t": True, "--title": True, "-B": True, "--ba
               "-a": True, "--assignee": True, "--no-maintainer-edit": False}
 _EDIT = {**_COMMON, **_TEXT, "-t": True, "--title": True, "--add-label": True, "--remove-label": True}
 WRITE_COMMANDS = {
-    # pr create may push an unpublished head branch first: contents write too
-    "pr": {"create": (("pull_requests", "contents"), _PR_CREATE),
+    # pr create may push an unpublished head branch first, which can need contents and workflows write; the App
+    # holds no workflows permission, so in practice pr create keeps the operator's login.
+    "pr": {"create": (("pull_requests", "contents", "workflows"), _PR_CREATE),
            "comment": (("pull_requests",), {**_COMMON, **_TEXT}),
            "edit": (("pull_requests",), {**_EDIT, "-B": True, "--base": True}),
            "close": (("pull_requests",), {**_COMMON, "-c": True, "--comment": True}),  # -d also needs contents

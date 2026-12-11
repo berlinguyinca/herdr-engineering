@@ -336,7 +336,7 @@ def test_identity_dependent_calls_keep_the_user_token(args, user):
 
 
 @pytest.mark.parametrize("args,needed", [
-    (["pr", "create", "--title", "t"], ("pull_requests", "contents")),
+    (["pr", "create", "--title", "t"], ("pull_requests", "contents", "workflows")),
     (["pr", "merge", "1", "--auto"], ("pull_requests", "contents")),
     (["issue", "comment", "1", "-b", "x"], ("issues",)),
     (["api", "-X", "POST", "repos/a/b/issues/3/comments"], ("issues",)),
@@ -352,7 +352,7 @@ def test_identity_dependent_calls_keep_the_user_token(args, user):
     (["api", "-X", "POST", "repos/a/b/issues?x=1"], ("issues",)),
     (["api", "-iX", "POST", "repos/a/b/issues"], ("issues",)),
     (["pr", "-R", "a/b", "create"], None),  # group flags before the subcommand: not on the allowlist
-    (["pr", "create", "-R", "a/b", "--title=t", "-b", "x"], ("pull_requests", "contents")),
+    (["pr", "create", "-R", "a/b", "--title=t", "-b", "x"], ("pull_requests", "contents", "workflows")),
     (["pr", "create", "-dt", "x"], None),  # grouped short flags
     (["pr", "create", "--title", "x", "--some-new-flag"], None),
     (["pr", "merge", "1", "--squash", "--auto", "--delete-branch"], ("pull_requests", "contents")),
@@ -365,8 +365,8 @@ def test_identity_dependent_calls_keep_the_user_token(args, user):
     (["pr", "create", "--project", "Roadmap"], None),
     (["issue", "create", "-p", "Roadmap"], None),
     (["issue", "create", "-pRoadmap"], None),
-    (["pr", "create", "-b", "-p is fine"], ("pull_requests", "contents")),
-    (["pr", "create", "-t", "--project notes"], ("pull_requests", "contents")),
+    (["pr", "create", "-b", "-p is fine"], ("pull_requests", "contents", "workflows")),
+    (["pr", "create", "-t", "--project notes"], ("pull_requests", "contents", "workflows")),
     (["pr", "comment", "1", "--edit-last", "-b", "x"], None),
     (["issue", "comment", "1", "--delete-last"], None),
     (["api", "-X", "PUT", "repos/a/b/pulls/7/update-branch"], ("pull_requests", "contents")),
