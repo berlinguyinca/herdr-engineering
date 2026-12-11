@@ -1,0 +1,210 @@
+"""CLI for `herdr-eng pi-rollout` (plan | build | stage | restart | doctor | run). See docs/operations/pi-rollout.md."""
+from __future__ import annotations
+
+import json
+import sys
+import time
+from datetime import date
+from pathlib import Path
+
+from . import pi_rollout as pr
+from .errors import HerdrEngineeringError
+
+DEFAULT_CHECKOUT = Path.home() / "src" / "pi-engineering"
+DEFAULT_WORKTREES = Path.home() / ".local" / "share" / "worktrees"
+
+
+def _log(msg: str) -> None:
+    print(msg, file=sys.stderr, flush=True)
+
+
+def _machines(args) -> list[str | None]:
+    return list(args.machine) if args.machine else [None]
+
+
+def _home(args) -> Path:
+    return Path(args.home) if args.home else Path.home()
+
+
+def _out(args, data: dict) -> None:
+    if args.json:
+        print(json.dumps(data, indent=1, sort_keys=True))
+
+
+def _render_plan(rep: dict) -> str:
+    lines = [f"installed revision: {rep['installed_revision'] or 'unknown'}",
+             f"installed deploy branch: {rep['installed_deploy_branch'] or 'not found among origin/deploy/*'}",
+             f"target revision: {rep['target_revision'] or 'none (pass --revision, or run build)'}"]
+    lines.append(f"{'MACHINE':10} {'PANE':8} {'STATUS':8} {'SESSION':38} {'SOURCE':14} {'PI_ENG_REV':13} ACTION")
+    for p in rep["panes"]:
+        lines.append(f"{(p['machine'] or 'local'):10} {p['pane_id']:8} {p['status']:8} {(p['session_id'] or '-'):38} "
+                     f"{p['session_source']:14} {(p['pi_eng_rev'] or '-')[:12]:13} {p['action']}")
+    lines.append("restart order (canary first): " + (", ".join(rep["restart_order"]) or "-"))
+    lines.append("plan is a dry run: nothing was changed")
+    return "\n".join(lines)
+
+
+def _plan(args) -> dict:
+    info = pr.installed_info(_home(args))
+    installed = info.get("revision")
+    checkout = Path(args.checkout)
+    base = pr.find_deploy_branch(checkout, installed) if installed and checkout.is_dir() else None
+    panes = [p for m in _machines(args) for p in pr.Herdr(m).panes()]
+    return pr.plan_report(installed, base, args.revision, panes, args.canary)
+
+
+def cmd_plan(args) -> int:
+    rep = _plan(args)
+    print(json.dumps(rep, indent=1, sort_keys=True) if args.json else _render_plan(rep))
+    return 0
+
+
+def _build(args) -> dict:
+    installed = pr.installed_info(_home(args)).get("revision")
+    checkout = Path(args.checkout)
+    if not installed:
+        raise pr.RolloutError("no installed pi revision in installed.json")
+    base = args.base or pr.find_deploy_branch(checkout, installed)
+    if not base:
+        raise pr.RolloutError(f"no origin/deploy/* branch has tip {installed}; fetch, or pass --base")
+    branch = pr.deploy_branch_name(args.date or date.today().isoformat(), args.topic)
+    if args.dry_run:
+        return {"status": "dry-run", "branch": branch, "base": base, "previous_revision": installed}
+    pr.git(checkout, "fetch", "-q", "origin")
+    res = pr.build_deploy_branch(checkout, base, branch, Path(args.worktree_root), push=not args.no_push, log=_log)
+    res["previous_revision"] = installed
+    return res
+
+
+def cmd_build(args) -> int:
+    res = _build(args)
+    print(json.dumps(res, indent=1, sort_keys=True))
+    return 0 if res["status"] in ("built", "dry-run") else 1
+
+
+def cmd_stage(args) -> int:
+    if not args.revision:
+        print("stage needs --revision <40hex>", file=sys.stderr)
+        return 2
+    res = pr.stage(args.revision, _home(args), Path(args.stage_script) if args.stage_script else None)
+    print(json.dumps(res, indent=1, sort_keys=True))
+    return 0
+
+
+def _restart(args, target: str, previous: str | None, staged_at: float) -> dict:
+    timing = pr.Timing(idle_timeout=args.idle_timeout)
+    script = Path(args.stage_script) if args.stage_script else None
+    return pr.run_restart(_machines(args), target, previous, staged_at, timing, canary=args.canary,
+                          only=args.pane or None, send_continue=args.cont,
+                          restage=lambda rev: pr.stage(rev, _home(args), script), log=_log)
+
+
+def _record(args, target, previous, res, extra=None) -> Path:
+    rec = {"revision": target, "previous_revision": previous, "machines": [m or "local" for m in _machines(args)],
+           "panes": res["panes"], "rollback": res["rollback"], "stopped": res["stopped"],
+           "continue": bool(args.cont), "finished_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), **(extra or {})}
+    return pr.write_record(rec, Path(args.state_dir) if args.state_dir else None)
+
+
+def cmd_restart(args) -> int:
+    target = args.revision or pr.installed_info(_home(args)).get("revision")
+    if not target:
+        print("no --revision and no installed revision", file=sys.stderr)
+        return 2
+    res = _restart(args, target, args.previous, time.time() - 1 if args.staged_before is None else args.staged_before)
+    path = _record(args, target, args.previous, res)
+    print(json.dumps({**res, "record": str(path)}, indent=1, sort_keys=True))
+    return 1 if res["stopped"] else 0
+
+
+def cmd_run(args) -> int:
+    if args.dry_run:
+        rep = _plan(args)
+        if not args.revision:
+            rep["build"] = _build(args)
+        print(json.dumps(rep, indent=1, sort_keys=True) if args.json else _render_plan(rep))
+        return 0
+    previous = pr.installed_info(_home(args)).get("revision")
+    target = args.revision
+    if not target:
+        built = _build(args)
+        print(json.dumps(built, indent=1, sort_keys=True))
+        if built["status"] != "built":
+            return 1
+        target = built["revision"]
+    staged_at = time.time()
+    staged = pr.stage(target, _home(args), Path(args.stage_script) if args.stage_script else None)
+    res = _restart(args, target, previous, staged_at)
+    path = _record(args, target, previous, res, {"staged": staged})
+    print(json.dumps({**res, "record": str(path)}, indent=1, sort_keys=True))
+    return 1 if res["stopped"] else 0
+
+
+def cmd_doctor(args) -> int:
+    rc = 0
+    for m in _machines(args):
+        h = pr.Herdr(m)
+        rep = pr.doctor(h)
+        if not rep["pi_integration_installed"] and args.install_integration:
+            h.integration_install_pi()
+            rep = {**pr.doctor(h), "installed_now": True}
+        print(json.dumps(rep, sort_keys=True) if args.json else
+              f"{m or 'local'}: herdr pi integration {'installed' if rep['pi_integration_installed'] else 'NOT installed'}"
+              f" ({rep['line']})" + ("" if rep["pi_integration_installed"] else
+                                     "; run doctor --install-integration (session ids otherwise come from pane read)"))
+        rc |= 0 if rep["pi_integration_installed"] else 1
+    return rc
+
+
+def _wrap(fn):
+    def run(args) -> int:
+        try:
+            return fn(args)
+        except HerdrEngineeringError as e:
+            print(f"pi-rollout: {e}", file=sys.stderr)
+            return 1
+    return run
+
+
+def register(sub) -> None:
+    p = sub.add_parser("pi-rollout", help="build, stage and restart pi-engineering in herdr pi panes (default: plan)")
+    p.set_defaults(func=_wrap(cmd_plan), pi_cmd=None)
+    csub = p.add_subparsers(dest="pi_rollout_command", required=False)
+
+    def common(sp):
+        sp.add_argument("--machine", action="append", metavar="LABEL", help="herdr saved machine (repeatable; default local)")
+        sp.add_argument("--revision", help="target 40-hex revision")
+        sp.add_argument("--home", help="home holding installed.json and ~/.pi (default: $HOME)")
+        sp.add_argument("--checkout", default=str(DEFAULT_CHECKOUT), help="pi-engineering checkout (never built in place)")
+        sp.add_argument("--canary", metavar="PANE", help="pane to restart first (default: first idle)")
+        sp.add_argument("--json", action="store_true")
+        sp.add_argument("--stage-script", help="stage-release.py path (default: checkout copy, else installed copy)")
+        sp.add_argument("--state-dir", help="record directory (default: $XDG_STATE_HOME/herdr-engineering/pi-rollout)")
+        sp.add_argument("--topic", default="rollout", help="deploy branch topic: deploy/<date>-<topic>")
+        sp.add_argument("--date", help="YYYY-MM-DD for the branch name (default today)")
+        sp.add_argument("--base", help="base origin/deploy/* branch (default: the one at the installed revision)")
+        sp.add_argument("--worktree-root", default=str(DEFAULT_WORKTREES / "pi-engineering-rollout"))
+        sp.add_argument("--no-push", action="store_true", help="build and verify but do not push")
+        sp.add_argument("--pane", action="append", help="restrict restart to this pane (repeatable)")
+        sp.add_argument("--idle-timeout", type=float, default=600.0, help="seconds to wait for a busy pane (then skipped)")
+        sp.add_argument("--continue", dest="cont", action="store_true", help="send the continue prompt to restarted panes")
+        sp.add_argument("--previous", help="previous revision for canary rollback (restart only)")
+        sp.add_argument("--staged-before", type=float, help=argparse_suppress())
+        sp.add_argument("--dry-run", action="store_true")
+        sp.add_argument("--install-integration", action="store_true", help="doctor: run `herdr integration install pi`")
+
+    for name, fn, hlp in (("plan", cmd_plan, "dry run: list panes, revisions and the restart order; changes nothing"),
+                          ("build", cmd_build, "deploy/<date>-<topic> from the installed deploy branch + origin/main, verify, push"),
+                          ("stage", cmd_stage, "stage --revision via stage-release.py and confirm installed.json/settings"),
+                          ("restart", cmd_restart, "restart idle pi panes onto the staged revision, canary first"),
+                          ("doctor", cmd_doctor, "report (and optionally install) the herdr pi integration"),
+                          ("run", cmd_run, "build, stage, restart (--dry-run = plan)")):
+        sp = csub.add_parser(name, help=hlp)
+        common(sp)
+        sp.set_defaults(func=_wrap(fn))
+    common(p)
+
+
+def argparse_suppress() -> str:
+    import argparse
+    return argparse.SUPPRESS

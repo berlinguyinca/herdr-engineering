@@ -1,0 +1,244 @@
+"""pi-rollout: decision logic on recorded live herdr JSON, real git repos, real stage-release.py, real herdr (read-only).
+
+Fixtures in tests/fixtures/pi_rollout are verbatim `herdr 0.9.5` output (agent list/get, pane process-info,
+integration status). pane_read_resume.txt follows the documented pi quit output ("To resume this session:" then
+`pi --session <id>`); a live capture needs a real /quit, which tests never do. The agent_session/tokens variants
+are the recorded agents with the schema's `AgentInfo.agent_session` and `tokens.pi_eng_rev` fields added.
+"""
+import json
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from herdr_engineering import pi_rollout as pr
+from herdr_engineering.cli import main
+
+FIX = Path(__file__).parent / "fixtures" / "pi_rollout"
+T = "a" * 40
+OLD = "b" * 40
+
+
+def load(name):
+    return json.loads((FIX / name).read_text())
+
+
+def with_fields(rev=None, session=None, status=None):
+    data = load("agent_list.json")
+    for a in data["result"]["agents"]:
+        if a["agent"] != "pi":
+            continue
+        if rev:
+            a["tokens"] = {"pi_eng_rev": rev}
+        if session:
+            a["agent_session"] = {"source": "herdr:pi", "agent": "pi", "kind": "id", "value": session}
+        if status:
+            a["agent_status"] = status
+    return data
+
+
+# ---- parsing ------------------------------------------------------------------------------------
+def test_parse_live_agent_list_only_pi_and_tolerates_missing_fields():
+    panes = pr.parse_pi_panes(load("agent_list.json"))
+    assert panes and all(p.session_source == "unknown" and p.pi_eng_rev is None for p in panes)
+    assert {p.pane_id for p in panes} == {a["pane_id"] for a in load("agent_list.json")["result"]["agents"] if a["agent"] == "pi"}
+
+
+def test_parse_agent_get_and_fields():
+    one = pr.parse_pi_panes(load("agent_get_pi.json"))
+    assert len(one) == 1 and one[0].pane_id == "w4:p1"
+    p = pr.parse_pi_panes(with_fields(rev=T, session="sess-123456"))[0]
+    assert (p.pi_eng_rev, p.session_id, p.session_source) == (T, "sess-123456", "agent_session")
+    assert pr.parse_pi_panes(with_fields(rev="not-hex"))[0].pi_eng_rev is None
+
+
+def test_resume_hint_parse_and_session_resolution():
+    text = (FIX / "pane_read_resume.txt").read_text()
+    assert pr.parse_resume_session(text) == "0f6c2a1e-9b7d-4c1e-8a55-3d2f6b1c7e90"
+    assert pr.parse_resume_session("no hint here\n$ ") is None
+    assert pr.parse_resume_session("To resume this session:\n  rm -rf x\n") is None
+    bare = pr.parse_pi_panes(load("agent_list.json"))[0]
+    assert pr.resolve_session(bare, text)[1] == "pane_read"
+    assert pr.resolve_session(bare, None) == (None, "unknown")
+    known = pr.parse_pi_panes(with_fields(session="sess-123456"))[0]
+    assert pr.resolve_session(known, text) == ("sess-123456", "agent_session")
+
+
+# ---- decisions ----------------------------------------------------------------------------------
+def test_never_interrupt_busy_and_canary_first():
+    data = with_fields(rev=OLD)
+    pi = [a for a in data["result"]["agents"] if a["agent"] == "pi"]
+    pi[0]["agent_status"] = "working"
+    pi[1]["agent_status"] = "idle"
+    pi[2]["agent_status"] = "idle"
+    pi[2]["tokens"] = {"pi_eng_rev": T}
+    panes = pr.parse_pi_panes(data)
+    acts = {p.pane_id: pr.pane_action(p, T) for p in panes}
+    assert acts[pi[0]["pane_id"]] == "wait" and acts[pi[1]["pane_id"]] == "restart" and acts[pi[2]["pane_id"]] == "current"
+    order = pr.order_for_restart(panes, T)
+    assert [p.pane_id for p in order] == [pi[1]["pane_id"], pi[0]["pane_id"]]   # idle first, busy later, current dropped
+    assert pr.order_for_restart(panes, T, canary=pi[0]["pane_id"])[0].pane_id == pi[0]["pane_id"]
+    for status in ("blocked", "done", "unknown"):
+        pi[0]["agent_status"] = status
+        assert pr.pane_action(pr.parse_pi_panes(data)[0], T) == "wait"
+
+
+def test_verify_and_canary_and_rollback_decisions():
+    assert pr.verify_new_build(T, T, None, 100, 1, 2)[0]
+    assert not pr.verify_new_build(T, OLD, 200, 100, 1, 2)[0]            # reports a different build: fail
+    assert pr.verify_new_build(T, None, 200, 100, 1, 2)[0]               # no token: new pid after staging
+    assert not pr.verify_new_build(T, None, 50, 100, 1, 2)[0]            # started before staging
+    assert not pr.verify_new_build(T, None, 200, 100, 1, 1)[0]           # same pid
+    assert pr.canary_decision({"result": "restarted"}) == "proceed"
+    assert pr.canary_decision({"result": "failed"}) == "rollback"
+
+
+def test_continue_message_never_approves():
+    m = pr.continue_message(T)
+    assert T in m and "Continue where you left off" in m and "ask the owner" in m and "not approval" in m
+
+
+def test_plan_report_lists_target_and_actions():
+    rep = pr.plan_report(OLD, "origin/deploy/x", T, pr.parse_pi_panes(with_fields(rev=OLD)))
+    assert rep["target_revision"] == T and rep["restart_order"] and all(r["action"] == "restart" for r in rep["panes"])
+    assert pr.deploy_branch_name("2026-12-10", "ctx") == "deploy/2026-12-10-ctx"
+    with pytest.raises(pr.RolloutError):
+        pr.deploy_branch_name("2026-12-10", "bad topic;")
+
+
+def test_process_info_fixture_matches_accessor_shape():
+    info = load("process_info.json")["result"]["process_info"]
+    assert isinstance(info["foreground_processes"][0]["pid"], int)
+
+
+# ---- records ------------------------------------------------------------------------------------
+def test_record_written_privately(tmp_path):
+    path = pr.write_record({"revision": T, "previous_revision": OLD, "panes": [{"pane": "w1:p1", "result": "restarted"}],
+                            "rollback": None}, tmp_path / "state")
+    data = json.loads(path.read_text())
+    assert data["revision"] == T and data["panes"][0]["result"] == "restarted"
+    assert oct(path.stat().st_mode & 0o777) == "0o600"
+    assert pr.write_record({"revision": T}, tmp_path / "state") != path
+
+
+def test_state_dir_follows_xdg(monkeypatch, tmp_path):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    assert pr.state_dir() == tmp_path / "herdr-engineering" / "pi-rollout"
+
+
+# ---- real git repos: deploy branch build --------------------------------------------------------
+GIT_ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+
+
+def g(repo, *a):
+    return subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True, text=True,
+                          env={**os.environ, **GIT_ENV}).stdout.strip()
+
+
+def commit(repo, name, text, msg):
+    (Path(repo) / name).write_text(text)
+    g(repo, "add", name)
+    g(repo, "commit", "-qm", msg)
+
+
+@pytest.fixture
+def repos(tmp_path):
+    origin = tmp_path / "origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
+    work = tmp_path / "work"
+    subprocess.run(["git", "clone", "-q", str(origin), str(work)], check=True, capture_output=True)
+    g(work, "checkout", "-q", "-b", "main")
+    commit(work, "a.txt", "1\n", "init")
+    g(work, "push", "-q", "origin", "main")
+    g(work, "checkout", "-q", "-b", "deploy/2026-12-09-x")
+    commit(work, "feature.txt", "f\n", "feature")
+    g(work, "push", "-q", "origin", "deploy/2026-12-09-x")
+    g(work, "checkout", "-q", "main")
+    mine = tmp_path / "checkout"          # the user's checkout: must stay untouched
+    subprocess.run(["git", "clone", "-q", str(origin), str(mine)], check=True, capture_output=True)
+    return origin, work, mine
+
+
+def test_find_deploy_branch_by_tip(repos):
+    _, work, mine = repos
+    tip = g(mine, "rev-parse", "origin/deploy/2026-12-09-x")
+    assert pr.find_deploy_branch(mine, tip) == "origin/deploy/2026-12-09-x"
+    assert pr.find_deploy_branch(mine, "0" * 40) is None
+
+
+def test_build_merges_main_runs_checks_and_pushes(repos, tmp_path, monkeypatch):
+    origin, work, mine = repos
+    for k, v in GIT_ENV.items():
+        monkeypatch.setenv(k, v)
+    commit(work, "b.txt", "main change\n", "main moves")
+    g(work, "push", "-q", "origin", "main")
+    g(mine, "fetch", "-q", "origin")
+    head_before = g(mine, "rev-parse", "HEAD")
+    res = pr.build_deploy_branch(mine, "origin/deploy/2026-12-09-x", "deploy/2026-12-10-t", tmp_path / "wt",
+                                 checks=[["sh", "-c", "test -f b.txt && test -f feature.txt"]])
+    assert res["status"] == "built" and res["pushed"] and res["merged_main"]
+    assert g(origin, "rev-parse", "deploy/2026-12-10-t") == res["revision"]
+    assert g(mine, "rev-parse", "HEAD") == head_before and g(mine, "status", "--porcelain") == ""
+    with pytest.raises(pr.RolloutError):   # branch name already taken
+        pr.build_deploy_branch(mine, "origin/deploy/2026-12-09-x", "deploy/2026-12-10-t", tmp_path / "wt2", checks=[])
+
+
+def test_build_stops_on_conflict_and_does_not_push(repos, tmp_path, monkeypatch):
+    origin, work, mine = repos
+    for k, v in GIT_ENV.items():
+        monkeypatch.setenv(k, v)
+    commit(work, "feature.txt", "main version\n", "main edits feature file")
+    g(work, "push", "-q", "origin", "main")
+    g(mine, "fetch", "-q", "origin")
+    res = pr.build_deploy_branch(mine, "origin/deploy/2026-12-09-x", "deploy/2026-12-10-c", tmp_path / "wt", checks=[])
+    assert res["status"] == "conflict" and res["conflicts"] == ["feature.txt"] and not res["pushed"]
+    assert subprocess.run(["git", "-C", str(origin), "rev-parse", "-q", "--verify", "deploy/2026-12-10-c"],
+                          capture_output=True).returncode != 0
+
+
+def test_build_failed_check_does_not_push(repos, tmp_path, monkeypatch):
+    origin, _, mine = repos
+    for k, v in GIT_ENV.items():
+        monkeypatch.setenv(k, v)
+    res = pr.build_deploy_branch(mine, "origin/deploy/2026-12-09-x", "deploy/2026-12-10-f", tmp_path / "wt",
+                                 checks=[["sh", "-c", "exit 0"], ["sh", "-c", "echo lint broke; exit 3"]])
+    assert res["status"] == "check_failed" and res["failed_check"][-1].startswith("echo lint") and not res["pushed"]
+    assert subprocess.run(["git", "-C", str(origin), "rev-parse", "-q", "--verify", "deploy/2026-12-10-f"],
+                          capture_output=True).returncode != 0
+
+
+# ---- real stage-release.py with a temp home -----------------------------------------------------
+def _github_reachable():
+    return subprocess.run(["git", "ls-remote", "https://github.com/berlinguyinca/pi-engineering.git", "HEAD"],
+                          capture_output=True, timeout=30).returncode == 0
+
+
+@pytest.mark.skipif(not shutil.which("git") or not _github_reachable(), reason="needs github access")
+def test_stage_with_temp_home_is_idempotent(tmp_path):
+    rev = "c101387f884414681388372e0ddf0890e8996860"
+    first = pr.stage(rev, tmp_path)
+    assert first["revision"] == rev and first["verification"]["settings_package_matches"]
+    assert pr.installed_info(tmp_path)["revision"] == rev
+    assert pr.stage(rev, tmp_path)["changed"] is False
+    with pytest.raises(pr.RolloutError):
+        pr.stage("abc", tmp_path)
+
+
+# ---- CLI against the real herdr (read-only) -----------------------------------------------------
+live = pytest.mark.skipif(not shutil.which("herdr") or subprocess.run(
+    ["herdr", "agent", "list"], capture_output=True).returncode != 0, reason="no running herdr")
+
+
+@live
+def test_cli_plan_and_doctor_are_read_only(capsys, tmp_path):
+    before = subprocess.run(["herdr", "agent", "list"], capture_output=True, text=True).stdout
+    assert main(["pi-rollout", "plan", "--json", "--home", str(tmp_path), "--revision", T]) == 0
+    rep = json.loads(capsys.readouterr().out)
+    assert rep["target_revision"] == T and "restart_order" in rep
+    ids = {a["pane_id"] for a in json.loads(before)["result"]["agents"] if a["agent"] == "pi"}
+    assert {p["pane_id"] for p in rep["panes"]} == ids
+    assert main(["pi-rollout", "doctor", "--json"]) in (0, 1)
+    assert "pi_integration_installed" in json.loads(capsys.readouterr().out)
+    assert main(["pi-rollout", "--json", "--home", str(tmp_path)]) == 0   # default subcommand is plan

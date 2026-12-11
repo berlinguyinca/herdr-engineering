@@ -5,6 +5,10 @@ YYYY-MM-DD. The format follows Keep a Changelog.
 
 ## [Unreleased]
 
+### Feature: `herdr-eng pi-rollout` (build, stage, restart pi panes)
+
+- `herdr_engineering/pi_rollout.py`, `pi_rollout_cli.py`: plan (default, read-only), build, stage, restart, run and doctor for rolling pi-engineering out to herdr pi panes (canary first, idle panes only, session resume, rollback decision, JSON record). Runbook: `docs/operations/pi-rollout.md`; contract: `docs/specs/2026-12-10-pi-rollout/ACCEPTANCE.md`. Tests: `tests/test_pi_rollout.py`.
+
 ### Fix: the process scan skips the scanner's own unreadable wrapper chain
 
 - `herdr_engineering/build_cleanup.py`: a CI job runs as `slurm_script -> starter -> ... -> pytest` and its wrappers are non-dumpable, so their `/proc/<pid>/exe` is closed to the same user. `_scan` now skips an unreadable process that is an ancestor of the scanner (`_own_ancestors`, the `PPid` chain), keeping what its command line names, instead of walking its ancestry and failing the whole scan ("process list unreadable") when that walk reaches Herdr or cannot be completed. `_ancestry_is_herdr` also ends the walk, as "not Herdr", at an ancestor that exists but belongs to another user (`kill(pid, 0)` gives `EPERM`; `hidepid` hides a root `slurmstepd`), since only this user's process can be this user's Herdr. An unreadable process that is not an ancestor and descends from Herdr, a vanished ancestor and a cycle still fail closed. Tests: `tests/test_build_cleanup_own_ancestry.py`.

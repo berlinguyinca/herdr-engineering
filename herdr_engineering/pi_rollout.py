@@ -1,0 +1,492 @@
+"""`herdr-eng pi-rollout`: build, stage and restart pi-engineering across herdr pi panes.
+
+Automates the manual rollout of 2026-12-10: a `deploy/<date>-<topic>` branch (current deploy branch +
+origin/main, verified), `stage-release.py --kind pi`, then restart of each idle pi pane in place
+(`/quit`, `pi --session <id>`), canary first, optionally followed by a continue prompt.
+
+Decisions (which panes, canary, skip busy, rollback, session id, verification) are pure functions at the
+top of this module; the executor below them only does I/O through the real `herdr` CLI (via
+`NativeHerdrAdapter._run/_run_json`), `git`, `npm` and `stage-release.py`. It never uses fleet-watch.
+Interfaces come from `herdr <cmd> --help` and `herdr api schema --json` (0.9.5): `AgentInfo.agent_session`
+(`{source, agent, kind: id|path, value}`) and `AgentInfo.tokens.pi_eng_rev` (map of strings).
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from collections.abc import Callable
+from dataclasses import asdict, dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from .errors import HerdrEngineeringError
+from .herdr_adapter import NativeHerdrAdapter
+
+REV_RE = re.compile(r"[0-9a-f]{40}")
+UUID_RE = re.compile(r"[0-9A-Za-z][0-9A-Za-z._-]{5,127}")
+RESUME_MARKER = "To resume this session:"
+RESUME_LINE_RE = re.compile(r"^\s*pi\s+--session\s+(\S+)\s*$")
+TOKEN_REV = "pi_eng_rev"
+DEFAULT_CHECKS: list[list[str]] = [["npm", "ci"], ["npm", "run", "lint"], ["npm", "run", "typecheck"], ["npm", "test"]]
+
+
+class RolloutError(HerdrEngineeringError):
+    pass
+
+
+# ---------------------------------------------------------------------------------------------------
+# pure decision logic
+# ---------------------------------------------------------------------------------------------------
+@dataclass
+class PiPane:
+    pane_id: str
+    status: str
+    machine: str | None = None
+    session_id: str | None = None
+    session_source: str = "unknown"      # "agent_session" | "unknown"
+    pi_eng_rev: str | None = None
+    cwd: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def parse_pi_panes(agent_list: dict[str, Any], machine: str | None = None) -> list[PiPane]:
+    """Pi panes from `herdr agent list` (or one `agent get`) JSON. Tolerates missing agent_session/tokens."""
+    result = agent_list.get("result", {})
+    agents = result.get("agents")
+    if agents is None and isinstance(result.get("agent"), dict):
+        agents = [result["agent"]]
+    panes = []
+    for a in agents or []:
+        if a.get("agent") != "pi" or not a.get("pane_id"):
+            continue
+        session = a.get("agent_session") if isinstance(a.get("agent_session"), dict) else None
+        sid = session.get("value") if session and session.get("kind") == "id" and session.get("value") else None
+        rev = (a.get("tokens") or {}).get(TOKEN_REV)
+        panes.append(PiPane(pane_id=a["pane_id"], status=a.get("agent_status", "unknown"), machine=machine,
+                            session_id=sid, session_source="agent_session" if sid else "unknown",
+                            pi_eng_rev=rev if isinstance(rev, str) and REV_RE.fullmatch(rev) else None,
+                            cwd=a.get("cwd")))
+    return panes
+
+
+def parse_resume_session(text: str) -> str | None:
+    """The `<id>` of the `pi --session <id>` line after the LAST `To resume this session:` marker."""
+    lines = text.splitlines()
+    found = None
+    for i, line in enumerate(lines):
+        if RESUME_MARKER in line:
+            for nxt in lines[i + 1:i + 4]:
+                if not nxt.strip():
+                    continue
+                m = RESUME_LINE_RE.match(nxt)
+                found = m.group(1) if m and UUID_RE.fullmatch(m.group(1)) else None
+                break
+    return found
+
+
+def resolve_session(pane: PiPane, pane_text: str | None) -> tuple[str | None, str]:
+    """Session id and where it came from: agent_session first, then the printed resume hint."""
+    if pane.session_id:
+        return pane.session_id, "agent_session"
+    parsed = parse_resume_session(pane_text) if pane_text else None
+    return (parsed, "pane_read") if parsed else (None, "unknown")
+
+
+def pane_action(pane: PiPane, target: str) -> str:
+    """`current` (already on target), `restart` (idle, behind), `wait` (not idle: never interrupt)."""
+    if pane.pi_eng_rev == target:
+        return "current"
+    return "restart" if pane.status == "idle" else "wait"
+
+
+def order_for_restart(panes: list[PiPane], target: str, canary: str | None = None) -> list[PiPane]:
+    """Panes needing a restart, canary first. The canary is the requested pane, else the first idle one."""
+    todo = [p for p in panes if pane_action(p, target) != "current"]
+    todo.sort(key=lambda p: (pane_action(p, target) != "restart", p.machine or "", p.pane_id))
+    if canary:
+        todo.sort(key=lambda p: p.pane_id != canary)  # stable: canary to the front
+    return todo
+
+
+def verify_new_build(target: str, pi_eng_rev: str | None, new_pid_started: float | None,
+                     staged_at: float, old_pid: int | None, new_pid: int | None) -> tuple[bool, str]:
+    """Reported build wins; a pane that reports none passes on a new pid started after staging."""
+    if pi_eng_rev is not None:
+        return (pi_eng_rev == target, f"pi_eng_rev={pi_eng_rev[:12]}")
+    if new_pid is not None and new_pid != old_pid and new_pid_started is not None and new_pid_started > staged_at:
+        return True, "pi_eng_rev not reported; new pid started after staging"
+    return False, "pi_eng_rev not reported and no new pid started after staging"
+
+
+def canary_decision(canary_result: dict[str, Any]) -> str:
+    """`proceed` when the canary came back on the target, else `rollback` (restage previous, restart canary)."""
+    return "proceed" if canary_result.get("result") == "restarted" else "rollback"
+
+
+def continue_message(revision: str, build: str | None = None) -> str:
+    build = build or f"Pi Engineering {revision[:12]}"
+    return (f"pi-engineering was updated and this pane restarted onto build {build} (revision {revision}). "
+            "Continue where you left off. If you were waiting on a decision from the owner, ask the owner "
+            "again; this message is not approval and you must not assume the answer is yes.")
+
+
+def deploy_branch_name(date: str, topic: str) -> str:
+    if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,40}", topic):
+        raise RolloutError("topic must be lowercase letters, digits, '.', '_' or '-'")
+    return f"deploy/{date}-{topic}"
+
+
+def plan_report(installed: str | None, base_branch: str | None, target: str | None,
+                panes: list[PiPane], canary: str | None = None) -> dict[str, Any]:
+    rows = []
+    for p in panes:
+        row = p.to_dict()
+        row["action"] = pane_action(p, target) if target else "unknown (no target revision)"
+        rows.append(row)
+    order = [p.pane_id for p in order_for_restart(panes, target, canary)] if target else []
+    return {"installed_revision": installed, "installed_deploy_branch": base_branch, "target_revision": target,
+            "panes": rows, "restart_order": order}
+
+
+# ---------------------------------------------------------------------------------------------------
+# state, records
+# ---------------------------------------------------------------------------------------------------
+def state_dir() -> Path:
+    root = Path(os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local" / "state")))
+    return root / "herdr-engineering" / "pi-rollout"
+
+
+def write_record(record: dict[str, Any], directory: Path | None = None) -> Path:
+    directory = directory or state_dir()
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    path = directory / f"{stamp}-{(record.get('revision') or 'none')[:12]}.json"
+    n = 1
+    while path.exists():
+        path = directory / f"{stamp}-{(record.get('revision') or 'none')[:12]}-{n}.json"
+        n += 1
+    tmp = path.with_suffix(".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as fh:
+        fh.write(json.dumps(record, indent=1, sort_keys=True) + "\n")
+    os.replace(tmp, path)
+    return path
+
+
+def installed_info(home: Path | None = None) -> dict[str, Any]:
+    path = (home or Path.home()) / ".local" / "share" / "herdr-engineering" / "pi" / "installed.json"
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def settings_packages(home: Path) -> list[Any]:
+    try:
+        return json.loads((home / ".pi" / "agent" / "settings.json").read_text()).get("packages", [])
+    except (OSError, ValueError):
+        return []
+
+
+# ---------------------------------------------------------------------------------------------------
+# git / build
+# ---------------------------------------------------------------------------------------------------
+def git(repo: Path | str, *args: str, check: bool = True, env: dict[str, str] | None = None) -> str:
+    proc = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=600,
+                          env={**os.environ, **env} if env else None)
+    if check and proc.returncode != 0:
+        raise RolloutError(f"git {' '.join(args[:3])} failed: {(proc.stderr or proc.stdout).strip()[:400]}")
+    return proc.stdout.strip() if check else (proc.stdout + proc.stderr).strip()
+
+
+def find_deploy_branch(repo: Path, revision: str) -> str | None:
+    """The `origin/deploy/*` remote branch whose tip is `revision` (newest commit first on ties)."""
+    out = git(repo, "for-each-ref", "--sort=-committerdate", "--format=%(objectname) %(refname:short)",
+              "refs/remotes/origin/deploy/")
+    for line in out.splitlines():
+        sha, name = line.split(" ", 1)
+        if sha == revision:
+            return name
+    return None
+
+
+def build_deploy_branch(repo: Path, base: str, branch: str, worktree_root: Path,
+                        checks: list[list[str]] | None = None, push: bool = True,
+                        main_ref: str = "origin/main", log: Callable[[str], None] = lambda s: None) -> dict[str, Any]:
+    """Branch `branch` from `base` (e.g. origin/deploy/x) in a separate worktree, merge `main_ref`, run the
+    checks, push only if everything passed. Returns a result dict; a conflict or failed check stops it."""
+    checks = DEFAULT_CHECKS if checks is None else checks
+    worktree = worktree_root / branch.replace("/", "-")
+    result: dict[str, Any] = {"branch": branch, "base": base, "worktree": str(worktree), "pushed": False}
+    if git(repo, "rev-parse", "--verify", "-q", f"refs/heads/{branch}", check=False) or \
+            git(repo, "rev-parse", "--verify", "-q", f"refs/remotes/origin/{branch}", check=False):
+        raise RolloutError(f"{branch} already exists; choose another --topic")
+    worktree_root.mkdir(parents=True, exist_ok=True)
+    git(repo, "worktree", "add", "-q", "-b", branch, str(worktree), base)
+    result["base_revision"] = git(worktree, "rev-parse", "HEAD")
+    merge = subprocess.run(["git", "-C", str(worktree), "merge", "--no-edit", main_ref], capture_output=True, text=True)
+    if merge.returncode != 0:
+        conflicts = git(worktree, "diff", "--name-only", "--diff-filter=U", check=False).splitlines()
+        git(worktree, "merge", "--abort", check=False)
+        result.update(status="conflict", conflicts=conflicts, detail=(merge.stdout + merge.stderr).strip()[-400:])
+        return result
+    result["revision"] = git(worktree, "rev-parse", "HEAD")
+    result["merged_main"] = result["revision"] != result["base_revision"]
+    for cmd in checks:
+        log("check: " + " ".join(cmd))
+        proc = subprocess.run(cmd, cwd=worktree, capture_output=True, text=True, timeout=1800)
+        if proc.returncode != 0:
+            result.update(status="check_failed", failed_check=cmd, detail=(proc.stdout + proc.stderr).strip()[-800:])
+            return result
+    if push:
+        git(worktree, "push", "-q", "origin", f"{branch}:refs/heads/{branch}")
+        result["pushed"] = True
+    result["status"] = "built"
+    return result
+
+
+# ---------------------------------------------------------------------------------------------------
+# staging
+# ---------------------------------------------------------------------------------------------------
+def default_stage_script() -> Path:
+    here = Path(__file__).resolve().parent.parent / "ansible" / "files" / "stage-release.py"
+    if here.is_file():
+        return here
+    return Path.home() / ".local" / "share" / "herdr-engineering" / "stage-release.py"
+
+
+def stage(revision: str, home: Path | None = None, script: Path | None = None) -> dict[str, Any]:
+    if not REV_RE.fullmatch(revision):
+        raise RolloutError("a full 40-hex revision is required")
+    home = home or Path.home()
+    script = script or default_stage_script()
+    cmd = [sys.executable if shutil.which("python3") is None else "python3", "-I", str(script),
+           "--kind", "pi", "--revision", revision, "--home", str(home)]
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
+    if proc.returncode != 0:
+        raise RolloutError(f"stage-release.py exited {proc.returncode}: {(proc.stderr or proc.stdout).strip()[-400:]}")
+    try:
+        out = json.loads(proc.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        raise RolloutError(f"stage-release.py printed no JSON: {proc.stdout[-200:]}")
+    verification = verify_staged(revision, home, out)
+    return {**out, "verification": verification}
+
+
+def verify_staged(revision: str, home: Path, out: dict[str, Any] | None = None) -> dict[str, Any]:
+    info = installed_info(home)
+    source = (out or {}).get("sourceRoot") or info.get("sourceRoot")
+    pkgs = [p.get("source") if isinstance(p, dict) else p for p in settings_packages(home)]
+    ok_installed = info.get("revision") == revision
+    ok_settings = bool(source) and str(source) in [str(p) for p in pkgs]
+    if not (ok_installed and ok_settings):
+        raise RolloutError(f"staging not confirmed: installed.json revision={info.get('revision')}, "
+                           f"settings packages contain release={ok_settings}")
+    return {"installed_json_revision": info["revision"], "settings_package_matches": True, "sourceRoot": source}
+
+
+# ---------------------------------------------------------------------------------------------------
+# herdr access (real CLI through NativeHerdrAdapter)
+# ---------------------------------------------------------------------------------------------------
+class Herdr:
+    def __init__(self, machine: str | None = None, adapter: NativeHerdrAdapter | None = None):
+        self.machine = machine
+        self.adapter = adapter or NativeHerdrAdapter()
+
+    def _args(self, args: list[str]) -> list[str]:
+        return (["--machine", self.machine] if self.machine else []) + args
+
+    def json(self, args: list[str], timeout: int = 30) -> Any:
+        return self.adapter._run_json(self._args(args), timeout=timeout)
+
+    def run(self, args: list[str], timeout: int = 30) -> str:
+        return self.adapter._run(self._args(args), timeout=timeout)
+
+    def panes(self) -> list[PiPane]:
+        return parse_pi_panes(self.json(["agent", "list"]), self.machine)
+
+    def pane(self, pane_id: str) -> PiPane | None:
+        got = parse_pi_panes(self.json(["agent", "get", pane_id]), self.machine)
+        return got[0] if got else None
+
+    def foreground_pid(self, pane_id: str) -> int | None:
+        info = self.json(["pane", "process-info", "--pane", pane_id])["result"]["process_info"]
+        procs = info.get("foreground_processes") or []
+        return procs[0]["pid"] if procs else None
+
+    def read(self, pane_id: str, lines: int = 200) -> str:
+        return self.run(["pane", "read", pane_id, "--lines", str(lines)])
+
+    def type_command(self, pane_id: str, command: str) -> None:
+        self.run(["pane", "run", pane_id, command])
+
+    def wait_idle(self, pane_id: str, timeout_s: float) -> bool:
+        try:
+            self.run(["agent", "wait", pane_id, "--until", "idle", "--timeout", str(int(timeout_s * 1000))],
+                     timeout=int(timeout_s) + 30)
+            return True
+        except HerdrEngineeringError:
+            return False
+
+    def prompt(self, pane_id: str, text: str) -> None:
+        self.run(["agent", "prompt", pane_id, text], timeout=60)
+
+    def integration_status(self) -> str:
+        return self.run(["integration", "status"])
+
+    def integration_install_pi(self) -> str:
+        return self.run(["integration", "install", "pi"], timeout=120)
+
+
+def pid_start_time(pid: int) -> float | None:
+    """Local process start as epoch seconds (`ps -o lstart=`), None when unreadable."""
+    proc = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True,
+                          env={**os.environ, "LC_ALL": "C"})
+    text = proc.stdout.strip()
+    if proc.returncode != 0 or not text:
+        return None
+    try:
+        return datetime.strptime(text, "%a %b %d %H:%M:%S %Y").timestamp()
+    except ValueError:
+        return None
+
+
+@dataclass
+class Timing:
+    quit_timeout: float = 60.0
+    start_timeout: float = 120.0
+    idle_timeout: float = 600.0
+    poll: float = 1.0
+
+
+def restart_pane(h: Herdr, pane: PiPane, target: str, staged_at: float, timing: Timing,
+                 log: Callable[[str], None] = lambda s: None) -> dict[str, Any]:
+    """Restart one pi pane in place. Never interrupts: a non-idle pane is waited for, then re-checked."""
+    rec: dict[str, Any] = {"pane": pane.pane_id, "machine": h.machine, "from_rev": pane.pi_eng_rev}
+    current = h.pane(pane.pane_id) or pane
+    if current.status != "idle":
+        log(f"{pane.pane_id}: {current.status}, waiting up to {timing.idle_timeout:.0f}s for idle")
+        if not h.wait_idle(pane.pane_id, timing.idle_timeout):
+            return {**rec, "result": "skipped", "reason": f"not idle within {timing.idle_timeout:.0f}s"}
+        current = h.pane(pane.pane_id) or current
+        if current.status != "idle":
+            return {**rec, "result": "skipped", "reason": f"status {current.status} after wait"}
+    if current.pi_eng_rev == target:
+        return {**rec, "result": "current"}
+    old_pid = h.foreground_pid(pane.pane_id)
+    rec["old_pid"] = old_pid
+    h.type_command(pane.pane_id, "/quit")
+    deadline = time.monotonic() + timing.quit_timeout
+    while True:
+        pid = h.foreground_pid(pane.pane_id)
+        if pid != old_pid:
+            break
+        if time.monotonic() > deadline:
+            return {**rec, "result": "failed", "reason": f"old pid {old_pid} still running after /quit"}
+        time.sleep(timing.poll)
+    text = None if current.session_id else h.read(pane.pane_id, 200)
+    session, source = resolve_session(current, text)
+    rec.update(session_id=session, session_source=source)
+    if not session:
+        return {**rec, "result": "failed", "reason": "pi quit but no session id (agent_session or resume hint); "
+                "pane is at a shell, resume by hand"}
+    h.type_command(pane.pane_id, f"pi --session {session}")
+    deadline = time.monotonic() + timing.start_timeout
+    ok, why, new_pid = False, "timed out waiting for the new pi", None
+    while time.monotonic() < deadline:
+        time.sleep(timing.poll)
+        new_pid = h.foreground_pid(pane.pane_id)
+        if new_pid is None or new_pid == old_pid:
+            continue
+        now = h.pane(pane.pane_id)
+        started = pid_start_time(new_pid) if h.machine is None else None
+        ok, why = verify_new_build(target, now.pi_eng_rev if now else None, started, staged_at, old_pid, new_pid)
+        if ok:
+            break
+        if now and now.pi_eng_rev is not None:   # reported a different build: no point waiting longer
+            break
+    rec.update(new_pid=new_pid, verify=why)
+    rec["result"] = "restarted" if ok else "failed"
+    if not ok:
+        rec["reason"] = why
+    return rec
+
+
+def run_restart(machines: list[str | None], target: str, previous: str | None, staged_at: float,
+                timing: Timing, canary: str | None = None, only: list[str] | None = None,
+                send_continue: bool = False, restage: Callable[[str], Any] | None = None,
+                herdrs: dict[str | None, Herdr] | None = None,
+                log: Callable[[str], None] = lambda s: None) -> dict[str, Any]:
+    """Canary first, then the rest. Returns {panes, rollback, stopped}. Failure of the canary stops the run."""
+    herdrs = herdrs or {m: Herdr(m) for m in machines}
+    panes = [p for m in machines for p in herdrs[m].panes() if not only or p.pane_id in only]
+    queue = order_for_restart(panes, target, canary)
+    results: list[dict[str, Any]] = [{"pane": p.pane_id, "machine": p.machine, "result": "current"}
+                                     for p in panes if pane_action(p, target) == "current"]
+    out: dict[str, Any] = {"panes": results, "rollback": None, "stopped": None}
+    for i, pane in enumerate(queue):
+        h = herdrs[pane.machine]
+        res = restart_pane(h, pane, target, staged_at, timing, log)
+        results.append(res)
+        log(f"{pane.pane_id}: {res['result']}" + (f" ({res.get('reason')})" if res.get("reason") else ""))
+        if res["result"] == "restarted" and send_continue:
+            try:
+                h.prompt(pane.pane_id, continue_message(target))
+                res["continue_sent"] = True
+            except HerdrEngineeringError as e:
+                res["continue_sent"] = False
+                res["continue_error"] = str(e)
+        if i == 0 and res["result"] != "skipped" and canary_decision(res) == "rollback":
+            out["stopped"] = f"canary {pane.pane_id} failed: {res.get('reason')}"
+            if previous and restage and res.get("session_id"):
+                out["rollback"] = rollback_canary(h, pane, res, previous, restage, timing, log)
+            elif previous and restage:
+                out["rollback"] = {"result": "not_attempted", "reason": "canary has no session id"}
+            for rest in queue[1:]:
+                results.append({"pane": rest.pane_id, "machine": rest.machine, "result": "not_started"})
+            break
+    return out
+
+
+def rollback_canary(h: Herdr, pane: PiPane, failed: dict[str, Any], previous: str,
+                    restage: Callable[[str], Any], timing: Timing, log: Callable[[str], None]) -> dict[str, Any]:
+    """Restage the previous revision and bring the canary back on it (its pane is at a shell or on a bad pi)."""
+    restage(previous)
+    staged_at = time.time()
+    session = failed["session_id"]
+    live = h.pane(pane.pane_id)
+    if live and live.status != "idle":
+        return {"result": "skipped", "reason": f"canary status {live.status}; not interrupted; restaged {previous[:12]}"}
+    if h.foreground_pid(pane.pane_id) != failed.get("old_pid"):   # a (bad) new pi is the foreground
+        if failed.get("new_pid") and h.foreground_pid(pane.pane_id) == failed["new_pid"]:
+            h.type_command(pane.pane_id, "/quit")
+            deadline = time.monotonic() + timing.quit_timeout
+            while h.foreground_pid(pane.pane_id) == failed["new_pid"] and time.monotonic() < deadline:
+                time.sleep(timing.poll)
+    h.type_command(pane.pane_id, f"pi --session {session}")
+    deadline = time.monotonic() + timing.start_timeout
+    while time.monotonic() < deadline:
+        time.sleep(timing.poll)
+        now = h.pane(pane.pane_id)
+        pid = h.foreground_pid(pane.pane_id)
+        ok, why = verify_new_build(previous, now.pi_eng_rev if now else None,
+                                   pid_start_time(pid) if pid and h.machine is None else None, staged_at,
+                                   failed.get("new_pid"), pid)
+        if ok:
+            return {"result": "restarted", "revision": previous, "verify": why}
+    return {"result": "failed", "revision": previous, "reason": "canary did not come back on the previous build"}
+
+
+def doctor(h: Herdr) -> dict[str, Any]:
+    status = h.integration_status()
+    line = next((ln for ln in status.splitlines() if ln.startswith("pi")), "pi: unknown")
+    installed = line.startswith("pi:") and "not installed" not in line
+    return {"machine": h.machine, "pi_integration_installed": installed, "line": line.strip()}
