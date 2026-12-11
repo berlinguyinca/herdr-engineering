@@ -682,6 +682,8 @@ def test_redirect_defect_exempts_the_start_page_and_leaves_other_origins_to_the_
     assert crawl.redirect_defect("http://h/a", "http://h/login", start)  # discovered link lands elsewhere
     assert not crawl.redirect_defect("http://h/b", "http://h/b/", start)  # canonical slash is fine
     assert not crawl.redirect_defect(start, "http://h/login", start)  # the start page may redirect
+    for typed in ("http://h", "http://H/#/home", "http://h/#top"):  # START as typed vs the browser's href
+        assert not crawl.redirect_defect("http://h/", "http://h/login", typed), typed
     assert not crawl.redirect_defect("http://h/c", "http://sso.other/login", start)  # origin check reports it once
     page = dict(url="http://h/c", final_url="http://sso.other/login", status=200, phone_status=200, console_errors=[],
                 errors=[], failed_requests=[], text_chars=500, phone_text_chars=500,

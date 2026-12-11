@@ -51,10 +51,16 @@ def may_visit(url, seen, required, max_pages):
     return url not in seen and (url in required or len(seen) < max_pages)
 
 
+def _page_key(url):
+    """The page a URL names, as the browser normalises it: no fragment, empty path is "/", host case-folded."""
+    p = urlparse(url)
+    return p.scheme.lower(), p.netloc.lower(), p.path or "/", p.query
+
+
 def redirect_defect(url, final_url, start_url):
     """A discovered link that lands on another page of the same origin. The start page may legitimately
     redirect, and another origin is already reported by defects() ("navigation ended on another origin")."""
-    if url == start_url or urlparse(final_url).netloc != urlparse(url).netloc:
+    if _page_key(url) == _page_key(start_url) or urlparse(final_url).netloc != urlparse(url).netloc:
         return False
     return landing_mismatch(url, final_url)
 
