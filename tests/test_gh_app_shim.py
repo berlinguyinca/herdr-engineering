@@ -53,6 +53,15 @@ def test_owner_from_arguments(args, owner, monkeypatch):
     assert shim.owner_of(args, cwd="/") == owner
 
 
+def test_comment_flag_link_is_not_a_target(tmp_path, monkeypatch):
+    monkeypatch.delenv("GH_REPO", raising=False)
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "remote", "add", "origin",
+                    "https://github.com/metabolomics-us/go-modules.git"], check=True)
+    args = ["pr", "close", "5", "--comment", "https://github.com/InferWeave/x/pull/1"]
+    assert shim.owner_of(args, cwd=str(tmp_path)) == "metabolomics-us"
+
+
 def test_links_in_bodies_are_not_targets(tmp_path, monkeypatch):
     monkeypatch.delenv("GH_REPO", raising=False)
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
@@ -155,7 +164,8 @@ def test_read_classification(args, read):
     (["api", "repos/{owner}/{repo}/pulls"], True),
     (["api", "graphql", "-f", "query={ repository(owner:\"a\", name:\"b\") { id } }"], True),
     (["api", "issues"], False),            # issues assigned to the authenticated user
-    (["api", "repos/a/b"], True),
+    (["api", "repos/a/b"], False),         # its permissions field describes the caller
+    (["api", "graphql", "-f", "query={ rateLimit { remaining } }"], False),
     (["api", "repos/a/b/commits/abc/check-runs"], True),
     (["api", "repos/a/b/actions/runs?per_page=5"], True),
     (["api", "repos/a/b/subscription"], False),

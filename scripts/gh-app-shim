@@ -280,6 +280,8 @@ TEXT_VALUE_FLAGS = {"-b", "--body", "-t", "--title", "-m", "--message", "--body-
                     "--raw-field", "-q", "--jq", "--template", "-H", "--header", "--subject", "-n", "--notes",
                     "--notes-file", "-X", "--method", "--input", "-B", "--base", "-H", "--head", "-l", "--label",
                     "-a", "--assignee", "-r", "--reviewer", "-L", "--limit", "-s", "--state", "--json", "-S",
+                    "-c", "--comment", "--reason", "--match-head-commit", "--add-label", "--remove-label",
+                    "--branch", "--topic", "--visibility", "--language", "-u", "--upstream-remote-name",
                     "--search", "-A", "--author", "--repo", "-R"}
 
 
@@ -407,11 +409,12 @@ APP_READS = {
     "cache": {"list"},
 }
 # gh api reads the App serves: repository data that is the same for every caller. Endpoints about the caller
-# (subscription, notifications, invitations, collaborators/<u>/permission, keys, ...) are not listed.
+# (subscription, notifications, invitations, collaborators/<u>/permission, keys, ...) are not listed, nor the bare
+# repos/OWNER/REPO, whose `permissions` field describes the caller.
 _API_REPO_READ = re.compile(
     r"^/?repos/[A-Za-z0-9{][A-Za-z0-9-}]*/[A-Za-z0-9_.{}-]+"
     r"(?:/(?:pulls|issues|commits|statuses|status|check-runs|check-suites|contents|branches|compare|git|"
-    r"releases|labels|milestones|tags|readme|actions/(?:runs|jobs|workflows|artifacts))(?:[/?]|$)|/?(?:\?|$))")
+    r"releases|labels|milestones|tags|readme|actions/(?:runs|jobs|workflows|artifacts))(?:[/?]|$))")
 
 
 def app_read(args: list[str]) -> bool:
@@ -420,7 +423,11 @@ def app_read(args: list[str]) -> bool:
         return False
     if args[0] == "api":
         path = _api_path(args[1:]) or ""
-        return path == "graphql" or bool(_API_REPO_READ.match(path))
+        if path == "graphql":
+            # only repository queries, and none that report on the caller (viewer*, rateLimit)
+            text = " ".join(args[1:])
+            return "repository(" in text.replace(" (", "(") and not re.search(r"viewer|ratelimit", text, re.I)
+        return bool(_API_REPO_READ.match(path))
     return args[1] in APP_READS.get(args[0], set())  # the subcommand right after the group
 
 
