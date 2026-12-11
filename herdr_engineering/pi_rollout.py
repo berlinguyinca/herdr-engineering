@@ -560,8 +560,9 @@ def run_restart(machines: list[str | None], target: str, previous: str | None, s
                     out["rollback"] = rollback_canary(h, pane, res, previous, restage, timing, log)
                 except HerdrEngineeringError as e:
                     out["rollback"] = {"result": "failed", "reason": f"herdr error: {e}"}
-            elif previous and restage:
-                out["rollback"] = {"result": "not_attempted", "reason": "canary has no session id"}
+            else:
+                missing = "no previous revision (--previous)" if not previous else "no restage step"
+                out["rollback"] = {"result": "not_attempted", "reason": f"{missing}: nothing to roll back to"}
             for rest in queue[queue.index(pane) + 1:]:
                 results.append({"pane": rest.pane_id, "machine": rest.machine, "result": "not_started"})
             break
