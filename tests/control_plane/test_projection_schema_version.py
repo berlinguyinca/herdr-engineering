@@ -50,11 +50,14 @@ STATE_SHAPING_FILES = [
     "herdr_engineering/control_plane/projection_refresh.py",
     "herdr_engineering/control_plane/projection_store.py",
     "herdr_engineering/control_plane/projection_history.py",
+    "herdr_engineering/control_plane/projection_replay.py",
+    "herdr_engineering/control_plane/recovery_checkpoint.py",
     "herdr_engineering/control_plane/bridge.py",
     "herdr_engineering/control_plane/repo.py",
     # captured/restored owner capsules
     "herdr_engineering/control_plane/envelope.py",
     "herdr_engineering/control_plane/inspector.py",
+    "herdr_engineering/control_plane/inspector_snapshot.py",
     "herdr_engineering/control_plane/host_metrics_store.py",
     "herdr_engineering/control_plane/mission_activity.py",
     # reducers repo.py builds restored state through
@@ -131,7 +134,9 @@ def _marker_added_next_to_constant(diff):
             continue
         if line.startswith("@@"):
             match = re.search(r"\+(\d+)", line)
-            new_line_no = int(match.group(1)) if match else 0
+            # In a --unified=0 hunk the first line of the hunk is line c; do not
+            # pre-increment, or every added line is counted one line late.
+            new_line_no = int(match.group(1)) - 1 if match else 0
             continue
         if line.startswith("+"):
             new_line_no += 1

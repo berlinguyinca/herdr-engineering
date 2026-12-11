@@ -13,9 +13,10 @@ memory design, `docs/specs/2026-12-05-control-plane-memory-design.md`).
   to the state-shaping modules:
   - projection machinery: `projection_checkpoint.py`, `projection_recovery.py`,
     `projection_refresh.py`, `projection_store.py`, `projection_history.py`,
-    `bridge.py`, `repo.py`;
+    `projection_replay.py`, `recovery_checkpoint.py`, `bridge.py`, `repo.py`;
   - captured/restored owner capsules: `envelope.py` (SourceLedger),
-    `inspector.py`, `host_metrics_store.py`, `mission_activity.py`;
+    `inspector.py`, `inspector_snapshot.py`, `host_metrics_store.py`,
+    `mission_activity.py`;
   - reducers `repo.py` builds restored state through: `graph.py`,
     `deployment_coordinator.py`, `deployment_escalation.py`,
     `deployments_monitor.py`, `deployment_actions.py`, `agent_identity.py`,
