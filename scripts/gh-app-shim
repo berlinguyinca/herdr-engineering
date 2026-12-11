@@ -759,8 +759,11 @@ def needs_user_identity(args: list[str]) -> bool:
     # gh repo list without an OWNER lists the authenticated user's repositories
     if args[:2] == ["repo", "list"] and _repo_list_owner(args[2:]) is None:
         return True
-    # --json fields such as viewerPermission or viewerHasStarred describe the authenticated viewer
-    if any("viewer" in a.lower() for a in args):
+    # --json fields such as viewerPermission or viewerHasStarred describe the authenticated viewer; comments,
+    # reviews and reaction groups carry viewer fields inside each item (viewerDidAuthor, viewerHasReacted), and
+    # --comments prints them, so any of these keeps the operator's login.
+    if any(re.search(r"viewer|comments|reviews|reaction", a, re.I) for a in args if not a.startswith("-")
+           or a.startswith(("--json", "--comments"))):
         return True
     # `gh status`, `gh pr status` and `gh issue status` report on the authenticated viewer.
     if args and (args[0] == "status" or (args[0] in ("pr", "issue") and
