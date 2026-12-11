@@ -91,9 +91,15 @@ def install(home: Path, source: Path, harnesses: list[str], *, dry_run=False, ac
         res["error"] = f"source lacks {missing}"
         return res
     plan = []
+    first_for: dict[Path, str] = {}  # real link location -> first "harness/skill" that owns it
     for h in dict.fromkeys(harnesses):
         for s in SKILLS:
             target, src = home / DIRS[h] / s, source / s
+            real_target = target.parent.resolve() / s  # harness skill dirs may be symlinks to one directory
+            if real_target in first_for:
+                res["links"][f"{h}/{s}"] = {"path": str(target), "status": f"shared with {first_for[real_target]}"}
+                continue
+            first_for[real_target] = f"{h}/{s}"
             if target.is_symlink() and target.resolve() == src:
                 st = "unchanged"
             elif target.exists() or target.is_symlink():
@@ -101,8 +107,8 @@ def install(home: Path, source: Path, harnesses: list[str], *, dry_run=False, ac
             else:
                 st = "would-install"
             res["links"][f"{h}/{s}"] = {"path": str(target), "status": st}
-            plan.append((target, src, st))
-    if any(st == "conflict" for *_, st in plan):
+            plan.append((target, src, st, f"{h}/{s}"))
+    if any(p[2] == "conflict" for p in plan):
         res["error"] = "existing skill paths were preserved; nothing installed"
         return res
     # Harness instruction paths may resolve to one real file (symlinked AGENTS/CLAUDE.md). Group by real
@@ -131,7 +137,7 @@ def install(home: Path, source: Path, harnesses: list[str], *, dry_run=False, ac
             for h, p in members:
                 res["activation"][h] = {"path": str(p), "status": "unchanged" if orig == upd else "would-update"}
     if not dry_run:
-        for (target, src, st), key in zip(plan, res["links"]):
+        for target, src, st, key in plan:
             if st == "unchanged":
                 continue
             target.parent.mkdir(parents=True, exist_ok=True)

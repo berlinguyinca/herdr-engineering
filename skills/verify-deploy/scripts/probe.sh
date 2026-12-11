@@ -50,24 +50,26 @@ done
 body=$(curl --max-time "$CURL_MAX_TIME" -s "$url/healthz" "$url/version" "$url/v1/capabilities" 2>/dev/null)
 if echo "$body" | grep -qiE 'stub|mock|fake|placeholder'; then bad "service reports stub/mock/placeholder in its version or capabilities"; fi
 if [ -n "$sha" ]; then
-  # Only 2xx responses count. The reported commit is a token in a JSON string under a commit/sha/revision/
-  # version/build key. Prefix matching is accepted (owner decision: services report short shas) when the
+  # Only 2xx responses count. The reported commit is a token in a JSON string under a key named exactly commit/
+  # sha/revision (or a git_/_sha/_hash variant). Prefix matching is accepted (owner decision: services report short shas) when the
   # shorter side has at least 7 hex characters; the match length is printed.
   if ! [[ "$sha" =~ ^[0-9a-fA-F]{7,}$ ]]; then
     bad "commit: expected sha '$sha' is not at least 7 hex characters"
   else
     found=$(for ep in /healthz /version /v1/capabilities; do
-      resp=$(curl --max-time "$CURL_MAX_TIME" -s -w '\n%{http_code}' "$url$ep" 2>/dev/null); rc=$(printf '%s' "$resp" | tail -n1)
+      resp=$(curl --max-time "$CURL_MAX_TIME" -s -w '\n%{http_code}' "$url$ep" 2>/dev/null); crc=$?
+      [ "$crc" -eq 0 ] || continue   # an incomplete transfer is no evidence
+      rc=$(printf '%s' "$resp" | tail -n1)
       [[ "$rc" =~ ^2 ]] || continue
       printf '%s' "$resp" | sed '$d' | python3 -c '
 import json, re, sys
 want = sys.argv[1].lower()
-KEY = re.compile(r"commit|sha|rev|version|build", re.I)
+KEY = re.compile(r"(git[_-]?)?(commit([_-]?(sha|hash|id))?|sha|revision|rev|git[_-]?hash|vcs[_-]?ref|build[_-]?sha)", re.I)  # whole key only: a checksum field never counts
 def strings(o, keyed=False):
     if isinstance(o, str):
         if keyed: yield o
     elif isinstance(o, dict):
-        for k, v in o.items(): yield from strings(v, bool(KEY.search(str(k))))
+        for k, v in o.items(): yield from strings(v, bool(KEY.fullmatch(str(k))))
     elif isinstance(o, list):
         for v in o: yield from strings(v, keyed)
 try: doc = json.load(sys.stdin)
@@ -105,7 +107,9 @@ for d in docs:
     if not (isinstance(d, dict) and d.get("jsonrpc") == "2.0" and d.get("id") == 1 and "error" not in d):
         continue
     r = d.get("result")
-    if isinstance(r, dict) and (r.get("protocolVersion") or isinstance(r.get("serverInfo"), dict)):
+    si = r.get("serverInfo") if isinstance(r, dict) else None
+    pv = r.get("protocolVersion") if isinstance(r, dict) else None
+    if (isinstance(pv, str) and pv.strip()) or (isinstance(si, dict) and isinstance(si.get("name"), str) and si["name"].strip()):
         sys.exit(0)
 sys.exit(1)
 PY

@@ -211,6 +211,7 @@ def test_probe_mcp_requires_2xx_and_a_jsonrpc_initialize_result():
                 "/jsonrpc-error": (200, "application/json", j({"jsonrpc": "2.0", "id": 1, "error": {"code": -32601, "message": "serverInfo"}})),
                 "/wrong-id": (200, "application/json", j({**init, "id": 99})),
                 "/wrong-version": (200, "application/json", j({**init, "jsonrpc": "1.0"})),
+                "/empty-serverinfo": (200, "application/json", j({"jsonrpc": "2.0", "id": 1, "result": {"serverInfo": {}}})),
                 "/empty-result": (200, "application/json", j({"jsonrpc": "2.0", "id": 1, "result": {}})),
             }
             self._send(*routes[self.path])
@@ -222,7 +223,7 @@ def test_probe_mcp_requires_2xx_and_a_jsonrpc_initialize_result():
             r, other = _probe(base, MCP_URL=f"{base}{path}")
             assert f"PASS  MCP initialize {base}{path} (200)" in r.stdout, r.stdout
             assert not any("MCP" in x for x in other)
-        for path in ("/text-match", "/wrong-id", "/wrong-version", "/error-status", "/jsonrpc-error", "/empty-result"):
+        for path in ("/text-match", "/wrong-id", "/wrong-version", "/empty-serverinfo", "/error-status", "/jsonrpc-error", "/empty-result"):
             r, other = _probe(base, MCP_URL=f"{base}{path}")
             assert any("FAIL  MCP" in x for x in other), (path, r.stdout)
             assert r.returncode == 2
@@ -402,6 +403,7 @@ def test_probe_commit_must_be_a_json_value_not_a_stray_substring():
                 "/full/healthz": '{"commit":"abcdef1234567890abcdef1234567890abcdef12"}',
                 "/bad/healthz": '{"commit":"abcdef1234567890abcdef1234567890abcdef12"}',
                 "/short/healthz": '{"commit":"abc"}',
+                "/checksum/healthz": '{"artifact_sha256":"abcdef1234567890","commit":"1111111"}',
                 "/unrelated/healthz": '{"request_id":"abcdef1","commit":"0000000"}',
             }.get(self.path, "{}").encode()
             self.send_response(500 if self.path.startswith("/bad/") else 200)
@@ -419,7 +421,7 @@ def test_probe_commit_must_be_a_json_value_not_a_stray_substring():
             assert any("not at least 7 hex" in x for x in other), r.stdout
         r, other = _probe(f"{base}/ok", sha)
         assert "PASS  commit (matched on 7-char prefix)" in r.stdout, r.stdout
-        for prefix in ("/short", "/missing", "/nonjson", "/unrelated", "/bad"):  # /bad serves a 500 (no evidence); the rest are too short, absent, unrelated or non-JSON
+        for prefix in ("/short", "/missing", "/nonjson", "/unrelated", "/bad", "/checksum"):  # /bad serves a 500 (no evidence); the rest are too short, absent, unrelated or non-JSON
             r, other = _probe(f"{base}{prefix}", sha)
             assert any(x.startswith("FAIL  commit ") for x in other), (prefix, r.stdout)
     finally:
@@ -608,3 +610,18 @@ def test_probe_route_fails_when_the_transfer_fails():
         assert not any("PASS  GET /healthz" in x for x in r.stdout.splitlines())
     finally:
         srv.close()
+
+
+def test_installer_shared_skill_directory_is_linked_once(tmp_path):
+    (tmp_path / ".claude").mkdir()
+    (tmp_path / ".claude/skills").mkdir()
+    (tmp_path / ".codex").mkdir()
+    (tmp_path / ".codex/skills").symlink_to(tmp_path / ".claude/skills")
+    first = run("--home", str(tmp_path), "--harness", "claude", "--harness", "codex")
+    assert first.returncode == 0, first.stdout + first.stderr
+    out = json.loads(first.stdout)
+    assert out["links"]["claude/verify-web"]["status"] == "installed"
+    assert out["links"]["codex/verify-web"]["status"].startswith("shared with claude/")
+    assert (tmp_path / ".claude/skills/verify-web/SKILL.md").is_file()
+    again = json.loads(run("--home", str(tmp_path), "--harness", "claude", "--harness", "codex").stdout)
+    assert {v["status"] for k, v in again["links"].items() if k.startswith("claude/")} == {"unchanged"}
