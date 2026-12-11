@@ -166,6 +166,7 @@ def install(path: Path, *, exe: str | None = None, dry_run: bool = False, reload
     exe = exe or shutil.which("herdr-eng") or "herdr-eng"
     path = path.resolve()
     old = path.read_text() if path.exists() else ""
+    tomllib.loads(old)            # the user's own file first: its TOML error is the one to report, herdr or not
     try:
         done = subprocess.run([herdr, "--default-config"], capture_output=True, text=True, timeout=10,
                               stdin=subprocess.DEVNULL, check=False)
