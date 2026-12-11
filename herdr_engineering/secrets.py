@@ -9,6 +9,7 @@ Nothing in this module logs, prints or puts a value in an exception message.
 """
 from __future__ import annotations
 
+import errno
 import os
 import re
 import socket
@@ -78,68 +79,56 @@ def _clean(raw: bytes) -> str | None:
     return text if text.strip() else None
 
 
-def file_problem(path: Path) -> str | None:
-    """Why PATH is not an acceptable secret file (symlink, not a regular file, not owned by the
-    user, readable by group/other, oversize), or None when it is fine. Absent files return None."""
-    try:
-        st = os.lstat(path)
-    except OSError:
-        return None
-    if stat.S_ISLNK(st.st_mode):
-        return f"{path} is a symlink (refused)"
-    if not stat.S_ISREG(st.st_mode):
-        return f"{path} is not a regular file"
-    if st.st_uid != os.getuid():
-        return f"{path} is not owned by the current user"
-    mode = stat.S_IMODE(st.st_mode)
-    if mode & (stat.S_IRWXG | stat.S_IRWXO):
-        return f"{path} mode {mode:04o}, want 0600 (fix: {FIX_PERMS})"
-    if st.st_size > MAX_SECRET_BYTES:
-        return f"{path} is larger than {MAX_SECRET_BYTES} bytes"
-    try:
-        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0))
-    except OSError as exc:
-        return f"{path} cannot be opened: {exc.strerror}"
-    try:
-        raw = os.read(fd, MAX_SECRET_BYTES + 1)
-    except OSError as exc:
-        return f"{path} cannot be read: {exc.strerror}"
-    finally:
-        os.close(fd)
-    if len(raw) > MAX_SECRET_BYTES:
-        return f"{path} is larger than {MAX_SECRET_BYTES} bytes"
-    if _clean(raw) is None:
-        return f"{path} is empty or not valid UTF-8"
-    return None
-
-
-def _read_file(path: Path, strict: bool = False) -> str | None:
-    """Value from PATH, or None if absent/unsafe/oversize. Never blocks (FIFO) and never truncates.
-    strict: an existing file that is refused raises OSError (names the path, never the content)."""
-    if strict:
-        problem = file_problem(path)
-        if problem:
-            raise OSError(problem)
+def _load(path: Path) -> tuple[str | None, str | None]:
+    """(value, problem) from ONE open of PATH: O_NOFOLLOW|O_NONBLOCK, every check by fstat on that fd,
+    then the read from the same fd. (None, None) = absent; (None, problem) = refused; never truncates."""
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0))
     except FileNotFoundError:
-        return None
+        return None, None
     except OSError as exc:
-        if strict:
-            raise OSError(f"{path} cannot be opened: {exc.strerror}") from None
-        return None
+        if exc.errno in (errno.ELOOP, getattr(errno, "EMLINK", -1)) or os.path.islink(path):
+            return None, f"{path} is a symlink (refused)"
+        return None, f"{path} cannot be opened: {exc.strerror}"
     try:
         st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return None, f"{path} is not a regular file"
+        if st.st_uid != os.getuid():
+            return None, f"{path} is not owned by the current user"
         mode = stat.S_IMODE(st.st_mode)
-        if (not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid()
-                or mode & (stat.S_IRWXG | stat.S_IRWXO) or st.st_size > MAX_SECRET_BYTES):
-            return None
-        raw = os.read(fd, MAX_SECRET_BYTES + 1)
-        if len(raw) > MAX_SECRET_BYTES:
-            return None
-        return _clean(raw)
+        if mode & (stat.S_IRWXG | stat.S_IRWXO):
+            return None, f"{path} mode {mode:04o}, want 0600 (fix: {FIX_PERMS})"
+        if st.st_size > MAX_SECRET_BYTES:
+            return None, f"{path} is larger than {MAX_SECRET_BYTES} bytes"
+        try:
+            raw = os.read(fd, MAX_SECRET_BYTES + 1)
+        except OSError as exc:
+            return None, f"{path} cannot be read: {exc.strerror}"
     finally:
         os.close(fd)
+    if len(raw) > MAX_SECRET_BYTES:
+        return None, f"{path} is larger than {MAX_SECRET_BYTES} bytes"
+    if b"\x00" in raw:
+        return None, f"{path} contains a NUL byte"
+    value = _clean(raw)
+    if value is None:
+        return None, f"{path} is empty or not valid UTF-8"
+    return value, None
+
+
+def file_problem(path: Path) -> str | None:
+    """Why PATH is not an acceptable secret file, or None when it is fine or absent."""
+    return _load(path)[1]
+
+
+def _read_file(path: Path, strict: bool = False) -> str | None:
+    """Value from PATH, or None if absent/refused. strict: a refused file raises OSError
+    (names the path, never the content)."""
+    value, problem = _load(path)
+    if problem and strict:
+        raise OSError(problem)
+    return value
 
 
 def read_secret(name: str, env: Mapping[str, str] = os.environ, strict: bool = False) -> str | None:
@@ -322,6 +311,8 @@ def list_entries(host: str | None = None, registry: list[RegistryEntry] | None =
     by_name = {r.name: r for r in registry}
     entries: dict[str, Entry] = {}
     d = secrets_dir()
+    if d.is_symlink():
+        return [Entry(name=d.name, status="unsafe", fix=dir_problem())]
     if d.is_dir():
         for p in sorted(d.iterdir()):
             if p.name.startswith(".") or not p.is_file() or p.is_symlink():

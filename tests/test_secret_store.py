@@ -434,3 +434,32 @@ def test_write_refuses_nul_bytes(home):
     with pytest.raises(store.SecretError):
         store.write_secret("ALPHA_KEY", "ab\x00cd")
     assert not store.secret_path("ALPHA_KEY").exists()
+
+
+def test_nul_in_a_stored_file_is_refused_everywhere(home, capsys):
+    d = store.ensure_secrets_dir()
+    p = d / "ALPHA_KEY"
+    p.write_bytes(b"ab\x00cd\n")
+    os.chmod(p, 0o600)
+    assert store.read_secret("ALPHA_KEY", {}) is None
+    assert "NUL" in store.file_problem(p)
+    assert main(["secret", "check", "ALPHA_KEY"]) == 1
+    with pytest.raises(OSError):
+        store.read_secret("ALPHA_KEY", {}, strict=True)
+
+
+def test_inventory_does_not_label_a_symlinked_store_healthy(home, tmp_path):
+    real = tmp_path / "real"
+    real.mkdir()
+    (real / "ALPHA_KEY").write_text("tok\n")
+    os.chmod(real / "ALPHA_KEY", 0o600)
+    d = store.secrets_dir()
+    d.parent.mkdir(parents=True)
+    os.symlink(real, d)
+    entries = store.list_entries()
+    assert [e.status for e in entries] == ["unsafe"] and "symlink" in entries[0].fix
+
+
+def test_llm_key_registry_entry_lists_no_false_consumers_and_is_optional():
+    e = {x.name: x for x in store.load_registry(REPO / "herdr_engineering" / "secrets_registry.yaml")}
+    assert e["HERDR_LLM_API_KEY"].optional and e["HERDR_LLM_API_KEY"].consumers == ()
