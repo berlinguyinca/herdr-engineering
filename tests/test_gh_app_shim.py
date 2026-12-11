@@ -40,6 +40,15 @@ def test_owner_from_arguments(args, owner, monkeypatch):
     assert shim.owner_of(args, cwd="/") == owner
 
 
+def test_links_in_bodies_are_not_targets(tmp_path, monkeypatch):
+    monkeypatch.delenv("GH_REPO", raising=False)
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "remote", "add", "origin",
+                    "https://github.com/metabolomics-us/go-modules.git"], check=True)
+    args = ["pr", "comment", "5", "-b", "see https://github.com/InferWeave/inferweave/pull/1"]
+    assert shim.owner_of(args, cwd=str(tmp_path)) == "metabolomics-us"
+
+
 def test_owner_from_git_remote(tmp_path, monkeypatch):
     monkeypatch.delenv("GH_REPO", raising=False)
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
@@ -63,7 +72,9 @@ def test_owner_unknown_outside_a_repo(tmp_path, monkeypatch):
     (["search", "prs", "x"], True),
     (["api", "repos/a/b/pulls"], True),
     (["api", "-X", "GET", "repos/a/b"], True),
-    (["api", "graphql", "-f", "query={ viewer { login } }"], True),
+    (["api", "graphql", "-f", "query={ repository(owner:\"a\", name:\"b\") { id } }"], True),
+    (["api", "-X", "GET", "repos/a/b/pulls", "-f", "per_page=100"], True),
+    (["api", "repos/a/b/pulls", "-X", "GET", "-F", "state=open"], True),
     (["pr", "create", "--title", "t"], False),
     (["pr", "merge", "1", "--auto"], False),
     (["pr", "comment", "1", "-b", "x"], False),
@@ -91,6 +102,7 @@ def test_read_classification(args, read):
     (["search", "prs", "--author=@me"], True),
     (["api", "users/someone"], False),
     (["status"], True),
+    (["api", "graphql", "-f", "query={ viewer { login } }"], True),
     (["pr", "status"], True),
     (["issue", "status", "-R", "a/b"], True),
     (["pr", "list"], False),

@@ -143,11 +143,33 @@ def owner_of(args: list[str], cwd: str | None = None) -> str | None:
             owner = _repo_owner(positional[1])
             if owner:
                 return owner
-    for a in args[1:]:
-        m = _URL_OWNER.search(a)
-        if m:
-            return m.group(1).lower()
+    for a in _positionals(args[1:]):
+        if a.startswith(("https://github.com/", "http://github.com/", "github.com/")):
+            m = _URL_OWNER.search(a)
+            if m:
+                return m.group(1).lower()
     return _git_remote_owner(cwd)
+
+
+# Flags whose value is free text or data, never the target (so a link in a comment body is not a target).
+TEXT_VALUE_FLAGS = {"-b", "--body", "-t", "--title", "-m", "--message", "--body-file", "-F", "--field", "-f",
+                    "--raw-field", "-q", "--jq", "--template", "-H", "--header", "--subject", "-n", "--notes",
+                    "--notes-file", "-X", "--method", "--input", "-B", "--base", "-H", "--head", "-l", "--label",
+                    "-a", "--assignee", "-r", "--reviewer", "-L", "--limit", "-s", "--state", "--json", "-S",
+                    "--search", "-A", "--author", "-e", "--edit-last", "--repo", "-R"}
+
+
+def _positionals(rest: list[str]) -> list[str]:
+    out, i = [], 0
+    while i < len(rest):
+        a = rest[i]
+        if a in TEXT_VALUE_FLAGS:
+            i += 2
+            continue
+        if not a.startswith("-"):
+            out.append(a)
+        i += 1
+    return out
 
 
 def _api_path(rest: list[str]) -> str | None:
@@ -206,7 +228,13 @@ def is_read(args: list[str]) -> bool:
             if has_input or any(f.split("=", 1)[-1].startswith("@") for f in fields):
                 return False
             return not any("mutation" in f for f in fields)
-        return method == "GET" and not fields and not has_input
+        if has_input:
+            return False
+        # With an explicit -X GET, gh sends the fields as query parameters; without it they make a POST.
+        explicit_get = any(a in ("-X", "--method") and rest[i + 1:i + 2] and rest[i + 1].upper() == "GET"
+                           for i, a in enumerate(rest)) or any(
+            a.upper() in ("-XGET", "--METHOD=GET") for a in rest)
+        return method == "GET" and (not fields or explicit_get)
     sub = next((a for a in args[1:] if not a.startswith("-")), None)
     allowed = READ_COMMANDS.get(group, set())
     if allowed is None:
@@ -375,6 +403,9 @@ def needs_user_identity(args: list[str]) -> bool:
     if args and (args[0] == "status" or (args[0] in ("pr", "issue") and
                                          next((a for a in args[1:] if not a.startswith("-")), None) == "status")):
         return True
+    if args and args[0] == "api" and _api_path(args[1:]) == "graphql":
+        if any(re.search(r"\bviewer\b", a) for a in args[1:]):
+            return True
     if args and args[0] == "api":
         path = (_api_path(args[1:]) or "").lstrip("/")
         if path == "user" or path.startswith(("user/", "user?", "notifications")):
