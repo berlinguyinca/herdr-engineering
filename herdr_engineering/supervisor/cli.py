@@ -1,0 +1,731 @@
+"""`herdr-eng supervisor`: read-only fleet view and (only with --apply) policy-approved key sending.
+
+Exit codes: 0 ok; 2 invalid policy or usage; 3 no machine could be queried; 4 pane not found."""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import time
+from collections import Counter
+from collections.abc import Callable
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any
+
+from ..attention import AttentionCenter
+from . import audit as audit_mod
+from .act import ActOutcome, ActResult, EscalationLedger, act, refresher
+from .ci_cache import CiCache
+from .ci_watch import CiReader, LiveCiReader, TimingReader, collect_targets, render_ci, watch_ci
+from .conflicts import render_conflicts, scan_conflicts
+from .context import DEFAULT_TTL_S, ContextStore, branch_of_pane, load_context
+from .control import DEFAULT_CYCLE_S, HEARTBEAT_CYCLES, Control, SendGate, pid_alive
+from .digest import DEFAULT_SINCE_S, build_digest, cached_contexts, parse_duration, render_markdown
+from .drift import DEFAULT_MIN_PROMPTS, DEFAULT_THRESHOLD, DEFAULT_WINDOW, scan_drift
+from .human import DEFAULT_PROBE_S, DEFAULT_QUIET_S, HumanGuard
+from .learn import (
+    learn_report,
+    record_takeovers,
+    render_learn,
+)
+from .ledger import PricingError, build_ledger, load_pricing, render_ledger
+from .limits import LimitGuard
+from .models import (
+    LOCAL_MACHINE,
+    ContextRecord,
+    Finding,
+    PaneRef,
+    Verdict,
+)
+from .notify import EscalationNotifier, default_notifier
+from .permsync import DirSource, SshSource, build_permsync_plan, load_canonical
+from .placement import (
+    DEFAULT_MAX_PANES,
+    Ranked,
+    Requirement,
+    ShellProbeRunner,
+    capacity_dict,
+    choose_machine,
+    collect,
+    read_quarantined,
+)
+from .policy import (
+    Limits,
+    Policy,
+    PolicyError,
+    init_user_policy,
+    load_policy,
+    resolve_policy_path,
+    user_policy_file,
+)
+from .scan import HerdrFleet, ScanResult, StallTracker, evaluate, scan_panes
+from .state import JOURNAL, Followups, build_state, render_brief, render_journal
+
+EXIT_OK = 0
+EXIT_POLICY = 2
+EXIT_NO_FLEET = 3
+EXIT_NO_PANE = 4
+EXIT_USAGE = 2
+DEFAULT_STALL_MINUTES = 20.0
+NOTIFY_RESULTS = frozenset({ActResult.ESCALATED, ActResult.BREAKER_OPEN})
+
+
+@dataclass
+class Services:
+    fleet: Any
+    state: Path
+    load_context: Callable[[PaneRef], ContextRecord | None] = load_context
+    branch_of_pane: Callable[[PaneRef], str | None] = branch_of_pane
+    clock: Callable[[], float] = time.time
+    pid: Callable[[], int] = os.getpid
+    probe_runner: Any = None
+    notifier: EscalationNotifier | None = None
+    home: Path | None = None  # where claude/pi/codex transcripts live; None skips the token ledger
+    ci_reader: CiReader | None = None  # read-only gh/Woodpecker reader; None means the live one
+    config_sources: Callable[[str], Any] | None = None  # permsync: machine -> read-only ConfigSource; None means ssh
+
+
+def default_services() -> Services:
+    state = audit_mod.state_dir()
+    return Services(fleet=HerdrFleet(), state=state, notifier=default_notifier(state), home=Path.home())
+
+
+def _finding_dict(f: Finding) -> dict[str, Any]:
+    return {"pane": f.pane.key, "agent": f.pane.agent, "cwd": f.pane.cwd, "kind": f.kind.value,
+            "verdict": f.verdict.value, "rule_id": f.rule_id, "reason": f.reason, "action": f.action,
+            "proposed_keys": list(f.proposed_keys), "excerpt": f.excerpt,
+            "recommended": f.recommended.value if f.recommended else None,
+            "remediation": f.remediation.value if f.remediation else None,
+            "excerpt_hash": audit_mod.excerpt_hash(f.excerpt),
+            "context": asdict(f.context) if f.context else None}
+
+
+def _collect(args, svc: Services) -> tuple[ScanResult, list[Finding], Policy] | int:
+    try:
+        policy = load_policy(args.policy)
+    except PolicyError as exc:
+        print(f"policy error: {exc}", file=sys.stderr)
+        return EXIT_POLICY
+    machines = list(args.machine) if args.machine else None
+    if machines is None:
+        machines = [LOCAL_MACHINE]
+        try:
+            machines += [m for m in svc.fleet.machines() if m != LOCAL_MACHINE]
+        except Exception as exc:
+            print(f"cannot list machines: {exc}", file=sys.stderr)
+    stall = StallTracker(svc.state / "stall.json")
+    result = scan_panes(svc.fleet, svc.fleet, machines, stall, args.stall_minutes)
+    if not result.panes and result.errors and all(m in result.errors for m in machines):
+        print("no machine could be queried: " + "; ".join(f"{k}: {v}" for k, v in result.errors.items()),
+              file=sys.stderr)
+        return EXIT_NO_FLEET
+    store = ContextStore(svc.state / "context", ttl_s=args.context_ttl, loader=svc.load_context)
+    context_for = None if args.no_context else store.get
+    branch_for = None if args.no_context else svc.branch_of_pane
+    return result, evaluate(result.panes, policy, context_for, branch_for=branch_for, clock=svc.clock), policy
+
+
+def _summary(result: ScanResult, findings: list[Finding]) -> dict[str, Any]:
+    return {"panes_read": len(result.panes), "working_skipped": result.working_skipped,
+            "by_kind": dict(Counter(f.kind.value for f in findings)),
+            "by_verdict": dict(Counter(f.verdict.value for f in findings)), "errors": result.errors}
+
+
+def _table(findings: list[Finding]) -> str:
+    rows = [("PANE", "AGENT", "KIND", "VERDICT", "RULE", "ACTION")]
+    for f in findings:
+        rows.append((f.pane.key, f.pane.agent, f.kind.value, f.verdict.value, f.rule_id,
+                     (f.action or "-").replace("\n", " ⏎ ")[:60]))
+    widths = [max(len(r[i]) for r in rows) for i in range(len(rows[0]))]
+    return "\n".join("  ".join(c.ljust(w) for c, w in zip(r, widths, strict=True)).rstrip() for r in rows)
+
+
+def _cmd_scan(args, svc: Services) -> int:
+    got = _collect(args, svc)
+    if isinstance(got, int):
+        return got
+    result, findings, _ = got
+    audit = audit_mod.AuditLog(svc.state / "audit.jsonl")
+    for f in findings:
+        if f.verdict is not Verdict.IGNORE:
+            audit.record_finding(f)
+    if args.json:
+        print(json.dumps({"summary": _summary(result, findings),
+                          "findings": [_finding_dict(f) for f in findings]}, indent=1))
+    else:
+        shown = findings if args.all else [f for f in findings if f.verdict is not Verdict.IGNORE]
+        print(_table(shown) if shown else "nothing is waiting")
+        print(f"\n{json.dumps(_summary(result, findings))}")
+    return EXIT_OK
+
+
+def _note_takeovers(svc: Services, result: ScanResult, findings: list[Finding], audit: audit_mod.AuditLog) -> None:
+    """Remember escalated prompts a human answered themselves. Best effort: it never fails a cycle."""
+    try:
+        live = {(f.pane.key, audit_mod.excerpt_hash(f.excerpt)) for f in findings}
+        record_takeovers(svc.fleet, result.listed, svc.state, audit.read(), live, svc.clock(), unread=result.errors)
+    except Exception:
+        return
+
+
+def _run_once(args, svc: Services, attention: AttentionCenter,
+              cycle: int = 1) -> tuple[int, list[Finding], list[tuple[Finding, ActOutcome]]]:
+    control = Control(svc.state, svc.clock)
+    interval = args.interval or DEFAULT_CYCLE_S
+    control.beat(pid=svc.pid(), cycle=cycle, interval_s=interval)
+    gate = SendGate(control, args.heartbeat_max_age or HEARTBEAT_CYCLES * interval)
+    human = HumanGuard(svc.state / "human.json", args.human_quiet, args.human_probe, svc.clock)
+    got = _collect(args, svc)
+    if isinstance(got, int):
+        return got, [], []
+    result, findings, policy = got
+    limits = LimitGuard(svc.state / "limits.json", policy.limits, svc.clock)
+    audit = audit_mod.AuditLog(svc.state / "audit.jsonl")
+    ledger = EscalationLedger(svc.state / "escalated.json")
+    outcomes = []
+    for f in findings:
+        if f.verdict is Verdict.IGNORE:
+            continue
+        if not ledger.already(f):
+            audit.record_finding(f)
+        outcome = act(f, apply=args.apply, screens=svc.fleet, sink=svc.fleet, audit=audit,
+                      attention=attention, ledger=ledger, gate=gate, human=human, limits=limits,
+                      branch_reader=svc.branch_of_pane, pane_refresher=refresher(svc.fleet))
+        outcomes.append((f, outcome))
+        if svc.notifier and outcome.result in NOTIFY_RESULTS:
+            svc.notifier.escalation(f)
+    _note_takeovers(svc, result, findings, audit)
+    return EXIT_OK, findings, outcomes
+
+
+def _cmd_run(args, svc: Services) -> int:
+    attention = AttentionCenter()
+    cycle = 0
+    while True:
+        cycle += 1
+        code, findings, outcomes = _run_once(args, svc, attention, cycle)
+        if code != EXIT_OK:
+            return code
+        payload = {"apply": args.apply,
+                   "actions": [{"pane": f.pane.key, "verdict": f.verdict.value, "rule_id": f.rule_id,
+                                "result": o.result.value, "detail": o.detail, "keys": list(o.keys)}
+                               for f, o in outcomes],
+                   "attention_open": len(attention.open_items())}
+        if args.json:
+            print(json.dumps(payload, indent=1))
+        else:
+            mode = "APPLY" if args.apply else "dry-run"
+            print(f"[{mode}] " + (", ".join(f"{o['pane']}:{o['result']}" for o in payload["actions"])
+                                  or "nothing waiting"))
+        if args.once or not args.interval:
+            return EXIT_OK
+        sys.stdout.flush()
+        time.sleep(args.interval)
+
+
+def _status(svc: Services) -> dict[str, Any]:
+    control = Control(svc.state, svc.clock)
+    pause = control.pause_info()
+    beat = control.heartbeat()
+    return {"paused": pause is not None, "reason": pause.reason if pause else None,
+            "paused_since": pause.since if pause else None,
+            "heartbeat_age_s": round(control.now() - beat.ts, 1) if beat else None,
+            "loop_pid": beat.pid if beat else None, "loop_cycle": beat.cycle if beat else None,
+            "loop_alive": bool(beat and pid_alive(beat.pid)),
+            "breakers": [{"pane": b.pane, "since": b.since, "reason": b.reason}
+                         for b in LimitGuard(svc.state / "limits.json", Limits(), svc.clock).open_breakers()]}
+
+
+def _cmd_pause(args, svc: Services) -> int:
+    Control(svc.state, svc.clock).pause(args.reason)
+    print(f"paused: no keys will be sent until `supervisor resume` ({args.reason or 'no reason given'})")
+    return EXIT_OK
+
+
+def _cmd_resume(args, svc: Services) -> int:
+    Control(svc.state, svc.clock).resume()
+    print("resumed: APPROVE findings may be sent again (subject to the heartbeat check)")
+    return EXIT_OK
+
+
+def _cmd_status(args, svc: Services) -> int:
+    status = _status(svc)
+    if args.json:
+        print(json.dumps(status, indent=1))
+        return EXIT_OK
+    print(f"paused: {status['reason']}" if status["paused"] else "not paused")
+    if status["loop_pid"] is None:
+        print("loop: no heartbeat (no `supervisor run` has started here; sends fail closed)")
+    else:
+        print(f"loop: pid {status['loop_pid']} {'alive' if status['loop_alive'] else 'NOT alive'}, cycle "
+              f"{status['loop_cycle']}, heartbeat {status['heartbeat_age_s']}s ago")
+    for b in status["breakers"]:
+        print(f"breaker open: {b['pane']}: {b['reason']} (clear with `supervisor breaker reset {b['pane']}`)")
+    return EXIT_OK
+
+
+def _cmd_breaker(args, svc: Services) -> int:
+    pane = args.pane if "/" in args.pane else f"{LOCAL_MACHINE}/{args.pane}"
+    if LimitGuard(svc.state / "limits.json", Limits(), svc.clock).reset(pane):
+        print(f"breaker reset for {pane}")
+        return EXIT_OK
+    print(f"no open breaker for {pane}")
+    return 1
+
+
+def _cmd_learn(args, svc: Services) -> int:
+    got = _collect(args, svc)
+    if isinstance(got, int):
+        return got
+    result, findings, _ = got
+    live = {(f.pane.key, audit_mod.excerpt_hash(f.excerpt)) for f in findings}
+    audit = audit_mod.AuditLog(svc.state / "audit.jsonl")
+    new = record_takeovers(svc.fleet, result.listed, svc.state, audit.read(), live, svc.clock(), unread=result.errors)
+    report = {**learn_report(svc.state), "new_takeovers": len(new)}
+    if args.json:
+        print(json.dumps(report, indent=1))
+    else:
+        print("\n".join(render_learn(report)))
+    return EXIT_OK
+
+
+def _cmd_policy(args, svc: Services) -> int:
+    if args.policy_command == "init":
+        dest = Path(args.to) if args.to else None
+        target = dest or user_policy_file()
+        if init_user_policy(dest):
+            print(f"wrote {target}")
+        else:
+            print(f"{target} exists; not overwritten")
+        return EXIT_OK
+    path = resolve_policy_path(args.policy)
+    try:
+        policy = load_policy(path)
+    except PolicyError as exc:
+        print(f"policy error: {exc}", file=sys.stderr)
+        return EXIT_POLICY
+    if args.policy_command == "check":
+        print(f"ok: {path} ({len(policy.rules)} rules, default escalate)")
+        return EXIT_OK
+    print(f"# {path}")
+    for i, r in enumerate(policy.rules, 1):
+        print(f"{i:2}. {r.verdict.value:8} {r.id:36} {r.reason}")
+    print(f"{len(policy.rules) + 1:2}. escalate default                              no rule matched")
+    return EXIT_OK
+
+
+def _cmd_context(args, svc: Services) -> int:
+    machine, _, pane_id = args.pane.rpartition("/")
+    wanted_machine = machine or LOCAL_MACHINE
+    try:
+        panes = svc.fleet.list_panes(wanted_machine)
+    except Exception as exc:
+        print(f"cannot list {wanted_machine}: {exc}", file=sys.stderr)
+        return EXIT_NO_FLEET
+    pane = next((p for p in panes if p.pane_id == pane_id), None)
+    if pane is None:
+        print(f"pane {args.pane} not found", file=sys.stderr)
+        return EXIT_NO_PANE
+    record = ContextStore(svc.state / "context", ttl_s=args.context_ttl, loader=svc.load_context).get(pane)
+    payload = {"pane": pane.key, "agent": pane.agent, "cwd": pane.cwd, "context": asdict(record) if record else None}
+    if args.json:
+        print(json.dumps(payload, indent=1))
+    else:
+        print(f"{pane.key} ({pane.agent}) {pane.cwd}")
+        for k, v in (payload["context"] or {}).items():
+            print(f"  {k}: {v}")
+    return EXIT_OK
+
+
+def _digest_extras(args, svc: Services, result: ScanResult, policy: Policy) -> dict[str, Any]:
+    extras: dict[str, Any] = {}
+    if args.capacity:
+        machines = [m for m in {sp.pane.machine for sp in result.panes}] or [LOCAL_MACHINE]
+        caps = collect(svc.fleet, svc.probe_runner or _default_probe_runner(), machines, read_quarantined(svc.state))
+        extras["capacity"] = {c.machine: {k: v for k, v in capacity_dict(c, Ranked(c.machine, True, "")).items()
+                                          if k in ("free_disk_gb", "memory_pressure", "builds_running", "build_slots")}
+                              for c in caps}
+    if svc.home is not None:
+        try:
+            extras["ledger"] = _ledger(args, svc, parse_duration(args.since))
+        except PricingError as exc:
+            print(f"ledger skipped: {exc}", file=sys.stderr)
+        extras["drift"] = scan_drift(svc.home, _local_panes(svc), min_prompts=args.drift_min_prompts,
+                                     window=args.drift_window, threshold=args.drift_threshold)
+    extras["conflicts"] = [c.to_dict() for c in scan_conflicts(_local_panes(svc), _recorded_branches(args, svc))]
+    if not args.no_ci:
+        extras["ci"] = _ci_report(args, svc, None, policy).to_dict()
+    return extras
+
+
+def _recorded_branches(args, svc: Services) -> dict[str, str | None]:
+    if args.no_context:
+        return {}
+    store = ContextStore(svc.state / "context", ttl_s=args.context_ttl, loader=svc.load_context)
+    return {p.key: (r.branch if (r := store.get(p)) else None) for p in _local_panes(svc)}
+
+
+def _cmd_conflicts(args, svc: Services) -> int:
+    found = [c.to_dict() for c in scan_conflicts(_local_panes(svc), _recorded_branches(args, svc))]
+    if args.json:
+        print(json.dumps({"conflicts": found}, indent=1))
+    else:
+        print(f"{len(found)} conflict(s); recommendations only, nothing is changed")
+        print("\n".join(render_conflicts(found)) or "- none")
+    return EXIT_OK
+
+
+def _ci_report(args, svc: Services, repos: list[str] | None, policy: Policy | None = None):
+    """PR and CI state for the repos the local panes work on. Read-only; proposed actions only.
+
+    The policy is the caller's already-loaded one, else `args.policy` is loaded here; a policy that does not parse raises
+    PolicyError (there is no fallback to the packaged default)."""
+    panes = _local_panes(svc)
+    store = ContextStore(svc.state / "context", ttl_s=args.context_ttl, loader=svc.load_context)
+    links = {} if args.no_context else {p.key: (r.pr_links if (r := store.get(p)) else ()) for p in panes}
+    policy = policy or load_policy(args.policy)
+    targets = collect_targets(panes, links, repos)
+    reader: CiReader = svc.ci_reader or LiveCiReader(call_timeout_s=getattr(args, "call_timeout", 20.0))
+    timed = TimingReader(reader) if getattr(args, "timing", False) else None
+    cache = None if getattr(args, "no_cache", False) else CiCache(svc.state / "ci-cache.json",
+                                                                  getattr(args, "cache_ttl", 120.0))
+    started = time.monotonic()
+    report = watch_ci(targets, timed or reader, policy.ci, svc.clock(), workers=getattr(args, "workers", 8),
+                      max_seconds=getattr(args, "max_seconds", None), cache=cache)
+    if timed:
+        report.timing = timed.summary(time.monotonic() - started)
+    return report
+
+
+def _cmd_ci(args, svc: Services) -> int:
+    try:
+        policy = load_policy(args.policy)
+    except PolicyError as exc:
+        print(f"policy error: {exc}", file=sys.stderr)
+        return EXIT_POLICY
+    report = _ci_report(args, svc, args.repo, policy).to_dict()
+    if args.json:
+        print(json.dumps(report, indent=1))
+    else:
+        print(f"{report['prs']} open pull request(s) across {report['targets']} target(s); proposed actions only, "
+              "nothing is executed")
+        print("\n".join(render_ci(report)) or "- none")
+        if report["unread"]:
+            print("unread (gh found no pull request): " + ", ".join(report["unread"]))
+        if report["partial"]:
+            print("PARTIAL: time budget reached; not read: " + ", ".join(report["not_read"] + report["no_evidence"]))
+        if report.get("timing"):
+            t = report["timing"]
+            print(f"timing: {t['wall_s']}s wall; " + ", ".join(
+                f"{op} x{v['n']} {v['total_s']}s (max {v['max_s']}s)" for op, v in t["by_op"].items()))
+    return EXIT_OK
+
+
+def _local_panes(svc: Services) -> list[PaneRef]:
+    try:
+        return svc.fleet.list_panes(LOCAL_MACHINE)
+    except Exception:
+        return []
+
+
+def _ledger(args, svc: Services, since_s: float) -> dict[str, Any]:
+    assert svc.home is not None
+    return build_ledger(svc.home, load_pricing(getattr(args, "pricing", None)), now=svc.clock(), since_s=since_s,
+                        panes=_local_panes(svc))
+
+
+def _cmd_ledger(args, svc: Services) -> int:
+    try:
+        since_s = parse_duration(args.since)
+        ledger = _ledger(args, svc, since_s) if svc.home is not None else None
+    except (ValueError, PricingError) as exc:
+        print(str(exc), file=sys.stderr)
+        return EXIT_USAGE
+    if ledger is None:
+        print("no home directory to read transcripts from", file=sys.stderr)
+        return EXIT_USAGE
+    print(json.dumps(ledger, indent=1) if args.json else render_ledger(ledger), end="" if not args.json else "\n")
+    return EXIT_OK
+
+
+def _cmd_digest(args, svc: Services) -> int:
+    try:
+        since_s = parse_duration(args.since)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return EXIT_USAGE
+    got = _collect(args, svc)
+    if isinstance(got, int):
+        return got
+    result, findings, policy = got
+    now = svc.clock()
+    guard = LimitGuard(svc.state / "limits.json", policy.limits, svc.clock)
+    digest = build_digest(
+        result=result, findings=findings, rows=audit_mod.AuditLog(svc.state / "audit.jsonl").read(),
+        contexts=cached_contexts(svc.state / "context", now - since_s),
+        breakers=[{"pane": b.pane, "since": b.since, "reason": b.reason} for b in guard.open_breakers()],
+        now=now, since_s=since_s, **_digest_extras(args, svc, result, policy))
+    print(json.dumps(digest, indent=1) if args.json else render_markdown(digest))
+    return EXIT_OK
+
+
+def _journal_state(args, svc: Services):
+    st = build_state(svc.state, resolve_policy_path(args.policy), svc.clock)
+    svc.state.mkdir(parents=True, exist_ok=True)
+    (svc.state / JOURNAL).write_text(render_journal(st))
+    return st
+
+
+def _cmd_state(args, svc: Services) -> int:
+    try:
+        st = _journal_state(args, svc)
+    except PolicyError as exc:
+        print(f"policy error: {exc}", file=sys.stderr)
+        return EXIT_POLICY
+    if args.json:
+        print(json.dumps({"state_dir": str(st.state_dir), "paused": st.paused, "pause_reason": st.pause_reason,
+                          "loop_pid": st.loop_pid, "loop_alive": st.loop_alive, "loop_cycle": st.loop_cycle,
+                          "breakers": [{"pane": p, "reason": r} for p, r in st.breakers],
+                          "escalations": [asdict(e) for e in st.escalations],
+                          "followups": [asdict(f) for f in st.followups], "rules": [asdict(r) for r in st.rules],
+                          "audit_counts": st.audit_counts, "files": [asdict(f) for f in st.files]}, indent=1))
+        return EXIT_OK
+    print(f"state directory: {st.state_dir}")
+    for f in st.files:
+        print(f"  {f.name:16} {'present' if f.exists else 'absent ':7} {f.purpose}")
+    print(f"open escalations {len(st.escalations)}, follow-ups {len(st.followups)}, rules {len(st.rules)}")
+    return EXIT_OK
+
+
+def _cmd_handoff_brief(args, svc: Services) -> int:
+    try:
+        print(render_brief(_journal_state(args, svc)))
+    except PolicyError as exc:
+        print(f"policy error: {exc}", file=sys.stderr)
+        return EXIT_POLICY
+    return EXIT_OK
+
+
+def _cmd_followup(args, svc: Services) -> int:
+    store = Followups(svc.state / "followups.json", svc.clock)
+    if args.followup_command == "add":
+        item = store.add(args.pane if "/" in args.pane else f"{LOCAL_MACHINE}/{args.pane}", args.note)
+        print(f"follow-up #{item.id} added for {item.pane}")
+    elif args.followup_command == "done":
+        if not store.done(args.id):
+            print(f"no open follow-up #{args.id}")
+            return 1
+        print(f"follow-up #{args.id} closed")
+    else:
+        for f in store.open():
+            print(f"#{f.id} {f.pane}: {f.note}")
+    return EXIT_OK
+
+
+def _default_probe_runner() -> ShellProbeRunner:
+    from ..herdr_adapter import NativeHerdrAdapter
+    try:
+        return ShellProbeRunner({m.label: m.target for m in NativeHerdrAdapter().list_machines()})
+    except Exception:  # noqa: BLE001 - no machine list: probe by label, unreachable ones report unknown
+        return ShellProbeRunner({})
+
+
+def _cmd_placement(args, svc: Services) -> int:
+    from ..disk_hygiene import load_policy
+    machines = args.machine or [LOCAL_MACHINE, *[m for m in svc.fleet.machines() if m != LOCAL_MACHINE]]
+    min_free = args.min_free_gb if args.min_free_gb is not None else load_policy().lowdisk_min_free_gb
+    result = choose_machine(
+        caps := collect(svc.fleet, svc.probe_runner or _default_probe_runner(), machines, read_quarantined(svc.state)),
+        Requirement(min_free, args.max_panes))
+    by_machine = {r.machine: r for r in result.ranked}
+    rows = [capacity_dict(c, by_machine[c.machine]) for c in caps]
+    if args.json:
+        print(json.dumps({"best": result.best, "reason": result.reason, "machines": rows}, indent=1))
+        return EXIT_OK
+    for r in rows:
+        panes = "unknown" if r["panes_by_harness"] is None else sum(r["panes_by_harness"].values())
+        print(f"{'*' if r['machine'] == result.best else ' '} {r['machine']:<10} disk={r['free_disk_gb']} GB "
+              f"mem={r['memory_pressure']} panes={panes} builds={r['builds_running']}/{r['build_slots']} "
+              f"{'ok' if r['eligible'] else 'NO'}: {r['reason']}")
+    print(f"\nplace a new pi/qwen4 executor on: {result.best or 'nowhere (see reasons)'}")
+    return EXIT_OK
+
+
+def _cmd_permsync_plan(args, svc: Services) -> int:
+    home = Path(args.home) if args.home else (svc.home or Path.home())
+    repo = Path(args.sync_repo) if args.sync_repo else Path.home() / ".ai-sync"
+    sources: dict[str, Any] = {LOCAL_MACHINE: DirSource(home)}
+    if not args.local_only:
+        names = [m for m in (args.machines.split(",") if args.machines else svc.fleet.machines())
+                 if m and m != LOCAL_MACHINE]
+        factory = svc.config_sources or SshSource
+        sources.update({m: factory(m) for m in names})
+    plan = build_permsync_plan(load_canonical(repo), sources)
+    if args.json:
+        print(json.dumps(plan.to_dict(), indent=1))
+        return EXIT_POLICY if plan.refused else EXIT_OK
+    if plan.refused:
+        print(plan.refused, file=sys.stderr)
+        return EXIT_POLICY
+    for m in plan.machines:
+        state = "in sync" if m.in_sync else f"add {len(m.add)}, remove {len(m.remove)}"
+        print(f"{m.machine}/{m.harness.value}: {state if m.present else 'not present'}"
+              f"; {len(m.harness_specific)} harness-specific" + (f"; {m.note}" if m.note else ""))
+    for m in plan.unreachable:
+        print(f"{m}: unreachable, not compared")
+    print("plan only: nothing was changed. Apply with `ai-sync`; `supervisor permsync apply` refuses.")
+    return EXIT_OK
+
+
+def _cmd_permsync_apply(args, svc: Services) -> int:
+    print("permsync apply is not implemented and is gated by policy permsync.allow_apply (default false): "
+          "use the existing `ai-sync` tool (push/pull) to change permission config", file=sys.stderr)
+    return EXIT_USAGE
+
+
+def _cmd_permsync(args, svc: Services) -> int:
+    return {"plan": _cmd_permsync_plan, "apply": _cmd_permsync_apply}[args.permsync_command](args, svc)
+
+
+_HANDLERS = {"permsync": _cmd_permsync, "placement": _cmd_placement, "state": _cmd_state, "handoff-brief": _cmd_handoff_brief, "followup": _cmd_followup, "scan": _cmd_scan, "run": _cmd_run, "policy": _cmd_policy, "context": _cmd_context,
+             "digest": _cmd_digest, "learn": _cmd_learn, "ci": _cmd_ci, "conflicts": _cmd_conflicts, "ledger": _cmd_ledger, "pause": _cmd_pause, "resume": _cmd_resume, "status": _cmd_status,
+             "breaker": _cmd_breaker}
+
+
+def execute(args, services: Services) -> int:
+    return _HANDLERS[args.supervisor_command](args, services)
+
+
+def _dispatch(args) -> int:
+    try:
+        return execute(args, default_services())
+    except KeyboardInterrupt:
+        return 130
+
+
+def _common(p, *, machine: bool = True) -> None:
+    p.add_argument("--policy", default=None, help="policy YAML (default ~/.config/herdr-eng/supervisor-policy.yaml, else the packaged default)")
+    if machine:
+        p.add_argument("--machine", action="append", metavar="LABEL",
+                       help="only this machine ('local' or a saved label); repeatable")
+        p.add_argument("--stall-minutes", type=float, default=DEFAULT_STALL_MINUTES,
+                       help="read a 'working' pane only when its state has not changed this long")
+        p.add_argument("--no-context", action="store_true", help="skip session-context lookups")
+        p.add_argument("--context-ttl", type=float, default=DEFAULT_TTL_S, help="context cache TTL seconds")
+        p.add_argument("--json", action="store_true")
+
+
+def register(sub) -> None:
+    p = sub.add_parser("supervisor", help="fleet supervisor: see which agents wait on a human and what to answer (dry-run by default)")
+    ssub = p.add_subparsers(dest="supervisor_command", required=True)
+    sc = ssub.add_parser("scan", help="enumerate agents, classify prompts, apply policy (never sends keys)")
+    _common(sc)
+    sc.add_argument("--all", action="store_true", help="include idle panes with nothing waiting")
+    sc.set_defaults(func=_dispatch)
+    ru = ssub.add_parser("run", help="scan, classify, decide, then act or escalate (dry-run unless --apply)")
+    _common(ru)
+    mode = ru.add_mutually_exclusive_group()
+    mode.add_argument("--once", action="store_true", help="one pass (default when no --interval)")
+    mode.add_argument("--interval", type=float, default=None, metavar="SECONDS", help="loop forever")
+    ru.add_argument("--apply", action="store_true", help="really send keys for APPROVE findings")
+    ru.add_argument("--human-quiet", type=float, default=DEFAULT_QUIET_S, metavar="SECONDS",
+                    help="back off a pane this long after a sign of a human (focus, typing, screen churn)")
+    ru.add_argument("--human-probe", type=float, default=DEFAULT_PROBE_S, metavar="SECONDS",
+                    help="gap between the two screen reads that detect a human typing")
+    ru.add_argument("--heartbeat-max-age", type=float, default=None, metavar="SECONDS",
+                    help="refuse to send when this loop's heartbeat is older (default 3 cycles)")
+    ru.set_defaults(func=_dispatch)
+    po = ssub.add_parser("policy", help="validate or print the policy")
+    po.add_argument("policy_command", choices=("check", "show", "init"))
+    po.add_argument("--policy", default=None)
+    po.add_argument("--to", default=None, help="init: destination (default ~/.config/herdr-eng/supervisor-policy.yaml)")
+    po.set_defaults(func=_dispatch)
+    cx = ssub.add_parser("context", help="print one pane's big-picture record")
+    cx.add_argument("pane", help="pane id, or <machine>/<pane id>")
+    cx.add_argument("--json", action="store_true")
+    cx.add_argument("--context-ttl", type=float, default=DEFAULT_TTL_S)
+    cx.set_defaults(func=_dispatch)
+    pa = ssub.add_parser("pause", help="kill switch: refuse to send any key until `resume` (scan/digest still work)")
+    pa.add_argument("--reason", default=None)
+    pa.set_defaults(func=_dispatch)
+    ssub.add_parser("resume", help="lift the pause").set_defaults(func=_dispatch)
+    st = ssub.add_parser("status", help="pause state and the run loop's heartbeat")
+    st.add_argument("--json", action="store_true")
+    st.set_defaults(func=_dispatch)
+    br = ssub.add_parser("breaker", help="circuit breaker for a pane that keeps getting the same approval")
+    bsub = br.add_subparsers(dest="breaker_command", required=True)
+    rs = bsub.add_parser("reset", help="close a pane's open breaker and forget its approval history")
+    rs.add_argument("pane", help="pane key, e.g. local/w1:p1 (a bare w1:p1 means local)")
+    br.set_defaults(func=_dispatch)
+    dg = ssub.add_parser("digest", help="periodic digest (markdown, or --json): shipped, blocked, escalations, counts, stalls, load")
+    _common(dg)
+    dg.add_argument("--since", default=f"{DEFAULT_SINCE_S:.0f}", metavar="DURATION", help="window, e.g. 90m, 24h, 2d (default 24h)")
+    dg.add_argument("--capacity", action="store_true", help="also probe each machine's disk, memory and builds (ssh for saved machines)")
+    dg.add_argument("--drift-min-prompts", type=int, default=DEFAULT_MIN_PROMPTS, metavar="N", help="only sessions with at least N prompts are checked for topic drift")
+    dg.add_argument("--drift-window", type=int, default=DEFAULT_WINDOW, metavar="N", help="compare the last N prompts with the first")
+    dg.add_argument("--drift-threshold", type=float, default=DEFAULT_THRESHOLD, metavar="SIM", help="flag a session when the similarity (0 to 1) falls below this")
+    dg.add_argument("--no-ci", action="store_true", help="skip the read-only PR and CI watch")
+    dg.add_argument("--max-seconds", type=float, default=80.0, help="wall-clock budget for the CI section (as `supervisor ci`); unread targets are flagged")
+    dg.set_defaults(func=_dispatch)
+    ci = ssub.add_parser("ci", help="read-only PR and CI watch for the repos the fleet works on; PROPOSED actions only")
+    _common(ci, machine=False)
+    ci.add_argument("--repo", action="append", metavar="OWNER/NAME", help="only this repo; repeatable")
+    ci.add_argument("--no-context", action="store_true", help="skip session-context lookups (PR links)")
+    ci.add_argument("--context-ttl", type=float, default=DEFAULT_TTL_S, help="context cache TTL seconds")
+    ci.add_argument("--timing", action="store_true", help="record the duration of every gh/Woodpecker call")
+    ci.add_argument("--max-seconds", type=float, default=80.0, help="wall-clock budget; unread targets are flagged")
+    ci.add_argument("--workers", type=int, default=8, help="concurrent read workers")
+    ci.add_argument("--call-timeout", type=float, default=20.0, help="timeout seconds for one gh call")
+    ci.add_argument("--cache-ttl", type=float, default=120.0, help="pull-request row cache TTL seconds")
+    ci.add_argument("--no-cache", action="store_true", help="do not read or write the CI cache")
+    ci.add_argument("--json", action="store_true")
+    ci.set_defaults(func=_dispatch)
+    lp = ssub.add_parser("learn", help="record human takeovers of escalated prompts and write PROPOSED policy rules (never applied)")
+    _common(lp)
+    lp.set_defaults(func=_dispatch)
+    cf = ssub.add_parser("conflicts", help="read-only: agent panes that share a worktree, branch or uncommitted files; recommendations only")
+    _common(cf, machine=False)
+    cf.add_argument("--no-context", action="store_true", help="skip session-context lookups (recorded branches)")
+    cf.add_argument("--context-ttl", type=float, default=DEFAULT_TTL_S, help="context cache TTL seconds")
+    cf.add_argument("--json", action="store_true")
+    cf.set_defaults(func=_dispatch)
+    lg = ssub.add_parser("ledger", help="read-only token usage and cost estimate per session, harness and model (orchestrator vs executor)")
+    lg.add_argument("--json", action="store_true")
+    lg.add_argument("--since", default=f"{DEFAULT_SINCE_S:.0f}", metavar="DURATION", help="window, e.g. 90m, 24h, 2d (default 24h)")
+    lg.add_argument("--pricing", default=None, metavar="FILE", help="pricing YAML (default ~/.config/herdr-eng/supervisor-pricing.yaml, else the packaged default)")
+    lg.set_defaults(func=_dispatch)
+    sta = ssub.add_parser("state", help="all durable supervisor state in one tree; refreshes journal.md")
+    sta.add_argument("--policy", default=None)
+    sta.add_argument("--json", action="store_true")
+    sta.set_defaults(func=_dispatch)
+    pl = ssub.add_parser("placement", help="read-only: rank machines for a new pi/qwen4 executor (disk, memory, panes, builds)")
+    pl.add_argument("--machine", action="append", metavar="LABEL", help="only this machine; repeatable")
+    pl.add_argument("--min-free-gb", type=float, default=None, help="disk headroom (default: disk-hygiene lowdisk_min_free_gb)")
+    pl.add_argument("--max-panes", type=int, default=DEFAULT_MAX_PANES, help="pane cap per machine")
+    pl.add_argument("--json", action="store_true")
+    pl.set_defaults(func=_dispatch)
+    ps = ssub.add_parser("permsync", help="compare harness permission allow lists against the canonical ai-sync policy")
+    psub = ps.add_subparsers(dest="permsync_command", required=True)
+    psp = psub.add_parser("plan", help="read-only diff plan per machine and harness (never broadens beyond canonical)")
+    _common(psp, machine=False)
+    psp.add_argument("--json", action="store_true")
+    psp.add_argument("--sync-repo", default=None, help="the ai-sync repo holding policy/permissions.yaml (default ~/.ai-sync)")
+    psp.add_argument("--home", default=None, help="home directory to read for this machine (default: the real one)")
+    psp.add_argument("--local-only", action="store_true", help="read only this machine's files")
+    psp.add_argument("--machines", default=None, help="comma-separated saved machines (default: all)")
+    psub.add_parser("apply", help="refuses: points at the existing ai-sync tool")
+    ps.set_defaults(func=_dispatch)
+    hb = ssub.add_parser("handoff-brief", help="print a self-sufficient, secret-free briefing for a successor supervisor")
+    hb.add_argument("--policy", default=None)
+    hb.set_defaults(func=_dispatch)
+    fu = ssub.add_parser("followup", help="things to check later, per pane (shown in the journal and the brief)")
+    fsub = fu.add_subparsers(dest="followup_command", required=True)
+    fa = fsub.add_parser("add")
+    fa.add_argument("pane", help="pane key, e.g. bender/w1:p2")
+    fa.add_argument("note")
+    fd = fsub.add_parser("done")
+    fd.add_argument("id", type=int)
+    fsub.add_parser("list")
+    fu.set_defaults(func=_dispatch)

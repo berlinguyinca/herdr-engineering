@@ -8,7 +8,7 @@ from pathlib import Path
 from herdr_engineering.ship import approval
 from herdr_engineering.ship.command import ShipExit, refusal
 from tests.ship.shiphelp import Gh, git, ship
-from tests.ship.test_review import log_of, make_stand_in, note, verdict
+from tests.ship.test_review import blocker, log_of, make_stand_in, note, verdict
 
 
 def head(repo: Path) -> str:
@@ -45,18 +45,18 @@ def test_finding_prints_findings_and_exits_2_without_approval(
     tmp_path: Path, repo: Path, gh: Gh
 ) -> None:
     script, _ = make_stand_in(
-        tmp_path, "opus", {"answer": verdict(verdict="block", findings=[note()])}
+        tmp_path, "opus", {"answer": verdict(verdict="block", findings=[blocker()])}
     )
     done = ship(repo, script, gh)
     assert done.returncode == ShipExit.FINDINGS, done.stderr
-    assert "- b.txt:1: a nit" in done.stdout and "round 1" in done.stdout
+    assert "- b.txt:1: wrong result" in done.stdout and "round 1" in done.stdout
     assert approval.read_approval(repo, head(repo)) is None
     assert approval.rounds_used(repo, "feat/x") == 1
 
 
 def test_clean_review_writes_approval_for_exact_head(tmp_path: Path, repo: Path, gh: Gh) -> None:
     script, _ = make_stand_in(
-        tmp_path, "opus", {"answer": verdict(verdict="block", findings=[note()])}
+        tmp_path, "opus", {"answer": verdict(verdict="block", findings=[blocker()])}
     )
     assert ship(repo, script, gh).returncode == ShipExit.FINDINGS
     clean, _ = make_stand_in(tmp_path, "opus2", {"answer": verdict()})
@@ -68,21 +68,23 @@ def test_clean_review_writes_approval_for_exact_head(tmp_path: Path, repo: Path,
 
 
 def test_report_file_is_written_and_its_path_printed(tmp_path: Path, repo: Path, gh: Gh) -> None:
-    bad, _ = make_stand_in(tmp_path, "bad", {"answer": verdict(verdict="block", findings=[note()])})
+    bad, _ = make_stand_in(
+        tmp_path, "bad", {"answer": verdict(verdict="block", findings=[blocker()])}
+    )
     done = ship(repo, bad, gh)
     report = approval.store_dir(repo) / "reports" / f"{head(repo)}.md"
     assert report.is_file() and str(report) in done.stdout
-    assert "a nit" in report.read_text()
+    assert "wrong result" in report.read_text()
     good, _ = make_stand_in(tmp_path, "good", {"answer": verdict()})
     done = ship(repo, good, gh)
     assert report.is_file() and str(report) in done.stdout
-    assert "a nit" not in report.read_text()
+    assert "wrong result" not in report.read_text()
     assert approval.read_approval(repo, head(repo)).report_path == str(report)  # type: ignore[union-attr]
 
 
 def blocking(tmp_path: Path, name: str, why: str) -> tuple[Path, Path]:
     return make_stand_in(
-        tmp_path, name, {"answer": verdict(verdict="block", findings=[{**note(), "why": why}])}
+        tmp_path, name, {"answer": verdict(verdict="block", findings=[{**blocker(), "why": why}])}
     )
 
 
@@ -244,3 +246,67 @@ def test_the_repo_slug_is_read_only_from_a_github_remote(repo: Path) -> None:
         "https://notgithub.com/a/b",
     ):
         assert not REPO_SLUG.search(url), url
+
+
+def test_an_approve_with_notes_prints_the_notes(tmp_path: Path, repo: Path, gh: Gh) -> None:
+    script, _ = make_stand_in(tmp_path, "opus", {"answer": verdict(findings=[note()])})
+    done = ship(repo, script, gh)
+    assert done.returncode == ShipExit.OK and "- note: b.txt:1: a nit" in done.stdout
+
+
+def test_reviewer_text_with_an_escape_character_prints_no_escape(
+    tmp_path: Path, repo: Path, gh: Gh
+) -> None:
+    hostile = {**note(), "why": "\x1b]0;pwn\x07x", "file": "b\x1b.txt"}
+    script, _ = make_stand_in(tmp_path, "opus", {"answer": verdict(findings=[hostile])})
+    done = ship(repo, script, gh)
+    assert (
+        done.returncode == ShipExit.OK and "\x1b" not in done.stdout and "\x07" not in done.stdout
+    )
+    assert "?]0;pwn?x" in done.stdout
+
+
+def test_a_blocking_why_with_an_escape_character_prints_no_escape(
+    tmp_path: Path, repo: Path, gh: Gh
+) -> None:
+    script, _ = make_stand_in(
+        tmp_path,
+        "opus",
+        {"answer": verdict(verdict="block", findings=[{**blocker(), "why": "\x1b[31mred"}])},
+    )
+    done = ship(repo, script, gh)
+    assert (
+        done.returncode == ShipExit.FINDINGS
+        and "\x1b" not in done.stdout
+        and "?[31mred" in done.stdout
+    )
+
+
+def blocking_with_note(tmp_path: Path, name: str, why: str) -> tuple[Path, Path]:
+    findings = [note(), {**blocker(), "why": why}]
+    return make_stand_in(tmp_path, name, {"answer": verdict(verdict="block", findings=findings)})
+
+
+def test_an_unchanged_note_across_blocked_rounds_never_trips_the_ledger(
+    tmp_path: Path, repo: Path, gh: Gh
+) -> None:
+    for n in range(5):  # a new blocker each round, the same note every round
+        script, _ = blocking_with_note(tmp_path, f"r{n}", f"distinct problem {n}")
+        done = ship(repo, script, gh)
+        assert done.returncode == ShipExit.FINDINGS, done.stderr
+        assert "regression" not in done.stdout and "oscillating" not in done.stderr
+    assert [e["text"] for e in approval.read_ledger(repo, "feat/x")] == [
+        f"distinct problem {n}" for n in range(5)
+    ]
+
+
+def test_a_blocked_round_counts_blockers_and_labels_notes(
+    tmp_path: Path, repo: Path, gh: Gh
+) -> None:
+    script, _ = blocking_with_note(tmp_path, "opus", "real defect")
+    done = ship(repo, script, gh)
+    assert done.returncode == ShipExit.FINDINGS
+    assert "1 finding(s), round 1" in done.stdout
+    assert "- b.txt:1: real defect" in done.stdout
+    assert "- note: b.txt:1: a nit" in done.stdout
+    assert done.stdout.index("real defect") < done.stdout.index("a nit")

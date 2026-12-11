@@ -7,7 +7,6 @@ the key is absent, so a read at any ref but the base reads as "not enrolled" and
 from __future__ import annotations
 
 import importlib.util
-import shutil
 import sys
 from pathlib import Path
 
@@ -233,9 +232,9 @@ def comment_writes(env) -> list[str]:
     return [w["body"]["body"] for w in env.gh_writes() if "/comments" in w["path"]]
 
 
-def on_env(env, globs="['deploy/**']"):
+def on_env(env, globs="['deploy/**']", extra=""):
     set_base_file(env, f"mode: on\nrisky_globs: {globs}\n")
-    env.config(post=True)
+    env.config(extra, post=True)
 
 
 def prev_sha(env) -> str:
@@ -345,33 +344,141 @@ def test_risky_head_gets_no_success_from_local_result_alone(env):
     assert [c["tool"] for c in env.reviewer_calls()][:1] == ["claude"]      # fell through to the existing review path
 
 
-def test_strict_decide_any_finding_blocks_in_mode_on_but_not_in_mode_off(env):
+def notes_answer(n=2, file="deploy/x.sh"):
+    return {"head_sha": "@HEAD", "verdict": "approve", "checked": ["code"],
+            "findings": [{"file": file, "line": 1, "severity": "note", "category": "code",
+                          "why": f"fine, acceptable as stated ({i})", "evidence": "", "how_it_fails": ""}
+                         for i in range(n)]}
+
+
+def run_risky_on(env, answer, body="echo hi\n", extra=""):
+    make_deploy_head(env, body)
+    for tool in ("claude", "codex"):
+        env.reviewer(tool, answer=answer)
+    on_env(env, extra=extra)
+    add_status(env), add_comment(env)
+    return env.review("tier2", post=True)
+
+
+def test_notes_only_result_succeeds_at_mode_on_and_lists_the_notes_in_the_comment(env):
+    assert run_risky_on(env, notes_answer(4)) == env.mod.OK
+    assert [s["state"] for s in agent_writes(env)] == ["pending", "success"]
+    (comment,) = comment_writes(env)
+    assert "Notes (non-blocking)" in comment and "no blocking findings" in comment
+    assert "**Blocking (" not in comment and comment.count("acceptable as stated") == 4
+
+
+def test_a_notes_only_success_never_spends_the_comments_kept_for_a_blocker(env):
+    # cap 1: notes-only comments may use half of it (none); the status is still success
+    assert run_risky_on(env, notes_answer(2), extra="max_comments_per_hour: 1\n") == env.mod.OK
+    assert [s["state"] for s in agent_writes(env)] == ["pending", "success"]
+    assert comment_writes(env) == []
+
+
+def test_a_blocker_still_gets_its_comment_at_the_same_cap(env):
+    answer = B.block("deploy/x.sh", 2, why="eval of input")
+    assert run_risky_on(env, answer, body="def f(x):\n    return eval(x)\n",
+                        extra="max_comments_per_hour: 1\n") == env.mod.OK
+    assert [s["state"] for s in agent_writes(env)] == ["pending", "failure"]
+    assert len(comment_writes(env)) == 1
+
+
+def test_one_verified_blocking_finding_fails_at_mode_on_and_notes_ride_along(env):
+    answer = B.block("deploy/x.sh", 2, why="eval of input")
+    answer["findings"] += notes_answer(1)["findings"]
+    assert run_risky_on(env, answer, body="def f(x):\n    return eval(x)\n") == env.mod.OK
+    assert [s["state"] for s in agent_writes(env)] == ["pending", "failure"]
+    (comment,) = comment_writes(env)
+    assert "Blocking (1)" in comment and "eval of input" in comment and "Notes (non-blocking) (1)" in comment
+    assert "(line unverified)" not in comment
+
+
+def test_an_unverified_blocking_finding_is_handled_by_the_evidence_rule_not_waved_through(env):
+    # the quote is not in the file: apply_evidence turns it into a note; the block verdict with no verified
+    # blocker is never a success (the status stays pending) and the unverified claim is never posted as a blocker
+    assert run_risky_on(env, B.block("deploy/x.sh", 1, why="eval of input")) == env.mod.FAILED
+    assert [s["state"] for s in agent_writes(env)] == ["pending"]
+    assert not any("Blocking (" in c for c in comment_writes(env))
+
+
+def test_a_block_whose_blockers_all_cite_files_outside_the_pr_stays_pending_at_mode_on(env):
+    # the reviewer said block, decide() drops the out-of-PR blocker and nothing stands: never a success
+    answer = B.block("src/elsewhere.py", 2, why="breaks the caller")
+    assert run_risky_on(env, answer, body="def f(x):\n    return eval(x)\n") == env.mod.FAILED
+    assert [s["state"] for s in agent_writes(env)] == ["pending"]
+
+
+def test_an_unverified_blocker_beside_a_verified_one_is_downgraded_to_a_note(env):
+    answer = B.block("deploy/x.sh", 2, why="eval of input")
+    answer["findings"].append({**answer["findings"][0], "why": "invented claim", "evidence": "not in the file"})
+    assert run_risky_on(env, answer, body="def f(x):\n    return eval(x)\n") == env.mod.OK
+    assert [s["state"] for s in agent_writes(env)] == ["pending", "failure"]
+    (comment,) = comment_writes(env)
+    assert "Blocking (1)" in comment and "Downgraded (1)" in comment and "invented claim" in comment.split("Notes")[1]
+    assert "(line unverified)" not in comment
+
+
+def test_notes_do_not_block_at_mode_off_either(env):
     make_deploy_head(env)
     for tool in ("claude", "codex"):
         env.reviewer(tool, answer=NOTE)
-    on_env(env)
-    add_status(env), add_comment(env)
-    assert env.review("tier2", post=True) == env.mod.OK
-    assert [s["state"] for s in agent_writes(env)] == ["pending", "failure"]
-    # the same reviewer answer under mode off (the host globs make deploy/ risky): a note does not block
     set_base_file(env, "mode: off\n")
-    st = env.gh_state()
-    st["statuses"][env.head] = [s for s in st["statuses"][env.head] if s["context"] != AGENT]
-    env.write_gh(st)
     env.config('risky: {globs: ["deploy/**"]}\n', post=True)
-    shutil.rmtree(env.tmp / "state", ignore_errors=True)
     assert env.review("tier2", post=True) == env.mod.OK
     assert [s["state"] for s in agent_writes(env)][-1] == "success"
+    assert comment_writes(env) == []                        # mode off posts no success comment, as before
 
 
-def test_strict_decide_function(env):
+def test_local_and_ci_apply_the_same_severity_rule(env):
+    """One set of findings through both deciders: the local parse_verdict and the CI decide() agree."""
+    from herdr_engineering.ship import review
+
+    ai = env.mod.ai
+    diff = "diff --git a/src/a.py b/src/a.py\n--- a/src/a.py\n+++ b/src/a.py\n@@ -1,1 +1,2 @@\n x\n+return eval(x)\n"
+    index = {"src/a.py": ai.parse_diff(diff)[0]}
+    sha = env.head
+
+    def row(sev):
+        return {"file": "src/a.py", "line": 2, "severity": sev, "category": "code", "why": "w",
+                "evidence": "return eval(x)", "how_it_fails": "x"}
+
+    for severities in ([], ["note"], ["note", "note", "note"], ["blocking"], ["note", "blocking"]):
+        rows = [row(v) for v in severities]
+        blocks = "blocking" in severities
+        said = "block" if blocks else "approve"
+        local = review.parse_verdict({"head_sha": sha, "verdict": said, "findings": rows,
+                                      "checked": ["code"]}, sha, "opus")
+        ci = env.mod.decide(env.mod.Verdict(sha, said, tuple(
+            env.mod.Finding("src/a.py", 2, v, "code", "w", "return eval(x)", "x") for v in severities), ("code",)),
+            index, "m")
+        assert (local.verdict == "block") == blocks == (ci.state == "failure"), severities
+
+
+def test_local_and_ci_agree_on_a_block_without_a_blocker(env):
+    """A `block` that carries no blocking finding (bare, or notes only) and an `approve` that carries a blocker are
+    refused by both parsers; neither posts success or failure for them."""
+    from herdr_engineering.ship import review
+
+    sha = env.head
+    note = {"file": "src/a.py", "line": 2, "severity": "note", "category": "code", "why": "w"}
+    blocker = {**note, "severity": "blocking", "evidence": "return eval(x)", "how_it_fails": "x"}
+    block_msg, approve_msg = "must carry a blocking finding", "approve verdict must have no blocking finding"
+    for verdict, findings, msg in (("block", [], block_msg), ("block", [note], block_msg),
+                                   ("approve", [blocker], approve_msg)):
+        answer = {"head_sha": sha, "verdict": verdict, "findings": findings, "checked": ["code"]}
+        with pytest.raises(review.ReviewerFailed, match=msg):
+            review.parse_verdict(answer, sha, "opus")
+        with pytest.raises(env.mod.ReviewFailed, match=msg):
+            env.mod.parse_verdict(answer, sha)
+
+
+def test_decide_function_severity_decides(env):
     ai = env.mod.ai
     v = env.mod.Verdict(env.head, "approve", (env.mod.Finding("src/a.py", 2, "note", "code", "naming"),), ("code",))
     index = {"src/a.py": ai.parse_diff(env.gh_state()["prs"]["7"]["diff"])[0]}
-    assert env.mod.decide(v, index, "m").state == "success"
-    assert env.mod.decide(v, index, "m", strict=True).state == "failure"
-    assert env.mod.decide(env.mod.Verdict(env.head, "approve", (), ("code",)), index, "m", 1, strict=True
-                          ).state == "failure"
+    got = env.mod.decide(v, index, "m")
+    assert got.state == "success" and len(got.notes) == 1
+    assert env.mod.decide(env.mod.Verdict(env.head, "approve", (), ("code",)), index, "m", 1).state == "success"
 
 
 def test_shadow_posts_comment_and_never_merges(env):
@@ -545,7 +652,7 @@ def test_risky_head_needs_both_local_result_and_own_approval(env):
 
 
 def test_risky_head_own_review_blocks_with_findings_in_a_pr_comment(env):
-    make_deploy_head(env)
+    make_deploy_head(env, "def f(x):\n    return eval(x)\n")
     on_env(env)
     add_status(env), add_comment(env)
     env.reviewer("claude", answer=B.block("deploy/x.sh", 1, why="rm -rf in deploy"))

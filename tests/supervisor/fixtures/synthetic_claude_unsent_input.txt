@@ -1,0 +1,7 @@
+⏺ Two options: A) keep the cache, B) drop it. Which do you prefer?
+
+✻ Baked for 12s · done 10:23 PM
+────────────────────────────────────────────────────────────────────────────────
+❯ yes do A
+────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ auto mode on (shift+tab to cycle)
