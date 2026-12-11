@@ -109,9 +109,12 @@ def test_recovery_prepares_candidate_without_legacy_tables():
 
             source = PostgresSource(conn, run=None, dsn=DSN,
                                     use_checkpoints=True, checkpoint_publish=False)
-            await projection_recovery._read_prepared_once(source, identity, policy)
-            # No exception and the candidate was considered (the result may be
-            # None when coverage rejects it, but never UndefinedTableError).
+            result = await projection_recovery._read_prepared_once(source, identity, policy)
+            # The candidate must actually be prepared: an empty journal at
+            # position 0 matches the capsule coverage, so the incremental path
+            # returns the checkpoint (never None, never UndefinedTableError).
+            assert result is not None, 'the prepared candidate was not returned'
+            assert result['checkpoint']['coverage']['position'] == 0
         finally:
             await conn.close()
             await admin.execute(f'DROP SCHEMA {schema} CASCADE')
