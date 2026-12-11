@@ -98,6 +98,17 @@ def test_body_reading_dash_r_is_not_the_repo_flag(tmp_path, monkeypatch):
                               'b: repository(owner: "x2", name: "y") { id } }'], None),
     (["api", "graphql", "-f", "query=query($owner:String!){ repository(owner: $owner, name: \"x\") { id } }"],
      None),
+    (["api", "graphql", "-f", "query=query($o1:String!,$o2:String!){ a: repository(owner: $o1, name: \"x\") "
+                              "{ id } b: repository(owner: $o2, name: \"y\") { id } }",
+      "-F", "o1=metabolomics-us"], None),
+    (["api", "graphql", "-f", "query=query($o1:String!,$o2:String!){ a: repository(owner: $o1, name: \"x\") "
+                              "{ id } b: repository(owner: $o2, name: \"y\") { id } }",
+      "-F", "o1=metabolomics-us", "-F", "o2=InferWeave"], None),
+    (["api", "graphql", "-f", "query=query($o1:String!,$o2:String!){ a: repository(owner: $o1, name: \"x\") "
+                              "{ id } b: repository(owner: $o2, name: \"y\") { id } }",
+      "-F", "o1=InferWeave", "-F", "o2=inferweave"], "inferweave"),
+    (["api", "graphql", "-f", 'query={ repository(owner: "InferWeave", name: "x") { id } }', "-F", "owner=x"],
+     "inferweave"),
 ])
 def test_graphql_owner_comes_from_the_query(args, owner, monkeypatch):
     monkeypatch.setenv("GH_REPO", "metabolomics-us/go-modules")
