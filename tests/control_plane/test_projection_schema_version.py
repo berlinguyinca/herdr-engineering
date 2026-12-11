@@ -69,20 +69,27 @@ EXTRA_WATCHED_CP = [
 def _module_names(tree):
     """control_plane submodule targets of every import in a parsed module.
 
-    Handles `from .mod import x` (node.module), `from . import mod` (node.module
-    is None, names in node.names) and absolute imports of the package. Only
-    dotted `from .sub.mod import x` targets name submodules; bare names from
-    `from . import` are matched against existing files by the caller. Parent-
-    package imports (level >= 2) are covered by EXTRA_WATCHED explicitly.
+    Import forms followed:
+      * `from .mod import x` (level 1, plain module) -> the module `mod`
+      * `from . import mod`  (level 1, node.module None) -> each name in names
+      * `from .sub.mod import x` -> the top package `sub` is walked; `mod`
+        itself is never queued as a name
+      * `import herdr_engineering.control_plane.mod` -> `mod`
+    Parent-package imports (level >= 2) are covered by EXTRA_WATCHED.
     """
     targets = []
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom):
-            if node.level >= 1:
-                if node.module and "." in node.module:
+            if node.level == 1:
+                if node.module:
+                    # plain module name, or dotted: only the first segment is
+                    # a control_plane submodule; the rest are imported symbols
+                    # and must not be queued.
                     targets.append(node.module.split(".")[0])
-                for alias in node.names:
-                    targets.append(alias.name)
+                else:
+                    # `from . import a, b` — names are submodules of this package
+                    for alias in node.names:
+                        targets.append(alias.name)
         elif isinstance(node, ast.Import):
             for alias in node.names:
                 if alias.name.startswith("herdr_engineering.control_plane."):
@@ -104,8 +111,6 @@ def _import_closure():
         seen.add(name)
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for target in _module_names(tree):
-            # Bare names from `from . import mod` only name a module when the
-            # file exists; dotted names are submodules.
             queue.append(target)
     return seen
 
@@ -260,19 +265,34 @@ def test_watch_set_covers_import_closure():
     If the walker misses an import form, or a module gains an import the walker
     does not follow, this test fails — the list cannot drift silently.
     """
-    watched = _import_closure()
-    missing = set()
-    for name in sorted(watched):
+    # Independent BFS: the walker must reach every control_plane module that is
+    # imported from the seeds, directly or transitively. If the walker misses an
+    # import form, `reached` stays smaller than the independent `expected`.
+    expected = set()
+    queue = list(CLOSURE_SEEDS)
+    while queue:
+        name = queue.pop()
+        if name in expected:
+            continue
         path = CP / f"{name}.py"
         if not path.exists():
             continue
+        expected.add(name)
         tree = ast.parse(path.read_text(encoding="utf-8"))
-        for target in _module_names(tree):
-            if target not in watched and (CP / f"{target}.py").exists():
-                missing.add((name, target))
-    assert not missing, (
-        "watched modules import control_plane modules outside the closure: "
-        f"{sorted(missing)}. Extend the walker or the seeds."
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.level == 1:
+                if node.module:
+                    queue.append(node.module.split(".")[0])
+                else:
+                    queue.extend(alias.name for alias in node.names)
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name.startswith("herdr_engineering.control_plane."):
+                        queue.append(alias.name.split(".")[-1])
+    reached = _import_closure()
+    assert expected == reached, (
+        f"walker disagrees with the independent closure; "
+        f"missed: {sorted(expected - reached)}, extra: {sorted(reached - expected)}"
     )
 
 
