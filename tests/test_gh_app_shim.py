@@ -41,6 +41,7 @@ shim = _load()
     (["repo", "list", "InferWeave", "-L", "5"], "inferweave"),
     (["repo", "list", "--language", "go", "metabolomics-us"], "metabolomics-us"),
     (["repo", "list", "--unknown-flag", "x", "metabolomics-us"], None),
+    (["repo", "list", "-L5", "-lgo", "metabolomics-us"], "metabolomics-us"),
 ])
 def test_owner_from_arguments(args, owner, monkeypatch):
     monkeypatch.delenv("GH_REPO", raising=False)
@@ -205,13 +206,34 @@ def test_write_permissions(args, needed):
     (["pr", "list"], {"GH_HOST": "corp.ghe.com"}, False),
     (["pr", "list"], {"GH_REPO": "corp.ghe.com/a/b"}, False),
 ])
-def test_only_github_com_gets_the_app_token(args, env, ok, monkeypatch):
+def test_only_github_com_gets_the_app_token(args, env, ok, monkeypatch, tmp_path):
+    cfg = tmp_path / "gh"
+    cfg.mkdir()
+    (cfg / "hosts.yml").write_text("github.com:\n    user: someone\n")
+    monkeypatch.setenv("GH_CONFIG_DIR", str(cfg))
     monkeypatch.delenv("GH_HOST", raising=False)
     monkeypatch.delenv("GH_REPO", raising=False)
     for k, v in env.items():
         monkeypatch.setenv(k, v)
     assert shim.targets_github_com(args) is ok
 
+
+
+@pytest.mark.parametrize("hosts,ok", [
+    ("github.com:\n    user: a\n", True),
+    ("corp.ghe.com:\n    user: a\n", False),
+    ("github.com:\n    user: a\ncorp.ghe.com:\n    user: b\n", False),
+    (None, True),
+])
+def test_saved_default_host_is_respected(hosts, ok, monkeypatch, tmp_path):
+    monkeypatch.delenv("GH_HOST", raising=False)
+    monkeypatch.delenv("GH_REPO", raising=False)
+    cfg = tmp_path / "gh"
+    cfg.mkdir()
+    if hosts is not None:
+        (cfg / "hosts.yml").write_text(hosts)
+    monkeypatch.setenv("GH_CONFIG_DIR", str(cfg))
+    assert shim.targets_github_com(["api", "repos/a/b"]) is ok
 
 
 def test_literal_endpoint_beats_gh_repo(monkeypatch):

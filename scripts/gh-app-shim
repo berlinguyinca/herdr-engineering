@@ -149,6 +149,12 @@ def _repo_list_owner(rest: list[str]) -> str | None:
         a = rest[i]
         if a.startswith("-"):
             name = a.split("=", 1)[0]
+            if not a.startswith("--") and len(a) > 2 and a[:2] in _REPO_LIST_FLAGS:
+                name = a[:2]  # attached short value: -L5, -lgo
+                if not _REPO_LIST_FLAGS[name]:
+                    return None
+                i += 1
+                continue
             if name not in _REPO_LIST_FLAGS:
                 return None
             i += 2 if _REPO_LIST_FLAGS[name] and "=" not in a else 1
@@ -157,11 +163,26 @@ def _repo_list_owner(rest: list[str]) -> str | None:
     return None
 
 
+def _configured_hosts() -> set[str]:
+    """The hosts saved in gh's hosts.yml (its top-level keys); an unreadable file counts as none."""
+    base = os.environ.get("GH_CONFIG_DIR") or os.path.join(
+        os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "gh")
+    try:
+        with open(os.path.join(base, "hosts.yml")) as fh:
+            return {line.split(":", 1)[0].strip().strip("'\"").lower() for line in fh
+                    if line[:1] not in ("", " ", "\t", "#", "\n") and ":" in line}
+    except OSError:
+        return set()
+
+
 def targets_github_com(args: list[str]) -> bool:
     """False when the call may go to another host (GH_HOST, --hostname, HOST/OWNER/REPO, a non-github.com URL):
     the App's token is only for github.com, and GH_TOKEN would also be sent to e.g. a ghe.com host."""
-    host = os.environ.get("GH_HOST", "github.com").lower()
-    if host not in ("github.com", ""):
+    host = os.environ.get("GH_HOST", "").lower()
+    if host and host != "github.com":
+        return False
+    if not host and _configured_hosts() - {"github.com"}:
+        # gh picks its default host from hosts.yml; with another host saved it may not be github.com
         return False
     for i, a in enumerate(args):
         value = None
