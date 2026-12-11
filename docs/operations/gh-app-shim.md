@@ -7,10 +7,11 @@ App's per-installation rate limit (5000-12500/h each) instead of the owner's per
 for Woodpecker (webhooks, config fetch, statuses, clones), which stalls when it runs out.
 
 - Owner: `-R/--repo`, `GH_REPO`, a `repos|orgs|users/<owner>` api path, a github.com URL, else the cwd's `origin`.
-- Reads always use the App. Writes use it only for known commands (`pr create/edit/comment/close/reopen/ready/
-  review/merge/update-branch`, `issue create/edit/comment/close/reopen`, and `gh api` writes to a repo's `issues`,
-  `pulls` or `statuses`) and only when the installation holds the permission each needs at write; every other write
-  uses the operator's login.
+- Reads always use the App. Writes use it only for an allowlist: `pr create/comment/edit/close/reopen/ready/merge/
+  update-branch` and `issue create/comment/edit/close/reopen`, each with the subcommand right after the group and
+  only the flags listed for it in `WRITE_COMMANDS`, plus `gh api` writes to a repo's `issues`, `pulls` or
+  `statuses`; and only when the installation holds the permission each needs at write. Every other write (an
+  unlisted flag, grouped short flags, `pr review`, project flags) uses the operator's login, as before the shim.
 - Kept on the operator's login: `gh auth` (so git's credential helper and pushes are unchanged), `gh api user`,
   anything with `@me`, and calls where `GH_TOKEN`/`GITHUB_TOKEN` is already set.
 - Fails open: no key, no installation or a GitHub error runs gh with the operator's login and logs one line to

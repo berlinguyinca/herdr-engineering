@@ -155,16 +155,15 @@ def owner_of(args: list[str], cwd: str | None = None) -> str | None:
             m = _API_OWNER.match(path)
             if m and "{owner}" not in path.split("?", 1)[0]:
                 return m.group(1).lower()
-    if args and args[0] == "repo":
-        positional = _positionals(args[1:])
-        if len(positional) >= 2:
-            target = positional[1]
-            if positional[0] == "list" and _OWNER.match(target):
-                return target.lower()
-            if "/" in target:
-                owner = _repo_owner(target)
-                if owner:
-                    return owner
+    # gh repo <sub> TARGET: only a target right after the subcommand (a flag's value is never one)
+    if args and args[0] == "repo" and len(args) >= 3 and not args[2].startswith("-"):
+        sub, target = args[1], args[2]
+        if sub == "list" and _OWNER.match(target):
+            return target.lower()
+        if "/" in target:
+            owner = _repo_owner(target)
+            if owner:
+                return owner
     for a in _positionals(args[1:]):
         if a.startswith(("https://github.com/", "http://github.com/", "github.com/")):
             m = _URL_OWNER.search(a)
@@ -290,20 +289,6 @@ def _api_method_given(rest: list[str]) -> bool:
     return False
 
 
-def _flag_tokens(rest: list[str]) -> list[str]:
-    """The flags of an argument list, without the values of text flags (a body reading "-p" is not -p)."""
-    out, i = [], 0
-    while i < len(rest):
-        a = rest[i]
-        if a in TEXT_VALUE_FLAGS:
-            i += 2
-            continue
-        if a.startswith("-"):
-            out.append(a)
-        i += 1
-    return out
-
-
 def _subcommand(args: list[str]) -> str | None:
     positional = _positionals(args[1:])
     return positional[0] if positional else None
@@ -336,14 +321,59 @@ def is_read(args: list[str]) -> bool:
 
 
 # Writes the App may make, with the permissions each needs. Any other write uses the operator's login.
+# Writes the App may make: the permissions each needs and the ONLY flags it may carry (True = takes a value).
+# A write with any other flag, a grouped short flag or an unknown spelling uses the operator's login, as before
+# the shim: an allowlist, so a gh option nobody listed here can never change whose identity a write uses.
+_COMMON = {"-R": True, "--repo": True}
+_TEXT = {"-b": True, "--body": True, "-F": True, "--body-file": True}
+_PR_CREATE = {**_COMMON, **_TEXT, "-t": True, "--title": True, "-B": True, "--base": True, "-H": True,
+              "--head": True, "-d": False, "--draft": False, "-f": False, "--fill": False, "--fill-first": False,
+              "--fill-verbose": False, "-l": True, "--label": True, "-r": True, "--reviewer": True,
+              "-a": True, "--assignee": True, "--no-maintainer-edit": False}
+_EDIT = {**_COMMON, **_TEXT, "-t": True, "--title": True, "--add-label": True, "--remove-label": True}
 WRITE_COMMANDS = {
-    "pr": {"create": ("pull_requests",), "edit": ("pull_requests",), "comment": ("pull_requests",),
-           "close": ("pull_requests",), "reopen": ("pull_requests",), "ready": ("pull_requests",),
-           "review": ("pull_requests",), "merge": ("pull_requests", "contents"),
-           "update-branch": ("pull_requests", "contents")},
-    "issue": {"create": ("issues",), "edit": ("issues",), "comment": ("issues",), "close": ("issues",),
-              "reopen": ("issues",)},
+    "pr": {"create": (("pull_requests",), _PR_CREATE),
+           "comment": (("pull_requests",), {**_COMMON, **_TEXT}),
+           "edit": (("pull_requests",), {**_EDIT, "-B": True, "--base": True}),
+           "close": (("pull_requests",), {**_COMMON, "-c": True, "--comment": True, "-d": False,
+                                           "--delete-branch": False}),
+           "reopen": (("pull_requests",), {**_COMMON, "-c": True, "--comment": True}),
+           "ready": (("pull_requests",), {**_COMMON, "--undo": False}),
+           "merge": (("pull_requests", "contents"),
+                     {**_COMMON, "--auto": False, "--disable-auto": False, "-s": False, "--squash": False,
+                      "-m": False, "--merge": False, "-r": False, "--rebase": False, "-d": False,
+                      "--delete-branch": False, "--match-head-commit": True, "-t": True, "--subject": True,
+                      "-b": True, "--body": True}),
+           "update-branch": (("pull_requests", "contents"), {**_COMMON, "--rebase": False})},
+    "issue": {"create": (("issues",), {**_COMMON, **_TEXT, "-t": True, "--title": True, "-l": True,
+                                       "--label": True, "-a": True, "--assignee": True}),
+              "comment": (("issues",), {**_COMMON, **_TEXT}),
+              "edit": (("issues",), _EDIT),
+              "close": (("issues",), {**_COMMON, "-c": True, "--comment": True, "-r": True, "--reason": True}),
+              "reopen": (("issues",), {**_COMMON, "-c": True, "--comment": True})},
 }
+
+
+def _only_allowed_flags(rest: list[str], allowed: dict) -> bool:
+    """True when every flag in rest is in allowed (exact spelling, or --long=value for a value flag)."""
+    i = 0
+    while i < len(rest):
+        a = rest[i]
+        if a == "--":
+            return False
+        if a.startswith("-") and len(a) > 1:
+            name = a.split("=", 1)[0] if a.startswith("--") else a
+            if name not in allowed:
+                return False
+            if allowed[name] and "=" not in a:
+                i += 2
+                continue
+            if not allowed[name] and "=" in a:
+                return False
+        i += 1
+    return True
+
+
 _API_WRITE = re.compile(r"^/?repos/[^/]+/[^/]+/(issues|pulls|statuses)(?:[/?]|$)")
 # Endpoints under pulls/ that also change the branch, so they need contents write too.
 _API_PULL_BRANCH = re.compile(r"^/?repos/[^/]+/[^/]+/pulls/\d+/(merge|update-branch)/?(?:\?|$)")
@@ -360,15 +390,13 @@ def write_permissions(args: list[str]) -> tuple[str, ...] | None:
             return ("pull_requests", "contents")
         m = _API_WRITE.match(path)
         return _API_WRITE_PERMS[m.group(1)] if m else None
-    sub = _subcommand(args)
-    flags = _flag_tokens(args[1:])
-    if any(a.startswith(("--edit-last", "--delete-last")) for a in flags):
-        return None  # "last comment" means the authenticated user's own comment: keep the operator's login
-    if any(a.startswith(("--add-project", "--remove-project", "--project")) for a in flags) or (
-            sub == "create" and any(a == "-p" or (a.startswith("-p") and not a.startswith("--"))
-                                    for a in flags)):
-        return None  # project membership needs project permissions the App does not hold
-    return WRITE_COMMANDS.get(args[0], {}).get(sub)
+    if len(args) < 2:
+        return None
+    spec = WRITE_COMMANDS.get(args[0], {}).get(args[1])  # the subcommand must come right after the group
+    if spec is None:
+        return None
+    needed, allowed = spec
+    return needed if _only_allowed_flags(args[2:], allowed) else None
 
 
 # ------------------------------------------------------------------ App tokens
@@ -505,6 +533,9 @@ def _write(path: str, data: dict) -> None:
 def needs_user_identity(args: list[str]) -> bool:
     """Calls whose answer depends on who is asking: under the App they would mean the bot."""
     if any("@me" in a for a in args):
+        return True
+    # --json fields such as viewerPermission or viewerHasStarred describe the authenticated viewer
+    if any("viewer" in a.lower() for a in args):
         return True
     # `gh status`, `gh pr status` and `gh issue status` report on the authenticated viewer.
     if args and (args[0] == "status" or (args[0] in ("pr", "issue") and

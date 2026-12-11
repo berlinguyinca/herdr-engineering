@@ -39,6 +39,7 @@ shim = _load()
     (["api", "--jq", ".x", "repos/InferWeave/x/commits"], "inferweave"),
     (["repo", "view", "codingsandmore/site", "--json", "name"], "codingsandmore"),
     (["repo", "list", "InferWeave", "-L", "5"], "inferweave"),
+    (["repo", "list", "--language", "go", "metabolomics-us"], None),
 ])
 def test_owner_from_arguments(args, owner, monkeypatch):
     monkeypatch.delenv("GH_REPO", raising=False)
@@ -146,6 +147,7 @@ def test_read_classification(args, read):
     (["search", "prs", "--author=@me"], True),
     (["api", "users/someone"], False),
     (["status"], True),
+    (["repo", "view", "a/b", "--json", "viewerPermission"], True),
     (["api", "graphql", "-f", "query={ viewer { login } }"], True),
     (["pr", "status"], True),
     (["issue", "status", "-R", "a/b"], True),
@@ -167,7 +169,13 @@ def test_identity_dependent_calls_keep_the_user_token(args, user):
     (["api", "-X", "PUT", "repos/a/b/pulls/7/merge"], ("pull_requests", "contents")),
     (["api", "-X", "POST", "repos/a/b/issues?x=1"], ("issues",)),
     (["api", "-iX", "POST", "repos/a/b/issues"], ("issues",)),
-    (["pr", "-R", "a/b", "create"], ("pull_requests",)),
+    (["pr", "-R", "a/b", "create"], None),  # group flags before the subcommand: not on the allowlist
+    (["pr", "create", "-R", "a/b", "--title=t", "-b", "x"], ("pull_requests",)),
+    (["pr", "create", "-dt", "x"], None),  # grouped short flags
+    (["pr", "create", "--title", "x", "--some-new-flag"], None),
+    (["pr", "merge", "1", "--squash", "--auto", "--delete-branch"], ("pull_requests", "contents")),
+    (["pr", "merge", "1", "--auto=true"], None),
+    (["pr", "review", "1", "--approve"], None),
     (["pr", "edit", "1", "--add-project", "Roadmap"], None),
     (["issue", "edit", "1", "--remove-project=Roadmap"], None),
     (["pr", "create", "--project", "Roadmap"], None),
