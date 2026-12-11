@@ -220,26 +220,40 @@ def targets_github_com(args: list[str]) -> bool:
     if not host and _configured_hosts() - {"github.com"}:
         # gh picks its default host from hosts.yml; with another host saved it may not be github.com
         return False
-    for i, a in enumerate(args):
+    # Walk the arguments left to right like gh: a flag's value (a body, a title, a template) is skipped, never read
+    # as a flag or a target. `gh api` arguments are first split by its own flag table.
+    api = args[:1] == ["api"]
+    rest = _normalize_api(args[1:]) if api else args[1:]
+    value_flags = (API_VALUE_FLAGS | _API_LONG_VALUE) if api else (TEXT_VALUE_FLAGS | {"--hostname"})
+    i = 0
+    while i < len(rest):
+        a = rest[i]
+        if a == "--":
+            break
         # a grouped short flag that contains R (-wR host/o/r, -dRx) cannot be told apart safely: fail closed
-        if re.match(r"^-[A-Za-z]+R", a) and not a.startswith("-R"):
+        if not api and re.match(r"^-[A-Za-z]+R", a) and not a.startswith("-R"):
             return False
-        value = None
-        if a in ("--hostname", "-R", "--repo") and i + 1 < len(args):
-            value = args[i + 1]
-        elif a.startswith(("--hostname=", "--repo=", "-R=")):
-            value = a.split("=", 1)[1]
-        elif a.startswith("-R") and len(a) > 2 and not a.startswith("--"):
-            value = a[2:]
-        if value is None:
+        name, value = a, None
+        if a in value_flags:
+            value = rest[i + 1] if i + 1 < len(rest) else ""
+            i += 2
+        elif a.startswith("--") and "=" in a:
+            name, value = a.split("=", 1)
+            i += 1
+        elif not api and a.startswith("-R") and len(a) > 2:
+            name, value = "-R", a[2:].lstrip("=")
+            i += 1
+        else:
+            # a positional argument: a URL on another host is a target there
+            if not a.startswith("-") and re.match(r"^https?://", a) and \
+                    not re.match(r"^https?://(www\.)?github\.com(/|$)", a, re.I):
+                return False
+            i += 1
             continue
-        if a.startswith("--hostname") and value.lower() != "github.com":
+        if name == "--hostname" and value.lower() != "github.com":
             return False
         parts = value.split("/")
-        if a.startswith(("-R", "--repo")) and len(parts) == 3 and parts[0].lower() != "github.com":
-            return False
-    for a in _positionals(args[1:]):  # a URL argument (never a body or title value) on another host
-        if re.match(r"^https?://", a) and not re.match(r"^https?://(www\.)?github\.com(/|$)", a, re.I):
+        if not api and name in ("-R", "--repo") and len(parts) == 3 and parts[0].lower() != "github.com":
             return False
     repo = os.environ.get("GH_REPO", "")
     if repo.count("/") == 2 and repo.split("/")[0].lower() != "github.com":
@@ -814,7 +828,8 @@ def needs_user_identity(args: list[str]) -> bool:
     """Calls whose answer depends on who is asking: under the App they would mean the bot."""
     # @me in a filter or assignment (--author @me, --assignee=@me, --search "author:@me") means the caller; in a
     # body or title it is just text.
-    if any("@me" in v for v in _flag_values(args, _IDENTITY_FLAGS)):
+    cli = args[:1] != ["api"]  # gh api has no filter, --json or --comments flags: its flag values are data
+    if cli and any("@me" in v for v in _flag_values(args, _IDENTITY_FLAGS)):
         return True
 
     # gh repo list without an OWNER lists the authenticated user's repositories
@@ -823,7 +838,6 @@ def needs_user_identity(args: list[str]) -> bool:
     # --json fields such as viewerPermission or viewerHasStarred describe the authenticated viewer; comments,
     # reviews and reaction groups carry viewer fields inside each item (viewerDidAuthor, viewerHasReacted), and
     # --comments prints them, so any of these keeps the operator's login.
-    cli = args[:1] != ["api"]  # gh api has no --json/--comments: its values are data
     flags = _flags_outside_values(args)
     wants_comments = any(a == "--comments" or a.startswith("--comments=") for a in flags)
     nested_viewer = any(re.search(r"viewer|comments|reviews|reaction", f, re.I) for f in _json_fields(args))

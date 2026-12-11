@@ -362,6 +362,8 @@ def test_a_read_the_installation_cannot_serve_keeps_the_user_login():
     (["pr", "list", "-a=@me"], True),
     (["pr", "list", "-A", "@me"], True),
     (["api", "-X", "POST", "repos/a/b/issues/3/comments", "-fbody=cc @me"], False),
+    (["api", "-X", "POST", "repos/a/b/issues/3/comments", "-f", "body=x", "-it", "--assignee=@me"], False),
+    (["api", "-X", "POST", "repos/a/b/issues/3/comments", "-f", "body=x", "-it", "-a@me"], False),
     (["issue", "comment", "3", "-b", "--comments"], False),             # body text "--comments"
     (["issue", "comment", "3", "-b", "--json=comments"], False),        # body text "--json=comments"
     (["api", "-X", "POST", "repos/a/b/issues/3/comments", "-f", "body=x", "-t", "--comments"], False),
@@ -425,6 +427,15 @@ def test_write_permissions(args, needed):
     (["pr", "view", "https://corp.ghe.com/a/b/pull/1"], {}, False),
     (["pr", "view", "https://github.com/a/b/pull/1"], {}, True),
     (["pr", "comment", "1", "-b", "https://example.com/log is the cause"], {}, True),
+    (["pr", "comment", "1", "-b", "--hostname"], {}, True),               # body text "--hostname"
+    (["pr", "comment", "1", "-b", "--hostname=ghe.example.com"], {}, True),
+    (["api", "-X", "POST", "repos/a/b/issues/3/comments", "-fbody=x", "-it", "https://example.com/"], {}, True),
+    (["api", "-it", "--hostname=ghe.example.com", "repos/a/b/pulls"], {}, True),  # -t consumes the next token
+    (["api", "--hostname", "ghe.example.com", "repos/a/b/pulls"], {}, False),
+    (["api", "--hostname=ghe.example.com", "repos/a/b/pulls"], {}, False),
+    (["pr", "view", "https://ghe.example.com/a/b/pull/1"], {}, False),
+    (["pr", "view", "1", "-R", "ghe.example.com/a/b"], {}, False),
+    (["pr", "view", "1", "-Rghe.example.com/a/b"], {}, False),
     (["api", "--hostname", "corp.ghe.com", "repos/a/b"], {}, False),
     (["pr", "view", "1", "-wR", "corp.ghe.com/a/b"], {}, False),
     (["pr", "list"], {"GH_HOST": "corp.ghe.com"}, False),
