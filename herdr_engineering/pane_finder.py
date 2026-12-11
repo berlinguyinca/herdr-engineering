@@ -516,7 +516,7 @@ def read_state(path: Path) -> dict | None:
 
 # Any escape sequence: CSI, OSC / DCS / APC / PM / SOS strings (ended by BEL or ST), or an nF / Fp / Fe / Fs escape.
 _ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b[\]P^_X].*?(?:\x07|\x1b\\|$)|\x1b[ -/]*[0-~]?", re.S)
-_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1a\x1c-\x1f\x7f\x9b]")     # ESC stays: only SGR is left by now
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1a\x1c-\x1f\x7f-\x9f]")     # ESC stays (only SGR is left); C1 goes
 
 
 def screen_safe(text: str) -> str:

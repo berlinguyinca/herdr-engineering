@@ -277,6 +277,7 @@ def test_the_preview_passes_colour_and_drops_every_other_escape():
               " \x1b7save\x08\x07\tok")
     safe = pf.screen_safe(screen)
     assert safe == "\x1b[31mred\x1b[0m clip t cls d save    ok"
+    assert pf.screen_safe("a\x9d0;title\x9cb\x90q\x9b2Jc\x85é") == "a0;titlebq2Jcé"     # 8-bit C1 controls (OSC, DCS, CSI)
     frame = pf.mirror_frame("h", screen + "\nnext", "", 80, 4)
     assert "52;" not in "".join(frame) and "\x1b]" not in "".join(frame) and "\x1b[2J" not in "".join(frame)
     assert frame[1].startswith("\x1b[31mred") and frame[2].startswith("next")
