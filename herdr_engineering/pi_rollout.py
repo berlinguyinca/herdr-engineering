@@ -522,9 +522,12 @@ def rollback_canary(h: Herdr, pane: PiPane, failed: dict[str, Any], previous: st
     if not session:
         return {"result": "restaged_only", "revision": previous, "reason": "canary has no session id; restart it by hand"}
     live = h.pane(pane.pane_id)
-    if (live is None and not at_shell(h.foreground(pane.pane_id))) or (live is not None and live.status != "idle"):
+    fg_first = h.foreground(pane.pane_id)
+    if at_shell(fg_first):
+        live = None if live is None else live      # at a shell: nothing to interrupt
+    elif live is None or live.status != "idle":
         return {"result": "skipped", "reason": f"canary status {live.status if live else 'unknown'}; not interrupted; restaged {previous[:12]}"}
-    fg_pi = h.foreground(pane.pane_id)
+    fg_pi = fg_first
     if fg_pi and fg_pi.get("argv0") == "pi":                      # whatever pi is running now is the bad one
         h.type_command(pane.pane_id, "/quit")
         deadline = time.monotonic() + timing.quit_timeout
@@ -538,13 +541,15 @@ def rollback_canary(h: Herdr, pane: PiPane, failed: dict[str, Any], previous: st
         return {"result": "failed", "revision": previous, "reason": "pane is not at a shell; nothing typed"}
     h.type_command(pane.pane_id, f"pi --session {shlex.quote(session)}")
     deadline = time.monotonic() + timing.start_timeout
-    settle_until = time.monotonic() + min(15.0, timing.start_timeout / 4)
+    settle_until = None
     while time.monotonic() < deadline:
         time.sleep(timing.poll)
         now = h.pane(pane.pane_id)
         fg = h.foreground(pane.pane_id)
         pid = fg["pid"] if fg else None
-        if time.monotonic() < settle_until and not (now and now.pi_eng_rev):
+        if pid is not None and settle_until is None:
+            settle_until = time.monotonic() + min(15.0, timing.start_timeout / 4)   # from first sight of a process
+        if settle_until is None or (time.monotonic() < settle_until and not (now and now.pi_eng_rev)):
             continue                                    # let a token-capable pi report before the PID fallback
         ok, why = verify_new_build(previous, now.pi_eng_rev if now else None,
                                    pid_start_time(pid) if pid and h.machine is None else None, staged_at,

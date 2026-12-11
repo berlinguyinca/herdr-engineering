@@ -49,7 +49,9 @@ def _plan(args) -> dict:
     installed = info.get("revision")
     checkout = Path(args.checkout)
     base = pr.find_deploy_branch(checkout, installed) if installed and checkout.is_dir() else None
-    panes = [p for m in _machines(args) for p in pr.Herdr(m).panes()]
+    panes = [p for m in _machines(args) for p in pr.Herdr(m).panes() if not args.pane or p.pane_id in args.pane]
+    if args.canary and len(_machines(args)) > 1:
+        raise pr.RolloutError("--canary is a pane id, ambiguous across machines: use one --machine")
     return pr.plan_report(installed, base, args.revision, panes, args.canary)
 
 
@@ -144,8 +146,9 @@ def cmd_run(args) -> int:
     if any(m is not None for m in _machines(args)):
         raise pr.RolloutError("run is local only (build and staging happen here): stage on each remote machine, "
                               "then use `restart --machine LABEL --remote-staged`")
-    if args.canary and args.canary not in {p.pane_id for p in pr.Herdr(None).panes()}:
-        raise pr.RolloutError(f"canary {args.canary} is not a pi pane; nothing was built or staged")
+    if args.canary and args.canary not in {p.pane_id for p in pr.Herdr(None).panes()
+                                           if not args.pane or p.pane_id in args.pane}:
+        raise pr.RolloutError(f"canary {args.canary} is not a selected pi pane; nothing was built or staged")
     previous = pr.installed_info(_home(args)).get("revision")
     target = args.revision
     if not target:
