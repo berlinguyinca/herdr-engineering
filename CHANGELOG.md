@@ -5,6 +5,14 @@ YYYY-MM-DD. The format follows Keep a Changelog.
 
 ## [Unreleased]
 
+### Add: `coordinate` skill: look at other panes and upstream before working, pushing and fixing
+
+- Why: sessions between 2026-12-09 and 12-11 fixed one CI breakage three ways, fixed a uv.lock failure twice (woodpecker-slurm #59, #1099), built the same guard feature as main (pi-engineering #782 vs #787/#790), staged pi releases in parallel, messaged a CI owner that had handed off, and cancelled reviewed pipelines with extra pushes.
+- New skill `skills/coordinate` (installed with the verification skill set): before starting, list herdr panes (`herdr agent list`, `herdr agent read`), open/merged PRs and `origin/main` for the same area, worktrees and owners; claim work by pane name and early push; merge main before every push; one push per batch of fixes; tell a shared or runner failure from your own and route it to its owner; merge through CI at `mode: on` or `gh pr merge --auto --squash` elsewhere.
+- The `HERDR:VERIFY` activation block gains a "Coordinate" line pointing at the skill.
+
+- Fix unstuck-guidance follow-ups: the repeat hook now fires only when the same call returns the same result (or failure) on consecutive repeats, so verify loops stay silent; hook state locks are kept young and stale `*.tmp` files pruned; the SSH block line states the never-replace-a-host-key rule; `doctor ssh` reports non-string inventory keys as `invalid_host` instead of crashing.
+
 ### Add: guide agents out of the places they get stuck (waiting, repetition, guessed flags, ssh)
 
 - Why: 14 days of real sessions showed sleep-and-poll waiting in 29 of 94 sessions (about 11 h idle), 21 classifier denials retried as variants in 12 sessions, repeated identical calls (59 signatures in 16 sessions), 22 guessed-flag errors in 11 sessions, ssh host-key/publickey/alias failures on several hosts, and agents parked 10 h and 69 h on owner questions. See `docs/operations/agent-guidance.md`.
@@ -22,7 +30,7 @@ YYYY-MM-DD. The format follows Keep a Changelog.
 - `skills/verify-functional` + `scripts/stub_scan.sh`: known-answer fixtures that must change the input, black-box REST/MCP tests, and a stub scan of shipped code. It flags the stub on the deployed specdenoise tree; the repo itself scans clean.
 - `skills/verify-deploy` + `scripts/probe.sh`: an outside-in probe of DNS, TLS, redirect, routes, deployed commit and MCP initialize. On denoise all checks pass; on specdenoise it fails (/compare, /batch 404, no MCP).
 - `skills/evidence-report`: the final report is a criterion/evidence table; status is NOT DONE while any row lacks fresh evidence.
-- `scripts/install-verify-skills.py [--activate]`: links all five into claude/codex/pi/opencode and never replaces a foreign path. `--activate` adds a managed trigger block to each global instruction file. Tests: `tests/test_verify_skills.py`.
+- `scripts/install-verify-skills.py [--activate]`: links all five (six with `coordinate`) into claude/codex/pi/opencode and never replaces a foreign path. `--activate` adds a managed trigger block to each global instruction file. Tests: `tests/test_verify_skills.py`.
 ### Fix: the process scan skips the scanner's own unreadable wrapper chain
 
 - `herdr_engineering/build_cleanup.py`: a CI job runs as `slurm_script -> starter -> ... -> pytest` and its wrappers are non-dumpable, so their `/proc/<pid>/exe` is closed to the same user. `_scan` now skips an unreadable process that is an ancestor of the scanner (`_own_ancestors`, the `PPid` chain), keeping what its command line names, instead of walking its ancestry and failing the whole scan ("process list unreadable") when that walk reaches Herdr or cannot be completed. `_ancestry_is_herdr` also ends the walk, as "not Herdr", at an ancestor that exists but belongs to another user (`kill(pid, 0)` gives `EPERM`; `hidepid` hides a root `slurmstepd`), since only this user's process can be this user's Herdr. An unreadable process that is not an ancestor and descends from Herdr, a vanished ancestor and a cycle still fail closed. Tests: `tests/test_build_cleanup_own_ancestry.py`.

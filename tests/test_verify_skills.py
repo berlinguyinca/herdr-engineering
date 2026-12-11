@@ -719,7 +719,7 @@ def test_block_points_every_harness_at_the_coordinate_skill(tmp_path):
     assert "`herdr agent list`" in block and "merge main before pushing" in block
 
 
-def test_coordinate_skill_names_only_real_checks():
+def test_coordinate_skill_names_the_documented_checks():
     text = (ROOT / "skills" / "coordinate" / "SKILL.md").read_text()
     for needle in ("herdr agent list", "herdr agent read <pane_id> --source recent --lines 80",
                    'herdr agent rename "$HERDR_PANE_ID"', "gh pr list -R <owner>/<repo> --state open --search",
