@@ -752,6 +752,17 @@ def _write(path: str, data: dict) -> None:
     os.replace(tmp, path)
 
 
+def _json_fields(args: list[str]) -> list[str]:
+    """The values of --json (the requested fields): only these, never routes, repository names or bodies."""
+    out = []
+    for i, a in enumerate(args):
+        if a == "--json" and i + 1 < len(args):
+            out.append(args[i + 1])
+        elif a.startswith("--json="):
+            out.append(a.split("=", 1)[1])
+    return out
+
+
 def needs_user_identity(args: list[str]) -> bool:
     """Calls whose answer depends on who is asking: under the App they would mean the bot."""
     if any("@me" in a for a in args):
@@ -762,8 +773,8 @@ def needs_user_identity(args: list[str]) -> bool:
     # --json fields such as viewerPermission or viewerHasStarred describe the authenticated viewer; comments,
     # reviews and reaction groups carry viewer fields inside each item (viewerDidAuthor, viewerHasReacted), and
     # --comments prints them, so any of these keeps the operator's login.
-    if any(re.search(r"viewer|comments|reviews|reaction", a, re.I) for a in args if not a.startswith("-")
-           or a.startswith(("--json", "--comments"))):
+    if "--comments" in args or any(re.search(r"viewer|comments|reviews|reaction", f, re.I)
+                                   for f in _json_fields(args)):
         return True
     # `gh status`, `gh pr status` and `gh issue status` report on the authenticated viewer.
     if args and (args[0] == "status" or (args[0] in ("pr", "issue") and

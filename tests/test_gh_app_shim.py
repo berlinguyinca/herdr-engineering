@@ -311,6 +311,15 @@ def test_reads_name_their_permissions(args, needed):
     assert shim.app_read(args) == needed
 
 
+def test_allowlisted_calls_are_not_blocked_by_the_identity_guard():
+    """The identity guard and the allowlists together: allowlisted calls still reach the App."""
+    for args in (["api", "-X", "POST", "repos/a/b/issues/3/comments", "-f", "body=x"],
+                 ["pr", "view", "1", "-R", "acme/code-reviewer"],
+                 ["api", "repos/acme/code-reviewer/pulls/3/comments"]):
+        assert not shim.needs_user_identity(args)
+        assert shim.app_read(args) or shim.write_permissions(args)
+
+
 def test_a_read_the_installation_cannot_serve_keeps_the_user_login():
     today = {"contents": "read", "metadata": "read", "pull_requests": "read", "statuses": "write"}
     assert shim.can_serve(today, ("pull_requests",), "read")
@@ -336,6 +345,8 @@ def test_a_read_the_installation_cannot_serve_keeps_the_user_login():
     (["pr", "view", "1", "--json", "reactionGroups"], True),
     (["pr", "view", "1", "--comments"], True),
     (["pr", "view", "1", "--json", "title,state"], False),
+    (["pr", "view", "1", "-R", "acme/code-reviewer"], False),
+    (["api", "-X", "POST", "repos/a/b/issues/3/comments", "-f", "body=x"], False),
     (["api", "graphql", "-f", "query={ viewer { login } }"], True),
     (["pr", "status"], True),
     (["issue", "status", "-R", "a/b"], True),
