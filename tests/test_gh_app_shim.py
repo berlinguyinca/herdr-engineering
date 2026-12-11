@@ -450,5 +450,10 @@ def test_live_mint_uses_the_app_budget(tmp_path, monkeypatch):
     cached = json.loads(Path(shim._cache_path("metabolomics-us")).read_text())
     assert cached["token"] == token
     assert os.stat(shim._cache_path("metabolomics-us")).st_mode & 0o777 == 0o600
+    assert cached["repository_selection"] == "all" and cached["format"] == shim.CACHE_FORMAT
     # second call is served from the cache
     assert shim.token_for("metabolomics-us")[0] == token
+    # an entry from an earlier version (no format, no repository_selection) is not trusted: minted again
+    old = {k: v for k, v in cached.items() if k not in ("format", "repository_selection")}
+    Path(shim._cache_path("metabolomics-us")).write_text(json.dumps(old))
+    assert shim.token_for("metabolomics-us")[0] != token

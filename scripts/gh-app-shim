@@ -45,6 +45,7 @@ API = "https://api.github.com"
 TIMEOUT = 10
 REFRESH_MARGIN = 300          # renew a cached token 5 min before it expires
 NEGATIVE_TTL = 600            # remember "no installation for this owner" for 10 min
+CACHE_FORMAT = 2              # entries written by earlier versions (no format) are minted again
 
 _OWNER = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
 _URL_OWNER = re.compile(r"github\.com[/:]([A-Za-z0-9][A-Za-z0-9-]{0,38})/")
@@ -674,7 +675,8 @@ def token_for(owner: str) -> tuple[str, dict] | None:
             token, perms = cached.get("token"), cached.get("permissions", {})
             expires = float(cached.get("expires", 0))
             # an expiry further out than a GitHub token can live is a corrupt entry, not a valid one
-            if (now + REFRESH_MARGIN < expires <= now + 3600
+            if (now + REFRESH_MARGIN < expires <= now + 3600 and cached.get("format") == CACHE_FORMAT
+                    and cached.get("repository_selection") == "all"
                     and isinstance(token, str) and token.startswith("ghs_") and isinstance(perms, dict)):
                 return token, perms
         except (OSError, ValueError, TypeError, AttributeError, OverflowError):
@@ -715,7 +717,8 @@ def token_for(owner: str) -> tuple[str, dict] | None:
             return None
         expires = min(expires, time.time() + 3600)
         try:
-            _write(path, {"token": token, "expires": expires, "permissions": perms})
+            _write(path, {"token": token, "expires": expires, "permissions": perms, "repository_selection": "all",
+                          "format": CACHE_FORMAT})
         except OSError as exc:
             log(f"cache_write_failed owner={owner} reason={type(exc).__name__}")
         log(f"minted owner={owner} installation={inst}")
