@@ -165,6 +165,9 @@
         - fleet_update_restart_agent | bool
         - fabric_agent_provision | default({}) is changed
 
+    - name: "Fleet update: gh-app-shim as gh (agent gh reads on the GitHub App's rate limit)"
+      ansible.builtin.include_tasks: "{{ playbook_dir }}/../tasks/gh-app-shim.yml"
+
     - name: "Fleet update: pi build-gate extension"
       ansible.builtin.include_tasks: "{{ playbook_dir }}/../tasks/pi-build-gate.yml"
       when: herdr_engineering_revision is defined
