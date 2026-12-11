@@ -9,14 +9,17 @@ url="${1:?usage: probe.sh URL [sha] [routes...]}"; sha="${2:-}"; shift; [ $# -gt
 host=$(echo "$url" | sed -E 's#https?://([^/:]+).*#\1#')
 fail=0; ok(){ echo "PASS  $*"; }; bad(){ echo "FAIL  $*"; fail=1; }
 
-ip=$(dig +short "$host" 2>/dev/null | tail -1); [ -z "$ip" ] && ip=$(host "$host" 2>/dev/null | awk '/has address/{print $4; exit}')
+# tmo SECONDS never lets a hung lookup or TLS handshake outlast PROBE_MAX_TIME (perl alarm: no GNU timeout on macOS).
+tmo(){ perl -e 'alarm shift; exec @ARGV' "$CURL_MAX_TIME" "$@"; }
+tls_port="${PROBE_TLS_PORT:-443}"   # override only for a local test
+ip=$(tmo dig +short "$host" 2>/dev/null | tail -1); [ -z "$ip" ] && ip=$(tmo host "$host" 2>/dev/null | awk '/has address/{print $4; exit}')
 [ -n "$ip" ] && ok "DNS $host -> $ip" || bad "DNS: $host does not resolve"
 
-exp=$(echo | openssl s_client -servername "$host" -connect "$host:443" 2>/dev/null | openssl x509 -noout -enddate -subject 2>/dev/null)
+exp=$(echo | tmo openssl s_client -servername "$host" -connect "$host:$tls_port" 2>/dev/null | openssl x509 -noout -enddate -subject 2>/dev/null)
 if echo "$exp" | grep -q notAfter; then
-  echo | openssl s_client -servername "$host" -connect "$host:443" -verify_return_error >/dev/null 2>&1 \
+  echo | tmo openssl s_client -servername "$host" -connect "$host:$tls_port" -verify_return_error >/dev/null 2>&1 \
     && ok "TLS valid ($(echo "$exp" | tr '\n' ' '))" || bad "TLS chain does not verify for $host"
-else bad "TLS: no certificate on $host:443"; fi
+else bad "TLS: no certificate on $host:$tls_port"; fi
 
 # HTTP_URL overrides the plain-HTTP URL to test (default http://HOST/); for a non-standard port or a local test.
 http_url="${HTTP_URL:-http://$host/}"
@@ -88,9 +91,9 @@ if [ -n "${MCP_URL:-}" ]; then
   tmp=$(mktemp)
   mc=$(curl --max-time "$CURL_MAX_TIME" -s -o "$tmp" -w '%{http_code}' -X POST "$MCP_URL" -H 'content-type: application/json' \
     -H 'accept: application/json, text/event-stream' \
-    -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"probe","version":"0"}}}')
-  # Plain JSON or an SSE stream (`data:` lines); the JSON-RPC response must carry result.protocolVersion or result.serverInfo.
-  if [[ "$mc" =~ ^2 ]] && python3 - "$tmp" <<'PY'
+    -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"probe","version":"0"}}}'); mcrc=$?
+  # Plain JSON or an SSE stream (`data:` lines); the JSON-RPC response must carry result.protocolVersion and result.serverInfo.name.
+  if [ "$mcrc" -eq 0 ] && [[ "$mc" =~ ^2 ]] && python3 - "$tmp" <<'PY'
 import json, sys
 text = open(sys.argv[1], encoding="utf-8", errors="replace").read()
 docs = []
@@ -109,12 +112,13 @@ for d in docs:
     r = d.get("result")
     si = r.get("serverInfo") if isinstance(r, dict) else None
     pv = r.get("protocolVersion") if isinstance(r, dict) else None
-    if (isinstance(pv, str) and pv.strip()) or (isinstance(si, dict) and isinstance(si.get("name"), str) and si["name"].strip()):
+    # the MCP initialize result carries both: a protocol version and the server's name
+    if (isinstance(pv, str) and pv.strip()) and (isinstance(si, dict) and isinstance(si.get("name"), str) and si["name"].strip()):
         sys.exit(0)
 sys.exit(1)
 PY
   then ok "MCP initialize $MCP_URL ($mc)"
-  else bad "MCP $MCP_URL answered $mc without a JSON-RPC initialize result (protocolVersion/serverInfo)"; fi
+  else bad "MCP $MCP_URL answered $mc without a JSON-RPC initialize result (protocolVersion and serverInfo.name)"; fi
   rm -f "$tmp"
 else
   echo "SKIP  MCP not probed: set MCP_URL if this service has an MCP surface (then it is a required check)"

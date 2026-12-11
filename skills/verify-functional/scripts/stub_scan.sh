@@ -26,12 +26,12 @@ nfiles=$(grep -v -E '(_test\.go|\.(test|spec)\.[A-Za-z]+|/test_[^/]*\.py)$' "$wo
 grep -rInE --null -i "$pat" "$dir" "${exts[@]}" "${excl[@]}" >"$work/raw" 2>"$work/grep.err"
 rc=$?
 { [ "$rc" -le 1 ] && [ ! -s "$work/grep.err" ]; } || fail "grep failed (exit $rc): $(head -3 "$work/grep.err" | tr '\n' ' ')"
-# A UI placeholder="..." attribute is fine, but only the attribute is exempt: strip it and re-test the rest of the
+# A UI placeholder="..." attribute (markup files only) is fine, but only the attribute is exempt: strip it and re-test the rest of the
 # line, so a stub marker elsewhere on the same line is still reported.
 # grep --null ends the file name with NUL, so colons in paths are safe: turn that NUL into SEP (\001) and match on it.
 SEP=$'\001'
 hits=$(tr '\0' '\001' <"$work/raw" | grep -v -E "(_test\.go|\.(test|spec)\.[A-Za-z]+|/test_[^/]*\.py)${SEP}[0-9]+:" \
-  | sed -E -e ':a' -e "s/^(([^${SEP}]*)${SEP}[0-9]+:.*)placeholder=\"[^\"]*\"(.*)\$/\\1\\3/" -e 'ta' | grep -iE "^[^${SEP}]*${SEP}[0-9]+:.*($pat)" | tr '\001' ':' || true)
+  | sed -E -e "/\\.(html|vue|svelte|tsx)${SEP}[0-9]+:/{" -e ':a' -e "s/^(([^${SEP}]*)${SEP}[0-9]+:.*)placeholder=\"[^\"]*\"(.*)\$/\\1\\3/" -e 'ta' -e '}' | grep -iE "^[^${SEP}]*${SEP}[0-9]+:.*($pat)" | tr '\001' ':' || true)
 if [ -n "$hits" ]; then
   echo "$hits" | head -100
   echo

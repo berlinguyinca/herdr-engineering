@@ -212,6 +212,7 @@ def test_probe_mcp_requires_2xx_and_a_jsonrpc_initialize_result():
                 "/wrong-id": (200, "application/json", j({**init, "id": 99})),
                 "/wrong-version": (200, "application/json", j({**init, "jsonrpc": "1.0"})),
                 "/empty-serverinfo": (200, "application/json", j({"jsonrpc": "2.0", "id": 1, "result": {"serverInfo": {}}})),
+                "/only-version": (200, "application/json", j({"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-06-18"}})),
                 "/empty-result": (200, "application/json", j({"jsonrpc": "2.0", "id": 1, "result": {}})),
             }
             self._send(*routes[self.path])
@@ -223,7 +224,7 @@ def test_probe_mcp_requires_2xx_and_a_jsonrpc_initialize_result():
             r, other = _probe(base, MCP_URL=f"{base}{path}")
             assert f"PASS  MCP initialize {base}{path} (200)" in r.stdout, r.stdout
             assert not any("MCP" in x for x in other)
-        for path in ("/text-match", "/wrong-id", "/wrong-version", "/empty-serverinfo", "/error-status", "/jsonrpc-error", "/empty-result"):
+        for path in ("/text-match", "/wrong-id", "/wrong-version", "/empty-serverinfo", "/only-version", "/error-status", "/jsonrpc-error", "/empty-result"):
             r, other = _probe(base, MCP_URL=f"{base}{path}")
             assert any("FAIL  MCP" in x for x in other), (path, r.stdout)
             assert r.returncode == 2
@@ -625,3 +626,38 @@ def test_installer_shared_skill_directory_is_linked_once(tmp_path):
     assert (tmp_path / ".claude/skills/verify-web/SKILL.md").is_file()
     again = json.loads(run("--home", str(tmp_path), "--harness", "claude", "--harness", "codex").stdout)
     assert {v["status"] for k, v in again["links"].items() if k.startswith("claude/")} == {"unchanged"}
+
+
+def test_stub_scan_placeholder_exemption_is_for_markup_only(tmp_path):
+    (tmp_path / "svc.py").write_text('placeholder="TODO" # assigned in real code\n')
+    r = _scan(str(tmp_path))
+    assert r.returncode == 2 and "svc.py:1:" in r.stdout, r.stdout
+
+
+def test_probe_tls_check_is_bounded_by_the_deadline():
+    import socket
+    import time
+
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(5)
+    held = []
+    import threading
+
+    def serve():
+        while True:
+            try:
+                held.append(srv.accept()[0])  # accept and never speak: the TLS handshake hangs
+            except OSError:
+                return
+
+    threading.Thread(target=serve, daemon=True).start()
+    try:
+        t = time.time()
+        r, other = _probe("http://127.0.0.1:9", PROBE_MAX_TIME="2", PROBE_TLS_PORT=str(srv.getsockname()[1]))
+        assert time.time() - t < 40, "probe hung in the TLS check"
+        assert "FAIL  TLS: no certificate on" in r.stdout
+    finally:
+        srv.close()
+        for c in held:
+            c.close()
