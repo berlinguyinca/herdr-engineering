@@ -30,13 +30,15 @@ esac
 
 # A default server page answers 200 but means the vhost is not routing to the service.
 DEFAULT_PAGE='HTTP Server Test Page|Welcome to nginx|Apache2 [A-Za-z ]*Default Page|<title>It works!|Test Page for the (Apache|Nginx)|Welcome to CentOS|Rocky Linux</title>'
+origin=$(echo "$url" | sed -E 's#^([a-z]+://[^/]+).*#\1#')
+norm(){ local x="${1%%\?*}"; x="${x%%#*}"; [ "${#x}" -gt 1 ] && x="${x%/}"; echo "${x:-/}"; }
 for path in /healthz / "$@"; do
   page=$(curl -sL -w '\n%{http_code} %{url_effective}' "$url$path")
   last=$(printf '%s' "$page" | tail -n1); c=${last%% *}; eff=${last#* }
-  eff_host=$(echo "$eff" | sed -E 's#^[a-z]+://([^/:?]+).*#\1#')
+  eff_path="${eff#"$origin"}"
   if ! [[ "$c" =~ ^2 ]]; then bad "GET $path $c"
-  elif [ "$eff_host" != "$host" ] || { [[ "$url" == https://* ]] && [[ "$eff" != https://* ]]; }; then
-    bad "GET $path $c but the request ended at $eff (a different host, or a downgrade from https)"
+  elif [[ "$eff" != "$origin"* ]] || [ "$(norm "$eff_path")" != "$(norm "$path")" ]; then
+    bad "route $path: redirected to $eff"
   elif printf '%s' "$page" | grep -qiE "$DEFAULT_PAGE"; then bad "GET $path $c serves the web server's default page, not this service (add a location for it in the vhost)"
   else ok "GET $path $c"; fi
 done
@@ -44,9 +46,16 @@ done
 body=$(curl -s "$url/healthz" "$url/version" "$url/v1/capabilities" 2>/dev/null)
 if echo "$body" | grep -qiE 'stub|mock|fake|placeholder'; then bad "service reports stub/mock/placeholder in its version or capabilities"; fi
 if [ -n "$sha" ]; then
-  # The reported commit must be a whole JSON string value (or a token in one) matching the expected sha:
-  # at least 7 hex chars, one a prefix of the other. A stray substring elsewhere in a body does not count.
-  found=$(for ep in /healthz /version /v1/capabilities; do curl -s "$url$ep" 2>/dev/null | python3 -c '
+  # Only 2xx responses count. The reported commit is a token in a JSON string under a commit/sha/revision/
+  # version/build key. Prefix matching is accepted (owner decision: services report short shas) when the
+  # shorter side has at least 7 hex characters; the match length is printed.
+  if ! [[ "$sha" =~ ^[0-9a-fA-F]{7,}$ ]]; then
+    bad "commit: expected sha '$sha' is not at least 7 hex characters"
+  else
+    found=$(for ep in /healthz /version /v1/capabilities; do
+      resp=$(curl -s -w '\n%{http_code}' "$url$ep" 2>/dev/null); rc=$(printf '%s' "$resp" | tail -n1)
+      [[ "$rc" =~ ^2 ]] || continue
+      printf '%s' "$resp" | sed '$d' | python3 -c '
 import json, re, sys
 want = sys.argv[1].lower()
 KEY = re.compile(r"commit|sha|rev|version|build", re.I)
@@ -62,9 +71,10 @@ except ValueError: sys.exit(0)
 for s in strings(doc):
     for tok in re.findall(r"(?<![0-9a-zA-Z])[0-9a-f]{7,40}(?![0-9a-zA-Z])", s.lower()):
         if want.startswith(tok) or tok.startswith(want):
-            print(tok); sys.exit(0)
+            print(min(len(tok), len(want))); sys.exit(0)
 ' "$sha"; done | head -1)
-  [ "${#sha}" -ge 7 ] && [ -n "$found" ] && ok "deployed commit ${found:0:7} reported" || bad "deployed commit ${sha:0:7} not reported as a JSON value by /healthz,/version,/v1/capabilities"
+    [ -n "$found" ] && ok "commit (matched on ${found}-char prefix)" || bad "commit ${sha:0:7} not reported as a JSON value by a 2xx /healthz,/version,/v1/capabilities"
+  fi
 fi
 
 # MCP: pass the endpoint explicitly (MCP_URL=https://x.mcp.metabolomics.us/mcp). It often lives on its own host.

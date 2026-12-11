@@ -31,7 +31,7 @@ description: Deploy a service the way the existing infrastructure does it and pr
 ```bash
 SK=$(ls -d ~/.claude/skills/verify-deploy ~/.codex/skills/verify-deploy ~/.pi/agent/skills/verify-deploy ~/.config/opencode/skills/verify-deploy 2>/dev/null | head -1)
 MCP_URL=https://svc.mcp.metabolomics.us/mcp bash "$SK/scripts/probe.sh" https://svc.metabolomics.us "$(git rev-parse HEAD)" /docs /v1/capabilities
-ssh <host> 'bash -s' < "$SK/../verify-functional/scripts/stub_scan.sh" /opt/<svc>/app   # the deployed tree
+ssh <host> 'bash -s --' < "$SK/../verify-functional/scripts/stub_scan.sh" /opt/<svc>/app   # the deployed tree
 python3 "$SK/../verify-web/scripts/crawl.py" https://svc.metabolomics.us/ .verify/web --reference https://<reference>/
 # + the golden known-answer fixtures from verify-functional, against the public URL
 ```

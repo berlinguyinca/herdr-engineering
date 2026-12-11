@@ -2,7 +2,7 @@
 # Find stubs, mocks, fakes, placeholders and demo fallbacks in shipped (non-test) code.
 # Usage: stub_scan.sh [DIR] (defaults to .). Exit 2 when anything is found, 0 when clean,
 # 3 when the scan itself failed (unreadable path, grep/find error, zero files scanned).
-# Run it locally on the worktree AND on the deployed tree (ssh host 'bash -s' < stub_scan.sh /opt/app).
+# Run it locally on the worktree AND on the deployed tree (ssh host 'bash -s --' < stub_scan.sh /opt/app).
 set -u
 dir="${1:-.}"
 pat='(\bstub\b|-stub\b|_stub\b|\bmock(ed|s)?\b|\bfake\b|\bdummy\b|placeholder|not ?implemented|NotImplementedError|TODO|FIXME|XXX|demo[_ -]?(data|mode|fallback)|return (all|every) peaks|hard-?coded (for now|result)|for now\b|temporary (hack|workaround)|lorem ipsum)'

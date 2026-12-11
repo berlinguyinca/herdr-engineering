@@ -32,8 +32,8 @@ def slug(url):
 
 
 def required_urls(start, routes):
-    """Absolute, fragment-free URLs that must always be visited: the start page and every --routes entry."""
-    return list(dict.fromkeys(urljoin(start, r).split("#")[0] for r in [start, *routes]))
+    """Absolute URLs (fragments kept: hash-based SPA routes) that must always be visited: the start page and every --routes entry."""
+    return list(dict.fromkeys(urljoin(start, r) for r in [start, *routes]))
 
 
 def may_visit(url, seen, required, max_pages):
@@ -47,7 +47,7 @@ def crawl(browser, start, out, max_pages, routes=()):
     required = set(required_urls(start, routes))
     seen, queue, pages, skipped = set(), required_urls(start, routes), [], []
     while queue:
-        url = queue.pop(0).split("#")[0]
+        url = queue.pop(0)  # discovered links are already fragment-free; required routes keep theirs (hash routes)
         if url in seen:
             continue
         if not may_visit(url, seen, required, max_pages):

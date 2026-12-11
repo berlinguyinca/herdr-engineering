@@ -308,7 +308,9 @@ def test_crawl_screenshot_names_are_unique_per_full_url():
 def test_crawl_required_routes_are_always_visited_and_the_cap_only_limits_discovery():
     crawl = _load_crawl()
     required = crawl.required_urls("http://h/", ["/compare", "/batch", "/compare#x"])
-    assert required == ["http://h/", "http://h/compare", "http://h/batch"]
+    assert required == ["http://h/", "http://h/compare", "http://h/batch", "http://h/compare#x"]
+    # explicitly required hash routes keep their fragment
+    assert crawl.required_urls("http://h/", ["/#/settings"]) == ["http://h/", "http://h/#/settings"]
     req = set(required)
     seen = {"http://h/", "http://h/x", "http://h/y"}  # already at the cap of 3
     assert crawl.may_visit("http://h/compare", seen, req, 3)  # required: visited despite the cap
@@ -397,10 +399,12 @@ def test_probe_commit_must_be_a_json_value_not_a_stray_substring():
             body = {
                 "/ok/healthz": '{"status":"ok","commit":"abcdef1"}',
                 "/nonjson/version": "not json, abcdef1234",
+                "/full/healthz": '{"commit":"abcdef1234567890abcdef1234567890abcdef12"}',
+                "/bad/healthz": '{"commit":"abcdef1234567890abcdef1234567890abcdef12"}',
                 "/short/healthz": '{"commit":"abc"}',
                 "/unrelated/healthz": '{"request_id":"abcdef1","commit":"0000000"}',
             }.get(self.path, "{}").encode()
-            self.send_response(200)
+            self.send_response(500 if self.path.startswith("/bad/") else 200)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -408,9 +412,14 @@ def test_probe_commit_must_be_a_json_value_not_a_stray_substring():
     server = _handler_server(H)
     base = f"http://127.0.0.1:{server.server_address[1]}"
     try:
+        r, other = _probe(f"{base}/full", sha)
+        assert "PASS  commit (matched on 40-char prefix)" in r.stdout, r.stdout
+        for bad_sha in ("abc12", "zzzzzzzz"):  # under 7 chars, not hex
+            r, other = _probe(f"{base}/ok", bad_sha)
+            assert any("not at least 7 hex" in x for x in other), r.stdout
         r, other = _probe(f"{base}/ok", sha)
-        assert "PASS  deployed commit abcdef1 reported" in r.stdout, r.stdout
-        for prefix in ("/short", "/missing", "/nonjson", "/unrelated"):  # too short, absent, or only in a non-JSON body
+        assert "PASS  commit (matched on 7-char prefix)" in r.stdout, r.stdout
+        for prefix in ("/short", "/missing", "/nonjson", "/unrelated", "/bad"):  # /bad serves a 500 (no evidence); the rest are too short, absent, unrelated or non-JSON
             r, other = _probe(f"{base}{prefix}", sha)
             assert any("deployed commit" in x for x in other), (prefix, r.stdout)
     finally:
@@ -425,9 +434,9 @@ def test_probe_route_must_end_on_the_same_host():
             pass
 
         def do_GET(self):
-            if self.path == "/hop":
+            if self.path in ("/hop", "/other"):
                 self.send_response(302)
-                self.send_header("Location", f"http://localhost:{self.server.server_address[1]}/landed")
+                self.send_header("Location", f"http://localhost:{self.server.server_address[1]}/landed" if self.path == "/hop" else "/landed")
                 self.send_header("Content-Length", "0")
                 self.end_headers()
                 return
@@ -440,9 +449,12 @@ def test_probe_route_must_end_on_the_same_host():
     server = _handler_server(H)
     base = f"http://127.0.0.1:{server.server_address[1]}"
     try:
-        r, other = _probe(base, "", "/hop")
-        assert any("GET /hop 200 but the request ended at" in x for x in other), r.stdout
+        r, other = _probe(base, "", "/hop", "/other", "/dir/")
+        assert any(x.startswith("FAIL  route /hop: redirected to http://localhost:") for x in other), r.stdout
+        assert any(x.startswith("FAIL  route /other: redirected to ") and x.endswith("/landed") for x in other), r.stdout
+        assert not any("route /healthz" in x for x in other)
         assert "PASS  GET /healthz 200" in r.stdout
+        assert "PASS  GET /dir/ 200" in r.stdout  # same path passes
     finally:
         server.shutdown()
 
@@ -458,3 +470,9 @@ def test_installer_subset_keeps_paths_of_other_linked_harnesses_in_a_shared_file
     assert "~/.codex/skills/" in both and "~/.claude/skills/" in both
     assert run("--home", str(tmp_path), "--harness", "codex", "--activate").returncode == 0
     assert shared.read_text() == both  # a subset rerun keeps the linked harness's paths and converges
+
+
+def test_remote_stub_scan_docs_pass_the_directory_after_double_dash():
+    doc = (ROOT / "skills" / "verify-deploy" / "SKILL.md").read_text()
+    assert "'bash -s --'" in doc and "'bash -s'" not in doc
+    assert "'bash -s --'" in STUB_SCAN.read_text()
