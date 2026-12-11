@@ -258,3 +258,43 @@ def test_cli_plan_and_doctor_are_read_only(capsys, tmp_path):
 def test_shell_detection_for_safe_typing():
     assert not pr.at_shell(None) and pr.at_shell({"argv0": "-zsh", "pid": 1}) and pr.at_shell({"argv0": "/bin/bash"})
     assert not pr.at_shell({"argv0": "pi", "pid": 1}) and not pr.at_shell({"argv0": "node"})
+
+
+# ---- coordinator round 20: identity checks ------------------------------------------------------
+def test_pre_quit_abort_on_changed_session_pid_or_status():
+    panes = pr.parse_pi_panes(with_fields(session="sess-123456"))
+    p = panes[0]
+    fg = {"argv0": "pi", "pid": 10}
+    assert pr.pre_quit_abort("sess-123456", 10, p, fg) is None
+    assert "session id changed" in pr.pre_quit_abort("sess-OTHER1", 10, p, fg)
+    assert "foreground" in pr.pre_quit_abort("sess-123456", 11, p, fg)
+    assert "foreground" in pr.pre_quit_abort("sess-123456", 10, p, {"argv0": "zsh", "pid": 10})
+    assert "idle" in pr.pre_quit_abort("sess-123456", 10, None, fg)
+    busy = pr.parse_pi_panes(with_fields(session="sess-123456", status="working"))[0]
+    assert "idle" in pr.pre_quit_abort("sess-123456", 10, busy, fg)
+
+
+def test_rollback_needs_positive_identity():
+    ok = pr.rollback_identity_ok
+    assert ok("s1", "s1", 5, 5, None, None)                 # planned session id
+    assert not ok("s2", "s1", 5, 5, 200.0, 100.0)           # a different session, even with the same pid
+    assert ok(None, "s1", 5, 5, 200.0, 100.0)               # pid AND started after the restart was sent
+    assert not ok(None, "s1", 5, 5, 50.0, 100.0)            # pid reused/older
+    assert not ok(None, "s1", 5, 5, None, 100.0)            # unknown start time
+    assert not ok(None, "s1", 6, 5, 200.0, 100.0)           # different pid
+
+
+def test_stale_token_waits_for_the_grace_period():
+    v = pr.verify_new_build
+    assert not v(T, T, 200, 100, 1, 2, token_before=T, settled=False)[0]   # token predates the new pid
+    assert v(T, T, 200, 100, 1, 2, token_before=T, settled=True)[0]
+    assert v(T, T, 200, 100, 1, 2, token_before=OLD, settled=False)[0]     # token changed since: fresh evidence
+    assert not v(T, None, 200, 100, 1, 2, settled=False)[0]                # fallback also waits
+
+
+def test_cli_run_checks_canary_against_built_target():
+    import inspect
+
+    from herdr_engineering import pi_rollout_cli
+    src = inspect.getsource(pi_rollout_cli.cmd_run)
+    assert src.index('target = built["revision"]') < src.index("already runs built revision") < src.index("pr.stage(")

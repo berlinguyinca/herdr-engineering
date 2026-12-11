@@ -44,3 +44,5 @@ Never run `build` against `main`: the installed pi always runs a `deploy/*` bran
 - Staging is local: `run` refuses `--machine`; for a remote host stage there, then `restart --machine LABEL --remote-staged`.
 - herdr has no conditional send, so a pane can become busy between the idle check and `/quit`; the window is a few hundred milliseconds. `pi_eng_rev` is pane metadata and herdr does not say which process published it, so a build check pairs it with a new foreground pid.
 - Pane ids are unique per machine only; use `--canary` with a single machine.
+- The resume-hint fallback compares counts of `To resume this session:` in two bounded scrollback reads; a hint scrolling an older one out of the window can be missed (the pane is then reported `failed` and left at its shell, never guessed).
+- The pane executor (`restart_pane`, `rollback_canary`) has no automated test; only its decision functions do (`pre_quit_abort`, `rollback_identity_ok`, `verify_new_build`, `canary_decision`).

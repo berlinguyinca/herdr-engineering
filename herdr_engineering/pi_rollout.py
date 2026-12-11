@@ -132,14 +132,41 @@ def at_shell(fg: dict[str, Any] | None) -> bool:
 
 def verify_new_build(target: str, pi_eng_rev: str | None, new_pid_started: float | None,
                      staged_at: float, old_pid: int | None, new_pid: int | None,
-                     new_is_pi: bool = True) -> tuple[bool, str]:
-    """Reported build wins; a pane that reports none passes on a new pid started after staging."""
+                     new_is_pi: bool = True, token_before: str | None = None,
+                     settled: bool = True) -> tuple[bool, str]:
+    """Reported build wins; a pane that reports none passes on a new pid started after staging.
+    A token equal to the one the pane carried before the restart may predate the new pid: it counts only
+    once `settled` (the new pid has been observed for the reporting grace period)."""
     fresh = new_pid is not None and new_pid != old_pid and new_is_pi   # a stale token cannot certify a dead process
     if pi_eng_rev is not None:
+        if pi_eng_rev == token_before and not settled:
+            return False, f"pi_eng_rev={pi_eng_rev[:12]} equals the pre-restart token; waiting for the new pid to report"
         return (pi_eng_rev == target and fresh, f"pi_eng_rev={pi_eng_rev[:12]}" + ("" if fresh else "; no new pi process"))
-    if fresh and new_pid_started is not None and new_pid_started >= int(staged_at):   # ps start time has 1 s resolution
+    if fresh and settled and new_pid_started is not None and new_pid_started >= int(staged_at):   # ps start time has 1 s resolution
         return True, "pi_eng_rev not reported; new pid started after staging"
     return False, "pi_eng_rev not reported and no new pid started after staging"
+
+
+def pre_quit_abort(planned_session: str | None, planned_pid: int | None, recheck: PiPane | None,
+                   fg: dict[str, Any] | None) -> str | None:
+    """Why `/quit` must not be sent (reason) or None. The pane must still be the idle pi that was planned."""
+    if recheck is None or recheck.status != "idle":
+        return "pane no longer idle just before /quit; nothing typed"
+    if recheck.session_id != planned_session:
+        return f"session id changed ({planned_session} -> {recheck.session_id}) just before /quit; nothing typed"
+    if not fg or fg.get("argv0") != "pi" or fg.get("pid") != planned_pid:
+        return "foreground process is no longer the planned pi just before /quit; nothing typed"
+    return None
+
+
+def rollback_identity_ok(live_session: str | None, planned_session: str, fg_pid: int | None, failed_pid: int | None,
+                         pid_started: float | None, restart_sent_at: float | None) -> bool:
+    """Positive identity of the pi a rollback may quit: the planned session id, or the failed restart's pid
+    that also started after the failed restart was sent. A matching pid alone is not enough."""
+    if live_session is not None:
+        return live_session == planned_session
+    return (fg_pid is not None and fg_pid == failed_pid and pid_started is not None
+            and restart_sent_at is not None and pid_started >= int(restart_sent_at))
 
 
 def canary_decision(canary_result: dict[str, Any]) -> str:
@@ -425,9 +452,9 @@ def _restart_pane(h: Herdr, pane: PiPane, target: str, staged_at: float, timing:
     if current.session_id and UUID_RE.fullmatch(current.session_id):
         rec.update(session_id=current.session_id, session_source="agent_session")   # kept even if a later call fails
     hints_before = 0 if current.session_id else h.read(pane.pane_id, 400).count(RESUME_MARKER)
-    recheck = h.pane(pane.pane_id)
-    if recheck is None or recheck.status != "idle":
-        return {**rec, "result": "skipped", "reason": "pane no longer idle just before /quit; nothing typed"}
+    why_not = pre_quit_abort(current.session_id, old_pid, h.pane(pane.pane_id), h.foreground(pane.pane_id))
+    if why_not:
+        return {**rec, "result": "skipped", "reason": why_not}
     h.type_command(pane.pane_id, "/quit")
     deadline = time.monotonic() + timing.quit_timeout
     while True:
@@ -445,6 +472,10 @@ def _restart_pane(h: Herdr, pane: PiPane, target: str, staged_at: float, timing:
     if not session:
         return {**rec, "result": "failed", "reason": "pi quit but no session id (agent_session or resume hint); "
                 "pane is at a shell, resume by hand"}
+    if not at_shell(h.foreground(pane.pane_id)):
+        return {**rec, "result": "failed", "reason": "pane foreground is not a shell before the resume command; "
+                "nothing typed"}
+    rec["started_sent_at"] = time.time()
     h.type_command(pane.pane_id, f"pi --session {shlex.quote(session)}")
     deadline = time.monotonic() + timing.start_timeout
     ok, why, new_pid = False, "timed out waiting for the new pi", None
@@ -461,9 +492,8 @@ def _restart_pane(h: Herdr, pane: PiPane, target: str, staged_at: float, timing:
         now = h.pane(pane.pane_id)
         started = pid_start_time(new_pid) if h.machine is None else None
         ok, why = verify_new_build(target, now.pi_eng_rev if now else None, started, staged_at, old_pid, new_pid,
-                                   new_is_pi=(fg.get("argv0") == "pi" and now is not None))
-        if ok and now is not None and now.pi_eng_rev is None and time.monotonic() < settle_at:
-            ok = False
+                                   new_is_pi=(fg.get("argv0") == "pi" and now is not None),
+                                   token_before=pane.pi_eng_rev, settled=time.monotonic() >= settle_at)
         if ok:
             break
     rec.update(new_pid=new_pid, verify=why)
@@ -540,6 +570,12 @@ def rollback_canary(h: Herdr, pane: PiPane, failed: dict[str, Any], previous: st
         return {"result": "skipped", "reason": f"pane now runs session {live.session_id}, not {session}; not touched; "
                 f"restaged {previous[:12]}"}
     fg_first = h.foreground(pane.pane_id)
+    if fg_first and fg_first.get("argv0") == "pi":
+        started = pid_start_time(fg_first["pid"]) if h.machine is None else None
+        if not rollback_identity_ok(live.session_id if live else None, session, fg_first["pid"],
+                                    failed.get("new_pid"), started, failed.get("started_sent_at")):
+            return {"result": "skipped", "reason": "cannot positively identify the running pi as the failed restart "
+                    f"(no matching session id, or pid not started after the restart); not touched; restaged {previous[:12]}"}
     if at_shell(fg_first):
         live = None if live is None else live      # at a shell: nothing to interrupt
     elif live is None or live.status != "idle":
@@ -573,12 +609,13 @@ def rollback_canary(h: Herdr, pane: PiPane, failed: dict[str, Any], previous: st
         if fg is not None and fg.get("argv0") == "pi" and settle_pid != fg["pid"]:
             settle_pid = fg["pid"]
             settle_until = time.monotonic() + min(15.0, timing.start_timeout / 4)   # from first sight of a process
-        if settle_until is None or (time.monotonic() < settle_until and not (now and now.pi_eng_rev)):
-            continue                                    # let a token-capable pi report before the PID fallback
+        if settle_until is None:
+            continue                                    # no pi observed yet
         ok, why = verify_new_build(previous, now.pi_eng_rev if now else None,
                                    pid_start_time(pid) if pid and h.machine is None else None, staged_at,
                                    failed.get("new_pid"), pid,
-                                   new_is_pi=bool(fg and fg.get("argv0") == "pi" and now is not None))
+                                   new_is_pi=bool(fg and fg.get("argv0") == "pi" and now is not None),
+                                   token_before=failed.get("from_rev"), settled=time.monotonic() >= settle_until)
         if ok:
             return {"result": "restarted", "revision": previous, "verify": why}
     return {"result": "failed", "revision": previous, "reason": "canary did not come back on the previous build"}

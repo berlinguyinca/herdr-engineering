@@ -161,6 +161,11 @@ def cmd_run(args) -> int:
         if built["status"] != "built":
             return 1
         target = built["revision"]
+        if args.canary:
+            mine = next((p for p in pr.Herdr(None).panes() if p.pane_id == args.canary), None)
+            if mine and pr.pane_action(mine, target) == "current":
+                raise pr.RolloutError(f"canary {args.canary} already runs built revision {target[:12]}; "
+                                      "pick another (built, not staged)")
     staged_at = time.time()
     staged = pr.stage(target, _home(args), Path(args.stage_script) if args.stage_script else None)
     res = _restart(args, target, previous, staged_at)
