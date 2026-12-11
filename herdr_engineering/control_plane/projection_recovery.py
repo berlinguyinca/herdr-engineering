@@ -10,10 +10,10 @@ from .inspector import InspectorStore
 from .projection_checkpoint import (
     COMPACT_TYPES,
     FOLDABLE_TYPES,
-    PROJECTION_SCHEMA_VERSION,
     PreparedSource,
     actor_id,
     capture_projection,
+    checkpoint_identity,
     event_time,
     policy_fingerprint,
     restore_projection,
@@ -407,7 +407,7 @@ def _recover_repository(repo, source):
     source._checkpoint_inspector_clock = repo.inspector._clock
     source._checkpoint_inspector_factory = repo.inspector.empty_like
     source._checkpoint_ledger_factory = lambda: SourceLedger(now=repo._now)
-    code,policy = str(PROJECTION_SCHEMA_VERSION),policy_fingerprint(repo)
+    code,policy = checkpoint_identity(),policy_fingerprint(repo)
     prepared = source._run(_read_prepared(source,code,policy))
     if prepared is None:
         source.recovery_info={'mode':'legacy_full_replay','reason':'checkpoint_schema_unavailable'}

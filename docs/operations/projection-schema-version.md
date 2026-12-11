@@ -30,9 +30,17 @@ The old `code_fingerprint()` hashed the reducer source files, so every deploy �
 even a pure docstring edit — invalidated the stored checkpoint and forced a
 full replay. The version constant makes the checkpoint identity explicit and
 reviewed: state-compatible deploys reuse the checkpoint; state-changing deploys
-must bump the version in the same reviewed PR (the deploy then refuses by
-default until a rebuilt checkpoint is ready; an operator override flag exists
-for emergencies — see the spec's Full replay policy paragraph).
+must bump the version in the same reviewed PR. The rebuild-then-cutover policy
+(a background rebuild job while the old version keeps serving, and an operator
+override flag for emergencies) is design text in the memory design spec and is
+not implemented here; this change only makes the identity explicit.
+
+## Switch behaviour on the first deploy
+
+Checkpoints stored by earlier builds carry the old hex `code_fingerprint`.
+The first deploy of this build therefore finds no candidate and does a full
+replay (or legacy row selection); subsequent deploys reuse the checkpoint
+published under the new identity. This one-time replay is expected.
 
 The hand-edited compatibility aliases in
 `herdr_engineering/control_plane/projection_compatibility.json` are subsumed

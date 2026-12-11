@@ -77,14 +77,18 @@ def operator_policies(rows, initial=None):
     return result
 
 
-def code_fingerprint():
-    """Deprecated alias for the stable projection schema identity (W3).
+def checkpoint_identity():
+    """The single source of the checkpoint code identity (W3).
 
-    Kept only so external callers keep working. The stable identity is
-    PROJECTION_SCHEMA_VERSION; this function no longer hashes source files,
-    so deploys stop invalidating the stored checkpoint.
+    Both the publish and lookup paths must use this so the identity cannot
+    drift apart. It returns the stable PROJECTION_SCHEMA_VERSION as a string.
     """
     return str(PROJECTION_SCHEMA_VERSION)
+
+
+# Deprecated alias for checkpoint_identity(); kept for external callers.
+def code_fingerprint():
+    return checkpoint_identity()
 
 
 def policy_fingerprint(repo):
