@@ -143,6 +143,8 @@ def cmd_run(args) -> int:
     if any(m is not None for m in _machines(args)):
         raise pr.RolloutError("run is local only (build and staging happen here): stage on each remote machine, "
                               "then use `restart --machine LABEL --remote-staged`")
+    if args.canary and args.canary not in {p.pane_id for p in pr.Herdr(None).panes()}:
+        raise pr.RolloutError(f"canary {args.canary} is not a pi pane; nothing was built or staged")
     previous = pr.installed_info(_home(args)).get("revision")
     target = args.revision
     if not target:
