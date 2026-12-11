@@ -1,8 +1,8 @@
 """pi-rollout: decision logic on recorded live herdr JSON, real git repos, real stage-release.py, real herdr (read-only).
 
 Fixtures in tests/fixtures/pi_rollout are verbatim `herdr 0.9.5` output (agent list/get, pane process-info,
-integration status). pane_read_resume.txt follows the documented pi quit output ("To resume this session:" then
-`pi --session <id>`); a live capture needs a real /quit, which tests never do. The agent_session/tokens variants
+integration status). pane_read_resume.txt is the tail of a real `herdr pane read` captured on bigmac on
+2026-12-10, right after `/quit` in a pi pane during the manual rollout this command automates. The agent_session/tokens variants
 are the recorded agents with the schema's `AgentInfo.agent_session` and `tokens.pi_eng_rev` fields added.
 """
 import json
@@ -56,7 +56,7 @@ def test_parse_agent_get_and_fields():
 
 def test_resume_hint_parse_and_session_resolution():
     text = (FIX / "pane_read_resume.txt").read_text()
-    assert pr.parse_resume_session(text) == "0f6c2a1e-9b7d-4c1e-8a55-3d2f6b1c7e90"
+    assert pr.parse_resume_session(text) == "01a25c5f-3283-7213-a16b-c4e59a7edc75"
     assert pr.parse_resume_session("no hint here\n$ ") is None
     assert pr.parse_resume_session("To resume this session:\n  rm -rf x\n") is None
     bare = pr.parse_pi_panes(load("agent_list.json"))[0]

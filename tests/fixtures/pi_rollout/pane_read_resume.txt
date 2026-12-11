@@ -1,5 +1,5 @@
-
+ ├───────────┼───────────────┤
+ │ binbasebt │ 0             │
 To resume this session:
-  pi --session 0f6c2a1e-9b7d-4c1e-8a55-3d2f6b1c7e90
-
-$ 
+pi --session 01a25c5f-3283-7213-a16b-c4e59a7edc75
+wohlgemuth@bigmac mcp-e2e %
