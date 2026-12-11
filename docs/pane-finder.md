@@ -5,9 +5,9 @@ A searchable list of every Herdr pane on every host you have attached, with a li
 
 ## What it shows
 
-One row per pane: state dot (working, attention, idle, unknown), host, agent, `workspace/tab`, the task (the pane label and the
+One row per pane: state dot (working, attention, idle, ✓ done, unknown), host, agent, `workspace/tab`, the task (the pane label and the
 agent's own one-line terminal title), the working directory and its git branch (local panes only). Rows are sorted needs-attention
-and working first, then idle agents, then plain shells, then unreachable hosts.
+and working first, then idle and finished (✓) agents, then plain shells, then unreachable hosts.
 
 Hosts: the local Herdr server (its socket) plus every **enabled** saved machine from `herdr machine list`. The socket API has no
 machine-routing parameter, so remote hosts are read through `herdr --machine <label> pane|tab|workspace list` and

@@ -249,6 +249,13 @@ _CSI_KEYS = {"A": "up", "B": "down", "H": "home", "F": "end", "5~": "pgup", "6~"
 _SEQ = re.compile(r"\x1b\[<(\d+);(\d+);(\d+)([Mm])|\x1b[\[O]([0-9;]*[A-Za-z~])")
 
 
+def _csi_key(seq: str) -> str:
+    """The key of a CSI/SS3 tail with any modifier dropped: ``1;5A`` (ctrl-up) is ``A``, ``5;2~`` is ``5~``."""
+    if seq.endswith("~"):
+        return seq[:-1].split(";")[0] + "~"
+    return seq[-1:]
+
+
 def parse_input(data: bytes) -> list[tuple]:
     """Events: ('key', name), ('char', c), ('click', x, y), ('wheel', +1|-1). SGR mouse is ``ESC [ < b ; x ; y M``."""
     text, events, i = data.decode("utf-8", "ignore"), [], 0
@@ -267,7 +274,7 @@ def parse_input(data: bytes) -> list[tuple]:
                     elif final == "M" and b & 3 == 2 and not b & 32:      # right press
                         events.append(("rclick", x, y))
                 else:
-                    name = _CSI_KEYS.get(m.group(5).lstrip("0123456789;") if False else m.group(5))
+                    name = _CSI_KEYS.get(_csi_key(m.group(5)))
                     if name:
                         events.append(("key", name))
                 continue
@@ -507,8 +514,22 @@ def read_state(path: Path) -> dict | None:
         return None
 
 
+# Any escape sequence: CSI, OSC / DCS / APC / PM / SOS strings (ended by BEL or ST), or an nF / Fp / Fe / Fs escape.
+_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b[\]P^_X].*?(?:\x07|\x1b\\|$)|\x1b[ -/]*[0-~]?", re.S)
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1a\x1c-\x1f\x7f\x9b]")     # ESC stays: only SGR is left by now
+
+
+def screen_safe(text: str) -> str:
+    """``text`` with every escape sequence removed except colour (SGR) and every other control character dropped, so
+    a pane's title, clipboard (OSC 52) or cursor sequences never reach the terminal showing the preview."""
+    text = _ESCAPE.sub(lambda m: m.group(0) if _ANSI.fullmatch(m.group(0)) else "", text)
+    return _CONTROL.sub("", text.replace("\t", "    "))
+
+
 def mirror_frame(header: str, text: str, error: str, width: int, height: int) -> list[str]:
-    """``height`` lines: a reverse-video header naming the target, then the tail of its screen (trailing blanks dropped)."""
+    """``height`` lines: a reverse-video header naming the target, then the tail of its screen (trailing blanks dropped).
+    The screen is passed through ``screen_safe`` first: only colour survives."""
+    text = screen_safe(text)
     head = "\x1b[7m" + pad(clean(header, width) or " (no target)", width) + RESET
     if error:
         body = [f"\x1b[90m{clean(error, width)}{RESET}"]
@@ -997,7 +1018,8 @@ def run_finder(args) -> int:
                 dirty = False
             ready, _, _ = select.select([0, wake_r], [], [], 1.0)
             if not ready:
-                dirty = notice_until > 0
+                if notice_until and time.monotonic() >= notice_until:      # redraw once, to take an expired notice away
+                    notice_until, dirty = 0.0, True
                 continue
             dirty = True
             if wake_r in ready:
@@ -1081,7 +1103,7 @@ def run_mirror(args) -> int:
     out = sys.stdout
     wake_r, wake_w = os.pipe()
     os.set_blocking(wake_w, False)
-    prev = signal.signal(signal.SIGWINCH, lambda *_: os.write(wake_w, b"w"))
+    prev = signal.signal(signal.SIGWINCH, lambda *_: _wake(wake_w))
     try:
         new = termios.tcgetattr(0)
         new[3] &= ~(termios.ECHO | termios.ICANON)
@@ -1108,7 +1130,10 @@ def run_mirror(args) -> int:
                 last_frame = frame
             ready, _, _ = select.select([0, wake_r], [], [], interval)
             if wake_r in ready:
-                os.read(wake_r, 4096)
+                try:
+                    os.read(wake_r, 4096)
+                except BlockingIOError:
+                    pass
                 last_frame = None
             if 0 in ready:
                 data = os.read(0, 4096)      # input is swallowed, never forwarded; only q / ctrl-c close the mirror

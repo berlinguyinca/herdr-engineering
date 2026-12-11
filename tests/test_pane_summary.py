@@ -102,7 +102,6 @@ def test_box_scroll_overlay_and_cut():
 
 
 def test_service_caches_per_pane_revision_and_falls_back_without_a_model():
-    gate = threading.Event()
     calls = []
 
     def history(machine, pane):
@@ -117,9 +116,11 @@ def test_service_caches_per_pane_revision_and_falls_back_without_a_model():
     assert woke.wait(5)
     res = svc.get(row)
     assert res.status == "fallback" and "no local model" in res.message and "out 2" in res.text
-    svc.request(row)                                   # cached fallback is retried on demand, not forever
-    gate.set()
-    assert calls[0] == ("local", "w1:p1")
+    assert calls == [("local", "w1:p1")]
+    woke.clear()
+    svc.request(row)                                   # a cached fallback is retried on demand (a ready one is not)
+    assert woke.wait(5)
+    assert calls == [("local", "w1:p1")] * 2 and svc.get(row).status == "fallback"
 
 
 def test_service_with_an_unreachable_model_shows_why_and_the_raw_tail():

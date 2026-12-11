@@ -152,7 +152,10 @@ def merge(text: str, default_text: str, exe: str) -> tuple[str, dict]:
         new = "".join(out)
     else:
         new = base + ("" if not base or base.endswith("\n") else "\n") + ("\n" if base else "") + block
-    tomllib.loads(new)
+    try:
+        tomllib.loads(new)
+    except tomllib.TOMLDecodeError as e:          # our own output, not the user's file: never blame theirs
+        raise ConfigError(f"merging the bindings produced invalid TOML ({e}); nothing was changed") from e
     return new, {"popup": popup, "pane": pane, "moved": moved}
 
 

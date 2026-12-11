@@ -114,6 +114,8 @@ def test_parse_input_keys_mouse_and_text():
     assert pf.parse_input(b"\x1b") == [("key", "esc")]
     assert pf.parse_input(b"\r\x7f\x03") == [("key", "enter"), ("key", "backspace"), ("key", "ctrl-c")]
     assert pf.parse_input(b"\x1b[99;5Z") == []                                          # unknown sequence is not typed in
+    assert pf.parse_input(b"\x1b[1;5A\x1b[1;2B\x1b[5;5~\x1b[1;3H") == [                 # ctrl/shift/alt keep their key
+        ("key", "up"), ("key", "down"), ("key", "pgup"), ("key", "home")]
 
 
 # ------------------------------------------------------------------------------------------ reducer
@@ -270,13 +272,23 @@ def test_mirror_frame_header_tail_and_error():
     assert len(pf.mirror_frame("", "", "", 40, 3)) == 3
 
 
+def test_the_preview_passes_colour_and_drops_every_other_escape():
+    screen = ("\x1b[31mred\x1b[0m \x1b]52;c;cHduZWQ=\x07clip \x1b]0;title\x1b\\t \x1b[2J\x1b[Hcls \x1bPdcs\x1b\\d"
+              " \x1b7save\x08\x07\tok")
+    safe = pf.screen_safe(screen)
+    assert safe == "\x1b[31mred\x1b[0m clip t cls d save    ok"
+    frame = pf.mirror_frame("h", screen + "\nnext", "", 80, 4)
+    assert "52;" not in "".join(frame) and "\x1b]" not in "".join(frame) and "\x1b[2J" not in "".join(frame)
+    assert frame[1].startswith("\x1b[31mred") and frame[2].startswith("next")
+
+
 def test_state_file_round_trip_is_atomic_and_validated(tmp_path):
     path = pf.state_path("w1:p3", tmp_path)
     assert path.name.endswith("-w1_p3.json") and len(path.name) == len("xxxxxxxx-w1_p3.json")
     pf.write_state(path, {"machine": "bender", "pane_id": "w2:p1", "header": "h\x1b[31m", "ref": "bender/w2:p1"})
     assert not [p for p in tmp_path.iterdir() if p.name.startswith(".tmp-")]
     st = pf.read_state(path)
-    assert st == {"machine": "bender", "pane_id": "w2:p1", "header": "h", "ref": "bender/w2:p1"} or st["header"].startswith("h")
+    assert st == {"machine": "bender", "pane_id": "w2:p1", "header": "h[31m", "ref": "bender/w2:p1"}   # ESC dropped
     pf.write_state(path, {"machine": "-oProxyCommand=x", "pane_id": "w2:p1"})
     assert pf.read_state(path) is None                                 # an option-shaped machine name is refused
     pf.write_state(path, {"machine": "local", "pane_id": "$(rm)"})
@@ -455,7 +467,6 @@ def test_unreachable_host_is_one_dim_row_and_never_raises(monkeypatch, tmp_path)
     monkeypatch.setenv("HERDR_BIN_PATH", str(tmp_path / "no-such-herdr"))
     rows = pf.fetch_host("bender", 1, timeout=1.0)
     assert len(rows) == 1 and rows[0].machine == "bender" and rows[0].error
-    assert os.environ["HERDR_SOCKET_PATH"]
 
 
 @herdr_server

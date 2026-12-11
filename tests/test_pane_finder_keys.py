@@ -5,7 +5,6 @@ import os
 import shutil
 import stat
 import tomllib
-from pathlib import Path
 
 import pytest
 
@@ -99,7 +98,7 @@ def test_install_creates_a_missing_config(tmp_path):
     cfg = tmp_path / "sub" / "config.toml"
     keys.install(cfg, exe="herdr-eng", reload=False, herdr=HERDR)
     assert set(cmds(cfg.read_text())) == {"prefix+o", "prefix+shift+o"}
-    assert isinstance(Path(cfg).stat().st_mode, int)
+    assert cfg.parent.is_dir() and not list(cfg.parent.glob(".tmp-config-*"))      # written in place, no temp left
 
 
 # ---- review findings 4, 9, 10, 11
