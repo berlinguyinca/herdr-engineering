@@ -1,7 +1,9 @@
 """Local secret store: real files under tmp_path with HOME pointed there; CLI exercised in-process and
 (for `secret run`, which execs) in a real subprocess. A sentinel value must never appear in output."""
+import importlib.util
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -337,10 +339,15 @@ def test_check_and_path_cover_legacy_file_and_symlinks(home, tmp_path, capsys):
     assert main(["secret", "path", "ALPHA_KEY"]) == 1
 
 
-@pytest.mark.slow
 def test_built_wheel_contains_the_registry(tmp_path):
+    # Not `slow`: that marker is reserved for the one serial tail (scripts/ci/unit-shard.py check).
+    uv = [sys.executable, "-m", "uv"]  # CI installs uv into the venv (ci-tools extra) and never skips this
+    if importlib.util.find_spec("uv") is None and not os.environ.get("CI"):
+        if not shutil.which("uv"):
+            pytest.skip("uv lives in the ci-tools extra (installed by scripts/ci/unit-gates.sh)")
+        uv = [shutil.which("uv")]
     out = tmp_path / "dist"
-    r = subprocess.run(["uv", "build", "--wheel", "-o", str(out), str(REPO)],
+    r = subprocess.run([*uv, "build", "--wheel", "-o", str(out), str(REPO)],
                        capture_output=True, text=True, timeout=300)
     assert r.returncode == 0, r.stderr[-2000:]
     wheels = list(out.glob("*.whl"))
