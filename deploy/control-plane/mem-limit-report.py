@@ -42,6 +42,10 @@ def load_samples(path: str) -> list[dict[str, Any]]:
                     sample["rss_bytes"], bool
                 ):
                     raise ValueError(f"Line {line_num}: rss_bytes is not a number")
+                if not math.isfinite(sample["rss_bytes"]) or sample["rss_bytes"] < 0:
+                    raise ValueError(f"Line {line_num}: rss_bytes must be finite and >= 0")
+                if not isinstance(sample["container"], str) or not sample["container"]:
+                    raise ValueError(f"Line {line_num}: container must be a non-empty string")
                 samples.append(sample)
             except json.JSONDecodeError as e:
                 raise ValueError(f"Line {line_num}: invalid JSON: {e}")

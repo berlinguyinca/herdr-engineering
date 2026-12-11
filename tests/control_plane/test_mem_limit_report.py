@@ -181,6 +181,50 @@ def test_non_numeric_rss_bytes_error_and_exit_zero(tmp_path):
     assert "ERROR" in result.stderr
 
 
+def test_negative_rss_bytes_error_and_exit_zero(tmp_path):
+    """A sample with negative rss_bytes prints ERROR and still exits 0."""
+    samples_file = tmp_path / "samples.jsonl"
+    samples_file.write_text('{"container": "web", "rss_bytes": -1, "ts": "2026-01-01T00:00:00Z"}\n')
+
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), str(samples_file)],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, "Observe-only: exit 0 even on a negative rss_bytes"
+    assert "ERROR" in result.stderr
+
+
+def test_non_string_container_error_and_exit_zero(tmp_path):
+    """A sample whose container is not a string prints ERROR and still exits 0."""
+    samples_file = tmp_path / "samples.jsonl"
+    samples_file.write_text('{"container": 123, "rss_bytes": 100, "ts": "2026-01-01T00:00:00Z"}\n')
+
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), str(samples_file)],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, "Observe-only: exit 0 even on a non-string container"
+    assert "ERROR" in result.stderr
+
+
+def test_infinity_rss_bytes_error_and_exit_zero(tmp_path):
+    """A sample with Infinity rss_bytes prints ERROR and still exits 0."""
+    samples_file = tmp_path / "samples.jsonl"
+    samples_file.write_text(
+        '{"container": "web", "rss_bytes": Infinity, "ts": "2026-01-01T00:00:00Z"}\n'
+    )
+
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), str(samples_file)],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, "Observe-only: exit 0 even on Infinity rss_bytes"
+    assert "ERROR" in result.stderr
+
+
 def test_exit_code_zero(tmp_path):
     """Verify the script always exits 0 (report only, no enforcement)."""
     samples_file = tmp_path / "samples.jsonl"
