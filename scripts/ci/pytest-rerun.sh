@@ -17,7 +17,7 @@
 # a retry in HERDR_PYTEST_CHRONIC_RUNS (3) distinct runs within HERDR_PYTEST_CHRONIC_DAYS (14) days is a CHRONIC flake: a loud CHRONIC FLAKE warning and a
 # chronic_runs field in its JSONL row; it fails the gate only with HERDR_PYTEST_CHRONIC_FAIL=1 (fix it, or quarantine it with an issue); the counter is only on for push/cron events (a pull_request, manual or local run reads and writes nothing:
 # 'RETRY HISTORY: off (untrusted event)'), lives in HERDR_PYTEST_RETRY_HISTORY or HERDR_CI_STATE/pytest-retried-history.jsonl (explicit paths
-# may be created; the default main-cron-gates.sh state dir is used only if it already exists), is updated under flock, and is simply off,
+# may be created; the default shared CI state dir is used only if it already exists), is updated under flock, and is simply off,
 # with a note in the log, when it cannot be written.
 # HERDR_PYTEST_RETRY=0 disables the retry; more than HERDR_PYTEST_RETRY_MAX (default 25) failures are a broken change, not flakes, and
 # are not retried. Not retried either: a pass whose failure is session-level (a coverage floor, an INTERNALERROR): rerunning some files

@@ -93,7 +93,7 @@ herdr_covered_path() {
   return 1
 }
 
-# Only a pull request can be "not applicable": a push to main is the thing main-cron-gates.sh exists to prove, and a manual run is
+# Only a pull request can be "not applicable": a push to main is the thing unit-gates-main.yml exists to prove, and a manual run is
 # someone asking for the suite by name. With no CI environment at all (a local run) the same question is asked against origin/main.
 # Woodpecker exports CI_PIPELINE_EVENT (CI_EVENT is the legacy name); read both, like ci-pipeline-freshness.sh and cache-trust.sh.
 event="${CI_PIPELINE_EVENT:-${CI_EVENT:-}}"
