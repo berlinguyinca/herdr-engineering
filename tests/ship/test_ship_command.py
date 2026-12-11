@@ -280,3 +280,33 @@ def test_a_blocking_why_with_an_escape_character_prints_no_escape(
         and "\x1b" not in done.stdout
         and "?[31mred" in done.stdout
     )
+
+
+def blocking_with_note(tmp_path: Path, name: str, why: str) -> tuple[Path, Path]:
+    findings = [note(), {**blocker(), "why": why}]
+    return make_stand_in(tmp_path, name, {"answer": verdict(verdict="block", findings=findings)})
+
+
+def test_an_unchanged_note_across_blocked_rounds_never_trips_the_ledger(
+    tmp_path: Path, repo: Path, gh: Gh
+) -> None:
+    for n in range(5):  # a new blocker each round, the same note every round
+        script, _ = blocking_with_note(tmp_path, f"r{n}", f"distinct problem {n}")
+        done = ship(repo, script, gh)
+        assert done.returncode == ShipExit.FINDINGS, done.stderr
+        assert "regression" not in done.stdout and "oscillating" not in done.stderr
+    assert [e["text"] for e in approval.read_ledger(repo, "feat/x")] == [
+        f"distinct problem {n}" for n in range(5)
+    ]
+
+
+def test_a_blocked_round_counts_blockers_and_labels_notes(
+    tmp_path: Path, repo: Path, gh: Gh
+) -> None:
+    script, _ = blocking_with_note(tmp_path, "opus", "real defect")
+    done = ship(repo, script, gh)
+    assert done.returncode == ShipExit.FINDINGS
+    assert "1 finding(s), round 1" in done.stdout
+    assert "- b.txt:1: real defect" in done.stdout
+    assert "- note: b.txt:1: a nit" in done.stdout
+    assert done.stdout.index("real defect") < done.stdout.index("a nit")

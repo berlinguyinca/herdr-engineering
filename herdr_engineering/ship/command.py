@@ -376,20 +376,24 @@ def run_ship(
         print(CODEX_NOTE, file=out)
     round_no = approval.rounds_used(repo, branch) + 1
     regression = None
+    blockers = [f for f in outcome.findings if f["severity"] == "blocking"]
+    notes = [f for f in outcome.findings if f["severity"] != "blocking"]
     if outcome.verdict == "block":
-        raised = {approval.fingerprint(str(f["file"]), str(f["why"])) for f in outcome.findings}
+        raised = {approval.fingerprint(str(f["file"]), str(f["why"])) for f in blockers}
         regression = approval.regression_of(ledger, raised, round_no)
     report = _write_report(repo, sha, _report(outcome, branch, round_no, regression))
     if outcome.verdict == "block":
         approval.record_round(repo, branch)
-        approval.record_findings(repo, branch, round_no, outcome.findings)
+        approval.record_findings(repo, branch, round_no, blockers)
         tail = f" (regression of round {regression}: not progress)" if regression else ""
         print(
-            f"Review of {sha}: {len(outcome.findings)} finding(s), round {round_no}{tail}.",
+            f"Review of {sha}: {len(blockers)} finding(s), round {round_no}{tail}.",
             file=out,
         )
-        for f in outcome.findings:
+        for f in blockers:
             print(f"- {_location(f)}: {_plain(f['why'])}", file=out)
+        for f in notes:
+            print(f"- note: {_location(f)}: {_plain(f['why'])}", file=out)
         print(f"Report: {report}", file=out)
         if (why_stuck := approval.oscillation(approval.read_ledger(repo, branch))) is not None:
             print(_oscillation_message(branch, why_stuck), file=err)
