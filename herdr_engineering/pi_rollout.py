@@ -351,12 +351,14 @@ def verify_staged(revision: str, home: Path, out: dict[str, Any] | None = None) 
 # herdr access (real CLI through NativeHerdrAdapter)
 # ---------------------------------------------------------------------------------------------------
 class Herdr:
-    def __init__(self, machine: str | None = None, adapter: NativeHerdrAdapter | None = None):
+    def __init__(self, machine: str | None = None, adapter: NativeHerdrAdapter | None = None,
+                 session: str | None = None):
         self.machine = machine
+        self.session = session          # a named herdr session (`herdr --session NAME ...`); default: the live one
         self.adapter = adapter or NativeHerdrAdapter()
 
     def _args(self, args: list[str]) -> list[str]:
-        return (["--machine", self.machine] if self.machine else []) + args
+        return self.adapter._routing(self.machine or None, self.session) + args
 
     def json(self, args: list[str], timeout: int = 30) -> Any:
         return self.adapter._run_json(self._args(args), timeout=timeout)
@@ -368,13 +370,21 @@ class Herdr:
         return parse_pi_panes(self.json(["agent", "list"]), self.machine)
 
     def pane(self, pane_id: str) -> PiPane | None:
-        got = parse_pi_panes(self.json(["agent", "get", pane_id]), self.machine)
+        """The pi agent in the pane, or None when herdr has no agent there (just quit, or not started yet)."""
+        try:
+            got = parse_pi_panes(self.json(["agent", "get", pane_id]), self.machine)
+        except HerdrEngineeringError as e:
+            if "agent_not_found" in str(e):
+                return None
+            raise
         return got[0] if got else None
 
     def foreground(self, pane_id: str) -> dict[str, Any] | None:
         info = self.json(["pane", "process-info", "--pane", pane_id])["result"]["process_info"]
         procs = info.get("foreground_processes") or []
-        return procs[0] if procs else None
+        # pi may have child processes in the foreground group (tools, shells): the pi process itself is the one
+        # whose argv0 is "pi"; otherwise the first process (a shell) is the foreground
+        return next((p for p in procs if p.get("argv0") == "pi"), procs[0] if procs else None)
 
     def foreground_pid(self, pane_id: str) -> int | None:
         proc = self.foreground(pane_id)
