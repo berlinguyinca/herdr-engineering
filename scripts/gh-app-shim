@@ -142,28 +142,37 @@ _REPO_LIST_FLAGS = {"-L": True, "--limit": True, "-l": True, "--language": True,
                     "-w": False, "--web": False}
 
 
-def _repo_list_owner(rest: list[str]) -> str | None:
-    """The OWNER of `gh repo list [flags] OWNER`; None if a flag is not known (then the cwd decides)."""
+def _first_positional(rest: list[str], flags: dict) -> str | None:
+    """The first positional argument, given every flag the command takes (True = takes a value).
+    None when an unknown flag appears before it: its value could be mistaken for the target."""
     i = 0
     while i < len(rest):
         a = rest[i]
-        if a == "--":  # end of options: the next argument is the owner
-            nxt = rest[i + 1] if i + 1 < len(rest) else ""
-            return nxt.lower() if _OWNER.match(nxt) else None
-        if a.startswith("-"):
+        if a == "--":  # end of options
+            return rest[i + 1] if i + 1 < len(rest) else None
+        if a.startswith("-") and len(a) > 1:
             name = a.split("=", 1)[0]
-            if not a.startswith("--") and len(a) > 2 and a[:2] in _REPO_LIST_FLAGS:
-                name = a[:2]  # attached short value: -L5, -lgo
-                if not _REPO_LIST_FLAGS[name]:
-                    return None
-                i += 1
+            if not a.startswith("--") and len(a) > 2:
+                if a[:2] not in flags or not flags[a[:2]]:
+                    return None  # grouped booleans or unknown: do not guess
+                i += 1  # attached short value: -L5
                 continue
-            if name not in _REPO_LIST_FLAGS:
+            if name not in flags:
                 return None
-            i += 2 if _REPO_LIST_FLAGS[name] and "=" not in a else 1
+            i += 2 if flags[name] and "=" not in a else 1
             continue
-        return a.lower() if _OWNER.match(a) else None
+        return a
     return None
+
+
+_REPO_VIEW_FLAGS = {"-b": True, "--branch": True, "--json": True, "-q": True, "--jq": True, "-t": True,
+                    "--template": True, "-w": False, "--web": False}
+_REPO_CLONE_FLAGS = {"-u": True, "--upstream-remote-name": True, "--no-upstream": False}
+
+
+def _repo_list_owner(rest: list[str]) -> str | None:
+    target = _first_positional(rest, _REPO_LIST_FLAGS)
+    return target.lower() if target and _OWNER.match(target) else None
 
 
 def _configured_hosts() -> set[str]:
@@ -194,6 +203,9 @@ def targets_github_com(args: list[str]) -> bool:
         # gh picks its default host from hosts.yml; with another host saved it may not be github.com
         return False
     for i, a in enumerate(args):
+        # a grouped short flag that contains R (-wR host/o/r, -dRx) cannot be told apart safely: fail closed
+        if re.match(r"^-[A-Za-z]+R", a) and not a.startswith("-R"):
+            return False
         value = None
         if a in ("--hostname", "-R", "--repo") and i + 1 < len(args):
             value = args[i + 1]
@@ -246,12 +258,10 @@ def owner_of(args: list[str], cwd: str | None = None) -> str | None:
         target = _repo_list_owner(args[2:])
         if target:
             return target
-    # gh repo <sub> TARGET: only a target right after the subcommand (a flag's value is never one)
-    if args and args[0] == "repo" and len(args) >= 3 and not args[2].startswith("-"):
-        sub, target = args[1], args[2]
-        if sub == "list" and _OWNER.match(target):
-            return target.lower()
-        if "/" in target:
+    # gh repo view|clone TARGET, with the target anywhere among the command's known flags
+    if args[:2] in (["repo", "view"], ["repo", "clone"]):
+        target = _first_positional(args[2:], _REPO_VIEW_FLAGS if args[1] == "view" else _REPO_CLONE_FLAGS)
+        if target and "/" in target:
             owner = _repo_owner(target)
             if owner:
                 return owner
@@ -623,6 +633,9 @@ def _write(path: str, data: dict) -> None:
 def needs_user_identity(args: list[str]) -> bool:
     """Calls whose answer depends on who is asking: under the App they would mean the bot."""
     if any("@me" in a for a in args):
+        return True
+    # gh repo list without an OWNER lists the authenticated user's repositories
+    if args[:2] == ["repo", "list"] and _repo_list_owner(args[2:]) is None:
         return True
     # --json fields such as viewerPermission or viewerHasStarred describe the authenticated viewer
     if any("viewer" in a.lower() for a in args):
