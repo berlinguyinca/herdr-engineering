@@ -13,8 +13,7 @@ for Woodpecker (webhooks, config fetch, statuses, clones), which stalls when it 
   repository data under `repos/OWNER/REPO` (`_API_REPO_READ`). Raw `gh api graphql` keeps the operator's login. Other reads (`repo`, `search`, `browse`, ...) keep the operator's login.
 - Writes use it only for an allowlist: `pr create/comment/edit/close/reopen/ready/merge/
   update-branch` and `issue create/comment/edit/close/reopen`, each with the subcommand right after the group and
-  only the flags listed for it in `WRITE_COMMANDS`, plus `gh api` writes to a repo's `issues`, `pulls` or
-  `statuses`; and only when the installation holds the permission each needs at write. Every other write (an
+  only the flags listed for it in `WRITE_COMMANDS`, plus the `gh api` writes listed in `_API_WRITES` (method and route: create/edit issues and PRs, comments, labels, merge, update-branch, commit statuses); and only when the installation holds the permission each needs at write. Every other write (an
   unlisted flag, grouped short flags, `pr review`, project flags) uses the operator's login, as before the shim.
 - Kept on the operator's login: `gh auth` (so git's credential helper and pushes are unchanged), `gh api user`,
   anything with `@me`, and calls where `GH_TOKEN`/`GITHUB_TOKEN` is already set.

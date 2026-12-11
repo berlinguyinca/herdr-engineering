@@ -95,6 +95,9 @@ def test_raw_graphql_never_uses_the_app(monkeypatch):
     args = ["api", "graphql", "-f", 'query={ repository(owner: "InferWeave", name: "x") { id } }']
     assert shim.owner_of(args, cwd="/") is None
     assert not shim.app_read(args)
+    mutation = ["api", "graphql", "-f", 'query=mutation { addComment(input: {subjectId: "x", body: "y"}) { clientMutationId } }']
+    assert not shim.app_read(mutation)
+    assert shim.write_permissions(mutation) is None
 
 
 def test_merge_booleans_do_not_hide_the_repo_flag(monkeypatch):
@@ -222,7 +225,11 @@ def test_identity_dependent_calls_keep_the_user_token(args, user):
     (["pr", "merge", "1", "--auto"], ("pull_requests", "contents")),
     (["issue", "comment", "1", "-b", "x"], ("issues",)),
     (["api", "-X", "POST", "repos/a/b/issues/3/comments"], ("issues",)),
-    (["api", "-X", "POST", "repos/a/b/statuses/abc"], ("statuses",)),
+    (["api", "repos/a/b/issues/3/comments", "-f", "body=x"], ("issues",)),
+    (["api", "-X", "POST", "repos/a/b/statuses/abc1234"], ("statuses",)),
+    (["api", "-X", "DELETE", "repos/a/b/issues/3/reactions/9"], None),
+    (["api", "-X", "POST", "repos/a/b/pulls/3/reviews"], None),
+    (["api", "-X", "DELETE", "repos/a/b/issues/comments/9"], None),
     (["secret", "set", "X"], None),
     (["workflow", "run", "x"], None),
     (["api", "-X", "PATCH", "repos/a/b"], None),
@@ -248,7 +255,7 @@ def test_identity_dependent_calls_keep_the_user_token(args, user):
     (["pr", "comment", "1", "--edit-last", "-b", "x"], None),
     (["issue", "comment", "1", "--delete-last"], None),
     (["api", "-X", "PUT", "repos/a/b/pulls/7/update-branch"], ("pull_requests", "contents")),
-    (["api", "-X", "POST", "repos/a/b/pulls/7/comments"], ("pull_requests",)),
+    (["api", "-X", "POST", "repos/a/b/pulls/7/comments"], None),
 ])
 def test_write_permissions(args, needed):
     assert shim.write_permissions(args) == needed

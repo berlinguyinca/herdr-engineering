@@ -512,10 +512,20 @@ def _only_allowed_flags(rest: list[str], allowed: dict) -> bool:
     return True
 
 
-_API_WRITE = re.compile(r"^/?repos/[^/]+/[^/]+/(issues|pulls|statuses)(?:[/?]|$)")
-# Endpoints under pulls/ that also change the branch, so they need contents write too.
-_API_PULL_BRANCH = re.compile(r"^/?repos/[^/]+/[^/]+/pulls/\d+/(merge|update-branch)/?(?:\?|$)")
-_API_WRITE_PERMS = {"issues": ("issues",), "pulls": ("pull_requests",), "statuses": ("statuses",)}
+# gh api writes the App may make: (method, route, permissions). Every other write, including ones whose effect
+# depends on the caller (reactions, reviews, deletions of one's own content), keeps the operator's login.
+_R = r"repos/[A-Za-z0-9-]+/[A-Za-z0-9_.-]+"
+_API_WRITES = [
+    ("POST", _R + r"/issues", ("issues",)),
+    ("PATCH", _R + r"/issues/\d+", ("issues",)),
+    ("POST", _R + r"/issues/\d+/comments", ("issues",)),
+    ("POST", _R + r"/issues/\d+/labels", ("issues",)),
+    ("POST", _R + r"/pulls", ("pull_requests",)),
+    ("PATCH", _R + r"/pulls/\d+", ("pull_requests",)),
+    ("PUT", _R + r"/pulls/\d+/merge", ("pull_requests", "contents")),
+    ("PUT", _R + r"/pulls/\d+/update-branch", ("pull_requests", "contents")),
+    ("POST", _R + r"/statuses/[0-9a-f]{7,40}", ("statuses",)),
+]
 
 
 def write_permissions(args: list[str]) -> tuple[str, ...] | None:
@@ -523,11 +533,15 @@ def write_permissions(args: list[str]) -> tuple[str, ...] | None:
     if not args:
         return None
     if args[0] == "api":
-        path = _api_path(args[1:]) or ""
-        if _API_PULL_BRANCH.match(path):
-            return ("pull_requests", "contents")
-        m = _API_WRITE.match(path)
-        return _API_WRITE_PERMS[m.group(1)] if m else None
+        rest = args[1:]
+        path = (_api_path(rest) or "").split("?", 1)[0].strip("/")
+        method, fields, has_input = _api_parts(rest)
+        if not _api_method_given(rest) and (fields or has_input):
+            method = "POST"  # gh api sends fields as a POST body unless a method is given
+        for want_method, pattern, needed in _API_WRITES:
+            if method == want_method and re.fullmatch(pattern, path):
+                return needed
+        return None
     if len(args) < 2:
         return None
     spec = WRITE_COMMANDS.get(args[0], {}).get(args[1])  # the subcommand must come right after the group
