@@ -8,7 +8,7 @@ YYYY-MM-DD. The format follows Keep a Changelog.
 ### Feat: standard local secret store (`herdr-eng secret`)
 
 - Plain files at one fixed path on every host, `~/.config/herdr-engineering/secrets/<NAME>` (dir 0700, files 0600, no encryption by owner decision). New `herdr_engineering/secrets.py` (`read_secret`, `secret_path`, atomic `write_secret`) and `herdr-eng secret dir|path|set|list|fix-perms|run|check|import`; no command prints a value. The legacy `llm-api-key` file is still read for `HERDR_LLM_API_KEY`.
-- Value-free registry `config/secrets.yaml`; `secret list` and a new `secrets` check in `herdr-eng doctor` report names missing on this host. The fabric and assistant tokens fall back to the store after env, `_FILE` and their existing files.
+- Value-free registry `herdr_engineering/secrets_registry.yaml`; `secret list` and a new `secrets` check in `herdr-eng doctor` report names missing on this host. The fabric and assistant tokens fall back to the store after env, `_FILE` and their existing files.
 - `ansible/playbooks/site.yml` creates the 0700 directory and sets the global git identity on every host. Docs: `docs/operations/secrets.md`.
 ### Fix: the process scan skips the scanner's own unreadable wrapper chain
 

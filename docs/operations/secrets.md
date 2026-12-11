@@ -38,7 +38,7 @@ herdr-eng secret run --env OPENAI_API_KEY=HERDR_LLM_API_KEY -- some-agent
 
 ## Registry
 
-`config/secrets.yaml` is git-tracked and holds names only: purpose, env vars fed, consumers, hosts
+`herdr_engineering/secrets_registry.yaml` is git-tracked and holds names only: purpose, env vars fed, consumers, hosts
 (`bigmac beast whiteale gose venus hive bender all`, short hostname), `optional`, `external`.
 `secret list` and `herdr-eng doctor` compare it with the store for this host. Names: `HERDR_LLM_API_KEY`,
 `METABOLOMICS_LLM_API_KEY`, `GH_TOKEN`, `AWS_CREDENTIALS` (documentation only: AWS stays in `~/.aws`, later via

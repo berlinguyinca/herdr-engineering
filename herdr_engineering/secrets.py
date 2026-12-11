@@ -177,7 +177,7 @@ def registry_path() -> Path:
     override = os.environ.get(REGISTRY_ENV)
     if override:
         return Path(override).expanduser()
-    return Path(__file__).resolve().parent.parent / "config" / "secrets.yaml"
+    return Path(__file__).resolve().parent / "secrets_registry.yaml"   # package data, so an installed copy has it
 
 
 @dataclass(frozen=True)

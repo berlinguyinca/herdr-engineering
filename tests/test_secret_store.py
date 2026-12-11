@@ -190,7 +190,7 @@ def test_llm_key_legacy_fallback(home):
 
 
 def test_real_registry_has_the_seeded_names_and_is_value_free():
-    reg = {r.name: r for r in store.load_registry(REPO / "config" / "secrets.yaml")}
+    reg = {r.name: r for r in store.load_registry(REPO / "herdr_engineering" / "secrets_registry.yaml")}
     for n in ("HERDR_LLM_API_KEY", "METABOLOMICS_LLM_API_KEY", "GH_TOKEN", "HERDR_ENGINEERING_FABRIC_TOKEN",
               "HERDR_ASSISTANT_TOKEN", "HERDR_COLLAB_TOKEN", "HERDR_JOIN_TOKEN", "HERDR_AGENT_OPS_TOKEN",
               "HERDR_CP_PG_PASSWORD", "HERDR_CP_MINIO_PASSWORD", "HERDR_MEMORY_DB_PASSWORD",
@@ -200,7 +200,7 @@ def test_real_registry_has_the_seeded_names_and_is_value_free():
 
 
 def test_registry_legacy_llm_key_counts_as_present(home, monkeypatch):
-    monkeypatch.setenv("HERDR_SECRETS_REGISTRY", str(REPO / "config" / "secrets.yaml"))
+    monkeypatch.setenv("HERDR_SECRETS_REGISTRY", str(REPO / "herdr_engineering" / "secrets_registry.yaml"))
     legacy = home / ".config/herdr-engineering/llm-api-key"
     legacy.parent.mkdir(parents=True)
     legacy.write_text("v")
@@ -250,3 +250,17 @@ def test_fleet_setup_has_secret_dir_and_git_identity():
     assert {(i["key"], i["value"]) for i in git["loop"]} == {
         ("user.name", "Gert Wohlgemuth"), ("user.email", "berlinguyinca@gmail.com")}
     assert git["become"] is False and "safe.directory" not in play
+
+
+def test_the_registry_is_package_data_so_an_installed_copy_finds_it(monkeypatch):
+    # The installed herdr-eng is a non-editable copy: a registry outside the package would be missing there.
+    import tomllib
+    from pathlib import Path
+
+    from herdr_engineering import secrets as store
+    monkeypatch.delenv(store.REGISTRY_ENV, raising=False)
+    path = store.registry_path()
+    assert path.parent == Path(store.__file__).resolve().parent and path.is_file()
+    pyproject = tomllib.loads((Path(store.__file__).resolve().parent.parent / "pyproject.toml").read_text())
+    assert path.name in pyproject["tool"]["setuptools"]["package-data"]["herdr_engineering"]
+    assert {e.name for e in store.load_registry()} >= {"HERDR_LLM_API_KEY", "METABOLOMICS_LLM_API_KEY"}
