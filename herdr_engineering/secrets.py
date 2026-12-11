@@ -96,6 +96,20 @@ def file_problem(path: Path) -> str | None:
         return f"{path} mode {mode:04o}, want 0600 (fix: {FIX_PERMS})"
     if st.st_size > MAX_SECRET_BYTES:
         return f"{path} is larger than {MAX_SECRET_BYTES} bytes"
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0))
+    except OSError as exc:
+        return f"{path} cannot be opened: {exc.strerror}"
+    try:
+        raw = os.read(fd, MAX_SECRET_BYTES + 1)
+    except OSError as exc:
+        return f"{path} cannot be read: {exc.strerror}"
+    finally:
+        os.close(fd)
+    if len(raw) > MAX_SECRET_BYTES:
+        return f"{path} is larger than {MAX_SECRET_BYTES} bytes"
+    if _clean(raw) is None:
+        return f"{path} is empty or not valid UTF-8"
     return None
 
 
@@ -108,7 +122,11 @@ def _read_file(path: Path, strict: bool = False) -> str | None:
             raise OSError(problem)
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0))
-    except OSError:
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        if strict:
+            raise OSError(f"{path} cannot be opened: {exc.strerror}") from None
         return None
     try:
         st = os.fstat(fd)
@@ -165,6 +183,8 @@ def write_secret(name: str, value: str) -> Path:
         value = value[:-1]
     if not value.strip():
         raise SecretError("refusing to store an empty value")
+    if "\x00" in value:
+        raise SecretError("refusing to store a value containing a NUL byte")
     data = value.encode("utf-8")
     if len(data) > MAX_SECRET_BYTES:
         raise SecretError(f"value larger than {MAX_SECRET_BYTES} bytes")
@@ -196,6 +216,8 @@ def fix_perms() -> list[str]:
     """chmod dir 0700 and files 0600; returns what changed (names/paths only)."""
     d = secrets_dir()
     changed: list[str] = []
+    if d.is_symlink():
+        raise SecretError(f"{d} is a symlink (refused): nothing was changed")
     if not d.is_dir():
         return changed
     if stat.S_IMODE(d.stat().st_mode) != DIR_MODE:
@@ -271,6 +293,8 @@ class Entry:
 
 def dir_problem() -> str | None:
     d = secrets_dir()
+    if d.is_symlink():
+        return f"{d} is a symlink (refused): the store must be a real directory"
     try:
         st = d.stat()
     except OSError:

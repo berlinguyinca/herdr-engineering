@@ -46,7 +46,10 @@ def _err(msg: str) -> int:
 
 
 def _dir(args) -> int:
-    print(store.ensure_secrets_dir())
+    try:
+        print(store.ensure_secrets_dir())
+    except store.SecretError as exc:
+        return _err(str(exc))
     return 0
 
 
@@ -59,7 +62,7 @@ def _path(args) -> int:
     chosen = p if os.path.lexists(p) or not legacy else legacy
     if not os.path.lexists(chosen):
         return _err(f"not set: run `herdr-eng secret set {args.name}`")
-    problem = store.file_problem(chosen)
+    problem = (store.dir_problem() if chosen == p else None) or store.file_problem(chosen)
     if problem:
         return _err(problem)
     print(chosen)
@@ -123,7 +126,10 @@ def _list(args) -> int:
 
 
 def _fix(args) -> int:
-    changed = store.fix_perms()
+    try:
+        changed = store.fix_perms()
+    except store.SecretError as exc:
+        return _err(str(exc))
     print("fixed: " + ", ".join(changed) if changed else "nothing to fix")
     return 0
 

@@ -383,3 +383,54 @@ def test_inventory_flags_files_the_reader_refuses(home):
     os.chmod(p, 0o600)
     e = {x.name: x for x in store.list_entries()}["ALPHA_KEY"]
     assert e.status == "unsafe" and "larger than" in e.fix
+
+
+def test_symlinked_store_dir_is_reported_by_cli_and_not_repaired(home, tmp_path, capsys):
+    real = tmp_path / "real"
+    real.mkdir()
+    os.chmod(real, 0o755)
+    (real / "ALPHA_KEY").write_text("tok\n")
+    os.chmod(real / "ALPHA_KEY", 0o600)
+    d = store.secrets_dir()
+    d.parent.mkdir(parents=True)
+    os.symlink(real, d)
+    assert main(["secret", "path", "ALPHA_KEY"]) == 1
+    assert main(["secret", "check", "ALPHA_KEY"]) == 1
+    assert main(["secret", "fix-perms"]) == 1
+    assert main(["secret", "dir"]) == 1
+    capsys.readouterr()
+    assert mode(real) == 0o755
+
+
+def test_content_the_reader_rejects_is_flagged_and_strict_raises(home):
+    d = store.ensure_secrets_dir()
+    p = d / "ALPHA_KEY"
+    for content in (b"", b"  \n", b"\xff\xfe\x00bad"):
+        p.write_bytes(content)
+        os.chmod(p, 0o600)
+        assert store.read_secret("ALPHA_KEY", {}) is None
+        assert {x.name: x for x in store.list_entries()}["ALPHA_KEY"].status == "unsafe"
+        with pytest.raises(OSError):
+            store.read_secret("ALPHA_KEY", {}, strict=True)
+
+
+def test_strict_read_raises_when_open_is_denied(home):
+    d = store.ensure_secrets_dir()
+    p = d / "ALPHA_KEY"
+    p.write_text("tok\n")
+    os.chmod(p, 0o600)
+    os.chmod(d, 0)
+    try:
+        if os.access(p, os.R_OK):          # running as root: nothing to deny
+            pytest.skip("directory permissions not enforced")
+        with pytest.raises(OSError):
+            store.read_secret("ALPHA_KEY", {}, strict=True)
+        assert store.read_secret("ALPHA_KEY", {}) is None
+    finally:
+        os.chmod(d, 0o700)
+
+
+def test_write_refuses_nul_bytes(home):
+    with pytest.raises(store.SecretError):
+        store.write_secret("ALPHA_KEY", "ab\x00cd")
+    assert not store.secret_path("ALPHA_KEY").exists()
