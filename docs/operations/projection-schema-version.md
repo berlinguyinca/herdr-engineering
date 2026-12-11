@@ -6,23 +6,38 @@ memory design, `docs/specs/2026-12-05-control-plane-memory-design.md`).
 
 ## Rules
 
-- The version is an integer constant. Bump it **only** when the reducers or the
-  capsule format change in a way that alters restored state.
-- Reducer-affecting files: `herdr_engineering/control_plane/repo.py`,
-  `herdr_engineering/control_plane/bridge.py`,
-  `herdr_engineering/control_plane/projection_checkpoint.py`,
-  `herdr_engineering/control_plane/projection_recovery.py`,
-  `herdr_engineering/control_plane/projection_refresh.py`,
-  `herdr_engineering/control_plane/projection_store.py`.
-- If you change a reducer file **without** changing restored state (comments,
+- The version is an integer constant. Bump it **only** when code that shapes the
+  captured or restored checkpoint state changes in a way that alters restored state.
+- The watched set is the closure of modules that capture or restore the
+  checkpoint — the same coverage the old `code_fingerprint()` hash had, narrowed
+  to the state-shaping modules:
+  - projection machinery: `projection_checkpoint.py`, `projection_recovery.py`,
+    `projection_refresh.py`, `projection_store.py`, `projection_history.py`,
+    `bridge.py`, `repo.py`;
+  - captured/restored owner capsules: `envelope.py` (SourceLedger),
+    `inspector.py`, `host_metrics_store.py`, `mission_activity.py`;
+  - reducers `repo.py` builds restored state through: `graph.py`,
+    `deployment_coordinator.py`, `deployment_escalation.py`,
+    `deployments_monitor.py`, `deployment_actions.py`, `agent_identity.py`,
+    `host_problems.py`, `journal_suppression.py`, `service_catalog.py`,
+    `history_cursor.py`, `llm_stats.py`, `review_refs.py`, `usage_spend.py`;
+  - parent-package modules folded into restored state: `host_policy.py`,
+    `llm_session_id.py`, `cli.py`.
+  The full list is `STATE_SHAPING_FILES` in
+  `tests/control_plane/test_projection_schema_version.py`; when a change to a
+  module outside the list alters restored checkpoint state, add the module to
+  the list in the same PR.
+- If you change a watched file **without** changing restored state (comments,
   logging, type annotations, refactors), add a `NO_STATE_CHANGE` marker line
   next to the constant, e.g.:
   `NO_STATE_CHANGE: refactor of _event_streams only; restored state unchanged`.
   The marker is the explicit "no state change" record the design spec requires
   so the manual bump step cannot be forgotten silently.
-- The CI test `tests/control_plane/test_projection_schema_version.py` fails
-  when a reducer file's content hash changes without a version bump or a
-  `NO_STATE_CHANGE` marker in the same diff.
+- The guard test `tests/control_plane/test_projection_schema_version.py` fails
+  when a watched file changes without a version bump or a `NO_STATE_CHANGE`
+  marker added next to the constant in the same diff. It skips when there is no
+  `origin/main` ref to compare against (shallow or single-branch checkouts); CI
+  runs a full clone.
 
 ## Why a constant replaces code_fingerprint()
 
