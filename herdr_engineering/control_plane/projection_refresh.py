@@ -42,12 +42,6 @@ def refresh_checkpoint(dsn, *, host_aliases=None, inspector_limits=None, lock_wa
         counts = bridge.load_into(repo, source)
         # Only known modes and numeric counters cross the CLI/log boundary.
         info = source.recovery_info or {}
-        # Log the prewarm mode so operators can tell a tail-only fold from a full replay.
-        mode = info.get('mode', 'unknown')
-        if mode == 'checkpoint':
-            log.info('prewarm mode=tail rows=%s', info.get('event_rows_scanned', 0))
-        else:
-            log.info('prewarm mode=full rows=%s', info.get('event_rows_scanned', 0))
         # The publishing recovery path sets this receipt only after publish()
         # succeeds. Legacy replay can load successfully without creating a CP.
         if (info.get('mode') not in {'checkpoint', 'full_replay'}

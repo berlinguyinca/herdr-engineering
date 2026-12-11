@@ -53,7 +53,7 @@ async def put(conn, event_id, sequence, identity, event_type, second):
 
 
 def test_prewarm_folds_only_the_tail_when_a_compatible_capsule_exists():
-    """1000 rows, capsule at 900, prewarm reads exactly the 100 tail rows."""
+    """1000 rows, capsule published, 100 tail rows appended; the second prewarm reads exactly those 100."""
     import asyncio
 
     async def scenario():
@@ -61,12 +61,12 @@ def test_prewarm_folds_only_the_tail_when_a_compatible_capsule_exists():
             # 1000 observation rows across one service.
             for n in range(1000):
                 await put(conn, f'svc-{n}', n, 'svc-0', 'ServiceListenerObserved', 1000 + n)
-            # Publish a capsule at the 900-row watermark via the production path.
+            # Publish a capsule over the full journal via the production path.
             result = refresh_checkpoint(dsn_for(name))
             first = result['recovery_info']
             assert first['mode'] == 'full_replay', first
             frontier = first['frontier']
-            assert frontier >= 900, first
+            assert frontier >= 1000, first
 
             # Append exactly 100 tail rows after the capsule frontier.
             for n in range(1000, 1100):
@@ -77,7 +77,7 @@ def test_prewarm_folds_only_the_tail_when_a_compatible_capsule_exists():
             # The tail-only path scans only the 100 rows after the frontier.
             assert second['tail_events'] == 100, second
             assert second['event_rows_scanned'] == 100, second
-            assert second['frontier'] >= 900 + 100, second
+            assert second['frontier'] > frontier, second
 
     asyncio.run(scenario())
 
