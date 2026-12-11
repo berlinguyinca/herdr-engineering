@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -95,7 +96,8 @@ def parse_resume_session(text: str) -> str | None:
 def resolve_session(pane: PiPane, pane_text: str | None) -> tuple[str | None, str]:
     """Session id and where it came from: agent_session first, then the printed resume hint."""
     if pane.session_id:
-        return pane.session_id, "agent_session"
+        # the id ends up in a shell command line: only a plain token is accepted
+        return (pane.session_id, "agent_session") if UUID_RE.fullmatch(pane.session_id) else (None, "invalid")
     parsed = parse_resume_session(pane_text) if pane_text else None
     return (parsed, "pane_read") if parsed else (None, "unknown")
 
@@ -371,12 +373,16 @@ def restart_pane(h: Herdr, pane: PiPane, target: str, staged_at: float, timing: 
                  log: Callable[[str], None] = lambda s: None) -> dict[str, Any]:
     """Restart one pi pane in place. Never interrupts: a non-idle pane is waited for, then re-checked."""
     rec: dict[str, Any] = {"pane": pane.pane_id, "machine": h.machine, "from_rev": pane.pi_eng_rev}
-    current = h.pane(pane.pane_id) or pane
+    current = h.pane(pane.pane_id)
+    if current is None:
+        return {**rec, "result": "skipped", "reason": "pane no longer reports a pi agent"}
     if current.status != "idle":
         log(f"{pane.pane_id}: {current.status}, waiting up to {timing.idle_timeout:.0f}s for idle")
         if not h.wait_idle(pane.pane_id, timing.idle_timeout):
             return {**rec, "result": "skipped", "reason": f"not idle within {timing.idle_timeout:.0f}s"}
-        current = h.pane(pane.pane_id) or current
+        current = h.pane(pane.pane_id)
+        if current is None:
+            return {**rec, "result": "skipped", "reason": "pane no longer reports a pi agent"}
         if current.status != "idle":
             return {**rec, "result": "skipped", "reason": f"status {current.status} after wait"}
     if current.pi_eng_rev == target:
@@ -392,13 +398,13 @@ def restart_pane(h: Herdr, pane: PiPane, target: str, staged_at: float, timing: 
         if time.monotonic() > deadline:
             return {**rec, "result": "failed", "reason": f"old pid {old_pid} still running after /quit"}
         time.sleep(timing.poll)
-    text = None if current.session_id else h.read(pane.pane_id, 200)
+    text = None if current.session_id else h.read(pane.pane_id, 200)  # only the printed hint is read
     session, source = resolve_session(current, text)
     rec.update(session_id=session, session_source=source)
     if not session:
         return {**rec, "result": "failed", "reason": "pi quit but no session id (agent_session or resume hint); "
                 "pane is at a shell, resume by hand"}
-    h.type_command(pane.pane_id, f"pi --session {session}")
+    h.type_command(pane.pane_id, f"pi --session {shlex.quote(session)}")
     deadline = time.monotonic() + timing.start_timeout
     ok, why, new_pid = False, "timed out waiting for the new pi", None
     while time.monotonic() < deadline:
@@ -432,9 +438,13 @@ def run_restart(machines: list[str | None], target: str, previous: str | None, s
     results: list[dict[str, Any]] = [{"pane": p.pane_id, "machine": p.machine, "result": "current"}
                                      for p in panes if pane_action(p, target) == "current"]
     out: dict[str, Any] = {"panes": results, "rollback": None, "stopped": None}
-    for i, pane in enumerate(queue):
+    canary_pending = True
+    for pane in queue:
         h = herdrs[pane.machine]
-        res = restart_pane(h, pane, target, staged_at, timing, log)
+        try:
+            res = restart_pane(h, pane, target, staged_at, timing, log)
+        except HerdrEngineeringError as e:
+            res = {"pane": pane.pane_id, "machine": pane.machine, "result": "failed", "reason": f"herdr error: {e}"}
         results.append(res)
         log(f"{pane.pane_id}: {res['result']}" + (f" ({res.get('reason')})" if res.get("reason") else ""))
         if res["result"] == "restarted" and send_continue:
@@ -444,13 +454,21 @@ def run_restart(machines: list[str | None], target: str, previous: str | None, s
             except HerdrEngineeringError as e:
                 res["continue_sent"] = False
                 res["continue_error"] = str(e)
-        if i == 0 and res["result"] != "skipped" and canary_decision(res) == "rollback":
+        if res["result"] == "skipped":
+            continue                      # a skipped pane never tested the release: the next one is the canary
+        first, canary_pending = canary_pending, False
+        if first and canary_decision(res) == "rollback":
             out["stopped"] = f"canary {pane.pane_id} failed: {res.get('reason')}"
-            if previous and restage and res.get("session_id"):
-                out["rollback"] = rollback_canary(h, pane, res, previous, restage, timing, log)
+            if previous and restage and h.machine is not None:
+                out["rollback"] = {"result": "not_attempted", "reason": "remote machine: restage there, then restart"}
+            elif previous and restage and res.get("session_id"):
+                try:
+                    out["rollback"] = rollback_canary(h, pane, res, previous, restage, timing, log)
+                except HerdrEngineeringError as e:
+                    out["rollback"] = {"result": "failed", "reason": f"herdr error: {e}"}
             elif previous and restage:
                 out["rollback"] = {"result": "not_attempted", "reason": "canary has no session id"}
-            for rest in queue[1:]:
+            for rest in queue[queue.index(pane) + 1:]:
                 results.append({"pane": rest.pane_id, "machine": rest.machine, "result": "not_started"})
             break
     return out
@@ -469,9 +487,12 @@ def rollback_canary(h: Herdr, pane: PiPane, failed: dict[str, Any], previous: st
         if failed.get("new_pid") and h.foreground_pid(pane.pane_id) == failed["new_pid"]:
             h.type_command(pane.pane_id, "/quit")
             deadline = time.monotonic() + timing.quit_timeout
-            while h.foreground_pid(pane.pane_id) == failed["new_pid"] and time.monotonic() < deadline:
+            while h.foreground_pid(pane.pane_id) == failed["new_pid"]:
+                if time.monotonic() > deadline:
+                    return {"result": "failed", "revision": previous,
+                            "reason": f"bad pi pid {failed['new_pid']} did not exit; restaged but not restarted"}
                 time.sleep(timing.poll)
-    h.type_command(pane.pane_id, f"pi --session {session}")
+    h.type_command(pane.pane_id, f"pi --session {shlex.quote(session)}")
     deadline = time.monotonic() + timing.start_timeout
     while time.monotonic() < deadline:
         time.sleep(timing.poll)

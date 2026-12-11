@@ -64,6 +64,8 @@ def test_resume_hint_parse_and_session_resolution():
     assert pr.resolve_session(bare, None) == (None, "unknown")
     known = pr.parse_pi_panes(with_fields(session="sess-123456"))[0]
     assert pr.resolve_session(known, text) == ("sess-123456", "agent_session")
+    evil = pr.parse_pi_panes(with_fields(session="x; rm -rf ~"))[0]
+    assert pr.resolve_session(evil, text) == (None, "invalid")
 
 
 # ---- decisions ----------------------------------------------------------------------------------
@@ -211,8 +213,11 @@ def test_build_failed_check_does_not_push(repos, tmp_path, monkeypatch):
 
 # ---- real stage-release.py with a temp home -----------------------------------------------------
 def _github_reachable():
-    return subprocess.run(["git", "ls-remote", "https://github.com/berlinguyinca/pi-engineering.git", "HEAD"],
-                          capture_output=True, timeout=30).returncode == 0
+    try:
+        return subprocess.run(["git", "ls-remote", "https://github.com/berlinguyinca/pi-engineering.git", "HEAD"],
+                              capture_output=True, timeout=30).returncode == 0
+    except (subprocess.TimeoutExpired, OSError):
+        return False
 
 
 @pytest.mark.skipif(not shutil.which("git") or not _github_reachable(), reason="needs github access")

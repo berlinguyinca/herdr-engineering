@@ -64,13 +64,17 @@ def _build(args) -> dict:
     checkout = Path(args.checkout)
     if not installed:
         raise pr.RolloutError("no installed pi revision in installed.json")
-    base = args.base or pr.find_deploy_branch(checkout, installed)
-    if not base:
-        raise pr.RolloutError(f"no origin/deploy/* branch has tip {installed}; fetch, or pass --base")
     branch = pr.deploy_branch_name(args.date or date.today().isoformat(), args.topic)
+    if not args.dry_run:
+        pr.git(checkout, "fetch", "-q", "origin")      # fetch first: the base is resolved against fresh refs
+    base_name = args.base or pr.find_deploy_branch(checkout, installed)
+    if not base_name:
+        raise pr.RolloutError(f"no origin/deploy/* branch has tip {installed}; fetch, or pass --base")
     if args.dry_run:
-        return {"status": "dry-run", "branch": branch, "base": base, "previous_revision": installed}
-    pr.git(checkout, "fetch", "-q", "origin")
+        return {"status": "dry-run", "branch": branch, "base": base_name, "previous_revision": installed}
+    if pr.git(checkout, "rev-parse", f"{base_name}^{{commit}}") != installed:
+        raise pr.RolloutError(f"{base_name} is not at the installed revision {installed[:12]}; pass the matching --base")
+    base = installed                                   # build from the immutable installed commit
     res = pr.build_deploy_branch(checkout, base, branch, Path(args.worktree_root), push=not args.no_push, log=_log)
     res["previous_revision"] = installed
     return res
@@ -111,7 +115,13 @@ def cmd_restart(args) -> int:
     if not target:
         print("no --revision and no installed revision", file=sys.stderr)
         return 2
-    res = _restart(args, target, args.previous, time.time() - 1 if args.staged_before is None else args.staged_before)
+    info = pr.installed_info(_home(args))
+    if info.get("revision") != target:
+        print(f"{target[:12]} is not the staged revision ({(info.get('revision') or 'none')[:12]}); run stage first",
+              file=sys.stderr)
+        return 2
+    staged_at = (_home(args) / ".local/share/herdr-engineering/pi/installed.json").stat().st_mtime
+    res = _restart(args, target, args.previous, staged_at)
     path = _record(args, target, args.previous, res)
     print(json.dumps({**res, "record": str(path)}, indent=1, sort_keys=True))
     return 1 if res["stopped"] else 0
@@ -189,7 +199,6 @@ def register(sub) -> None:
         sp.add_argument("--idle-timeout", type=float, default=600.0, help="seconds to wait for a busy pane (then skipped)")
         sp.add_argument("--continue", dest="cont", action="store_true", help="send the continue prompt to restarted panes")
         sp.add_argument("--previous", help="previous revision for canary rollback (restart only)")
-        sp.add_argument("--staged-before", type=float, help=argparse_suppress())
         sp.add_argument("--dry-run", action="store_true")
         sp.add_argument("--install-integration", action="store_true", help="doctor: run `herdr integration install pi`")
 
@@ -203,8 +212,3 @@ def register(sub) -> None:
         common(sp)
         sp.set_defaults(func=_wrap(fn))
     common(p)
-
-
-def argparse_suppress() -> str:
-    import argparse
-    return argparse.SUPPRESS
