@@ -1,7 +1,9 @@
 """Hostile, unterminated markup must not make the share host's scanners quadratic (final review A-C1, A-I1).
 
 Real functions, real inputs of the largest size the server accepts. The bounds are generous (a linear scan takes tens
-of milliseconds; the quadratic one took minutes) so a loaded CI host does not flake.
+of milliseconds; the quadratic one took minutes) so a loaded CI host does not flake. The slowest linear case, a 2 MiB
+run of bare "<", takes 0.35 s on a laptop and measured 3.02 s on a CI agent running eight test workers on a shared
+node, so the bound is BOUND seconds, still far below the minutes of the regression.
 """
 import time
 
@@ -11,6 +13,7 @@ from herdr_engineering.control_plane import share_public, share_render
 
 SIZE = share_public.MODE_SWITCH_MAX_BYTES
 LINK = b"<a>x</a>"
+BOUND = 10.0
 
 
 @pytest.mark.parametrize("unit", [b"<!doctype", b"<!doctype ", b"<!doctype<!doctype x", b"<!DOCTYPE\n"])
@@ -18,7 +21,7 @@ def test_inject_mode_switch_is_linear_on_unterminated_doctype(unit):
     data = unit * (SIZE // len(unit))
     started = time.monotonic()
     assert share_public.inject_mode_switch(data, LINK) is None  # nothing safe to anchor on
-    assert time.monotonic() - started < 3.0
+    assert time.monotonic() - started < BOUND
 
 
 def test_inject_mode_switch_still_anchors_after_a_terminated_doctype():
@@ -30,7 +33,7 @@ def test_bound_nesting_is_linear_without_a_closing_angle(unit):
     text = unit * (SIZE // len(unit))
     started = time.monotonic()
     share_render._bound_nesting(text)
-    assert time.monotonic() - started < 3.0
+    assert time.monotonic() - started < BOUND
 
 
 def test_bound_nesting_keeps_working_after_the_last_angle():
@@ -50,14 +53,14 @@ def test_every_scan_alternative_is_linear(unit, tail):
     data = unit * (SIZE // len(unit)) + tail
     started = time.monotonic()
     share_public.inject_mode_switch(data, LINK)
-    assert time.monotonic() - started < 3.0, (unit, tail)
+    assert time.monotonic() - started < BOUND, (unit, tail)
 
 
 def test_repeated_html_openers_before_one_close_are_linear():
     data = b"<html " * (SIZE // 6) + b">"
     started = time.monotonic()
     result = share_public.inject_mode_switch(data, LINK)
-    assert time.monotonic() - started < 3.0
+    assert time.monotonic() - started < BOUND
     assert result == data + LINK    # the first html tag ends at the only '>'
 
 

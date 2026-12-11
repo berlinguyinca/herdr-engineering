@@ -82,16 +82,88 @@ def test_report_file_is_written_and_its_path_printed(tmp_path: Path, repo: Path,
     assert approval.read_approval(repo, head(repo)).report_path == str(report)  # type: ignore[union-attr]
 
 
-def test_sixth_round_stops_with_owner_message(tmp_path: Path, repo: Path, gh: Gh) -> None:
-    script, log = make_stand_in(
-        tmp_path, "opus", {"answer": verdict(verdict="block", findings=[blocker()])}
+def blocking(tmp_path: Path, name: str, why: str) -> tuple[Path, Path]:
+    return make_stand_in(
+        tmp_path, name, {"answer": verdict(verdict="block", findings=[{**blocker(), "why": why}])}
     )
-    for _ in range(5):
-        assert ship(repo, script, gh).returncode == ShipExit.FINDINGS
+
+
+def test_cap_is_50_and_the_51st_round_is_refused_without_the_reviewer(
+    tmp_path: Path, repo: Path, gh: Gh
+) -> None:
+    assert approval.MAX_ROUNDS == 50
+    for _ in range(49):
+        approval.record_round(repo, "feat/x")
+    script, log = blocking(tmp_path, "opus", "one")
+    assert ship(repo, script, gh).returncode == ShipExit.FINDINGS  # round 50
+    assert approval.rounds_used(repo, "feat/x") == 50
     done = ship(repo, script, gh)
     assert done.returncode == ShipExit.ROUND_LIMIT
-    assert "owner" in done.stdout + done.stderr
-    assert len(log_of(log)) == 5
+    assert "50 review rounds" in done.stderr and "owner" in done.stderr
+    assert len(log_of(log)) == 1  # the 51st ship never started the reviewer
+
+
+def test_ledger_is_recorded_after_a_blocking_round_and_cleared_on_approval(
+    tmp_path: Path, repo: Path, gh: Gh
+) -> None:
+    script, _ = blocking(tmp_path, "opus", "first problem")
+    assert ship(repo, script, gh).returncode == ShipExit.FINDINGS
+    (entry,) = approval.read_ledger(repo, "feat/x")
+    assert entry["round"] == 1 and entry["text"] == "first problem" and entry["file"] == "b.txt"
+    clean, _ = make_stand_in(tmp_path, "clean", {"answer": verdict()})
+    assert ship(repo, clean, gh).returncode == ShipExit.OK
+    assert approval.read_ledger(repo, "feat/x") == []
+
+
+def test_the_reviewer_is_shown_the_earlier_findings(tmp_path: Path, repo: Path, gh: Gh) -> None:
+    first, _ = blocking(tmp_path, "one", "ZEBRA-FINDING")
+    assert ship(repo, first, gh).returncode == ShipExit.FINDINGS
+    second, log = blocking(tmp_path, "two", "another")
+    assert ship(repo, second, gh).returncode == ShipExit.FINDINGS
+    (seen,) = log_of(log)
+    assert "Earlier rounds" in seen["stdin"] and "ZEBRA-FINDING" in seen["stdin"]
+    assert "REGRESSION of round N:" in seen["stdin"]
+
+
+def test_a_regression_round_is_marked_in_output_and_report(
+    tmp_path: Path, repo: Path, gh: Gh
+) -> None:
+    for n, why in enumerate(["problem A", "problem B"]):
+        script, _ = blocking(tmp_path, f"r{n}", why)
+        assert ship(repo, script, gh).returncode == ShipExit.FINDINGS
+    script, _ = blocking(tmp_path, "r2", "problem A")  # A was fixed in round 2 and is back
+    done = ship(repo, script, gh)
+    assert done.returncode == ShipExit.FINDINGS
+    assert "regression of round 1" in done.stdout
+    report = approval.store_dir(repo) / "reports" / f"{head(repo)}.md"
+    assert "regression of round 1" in report.read_text()
+
+
+def test_a_branch_stops_after_three_regression_rounds(tmp_path: Path, repo: Path, gh: Gh) -> None:
+    codes = []
+    for n, why in enumerate(["A", "B", "A", "B", "A"]):  # rounds 3, 4 and 5 regress
+        script, _ = blocking(tmp_path, f"r{n}", f"problem {why}")
+        done = ship(repo, script, gh)
+        codes.append(done.returncode)
+    assert codes == [2, 2, 2, 2, ShipExit.ROUND_LIMIT]
+    assert "ship stopped: review is oscillating on feat/x" in done.stderr
+    assert "owner must be told; do not retry" in done.stderr
+    script, log = blocking(tmp_path, "after", "problem B")
+    again = ship(repo, script, gh)
+    assert again.returncode == ShipExit.ROUND_LIMIT and "oscillating" in again.stderr
+    assert not log.exists()  # refused without running the reviewer
+
+
+def test_the_same_finding_four_rounds_in_a_row_stops_the_branch(
+    tmp_path: Path, repo: Path, gh: Gh
+) -> None:
+    script, log = blocking(tmp_path, "opus", "never fixed")
+    codes = [ship(repo, script, gh) for _ in range(4)]
+    assert [c.returncode for c in codes] == [2, 2, 2, ShipExit.ROUND_LIMIT]
+    assert "oscillating on feat/x" in codes[-1].stderr and "not landing" in codes[-1].stderr
+    assert len(log_of(log)) == 4
+    assert ship(repo, script, gh).returncode == ShipExit.ROUND_LIMIT
+    assert len(log_of(log)) == 4
 
 
 def test_reviewer_failure_exits_3_without_a_round(tmp_path: Path, repo: Path, gh: Gh) -> None:
