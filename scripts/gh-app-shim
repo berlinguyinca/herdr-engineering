@@ -290,6 +290,20 @@ def _api_method_given(rest: list[str]) -> bool:
     return False
 
 
+def _flag_tokens(rest: list[str]) -> list[str]:
+    """The flags of an argument list, without the values of text flags (a body reading "-p" is not -p)."""
+    out, i = [], 0
+    while i < len(rest):
+        a = rest[i]
+        if a in TEXT_VALUE_FLAGS:
+            i += 2
+            continue
+        if a.startswith("-"):
+            out.append(a)
+        i += 1
+    return out
+
+
 def _subcommand(args: list[str]) -> str | None:
     positional = _positionals(args[1:])
     return positional[0] if positional else None
@@ -347,7 +361,9 @@ def write_permissions(args: list[str]) -> tuple[str, ...] | None:
         m = _API_WRITE.match(path)
         return _API_WRITE_PERMS[m.group(1)] if m else None
     sub = _subcommand(args)
-    if any(a.startswith(("--add-project", "--remove-project")) for a in args):
+    if any(a.startswith(("--add-project", "--remove-project", "--project")) for a in args) or (
+            sub == "create" and any(a == "-p" or (a.startswith("-p") and not a.startswith("--"))
+                                    for a in _flag_tokens(args[1:]))):
         return None  # project membership needs project permissions the App does not hold
     return WRITE_COMMANDS.get(args[0], {}).get(sub)
 
