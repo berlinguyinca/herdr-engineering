@@ -68,15 +68,15 @@ def crawl(browser, start, out, max_pages, routes=()):
             try:
                 resp = pg.goto(url, wait_until="networkidle", timeout=45000)
                 status = resp.status if resp else None
+                # Links are collected on both viewports: a phone-only nav (hamburger menu) must be crawled too.
+                for link in pg.eval_on_selector_all("a[href]", "els => els.map(e => e.href)"):
+                    link = link.split("#")[0]
+                    if urlparse(link).netloc == host and urlparse(link).scheme in ("http", "https"):
+                        queue.append(link)
                 if vp == "desktop":
                     rec["status"] = status
                     rec["title"] = pg.title()
                     rec["text_chars"] = len(pg.inner_text("body").strip())
-                    links = pg.eval_on_selector_all("a[href]", "els => els.map(e => e.href)")
-                    for link in links:
-                        link = link.split("#")[0]
-                        if urlparse(link).netloc == host and urlparse(link).scheme in ("http", "https"):
-                            queue.append(link)
                 else:
                     rec["phone_status"] = status
                     rec["phone_text_chars"] = len(pg.inner_text("body").strip())

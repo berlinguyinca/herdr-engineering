@@ -31,9 +31,12 @@ esac
 # A default server page answers 200 but means the vhost is not routing to the service.
 DEFAULT_PAGE='HTTP Server Test Page|Welcome to nginx|Apache2 [A-Za-z ]*Default Page|<title>It works!|Test Page for the (Apache|Nginx)|Welcome to CentOS|Rocky Linux</title>'
 for path in /healthz / "$@"; do
-  page=$(curl -sL -w '\n%{http_code}' "$url$path")
-  c=$(printf '%s' "$page" | tail -n1)
+  page=$(curl -sL -w '\n%{http_code} %{url_effective}' "$url$path")
+  last=$(printf '%s' "$page" | tail -n1); c=${last%% *}; eff=${last#* }
+  eff_host=$(echo "$eff" | sed -E 's#^[a-z]+://([^/:?]+).*#\1#')
   if ! [[ "$c" =~ ^2 ]]; then bad "GET $path $c"
+  elif [ "$eff_host" != "$host" ] || { [[ "$url" == https://* ]] && [[ "$eff" != https://* ]]; }; then
+    bad "GET $path $c but the request ended at $eff (a different host, or a downgrade from https)"
   elif printf '%s' "$page" | grep -qiE "$DEFAULT_PAGE"; then bad "GET $path $c serves the web server's default page, not this service (add a location for it in the vhost)"
   else ok "GET $path $c"; fi
 done
@@ -46,12 +49,14 @@ if [ -n "$sha" ]; then
   found=$(for ep in /healthz /version /v1/capabilities; do curl -s "$url$ep" 2>/dev/null | python3 -c '
 import json, re, sys
 want = sys.argv[1].lower()
-def strings(o):
-    if isinstance(o, str): yield o
+KEY = re.compile(r"commit|sha|rev|version|build", re.I)
+def strings(o, keyed=False):
+    if isinstance(o, str):
+        if keyed: yield o
     elif isinstance(o, dict):
-        for v in o.values(): yield from strings(v)
+        for k, v in o.items(): yield from strings(v, bool(KEY.search(str(k))))
     elif isinstance(o, list):
-        for v in o: yield from strings(v)
+        for v in o: yield from strings(v, keyed)
 try: doc = json.load(sys.stdin)
 except ValueError: sys.exit(0)
 for s in strings(doc):

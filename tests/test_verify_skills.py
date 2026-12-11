@@ -398,6 +398,7 @@ def test_probe_commit_must_be_a_json_value_not_a_stray_substring():
                 "/ok/healthz": '{"status":"ok","commit":"abcdef1"}',
                 "/nonjson/version": "not json, abcdef1234",
                 "/short/healthz": '{"commit":"abc"}',
+                "/unrelated/healthz": '{"request_id":"abcdef1","commit":"0000000"}',
             }.get(self.path, "{}").encode()
             self.send_response(200)
             self.send_header("Content-Length", str(len(body)))
@@ -409,8 +410,51 @@ def test_probe_commit_must_be_a_json_value_not_a_stray_substring():
     try:
         r, other = _probe(f"{base}/ok", sha)
         assert "PASS  deployed commit abcdef1 reported" in r.stdout, r.stdout
-        for prefix in ("/short", "/missing", "/nonjson"):  # too short, absent, or only in a non-JSON body
+        for prefix in ("/short", "/missing", "/nonjson", "/unrelated"):  # too short, absent, or only in a non-JSON body
             r, other = _probe(f"{base}{prefix}", sha)
             assert any("deployed commit" in x for x in other), (prefix, r.stdout)
     finally:
         server.shutdown()
+
+
+def test_probe_route_must_end_on_the_same_host():
+    import http.server
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            if self.path == "/hop":
+                self.send_response(302)
+                self.send_header("Location", f"http://localhost:{self.server.server_address[1]}/landed")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            body = b"ok"
+            self.send_response(200)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = _handler_server(H)
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        r, other = _probe(base, "", "/hop")
+        assert any("GET /hop 200 but the request ended at" in x for x in other), r.stdout
+        assert "PASS  GET /healthz 200" in r.stdout
+    finally:
+        server.shutdown()
+
+
+def test_installer_subset_keeps_paths_of_other_linked_harnesses_in_a_shared_file(tmp_path):
+    shared = tmp_path / "shared.md"
+    shared.write_text("")
+    for rel in (".claude/CLAUDE.md", ".codex/AGENTS.md"):
+        (tmp_path / rel).parent.mkdir(parents=True)
+        (tmp_path / rel).symlink_to(shared)
+    assert run("--home", str(tmp_path), "--harness", "claude", "--harness", "codex", "--activate").returncode == 0
+    both = shared.read_text()
+    assert "~/.codex/skills/" in both and "~/.claude/skills/" in both
+    assert run("--home", str(tmp_path), "--harness", "codex", "--activate").returncode == 0
+    assert shared.read_text() == both  # a subset rerun keeps the linked harness's paths and converges

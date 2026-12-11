@@ -114,10 +114,16 @@ def install(home: Path, source: Path, harnesses: list[str], *, dry_run=False, ac
             p = instruction_path(home, h)
             groups.setdefault(p.resolve(), []).append((h, p))
         for real, members in groups.items():
+            # Harnesses not selected now but sharing this file, with our skills already linked, keep their
+            # paths in the block; otherwise activating a subset would drop them.
+            chosen = {h for h, _ in members}
+            others = [h for h in DIRS if h not in chosen and instruction_path(home, h).resolve() == real
+                      and (home / DIRS[h] / SKILLS[0]).is_symlink() and (home / DIRS[h] / SKILLS[0]).resolve() == source / SKILLS[0]]
+            named = tuple(h for h in DIRS if h in chosen or h in others)
             orig = real.read_text(encoding="utf-8") if real.exists() else ""
             upd = orig
             try:
-                upd = activated(orig, tuple(h for h, _ in members))
+                upd = activated(orig, named)
             except ValueError as exc:
                 res["error"] = f"{members[0][1]}: {exc}"
                 return res
