@@ -25,6 +25,8 @@ when:
 # hive.env matches `label:cluster=hive` to that pool, the same way rust.yaml does.
 labels:
   cluster: hive
+  cpus: "2"
+  mem: "4G"
 
 # One pipeline per branch at a time: the gate renders ~270 pages in ~15 min and a superseded commit would otherwise spend
 # that on the large pool while its successor is still queued; the freshness step exits it in seconds (same as unit-gates).
