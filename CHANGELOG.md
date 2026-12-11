@@ -5,12 +5,19 @@ YYYY-MM-DD. The format follows Keep a Changelog.
 
 ## [Unreleased]
 
+### Change: safety-cap memory limits on control-plane web, worker and Postgres (W4a)
+
+- `deploy/control-plane/compose.yaml`: the three main control-plane services now carry `mem_limit` entries that default to unlimited: `postgres: ${FABRIC_MEM_LIMIT_POSTGRES:-0}`, `control-plane-web: ${FABRIC_MEM_LIMIT_WEB:-0}`, `control-plane-worker: ${FABRIC_MEM_LIMIT_WORKER:-0}` (0 = no limit, so current behavior is unchanged until an operator opts in). Per the memory design (`docs/specs/2026-12-05-control-plane-memory-design.md`, section 3 Budget), W4a safety caps are sized from today's measured peaks plus 30%; the variable names are the ones issue #1034 prescribes.
+- How an operator applies a cap (web and worker): export the variable before deploying, e.g. `FABRIC_MEM_LIMIT_WEB=12g FABRIC_MEM_LIMIT_WORKER=12g deploy/control-plane/deploy.sh`. The compose wrapper inherits the shell environment, so no config-file change is needed. Note two limits of this change: the caps take effect immediately as container hard limits (a compose `mem_limit` is enforced by the kernel at container creation — the spec's observe-only week must be run by sizing the cap generously; no report mode ships here), and `deploy.sh` never recreates postgres (it is "untouched" by design), so `FABRIC_MEM_LIMIT_POSTGRES` only applies when the postgres container is (re)created by a command that names it, e.g. `docker compose --env-file <env> up -d postgres`. Later deploys that run without the exports recreate web and worker with no cap; the durable home for these values is the fleet config / rendered env file, which is left as follow-up work.
+- Test: `tests/control_plane/test_compose_mem_limits.py` renders the compose file with `docker compose config` and asserts the defaults resolve to no limit and that the three variables override to the expected byte values.
+
 ### Fix: the disk guard relieves below 1% used; tests no longer assume the CI disk's shape
 
 - `herdr_engineering/disk_guard.py`: `relieve()` floored the sweep's high water at 1%, so a refusal line under 1% (or a free-space reserve above 99%) on a large, nearly empty disk refused the build yet swept with no pressure and freed nothing. The floor is now just above 0; at and above 1% nothing changes.
 - Tests that forced pressure with a fixed 1% line or a 99% reserve (`test_build_hygiene.py`, `test_cargo_host.py`) derive it from the filesystem's real usage; a whiteale CI node's `/tmp` is 0.7% used. Reproduced on a 20 GB HFS+ image at 0.5% used: 6 failures before, 0 after.
 - `scratch_safety` and `build_cleanup` run `ps`/`lsof` under `C.UTF-8` and decode UTF-8. Under a locale the host lacks (a CI agent leaking `LANG=en_US.UTF-8` into an image without it), `ps` printed `café` as `caf?`, so a live process using `.../dd-café` no longer named it and the scratch reaper judged the directory unused. Whiteale: 3/3 failures under en_US before, 3/3 passes after.
 - The fleet-watch timeout test uses 15 s, not 1 s, against its 60 s hang; the two ReDoS/linear-scan timing bounds allow a loaded CI node (measured 1.05 s and 3.02 s for linear work; the regressions took 7 s+ and minutes).
+- `test_foreign_owner_refused` picks a directory really owned by another user (`/usr/bin` shows the caller's uid inside an unprivileged apptainer image); the fleet-watch timeout test uses 15 s, not 1 s, against its 60 s hang; the two ReDoS/linear-scan timing bounds allow a loaded CI node (measured 1.05 s and 3.02 s for linear work; the regressions took 7 s+ and minutes).
 
 ### Fix: two flaky tests (a lost SIGWINCH wake-up in the pane viewer, a reset socket in the raw HTTP helper)
 
@@ -1852,6 +1859,12 @@ Key files must be mode 0600 and are refused otherwise; the key is never printed.
 ### Ops: herdr-engineering pipeline at mode on
 
 - herdr-engineering moves to `mode: on` in `.herdr/pipeline.yaml` (owner-approved): a non-risky head is approved by its trusted local review result, a risky head also needs CI's own Opus review, and CI merges once the required checks are green; nobody runs `gh pr merge` or arms auto-merge here any more. Test: `tests/ship/test_enrolment.py`.
+
+### Change: reduce Postgres memory footprint (control-plane memory design W4a)
+
+- `deploy/control-plane/compose.yaml`: `shared_buffers` 8GB → 1GB and `maintenance_work_mem` 1GB → 256MB; `effective_cache_size` is unchanged (a planner hint, no memory is allocated). This is the Postgres-settings half of W4a; the safety-cap container memory limits follow in their own work item.
+- The settings take effect only when the Postgres container is recreated. `deploy.sh` recreates the app services with `--no-deps` and leaves Postgres running, so a normal deploy does not apply them. Recreating Postgres on the live host is an operator step outside this change. It restarts Postgres, and the smaller buffer pool starts cold. Rollback is reverting this commit and recreating Postgres the same way.
+- Test: `tests/control_plane/test_compose_postgres_settings.py` pins the three values in compose.yaml.
 
 ## [0.1.0] - 2026-09-24
 

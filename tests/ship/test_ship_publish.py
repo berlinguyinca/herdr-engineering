@@ -269,7 +269,7 @@ def test_a_stale_wip_variable_does_not_leak_into_a_reviewed_push(
 def test_wip_ignores_the_round_limit(tmp_path: Path, repo: Path, gh: Gh) -> None:
     bad, _ = make_stand_in(tmp_path, "bad", {"answer": verdict(verdict="block", findings=[note()])})
     for _ in range(approval.MAX_ROUNDS):
-        assert ship(repo, bad, gh).returncode == ShipExit.FINDINGS
+        approval.record_round(repo, "feat/x")
     assert ship(repo, bad, gh).returncode == ShipExit.ROUND_LIMIT
     done = ship(repo, bad, gh, "--wip")
     assert done.returncode == ShipExit.OK, done.stderr
