@@ -138,6 +138,12 @@ def owner_of(args: list[str], cwd: str | None = None) -> str | None:
             m = _API_OWNER.match(path)
             if m and "{owner}" not in path:
                 return m.group(1).lower()
+    if args and args[0] == "repo":
+        positional = [a for a in args[1:] if not a.startswith("-")]
+        if len(positional) >= 2 and "/" in positional[1]:
+            owner = _repo_owner(positional[1])
+            if owner:
+                return owner
     for a in args[1:]:
         m = _URL_OWNER.search(a)
         if m:
@@ -180,7 +186,16 @@ def is_read(args: list[str]) -> bool:
                 has_body = True
         path = _api_path(rest)
         if path == "graphql":
-            # gh api graphql always POSTs; a query is a read, a mutation is not.
+            # gh api graphql always POSTs. Only an inline query with no mutation is a read; a body
+            # from a file or stdin (--input, field=@file) cannot be inspected, so it counts as a write.
+            fields = [rest[i + 1] for i, a in enumerate(rest[:-1])
+                      if a in ("-f", "--raw-field", "-F", "--field")]
+            fields += [a.split("=", 1)[1] for a in rest
+                       if a.startswith(("--raw-field=", "--field="))]
+            if any(a == "--input" or a.startswith("--input=") for a in rest):
+                return False
+            if any(f.split("=", 1)[-1].startswith("@") for f in fields):
+                return False
             return not any("mutation" in a for a in rest)
         return method == "GET" and not has_body
     sub = next((a for a in args[1:] if not a.startswith("-")), None)
@@ -253,11 +268,15 @@ def token_for(owner: str) -> tuple[str, dict] | None:
     if not _key_ok(KEY):
         log(f"fallback owner={owner} reason=key_missing_or_bad_mode")
         return None
-    os.makedirs(CACHE, mode=0o700, exist_ok=True)
-    os.chmod(CACHE, 0o700)
-    lock_path = os.path.join(CACHE, f".lock-{owner}")
-    with open(lock_path, "a") as lock:
+    try:
+        os.makedirs(CACHE, mode=0o700, exist_ok=True)
+        os.chmod(CACHE, 0o700)
+        lock = open(os.path.join(CACHE, f".lock-{owner}"), "a")
         fcntl.flock(lock, fcntl.LOCK_EX)
+    except OSError as exc:
+        log(f"fallback owner={owner} reason=cache_{type(exc).__name__}")
+        return None
+    with lock:
         path = _cache_path(owner)
         try:
             with open(path) as fh:

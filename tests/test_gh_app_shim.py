@@ -6,6 +6,7 @@ import importlib.util
 import json
 import os
 import subprocess
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -32,6 +33,7 @@ shim = _load()
     (["api", "repos/metabolomics-us/woodpecker-slurm/pulls"], "metabolomics-us"),
     (["api", "-X", "GET", "/orgs/codingsandmore/repos"], "codingsandmore"),
     (["api", "--jq", ".x", "repos/InferWeave/x/commits"], "inferweave"),
+    (["repo", "view", "codingsandmore/site", "--json", "name"], "codingsandmore"),
 ])
 def test_owner_from_arguments(args, owner, monkeypatch):
     monkeypatch.delenv("GH_REPO", raising=False)
@@ -71,6 +73,8 @@ def test_owner_unknown_outside_a_repo(tmp_path, monkeypatch):
     (["api", "--method=PATCH", "repos/a/b"], False),
     (["api", "repos/a/b/issues", "-f", "title=x"], False),
     (["api", "graphql", "-f", "query=mutation { x }"], False),
+    (["api", "graphql", "-F", "query=@q.graphql"], False),
+    (["api", "graphql", "--input", "body.json"], False),
     (["secret", "set", "X"], False),
 ])
 def test_read_classification(args, read):
@@ -93,6 +97,17 @@ def test_write_needs_every_write_permission():
     assert shim.can_write({"contents": "write", "pull_requests": "write", "issues": "write"})
     assert not shim.can_write({"contents": "read", "pull_requests": "read", "statuses": "write"})
     assert not shim.can_write({"contents": "write", "pull_requests": "write"})
+
+
+def test_unwritable_cache_falls_back(tmp_path, monkeypatch):
+    blocker = tmp_path / "file"
+    blocker.write_text("")
+    monkeypatch.setattr(shim, "CACHE", str(blocker / "cache"))
+    key = tmp_path / "k.pem"
+    key.write_text("x")
+    key.chmod(0o600)
+    monkeypatch.setattr(shim, "KEY", str(key))
+    assert shim.token_for("metabolomics-us") is None
 
 
 def test_key_with_loose_mode_is_refused(tmp_path):
@@ -118,6 +133,13 @@ def test_live_mint_uses_the_app_budget(tmp_path, monkeypatch):
     with urllib.request.urlopen(req, timeout=10) as resp:
         core = json.load(resp)["resources"]["core"]
     assert core["limit"] >= 5000
+    # only an installation token is refused /user ("Resource not accessible by integration");
+    # a user token would answer it, so this tells the App budget from the operator's.
+    req = urllib.request.Request("https://api.github.com/user",
+                                 headers={"Authorization": f"Bearer {token}", "User-Agent": "test"})
+    with pytest.raises(urllib.error.HTTPError) as err:
+        urllib.request.urlopen(req, timeout=10)
+    assert err.value.code == 403
     cached = json.loads((tmp_path / "cache" / "token-metabolomics-us.json").read_text())
     assert cached["token"] == token
     assert os.stat(tmp_path / "cache" / "token-metabolomics-us.json").st_mode & 0o777 == 0o600
