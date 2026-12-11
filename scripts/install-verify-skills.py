@@ -31,9 +31,15 @@ START = "<!-- HERDR:VERIFY:START -->"
 END = "<!-- HERDR:VERIFY:END -->"
 
 
-def block(harness: str) -> str:
-    base = Path("~") / DIRS[harness]
-    skill = lambda n: json.dumps(str(base / n / "SKILL.md"))  # noqa: E731
+def block(harness: str | tuple[str, ...]) -> str:
+    """The managed block. For one instruction file shared by several harnesses, every harness's
+    skill path is listed (the first, then "or" the others), so none of them is lost."""
+    harnesses = (harness,) if isinstance(harness, str) else tuple(harness)
+
+    def skill(n: str) -> str:
+        paths = [json.dumps(str(Path("~") / DIRS[h] / n / "SKILL.md")) for h in harnesses]
+        return paths[0] + "".join(f" (or {p})" for p in paths[1:])
+
     return f"""{START}
 ## Build, verify, report (herdr-engineering verification skills)
 
@@ -84,7 +90,7 @@ def instruction_path(home: Path, harness: str) -> Path:
     return path
 
 
-def activated(original: str, harness: str) -> str:
+def activated(original: str, harness: str | tuple[str, ...]) -> str:
     new = block(harness)
     if START in original or END in original:
         if original.count(START) != 1 or original.count(END) != 1 or original.index(END) < original.index(START):
@@ -102,9 +108,15 @@ def install(home: Path, source: Path, harnesses: list[str], *, dry_run=False, ac
         res["error"] = f"source lacks {missing}"
         return res
     plan = []
+    first_for: dict[Path, str] = {}  # real link location -> first "harness/skill" that owns it
     for h in dict.fromkeys(harnesses):
         for s in SKILLS:
             target, src = home / DIRS[h] / s, source / s
+            real_target = target.parent.resolve() / s  # harness skill dirs may be symlinks to one directory
+            if real_target in first_for:
+                res["links"][f"{h}/{s}"] = {"path": str(target), "status": f"shared with {first_for[real_target]}"}
+                continue
+            first_for[real_target] = f"{h}/{s}"
             if target.is_symlink() and target.resolve() == src:
                 st = "unchanged"
             elif target.exists() or target.is_symlink():
@@ -112,34 +124,48 @@ def install(home: Path, source: Path, harnesses: list[str], *, dry_run=False, ac
             else:
                 st = "would-install"
             res["links"][f"{h}/{s}"] = {"path": str(target), "status": st}
-            plan.append((target, src, st))
-    if any(st == "conflict" for *_, st in plan):
+            plan.append((target, src, st, f"{h}/{s}"))
+    if any(p[2] == "conflict" for p in plan):
         res["error"] = "existing skill paths were preserved; nothing installed"
         return res
-    updates = []
+    # Harness instruction paths may resolve to one real file (symlinked AGENTS/CLAUDE.md). Group by real
+    # path, build one block naming every harness's skill paths, and write once, so reruns converge.
+    updates = []  # (real path, [harnesses], original, updated)
     if activate:
+        groups: dict[Path, list[tuple[str, Path]]] = {}
         for h in dict.fromkeys(harnesses):
             p = instruction_path(home, h)
-            orig = p.read_text(encoding="utf-8") if p.exists() else ""
+            groups.setdefault(p.resolve(), []).append((h, p))
+        for real, members in groups.items():
+            # Harnesses not selected now but sharing this file, with our skills already linked, keep their
+            # paths in the block; otherwise activating a subset would drop them.
+            chosen = {h for h, _ in members}
+            others = [h for h in DIRS if h not in chosen and instruction_path(home, h).resolve() == real
+                      and (home / DIRS[h] / SKILLS[0]).is_symlink() and (home / DIRS[h] / SKILLS[0]).resolve() == source / SKILLS[0]]
+            named = tuple(h for h in DIRS if h in chosen or h in others)
+            orig = real.read_text(encoding="utf-8") if real.exists() else ""
+            upd = orig
             try:
-                upd = activated(orig, h)
+                upd = activated(orig, named)
             except ValueError as exc:
-                res["error"] = f"{p}: {exc}"
+                res["error"] = f"{members[0][1]}: {exc}"
                 return res
-            updates.append((h, p, orig, upd))
-            res["activation"][h] = {"path": str(p), "status": "unchanged" if orig == upd else "would-update"}
+            updates.append((real, [h for h, _ in members], orig, upd))
+            for h, p in members:
+                res["activation"][h] = {"path": str(p), "status": "unchanged" if orig == upd else "would-update"}
     if not dry_run:
-        for (target, src, st), key in zip(plan, res["links"]):
+        for target, src, st, key in plan:
             if st == "unchanged":
                 continue
             target.parent.mkdir(parents=True, exist_ok=True)
             target.symlink_to(src, target_is_directory=True)
             res["links"][key]["status"] = "installed"
-        for h, p, orig, upd in updates:
+        for real, hs, orig, upd in updates:
             if orig != upd:
-                p.parent.mkdir(parents=True, exist_ok=True)
-                p.write_text(upd, encoding="utf-8")  # through symlinks, keeps shared files shared
-                res["activation"][h]["status"] = "updated"
+                real.parent.mkdir(parents=True, exist_ok=True)
+                real.write_text(upd, encoding="utf-8")  # the real file, so shared files stay shared
+                for h in hs:
+                    res["activation"][h]["status"] = "updated"
     res["ok"] = True
     return res
 

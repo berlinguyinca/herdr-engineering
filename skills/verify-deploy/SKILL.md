@@ -31,7 +31,7 @@ description: Deploy a service the way the existing infrastructure does it and pr
 ```bash
 SK=$(ls -d ~/.claude/skills/verify-deploy ~/.codex/skills/verify-deploy ~/.pi/agent/skills/verify-deploy ~/.config/opencode/skills/verify-deploy 2>/dev/null | head -1)
 MCP_URL=https://svc.mcp.metabolomics.us/mcp bash "$SK/scripts/probe.sh" https://svc.metabolomics.us "$(git rev-parse HEAD)" /docs /v1/capabilities
-ssh <host> 'bash -s' < "$SK/../verify-functional/scripts/stub_scan.sh" /opt/<svc>/app   # the deployed tree
+ssh <host> 'bash -s --' < "$SK/../verify-functional/scripts/stub_scan.sh" /opt/<svc>/app   # the deployed tree
 python3 "$SK/../verify-web/scripts/crawl.py" https://svc.metabolomics.us/ .verify/web --reference https://<reference>/
 # + the golden known-answer fixtures from verify-functional, against the public URL
 ```
@@ -42,7 +42,10 @@ live. Add that if it is missing.
 Open the bare hostname (`https://<host>/`) in a browser too, for API and MCP hosts as well.
 A 200 is not enough: one MCP rollout passed every `/mcp` check while its hostname served
 nginx's default "HTTP Server Test Page". `probe.sh` now fails on default server pages; the
-fix is a `location /` in the vhost that redirects to the service's docs, as sibling vhosts do.
+fix is a `location /` in the vhost that serves the service's docs or landing page at `/` itself. The
+probe's route check fails any redirect to a different path, so a root redirect to `/docs` shows up as
+`FAIL route /: redirected to ...`. If you want that redirect, keep it and report that one probe line
+as an intentional, owner-approved deviation, with `/docs` probed as its own route.
 
 A deployment is complete only when all of these pass. Report each result separately: DNS, TLS,
 redirect, routes, commit, MCP, stub scan, crawl, golden fixtures. "Service is up" and

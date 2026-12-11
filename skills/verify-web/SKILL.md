@@ -16,9 +16,13 @@ looked at the webpage? half the pages don't work".
 ```bash
 SK=$(ls -d ~/.claude/skills/verify-web ~/.codex/skills/verify-web ~/.pi/agent/skills/verify-web ~/.config/opencode/skills/verify-web 2>/dev/null | head -1)
 python3 "$SK/scripts/crawl.py" https://the-site/ .verify/web \
-    --reference https://the-reference-site/ \   # when the spec names one
-    --routes /compare /batch /docs                 # every page the spec requires
+    --reference https://the-reference-site/ \
+    --routes /compare /batch /docs
 ```
+
+`--reference` is only for when the spec names a reference site. `--routes` lists every page the
+spec requires; those are always visited, even past `--max-pages`. Pages discovered but left
+unvisited because of the cap are listed in the output and in `report.json`.
 
 Pass `--routes` with every page the spec or `ACCEPTANCE.md` names. The crawler only follows `<a href>`.
 That misses SPA routes, and it misses pages whose nav link someone deleted. Deleting a link to a
