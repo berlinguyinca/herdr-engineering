@@ -610,6 +610,17 @@ def test_the_successor_baseline_is_its_first_reading_not_the_one_that_crossed_th
     assert "successor_not_grown" not in [e.reason for e in w.events("p2")]
 
 
+def test_a_successor_event_without_a_session_id_gates_no_later_session_of_the_pane(tmp_path: Path) -> None:
+    """Review of #1082: with no recorded successor session the growth gate matched every later session in that pane."""
+    w = World(tmp_path)
+    w.ctl.log.append(HandoffEvent("handoff.succeeded", "2026-12-10T00:00:00Z", "c0", "p1", "s-p1", Harness.CLAUDE,
+                                  "handoff_" + "0" * 32, None, None, Colour.GREEN, "source_kept", 90.0, "p2", None))
+    w.session("p2", 95.0)
+    w.tick(w.pane("p2"))
+    assert "handoff.triggered" in w.names("p2")
+    assert "successor_not_grown" not in [e.reason for e in w.events("p2")]
+
+
 def test_a_session_that_is_no_successor_triggers_on_its_first_reading(tmp_path: Path) -> None:
     w = World(tmp_path)
     w.session("p1", 95.0)

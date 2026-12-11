@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum, auto
 from pathlib import Path
@@ -27,7 +27,7 @@ from . import kept as kept_store
 from .config import ControllerConfig
 from .events import ATTEMPT, Colour, EventLog, HandoffEvent, StuckReason, now_iso
 from .handoff_cli import HandoffCli, HandoffCliResult
-from .herdr_cli import HerdrCli, harness_for_agent_name
+from .herdr_cli import AgentPane, HerdrCli, harness_for_agent_name
 from .proc import detail_line, log_output
 
 SOURCE_KEPT = "source_kept"  # the `reason` of a `handoff.succeeded` whose source pane stays open for questions
@@ -183,14 +183,23 @@ def run_takeover(ref: SessionRef, adapter: HarnessAdapter, handoff_id: str, cfg:
     # (the end-to-end run: qwen4 ignored them in the first prompt and acted on the idle reminder).
     note = first_prompt_note(handoff_id, ref.pane_id) if handoff.supports_successor_note() else None
 
+    def source_agent(pane_agents: Sequence[AgentPane] | None) -> AgentPane | None:
+        return next((a for a in pane_agents or [] if a.pane_id == ref.pane_id
+                     and harness_for_agent_name(a.name) is ref.harness), None)  # never another harness's identity
+
+    # The session that asked for the handoff, read before any takeover starts: a session that replaces it while the
+    # successor is launched must not be recorded as the source a later release may close.
+    before = source_agent(herdr.agents())
+    asked_by = before.session if before else None
+
     def succeeded(view: RecordView, pane: str | None, *, kept: bool) -> HandoffEvent:
         if kept:  # recorded before the event: a crash in between leaves a record the next tick services
-            listed = next((a for a in herdr.agents() or [] if a.pane_id == ref.pane_id
-                           and harness_for_agent_name(a.name) is ref.harness), None)  # never another harness's identity
+            listed = source_agent(herdr.agents())
+            same = asked_by if listed is not None and listed.session == asked_by else None  # still that session, or unknown
             kept_store.write(store_root, kept_store.KeptSource(
                 handoff_id, chain, ref.pane_id, ref.session_id, ref.harness.value, view.child_pane or pane,
                 view.child_session_id, str(worktree), time.time(), dirty_allowed=not push_allowed,
-                source_agent_session=listed.session if listed else None))
+                source_agent_session=same))
         made = HandoffEvent("handoff.succeeded", now_iso(), chain, ref.pane_id, ref.session_id, ref.harness, handoff_id,
                             predecessor_id, view.successor_id, Colour.GREEN, SOURCE_KEPT if kept else None, context_pct,
                             view.child_pane or pane, view.child_session_id)

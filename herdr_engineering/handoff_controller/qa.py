@@ -155,12 +155,27 @@ def _service_one(store_root: Path, cfg: ControllerConfig, herdr: HerdrCli, hando
             emit(log, kept, "handoff.source_kept", how, now)
     child = listed.get(kept.successor_pane or "")
     if (not kept.successor_told and kept.last_ask_at is None and child is not None and child.status in READY_STATUSES
+            and _successor_is_recorded_session(kept, child, log, tried, now)
             and not _throttled(tried, f"tell:{kept.handoff_id}", now)
             and herdr.prompt(child.pane_id, successor_notice(kept)) is PromptResult.SENT):
         kept = kept_store.update(store_root, kept.handoff_id, successor_told=True) or kept
     if now - kept.idle_since() < cfg.source_keep_hours * 3600:
         return
     _idle_timeout(store_root, herdr, handoff, log, env, now, kept, cfg)
+
+
+def _successor_is_recorded_session(kept: kept_store.KeptSource, child: AgentPane, log: EventLog, tried: dict[str, float],
+                                   now: float) -> bool:
+    """The notice is typed only into the successor that was confirmed: the pane must show the recorded successor session.
+    A different session, or no session in the pane when one was recorded, gets nothing typed; the skip is logged at most
+    once an hour. A record without a successor session id (herdr-handoff did not report one) has nothing to compare: the
+    notice goes to the confirmed successor pane as before."""
+    if not kept.successor_session_id or child.session == kept.successor_session_id:
+        return True
+    if not _throttled(tried, f"skip:{kept.handoff_id}", now, 3600.0):
+        emit(log, kept, "handoff.notified", f"successor_notice_skipped: pane {child.pane_id} shows "
+             f"{child.session or 'no session'}, recorded {kept.successor_session_id or 'none'}", now)
+    return False
 
 
 def _idle_timeout(store_root: Path, herdr: HerdrCli, handoff: HandoffCli, log: EventLog, env: Mapping[str, str], now: float,
@@ -177,7 +192,8 @@ def _idle_timeout(store_root: Path, herdr: HerdrCli, handoff: HandoffCli, log: E
     if now - kept.idle_since() < hours * 3600:  # the fresh record has an ask this tick's copy did not: not idle after all
         return
     done = release_source(store_root, kept.handoff_id, force=False, handoff=handoff, herdr=herdr, env=env, log=log,
-                          reason="idle_timeout", now=now, honour_recorded=False)
+                          reason="idle_timeout", now=now, honour_recorded=False,
+                          authorised_last_ask_at=kept.last_ask_at)
     if not done.ok:
         notify(herdr, log, kept, "Handoff source kept open",
                f"pane {kept.source_pane} was not closed: {done.reason or done.status}. Commit or push, then "
@@ -195,11 +211,13 @@ class ReleaseResult:
 
 def release_source(store_root: Path, handoff_id: str, *, force: bool, handoff: HandoffCli, herdr: HerdrCli,
                    env: Mapping[str, str], log: EventLog, reason: str = "released", now: float | None = None,
-                   confirm_timeout_s: float = 25.0, idle_wait_s: float = 60.0, honour_recorded: bool = True) -> ReleaseResult:
+                   confirm_timeout_s: float = 25.0, idle_wait_s: float = 60.0, honour_recorded: bool = True,
+                   authorised_last_ask_at: float | None = None) -> ReleaseResult:
     """Ask the source harness to exit and close its pane (and terminal) through `herdr-handoff takeover` without
     `--keep-source`: its `source_dirty` guard refuses a worktree with uncommitted or unpushed work unless `force`, or (a
     release the operator asked for, `honour_recorded`) unless the controller could not push, so unpushed commits are in the
-    briefing instead. The idle timeout never relies on that: it closes only a clean source."""
+    briefing instead. The idle timeout never relies on that: it closes only a clean source, and only while the record still
+    shows the last ask (`authorised_last_ask_at`) that the timeout's decision was made on."""
     kept = kept_store.read(store_root, handoff_id)
     if kept is None:
         return ReleaseResult(False, "not_found", f"no kept source for {handoff_id}")
@@ -219,8 +237,20 @@ def release_source(store_root: Path, handoff_id: str, *, force: bool, handoff: H
     fresh = kept_store.read(store_root, handoff_id)
     if fresh is None:
         return ReleaseResult(False, "not_found", f"{handoff_id} was released or dropped meanwhile")
-    if not honour_recorded and fresh.last_ask_at != kept.last_ask_at:  # the idle timeout: an ask during the wait keeps it
-        return ReleaseResult(False, "asked_meanwhile", "the successor asked while the release waited; the source stays")
+    if not honour_recorded and fresh.last_ask_at != authorised_last_ask_at:  # the idle timeout: an ask after its decision keeps it
+        return ReleaseResult(False, "asked_meanwhile", "the successor asked after the idle timeout decided; the source stays")
+    # The wait was long: who holds the pane and what runs in it can have changed since the checks above. Check again,
+    # right before the closing takeover.
+    listed = herdr.agents()
+    if listed is None:
+        return ReleaseResult(False, "herdr_unavailable", "herdr could not list its agents; nothing was closed")
+    problem = source_identity_problem(fresh, next((a for a in listed if a.pane_id == fresh.source_pane), None))
+    if problem:
+        return ReleaseResult(False, "source_replaced", problem)
+    live = subagent_status(fresh.source_pane, env).live
+    if live and not force:
+        return ReleaseResult(False, "subagents_running", f"{live} subagent(s) of pane {fresh.source_pane} are still running; "
+                             "wait for them, or pass --force")
     # A controller that could not push leaves unpushed commits, which the briefing records; an uncommitted edit is never waived.
     waive = force or (honour_recorded and kept.dirty_allowed and not uncommitted_changes(Path(kept.worktree)))
     timeout_s = confirm_timeout_s + plan.process_end_timeout_s + 60.0

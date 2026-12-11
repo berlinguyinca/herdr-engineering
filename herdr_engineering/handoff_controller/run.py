@@ -782,9 +782,11 @@ def _successor_not_grown(ctl: Controller, events: Sequence[HandoffEvent], pane: 
                          used: int) -> bool:
     """True for a handoff successor whose context has not grown `successor_min_growth_tokens` past its first reading: its
     starting context alone (system prompt, briefing, answers) can sit above a low trigger point, and handing it off again
-    would only start a chain of successors that each hand off at once."""
+    would only start a chain of successors that each hand off at once. A succeeded event without a successor session id
+    matches no session: the gate never applies to an arbitrary later session of the pane (the pane's successor is then
+    handed off by the usual trigger, without waiting for growth)."""
     if not any(e.event == "handoff.succeeded" and e.successor_pane_id == pane.pane_id  # this pane's successor session,
-               and (e.successor_session_id is None or e.successor_session_id == ref.session_id) for e in events):  # not a later one
+               and e.successor_session_id == ref.session_id for e in events):  # not a later one
         return False
     base = ctl._successor_base.setdefault((pane.pane_id, ref.session_id), used)
     return used < base + ctl.cfg.successor_min_growth_tokens

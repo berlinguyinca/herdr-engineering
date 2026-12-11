@@ -6,6 +6,7 @@ gets the isolated server's environment and working directory, so no call reaches
 """
 from __future__ import annotations
 
+import itertools
 import json
 import subprocess
 import sys
@@ -481,6 +482,119 @@ def test_release_waits_for_a_working_source_and_types_nothing_into_it(server: Is
     assert source in panes(server) and submitted(server) == ["/compact"]  # no /exit was typed mid-answer
 
 
+_SEQ = itertools.count(1)
+
+
+def report_session(server: IsolatedHerdr, pane: str, session: str) -> None:
+    """What a harness integration does: tell the real herdr which conversation a pane's agent is in."""
+    subprocess.run(["herdr", "pane", "release-agent", pane, "--source", "herdr:claude", "--agent", "claude"], env=server.env,
+                   cwd=server.root, capture_output=True, text=True, timeout=30, check=False)  # a replaced session starts fresh
+    for command, extra in (("report-agent", ["--state", "idle"]), ("report-agent-session", ["--session-start-source", "clear"])):  # `clear`: a replaced conversation
+        done = subprocess.run(["herdr", "pane", command, pane, "--source", "herdr:claude", "--agent", "claude", *extra,
+                               "--seq", str(next(_SEQ)), "--agent-session-id", session], env=server.env, cwd=server.root,
+                              capture_output=True, text=True, timeout=30, check=False)
+        assert done.returncode == 0, done.stderr
+    assert wait_for(lambda: next((a.session for a in server.cli.agents() or [] if a.pane_id == pane), None) == session, 15.0)
+
+
+@herdr_server
+def test_the_kept_source_session_is_the_one_that_asked_not_one_that_replaced_it_meanwhile(
+        server: IsolatedHerdr, handoff: HandoffCli, tmp_path: Path) -> None:
+    """Review of #1082: the session was read after the takeover, so a replacement could be recorded as the source to close."""
+    work, store = make_repo(tmp_path, dirty=False), tmp_path / "store"
+    source = start_idle(server)
+    report_session(server, source, "asked-for-handoff")
+    handoff_id = new_record(handoff, store, source, work)
+    done = run_takeover(make_ref(source, work), ADAPTER, handoff_id, ControllerConfig(), EventLog(store), handoff, server.cli,
+                        store_root=store, worktree=work, push_allowed=True, env=server.env,
+                        **{**FAST, "ready": lambda: report_session(server, source, "replacement") or True})  # replaced after the look
+    assert done.event == "handoff.succeeded"
+    assert kept_of(store, handoff_id).source_agent_session is None  # unknown, never the replacement's
+    work2, store2 = make_repo(tmp_path / "again", dirty=False), tmp_path / "store2"
+    source2 = start_idle(server)
+    report_session(server, source2, "asked-for-handoff")
+    second = new_record(handoff, store2, source2, work2)
+    assert run_takeover(make_ref(source2, work2), ADAPTER, second, ControllerConfig(), EventLog(store2), handoff, server.cli,
+                        store_root=store2, worktree=work2, push_allowed=True, env=server.env, **FAST).event == "handoff.succeeded"
+    assert kept_of(store2, second).source_agent_session == "asked-for-handoff"  # unchanged: recorded
+
+
+@herdr_server
+def test_release_checks_the_source_again_after_its_wait_for_idle(server: IsolatedHerdr, handoff: HandoffCli,
+                                                                 tmp_path: Path) -> None:
+    """Review of #1082: the identity and subagent checks ran before a wait of up to a minute; what changed meanwhile was not seen."""
+    import threading
+    work, store = make_repo(tmp_path, dirty=False), tmp_path / "store"
+    source = start_idle(server, "FAKE_TUI_COMPACT_S=5.0")
+    handoff_id = new_record(handoff, store, source, work)
+    state = {**server.env, "HERDR_ENGINEERING_STATE": str(tmp_path / "state"), "HERDR_PANE_ID": source}
+    log = EventLog(store)
+    done = run_takeover(make_ref(source, work), ADAPTER, handoff_id, ControllerConfig(), log, handoff, server.cli,
+                        store_root=store, worktree=work, push_allowed=True, env=state, **FAST)
+    assert done.event == "handoff.succeeded"
+
+    def release_while(change: threading.Timer) -> object:
+        server.cli.prompt(source, "/compact")  # the source works for five seconds: the release waits for idle
+        assert wait_for(lambda: server.cli.agent_status(source) == "working", 15.0)
+        change.start()
+        try:
+            return release_source(store, handoff_id, force=False, handoff=handoff, herdr=server.cli, env=state, log=log,
+                                  idle_wait_s=30.0)
+        finally:
+            change.join()
+
+    started = json.dumps({"agent_id": "a1", "agent_type": "x"})
+    running = release_while(threading.Timer(1.0, lambda: record_subagent("start", started, state)))
+    assert (running.ok, running.status) == (False, "subagents_running"), running  # one started during the wait
+    record_subagent("stop", started, state)
+    assert wait_for(lambda: server.cli.agent_status(source) == "idle", 15.0)
+    replaced = release_while(threading.Timer(1.0, lambda: kept_store.update(store, handoff_id, harness=Harness.PI.value)))
+    assert (replaced.ok, replaced.status) == (False, "source_replaced"), replaced  # the kept session is not what the pane holds
+    assert source in panes(server) and "/exit" not in submitted(server)
+
+
+@herdr_server
+def test_the_idle_timeout_release_refuses_an_ask_made_after_its_decision(server: IsolatedHerdr, handoff: HandoffCli,
+                                                                         tmp_path: Path) -> None:
+    """Review of #1082: the release compared two snapshots taken inside itself and lost the cutoff the timeout decided on."""
+    work, store = make_repo(tmp_path, dirty=False), tmp_path / "store"
+    source = start_idle(server)
+    handoff_id = new_record(handoff, store, source, work)
+    kept_store.write(store, kept_store.KeptSource(handoff_id, "c", source, None, "claude", None, None, str(work), 1.0))
+    kept_store.update(store, handoff_id, last_ask_at=500.0)  # asked after the timeout looked at the record (it saw no ask)
+    refused = release_source(store, handoff_id, force=False, handoff=handoff, herdr=server.cli, env=server.env,
+                             log=EventLog(store), idle_wait_s=30.0, honour_recorded=False, authorised_last_ask_at=None)
+    assert (refused.ok, refused.status) == (False, "asked_meanwhile"), refused
+    assert source in panes(server) and "/exit" not in submitted(server)
+    closed = release_source(store, handoff_id, force=False, handoff=handoff, herdr=server.cli, env=server.env,
+                            log=EventLog(store), idle_wait_s=30.0, honour_recorded=False, authorised_last_ask_at=500.0)
+    assert closed.ok, closed  # the ask the decision was made on does not stop it
+
+
+@herdr_server
+def test_the_successor_notice_is_typed_only_into_the_recorded_successor_session(server: IsolatedHerdr, handoff: HandoffCli,
+                                                                                tmp_path: Path) -> None:
+    """Review of #1082: the notice went to whatever agent sat in the successor pane."""
+    work, store = make_repo(tmp_path, dirty=False), tmp_path / "store"
+    source = start_idle(server)
+    handoff_id = new_record(handoff, store, source, work)
+    log = EventLog(store)
+    assert run_takeover(make_ref(source, work), ADAPTER, handoff_id, ControllerConfig(), log, handoff, server.cli,
+                        store_root=store, worktree=work, push_allowed=True, env=server.env, **FAST).event == "handoff.succeeded"
+    (child,) = [p for p in panes(server) if p != source]
+    assert wait_for(lambda: server.cli.agent_status(child) == "idle", 30.0), "the successor never became idle"
+    report_session(server, child, "successor-1")
+    kept_store.update(store, handoff_id, successor_session_id="a-session-that-is-not-in-the-pane")
+    now = time.time()
+    service_kept(store, ControllerConfig(), server.cli, handoff, log, server.cli.agents() or [], server.env, now, {})
+    assert not kept_of(store, handoff_id).successor_told
+    assert not any(t.startswith("HANDOFF Q&A") for t in submitted(server)), submitted(server)
+    assert any((e.reason or "").startswith("successor_notice_skipped") for e in log.read() if e.event == "handoff.notified")
+    kept_store.update(store, handoff_id, successor_session_id="successor-1")
+    service_kept(store, ControllerConfig(), server.cli, handoff, log, server.cli.agents() or [], server.env, now + 60, {})
+    assert kept_of(store, handoff_id).successor_told  # the recorded session is in the pane: told
+
+
 @herdr_server
 def test_retry_after_crash_does_not_launch_second_child(server: IsolatedHerdr, handoff: HandoffCli,
                                                         tmp_path: Path) -> None:
@@ -611,11 +725,24 @@ def test_ask_by_pane_types_the_question_into_an_idle_source_and_reads_back_what_
         server: IsolatedHerdr, tmp_path: Path) -> None:
     source = start_idle(server)
     kept = kept_store.KeptSource("", "", source, None, "claude", None, None, str(tmp_path), time.time())
-    done = ask_source(tmp_path / "store", kept, "which branch are you on?", herdr=server.cli, env=server.env, timeout_s=30.0,
-                      poll_s=0.2)
+    import threading
+
+    def answer_when_asked() -> None:  # the fixture program has no brain: this plays the source's reply, typed into its own composer
+        assert wait_for(lambda: any(t.startswith("HANDOFF QUESTION") for t in submitted(server)), 20.0)
+        server.cli.prompt(source, "The branch is feat/answer-marker-7.")
+
+    reply = threading.Thread(target=answer_when_asked)
+    reply.start()
+    try:
+        done = ask_source(tmp_path / "store", kept, "which branch are you on?", herdr=server.cli, env=server.env,
+                          timeout_s=30.0, poll_s=0.2)
+    finally:
+        reply.join()
     asked = [t for t in submitted(server) if t.startswith("HANDOFF QUESTION")]
     assert len(asked) == 1 and "which branch are you on?" in asked[0]
-    assert done.via == "pane"  # the fixture program never answers: the call ends by its own bound, never hangs or raises
+    assert (done.ok, done.via) == (True, "pane"), done
+    assert "The branch is feat/answer-marker-7." in done.answer, done.answer  # the text the pane showed after the question (the unmarked-answer path keeps the composer's chrome)
+    assert "HANDOFF QUESTION" not in done.answer
     blocked = server.start(extra_env="FAKE_TUI_BLOCKED=1")
     assert wait_for(lambda: server.cli.agent_status(blocked) == "blocked", 15.0)
     refused = ask_source(tmp_path / "store", kept_store.KeptSource("", "", blocked, None, "claude", None, None, "", 0.0),
