@@ -40,15 +40,11 @@ def load_samples(path: str) -> list[dict[str, Any]]:
     return samples
 
 
-def propose(samples: list[dict[str, Any]]) -> dict[str, Any]:
-    """Compute peak, proposed limit (ceil(peak * 1.3)), and sum per container.
+def propose(samples: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Compute peak, proposed limit (ceil(peak * 1.3)) per container, sorted by name.
 
-    Returns:
-        {
-            "container_name": {"peak": int, "proposed": int},
-            ...
-            "_sum": {"proposed": int}
-        }
+    Returns a list of dicts, one per container, with keys: container, peak, proposed.
+    Sorted by container name (deterministic output).
     """
     peaks: dict[str, int] = {}
 
@@ -58,15 +54,12 @@ def propose(samples: list[dict[str, Any]]) -> dict[str, Any]:
         if container not in peaks or rss > peaks[container]:
             peaks[container] = rss
 
-    result: dict[str, Any] = {}
-    total = 0
-
-    for container, peak in peaks.items():
+    result: list[dict[str, Any]] = []
+    for container in sorted(peaks.keys()):
+        peak = peaks[container]
         proposed = math.ceil(peak * 1.3)
-        result[container] = {"peak": peak, "proposed": proposed}
-        total += proposed
+        result.append({"container": container, "peak": peak, "proposed": proposed})
 
-    result["_sum"] = {"proposed": total}
     return result
 
 
@@ -96,19 +89,20 @@ def main(argv: list[str] | None = None) -> int:
         print("No samples found in file.")
         return 0
 
-    result = propose(samples)
+    proposals = propose(samples)
 
     # Print per-container results
-    for container in sorted(result.keys()):
-        if container == "_sum":
-            continue
-        info = result[container]
-        peak_gib = info["peak"] / (1024**3)
-        proposed_gib = info["proposed"] / (1024**3)
+    total = 0
+    for item in proposals:
+        container = item["container"]
+        peak = item["peak"]
+        proposed = item["proposed"]
+        total += proposed
+        peak_gib = peak / (1024**3)
+        proposed_gib = proposed / (1024**3)
         print(f"{container}: peak={peak_gib:.2f} GiB, proposed={proposed_gib:.2f} GiB")
 
     # Print sum
-    total = result["_sum"]["proposed"]
     total_gib = total / (1024**3)
     print(f"TOTAL: proposed={total_gib:.2f} GiB")
 
