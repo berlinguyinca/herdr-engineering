@@ -28,7 +28,7 @@ def test_the_helper_clears_every_uv_variable_and_disables_config() -> None:
     assert out.split() == ["UV_NO_CONFIG=1"]
 
 
-@pytest.mark.skipif(not _have_uv(), reason="uv lives in the ci-tools extra")
+@pytest.mark.skipif(not _have_uv() and not os.environ.get("CI"), reason="uv lives in the ci-tools extra; CI never skips this")
 def test_a_poisoned_uv_environment_fails_the_lock_check_unless_made_hermetic() -> None:
     poisoned = {**os.environ, **POISON}
     bare = subprocess.run(EXPORT, cwd=ROOT, env=poisoned, capture_output=True, text=True)
