@@ -147,6 +147,25 @@ def test_read_classification(args, read):
     assert shim.is_read(args) is read
 
 
+@pytest.mark.parametrize("args,routed", [
+    (["pr", "view", "1"], True),
+    (["pr", "checks", "1"], True),
+    (["run", "view", "9", "--log-failed"], True),
+    (["api", "repos/a/b/pulls"], True),
+    (["api", "repos/{owner}/{repo}/pulls"], True),
+    (["api", "graphql", "-f", "query={ repository(owner:\"a\", name:\"b\") { id } }"], True),
+    (["api", "issues"], False),            # issues assigned to the authenticated user
+    (["api", "orgs/a/repos"], False),
+    (["repo", "clone", "a/b"], False),
+    (["repo", "view", "a/b"], False),
+    (["search", "prs", "x"], False),
+    (["pr", "-R", "a/b", "view", "1"], False),
+    (["pr", "create"], False),
+])
+def test_app_read_allowlist(args, routed):
+    assert shim.app_read(args) is routed
+
+
 @pytest.mark.parametrize("args,user", [
     (["api", "user"], True),
     (["api", "/user/repos"], True),

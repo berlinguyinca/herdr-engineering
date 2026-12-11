@@ -395,6 +395,30 @@ def _subcommand(args: list[str]) -> str | None:
     return positional[0] if positional else None
 
 
+# Reads the App serves: the high-volume polling of agents. Any other read (repo, search, browse, gh api outside
+# repos/OWNER/REPO, ...) keeps the operator's login: an allowlist, so an unlisted command never changes identity.
+APP_READS = {
+    "pr": {"view", "list", "checks", "diff"},
+    "issue": {"view", "list"},
+    "run": {"view", "list", "watch", "download"},
+    "workflow": {"view", "list"},
+    "release": {"view", "list", "download"},
+    "label": {"list"},
+    "cache": {"list"},
+}
+_API_REPO_READ = re.compile(r"^/?repos/[A-Za-z0-9{][A-Za-z0-9-}]*/[A-Za-z0-9_.{}-]+(?:[/?]|$)")
+
+
+def app_read(args: list[str]) -> bool:
+    """True when this read is one the App token is used for."""
+    if not is_read(args) or len(args) < 2:
+        return False
+    if args[0] == "api":
+        path = _api_path(args[1:]) or ""
+        return path == "graphql" or bool(_API_REPO_READ.match(path))
+    return args[1] in APP_READS.get(args[0], set())  # the subcommand right after the group
+
+
 def is_read(args: list[str]) -> bool:
     """True when the invocation only reads from GitHub."""
     if not args:
@@ -673,7 +697,7 @@ def main(argv: list[str]) -> int:
         if got:
             token, perms = got
             needed = None if is_read(args) else write_permissions(args)
-            if is_read(args) or (needed and all(perms.get(p) == "write" for p in needed)):
+            if app_read(args) or (needed and all(perms.get(p) == "write" for p in needed)):
                 env["GH_TOKEN"] = token
             else:
                 log(f"user-token owner={owner} reason=write_not_covered cmd={args[0]}")
