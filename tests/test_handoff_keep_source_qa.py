@@ -442,3 +442,34 @@ def test_concurrent_updates_of_one_kept_record_lose_nothing(tmp_path: Path) -> N
         assert proc.exitcode == 0
     final = kept_store.read(tmp_path, kept.handoff_id)
     assert final is not None and (final.last_ask_at, final.idle_try_at) == (600.0, 600.0)
+
+
+def test_a_command_waits_for_a_kept_record_that_is_being_published(tmp_path: Path) -> None:
+    """Review of #1082: the successor's first prompt names `ask` and `release` before the record is written."""
+    import threading
+    from herdr_engineering.handoff_controller.qa import wait_for_record
+    handoff_id = "handoff_" + "b" * 32
+    writer = threading.Timer(1.0, lambda: _kept(tmp_path))
+    writer.start()
+    try:
+        found = wait_for_record(tmp_path, handoff_id, wait_s=15.0)
+    finally:
+        writer.join()
+    assert found is not None and found.handoff_id == handoff_id
+    started = time.monotonic()
+    assert wait_for_record(tmp_path, "w1:p9", wait_s=15.0) is None and time.monotonic() - started < 1.0  # a pane: no wait
+
+
+def test_the_idle_timeout_rereads_the_record_and_an_ask_it_missed_keeps_the_source(tmp_path: Path) -> None:
+    """Review of #1082: the tick's copy is stale when an ask lands meanwhile; the idle timeout decides from the fresh one."""
+    from herdr_engineering.handoff_controller.handoff_cli import HandoffCli
+    from herdr_engineering.handoff_controller.qa import _idle_timeout
+    cfg = ControllerConfig()
+    stale = _kept(tmp_path, idle_notified_at=2.0)
+    now = stale.since + cfg.source_keep_hours * 3600 + 60
+    kept_store.update(tmp_path, stale.handoff_id, last_ask_at=now - 5)  # an ask that the tick's copy does not have
+    log = EventLog(tmp_path)
+    _idle_timeout(tmp_path, HerdrCli(env={"HERDR_SOCKET_PATH": str(tmp_path / "no.sock")}), HandoffCli(env={}), log, {}, now,
+                  stale, cfg)
+    assert log.read() == []  # no release attempt, no notice
+    assert kept_store.read(tmp_path, stale.handoff_id) is not None

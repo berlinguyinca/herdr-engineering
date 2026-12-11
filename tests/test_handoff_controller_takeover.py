@@ -434,7 +434,33 @@ def test_release_refuses_a_pane_that_no_longer_holds_the_kept_session(server: Is
     refused = release_source(store, handoff_id, force=True, handoff=handoff, herdr=server.cli, env=server.env, log=log,
                              idle_wait_s=30.0)
     assert (refused.ok, refused.status) == (False, "source_replaced"), refused
+    asked = ask_source(store, kept_of(store, handoff_id), "q", herdr=server.cli, env=server.env, timeout_s=2.0, poll_s=0.2)
+    assert not asked.ok and "not the kept pi session" in asked.error  # no question is typed into it either
     assert source in panes(server) and submitted(server) == [] and kept_store.read(store, handoff_id) is not None
+    service_kept(store, ControllerConfig(), server.cli, handoff, log, server.cli.agents() or [], server.env, time.time(), {})
+    assert kept_store.read(store, handoff_id) is None and log.read()[-1].reason == "source_replaced"
+    assert submitted(server) == []  # the controller told it nothing
+
+
+@herdr_server
+def test_release_refuses_while_subagents_of_the_source_run(server: IsolatedHerdr, handoff: HandoffCli,
+                                                           tmp_path: Path) -> None:
+    work, store = make_repo(tmp_path, dirty=False), tmp_path / "store"
+    source = start_idle(server)
+    handoff_id = new_record(handoff, store, source, work)
+    state = {**server.env, "HERDR_ENGINEERING_STATE": str(tmp_path / "state"), "HERDR_PANE_ID": source}
+    log = EventLog(store)
+    done = run_takeover(make_ref(source, work), ADAPTER, handoff_id, ControllerConfig(), log, handoff, server.cli,
+                        store_root=store, worktree=work, push_allowed=True, env=state, **FAST)
+    assert done.event == "handoff.succeeded"
+    record_subagent("start", json.dumps({"agent_id": "a1", "agent_type": "x"}), state)
+    running = release_source(store, handoff_id, force=False, handoff=handoff, herdr=server.cli, env=state, log=log,
+                             idle_wait_s=30.0)
+    assert (running.ok, running.status) == (False, "subagents_running"), running
+    assert source in panes(server) and submitted(server) == []
+    record_subagent("stop", json.dumps({"agent_id": "a1", "agent_type": "x"}), state)
+    assert release_source(store, handoff_id, force=False, handoff=handoff, herdr=server.cli, env=state, log=log,
+                          idle_wait_s=30.0).ok
 
 
 @herdr_server

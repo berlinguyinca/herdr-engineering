@@ -25,6 +25,7 @@ from pathlib import Path
 from ..handoff_adapters import adapter_for, pi_control
 from ..handoff_adapters.base import READY_STATUSES, Harness
 from ..handoff_subagent_gate import finish
+from ..handoff_subagent_registry import status as subagent_status
 from . import kept as kept_store
 from .config import ControllerConfig
 from .events import EventLog, HandoffEvent, iso
@@ -143,6 +144,10 @@ def _service_one(store_root: Path, cfg: ControllerConfig, herdr: HerdrCli, hando
         emit(log, kept, "handoff.released", "source_gone", now)
         kept_store.remove(store_root, kept.handoff_id)
         return
+    if source_identity_problem(kept, listed[kept.source_pane]):  # another session took the pane: nothing to tell or close
+        emit(log, kept, "handoff.released", "source_replaced", now)
+        kept_store.remove(store_root, kept.handoff_id)
+        return
     if not kept.source_marked and not _throttled(tried, f"mark:{kept.handoff_id}", now):
         how = mark_source(kept, herdr, env)
         if how is not None:
@@ -169,6 +174,8 @@ def _idle_timeout(store_root: Path, herdr: HerdrCli, handoff: HandoffCli, log: E
                f"pane {kept.source_pane} was handed off to {kept.successor_pane} {hours:g}h ago with no question or release "
                f"({kept.handoff_id}); closing it if its worktree is clean", "source_idle_timeout", now)
     kept = kept_store.update(store_root, kept.handoff_id, idle_try_at=now, idle_notified_at=kept.idle_notified_at or now) or kept
+    if now - kept.idle_since() < hours * 3600:  # the fresh record has an ask this tick's copy did not: not idle after all
+        return
     done = release_source(store_root, kept.handoff_id, force=False, handoff=handoff, herdr=herdr, env=env, log=log,
                           reason="idle_timeout", now=now, honour_recorded=False)
     if not done.ok:
@@ -202,6 +209,10 @@ def release_source(store_root: Path, handoff_id: str, *, force: bool, handoff: H
     problem = source_identity_problem(kept, next((a for a in listed if a.pane_id == kept.source_pane), None))
     if problem:
         return ReleaseResult(False, "source_replaced", problem)
+    live = subagent_status(kept.source_pane, env).live
+    if live and not force:  # closing the pane would kill them; a kept source may still run subagents
+        return ReleaseResult(False, "subagents_running", f"{live} subagent(s) of pane {kept.source_pane} are still running; "
+                             "wait for them, or pass --force")
     plan = adapter_for(Harness(kept.harness)).exit_plan()
     if not herdr.wait_idle(kept.source_pane, idle_wait_s):  # the exit text is typed only into a pane that is not mid-answer
         return ReleaseResult(False, "source_busy", f"pane {kept.source_pane} is still working; release it once it is idle")
@@ -280,6 +291,9 @@ def _ask_pi(kept: kept_store.KeptSource, question: str, env: Mapping[str, str], 
 def _ask_pane(kept: kept_store.KeptSource, question: str, herdr: HerdrCli, timeout_s: float,
               sleep: Callable[[float], None], clock: Callable[[], float], poll_s: float) -> AskResult:
     """By typing the question into the source's pane and reading the answer between its marker lines."""
+    problem = source_identity_problem(kept, next((a for a in herdr.agents() or [] if a.pane_id == kept.source_pane), None))
+    if problem:  # never type a question into a session that replaced the kept one
+        return AskResult(False, via="pane", error=problem)
     qid = uuid.uuid4().hex[:8]
     deadline = clock() + timeout_s
     text = question_text(qid, question)
@@ -326,10 +340,25 @@ def ask_source(store_root: Path, kept: kept_store.KeptSource, question: str, *, 
 
 # --- the two commands -----------------------------------------------------------------------------------------------
 
+RECORD_WAIT_S = 30.0  # the successor's first prompt names the commands before the controller has written the record
+
+
+def wait_for_record(store_root: Path, handoff_id: str, wait_s: float = RECORD_WAIT_S,
+                    sleep: Callable[[float], None] = time.sleep) -> kept_store.KeptSource | None:
+    """The kept record of a handoff id, waiting up to `wait_s` for one that is being published (the takeover writes it right
+    after the successor is confirmed, and the successor may already be running the command)."""
+    deadline = time.monotonic() + wait_s
+    while True:
+        found = kept_store.read(store_root, handoff_id)
+        if found is not None or not handoff_id.startswith("handoff_") or time.monotonic() >= deadline:
+            return found
+        sleep(0.5)
+
+
 def _resolve(store_root: Path, target: str, herdr: HerdrCli, env: Mapping[str, str]) -> kept_store.KeptSource | None:
     """The kept source for a handoff id or a source pane; a pane that is not a recorded source still works when its agent is
     one of the managed harnesses (no handoff id then: nothing to update, and no release)."""
-    found = kept_store.read(store_root, target) or kept_store.find_by_source_pane(store_root, target)
+    found = kept_store.find_by_source_pane(store_root, target) or wait_for_record(store_root, target)
     if found is not None:
         return found
     agents = herdr.agents() or []
@@ -377,6 +406,7 @@ def release_for_cli(env: Mapping[str, str], handoff_id: str, force: bool, as_jso
     """`herdr-eng handoff release`: exit 0 released, 1 refused (`source_dirty`: commit or push, or `--force`), 2 unknown handoff."""
     from .store import shared_store_root
     store = shared_store_root(env)
+    wait_for_record(store, handoff_id)
     done = release_source(store, handoff_id, force=force, handoff=HandoffCli(env=dict(env)), herdr=HerdrCli(env=dict(env)),
                           env=env, log=EventLog(store))
     if done.ok:
