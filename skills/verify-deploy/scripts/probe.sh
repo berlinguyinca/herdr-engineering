@@ -30,14 +30,16 @@ esac
 
 # A default server page answers 200 but means the vhost is not routing to the service.
 DEFAULT_PAGE='HTTP Server Test Page|Welcome to nginx|Apache2 [A-Za-z ]*Default Page|<title>It works!|Test Page for the (Apache|Nginx)|Welcome to CentOS|Rocky Linux</title>'
+url="${url%/}"
 origin=$(echo "$url" | sed -E 's#^([a-z]+://[^/]+).*#\1#')
+base_path="${url#"$origin"}"   # a service mounted under a path prefix: routes are relative to it
 norm(){ local x="${1%%\?*}"; x="${x%%#*}"; [ "${#x}" -gt 1 ] && x="${x%/}"; echo "${x:-/}"; }
 for path in /healthz / "$@"; do
   page=$(curl -sL -w '\n%{http_code} %{url_effective}' "$url$path")
   last=$(printf '%s' "$page" | tail -n1); c=${last%% *}; eff=${last#* }
   eff_path="${eff#"$origin"}"
   if ! [[ "$c" =~ ^2 ]]; then bad "GET $path $c"
-  elif [[ "$eff" != "$origin"* ]] || [ "$(norm "$eff_path")" != "$(norm "$path")" ]; then
+  elif [[ "$eff" != "$origin"* ]] || [ "$(norm "$eff_path")" != "$(norm "$base_path$path")" ]; then
     bad "route $path: redirected to $eff"
   elif printf '%s' "$page" | grep -qiE "$DEFAULT_PAGE"; then bad "GET $path $c serves the web server's default page, not this service (add a location for it in the vhost)"
   else ok "GET $path $c"; fi

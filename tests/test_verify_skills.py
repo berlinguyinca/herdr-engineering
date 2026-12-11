@@ -481,7 +481,7 @@ def test_remote_stub_scan_docs_pass_the_directory_after_double_dash():
 def test_crawl_flags_a_required_route_that_lands_elsewhere():
     crawl = _load_crawl()
     assert not crawl.landing_mismatch("http://h/compare", "http://h/compare/")
-    assert not crawl.landing_mismatch("http://h/#/settings", "http://h/")
+    assert crawl.landing_mismatch("http://h/#/settings", "http://h/")
     assert crawl.landing_mismatch("http://h/compare", "http://h/login")
     assert crawl.landing_mismatch("http://h/compare", "https://h/compare")
     assert crawl.landing_mismatch("http://h/compare", "http://other/compare")
@@ -493,3 +493,37 @@ def test_stub_scan_placeholder_attribute_is_exempt_but_not_other_markers_on_the_
     (tmp_path / "bad.html").write_text('<input placeholder="Search"> <!-- TODO real search -->\n')
     r = _scan(str(tmp_path))
     assert r.returncode == 2 and "bad.html:1" in r.stdout and "ok.html" not in r.stdout
+
+
+def test_crawl_hash_routes_are_distinguished_and_off_origin_landings_are_defects():
+    crawl = _load_crawl()
+    assert crawl.landing_mismatch("http://h/#/settings", "http://h/#/login")
+    assert not crawl.landing_mismatch("http://h/#/settings", "http://h/#/settings")
+    page = dict(url="http://h/out", final_url="http://elsewhere/x", status=200, phone_status=200, console_errors=[],
+                failed_requests=[], errors=[], text_chars=500, phone_text_chars=500)
+    assert any("another origin" in d for d in crawl.defects([page]))
+
+
+def test_probe_works_for_a_service_under_a_path_prefix():
+    import http.server
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            ok = self.path in ("/svc/healthz", "/svc/", "/svc/docs")
+            body = b"ok"
+            self.send_response(200 if ok else 404)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = _handler_server(H)
+    base = f"http://127.0.0.1:{server.server_address[1]}/svc"
+    try:
+        r, other = _probe(base + "/", "", "/docs")
+        assert "PASS  GET /healthz 200" in r.stdout and "PASS  GET /docs 200" in r.stdout, r.stdout
+        assert not any("route " in x for x in other)
+    finally:
+        server.shutdown()

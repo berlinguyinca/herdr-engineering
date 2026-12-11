@@ -27,7 +27,7 @@ Reference to match: <repo/URL/screenshot>    (visual + API + behaviour parity re
 | A1 | Website: every nav link loads, no console errors | verify-web crawl, report.json | open |
 | A2 | Look and feel matches <reference> | side-by-side screenshots, listed differences = 0 | open |
 | A3 | Denoising removes known-impossible peaks | golden fixture test against the deployed URL | open |
-| A4 | MCP server answers initialize + tools/list | verify-deploy mcp probe | open |
+| A4 | MCP server answers initialize + tools/list | verify-deploy probe.sh (initialize) + an MCP client call to tools/list from verify-functional | open |
 ...
 | D1 | It compiles / builds | `<the repo's build or typecheck command>` exit 0 after the last change | open |
 | D2 | All local tests pass | `<the repo's test command>`: the LATEST run, after the last change, 0 failures | open |

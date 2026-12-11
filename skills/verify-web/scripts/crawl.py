@@ -41,7 +41,9 @@ def landing_mismatch(requested, final):
     fragment/query are ignored). Used for explicitly required routes, which must load where they say."""
     a, b = urlparse(requested), urlparse(final)
     norm = lambda path: (path.rstrip("/") or "/")  # noqa: E731
-    return (a.scheme, a.netloc, norm(a.path)) != (b.scheme, b.netloc, norm(b.path))
+    # a required hash route (/#/settings) is identified by its fragment too
+    frag = (a.fragment == b.fragment) if a.fragment else True
+    return (a.scheme, a.netloc, norm(a.path)) != (b.scheme, b.netloc, norm(b.path)) or not frag
 
 
 def may_visit(url, seen, required, max_pages):
@@ -115,6 +117,9 @@ def crawl(browser, start, out, max_pages, routes=()):
 def defects(pages):
     out = []
     for p in pages:
+        fu = p.get("final_url")
+        if fu and urlparse(fu).netloc != urlparse(p["url"]).netloc:
+            out.append(f"{p['url']}: navigation ended on another origin: {fu}")
         if not (isinstance(p["status"], int) and 200 <= p["status"] < 300):
             out.append(f"{p['url']}: status {p['status']}")
         ps = p.get("phone_status")
