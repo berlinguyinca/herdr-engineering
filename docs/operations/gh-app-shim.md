@@ -1,15 +1,16 @@
 # Agent `gh` on the herdr-engineering GitHub App
 
 `scripts/gh-app-shim` is installed as `gh` ahead of the real binary
-(`~/.local/share/herdr-gh-app/gh-app-shim`, linked from `~/.local/bin/gh`). Each call runs the real gh with an
-installation token of the herdr-engineering App (id 5532935) for the repository's owner, so agent traffic uses the
-App's per-installation rate limit (5000-12500/h each) instead of the owner's personal OAuth token. That token stays
+(`~/.local/share/herdr-gh-app/gh-app-shim`, linked from `~/.local/bin/gh`). For the agents' high-volume
+calls (the allowlists below) it runs the real gh with an installation token of the herdr-engineering App (id
+5532935) for the repository's owner, so that traffic uses the App's per-installation rate limit (5000-12500/h each)
+instead of the owner's personal OAuth token. Every other call runs unchanged with the operator's login. That token stays
 for Woodpecker (webhooks, config fetch, statuses, clones), which stalls when it runs out.
 
 - Owner: `-R/--repo`, `GH_REPO`, a `repos|orgs|users/<owner>` api path, a github.com URL, else the cwd's `origin`.
 - Reads use the App only for an allowlist (`APP_READS`): `pr view/list/checks/diff`, `issue view/list`, `run`,
-  `workflow`, `release`, `label` and `cache` reads (subcommand right after the group), `gh api` GETs under
-  `repos/OWNER/REPO`, and graphql queries. Other reads (`repo`, `search`, `browse`, ...) keep the operator's login.
+  `workflow`, `release`, `label` and `cache` reads (subcommand right after the group), `gh api` GETs of
+  repository data under `repos/OWNER/REPO` (`_API_REPO_READ`), and graphql queries. Other reads (`repo`, `search`, `browse`, ...) keep the operator's login.
 - Writes use it only for an allowlist: `pr create/comment/edit/close/reopen/ready/merge/
   update-branch` and `issue create/comment/edit/close/reopen`, each with the subcommand right after the group and
   only the flags listed for it in `WRITE_COMMANDS`, plus `gh api` writes to a repo's `issues`, `pulls` or

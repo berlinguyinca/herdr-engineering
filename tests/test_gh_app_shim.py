@@ -155,6 +155,13 @@ def test_read_classification(args, read):
     (["api", "repos/{owner}/{repo}/pulls"], True),
     (["api", "graphql", "-f", "query={ repository(owner:\"a\", name:\"b\") { id } }"], True),
     (["api", "issues"], False),            # issues assigned to the authenticated user
+    (["api", "repos/a/b"], True),
+    (["api", "repos/a/b/commits/abc/check-runs"], True),
+    (["api", "repos/a/b/actions/runs?per_page=5"], True),
+    (["api", "repos/a/b/subscription"], False),
+    (["api", "repos/a/b/collaborators/x/permission"], False),
+    (["api", "repos/a/b/notifications"], False),
+    (["api", "repos/a/b/actions/secrets"], False),
     (["api", "orgs/a/repos"], False),
     (["repo", "clone", "a/b"], False),
     (["repo", "view", "a/b"], False),

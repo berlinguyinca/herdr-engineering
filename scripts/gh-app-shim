@@ -406,7 +406,12 @@ APP_READS = {
     "label": {"list"},
     "cache": {"list"},
 }
-_API_REPO_READ = re.compile(r"^/?repos/[A-Za-z0-9{][A-Za-z0-9-}]*/[A-Za-z0-9_.{}-]+(?:[/?]|$)")
+# gh api reads the App serves: repository data that is the same for every caller. Endpoints about the caller
+# (subscription, notifications, invitations, collaborators/<u>/permission, keys, ...) are not listed.
+_API_REPO_READ = re.compile(
+    r"^/?repos/[A-Za-z0-9{][A-Za-z0-9-}]*/[A-Za-z0-9_.{}-]+"
+    r"(?:/(?:pulls|issues|commits|statuses|status|check-runs|check-suites|contents|branches|compare|git|"
+    r"releases|labels|milestones|tags|readme|actions/(?:runs|jobs|workflows|artifacts))(?:[/?]|$)|/?(?:\?|$))")
 
 
 def app_read(args: list[str]) -> bool:
@@ -691,16 +696,18 @@ def main(argv: list[str]) -> int:
                                             "--version", "version", "completion"))
     if use_app and (needs_user_identity(args) or not targets_github_com(args)):
         use_app = False
-    if use_app:
+    # Decide eligibility first: a command the App never serves must not wait on App authentication.
+    reading = use_app and app_read(args)
+    needed = write_permissions(args) if use_app and not is_read(args) else None
+    if reading or needed:
         owner = owner_of(args)
         got = token_for(owner) if owner else None
         if got:
             token, perms = got
-            needed = None if is_read(args) else write_permissions(args)
-            if app_read(args) or (needed and all(perms.get(p) == "write" for p in needed)):
+            if reading or all(perms.get(p) == "write" for p in needed):
                 env["GH_TOKEN"] = token
             else:
-                log(f"user-token owner={owner} reason=write_not_covered cmd={args[0]}")
+                log(f"user-token owner={owner} reason=app_lacks_write cmd={args[0]}")
         elif owner is None:
             log(f"fallback reason=no_owner cmd={args[0]}")
     os.execve(gh, [gh, *args], env)
