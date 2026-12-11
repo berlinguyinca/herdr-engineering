@@ -757,13 +757,28 @@ _IDENTITY_FLAGS = {"-a", "--assignee", "-A", "--author", "-S", "--search", "--me
 
 
 def _flag_values(args: list[str], flags: set) -> list[str]:
-    """The values given to the named flags (--flag value or --flag=value), nothing else."""
-    out = []
-    for i, a in enumerate(args):
-        if a in flags and i + 1 < len(args):
-            out.append(args[i + 1])
-        elif "=" in a and a.split("=", 1)[0] in flags:
-            out.append(a.split("=", 1)[1])
+    """The values given to the named flags, walking left to right like gh: --flag value, --flag=value, -fvalue and
+    -f=value. A token that is the value of another flag (a body or title) is skipped, never read as a flag."""
+    out, i = [], 0
+    while i < len(args):
+        a = args[i]
+        if a == "--":
+            break
+        name = a.split("=", 1)[0] if a.startswith("--") else a[:2]
+        if a in flags:
+            if i + 1 < len(args):
+                out.append(args[i + 1])
+            i += 2
+            continue
+        if name in flags and len(a) > len(name):  # --flag=value, -fvalue, -f=value
+            value = a[len(name):]
+            out.append(value[1:] if value.startswith("=") else value)
+            i += 1
+            continue
+        if a in TEXT_VALUE_FLAGS:
+            i += 2  # the next token is that flag's value (a body, a title, ...)
+            continue
+        i += 1
     return out
 
 

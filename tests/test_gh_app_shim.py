@@ -349,6 +349,11 @@ def test_a_read_the_installation_cannot_serve_keeps_the_user_login():
     (["pr", "list", "-S", "review-requested:@me"], True),
     (["issue", "comment", "3", "-b", "ping @me later"], False),
     (["pr", "create", "-t", "x", "-b", "cc @me"], False),
+    (["issue", "comment", "3", "-b", "--assignee", "-R", "a/b"], False),   # body text "--assignee"
+    (["issue", "comment", "3", "--body", "--author=@me"], False),         # body text "--author=@me"
+    (["pr", "list", "-a@me"], True),
+    (["pr", "list", "-a=@me"], True),
+    (["pr", "list", "-A", "@me"], True),
     (["pr", "view", "1", "--json", "title,state"], False),
     (["pr", "view", "1", "-R", "acme/code-reviewer"], False),
     (["api", "-X", "POST", "repos/a/b/issues/3/comments", "-f", "body=x"], False),
