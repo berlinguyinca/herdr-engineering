@@ -28,7 +28,7 @@ Pass `--routes` with every page the spec or `ACCEPTANCE.md` names. The crawler o
 That misses SPA routes, and it misses pages whose nav link someone deleted. Deleting a link to a
 broken page does not fix the page. If the spec requires it, it must load.
 
-- Exit 0: every reachable page is 2xx, with no console errors, no failed sub-requests and no empty page.
+- Exit 0: every reachable page is 2xx, with no console errors, no failed sub-requests, no empty page, and no discovered link that redirects to a different path or origin (a login page counts; a trailing-slash redirect does not).
 - Exit 2: defects are listed. Fix every one, redeploy, and crawl again.
 - Exit 3: Playwright or Chromium is missing. **Install it** (`python3 -m pip install playwright &&
   python3 -m playwright install chromium`, in a venv if needed) and rerun. Never treat a missing

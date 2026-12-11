@@ -661,3 +661,16 @@ def test_probe_tls_check_is_bounded_by_the_deadline():
         srv.close()
         for c in held:
             c.close()
+
+
+def test_crawl_discovered_link_redirecting_elsewhere_is_a_defect_but_trailing_slash_is_not():
+    crawl = _load_crawl()
+    base = dict(status=200, phone_status=200, console_errors=[], failed_requests=[], errors=[], text_chars=500,
+                phone_text_chars=500)
+    a, b = "http://h/a", "http://h/b"
+    bad = dict(base, url=a, final_url="http://h/login", redirects=[
+        dict(viewport="desktop", url=a, final_url="http://h/login", mismatch=crawl.landing_mismatch(a, "http://h/login"))])
+    ok = dict(base, url=b, final_url="http://h/b/", redirects=[
+        dict(viewport="desktop", url=b, final_url="http://h/b/", mismatch=crawl.landing_mismatch(b, "http://h/b/"))])
+    assert any("redirected to a different page" in d and "/login" in d for d in crawl.defects([bad]))
+    assert crawl.defects([ok]) == []

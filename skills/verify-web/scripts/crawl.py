@@ -7,7 +7,7 @@ visible text length, and takes a desktop and a phone screenshot. With --referenc
 the reference site too and writes side-by-side pairs for visual comparison.
 
 Exit status: 0 only when every page is 2xx, no console errors, no failed requests,
-and no page is near-empty. 2 = defects found. 3 = Playwright/Chromium missing (never a
+no page is near-empty, and no discovered link lands on a different path/origin (login page etc.). 2 = defects found. 3 = Playwright/Chromium missing (never a
 silent "safe fallback": install it with `python3 -m pip install playwright && python3 -m
 playwright install chromium`).
 
@@ -81,7 +81,7 @@ def crawl(browser, start, out, max_pages, routes=()):
                 status = resp.status if resp else None
                 rec["final_url" if vp == "desktop" else "phone_final_url"] = pg.url
                 if url not in explicit and pg.url.split("#")[0] != url.split("#")[0]:
-                    rec.setdefault("redirects", []).append(dict(viewport=vp, url=url, final_url=pg.url))
+                    rec.setdefault("redirects", []).append(dict(viewport=vp, url=url, final_url=pg.url, mismatch=landing_mismatch(url, pg.url)))
                 if url in explicit and landing_mismatch(url, pg.url):
                     rec["errors"].append(f"{tag}required route redirected to {pg.url}")
                 # Links are collected on both viewports: a phone-only nav (hamburger menu) must be crawled too.
@@ -132,6 +132,10 @@ def defects(pages):
             out.append(f"{p['url']}: page is near-empty on the phone viewport ({pt} chars)")
         for e in p.get("errors", []):
             out.append(f"{p['url']}: {e}")
+        for r in p.get("redirects", []):  # a discovered link that lands on another path/origin is a broken link, not a note
+            if r.get("mismatch"):
+                vp = "" if r.get("viewport", "desktop") == "desktop" else f" ({r['viewport']})"
+                out.append(f"{p['url']}: discovered link redirected to a different page{vp}: {r['final_url']}")
         if p["console_errors"]:
             out.append(f"{p['url']}: {len(p['console_errors'])} console error(s): {p['console_errors'][0]}")
         if p["failed_requests"]:
@@ -174,7 +178,7 @@ def main():
     if ref is not None:
         print(f"reference pages: {len(ref)}; routes missing here: {report['routes_in_reference_missing_here']}")
     print(f"\nscreenshots: {a.out}/site/*.png" + (f" and {a.out}/reference/*.png" if ref else ""))
-    for rd in redirects:  # login and canonical-slash redirects are normal for discovered links: visible, not defects
+    for rd in redirects:  # trailing-slash redirects are benign (WARN only); any other landing is also listed under DEFECTS
         print(f"WARN  {rd['url']} redirected to {rd['final_url']}" + ("" if rd["viewport"] == "desktop" else f" ({rd['viewport']})"))
     if skipped:
         print(f"\nWARNING: {len(skipped)} discovered page(s) NOT visited because of --max-pages {a.max_pages} (raise it or list them in --routes):")
