@@ -483,6 +483,11 @@ def app_read(args: list[str]) -> tuple[str, ...] | None:
             if re.fullmatch(pattern, m.group(1)):
                 return needed
         return None
+    # grouped short flags (-da, -da@me) cannot be split without each command's own flag table, so a read that uses
+    # them keeps the operator's login
+    if any(f.startswith("-") and not f.startswith("--") and len(f) > 2 and f[:2] not in _IDENTITY_FLAGS
+           for f in _flags_outside_values(args[2:])):
+        return None
     return APP_READS.get(args[0], {}).get(args[1])  # the subcommand right after the group
 
 
@@ -810,10 +815,7 @@ def needs_user_identity(args: list[str]) -> bool:
     # body or title it is just text.
     if any("@me" in v for v in _flag_values(args, _IDENTITY_FLAGS)):
         return True
-    # grouped short flags (-da@me) cannot be split without each command's flag table: any flag token outside a
-    # body or title that mentions @me keeps the operator's login
-    if any("@me" in f for f in _flags_outside_values(args)):
-        return True
+
     # gh repo list without an OWNER lists the authenticated user's repositories
     if args[:2] == ["repo", "list"] and _repo_list_owner(args[2:]) is None:
         return True

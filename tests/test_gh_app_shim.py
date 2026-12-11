@@ -261,6 +261,13 @@ def test_read_classification(args, read):
     assert shim.is_read(args) is read
 
 
+def test_app_read_allowlist_grouped():
+    for args in (["pr", "list", "-da@me"], ["pr", "list", "-da", "@me"], ["pr", "list", "-dL5"]):
+        assert not shim.app_read(args)
+    assert shim.app_read(["pr", "list", "-a@me"])  # an identity flag: needs_user_identity decides
+    assert shim.needs_user_identity(["pr", "list", "-a@me"])
+
+
 @pytest.mark.parametrize("args,routed", [
     (["pr", "view", "1"], True),
     (["pr", "checks", "1"], True),
@@ -354,7 +361,7 @@ def test_a_read_the_installation_cannot_serve_keeps_the_user_login():
     (["pr", "list", "-a@me"], True),
     (["pr", "list", "-a=@me"], True),
     (["pr", "list", "-A", "@me"], True),
-    (["pr", "list", "-da@me"], True),
+    (["api", "-X", "POST", "repos/a/b/issues/3/comments", "-fbody=cc @me"], False),
     (["issue", "comment", "3", "-b", "--comments"], False),             # body text "--comments"
     (["issue", "comment", "3", "-b", "--json=comments"], False),        # body text "--json=comments"
     (["pr", "view", "1", "--json", "title,state"], False),
