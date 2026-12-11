@@ -174,6 +174,9 @@ def test_identity_dependent_calls_keep_the_user_token(args, user):
     (["issue", "create", "-p", "Roadmap"], None),
     (["issue", "create", "-pRoadmap"], None),
     (["pr", "create", "-b", "-p is fine"], ("pull_requests",)),
+    (["pr", "create", "-t", "--project notes"], ("pull_requests",)),
+    (["pr", "comment", "1", "--edit-last", "-b", "x"], None),
+    (["issue", "comment", "1", "--delete-last"], None),
     (["api", "-X", "PUT", "repos/a/b/pulls/7/update-branch"], ("pull_requests", "contents")),
     (["api", "-X", "POST", "repos/a/b/pulls/7/comments"], ("pull_requests",)),
 ])
