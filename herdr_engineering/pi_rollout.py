@@ -502,6 +502,8 @@ def run_restart(machines: list[str | None], target: str, previous: str | None, s
             results.extend({"pane": r.pane_id, "machine": r.machine, "result": "not_started"}
                            for r in queue[queue.index(pane) + 1:])
             break
+        if res["result"] == "current" and canary and pane.pane_id == canary:
+            canary_pending = False        # the requested canary is already on the target: nothing to prove, nothing replaces it
         if res["result"] in ("skipped", "current"):
             continue                      # such a pane never tested the release: the next one is the canary
         first, canary_pending = canary_pending, False
@@ -531,6 +533,9 @@ def rollback_canary(h: Herdr, pane: PiPane, failed: dict[str, Any], previous: st
     if not session:
         return {"result": "restaged_only", "revision": previous, "reason": "canary has no session id; restart it by hand"}
     live = h.pane(pane.pane_id)
+    if live is not None and live.session_id and live.session_id != session:
+        return {"result": "skipped", "reason": f"pane now runs session {live.session_id}, not {session}; not touched; "
+                f"restaged {previous[:12]}"}
     fg_first = h.foreground(pane.pane_id)
     if at_shell(fg_first):
         live = None if live is None else live      # at a shell: nothing to interrupt
