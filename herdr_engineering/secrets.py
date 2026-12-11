@@ -144,9 +144,10 @@ def read_secret(name: str, env: Mapping[str, str] = os.environ, strict: bool = F
         value = _read_file(Path(os.path.expanduser(file_env)), strict)
         if value is not None:
             return value
-    if secrets_dir().is_symlink():
+    dproblem = dir_problem()
+    if dproblem:
         if strict:
-            raise OSError(f"{secrets_dir()} is a symlink (refused)")
+            raise OSError(dproblem)
     else:
         value = _read_file(secret_path(name), strict)
         if value is not None:
@@ -215,7 +216,12 @@ def _fix_child(dfd: int, name: str) -> bool:
     try:
         fd = os.open(name, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0), dir_fd=dfd)
     except PermissionError:
-        os.chmod(name, FILE_MODE, dir_fd=dfd)       # confirmed above: regular, owned, not a symlink
+        # confirmed above: regular, owned, not a symlink. Never follow a swapped-in link: where the
+        # platform cannot chmod without following (no lchmod), leave it for the owner.
+        try:
+            os.chmod(name, FILE_MODE, dir_fd=dfd, follow_symlinks=False)
+        except (NotImplementedError, OSError):
+            return False
         return True
     except OSError:
         return False
@@ -236,9 +242,26 @@ def fix_perms() -> list[str]:
     changed: list[str] = []
     if d.is_symlink():
         raise SecretError(f"{d} is a symlink (refused): nothing was changed")
-    try:
-        dfd = os.open(d, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0))
-    except OSError:
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    dfd = None
+    if os.path.lexists(d):
+        try:
+            dfd = os.open(d, flags)
+        except PermissionError:      # e.g. mode 0000: confirm an owned directory, restore access, reopen
+            try:
+                st0 = os.lstat(d)
+                if stat.S_ISDIR(st0.st_mode) and st0.st_uid == os.getuid():
+                    os.chmod(d, DIR_MODE, follow_symlinks=False)
+                    changed.append(str(d))
+                    dfd = os.open(d, flags)
+            except (NotImplementedError, OSError):
+                dfd = None
+            if dfd is None:
+                raise SecretError(f"cannot repair {d}: chmod 700 it manually") from None
+        except OSError:
+            dfd = None
+    if dfd is None:
+        _fix_legacy(changed)
         return changed
     try:
         st = os.fstat(dfd)
@@ -252,7 +275,24 @@ def fix_perms() -> list[str]:
                 changed.append(name)
     finally:
         os.close(dfd)
+    _fix_legacy(changed)
     return changed
+
+
+def _fix_legacy(changed: list[str]) -> None:
+    """The legacy llm-api-key file is read for HERDR_LLM_API_KEY, so its mode is repaired too."""
+    lp = legacy_path(LEGACY_LLM_NAME)
+    if lp is None:
+        return
+    try:
+        pfd = os.open(lp.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0))
+    except OSError:
+        return
+    try:
+        if _fix_child(pfd, lp.name):
+            changed.append(str(lp))
+    finally:
+        os.close(pfd)
 
 
 # ---- registry ---------------------------------------------------------------------------------

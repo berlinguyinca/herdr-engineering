@@ -563,3 +563,32 @@ def test_inventory_flags_a_nonregular_legacy_path(home, monkeypatch):
     legacy.mkdir(parents=True)
     st = {e.name: e for e in store.list_entries("zzz")}
     assert st["HERDR_LLM_API_KEY"].status == "unsafe"
+
+
+def test_reader_refuses_a_store_dir_that_is_not_0700(home):
+    store.write_secret("ALPHA_KEY", "tok")
+    d = store.secrets_dir()
+    os.chmod(d, 0o755)
+    assert store.read_secret("ALPHA_KEY", {}) is None
+    with pytest.raises(OSError):
+        store.read_secret("ALPHA_KEY", {}, strict=True)
+    os.chmod(d, 0o700)
+    assert store.read_secret("ALPHA_KEY", {}) == "tok"
+
+
+def test_fix_perms_restores_a_0000_store_dir_and_reports_failure_honestly(home, capsys):
+    store.write_secret("ALPHA_KEY", "tok")
+    d = store.secrets_dir()
+    os.chmod(d, 0)
+    assert main(["secret", "fix-perms"]) == 0
+    assert mode(d) == 0o700 and store.read_secret("ALPHA_KEY", {}) == "tok"
+
+
+def test_fix_perms_repairs_the_legacy_llm_key_file(home):
+    legacy = home / ".config/herdr-engineering/llm-api-key"
+    legacy.parent.mkdir(parents=True)
+    legacy.write_text("v\n")
+    os.chmod(legacy, 0o644)
+    assert store.read_secret("HERDR_LLM_API_KEY", {}) is None
+    assert str(legacy) in store.fix_perms()
+    assert mode(legacy) == 0o600 and store.read_secret("HERDR_LLM_API_KEY", {}) == "v"
