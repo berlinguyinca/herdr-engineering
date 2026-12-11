@@ -1,0 +1,75 @@
+{
+ "agent": "claude",
+ "session_id": "sess-handoff_only",
+ "record": "[redacted]",
+ "method": "explicit",
+ "cwd": "/work/proj",
+ "prompts": [
+  {
+   "n": 1,
+   "ts": "2026-12-09T08:00:00Z",
+   "text": "Resume HerdR handoff handoff_0123456789abcdef0123456789abcdef. First read /home/u/.local/share/herdr-handoff/store/outbox/handoff_0123.json in full"
+  },
+  {
+   "n": 2,
+   "ts": "2026-12-09T08:01:00Z",
+   "text": "continue"
+  },
+  {
+   "n": 3,
+   "ts": "2026-12-09T08:02:00Z",
+   "text": "ok"
+  },
+  {
+   "n": 4,
+   "ts": "2026-12-09T08:03:00Z",
+   "text": "go on"
+  },
+  {
+   "n": 5,
+   "ts": "2026-12-09T08:04:00Z",
+   "text": "yes"
+  },
+  {
+   "n": 6,
+   "ts": "2026-12-09T08:05:00Z",
+   "text": "/compact"
+  },
+  {
+   "n": 7,
+   "ts": "2026-12-09T08:06:00Z",
+   "text": "thanks"
+  },
+  {
+   "n": 8,
+   "ts": "2026-12-09T08:07:00Z",
+   "text": "ok"
+  },
+  {
+   "n": 9,
+   "ts": "2026-12-09T08:08:00Z",
+   "text": "continue please"
+  },
+  {
+   "n": 10,
+   "ts": "2026-12-09T08:09:00Z",
+   "text": "do it"
+  },
+  {
+   "n": 11,
+   "ts": "2026-12-09T08:10:00Z",
+   "text": "next"
+  },
+  {
+   "n": 12,
+   "ts": "2026-12-09T08:11:00Z",
+   "text": "yes"
+  },
+  {
+   "n": 13,
+   "ts": "2026-12-09T08:12:00Z",
+   "text": "go"
+  }
+ ],
+ "prompts_total": 13
+}
