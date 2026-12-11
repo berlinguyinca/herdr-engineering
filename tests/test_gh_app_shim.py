@@ -354,6 +354,9 @@ def test_a_read_the_installation_cannot_serve_keeps_the_user_login():
     (["pr", "list", "-a@me"], True),
     (["pr", "list", "-a=@me"], True),
     (["pr", "list", "-A", "@me"], True),
+    (["pr", "list", "-da@me"], True),
+    (["issue", "comment", "3", "-b", "--comments"], False),             # body text "--comments"
+    (["issue", "comment", "3", "-b", "--json=comments"], False),        # body text "--json=comments"
     (["pr", "view", "1", "--json", "title,state"], False),
     (["pr", "view", "1", "-R", "acme/code-reviewer"], False),
     (["api", "-X", "POST", "repos/a/b/issues/3/comments", "-f", "body=x"], False),

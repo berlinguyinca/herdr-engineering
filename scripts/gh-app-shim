@@ -782,15 +782,26 @@ def _flag_values(args: list[str], flags: set) -> list[str]:
     return out
 
 
+def _flags_outside_values(args: list[str]) -> list[str]:
+    """Every flag token, walking left to right; the values of text flags (bodies, titles, ...) are skipped."""
+    out, i = [], 0
+    while i < len(args):
+        a = args[i]
+        if a == "--":
+            break
+        if a in TEXT_VALUE_FLAGS:
+            out.append(a)
+            i += 2
+            continue
+        if a.startswith("-"):
+            out.append(a)
+        i += 1
+    return out
+
+
 def _json_fields(args: list[str]) -> list[str]:
     """The values of --json (the requested fields): only these, never routes, repository names or bodies."""
-    out = []
-    for i, a in enumerate(args):
-        if a == "--json" and i + 1 < len(args):
-            out.append(args[i + 1])
-        elif a.startswith("--json="):
-            out.append(a.split("=", 1)[1])
-    return out
+    return _flag_values(args, {"--json"})
 
 
 def needs_user_identity(args: list[str]) -> bool:
@@ -799,13 +810,17 @@ def needs_user_identity(args: list[str]) -> bool:
     # body or title it is just text.
     if any("@me" in v for v in _flag_values(args, _IDENTITY_FLAGS)):
         return True
+    # grouped short flags (-da@me) cannot be split without each command's flag table: any flag token outside a
+    # body or title that mentions @me keeps the operator's login
+    if any("@me" in f for f in _flags_outside_values(args)):
+        return True
     # gh repo list without an OWNER lists the authenticated user's repositories
     if args[:2] == ["repo", "list"] and _repo_list_owner(args[2:]) is None:
         return True
     # --json fields such as viewerPermission or viewerHasStarred describe the authenticated viewer; comments,
     # reviews and reaction groups carry viewer fields inside each item (viewerDidAuthor, viewerHasReacted), and
     # --comments prints them, so any of these keeps the operator's login.
-    if any(a == "--comments" or a.startswith("--comments=") for a in args) or any(re.search(r"viewer|comments|reviews|reaction", f, re.I)
+    if any(a == "--comments" or a.startswith("--comments=") for a in _flags_outside_values(args)) or any(re.search(r"viewer|comments|reviews|reaction", f, re.I)
                                    for f in _json_fields(args)):
         return True
     # `gh status`, `gh pr status` and `gh issue status` report on the authenticated viewer.
