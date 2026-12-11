@@ -9,7 +9,7 @@ for Woodpecker (webhooks, config fetch, statuses, clones), which stalls when it 
 
 - Owner: `-R/--repo`, `GH_REPO`, a `repos|orgs|users/<owner>` api path, a github.com URL, else the cwd's `origin`.
 - Reads use the App only for an allowlist (`APP_READS`): `pr view/list/checks/diff`, `issue view/list`, `run`,
-  `workflow`, `release`, `label` and `cache` reads (subcommand right after the group), `gh api` GETs of
+  `workflow`, `label` and `cache` reads (subcommand right after the group), `gh api` GETs of
   repository data under `repos/OWNER/REPO` (`_API_REPO_READ`). Raw `gh api graphql` keeps the operator's login. Other reads (`repo`, `search`, `browse`, ...) keep the operator's login.
 - Writes use it only for an allowlist: `pr create/comment/edit/close/reopen/ready/merge/
   update-branch` and `issue create/comment/edit/close/reopen`, each with the subcommand right after the group and

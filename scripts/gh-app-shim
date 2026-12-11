@@ -129,30 +129,35 @@ def _git(cwd: str | None, *args: str) -> str | None:
     return out.stdout.strip() if out.returncode == 0 else None
 
 
+_GITHUB_REMOTE = re.compile(
+    r"^(?:https?://(?:[^@/]+@)?github\.com/|ssh://(?:[^@/]+@)?github\.com(?::\d+)?/|[^@/:]+@github\.com:)"
+    r"([A-Za-z0-9][A-Za-z0-9-]{0,38})/", re.I)
+
+
+def _remote_owner(url: str) -> str | None:
+    """The owner of a git remote URL whose host is exactly github.com; None for any other host."""
+    m = _GITHUB_REMOTE.match(url.strip())
+    return m.group(1).lower() if m else None
+
+
 def _git_remote_owner(cwd: str | None = None) -> str | None:
     """The owner gh itself would pick: the `gh repo set-default` choice (git config
-    remote.<name>.gh-resolved = base or OWNER/REPO), else the origin remote."""
+    remote.<name>.gh-resolved = base or OWNER/REPO), else the origin remote. A remote on another host gives None
+    (never a fallback to origin): the App token is only for github.com."""
     resolved = _git(cwd, "config", "--get-regexp", r"^remote\..*\.gh-resolved$")
     for line in (resolved or "").splitlines():
         key, _, value = line.partition(" ")
         value = value.strip()
-        if value and value != "base":
-            owner = _repo_owner(value)
-            if owner:
-                return owner
         if value == "base":
             remote = key[len("remote."):-len(".gh-resolved")]
-            m = _URL_OWNER.search(_git(cwd, "remote", "get-url", remote) or "")
-            if m:
-                return m.group(1).lower()
-    m = _URL_OWNER.search(_git(cwd, "remote", "get-url", "origin") or "")
-    return m.group(1).lower() if m else None
-
-
-_REPO_LIST_FLAGS = {"-L": True, "--limit": True, "-l": True, "--language": True, "--topic": True,
-                    "--visibility": True, "--json": True, "-q": True, "--jq": True, "-t": True, "--template": True,
-                    "--source": False, "--fork": False, "--archived": False, "--no-archived": False,
-                    "-w": False, "--web": False}
+            return _remote_owner(_git(cwd, "remote", "get-url", remote) or "")
+        if value:
+            # OWNER/REPO on the default host, or HOST/OWNER/REPO
+            parts = value.split("/")
+            if len(parts) == 3 and parts[0].lower() != "github.com":
+                return None
+            return _repo_owner(value)
+    return _remote_owner(_git(cwd, "remote", "get-url", "origin") or "")
 
 
 def _first_positional(rest: list[str], flags: dict) -> str | None:
@@ -239,6 +244,12 @@ def targets_github_com(args: list[str]) -> bool:
     if repo.count("/") == 2 and repo.split("/")[0].lower() != "github.com":
         return False
     return True
+
+
+_REPO_LIST_FLAGS = {"-L": True, "--limit": True, "-l": True, "--language": True, "--topic": True,
+                    "--visibility": True, "--json": True, "-q": True, "--jq": True, "-t": True, "--template": True,
+                    "--source": False, "--fork": False, "--archived": False, "--no-archived": False,
+                    "-w": False, "--web": False}
 
 
 def owner_of(args: list[str], cwd: str | None = None) -> str | None:

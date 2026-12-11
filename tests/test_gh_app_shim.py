@@ -176,6 +176,28 @@ def test_repo_set_default_wins_over_origin(tmp_path, monkeypatch):
     assert shim.owner_of(["pr", "list"], cwd=str(tmp_path)) == "metabolomics-us"
 
 
+@pytest.mark.parametrize("url,owner", [
+    ("https://github.com/metabolomics-us/x.git", "metabolomics-us"),
+    ("git@github.com:InferWeave/x.git", "inferweave"),
+    ("ssh://git@github.com/codingsandmore/x.git", "codingsandmore"),
+    ("https://corp.ghe.com/metabolomics-us/x.git", None),
+    ("git@corp.ghe.com:metabolomics-us/x.git", None),
+    ("https://notgithub.com/a/x.git", None),
+])
+def test_only_github_com_remotes_name_an_owner(url, owner):
+    assert shim._remote_owner(url) == owner
+
+
+def test_default_remote_on_another_host_does_not_fall_back_to_origin(tmp_path, monkeypatch):
+    monkeypatch.delenv("GH_REPO", raising=False)
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    git = ["git", "-C", str(tmp_path)]
+    subprocess.run(git + ["remote", "add", "origin", "https://github.com/metabolomics-us/x.git"], check=True)
+    subprocess.run(git + ["remote", "add", "corp", "https://corp.ghe.com/acme/x.git"], check=True)
+    subprocess.run(git + ["config", "remote.corp.gh-resolved", "base"], check=True)
+    assert shim.owner_of(["pr", "list"], cwd=str(tmp_path)) is None
+
+
 def test_owner_unknown_outside_a_repo(tmp_path, monkeypatch):
     monkeypatch.delenv("GH_REPO", raising=False)
     assert shim.owner_of(["pr", "list"], cwd=str(tmp_path)) is None
