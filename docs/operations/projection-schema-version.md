@@ -1,0 +1,39 @@
+# Projection schema version guard
+
+`PROJECTION_SCHEMA_VERSION` in `herdr_engineering/control_plane/projection_checkpoint.py`
+is the stable build identity for projection checkpoints (W3 of the control-plane
+memory design, `docs/specs/2026-12-05-control-plane-memory-design.md`).
+
+## Rules
+
+- The version is an integer constant. Bump it **only** when the reducers or the
+  capsule format change in a way that alters restored state.
+- Reducer-affecting files: `herdr_engineering/control_plane/repo.py`,
+  `herdr_engineering/control_plane/bridge.py`,
+  `herdr_engineering/control_plane/projection_checkpoint.py`,
+  `herdr_engineering/control_plane/projection_recovery.py`,
+  `herdr_engineering/control_plane/projection_refresh.py`,
+  `herdr_engineering/control_plane/projection_store.py`.
+- If you change a reducer file **without** changing restored state (comments,
+  logging, type annotations, refactors), add a `NO_STATE_CHANGE` marker line
+  next to the constant, e.g.:
+  `NO_STATE_CHANGE: refactor of _event_streams only; restored state unchanged`.
+  The marker is the explicit "no state change" record the design spec requires
+  so the manual bump step cannot be forgotten silently.
+- The CI test `tests/control_plane/test_projection_schema_version.py` fails
+  when a reducer file's content hash changes without a version bump or a
+  `NO_STATE_CHANGE` marker in the same diff.
+
+## Why a constant replaces code_fingerprint()
+
+The old `code_fingerprint()` hashed the reducer source files, so every deploy —
+even a pure docstring edit — invalidated the stored checkpoint and forced a
+full replay. The version constant makes the checkpoint identity explicit and
+reviewed: state-compatible deploys reuse the checkpoint; state-changing deploys
+must bump the version in the same reviewed PR (the deploy then refuses by
+default until a rebuilt checkpoint is ready; an operator override flag exists
+for emergencies — see the spec's Full replay policy paragraph).
+
+The hand-edited compatibility aliases in
+`herdr_engineering/control_plane/projection_compatibility.json` are subsumed
+by this mechanism and are no longer consulted.

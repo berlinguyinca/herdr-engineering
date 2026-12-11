@@ -70,7 +70,7 @@ def checkpoint_is_current(dsn, *, host_aliases=None, inspector_limits=None, chec
     async def check():
         import asyncpg
 
-        from .projection_checkpoint import code_fingerprint, policy_fingerprint
+        from .projection_checkpoint import PROJECTION_SCHEMA_VERSION, policy_fingerprint
         from .projection_store import ProjectionStore
         repo = ControlPlaneRepo(host_aliases=host_aliases, inspector_limits=inspector_limits)
         conn = await asyncpg.connect(dsn)
@@ -78,7 +78,7 @@ def checkpoint_is_current(dsn, *, host_aliases=None, inspector_limits=None, chec
             store = ProjectionStore(conn)
             if not await store.available():
                 return False
-            candidates = await store.candidates(code_fingerprint(), policy_fingerprint(repo))
+            candidates = await store.candidates(str(PROJECTION_SCHEMA_VERSION), policy_fingerprint(repo))
             if not candidates:
                 return False
             current = await conn.fetchval(
