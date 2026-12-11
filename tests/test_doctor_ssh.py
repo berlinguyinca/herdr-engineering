@@ -189,3 +189,20 @@ def test_proxycommand_host_from_an_untrusted_inventory_does_not_execute(tmp_path
     assert r.returncode == 1, r.stdout + r.stderr
     assert json.loads(r.stdout)["hosts"][0]["status"] == "invalid_host"
     assert not marker.exists()
+
+
+def test_non_string_inventory_keys_report_invalid_host_without_a_traceback(tmp_path):
+    repo = tmp_path / "repo"
+    inv = repo / "ansible" / "inventory"
+    inv.mkdir(parents=True)
+    (inv / "hosts.yml").write_text(
+        "all:\n  children:\n    herdr_fleet:\n      children:\n        linux:\n          hosts:\n"
+        "            1234: {}\n            true: {}\n")
+    env = {**os.environ, "HERDR_ENGINEERING_REPO": str(repo)}
+    r = subprocess.run([sys.executable, "-m", "herdr_engineering.cli", "doctor", "ssh", "--json"],
+                       capture_output=True, text=True, env=env)
+    assert "Traceback" not in r.stderr, r.stderr
+    assert r.returncode == 1, r.stdout + r.stderr
+    hosts = json.loads(r.stdout)["hosts"]
+    assert [(h["host"], h["status"], h["command"]) for h in hosts] == [
+        ("1234", "invalid_host", "(not run)"), ("True", "invalid_host", "(not run)")]

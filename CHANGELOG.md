@@ -5,6 +5,8 @@ YYYY-MM-DD. The format follows Keep a Changelog.
 
 ## [Unreleased]
 
+- Fix unstuck-guidance follow-ups: the repeat hook now fires only when the same call returns the same result (or failure) on consecutive repeats, so verify loops stay silent; hook state locks are kept young and stale `*.tmp` files pruned; the SSH block line states the never-replace-a-host-key rule; `doctor ssh` reports non-string inventory keys as `invalid_host` instead of crashing.
+
 ### Add: guide agents out of the places they get stuck (waiting, repetition, guessed flags, ssh)
 
 - Why: 14 days of real sessions showed sleep-and-poll waiting in 29 of 94 sessions (about 11 h idle), 21 classifier denials retried as variants in 12 sessions, repeated identical calls (59 signatures in 16 sessions), 22 guessed-flag errors in 11 sessions, ssh host-key/publickey/alias failures on several hosts, and agents parked 10 h and 69 h on owner questions. See `docs/operations/agent-guidance.md`.

@@ -24,10 +24,10 @@ WAIT_GUIDANCE = (
     "(Claude: run_in_background + one Monitor `until <check>; do sleep 5; done`); CI: "
     "`gh pr checks <n> --watch --fail-fast` or `gh run watch --exit-status` once, with a long timeout. "
     "`gh pr checks` exit 8 means pending, not failed.")
-REPEAT_GUIDANCE = ("Same call made 3 times with the same result. Change approach: read the error, "
+REPEAT_GUIDANCE = ("Same call twice in a row with the same result. Change approach: read the error, "
                    "check --help/docs/code, or report it.")
 PENDING_GUIDANCE = "exit 8 = checks pending; wait with `gh pr checks <n> --watch`"
-REPEAT_AT = 3
+REPEAT_AT = 2
 
 _SLEEP = re.compile(r"(?<![\w./-])sleep\s+(\d+(?:\.\d+)?)([smhd]?)(?![\w.])")
 _LOOP = re.compile(r"\b(?:while|until|for)\b[^\n]*?[;\n]\s*do\b|\bwhile\b|\buntil\b")
@@ -99,36 +99,45 @@ def _session_file(session_id: str, root: Path) -> Path:
 
 def _prune(root: Path, keep: Path, max_age_s: float = 7 * 86400) -> None:
     now = time.time()
-    for f in [*root.glob("*.json"), *root.glob("*.lock")]:
+    for f in [*root.glob("*.json"), *root.glob("*.lock"), *root.glob("*.tmp")]:
         try:
-            if f.stem != keep.stem and now - f.stat().st_mtime > max_age_s:
-                f.unlink()
+            if f.suffix == ".tmp" or f.stem != keep.stem:
+                if now - f.stat().st_mtime > max_age_s:
+                    f.unlink()
         except OSError:
             pass
 
 
-def count_call(session_id: str, sig: str, root: Path | None = None) -> int:
-    """Increment and return how many identical calls this session has made (state file under the state dir)."""
+def count_call(session_id: str, key: str, root: Path | None = None) -> int:
+    """Return how many consecutive times ``key`` (call signature plus result hash) has now been seen.
+
+    Only the last key is kept: a different call or a different result starts the count again at 1.
+    """
     root = root or state_dir()
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     path = _session_file(session_id, root)
     lock = path.with_suffix(".lock")
     with open(lock, "a") as lock_fh:
         fcntl.flock(lock_fh, fcntl.LOCK_EX)  # serialise read-modify-write across concurrent hook processes
+        os.utime(lock_fh.fileno())  # keep a live session's lock young so _prune never unlinks it
         try:
-            counts = json.loads(path.read_text(encoding="utf-8"))
-            counts = counts if isinstance(counts, dict) else {}
+            state = json.loads(path.read_text(encoding="utf-8"))
+            state = state if isinstance(state, dict) else {}
         except (OSError, ValueError):
-            counts = {}
-        counts[sig] = int(counts.get(sig, 0)) + 1
-        if len(counts) > 500:
-            counts = dict(list(counts.items())[-250:])
+            state = {}
+        n = int(state.get("n", 0)) + 1 if state.get("key") == key else 1
         tmp = path.with_suffix(f".{os.getpid()}.tmp")
-        tmp.write_text(json.dumps(counts), encoding="utf-8")
+        tmp.write_text(json.dumps({"key": key, "n": n}), encoding="utf-8")
         os.replace(tmp, path)  # atomic: readers never see a partial file
-        result = counts[sig]
     _prune(root, path)
-    return result
+    return n
+
+
+def result_hash(payload: dict) -> str:
+    """Hash of the tool's result or failure text (``error`` for failures, else ``tool_response``)."""
+    err = payload.get("error")
+    blob = ("error", err) if isinstance(err, str) else ("response", payload.get("tool_response"))
+    return hashlib.sha256(json.dumps(blob, sort_keys=True, default=str).encode()).hexdigest()[:20]
 
 
 def _output_text(payload: dict) -> str:
@@ -168,7 +177,7 @@ def post_tool_guidance(payload: object, root: Path | None = None) -> str | None:
     notes: list[str] = []
     session = payload.get("session_id")
     if isinstance(session, str) and session and payload.get("is_interrupt") is not True:
-        if count_call(session, signature(tool, inp), root) % REPEAT_AT == 0:
+        if count_call(session, f"{signature(tool, inp)}:{result_hash(payload)}", root) % REPEAT_AT == 0:
             notes.append(REPEAT_GUIDANCE)
     command = inp.get("command") if isinstance(inp, dict) else None
     if tool == "Bash" and isinstance(command, str):

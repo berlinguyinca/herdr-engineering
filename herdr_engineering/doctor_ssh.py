@@ -83,9 +83,11 @@ class HostResult:
     command: str
 
 
-def probe(host: str, *, ssh_config: str | None = None, extra_options: tuple[str, ...] = (),
+def probe(host: str | object, *, ssh_config: str | None = None, extra_options: tuple[str, ...] = (),
           connect_timeout: int = 8, ssh: str = "ssh") -> HostResult:
-    if host.startswith("-") or not _HOSTNAME.fullmatch(host):
+    if not isinstance(host, str) or host.startswith("-") or not _HOSTNAME.fullmatch(host):
+        # a YAML key such as 1234 or true arrives as int/bool: never a host name, never passed to ssh
+        host = host if isinstance(host, str) else str(host)
         return HostResult(host, INVALID_HOST, "host name rejected before running ssh", FIXES[INVALID_HOST],
                           "(not run)")
     argv = [ssh, "-o", "BatchMode=yes", "-o", f"ConnectTimeout={connect_timeout}"]

@@ -11,6 +11,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -70,10 +71,10 @@ def ok_result(text="same\n"):
     return {"tool_response": {"stdout": text, "stderr": "", "interrupted": False, "isImage": False}}
 
 
-def test_third_identical_call_gets_repeat_guidance_and_state_lives_under_the_state_dir(tmp_path):
-    outs = [hook("PostToolUse", post("PostToolUse", "ls  -la", **ok_result()), tmp_path) for _ in range(3)]
-    assert outs[0] is None and outs[1] is None
-    assert outs[2] == {"hookEventName": "PostToolUse", "additionalContext": ag.REPEAT_GUIDANCE}
+def test_second_identical_call_with_same_result_gets_repeat_guidance_and_state_lives_under_the_state_dir(tmp_path):
+    outs = [hook("PostToolUse", post("PostToolUse", "ls  -la", **ok_result()), tmp_path) for _ in range(2)]
+    assert outs[0] is None
+    assert outs[1] == {"hookEventName": "PostToolUse", "additionalContext": ag.REPEAT_GUIDANCE}
     state = tmp_path / "herdr-engineering" / "hooks" / "s1.json"
     assert state.is_file() and "ls" not in state.read_text()  # hashes only, no command text
     # a different call and a different session count separately
@@ -81,14 +82,38 @@ def test_third_identical_call_gets_repeat_guidance_and_state_lives_under_the_sta
     assert hook("PostToolUse", post("PostToolUse", "ls -la", session="s2", **ok_result()), tmp_path) is None
 
 
-def test_repeat_counts_failures_and_other_tools_too(tmp_path):
+def test_verify_loop_with_changing_output_never_triggers(tmp_path):
+    """pytest after each edit: same command, different result every time, must stay silent."""
+    for i in range(8):
+        out = hook("PostToolUse", post("PostToolUse", "pytest -q tests/", **ok_result(f"{8 - i} failed, 2 passed\n")), tmp_path)
+        assert out is None, i
+    for i in range(6):  # failures that differ each round
+        fail = post("PostToolUseFailure", "cargo test", error=f"Exit code 101\ntest x{i} ... FAILED", is_interrupt=False)
+        assert hook("PostToolUseFailure", fail, tmp_path) is None, i
+
+
+def test_same_call_same_result_must_be_consecutive(tmp_path):
+    """An intervening different call, or a changed result, resets the count."""
+    def same():
+        return hook("PostToolUse", post("PostToolUse", "git status", **ok_result("clean\n")), tmp_path)
+
+    assert same() is None
+    assert hook("PostToolUse", post("PostToolUse", "git diff", **ok_result("")), tmp_path) is None
+    assert same() is None  # not consecutive with the first
+    assert hook("PostToolUse", post("PostToolUse", "git status", **ok_result("M a.py\n")), tmp_path) is None  # result changed
+    assert hook("PostToolUse", post("PostToolUse", "git status", **ok_result("M a.py\n")), tmp_path)["additionalContext"] == ag.REPEAT_GUIDANCE
+
+
+def test_repeat_counts_identical_failures_and_other_tools_too(tmp_path):
     fail = post("PostToolUseFailure", "make", error="Exit code 2\nmake: *** No rule", is_interrupt=False)
-    outs = [hook("PostToolUseFailure", fail, tmp_path) for _ in range(3)]
-    assert outs[2]["additionalContext"] == ag.REPEAT_GUIDANCE
+    outs = [hook("PostToolUseFailure", fail, tmp_path) for _ in range(2)]
+    assert outs[0] is None and outs[1]["additionalContext"] == ag.REPEAT_GUIDANCE
     read = {"session_id": "s3", "hook_event_name": "PostToolUse", "tool_name": "Read",
             "tool_input": {"file_path": "/etc/hosts"}, "tool_response": {"type": "text"}}
-    outs = [hook("PostToolUse", read, tmp_path) for _ in range(3)]
-    assert outs[2]["additionalContext"] == ag.REPEAT_GUIDANCE
+    outs = [hook("PostToolUse", read, tmp_path) for _ in range(2)]
+    assert outs[1]["additionalContext"] == ag.REPEAT_GUIDANCE
+    read["tool_response"] = {"type": "text", "file": {"content": "edited"}}  # re-read after an edit differs
+    assert hook("PostToolUse", read, tmp_path) is None
 
 
 @pytest.mark.parametrize("text", ["gh: invalid choice: 'prs'", "error: unrecognized arguments: --foo",
@@ -128,12 +153,29 @@ def test_installed_hooks_cover_all_four_events(tmp_path):
 def test_concurrent_hook_processes_do_not_lose_counts(tmp_path):
     """Real processes hammering one session file: every increment must land (needs the flock)."""
     code = ("import sys\nfrom pathlib import Path\nfrom herdr_engineering import agent_guidance as ag\n"
-            "for _ in range(int(sys.argv[2])):\n    ag.count_call('s1', 'sig', Path(sys.argv[1]))\n")
+            "for i in range(int(sys.argv[2])):\n    ag.count_call('s1', 'k%d' % (i // 1000), Path(sys.argv[1]))\n")
     procs, per_proc, rounds = 8, 40, 3
     for _ in range(rounds):
         root = tmp_path / f"state{_}"
         ps = [subprocess.Popen([sys.executable, "-c", code, str(root), str(per_proc)]) for _ in range(procs)]
         assert [p.wait(timeout=120) for p in ps] == [0] * procs
-        counts = json.loads((root / "s1.json").read_text())
-        assert counts == {"sig": procs * per_proc}
+        assert json.loads((root / "s1.json").read_text()) == {"key": "k0", "n": procs * per_proc}
         assert not list(root.glob("*.tmp"))
+
+
+def test_prune_never_unlinks_a_live_sessions_lock_and_removes_stale_tmp_files(tmp_path):
+    root = tmp_path / "state"
+    ag.count_call("live", "k", root)
+    old = time.time() - 30 * 86400
+    lock = root / "live.lock"
+    os.utime(lock, (old, old))  # created 30 days ago, never touched since: the old bug's situation
+    leftover_stale = root / "dead.123.tmp"
+    leftover_stale.write_text("{}")
+    os.utime(leftover_stale, (old, old))
+    leftover_fresh = root / "dead.456.tmp"
+    leftover_fresh.write_text("{}")
+    ag.count_call("live", "k", root)  # a use refreshes the lock's mtime
+    assert time.time() - lock.stat().st_mtime < 60
+    ag.count_call("other", "k", root)  # another session prunes: live's lock and json stay
+    assert lock.exists() and (root / "live.json").exists()
+    assert not leftover_stale.exists() and leftover_fresh.exists()
