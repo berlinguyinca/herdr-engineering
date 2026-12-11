@@ -69,7 +69,8 @@ def block(harness: str | tuple[str, ...]) -> str:
 - Denied: if a tool call is denied or blocked, do not retry a variant of it. Note it as blocked,
   continue with the rest, and report it with the exact command.
 - SSH: fleet ssh is `ssh -o BatchMode=yes <host> ...`. If it fails, run `herdr-eng doctor ssh <host>`
-  and report its output; never search ~/.ssh, vaults or key paths.
+  and report its output; never search ~/.ssh, vaults or key paths; never add or replace a host key,
+  report the fingerprint.
 - Help first: before the first use of a CLI or subcommand, read its `--help`
   (`herdr-eng <sub> --help`); never guess flags.
 - Repetition: if the same call failed or returned the same result twice, change approach: read
