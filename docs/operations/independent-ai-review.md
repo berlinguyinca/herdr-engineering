@@ -112,8 +112,9 @@ security posture.
 
 Pipeline mode on (`.herdr/pipeline.yaml` on the base branch, see `herdr-eng ship`): CI reviews only risky changes.
 A head that touches none of the file's `risky_globs` never starts a reviewer; the trusted local review result
-approves it. A risky head needs both that local result and CI's own Opus approval, and any finding from CI's review
-blocks it (the findings go in a PR comment). The second Codex review is gone: Codex reviews only in place of Opus when
+approves it. A risky head needs both that local result and CI's own Opus approval, and only a verified `blocking` finding from CI's
+review blocks it; other findings are notes in the PR comment and a review with no blocking finding posts success (see
+`unified-pipeline.md`, "What blocks a pull request"). The second Codex review is gone: Codex reviews only in place of Opus when
 Opus is out of usage, and the status says `Codex fallback: Opus out of usage`. Modes off and shadow keep the old path,
 including the second Codex review.
 
