@@ -48,7 +48,7 @@ NEGATIVE_TTL = 600            # remember "no installation for this owner" for 10
 CACHE_FORMAT = 2              # entries written by earlier versions (no format) are minted again
 
 _OWNER = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
-_URL_OWNER = re.compile(r"github\.com[/:]([A-Za-z0-9][A-Za-z0-9-]{0,38})/")
+_URL_OWNER = re.compile(r"github\.com[/:]([A-Za-z0-9][A-Za-z0-9-]{0,38})/", re.I)  # host names are case-insensitive
 _API_OWNER = re.compile(r"^/?(?:repos|orgs|users)/([A-Za-z0-9][A-Za-z0-9-]{0,38})(?:[/?]|$)")
 
 # (group, subcommand) pairs that only read. Anything else counts as a write.
@@ -292,7 +292,7 @@ def owner_of(args: list[str], cwd: str | None = None) -> str | None:
             if owner:
                 return owner
     for a in _positionals(args[1:]):
-        if a.startswith(("https://github.com/", "http://github.com/", "github.com/")):
+        if a.lower().startswith(("https://github.com/", "http://github.com/", "github.com/")):
             m = _URL_OWNER.search(a)
             if m:
                 return m.group(1).lower()

@@ -74,6 +74,12 @@ def test_links_in_bodies_are_not_targets(tmp_path, monkeypatch):
     assert shim.owner_of(args, cwd=str(tmp_path)) == "metabolomics-us"
 
 
+def test_mixed_case_github_url_names_its_owner(monkeypatch):
+    monkeypatch.setenv("GH_REPO", "metabolomics-us/go-modules")
+    assert shim.owner_of(["pr", "view", "https://GitHub.com/InferWeave/x/pull/3"], cwd="/") == "inferweave"
+    assert shim.targets_github_com(["pr", "view", "https://GitHub.com/InferWeave/x/pull/3"])
+
+
 def test_pr_url_beats_gh_repo(monkeypatch):
     monkeypatch.setenv("GH_REPO", "metabolomics-us/go-modules")
     assert shim.owner_of(["pr", "view", "https://github.com/InferWeave/x/pull/3"], cwd="/") == "inferweave"
