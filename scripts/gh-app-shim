@@ -324,13 +324,13 @@ def owner_of(args: list[str], cwd: str | None = None) -> str | None:
 
 
 # Flags whose value is free text or data, never the target (so a link in a comment body is not a target).
-# (-r, -s, -m and -f are left out: in `pr merge`/`pr create` they are booleans, and skipping a "value" there
-# could hide -R.)
+# (-r, -s, -m, -f and -c are left out: in `pr merge`/`pr create` and `pr/issue view` (-c = --comments) they are
+# booleans, and skipping a "value" there could hide -R. Reading a text value as a flag only fails closed.)
 TEXT_VALUE_FLAGS = {"-b", "--body", "-t", "--title", "--message", "--body-file", "-F", "--field",
                     "--raw-field", "-q", "--jq", "--template", "-H", "--header", "--subject", "-n", "--notes",
                     "--notes-file", "-X", "--method", "--input", "-B", "--base", "-H", "--head", "-l", "--label",
                     "-a", "--assignee", "--reviewer", "-L", "--limit", "--state", "--json", "-S",
-                    "-c", "--comment", "--reason", "--match-head-commit", "--add-label", "--remove-label",
+                    "--comment", "--reason", "--match-head-commit", "--add-label", "--remove-label",
                     "--branch", "--topic", "--visibility", "--language", "-u", "--upstream-remote-name",
                     "--search", "-A", "--author", "--repo", "-R"}
 
@@ -843,7 +843,9 @@ def needs_user_identity(args: list[str]) -> bool:
     # reviews and reaction groups carry viewer fields inside each item (viewerDidAuthor, viewerHasReacted), and
     # --comments prints them, so any of these keeps the operator's login.
     flags = _flags_outside_values(args)
-    wants_comments = any(a == "--comments" or a.startswith("--comments=") for a in flags)
+    wants_comments = any(a == "--comments" or a.startswith("--comments=") for a in flags) or (
+        _subcommand(args) == "view" and any(a == "-c" or (re.match(r"^-[A-Za-z]+$", a) and "c" in a[1:])
+                                            for a in flags))
     nested_viewer = any(re.search(r"viewer|comments|reviews|reaction", f, re.I) for f in _json_fields(args))
     if cli and (wants_comments or nested_viewer):
         return True
