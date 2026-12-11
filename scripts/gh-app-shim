@@ -1,0 +1,349 @@
+#!/usr/bin/env python3
+"""gh wrapper: run agent `gh` calls on the herdr-engineering GitHub App's own rate limit.
+
+Installed as `gh` ahead of the real binary on PATH. For every call it works out the repository
+owner, mints (or reuses) an installation token of the App for that owner, and runs the real gh
+with GH_TOKEN set to it. The owner's personal OAuth token, which Woodpecker uses for webhooks,
+config fetch, statuses and clones, then keeps its 5000 requests/hour to itself.
+
+Fail open: when the owner cannot be found, the App is not installed for it, the key is missing
+or GitHub refuses, the real gh runs unchanged with the operator's own login. One line per
+fallback goes to the log; nothing secret is ever logged or printed.
+
+Write commands use the App token only when the installation actually holds write access
+(contents, pull_requests and issues at write, as GitHub reports when minting). Until then only
+read commands are routed through the App, so a read-only App never breaks `gh pr create`.
+
+Environment:
+  HERDR_GH_APP=off          bypass the App entirely
+  HERDR_GH_APP_ID           App id (default 5532935, herdr-engineering)
+  HERDR_GH_APP_KEY          private key (default ~/.config/herdr-engineering/github-app/github-app.pem)
+  HERDR_GH_REAL             the real gh binary (default: next `gh` on PATH that is not this file)
+  GH_TOKEN / GITHUB_TOKEN   already set by the caller: respected, the App is not used
+"""
+from __future__ import annotations
+
+import base64
+import calendar
+import fcntl
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+
+APP_ID = os.environ.get("HERDR_GH_APP_ID", "5532935")
+KEY = os.path.expanduser(os.environ.get(
+    "HERDR_GH_APP_KEY", "~/.config/herdr-engineering/github-app/github-app.pem"))
+CACHE = os.path.expanduser(os.environ.get("HERDR_GH_APP_CACHE", "~/.cache/herdr-gh-app"))
+API = "https://api.github.com"
+TIMEOUT = 10
+REFRESH_MARGIN = 300          # renew a cached token 5 min before it expires
+NEGATIVE_TTL = 600            # remember "no installation for this owner" for 10 min
+WRITE_NEEDS = ("contents", "pull_requests", "issues")
+
+_OWNER = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
+_URL_OWNER = re.compile(r"github\.com[/:]([A-Za-z0-9][A-Za-z0-9-]{0,38})/")
+_API_OWNER = re.compile(r"^/?(?:repos|orgs|users)/([A-Za-z0-9][A-Za-z0-9-]{0,38})(?:/|$)")
+
+# (group, subcommand) pairs that only read. Anything else counts as a write.
+READ_COMMANDS = {
+    "pr": {"view", "list", "checks", "status", "diff", "checkout"},
+    "issue": {"view", "list", "status"},
+    "run": {"view", "list", "watch", "download"},
+    "workflow": {"view", "list"},
+    "repo": {"view", "list", "clone"},
+    "release": {"view", "list", "download"},
+    "search": None,           # every search subcommand reads
+    "browse": None,
+    "status": None,
+    "label": {"list"},
+    "cache": {"list"},
+}
+# Flags of `gh api` that take a value (so the value is not mistaken for the path).
+API_VALUE_FLAGS = {"-X", "--method", "-H", "--header", "-f", "--raw-field", "-F", "--field",
+                   "--input", "-q", "--jq", "-t", "--template", "--hostname", "-p", "--preview",
+                   "--cache"}
+
+def log(msg: str) -> None:
+    try:
+        os.makedirs(CACHE, mode=0o700, exist_ok=True)
+        fd = os.open(os.path.join(CACHE, "shim.log"), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        with os.fdopen(fd, "a") as fh:
+            fh.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S')} {msg}\n")
+    except OSError:
+        pass
+
+
+def real_gh() -> str | None:
+    forced = os.environ.get("HERDR_GH_REAL")
+    if forced:
+        return forced
+    me = os.path.realpath(__file__)
+    for d in os.environ.get("PATH", "").split(os.pathsep):
+        cand = os.path.join(d, "gh")
+        if os.path.isfile(cand) and os.access(cand, os.X_OK) and os.path.realpath(cand) != me:
+            return cand
+    for cand in ("/opt/homebrew/bin/gh", "/usr/local/bin/gh", "/usr/bin/gh"):
+        if os.path.isfile(cand) and os.path.realpath(cand) != me:
+            return cand
+    return None
+
+
+# ------------------------------------------------------------------ what the call touches
+
+def _repo_owner(value: str) -> str | None:
+    m = _URL_OWNER.search(value)
+    if m:
+        return m.group(1).lower()
+    parts = value.strip().split("/")
+    if len(parts) == 3 and parts[0].lower() == "github.com":
+        parts = parts[1:]
+    if len(parts) == 2 and _OWNER.match(parts[0]):
+        return parts[0].lower()
+    return None
+
+
+def _git_remote_owner(cwd: str | None = None) -> str | None:
+    try:
+        out = subprocess.run(["git", "remote", "get-url", "origin"], cwd=cwd, capture_output=True,
+                             text=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if out.returncode != 0:
+        return None
+    m = _URL_OWNER.search(out.stdout.strip())
+    return m.group(1).lower() if m else None
+
+
+def owner_of(args: list[str], cwd: str | None = None) -> str | None:
+    """The GitHub owner a gh invocation acts on, or None when it cannot be told."""
+    env_repo = os.environ.get("GH_REPO")
+    for i, a in enumerate(args):
+        if a in ("-R", "--repo") and i + 1 < len(args):
+            return _repo_owner(args[i + 1])
+        for prefix in ("--repo=", "-R="):
+            if a.startswith(prefix):
+                return _repo_owner(a[len(prefix):])
+    if env_repo:
+        return _repo_owner(env_repo)
+    if args and args[0] == "api":
+        path = _api_path(args[1:])
+        if path is not None:
+            m = _API_OWNER.match(path)
+            if m and "{owner}" not in path:
+                return m.group(1).lower()
+    for a in args[1:]:
+        m = _URL_OWNER.search(a)
+        if m:
+            return m.group(1).lower()
+    return _git_remote_owner(cwd)
+
+
+def _api_path(rest: list[str]) -> str | None:
+    i = 0
+    while i < len(rest):
+        a = rest[i]
+        if a in API_VALUE_FLAGS:
+            i += 2
+            continue
+        if a.startswith("-"):
+            i += 1
+            continue
+        return a
+    return None
+
+
+def is_read(args: list[str]) -> bool:
+    """True when the invocation only reads from GitHub."""
+    if not args:
+        return False
+    group = args[0]
+    if group == "api":
+        rest = args[1:]
+        method = "GET"
+        has_body = False
+        for i, a in enumerate(rest):
+            if a in ("-X", "--method") and i + 1 < len(rest):
+                method = rest[i + 1].upper()
+            elif a.startswith("--method="):
+                method = a.split("=", 1)[1].upper()
+            elif a.startswith("-X") and len(a) > 2:
+                method = a[2:].upper()
+            elif a in ("-f", "--raw-field", "-F", "--field", "--input") or a.startswith(
+                    ("--raw-field=", "--field=", "--input=")):
+                has_body = True
+        path = _api_path(rest)
+        if path == "graphql":
+            # gh api graphql always POSTs; a query is a read, a mutation is not.
+            return not any("mutation" in a for a in rest)
+        return method == "GET" and not has_body
+    sub = next((a for a in args[1:] if not a.startswith("-")), None)
+    allowed = READ_COMMANDS.get(group, set())
+    if allowed is None:
+        return True
+    return sub in allowed
+
+
+# ------------------------------------------------------------------ App tokens
+
+def _b64(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+
+def _key_ok(path: str) -> bool:
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return (stat.S_ISREG(st.st_mode) and st.st_uid == os.geteuid()
+            and stat.S_IMODE(st.st_mode) in (0o600, 0o400))
+
+
+def _jwt() -> str:
+    now = int(time.time())
+    head = _b64(b'{"alg":"RS256","typ":"JWT"}')
+    body = _b64(json.dumps({"iat": now - 60, "exp": now + 540, "iss": str(APP_ID)}).encode())
+    signing = f"{head}.{body}".encode()
+    out = subprocess.run(["openssl", "dgst", "-sha256", "-sign", KEY, "-binary"], input=signing,
+                         capture_output=True, timeout=TIMEOUT)
+    if out.returncode != 0 or not out.stdout:
+        raise RuntimeError("jwt signing failed")
+    return f"{head}.{body}.{_b64(out.stdout)}"
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k):
+        return None
+
+
+def _call(method: str, path: str, bearer: str) -> dict | list:
+    req = urllib.request.Request(API + path, method=method, data=b"" if method == "POST" else None,
+                                 headers={"Authorization": f"Bearer {bearer}",
+                                          "Accept": "application/vnd.github+json",
+                                          "X-GitHub-Api-Version": "2022-11-28",
+                                          "User-Agent": "herdr-gh-app-shim"})
+    opener = urllib.request.build_opener(_NoRedirect)
+    with opener.open(req, timeout=TIMEOUT) as resp:
+        return json.loads(resp.read(1024 * 1024))
+
+
+def _installations(jwt: str) -> dict[str, int]:
+    out: dict[str, int] = {}
+    for page in range(1, 6):
+        got = _call("GET", f"/app/installations?per_page=100&page={page}", jwt)
+        for inst in got:
+            out[inst["account"]["login"].lower()] = int(inst["id"])
+        if len(got) < 100:
+            break
+    return out
+
+
+def _cache_path(owner: str) -> str:
+    return os.path.join(CACHE, f"token-{owner}.json")
+
+
+def token_for(owner: str) -> tuple[str, dict] | None:
+    """(token, granted permissions) for owner's installation, from cache or freshly minted."""
+    if not _key_ok(KEY):
+        log(f"fallback owner={owner} reason=key_missing_or_bad_mode")
+        return None
+    os.makedirs(CACHE, mode=0o700, exist_ok=True)
+    os.chmod(CACHE, 0o700)
+    lock_path = os.path.join(CACHE, f".lock-{owner}")
+    with open(lock_path, "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        path = _cache_path(owner)
+        try:
+            with open(path) as fh:
+                cached = json.load(fh)
+            if cached.get("none_until", 0) > time.time():
+                return None
+            if cached.get("expires", 0) - REFRESH_MARGIN > time.time() and cached.get("token"):
+                return cached["token"], cached.get("permissions", {})
+        except (OSError, ValueError):
+            pass
+        try:
+            jwt = _jwt()
+            inst = _installations(jwt).get(owner)
+            if inst is None:
+                _write(path, {"none_until": time.time() + NEGATIVE_TTL})
+                log(f"fallback owner={owner} reason=no_installation")
+                return None
+            got = _call("POST", f"/app/installations/{inst}/access_tokens", jwt)
+        except urllib.error.HTTPError as exc:
+            log(f"fallback owner={owner} reason=http_{exc.code}")
+            return None
+        except Exception as exc:  # noqa: BLE001 - fail open, never leak
+            log(f"fallback owner={owner} reason={type(exc).__name__}")
+            return None
+        token = got.get("token", "")
+        if not token.startswith("ghs_"):
+            log(f"fallback owner={owner} reason=bad_token_shape")
+            return None
+        expires = calendar.timegm(time.strptime(got["expires_at"], "%Y-%m-%dT%H:%M:%SZ"))
+        expires = min(expires, time.time() + 3600)
+        perms = got.get("permissions", {})
+        _write(path, {"token": token, "expires": expires, "permissions": perms})
+        log(f"minted owner={owner} installation={inst}")
+        return token, perms
+
+
+def _write(path: str, data: dict) -> None:
+    tmp = path + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as fh:
+        json.dump(data, fh)
+    os.replace(tmp, path)
+
+
+def needs_user_identity(args: list[str]) -> bool:
+    """Calls whose answer depends on who is asking: under the App they would mean the bot."""
+    if any("@me" in a for a in args):
+        return True
+    if args and args[0] == "api":
+        path = (_api_path(args[1:]) or "").lstrip("/")
+        if path == "user" or path.startswith(("user/", "user?", "notifications")):
+            return True
+    return False
+
+
+def can_write(perms: dict) -> bool:
+    return all(perms.get(p) == "write" for p in WRITE_NEEDS)
+
+
+def main(argv: list[str]) -> int:
+    gh = real_gh()
+    if gh is None:
+        print("gh-app-shim: the real gh binary was not found on PATH", file=sys.stderr)
+        return 127
+    args = argv[1:]
+    env = os.environ.copy()
+    use_app = (env.get("HERDR_GH_APP", "on").lower() not in ("off", "0", "false")
+               and not env.get("GH_TOKEN") and not env.get("GITHUB_TOKEN")
+               and args and args[0] not in ("auth", "config", "extension", "alias", "help",
+                                            "--version", "version", "completion"))
+    if use_app and needs_user_identity(args):
+        use_app = False
+    if use_app:
+        owner = owner_of(args)
+        got = token_for(owner) if owner else None
+        if got:
+            token, perms = got
+            if is_read(args) or can_write(perms):
+                env["GH_TOKEN"] = token
+            else:
+                log(f"user-token owner={owner} reason=write_without_app_write cmd={args[0]}")
+        elif owner is None:
+            log(f"fallback reason=no_owner cmd={args[0]}")
+    os.execve(gh, [gh, *args], env)
+    return 0  # not reached
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

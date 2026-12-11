@@ -1,0 +1,125 @@
+"""scripts/gh-app-shim: owner detection, read/write classification, and a live App token mint."""
+from __future__ import annotations
+
+import importlib.machinery
+import importlib.util
+import json
+import os
+import subprocess
+import urllib.request
+from pathlib import Path
+
+import pytest
+
+SHIM = Path(__file__).resolve().parents[1] / "scripts" / "gh-app-shim"
+
+
+def _load():
+    loader = importlib.machinery.SourceFileLoader("gh_app_shim", str(SHIM))
+    spec = importlib.util.spec_from_loader("gh_app_shim", loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+shim = _load()
+
+
+@pytest.mark.parametrize("args,owner", [
+    (["pr", "view", "12", "-R", "metabolomics-us/go-modules"], "metabolomics-us"),
+    (["pr", "view", "--repo=InferWeave/inferweave"], "inferweave"),
+    (["pr", "view", "https://github.com/berlinguyinca/agar/pull/221"], "berlinguyinca"),
+    (["api", "repos/metabolomics-us/woodpecker-slurm/pulls"], "metabolomics-us"),
+    (["api", "-X", "GET", "/orgs/codingsandmore/repos"], "codingsandmore"),
+    (["api", "--jq", ".x", "repos/InferWeave/x/commits"], "inferweave"),
+])
+def test_owner_from_arguments(args, owner, monkeypatch):
+    monkeypatch.delenv("GH_REPO", raising=False)
+    assert shim.owner_of(args, cwd="/") == owner
+
+
+def test_owner_from_git_remote(tmp_path, monkeypatch):
+    monkeypatch.delenv("GH_REPO", raising=False)
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "remote", "add", "origin",
+                    "git@github.com:metabolomics-us/fiehnlab-slurm-cluster.git"], check=True)
+    assert shim.owner_of(["pr", "list"], cwd=str(tmp_path)) == "metabolomics-us"
+    # a {owner} placeholder is filled in by gh from the cwd repository
+    assert shim.owner_of(["api", "repos/{owner}/{repo}/pulls"], cwd=str(tmp_path)) == "metabolomics-us"
+
+
+def test_owner_unknown_outside_a_repo(tmp_path, monkeypatch):
+    monkeypatch.delenv("GH_REPO", raising=False)
+    assert shim.owner_of(["pr", "list"], cwd=str(tmp_path)) is None
+
+
+@pytest.mark.parametrize("args,read", [
+    (["pr", "view", "1"], True),
+    (["pr", "checks", "1", "--watch"], True),
+    (["pr", "list", "-L", "5"], True),
+    (["run", "view", "9"], True),
+    (["search", "prs", "x"], True),
+    (["api", "repos/a/b/pulls"], True),
+    (["api", "-X", "GET", "repos/a/b"], True),
+    (["api", "graphql", "-f", "query={ viewer { login } }"], True),
+    (["pr", "create", "--title", "t"], False),
+    (["pr", "merge", "1", "--auto"], False),
+    (["pr", "comment", "1", "-b", "x"], False),
+    (["pr", "update-branch", "1"], False),
+    (["issue", "create"], False),
+    (["api", "-X", "POST", "repos/a/b/issues"], False),
+    (["api", "--method=PATCH", "repos/a/b"], False),
+    (["api", "repos/a/b/issues", "-f", "title=x"], False),
+    (["api", "graphql", "-f", "query=mutation { x }"], False),
+    (["secret", "set", "X"], False),
+])
+def test_read_classification(args, read):
+    assert shim.is_read(args) is read
+
+
+@pytest.mark.parametrize("args,user", [
+    (["api", "user"], True),
+    (["api", "/user/repos"], True),
+    (["pr", "list", "--author", "@me"], True),
+    (["search", "prs", "--author=@me"], True),
+    (["api", "users/someone"], False),
+    (["pr", "list"], False),
+])
+def test_identity_dependent_calls_keep_the_user_token(args, user):
+    assert shim.needs_user_identity(args) is user
+
+
+def test_write_needs_every_write_permission():
+    assert shim.can_write({"contents": "write", "pull_requests": "write", "issues": "write"})
+    assert not shim.can_write({"contents": "read", "pull_requests": "read", "statuses": "write"})
+    assert not shim.can_write({"contents": "write", "pull_requests": "write"})
+
+
+def test_key_with_loose_mode_is_refused(tmp_path):
+    key = tmp_path / "k.pem"
+    key.write_text("x")
+    key.chmod(0o644)
+    assert not shim._key_ok(str(key))
+    key.chmod(0o600)
+    assert shim._key_ok(str(key))
+
+
+@pytest.mark.skipif(not shim._key_ok(shim.KEY), reason="the herdr-engineering App key is not on this host")
+def test_live_mint_uses_the_app_budget(tmp_path, monkeypatch):
+    """Mints a real installation token and checks GitHub accounts it to the App, not a user."""
+    monkeypatch.setattr(shim, "CACHE", str(tmp_path / "cache"))
+    got = shim.token_for("metabolomics-us")
+    assert got is not None
+    token, perms = got
+    assert token.startswith("ghs_")
+    assert perms.get("metadata") == "read"
+    req = urllib.request.Request("https://api.github.com/rate_limit",
+                                 headers={"Authorization": f"Bearer {token}", "User-Agent": "test"})
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        core = json.load(resp)["resources"]["core"]
+    assert core["limit"] >= 5000
+    cached = json.loads((tmp_path / "cache" / "token-metabolomics-us.json").read_text())
+    assert cached["token"] == token
+    assert os.stat(tmp_path / "cache" / "token-metabolomics-us.json").st_mode & 0o777 == 0o600
+    # second call is served from the cache
+    assert shim.token_for("metabolomics-us")[0] == token
