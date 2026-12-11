@@ -70,12 +70,31 @@ def test_a_real_gh_binary_in_local_bin_is_never_overwritten(tmp_path: Path) -> N
     assert link(tmp_path).read_bytes() == b"\x7fELF not the shim" and not link(tmp_path).is_symlink()
 
 
-def test_a_link_pointing_elsewhere_is_repointed(tmp_path: Path) -> None:
+def test_a_dangling_link_or_one_to_another_shim_copy_is_repointed(tmp_path: Path) -> None:
     link(tmp_path).parent.mkdir(parents=True)
-    link(tmp_path).symlink_to("/usr/bin/gh")
+    link(tmp_path).symlink_to(tmp_path / "gone")
     out = install(tmp_path)
     assert "link repointed" in out.stdout, out.stdout
     assert os.readlink(link(tmp_path)) == str(dest(tmp_path))
+    other = tmp_path / "old-shim-copy"
+    other.write_bytes(SHIM.read_bytes())
+    link(tmp_path).unlink()
+    link(tmp_path).symlink_to(other)
+    assert "link repointed" in install(tmp_path).stdout
+    assert os.readlink(link(tmp_path)) == str(dest(tmp_path))
+
+
+def test_a_link_to_a_real_gh_is_kept(tmp_path: Path) -> None:
+    # e.g. a tarball install under ~/opt/gh linked into ~/.local/bin: possibly the only route to gh.
+    real = tmp_path / "opt" / "gh" / "bin" / "gh"
+    real.parent.mkdir(parents=True)
+    real.write_bytes(b"\x7fELF real gh")
+    real.chmod(0o755)
+    link(tmp_path).parent.mkdir(parents=True)
+    link(tmp_path).symlink_to(real)
+    out = install(tmp_path)
+    assert out.returncode == 0 and out.stdout.startswith("kept:"), out.stdout
+    assert os.readlink(link(tmp_path)) == str(real)
 
 
 def test_refuses_a_source_that_is_not_the_shim(tmp_path: Path) -> None:
@@ -143,11 +162,26 @@ def test_fleet_sync_and_the_daily_fleet_update_both_install_the_shim() -> None:
     sync = yaml.safe_load((ROOT / "ansible/playbooks/fleet-sync.yml").read_text())
     sync_includes = [t.get("ansible.builtin.include_tasks") for t in sync[0]["tasks"]]
     assert "../tasks/gh-app-shim.yml" in sync_includes
-    update = (ROOT / "ansible/roles/herdr_fleet_update/tasks/main.yml").read_text()
-    assert 'include_tasks: "{{ playbook_dir }}/../tasks/gh-app-shim.yml"' in update
+    # fabric-agent.yml sets herdr_engineering_checkout (the pinned release on the host): it must come first.
+    assert sync_includes.index("../tasks/fabric-agent.yml") < sync_includes.index("../tasks/gh-app-shim.yml")
+    update = yaml.safe_load((ROOT / "ansible/roles/herdr_fleet_update/tasks/main.yml").read_text())
+
+    def walk(tasks):
+        for t in tasks or []:
+            yield t
+            yield from walk(t.get("block"))
+
+    update_tasks = list(walk(update))
+    names = [t.get("ansible.builtin.include_tasks", "") for t in update_tasks]
+    shim = next(t for t in update_tasks if t.get("ansible.builtin.include_tasks", "").endswith("/gh-app-shim.yml"))
+    # The nightly update never rolls out unpinned code (the controller's working checkout).
+    assert shim.get("when") == "herdr_engineering_revision is defined"
+    agent = next(i for i, n in enumerate(names) if n.endswith("/fabric-agent.yml"))
+    assert agent < names.index(shim["ansible.builtin.include_tasks"])
     tasks = yaml.safe_load((ROOT / "ansible/tasks/gh-app-shim.yml").read_text())
     staged = next(t for t in tasks if "ansible.builtin.copy" in t)
     assert staged["loop"] == ["gh-app-shim", "install-gh-app-shim.sh"]
-    assert "herdr_engineering_repo_root" in staged["ansible.builtin.copy"]["src"]
+    copy = staged["ansible.builtin.copy"]
+    assert copy["src"].startswith("{{ herdr_engineering_checkout }}/") and copy["remote_src"] is True
     run = next(t for t in tasks if "ansible.builtin.command" in t)
     assert run["ansible.builtin.command"]["argv"][1].endswith("install-gh-app-shim.sh.staged")

@@ -7,7 +7,7 @@
 # Idempotent; prints exactly one result line, which ansible/tasks/gh-app-shim.yml reads:
 #   changed: ...    the shim or the link was (re)installed
 #   unchanged: ...  already current
-#   kept: ...       ~/.local/bin/gh is a real gh binary (not a shim): left alone, nothing linked
+#   kept: ...       ~/.local/bin/gh is (or links to) a real gh binary: left alone, nothing linked
 # An older copy of the shim at ~/.local/bin/gh (the hand install) is replaced by the link. The shim
 # fails open (no App key, no installation: the real gh runs with the operator's login), so
 # installing it never breaks `gh`; it only needs a real gh somewhere on PATH or in the usual places.
@@ -38,7 +38,17 @@ if ! cmp -s "$src" "$dest"; then
 fi
 
 if [ -L "$link" ]; then
-  [ "$(readlink "$link")" = "$dest" ] || { ln -sfn "$dest" "$link"; changed="${changed:+$changed, }link repointed"; }
+  target="$(readlink "$link")"
+  if [ "$target" != "$dest" ]; then
+    # A link to a real gh (a tarball install linked into ~/.local/bin, say) may be the only way to
+    # reach it: keep it. A dangling link or one to another copy of the shim is repointed.
+    if [ -e "$link" ] && ! is_shim "$link"; then
+      echo "kept: $link links to a real gh ($target), not the shim; move it elsewhere on PATH to enable the shim"
+      exit 0
+    fi
+    ln -sfn "$dest" "$link"
+    changed="${changed:+$changed, }link repointed"
+  fi
 elif [ -e "$link" ]; then
   if is_shim "$link"; then
     ln -sfn "$dest" "$link.new.$$" && mv -f "$link.new.$$" "$link"

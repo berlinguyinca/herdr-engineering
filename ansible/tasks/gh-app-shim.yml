@@ -1,7 +1,9 @@
 ---
 # Agent and service `gh` reads run on the herdr-engineering GitHub App's own rate limit, not the
 # operator's personal 5000/h, which Woodpecker also needs for commit statuses and config fetches
-# (docs/operations/gh-app-shim.md). Every fleet host gets the shim from this checkout; a host
+# (docs/operations/gh-app-shim.md). Every fleet host gets the shim from the selected, pinned
+# herdr-engineering release already on the host (herdr_engineering_checkout, set by
+# fabric-agent.yml, which must run first), never from the controller's working checkout; a host
 # without the App key still works (the shim fails open to the operator's login), and
 # `herdr-eng doctor` reports a host where `gh` on PATH is not the shim or the key is missing.
 - name: "gh-app-shim: release directory"
@@ -11,10 +13,11 @@
     state: directory
     mode: "0755"
 
-- name: "gh-app-shim: stage the shim and its installer from this checkout"
+- name: "gh-app-shim: stage the shim and its installer from the selected release"
   become: false
   ansible.builtin.copy:
-    src: "{{ herdr_engineering_repo_root }}/scripts/{{ item }}"
+    src: "{{ herdr_engineering_checkout }}/scripts/{{ item }}"
+    remote_src: true
     dest: "{{ fleet_home }}/.local/share/herdr-gh-app/{{ item }}.staged"
     mode: "0755"
   loop:
