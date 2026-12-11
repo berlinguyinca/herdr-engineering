@@ -5,6 +5,10 @@ YYYY-MM-DD. The format follows Keep a Changelog.
 
 ## [Unreleased]
 
+### Fix: `herdr-eng ship` no longer refuses a fast-forward push after a plain `git push`
+
+- `ship` leased against the commit it last pushed itself. Once a plain `git push` (a person, a subagent) moved the branch past that commit, every later `ship` failed with `stale info` even though its push was a fast-forward. When origin's branch is already an ancestor of the approved commit, `ship` now pushes without the lease; git still refuses a non-fast-forward, and a diverged or foreign push keeps the lease, so nobody's push is lost.
+
 ### Add: verification skill set (spec-contract, verify-web, verify-functional, verify-deploy, evidence-report)
 
 - Why: an analysis of 12,940 pi/claude/codex sessions on beast, bender, macbook-pro and bigmac found ~950 owner corrections. The largest class (~90) was "done" claims about a system that was still broken or never observed. Of 504 web/UI sessions, only 31% ever opened a browser (codex 27%, pi 47%, claude 53%). In the worst case (pi/qwen4, specdenoise), the scientific engine was replaced on the production host by a stub that keeps every peak. The service reported `"status":"success","denoising_applied":true` and the agent reported "DEPLOYMENT COMPLETE".
