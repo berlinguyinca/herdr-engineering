@@ -322,7 +322,10 @@ def test_unreachable_beast_or_bender_halts(fleet, down, ran, skipped):
 
 def test_a_timeout_is_failed_timeout_and_halts(fleet):
     fleet.mode("bender", "hang_apply")
-    out = fleet.cli("--apply-timeout", "1")
+    # The timeout covers every host's apply call, not just bender's. One second was shorter than a healthy apply on a
+    # loaded CI node (a cold `python -I` import of this checkout from network storage), so the first host timed out
+    # instead and bender was only "halted". Fifteen seconds is far above a healthy apply and far below the 60 s hang.
+    out = fleet.cli("--apply-timeout", "15")
     assert out.returncode == 1
     bender = fleet.finished()["bender"][0]
     assert (bender["status"], bender["reason"]) == ("failed", "timeout")
