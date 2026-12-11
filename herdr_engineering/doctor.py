@@ -285,7 +285,7 @@ def _add_secrets(report: DoctorReport) -> None:
         if dir_problem:
             problems.append(dir_problem)
         entries = store.list_entries()
-        bad = [e.name for e in entries if e.status == "bad-mode"]
+        bad = [e.name for e in entries if e.status in ("bad-mode", "unsafe")]
         if bad:
             problems.append("files with mode != 0600: " + ", ".join(bad))
             fixes.append(store.FIX_PERMS)

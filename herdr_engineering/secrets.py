@@ -48,6 +48,8 @@ def secrets_dir() -> Path:
 
 def ensure_secrets_dir() -> Path:
     d = secrets_dir()
+    if d.is_symlink():
+        raise SecretError(f"{d} is a symlink (refused): the store must be a real directory")
     d.mkdir(parents=True, exist_ok=True)
     if stat.S_IMODE(d.stat().st_mode) != DIR_MODE:
         os.chmod(d, DIR_MODE)
@@ -97,8 +99,13 @@ def file_problem(path: Path) -> str | None:
     return None
 
 
-def _read_file(path: Path) -> str | None:
-    """Value from PATH, or None if absent/unsafe/oversize. Never blocks (FIFO) and never truncates."""
+def _read_file(path: Path, strict: bool = False) -> str | None:
+    """Value from PATH, or None if absent/unsafe/oversize. Never blocks (FIFO) and never truncates.
+    strict: an existing file that is refused raises OSError (names the path, never the content)."""
+    if strict:
+        problem = file_problem(path)
+        if problem:
+            raise OSError(problem)
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0))
     except OSError:
@@ -117,23 +124,28 @@ def _read_file(path: Path) -> str | None:
         os.close(fd)
 
 
-def read_secret(name: str, env: Mapping[str, str] = os.environ) -> str | None:
+def read_secret(name: str, env: Mapping[str, str] = os.environ, strict: bool = False) -> str | None:
     """Value for NAME: ``env[NAME]``, then the file named by ``env[NAME_FILE]``, then the store file,
-    then (HERDR_LLM_API_KEY only) the legacy ``llm-api-key`` file. None when nothing is set."""
+    then (HERDR_LLM_API_KEY only) the legacy ``llm-api-key`` file. None when nothing is set.
+    A symlinked store directory is never read. strict=True raises OSError for a file that exists but is refused."""
     validate_name(name)
     direct = env.get(name)
     if direct and direct.strip():
         return direct
     file_env = env.get(f"{name}_FILE")
     if file_env:
-        value = _read_file(Path(os.path.expanduser(file_env)))
+        value = _read_file(Path(os.path.expanduser(file_env)), strict)
         if value is not None:
             return value
-    value = _read_file(secret_path(name))
-    if value is not None:
-        return value
+    if secrets_dir().is_symlink():
+        if strict:
+            raise OSError(f"{secrets_dir()} is a symlink (refused)")
+    else:
+        value = _read_file(secret_path(name), strict)
+        if value is not None:
+            return value
     legacy = legacy_path(name)
-    return _read_file(legacy) if legacy else None
+    return _read_file(legacy, strict) if legacy else None
 
 
 def exists(name: str) -> bool:
@@ -273,8 +285,10 @@ def _entry_for(path: Path, status_ok: str = "ok") -> Entry:
     mode = stat.S_IMODE(st.st_mode)
     entry = Entry(name=path.name, status=status_ok, mode=f"{mode:04o}", size=st.st_size,
                   mtime=st.st_mtime, age_seconds=max(0, int(time.time() - st.st_mtime)))
-    if mode != FILE_MODE:
-        entry.status, entry.fix = "bad-mode", FIX_PERMS
+    problem = file_problem(path)
+    if mode != FILE_MODE or problem:
+        entry.status = "bad-mode" if mode != FILE_MODE else "unsafe"
+        entry.fix = FIX_PERMS if mode != FILE_MODE else problem
     return entry
 
 

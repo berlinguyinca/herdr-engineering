@@ -348,3 +348,38 @@ def test_built_wheel_contains_the_registry(tmp_path):
     import zipfile
     with zipfile.ZipFile(wheels[0]) as z:
         assert "herdr_engineering/secrets_registry.yaml" in z.namelist()
+
+
+def test_strict_read_raises_for_a_refused_file_and_lenient_does_not(home):
+    store.write_secret("ALPHA_KEY", "tok")
+    p = store.secret_path("ALPHA_KEY")
+    os.chmod(p, 0o644)
+    assert store.read_secret("ALPHA_KEY", {}) is None
+    with pytest.raises(OSError) as exc:
+        store.read_secret("ALPHA_KEY", {}, strict=True)
+    assert "tok" not in str(exc.value)
+    assert store.read_secret("BETA_KEY", {}, strict=True) is None      # absent is not an error
+
+
+def test_symlinked_store_dir_is_refused_and_never_chmodded(home, tmp_path):
+    real = tmp_path / "real"
+    real.mkdir()
+    os.chmod(real, 0o755)
+    (real / "ALPHA_KEY").write_text("tok\n")
+    os.chmod(real / "ALPHA_KEY", 0o600)
+    d = store.secrets_dir()
+    d.parent.mkdir(parents=True)
+    os.symlink(real, d)
+    with pytest.raises(store.SecretError):
+        store.ensure_secrets_dir()
+    assert mode(real) == 0o755
+    assert store.read_secret("ALPHA_KEY", {}) is None
+
+
+def test_inventory_flags_files_the_reader_refuses(home):
+    d = store.ensure_secrets_dir()
+    p = d / "ALPHA_KEY"
+    p.write_bytes(b"a" * (store.MAX_SECRET_BYTES + 1))
+    os.chmod(p, 0o600)
+    e = {x.name: x for x in store.list_entries()}["ALPHA_KEY"]
+    assert e.status == "unsafe" and "larger than" in e.fix
