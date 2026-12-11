@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Link the verification skill set into every harness and (optionally) activate it.
 
-Skills: spec-contract, verify-web, verify-functional, verify-deploy, evidence-report.
+Skills: spec-contract, verify-web, verify-functional, verify-deploy, evidence-report, coordinate.
 Each is symlinked from this checkout into the claude, codex, pi and opencode skill
 directories. An existing path that is not our link is preserved and reported as a conflict;
 nothing is replaced. With --activate a managed block in each harness's global instruction
@@ -14,7 +14,7 @@ import argparse
 import json
 from pathlib import Path
 
-SKILLS = ("spec-contract", "verify-web", "verify-functional", "verify-deploy", "evidence-report")
+SKILLS = ("spec-contract", "verify-web", "verify-functional", "verify-deploy", "evidence-report", "coordinate")
 DIRS = {
     "claude": ".claude/skills",
     "codex": ".codex/skills",
@@ -62,6 +62,10 @@ def block(harness: str | tuple[str, ...]) -> str:
   last change, plus every acceptance row checked. Before every "done / complete / deployed /
   fixed" message: read {skill("evidence-report")}. An open row is your next task: fix it and
   check again yourself; ask the owner only for credentials, destructive actions or product choices.
+- Coordinate: before starting work, before every push and when CI fails in code you did not
+  change, read {skill("coordinate")}: check `herdr agent list`, open PRs and origin/main for the
+  same work, merge main before pushing, push once per batch of fixes, route shared failures to
+  their owner.
 - Waiting: never sleep-and-poll. Start long builds/tests in the background and wait once on a
   condition (Claude: run_in_background + one Monitor `until <check>; do sleep 5; done`); CI:
   `gh pr checks <n> --watch --fail-fast` or `gh run watch --exit-status` once, with a long
