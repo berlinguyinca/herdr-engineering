@@ -7,7 +7,10 @@ calls (the allowlists below) it runs the real gh with an installation token of t
 instead of the owner's personal OAuth token. Every other call runs unchanged with the operator's login. That token stays
 for Woodpecker (webhooks, config fetch, statuses, clones), which stalls when it runs out.
 
-- Owner: `-R/--repo`, `GH_REPO`, a `repos|orgs|users/<owner>` api path, a github.com URL, else the cwd's `origin`.
+- Owner: the last `-R/--repo`, a literal `repos|orgs|users/<owner>` api route, a github.com URL argument,
+  `GH_REPO`, else the repository gh itself would use: the `gh repo set-default` choice (git config
+  `remote.<name>.gh-resolved`), else `origin`. A remote or default on any host other than github.com gives no owner,
+  so the call keeps the operator's login.
 - Reads use the App only for an allowlist (`APP_READS`): `pr view/list/checks/diff`, `issue view/list`, `run`,
   `workflow`, `label` and `cache` reads (subcommand right after the group), `gh api` GETs of
   repository data under `repos/OWNER/REPO` (`_API_REPO_READ`). Raw `gh api graphql` keeps the operator's login. Other reads (`repo`, `search`, `browse`, ...) keep the operator's login.

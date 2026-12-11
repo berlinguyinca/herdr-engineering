@@ -96,10 +96,15 @@ def test_real_gh_is_never_a_copy_of_the_shim(tmp_path, monkeypatch):
     copy.parent.mkdir()
     copy.write_bytes(SHIM.read_bytes())
     copy.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{copy.parent}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.delenv("HERDR_GH_REAL", raising=False)
+    real = shim.real_gh()
+    if real is None:
+        pytest.skip("gh is not installed")
+    assert not shim._is_shim(real)
+    # the copy comes first on PATH and is also named in HERDR_GH_REAL; the real binary comes after it
+    monkeypatch.setenv("PATH", f"{copy.parent}{os.pathsep}{os.path.dirname(real)}")
     monkeypatch.setenv("HERDR_GH_REAL", str(copy))
-    found = shim.real_gh()
-    assert found is None or not shim._is_shim(found)
+    assert shim.real_gh() == real
 
 
 def test_raw_graphql_run_never_looks_up_a_token(tmp_path):
