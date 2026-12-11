@@ -7,6 +7,9 @@ calls (the allowlists below) it runs the real gh with an installation token of t
 instead of the owner's personal OAuth token. Every other call runs unchanged with the operator's login. That token stays
 for Woodpecker (webhooks, config fetch, statuses, clones), which stalls when it runs out.
 
+- Writes keep the operator's login by default: the poster of a comment, status or PR is visible, and
+  checks such as `trusted_logins` in `.herdr/pipeline.yaml` trust only that login. `HERDR_GH_APP_WRITES=on` opts
+  in to the write allowlist below.
 - Owner: the last `-R/--repo`, a literal `repos|orgs|users/<owner>` api route, a github.com URL argument,
   `GH_REPO`, else the repository gh itself would use: the `gh repo set-default` choice (git config
   `remote.<name>.gh-resolved`), else `origin`. A remote or default on any host other than github.com gives no owner,

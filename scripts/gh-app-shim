@@ -16,6 +16,7 @@ read commands are routed through the App, so a read-only App never breaks `gh pr
 
 Environment:
   HERDR_GH_APP=off          bypass the App entirely
+  HERDR_GH_APP_WRITES=on    also send allowlisted writes through the App (default: writes keep your login)
   HERDR_GH_APP_ID           App id (default 5532935, herdr-engineering)
   HERDR_GH_APP_KEY          private key (default ~/.config/herdr-engineering/github-app/github-app.pem)
   HERDR_GH_REAL             the real gh binary (default: next `gh` on PATH that is not this file)
@@ -878,7 +879,10 @@ def main(argv: list[str]) -> int:
         use_app = False
     # Decide eligibility first: a command the App never serves must not wait on App authentication.
     reading = app_read(args) if use_app else None
-    needed = write_permissions(args) if use_app and not is_read(args) else None
+    # Writes keep the operator's login unless HERDR_GH_APP_WRITES=on: who posted a comment, status or PR is
+    # visible, and checks such as the herdr pipeline's trusted_logins depend on it.
+    writes_on = env.get("HERDR_GH_APP_WRITES", "off").lower() in ("on", "1", "true")
+    needed = write_permissions(args) if use_app and writes_on and not is_read(args) else None
     if reading or needed:
         owner = owner_of(args)
         got = token_for(owner) if owner else None

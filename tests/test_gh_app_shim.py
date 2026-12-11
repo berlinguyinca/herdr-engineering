@@ -584,3 +584,22 @@ def test_live_mint_uses_the_app_budget(tmp_path, monkeypatch):
     old = {k: v for k, v in cached.items() if k not in ("format", "repository_selection")}
     Path(shim._cache_path("metabolomics-us")).write_text(json.dumps(old))
     assert shim.token_for("metabolomics-us")[0] != token
+
+
+def test_writes_keep_the_user_login_unless_opted_in(monkeypatch, tmp_path):
+    """main() leaves GH_TOKEN unset for an allowlisted write unless HERDR_GH_APP_WRITES=on."""
+    seen = {}
+    monkeypatch.setattr(shim, "real_gh", lambda: "/usr/bin/true")
+    monkeypatch.setattr(shim, "owner_of", lambda args: "berlinguyinca")
+    monkeypatch.setattr(shim, "targets_github_com", lambda args: True)
+    monkeypatch.setattr(shim, "token_for", lambda owner: ("app-token", {"pull_requests": "write", "contents": "write",
+                                                                      "issues": "write"}))
+    monkeypatch.setattr(shim.os, "execve", lambda path, argv, env: seen.update(env=env))
+    for var in ("GH_TOKEN", "GITHUB_TOKEN", "HERDR_GH_APP", "HERDR_GH_APP_WRITES"):
+        monkeypatch.delenv(var, raising=False)
+    write = ["gh", "issue", "comment", "3", "-R", "berlinguyinca/x", "-b", "hi"]
+    shim.main(write)
+    assert "GH_TOKEN" not in seen["env"]
+    monkeypatch.setenv("HERDR_GH_APP_WRITES", "on")
+    shim.main(write)
+    assert seen["env"].get("GH_TOKEN") == "app-token"
