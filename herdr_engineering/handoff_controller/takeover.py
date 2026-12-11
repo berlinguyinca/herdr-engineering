@@ -27,7 +27,7 @@ from . import kept as kept_store
 from .config import ControllerConfig
 from .events import ATTEMPT, Colour, EventLog, HandoffEvent, StuckReason, now_iso
 from .handoff_cli import HandoffCli, HandoffCliResult
-from .herdr_cli import HerdrCli
+from .herdr_cli import HerdrCli, harness_for_agent_name
 from .proc import detail_line, log_output
 
 SOURCE_KEPT = "source_kept"  # the `reason` of a `handoff.succeeded` whose source pane stays open for questions
@@ -185,7 +185,8 @@ def run_takeover(ref: SessionRef, adapter: HarnessAdapter, handoff_id: str, cfg:
 
     def succeeded(view: RecordView, pane: str | None, *, kept: bool) -> HandoffEvent:
         if kept:  # recorded before the event: a crash in between leaves a record the next tick services
-            listed = next((a for a in herdr.agents() or [] if a.pane_id == ref.pane_id), None)
+            listed = next((a for a in herdr.agents() or [] if a.pane_id == ref.pane_id
+                           and harness_for_agent_name(a.name) is ref.harness), None)  # never another harness's identity
             kept_store.write(store_root, kept_store.KeptSource(
                 handoff_id, chain, ref.pane_id, ref.session_id, ref.harness.value, view.child_pane or pane,
                 view.child_session_id, str(worktree), time.time(), dirty_allowed=not push_allowed,

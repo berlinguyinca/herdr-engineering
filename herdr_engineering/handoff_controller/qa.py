@@ -216,6 +216,11 @@ def release_source(store_root: Path, handoff_id: str, *, force: bool, handoff: H
     plan = adapter_for(Harness(kept.harness)).exit_plan()
     if not herdr.wait_idle(kept.source_pane, idle_wait_s):  # the exit text is typed only into a pane that is not mid-answer
         return ReleaseResult(False, "source_busy", f"pane {kept.source_pane} is still working; release it once it is idle")
+    fresh = kept_store.read(store_root, handoff_id)
+    if fresh is None:
+        return ReleaseResult(False, "not_found", f"{handoff_id} was released or dropped meanwhile")
+    if not honour_recorded and fresh.last_ask_at != kept.last_ask_at:  # the idle timeout: an ask during the wait keeps it
+        return ReleaseResult(False, "asked_meanwhile", "the successor asked while the release waited; the source stays")
     # A controller that could not push leaves unpushed commits, which the briefing records; an uncommitted edit is never waived.
     waive = force or (honour_recorded and kept.dirty_allowed and not uncommitted_changes(Path(kept.worktree)))
     timeout_s = confirm_timeout_s + plan.process_end_timeout_s + 60.0
@@ -291,14 +296,15 @@ def _ask_pi(kept: kept_store.KeptSource, question: str, env: Mapping[str, str], 
 def _ask_pane(kept: kept_store.KeptSource, question: str, herdr: HerdrCli, timeout_s: float,
               sleep: Callable[[float], None], clock: Callable[[], float], poll_s: float) -> AskResult:
     """By typing the question into the source's pane and reading the answer between its marker lines."""
-    problem = source_identity_problem(kept, next((a for a in herdr.agents() or [] if a.pane_id == kept.source_pane), None))
-    if problem:  # never type a question into a session that replaced the kept one
-        return AskResult(False, via="pane", error=problem)
     qid = uuid.uuid4().hex[:8]
     deadline = clock() + timeout_s
     text = question_text(qid, question)
     while True:  # the source may be mid-answer to someone else, or blocked on a dialog: wait for it, bounded
-        if herdr.agent_status(kept.source_pane) in READY_STATUSES:
+        pane = next((a for a in herdr.agents() or [] if a.pane_id == kept.source_pane), None)
+        problem = source_identity_problem(kept, pane)
+        if problem:  # checked on every look, right before typing: never into a session that replaced the kept one
+            return AskResult(False, via="pane", error=problem)
+        if pane is not None and pane.status in READY_STATUSES:
             sent = herdr.prompt(kept.source_pane, text)
             if sent is PromptResult.SENT:
                 break
