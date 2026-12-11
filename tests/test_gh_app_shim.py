@@ -236,6 +236,8 @@ def test_owner_unknown_outside_a_repo(tmp_path, monkeypatch):
     (["api", "-iXPOST", "repos/a/b/issues"], False),
     (["api", "-iX", "DELETE", "repos/a/b/issues/1/labels"], False),
     (["api", "-i", "repos/a/b/pulls"], True),
+    (["api", "-i=false", "repos/a/b/pulls"], True),
+    (["api", "-i=true", "repos/a/b/pulls"], True),
     (["api", "repos/a/b/issues", "-t", "-X", "-f", "title=x"], False),
     (["api", "repos/a/b/issues", "--jq", "-XGET", "-f", "title=x"], False),
     (["pr", "create", "--title", "t"], False),

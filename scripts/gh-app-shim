@@ -379,6 +379,9 @@ def _normalize_api(rest: list[str]) -> list[str]:
                         i += 2
                     break
                 out.append("-" + c)
+                if a[j + 1:j + 2] == "=":
+                    i += 1  # -i=false: the rest is the boolean's value, never more flags
+                    break
                 j += 1
             else:
                 i += 1
