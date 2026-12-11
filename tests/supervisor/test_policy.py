@@ -514,3 +514,31 @@ def test_an_approval_that_is_not_branch_gated_ignores_the_branch_age(default):
 def test_a_branch_gated_decision_records_the_branch_it_was_gated_on(default):
     assert aged(default, "git add -A", branch="feat/x").gated_branch == "feat/x"
     assert aged(default, "git status").gated_branch is None
+
+
+def _git_init(path):
+    import subprocess
+    path.mkdir(parents=True)
+    subprocess.run(["git", "-C", str(path), "init", "-q", "-b", "feat/x"], check=True, capture_output=True)
+
+
+@pytest.mark.parametrize("action", ["cat config.json", "ls", "git status --short", "edit src/a.py", "python -m pytest -q"])
+def test_approvals_need_the_foreground_dir_to_be_the_start_checkout(default, tmp_path, action):
+    import dataclasses
+    repo, elsewhere = tmp_path / "proj", tmp_path / ".docker"
+    _git_init(repo)
+    elsewhere.mkdir()
+    (repo / "pkg").mkdir()
+    _git_init(repo / "vendor")
+    pane = dataclasses.replace(PANE, cwd=str(repo))
+
+    def verdict(**kw):
+        return decide(default, action, pane=dataclasses.replace(pane, **kw)).verdict
+
+    assert verdict() is Verdict.APPROVE
+    assert verdict(foreground_cwd=str(repo)) is Verdict.APPROVE
+    assert verdict(foreground_cwd=str(repo / "pkg")) is Verdict.APPROVE
+    assert verdict(foreground_cwd=str(elsewhere)) is Verdict.ESCALATE
+    assert verdict(foreground_cwd=str(repo / "vendor")) is Verdict.ESCALATE  # nested repo, other toplevel
+    assert verdict(foreground_cwd=str(tmp_path / "gone")) is Verdict.ESCALATE
+    assert verdict(machine="bender", foreground_cwd="/elsewhere") is Verdict.ESCALATE

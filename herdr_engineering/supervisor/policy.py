@@ -14,6 +14,7 @@ from typing import Any
 
 import yaml
 
+from .context import same_checkout
 from .models import (
     CI_PUSHING_ACTIONS,
     STALL_KINDS,
@@ -190,6 +191,10 @@ class Policy:
                 if rule.verdict is Verdict.APPROVE and _odd_program_case(action):
                     return Decision(Verdict.ESCALATE, "guard-program-case",
                                     f"rule {rule.id} matched but the program name is not in its lowercase form")
+                if rule.verdict is Verdict.APPROVE and not same_checkout(pane):
+                    return Decision(Verdict.ESCALATE, "guard-foreground-cwd",
+                                    f"rule {rule.id} matched but the command runs in {pane.foreground_cwd}, which is not the"
+                                    " pane's own checkout; relative paths would be judged against the wrong directory")
                 if rule.verdict is Verdict.APPROVE and action and (
                         _protected_path_in(action) or _glob_may_hit_guarded_path(action) or _leaves_the_repo(action, pane.cwd)):
                     return Decision(Verdict.ESCALATE, PROTECTED_PATH_RULE_ID,
