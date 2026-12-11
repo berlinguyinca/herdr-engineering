@@ -39,7 +39,8 @@ shim = _load()
     (["api", "--jq", ".x", "repos/InferWeave/x/commits"], "inferweave"),
     (["repo", "view", "codingsandmore/site", "--json", "name"], "codingsandmore"),
     (["repo", "list", "InferWeave", "-L", "5"], "inferweave"),
-    (["repo", "list", "--language", "go", "metabolomics-us"], None),
+    (["repo", "list", "--language", "go", "metabolomics-us"], "metabolomics-us"),
+    (["repo", "list", "--unknown-flag", "x", "metabolomics-us"], None),
 ])
 def test_owner_from_arguments(args, owner, monkeypatch):
     monkeypatch.delenv("GH_REPO", raising=False)
@@ -175,6 +176,8 @@ def test_identity_dependent_calls_keep_the_user_token(args, user):
     (["pr", "create", "--title", "x", "--some-new-flag"], None),
     (["pr", "merge", "1", "--squash", "--auto", "--delete-branch"], ("pull_requests", "contents")),
     (["pr", "merge", "1", "--auto=true"], None),
+    (["pr", "close", "1", "-c", "done"], ("pull_requests",)),
+    (["pr", "close", "1", "--delete-branch"], None),
     (["pr", "review", "1", "--approve"], None),
     (["pr", "edit", "1", "--add-project", "Roadmap"], None),
     (["issue", "edit", "1", "--remove-project=Roadmap"], None),
@@ -190,6 +193,25 @@ def test_identity_dependent_calls_keep_the_user_token(args, user):
 ])
 def test_write_permissions(args, needed):
     assert shim.write_permissions(args) == needed
+
+
+@pytest.mark.parametrize("args,env,ok", [
+    (["pr", "list"], {}, True),
+    (["pr", "list", "-R", "github.com/a/b"], {}, True),
+    (["pr", "list", "-R", "corp.ghe.com/a/b"], {}, False),
+    (["pr", "view", "https://corp.ghe.com/a/b/pull/1"], {}, False),
+    (["pr", "view", "https://github.com/a/b/pull/1"], {}, True),
+    (["api", "--hostname", "corp.ghe.com", "repos/a/b"], {}, False),
+    (["pr", "list"], {"GH_HOST": "corp.ghe.com"}, False),
+    (["pr", "list"], {"GH_REPO": "corp.ghe.com/a/b"}, False),
+])
+def test_only_github_com_gets_the_app_token(args, env, ok, monkeypatch):
+    monkeypatch.delenv("GH_HOST", raising=False)
+    monkeypatch.delenv("GH_REPO", raising=False)
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    assert shim.targets_github_com(args) is ok
+
 
 
 def test_literal_endpoint_beats_gh_repo(monkeypatch):
