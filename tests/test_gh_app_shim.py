@@ -115,11 +115,15 @@ def test_raw_graphql_run_never_looks_up_a_token(tmp_path):
     key = tmp_path / "k.pem"
     key.write_text("not a key")
     key.chmod(0o600)
+    ghcfg = tmp_path / "ghcfg"
+    ghcfg.mkdir()
+    (ghcfg / "hosts.yml").write_text("github.com:\n    user: someone\n")
 
     def run(args, cache):
         env = {k: v for k, v in os.environ.items()
                if k not in ("GH_TOKEN", "GITHUB_TOKEN", "HERDR_GH_APP", "GH_REPO", "GH_HOST")}
-        env.update(HERDR_GH_APP_CACHE=str(cache), HERDR_GH_APP_KEY=str(key), HERDR_GH_REAL=gh)
+        env.update(HERDR_GH_APP_CACHE=str(cache), HERDR_GH_APP_KEY=str(key), HERDR_GH_REAL=gh,
+                   GH_CONFIG_DIR=str(ghcfg))  # github.com only: the reviewer's own saved hosts do not matter
         out = subprocess.run([str(SHIM), *args, "--help"], cwd=repo, env=env, capture_output=True, text=True,
                              timeout=30)
         assert out.returncode == 0
@@ -247,7 +251,28 @@ def test_read_classification(args, read):
     (["pr", "create"], False),
 ])
 def test_app_read_allowlist(args, routed):
-    assert shim.app_read(args) is routed
+    assert bool(shim.app_read(args)) is routed
+
+
+@pytest.mark.parametrize("args,needed", [
+    (["pr", "view", "1"], ("pull_requests",)),
+    (["pr", "checks", "1"], ("pull_requests", "checks", "statuses")),
+    (["run", "view", "9"], ("actions",)),
+    (["api", "repos/a/b/commits/abc/check-runs"], ("checks",)),
+    (["api", "repos/a/b/commits/abc/status"], ("statuses",)),
+    (["api", "repos/a/b/commits/abc"], ("contents",)),
+    (["api", "repos/a/b/actions/runs"], ("actions",)),
+])
+def test_reads_name_their_permissions(args, needed):
+    assert shim.app_read(args) == needed
+
+
+def test_a_read_the_installation_cannot_serve_keeps_the_user_login():
+    today = {"contents": "read", "metadata": "read", "pull_requests": "read", "statuses": "write"}
+    assert shim.can_serve(today, ("pull_requests",), "read")
+    assert not shim.can_serve(today, ("actions",), "read")
+    assert not shim.can_serve(today, ("pull_requests", "checks", "statuses"), "read")
+    assert not shim.can_serve(today, ("pull_requests",), "write")
 
 
 @pytest.mark.parametrize("args,user", [

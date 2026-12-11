@@ -415,45 +415,62 @@ def _subcommand(args: list[str]) -> str | None:
 
 # Reads the App serves: the high-volume polling of agents. Any other read (repo, search, browse, gh api outside
 # repos/OWNER/REPO, ...) keeps the operator's login: an allowlist, so an unlisted command never changes identity.
+# Each read names the installation permissions it needs (read or write both serve); a read the installation
+# cannot serve (the App holds no `actions` permission today, for example) keeps the operator's login.
+_PR, _IS, _CO, _CH, _ST, _AC = "pull_requests", "issues", "contents", "checks", "statuses", "actions"
 APP_READS = {
-    "pr": {"view", "list", "checks", "diff"},
-    "issue": {"view", "list"},
-    "run": {"view", "list", "watch", "download"},
-    "workflow": {"view", "list"},
-    "label": {"list"},
-    "cache": {"list"},
+    "pr": {"view": (_PR,), "list": (_PR,), "diff": (_PR,), "checks": (_PR, _CH, _ST)},
+    "issue": {"view": (_IS,), "list": (_IS,)},
+    "run": {"view": (_AC,), "list": (_AC,), "watch": (_AC,), "download": (_AC,)},
+    "workflow": {"view": (_AC,), "list": (_AC,)},
+    "label": {"list": (_IS,)},
+    "cache": {"list": (_AC,)},
 }
-# gh api reads the App serves: individually vetted routes of repository data that is the same for every caller.
-# Anything not listed (subscription, collaborators, pending deployments, approvals, the bare repository whose
-# `permissions` field describes the caller, ...) keeps the operator's login.
+# gh api reads the App serves: individually vetted routes of repository data that is the same for every caller,
+# each with the permissions it needs. Anything not listed (subscription, collaborators, pending deployments,
+# approvals, release lists with drafts, the bare repository whose `permissions` field describes the caller, ...)
+# keeps the operator's login.
 _N = r"\d+"
-_SHA = r"[0-9A-Za-z._/-]+"
+_REF = r"[0-9A-Za-z._-]+"
+_PATH = r"[0-9A-Za-z._/-]+"
 _API_READ_ROUTES = [
-    r"pulls", rf"pulls/{_N}", rf"pulls/{_N}/(?:files|commits|comments|reviews)",
-    r"issues", rf"issues/{_N}", rf"issues/{_N}/(?:comments|labels|events)", rf"issues/comments/{_N}",
-    r"commits", rf"commits/{_SHA}", rf"commits/[0-9A-Za-z._-]+/(?:check-runs|check-suites|status|statuses|pulls)",
-    rf"check-runs/{_N}", rf"check-runs/{_N}/annotations", rf"check-suites/{_N}", rf"check-suites/{_N}/check-runs",
-    r"contents(?:/.*)?", r"branches", rf"branches/{_SHA}", r"compare/.+",
-    rf"git/(?:ref|refs|commits|trees|tags|blobs)/{_SHA}", r"git/refs",
-    r"releases/latest", r"releases/tags/.+",  # not the list or by id: drafts show only to pushers
-    r"labels", r"tags", r"readme",
-    r"actions/runs", rf"actions/runs/{_N}", rf"actions/runs/{_N}/jobs", rf"actions/jobs/{_N}",
-    rf"actions/jobs/{_N}/logs", r"actions/workflows", r"actions/workflows/[A-Za-z0-9_.-]+/runs",
+    (r"pulls", (_PR,)), (rf"pulls/{_N}", (_PR,)), (rf"pulls/{_N}/(?:files|commits|comments|reviews)", (_PR,)),
+    (r"issues", (_IS,)), (rf"issues/{_N}", (_IS,)), (rf"issues/{_N}/(?:comments|labels|events)", (_IS,)),
+    (rf"issues/comments/{_N}", (_IS,)), (r"labels", (_IS,)),
+    (rf"commits/{_REF}/(?:check-runs|check-suites)", (_CH,)), (rf"commits/{_REF}/(?:status|statuses)", (_ST,)),
+    (rf"commits/{_REF}/pulls", (_PR,)), (r"commits", (_CO,)), (rf"commits/{_REF}", (_CO,)),
+    (rf"check-runs/{_N}", (_CH,)), (rf"check-runs/{_N}/annotations", (_CH,)), (rf"check-suites/{_N}", (_CH,)),
+    (rf"check-suites/{_N}/check-runs", (_CH,)), (rf"statuses/{_REF}", (_ST,)),
+    (r"contents(?:/.*)?", (_CO,)), (r"branches", (_CO,)), (rf"branches/{_PATH}", (_CO,)), (r"compare/.+", (_CO,)),
+    (rf"git/(?:ref|refs|commits|trees|tags|blobs)/{_PATH}", (_CO,)), (r"git/refs", (_CO,)),
+    (r"releases/latest", (_CO,)), (r"releases/tags/.+", (_CO,)), (r"tags", (_CO,)), (r"readme", (_CO,)),
+    (r"actions/runs", (_AC,)), (rf"actions/runs/{_N}", (_AC,)), (rf"actions/runs/{_N}/jobs", (_AC,)),
+    (rf"actions/jobs/{_N}", (_AC,)), (rf"actions/jobs/{_N}/logs", (_AC,)), (r"actions/workflows", (_AC,)),
+    (r"actions/workflows/[A-Za-z0-9_.-]+/runs", (_AC,)),
 ]
-_API_REPO_READ = re.compile(r"^/?repos/[A-Za-z0-9{][A-Za-z0-9-}]*/[A-Za-z0-9_.{}-]+/(?:"
-                            + "|".join(_API_READ_ROUTES) + r")/?(?:\?.*)?$")
+_API_REPO_PREFIX = re.compile(r"^/?repos/[A-Za-z0-9{][A-Za-z0-9-}]*/[A-Za-z0-9_.{}-]+/(.+?)/?(?:\?.*)?$")
 
 
-def app_read(args: list[str]) -> bool:
-    """True when this read is one the App token is used for."""
+def app_read(args: list[str]) -> tuple[str, ...] | None:
+    """The installation permissions this read needs when the App serves it, else None."""
     if not is_read(args) or len(args) < 2:
-        return False
+        return None
     if args[0] == "api":
-        path = _api_path(args[1:]) or ""
         # Raw graphql is never served by the App: a query can name owners and the caller in too many ways to
-        # read safely. (gh's own commands that use graphql internally are routed by command name above.)
-        return bool(_API_REPO_READ.match(path))
-    return args[1] in APP_READS.get(args[0], set())  # the subcommand right after the group
+        # read safely. (gh's own commands that use graphql internally are routed by command name.)
+        m = _API_REPO_PREFIX.match(_api_path(args[1:]) or "")
+        if not m:
+            return None
+        for pattern, needed in _API_READ_ROUTES:
+            if re.fullmatch(pattern, m.group(1)):
+                return needed
+        return None
+    return APP_READS.get(args[0], {}).get(args[1])  # the subcommand right after the group
+
+
+def can_serve(perms: dict, needed: tuple[str, ...], level: str) -> bool:
+    ok = ("read", "write") if level == "read" else ("write",)
+    return all(perms.get(p) in ok for p in needed)
 
 
 def is_read(args: list[str]) -> bool:
@@ -743,17 +760,17 @@ def main(argv: list[str]) -> int:
     if use_app and (needs_user_identity(args) or not targets_github_com(args)):
         use_app = False
     # Decide eligibility first: a command the App never serves must not wait on App authentication.
-    reading = use_app and app_read(args)
+    reading = app_read(args) if use_app else None
     needed = write_permissions(args) if use_app and not is_read(args) else None
     if reading or needed:
         owner = owner_of(args)
         got = token_for(owner) if owner else None
         if got:
             token, perms = got
-            if reading or all(perms.get(p) == "write" for p in needed):
+            if (reading and can_serve(perms, reading, "read")) or (needed and can_serve(perms, needed, "write")):
                 env["GH_TOKEN"] = token
             else:
-                log(f"user-token owner={owner} reason=app_lacks_write cmd={args[0]}")
+                log(f"user-token owner={owner} reason=app_lacks_permission cmd={args[0]}")
         elif owner is None:
             log(f"fallback reason=no_owner cmd={args[0]}")
     os.execve(gh, [gh, *args], env)
