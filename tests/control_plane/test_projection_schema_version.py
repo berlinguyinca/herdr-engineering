@@ -7,12 +7,12 @@ and llm_session_id.py, so ANY change to code that shapes restored checkpoint
 state invalidated the checkpoint. The new identity is a constant and this guard
 is the only thing that forces a bump.
 
-The watched set is DERIVED, not hand-kept: the transitive closure of relative
-imports of the projection machinery and repo.py (AST walk), plus the
-parent-package modules folded into restored state and the redaction module
-whose rules rewrite stored text. A drift test (test_watch_set_covers_import_closure)
-fails when a watched module imports a control_plane module that is neither
-watched nor explicitly allow-listed, so the list cannot silently drift again.
+The watched set is DERIVED, not hand-kept: the transitive closure of imports
+of the projection machinery and repo.py (AST walk), plus the parent-package
+modules folded into restored state and the redaction module whose rules
+rewrite stored text. A drift test (test_watch_set_covers_import_closure)
+compares the walker against an independently written second walker; the two
+must agree, so a walker bug cannot pass silently.
 
 Rules (same PR):
   * watched module changed + version unchanged + no marker -> FAIL
@@ -75,6 +75,8 @@ def _module_names(tree):
       * `from .sub.mod import x` -> the top package `sub` is walked; `mod`
         itself is never queued as a name
       * `import herdr_engineering.control_plane.mod` -> `mod`
+      * `from herdr_engineering.control_plane import mod` -> `mod`
+      * `from herdr_engineering.control_plane.mod import x` -> `mod`
     Parent-package imports (level >= 2) are covered by EXTRA_WATCHED.
     """
     targets = []
@@ -90,6 +92,13 @@ def _module_names(tree):
                     # `from . import a, b` — names are submodules of this package
                     for alias in node.names:
                         targets.append(alias.name)
+            elif node.module == "herdr_engineering.control_plane":
+                # `from herdr_engineering.control_plane import mod`
+                for alias in node.names:
+                    targets.append(alias.name)
+            elif node.module and node.module.startswith("herdr_engineering.control_plane."):
+                # `from herdr_engineering.control_plane.mod import x`
+                targets.append(node.module.split(".")[-1])
         elif isinstance(node, ast.Import):
             for alias in node.names:
                 if alias.name.startswith("herdr_engineering.control_plane."):
@@ -259,15 +268,13 @@ def test_code_fingerprint_alias_returns_the_version():
 def test_watch_set_covers_import_closure():
     """The watched closure is a real transitive closure of control_plane imports.
 
-    Every control_plane module reachable from the closure seeds (following
-    `from .mod import x`, `from . import mod`, and absolute imports) is watched;
-    parent-package imports (level >= 2) are covered by EXTRA_WATCHED explicitly.
-    If the walker misses an import form, or a module gains an import the walker
-    does not follow, this test fails — the list cannot drift silently.
+    An independently written second walker (different structure, written here
+    rather than reusing _module_names/_import_closure) computes the expected
+    closure; the two must agree. If the walker misses an import form, the
+    closures disagree and this test fails — the list cannot drift silently.
     """
-    # Independent BFS: the walker must reach every control_plane module that is
-    # imported from the seeds, directly or transitively. If the walker misses an
-    # import form, `reached` stays smaller than the independent `expected`.
+    # Independent BFS written inline, deliberately not sharing helpers with the
+    # walker under test.
     expected = set()
     queue = list(CLOSURE_SEEDS)
     while queue:
@@ -280,11 +287,15 @@ def test_watch_set_covers_import_closure():
         expected.add(name)
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
-            if isinstance(node, ast.ImportFrom) and node.level == 1:
-                if node.module:
+            if isinstance(node, ast.ImportFrom):
+                if node.level == 1 and node.module:
                     queue.append(node.module.split(".")[0])
-                else:
+                elif node.level == 1 and not node.module:
                     queue.extend(alias.name for alias in node.names)
+                elif node.module and node.module.startswith("herdr_engineering.control_plane"):
+                    rest = node.module.split(".")[-1]
+                    if rest != "control_plane":
+                        queue.append(rest)
             elif isinstance(node, ast.Import):
                 for alias in node.names:
                     if alias.name.startswith("herdr_engineering.control_plane."):

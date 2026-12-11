@@ -9,17 +9,18 @@ memory design, `docs/specs/2026-12-05-control-plane-memory-design.md`).
 - The version is an integer constant. Bump it **only** when code that shapes the
   captured or restored checkpoint state changes in a way that alters restored state.
 - The watched set is **derived, not hand-kept**: it is the transitive closure of
-  control_plane imports (following `from .mod import x`, `from . import mod`,
-  and absolute imports of the package) over the projection machinery and
-  `repo.py` (`projection_checkpoint`, `projection_recovery`,
-  `projection_refresh`, `projection_store`, `projection_history`,
-  `projection_replay`, `recovery_checkpoint`, `bridge`, `repo`), plus the
-  parent-package modules folded into restored state (`host_policy`,
-  `llm_session_id`, `cli`). This mirrors the old `code_fingerprint()` coverage,
-  which hashed every control_plane module. The drift guard
-  `test_watch_set_covers_import_closure` re-walks the closure and fails when a
-  watched module imports a control_plane module the closure missed, so the
-  watched set cannot silently drift.
+  control_plane imports over the projection machinery and `repo.py`
+  (`projection_checkpoint`, `projection_recovery`, `projection_refresh`,
+  `projection_store`, `projection_history`, `projection_replay`,
+  `recovery_checkpoint`, `bridge`, `repo`), plus the parent-package modules
+  folded into restored state (`host_policy`, `llm_session_id`, `cli`) and
+  `redact`. The closure is a strict subset of the old `code_fingerprint()`
+  coverage, which hashed every control_plane module: modules that only serve
+  the HTTP API (e.g. `api.py`, `access_api.py`) are not reachable from the
+  projection seeds and do not shape restored state, so they are not watched.
+  The drift guard `test_watch_set_covers_import_closure` compares the walker
+  against an independently written second walker; the two must agree, so a
+  walker bug cannot pass silently.
 - If you change a watched file **without** changing restored state (comments,
   logging, type annotations, refactors), add a `NO_STATE_CHANGE` marker line
   next to the constant, e.g.:
