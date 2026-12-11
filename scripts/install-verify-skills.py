@@ -62,6 +62,24 @@ def block(harness: str | tuple[str, ...]) -> str:
   last change, plus every acceptance row checked. Before every "done / complete / deployed /
   fixed" message: read {skill("evidence-report")}. An open row is your next task: fix it and
   check again yourself; ask the owner only for credentials, destructive actions or product choices.
+- Waiting: never sleep-and-poll. Start long builds/tests in the background and wait once on a
+  condition (Claude: run_in_background + one Monitor `until <check>; do sleep 5; done`); CI:
+  `gh pr checks <n> --watch --fail-fast` or `gh run watch --exit-status` once, with a long
+  timeout. `gh pr checks` exit 8 means pending, not failed.
+- Denied: if a tool call is denied or blocked, do not retry a variant of it. Note it as blocked,
+  continue with the rest, and report it with the exact command.
+- SSH: fleet ssh is `ssh -o BatchMode=yes <host> ...`. If it fails, run `herdr-eng doctor ssh <host>`
+  and report its output; never search ~/.ssh, vaults or key paths; never add or replace a host key,
+  report the fingerprint.
+- Help first: before the first use of a CLI or subcommand, read its `--help`
+  (`herdr-eng <sub> --help`); never guess flags.
+- Repetition: if the same call failed or returned the same result twice, change approach: read
+  the error, check the docs or code, or report; never a third identical call.
+- Owner questions: do not stop to wait on the owner for anything the defaults settle; take the
+  safe default, record the open question in your report and continue.
+- Secrets: secrets live as files in ~/.config/herdr-engineering/secrets/<NAME> on every host. Use
+  them by name (`herdr-eng secret run --env VAR=NAME -- cmd`, or `herdr-eng secret path NAME` for
+  tools that take a file); never print, cat or paste a value.
 {END}"""
 
 
