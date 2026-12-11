@@ -249,3 +249,8 @@ def test_cli_plan_and_doctor_are_read_only(capsys, tmp_path):
     assert main(["pi-rollout", "doctor", "--json"]) in (0, 1)
     assert "pi_integration_installed" in json.loads(capsys.readouterr().out)
     assert main(["pi-rollout", "--json", "--home", str(tmp_path)]) == 0   # default subcommand is plan
+
+
+def test_shell_detection_for_safe_typing():
+    assert pr.at_shell(None) and pr.at_shell({"argv0": "-zsh", "pid": 1}) and pr.at_shell({"argv0": "/bin/bash"})
+    assert not pr.at_shell({"argv0": "pi", "pid": 1}) and not pr.at_shell({"argv0": "node"})

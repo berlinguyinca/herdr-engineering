@@ -130,7 +130,7 @@ def cmd_restart(args) -> int:
     res = _restart(args, target, args.previous, staged_at)
     path = _record(args, target, args.previous, res)
     print(json.dumps({**res, "record": str(path)}, indent=1, sort_keys=True))
-    return 1 if res["stopped"] or any(p["result"] == "failed" for p in res["panes"]) else 0
+    return 1 if res["stopped"] or any(p["result"] == "failed" or p.get("continue_sent") is False for p in res["panes"]) else 0
 
 
 def cmd_run(args) -> int:
@@ -156,7 +156,7 @@ def cmd_run(args) -> int:
     res = _restart(args, target, previous, staged_at)
     path = _record(args, target, previous, res, {"staged": staged})
     print(json.dumps({**res, "record": str(path)}, indent=1, sort_keys=True))
-    return 1 if res["stopped"] or any(p["result"] == "failed" for p in res["panes"]) else 0
+    return 1 if res["stopped"] or any(p["result"] == "failed" or p.get("continue_sent") is False for p in res["panes"]) else 0
 
 
 def cmd_doctor(args) -> int:
@@ -164,7 +164,7 @@ def cmd_doctor(args) -> int:
     for m in _machines(args):
         h = pr.Herdr(m)
         rep = pr.doctor(h)
-        if not rep["pi_integration_installed"] and args.install_integration:
+        if not rep["pi_integration_installed"] and args.install_integration and not args.dry_run:
             h.integration_install_pi()
             rep = {**pr.doctor(h), "installed_now": True}
         print(json.dumps(rep, sort_keys=True) if args.json else

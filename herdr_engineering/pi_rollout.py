@@ -118,6 +118,16 @@ def order_for_restart(panes: list[PiPane], target: str, canary: str | None = Non
     return todo
 
 
+SHELLS = {"zsh", "bash", "sh", "fish", "dash", "ksh", "tcsh"}
+
+
+def at_shell(fg: dict[str, Any] | None) -> bool:
+    """True when the pane's foreground is a login/interactive shell (or nothing), so a command is safe to type."""
+    if not fg:
+        return True
+    return os.path.basename(str(fg.get("argv0", ""))).lstrip("-") in SHELLS
+
+
 def verify_new_build(target: str, pi_eng_rev: str | None, new_pid_started: float | None,
                      staged_at: float, old_pid: int | None, new_pid: int | None,
                      new_is_pi: bool = True) -> tuple[bool, str]:
@@ -410,8 +420,8 @@ def _restart_pane(h: Herdr, pane: PiPane, target: str, staged_at: float, timing:
     h.type_command(pane.pane_id, "/quit")
     deadline = time.monotonic() + timing.quit_timeout
     while True:
-        pid = h.foreground_pid(pane.pane_id)
-        if pid != old_pid:
+        fg_q = h.foreground(pane.pane_id)
+        if (fg_q["pid"] if fg_q else None) != old_pid and at_shell(fg_q):
             break
         if time.monotonic() > deadline:
             return {**rec, "result": "failed", "reason": f"old pid {old_pid} still running after /quit"}
@@ -425,6 +435,7 @@ def _restart_pane(h: Herdr, pane: PiPane, target: str, staged_at: float, timing:
     h.type_command(pane.pane_id, f"pi --session {shlex.quote(session)}")
     deadline = time.monotonic() + timing.start_timeout
     ok, why, new_pid = False, "timed out waiting for the new pi", None
+    settle_at = time.monotonic() + min(15.0, timing.start_timeout / 4)   # give a token-capable pi time to report
     while time.monotonic() < deadline:
         time.sleep(timing.poll)
         fg = h.foreground(pane.pane_id)
@@ -436,6 +447,8 @@ def _restart_pane(h: Herdr, pane: PiPane, target: str, staged_at: float, timing:
         started = pid_start_time(new_pid) if h.machine is None else None
         ok, why = verify_new_build(target, now.pi_eng_rev if now else None, started, staged_at, old_pid, new_pid,
                                    new_is_pi=(fg.get("argv0") == "pi" and now is not None))
+        if ok and now is not None and now.pi_eng_rev is None and time.monotonic() < settle_at:
+            ok = False
         if ok:
             break
     rec.update(new_pid=new_pid, verify=why)
@@ -511,8 +524,8 @@ def rollback_canary(h: Herdr, pane: PiPane, failed: dict[str, Any], previous: st
                         "reason": f"pi pid {fg_pi['pid']} did not exit; restaged but not restarted"}
             time.sleep(timing.poll)
     fg_now = h.foreground(pane.pane_id)
-    if fg_now and fg_now.get("argv0") == "pi":
-        return {"result": "failed", "revision": previous, "reason": "pane still runs pi; nothing typed"}
+    if not at_shell(fg_now):
+        return {"result": "failed", "revision": previous, "reason": "pane is not at a shell; nothing typed"}
     h.type_command(pane.pane_id, f"pi --session {shlex.quote(session)}")
     deadline = time.monotonic() + timing.start_timeout
     while time.monotonic() < deadline:
