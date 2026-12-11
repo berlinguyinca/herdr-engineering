@@ -285,15 +285,19 @@ def _add_secrets(report: DoctorReport) -> None:
         if dir_problem:
             problems.append(dir_problem)
         entries = store.list_entries()
-        bad = [e.name for e in entries if e.status in ("bad-mode", "unsafe")]
+        bad = [e.name for e in entries if e.status == "bad-mode"]
         if bad:
             problems.append("files with mode != 0600: " + ", ".join(bad))
             fixes.append(store.FIX_PERMS)
+        unsafe = [e for e in entries if e.status == "unsafe"]
+        for e in unsafe:       # not a permission problem: the reader refuses it; fix-perms would not help
+            problems.append(f"{e.name} refused by the reader: {e.fix}")
+            fixes.append(f"repair or replace {e.name} (herdr-eng secret set {e.name})")
         missing = [e.name for e in entries if e.status == "missing"]
         if missing:
             problems.append("missing on this host: " + ", ".join(missing))
             fixes.extend(f"herdr-eng secret set {n}" for n in missing)
-        data = {"dir": str(store.secrets_dir()), "missing": missing, "bad_mode": bad}
+        data = {"dir": str(store.secrets_dir()), "missing": missing, "bad_mode": bad, "unsafe": [e.name for e in unsafe]}
         if problems:
             report.add("secrets", "warn", "; ".join(problems) + " | fix: " + "; ".join(fixes or [store.FIX_PERMS]), data)
         else:

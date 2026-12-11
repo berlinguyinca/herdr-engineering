@@ -463,3 +463,38 @@ def test_inventory_does_not_label_a_symlinked_store_healthy(home, tmp_path):
 def test_llm_key_registry_entry_lists_no_false_consumers_and_is_optional():
     e = {x.name: x for x in store.load_registry(REPO / "herdr_engineering" / "secrets_registry.yaml")}
     assert e["HERDR_LLM_API_KEY"].optional and e["HERDR_LLM_API_KEY"].consumers == ()
+
+
+def test_write_refuses_values_the_reader_would_alter(home, monkeypatch):
+    for bad in ("abc\n\n", "abc\r\n\r\n", "abc\n\r\n"):
+        with pytest.raises(store.SecretError):
+            store.write_secret("ALPHA_KEY", bad)
+    assert set_secret(monkeypatch, "ALPHA_KEY", "abc\n\n") == 1
+    store.write_secret("ALPHA_KEY", "abc\n")
+    assert store.read_secret("ALPHA_KEY", {}) == "abc"
+
+
+def test_inventory_and_doctor_report_unsafe_objects_at_registered_paths(home):
+    from herdr_engineering.doctor import DoctorReport, _add_secrets
+    d = store.ensure_secrets_dir()
+    os.mkfifo(d / "ALPHA_KEY", 0o600)
+    os.symlink(home / "nowhere", d / "GAMMA_KEY")          # dangling symlink, optional registry name
+    st = {e.name: e.status for e in store.list_entries()}
+    assert st["ALPHA_KEY"] == "unsafe" and st["GAMMA_KEY"] == "unsafe"
+    report = DoctorReport()
+    _add_secrets(report)
+    chk = [c for c in report.checks if c.name == "secrets"][0]
+    assert chk.status == "warn" and "refused by the reader" in chk.detail
+    assert "mode != 0600" not in chk.detail
+
+
+def test_doctor_does_not_call_a_content_failure_a_permission_failure(home):
+    from herdr_engineering.doctor import DoctorReport, _add_secrets
+    d = store.ensure_secrets_dir()
+    (d / "ALPHA_KEY").write_bytes(b"ab\x00cd")
+    os.chmod(d / "ALPHA_KEY", 0o600)
+    report = DoctorReport()
+    _add_secrets(report)
+    chk = [c for c in report.checks if c.name == "secrets"][0]
+    assert "NUL" in chk.detail and "mode != 0600" not in chk.detail
+    assert store.FIX_PERMS not in chk.detail

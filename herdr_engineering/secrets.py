@@ -170,6 +170,8 @@ def write_secret(name: str, value: str) -> Path:
         value = value[:-2]
     elif value.endswith("\n"):
         value = value[:-1]
+    if value.endswith(("\n", "\r")):
+        raise SecretError("value must not end with more than one line ending (the reader strips one)")
     if not value.strip():
         raise SecretError("refusing to store an empty value")
     if "\x00" in value:
@@ -315,7 +317,10 @@ def list_entries(host: str | None = None, registry: list[RegistryEntry] | None =
         return [Entry(name=d.name, status="unsafe", fix=dir_problem())]
     if d.is_dir():
         for p in sorted(d.iterdir()):
-            if p.name.startswith(".") or not p.is_file() or p.is_symlink():
+            if p.name.startswith("."):
+                continue
+            if p.is_symlink() or not p.is_file():
+                entries[p.name] = Entry(name=p.name, status="unsafe", fix=file_problem(p) or f"{p} is not a regular file")
                 continue
             if not NAME_RE.fullmatch(p.name):
                 e = _entry_for(p)
