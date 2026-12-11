@@ -36,6 +36,8 @@ shim = _load()
     (["api", "-X", "GET", "/orgs/codingsandmore/repos"], "codingsandmore"),
     (["api", "orgs/codingsandmore?per_page=1"], "codingsandmore"),
     (["api", "repos/InferWeave/x/issues?q={owner}"], "inferweave"),
+    (["api", "repos/InferWeave/{repo}/pulls"], "inferweave"),
+    (["api", "repos/InferWeave/x/compare/{owner}:main...main"], "inferweave"),
     (["api", "-iX", "GET", "repos/InferWeave/x/pulls"], "inferweave"),
     (["api", "--jq", ".x", "repos/InferWeave/x/commits"], "inferweave"),
     (["repo", "view", "codingsandmore/site", "--json", "name"], "codingsandmore"),
@@ -96,15 +98,13 @@ def test_real_gh_is_never_a_copy_of_the_shim(tmp_path, monkeypatch):
     copy.parent.mkdir()
     copy.write_bytes(SHIM.read_bytes())
     copy.chmod(0o755)
-    monkeypatch.delenv("HERDR_GH_REAL", raising=False)
-    real = shim.real_gh()
-    if real is None:
-        pytest.skip("gh is not installed")
-    assert not shim._is_shim(real)
-    # the copy comes first on PATH and is also named in HERDR_GH_REAL; the real binary comes after it
-    monkeypatch.setenv("PATH", f"{copy.parent}{os.pathsep}{os.path.dirname(real)}")
+    # a known executable named gh (a link to /usr/bin/true), after the copy on PATH
+    other = tmp_path / "real" / "gh"
+    other.parent.mkdir()
+    other.symlink_to("/usr/bin/true")
+    monkeypatch.setenv("PATH", f"{copy.parent}{os.pathsep}{other.parent}")
     monkeypatch.setenv("HERDR_GH_REAL", str(copy))
-    assert shim.real_gh() == real
+    assert shim.real_gh() == str(other)
 
 
 def test_raw_graphql_run_never_looks_up_a_token(tmp_path):

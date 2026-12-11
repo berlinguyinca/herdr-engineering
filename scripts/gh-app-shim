@@ -278,7 +278,7 @@ def owner_of(args: list[str], cwd: str | None = None) -> str | None:
         path = _api_path(args[1:])
         if path is not None:
             m = _API_OWNER.match(path)
-            if m and "{owner}" not in path.split("?", 1)[0]:
+            if m:  # a literal owner segment wins; a {owner} placeholder there never matches _API_OWNER
                 return m.group(1).lower()
     if args[:2] == ["repo", "list"]:
         target = _repo_list_owner(args[2:])
