@@ -549,13 +549,14 @@ def rollback_canary(h: Herdr, pane: PiPane, failed: dict[str, Any], previous: st
         return {"result": "failed", "revision": previous, "reason": "pane is not at a shell; nothing typed"}
     h.type_command(pane.pane_id, f"pi --session {shlex.quote(session)}")
     deadline = time.monotonic() + timing.start_timeout
-    settle_until = None
+    settle_until, settle_pid = None, None
     while time.monotonic() < deadline:
         time.sleep(timing.poll)
         now = h.pane(pane.pane_id)
         fg = h.foreground(pane.pane_id)
         pid = fg["pid"] if fg else None
-        if fg is not None and fg.get("argv0") == "pi" and settle_until is None:
+        if fg is not None and fg.get("argv0") == "pi" and settle_pid != fg["pid"]:
+            settle_pid = fg["pid"]
             settle_until = time.monotonic() + min(15.0, timing.start_timeout / 4)   # from first sight of a process
         if settle_until is None or (time.monotonic() < settle_until and not (now and now.pi_eng_rev)):
             continue                                    # let a token-capable pi report before the PID fallback
