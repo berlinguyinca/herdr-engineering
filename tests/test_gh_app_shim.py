@@ -75,6 +75,9 @@ def test_owner_unknown_outside_a_repo(tmp_path, monkeypatch):
     (["api", "graphql", "-f", "query=mutation { x }"], False),
     (["api", "graphql", "-F", "query=@q.graphql"], False),
     (["api", "graphql", "--input", "body.json"], False),
+    (["api", "graphql", "-fquery=mutation { x }"], False),
+    (["api", "repos/a/b/issues", "-ftitle=x"], False),
+    (["api", "repos/a/b/issues", "-Ftitle=x"], False),
     (["secret", "set", "X"], False),
 ])
 def test_read_classification(args, read):
@@ -93,10 +96,28 @@ def test_identity_dependent_calls_keep_the_user_token(args, user):
     assert shim.needs_user_identity(args) is user
 
 
-def test_write_needs_every_write_permission():
-    assert shim.can_write({"contents": "write", "pull_requests": "write", "issues": "write"})
-    assert not shim.can_write({"contents": "read", "pull_requests": "read", "statuses": "write"})
-    assert not shim.can_write({"contents": "write", "pull_requests": "write"})
+@pytest.mark.parametrize("args,needed", [
+    (["pr", "create", "--title", "t"], ("pull_requests",)),
+    (["pr", "merge", "1", "--auto"], ("pull_requests", "contents")),
+    (["issue", "comment", "1", "-b", "x"], ("issues",)),
+    (["api", "-X", "POST", "repos/a/b/issues/3/comments"], ("issues",)),
+    (["api", "-X", "POST", "repos/a/b/statuses/abc"], ("statuses",)),
+    (["secret", "set", "X"], None),
+    (["workflow", "run", "x"], None),
+    (["api", "-X", "PATCH", "repos/a/b"], None),
+])
+def test_write_permissions(args, needed):
+    assert shim.write_permissions(args) == needed
+
+
+def test_literal_endpoint_beats_gh_repo(monkeypatch):
+    monkeypatch.setenv("GH_REPO", "metabolomics-us/go-modules")
+    assert shim.owner_of(["api", "repos/InferWeave/x/pulls"], cwd="/") == "inferweave"
+    assert shim.owner_of(["pr", "list"], cwd="/") == "metabolomics-us"
+
+
+def test_cache_is_keyed_by_app_id():
+    assert shim.APP_ID in os.path.basename(shim._cache_path("metabolomics-us"))
 
 
 def test_unwritable_cache_falls_back(tmp_path, monkeypatch):
@@ -140,8 +161,8 @@ def test_live_mint_uses_the_app_budget(tmp_path, monkeypatch):
     with pytest.raises(urllib.error.HTTPError) as err:
         urllib.request.urlopen(req, timeout=10)
     assert err.value.code == 403
-    cached = json.loads((tmp_path / "cache" / "token-metabolomics-us.json").read_text())
+    cached = json.loads(Path(shim._cache_path("metabolomics-us")).read_text())
     assert cached["token"] == token
-    assert os.stat(tmp_path / "cache" / "token-metabolomics-us.json").st_mode & 0o777 == 0o600
+    assert os.stat(shim._cache_path("metabolomics-us")).st_mode & 0o777 == 0o600
     # second call is served from the cache
     assert shim.token_for("metabolomics-us")[0] == token

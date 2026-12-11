@@ -11,7 +11,7 @@ or GitHub refuses, the real gh runs unchanged with the operator's own login. One
 fallback goes to the log; nothing secret is ever logged or printed.
 
 Write commands use the App token only when the installation actually holds write access
-(contents, pull_requests and issues at write, as GitHub reports when minting). Until then only
+(the permission each write command needs, at write, as GitHub reports when minting). Until then only
 read commands are routed through the App, so a read-only App never breaks `gh pr create`.
 
 Environment:
@@ -45,7 +45,6 @@ API = "https://api.github.com"
 TIMEOUT = 10
 REFRESH_MARGIN = 300          # renew a cached token 5 min before it expires
 NEGATIVE_TTL = 600            # remember "no installation for this owner" for 10 min
-WRITE_NEEDS = ("contents", "pull_requests", "issues")
 
 _OWNER = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
 _URL_OWNER = re.compile(r"github\.com[/:]([A-Za-z0-9][A-Za-z0-9-]{0,38})/")
@@ -130,14 +129,14 @@ def owner_of(args: list[str], cwd: str | None = None) -> str | None:
         for prefix in ("--repo=", "-R="):
             if a.startswith(prefix):
                 return _repo_owner(a[len(prefix):])
-    if env_repo:
-        return _repo_owner(env_repo)
     if args and args[0] == "api":
         path = _api_path(args[1:])
         if path is not None:
             m = _API_OWNER.match(path)
             if m and "{owner}" not in path:
                 return m.group(1).lower()
+    if env_repo:
+        return _repo_owner(env_repo)
     if args and args[0] == "repo":
         positional = [a for a in args[1:] if not a.startswith("-")]
         if len(positional) >= 2 and "/" in positional[1]:
@@ -165,6 +164,34 @@ def _api_path(rest: list[str]) -> str | None:
     return None
 
 
+def _api_parts(rest: list[str]) -> tuple[str, list[str], bool]:
+    """(method, field values, body from --input) of a `gh api` argument list, in every flag spelling."""
+    method, fields, has_input = "GET", [], False
+    i = 0
+    while i < len(rest):
+        a = rest[i]
+        nxt = rest[i + 1] if i + 1 < len(rest) else ""
+        if a in ("-X", "--method"):
+            method, i = nxt.upper(), i + 2
+            continue
+        if a.startswith("--method="):
+            method = a.split("=", 1)[1].upper()
+        elif a.startswith("-X") and len(a) > 2:
+            method = a[2:].upper()
+        elif a in ("-f", "--raw-field", "-F", "--field"):
+            fields.append(nxt)
+            i += 2
+            continue
+        elif a.startswith(("--raw-field=", "--field=")):
+            fields.append(a.split("=", 1)[1])
+        elif a.startswith(("-f", "-F")) and len(a) > 2 and not a.startswith("--"):
+            fields.append(a[2:])
+        elif a == "--input" or a.startswith("--input="):
+            has_input = True
+        i += 1
+    return method, fields, has_input
+
+
 def is_read(args: list[str]) -> bool:
     """True when the invocation only reads from GitHub."""
     if not args:
@@ -172,37 +199,44 @@ def is_read(args: list[str]) -> bool:
     group = args[0]
     if group == "api":
         rest = args[1:]
-        method = "GET"
-        has_body = False
-        for i, a in enumerate(rest):
-            if a in ("-X", "--method") and i + 1 < len(rest):
-                method = rest[i + 1].upper()
-            elif a.startswith("--method="):
-                method = a.split("=", 1)[1].upper()
-            elif a.startswith("-X") and len(a) > 2:
-                method = a[2:].upper()
-            elif a in ("-f", "--raw-field", "-F", "--field", "--input") or a.startswith(
-                    ("--raw-field=", "--field=", "--input=")):
-                has_body = True
-        path = _api_path(rest)
-        if path == "graphql":
+        method, fields, has_input = _api_parts(rest)
+        if _api_path(rest) == "graphql":
             # gh api graphql always POSTs. Only an inline query with no mutation is a read; a body
             # from a file or stdin (--input, field=@file) cannot be inspected, so it counts as a write.
-            fields = [rest[i + 1] for i, a in enumerate(rest[:-1])
-                      if a in ("-f", "--raw-field", "-F", "--field")]
-            fields += [a.split("=", 1)[1] for a in rest
-                       if a.startswith(("--raw-field=", "--field="))]
-            if any(a == "--input" or a.startswith("--input=") for a in rest):
+            if has_input or any(f.split("=", 1)[-1].startswith("@") for f in fields):
                 return False
-            if any(f.split("=", 1)[-1].startswith("@") for f in fields):
-                return False
-            return not any("mutation" in a for a in rest)
-        return method == "GET" and not has_body
+            return not any("mutation" in f for f in fields)
+        return method == "GET" and not fields and not has_input
     sub = next((a for a in args[1:] if not a.startswith("-")), None)
     allowed = READ_COMMANDS.get(group, set())
     if allowed is None:
         return True
     return sub in allowed
+
+
+# Writes the App may make, with the permissions each needs. Any other write uses the operator's login.
+WRITE_COMMANDS = {
+    "pr": {"create": ("pull_requests",), "edit": ("pull_requests",), "comment": ("pull_requests", "issues"),
+           "close": ("pull_requests",), "reopen": ("pull_requests",), "ready": ("pull_requests",),
+           "review": ("pull_requests",), "merge": ("pull_requests", "contents"),
+           "update-branch": ("pull_requests", "contents")},
+    "issue": {"create": ("issues",), "edit": ("issues",), "comment": ("issues",), "close": ("issues",),
+              "reopen": ("issues",)},
+}
+_API_WRITE = re.compile(r"^/?repos/[^/]+/[^/]+/(issues|pulls|statuses)(?:/|$)")
+_API_WRITE_PERMS = {"issues": ("issues",), "pulls": ("pull_requests",), "statuses": ("statuses",)}
+
+
+def write_permissions(args: list[str]) -> tuple[str, ...] | None:
+    """The App permissions a write needs, or None when the App is not used for it."""
+    if not args:
+        return None
+    if args[0] == "api":
+        path = _api_path(args[1:]) or ""
+        m = _API_WRITE.match(path)
+        return _API_WRITE_PERMS[m.group(1)] if m else None
+    sub = next((a for a in args[1:] if not a.startswith("-")), None)
+    return WRITE_COMMANDS.get(args[0], {}).get(sub)
 
 
 # ------------------------------------------------------------------ App tokens
@@ -260,7 +294,7 @@ def _installations(jwt: str) -> dict[str, int]:
 
 
 def _cache_path(owner: str) -> str:
-    return os.path.join(CACHE, f"token-{owner}.json")
+    return os.path.join(CACHE, f"token-{APP_ID}-{owner}.json")
 
 
 def token_for(owner: str) -> tuple[str, dict] | None:
@@ -271,7 +305,7 @@ def token_for(owner: str) -> tuple[str, dict] | None:
     try:
         os.makedirs(CACHE, mode=0o700, exist_ok=True)
         os.chmod(CACHE, 0o700)
-        lock = open(os.path.join(CACHE, f".lock-{owner}"), "a")
+        lock = open(os.path.join(CACHE, f".lock-{APP_ID}-{owner}"), "a")
         fcntl.flock(lock, fcntl.LOCK_EX)
     except OSError as exc:
         log(f"fallback owner={owner} reason=cache_{type(exc).__name__}")
@@ -291,7 +325,10 @@ def token_for(owner: str) -> tuple[str, dict] | None:
             jwt = _jwt()
             inst = _installations(jwt).get(owner)
             if inst is None:
-                _write(path, {"none_until": time.time() + NEGATIVE_TTL})
+                try:
+                    _write(path, {"none_until": time.time() + NEGATIVE_TTL})
+                except OSError:
+                    pass
                 log(f"fallback owner={owner} reason=no_installation")
                 return None
             got = _call("POST", f"/app/installations/{inst}/access_tokens", jwt)
@@ -308,7 +345,10 @@ def token_for(owner: str) -> tuple[str, dict] | None:
         expires = calendar.timegm(time.strptime(got["expires_at"], "%Y-%m-%dT%H:%M:%SZ"))
         expires = min(expires, time.time() + 3600)
         perms = got.get("permissions", {})
-        _write(path, {"token": token, "expires": expires, "permissions": perms})
+        try:
+            _write(path, {"token": token, "expires": expires, "permissions": perms})
+        except OSError as exc:
+            log(f"cache_write_failed owner={owner} reason={type(exc).__name__}")
         log(f"minted owner={owner} installation={inst}")
         return token, perms
 
@@ -332,10 +372,6 @@ def needs_user_identity(args: list[str]) -> bool:
     return False
 
 
-def can_write(perms: dict) -> bool:
-    return all(perms.get(p) == "write" for p in WRITE_NEEDS)
-
-
 def main(argv: list[str]) -> int:
     gh = real_gh()
     if gh is None:
@@ -354,10 +390,11 @@ def main(argv: list[str]) -> int:
         got = token_for(owner) if owner else None
         if got:
             token, perms = got
-            if is_read(args) or can_write(perms):
+            needed = None if is_read(args) else write_permissions(args)
+            if is_read(args) or (needed and all(perms.get(p) == "write" for p in needed)):
                 env["GH_TOKEN"] = token
             else:
-                log(f"user-token owner={owner} reason=write_without_app_write cmd={args[0]}")
+                log(f"user-token owner={owner} reason=write_not_covered cmd={args[0]}")
         elif owner is None:
             log(f"fallback reason=no_owner cmd={args[0]}")
     os.execve(gh, [gh, *args], env)

@@ -7,13 +7,15 @@ App's per-installation rate limit (5000-12500/h each) instead of the owner's per
 for Woodpecker (webhooks, config fetch, statuses, clones), which stalls when it runs out.
 
 - Owner: `-R/--repo`, `GH_REPO`, a `repos|orgs|users/<owner>` api path, a github.com URL, else the cwd's `origin`.
-- Writes go through the App only when the installation holds contents, pull_requests and issues at write;
-  otherwise they use the operator's login. Reads always use the App.
+- Reads always use the App. Writes use it only for known commands (`pr create/edit/comment/close/reopen/ready/
+  review/merge/update-branch`, `issue create/edit/comment/close/reopen`, and `gh api` writes to a repo's `issues`,
+  `pulls` or `statuses`) and only when the installation holds the permission each needs at write; every other write
+  uses the operator's login.
 - Kept on the operator's login: `gh auth` (so git's credential helper and pushes are unchanged), `gh api user`,
   anything with `@me`, and calls where `GH_TOKEN`/`GITHUB_TOKEN` is already set.
 - Fails open: no key, no installation or a GitHub error runs gh with the operator's login and logs one line to
   `~/.cache/herdr-gh-app/shim.log` (no secrets). `HERDR_GH_APP=off` bypasses it.
-- Tokens are cached per owner in `~/.cache/herdr-gh-app/token-<owner>.json` (0600) until 5 min before expiry.
+- Tokens are cached per owner in `~/.cache/herdr-gh-app/token-<app id>-<owner>.json` (0600) until 5 min before expiry.
 
 ## The App key
 
