@@ -55,11 +55,29 @@ def _path(args) -> int:
         p = store.secret_path(args.name)
     except store.SecretError as exc:
         return _err(str(exc))
-    if not store.exists(args.name):
-        return _err(f"not set: run `herdr-eng secret set {args.name}`")
     legacy = store.legacy_path(args.name)
-    print(p if p.is_file() or not legacy else legacy)
+    chosen = p if os.path.lexists(p) or not legacy else legacy
+    if not os.path.lexists(chosen):
+        return _err(f"not set: run `herdr-eng secret set {args.name}`")
+    problem = store.file_problem(chosen)
+    if problem:
+        return _err(problem)
+    print(chosen)
     return 0
+
+
+def _read_bounded(fh) -> bytes:
+    """Read to EOF but never more than the limit (+ a trailing CRLF) + 1; the caller rejects oversize."""
+    limit = store.MAX_SECRET_BYTES + 3
+    chunks: list[bytes] = []
+    total = 0
+    while total < limit:
+        chunk = fh.read(limit - total)
+        if not chunk:
+            break
+        chunks.append(chunk)
+        total += len(chunk)
+    return b"".join(chunks)
 
 
 def _set(args) -> int:
@@ -68,7 +86,7 @@ def _set(args) -> int:
         if sys.stdin.isatty():
             value = getpass.getpass(f"value for {args.name} (hidden): ")
         else:
-            value = sys.stdin.buffer.read(store.MAX_SECRET_BYTES + 2).decode("utf-8")
+            value = _read_bounded(sys.stdin.buffer).decode("utf-8")
         store.write_secret(args.name, value)
     except (store.SecretError, UnicodeDecodeError) as exc:
         return _err(str(exc) if isinstance(exc, store.SecretError) else "value is not valid UTF-8")
@@ -149,11 +167,14 @@ def _check(args) -> int:
             bad.append(f"{name}: invalid name")
             continue
         p = store.secret_path(name)
-        if p.is_file():
-            if (p.stat().st_mode & 0o777) != store.FILE_MODE:
-                bad.append(f"{name}: bad mode (fix: {store.FIX_PERMS})")
-        elif not store.exists(name):
+        legacy = store.legacy_path(name)
+        chosen = p if os.path.lexists(p) or not legacy else legacy
+        if not os.path.lexists(chosen):
             bad.append(f"{name}: missing (fix: herdr-eng secret set {name})")
+            continue
+        problem = store.file_problem(chosen)
+        if problem:
+            bad.append(f"{name}: {problem}")
     if dir_problem:
         bad.append(dir_problem)
     for line in bad:
@@ -164,7 +185,7 @@ def _check(args) -> int:
 def _import(args) -> int:
     try:
         with open(os.path.expanduser(args.file), "rb") as fh:
-            raw = fh.read(store.MAX_SECRET_BYTES + 2)
+            raw = _read_bounded(fh)
         store.write_secret(args.name, raw.decode("utf-8"))
     except OSError as exc:
         return _err(f"cannot read {args.file}: {exc.strerror}")

@@ -172,6 +172,7 @@ def test_read_secret_precedence(home, tmp_path):
     store.write_secret("ALPHA_KEY", "from-store")
     f = tmp_path / "keyfile"
     f.write_text("from-file\n")
+    os.chmod(f, 0o600)
     assert store.read_secret("ALPHA_KEY", {}) == "from-store"
     assert store.read_secret("ALPHA_KEY", {"ALPHA_KEY_FILE": str(f)}) == "from-file"
     assert store.read_secret("ALPHA_KEY", {"ALPHA_KEY_FILE": str(f), "ALPHA_KEY": "from-env"}) == "from-env"
@@ -183,6 +184,7 @@ def test_llm_key_legacy_fallback(home):
     legacy = home / ".config/herdr-engineering/llm-api-key"
     legacy.parent.mkdir(parents=True)
     legacy.write_text("legacy-val\n")
+    os.chmod(legacy, 0o600)
     assert store.read_secret("HERDR_LLM_API_KEY", {}) == "legacy-val"
     assert store.read_secret("ALPHA_KEY", {}) is None
     store.write_secret("HERDR_LLM_API_KEY", "new-val")
@@ -264,3 +266,85 @@ def test_the_registry_is_package_data_so_an_installed_copy_finds_it(monkeypatch)
     pyproject = tomllib.loads((Path(store.__file__).resolve().parent.parent / "pyproject.toml").read_text())
     assert path.name in pyproject["tool"]["setuptools"]["package-data"]["herdr_engineering"]
     assert {e.name for e in store.load_registry()} >= {"HERDR_LLM_API_KEY", "METABOLOMICS_LLM_API_KEY"}
+
+
+def test_reader_refuses_group_or_world_readable_files(home):
+    store.write_secret("ALPHA_KEY", "tok")
+    p = store.secret_path("ALPHA_KEY")
+    assert store.read_secret("ALPHA_KEY", {}) == "tok"
+    for bad in (0o640, 0o604, 0o644):
+        os.chmod(p, bad)
+        assert store.read_secret("ALPHA_KEY", {}) is None
+        assert "want 0600" in store.file_problem(p)
+
+
+def test_reader_does_not_block_on_a_fifo_and_refuses_it(home):
+    d = store.ensure_secrets_dir()
+    fifo = d / "ALPHA_KEY"
+    os.mkfifo(fifo, 0o600)
+    code = ("import sys; from herdr_engineering import secrets as s; "
+            "sys.exit(0 if s.read_secret('ALPHA_KEY', {}) is None else 1)")
+    r = subprocess.run([sys.executable, "-c", code], env={**os.environ, "HOME": str(home)},
+                       timeout=20, capture_output=True)
+    assert r.returncode == 0
+    assert "not a regular file" in store.file_problem(fifo)
+
+
+def test_oversize_file_is_refused_not_truncated(home):
+    d = store.ensure_secrets_dir()
+    p = d / "ALPHA_KEY"
+    p.write_bytes(b"a" * (store.MAX_SECRET_BYTES + 1))
+    os.chmod(p, 0o600)
+    assert store.read_secret("ALPHA_KEY", {}) is None
+    assert "larger than" in store.file_problem(p)
+    p.write_bytes(b"a" * store.MAX_SECRET_BYTES)
+    assert store.read_secret("ALPHA_KEY", {}) == "a" * store.MAX_SECRET_BYTES
+
+
+def test_set_and_import_reject_oversize_input(home, tmp_path, monkeypatch, capsys):
+    big = "b" * (store.MAX_SECRET_BYTES + 10)
+    assert set_secret(monkeypatch, "ALPHA_KEY", big + "\r\n") == 1
+    assert not store.secret_path("ALPHA_KEY").exists()
+    src = tmp_path / "big.txt"
+    src.write_text(big + "\r\n")
+    assert main(["secret", "import", "ALPHA_KEY", str(src)]) == 1
+    assert not store.secret_path("ALPHA_KEY").exists()
+    ok = "c" * store.MAX_SECRET_BYTES
+    assert set_secret(monkeypatch, "ALPHA_KEY", ok + "\r\n") == 0
+    assert store.read_secret("ALPHA_KEY", {}) == ok
+
+
+def test_check_and_path_cover_legacy_file_and_symlinks(home, tmp_path, capsys):
+    legacy = home / ".config/herdr-engineering/llm-api-key"
+    legacy.parent.mkdir(parents=True)
+    legacy.write_text("legacy-val\n")
+    os.chmod(legacy, 0o644)
+    assert main(["secret", "check", "HERDR_LLM_API_KEY"]) == 1
+    assert "want 0600" in capsys.readouterr().out
+    assert main(["secret", "path", "HERDR_LLM_API_KEY"]) == 1
+    os.chmod(legacy, 0o600)
+    assert main(["secret", "check", "HERDR_LLM_API_KEY"]) == 0
+    assert main(["secret", "path", "HERDR_LLM_API_KEY"]) == 0
+    capsys.readouterr()
+    target = tmp_path / "elsewhere"
+    target.write_text("x\n")
+    os.chmod(target, 0o600)
+    d = store.ensure_secrets_dir()
+    os.symlink(target, d / "ALPHA_KEY")
+    assert store.read_secret("ALPHA_KEY", {}) is None
+    assert main(["secret", "check", "ALPHA_KEY"]) == 1
+    assert "symlink" in capsys.readouterr().out
+    assert main(["secret", "path", "ALPHA_KEY"]) == 1
+
+
+@pytest.mark.slow
+def test_built_wheel_contains_the_registry(tmp_path):
+    out = tmp_path / "dist"
+    r = subprocess.run(["uv", "build", "--wheel", "-o", str(out), str(REPO)],
+                       capture_output=True, text=True, timeout=300)
+    assert r.returncode == 0, r.stderr[-2000:]
+    wheels = list(out.glob("*.whl"))
+    assert len(wheels) == 1
+    import zipfile
+    with zipfile.ZipFile(wheels[0]) as z:
+        assert "herdr_engineering/secrets_registry.yaml" in z.namelist()

@@ -28,6 +28,7 @@ MAX_SECRET_BYTES = 64 * 1024
 LEGACY_LLM_NAME = "HERDR_LLM_API_KEY"
 LEGACY_LLM_FILE = ("~", ".config", "herdr-engineering", "llm-api-key")
 REGISTRY_ENV = "HERDR_SECRETS_REGISTRY"
+FIX_PERMS = "herdr-eng secret fix-perms"
 
 
 class SecretError(ValueError):
@@ -75,15 +76,43 @@ def _clean(raw: bytes) -> str | None:
     return text if text.strip() else None
 
 
-def _read_file(path: Path) -> str | None:
+def file_problem(path: Path) -> str | None:
+    """Why PATH is not an acceptable secret file (symlink, not a regular file, not owned by the
+    user, readable by group/other, oversize), or None when it is fine. Absent files return None."""
     try:
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        st = os.lstat(path)
+    except OSError:
+        return None
+    if stat.S_ISLNK(st.st_mode):
+        return f"{path} is a symlink (refused)"
+    if not stat.S_ISREG(st.st_mode):
+        return f"{path} is not a regular file"
+    if st.st_uid != os.getuid():
+        return f"{path} is not owned by the current user"
+    mode = stat.S_IMODE(st.st_mode)
+    if mode & (stat.S_IRWXG | stat.S_IRWXO):
+        return f"{path} mode {mode:04o}, want 0600 (fix: {FIX_PERMS})"
+    if st.st_size > MAX_SECRET_BYTES:
+        return f"{path} is larger than {MAX_SECRET_BYTES} bytes"
+    return None
+
+
+def _read_file(path: Path) -> str | None:
+    """Value from PATH, or None if absent/unsafe/oversize. Never blocks (FIFO) and never truncates."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0))
     except OSError:
         return None
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
+        st = os.fstat(fd)
+        mode = stat.S_IMODE(st.st_mode)
+        if (not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid()
+                or mode & (stat.S_IRWXG | stat.S_IRWXO) or st.st_size > MAX_SECRET_BYTES):
             return None
-        return _clean(os.read(fd, MAX_SECRET_BYTES + 1)[:MAX_SECRET_BYTES])
+        raw = os.read(fd, MAX_SECRET_BYTES + 1)
+        if len(raw) > MAX_SECRET_BYTES:
+            return None
+        return _clean(raw)
     finally:
         os.close(fd)
 
@@ -226,9 +255,6 @@ class Entry:
     def to_dict(self) -> dict[str, Any]:
         return {"name": self.name, "status": self.status, "mode": self.mode, "size": self.size,
                 "mtime": self.mtime, "age_seconds": self.age_seconds, "fix": self.fix}
-
-
-FIX_PERMS = "herdr-eng secret fix-perms"
 
 
 def dir_problem() -> str | None:
