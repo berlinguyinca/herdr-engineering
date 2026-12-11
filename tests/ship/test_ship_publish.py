@@ -349,3 +349,25 @@ def test_ship_warns_when_the_gh_login_is_not_trusted_by_the_pipeline_file(
     done = ship(repo, good, gh)
     assert done.returncode == ShipExit.OK, done.stderr
     assert "gh login dev is not in trusted_logins" in done.stderr
+
+
+def test_a_plain_push_after_ship_does_not_stale_the_lease_for_a_fast_forward(
+    tmp_path: Path, repo: Path, gh: Gh
+) -> None:
+    """ship records the commit it pushed; a later plain `git push` moves origin past it. The next ship is a
+    fast-forward of origin and must push (without the stale lease) instead of failing with "stale info"."""
+    good, _ = make_stand_in(tmp_path, "good", {"answer": verdict()})
+    assert ship(repo, good, gh).returncode == ShipExit.OK
+    first = git(repo, "rev-parse", "HEAD")
+    manual = commit(repo, "manual.txt")
+    git(repo, "push", "-q", "origin", "HEAD:refs/heads/feat/x")  # outside ship: pushed.json still says `first`
+    assert approval.read_pushed(repo, "feat/x") == first and origin_tip(repo) == manual
+    newest = commit(repo, "newest.txt")
+    trace = tmp_path / "trace.txt"
+    good2, _ = make_stand_in(tmp_path, "good2", {"answer": verdict()})
+    done = ship(repo, good2, gh, env={"GIT_TRACE": str(trace)})
+    assert done.returncode == ShipExit.OK, done.stderr
+    assert origin_tip(repo) == newest
+    assert approval.read_pushed(repo, "feat/x") == newest
+    pushes = [x for x in trace.read_text().splitlines() if " push " in x and "built-in" in x]
+    assert pushes and not any("--force-with-lease" in x for x in pushes), pushes
