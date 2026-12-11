@@ -224,6 +224,8 @@ WRITE_COMMANDS = {
               "reopen": ("issues",)},
 }
 _API_WRITE = re.compile(r"^/?repos/[^/]+/[^/]+/(issues|pulls|statuses)(?:/|$)")
+# Endpoints under pulls/ that also change the branch, so they need contents write too.
+_API_PULL_BRANCH = re.compile(r"^/?repos/[^/]+/[^/]+/pulls/\d+/(merge|update-branch)/?(?:\?|$)")
 _API_WRITE_PERMS = {"issues": ("issues",), "pulls": ("pull_requests",), "statuses": ("statuses",)}
 
 
@@ -233,6 +235,8 @@ def write_permissions(args: list[str]) -> tuple[str, ...] | None:
         return None
     if args[0] == "api":
         path = _api_path(args[1:]) or ""
+        if _API_PULL_BRANCH.match(path):
+            return ("pull_requests", "contents")
         m = _API_WRITE.match(path)
         return _API_WRITE_PERMS[m.group(1)] if m else None
     sub = next((a for a in args[1:] if not a.startswith("-")), None)
@@ -315,12 +319,14 @@ def token_for(owner: str) -> tuple[str, dict] | None:
         try:
             with open(path) as fh:
                 cached = json.load(fh)
-            if cached.get("none_until", 0) > time.time():
+            if float(cached.get("none_until", 0)) > time.time():
                 return None
-            if cached.get("expires", 0) - REFRESH_MARGIN > time.time() and cached.get("token"):
-                return cached["token"], cached.get("permissions", {})
-        except (OSError, ValueError):
-            pass
+            token, perms = cached.get("token"), cached.get("permissions", {})
+            if (float(cached.get("expires", 0)) - REFRESH_MARGIN > time.time()
+                    and isinstance(token, str) and token.startswith("ghs_") and isinstance(perms, dict)):
+                return token, perms
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass  # a missing or malformed cache entry is minted again
         try:
             jwt = _jwt()
             inst = _installations(jwt).get(owner)
@@ -364,6 +370,10 @@ def _write(path: str, data: dict) -> None:
 def needs_user_identity(args: list[str]) -> bool:
     """Calls whose answer depends on who is asking: under the App they would mean the bot."""
     if any("@me" in a for a in args):
+        return True
+    # `gh status`, `gh pr status` and `gh issue status` report on the authenticated viewer.
+    if args and (args[0] == "status" or (args[0] in ("pr", "issue") and
+                                         next((a for a in args[1:] if not a.startswith("-")), None) == "status")):
         return True
     if args and args[0] == "api":
         path = (_api_path(args[1:]) or "").lstrip("/")

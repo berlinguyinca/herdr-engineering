@@ -90,6 +90,9 @@ def test_read_classification(args, read):
     (["pr", "list", "--author", "@me"], True),
     (["search", "prs", "--author=@me"], True),
     (["api", "users/someone"], False),
+    (["status"], True),
+    (["pr", "status"], True),
+    (["issue", "status", "-R", "a/b"], True),
     (["pr", "list"], False),
 ])
 def test_identity_dependent_calls_keep_the_user_token(args, user):
@@ -105,6 +108,9 @@ def test_identity_dependent_calls_keep_the_user_token(args, user):
     (["secret", "set", "X"], None),
     (["workflow", "run", "x"], None),
     (["api", "-X", "PATCH", "repos/a/b"], None),
+    (["api", "-X", "PUT", "repos/a/b/pulls/7/merge"], ("pull_requests", "contents")),
+    (["api", "-X", "PUT", "repos/a/b/pulls/7/update-branch"], ("pull_requests", "contents")),
+    (["api", "-X", "POST", "repos/a/b/pulls/7/comments"], ("pull_requests",)),
 ])
 def test_write_permissions(args, needed):
     assert shim.write_permissions(args) == needed
@@ -129,6 +135,20 @@ def test_unwritable_cache_falls_back(tmp_path, monkeypatch):
     key.chmod(0o600)
     monkeypatch.setattr(shim, "KEY", str(key))
     assert shim.token_for("metabolomics-us") is None
+
+
+@pytest.mark.parametrize("content", ['[]', '"x"', '{"expires": "soon", "token": 1}', '{"permissions": 3}'])
+def test_malformed_cache_entry_is_ignored(tmp_path, monkeypatch, content):
+    """A cache file of the wrong shape must not crash the shim: it is treated as absent."""
+    cache = tmp_path / "cache"
+    cache.mkdir(mode=0o700)
+    monkeypatch.setattr(shim, "CACHE", str(cache))
+    Path(shim._cache_path("metabolomics-us")).write_text(content)
+    key = tmp_path / "k.pem"
+    key.write_text("not a key")
+    key.chmod(0o600)
+    monkeypatch.setattr(shim, "KEY", str(key))
+    assert shim.token_for("metabolomics-us") is None  # falls through to minting, which fails closed on the bad key
 
 
 def test_key_with_loose_mode_is_refused(tmp_path):
