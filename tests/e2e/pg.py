@@ -12,6 +12,7 @@ from pathlib import Path
 
 from tests.control_plane.pg_stop import FAST_TEST_OPTIONS, stop_postgres
 from tests.e2e import harness
+from tests.pg_initdb import run_initdb
 
 
 def _version_key(d: Path):
@@ -58,8 +59,7 @@ class ThrowawayPostgres:
 
     def start(self) -> ThrowawayPostgres:
         self.root.mkdir(parents=True, exist_ok=True)
-        subprocess.run([str(self.bins / "initdb"), "-D", str(self.data), "-U", "postgres", "--auth=trust", "-E", "UTF8"],
-                       check=True, capture_output=True)
+        run_initdb(self.bins / "initdb", self.data, "-U", "postgres", "--auth=trust")
         subprocess.run([str(self.bins / "pg_ctl"), "-D", str(self.data), "-w", "-l", str(self.root / "pg.log"),
                         "-o", self._options(),
                         "start"], check=True, capture_output=True)
