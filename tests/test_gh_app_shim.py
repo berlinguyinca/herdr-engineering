@@ -6,6 +6,7 @@ import importlib.util
 import json
 import os
 import subprocess
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -296,7 +297,7 @@ def test_identity_dependent_calls_keep_the_user_token(args, user):
 
 
 @pytest.mark.parametrize("args,needed", [
-    (["pr", "create", "--title", "t"], ("pull_requests",)),
+    (["pr", "create", "--title", "t"], ("pull_requests", "contents")),
     (["pr", "merge", "1", "--auto"], ("pull_requests", "contents")),
     (["issue", "comment", "1", "-b", "x"], ("issues",)),
     (["api", "-X", "POST", "repos/a/b/issues/3/comments"], ("issues",)),
@@ -312,7 +313,7 @@ def test_identity_dependent_calls_keep_the_user_token(args, user):
     (["api", "-X", "POST", "repos/a/b/issues?x=1"], ("issues",)),
     (["api", "-iX", "POST", "repos/a/b/issues"], ("issues",)),
     (["pr", "-R", "a/b", "create"], None),  # group flags before the subcommand: not on the allowlist
-    (["pr", "create", "-R", "a/b", "--title=t", "-b", "x"], ("pull_requests",)),
+    (["pr", "create", "-R", "a/b", "--title=t", "-b", "x"], ("pull_requests", "contents")),
     (["pr", "create", "-dt", "x"], None),  # grouped short flags
     (["pr", "create", "--title", "x", "--some-new-flag"], None),
     (["pr", "merge", "1", "--squash", "--auto", "--delete-branch"], ("pull_requests", "contents")),
@@ -325,8 +326,8 @@ def test_identity_dependent_calls_keep_the_user_token(args, user):
     (["pr", "create", "--project", "Roadmap"], None),
     (["issue", "create", "-p", "Roadmap"], None),
     (["issue", "create", "-pRoadmap"], None),
-    (["pr", "create", "-b", "-p is fine"], ("pull_requests",)),
-    (["pr", "create", "-t", "--project notes"], ("pull_requests",)),
+    (["pr", "create", "-b", "-p is fine"], ("pull_requests", "contents")),
+    (["pr", "create", "-t", "--project notes"], ("pull_requests", "contents")),
     (["pr", "comment", "1", "--edit-last", "-b", "x"], None),
     (["issue", "comment", "1", "--delete-last"], None),
     (["api", "-X", "PUT", "repos/a/b/pulls/7/update-branch"], ("pull_requests", "contents")),
@@ -415,6 +416,29 @@ def test_malformed_cache_entry_is_ignored(tmp_path, monkeypatch, content):
     key.chmod(0o600)
     monkeypatch.setattr(shim, "KEY", str(key))
     assert shim.token_for("metabolomics-us") is None  # falls through to minting, which fails closed on the bad key
+
+
+@pytest.mark.parametrize("drop", ["format", "repository_selection", None])
+def test_cache_entry_needs_format_and_all_repositories(tmp_path, monkeypatch, drop):
+    """A valid entry is served from the cache; one missing either field is not (minting then fails on a key
+    that cannot sign, so the result is None). Needs no App key and no network."""
+    cache = tmp_path / "cache"
+    cache.mkdir(mode=0o700)
+    key = tmp_path / "k.pem"
+    key.write_text("not a key")
+    key.chmod(0o600)
+    monkeypatch.setattr(shim, "CACHE", str(cache))
+    monkeypatch.setattr(shim, "KEY", str(key))
+    entry = {"token": "ghs_" + "a" * 36, "expires": time.time() + 3000, "permissions": {"metadata": "read"},
+             "repository_selection": "all", "format": shim.CACHE_FORMAT}
+    if drop:
+        entry.pop(drop)
+    Path(shim._cache_path("metabolomics-us")).write_text(json.dumps(entry))
+    got = shim.token_for("metabolomics-us")
+    if drop:
+        assert got is None
+    else:
+        assert got == (entry["token"], entry["permissions"])
 
 
 def test_key_with_loose_mode_is_refused(tmp_path):
