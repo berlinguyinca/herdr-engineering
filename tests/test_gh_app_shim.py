@@ -295,7 +295,9 @@ def test_app_read_allowlist(args, routed):
 
 
 @pytest.mark.parametrize("args,needed", [
-    (["pr", "view", "1"], ("pull_requests",)),
+    (["pr", "view", "1"], ("pull_requests", "checks", "statuses")),
+    (["pr", "view", "1", "--json", "statusCheckRollup"], ("pull_requests", "checks", "statuses")),
+    (["pr", "diff", "1"], ("pull_requests",)),
     (["pr", "checks", "1"], ("pull_requests", "checks", "statuses")),
     (["run", "view", "9"], ("actions",)),
     (["api", "repos/a/b/commits/abc/check-runs"], ("checks",)),

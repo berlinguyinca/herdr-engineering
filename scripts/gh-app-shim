@@ -432,7 +432,9 @@ def _subcommand(args: list[str]) -> str | None:
 # cannot serve (the App holds no `actions` permission today, for example) keeps the operator's login.
 _PR, _IS, _CO, _CH, _ST, _AC = "pull_requests", "issues", "contents", "checks", "statuses", "actions"
 APP_READS = {
-    "pr": {"view": (_PR,), "list": (_PR,), "diff": (_PR,), "checks": (_PR, _CH, _ST)},
+    # pr view/list can ask for statusCheckRollup (check runs and commit statuses), so they need checks and statuses
+    # read as well; diff reads only the pull request.
+    "pr": {"view": (_PR, _CH, _ST), "list": (_PR, _CH, _ST), "diff": (_PR,), "checks": (_PR, _CH, _ST)},
     "issue": {"view": (_IS,), "list": (_IS,)},
     "run": {"view": (_AC,), "list": (_AC,), "watch": (_AC,), "download": (_AC,)},
     "workflow": {"view": (_AC,), "list": (_AC,)},
