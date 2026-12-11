@@ -137,9 +137,20 @@ def cmd_restart(args) -> int:
         pr.verify_staged(target, _home(args))  # installed.json AND settings.json packages must point at it
     installed_json = _home(args) / ".local/share/herdr-engineering/pi/installed.json"
     staged_at = installed_json.stat().st_mtime if installed_json.exists() else time.time()
-    res = _restart(args, target, args.previous, staged_at)
-    path = _record(args, target, args.previous, res)
-    print(json.dumps({**res, "record": str(path)}, indent=1, sort_keys=True))
+    return _restart_and_report(args, target, args.previous, staged_at)
+
+
+def _restart_and_report(args, target, previous, staged_at, extra=None) -> int:
+    """Restart, and always write the JSON record: an unexpected error is recorded as a stop, then re-raised."""
+    res = {"panes": [], "rollback": None, "stopped": None}
+    try:
+        res = _restart(args, target, previous, staged_at)
+    except BaseException as e:
+        res["stopped"] = f"aborted: {type(e).__name__}: {e}"
+        raise
+    finally:
+        path = _record(args, target, previous, res, extra)
+        print(json.dumps({**res, "record": str(path)}, indent=1, sort_keys=True))
     return 1 if res["stopped"] or any(p["result"] == "failed" or p.get("continue_sent") is False for p in res["panes"]) else 0
 
 
@@ -177,10 +188,7 @@ def cmd_run(args) -> int:
             raise pr.RolloutError(why + " (built and pushed, not staged)")
     staged_at = time.time()
     staged = pr.stage(target, _home(args), Path(args.stage_script) if args.stage_script else None)
-    res = _restart(args, target, previous, staged_at)
-    path = _record(args, target, previous, res, {"staged": staged})
-    print(json.dumps({**res, "record": str(path)}, indent=1, sort_keys=True))
-    return 1 if res["stopped"] or any(p["result"] == "failed" or p.get("continue_sent") is False for p in res["panes"]) else 0
+    return _restart_and_report(args, target, previous, staged_at, {"staged": staged})
 
 
 def cmd_doctor(args) -> int:

@@ -205,6 +205,24 @@ def test_build_stops_on_conflict_and_does_not_push(repos, tmp_path, monkeypatch)
     assert res["status"] == "conflict" and res["conflicts"] == ["feature.txt"] and not res["pushed"]
     assert subprocess.run(["git", "-C", str(origin), "rev-parse", "-q", "--verify", "deploy/2026-12-10-c"],
                           capture_output=True).returncode != 0
+    # cleaned up: no worktree, no local branch, so the same topic can be retried once main is fixed
+    assert not (tmp_path / "wt" / "deploy-2026-12-10-c").exists() and "deploy/2026-12-10-c" not in g(mine, "branch")
+    assert "deploy-2026-12-10-c" not in g(mine, "worktree", "list")
+    g(work, "revert", "--no-edit", "HEAD")
+    g(work, "push", "-q", "origin", "main")
+    g(mine, "fetch", "-q", "origin")
+    retry = pr.build_deploy_branch(mine, "origin/deploy/2026-12-09-x", "deploy/2026-12-10-c", tmp_path / "wt", checks=[])
+    assert retry["status"] == "built" and retry["pushed"]
+
+
+def test_build_reports_a_non_conflict_merge_failure_distinctly(repos, tmp_path, monkeypatch):
+    _, _, mine = repos
+    for k, v in GIT_ENV.items():
+        monkeypatch.setenv(k, v)
+    res = pr.build_deploy_branch(mine, "origin/deploy/2026-12-09-x", "deploy/2026-12-10-m", tmp_path / "wt",
+                                 checks=[], main_ref="origin/no-such-branch")
+    assert res["status"] == "merge_failed" and "conflicts" not in res
+    assert "deploy/2026-12-10-m" not in g(mine, "branch") and not (tmp_path / "wt" / "deploy-2026-12-10-m").exists()
 
 
 def test_build_failed_check_does_not_push(repos, tmp_path, monkeypatch):
@@ -214,6 +232,7 @@ def test_build_failed_check_does_not_push(repos, tmp_path, monkeypatch):
     res = pr.build_deploy_branch(mine, "origin/deploy/2026-12-09-x", "deploy/2026-12-10-f", tmp_path / "wt",
                                  checks=[["sh", "-c", "exit 0"], ["sh", "-c", "echo lint broke; exit 3"]])
     assert res["status"] == "check_failed" and res["failed_check"][-1].startswith("echo lint") and not res["pushed"]
+    assert "deploy/2026-12-10-f" not in g(mine, "branch") and not (tmp_path / "wt" / "deploy-2026-12-10-f").exists()
     assert subprocess.run(["git", "-C", str(origin), "rev-parse", "-q", "--verify", "deploy/2026-12-10-f"],
                           capture_output=True).returncode != 0
 
@@ -243,12 +262,20 @@ def test_stage_with_temp_home_is_idempotent(tmp_path):
 
 
 # ---- CLI against the real herdr (read-only) -----------------------------------------------------
-live = pytest.mark.skipif(not shutil.which("herdr") or subprocess.run(
-    ["herdr", "agent", "list"], capture_output=True).returncode != 0, reason="no running herdr")
+@pytest.fixture
+def live_herdr():
+    """Probe the running herdr at test time (never at collection) and skip when it is absent or unresponsive."""
+    if not shutil.which("herdr"):
+        pytest.skip("herdr is not installed")
+    try:
+        ok = subprocess.run(["herdr", "agent", "list"], capture_output=True, timeout=15).returncode == 0
+    except (subprocess.TimeoutExpired, OSError):
+        ok = False
+    if not ok:
+        pytest.skip("no running herdr")
 
 
-@live
-def test_cli_plan_and_doctor_are_read_only(capsys, tmp_path):
+def test_cli_plan_and_doctor_are_read_only(live_herdr, capsys, tmp_path):
     before = subprocess.run(["herdr", "agent", "list"], capture_output=True, text=True).stdout
     assert main(["pi-rollout", "plan", "--json", "--home", str(tmp_path), "--revision", T]) == 0
     rep = json.loads(capsys.readouterr().out)
@@ -305,7 +332,6 @@ def test_refuse_current_canary_on_recorded_fixture():
     assert pr.refuse_current_canary(None, T) is None
 
 
-@live
-def test_run_exits_before_staging_on_a_bad_canary(tmp_path, capsys):
+def test_run_exits_before_staging_on_a_bad_canary(live_herdr, tmp_path, capsys):
     assert main(["pi-rollout", "run", "--canary", "nope:p99", "--revision", T, "--home", str(tmp_path)]) == 1
     assert not (tmp_path / ".local").exists()      # stage-release.py never ran: nothing under the temp home

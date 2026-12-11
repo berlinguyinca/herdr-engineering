@@ -176,3 +176,14 @@ def test_shell_wait_and_settle_window_follow_the_pid(rig):
     assert res["result"] == "restarted", res
     assert time.monotonic() - t0 >= 5.5
     assert res["new_pid"] != old_pid and res["verify"].startswith(f"pi_eng_rev={T[:12]}")   # token, not the pid fallback
+
+
+def test_restage_that_times_out_does_not_escape_the_rollout(rig):
+    rig.launch("sess-timeout", [f"{OLD} - idle 0 0", f"{BAD} - idle 0 0"])
+
+    def restage(rev):
+        raise subprocess.TimeoutExpired(["stage-release.py"], 1800)       # what stage() raises on a hung staging
+
+    out = pr.run_restart([None], T, OLD, time.time(), FAST, canary=rig.pane, restage=restage,
+                         herdrs={None: rig.h}, log=lambda s: None)          # returns, so the record can be written
+    assert out["stopped"] and out["rollback"]["result"] == "failed" and "TimeoutExpired" in out["rollback"]["reason"]

@@ -285,24 +285,42 @@ def build_deploy_branch(repo: Path, base: str, branch: str, worktree_root: Path,
         raise RolloutError(f"{branch} already exists; choose another --topic")
     worktree_root.mkdir(parents=True, exist_ok=True)
     git(repo, "worktree", "add", "-q", "-b", branch, str(worktree), base)
-    result["base_revision"] = git(worktree, "rev-parse", "HEAD")
-    merge = subprocess.run(["git", "-C", str(worktree), "merge", "--no-edit", main_ref], capture_output=True, text=True)
-    if merge.returncode != 0:
-        conflicts = git(worktree, "diff", "--name-only", "--diff-filter=U", check=False).splitlines()
-        git(worktree, "merge", "--abort", check=False)
-        result.update(status="conflict", conflicts=conflicts, detail=(merge.stdout + merge.stderr).strip()[-400:])
-        return result
-    result["revision"] = git(worktree, "rev-parse", "HEAD")
-    result["merged_main"] = result["revision"] != result["base_revision"]
-    for cmd in checks:
-        log("check: " + " ".join(cmd))
-        proc = subprocess.run(cmd, cwd=worktree, capture_output=True, text=True, timeout=1800)
-        if proc.returncode != 0:
-            result.update(status="check_failed", failed_check=cmd, detail=(proc.stdout + proc.stderr).strip()[-800:])
+
+    def discard() -> None:
+        """Failed build: remove our own worktree and the branch THIS run created (never pushed on any failure path)."""
+        git(repo, "worktree", "remove", "--force", str(worktree), check=False)
+        if not result["pushed"]:
+            git(repo, "branch", "-D", branch, check=False)
+        git(repo, "worktree", "prune", check=False)
+
+    try:
+        result["base_revision"] = git(worktree, "rev-parse", "HEAD")
+        merge = subprocess.run(["git", "-C", str(worktree), "merge", "--no-edit", main_ref], capture_output=True, text=True)
+        if merge.returncode != 0:
+            conflicts = git(worktree, "diff", "--name-only", "--diff-filter=U", check=False).splitlines()
+            git(worktree, "merge", "--abort", check=False)
+            detail = (merge.stdout + merge.stderr).strip()[-400:]
+            if conflicts:
+                result.update(status="conflict", conflicts=conflicts, detail=detail)
+            else:      # not a content conflict (unknown ref, unrelated histories, identity, hook...)
+                result.update(status="merge_failed", detail=detail)
+            discard()
             return result
-    if push:
-        git(worktree, "push", "-q", "origin", f"{branch}:refs/heads/{branch}")
-        result["pushed"] = True
+        result["revision"] = git(worktree, "rev-parse", "HEAD")
+        result["merged_main"] = result["revision"] != result["base_revision"]
+        for cmd in checks:
+            log("check: " + " ".join(cmd))
+            proc = subprocess.run(cmd, cwd=worktree, capture_output=True, text=True, timeout=1800)
+            if proc.returncode != 0:
+                result.update(status="check_failed", failed_check=cmd, detail=(proc.stdout + proc.stderr).strip()[-800:])
+                discard()
+                return result
+        if push:
+            git(worktree, "push", "-q", "origin", f"{branch}:refs/heads/{branch}")
+            result["pushed"] = True
+    except BaseException:
+        discard()
+        raise
     result["status"] = "built"
     return result
 
@@ -324,7 +342,10 @@ def stage(revision: str, home: Path | None = None, script: Path | None = None) -
     script = script or default_stage_script()
     cmd = [sys.executable if shutil.which("python3") is None else "python3", "-I", str(script),
            "--kind", "pi", "--revision", revision, "--home", str(home)]
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
+    except (subprocess.SubprocessError, OSError) as e:
+        raise RolloutError(f"stage-release.py could not run: {type(e).__name__}: {e}")
     if proc.returncode != 0:
         raise RolloutError(f"stage-release.py exited {proc.returncode}: {(proc.stderr or proc.stdout).strip()[-400:]}")
     try:
@@ -442,8 +463,9 @@ def restart_pane(h: Herdr, pane: PiPane, target: str, staged_at: float, timing: 
     rec: dict[str, Any] = {"pane": pane.pane_id, "machine": h.machine, "from_rev": pane.pi_eng_rev}
     try:
         return _restart_pane(h, pane, target, staged_at, timing, rec, log)
-    except HerdrEngineeringError as e:
-        return {**rec, "result": "failed", "reason": f"herdr error: {e}"}
+    except (HerdrEngineeringError, subprocess.SubprocessError, OSError) as e:
+        return {**rec, "result": "failed", "reason": f"herdr error: {e}" if isinstance(e, HerdrEngineeringError)
+                else f"{type(e).__name__}: {e}"}
 
 
 def _restart_pane(h: Herdr, pane: PiPane, target: str, staged_at: float, timing: Timing,
@@ -568,8 +590,8 @@ def run_restart(machines: list[str | None], target: str, previous: str | None, s
             elif previous and restage:
                 try:
                     out["rollback"] = rollback_canary(h, pane, res, previous, restage, timing, log)
-                except HerdrEngineeringError as e:
-                    out["rollback"] = {"result": "failed", "reason": f"herdr error: {e}"}
+                except (HerdrEngineeringError, subprocess.SubprocessError, OSError) as e:
+                    out["rollback"] = {"result": "failed", "reason": f"{type(e).__name__}: {e}"}
             else:
                 missing = "no previous revision (--previous)" if not previous else "no restage step"
                 out["rollback"] = {"result": "not_attempted", "reason": f"{missing}: nothing to roll back to"}
