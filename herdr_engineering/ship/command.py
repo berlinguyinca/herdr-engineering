@@ -63,8 +63,13 @@ def _origin_head(repo: Path) -> str | None:
     return ref if done.returncode == 0 and "/" in ref else None
 
 
+def _plain(text: object) -> str:
+    """Reviewer text for a terminal: anything not printable (ESC, BEL, ...) becomes `?`."""
+    return "".join(c if c.isprintable() else "?" for c in str(text))
+
+
 def _location(f: dict) -> str:
-    return f"{f['file']}:{f['line']}" if f["line"] else str(f["file"])
+    return _plain(f"{f['file']}:{f['line']}" if f["line"] else f["file"])
 
 
 def _default_branch(repo: Path) -> str | None:
@@ -371,20 +376,24 @@ def run_ship(
         print(CODEX_NOTE, file=out)
     round_no = approval.rounds_used(repo, branch) + 1
     regression = None
+    blockers = [f for f in outcome.findings if f["severity"] == "blocking"]
+    notes = [f for f in outcome.findings if f["severity"] != "blocking"]
     if outcome.verdict == "block":
-        raised = {approval.fingerprint(str(f["file"]), str(f["why"])) for f in outcome.findings}
+        raised = {approval.fingerprint(str(f["file"]), str(f["why"])) for f in blockers}
         regression = approval.regression_of(ledger, raised, round_no)
     report = _write_report(repo, sha, _report(outcome, branch, round_no, regression))
     if outcome.verdict == "block":
         approval.record_round(repo, branch)
-        approval.record_findings(repo, branch, round_no, outcome.findings)
+        approval.record_findings(repo, branch, round_no, blockers)
         tail = f" (regression of round {regression}: not progress)" if regression else ""
         print(
-            f"Review of {sha}: {len(outcome.findings)} finding(s), round {round_no}{tail}.",
+            f"Review of {sha}: {len(blockers)} finding(s), round {round_no}{tail}.",
             file=out,
         )
-        for f in outcome.findings:
-            print(f"- {_location(f)}: {f['why']}", file=out)
+        for f in blockers:
+            print(f"- {_location(f)}: {_plain(f['why'])}", file=out)
+        for f in notes:
+            print(f"- note: {_location(f)}: {_plain(f['why'])}", file=out)
         print(f"Report: {report}", file=out)
         if (why_stuck := approval.oscillation(approval.read_ledger(repo, branch))) is not None:
             print(_oscillation_message(branch, why_stuck), file=err)
@@ -399,5 +408,7 @@ def run_ship(
     approval.reset_rounds(repo, branch)
     approval.reset_ledger(repo, branch)
     print(f"Review of {sha}: approved by {outcome.reviewer}.", file=out)
+    for f in outcome.findings:  # only notes can remain on an approve; the author should see them
+        print(f"- note: {_location(f)}: {_plain(f['why'])}", file=out)
     print(f"Report: {report}", file=out)
     return _publish_approved(repo, branch, sha, base, gh, recorded, out, err)

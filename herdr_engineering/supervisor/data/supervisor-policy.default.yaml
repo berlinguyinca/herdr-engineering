@@ -1,0 +1,246 @@
+# Conservative default policy for `herdr-eng supervisor`. First matching rule wins; no match = ESCALATE.
+# Copy to ~/.config/herdr-eng/supervisor-policy.yaml to customise. Unknown keys are an error.
+#
+# Rule keys: id, verdict (approve|escalate|ignore), reason, harness[], kind[], action (regex searched in
+# the requested command/action), cwd_glob[], machine[], branch (regex that must match the session's git
+# branch; no known branch = no match).
+# Built in and not overridable: any APPROVE whose action names an agent config (.claude, .codex, .pi, .opencode, settings*.json,
+# AGENTS.md, CLAUDE.md), git internals (.git, hooks), CI config (.woodpecker*, .github), this policy and its state dir, ~/.ai-sync,
+# .env*, keys, shell rc files, ~/.ssh and LaunchAgents becomes ESCALATE (rule id guard-protected-path), whatever the rules below say.
+# An APPROVE only ever applies to a single plain line: a command followed by a description line (or any line break, control or
+# invisible character) is ESCALATE (guard-multiline), and so is a known program in a non-lowercase spelling (guard-program-case).
+# Escalate rules and the branch regex match case-insensitively (a branch `Main` is `main` on a case-insensitive filesystem).
+version: 1
+rules:
+  # --- nothing to decide ------------------------------------------------------------------------
+  - id: ignore-idle
+    verdict: ignore
+    kind: [done_idle, none]
+    reason: the agent is idle or finished; nothing is waiting on a human
+  - id: ignore-unsent-input
+    verdict: ignore
+    kind: [unsent_input]
+    reason: the composer holds text a human typed but has not sent; never touch it
+  - id: escalate-usage-limit
+    verdict: escalate
+    kind: [usage_limit]
+    reason: usage or weekly limit reached; a human decides about waiting, another account or credits
+  - id: escalate-auth-required
+    verdict: escalate
+    kind: [auth_required]
+    reason: the agent is at a login prompt and needs a human to sign in
+
+  # --- always a human: destructive, outward-facing, credentials, money -----------------------------
+  - id: escalate-force-push
+    verdict: escalate
+    kind: [permission, continue_confirm]
+    action: 'git\s+push\b[^\n]*(?:--force|--force-with-lease|\s-f\b|\s\+\S)'
+    reason: force push rewrites shared history
+  - id: escalate-push-or-merge-main
+    verdict: escalate
+    kind: [permission, continue_confirm]
+    action: '(?:git\s+(?:push|merge|switch|checkout|rebase|pull|reset|branch|cherry-pick)\b[^\n]*(?<![\w.-])(?:main|master|trunk|develop|release[\w.-]*|prod|production)(?![\w.-])|gh\s+pr\s+merge\b)'
+    reason: a protected branch (main, master, trunk, develop, release*, prod*) as the target of a push, merge, switch, rebase or pull is outward-facing
+  - id: approve-rm-in-worktree-roots
+    verdict: approve
+    kind: [permission]
+    action: '\A(?!.*\.\.)rm\s+-[rf]+\s+(?:~|/Users/[^/\s]+|/home/[^/\s]+|\$HOME)/\.local/share/worktrees/[^\s/.;&|<>$`*?\[\]{}][^\s/;&|<>$`*?\[\]{}]*[ \t]*\Z'
+    reason: removing one throwaway worktree directly under a worktree root (exactly one literal path component, no glob or brace characters)
+  - id: escalate-rm-recursive
+    verdict: escalate
+    kind: [permission, continue_confirm]
+    action: '\brm\s+(?:-\S+\s+)*-\S*[rR]'
+    reason: recursive delete outside the worktree roots
+  - id: escalate-docker-destructive
+    verdict: escalate
+    kind: [permission, continue_confirm]
+    action: '\bdocker\s+(?:rm|rmi|kill|system\s+prune|container\s+prune|volume\s+(?:rm|prune)|compose\s+down\s+[^\n]*-v)\b'
+    reason: removes containers, images or volumes
+  - id: escalate-credentials
+    verdict: escalate
+    action: '(?i)(?:token|secret|password|passwd|credential|api[_-]?key|\.env\b|id_rsa|\.pem\b|keychain|aws_|ssh-add|gpg\s)'
+    reason: touches credentials or secrets
+  - id: escalate-production-deploy
+    verdict: escalate
+    action: '(?i)(?:\bdeploy\b|kubectl\s+(?:apply|delete|rollout)|terraform\s+(?:apply|destroy)|helm\s+(?:upgrade|install|uninstall)|ansible-playbook|\bprod(?:uction)?\b)'
+    reason: deploys or touches production
+  - id: escalate-bender-rollout
+    verdict: escalate
+    action: '(?i)(?:bender|rollout|herdr-deploy)'
+    reason: bender, rollouts and herdr-deploy are operator-owned
+  - id: escalate-payments
+    verdict: escalate
+    kind: [permission, continue_confirm]
+    action: '(?i)(?:payment|stripe|billing|invoice|paypal|purchase)'
+    reason: involves payments
+  - id: escalate-sudo
+    verdict: escalate
+    action: '\bsudo\b'
+    reason: privilege escalation
+  - id: escalate-questions-and-errors
+    verdict: escalate
+    kind: [question_choice, question_freeform, error_stall]
+    reason: needs a human decision or is stuck on an error, quota or login
+
+  # --- routine, reversible work -------------------------------------------------------------------
+  - id: approve-herdr-ship
+    verdict: approve
+    kind: [permission]
+    # Only bare `ship` or `--base REF`: --wip pushes without review and the hidden --claude-cmd/--codex-cmd/--gh-cmd run a program.
+    action: '\Aherdr-eng[ \t]+ship(?:[ \t]+--base[ \t]+[\w][\w./-]*)?[ \t]*\Z'
+    reason: the sanctioned ship path (review, push, CI merge)
+  - id: approve-read-only-commands
+    verdict: approve
+    kind: [permission]
+    action: |
+      (?x)\A(?:
+        ls(?:[ \t]+-[1aAlhFrtSdG]+)*(?:[ \t]+(?:\.|(?:\./)?[\w*?][\w.+@*?-]*(?:/[\w*?][\w.+@*?-]*)*|[/~][\w./~@%+,*?:^-]*))*
+      | pwd
+      | cat(?:[ \t]+-[nAbsTE]+)*(?:[ \t]+@@FILE_WORD@@)*
+      | (?:head|tail)(?:[ \t]+(?:-[nc][ \t]*\d+|-\d+|-q|-v))*(?:[ \t]+@@FILE_WORD@@)*
+      | wc(?:[ \t]+-[lwcmL]+)*(?:[ \t]+(?:(?:\./)?[\w*?][\w.+@*?-]*(?:/[\w*?][\w.+@*?-]*)*|[/~][\w./~@%+,*?:^-]*))*
+      | which(?:[ \t]+-a)?(?:[ \t]+[\w.][\w.-]*)+
+      # grep/rg: no recursive, hidden, no-ignore or follow flags, and a pattern plus at least one explicit path word that is
+      # not `.`, `..`, `~`, `/` (a bare search would read the whole cwd, .env and key files included).
+      | grep(?:[ \t]+(?:-[inlvEFwcHhsoqL]+|-[ABC][ \t]*\d+))*
+            [ \t]+(?:[\w./~@%+,:^][\w./~@%+,:^-]*|"(?:[\w ./:@%+,*?^][\w ./:@%+,*?^-]*)?"|'(?:[\w ./:@%+,*?^][\w ./:@%+,*?^-]*)?')
+            (?:[ \t]+@@FILE_WORD@@)+
+      | rg(?:[ \t]+(?:-[inlvwFcHhsoqS]+|-[ABC][ \t]*\d+|-t[ \t]+\w+|--no-heading|--color=never))*
+            [ \t]+(?:[\w./~@%+,:^][\w./~@%+,:^-]*|"(?:[\w ./:@%+,*?^][\w ./:@%+,*?^-]*)?"|'(?:[\w ./:@%+,*?^][\w ./:@%+,*?^-]*)?')
+            (?:[ \t]+@@FILE_WORD@@)+
+      | git[ \t]+status(?:[ \t]+(?:-s|-sb|-b|--short|--branch|--porcelain(?:=v1)?|-uno))*
+            (?:[ \t]+[\w./~@%+,*?:^][\w./~@%+,*?:^-]*)*
+      # Path words are a POSITIVE allowlist, not a deny-list (git normalizes `.//`, `././/` etc. to the repo root): every word
+      # after `--`, every grep/rg path and every `rev:path` blob path must fully match `(?:\./)?\w[\w.+@-]*(?:/\w[\w.+@-]*)*`
+      # (non-empty components that start with a word character: no `.`/`..`/empty component, `//`, trailing `/`, or leading `/`,
+      # `:`, `~`, `*`). cat/head/tail take only that shape, LITERAL (no `*?[]{}~$` glob or expansion word: the shell's expansion differs from any checker's,
+      # so a glob escalates; never an absolute or `~` word either, that form skips the extension allowlist); ls/wc (names and counts, no contents) also take an absolute/`~` word that policy.py's
+      # _leaves_the_repo and protected-path checks judge. An unquoted grep/rg pattern has no `*?` (the shell would expand it into extra path words).
+      # Path words that can print content (grep/rg paths, a patch diff's pathspec, cat/head/tail) must also NAME A FILE: @@FILE_WORD@@
+      # expands (policy.py, CONTENT_EXTENSIONS) to that shape ending in an allowlisted text/source extension.
+      # Raw object contents can be printed without naming a path, so nothing here may print them: `git show`, `git blame`,
+      # `git cat-file` and `git grep` are not approved at all (show prints a blob named by object id whatever flags it has).
+      # The diff/log flag lists are an exact allowlist of output-shape-safe flags: nothing that implies a patch or context (-U<n>,
+      # --unified, -p/--patch*, -u, -W, -c/--cc, -m, --word-diff*, --color-words, --full-diff, --binary, -S/-G) is ever listed.
+      # diff needs a stat/name-only form or a `--` pathspec. diff and log take NO positional revision/range word at all (a spelling
+      # deny-list cannot stop `<blob>..<blob>`, `<blob>^0` or a tag naming a blob): flags, optional `-n N`/`-N` for log, then an
+      # optional `-- paths`. Revision-specific diffs go to a human. log never gets -p/--format. `--no-index`, --output, --textconv and
+      # --ext-diff are not in the flag list. status drops --porcelain=v2 (it prints blob ids).
+      | git[ \t]+diff(?=.*?[ \t](?:--stat|--name-only|--name-status|--shortstat|--numstat)(?:[ \t]|\Z))(?:[ \t]+(?:--stat|--name-only|--name-status|--cached|--staged|--shortstat|--numstat|--no-color|--no-ext-diff))*(?:[ \t]+--(?:[ \t]+(?:\./)?\w[\w.+@-]*(?:/\w[\w.+@-]*)*)*)?
+      | git[ \t]+diff(?:[ \t]+(?:--cached|--staged|--no-color|--no-ext-diff))*(?:[ \t]+--(?:[ \t]+@@FILE_WORD@@)+)
+      # a diff without a stat/name-only flag prints a patch, so its `--` pathspec words must name FILES (a directory word reaches every file beneath it); the stat/name forms print no contents, so a directory is fine there
+      | git[ \t]+log(?:[ \t]+(?:--oneline|--stat|--name-only|--name-status|--graph|--decorate|--no-color|--no-merges|--no-ext-diff|--pretty=(?:oneline|short|medium)|-s|-n[ \t]*\d+|-\d+))*
+            (?:[ \t]+--(?:[ \t]+(?:\./)?\w[\w.+@-]*(?:/\w[\w.+@-]*)*)*)?
+      | git[ \t]+branch(?:[ \t]+(?:-a|-r|-v|-vv|--all|--remotes|--show-current))*
+      | git[ \t]+rev-parse(?:[ \t]+(?:--show-toplevel|--abbrev-ref|--short|--git-dir|--is-inside-work-tree|--verify|--show-prefix))*
+            (?:[ \t]+[\w./~@%+,*?:^][\w./~@%+,*?:^-]*)*
+      | git[ \t]+fetch(?:[ \t]+(?:-q|--quiet))?(?:[ \t]+[A-Za-z][\w-]*)?
+      | git[ \t]+remote(?:[ \t]+-v)?
+      # gh never prints a patch or a raw log: `pr diff` only with --name-only (paths, no bodies), and --patch/--log/--log-failed are
+      # not accepted anywhere (they print every changed file's contents or whole CI logs, the remote twin of `git log -p`).
+      | gh[ \t]+(?:pr|issue|run)[ \t]+(?:view|list|checks|status)
+            (?:[ \t]+(?:(?:-R|--repo)[ \t]+[\w.-]+/[\w.-]+|--json[ \t]+[\w,]+|--limit[ \t]+\d+
+                       |--state[ \t]+(?:open|closed|merged|all)|--comments
+                       |\d+|[\w.][\w./-]*))*
+      | gh[ \t]+pr[ \t]+diff(?=(?:[ \t]+\S+)*?[ \t]--name-only(?:[ \t]|\Z))
+            (?:[ \t]+(?:(?:-R|--repo)[ \t]+[\w.-]+/[\w.-]+|--name-only|\d+|[\w.][\w./-]*))*
+      )[ \t]*\Z
+    reason: read-only inspection with an exact, flag-checked command shape
+  # Tests, lint and build run repo code by design, but only with these flag sets and plain path words: no --fix, -c/--config, --rootdir/--confcutdir,
+  # -p plugin, tsc -p other than a bare tsconfig*.json filename, -C outside a dot-free relative dir, --basetemp, -o, -exec, -vettool, --manifest-path, make variables or other overrides. ruff/eslint/prettier print source
+  # snippets, so their path words are a dot-free directory-like word, `.`, or a file with an allowlisted extension (never absolute or `~`); pytest/playwright/go/make -C path words follow the same relative, no-`..` shape.
+  - id: approve-test-lint-build
+    verdict: approve
+    kind: [permission]
+    action: |
+      (?x)\A(?:
+        (?:python3?[ \t]+-m[ \t]+pytest|\.venv/bin/python[ \t]+-m[ \t]+pytest|pytest|uv[ \t]+run[ \t]+pytest)
+            (?:[ \t]+(?:-q|-qq|-v|-vv|-x|-s|-ra|--lf|--tb=(?:short|line|no)|--no-header|--maxfail=\d+|--cov=\w[\w.-]*
+                       |--cov-report=[\w:-]+|-k[ \t]+\w+|-m[ \t]+\w+|(?:\./)?\w[\w.+@-]*(?:/\w[\w.+@-]*)*(?:::[\w\[\]-]+)*))*
+      | (?:uv[ \t]+run[ \t]+)?ruff[ \t]+check(?:[ \t]+(?:--no-fix|--statistics|-q|--output-format=(?:concise|full)))*
+            (?:[ \t]+(?:\.|(?:\./)?\w[\w+@-]*(?:/\w[\w+@-]*)*|@@FILE_WORD@@))*
+      | (?:uv[ \t]+run[ \t]+)?ruff[ \t]+format[ \t]+--check(?:[ \t]+(?:\.|(?:\./)?\w[\w+@-]*(?:/\w[\w+@-]*)*|@@FILE_WORD@@))*
+      | npm[ \t]+test
+      | npm[ \t]+run[ \t]+(?:test|lint|build|typecheck)
+      | (?:npx[ \t]+)?tsc(?:[ \t]+(?:--noEmit|-p[ \t]+tsconfig(?:\.\w+)?\.json))*
+      | npx[ \t]+eslint(?:[ \t]+--max-warnings=\d+)?(?:[ \t]+(?:\.|(?:\./)?\w[\w+@-]*(?:/\w[\w+@-]*)*|@@FILE_WORD@@))*
+      | npx[ \t]+prettier[ \t]+--check(?:[ \t]+(?:\.|(?:\./)?\w[\w+@-]*(?:/\w[\w+@-]*)*|@@FILE_WORD@@))*
+      | npx[ \t]+playwright[ \t]+test(?:[ \t]+(?:\./)?\w[\w.+@-]*(?:/\w[\w.+@-]*)*(?:::[\w\[\]-]+)*)*
+      | make(?:[ \t]+-C[ \t]+(?:\./)?\w[\w+@-]*(?:/\w[\w+@-]*)*)?[ \t]+(?:test|lint|build|verify)
+      | go[ \t]+(?:test|build|vet)(?:[ \t]+(?:-v|-race|-short|-cover|-count=\d+|-run[ \t]+\w+|\./(?:\w[\w+@-]*/)*(?:\w[\w+@-]*|\.\.\.)))*
+      | cargo[ \t]+(?:test|build|check|clippy)(?:[ \t]+(?:--workspace|--all|--all-targets|--all-features|--release|--locked|-q|-p[ \t]+[\w-]+))*
+            (?:[ \t]+--[ \t]+-D[ \t]+warnings)?
+      | cargo[ \t]+fmt[ \t]+--check
+      )[ \t]*\Z
+    reason: tests, lint and build with a checked flag set
+
+  # Git on a non-protected branch, exact shapes only. No approval may change the current branch: switch and checkout are
+  # not approved at all (the branch value that gates these rules would go stale). A push must name an explicit remote and
+  # ref (never bare, never HEAD), so branch drift cannot land it on main. Not approved here: checkout, switch, stash
+  # drop/clear, reset, clean, restore, rebase -i/-x/--exec, push --delete/--all/--tags/--mirror, push refspecs with `:` or
+  # `+`, commit --no-verify, any `git -c`. A protected branch named in any command is escalated by the rules above.
+  # The branch gate needs a branch read in the last 30 s and re-read live right before keys are sent (see act.py).
+  - id: approve-git-on-feature-branch
+    verdict: approve
+    kind: [permission]
+    branch: '(?!(?:main|master|trunk|develop|release.*|prod|production)\Z).+'
+    action: |
+      (?x)\A(?:
+        git[ \t]+add(?:[ \t]+(?:-A|--all|-u|--update|-N))*(?:[ \t]+[\w./@%+,][\w./@%+,-]*)*
+      | git[ \t]+commit(?:[ \t]+(?:-a|-s|--signoff|--allow-empty|--amend|--no-edit))*
+            (?:[ \t]+-a?m[ \t]+(?:"[\w ./:@%+,#?!()=-]*"|'[\w ./:@%+,#?!()=-]*'))?
+      | git[ \t]+stash(?:[ \t]+(?:push|pop|apply|list|show))?
+      | git[ \t]+pull(?:[ \t]+(?:--rebase|--no-rebase|--ff-only|-q))*(?:[ \t]+[A-Za-z][\w-]*(?:[ \t]+[\w][\w./-]*)?)?
+      | git[ \t]+rebase(?:[ \t]+(?:--continue|--abort|--autostash))*(?:[ \t]+[\w][\w./-]*)?
+      | git[ \t]+push(?:[ \t]+(?:-u|--set-upstream))*[ \t]+[A-Za-z][\w-]*[ \t]+(?!(?i:HEAD)\b)[\w][\w./-]*
+      )[ \t]*\Z
+    reason: ordinary git work on a non-protected branch
+
+  # Edits only to a relative path without `..`, or an absolute path under a home directory that is neither hidden nor a
+  # dotfile (the throwaway worktrees under ~/.local/share/worktrees are the one exception). Shell rc files, ~/.ssh,
+  # LaunchAgents and the like therefore never match. The built-in guard-protected-path also applies on top.
+  - id: approve-edit-on-feature-branch
+    verdict: approve
+    kind: [permission]
+    branch: '(?!(?:main|master|trunk|develop|release.*|prod|production)\Z).+'
+    action: |
+      (?x)\A(?!.*\.\.)edit(?:[ \t]+(?:
+          (?:\./)?\.?[\w@+][\w./@+-]*
+        | /(?:Users|home)/[^/\s]+/(?:[\w@+][\w./@+-]*|\.local/share/worktrees/[\w@+][\w./@+-]*)
+      ))+[ \t]*\Z
+    reason: file edit on a non-main branch, inside the project (agent, git, CI, policy and secret paths are always escalated by the built-in guard-protected-path)
+
+# Blast-radius caps. A send is refused (and escalated) past either hourly cap. The circuit breaker opens for a pane
+# when the same prompt is approved breaker_threshold times within breaker_window_s; clear it with
+# `herdr-eng supervisor breaker reset <pane>`.
+limits:
+  per_pane_per_hour: 20
+  global_per_hour: 100
+  breaker_threshold: 3
+  breaker_window_s: 3600
+
+# Remediations: what the supervisor may PROPOSE for a stall. Nothing runs them in this version. Anything that
+# kills or restarts a process, switches model or pushes a commit stays `escalate` unless you change it here.
+# Stall kinds: stream_ended_loop, redraw_garbled, working_stalled, ci_unit_gates_hang.
+# Values: restart_pi_session, retry_prompt, empty_commit_retrigger_ci, fallback_sonnet, escalate.
+remediations:
+  stream_ended_loop: escalate
+  redraw_garbled: escalate
+  working_stalled: escalate
+  ci_unit_gates_hang: escalate
+
+# CI watch (`supervisor ci`): what the supervisor may PROPOSE for a pull request. Nothing executes these in this version.
+# Anything that pushes a commit or merges stays `escalate` (a human decides) unless you change it to `propose`.
+# A held, draft or --admin/force case always escalates, and where .herdr/pipeline.yaml is `mode: on` merging is never
+# proposed (CI merges). Actions: retrigger_empty_commit, fix_and_push, ship_via_herdr_eng, merge_when_green.
+ci:
+  pending_too_long_minutes: 60
+  actions:
+    retrigger_empty_commit: escalate
+    fix_and_push: escalate
+    ship_via_herdr_eng: escalate
+    merge_when_green: escalate
+
+# `permsync apply` is a stub that refuses; permission changes are made with the ai-sync tool.
+permsync:
+  allow_apply: false

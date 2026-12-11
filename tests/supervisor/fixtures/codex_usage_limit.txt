@@ -1,0 +1,12 @@
+
+• Interacted with `/root/account_acceptance_matrix`
+
+■ You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at Dec 12th, 2026 10:49 PM.
+
+⚠ Heads up, you have less than 5% of your weekly limit left. Run /status for a breakdown.
+                                                                                                                                                                                                                                                                                                                                                                                                                                                      ⚠ weekly limit: only 3% left · resets at 2:22 PM on 13 Dec · /status
+
+› Ask Codex to do anything
+
+  GPT-6-Astra medium · Context 76% left · ~/IdeaProjects/lowcarbconsultant · GPT-6-Astra · Main [default]
+  ← for agents · ? for shortcuts                                                                                                                                                                                                                                                                                                                                                                                                                          Goal hit usage limits (/goal resume) · ⚠ 7 warnings · f2 to view

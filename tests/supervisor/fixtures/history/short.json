@@ -1,0 +1,46 @@
+{
+ "agent": "pi",
+ "session_id": "sess-short",
+ "record": "[redacted]",
+ "method": "explicit",
+ "cwd": "/work/proj",
+ "prompts": [
+  {
+   "n": 1,
+   "ts": "2026-12-09T08:07:00Z",
+   "text": "Fix the flaky retry logic in the Kafka consumer so offset commits are not lost after a rebalance"
+  },
+  {
+   "n": 2,
+   "ts": "2026-12-09T08:14:00Z",
+   "text": "Add a test that reproduces the offset commit loss when the consumer rebalances during retry"
+  },
+  {
+   "n": 3,
+   "ts": "2026-12-09T08:21:00Z",
+   "text": "The retry backoff in the consumer still commits offsets too early, check the commit ordering"
+  },
+  {
+   "n": 4,
+   "ts": "2026-12-09T08:28:00Z",
+   "text": "Pause that. Redesign the landing page hero banner with a bolder typography scale"
+  },
+  {
+   "n": 5,
+   "ts": "2026-12-09T08:35:00Z",
+   "text": "The hero banner colors look washed out, try a darker palette for the headline"
+  },
+  {
+   "n": 6,
+   "ts": "2026-12-09T09:42:00Z",
+   "text": "Use the new brand font on the pricing page cards and tighten the spacing"
+  }
+ ],
+ "prompts_total": 6,
+ "usage": [],
+ "coverage": {
+  "verdict": "complete",
+  "gaps": []
+ },
+ "read_only": true
+}
