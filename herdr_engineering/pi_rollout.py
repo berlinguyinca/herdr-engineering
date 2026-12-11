@@ -425,6 +425,9 @@ def _restart_pane(h: Herdr, pane: PiPane, target: str, staged_at: float, timing:
     if current.session_id and UUID_RE.fullmatch(current.session_id):
         rec.update(session_id=current.session_id, session_source="agent_session")   # kept even if a later call fails
     hints_before = 0 if current.session_id else h.read(pane.pane_id, 400).count(RESUME_MARKER)
+    recheck = h.pane(pane.pane_id)
+    if recheck is None or recheck.status != "idle":
+        return {**rec, "result": "skipped", "reason": "pane no longer idle just before /quit; nothing typed"}
     h.type_command(pane.pane_id, "/quit")
     deadline = time.monotonic() + timing.quit_timeout
     while True:
@@ -542,7 +545,10 @@ def rollback_canary(h: Herdr, pane: PiPane, failed: dict[str, Any], previous: st
     elif live is None or live.status != "idle":
         return {"result": "skipped", "reason": f"canary status {live.status if live else 'unknown'}; not interrupted; restaged {previous[:12]}"}
     fg_pi = fg_first
-    if fg_pi and fg_pi.get("argv0") == "pi":                      # whatever pi is running now is the bad one
+    if fg_pi and fg_pi.get("argv0") == "pi" and fg_pi["pid"] != failed.get("new_pid"):
+        return {"result": "skipped", "reason": f"foreground pi pid {fg_pi['pid']} is not the failed restart; "
+                f"not touched; restaged {previous[:12]}"}
+    if fg_pi and fg_pi.get("argv0") == "pi":
         h.type_command(pane.pane_id, "/quit")
         deadline = time.monotonic() + timing.quit_timeout
         while (cur := h.foreground(pane.pane_id)) and cur.get("pid") == fg_pi["pid"]:
