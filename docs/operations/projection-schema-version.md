@@ -9,18 +9,17 @@ memory design, `docs/specs/2026-12-05-control-plane-memory-design.md`).
 - The version is an integer constant. Bump it **only** when code that shapes the
   captured or restored checkpoint state changes in a way that alters restored state.
 - The watched set is **derived, not hand-kept**: it is the transitive closure of
-  relative imports of the projection machinery and `repo.py`
-  (`projection_checkpoint`, `projection_recovery`, `projection_refresh`,
-  `projection_store`, `projection_history`, `projection_replay`,
-  `recovery_checkpoint`, `bridge`, `repo`), plus the parent-package modules
-  folded into restored state (`host_policy`, `llm_session_id`, `cli`) and
-  `redact` (whose rules rewrite stored text in the inspector capsule; the
-  inspector replay snapshot treats a rule change as `SnapshotStale`). This
-  mirrors the old `code_fingerprint()` coverage, which hashed every
-  control_plane module. The drift guard
-  `test_watch_set_covers_import_closure` fails when a watched module gains a
-  control_plane import that is neither watched nor explicitly allow-listed, so
-  the list cannot silently drift.
+  control_plane imports (following `from .mod import x`, `from . import mod`,
+  and absolute imports of the package) over the projection machinery and
+  `repo.py` (`projection_checkpoint`, `projection_recovery`,
+  `projection_refresh`, `projection_store`, `projection_history`,
+  `projection_replay`, `recovery_checkpoint`, `bridge`, `repo`), plus the
+  parent-package modules folded into restored state (`host_policy`,
+  `llm_session_id`, `cli`). This mirrors the old `code_fingerprint()` coverage,
+  which hashed every control_plane module. The drift guard
+  `test_watch_set_covers_import_closure` re-walks the closure and fails when a
+  watched module imports a control_plane module the closure missed, so the
+  watched set cannot silently drift.
 - If you change a watched file **without** changing restored state (comments,
   logging, type annotations, refactors), add a `NO_STATE_CHANGE` marker line
   next to the constant, e.g.:

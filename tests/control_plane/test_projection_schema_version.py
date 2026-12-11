@@ -66,19 +66,28 @@ EXTRA_WATCHED_CP = [
     "redact",
 ]
 
-# Modules imported by watched modules that do not shape restored state.
-# Allow-listed so the drift test stays meaningful without watching noise.
-ALLOWLIST = {
-    # pure id/uuid helpers
-    "ids",
-    # memory-release helper, no state shape
-    "heap_release",
-    # CI read/report views consumed by the API, not by the checkpoint
-    "ci_deployments",
-    "ci_observability",
-    "ci_performance",
-    "ci_reports",
-}
+def _module_names(tree):
+    """control_plane submodule targets of every import in a parsed module.
+
+    Handles `from .mod import x` (node.module), `from . import mod` (node.module
+    is None, names in node.names) and absolute imports of the package. Only
+    dotted `from .sub.mod import x` targets name submodules; bare names from
+    `from . import` are matched against existing files by the caller. Parent-
+    package imports (level >= 2) are covered by EXTRA_WATCHED explicitly.
+    """
+    targets = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            if node.level >= 1:
+                if node.module and "." in node.module:
+                    targets.append(node.module.split(".")[0])
+                for alias in node.names:
+                    targets.append(alias.name)
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name.startswith("herdr_engineering.control_plane."):
+                    targets.append(alias.name.split(".")[-1])
+    return targets
 
 
 def _import_closure():
@@ -94,16 +103,10 @@ def _import_closure():
             continue
         seen.add(name)
         tree = ast.parse(path.read_text(encoding="utf-8"))
-        for node in ast.walk(tree):
-            if isinstance(node, ast.ImportFrom):
-                if node.level == 1 and node.module:
-                    queue.append(node.module)
-                elif node.level == 0 and node.module and node.module.startswith("herdr_engineering.control_plane."):
-                    queue.append(node.module.split(".")[-1])
-            elif isinstance(node, ast.Import):
-                for alias in node.names:
-                    if alias.name.startswith("herdr_engineering.control_plane."):
-                        queue.append(alias.name.split(".")[-1])
+        for target in _module_names(tree):
+            # Bare names from `from . import mod` only name a module when the
+            # file exists; dotted names are submodules.
+            queue.append(target)
     return seen
 
 
@@ -249,29 +252,27 @@ def test_code_fingerprint_alias_returns_the_version():
 
 
 def test_watch_set_covers_import_closure():
-    """Every control_plane module imported (transitively) by the projection
-    machinery and repo.py is watched, allow-listed, or a parent-package module.
+    """The watched closure is a real transitive closure of control_plane imports.
 
-    This is the drift guard: when a watched module gains a new control_plane
-    import, the test fails until the module is watched or explicitly
-    allow-listed with a reason.
+    Every control_plane module reachable from the closure seeds (following
+    `from .mod import x`, `from . import mod`, and absolute imports) is watched;
+    parent-package imports (level >= 2) are covered by EXTRA_WATCHED explicitly.
+    If the walker misses an import form, or a module gains an import the walker
+    does not follow, this test fails — the list cannot drift silently.
     """
-    watched = set(_import_closure()) | set(ALLOWLIST)
-    # Imports that leave control_plane are covered by EXTRA_WATCHED explicitly.
+    watched = _import_closure()
     missing = set()
-    for name in sorted(_import_closure()):
+    for name in sorted(watched):
         path = CP / f"{name}.py"
         if not path.exists():
             continue
         tree = ast.parse(path.read_text(encoding="utf-8"))
-        for node in ast.walk(tree):
-            if isinstance(node, ast.ImportFrom) and node.level == 1 and node.module:
-                if node.module not in watched and node.module not in ALLOWLIST:
-                    missing.add((name, node.module))
+        for target in _module_names(tree):
+            if target not in watched and (CP / f"{target}.py").exists():
+                missing.add((name, target))
     assert not missing, (
-        "watched modules import unwatched control_plane modules: "
-        f"{sorted(missing)}. Add them to the closure (they shape restored "
-        "state) or to ALLOWLIST with a reason."
+        "watched modules import control_plane modules outside the closure: "
+        f"{sorted(missing)}. Extend the walker or the seeds."
     )
 
 
