@@ -111,6 +111,8 @@ def pane_action(pane: PiPane, target: str) -> str:
 
 def order_for_restart(panes: list[PiPane], target: str, canary: str | None = None) -> list[PiPane]:
     """Panes needing a restart, canary first. The canary is the requested pane, else the first idle one."""
+    if canary and len({p.machine for p in panes}) > 1:
+        raise RolloutError("an explicit canary is a pane id: use one --machine")
     todo = [p for p in panes if pane_action(p, target) != "current"]
     if canary and canary not in {p.pane_id for p in todo}:
         raise RolloutError(f"canary {canary} is not a pi pane that needs a restart")
@@ -420,6 +422,7 @@ def _restart_pane(h: Herdr, pane: PiPane, target: str, staged_at: float, timing:
         return {**rec, "result": "skipped", "reason": "foreground process is not pi; nothing typed"}
     old_pid = fg["pid"]
     rec["old_pid"] = old_pid
+    hints_before = 0 if current.session_id else h.read(pane.pane_id, 400).count(RESUME_MARKER)
     h.type_command(pane.pane_id, "/quit")
     deadline = time.monotonic() + timing.quit_timeout
     while True:
@@ -429,7 +432,9 @@ def _restart_pane(h: Herdr, pane: PiPane, target: str, staged_at: float, timing:
         if time.monotonic() > deadline:
             return {**rec, "result": "failed", "reason": f"old pid {old_pid} still running after /quit"}
         time.sleep(timing.poll)
-    text = None if current.session_id else h.read(pane.pane_id, 200)  # only the printed hint is read
+    text = None if current.session_id else h.read(pane.pane_id, 400)
+    if text is not None and text.count(RESUME_MARKER) <= hints_before:
+        text = None          # no NEW resume hint: it would belong to an earlier session in the scrollback
     session, source = resolve_session(current, text)
     rec.update(session_id=session, session_source=source)
     if not session:
