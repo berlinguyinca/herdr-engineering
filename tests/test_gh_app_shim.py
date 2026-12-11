@@ -102,19 +102,34 @@ def test_real_gh_is_never_a_copy_of_the_shim(tmp_path, monkeypatch):
 
 
 def test_raw_graphql_run_never_looks_up_a_token(tmp_path):
-    """Runs the shim itself (real gh, --help so nothing reaches GitHub): no token lookup, cache untouched."""
+    """Runs the shim itself with the real gh (--help, so nothing reaches GitHub). A 0600 key that cannot sign makes
+    every token lookup leave a log line; the control run proves a lookup is visible, the graphql run makes none."""
     gh = shim.real_gh()
     if gh is None:
         pytest.skip("gh is not installed")
-    cache = tmp_path / "cache"
     assert not shim._is_shim(gh)
-    env = {**os.environ, "HERDR_GH_APP_CACHE": str(cache), "HERDR_GH_REAL": gh}
-    env.pop("GH_TOKEN", None)
-    env.pop("GITHUB_TOKEN", None)
-    out = subprocess.run([str(SHIM), "api", "graphql", "-f", 'query={ repository(owner: "a", name: "b") { id } }',
-                          "--help"], env=env, capture_output=True, text=True, timeout=30)
-    assert out.returncode == 0
-    assert not any(cache.glob("token-*")) and not any(cache.glob(".lock-*"))
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "-C", str(repo), "remote", "add", "origin",
+                    "https://github.com/metabolomics-us/go-modules.git"], check=True)
+    key = tmp_path / "k.pem"
+    key.write_text("not a key")
+    key.chmod(0o600)
+
+    def run(args, cache):
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("GH_TOKEN", "GITHUB_TOKEN", "HERDR_GH_APP", "GH_REPO", "GH_HOST")}
+        env.update(HERDR_GH_APP_CACHE=str(cache), HERDR_GH_APP_KEY=str(key), HERDR_GH_REAL=gh)
+        out = subprocess.run([str(SHIM), *args, "--help"], cwd=repo, env=env, capture_output=True, text=True,
+                             timeout=30)
+        assert out.returncode == 0
+        log = cache / "shim.log"
+        return log.read_text() if log.exists() else ""
+
+    control = run(["pr", "view", "1"], tmp_path / "c1")
+    assert "owner=metabolomics-us" in control  # the lookup was attempted and logged
+    graphql = run(["api", "graphql", "-f", 'query={ repository(owner: "a", name: "b") { id } }'], tmp_path / "c2")
+    assert "owner=" not in graphql
 
 
 def test_raw_graphql_never_uses_the_app(monkeypatch):
@@ -204,6 +219,9 @@ def test_read_classification(args, read):
     (["pr", "view", "1"], True),
     (["pr", "checks", "1"], True),
     (["run", "view", "9", "--log-failed"], True),
+    (["release", "list"], False),          # drafts are listed only for callers with push access
+    (["api", "repos/a/b/releases"], False),
+    (["api", "repos/a/b/releases/latest"], True),
     (["api", "repos/a/b/pulls"], True),
     (["api", "repos/{owner}/{repo}/pulls"], True),
     (["api", "graphql", "-f", "query={ repository(owner:\"a\", name:\"b\") { id } }"], False),

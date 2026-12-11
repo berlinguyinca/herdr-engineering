@@ -420,7 +420,6 @@ APP_READS = {
     "issue": {"view", "list"},
     "run": {"view", "list", "watch", "download"},
     "workflow": {"view", "list"},
-    "release": {"view", "list", "download"},
     "label": {"list"},
     "cache": {"list"},
 }
@@ -436,7 +435,7 @@ _API_READ_ROUTES = [
     rf"check-runs/{_N}", rf"check-runs/{_N}/annotations", rf"check-suites/{_N}", rf"check-suites/{_N}/check-runs",
     r"contents(?:/.*)?", r"branches", rf"branches/{_SHA}", r"compare/.+",
     rf"git/(?:ref|refs|commits|trees|tags|blobs)/{_SHA}", r"git/refs",
-    r"releases", rf"releases/{_N}", r"releases/latest", r"releases/tags/.+",
+    r"releases/latest", r"releases/tags/.+",  # not the list or by id: drafts show only to pushers
     r"labels", r"tags", r"readme",
     r"actions/runs", rf"actions/runs/{_N}", rf"actions/runs/{_N}/jobs", rf"actions/jobs/{_N}",
     rf"actions/jobs/{_N}/logs", r"actions/workflows", r"actions/workflows/[A-Za-z0-9_.-]+/runs",
