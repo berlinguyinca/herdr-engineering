@@ -187,3 +187,19 @@ def test_restage_that_times_out_does_not_escape_the_rollout(rig):
     out = pr.run_restart([None], T, OLD, time.time(), FAST, canary=rig.pane, restage=restage,
                          herdrs={None: rig.h}, log=lambda s: None)          # returns, so the record can be written
     assert out["stopped"] and out["rollback"]["result"] == "failed" and "TimeoutExpired" in out["rollback"]["reason"]
+
+
+def test_unexpected_error_keeps_the_pane_results_recorded_so_far(rig):
+    """An error that escapes run_restart (here an interrupt during the rollback restage) still leaves the canary's
+    result in the caller's `out`, which is what the CLI writes to the record."""
+    rig.launch("sess-abort", [f"{OLD} - idle 0 0", f"{BAD} - idle 0 0"])
+
+    def restage(rev):
+        raise KeyboardInterrupt                                            # not caught by the rollout's handlers
+
+    out: dict = {}
+    with pytest.raises(KeyboardInterrupt):
+        pr.run_restart([None], T, OLD, time.time(), FAST, canary=rig.pane, restage=restage,
+                       herdrs={None: rig.h}, log=lambda s: None, out=out)
+    assert [p["pane"] for p in out["panes"]] == [rig.pane], out
+    assert out["panes"][0]["result"] == "failed" and out["stopped"] and "canary" in out["stopped"]

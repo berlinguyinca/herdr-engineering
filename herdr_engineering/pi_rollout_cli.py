@@ -107,7 +107,7 @@ def cmd_stage(args) -> int:
     return 0
 
 
-def _restart(args, target: str, previous: str | None, staged_at: float) -> dict:
+def _restart(args, target: str, previous: str | None, staged_at: float, out: dict | None = None) -> dict:
     if any(m is not None for m in _machines(args)) and not args.remote_staged:
         raise pr.RolloutError("staging is local only: stage the revision on each remote machine first, "
                               "then pass --remote-staged to restart its panes")
@@ -115,7 +115,7 @@ def _restart(args, target: str, previous: str | None, staged_at: float) -> dict:
     script = Path(args.stage_script) if args.stage_script else None
     return pr.run_restart(_machines(args), target, previous, staged_at, timing, canary=args.canary,
                           only=args.pane or None, send_continue=args.cont,
-                          restage=lambda rev: pr.stage(rev, _home(args), script), log=_log)
+                          restage=lambda rev: pr.stage(rev, _home(args), script), log=_log, out=out)
 
 
 def _record(args, target, previous, res, extra=None) -> Path:
@@ -144,7 +144,7 @@ def _restart_and_report(args, target, previous, staged_at, extra=None) -> int:
     """Restart, and always write the JSON record: an unexpected error is recorded as a stop, then re-raised."""
     res = {"panes": [], "rollback": None, "stopped": None}
     try:
-        res = _restart(args, target, previous, staged_at)
+        _restart(args, target, previous, staged_at, out=res)   # fills res in place: partial results survive an error
     except BaseException as e:
         res["stopped"] = f"aborted: {type(e).__name__}: {e}"
         raise

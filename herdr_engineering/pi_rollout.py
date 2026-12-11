@@ -550,8 +550,11 @@ def run_restart(machines: list[str | None], target: str, previous: str | None, s
                 timing: Timing, canary: str | None = None, only: list[str] | None = None,
                 send_continue: bool = False, restage: Callable[[str], Any] | None = None,
                 herdrs: dict[str | None, Herdr] | None = None,
-                log: Callable[[str], None] = lambda s: None) -> dict[str, Any]:
-    """Canary first, then the rest. Returns {panes, rollback, stopped}. Failure of the canary stops the run."""
+                log: Callable[[str], None] = lambda s: None,
+                out: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Canary first, then the rest. Returns {panes, rollback, stopped}. Failure of the canary stops the run.
+    `out`, if given, is filled in place as the run goes, so a caller still holds every pane result recorded so far
+    when an unexpected error escapes."""
     herdrs = herdrs or {m: Herdr(m) for m in machines}
     if canary and len(machines) > 1:
         raise RolloutError("an explicit canary is a pane id: use one --machine")
@@ -559,7 +562,10 @@ def run_restart(machines: list[str | None], target: str, previous: str | None, s
     queue = order_for_restart(panes, target, canary)
     results: list[dict[str, Any]] = [{"pane": p.pane_id, "machine": p.machine, "result": "current"}
                                      for p in panes if pane_action(p, target) == "current"]
-    out: dict[str, Any] = {"panes": results, "rollback": None, "stopped": None}
+    if out is None:
+        out = {}
+    out.clear()
+    out.update({"panes": results, "rollback": None, "stopped": None})   # results is appended to in place below
     canary_pending = True
     for pane in queue:
         h = herdrs[pane.machine]
