@@ -1878,6 +1878,10 @@ Key files must be mode 0600 and are refused otherwise; the key is never printed.
 - The local review has no evidence check, so it is stricter than CI and fails safe; its one softening is that, beside a blocker with `evidence` and `how_it_fails`, a blocker without them becomes a note (a block or approve whose blockers all lack them is refused, as in CI). `herdr-eng ship` prints the reviewer's `why` and file with non-printable characters replaced, so an escape sequence in a diff cannot reach the terminal.
 - No override path: no label, owner login or manual approval was added. CI stays the only merger.
 - Tests: `tests/ci_review/test_always_on_review_pipeline.py` (notes-only success, verified blocker failure, unverified blocker, local/CI parity) and `tests/ship/test_review.py` (notes approve, blocker blocks, full branch diff, merge-base diff). Docs: `docs/operations/unified-pipeline.md`, "What blocks a pull request".
+### Fix: unit gates on a node holding an unreadable herdr process
+
+- `tests/test_cleanup_round8.py`: the zombie-scan test reads a view of `/proc` holding only its own two processes, not the whole node, so an unrelated process named herdr that this user cannot read no longer fails it.
+- `scripts/ci/host-facts.sh`: the gate's host banner lists each process of this user whose `/proc/<pid>/exe` is unreadable, with its name and parent. One of them named herdr, or descending from a process named herdr, makes every sweep scan refuse ("process list unreadable: Permission denied: '/proc/N/exe'"); it failed the size-cap, lease and zombie tests on kvm-node-9 (pipelines 2612, 2629, 2633) with nothing in the log naming the cause. The sweep tests still scan the whole node, by design; the banner names the node to fix.
 
 ## [0.1.0] - 2026-09-24
 
