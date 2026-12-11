@@ -204,42 +204,61 @@ def write_secret(name: str, value: str) -> Path:
     return target
 
 
-def _fix_child(dfd: int, name: str) -> bool:
-    """Repair one regular file in the store, addressed relative to the directory fd. Symlinks, FIFOs and
-    foreign-owned objects are left alone. A 0000 file cannot be opened: lstat-confirm, then chmod via dir_fd."""
+def _same_object(a: os.stat_result, b: os.stat_result) -> bool:
+    return (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino)
+
+
+def _fix_child(dfd: int, name: str) -> str:
+    """Repair one regular file in the store, addressed relative to the directory fd. Returns "fixed",
+    "skipped" (symlink, FIFO, foreign-owned or already 0600: left alone) or "failed" (an owned regular
+    file that could not be repaired). Every change is bound to the lstat-validated inode: through an fd
+    opened O_NOFOLLOW when the file is readable, else chmod(follow_symlinks=False) followed by a
+    re-lstat that must still name the same inode and now be 0600."""
     try:
         st = os.lstat(name, dir_fd=dfd)
     except OSError:
-        return False
+        return "skipped"
     if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or stat.S_IMODE(st.st_mode) == FILE_MODE:
-        return False
+        return "skipped"
     try:
         fd = os.open(name, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0), dir_fd=dfd)
     except PermissionError:
-        # confirmed above: regular, owned, not a symlink. Never follow a swapped-in link: where the
-        # platform cannot chmod without following (no lchmod), leave it for the owner.
+        # unreadable (e.g. 0000). No O_PATH on macOS: chmod without following, then prove it hit the same inode.
         try:
             os.chmod(name, FILE_MODE, dir_fd=dfd, follow_symlinks=False)
+            after = os.lstat(name, dir_fd=dfd)
         except (NotImplementedError, OSError):
-            return False
-        return True
+            return "failed"
+        ok = _same_object(st, after) and stat.S_ISREG(after.st_mode) and stat.S_IMODE(after.st_mode) == FILE_MODE
+        return "fixed" if ok else "failed"
     except OSError:
-        return False
+        return "failed"
     try:
         fst = os.fstat(fd)
+        if not _same_object(st, fst):
+            return "skipped"          # swapped between lstat and open: not the validated object
         if not stat.S_ISREG(fst.st_mode) or fst.st_uid != os.getuid():
-            return False
-        os.fchmod(fd, FILE_MODE)
-        return True
+            return "skipped"
+        try:
+            os.fchmod(fd, FILE_MODE)
+        except OSError:
+            return "failed"
+        return "fixed"
     finally:
         os.close(fd)
 
 
 def fix_perms() -> list[str]:
-    """chmod dir 0700 and files 0600; children are repaired through the directory fd, never by a
-    second pathname lookup and never through a symlink. Returns what changed."""
+    """chmod dir 0700 and files 0600; returns what changed. See fix_perms_report for failures."""
+    return fix_perms_report()[0]
+
+
+def fix_perms_report() -> tuple[list[str], list[str]]:
+    """(changed, failed). Children are repaired through the directory fd, never by a second pathname
+    lookup and never through a symlink. failed names owned regular files that could not be repaired."""
     d = secrets_dir()
     changed: list[str] = []
+    failed: list[str] = []
     if d.is_symlink():
         raise SecretError(f"{d} is a symlink (refused): nothing was changed")
     flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
@@ -261,25 +280,28 @@ def fix_perms() -> list[str]:
         except OSError:
             dfd = None
     if dfd is None:
-        _fix_legacy(changed)
-        return changed
+        _fix_legacy(changed, failed)
+        return changed, failed
     try:
         st = os.fstat(dfd)
         if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
-            return changed
+            return changed, failed
         if stat.S_IMODE(st.st_mode) != DIR_MODE:
             os.fchmod(dfd, DIR_MODE)
             changed.append(str(d))
         for name in sorted(os.listdir(dfd)):
-            if _fix_child(dfd, name):
+            result = _fix_child(dfd, name)
+            if result == "fixed":
                 changed.append(name)
+            elif result == "failed":
+                failed.append(name)
     finally:
         os.close(dfd)
-    _fix_legacy(changed)
-    return changed
+    _fix_legacy(changed, failed)
+    return changed, failed
 
 
-def _fix_legacy(changed: list[str]) -> None:
+def _fix_legacy(changed: list[str], failed: list[str]) -> None:
     """The legacy llm-api-key file is read for HERDR_LLM_API_KEY, so its mode is repaired too."""
     lp = legacy_path(LEGACY_LLM_NAME)
     if lp is None:
@@ -289,8 +311,11 @@ def _fix_legacy(changed: list[str]) -> None:
     except OSError:
         return
     try:
-        if _fix_child(pfd, lp.name):
+        result = _fix_child(pfd, lp.name)
+        if result == "fixed":
             changed.append(str(lp))
+        elif result == "failed":
+            failed.append(str(lp))
     finally:
         os.close(pfd)
 
@@ -331,9 +356,19 @@ def load_registry(path: Path | None = None) -> list[RegistryEntry]:
         raise SecretError(f"cannot read the secrets registry {p}: {type(exc).__name__}") from None
     if not isinstance(doc, dict):
         raise SecretError(f"secrets registry {p} is not a mapping")
+    if "secrets" not in doc:
+        raise SecretError(f"secrets registry {p} has no `secrets` key (found: {sorted(map(str, doc))})")
+    items = doc["secrets"]
+    if not isinstance(items, list):
+        raise SecretError(f"secrets registry {p}: `secrets` must be a list of mappings, not {type(items).__name__}")
     out: list[RegistryEntry] = []
-    for item in doc.get("secrets", []) or []:
-        name = validate_name(str(item["name"]))
+    for i, item in enumerate(items):
+        if not isinstance(item, dict) or not isinstance(item.get("name"), str):
+            raise SecretError(f"secrets registry {p}: item {i} of `secrets` must be a mapping with a string `name`")
+        try:
+            name = validate_name(item["name"])
+        except SecretError as exc:
+            raise SecretError(f"secrets registry {p}: item {i}: {exc}") from None
         out.append(RegistryEntry(
             name=name, purpose=str(item.get("purpose", "")),
             env=tuple(item.get("env", []) or []), consumers=tuple(item.get("consumers", []) or []),

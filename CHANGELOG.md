@@ -5,6 +5,9 @@ YYYY-MM-DD. The format follows Keep a Changelog.
 
 ## [Unreleased]
 
+### Fix: secret store review follow-ups
+
+- `herdr_engineering/secrets.py`: a registry with no or a misspelled `secrets` key, a non-list `secrets`, or items that are not mappings with a string `name` is now a `SecretError` (no more silent empty registry or `TypeError`/`KeyError` traceback in `secret list`). `secret path` applies the store-directory check to the legacy file like `read_secret(strict=True)`. `secret fix-perms` reports owned files it could not repair (exit 1, names the file, never its content) instead of `nothing to fix`, and binds each repair to the lstat-validated inode (fd opened `O_NOFOLLOW`, or no-follow chmod plus an inode re-check).
 ### Feat: standard local secret store (`herdr-eng secret`)
 
 - Plain files at one fixed path on every host, `~/.config/herdr-engineering/secrets/<NAME>` (dir 0700, files 0600, no encryption by owner decision). New `herdr_engineering/secrets.py` (`read_secret`, `secret_path`, atomic `write_secret`) and `herdr-eng secret dir|path|set|list|fix-perms|run|check|import`; no command prints a value. The legacy `llm-api-key` file is still read for `HERDR_LLM_API_KEY`.

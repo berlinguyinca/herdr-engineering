@@ -599,3 +599,105 @@ def test_fix_perms_repairs_the_legacy_llm_key_file(home):
     assert store.read_secret("HERDR_LLM_API_KEY", {}) is None
     assert str(legacy) in store.fix_perms()
     assert mode(legacy) == 0o600 and store.read_secret("HERDR_LLM_API_KEY", {}) == "v"
+
+
+# ---- follow-ups to the review of the secret store -------------------------------------------
+
+@pytest.mark.parametrize("text", [
+    "secret:\n  - name: ALPHA_KEY\n",            # misspelled key
+    "other: 1\n",                                 # no `secrets` key
+    "secrets:\n  ALPHA_KEY: {hosts: [all]}\n",    # mapping instead of list
+    "secrets:\n  - ALPHA_KEY\n  - BETA_KEY\n",    # scalar items
+    "secrets: ALPHA_KEY\n",                       # scalar value
+    "secrets:\n  - purpose: no name\n",           # item without a name
+])
+def test_malformed_registry_is_a_secret_error_and_cli_has_no_traceback(home, monkeypatch, capsys, text):
+    reg = home / "bad.yaml"
+    reg.write_text(text)
+    monkeypatch.setenv("HERDR_SECRETS_REGISTRY", str(reg))
+    with pytest.raises(store.SecretError):
+        store.load_registry()
+    capsys.readouterr()
+    assert main(["secret", "list"]) == 1
+    out = capsys.readouterr()
+    assert "secrets registry" in out.err and "Traceback" not in out.err + out.out
+
+
+def test_empty_secrets_list_is_still_valid(home):
+    reg = home / "empty.yaml"
+    reg.write_text("secrets: []\n")
+    assert store.load_registry(reg) == []
+
+
+def test_path_applies_the_store_dir_check_to_the_legacy_file_too(home, capsys):
+    legacy = home / ".config/herdr-engineering/llm-api-key"
+    legacy.parent.mkdir(parents=True)
+    legacy.write_text("v\n")
+    os.chmod(legacy, 0o600)
+    d = store.ensure_secrets_dir()
+    os.chmod(d, 0o755)
+    with pytest.raises(OSError):
+        store.read_secret("HERDR_LLM_API_KEY", {}, strict=True)
+    assert main(["secret", "path", "HERDR_LLM_API_KEY"]) == 1
+    assert "want 0700" in capsys.readouterr().err
+    os.chmod(d, 0o700)
+    assert main(["secret", "path", "HERDR_LLM_API_KEY"]) == 0
+
+
+@pytest.mark.skipif(not hasattr(os, "chflags") or os.getuid() == 0, reason="needs BSD file flags, not root")
+def test_unrepairable_unreadable_file_is_reported_not_swallowed(home, capsys):
+    """An immutable (uchg) 0000 file: open is denied and chmod is refused. Must exit non-zero naming it."""
+    store.write_secret("ALPHA_KEY", SENTINEL)
+    p = store.secret_path("ALPHA_KEY")
+    os.chmod(p, 0o000)
+    os.chflags(p, stat.UF_IMMUTABLE)
+    try:
+        changed, failed = store.fix_perms_report()
+        assert changed == [] and failed == ["ALPHA_KEY"]
+        capsys.readouterr()
+        assert main(["secret", "fix-perms"]) == 1
+        err = capsys.readouterr().err
+        assert "ALPHA_KEY" in err and SENTINEL not in err
+    finally:
+        os.chflags(p, 0)
+        os.chmod(p, 0o600)
+
+
+@pytest.mark.skipif(not hasattr(os, "chflags") or os.getuid() == 0, reason="needs BSD file flags, not root")
+def test_unrepairable_readable_file_does_not_crash_fix_perms(home, capsys):
+    store.write_secret("ALPHA_KEY", SENTINEL)
+    p = store.secret_path("ALPHA_KEY")
+    os.chmod(p, 0o640)
+    os.chflags(p, stat.UF_IMMUTABLE)
+    try:
+        assert main(["secret", "fix-perms"]) == 1
+        assert "ALPHA_KEY" in capsys.readouterr().err
+    finally:
+        os.chflags(p, 0)
+        os.chmod(p, 0o600)
+
+
+@pytest.mark.skipif(os.getuid() == 0, reason="root can open a 0000 file")
+def test_fix_perms_report_repairs_a_real_0000_file_with_no_failures(home):
+    store.write_secret("ALPHA_KEY", "tok")
+    p = store.secret_path("ALPHA_KEY")
+    os.chmod(p, 0o000)
+    assert store.fix_perms_report() == (["ALPHA_KEY"], [])
+    assert mode(p) == 0o600
+
+
+def test_fix_child_binds_the_repair_to_the_validated_inode(home):
+    """_fix_child refuses an object that is not the one it lstat-ed: here a different file stat result."""
+    store.write_secret("ALPHA_KEY", "tok")
+    p = store.secret_path("ALPHA_KEY")
+    other = home / "other"
+    other.write_text("x")
+    assert store._same_object(os.lstat(p), os.lstat(p))
+    assert not store._same_object(os.lstat(p), os.lstat(other))
+    os.chmod(p, 0o640)
+    dfd = os.open(store.secrets_dir(), os.O_RDONLY)
+    try:
+        assert store._fix_child(dfd, "ALPHA_KEY") == "fixed"
+        assert store._fix_child(dfd, "ALPHA_KEY") == "skipped"      # already 0600
+    finally:
+        os.close(dfd)
