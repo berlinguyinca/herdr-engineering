@@ -26,7 +26,10 @@ nfiles=$(grep -v -E '(_test\.go|\.(test|spec)\.[A-Za-z]+|/test_[^/]*\.py)$' "$wo
 grep -rInE -i "$pat" "$dir" "${exts[@]}" "${excl[@]}" >"$work/raw" 2>"$work/grep.err"
 rc=$?
 { [ "$rc" -le 1 ] && [ ! -s "$work/grep.err" ]; } || fail "grep failed (exit $rc): $(head -3 "$work/grep.err" | tr '\n' ' ')"
-hits=$(grep -v -E '(_test\.go|\.(test|spec)\.[A-Za-z]+|/test_[^/]*\.py):[0-9]+:' "$work/raw" | grep -v -E 'placeholder="' || true)
+# A UI placeholder="..." attribute is fine, but only the attribute is exempt: strip it and re-test the rest of the
+# line, so a stub marker elsewhere on the same line is still reported.
+hits=$(grep -v -E '(_test\.go|\.(test|spec)\.[A-Za-z]+|/test_[^/]*\.py):[0-9]+:' "$work/raw" \
+  | sed -E 's/placeholder="[^"]*"//g' | grep -iE "^[^:]*:[0-9]+:.*($pat)" || true)
 if [ -n "$hits" ]; then
   echo "$hits" | head -100
   echo

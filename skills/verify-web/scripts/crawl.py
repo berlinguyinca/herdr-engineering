@@ -36,6 +36,14 @@ def required_urls(start, routes):
     return list(dict.fromkeys(urljoin(start, r) for r in [start, *routes]))
 
 
+def landing_mismatch(requested, final):
+    """True when navigation ended on another origin or path than requested (one trailing slash and the
+    fragment/query are ignored). Used for explicitly required routes, which must load where they say."""
+    a, b = urlparse(requested), urlparse(final)
+    norm = lambda path: (path.rstrip("/") or "/")  # noqa: E731
+    return (a.scheme, a.netloc, norm(a.path)) != (b.scheme, b.netloc, norm(b.path))
+
+
 def may_visit(url, seen, required, max_pages):
     """Required routes are always visited; discovered pages only while under the page cap."""
     return url not in seen and (url in required or len(seen) < max_pages)
@@ -46,6 +54,7 @@ def crawl(browser, start, out, max_pages, routes=()):
     host = urlparse(start).netloc
     required = set(required_urls(start, routes))
     seen, queue, pages, skipped = set(), required_urls(start, routes), [], []
+    explicit = set(required_urls(start, routes)[1:])  # --routes entries (the start page may legitimately redirect)
     while queue:
         url = queue.pop(0)  # discovered links are already fragment-free; required routes keep theirs (hash routes)
         if url in seen:
@@ -68,6 +77,10 @@ def crawl(browser, start, out, max_pages, routes=()):
             try:
                 resp = pg.goto(url, wait_until="networkidle", timeout=45000)
                 status = resp.status if resp else None
+                if vp == "desktop":
+                    rec["final_url"] = pg.url
+                if url in explicit and landing_mismatch(url, pg.url):
+                    rec["errors"].append(f"{tag}required route redirected to {pg.url}")
                 # Links are collected on both viewports: a phone-only nav (hamburger menu) must be crawled too.
                 for link in pg.eval_on_selector_all("a[href]", "els => els.map(e => e.href)"):
                     link = link.split("#")[0]

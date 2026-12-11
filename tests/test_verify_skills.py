@@ -421,7 +421,7 @@ def test_probe_commit_must_be_a_json_value_not_a_stray_substring():
         assert "PASS  commit (matched on 7-char prefix)" in r.stdout, r.stdout
         for prefix in ("/short", "/missing", "/nonjson", "/unrelated", "/bad"):  # /bad serves a 500 (no evidence); the rest are too short, absent, unrelated or non-JSON
             r, other = _probe(f"{base}{prefix}", sha)
-            assert any("deployed commit" in x for x in other), (prefix, r.stdout)
+            assert any(x.startswith("FAIL  commit ") for x in other), (prefix, r.stdout)
     finally:
         server.shutdown()
 
@@ -476,3 +476,20 @@ def test_remote_stub_scan_docs_pass_the_directory_after_double_dash():
     doc = (ROOT / "skills" / "verify-deploy" / "SKILL.md").read_text()
     assert "'bash -s --'" in doc and "'bash -s'" not in doc
     assert "'bash -s --'" in STUB_SCAN.read_text()
+
+
+def test_crawl_flags_a_required_route_that_lands_elsewhere():
+    crawl = _load_crawl()
+    assert not crawl.landing_mismatch("http://h/compare", "http://h/compare/")
+    assert not crawl.landing_mismatch("http://h/#/settings", "http://h/")
+    assert crawl.landing_mismatch("http://h/compare", "http://h/login")
+    assert crawl.landing_mismatch("http://h/compare", "https://h/compare")
+    assert crawl.landing_mismatch("http://h/compare", "http://other/compare")
+
+
+def test_stub_scan_placeholder_attribute_is_exempt_but_not_other_markers_on_the_line(tmp_path):
+    (tmp_path / "ok.html").write_text('<input placeholder="Search">\n')
+    assert _scan(str(tmp_path)).returncode == 0
+    (tmp_path / "bad.html").write_text('<input placeholder="Search"> <!-- TODO real search -->\n')
+    r = _scan(str(tmp_path))
+    assert r.returncode == 2 and "bad.html:1" in r.stdout and "ok.html" not in r.stdout
