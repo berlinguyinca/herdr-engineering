@@ -17,6 +17,9 @@
 # persistent shared CI store. There is deliberately no default: a writable but per-job directory would silently re-run the whole
 # suite on every cron tick, so an unset value fails loudly instead.
 set -euo pipefail
+# The CI agent leaks the host LANG/LC_* (en_US.UTF-8) into the apptainer SIF, which lacks that locale, and a bare `initdb` inherits it and
+# exits 1 (every unit-gates shard failed at setup from Dec 7). C.UTF-8 is always built in; runner/ci-steps/backend.sh pins it the same way.
+export LC_ALL=C.UTF-8 LANG=C.UTF-8
 cd "$(dirname "$0")/../.."
 
 state_dir="${HERDR_CI_STATE:-}"
