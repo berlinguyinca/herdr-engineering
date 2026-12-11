@@ -63,8 +63,13 @@ def _origin_head(repo: Path) -> str | None:
     return ref if done.returncode == 0 and "/" in ref else None
 
 
+def _plain(text: object) -> str:
+    """Reviewer text for a terminal: anything not printable (ESC, BEL, ...) becomes `?`."""
+    return "".join(c if c.isprintable() else "?" for c in str(text))
+
+
 def _location(f: dict) -> str:
-    return f"{f['file']}:{f['line']}" if f["line"] else str(f["file"])
+    return _plain(f"{f['file']}:{f['line']}" if f["line"] else f["file"])
 
 
 def _default_branch(repo: Path) -> str | None:
@@ -99,7 +104,9 @@ def _base(repo: Path, base: str | None) -> str:
     return _origin_head(repo) or "origin/main"
 
 
-def _report(outcome: review.ReviewOutcome, branch: str, round_no: int) -> str:
+def _report(
+    outcome: review.ReviewOutcome, branch: str, round_no: int, regression: int | None = None
+) -> str:
     lines = [
         f"# Review of {outcome.head_sha}",
         "",
@@ -107,6 +114,7 @@ def _report(outcome: review.ReviewOutcome, branch: str, round_no: int) -> str:
         f"- verdict: {outcome.verdict}",
         f"- reviewer: {outcome.reviewer}",
         f"- round: {round_no}",
+        *([f"- regression of round {regression}"] if regression else []),
         f"- checked: {', '.join(outcome.checked) or 'nothing recorded'}",
         "",
     ]
@@ -296,6 +304,13 @@ def _repair_hook(repo: Path, err: TextIO) -> None:
         print(f"ship note: pre-push hook not installed: {e}", file=err)
 
 
+def _oscillation_message(branch: str, why: str) -> str:
+    return (
+        f"ship stopped: review is oscillating on {branch}: {why}. "
+        "The owner must be told; do not retry."
+    )
+
+
 def run_ship(
     repo: Path,
     *,
@@ -346,27 +361,54 @@ def run_ship(
             file=err,
         )
         return ShipExit.ROUND_LIMIT
+    ledger = approval.read_ledger(repo, branch)
+    if (why_stuck := approval.oscillation(ledger)) is not None:
+        print(_oscillation_message(branch, why_stuck), file=err)
+        return ShipExit.ROUND_LIMIT
     try:
-        outcome = review.review_commit(repo, sha, review_base, claude=claude, codex=codex)
+        outcome = review.review_commit(
+            repo, sha, review_base, claude=claude, codex=codex, earlier=ledger
+        )
     except review.ReviewerFailed as e:
         print(f"ship failed: the reviewer gave no verdict: {e}", file=err)
         return ShipExit.REVIEWER_FAILED
     if outcome.reviewer == "codex-fallback":
         print(CODEX_NOTE, file=out)
     round_no = approval.rounds_used(repo, branch) + 1
-    report = _write_report(repo, sha, _report(outcome, branch, round_no))
+    regression = None
+    blockers = [f for f in outcome.findings if f["severity"] == "blocking"]
+    notes = [f for f in outcome.findings if f["severity"] != "blocking"]
+    if outcome.verdict == "block":
+        raised = {approval.fingerprint(str(f["file"]), str(f["why"])) for f in blockers}
+        regression = approval.regression_of(ledger, raised, round_no)
+    report = _write_report(repo, sha, _report(outcome, branch, round_no, regression))
     if outcome.verdict == "block":
         approval.record_round(repo, branch)
-        print(f"Review of {sha}: {len(outcome.findings)} finding(s), round {round_no}.", file=out)
-        for f in outcome.findings:
-            print(f"- {_location(f)}: {f['why']}", file=out)
+        approval.record_findings(repo, branch, round_no, blockers)
+        tail = f" (regression of round {regression}: not progress)" if regression else ""
+        print(
+            f"Review of {sha}: {len(blockers)} finding(s), round {round_no}{tail}.",
+            file=out,
+        )
+        for f in blockers:
+            print(f"- {_location(f)}: {_plain(f['why'])}", file=out)
+        for f in notes:
+            print(f"- note: {_location(f)}: {_plain(f['why'])}", file=out)
         print(f"Report: {report}", file=out)
+        if (why_stuck := approval.oscillation(approval.read_ledger(repo, branch))) is not None:
+            print(_oscillation_message(branch, why_stuck), file=err)
+            return (
+                ShipExit.ROUND_LIMIT
+            )  # same exit as the cap: stop and tell the owner, never retry
         return ShipExit.FINDINGS
     recorded = approval.Approval(
         sha, "approve", outcome.reviewer, round_no, str(report), review_base
     )
     approval.write_approval(repo, recorded)
     approval.reset_rounds(repo, branch)
+    approval.reset_ledger(repo, branch)
     print(f"Review of {sha}: approved by {outcome.reviewer}.", file=out)
+    for f in outcome.findings:  # only notes can remain on an approve; the author should see them
+        print(f"- note: {_location(f)}: {_plain(f['why'])}", file=out)
     print(f"Report: {report}", file=out)
     return _publish_approved(repo, branch, sha, base, gh, recorded, out, err)

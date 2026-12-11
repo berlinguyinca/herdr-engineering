@@ -348,15 +348,19 @@ _FILLERS = ["<", "<<<", "a<<<", "-", "--", "\\", " ", "=", ":", '"', "'", "a ", 
 def test_redaction_stays_fast_on_adversarial_fillers(size):
     # Each filler, alone and followed by the flag the stdin rules look for. The bound
     # is generous: the ReDoS this guards against took >7 s at 8 KB and minutes at 128 KiB.
+    # Healthy redaction is linear and capped (~0.13 s at 64 KiB on a laptop), but a CI
+    # agent running eight test workers on a shared node measured 1.05 s, so 1 s failed
+    # healthy code there. 5 s still sits far below the regression it exists to catch.
+    bound = 5.0
     for unit in _FILLERS:
         base = (unit * (size // len(unit) + 1))[:size]
         for text in (base, base + " --password-stdin"):
             started = time.perf_counter()
             deployment_redact.redact(text)
-            assert time.perf_counter() - started < 1.0, (unit, size, "emitter rules")
+            assert time.perf_counter() - started < bound, (unit, size, "emitter rules")
             started = time.perf_counter()
             redact_evidence(text)
-            assert time.perf_counter() - started < 1.0, (unit, size, "redact_evidence")
+            assert time.perf_counter() - started < bound, (unit, size, "redact_evidence")
 
 
 def test_long_evidence_is_cut_before_redaction_and_a_late_secret_is_still_redacted():

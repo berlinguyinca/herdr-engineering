@@ -23,6 +23,9 @@
 # .woodpecker/unit-gates-shard-N.yml); the client tests run in shard 1.
 # Tests marked `slow` are deselected from the parallel pass and run serially in a tail pass, concurrently with it (see pytest-parallel.sh).
 set -euo pipefail
+# The CI agent leaks the host LANG/LC_* (en_US.UTF-8) into the apptainer SIF, which lacks that locale, and a bare `initdb` inherits it and
+# exits 1 (every unit-gates shard failed at setup from Dec 7). C.UTF-8 is always built in; runner/ci-steps/backend.sh pins it the same way.
+export LC_ALL=C.UTF-8 LANG=C.UTF-8
 cd "$(dirname "$0")/../.."
 . scripts/ci/journal.sh; ci_journal unit-gates
 
@@ -31,6 +34,7 @@ need python3; need node; need git; need flock
 
 . scripts/ci/ensure-fd-limit.sh; herdr_ensure_fd_limit || exit 1
 . scripts/ci/host-facts.sh; ci_host_facts || true
+. scripts/ci/uv-hermetic.sh; herdr_uv_hermetic   # uv.lock checks must not depend on host UV_* settings or uv.toml
 . scripts/ci/pytest-parallel.sh
 . scripts/ci/pytest-rerun.sh
 herdr_pytest_report_load                 # --durations=40 and the per-file/per-worker time summary on both passes

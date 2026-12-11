@@ -13,6 +13,7 @@ import pytest
 
 from tests.control_plane.pg_stop import FAST_TEST_OPTIONS, stop_postgres
 from tests.e2e.pg import find_bins
+from tests.pg_initdb import run_initdb
 
 
 @pytest.fixture
@@ -22,7 +23,7 @@ def cluster(tmp_path):
         pytest.skip("PostgreSQL server binaries unavailable")
     data, sock = tmp_path / "data", Path(tmp_path, "s")
     sock.mkdir()
-    subprocess.run([str(bins / "initdb"), "-D", str(data), "-A", "trust", "-U", "t", "--no-sync"], check=True, capture_output=True)
+    run_initdb(bins / "initdb", data, "-A", "trust", "-U", "t", "--no-sync")
     subprocess.run([str(bins / "pg_ctl"), "-D", str(data), "-w", "-l", str(tmp_path / "log"), "-o",
                     f"-c listen_addresses='' -k {sock} -c dynamic_shared_memory_type=mmap {FAST_TEST_OPTIONS}", "start"],
                    check=True, capture_output=True)
