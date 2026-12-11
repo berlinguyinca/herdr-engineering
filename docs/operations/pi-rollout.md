@@ -37,3 +37,10 @@ herdr-eng pi-rollout run --topic context-cache --canary w4:p1 --continue
 
 Per-pane results: `restarted`, `current` (already on target), `skipped` (busy past timeout), `failed`, `not_started`.
 Never run `build` against `main`: the installed pi always runs a `deploy/*` branch.
+
+## Known limits
+
+- `pi --session <id>` runs in the pane's own shell, so it loads whatever `~/.pi` that shell sees. Use `--home` only when the rollout's home is the panes' home.
+- Staging is local: `run` refuses `--machine`; for a remote host stage there, then `restart --machine LABEL --remote-staged`.
+- herdr has no conditional send, so a pane can become busy between the idle check and `/quit`; the window is a few hundred milliseconds. `pi_eng_rev` is pane metadata and herdr does not say which process published it, so a build check pairs it with a new foreground pid.
+- Pane ids are unique per machine only; use `--canary` with a single machine.

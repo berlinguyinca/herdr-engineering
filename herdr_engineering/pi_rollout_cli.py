@@ -122,6 +122,7 @@ def cmd_restart(args) -> int:
         print("no --revision and no installed revision", file=sys.stderr)
         return 2
     if args.dry_run:
+        args.revision = target
         return cmd_plan(args)
     if all(m is None for m in _machines(args)):
         pr.verify_staged(target, _home(args))  # installed.json AND settings.json packages must point at it

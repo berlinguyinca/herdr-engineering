@@ -222,15 +222,19 @@ def _github_reachable():
         return False
 
 
-@pytest.mark.skipif(not shutil.which("git") or not _github_reachable(), reason="needs github access")
+def test_stage_rejects_short_revision(tmp_path):
+    with pytest.raises(pr.RolloutError):
+        pr.stage("abc", tmp_path)
+
+
 def test_stage_with_temp_home_is_idempotent(tmp_path):
+    if not shutil.which("git") or not _github_reachable():     # probed at run time, not at collection
+        pytest.skip("needs github access")
     rev = "c101387f884414681388372e0ddf0890e8996860"
     first = pr.stage(rev, tmp_path)
     assert first["revision"] == rev and first["verification"]["settings_package_matches"]
     assert pr.installed_info(tmp_path)["revision"] == rev
     assert pr.stage(rev, tmp_path)["changed"] is False
-    with pytest.raises(pr.RolloutError):
-        pr.stage("abc", tmp_path)
 
 
 # ---- CLI against the real herdr (read-only) -----------------------------------------------------
