@@ -257,8 +257,9 @@ def owner_of(args: list[str], cwd: str | None = None) -> str | None:
     if args[:1] == ["api"] and _api_path(args[1:]) == "graphql":
         return None  # raw graphql keeps the operator's login (app_read); never guess an owner for it
     env_repo = os.environ.get("GH_REPO")
-    # gh (pflag) uses the LAST -R/--repo; "--" ends the flags.
-    repo_flag, i = None, 0
+    # gh (pflag) uses the LAST -R/--repo; "--" ends the flags. `gh api` has no -R/--repo flag (its route names
+    # the repository, or {owner}/{repo} placeholders resolve from the current repository), so it is not scanned.
+    repo_flag, i = None, (len(args) if args[:1] == ["api"] else 0)
     while i < len(args):
         a = args[i]
         if a == "--":

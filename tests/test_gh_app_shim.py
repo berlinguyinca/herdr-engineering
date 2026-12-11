@@ -37,6 +37,7 @@ shim = _load()
     (["api", "orgs/codingsandmore?per_page=1"], "codingsandmore"),
     (["api", "repos/InferWeave/x/issues?q={owner}"], "inferweave"),
     (["api", "repos/InferWeave/{repo}/pulls"], "inferweave"),
+    (["api", "-it", "-R", "repos/InferWeave/x/pulls"], "inferweave"),  # -t takes "-R" as its template
     (["api", "repos/InferWeave/x/compare/{owner}:main...main"], "inferweave"),
     (["api", "-iX", "GET", "repos/InferWeave/x/pulls"], "inferweave"),
     (["api", "--jq", ".x", "repos/InferWeave/x/commits"], "inferweave"),
@@ -74,7 +75,12 @@ def test_links_in_bodies_are_not_targets(tmp_path, monkeypatch):
     assert shim.owner_of(args, cwd=str(tmp_path)) == "metabolomics-us"
 
 
-def test_mixed_case_github_url_names_its_owner(monkeypatch):
+def test_mixed_case_github_url_names_its_owner(monkeypatch, tmp_path):
+    cfg = tmp_path / "gh"
+    cfg.mkdir()
+    (cfg / "hosts.yml").write_text("github.com:\n    user: someone\n")
+    monkeypatch.setenv("GH_CONFIG_DIR", str(cfg))
+    monkeypatch.delenv("GH_HOST", raising=False)
     monkeypatch.setenv("GH_REPO", "metabolomics-us/go-modules")
     assert shim.owner_of(["pr", "view", "https://GitHub.com/InferWeave/x/pull/3"], cwd="/") == "inferweave"
     assert shim.targets_github_com(["pr", "view", "https://GitHub.com/InferWeave/x/pull/3"])
