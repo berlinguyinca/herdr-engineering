@@ -269,3 +269,12 @@ restart:
 # `permsync apply` is a stub that refuses; permission changes are made with the ai-sync tool.
 permsync:
   allow_apply: false
+
+# Peer approvals: when a prompt is escalated for the built-in reason `default` (no rule matched: an unknown command), the
+# supervisor files a request that another of YOUR sessions can answer (`supervisor approvals approve ...`) instead of
+# waiting for you. Inert until you create ~/.config/herdr-eng/supervisor-approvers.yaml (0600) naming those sessions.
+# To make one escalate rule peer-approvable add `peer_approvable: true` to it. The hard floor (protected paths, force
+# push, --admin, main, deploys, credentials, permission changes, deletes) is never released by a peer, whatever is set here.
+peer:
+  ttl_s: 900
+  approvable_reasons: [default]

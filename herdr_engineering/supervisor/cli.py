@@ -5,6 +5,7 @@ Exit codes: 0 ok; 2 invalid policy or usage; 3 no machine could be queried; 4 pa
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import os
 import sys
@@ -17,7 +18,7 @@ from typing import Any
 
 from ..attention import AttentionCenter
 from . import audit as audit_mod
-from .act import ActOutcome, ActResult, EscalationLedger, act, refresher
+from .act import PEER_BURNING, ActOutcome, ActResult, EscalationLedger, act, refresher
 from .ci_cache import CiCache
 from .ci_watch import CiReader, LiveCiReader, TimingReader, collect_targets, render_ci, watch_ci
 from .conflicts import render_conflicts, scan_conflicts
@@ -59,6 +60,7 @@ from .models import (
     Verdict,
 )
 from .notify import EscalationNotifier, default_notifier
+from .peer import APPROVERS_FILE, Granted, PeerError, PeerInbox, Pending, Request
 from .permsync import DirSource, SshSource, build_permsync_plan, load_canonical
 from .placement import (
     DEFAULT_MAX_PANES,
@@ -116,11 +118,13 @@ class Services:
     launch_sink: Any = None  # dispatch LaunchSink; None means the real herdr CLI
     worktree_sink: Any = None  # dispatch WorktreeSink; None means real `git worktree add`
     config_sources: Callable[[str], Any] | None = None  # permsync: machine -> read-only ConfigSource; None means ssh
+    approvers_file: Path | None = None  # owner-controlled peer-approver allowlist; None switches peer approvals off
 
 
 def default_services() -> Services:
     state = audit_mod.state_dir()
-    return Services(fleet=HerdrFleet(), state=state, notifier=default_notifier(state), home=Path.home())
+    return Services(fleet=HerdrFleet(), state=state, notifier=default_notifier(state), home=Path.home(),
+                    approvers_file=APPROVERS_FILE)
 
 
 def _finding_dict(f: Finding) -> dict[str, Any]:
@@ -201,6 +205,60 @@ def _note_takeovers(svc: Services, result: ScanResult, findings: list[Finding], 
         return
 
 
+def _peer_inbox(svc: Services, policy: Policy, audit: audit_mod.AuditLog) -> PeerInbox | None:
+    """The peer inbox, or None when the owner has not set up an approvers file (peer approvals stay off)."""
+    if svc.approvers_file is None or not svc.approvers_file.exists():
+        return None
+    return PeerInbox(svc.state / "peer", svc.approvers_file, audit, ttl_s=policy.peer.ttl_s, clock=svc.clock)
+
+
+def _request_row(inbox: PeerInbox, r: Request) -> dict[str, Any]:
+    marker = inbox.done(r.id)
+    state = marker.get("state") if marker else ("expired" if inbox._clock() >= r.expires else "open")
+    return {**r.to_json(), "state": state}
+
+
+def _cmd_approvals(args, svc: Services) -> int:
+    """Peer approvals from another session: list, show, approve, deny, pending. Never sends keys itself."""
+    if svc.approvers_file is None:
+        print("peer approvals are off: no approvers file is configured", file=sys.stderr)
+        return EXIT_USAGE
+    inbox = PeerInbox(svc.state / "peer", svc.approvers_file, audit_mod.AuditLog(svc.state / "audit.jsonl", svc.clock),
+                      clock=svc.clock)
+    cmd = args.approvals_command
+    try:
+        inbox.ensure()
+        if cmd in ("list", "pending"):
+            rows = [_request_row(inbox, r) for r in inbox.requests()]
+            if cmd == "pending":
+                rows = [r for r in rows if r["state"] == "open"]
+            if args.json:
+                print(json.dumps(rows, indent=1))
+            else:
+                for r in rows:
+                    print(f"{r['id']}  {r['state']:9}  {r['pane']}  hash {r['action_hash'][:12]}  {r['action'][:80]}")
+                if not rows:
+                    print("no requests")
+            return EXIT_OK
+        request = inbox.request(args.id)
+        if request is None:
+            print(f"no request {args.id}", file=sys.stderr)
+            return EXIT_NO_PANE
+        if cmd == "show":
+            print(json.dumps(_request_row(inbox, request), indent=1))
+            return EXIT_OK
+        if cmd == "approve" and not args.hash:
+            print(json.dumps(_request_row(inbox, request), indent=1), file=sys.stderr)
+            print("approve needs --hash <action_hash> of exactly the action you read above", file=sys.stderr)
+            return EXIT_USAGE
+        path = inbox.respond(args.id, "approve" if cmd == "approve" else "deny", args.by, args.hash or "")
+        print(f"{cmd} recorded for {args.id} by {args.by} ({path.name}); the supervisor loop applies it, once, after its own checks")
+        return EXIT_OK
+    except (PeerError, OSError) as exc:
+        print(f"approvals refused: {exc}", file=sys.stderr)
+        return EXIT_USAGE
+
+
 def _run_once(args, svc: Services, attention: AttentionCenter,
               cycle: int = 1) -> tuple[int, list[Finding], list[tuple[Finding, ActOutcome]]]:
     control = Control(svc.state, svc.clock)
@@ -215,15 +273,28 @@ def _run_once(args, svc: Services, attention: AttentionCenter,
     limits = LimitGuard(svc.state / "limits.json", policy.limits, svc.clock)
     audit = audit_mod.AuditLog(svc.state / "audit.jsonl")
     ledger = EscalationLedger(svc.state / "escalated.json")
+    peer = _peer_inbox(svc, policy, audit)
     outcomes = []
     for f in findings:
         if f.verdict is Verdict.IGNORE:
             continue
         if not ledger.already(f):
             audit.record_finding(f)
+        grant: Granted | None = None
+        if peer is not None and f.verdict is Verdict.ESCALATE and f.peer_approvable:
+            step = peer.step(f)
+            if isinstance(step, Pending):
+                outcomes.append((f, ActOutcome(ActResult.PEER_PENDING, f"waiting for another session: request {step.request.id}")))
+                continue
+            if isinstance(step, Granted):
+                grant = step
+                f = dataclasses.replace(f, verdict=Verdict.APPROVE, rule_id=f"peer-approved:{step.request.id}",
+                                        reason=f"approved by {step.by} (request {step.request.id})")
         outcome = act(f, apply=args.apply, screens=svc.fleet, sink=svc.fleet, audit=audit,
                       attention=attention, ledger=ledger, gate=gate, human=human, limits=limits,
                       branch_reader=svc.branch_of_pane, pane_refresher=refresher(svc.fleet))
+        if grant is not None and peer is not None:
+            peer.settle(grant, burn=outcome.result in PEER_BURNING, result=outcome.result.value)
         outcomes.append((f, outcome))
         if svc.notifier and outcome.result in NOTIFY_RESULTS:
             svc.notifier.escalation(f)
@@ -870,7 +941,7 @@ def _cmd_permsync(args, svc: Services) -> int:
 
 _HANDLERS = {"permsync": _cmd_permsync, "restart": _cmd_restart, "dispatch": _cmd_dispatch, "placement": _cmd_placement, "state": _cmd_state, "handoff-brief": _cmd_handoff_brief, "followup": _cmd_followup, "scan": _cmd_scan, "run": _cmd_run, "policy": _cmd_policy, "context": _cmd_context,
              "digest": _cmd_digest, "learn": _cmd_learn, "ci": _cmd_ci, "conflicts": _cmd_conflicts, "ledger": _cmd_ledger, "pause": _cmd_pause, "resume": _cmd_resume, "status": _cmd_status,
-             "breaker": _cmd_breaker}
+             "breaker": _cmd_breaker, "approvals": _cmd_approvals}
 
 
 def execute(args, services: Services) -> int:
@@ -956,6 +1027,22 @@ def register(sub) -> None:
     rs = bsub.add_parser("reset", help="close a pane's open breaker and forget its approval history")
     rs.add_argument("pane", help="pane key, e.g. local/w1:p1 (a bare w1:p1 means local)")
     br.set_defaults(func=_dispatch)
+    ap = ssub.add_parser("approvals", help="peer approvals: answer another pane's escalated prompt from one of your own sessions")
+    asub = ap.add_subparsers(dest="approvals_command", required=True)
+    for name, text in (("list", "every request and its state"), ("pending", "open requests only (use --json)")):
+        sp = asub.add_parser(name, help=text)
+        sp.add_argument("--json", action="store_true")
+    asp = asub.add_parser("show", help="one request: pane, exact action, rule, action hash, expiry")
+    asp.add_argument("id")
+    aap = asub.add_parser("approve", help="approve exactly one request; needs your session name and the action hash")
+    aap.add_argument("id")
+    aap.add_argument("--by", required=True, metavar="SESSION", help="your session name, as listed in supervisor-approvers.yaml")
+    aap.add_argument("--hash", default=None, help="the request's action_hash (shown by `approvals show`)")
+    adp = asub.add_parser("deny", help="deny one request; the human then decides")
+    adp.add_argument("id")
+    adp.add_argument("--by", required=True, metavar="SESSION")
+    adp.add_argument("--hash", default=None, help=argparse.SUPPRESS)
+    ap.set_defaults(func=_dispatch)
     dg = ssub.add_parser("digest", help="periodic digest (markdown, or --json): shipped, blocked, escalations, counts, stalls, load")
     _common(dg)
     dg.add_argument("--since", default=f"{DEFAULT_SINCE_S:.0f}", metavar="DURATION", help="window, e.g. 90m, 24h, 2d (default 24h)")
