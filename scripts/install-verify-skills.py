@@ -45,7 +45,9 @@ def block(harness: str | tuple[str, ...]) -> str:
 
 - Before building or deploying an application, website, API, MCP server or pipeline, or when
   given a spec longer than a few lines: read {skill("spec-contract")} and write ACCEPTANCE.md first.
-- After any web/UI change or deploy: read {skill("verify-web")}. Crawl it, screenshot it, open the
+- Any screen/UI review (screenshots, visual check after a web/UI change or deploy, before/after,
+  viewports, iOS simulator, native macOS UI) goes through Screenwright: the `screenwright-review`
+  skill and its `sw` CLI. Read {skill("verify-web")}: capture it with `sw test`, crawl it, open the
   screenshots and compare them with the reference. `curl | head` is not a check.
 - Before claiming a feature, algorithm or API works: read {skill("verify-functional")}. Use
   known-answer tests against the running service with real dependencies, and scan for stubs.

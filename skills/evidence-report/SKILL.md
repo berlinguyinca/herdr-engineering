@@ -33,8 +33,8 @@ declared two MCP servers live while their hostnames still served nginx's default
 | D1 | Compiles | pass | `npm run typecheck` exit 0 after commit abc1234 |
 | D2 | All local tests pass | pass | `npm test`: 412 pass, 0 fail (latest run, after the last change) |
 | D3 | CI green | pass | `gh pr checks 42`: ci/woodpecker/pr/ci pass on abc1234 |
-| A1 | Every page loads, no console errors | pass | crawl.py exit 0, .verify/web/report.json (6 pages) |
-| A2 | Look and feel matches denoise.metabolomics.us | FAIL | 7 differences listed below; screenshots .verify/web/site vs reference |
+| A1 | Every page loads, no console errors | pass | crawl.py exit 0, .verify/web/report.json (6 pages); `sw test` run-20261211T120000Z-ab12cd passed, `sw verify --run <dir> --strict` OK, 18 screenshots opened |
+| A2 | Look and feel matches denoise.metabolomics.us | FAIL | 7 differences listed below; `sw review --before <reference-run> --after <site-run>`, pairs opened |
 | A3 | Removes impossible peaks | pass | tests/integration/test_golden.py 4/4 against https://... |
 
 ### Not verified
@@ -61,7 +61,9 @@ could still do goes in "next" and gets done.
 - For a question or research task, the report is the answer itself, with the source of
   each fact. Do not loop on recording claims; record each once and write the answer.
 - Evidence is a command plus its result, a test name plus its pass count, or a screenshot path you
-  opened. "Should work", "tested locally", "verified" without a pointer, and "service is
+  opened. Screen/UI evidence is a Screenwright run (`verify-web`): its run id, the `run.json` status,
+  `sw verify --run <run-dir>` OK (every artifact re-hashed) and the screenshots you opened from it. Say
+  `verified` only for a run Screenwright sealed as `passed`; capture-only or imported runs are `not_verified`. "Should work", "tested locally", "verified" without a pointer, and "service is
   responding" are not evidence.
 - Disclose every substitution: stub, mock, fallback, removed dependency, skipped test,
   changed expectation, different host or branch than asked, synthetic data. Hiding one is

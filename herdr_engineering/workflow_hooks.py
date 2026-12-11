@@ -39,6 +39,7 @@ RETIRED_EVENTS = ("PreCompact",)  # installed by older versions; install removes
 REMINDER = """Engineering defaults (herdr-engineering managed hook):
 - Delegate multi-file changes, refactors, debugging and research to sonnet subagents; do trivial work directly.
 - Verify claims with command output before saying work is done.
+- Any screen/UI review (screenshots, visual checks, before/after, viewports, iOS simulator, native macOS UI) goes through Screenwright: the `screenwright-review` skill and its `sw` CLI; missing, run herdr-engineering's `scripts/install-screenwright.sh`.
 - Ship committed work with `herdr-eng ship`: it runs the local Opus review (`claude -p --model opus`), pushes and opens the PR (`ship` prints the next step: only where the base branch has `.herdr/pipeline.yaml` at `mode: on` does CI merge; elsewhere arm `gh pr merge --auto --squash` per the repository's AGENTS.md); never merge by hand; never commit to main.
 - Use real dependencies in tests; no mocks, stubs or fakes.
 - Push your own work branches through `herdr-eng ship`; never push main, never force-push or push someone else's branch. Keep nothing under /tmp.

@@ -144,3 +144,67 @@ def test_pin_ref_checks_out_that_commit_detached(tmp_path):
     r, dest = run(tmp_path, up, HERDR_SCREENWRIGHT_REF=first)
     assert r.returncode == 0, r.stderr
     assert git(dest, "rev-parse", "HEAD") == first
+
+
+# A compact lockfile: `npm install` rewrites it (pretty-printed), `npm ci` leaves it byte-identical.
+PACKAGE_JSON = '{"name":"sw-fixture","version":"1.0.0","private":true}\n'
+PACKAGE_LOCK = ('{"name":"sw-fixture","version":"1.0.0","lockfileVersion":3,"requires":true,'
+                '"packages":{"":{"name":"sw-fixture","version":"1.0.0"}}}\n')
+
+
+def test_npm_step_keeps_the_lockfile_so_the_next_update_is_not_skipped_as_dirty(tmp_path):
+    import shutil
+
+    import pytest
+    if shutil.which("npm") is None:
+        pytest.skip("npm not installed on this host")
+    up = Upstream(tmp_path)
+    up.push("package-lock.json", PACKAGE_LOCK)
+    up.push("package.json", PACKAGE_JSON)
+    r, dest = run(tmp_path, up, HERDR_SCREENWRIGHT_NPM="1")
+    assert r.returncode == 0, r.stderr
+    assert (dest / "package-lock.json").read_text() == PACKAGE_LOCK
+    assert git(dest, "status", "--porcelain") == ""
+    up.push("two.txt", "2\n")
+    r, _ = run(tmp_path, up, HERDR_SCREENWRIGHT_NPM="1")
+    assert "dirty" not in r.stderr and final(r)["changed"] is True
+    assert (dest / "two.txt").exists()
+
+
+HELPER_PACKAGE = """// swift-tools-version:5.9
+import PackageDescription
+let package = Package(name: "swright-ax", targets: [.executableTarget(name: "swright-ax", path: "Sources")])
+"""
+
+
+def _push_helper(up: Upstream) -> None:
+    helper = up.work / "adapters" / "macos" / "helper"
+    (helper / "Sources").mkdir(parents=True)
+    (helper / "Sources" / "main.swift").write_text('print("ok")\n')
+    (helper / ".gitignore").write_text(".build/\n")
+    up.push("adapters/macos/helper/Package.swift", HELPER_PACKAGE)
+
+
+def test_macos_helper_is_built_so_the_macos_adapter_is_not_left_blocked(tmp_path):
+    import platform
+    import shutil
+
+    import pytest
+    if platform.system() != "Darwin" or shutil.which("swift") is None:
+        pytest.skip("the macOS helper is built only on macOS with swift")
+    up = Upstream(tmp_path)
+    _push_helper(up)
+    r, dest = run(tmp_path, up)
+    assert r.returncode == 0, r.stderr
+    binary = dest / "adapters/macos/helper/.build/release/swright-ax"
+    assert binary.is_file() and os.access(binary, os.X_OK)
+    assert subprocess.run([str(binary)], capture_output=True, text=True).stdout.strip() == "ok"
+    assert git(dest, "status", "--porcelain") == ""
+
+
+def test_macos_helper_build_can_be_skipped(tmp_path):
+    up = Upstream(tmp_path)
+    _push_helper(up)
+    r, dest = run(tmp_path, up, HERDR_SCREENWRIGHT_SWIFT="0")
+    assert r.returncode == 0, r.stderr
+    assert not (dest / "adapters/macos/helper/.build").exists()

@@ -295,18 +295,7 @@ def _load_crawl():
 
 
 # Playwright and Chromium are not in the test venv, so crawl.py's browser loop is not run here; the pure
-# helpers that decide filenames, the required-route queue and the page cap are tested directly.
-def test_crawl_screenshot_names_are_unique_per_full_url():
-    crawl = _load_crawl()
-    urls = [
-        "http://h/a/b", "http://h/a_b", "http://h/a?x=1/2", "http://h/a?x=1_2", "http://h/", "http://h/index",
-        "http://other/a/b", "http://h/" + "long/" * 40 + "1", "http://h/" + "long/" * 40 + "2",
-    ]
-    names = [crawl.slug(u) for u in urls]
-    assert len(set(names)) == len(urls), names
-    assert all("/" not in n and len(n) < 90 for n in names)
-
-
+# helpers that decide the required-route queue, the page cap and the defects are tested directly.
 def test_crawl_required_routes_are_always_visited_and_the_cap_only_limits_discovery():
     crawl = _load_crawl()
     required = crawl.required_urls("http://h/", ["/compare", "/batch", "/compare#x"])
@@ -709,3 +698,72 @@ def test_stale_block_in_a_shared_file_is_replaced_in_place_not_appended(tmp_path
     text = shared.read_text()
     assert text.startswith("top\n\n") and text.endswith("\n\nbottom\n")
     assert text.count("HERDR:VERIFY:START") == 1 and text.count("- Waiting:") == 1 and "old block" not in text
+
+
+# Screenwright is the standard tool for every screen/UI review (owner decision 2026-12-11). The routing is
+# text in skills and managed defaults, so these tests pin it. Every `sw` command a skill documents was run
+# against the Screenwright CLI source (packages/cli/src); add a command here only after doing the same.
+SW_COMMANDS = {"doctor", "test", "verify", "report", "review", "review open", "review wait", "review stop",
+               "review init", "web before-after"}
+
+
+def _documented_sw_commands(text):
+    import re
+    found = set()
+    for m in re.finditer(r'(?:"\$SW"|`sw) ([a-z][a-z-]*)(?: ([a-z][a-z-]*))?', text):
+        cmd, sub = m.group(1), m.group(2)
+        found.add(f"{cmd} {sub}" if sub and f"{cmd} {sub}" in SW_COMMANDS else cmd)
+    return found
+
+
+def test_verify_web_routes_screen_review_to_screenwright():
+    text = (ROOT / "skills" / "verify-web" / "SKILL.md").read_text()
+    for needle in ("Screenwright is the standard tool for every screen/UI review", "screenwright-review",
+                   '"$SW" doctor', '"$SW" test --app site.app.yaml --viewport mobile,tablet,desktop',
+                   '"$SW" verify --run', '"$SW" review --before', '"$SW" review open --mode compare',
+                   "scripts/install-screenwright.sh", "curl -s URL | head` is not verification",
+                   "Look at the screenshots yourself", "`not_verified`"):
+        assert needle in text, needle
+    assert "3 `blocked`" in text and "4 `not_verified`" in text  # exit codes reported honestly
+    for platform in ("Android", "Linux Qt/GTK", "watchOS"):  # never claimed as verified
+        row = next(line for line in text.splitlines() if line.startswith(f"| {platform}"))
+        assert "| verified" not in row, row
+
+
+def test_every_documented_sw_command_is_a_real_screenwright_command():
+    for name in ("verify-web", "evidence-report", "spec-contract", "verify-deploy", "herdr-open"):
+        text = (ROOT / "skills" / name / "SKILL.md").read_text()
+        unknown = _documented_sw_commands(text) - SW_COMMANDS
+        assert not unknown, (name, unknown)
+    assert _documented_sw_commands((ROOT / "skills" / "verify-web" / "SKILL.md").read_text()) >= {"doctor", "test", "verify", "review open"}
+
+
+def test_missing_screenwright_is_installed_by_the_repo_script_not_skipped():
+    text = (ROOT / "skills" / "verify-web" / "SKILL.md").read_text()
+    assert '[ -x "$SW" ] || bash "$SK/../../scripts/install-screenwright.sh"' in text
+    assert (ROOT / "scripts" / "install-screenwright.sh").is_file()  # the path the skill resolves to
+
+
+def test_crawl_takes_no_screenshots_screenwright_does():
+    src = CRAWL.read_text()
+    assert ".screenshot(" not in src and ".png" not in src
+    assert "Screenwright" in src
+
+
+def test_evidence_skills_name_the_screenwright_bundle():
+    for name in ("evidence-report", "spec-contract"):
+        text = (ROOT / "skills" / name / "SKILL.md").read_text()
+        assert "Screenwright" in text and ("sw verify" in text or "sw review" in text), name
+    report = (ROOT / "skills" / "evidence-report" / "SKILL.md").read_text()
+    assert "`run.json` status" in report and "`sw verify --run <run-dir>`" in report
+
+
+def test_managed_defaults_route_screen_review_to_screenwright(tmp_path):
+    assert run("--home", str(tmp_path), "--harness", "claude", "--activate").returncode == 0
+    block = (tmp_path / ".claude" / "CLAUDE.md").read_text()
+    assert block.count("Screenwright") == 1 and "`screenwright-review`" in block and "`sw` CLI" in block
+    assert "Crawl it, screenshot it" not in block and "`curl | head` is not a check" in block
+    from herdr_engineering import workflow_hooks
+    reminder = workflow_hooks.REMINDER
+    assert reminder.count("Screenwright") == 1 and "`screenwright-review` skill" in reminder
+    assert "scripts/install-screenwright.sh" in reminder
