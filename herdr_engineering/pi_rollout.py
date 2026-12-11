@@ -612,11 +612,10 @@ def rollback_canary(h: Herdr, pane: PiPane, failed: dict[str, Any], previous: st
         deadline = time.monotonic() + timing.quit_timeout
         while not at_shell(h.foreground(pane.pane_id)) and time.monotonic() < deadline:
             time.sleep(timing.poll)
-    fg_now = h.foreground(pane.pane_id)
-    if not at_shell(fg_now):
-        return {"result": "failed", "revision": previous, "reason": "pane is not at a shell; nothing typed"}
     before = h.pane(pane.pane_id)
     token_before = before.pi_eng_rev if before else None    # grace baseline captured right before the resume
+    if not at_shell(h.foreground(pane.pane_id)):            # re-checked after the token read, right before typing
+        return {"result": "failed", "revision": previous, "reason": "pane is not at a shell; nothing typed"}
     h.type_command(pane.pane_id, f"pi --session {shlex.quote(session)}")
     deadline = time.monotonic() + timing.start_timeout
     settle_until, settle_pid = None, None
