@@ -17,6 +17,18 @@ Only the repository's default branch's `.herdr/pipeline.yaml` enrols a repositor
 
    `--match-head-commit` makes GitHub refuse the merge if the branch moved after the reviewed commit. Nothing arms auto-merge or uses `--admin`, and people and agents do not run `gh pr merge` themselves in an enrolled repository at `mode: on`.
 
+## What blocks a pull request
+
+Severity decides, in the local review and in CI alike, so that a correct change converges to a merge with no human step.
+
+- Only a finding of severity `blocking` blocks. In CI it must also survive the evidence rule (`apply_evidence`): a blocking finding with no `how_it_fails`, or whose `evidence` quote is not in the cited file's diff or head, is downgraded to a note and never posted as a verified blocker. A blocking finding that cites a file outside the pull request is dropped. On tier 2 (the required status), if the reviewer says `block` but none of its blockers can be verified, or all of them cite files outside the pull request, the status stays pending: it is neither a success nor a failure. The local review has no evidence check and no out-of-PR drop: every blocking finding blocks there. The one softening: beside a blocker that has `evidence` and `how_it_fails`, a blocker without them is kept as a note; a block or approve whose blockers all lack them is an unusable answer, as in CI. The local review is therefore stricter than CI and fails safe; it can only stop a push, never pass one.
+- Every other finding is a note. CI lists the notes in the pull request comment under "Notes (non-blocking)" and does not fail the status; with no blocking finding it posts success. `ship` keeps the notes in its report (`.git/herdr-review/reports/<sha>.md`) and still approves.
+- Both reviewers get the same definition (`BLOCKING_DEFINITION` in `herdr_engineering/ship/reviewer.py`): `blocking` is for a defect in the change itself (wrong behaviour, a broken or vacuous test, a security issue, data loss, docs that state something false). Requests to add operational or live-host procedures, requests for scope beyond the pull request's stated issue, style preferences and confirmations that something is fine are never blocking.
+- Local and CI refuse the same malformed answers: a `block` verdict that carries no blocking finding (bare, or notes only) and an `approve` verdict that carries a blocker are unusable, neither a success nor a block.
+- A success comment that only lists notes may use half of `max_comments_per_hour` (the notes share, rounded down, so none at a cap of 1); the rest is kept for failure comments.
+- There is no label, login or manual approval that overrides a blocked review. A real defect blocks until the author fixes it and re-ships.
+- The local review covers the branch's full change: `git diff <merge-base of the base branch and HEAD> HEAD`, the diff the pull request shows and CI reviews, not only the commits since the last approval. The local prompt names that merge base. (The diff was already taken from the merge base before this change; the full-branch tests are regression pins.)
+
 ## The file and the modes
 
 `.herdr/pipeline.yaml` holds `mode`, `risky_globs` and `trusted_logins`. CI reads it from the base branch (`main`), never from the pull request head, so a pull request cannot switch the pipeline off, empty the risky list or trust its own author. This repository states the default risky list and the trusted login (`berlinguyinca`) explicitly.
