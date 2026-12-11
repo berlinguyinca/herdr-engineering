@@ -10,8 +10,15 @@ from pathlib import Path
 from . import pi_rollout as pr
 from .errors import HerdrEngineeringError
 
-DEFAULT_CHECKOUT = Path.home() / "src" / "pi-engineering"
-DEFAULT_WORKTREES = Path.home() / ".local" / "share" / "worktrees"
+
+# Resolved when a subcommand runs, never at import: `herdr-eng` imports this module for every command, and a host
+# where the home directory cannot be resolved must still get a clean error from the command it ran.
+def _default_checkout() -> Path:
+    return Path.home() / "src" / "pi-engineering"
+
+
+def _default_worktree_root() -> Path:
+    return Path.home() / ".local" / "share" / "worktrees" / "pi-engineering-rollout"
 
 
 def _log(msg: str) -> None:
@@ -47,7 +54,7 @@ def _render_plan(rep: dict) -> str:
 def _plan(args) -> dict:
     info = pr.installed_info(_home(args))
     installed = info.get("revision")
-    checkout = Path(args.checkout)
+    checkout = Path(args.checkout) if args.checkout else _default_checkout()
     base = pr.find_deploy_branch(checkout, installed) if installed and checkout.is_dir() else None
     panes = [p for m in _machines(args) for p in pr.Herdr(m).panes() if not args.pane or p.pane_id in args.pane]
     if args.canary and len(_machines(args)) > 1:
@@ -63,7 +70,7 @@ def cmd_plan(args) -> int:
 
 def _build(args) -> dict:
     installed = pr.installed_info(_home(args)).get("revision")
-    checkout = Path(args.checkout)
+    checkout = Path(args.checkout) if args.checkout else _default_checkout()
     if not installed:
         raise pr.RolloutError("no installed pi revision in installed.json")
     branch = pr.deploy_branch_name(args.date or date.today().isoformat(), args.topic)
@@ -77,7 +84,7 @@ def _build(args) -> dict:
     if pr.git(checkout, "rev-parse", f"{base_name}^{{commit}}") != installed:
         raise pr.RolloutError(f"{base_name} is not at the installed revision {installed[:12]}; pass the matching --base")
     base = installed                                   # build from the immutable installed commit
-    res = pr.build_deploy_branch(checkout, base, branch, Path(args.worktree_root), push=not args.no_push, log=_log)
+    res = pr.build_deploy_branch(checkout, base, branch, (Path(args.worktree_root) if args.worktree_root else _default_worktree_root()), push=not args.no_push, log=_log)
     res["previous_revision"] = installed
     return res
 
@@ -211,7 +218,7 @@ def register(sub) -> None:
         sp.add_argument("--machine", action="append", metavar="LABEL", help="herdr saved machine (repeatable; default local)")
         sp.add_argument("--revision", help="target 40-hex revision")
         sp.add_argument("--home", help="home holding installed.json and ~/.pi (default: $HOME)")
-        sp.add_argument("--checkout", default=str(DEFAULT_CHECKOUT), help="pi-engineering checkout (never built in place)")
+        sp.add_argument("--checkout", default=None, help="pi-engineering checkout, default ~/src/pi-engineering (never built in place)")
         sp.add_argument("--canary", metavar="PANE", help="pane to restart first (default: first idle)")
         sp.add_argument("--json", action="store_true")
         sp.add_argument("--stage-script", help="stage-release.py path (default: checkout copy, else installed copy)")
@@ -219,7 +226,7 @@ def register(sub) -> None:
         sp.add_argument("--topic", default="rollout", help="deploy branch topic: deploy/<date>-<topic>")
         sp.add_argument("--date", help="YYYY-MM-DD for the branch name (default today)")
         sp.add_argument("--base", help="base origin/deploy/* branch (default: the one at the installed revision)")
-        sp.add_argument("--worktree-root", default=str(DEFAULT_WORKTREES / "pi-engineering-rollout"))
+        sp.add_argument("--worktree-root", default=None, help="default ~/.local/share/worktrees/pi-engineering-rollout")
         sp.add_argument("--no-push", action="store_true", help="build and verify but do not push")
         sp.add_argument("--pane", action="append", help="restrict restart to this pane (repeatable)")
         sp.add_argument("--idle-timeout", type=float, default=600.0, help="seconds to wait for a busy pane (then skipped)")
