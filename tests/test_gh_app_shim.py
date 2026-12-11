@@ -109,6 +109,8 @@ def test_body_reading_dash_r_is_not_the_repo_flag(tmp_path, monkeypatch):
       "-F", "o1=InferWeave", "-F", "o2=inferweave"], "inferweave"),
     (["api", "graphql", "-f", 'query={ repository(owner: "InferWeave", name: "x") { id } }', "-F", "owner=x"],
      "inferweave"),
+    (["api", "graphql", "-f", 'query={ a: repository(owner: "InferWeave", name: "x") { id } '
+                              'b: repository(owner # c\n : "metabolomics-us", name: "y") { id } }'], None),
 ])
 def test_graphql_owner_comes_from_the_query(args, owner, monkeypatch):
     monkeypatch.setenv("GH_REPO", "metabolomics-us/go-modules")
@@ -117,6 +119,7 @@ def test_graphql_owner_comes_from_the_query(args, owner, monkeypatch):
 
 def test_merge_booleans_do_not_hide_the_repo_flag(monkeypatch):
     monkeypatch.delenv("GH_REPO", raising=False)
+    assert shim.owner_of(["pr", "create", "-f", "-R", "InferWeave/x"], cwd="/") == "inferweave"
     assert shim.owner_of(["pr", "merge", "1", "-r", "-R", "InferWeave/x"], cwd="/") == "inferweave"
     assert shim.owner_of(["pr", "merge", "1", "-s", "-m", "-R", "InferWeave/x"], cwd="/") == "inferweave"
 

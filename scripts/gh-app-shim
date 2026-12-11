@@ -233,6 +233,8 @@ def graphql_owner(args: list[str]) -> str | None:
     its one var=X field. None when it names none, several, or anything cannot be read: the operator's login is used."""
     _method, fields, _ = _api_parts(args[1:])
     text = " ".join(fields)
+    if "#" in text:
+        return None  # a GraphQL comment can sit anywhere, even between `owner` and its colon: do not parse
     owners = {m.group(1).lower() for m in re.finditer(r'(?<![\w$])owner\s*:\s*\\?"([A-Za-z0-9-]{1,39})\\?"', text)}
     variables = set(re.findall(r"(?<![\w$])owner\s*:\s*\$([A-Za-z_][A-Za-z0-9_]*)", text))
     # owner arguments that are neither a literal nor a variable (an expression, an alias we cannot read)
@@ -298,8 +300,9 @@ def owner_of(args: list[str], cwd: str | None = None) -> str | None:
 
 
 # Flags whose value is free text or data, never the target (so a link in a comment body is not a target).
-# (-r, -s and -m are left out: in `pr merge` they are booleans, and skipping a "value" there could hide -R.)
-TEXT_VALUE_FLAGS = {"-b", "--body", "-t", "--title", "--message", "--body-file", "-F", "--field", "-f",
+# (-r, -s, -m and -f are left out: in `pr merge`/`pr create` they are booleans, and skipping a "value" there
+# could hide -R.)
+TEXT_VALUE_FLAGS = {"-b", "--body", "-t", "--title", "--message", "--body-file", "-F", "--field",
                     "--raw-field", "-q", "--jq", "--template", "-H", "--header", "--subject", "-n", "--notes",
                     "--notes-file", "-X", "--method", "--input", "-B", "--base", "-H", "--head", "-l", "--label",
                     "-a", "--assignee", "--reviewer", "-L", "--limit", "--state", "--json", "-S",
