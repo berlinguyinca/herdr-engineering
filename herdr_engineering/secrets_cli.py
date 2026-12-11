@@ -62,7 +62,7 @@ def _path(args) -> int:
     chosen = p if os.path.lexists(p) or not legacy else legacy
     if not os.path.lexists(chosen):
         return _err(f"not set: run `herdr-eng secret set {args.name}`")
-    problem = (store.dir_problem() if chosen == p else None) or store.file_problem(chosen)
+    problem = store.dir_problem() or store.file_problem(chosen)   # same order as read_secret(strict=True)
     if problem:
         return _err(problem)
     print(chosen)
@@ -130,10 +130,12 @@ def _list(args) -> int:
 
 def _fix(args) -> int:
     try:
-        changed = store.fix_perms()
+        changed, failed = store.fix_perms_report()
     except store.SecretError as exc:
         return _err(str(exc))
-    print("fixed: " + ", ".join(changed) if changed else "nothing to fix")
+    print("fixed: " + ", ".join(changed) if changed else ("nothing to fix" if not failed else "nothing fixed"))
+    if failed:
+        return _err("could not repair (still unusable): " + ", ".join(failed) + " (immutable flag or foreign ACL? fix by hand)")
     return 0
 
 
