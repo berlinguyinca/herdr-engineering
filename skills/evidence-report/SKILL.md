@@ -63,7 +63,8 @@ could still do goes in "next" and gets done.
 - Evidence is a command plus its result, a test name plus its pass count, or a screenshot path you
   opened. Screen/UI evidence is a Screenwright run (`verify-web`): its run id, the `run.json` status,
   `sw verify --run <run-dir>` OK (every artifact re-hashed) and the screenshots you opened from it. Say
-  `verified` only for a run Screenwright sealed as `passed`; capture-only or imported runs are `not_verified`. "Should work", "tested locally", "verified" without a pointer, and "service is
+  `verified` only for a run Screenwright sealed as `passed`; capture-only or imported runs are
+  `not_verified`. "Should work", "tested locally", "verified" without a pointer, and "service is
   responding" are not evidence.
 - Disclose every substitution: stub, mock, fallback, removed dependency, skipped test,
   changed expectation, different host or branch than asked, synthetic data. Hiding one is
