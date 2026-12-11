@@ -58,6 +58,8 @@ class Rig:
                 except subprocess.CalledProcessError:
                     pass
             time.sleep(0.2)
+        else:   # never ready: say so instead of erroring later in `workspace create`
+            raise RuntimeError(f"isolated herdr server for session {self.name} did not come up within 10 s")
         import json
         ws = json.loads(self.herdr("workspace", "create"))["result"]
         self.pane = ws["root_pane"]["pane_id"]
