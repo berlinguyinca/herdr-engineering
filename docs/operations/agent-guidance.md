@@ -40,11 +40,15 @@ carries `session_id`, `cwd`, `hook_event_name`, `tool_name`, `tool_input`; `Post
 - **PreToolUse (Bash)**: a foreground `sleep N` with N of at least 5 seconds inside a loop or chained to
   another command, or `watch -n`, gets the waiting guidance. `run_in_background` commands, heredoc
   bodies and a lone `sleep` are left alone. The existing push guard keeps precedence.
-- **PostToolUse / PostToolUseFailure (all tools)**: identical calls (tool name plus whitespace-normalised
-  input, hashed) are counted per session in
-  `$XDG_STATE_HOME/herdr-engineering/hooks/<session_id>.json` (default `~/.local/state`); only hashes are
-  stored, files older than 7 days are pruned. Every 3rd identical call injects "Same call made 3 times
-  with the same result. Change approach: read the error, check --help/docs/code, or report it."
+- **PostToolUse / PostToolUseFailure (all tools)**: each call is keyed by its signature (tool name plus
+  whitespace-normalised input) and a hash of its result (`tool_response`, or `error` for a failure). Only
+  consecutive repeats count: a different call or a different result resets the count to 1. The state is
+  one record per session in `$XDG_STATE_HOME/herdr-engineering/hooks/<session_id>.json` (default
+  `~/.local/state`), updated under a per-session `flock`; only hashes are stored, and files older than 7
+  days are pruned (a lock in use is touched on every call, so it is never pruned). Every 2nd consecutive
+  identical call with the same result injects "Same call twice in a row with the same result. Change
+  approach: read the error, check --help/docs/code, or report it." Re-running tests after each fix
+  changes the result, so it does not trigger.
   Bash output containing `invalid choice`, `unrecognized arguments`, `unknown option`, `No such option`
   injects "Read `<cmd> --help` before retrying."; `gh pr checks` with exit 8 injects "exit 8 = checks
   pending; wait with `gh pr checks <n> --watch`".
