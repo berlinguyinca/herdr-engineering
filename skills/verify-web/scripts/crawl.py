@@ -51,11 +51,20 @@ def may_visit(url, seen, required, max_pages):
     return url not in seen and (url in required or len(seen) < max_pages)
 
 
+def redirect_defect(url, final_url, start_url):
+    """A discovered link that lands on another page of the same origin. The start page may legitimately
+    redirect, and another origin is already reported by defects() ("navigation ended on another origin")."""
+    if url == start_url or urlparse(final_url).netloc != urlparse(url).netloc:
+        return False
+    return landing_mismatch(url, final_url)
+
+
 def crawl(browser, start, out, max_pages, routes=()):
     os.makedirs(out, exist_ok=True)
     host = urlparse(start).netloc
     required = set(required_urls(start, routes))
     seen, queue, pages, skipped = set(), required_urls(start, routes), [], []
+    start_url = required_urls(start, routes)[0]
     explicit = set(required_urls(start, routes)[1:])  # --routes entries (the start page may legitimately redirect)
     while queue:
         url = queue.pop(0)  # discovered links are already fragment-free; required routes keep theirs (hash routes)
@@ -81,7 +90,7 @@ def crawl(browser, start, out, max_pages, routes=()):
                 status = resp.status if resp else None
                 rec["final_url" if vp == "desktop" else "phone_final_url"] = pg.url
                 if url not in explicit and pg.url.split("#")[0] != url.split("#")[0]:
-                    rec.setdefault("redirects", []).append(dict(viewport=vp, url=url, final_url=pg.url, mismatch=landing_mismatch(url, pg.url)))
+                    rec.setdefault("redirects", []).append(dict(viewport=vp, url=url, final_url=pg.url, mismatch=redirect_defect(url, pg.url, start_url)))
                 if url in explicit and landing_mismatch(url, pg.url):
                     rec["errors"].append(f"{tag}required route redirected to {pg.url}")
                 # Links are collected on both viewports: a phone-only nav (hamburger menu) must be crawled too.

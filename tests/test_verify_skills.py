@@ -674,3 +674,17 @@ def test_crawl_discovered_link_redirecting_elsewhere_is_a_defect_but_trailing_sl
         dict(viewport="desktop", url=b, final_url="http://h/b/", mismatch=crawl.landing_mismatch(b, "http://h/b/"))])
     assert any("redirected to a different page" in d and "/login" in d for d in crawl.defects([bad]))
     assert crawl.defects([ok]) == []
+
+
+def test_redirect_defect_exempts_the_start_page_and_leaves_other_origins_to_the_origin_check():
+    crawl = _load_crawl()
+    start = "http://h/"
+    assert crawl.redirect_defect("http://h/a", "http://h/login", start)  # discovered link lands elsewhere
+    assert not crawl.redirect_defect("http://h/b", "http://h/b/", start)  # canonical slash is fine
+    assert not crawl.redirect_defect(start, "http://h/login", start)  # the start page may redirect
+    assert not crawl.redirect_defect("http://h/c", "http://sso.other/login", start)  # origin check reports it once
+    page = dict(url="http://h/c", final_url="http://sso.other/login", status=200, phone_status=200, console_errors=[],
+                errors=[], failed_requests=[], text_chars=500, phone_text_chars=500,
+                redirects=[dict(viewport="desktop", url="http://h/c", final_url="http://sso.other/login",
+                                mismatch=crawl.redirect_defect("http://h/c", "http://sso.other/login", start))])
+    assert len(crawl.defects([page])) == 1
