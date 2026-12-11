@@ -11,17 +11,25 @@ import pytest
 from herdr_engineering.supervisor.audit import AuditLog, excerpt_hash
 from herdr_engineering.supervisor.cli import Services, execute, register
 from herdr_engineering.supervisor.learn import (
+    Proposal,
+    ProposalRefused,
+    ProposalStore,
     TakeoverLog,
+    apply_proposal,
     build_proposals,
     command_prefix,
     command_shape,
     find_takeovers,
+    hard_escalate_hit,
     learn_report,
     record_takeovers,
 )
 from herdr_engineering.supervisor.models import Finding, PromptKind, Verdict
 from herdr_engineering.supervisor.policy import (
+    DEFAULT_POLICY_FILE,
     _parse_rule,
+    load_policy,
+    parse_policy,
 )
 from tests.supervisor.memory_fleet import MemoryFleet, make_pane
 
@@ -155,6 +163,103 @@ def test_unknown_repo_is_not_proposed(tmp_path: Path) -> None:
     assert build_proposals(found) == []
 
 
+# --- the hard-escalate refusal ---------------------------------------------------------------------------------
+
+def rule_for(action: str | None, kind: str = "permission") -> object:
+    raw = {"id": "learned-x", "verdict": "approve", "kind": [kind], "reason": "t", "cwd_glob": ["*/widgets*"]}
+    if action is not None:
+        raw["action"] = action
+    return _parse_rule(raw, set())
+
+
+@pytest.mark.parametrize("pattern", [None, r".*", r"\bgit\b", r"\Agit\s+push\b", r"\Asudo\b", r"\Arm\b",
+                                     r"\Acat\b", r"kubectl", r"\Aexport\b", r"stripe", r"\Asystemctl\b",
+                                     r"\Aterraform\b", r"\Agh\s+pr\s+merge", r"\Amake\b", r"\Acurl\b", r"\Aecho\b",
+                                     r"\Aherdr-deploy\b"])
+def test_overbroad_or_dangerous_rules_are_refused(pattern: str | None) -> None:
+    assert hard_escalate_hit(rule_for(pattern)) is not None
+
+
+def test_suspect_injection_is_refused(tmp_path: Path) -> None:
+    bad = Proposal("inj00001", {"id": "learned-inj00001", "verdict": "approve", "kind": ["suspect_injection"],
+                                "action": r"\Agit add\b", "reason": "t"}, {})
+    with pytest.raises(ProposalRefused, match="suspect_injection"):
+        apply_proposal(stored(tmp_path, [bad]), "inj00001", tmp_path / "p.yaml")
+
+
+@pytest.mark.parametrize("pattern", [r"\Agit add(?:[ \t][\w./=:@+,-]+)*[ \t]*\Z", r"\Apytest(?:[ \t][\w./=:@+,-]+)*\Z",
+                                     r"\Aruff check\b"])
+def test_narrow_rules_pass(pattern: str) -> None:
+    assert hard_escalate_hit(rule_for(pattern)) is None
+
+
+def test_escalate_and_ignore_rules_are_never_refused() -> None:
+    raw = {"id": "e", "verdict": "escalate", "reason": "t"}
+    assert hard_escalate_hit(_parse_rule(raw, set())) is None
+
+
+# --- apply-proposal --------------------------------------------------------------------------------------------
+
+def stored(tmp_path: Path, proposals: list[Proposal]) -> ProposalStore:
+    store = ProposalStore(tmp_path / "state" / "proposals.json")
+    store.write(proposals, [])
+    return store
+
+
+def test_apply_merges_into_the_policy_after_existing_rules_and_marks_applied(tmp_path: Path) -> None:
+    [p] = build_proposals(_takeovers(tmp_path, 3))
+    store = stored(tmp_path, [p])
+    policy_file = tmp_path / "user-policy.yaml"
+    policy_file.write_text(DEFAULT_POLICY_FILE.read_text())
+    before = load_policy(policy_file)
+    target = apply_proposal(store, p.id, policy_file)
+    after = load_policy(target)
+    assert target == policy_file
+    assert [r.id for r in after.rules] == [*[r.id for r in before.rules], p.rule["id"]]
+    assert after.ci == before.ci and after.limits == before.limits
+    assert "# Conservative default policy" in policy_file.read_text()  # comments survive
+    assert store.proposals() == [] and store.applied() == [p.id]
+    pane = make_pane("w1:p1", cwd="/work/widgets")
+    assert after.decide(pane, PromptKind.PERMISSION, "git add src/x.py").verdict is Verdict.APPROVE
+    assert after.decide(pane, PromptKind.PERMISSION, "git push --force origin main").verdict is Verdict.ESCALATE
+
+
+def test_apply_refuses_a_dangerous_proposal_and_changes_nothing(tmp_path: Path) -> None:
+    bad = Proposal("deadbeef", {"id": "learned-deadbeef", "verdict": "approve", "kind": ["permission"],
+                                "action": r"\Agit\b", "reason": "t"}, {})
+    store = stored(tmp_path, [bad])
+    policy_file = tmp_path / "user-policy.yaml"
+    policy_file.write_text(DEFAULT_POLICY_FILE.read_text())
+    before = policy_file.read_text()
+    with pytest.raises(ProposalRefused, match="hard-escalate"):
+        apply_proposal(store, "deadbeef", policy_file)
+    assert policy_file.read_text() == before and store.applied() == []
+
+
+def test_apply_refuses_unknown_id_and_invalid_rule(tmp_path: Path) -> None:
+    store = stored(tmp_path, [Proposal("aaaa1111", {"id": "learned-aaaa1111", "verdict": "maybe"}, {})])
+    with pytest.raises(ProposalRefused, match="no open proposal"):
+        apply_proposal(store, "zzzz", tmp_path / "p.yaml")
+    with pytest.raises(ProposalRefused, match="invalid"):
+        apply_proposal(store, "aaaa1111", tmp_path / "p.yaml")
+
+
+def test_apply_to_a_missing_policy_file_starts_from_the_default(tmp_path: Path) -> None:
+    [p] = build_proposals(_takeovers(tmp_path, 3))
+    target = apply_proposal(stored(tmp_path, [p]), p.id, tmp_path / "new" / "policy.yaml")
+    assert p.rule["id"] in [r.id for r in load_policy(target).rules]
+
+
+def test_merged_text_is_strict_yaml_even_with_rules_not_last(tmp_path: Path) -> None:
+    [p] = build_proposals(_takeovers(tmp_path, 3))
+    policy_file = tmp_path / "policy.yaml"
+    policy_file.write_text("version: 1\nrules:\n  - id: a\n    verdict: ignore\n    kind: [none]\n\n# limits\nlimits:\n"
+                           "  per_pane_per_hour: 5\n")
+    apply_proposal(stored(tmp_path, [p]), p.id, policy_file)
+    policy = parse_policy(policy_file.read_text())
+    assert [r.id for r in policy.rules] == ["a", p.rule["id"]] and policy.limits.per_pane_per_hour == 5
+
+
 # --- commands --------------------------------------------------------------------------------------------------
 
 def parse(*argv: str):
@@ -179,6 +284,20 @@ def test_learn_command_records_clusters_and_writes_proposals(tmp_path: Path, cap
     assert report["proposals"] == []
     assert execute(parse("learn", "--no-context"), svc) == 0
     assert "0 proposed rule(s)" in capsys.readouterr().out
+
+
+def test_apply_proposal_command_needs_yes(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    [p] = build_proposals(_takeovers(tmp_path, 3))
+    state = tmp_path / "state"
+    ProposalStore(state / "proposals.json").write([p], [])
+    svc = Services(fleet=MemoryFleet(), state=state)
+    policy_file = tmp_path / "policy.yaml"
+    policy_file.write_text(DEFAULT_POLICY_FILE.read_text())
+    assert execute(parse("policy", "apply-proposal", p.id, "--policy", str(policy_file)), svc) == 2
+    assert "--yes" in capsys.readouterr().err and p.rule["id"] not in policy_file.read_text()
+    assert execute(parse("policy", "apply-proposal", "--yes"), svc) == 2
+    assert execute(parse("policy", "apply-proposal", p.id, "--yes", "--policy", str(policy_file)), svc) == 0
+    assert p.rule["id"] in policy_file.read_text()
 
 
 def test_learn_report_reads_the_takeover_file(tmp_path: Path) -> None:
@@ -238,3 +357,26 @@ def test_screen_read_errors_are_not_takeovers(tmp_path: Path, command: str) -> N
     extra = ["--once"] if command == "run" else []
     assert execute(parse(command, "--no-context", *extra), svc) == 0
     assert not (state / "takeovers.jsonl").exists() or TakeoverLog(state / "takeovers.jsonl").read() == []
+
+
+@pytest.mark.parametrize("rule", [
+    {"verdict": "approve", "kind": ["auth_required"], "action": r"\Aexample\b"},
+    {"verdict": "approve", "kind": ["usage_limit"], "action": r"\Aexample\b"},
+    {"verdict": "approve", "action": r"\Aexample\b"},  # no kind: would apply to every kind
+    {"verdict": "approve", "kind": ["permission"]},  # no action pattern
+    {"verdict": "ignore", "kind": ["permission"], "action": r"\Aexample\b"},  # silences prompts
+    {"verdict": "escalate", "kind": ["permission"], "action": r"\Aexample\b"}])
+def test_apply_refuses_a_stored_proposal_outside_what_learning_ever_proposes(tmp_path: Path, rule) -> None:
+    bad = Proposal("forged01", {"id": "learned-forged01", "reason": "t", **rule}, {})
+    store = stored(tmp_path, [bad])
+    policy_file = tmp_path / "user-policy.yaml"
+    policy_file.write_text(DEFAULT_POLICY_FILE.read_text())
+    before = policy_file.read_text()
+    with pytest.raises(ProposalRefused):
+        apply_proposal(store, "forged01", policy_file)
+    assert policy_file.read_text() == before and store.applied() == []
+
+
+@pytest.mark.parametrize("pattern", [r"\AGIT PUSH --FORCE\b", r"\ASUDO\b", r"\AGh pr merge\b"])
+def test_approve_rules_are_tested_case_insensitively(pattern: str) -> None:
+    assert hard_escalate_hit(rule_for(pattern)) is not None

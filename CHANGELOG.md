@@ -86,6 +86,25 @@ YYYY-MM-DD. The format follows Keep a Changelog.
   credential-bearing rules. With no canonical policy it refuses rather than guess.
 - `supervisor permsync apply` is a documented stub: it refuses and points at the existing `ai-sync` tool. New policy section `permsync:` (`allow_apply`, default false).
 
+### Added: session restart plans (item 16)
+
+- `supervisor restart plan [--pane P|--machine M] [--json]` proposes the minimal ladder per stalled pane (resume prompt,
+  clear and re-prompt, restart through the handoff, spawn on a better machine) after two checks: a durability check
+  (uncommitted, unpushed or unknown state gets a handoff artifact first) and the human-first lock. Usage-limit and
+  login panes are escalated, never restarted; a switch proposal only goes to an equal or larger context window.
+- `supervisor restart run <plan.json>` is a dry-run; `--apply` needs policy `restart.allow_apply: true`, re-checks the
+  human lock and durability per pane, and executes only the first rung per pane through a `RestartSink`.
+
+### Added: orchestrator dispatch plans (item 15)
+
+- `supervisor dispatch plan --goal <text|file> [--repo R] [--json]` builds a deterministic plan: one Opus orchestrator
+  (orchestration only) plus `/autospec-define` (claude only) and `/autospec-run` (pi with the qwen4 model only) steps,
+  placed through `placement.py`, each in a new tab with a worktree under `~/.local/share/worktrees`, each with a
+  restart, Sonnet takeover, escalate ladder. A routing validator refuses any mis-routed plan with a typed error.
+- `supervisor dispatch run <plan.json>` is a dry-run; `--apply` composes only `herdr tab create`, `agent start` and
+  `agent prompt`, and only with policy `dispatch.allow_apply: true` (default false), an unpaused live supervisor, no open
+  breaker and pane room. New policy sections `dispatch:`, `restart:` and `permsync:` (all apply gates default false).
+
 ### Changed: `supervisor ci` is fast and explains red PRs (item 14)
 
 - Reads run on a bounded worker pool (`--workers`, default 8) with per-call timeouts (`--call-timeout`), a wall-clock
@@ -103,6 +122,11 @@ YYYY-MM-DD. The format follows Keep a Changelog.
 - An escalated prompt that disappears from a pane that is still there, with no key sent by the supervisor (the audit log shows no send), is recorded as a human takeover in `takeovers.jsonl` (harness, prompt kind, the requested command reduced to its shape, repo, what the pane did next; never screen text). `supervisor run` records them each cycle and `supervisor learn [--json]` does too.
 - `supervisor learn` clusters repeated takeovers (3 or more, at least 2 followed by work) and writes PROPOSED approve rules with evidence counts to `proposals.json`; nothing is applied.
 - Proposals are only shown to the human, who edits the policy file by hand; nothing merges them (`policy apply-proposal` is on `feat/supervisor-v1`).
+### Added: supervisor learning loop (`supervisor learn`, `policy apply-proposal`)
+
+- An escalated prompt that disappears from a pane that is still there, with no key sent by the supervisor (the audit log shows no send), is recorded as a human takeover in `takeovers.jsonl` (harness, prompt kind, the requested command reduced to its shape, repo, what the pane did next; never screen text). `supervisor run` records them each cycle and `supervisor learn [--json]` does too.
+- `supervisor learn` clusters repeated takeovers (3 or more, at least 2 followed by work) and writes PROPOSED approve rules with evidence counts to `proposals.json`; nothing is applied.
+- `supervisor policy apply-proposal <id> --yes` validates and merges one proposal into the user policy, after every existing rule. It refuses without `--yes`, and refuses any rule that would approve a force push, main, a production deploy, credentials, sudo, `rm -rf`, payments, the bender rollout or a suspected injection.
 
 ### Added: supervisor conflict detection (`supervisor conflicts`)
 

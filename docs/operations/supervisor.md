@@ -214,20 +214,34 @@ content-printing reads (`cat`, `head`, `tail`, `grep`, `rg`, `git diff`) because
   a changed agent, session or directory aborts the send, and a pane that gained focus since the scan is not sent to.
 * Screens are never sent anywhere; the audit log keeps a 400 character excerpt and its hash.
 * The supervisor must not edit its own permission settings or the policy without human approval.
-* The permsync plan is a proposal; see the apply-path table below.
+* v2 plans (dispatch, restart, permsync) are proposals; see the apply-path table below.
 
-## Plan generators
+## v2: plan generators
 
 Everything below is a PLAN generator. Plans are read-only, deterministic (no LLM call inside the supervisor) and
-audited; nothing is executed.
-
-**Not in this branch.** `supervisor dispatch`, `supervisor restart` and `supervisor policy apply-proposal` (with their
-`dispatch:` and `restart:` policy sections) were never run live. They live on `feat/supervisor-v1` pending review and
-are not part of what is described here.
+audited; nothing is executed unless a human passes an explicit flag AND the policy section allows it AND the guard
+layers agree. Opus is for orchestration only; max/ultra effort and Fable are never selected unless the policy flags
+`dispatch.allow_max_effort` / `dispatch.allow_fable` are set.
 
 * `supervisor ci [--timing] [--max-seconds N] [--workers N] [--no-cache]`: bounded concurrent PR and CI reads, a TTL
   cache in the state directory, partial results flagged when the budget runs out, and a distinct `ci_unreachable`
   cause when Woodpecker cannot be read.
+* `supervisor dispatch plan --goal <text|file> [--repo R] [--json]` and `dispatch run <plan.json> [--apply]`: one
+  `/autospec-define` step on claude and N `/autospec-run` steps on pi with qwen4, each placed on the best machine
+  (never an unknown, quarantined or open-breaker machine). Routing is validated on every plan and again at run:
+  `/autospec-define` runs under claude only; `/autospec-run` runs under pi with qwen4 only. A violation names the
+  step and says to escalate. The qwen4 model and autospec profile come from the policy `dispatch:` section.
+  Every orchestrator cwd and step worktree must be an absolute, resolved path of plain segments under the policy
+  `dispatch.worktree_root` (default `~/.local/share/worktrees`). With `--apply`, each launched step's worktree is
+  created first (`git -C <repo> worktree add <path> -b feat/<name>` off the repo's default branch; `--repo` must then
+  be a local checkout path); if that fails or the path already holds something else, the apply is refused and audited
+  with nothing launched.
+* `supervisor restart plan [--pane P|--machine M] [--json]` and `restart run <plan.json> [--apply]`: the minimal
+  ladder per stalled pane (send resume prompt; clear and re-prompt through a handoff briefing; restart the harness
+  through the handoff; spawn a fresh pane on a better machine). Every ladder starts with a durability check
+  (uncommitted, unpushed or unknown state needs a handoff artifact first) and the human-first lock (a pane a human
+  focused or typed in recently is never touched). Usage-limit and login panes are escalated, never restarted; a
+  model or harness switch is only proposed to an equal or larger context window, never smaller.
 * `supervisor permsync plan [--json] [--sync-repo P] [--local-only]`: compares the permission allow lists of claude,
   codex, opencode and pi across saved machines with the canonical `policy/permissions.yaml` of the ai-sync repo
   (default `~/.ai-sync`). With no canonical policy it refuses; it never guesses. It never proposes broadening beyond
@@ -240,7 +254,10 @@ are not part of what is described here.
 | Path | Default | Needs flag | Needs policy | Guard layers checked | Executes |
 | --- | --- | --- | --- | --- | --- |
 | `supervisor run` (approve prompts) | dry-run | `--apply` | rule says APPROVE | pause, heartbeat, human lock, rate limit, breakers, screen re-read | allow-listed keys to the pane |
+| `supervisor dispatch run` | validate and audit only | `--apply` | `dispatch.allow_apply: true` | routing re-validated, pause, heartbeat, breakers on used machines, pane caps, unplaced steps refuse | create worktree, create tab, start agent, send prompt (orchestrator plus dependency-free steps, or `--only`) |
+| `supervisor restart run` | validate and audit only | `--apply` | `restart.allow_apply: true` | pause, heartbeat, human lock re-checked per pane, durability re-checked before destructive rungs, plan re-validated | first rung per pane only, through a `RestartSink` |
 | `supervisor permsync apply` | refuses | n/a | `permsync.allow_apply` (still refuses) | n/a | nothing; use `ai-sync` |
+| `supervisor policy apply-proposal` | prints the proposal | `--yes` | n/a | human only | merges into the policy file |
 
 Never pass `--apply` from an agent pane: the agent proposes plans and shows them to the human.
 
