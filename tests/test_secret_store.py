@@ -498,3 +498,37 @@ def test_doctor_does_not_call_a_content_failure_a_permission_failure(home):
     chk = [c for c in report.checks if c.name == "secrets"][0]
     assert "NUL" in chk.detail and "mode != 0600" not in chk.detail
     assert store.FIX_PERMS not in chk.detail
+
+
+def test_reader_and_check_demand_exactly_0600(home, capsys):
+    store.write_secret("ALPHA_KEY", "tok")
+    p = store.secret_path("ALPHA_KEY")
+    os.chmod(p, 0o400)
+    assert store.read_secret("ALPHA_KEY", {}) is None
+    assert main(["secret", "check", "ALPHA_KEY"]) == 1
+    assert {e.name: e.status for e in store.list_entries()}["ALPHA_KEY"] == "bad-mode"
+    assert main(["secret", "fix-perms"]) == 0
+    assert mode(p) == 0o600 and main(["secret", "check", "ALPHA_KEY"]) == 0
+
+
+def test_fix_perms_leaves_symlink_targets_and_fifos_alone(home, tmp_path):
+    d = store.ensure_secrets_dir()
+    target = tmp_path / "outside"
+    target.write_text("x")
+    os.chmod(target, 0o644)
+    os.symlink(target, d / "ALPHA_KEY")
+    os.mkfifo(d / "GAMMA_KEY", 0o666)
+    assert store.fix_perms() == []
+    assert mode(target) == 0o644
+
+
+def test_unreadable_registry_is_an_error_not_an_empty_registry(home, monkeypatch, capsys):
+    from herdr_engineering.doctor import DoctorReport, _add_secrets
+    monkeypatch.setenv("HERDR_SECRETS_REGISTRY", str(home / "no-such-registry.yaml"))
+    with pytest.raises(store.SecretError):
+        store.load_registry()
+    assert main(["secret", "list"]) == 1
+    report = DoctorReport()
+    _add_secrets(report)
+    chk = [c for c in report.checks if c.name == "secrets"][0]
+    assert chk.status == "warn" and "registry" in chk.detail

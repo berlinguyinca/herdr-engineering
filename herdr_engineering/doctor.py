@@ -303,7 +303,9 @@ def _add_secrets(report: DoctorReport) -> None:
         else:
             report.add("secrets", "ok", f"secret store ok ({store.secrets_dir()})", data)
     except Exception as exc:  # doctor must never crash on an optional section
-        report.add("secrets", "warn", f"secret store check failed: {type(exc).__name__}")
+        from .secrets import SecretError
+        detail = str(exc) if isinstance(exc, SecretError) else type(exc).__name__
+        report.add("secrets", "warn", f"secret store check failed: {detail}")
 
 
 _SCCACHE_FIX = "scripts/install.sh --build-cache-tools-only"

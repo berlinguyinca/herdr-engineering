@@ -97,7 +97,7 @@ def _load(path: Path) -> tuple[str | None, str | None]:
         if st.st_uid != os.getuid():
             return None, f"{path} is not owned by the current user"
         mode = stat.S_IMODE(st.st_mode)
-        if mode & (stat.S_IRWXG | stat.S_IRWXO):
+        if mode != FILE_MODE:
             return None, f"{path} mode {mode:04o}, want 0600 (fix: {FIX_PERMS})"
         if st.st_size > MAX_SECRET_BYTES:
             return None, f"{path} is larger than {MAX_SECRET_BYTES} bytes"
@@ -203,21 +203,38 @@ def write_secret(name: str, value: str) -> Path:
     return target
 
 
+def _fchmod_checked(path: Path, want: int, directory: bool) -> bool:
+    """Open PATH once (no symlink, no FIFO block), validate that same object by fstat, fchmod it.
+    True when the mode changed. Foreign-owned or wrong-type objects are left alone."""
+    flags = os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0) | (getattr(os, "O_DIRECTORY", 0) if directory else 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        return False
+    try:
+        st = os.fstat(fd)
+        kind_ok = stat.S_ISDIR(st.st_mode) if directory else stat.S_ISREG(st.st_mode)
+        if not kind_ok or st.st_uid != os.getuid() or stat.S_IMODE(st.st_mode) == want:
+            return False
+        os.fchmod(fd, want)
+        return True
+    finally:
+        os.close(fd)
+
+
 def fix_perms() -> list[str]:
-    """chmod dir 0700 and files 0600; returns what changed (names/paths only)."""
+    """chmod dir 0700 and files 0600 (each through one fd, never via a symlink); returns what changed."""
     d = secrets_dir()
     changed: list[str] = []
     if d.is_symlink():
         raise SecretError(f"{d} is a symlink (refused): nothing was changed")
     if not d.is_dir():
         return changed
-    if stat.S_IMODE(d.stat().st_mode) != DIR_MODE:
-        os.chmod(d, DIR_MODE)
+    if _fchmod_checked(d, DIR_MODE, True):
         changed.append(str(d))
-    for p in sorted(d.iterdir()):
-        if p.is_file() and not p.is_symlink() and stat.S_IMODE(p.stat().st_mode) != FILE_MODE:
-            os.chmod(p, FILE_MODE)
-            changed.append(p.name)
+    for name in sorted(os.listdir(d)):
+        if _fchmod_checked(d / name, FILE_MODE, False):
+            changed.append(name)
     return changed
 
 
@@ -253,8 +270,10 @@ def load_registry(path: Path | None = None) -> list[RegistryEntry]:
     p = path or registry_path()
     try:
         doc = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
-    except OSError:
-        return []
+    except (OSError, yaml.YAMLError, UnicodeDecodeError) as exc:
+        raise SecretError(f"cannot read the secrets registry {p}: {type(exc).__name__}") from None
+    if not isinstance(doc, dict):
+        raise SecretError(f"secrets registry {p} is not a mapping")
     out: list[RegistryEntry] = []
     for item in doc.get("secrets", []) or []:
         name = validate_name(str(item["name"]))

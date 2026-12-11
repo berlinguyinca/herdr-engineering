@@ -107,7 +107,10 @@ def _fmt_age(sec: int | None) -> str:
 
 
 def _list(args) -> int:
-    entries = store.list_entries()
+    try:
+        entries = store.list_entries()
+    except store.SecretError as exc:
+        return _err(str(exc))
     problem = store.dir_problem()
     if args.json:
         print(json.dumps({"dir": str(store.secrets_dir()), "dir_problem": problem,
