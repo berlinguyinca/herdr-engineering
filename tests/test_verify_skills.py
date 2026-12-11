@@ -704,7 +704,8 @@ def test_stale_block_in_a_shared_file_is_replaced_in_place_not_appended(tmp_path
 # text in skills and managed defaults, so these tests pin it. Every `sw` command a skill documents was run
 # against the Screenwright CLI source (packages/cli/src); add a command here only after doing the same.
 SW_COMMANDS = {"doctor", "test", "verify", "report", "review", "review open", "review wait", "review stop",
-               "review init", "web before-after"}
+               "review init", "review capture", "review auto", "web before-after"}
+SW_GROUPS = {"review", "web"}  # commands with subcommands: a following word is always checked as a subcommand
 
 
 def _documented_sw_commands(text):
@@ -712,7 +713,7 @@ def _documented_sw_commands(text):
     found = set()
     for m in re.finditer(r'(?:"\$SW"|`sw) ([a-z][a-z-]*)(?: ([a-z][a-z-]*))?', text):
         cmd, sub = m.group(1), m.group(2)
-        found.add(f"{cmd} {sub}" if sub and f"{cmd} {sub}" in SW_COMMANDS else cmd)
+        found.add(f"{cmd} {sub}" if sub and cmd in SW_GROUPS else cmd)
     return found
 
 
@@ -736,6 +737,7 @@ def test_every_documented_sw_command_is_a_real_screenwright_command():
         unknown = _documented_sw_commands(text) - SW_COMMANDS
         assert not unknown, (name, unknown)
     assert _documented_sw_commands((ROOT / "skills" / "verify-web" / "SKILL.md").read_text()) >= {"doctor", "test", "verify", "review open"}
+    assert _documented_sw_commands('`sw review bogus` and "$SW" web capture-all') == {"review bogus", "web capture-all"}
 
 
 def test_missing_screenwright_is_installed_by_the_repo_script_not_skipped():

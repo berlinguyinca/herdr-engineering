@@ -22,6 +22,7 @@ status and failed sub-requests. It takes no screenshots.
 ```bash
 SK=$(ls -d ~/.claude/skills/verify-web ~/.codex/skills/verify-web ~/.pi/agent/skills/verify-web ~/.config/opencode/skills/verify-web 2>/dev/null | head -1)
 SW=~/.agents/skills/screenwright-review/scripts/sw
+# $SK is a symlink into the herdr-engineering checkout, so $SK/../.. is that checkout
 [ -x "$SW" ] || bash "$SK/../../scripts/install-screenwright.sh"   # missing: install it, never skip the check
 "$SW" doctor
 ```
