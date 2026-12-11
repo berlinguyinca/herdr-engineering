@@ -33,6 +33,7 @@ shim = _load()
     (["pr", "view", "https://github.com/berlinguyinca/agar/pull/221"], "berlinguyinca"),
     (["api", "repos/metabolomics-us/woodpecker-slurm/pulls"], "metabolomics-us"),
     (["api", "-X", "GET", "/orgs/codingsandmore/repos"], "codingsandmore"),
+    (["api", "orgs/codingsandmore?per_page=1"], "codingsandmore"),
     (["api", "--jq", ".x", "repos/InferWeave/x/commits"], "inferweave"),
     (["repo", "view", "codingsandmore/site", "--json", "name"], "codingsandmore"),
     (["repo", "list", "InferWeave", "-L", "5"], "inferweave"),
@@ -49,6 +50,11 @@ def test_links_in_bodies_are_not_targets(tmp_path, monkeypatch):
                     "https://github.com/metabolomics-us/go-modules.git"], check=True)
     args = ["pr", "comment", "5", "-b", "see https://github.com/InferWeave/inferweave/pull/1"]
     assert shim.owner_of(args, cwd=str(tmp_path)) == "metabolomics-us"
+
+
+def test_pr_url_beats_gh_repo(monkeypatch):
+    monkeypatch.setenv("GH_REPO", "metabolomics-us/go-modules")
+    assert shim.owner_of(["pr", "view", "https://github.com/InferWeave/x/pull/3"], cwd="/") == "inferweave"
 
 
 def test_repo_list_owner_beats_gh_repo(monkeypatch):
@@ -105,6 +111,7 @@ def test_owner_unknown_outside_a_repo(tmp_path, monkeypatch):
     (["api", "graphql", "-f", "query=mutation { x }"], False),
     (["api", "graphql", "-F", "query=@q.graphql"], False),
     (["api", "graphql", "--input", "body.json"], False),
+    (["api", "graphql", "-F=query=@q.graphql"], False),
     (["api", "graphql", "-fquery=mutation { x }"], False),
     (["api", "repos/a/b/issues", "-ftitle=x"], False),
     (["api", "repos/a/b/issues", "-Ftitle=x"], False),

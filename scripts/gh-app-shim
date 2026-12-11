@@ -48,7 +48,7 @@ NEGATIVE_TTL = 600            # remember "no installation for this owner" for 10
 
 _OWNER = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
 _URL_OWNER = re.compile(r"github\.com[/:]([A-Za-z0-9][A-Za-z0-9-]{0,38})/")
-_API_OWNER = re.compile(r"^/?(?:repos|orgs|users)/([A-Za-z0-9][A-Za-z0-9-]{0,38})(?:/|$)")
+_API_OWNER = re.compile(r"^/?(?:repos|orgs|users)/([A-Za-z0-9][A-Za-z0-9-]{0,38})(?:[/?]|$)")
 
 # (group, subcommand) pairs that only read. Anything else counts as a write.
 READ_COMMANDS = {
@@ -149,13 +149,13 @@ def owner_of(args: list[str], cwd: str | None = None) -> str | None:
                 owner = _repo_owner(target)
                 if owner:
                     return owner
-    if env_repo:
-        return _repo_owner(env_repo)
     for a in _positionals(args[1:]):
         if a.startswith(("https://github.com/", "http://github.com/", "github.com/")):
             m = _URL_OWNER.search(a)
             if m:
                 return m.group(1).lower()
+    if env_repo:
+        return _repo_owner(env_repo)
     return _git_remote_owner(cwd)
 
 
@@ -218,7 +218,8 @@ def _api_parts(rest: list[str]) -> tuple[str, list[str], bool]:
         elif a.startswith(("--raw-field=", "--field=")):
             fields.append(a.split("=", 1)[1])
         elif a.startswith(("-f", "-F")) and len(a) > 2 and not a.startswith("--"):
-            fields.append(a[2:])
+            value = a[2:]
+            fields.append(value[1:] if value.startswith("=") else value)  # -fkey=v and -f=key=v
         elif a == "--input" or a.startswith("--input="):
             has_input = True
         i += 1
@@ -269,7 +270,7 @@ def is_read(args: list[str]) -> bool:
 
 # Writes the App may make, with the permissions each needs. Any other write uses the operator's login.
 WRITE_COMMANDS = {
-    "pr": {"create": ("pull_requests",), "edit": ("pull_requests",), "comment": ("pull_requests", "issues"),
+    "pr": {"create": ("pull_requests",), "edit": ("pull_requests",), "comment": ("pull_requests",),
            "close": ("pull_requests",), "reopen": ("pull_requests",), "ready": ("pull_requests",),
            "review": ("pull_requests",), "merge": ("pull_requests", "contents"),
            "update-branch": ("pull_requests", "contents")},
