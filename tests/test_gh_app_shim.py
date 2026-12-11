@@ -432,6 +432,8 @@ def test_write_permissions(args, needed):
     (["api", "-X", "POST", "repos/a/b/issues/3/comments", "-fbody=x", "-it", "https://example.com/"], {}, True),
     (["api", "-it", "--hostname=ghe.example.com", "repos/a/b/pulls"], {}, True),  # -t consumes the next token
     (["api", "--hostname", "ghe.example.com", "repos/a/b/pulls"], {}, False),
+    (["api", "-t=", "--hostname=ghe.example.com", "repos/a/b/pulls"], {}, False),  # -t= is empty, not the next arg
+    (["api", "-it=", "--hostname", "ghe.example.com", "repos/a/b/pulls"], {}, False),
     (["api", "--hostname=ghe.example.com", "repos/a/b/pulls"], {}, False),
     (["pr", "view", "https://ghe.example.com/a/b/pull/1"], {}, False),
     (["pr", "view", "1", "-R", "ghe.example.com/a/b"], {}, False),

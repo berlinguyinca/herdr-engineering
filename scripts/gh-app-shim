@@ -383,11 +383,9 @@ def _normalize_api(rest: list[str]) -> list[str]:
             while j < len(a):
                 c = a[j]
                 if c in _API_SHORT_VALUE:
-                    value = a[j + 1:]
-                    if value.startswith("="):
-                        value = value[1:]
-                    if value:
-                        out.extend(["-" + c, value])
+                    attached = a[j + 1:]  # "-tX", "-t=X" or "-t=" (an explicitly empty value): never the next arg
+                    if attached:
+                        out.extend(["-" + c, attached[1:] if attached.startswith("=") else attached])
                         i += 1
                     else:
                         out.extend(["-" + c] + rest[i + 1:i + 2])
