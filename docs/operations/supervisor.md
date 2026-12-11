@@ -17,7 +17,7 @@ APPROVE.
 | `herdr-eng supervisor digest [--since 24h] [--json] [--capacity]` | periodic digest: shipped PRs/branches, blocked panes, open escalations, approvals and refusals, breakers, stalls with proposed fixes, per-machine load, token ledger, drift watch |
 | `herdr-eng supervisor ci [--json] [--repo OWNER/NAME]` | read-only PR and CI watch for the repos the local panes work on; PROPOSED actions only (also a digest section, `--no-ci` skips it) |
 | `herdr-eng supervisor conflicts [--json]` | read-only: agent panes sharing a worktree, a repo and branch, a mismatched branch or uncommitted files; recommendations only (also a digest section) |
-| `herdr-eng supervisor learn [--json]` | record human takeovers of escalated prompts and write PROPOSED policy rules to `proposals.json`; nothing is applied, the human edits the policy file by hand |
+| `herdr-eng supervisor learn [--json]` | record human takeovers of escalated prompts and write PROPOSED policy rules to `proposals.json`; nothing is applied until the human runs `policy apply-proposal` |
 | `herdr-eng supervisor ledger [--since 24h] [--json] [--pricing F]` | read-only token usage and cost estimate per session, pane, harness and model; orchestrator vs executor vs other |
 | `herdr-eng supervisor context <pane>` | big-picture record for `<pane id>` or `<machine>/<pane id>` |
 | `herdr-eng supervisor policy check\|show [--policy F]` | validate or print the policy |
@@ -175,8 +175,14 @@ recommendation is serialize, separate worktree (under `~/.local/share/worktrees`
 is a human takeover. `supervisor run` and `supervisor learn` log it to `takeovers.jsonl` (harness, prompt kind, command
 shape, repo, what the pane did next; no screen text). `learn` clusters takeovers (three or more, two followed by work)
 into PROPOSED approve rules in `proposals.json` with evidence counts; the human's answer is not observed, so a human
-reviews each one. Proposals are shown to the human, who edits the policy file by hand; there is no command that merges
-one.
+reviews each one. `supervisor policy apply-proposal` merges one (see the apply-path table), and only for a closed command
+shape: a read-only test, lint or build program, plus a fixed subcommand where it has one, plus only that command's
+listed flags and plain relative file words. No program takes arbitrary arguments and no option takes a free value
+(`--config=/etc/x`, `--basetemp=/home/u/w`, `--out=~/x` never match; a file word has no `=`, `:`, `~` or `..` and does not
+start with `-` or `/`). `npm run`, `pnpm run` and `yarn run` are never learnable (any script name), only `npm test`,
+`pnpm test` and `yarn test`; formatters and linters only in check mode (`prettier --check`, `black --check` or `--diff`,
+`ruff format --check`, `cargo fmt --check`, `tsc --noEmit`; no `--write`, `--fix`, `-w`, `-i` or `--in-place`).
+Commands off the list are not proposed.
 
 ## Policy
 
@@ -254,10 +260,12 @@ layers agree. Opus is for orchestration only; max/ultra effort and Fable are nev
 | Path | Default | Needs flag | Needs policy | Guard layers checked | Executes |
 | --- | --- | --- | --- | --- | --- |
 | `supervisor run` (approve prompts) | dry-run | `--apply` | rule says APPROVE | pause, heartbeat, human lock, rate limit, breakers, screen re-read | allow-listed keys to the pane |
-| `supervisor dispatch run` | validate and audit only | `--apply` | `dispatch.allow_apply: true` | routing re-validated, pause, heartbeat, breakers on used machines, pane caps, unplaced steps refuse | create worktree, create tab, start agent, send prompt (orchestrator plus dependency-free steps, or `--only`) |
-| `supervisor restart run` | validate and audit only | `--apply` | `restart.allow_apply: true` | pause, heartbeat, human lock re-checked per pane, durability re-checked before destructive rungs, plan re-validated | first rung per pane only, through a `RestartSink` |
+| `supervisor dispatch run` | validate and audit only | `--apply` | `dispatch.allow_apply: true` | routing re-validated, pause, heartbeat, breakers on used machines, pane caps, unplaced steps refuse | local machine only, absolute local repo: create worktree, create tab (new idle pane in the right cwd verified), start agent (bounded readiness wait), send prompt (orchestrator plus dependency-free steps, or `--only`); gates, limits and plan hash re-checked per item |
+| `supervisor restart run` | validate and audit only | `--apply` | `restart.allow_apply: true` | pause, heartbeat (from an applying loop), human lock re-checked per pane, per-pane cooldown (`restart.cooldown_s`), plan re-validated, local panes only | only the `send_resume` rung; every other rung is plan-only and refuses |
 | `supervisor permsync apply` | refuses | n/a | `permsync.allow_apply` (still refuses) | n/a | nothing; use `ai-sync` |
-| `supervisor policy apply-proposal` | prints the proposal | `--yes` | n/a | human only | merges into the policy file |
+| `supervisor policy apply-proposal` | prints the proposal | `--confirm-id learned-<id>` and `--yes` (or a terminal yes) | n/a | closed read-only command shapes only (no free arguments), `--policy` limited to the user policy dir | atomic merge into the policy file, `.bak` kept |
+
+The send gate needs a fresh heartbeat from a loop that runs with `--apply`; a dry-run loop does not count. A corrupt `limits.json` counts as an open breaker until an operator fixes or removes it. Remote machines are plan-only: `dispatch run --apply` and `restart run --apply` refuse them.
 
 Never pass `--apply` from an agent pane: the agent proposes plans and shows them to the human.
 
@@ -275,3 +283,15 @@ The same directory holds the context cache, `stall.json`, `escalated.json`, `pau
 
 * Permission prompt fixtures for claude and codex are synthetic (`synthetic_*.txt`); no live prompt was on any screen when they were captured. Pi has no known permission dialog; only `(y/n)` style confirms are recognised.
 * Attention items live in the in-process attention center, so they are visible to a long-running `run --interval`, not across processes.
+
+## Tests that need the herdr binary
+
+`tests/supervisor/test_herdr_sink_contract.py` has two kinds of test. The fixture-based parsing tests
+(`parse_created_pane` against recorded `herdr tab create` output in `tests/supervisor/fixtures/herdr/`) run in the default
+gate. The contract tests that start an isolated headless `herdr` server (a private session, never the running one) carry the
+pytest marker `herdr_live`: the Woodpecker runners have no `herdr` binary, so the default gate deselects the marker
+(`addopts` in `pyproject.toml`). Run them on a machine with herdr installed:
+
+```sh
+.venv/bin/python -m pytest tests/supervisor/test_herdr_sink_contract.py -m herdr_live
+```

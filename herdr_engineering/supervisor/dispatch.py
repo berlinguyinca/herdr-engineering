@@ -11,6 +11,7 @@ under its pane cap and has no open breaker on a machine the plan uses. Every pla
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import subprocess
@@ -21,18 +22,24 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from .audit import AuditLog
-from .limits import OpenBreaker
+from .limits import ALL_PANES, LimitGuard, OpenBreaker
 from .models import LOCAL_MACHINE, Harness
 from .placement import MachineCapacity, Requirement, choose_machine
 from .policy import DispatchPolicy, Policy
 
 LAUNCH_TIMEOUT_S = 90
-_PANE_ID = re.compile(r"\bw[\w-]*:p[\w-]*\b")
+READY_TIMEOUT_MS = 60_000  # `agent start --timeout`: bounded wait for the agent to be ready for input (herdr max 300000)
+_PANE_ID = re.compile(r"w[\w-]*:p[\w-]*")
+_PANE_ID_PART = re.compile(r"w[\w-]*:[a-z][\w-]*")
+_FRESH_STATUSES = frozenset({"unknown", "idle"})
 _IDENT = re.compile(r"[A-Za-z0-9_][\w.@:-]*")  # ids and machine names: no spaces, newlines, leading dash
 ORCHESTRATOR_ROLE = ("orchestration only: it never edits, builds or runs executor work; it dispatches and watches")
 _SEGMENT = re.compile(r"[A-Za-z0-9_][\w.@+-]*")  # one path segment below the worktree root: plain characters only
 _BRANCH = re.compile(r"[a-z]+/[a-z0-9][a-z0-9-]{0,80}")  # `<type>/<description>`, plain characters only
 _HIGH_EFFORT = frozenset({"max", "ultra"})
+_BARRED_DEFINE_MODEL = re.compile(r"opus|fable", re.IGNORECASE)  # orchestration and Fable need a human, never a define step
+MAX_GOAL_CHARS = 500
+_GOAL_FORBIDDEN = re.compile(r"[\x00-\x1f\x7f]|`|\$\(")  # control chars (so no newline), backticks, command substitution
 
 
 class Command(StrEnum):
@@ -143,12 +150,24 @@ def validate_routing(command: Command, harness: ExecHarness, model: str, policy:
         raise RoutingViolation(command, harness, model, "autospec-define runs only under claude")
     if model == policy.qwen4_model:
         raise RoutingViolation(command, harness, model, "autospec-define never runs on the qwen4 model")
-    if model.lower() in {"opus", policy.orchestrator_model.lower()}:
-        raise RoutingViolation(command, harness, model, "Opus is for orchestration only")
+    if model.lower() in {"opus", policy.orchestrator_model.lower()} or _BARRED_DEFINE_MODEL.search(model):
+        raise RoutingViolation(command, harness, model, "Opus and Fable are not define models (orchestration only)")
+
+
+def validate_goal(goal: str) -> str:
+    """A goal is one plain line of bounded length: it is typed into an agent prompt and written to plan files."""
+    if not isinstance(goal, str) or not goal.strip():
+        raise LimitViolation("the goal is empty")
+    if len(goal) > MAX_GOAL_CHARS:
+        raise LimitViolation(f"the goal is {len(goal)} characters; the cap is {MAX_GOAL_CHARS}")
+    if _GOAL_FORBIDDEN.search(goal) or goal != goal.strip():
+        raise LimitViolation("the goal must be one line without control characters, backticks or `$(`")
+    return goal
 
 
 def validate_plan(plan: DispatchPlan, policy: DispatchPolicy) -> None:
     """Every rule that does not need the live fleet: routing, Opus-only-orchestrates, effort/Fable flags, caps."""
+    validate_goal(plan.goal)
     if len(plan.orchestrators) > policy.max_orchestrators:
         raise LimitViolation(f"{len(plan.orchestrators)} orchestrators > max_orchestrators {policy.max_orchestrators}")
     for o in plan.orchestrators:
@@ -164,6 +183,8 @@ def validate_plan(plan: DispatchPlan, policy: DispatchPolicy) -> None:
         raise LimitViolation(f"{len(runs)} concurrent executors > max_executors {policy.max_executors}")
     for s in plan.steps:
         validate_routing(s.command, s.harness, s.model, policy)
+        if s.command is Command.DEFINE and s.model != policy.define_model:
+            raise LimitViolation(f"{s.id}: a define step runs only on policy dispatch.define_model ({policy.define_model})")
         _check_effort_and_model(s.id, s.effort, s.model, policy)
         _check_names(s.id, s.machine)
         _check_path(s.id, s.worktree, policy, allow_root=False)
@@ -256,7 +277,7 @@ def build_plan(goal: str, repo: str, policy: DispatchPolicy, caps: Sequence[Mach
     orch = Orchestrator("orchestrator-1", ExecHarness.CLAUDE, policy.orchestrator_model, "default",
                         ORCHESTRATOR_ROLE,
                         str(worktrees_root), place("the orchestrator", Harness.CLAUDE))
-    base = _slug(repo)
+    base = _slug(Path(repo).name if Path(repo).is_absolute() else repo)
     define_id = "step-1-define"
     define = Step(define_id, Command.DEFINE, ExecHarness.CLAUDE, policy.define_model, None,
                   f"{Command.DEFINE.value} {goal}", str(worktrees_root / f"{base}-define"),
@@ -273,6 +294,11 @@ def build_plan(goal: str, repo: str, policy: DispatchPolicy, caps: Sequence[Mach
 
 
 # --- applying a plan --------------------------------------------------------------------------------------------
+
+def plan_hash(plan: DispatchPlan) -> str:
+    """Identity of a plan's content: the same plan applied twice is the same launch."""
+    return hashlib.sha256(json.dumps(plan.to_dict(), sort_keys=True).encode()).hexdigest()[:16]
+
 
 class LaunchSink(Protocol):
     def create_tab(self, machine: str, cwd: str, label: str) -> str: ...
@@ -299,14 +325,58 @@ class RunOutcome:
     deferred: tuple[Step, ...] = ()
 
 
-class HerdrLaunchSink:
-    """The real seam: existing `herdr [--machine M] tab create` / `agent start` / `agent prompt` calls, nothing else."""
+@dataclass(frozen=True)
+class CreatedTab:
+    pane_id: str
+    tab_id: str | None
 
-    def __init__(self, herdr_bin: str = "herdr") -> None:
+
+def _pane_ids(node: Any) -> set[str]:
+    """Every value stored under a `pane_id` key anywhere in a parsed herdr response."""
+    found: set[str] = set()
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key == "pane_id" and isinstance(value, str):
+                found.add(value)
+            else:
+                found |= _pane_ids(value)
+    elif isinstance(node, list):
+        for item in node:
+            found |= _pane_ids(item)
+    return found
+
+
+def parse_created_pane(out: str) -> CreatedTab:
+    """The new tab's pane from `herdr tab create` output: the documented `result.root_pane.pane_id` and nothing else.
+    More than one distinct pane id anywhere in the response, or no such key, fails closed (OSError)."""
+    try:
+        data = json.loads(out)
+        root = data["result"]["root_pane"]
+        pane = root["pane_id"]
+    except (ValueError, KeyError, TypeError) as exc:
+        raise OSError("tab create did not report result.root_pane.pane_id") from exc
+    if len(_pane_ids(data)) != 1:
+        raise OSError(f"tab create reported not exactly one distinct pane id: {sorted(_pane_ids(data))}")
+    if not isinstance(pane, str) or not _PANE_ID.fullmatch(pane):
+        raise OSError(f"tab create reported an unusable pane id {pane!r}")
+    tab = data["result"].get("tab")
+    tab_id = tab.get("tab_id") if isinstance(tab, dict) else None
+    return CreatedTab(pane, tab_id if isinstance(tab_id, str) and _PANE_ID_PART.fullmatch(tab_id) else None)
+
+
+class HerdrLaunchSink:
+    """The real seam: existing `herdr [--machine M] tab create` / `agent start` / `agent prompt` calls, nothing else.
+    `session` targets a named herdr session (used by the contract tests against an isolated server)."""
+
+    def __init__(self, herdr_bin: str = "herdr", *, session: str | None = None,
+                 ready_timeout_ms: int = READY_TIMEOUT_MS) -> None:
         self._bin = herdr_bin
+        self._session = session
+        self._ready_ms = ready_timeout_ms
 
     def _run(self, machine: str, args: Sequence[str]) -> str:
-        cmd = [self._bin, *([] if machine == LOCAL_MACHINE else ["--machine", machine]), *args]
+        prefix = ["--machine", machine] if machine != LOCAL_MACHINE else ["--session", self._session] if self._session else []
+        cmd = [self._bin, *prefix, *args]
         try:
             done = subprocess.run(cmd, capture_output=True, text=True, timeout=LAUNCH_TIMEOUT_S, check=False)
         except subprocess.TimeoutExpired as exc:
@@ -315,22 +385,54 @@ class HerdrLaunchSink:
             raise OSError(f"herdr {' '.join(args[:2])} failed: {done.stderr.strip()[:200]}")
         return done.stdout
 
-    def create_tab(self, machine: str, cwd: str, label: str) -> str:
-        out = self._run(machine, ["tab", "create", "--cwd", cwd, "--label", label, "--no-focus"])
+    def _json(self, machine: str, args: Sequence[str]) -> Any:
         try:
-            found = json.dumps(json.loads(out))
-        except ValueError:
-            found = out
-        match = _PANE_ID.search(found)
-        if match is None:
-            raise OSError("tab create did not report a pane id")
-        return match.group(0)
+            return json.loads(self._run(machine, args))
+        except ValueError as exc:
+            raise OSError(f"herdr {' '.join(args[:2])} did not return JSON") from exc
+
+    def _verify_new_idle_pane(self, machine: str, created: CreatedTab, before: set[str], cwd: str) -> None:
+        """The pane must be new, run no agent, and sit in exactly the requested cwd (herdr falls back to $HOME when the
+        cwd is missing, which would start the agent in the wrong tree)."""
+        if created.pane_id in before:
+            raise OSError(f"pane {created.pane_id} existed before the tab was created; refusing to use it")
+        pane = self._json(machine, ["pane", "get", created.pane_id]).get("result", {}).get("pane", {})
+        if pane.get("pane_id") != created.pane_id:
+            raise OSError(f"pane {created.pane_id} cannot be re-read")
+        if str(Path(str(pane.get("cwd", ""))).resolve()) != str(Path(cwd).resolve()):
+            raise OSError(f"new pane {created.pane_id} has cwd {pane.get('cwd')!r}, not the requested cwd {cwd!r}")
+        if pane.get("agent_status") not in _FRESH_STATUSES:
+            raise OSError(f"new pane {created.pane_id} is not idle (agent_status {pane.get('agent_status')!r})")
+        agents = self._json(machine, ["agent", "list"]).get("result", {}).get("agents", [])
+        if any(created.pane_id in map(str, a.values()) for a in agents if isinstance(a, dict)):
+            raise OSError(f"new pane {created.pane_id} already hosts an agent")
+
+    def create_tab(self, machine: str, cwd: str, label: str) -> str:
+        before = _pane_ids(self._json(machine, ["pane", "list"]))
+        created = parse_created_pane(self._run(machine, ["tab", "create", "--cwd", cwd, "--label", label, "--no-focus"]))
+        try:
+            self._verify_new_idle_pane(machine, created, before, cwd)
+        except OSError:
+            if created.tab_id:  # best effort: do not leave an orphan tab behind
+                try:
+                    self._run(machine, ["tab", "close", created.tab_id])
+                except OSError:
+                    pass
+            raise
+        return created.pane_id
 
     def start_agent(self, machine: str, pane: str, name: str, kind: str, args: Sequence[str]) -> None:
-        self._run(machine, ["agent", "start", name, "--kind", kind, "--pane", pane, *(["--", *args] if args else [])])
+        """`agent start --timeout` returns only once the agent is detected and ready for input; a timeout is an error,
+        so a prompt is never typed into a pane whose agent is not up (fail closed)."""
+        self._run(machine, ["agent", "start", name, "--kind", kind, "--pane", pane, "--timeout", str(self._ready_ms),
+                            *(["--", *args] if args else [])])
 
     def send_prompt(self, machine: str, pane: str, text: str) -> None:
         self._run(machine, ["agent", "prompt", pane, text])
+
+    def discard(self, machine: str, pane: str) -> None:
+        """Close a pane this sink created whose launch then failed."""
+        self._run(machine, ["pane", "close", pane])
 
 
 class GitWorktreeSink:
@@ -383,6 +485,11 @@ class GitWorktreeSink:
         self._git(repo, "worktree", "add", path, "-b", branch, self._default_branch(repo))
 
 
+def _limit_refusal(limits: LimitGuard | None, key: str) -> str | None:
+    refusal = None if limits is None else limits.check_action(key)
+    return None if refusal is None else refusal.reason
+
+
 def _machine_of(breaker: OpenBreaker) -> str:
     return breaker.pane.split("/", 1)[0]
 
@@ -394,10 +501,15 @@ def _refusal(plan: DispatchPlan, policy: Policy, gate: GateLike, breakers: Itera
     if (stopped := gate.refusal()) is not None:
         return f"refused: {stopped}"
     placed = [x.machine for x in (*plan.orchestrators, *plan.steps)]
+    if remote := sorted({m for m in placed if m and m != LOCAL_MACHINE}):
+        return (f"refused: --apply launches only on the local machine (the plan uses {', '.join(remote)}); worktrees are "
+                "created on this disk, and remote worktree creation does not exist yet")
+    if not Path(plan.repo).is_absolute():
+        return f"refused: --apply needs the plan's repo to be the absolute path of a local checkout (got {plan.repo!r})"
     if None in placed:
         return "refused: unplaced item(s) in the plan: " + ("; ".join(plan.escalations) or "no machine")
     used = {m for m in placed if m}
-    if hit := [b for b in breakers if _machine_of(b) in used]:
+    if hit := [b for b in breakers if _machine_of(b) == ALL_PANES or _machine_of(b) in used]:
         return f"refused: open breaker on {hit[0].pane} ({hit[0].reason}); reset it or re-plan"
     if pane_room is not None:
         for machine in sorted(used):
@@ -408,11 +520,12 @@ def _refusal(plan: DispatchPlan, policy: Policy, gate: GateLike, breakers: Itera
 
 def run_plan(plan: DispatchPlan, policy: Policy, sink: LaunchSink, audit: AuditLog, *, apply: bool,
              worktrees: WorktreeSink, gate: GateLike, breakers: Iterable[OpenBreaker] = (), pane_room: Mapping[str, int] | None = None,
-             only: Sequence[str] = ()) -> RunOutcome:
+             only: Sequence[str] = (), limits: LimitGuard | None = None) -> RunOutcome:
     """Validate (always), audit, and launch only with `apply` and every gate open. Without `only`, the orchestrator and
     the steps with no dependencies launch; the rest are deferred to the orchestrator. With `only`, just those steps."""
     validate_plan(plan, policy.dispatch)
-    audit.record_event("dispatch_plan", goal=plan.goal, repo=plan.repo, apply=apply, plan=plan.to_dict())
+    digest = plan_hash(plan)
+    audit.record_event("dispatch_plan", goal=plan.goal, repo=plan.repo, apply=apply, plan_hash=digest, plan=plan.to_dict())
     if unknown := [i for i in only if i not in {s.id for s in plan.steps}]:
         why = f"--only names no step in the plan: {', '.join(unknown)}"
         audit.record_event("dispatch_refused", reason=why)
@@ -429,6 +542,11 @@ def run_plan(plan: DispatchPlan, policy: Policy, sink: LaunchSink, audit: AuditL
                   for o in plan.orchestrators]
     items += [(s.id, s.machine or "", s.worktree, s.harness.value, s.model, ["--model", s.model], s.prompt)
               for s in chosen]
+    done = {r.get("item") for r in audit.read() if r.get("event") == "dispatch_launch" and r.get("plan_hash") == digest}
+    if again := [i[0] for i in items if i[0] in done]:
+        why = f"refused: this exact plan already launched {', '.join(again)} (plan hash {digest}); build a new plan"
+        audit.record_event("dispatch_refused", reason=why)
+        return RunOutcome(False, why)
     for s in chosen:  # every step's worktree exists before anything is launched; a failure refuses the lot
         try:
             worktrees.create(plan.repo, s.worktree, branch_for(s.worktree))
@@ -438,13 +556,27 @@ def run_plan(plan: DispatchPlan, policy: Policy, sink: LaunchSink, audit: AuditL
             return RunOutcome(False, why)
     launched: list[str] = []
     for ident, machine, cwd, kind, _model, args, prompt in items:
+        key = f"{machine}/dispatch:{ident}"
+        if (stopped := gate.refusal() or _limit_refusal(limits, key)) is not None:  # pause and caps hold per item
+            why = f"refused before {ident}: {stopped}"
+            audit.record_event("dispatch_refused", reason=why, item=ident)
+            return RunOutcome(bool(launched), why, tuple(launched))
+        pane = None
         try:
             pane = sink.create_tab(machine, cwd, ident)
             sink.start_agent(machine, pane, ident, kind, args)
             sink.send_prompt(machine, pane, prompt)
         except OSError as exc:
+            if pane is not None and (discard := getattr(sink, "discard", None)) is not None:
+                try:
+                    discard(machine, pane)  # no orphan tab behind a failed launch
+                except OSError:
+                    pass
             audit.record_event("dispatch_failed", item=ident, machine=machine, error=str(exc))
             return RunOutcome(False, f"launch of {ident} failed: {exc}", tuple(launched))
         launched.append(ident)
-        audit.record_event("dispatch_launch", item=ident, machine=machine, pane=pane, harness=kind, cwd=cwd)
+        if limits is not None:
+            limits.record_action(key, "dispatch")
+        audit.record_event("dispatch_launch", item=ident, machine=machine, pane=pane, harness=kind, cwd=cwd,
+                           plan_hash=digest)
     return RunOutcome(True, None, tuple(launched), tuple(s for s in plan.steps if s not in chosen and not only))

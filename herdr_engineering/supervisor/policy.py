@@ -178,6 +178,7 @@ class RestartPolicy:
     allow_apply: bool = False
     human_quiet_s: float = 300.0
     handoff_max_age_s: float = 3600.0
+    cooldown_s: float = 900.0  # a pane that was restarted is left alone this long
     resume_prompt: str = "Continue from where you stopped. If something failed, say what, then retry once."
     pi_context_tokens: int = 131072
     claude_context_tokens: int = 200000

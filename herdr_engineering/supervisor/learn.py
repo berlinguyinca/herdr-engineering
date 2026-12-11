@@ -15,6 +15,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
+import os
 import re
 import time
 from collections import defaultdict
@@ -28,7 +29,6 @@ import yaml
 from .conflicts import pane_git
 from .models import Harness, PaneRef, PromptKind, Verdict
 from .policy import (
-    DEFAULT_POLICY_FILE,
     PolicyError,
     Rule,
     _parse_rule,
@@ -171,16 +171,81 @@ class Proposal:
         return {"id": self.id, "rule": self.rule, "evidence": self.evidence}
 
 
+@dataclass(frozen=True)
+class _Shape:
+    """The closed argument shape of one learnable command: the only flags it accepts (whole tokens, so a flag with a value
+    is listed with the value), at least one of `required` when set (check mode for a formatter), and plain relative file
+    words only when `files`. There is no other argument form: no option takes a free value."""
+    flags: frozenset[str] = frozenset()
+    required: frozenset[str] = frozenset()
+    files: bool = False
+
+
+def _shape(*flags: str, required: tuple[str, ...] = (), files: bool = False) -> _Shape:
+    return _Shape(frozenset(flags), frozenset(required), files)
+
+
+# The commands a learned rule may ever approve, keyed by program plus its fixed subcommand (as `command_prefix` yields
+# it): read-only test, lint and build tools in check mode. Anything else (shells, interpreters, git, network tools,
+# package installers, `npm run <script>`, a formatter that can rewrite files) is refused however often a human approved it.
+_LEARNABLE: dict[str, _Shape] = {
+    "pytest": _shape("-q", "-v", "-vv", "-x", "--tb=short", "--tb=line", "--tb=no", "--no-header", "--co", files=True),
+    "ruff check": _shape("--no-fix", "--statistics", "--quiet", "-q", "--verbose", "-v", files=True),
+    "ruff format": _shape("--check", "--diff", "--quiet", "-q", required=("--check", "--diff"), files=True),
+    "mypy": _shape("--strict", "--ignore-missing-imports", "--no-error-summary", files=True),
+    "pyright": _shape("--warnings", files=True),
+    "flake8": _shape("-q", "--count", "--statistics", files=True),
+    "black": _shape("--check", "--diff", "-q", "--quiet", "-v", "--verbose", required=("--check", "--diff"), files=True),
+    "eslint": _shape("--quiet", "--max-warnings=0", files=True),
+    "prettier": _shape("--check", "-l", "--list-different", required=("--check", "-l", "--list-different"), files=True),
+    "tsc": _shape("--noEmit", "--pretty", required=("--noEmit",)),
+    "jest": _shape("--ci", "--silent", files=True),
+    "vitest run": _shape("--silent", files=True),
+    "make test": _shape(), "make lint": _shape(), "make build": _shape(), "make check": _shape(),
+    "make verify": _shape(),
+    "cargo test": _shape("--quiet", "--workspace", "--all-targets", "--locked", files=True),
+    "cargo check": _shape("--quiet", "--workspace", "--all-targets", "--locked"),
+    "cargo build": _shape("--quiet", "--workspace", "--all-targets", "--locked"),
+    "cargo clippy": _shape("--quiet", "--workspace", "--all-targets", "--locked"),
+    "cargo fmt": _shape("--check", "--all", required=("--check",)),
+    "go test": _shape("-v", "-race", "-count=1", "./...", files=True),
+    "go vet": _shape("./...", files=True),
+    "go build": _shape("./...", files=True),
+    "gradle test": _shape("--console=plain"), "gradle check": _shape("--console=plain"),
+    "gradle build": _shape("--console=plain"),
+    "mvn test": _shape("-q", "-B"), "mvn verify": _shape("-q", "-B"), "mvn compile": _shape("-q", "-B"),
+    "sbt test": _shape(), "sbt compile": _shape(),
+    "npm test": _shape(), "pnpm test": _shape(), "yarn test": _shape(),
+}
+LEARNABLE_PROGRAMS = frozenset(prefix.split()[0] for prefix in _LEARNABLE)
+
+
+def learnable_command(prefix: str) -> bool:
+    """Whether a command prefix (`pytest`, `cargo test`) is on the learnable allowlist."""
+    return prefix in _LEARNABLE
+
+
 def _rule_pattern(prefix: str) -> str:
-    """A regex that matches the plain command and plain arguments only: no pipes, chains, redirects or substitution."""
-    return r"\A" + re.escape(prefix) + r"(?:[ \t][\w./=:@+,-]+)*[ \t]*\Z"
+    """A regex that matches exactly the command's closed shape: the prefix, then only its listed flags and (where it
+    takes files) plain relative file words, with a check-mode flag where one is required. No pipes, chains, redirects or
+    substitution, and no option value: a word has no `=`, never starts with `-`, `/`, `~` or `:` and holds no `..`, so
+    nothing can name an absolute path, the home directory, a parent directory or a URL."""
+    shape = _LEARNABLE[prefix]
+    options = [re.escape(f) for f in sorted(shape.flags, key=lambda f: (-len(f), f))]
+    if shape.files:
+        options.append(r"(?:\.|(?!\.\.|[^ \t]*\.\.)[A-Za-z0-9_][\w./@+,-]*)")
+    body = r"(?:[ \t](?:" + "|".join(options) + r"))*" if options else ""
+    need = ""
+    if shape.required:
+        need = r"(?=[^\n]*?[ \t](?:" + "|".join(map(re.escape, sorted(shape.required))) + r")(?:[ \t]|\Z))"
+    return r"\A" + re.escape(prefix) + need + body + r"[ \t]*\Z"
 
 
 def build_proposals(takeovers: Sequence[Takeover], applied: Iterable[str] = ()) -> list[Proposal]:
     clusters: dict[tuple[str, str, str, str], list[Takeover]] = defaultdict(list)
     for t in takeovers:
         prefix = command_prefix(t.shape)
-        if t.repo and prefix:
+        if t.repo and learnable_command(prefix):
             clusters[(t.harness, t.kind, prefix, t.repo)].append(t)
     done = set(applied)
     out = []
@@ -200,6 +265,16 @@ def build_proposals(takeovers: Sequence[Takeover], applied: Iterable[str] = ()) 
             "first_ts": min(t.ts for t in group), "last_ts": max(t.ts for t in group), "repo": repo,
             "command": prefix, "note": "the human's answer is not observed; review before applying"}))
     return out
+
+
+def _atomic_write(path: Path, text: str) -> None:
+    """Write `text` to `path` through a temporary sibling and `os.replace`, so a crash never leaves a half-written file."""
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    try:
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 class ProposalStore:
@@ -224,8 +299,8 @@ class ProposalStore:
 
     def write(self, proposals: Sequence[Proposal], applied: Sequence[str]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(json.dumps({"proposals": [p.to_dict() for p in proposals], "applied": list(applied)},
-                                        indent=1, sort_keys=True), encoding="utf-8")
+        _atomic_write(self.path, json.dumps({"proposals": [p.to_dict() for p in proposals], "applied": list(applied)},
+                                            indent=1, sort_keys=True))
 
     def mark_applied(self, proposal_id: str) -> None:
         keep = [p for p in self.proposals() if p.id != proposal_id]
@@ -280,6 +355,17 @@ def _outside_learning(rule: Rule) -> str | None:
     return None
 
 
+def _outside_allowlist(proposal: Proposal, rule: Rule) -> str | None:
+    """The proposal's evidence command must be a learnable program, and its action must be exactly the pattern learning
+    builds for that command, so a stored proposal cannot widen what the rule matches."""
+    command = proposal.evidence.get("command")
+    if not isinstance(command, str) or not learnable_command(command):
+        return f"`{command}` is not on the learnable allowlist (read-only test, lint and build tools only)"
+    if rule.action is None or rule.action.pattern != _rule_pattern(command):
+        return "the rule's action pattern is not the one learning builds for its command"
+    return None
+
+
 def apply_proposal(store: ProposalStore, proposal_id: str, policy_file: Path | None = None) -> Path:
     """Merge one proposal into the user policy file (appended after every existing rule, so an earlier escalate rule
     still wins). Refuses an unknown id, an invalid rule and anything on the hard-escalate list."""
@@ -294,20 +380,24 @@ def apply_proposal(store: ProposalStore, proposal_id: str, policy_file: Path | N
         raise ProposalRefused(f"refused: {why}")
     if (why := _outside_learning(rule)) is not None:
         raise ProposalRefused(f"refused: {why}")
+    if (why := _outside_allowlist(proposal, rule)) is not None:
+        raise ProposalRefused(f"refused: {why}")
     target = policy_file or user_policy_file()
     if not target.exists():
-        if policy_file is None:
-            init_user_policy()
-        else:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(DEFAULT_POLICY_FILE.read_text())
+        if policy_file is not None:
+            raise ProposalRefused(f"refused: {target} does not exist; this command only creates the user policy file")
+        init_user_policy()
     text = target.read_text(encoding="utf-8")
+    if f"id: {proposal.rule['id']}\n" in text + "\n":
+        store.mark_applied(proposal_id)
+        return target
     merged = _insert_rule(text, proposal.rule)
     try:
         parse_policy(merged)
     except PolicyError as exc:
         raise ProposalRefused(f"the merged policy is invalid, nothing written: {exc}") from exc
-    target.write_text(merged, encoding="utf-8")
+    _atomic_write(target.with_name(target.name + ".bak"), text)
+    _atomic_write(target, merged)
     store.mark_applied(proposal_id)
     return target
 

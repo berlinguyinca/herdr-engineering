@@ -23,6 +23,7 @@ from typing import Any, Protocol
 from .audit import AuditLog
 from .conflicts import _git
 from .dispatch import GateLike
+from .limits import LimitGuard
 from .models import LOCAL_MACHINE, Finding, Harness, PaneRef, PromptKind
 from .policy import Policy, RestartPolicy
 
@@ -36,6 +37,9 @@ class RestartRung(StrEnum):
     ESCALATE = "escalate"
 
 
+# Only a plain resume prompt has a known effect on a pane. The handoff skill has no documented non-interactive entry (it
+# hands a pane over to a NEW pane and closes the old one), so every other rung is plan-only: shown, never executed.
+EXECUTABLE = frozenset({RestartRung.SEND_RESUME})
 DESTRUCTIVE = frozenset({RestartRung.CLEAR_REPROMPT, RestartRung.RESTART_HARNESS, RestartRung.SPAWN_FRESH})
 _LADDERS: dict[PromptKind, tuple[RestartRung, ...]] = {
     PromptKind.WORKING_STALLED: (RestartRung.SEND_RESUME, RestartRung.CLEAR_REPROMPT, RestartRung.RESTART_HARNESS,
@@ -49,6 +53,7 @@ _LADDERS: dict[PromptKind, tuple[RestartRung, ...]] = {
     PromptKind.AUTH_REQUIRED: (RestartRung.ESCALATE,),
 }
 HANDLED_KINDS = frozenset(_LADDERS)
+RESTART_TOKEN = "restart"
 ESCALATE_ONLY = frozenset({PromptKind.USAGE_LIMIT, PromptKind.AUTH_REQUIRED, PromptKind.CI_UNIT_GATES_HANG})
 _NEVER_RESTART = ESCALATE_ONLY | {PromptKind.SUSPECT_INJECTION}
 _IDENT = re.compile(r"[A-Za-z0-9_][\w.@:-]*")  # machine, pane and spawn-machine names: no spaces, newlines, leading dash
@@ -242,8 +247,8 @@ class RestartOutcome:
 
 
 class HerdrRestartSink:
-    """The real seam. A resume prompt and a `/handoff <mode>` request are both plain `herdr agent prompt` calls into the
-    pane (the pane's own harness runs the handoff skill); nothing else is composed. Not exercised against a live pane."""
+    """The real seam. A resume prompt is a plain `herdr agent prompt` call into the pane. Handoff rungs are plan-only:
+    there is no documented non-interactive handoff entry, so `handoff` refuses instead of typing a guessed slash text."""
 
     def __init__(self, herdr_bin: str = "herdr") -> None:
         from .dispatch import HerdrLaunchSink
@@ -253,7 +258,7 @@ class HerdrRestartSink:
         self._sink.send_prompt(machine, pane, text)
 
     def handoff(self, machine: str, pane: str, mode: str, target_harness: str) -> None:
-        self._sink.send_prompt(machine, pane, f"/handoff {target_harness} ({mode})")
+        raise OSError(f"handoff ({mode}) is plan-only: the handoff skill has no documented non-interactive entry")
 
 
 _MODES = {RestartRung.HANDOFF_ARTIFACT: "artifact", RestartRung.CLEAR_REPROMPT: "reprompt",
@@ -273,11 +278,13 @@ def run_restart_plan(plan: RestartPlan, policy: Policy, sink: RestartSink, audit
                      gate: GateLike, human_check: Callable[[str], str | None],
                      durability_now: Callable[[str], Durability],
                      live_kind: Callable[[str], PromptKind | None],
-                     live_harness: Callable[[str], str | None]) -> RestartOutcome:
+                     live_harness: Callable[[str], str | None], limits: LimitGuard | None = None) -> RestartOutcome:
     """Validate (always) and audit. With `apply`, and every gate open, run the first rung of each pane's ladder.
     `live_kind` re-derives the pane's CURRENT kind from its live screen; a pane whose live kind is not the plan's kind
     (recovered, unreadable, or escalate-only such as a usage limit) gets nothing sent. `live_harness` re-reads the
-    pane's CURRENT harness: a plan whose harness differs (or is unreadable) is refused before it becomes a handoff target."""
+    pane's CURRENT harness: a plan whose harness differs (or is unreadable) is refused before it becomes a handoff target.
+    Only SEND_RESUME runs; every other rung is plan-only. Remote panes are refused. Each action re-checks the gate and the
+    limits (caps, breaker, per-pane cooldown) and is recorded in them."""
     validate_restart_plan(plan, policy.restart)
     audit.record_event("restart_plan", apply=apply, plan=plan.to_dict())
     if not apply:
@@ -301,7 +308,26 @@ def run_restart_plan(plan: RestartPlan, policy: Policy, sink: RestartSink, audit
                                switch=None if p.switch is None else dict(p.switch.__dict__))
             actions.append((key, rung))
             continue
+        if rung is not None and rung not in EXECUTABLE:
+            reason = f"{rung.value} is plan-only: no documented non-interactive entry exists, so --apply never runs it"
+            audit.record_event("restart_refused", pane=key, rung=rung.value, reason=reason)
+            skipped.append((key, reason))
+            continue
+        if rung is not None and p.machine != LOCAL_MACHINE:
+            reason = f"{p.machine} is not the local machine: restart --apply acts on local panes only"
+            audit.record_event("restart_refused", pane=key, reason=reason)
+            skipped.append((key, reason))
+            continue
         if rung is not None:
+            if (stopped := gate.refusal()) is not None:  # a pause or a dead loop mid-run stops the rest
+                why = f"refused before {key}: {stopped}"
+                audit.record_event("restart_refused", pane=key, reason=why)
+                return RestartOutcome(bool(actions), why, tuple(actions), tuple(skipped))
+            if limits is not None and (cap := limits.check_action(
+                    key, cooldown_s=policy.restart.cooldown_s, token=RESTART_TOKEN)) is not None:
+                audit.record_event("restart_skipped", pane=key, reason=cap.reason)
+                skipped.append((key, cap.reason))
+                continue
             live = live_kind(key)
             if live not in HANDLED_KINDS or live in _NEVER_RESTART or live != PromptKind(p.kind):
                 reason = (f"live screen is {live.value if live else 'unreadable'}, not the planned {p.kind}: "
@@ -328,5 +354,7 @@ def run_restart_plan(plan: RestartPlan, policy: Policy, sink: RestartSink, audit
             audit.record_event("restart_failed", pane=key, rung=rung.value, error=str(exc))
             return RestartOutcome(False, f"{rung.value} on {key} failed: {exc}", tuple(actions), tuple(skipped))
         actions.append((key, rung))
+        if limits is not None:
+            limits.record_action(key, RESTART_TOKEN)
         audit.record_event("restart_action", pane=key, machine=p.machine, rung=rung.value)
     return RestartOutcome(True, None, tuple(actions), tuple(skipped))

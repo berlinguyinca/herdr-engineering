@@ -4,6 +4,7 @@ Exit codes: 0 ok; 2 invalid policy or usage; 3 no machine could be queried; 4 pa
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import sys
@@ -24,6 +25,7 @@ from .context import DEFAULT_TTL_S, ContextStore, branch_of_pane, load_context
 from .control import DEFAULT_CYCLE_S, HEARTBEAT_CYCLES, Control, SendGate, pid_alive
 from .digest import DEFAULT_SINCE_S, build_digest, cached_contexts, parse_duration, render_markdown
 from .dispatch import (
+    _IDENT,
     DispatchError,
     DispatchPlan,
     GitWorktreeSink,
@@ -31,10 +33,12 @@ from .dispatch import (
     build_plan,
     pane_room,
     run_plan,
+    validate_goal,
 )
 from .drift import DEFAULT_MIN_PROMPTS, DEFAULT_THRESHOLD, DEFAULT_WINDOW, scan_drift
 from .human import DEFAULT_PROBE_S, DEFAULT_QUIET_S, HumanGuard
 from .learn import (
+    PROPOSAL_PREFIX,
     ProposalRefused,
     ProposalStore,
     apply_proposal,
@@ -67,6 +71,7 @@ from .placement import (
     read_quarantined,
 )
 from .policy import (
+    PROTECTED_PATH,
     Limits,
     Policy,
     PolicyError,
@@ -200,7 +205,7 @@ def _run_once(args, svc: Services, attention: AttentionCenter,
               cycle: int = 1) -> tuple[int, list[Finding], list[tuple[Finding, ActOutcome]]]:
     control = Control(svc.state, svc.clock)
     interval = args.interval or DEFAULT_CYCLE_S
-    control.beat(pid=svc.pid(), cycle=cycle, interval_s=interval)
+    control.beat(pid=svc.pid(), cycle=cycle, interval_s=interval, apply=bool(args.apply))
     gate = SendGate(control, args.heartbeat_max_age or HEARTBEAT_CYCLES * interval)
     human = HumanGuard(svc.state / "human.json", args.human_quiet, args.human_probe, svc.clock)
     got = _collect(args, svc)
@@ -301,17 +306,34 @@ def _cmd_breaker(args, svc: Services) -> int:
     return 1
 
 
+def _tty_confirms(rule_id: str) -> bool:
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        return False
+    return input(f"merge {rule_id} into the policy? [y/N] ").strip().lower() in {"y", "yes"}
+
+
 def _cmd_apply_proposal(args, svc: Services) -> int:
     if not args.proposal_id:
         print("apply-proposal needs a proposal id (see `supervisor learn`)", file=sys.stderr)
         return EXIT_USAGE
-    if not args.yes:
-        print("refusing without --yes: a proposed rule changes what the supervisor may approve; review it first "
-              "(`supervisor learn`), then repeat with --yes", file=sys.stderr)
+    rule_id = PROPOSAL_PREFIX + args.proposal_id
+    if args.confirm_id != rule_id:
+        print(f"refusing: a proposed rule changes what the supervisor may approve. Review it (`supervisor learn`), then "
+              f"type its full rule id: --confirm-id {rule_id}", file=sys.stderr)
         return EXIT_USAGE
+    if not args.yes and not _tty_confirms(rule_id):
+        print("refusing without --yes (or an interactive yes on a terminal)", file=sys.stderr)
+        return EXIT_USAGE
+    policy_file = None
+    if args.policy:
+        policy_file = Path(args.policy).expanduser().resolve()
+        owned = user_policy_file().parent.resolve()
+        if policy_file.parent != owned:
+            print(f"refusing --policy {args.policy}: only a file directly inside {owned} may be changed",
+                  file=sys.stderr)
+            return EXIT_USAGE
     try:
-        target = apply_proposal(ProposalStore(svc.state / "proposals.json"), args.proposal_id,
-                                Path(args.policy) if args.policy else None)
+        target = apply_proposal(ProposalStore(svc.state / "proposals.json"), args.proposal_id, policy_file)
     except ProposalRefused as exc:
         print(str(exc), file=sys.stderr)
         return EXIT_USAGE
@@ -599,9 +621,31 @@ def _cmd_placement(args, svc: Services) -> int:
     return EXIT_OK
 
 
+GOAL_FILE_MAX_BYTES = 8192
+_GOAL_FILE_DENY = PROTECTED_PATH
+
+
+def _goal_roots() -> tuple[Path, ...]:
+    """The only places a goal file may be read from: the current directory's tree and the worktree root."""
+    return (Path.cwd().resolve(), (Path.home() / ".local" / "share" / "worktrees").resolve())
+
+
 def _goal_text(value: str) -> str:
-    path = Path(value).expanduser()
-    return (path.read_text() if len(value) < 512 and path.is_file() else value).strip()
+    """The goal text. A value that names an existing file is read only when that file is a small regular file inside the
+    current directory or the worktree root and is not a credential or protected path; its whitespace is folded into one
+    line. Anything else naming a file is refused, never read. The result passes `validate_goal`."""
+    candidate = Path(value).expanduser() if "\n" not in value and len(value) < 512 else None
+    if candidate is None or not candidate.is_file():
+        return validate_goal(value.strip())
+    path = candidate.resolve()
+    home = str(Path.home().resolve())
+    shown = str(path).replace(home, "~", 1) if str(path).startswith(home) else str(path)
+    if not any(path.is_relative_to(root) for root in _goal_roots()) or _GOAL_FILE_DENY.search(shown):
+        raise DispatchError(f"refusing to read {value!r} as a goal: only small files inside the current directory or "
+                            "the worktree root, and never credential or protected paths")
+    if path.stat().st_size > GOAL_FILE_MAX_BYTES:
+        raise DispatchError(f"refusing to read {value!r}: larger than {GOAL_FILE_MAX_BYTES} bytes")
+    return validate_goal(" ".join(path.read_text(encoding="utf-8", errors="replace").split()))
 
 
 def _avoid_map(svc: Services, machines: list[str], policy: Policy) -> dict[str, str]:
@@ -668,11 +712,11 @@ def _cmd_dispatch_run(args, svc: Services) -> int:
     room = None
     if args.apply and machines:
         room = {c.machine: pane_room(c, args.max_panes) for c in _fresh_capacity(args, svc, machines)}
+    guard = LimitGuard(svc.state / "limits.json", policy.limits, svc.clock)
     try:
         out = run_plan(plan, policy, svc.launch_sink or HerdrLaunchSink(), audit_mod.AuditLog(svc.state / "audit.jsonl"),
                        apply=args.apply, worktrees=svc.worktree_sink or GitWorktreeSink(), gate=gate,
-                       only=args.only or (),
-                       breakers=LimitGuard(svc.state / "limits.json", Limits(), svc.clock).open_breakers(), pane_room=room)
+                       only=args.only or (), breakers=guard.open_breakers(), pane_room=room, limits=guard)
     except DispatchError as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return EXIT_USAGE
@@ -768,7 +812,8 @@ def _cmd_restart_run(args, svc: Services) -> int:
         out = run_restart_plan(plan, policy, svc.launch_sink or HerdrRestartSink(),
                                audit_mod.AuditLog(svc.state / "audit.jsonl"), apply=args.apply,
                                gate=SendGate(Control(svc.state, svc.clock), HEARTBEAT_CYCLES * DEFAULT_CYCLE_S),
-                               human_check=free, durability_now=durable, live_kind=live_kind, live_harness=live_harness)
+                               human_check=free, durability_now=durable, live_kind=live_kind, live_harness=live_harness,
+                               limits=LimitGuard(svc.state / "limits.json", policy.limits, svc.clock))
     except RestartError as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return EXIT_USAGE
@@ -839,10 +884,23 @@ def _dispatch(args) -> int:
         return 130
 
 
+def _machine_name(value: str) -> str:
+    """A machine label at the CLI boundary: a plain name, never something ssh or herdr could read as an option."""
+    if not _IDENT.fullmatch(value):
+        raise argparse.ArgumentTypeError(f"{value!r} is not a plain machine name (letters, digits, . _ @ : -; no leading dash)")
+    return value
+
+
+def _machine_list(value: str) -> str:
+    for name in value.split(","):
+        _machine_name(name)
+    return value
+
+
 def _common(p, *, machine: bool = True) -> None:
     p.add_argument("--policy", default=None, help="policy YAML (default ~/.config/herdr-eng/supervisor-policy.yaml, else the packaged default)")
     if machine:
-        p.add_argument("--machine", action="append", metavar="LABEL",
+        p.add_argument("--machine", action="append", metavar="LABEL", type=_machine_name,
                        help="only this machine ('local' or a saved label); repeatable")
         p.add_argument("--stall-minutes", type=float, default=DEFAULT_STALL_MINUTES,
                        help="read a 'working' pane only when its state has not changed this long")
@@ -874,7 +932,10 @@ def register(sub) -> None:
     po = ssub.add_parser("policy", help="validate or print the policy")
     po.add_argument("policy_command", choices=("check", "show", "init", "apply-proposal"))
     po.add_argument("proposal_id", nargs="?", default=None, help="apply-proposal: the id shown by `supervisor learn`")
-    po.add_argument("--yes", action="store_true", help="apply-proposal: confirm the merge into the policy file")
+    po.add_argument("--confirm-id", default=None, metavar="RULE_ID",
+                    help="apply-proposal: the full rule id (learned-<id>), typed to confirm which rule is merged")
+    po.add_argument("--yes", action="store_true",
+                    help="apply-proposal: confirm the merge without a terminal prompt (still needs --confirm-id)")
     po.add_argument("--policy", default=None)
     po.add_argument("--to", default=None, help="init: destination (default ~/.config/herdr-eng/supervisor-policy.yaml)")
     po.set_defaults(func=_dispatch)
@@ -937,7 +998,7 @@ def register(sub) -> None:
     sta.add_argument("--json", action="store_true")
     sta.set_defaults(func=_dispatch)
     pl = ssub.add_parser("placement", help="read-only: rank machines for a new pi/qwen4 executor (disk, memory, panes, builds)")
-    pl.add_argument("--machine", action="append", metavar="LABEL", help="only this machine; repeatable")
+    pl.add_argument("--machine", action="append", metavar="LABEL", type=_machine_name, help="only this machine; repeatable")
     pl.add_argument("--min-free-gb", type=float, default=None, help="disk headroom (default: disk-hygiene lowdisk_min_free_gb)")
     pl.add_argument("--max-panes", type=int, default=DEFAULT_MAX_PANES, help="pane cap per machine")
     pl.add_argument("--json", action="store_true")
@@ -946,8 +1007,10 @@ def register(sub) -> None:
     dsub = dp.add_subparsers(dest="dispatch_command", required=True)
     dpp = dsub.add_parser("plan", help="deterministic plan: Opus orchestrator + routed executor steps; launches nothing")
     _common(dpp)
-    dpp.add_argument("--goal", required=True, help="the goal text, or a path to a file holding it")
-    dpp.add_argument("--repo", default=None, help="owner/name the goal targets")
+    dpp.add_argument("--goal", required=True,
+                     help="one line of goal text (max 500 chars), or a small file inside the cwd or the worktree root")
+    dpp.add_argument("--repo", default=None,
+                     help="absolute path of the local checkout the goal targets (--apply refuses anything else)")
     dpp.add_argument("--executors", type=int, default=1, help="parallel /autospec-run executors")
     dpp.add_argument("--min-free-gb", type=float, default=None)
     dpp.add_argument("--max-panes", type=int, default=DEFAULT_MAX_PANES)
@@ -979,7 +1042,7 @@ def register(sub) -> None:
     psp.add_argument("--sync-repo", default=None, help="the ai-sync repo holding policy/permissions.yaml (default ~/.ai-sync)")
     psp.add_argument("--home", default=None, help="home directory to read for this machine (default: the real one)")
     psp.add_argument("--local-only", action="store_true", help="read only this machine's files")
-    psp.add_argument("--machines", default=None, help="comma-separated saved machines (default: all)")
+    psp.add_argument("--machines", default=None, type=_machine_list, help="comma-separated saved machines (default: all)")
     psub.add_parser("apply", help="refuses: points at the existing ai-sync tool")
     ps.set_defaults(func=_dispatch)
     hb = ssub.add_parser("handoff-brief", help="print a self-sufficient, secret-free briefing for a successor supervisor")

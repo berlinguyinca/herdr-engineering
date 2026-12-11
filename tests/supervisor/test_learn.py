@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -15,6 +16,7 @@ from herdr_engineering.supervisor.learn import (
     ProposalRefused,
     ProposalStore,
     TakeoverLog,
+    _rule_pattern,
     apply_proposal,
     build_proposals,
     command_prefix,
@@ -22,6 +24,7 @@ from herdr_engineering.supervisor.learn import (
     find_takeovers,
     hard_escalate_hit,
     learn_report,
+    learnable_command,
     record_takeovers,
 )
 from herdr_engineering.supervisor.models import Finding, PromptKind, Verdict
@@ -117,7 +120,10 @@ def test_record_takeovers_appends_once(tmp_path: Path) -> None:
     assert len(TakeoverLog(tmp_path / "state" / "takeovers.jsonl").read()) == 1
 
 
-def _takeovers(tmp_path: Path, n: int, action: str = "git add src/a.py", status: str = "working",
+RUFF = "ruff check src/a.py"
+
+
+def _takeovers(tmp_path: Path, n: int, action: str = "ruff check src/a.py", status: str = "working",
                kind: PromptKind = PromptKind.PERMISSION) -> list:
     audit = AuditLog(tmp_path / "audit.jsonl")
     panes = {}
@@ -136,8 +142,8 @@ def test_repeated_takeovers_become_one_proposal_with_evidence(tmp_path: Path) ->
     assert p.rule["verdict"] == "approve" and p.rule["kind"] == ["permission"] and p.rule["harness"] == ["claude"]
     assert p.rule["cwd_glob"] == ["*/widgets*"] and p.rule["id"] == "learned-" + p.id
     rule = _parse_rule(p.rule, set())
-    assert rule.action is not None and rule.action.search("git add src/new.py")
-    assert not rule.action.search("git add a.py; rm -rf x") and not rule.action.search("git add $(whoami)")
+    assert rule.action is not None and rule.action.search("ruff check src/new.py")
+    assert not rule.action.search("ruff check a.py; rm -rf x") and not rule.action.search("ruff check $(whoami)")
 
 
 def test_too_few_or_idle_takeovers_propose_nothing(tmp_path: Path) -> None:
@@ -207,7 +213,7 @@ def stored(tmp_path: Path, proposals: list[Proposal]) -> ProposalStore:
 
 
 def test_apply_merges_into_the_policy_after_existing_rules_and_marks_applied(tmp_path: Path) -> None:
-    [p] = build_proposals(_takeovers(tmp_path, 3))
+    [p] = build_proposals(_takeovers(tmp_path, 3, RUFF))
     store = stored(tmp_path, [p])
     policy_file = tmp_path / "user-policy.yaml"
     policy_file.write_text(DEFAULT_POLICY_FILE.read_text())
@@ -220,8 +226,9 @@ def test_apply_merges_into_the_policy_after_existing_rules_and_marks_applied(tmp
     assert "# Conservative default policy" in policy_file.read_text()  # comments survive
     assert store.proposals() == [] and store.applied() == [p.id]
     pane = make_pane("w1:p1", cwd="/work/widgets")
-    assert after.decide(pane, PromptKind.PERMISSION, "git add src/x.py").verdict is Verdict.APPROVE
+    assert after.decide(pane, PromptKind.PERMISSION, "ruff check src/x.py").verdict is Verdict.APPROVE
     assert after.decide(pane, PromptKind.PERMISSION, "git push --force origin main").verdict is Verdict.ESCALATE
+    assert (tmp_path / "user-policy.yaml.bak").read_text() == DEFAULT_POLICY_FILE.read_text()
 
 
 def test_apply_refuses_a_dangerous_proposal_and_changes_nothing(tmp_path: Path) -> None:
@@ -244,14 +251,93 @@ def test_apply_refuses_unknown_id_and_invalid_rule(tmp_path: Path) -> None:
         apply_proposal(store, "aaaa1111", tmp_path / "p.yaml")
 
 
-def test_apply_to_a_missing_policy_file_starts_from_the_default(tmp_path: Path) -> None:
-    [p] = build_proposals(_takeovers(tmp_path, 3))
-    target = apply_proposal(stored(tmp_path, [p]), p.id, tmp_path / "new" / "policy.yaml")
+def test_apply_never_creates_a_policy_file_at_an_explicit_path(tmp_path: Path) -> None:
+    [p] = build_proposals(_takeovers(tmp_path, 3, RUFF))
+    with pytest.raises(ProposalRefused, match="only creates the user policy file"):
+        apply_proposal(stored(tmp_path, [p]), p.id, tmp_path / "new" / "policy.yaml")
+    assert not (tmp_path / "new").exists()
+
+
+def test_apply_to_a_missing_user_policy_starts_from_the_default(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    [p] = build_proposals(_takeovers(tmp_path, 3, RUFF))
+    target = apply_proposal(stored(tmp_path, [p]), p.id)
+    assert target == tmp_path / "home" / ".config" / "herdr-eng" / "supervisor-policy.yaml"
     assert p.rule["id"] in [r.id for r in load_policy(target).rules]
 
 
+def test_apply_is_idempotent_for_a_rule_already_in_the_file(tmp_path: Path) -> None:
+    [p] = build_proposals(_takeovers(tmp_path, 3, RUFF))
+    policy_file = tmp_path / "policy.yaml"
+    policy_file.write_text(DEFAULT_POLICY_FILE.read_text())
+    apply_proposal(stored(tmp_path, [p]), p.id, policy_file)
+    once = policy_file.read_text()
+    apply_proposal(stored(tmp_path, [p]), p.id, policy_file)
+    assert policy_file.read_text() == once
+
+
+@pytest.mark.parametrize("action", ["git add src/a.py", "bash -c x", "curl http://x", "python x.py",
+                                    "pip install x", "cargo install x", "npm run deploy", "pnpm run deploy",
+                                    "yarn run deploy"])
+def test_a_command_off_the_allowlist_is_never_proposed_or_applied(tmp_path: Path, action: str) -> None:
+    assert build_proposals(_takeovers(tmp_path, 3, action)) == []
+    [ok] = build_proposals(_takeovers(tmp_path, 3, RUFF))
+    prefix = command_prefix(command_shape(action))
+    forged = Proposal(ok.id, {**ok.rule, "action": rf"\A{re.escape(prefix)}[ \t]*\Z"}, {**ok.evidence, "command": prefix})
+    policy_file = tmp_path / "policy.yaml"
+    policy_file.write_text(DEFAULT_POLICY_FILE.read_text())
+    with pytest.raises(ProposalRefused, match="allowlist"):
+        apply_proposal(stored(tmp_path, [forged]), ok.id, policy_file)
+    assert policy_file.read_text() == DEFAULT_POLICY_FILE.read_text()
+
+
+def test_a_stored_proposal_with_a_widened_pattern_is_refused(tmp_path: Path) -> None:
+    [p] = build_proposals(_takeovers(tmp_path, 3, RUFF))
+    wide = Proposal(p.id, {**p.rule, "action": r"\Aruff\b"}, p.evidence)
+    policy_file = tmp_path / "policy.yaml"
+    policy_file.write_text(DEFAULT_POLICY_FILE.read_text())
+    with pytest.raises(ProposalRefused, match="not the one learning builds"):
+        apply_proposal(stored(tmp_path, [wide]), p.id, policy_file)
+
+
+@pytest.mark.parametrize("arg", ["/etc/passwd", "~/.ssh/id_rsa", "../x", "a/../../x", "http://evil", "a:b",
+                                 "--config=/etc/x", "--out=~/x", "--select=E,F", "--fix", "-"])
+def test_the_closed_shape_excludes_paths_homes_parents_urls_and_option_values(arg: str) -> None:
+    pattern = re.compile(_rule_pattern("ruff check"))
+    assert pattern.search(f"ruff check {arg}") is None
+    assert pattern.search("ruff check src/a.py --no-fix -q .") is not None
+
+
+@pytest.mark.parametrize("arg", ["--basetemp=/home/u/work", "--rootdir=/", "-p", "--fix", "-c x"])
+def test_pytest_takes_no_free_option_values(arg: str) -> None:
+    pattern = re.compile(_rule_pattern("pytest"))
+    assert pattern.search(f"pytest {arg}") is None
+    assert pattern.search("pytest -q -x --tb=short tests/test_a.py") is not None
+
+
+@pytest.mark.parametrize("command", [
+    "npm run lint", "npm run deploy", "pnpm run build", "yarn run release", "prettier --write .", "prettier .",
+    "black .", "black --fix .", "eslint --fix .", "ruff check --fix .", "ruff format .", "cargo fmt",
+    "tsc", "make test deploy", "make test -C /etc", "go test -o /x"])
+def test_unsafe_or_unlisted_command_shapes_never_match(command: str) -> None:
+    prefix = command_prefix(command_shape(command))
+    if learnable_command(prefix):
+        assert re.compile(_rule_pattern(prefix)).search(command) is None
+    else:
+        assert not learnable_command(prefix)
+
+
+@pytest.mark.parametrize("command", [
+    "prettier --check src/a.ts", "black --check .", "black --diff --check src", "eslint src/a.ts --quiet",
+    "ruff format --check .", "cargo fmt --check", "tsc --noEmit", "make test", "go test -race ./...", "npm test"])
+def test_check_mode_command_shapes_match(command: str) -> None:
+    prefix = command_prefix(command_shape(command))
+    assert learnable_command(prefix)
+    assert re.compile(_rule_pattern(prefix)).search(command) is not None
+
+
 def test_merged_text_is_strict_yaml_even_with_rules_not_last(tmp_path: Path) -> None:
-    [p] = build_proposals(_takeovers(tmp_path, 3))
+    [p] = build_proposals(_takeovers(tmp_path, 3, RUFF))
     policy_file = tmp_path / "policy.yaml"
     policy_file.write_text("version: 1\nrules:\n  - id: a\n    verdict: ignore\n    kind: [none]\n\n# limits\nlimits:\n"
                            "  per_pane_per_hour: 5\n")
@@ -274,7 +360,7 @@ def test_learn_command_records_clusters_and_writes_proposals(tmp_path: Path, cap
     fleet = MemoryFleet()
     for i in range(3):
         pane = fleet.add(make_pane(f"w{i}:p1", status="working", cwd=str(tmp_path)), "")
-        audit.record_finding(finding(pane, "git add src/a.py", excerpt=f"Allow git add #{i}?"))
+        audit.record_finding(finding(pane, "ruff check src/a.py", excerpt=f"Allow ruff check #{i}?"))
     svc = Services(fleet=fleet, state=state, load_context=lambda p: None, clock=lambda: 50.0)
     assert execute(parse("learn", "--json", "--no-context"), svc) == 0
     report = json.loads(capsys.readouterr().out)
@@ -286,18 +372,39 @@ def test_learn_command_records_clusters_and_writes_proposals(tmp_path: Path, cap
     assert "0 proposed rule(s)" in capsys.readouterr().out
 
 
-def test_apply_proposal_command_needs_yes(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    [p] = build_proposals(_takeovers(tmp_path, 3))
+def test_apply_proposal_command_needs_the_typed_rule_id_and_yes(tmp_path: Path, capsys: pytest.CaptureFixture[str],
+                                                                 monkeypatch) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    [p] = build_proposals(_takeovers(tmp_path, 3, RUFF))
     state = tmp_path / "state"
     ProposalStore(state / "proposals.json").write([p], [])
     svc = Services(fleet=MemoryFleet(), state=state)
-    policy_file = tmp_path / "policy.yaml"
+    policy_file = tmp_path / "home" / ".config" / "herdr-eng" / "supervisor-policy.yaml"
+    policy_file.parent.mkdir(parents=True)
     policy_file.write_text(DEFAULT_POLICY_FILE.read_text())
-    assert execute(parse("policy", "apply-proposal", p.id, "--policy", str(policy_file)), svc) == 2
+    base = ["policy", "apply-proposal", p.id, "--policy", str(policy_file)]
+    assert execute(parse(*base, "--yes"), svc) == 2  # no typed rule id
+    assert "--confirm-id" in capsys.readouterr().err
+    assert execute(parse(*base, "--confirm-id", "learned-wrong"), svc) == 2
+    assert execute(parse(*base, "--confirm-id", p.rule["id"]), svc) == 2  # not a terminal and no --yes
     assert "--yes" in capsys.readouterr().err and p.rule["id"] not in policy_file.read_text()
     assert execute(parse("policy", "apply-proposal", "--yes"), svc) == 2
-    assert execute(parse("policy", "apply-proposal", p.id, "--yes", "--policy", str(policy_file)), svc) == 0
+    assert execute(parse(*base, "--confirm-id", p.rule["id"], "--yes"), svc) == 0
     assert p.rule["id"] in policy_file.read_text()
+
+
+def test_apply_proposal_command_refuses_a_policy_outside_the_policy_dir(tmp_path: Path, capsys, monkeypatch) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    [p] = build_proposals(_takeovers(tmp_path, 3, RUFF))
+    state = tmp_path / "state"
+    ProposalStore(state / "proposals.json").write([p], [])
+    elsewhere = tmp_path / "elsewhere.yaml"
+    elsewhere.write_text(DEFAULT_POLICY_FILE.read_text())
+    rc = execute(parse("policy", "apply-proposal", p.id, "--policy", str(elsewhere), "--confirm-id", p.rule["id"],
+                       "--yes"), Services(fleet=MemoryFleet(), state=state))
+    assert rc == 2 and "only a file directly inside" in capsys.readouterr().err
+    assert elsewhere.read_text() == DEFAULT_POLICY_FILE.read_text()
+
 
 
 def test_learn_report_reads_the_takeover_file(tmp_path: Path) -> None:
@@ -319,7 +426,7 @@ def test_learn_command_proposes_for_a_real_checkout(tmp_path: Path, capsys: pyte
     fleet = MemoryFleet()
     for i in range(3):
         pane = fleet.add(make_pane(f"w{i}:p1", status="working", cwd=str(checkout)), "")
-        audit.record_finding(finding(pane, "git add src/a.py", excerpt=f"Allow git add #{i}?"))
+        audit.record_finding(finding(pane, "ruff check src/a.py", excerpt=f"Allow ruff check #{i}?"))
     svc = Services(fleet=fleet, state=state, load_context=lambda p: None, clock=lambda: 50.0)
     assert execute(parse("learn", "--json", "--no-context"), svc) == 0
     report = json.loads(capsys.readouterr().out)

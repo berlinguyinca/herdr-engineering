@@ -232,19 +232,21 @@ def test_apply_runs_only_the_first_rung_per_pane(tmp_path: Path) -> None:
     assert [r["event"] for r in audit.read()] == ["restart_plan", "restart_action"]
 
 
-def test_apply_restart_of_a_dirty_pane_does_the_handoff_first(tmp_path: Path) -> None:
-    out, sink, _ = apply(plan_for(PromptKind.STREAM_ENDED_LOOP, durability=DIRTY), tmp_path, durable=lambda k: DIRTY)
-    assert sink.calls == [("handoff", "local", "w1:p1", "artifact", "pi")]
+def test_a_handoff_rung_is_plan_only_even_for_a_dirty_pane(tmp_path: Path) -> None:
+    out, sink, audit = apply(plan_for(PromptKind.STREAM_ENDED_LOOP, durability=DIRTY), tmp_path, durable=lambda k: DIRTY)
+    assert sink.calls == [] and not out.actions and "plan-only" in out.skipped[0][1]
+    assert audit.read()[-1]["event"] == "restart_refused"
 
 
 def test_a_human_who_appears_after_planning_skips_the_pane(tmp_path: Path) -> None:
-    out, sink, audit = apply(plan_for(PromptKind.STREAM_ENDED_LOOP), tmp_path, human=lambda key: "pane is focused")
+    out, sink, audit = apply(plan_for(PromptKind.WORKING_STALLED), tmp_path, human=lambda key: "pane is focused")
     assert sink.calls == [] and out.skipped and audit.read()[-1]["event"] == "restart_skipped"
 
 
-def test_a_pane_that_became_dirty_after_planning_is_not_restarted(tmp_path: Path) -> None:
-    out, sink, _ = apply(plan_for(PromptKind.STREAM_ENDED_LOOP), tmp_path, durable=lambda key: DIRTY)
-    assert sink.calls == [] and out.skipped and "not durable" in out.skipped[0][1]
+@pytest.mark.parametrize("kind", [PromptKind.STREAM_ENDED_LOOP, PromptKind.REDRAW_GARBLED])
+def test_clear_reprompt_rungs_are_plan_only(tmp_path: Path, kind) -> None:
+    out, sink, _ = apply(plan_for(kind), tmp_path)
+    assert sink.calls == [] and out.skipped and "plan-only" in out.skipped[0][1]
 
 
 def test_escalate_rungs_are_audited_and_never_touch_the_pane(tmp_path: Path) -> None:
@@ -443,7 +445,7 @@ def test_a_forged_spawn_fresh_with_no_machine_sends_nothing(tmp_path: Path) -> N
 
 @pytest.mark.parametrize("live", ["claude", "codex", None])
 def test_a_planned_harness_that_is_not_the_live_panes_sends_nothing_and_is_audited(tmp_path: Path, live) -> None:
-    plan = plan_for(PromptKind.STREAM_ENDED_LOOP, agent="pi")
+    plan = plan_for(PromptKind.WORKING_STALLED, agent="pi")
     out, sink, audit = apply(plan, tmp_path, live_harness=lambda key: live)
     assert sink.calls == [] and out.skipped and not out.actions
     last = audit.read()[-1]
@@ -451,5 +453,5 @@ def test_a_planned_harness_that_is_not_the_live_panes_sends_nothing_and_is_audit
 
 
 def test_a_matching_live_harness_proceeds(tmp_path: Path) -> None:
-    out, sink, _ = apply(plan_for(PromptKind.STREAM_ENDED_LOOP, agent="pi"), tmp_path, live_harness=lambda key: "pi")
-    assert [c[0] for c in sink.calls] == ["handoff"] and sink.calls[0][-1] == "pi"
+    out, sink, _ = apply(plan_for(PromptKind.WORKING_STALLED, agent="pi"), tmp_path, live_harness=lambda key: "pi")
+    assert [c[0] for c in sink.calls] == ["send_resume"]

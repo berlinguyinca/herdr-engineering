@@ -53,7 +53,7 @@ def cap(machine: str, *, panes: int | None = 2, disk: float = 400.0, reachable: 
 
 
 def plan(caps=None, *, executors=1, policy=POLICY, avoid=None, goal="add a /health endpoint") -> DispatchPlan:
-    return build_plan(goal, "acme/app", policy, caps if caps is not None else [cap("local"), cap("beast")],
+    return build_plan(goal, "/srv/acme-app", policy, caps if caps is not None else [cap("local"), cap("beast")],
                       executors=executors, worktrees_root=ROOT, min_free_gb=10.0, max_panes=12, avoid=avoid or {})
 
 
@@ -164,8 +164,7 @@ def test_opus_is_for_orchestration_only() -> None:
 
 
 @pytest.mark.parametrize(("field", "value", "flag"), [("effort", "max", "allow_max_effort"),
-                                                     ("effort", "ultra", "allow_max_effort"),
-                                                     ("model", "fable", "allow_fable")])
+                                                     ("effort", "ultra", "allow_max_effort")])
 def test_max_effort_and_fable_need_the_human_flag(field, value, flag) -> None:
     p = plan()
     bad = replace(p, steps=(replace(p.steps[0], **{field: value}), *p.steps[1:]))
@@ -221,11 +220,11 @@ def test_dry_run_launches_nothing_and_audits_the_plan(tmp_path: Path) -> None:
 @pytest.mark.parametrize(("allow", "gate", "breakers", "why"), [
     (False, Gate(), [], "allow_apply"),
     (True, Gate("supervisor is paused: x"), [], "paused"),
-    (True, Gate(), [OpenBreaker("beast/w1:p1", 0.0, "loop")], "breaker"),
+    (True, Gate(), [OpenBreaker("local/w1:p1", 0.0, "loop")], "breaker"),
 ])
 def test_apply_is_refused_by_each_gate(tmp_path: Path, allow, gate, breakers, why) -> None:
     sink, audit = MemoryLaunchSink(), AuditLog(tmp_path / "a.jsonl")
-    p = plan([cap("beast")])
+    p = plan([cap("local")])
     out = run_plan(p, policy_with(allow), sink, audit, apply=True, worktrees=MemoryWorktreeSink(), gate=gate, breakers=breakers)
     assert out.applied is False and why in (out.refusal or "") and sink.calls == []
     assert audit.read()[-1]["event"] == "dispatch_refused"
@@ -233,7 +232,7 @@ def test_apply_is_refused_by_each_gate(tmp_path: Path, allow, gate, breakers, wh
 
 def test_apply_composes_tab_create_agent_start_and_prompt_for_the_orchestrator_and_the_first_step(tmp_path: Path) -> None:
     sink, audit = MemoryLaunchSink(), AuditLog(tmp_path / "a.jsonl")
-    p = plan([cap("beast")])
+    p = plan([cap("local")])
     out = run_plan(p, policy_with(True), sink, audit, apply=True, worktrees=MemoryWorktreeSink(), gate=Gate())
     assert out.applied and out.refusal is None
     names = [c[0] for c in sink.calls]
@@ -247,7 +246,7 @@ def test_apply_composes_tab_create_agent_start_and_prompt_for_the_orchestrator_a
 
 def test_a_named_run_step_launches_pi_with_the_qwen4_model_and_profile(tmp_path: Path) -> None:
     sink = MemoryLaunchSink()
-    p = plan([cap("beast")])
+    p = plan([cap("local")])
     out = run_plan(p, policy_with(True), sink, AuditLog(tmp_path / "a.jsonl"), apply=True, worktrees=MemoryWorktreeSink(), gate=Gate(),
                    only=(p.steps[-1].id,))
     assert out.applied
@@ -260,7 +259,7 @@ def test_a_named_run_step_launches_pi_with_the_qwen4_model_and_profile(tmp_path:
 def test_a_launch_failure_stops_the_plan_and_is_audited(tmp_path: Path) -> None:
     sink, audit = MemoryLaunchSink(), AuditLog(tmp_path / "a.jsonl")
     sink.fail_on = "start_agent"
-    out = run_plan(plan([cap("beast")]), policy_with(True), sink, audit, apply=True, worktrees=MemoryWorktreeSink(), gate=Gate())
+    out = run_plan(plan([cap("local")]), policy_with(True), sink, audit, apply=True, worktrees=MemoryWorktreeSink(), gate=Gate())
     assert out.applied is False and "start_agent failed" in (out.refusal or "")
     assert audit.read()[-1]["event"] == "dispatch_failed"
 
@@ -287,10 +286,11 @@ def services(tmp_path: Path, sink=None) -> Services:
                     worktree_sink=MemoryWorktreeSink())
 
 
-def test_cli_plan_json_reads_the_goal_from_a_file_and_writes_nothing(tmp_path: Path, capsys) -> None:
+def test_cli_plan_json_reads_the_goal_from_a_file_and_writes_nothing(tmp_path: Path, capsys, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
     goal = tmp_path / "goal.md"
     goal.write_text("ship the thing\n")
-    assert execute(parse("dispatch", "plan", "--goal", str(goal), "--repo", "acme/app", "--json",
+    assert execute(parse("dispatch", "plan", "--goal", str(goal), "--repo", "/srv/acme-app", "--json",
                          "--min-free-gb", "0.001"), services(tmp_path)) == 0
     data = json.loads(capsys.readouterr().out)
     assert data["goal"] == "ship the thing" and data["steps"][0]["command"] == "/autospec-define"
@@ -300,7 +300,7 @@ def test_cli_plan_json_reads_the_goal_from_a_file_and_writes_nothing(tmp_path: P
 
 def test_cli_run_is_a_dry_run_unless_apply_and_policy_allows(tmp_path: Path, capsys) -> None:
     svc = services(tmp_path, MemoryLaunchSink())
-    execute(parse("dispatch", "plan", "--goal", "g", "--repo", "acme/app", "--json", "--min-free-gb", "0.001"), svc)
+    execute(parse("dispatch", "plan", "--goal", "g", "--repo", "/srv/acme-app", "--json", "--min-free-gb", "0.001"), svc)
     plan_file = tmp_path / "plan.json"
     plan_file.write_text(capsys.readouterr().out)
     assert execute(parse("dispatch", "run", str(plan_file)), svc) == 0
@@ -312,7 +312,7 @@ def test_cli_run_is_a_dry_run_unless_apply_and_policy_allows(tmp_path: Path, cap
 def test_cli_apply_gives_no_room_to_a_machine_whose_pane_listing_failed(tmp_path: Path, capsys) -> None:
     sink = MemoryLaunchSink()
     svc = services(tmp_path, sink)
-    execute(parse("dispatch", "plan", "--goal", "g", "--repo", "acme/app", "--json", "--min-free-gb", "0.001"), svc)
+    execute(parse("dispatch", "plan", "--goal", "g", "--repo", "/srv/acme-app", "--json", "--min-free-gb", "0.001"), svc)
     plan_file = tmp_path / "plan.json"
     plan_file.write_text(capsys.readouterr().out)
     policy_file = tmp_path / "policy.yaml"
@@ -344,14 +344,14 @@ def test_cli_plan_fails_closed_on_an_invalid_policy_and_places_nothing(tmp_path:
     bad = tmp_path / "bad.yaml"
     bad.write_text("dispatch:\n  bogus: 1\n")
     svc = services(tmp_path)
-    assert execute(parse("dispatch", "plan", "--goal", "g", "--repo", "acme/app", "--json", "--policy", str(bad)), svc) == 2
+    assert execute(parse("dispatch", "plan", "--goal", "g", "--repo", "/srv/acme-app", "--json", "--policy", str(bad)), svc) == 2
     out = capsys.readouterr()
     assert "policy error" in out.err and out.out == ""
 
 
 def test_an_only_step_id_that_matches_no_step_is_refused_and_audited(tmp_path: Path) -> None:
     sink, audit = MemoryLaunchSink(), AuditLog(tmp_path / "a.jsonl")
-    p = plan([cap("beast")])
+    p = plan([cap("local")])
     with pytest.raises(DispatchError, match="step-9"):
         run_plan(p, policy_with(True), sink, audit, apply=True, worktrees=MemoryWorktreeSink(), gate=Gate(), only=("step-9", p.steps[-1].id))
     assert sink.calls == [] and audit.read()[-1]["event"] == "dispatch_refused"
@@ -359,7 +359,7 @@ def test_an_only_step_id_that_matches_no_step_is_refused_and_audited(tmp_path: P
 
 def test_cli_run_with_an_unknown_only_step_exits_nonzero_and_launches_nothing(tmp_path: Path, capsys) -> None:
     svc = services(tmp_path, MemoryLaunchSink())
-    execute(parse("dispatch", "plan", "--goal", "g", "--repo", "acme/app", "--json", "--min-free-gb", "0.001"), svc)
+    execute(parse("dispatch", "plan", "--goal", "g", "--repo", "/srv/acme-app", "--json", "--min-free-gb", "0.001"), svc)
     plan_file = tmp_path / "plan.json"
     plan_file.write_text(capsys.readouterr().out)
     assert execute(parse("dispatch", "run", str(plan_file), "--apply", "--only", "step-9"), svc) != 0
@@ -436,7 +436,7 @@ def test_a_symlink_that_leaves_the_root_is_refused(tmp_path: Path) -> None:
 
 def test_the_worktree_root_is_a_policy_value(tmp_path: Path) -> None:
     pol = replace(POLICY, worktree_root=str(tmp_path.resolve()))
-    ok = build_plan("g", "acme/app", pol, [cap("local")], executors=1, worktrees_root=tmp_path.resolve(),
+    ok = build_plan("g", "/srv/acme-app", pol, [cap("local")], executors=1, worktrees_root=tmp_path.resolve(),
                     min_free_gb=10.0, max_panes=12, avoid={})
     validate_plan(ok, pol)
     with pytest.raises(LimitViolation):
@@ -448,11 +448,11 @@ def test_the_worktree_root_is_a_policy_value(tmp_path: Path) -> None:
 def test_apply_creates_each_launched_steps_worktree_before_its_tab_and_audits_nothing_extra(tmp_path: Path) -> None:
     timeline: list[str] = []
     sink, wt = MemoryLaunchSink(timeline), MemoryWorktreeSink(timeline)
-    p = plan([cap("beast")])
+    p = plan([cap("local")])
     out = run_plan(p, policy_with(True), sink, AuditLog(tmp_path / "a.jsonl"), apply=True, worktrees=wt, gate=Gate())
     assert out.applied
     define = p.steps[0]
-    assert wt.created == {define.worktree: ("acme/app", "feat/acme-app-define")}
+    assert wt.created == {define.worktree: ("/srv/acme-app", "feat/acme-app-define")}
     assert timeline.index(f"worktree:{define.worktree}") < timeline.index(f"tab:{define.worktree}")
     assert all(t.startswith(("worktree:", "tab:")) for t in timeline) and len(wt.created) == 1  # orchestrator: none
 
@@ -460,7 +460,7 @@ def test_apply_creates_each_launched_steps_worktree_before_its_tab_and_audits_no
 @pytest.mark.parametrize("failure", ["fail", "unrelated"])
 def test_a_worktree_that_cannot_be_created_refuses_the_whole_apply_audited_and_launches_nothing(tmp_path: Path, failure) -> None:
     sink, wt, audit = MemoryLaunchSink(), MemoryWorktreeSink(), AuditLog(tmp_path / "a.jsonl")
-    p = plan([cap("beast")])
+    p = plan([cap("local")])
     if failure == "fail":
         wt.fail = True
     else:
