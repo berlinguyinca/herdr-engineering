@@ -95,6 +95,8 @@ def test_verify_and_canary_and_rollback_decisions():
     assert not pr.verify_new_build(T, None, 200, 100, 1, 1)[0]           # same pid
     assert pr.canary_decision({"result": "restarted"}) == "proceed"
     assert pr.canary_decision({"result": "failed"}) == "rollback"
+    assert pr.canary_decision({"result": "current"}) == "proceed"      # became current after discovery
+    assert not pr.verify_new_build(T, None, 200, 100, 1, 2, new_is_pi=False)[0]   # a shell is not pi
 
 
 def test_continue_message_never_approves():

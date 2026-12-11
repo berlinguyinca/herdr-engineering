@@ -96,6 +96,9 @@ def cmd_stage(args) -> int:
 
 
 def _restart(args, target: str, previous: str | None, staged_at: float) -> dict:
+    if any(m is not None for m in _machines(args)) and not args.remote_staged:
+        raise pr.RolloutError("staging is local only: stage the revision on each remote machine first, "
+                              "then pass --remote-staged to restart its panes")
     timing = pr.Timing(idle_timeout=args.idle_timeout)
     script = Path(args.stage_script) if args.stage_script else None
     return pr.run_restart(_machines(args), target, previous, staged_at, timing, canary=args.canary,
@@ -115,16 +118,12 @@ def cmd_restart(args) -> int:
     if not target:
         print("no --revision and no installed revision", file=sys.stderr)
         return 2
-    info = pr.installed_info(_home(args))
-    if info.get("revision") != target:
-        print(f"{target[:12]} is not the staged revision ({(info.get('revision') or 'none')[:12]}); run stage first",
-              file=sys.stderr)
-        return 2
+    pr.verify_staged(target, _home(args))      # installed.json AND settings.json packages must point at it
     staged_at = (_home(args) / ".local/share/herdr-engineering/pi/installed.json").stat().st_mtime
     res = _restart(args, target, args.previous, staged_at)
     path = _record(args, target, args.previous, res)
     print(json.dumps({**res, "record": str(path)}, indent=1, sort_keys=True))
-    return 1 if res["stopped"] else 0
+    return 1 if res["stopped"] or any(p["result"] == "failed" for p in res["panes"]) else 0
 
 
 def cmd_run(args) -> int:
@@ -147,7 +146,7 @@ def cmd_run(args) -> int:
     res = _restart(args, target, previous, staged_at)
     path = _record(args, target, previous, res, {"staged": staged})
     print(json.dumps({**res, "record": str(path)}, indent=1, sort_keys=True))
-    return 1 if res["stopped"] else 0
+    return 1 if res["stopped"] or any(p["result"] == "failed" for p in res["panes"]) else 0
 
 
 def cmd_doctor(args) -> int:
@@ -199,6 +198,8 @@ def register(sub) -> None:
         sp.add_argument("--idle-timeout", type=float, default=600.0, help="seconds to wait for a busy pane (then skipped)")
         sp.add_argument("--continue", dest="cont", action="store_true", help="send the continue prompt to restarted panes")
         sp.add_argument("--previous", help="previous revision for canary rollback (restart only)")
+        sp.add_argument("--remote-staged", action="store_true",
+                        help="restart: assert the target revision is already staged on every --machine")
         sp.add_argument("--dry-run", action="store_true")
         sp.add_argument("--install-integration", action="store_true", help="doctor: run `herdr integration install pi`")
 

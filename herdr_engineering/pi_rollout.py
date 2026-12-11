@@ -119,18 +119,19 @@ def order_for_restart(panes: list[PiPane], target: str, canary: str | None = Non
 
 
 def verify_new_build(target: str, pi_eng_rev: str | None, new_pid_started: float | None,
-                     staged_at: float, old_pid: int | None, new_pid: int | None) -> tuple[bool, str]:
+                     staged_at: float, old_pid: int | None, new_pid: int | None,
+                     new_is_pi: bool = True) -> tuple[bool, str]:
     """Reported build wins; a pane that reports none passes on a new pid started after staging."""
     if pi_eng_rev is not None:
         return (pi_eng_rev == target, f"pi_eng_rev={pi_eng_rev[:12]}")
-    if new_pid is not None and new_pid != old_pid and new_pid_started is not None and new_pid_started > staged_at:
+    if new_pid is not None and new_pid != old_pid and new_is_pi and new_pid_started is not None and new_pid_started > staged_at:
         return True, "pi_eng_rev not reported; new pid started after staging"
     return False, "pi_eng_rev not reported and no new pid started after staging"
 
 
 def canary_decision(canary_result: dict[str, Any]) -> str:
     """`proceed` when the canary came back on the target, else `rollback` (restage previous, restart canary)."""
-    return "proceed" if canary_result.get("result") == "restarted" else "rollback"
+    return "proceed" if canary_result.get("result") in ("restarted", "current") else "rollback"
 
 
 def continue_message(revision: str, build: str | None = None) -> str:
@@ -319,10 +320,14 @@ class Herdr:
         got = parse_pi_panes(self.json(["agent", "get", pane_id]), self.machine)
         return got[0] if got else None
 
-    def foreground_pid(self, pane_id: str) -> int | None:
+    def foreground(self, pane_id: str) -> dict[str, Any] | None:
         info = self.json(["pane", "process-info", "--pane", pane_id])["result"]["process_info"]
         procs = info.get("foreground_processes") or []
-        return procs[0]["pid"] if procs else None
+        return procs[0] if procs else None
+
+    def foreground_pid(self, pane_id: str) -> int | None:
+        proc = self.foreground(pane_id)
+        return proc["pid"] if proc else None
 
     def read(self, pane_id: str, lines: int = 200) -> str:
         return self.run(["pane", "read", pane_id, "--lines", str(lines)])
@@ -371,8 +376,17 @@ class Timing:
 
 def restart_pane(h: Herdr, pane: PiPane, target: str, staged_at: float, timing: Timing,
                  log: Callable[[str], None] = lambda s: None) -> dict[str, Any]:
-    """Restart one pi pane in place. Never interrupts: a non-idle pane is waited for, then re-checked."""
+    """Restart one pi pane in place. Never interrupts: a non-idle pane is waited for, then re-checked.
+    A herdr error mid-way is returned as `failed` with everything learned so far (pids, session id)."""
     rec: dict[str, Any] = {"pane": pane.pane_id, "machine": h.machine, "from_rev": pane.pi_eng_rev}
+    try:
+        return _restart_pane(h, pane, target, staged_at, timing, rec, log)
+    except HerdrEngineeringError as e:
+        return {**rec, "result": "failed", "reason": f"herdr error: {e}"}
+
+
+def _restart_pane(h: Herdr, pane: PiPane, target: str, staged_at: float, timing: Timing,
+                  rec: dict[str, Any], log: Callable[[str], None]) -> dict[str, Any]:
     current = h.pane(pane.pane_id)
     if current is None:
         return {**rec, "result": "skipped", "reason": "pane no longer reports a pi agent"}
@@ -409,12 +423,14 @@ def restart_pane(h: Herdr, pane: PiPane, target: str, staged_at: float, timing: 
     ok, why, new_pid = False, "timed out waiting for the new pi", None
     while time.monotonic() < deadline:
         time.sleep(timing.poll)
-        new_pid = h.foreground_pid(pane.pane_id)
+        fg = h.foreground(pane.pane_id)
+        new_pid = fg["pid"] if fg else None
         if new_pid is None or new_pid == old_pid:
             continue
         now = h.pane(pane.pane_id)
         started = pid_start_time(new_pid) if h.machine is None else None
-        ok, why = verify_new_build(target, now.pi_eng_rev if now else None, started, staged_at, old_pid, new_pid)
+        ok, why = verify_new_build(target, now.pi_eng_rev if now else None, started, staged_at, old_pid, new_pid,
+                                   new_is_pi=(fg.get("argv0") == "pi" and now is not None))
         if ok:
             break
         if now and now.pi_eng_rev is not None:   # reported a different build: no point waiting longer
@@ -441,10 +457,7 @@ def run_restart(machines: list[str | None], target: str, previous: str | None, s
     canary_pending = True
     for pane in queue:
         h = herdrs[pane.machine]
-        try:
-            res = restart_pane(h, pane, target, staged_at, timing, log)
-        except HerdrEngineeringError as e:
-            res = {"pane": pane.pane_id, "machine": pane.machine, "result": "failed", "reason": f"herdr error: {e}"}
+        res = restart_pane(h, pane, target, staged_at, timing, log)
         results.append(res)
         log(f"{pane.pane_id}: {res['result']}" + (f" ({res.get('reason')})" if res.get("reason") else ""))
         if res["result"] == "restarted" and send_continue:
@@ -454,8 +467,8 @@ def run_restart(machines: list[str | None], target: str, previous: str | None, s
             except HerdrEngineeringError as e:
                 res["continue_sent"] = False
                 res["continue_error"] = str(e)
-        if res["result"] == "skipped":
-            continue                      # a skipped pane never tested the release: the next one is the canary
+        if res["result"] in ("skipped", "current"):
+            continue                      # such a pane never tested the release: the next one is the canary
         first, canary_pending = canary_pending, False
         if first and canary_decision(res) == "rollback":
             out["stopped"] = f"canary {pane.pane_id} failed: {res.get('reason')}"
