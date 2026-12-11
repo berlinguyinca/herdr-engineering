@@ -5,13 +5,6 @@ YYYY-MM-DD. The format follows Keep a Changelog.
 
 ## [Unreleased]
 
-### Add: `coordinate` skill: look at other panes and upstream before working, pushing and fixing
-
-- Why: sessions between 2026-12-09 and 12-11 fixed one CI breakage three ways, fixed a uv.lock failure twice (woodpecker-slurm #59, #1099), built the same guard feature as main (pi-engineering #782 vs #787/#790), staged pi releases in parallel, messaged a CI owner that had handed off, and cancelled reviewed pipelines with extra pushes.
-- New skill `skills/coordinate` (installed with the verification skill set): before starting, list herdr panes (`herdr agent list`, `herdr agent read`), open/merged PRs and `origin/main` for the same area, worktrees and owners; claim work by pane name and early push; merge main before every push; one push per batch of fixes; tell a shared or runner failure from your own and route it to its owner; merge through CI at `mode: on` or `gh pr merge --auto --squash` elsewhere.
-- The `HERDR:VERIFY` activation block gains a "Coordinate" line pointing at the skill.
-- Fix unstuck-guidance follow-ups: the repeat hook now fires only when the same call returns the same result (or failure) on consecutive repeats, so verify loops stay silent; hook state locks are kept young and stale `*.tmp` files pruned; the SSH block line states the never-replace-a-host-key rule; `doctor ssh` reports non-string inventory keys as `invalid_host` instead of crashing.
-
 ### Add: guide agents out of the places they get stuck (waiting, repetition, guessed flags, ssh)
 
 - Why: 14 days of real sessions showed sleep-and-poll waiting in 29 of 94 sessions (about 11 h idle), 21 classifier denials retried as variants in 12 sessions, repeated identical calls (59 signatures in 16 sessions), 22 guessed-flag errors in 11 sessions, ssh host-key/publickey/alias failures on several hosts, and agents parked 10 h and 69 h on owner questions. See `docs/operations/agent-guidance.md`.
