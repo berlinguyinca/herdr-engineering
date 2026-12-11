@@ -2017,7 +2017,7 @@ Key files must be mode 0600 and are refused otherwise; the key is never printed.
 ### Change: reduce Postgres memory footprint (control-plane memory design W4a)
 
 - `deploy/control-plane/compose.yaml`: `shared_buffers` 8GB → 1GB and `maintenance_work_mem` 1GB → 256MB; `effective_cache_size` is unchanged (a planner hint, no memory is allocated). This is the Postgres-settings half of W4a; the safety-cap container memory limits follow in their own work item.
-- The settings take effect only when the Postgres container is recreated. `deploy.sh` recreates the app services with `--no-deps` and leaves Postgres running, so a normal deploy does not apply them. Recreating Postgres on the live host is an operator step outside this change. It restarts Postgres, and the smaller buffer pool starts cold. Rollback is reverting this commit and recreating Postgres the same way.
+- The settings take effect only when the Postgres container is recreated. `deploy.sh` recreates the app services with `--no-deps` and leaves Postgres running, so a normal deploy does not apply them. Recreating Postgres on the live host is an operator step outside this change. It restarts Postgres, and the smaller buffer pool starts cold. Rollback is reverting this commit; like the change itself, it takes effect only when the operator recreates Postgres.
 - Test: `tests/control_plane/test_compose_postgres_settings.py` pins the three values in compose.yaml.
 
 ### Fix: the review gate converges: severity decides what blocks, local and CI agree
