@@ -112,6 +112,8 @@ def pane_action(pane: PiPane, target: str) -> str:
 def order_for_restart(panes: list[PiPane], target: str, canary: str | None = None) -> list[PiPane]:
     """Panes needing a restart, canary first. The canary is the requested pane, else the first idle one."""
     todo = [p for p in panes if pane_action(p, target) != "current"]
+    if canary and canary not in {p.pane_id for p in todo}:
+        raise RolloutError(f"canary {canary} is not a pi pane that needs a restart")
     todo.sort(key=lambda p: (pane_action(p, target) != "restart", p.machine or "", p.pane_id))
     if canary:
         todo.sort(key=lambda p: p.pane_id != canary)  # stable: canary to the front
@@ -124,7 +126,7 @@ SHELLS = {"zsh", "bash", "sh", "fish", "dash", "ksh", "tcsh"}
 def at_shell(fg: dict[str, Any] | None) -> bool:
     """True when the pane's foreground is a login/interactive shell (or nothing), so a command is safe to type."""
     if not fg:
-        return True
+        return False      # no positive shell identity: do not type
     return os.path.basename(str(fg.get("argv0", ""))).lstrip("-") in SHELLS
 
 
@@ -187,8 +189,8 @@ def write_record(record: dict[str, Any], directory: Path | None = None) -> Path:
     while path.exists():
         path = directory / f"{stamp}-{(record.get('revision') or 'none')[:12]}-{n}.json"
         n += 1
-    tmp = path.with_suffix(".tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    tmp = path.with_suffix(f".{os.getpid()}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "w") as fh:
         fh.write(json.dumps(record, indent=1, sort_keys=True) + "\n")
     os.replace(tmp, path)
@@ -442,7 +444,9 @@ def _restart_pane(h: Herdr, pane: PiPane, target: str, staged_at: float, timing:
         new_pid = fg["pid"] if fg else None
         if new_pid is None or new_pid == old_pid:
             continue
-        rec["new_pid"] = new_pid
+        if rec.get("new_pid") != new_pid:
+            rec["new_pid"] = new_pid
+            settle_at = time.monotonic() + min(15.0, timing.start_timeout / 4)   # settle from first sight of this pid
         now = h.pane(pane.pane_id)
         started = pid_start_time(new_pid) if h.machine is None else None
         ok, why = verify_new_build(target, now.pi_eng_rev if now else None, started, staged_at, old_pid, new_pid,
@@ -512,8 +516,8 @@ def rollback_canary(h: Herdr, pane: PiPane, failed: dict[str, Any], previous: st
     if not session:
         return {"result": "restaged_only", "revision": previous, "reason": "canary has no session id; restart it by hand"}
     live = h.pane(pane.pane_id)
-    if live and live.status != "idle":
-        return {"result": "skipped", "reason": f"canary status {live.status}; not interrupted; restaged {previous[:12]}"}
+    if live is None or live.status != "idle":
+        return {"result": "skipped", "reason": f"canary status {live.status if live else 'unknown'}; not interrupted; restaged {previous[:12]}"}
     fg_pi = h.foreground(pane.pane_id)
     if fg_pi and fg_pi.get("argv0") == "pi":                      # whatever pi is running now is the bad one
         h.type_command(pane.pane_id, "/quit")
