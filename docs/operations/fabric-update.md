@@ -28,7 +28,9 @@ Also: `prefix+u` in herdr (a popup, installed by `herdr-eng panes --install-keys
    - a host with agents running is **not** deferred (the nightly cron defers it): it gets every step above, and only
      the fabric-agent restart waits — it keeps the role's busy re-check, so it happens on a later run once the host is
      idle (`staged`, `⟳agent`);
-   - OS packages and the platform roles' package installs run only with `--os` (then with sudo), never on a busy host;
+   - OS packages and the platform roles' package installs run only with `--os` (then with sudo), never on a busy host.
+     Without `--os` the only sudo is a one-time `loginctl enable-linger` on a Linux host that does not linger yet
+     (lingering is read without sudo first);
    - the herdr binary is only checked against the pinned version (`⟳herdr`); it is never replaced or restarted.
 
 ## What it never does

@@ -59,7 +59,7 @@ def test_this_machine_runs_locally_and_the_others_over_their_saved_ssh_target(tm
     hosts = inv["all"]["children"]["herdr_fleet"]["hosts"]
     assert list(hosts) == ["local", "beast", "macbook-pro"]
     assert hosts["local"]["ansible_connection"] == "local" and "ansible_host" not in hosts["local"]
-    assert hosts["macbook-pro"] == {"ansible_host": "gw@mbp.lan:2222"}
+    assert hosts["macbook-pro"] == {"ansible_host": "mbp.lan", "ansible_user": "gw", "ansible_port": 2222}
 
 
 def test_host_narrows_the_run_and_an_unknown_name_is_refused(tmp_path):
@@ -196,3 +196,61 @@ def test_cli_help_names_every_flag():
                           capture_output=True, text=True, timeout=60)
     for flag in ("--check", "--os", "--host", "--json", "--wait"):
         assert flag in done.stdout
+
+
+def test_lingering_is_read_without_sudo_and_sudo_is_used_only_to_turn_it_on():
+    import yaml
+    block = next(t for t in yaml.safe_load((ROOT / "ansible/tasks/fabric-systemd.yml").read_text())
+                 if isinstance(t, dict) and "block" in t)["block"]
+    probe = next(t for t in block if t.get("name", "").startswith("Is lingering already on"))
+    enable = next(t for t in block if t.get("name", "").startswith("Enable lingering"))
+    assert probe["become"] is False and probe["check_mode"] is False
+    assert enable["become"] is True and "(linger_state.stdout | default('no') | trim) != 'yes'" in enable["when"]
+
+
+def test_check_mode_runs_the_play_with_check_from_anywhere_and_never_touches_the_controller(tmp_path, monkeypatch):
+    """fleet_update(check=True, playbook=..., extra_vars=...) end to end against a real clone of this repo, with a real
+    recording ``ansible-playbook`` on PATH (the real one would reach the fleet)."""
+    from herdr_engineering import fleet
+    clone = tmp_path / "checkout"
+    subprocess.run(["git", "clone", "-q", "--no-local", str(ROOT), str(clone)], check=True, timeout=300)
+    head = subprocess.run(["git", "-C", str(clone), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    bindir, record = tmp_path / "bin", tmp_path / "ansible.json"
+    bindir.mkdir()
+    stub = bindir / "ansible-playbook"
+    stub.write_text("#!/usr/bin/env python3\nimport json, os, sys\n"
+                    f"json.dump({{'argv': sys.argv[1:], 'roles': os.environ.get('ANSIBLE_ROLES_PATH')}}, open({str(record)!r}, 'w'))\n"
+                    "print('    \"msg\": \"HERDR_FLEET_UPDATE_RESULT {\\\\\"host\\\\\": \\\\\"local\\\\\", \\\\\"outcome\\\\\": \\\\\"updated\\\\\", "
+                    "\\\\\"reason\\\\\": \\\\\"a \\\\\\\\\\\\\\\\ b\\\\\", \\\\\"check\\\\\": true}\"')\n")
+    stub.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("HERDR_ENGINEERING_REPO", str(clone))
+    monkeypatch.chdir(tmp_path)                       # not inside any checkout: roles must still resolve
+    inv = tmp_path / "inv.json"
+    inv.write_text(json.dumps(fu.build_inventory([])))
+    report = fleet.fleet_update(inventory=inv, playbook="fleet-update.yml", check=True,
+                                extra_vars=fu.play_vars(os_packages=False, become=False))
+    got = json.loads(record.read_text())
+    assert got["argv"][-1] == "--check" and got["argv"][:2] == ["-i", str(inv)]
+    assert got["argv"][2].endswith("ansible/playbooks/fleet-update.yml")
+    extra = json.loads(got["argv"][got["argv"].index("-e") + 1])
+    assert extra["fleet_update_live"] is True and extra["herdr_engineering_revision"] == head
+    assert got["roles"] == str(clone / "ansible" / "roles")
+    for step in ("controller_pull", "controller_reinstall", "controller_fetch", "controller_build_hygiene"):
+        assert step not in report["steps"], step          # check mode never touches the controller
+    assert subprocess.run(["git", "-C", str(clone), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip() == head
+    results = fu.parse_results(report["ansible_stdout"])
+    assert results["local"]["reason"] == "a \\ b" and results["local"]["check"] is True   # a backslash survives
+
+
+def test_a_saved_target_with_user_and_port_becomes_separate_ansible_vars():
+    assert fu.ssh_vars("beast") == {"ansible_host": "beast"}
+    assert fu.ssh_vars("gw@mbp.lan") == {"ansible_host": "mbp.lan", "ansible_user": "gw"}
+    assert fu.ssh_vars("gw@mbp.lan:2222") == {"ansible_host": "mbp.lan", "ansible_user": "gw", "ansible_port": 2222}
+
+
+def test_a_nonfatal_controller_step_is_a_warning_not_a_failed_update():
+    assert "controller_build_hygiene" in fu.NONFATAL_STEPS and "controller_build_hygiene" not in fu.FATAL_STEPS
+    text = fu.render({"check": False, "revision": None, "warnings": ["controller_build_hygiene"],
+                      "hosts": [fu.host_row("h", {"host": "h", "outcome": "updated"}, False)]})
+    assert "warning (non-fatal" in text and "error:" not in text

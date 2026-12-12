@@ -28,7 +28,13 @@ DEFAULT_CHECKOUT = Path.home() / ".local" / "share" / "herdr-engineering" / "fle
 RESULT_MARK = "HERDR_FLEET_UPDATE_RESULT "
 _LABEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _TARGET = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._@:-]{0,253}$")   # an ssh alias or user@host[:port]; never '-…'
-STATUSES = ("updated", "staged", "unchanged", "planned", "deferred", "unreachable", "failed")
+STATUSES = ("updated", "staged", "planned", "deferred", "unreachable", "failed")
+# fleet_update steps that end the run before anything is deployed (a failure is the run's error), and the ones it treats
+# as non-fatal (reported as warnings; the hosts' results still decide the exit code).
+FATAL_STEPS = ("controller_clean", "controller_branch", "controller_fetch", "controller_ancestry", "select_revision",
+               "controller_pull", "controller_revision", "controller_reinstall", "controller_cleanup_disabled",
+               "controller_update_timer")
+NONFATAL_STEPS = ("controller_build_hygiene", "controller_handoff_refresh")
 
 
 class UpdateError(RuntimeError):
@@ -65,12 +71,25 @@ def fabric_machines(herdr: str | None = None, timeout: float = 20.0) -> list[dic
     return out
 
 
+def ssh_vars(target: str) -> dict:
+    """A saved herdr target (``alias``, ``user@host`` or ``user@host:port``) as ansible connection vars: ansible does not
+    split ``ansible_host`` itself, so ``user@host:port`` there would be resolved as one host name."""
+    user, _, rest = target.rpartition("@") if "@" in target else ("", "", target)
+    host, _, port = rest.partition(":")
+    out: dict = {"ansible_host": host}
+    if user:
+        out["ansible_user"] = user
+    if port.isdigit():
+        out["ansible_port"] = int(port)
+    return out
+
+
 def build_inventory(machines: list[dict], hosts: list[str] | None = None) -> dict:
     """The ansible inventory: ``local`` (connection local) plus each machine (``ansible_host`` = its SSH target),
     all in group ``herdr_fleet``. ``hosts`` narrows it; an unknown name raises."""
     entries: dict[str, dict] = {LOCAL: {"ansible_connection": "local", "ansible_python_interpreter": sys.executable}}
     for m in machines:
-        entries[m["name"]] = {"ansible_host": m["target"]}
+        entries[m["name"]] = ssh_vars(m["target"])
     if hosts:
         unknown = sorted(set(hosts) - set(entries))
         if unknown:
@@ -92,12 +111,14 @@ def parse_results(stdout: str) -> dict[str, dict]:
         i = line.find(RESULT_MARK)
         if i < 0:
             continue
-        text = line[i + len(RESULT_MARK):].strip().rstrip(",").strip()
-        if text.endswith('"'):
-            text = text[:-1]
-        text = text.replace('\\"', '"')
+        item = None
+        m = re.match(r'\s*"msg":\s*(".*")\s*,?\s*$', line)
         try:
-            item = json.loads(text)
+            if m:   # the debug task's line: decode the msg string first, then the payload inside it
+                msg = json.loads(m.group(1))
+                item = json.loads(msg[msg.index(RESULT_MARK) + len(RESULT_MARK):])
+            else:   # a plain line (another callback)
+                item = json.loads(line[i + len(RESULT_MARK):].strip())
         except ValueError:
             continue
         if isinstance(item, dict) and item.get("host"):
@@ -156,6 +177,8 @@ def render(report: dict) -> str:
     if any(r["herdr_restart_pending"] for r in rows):
         lines.append("  ⟳herdr: herdr is not the pinned version; it is never restarted for you.")
     lines.append("  pi-engineering is updated separately: /pie update in pi.")
+    if report.get("warnings"):
+        lines.append(f"  warning (non-fatal, see herdr-eng doctor): {', '.join(report['warnings'])}")
     if report.get("error"):
         lines.append(f"\n  error: {report['error']}")
     return "\n".join(lines)
@@ -211,11 +234,12 @@ def run_update(*, hosts: list[str] | None = None, check: bool = False, os_packag
                        for k, v in raw.get("steps", {}).items() if isinstance(v, dict)}
     report["hosts"] = [host_row(n, results.get(n), n in down) for n in names] if (results or down or out) else []
     failed_step = next((k for k, v in raw.get("steps", {}).items()
-                        if isinstance(v, dict) and v.get("ok") is False and k not in ("fleet_sync", "revision_parity",
-                                                                                       "agent_rules")), None)
+                        if isinstance(v, dict) and v.get("ok") is False and k in FATAL_STEPS), None)
     report["error"] = raw.get("error") or (f"controller step failed: {failed_step}" if failed_step else None)
+    report["warnings"] = sorted(k for k, v in raw.get("steps", {}).items()
+                                if isinstance(v, dict) and v.get("ok") is False and k in NONFATAL_STEPS)
     report["ok"] = (report["error"] is None and bool(report["hosts"])
-                    and all(r["status"] in ("updated", "staged", "unchanged", "planned") for r in report["hosts"]))
+                    and all(r["status"] in ("updated", "staged", "planned") for r in report["hosts"]))
     return report
 
 
