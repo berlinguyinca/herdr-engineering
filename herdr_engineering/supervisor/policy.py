@@ -33,7 +33,7 @@ POLICY_VERSION = 1
 SUSPECT_RULE_ID = "suspect-injection"
 STALL_RULE_ID = "stall"
 _RULE_KEYS = {"id", "verdict", "reason", "harness", "kind", "action", "cwd_glob", "machine", "branch"}
-_TOP_KEYS = {"version", "rules", "limits", "remediations", "ci", "permsync"}
+_TOP_KEYS = {"version", "rules", "limits", "remediations", "ci", "dispatch", "restart", "permsync"}
 _CI_KEYS = {"pending_too_long_minutes", "actions"}
 _LIMIT_KEYS = ("per_pane_per_hour", "global_per_hour", "breaker_threshold", "breaker_window_s")
 # An APPROVE applies to exactly one physical line. A permission box may carry a description line under the command, but
@@ -155,6 +155,42 @@ class CiPolicy:
 
 
 @dataclass(frozen=True)
+class DispatchPolicy:
+    """The `dispatch:` section. `allow_apply` (default false) is the policy gate on launching anything; the model ids
+    live here (not in code) so a model change is a config change; effort max/ultra and Fable need a human flag."""
+
+    allow_apply: bool = False
+    max_executors: int = 4
+    max_orchestrators: int = 2
+    qwen4_model: str = "metabolomics/qwen4-35b_a3b-modality-text-quant-w4a8"
+    autospec_profile: str = "qwen4-35b-w4a8-gateway"
+    define_model: str = "sonnet"
+    orchestrator_model: str = "opus"
+    allow_max_effort: bool = False
+    allow_fable: bool = False
+    worktree_root: str = "~/.local/share/worktrees"  # every orchestrator cwd and step worktree must be under it
+
+
+@dataclass(frozen=True)
+class RestartPolicy:
+    """The `restart:` section: `allow_apply` (default false) gates every restart action."""
+
+    allow_apply: bool = False
+    human_quiet_s: float = 300.0
+    handoff_max_age_s: float = 3600.0
+    cooldown_s: float = 900.0  # a pane that was restarted is left alone this long
+    resume_prompt: str = "Continue from where you stopped. If something failed, say what, then retry once."
+    pi_context_tokens: int = 131072
+    claude_context_tokens: int = 200000
+    codex_context_tokens: int = 200000
+
+    def context_tokens(self, harness: str) -> int:
+        """The context window configured for a harness; 0 (unknown) never qualifies as a switch target."""
+        return {"pi": self.pi_context_tokens, "claude": self.claude_context_tokens,
+                "codex": self.codex_context_tokens}.get(harness, 0)
+
+
+@dataclass(frozen=True)
 class PermsyncPolicy:
     """The `permsync:` section: `allow_apply` (default false) gates `permsync apply`, which is only a stub here."""
 
@@ -167,6 +203,8 @@ class Policy:
     limits: Limits = Limits()
     remediations: dict[PromptKind, Remediation] = field(default_factory=dict)
     ci: CiPolicy = CiPolicy()
+    dispatch: DispatchPolicy = DispatchPolicy()
+    restart: RestartPolicy = RestartPolicy()
     permsync: PermsyncPolicy = PermsyncPolicy()
 
     def remediation_for(self, kind: PromptKind) -> Remediation | None:
@@ -511,6 +549,8 @@ def parse_policy(text: str) -> Policy:
     seen: set[str] = set()
     return Policy(tuple(_parse_rule(r, seen) for r in rules), _parse_limits(data.get("limits")),
                   _parse_remediations(data.get("remediations")), _parse_ci(data.get("ci")),
+                  _parse_section("dispatch", data.get("dispatch"), DispatchPolicy),
+                  _parse_section("restart", data.get("restart"), RestartPolicy),
                   _parse_section("permsync", data.get("permsync"), PermsyncPolicy))
 
 

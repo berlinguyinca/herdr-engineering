@@ -20,7 +20,9 @@ Environment:
   HERDR_GH_APP_ID           App id (default 5532935, herdr-engineering)
   HERDR_GH_APP_KEY          private key (default ~/.config/herdr-engineering/github-app/github-app.pem)
   HERDR_GH_REAL             the real gh binary (default: next `gh` on PATH that is not this file)
-  GH_TOKEN / GITHUB_TOKEN   already set by the caller: respected, the App is not used
+  GH_TOKEN / GITHUB_TOKEN   already set by the caller: respected, the App is not used, unless
+  HERDR_GH_APP_OVER_CALLER_TOKEN=on   a service that sets GH_TOKEN for its own login (fleet automerge)
+                            opts in: allowlisted reads use the App, everything else keeps that token
 """
 from __future__ import annotations
 
@@ -871,8 +873,11 @@ def main(argv: list[str]) -> int:
         return 127
     args = argv[1:]
     env = os.environ.copy()
+    caller_token = bool(env.get("GH_TOKEN") or env.get("GITHUB_TOKEN"))
+    # A caller's own token wins, unless it opts in to App reads (its token stays for every other call).
+    over_caller = env.get("HERDR_GH_APP_OVER_CALLER_TOKEN", "off").lower() in ("on", "1", "true")
     use_app = (env.get("HERDR_GH_APP", "on").lower() not in ("off", "0", "false")
-               and not env.get("GH_TOKEN") and not env.get("GITHUB_TOKEN")
+               and (not caller_token or over_caller)
                and args and args[0] not in ("auth", "config", "extension", "alias", "help",
                                             "--version", "version", "completion"))
     if use_app and (needs_user_identity(args) or not targets_github_com(args)):
@@ -882,7 +887,8 @@ def main(argv: list[str]) -> int:
     # Writes keep the operator's login unless HERDR_GH_APP_WRITES=on: who posted a comment, status or PR is
     # visible, and checks such as the herdr pipeline's trusted_logins depend on it.
     writes_on = env.get("HERDR_GH_APP_WRITES", "off").lower() in ("on", "1", "true")
-    needed = write_permissions(args) if use_app and writes_on and not is_read(args) else None
+    needed = (write_permissions(args) if use_app and writes_on and not caller_token and not is_read(args)
+              else None)
     if reading or needed:
         owner = owner_of(args)
         got = token_for(owner) if owner else None

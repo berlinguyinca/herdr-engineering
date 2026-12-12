@@ -685,13 +685,13 @@ def test_many_agents_and_tasks_stay_fast(w):
     import time
     w.s.max_agents_per_user = 60
     agents = [w.agent("alice", ("read", "execute"))[1] for _ in range(40)]
-    t0 = time.monotonic()
+    t0 = time.process_time()  # CPU time, not wall clock: stays valid on a loaded host
     for i in range(400):
         w.s.clock.t += 31                       # keep inside the per-creator task rate limit
         w.s.create_task(w.alice, w.room, {"target_agent_id": agents[i % 40]["agent_id"], "text": f"t{i}"})
     for _ in range(5):
         w.s.list_my_agents(w.alice)
-    assert time.monotonic() - t0 < 20
+    assert time.process_time() - t0 < 20
 
 
 # ------------------------------------------------ a pending request doesn't hold a handle

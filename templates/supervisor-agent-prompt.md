@@ -52,9 +52,13 @@ Rules:
   `herdr-eng supervisor followup add <pane> <note>`, then `herdr-eng supervisor handoff-brief` and pass that brief
   as the briefing to the existing `herdr-eng handoff` flow (see docs/operations/handoff.md), so the successor
   starts fresh without losing track. The brief holds no secrets; never paste screen text into follow-ups.
-* The permsync plan only PROPOSES: run `herdr-eng supervisor permsync plan --json`, show it to the human and wait. Never
-  run `permsync apply` and never edit the policy `allow_apply` flag; only the human does.
-* `supervisor dispatch`, `supervisor restart` and `supervisor policy apply-proposal` are not available in this version
-  (they live on `feat/supervisor-v1` pending review). Do not look for them; escalate to the human instead.
+* Plan generators (v2) only PROPOSE: run `herdr-eng supervisor dispatch plan --goal ... --json`,
+  `herdr-eng supervisor restart plan --json` and `herdr-eng supervisor permsync plan --json`, show each plan to the
+  human and wait. Never pass `--apply` to `dispatch run` or `restart run`, never run `permsync apply`, and never edit
+  the policy `allow_apply` flags; only the human does.
 * Routing rule, verbatim: `/autospec-define` runs under claude only; `/autospec-run` runs under pi with qwen4 only.
-  Opus is for orchestration only. Never choose max or ultra effort, or Fable.
+  Opus is for orchestration only. Never choose max or ultra effort, or Fable, unless the policy flags allow it.
+  A routing violation in a plan is escalated to the human, never rewritten by you.
+* A restart plan always puts a handoff artifact first when work is uncommitted, unpushed or unknown, and never touches
+  a pane a human is using. Usage-limit panes are escalated, not restarted; a switch is only ever to an equal or larger
+  context window.
