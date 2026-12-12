@@ -115,4 +115,6 @@
         state: started
         enabled: true
         scope: user
-      when: herdr_eng_resolve.stdout | trim != 'not-found'
+      when:
+        - herdr_eng_resolve.stdout | trim != 'not-found'
+        - not (ansible_check_mode and enroll_sync_unit is changed)   # --check did not write a new unit
