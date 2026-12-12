@@ -144,3 +144,17 @@ class HerdrCli:
         """Press `keys` (Herdr's lowercase names, e.g. enter) in the pane."""
         done = self._run(["pane", "send-keys", pane_id, *keys], _QUICK_CALL_S)
         return done is not None and done.returncode == 0
+
+    def read_recent(self, pane_id: str, lines: int = 400) -> str:
+        """The recent scrollback as plain text (a question's answer is read from it); "" on failure."""
+        done = self._run(["agent", "read", pane_id, "--source", "recent", "--lines", str(lines)], _QUICK_CALL_S)
+        return done.stdout if done is not None and done.returncode == 0 else ""
+
+    def notify(self, title: str, body: str) -> bool:
+        """Show the operator a Herdr notification (`herdr notification show`); False when Herdr could not."""
+        done = self._run(["notification", "show", title, "--body", body], _QUICK_CALL_S)
+        return done is not None and done.returncode == 0
+
+    def close_pane(self, pane_id: str) -> bool:
+        done = self._run(["pane", "close", pane_id], _QUICK_CALL_S)
+        return done is not None and done.returncode == 0

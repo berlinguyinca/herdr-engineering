@@ -81,7 +81,7 @@ def test_a_retry_after_a_refusal_looks_at_the_session_again(tmp_path: Path) -> N
     done = takeovermod.run_takeover(
         ref, ClaudeAdapter(home=tmp_path / "home"), "handoff_" + "a" * 32, CFG, EventLog(tmp_path / "store"), fake,
         HerdrCli("/nonexistent/herdr"), store_root=tmp_path / "store", worktree=tmp_path, push_allowed=False, env={},
-        retry_delay_s=0.0, compact_ready_timeout_s=0.1, sleep=lambda _s: None, ready=ready)
+        retry_delay_s=0.0, sleep=lambda _s: None, ready=ready)
     assert done is None and calls.read_text().split().count("takeover") == 1 and len(looks) == 2
     names = [e.event for e in EventLog(tmp_path / "store").read()]
     assert names == ["handoff.takeover_started"] * 2  # the chain's and the one attempt; no terminal event: the chain goes on

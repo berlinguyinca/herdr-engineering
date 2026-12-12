@@ -609,6 +609,17 @@ def _build_parser() -> argparse.ArgumentParser:
     p2.add_argument("--editable", action="store_true", help="link: say that this is a checkout (editable) install")
     p2.add_argument("--herdr-bin", default=None, help="link: the herdr binary (default: $HERDR_BIN, else herdr)")
     p2.set_defaults(func=_cmd_handoff_controller)
+    p2 = hsub.add_parser("ask", help="ask a handed-off (kept) source session a follow-up question; prints its answer")
+    p2.add_argument("target", help="the handoff id, or the source pane id")
+    p2.add_argument("question")
+    p2.add_argument("--timeout", type=_wait_seconds, default=600.0, metavar="S", help="give up after this many seconds (default 600)")
+    p2.add_argument("--json", action="store_true")
+    p2.set_defaults(func=_cmd_handoff_ask)
+    p2 = hsub.add_parser("release", help="release a handed-off source: ask its harness to exit and close its pane, once its worktree is durable")
+    p2.add_argument("handoff_id")
+    p2.add_argument("--force", action="store_true", help="close even with uncommitted or unpushed work in the source worktree")
+    p2.add_argument("--json", action="store_true")
+    p2.set_defaults(func=_cmd_handoff_release)
 
     # handoff autopilot ----------------------------------------------------
     p2 = hsub.add_parser(
@@ -1645,8 +1656,11 @@ def _cmd_handoff_auto(args) -> int:
         items = [*ha.check(home), *check_items()]
     elif args.auto_action == "install" and args.subagents_only:
         items = ha.install_subagent_hooks(home, dry_run=args.dry_run)
+    elif args.auto_action == "install":  # the hooks, then Herdr's agent-state integrations (without them no session is visible)
+        from . import handoff_integrations as hi
+        items = [*ha.install(home, dry_run=args.dry_run), *hi.install(home, dry_run=args.dry_run)]
     else:
-        items = (ha.install if args.auto_action == "install" else ha.uninstall)(home, dry_run=args.dry_run)
+        items = ha.uninstall(home, dry_run=args.dry_run)
     ok = all(i.action not in ha.FAIL_ACTIONS for i in items)
     if args.json:
         _print_json({"ok": ok, "results": [i.to_dict() for i in items]})
@@ -1674,8 +1688,22 @@ def _cmd_handoff_controller(args) -> int:
     if args.controller_action == "status":
         ctl = controller.build_controller(os.environ, require_binaries=False)
         print("\n".join(controller.status_lines(ctl.state_dir, ctl.log)))
-        return 0
+        from .handoff_controller_state import integration_items
+        warnings = [i for i in integration_items(os.environ) if i.action == "missing"]
+        for item in warnings:
+            print(f"WARN {item.target}: {item.detail}")
+        return 1 if warnings else 0
     return controller.serve(interval_s=args.interval, once=args.once)
+
+
+def _cmd_handoff_ask(args) -> int:
+    from .handoff_controller.qa import ask_for_cli
+    return ask_for_cli(os.environ, args.target, args.question, args.timeout, args.json)
+
+
+def _cmd_handoff_release(args) -> int:
+    from .handoff_controller.qa import release_for_cli
+    return release_for_cli(os.environ, args.handoff_id, args.force, args.json)
 
 
 def _cmd_handoff_controller_link(args) -> int:
