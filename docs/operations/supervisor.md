@@ -184,6 +184,69 @@ start with `-` or `/`). `npm run`, `pnpm run` and `yarn run` are never learnable
 `ruff format --check`, `cargo fmt --check`, `tsc --noEmit`; no `--write`, `--fix`, `-w`, `-i` or `--in-place`).
 Commands off the list are not proposed.
 
+## Peer approvals
+
+The supervisor exists so the owner is not the approval bottleneck. When policy escalates a pane prompt and the escalation is
+**peer-approvable**, the supervisor files a request in a durable inbox instead of waiting for the human. Another of the owner's
+own sessions (a pane or agent the owner drives) answers it with one command; the `run --apply` loop then sends the keys once.
+The how-to for the answering session is [peer-approvals-howto.md](peer-approvals-howto.md).
+
+**What is peer-approvable.** Only a plain ESCALATE of a yes/no permission or continue prompt, and only when marked: the policy
+`peer.approvable_reasons: [default]` (no rule matched, an unknown command; the packaged default policy sets it) or an escalate
+rule with `peer_approvable: true`. The default is false. Nothing in `guard-*`, `suspect-injection` or `stall` can be marked.
+
+**Hard floor, never released by a peer** (it stays with the human, checked again when a request is filed and when it is used):
+protected, credential, agent, git, CI, policy and approvers paths; force push, `--admin`, merges, anything naming main, master,
+trunk, develop, release or prod; production deploys, rollouts and infra tools; credential or token minting; permission or
+privilege changes (`chmod`, `chown`, `sudo`, allowlists); deletes, and any delete on a remote machine; payments; pipes into a
+shell; questions and multi-line actions. Blast-radius caps, the circuit breaker, the kill switch, the heartbeat gate, the human
+lock, the pane re-check and the branch gate all still run after an approval.
+
+**Request.** `<state>/peer/requests/<id>.json`: id (`pa-xxxxxxxx`), pane and machine, harness, kind, the exact action text, the
+rule that escalated, the action hash, created and expires (default 900 s, `peer.ttl_s`). The hash is the SHA-256 of pane, harness,
+kind, action text and the prompt's excerpt hash, so it names one action at one pane. `run` reports `peer_pending` meanwhile and
+does not raise a human escalation. When a request expires unanswered, is denied or is used, the same prompt goes to the human
+as a normal escalation and no new request is filed for it for an hour.
+
+**Response.** `supervisor approvals approve <id> --by <session> --hash <action_hash>` (or `deny <id> --by <session>`) writes
+`<state>/peer/responses/<id>.<nonce>.json`. It is accepted only when every one of these holds:
+
+1. The author is on the allowlist `~/.config/herdr-eng/supervisor-approvers.yaml` (`approvers: [name, ...]`). It lives
+   outside the agent-writable policy, must be mode 0600, owned by the current user, in a directory that is not group/world
+   writable, and not a symlink. No supervisor code path writes it, and `.config/herdr-eng` and `supervisor-approvers*` are
+   protected paths, so an agent edit of it escalates. Create it by hand. Without it peer approvals are off.
+2. It names an open request id and the full action hash of that exact action (no wildcard, no prefix, no class approval).
+3. It is single use: the first valid answer wins through an exclusive marker in `done/`; a copied response is replayed and ignored.
+   A send that was only deferred (pause, cap, human at the pane, dry run) releases the marker; keys sent, a changed prompt or
+   branch burn it.
+4. It is not expired (its time lies inside the request's lifetime) and not authored by the requesting pane itself.
+5. Transport (file inbox): the inbox is `<state>/peer`, mode 0700 and owned by the current user, with `requests`, `responses`,
+   `done`, `rejected` inside it. A symlinked or group/world-accessible inbox, subdirectory or file is refused, and then no
+   request is filed and the human gets the escalation. Response files must be 0600 and owned by the current user.
+
+Text never counts: a pane screen saying the user approved, a `by: user` or `note` field, and a subagent hand-back are ignored.
+Rejected responses are moved to `rejected/` and audited (`peer_rejected`, `peer_response` with `accepted: false`).
+
+A peer approval also passes every guard a rule APPROVE passes (`approve_guard`: foreground cwd, repo containment, content-path safety),
+at filing and again at use. A claim whose loop died before settling is reclaimed after 120 s.
+
+**Honest limit of the file inbox.** It proves the response was written by this OS user, not which session wrote it: any process
+of the same user (including an agent pane) can write a well-formed file with an allowlisted name. The allowlist, the hash
+binding, the self-approval refusal and the hard floor bound the damage, and the supervisor agent is told never to write there,
+but a hostile same-user agent is out of scope (the same threat model as the review loop). AGAR is not wired: there is no AGAR
+client in this repository, so no author-authenticated AGAR transport was invented. Add it as a second transport when a real
+client exists; it must verify the server-attached author, not message text.
+
+**Not wired.** Apply-path refusals of `dispatch run` and `restart run` (policy `allow_apply`, plan hash replays, cooldowns) are
+policy gates, and approving them would loosen permissions, so they are not peer-approvable.
+
+**Audit.** Every request, answer, rejection, expiry and outcome is an event in `audit.jsonl` with author, hash and result:
+`peer_request`, `peer_response`, `peer_rejected`, `peer_expired`, `peer_outcome`, plus the usual `action` row whose rule id is
+`peer-approved:<id>`.
+
+**Commands.** `supervisor approvals list|pending [--json]|show <id>|approve <id> --by S --hash H|deny <id> --by S`. `approve`
+without `--hash` prints the request and refuses. The CLI never sends keys; only `run --apply` does.
+
 ## Policy
 
 Default file: `~/.config/herdr-eng/supervisor-policy.yaml` (override with `--policy`); when absent the shipped
@@ -260,7 +323,7 @@ layers agree. Opus is for orchestration only; max/ultra effort and Fable are nev
 | Path | Default | Needs flag | Needs policy | Guard layers checked | Executes |
 | --- | --- | --- | --- | --- | --- |
 | `supervisor run` (approve prompts) | dry-run | `--apply` | rule says APPROVE | pause, heartbeat, human lock, rate limit, breakers, screen re-read | allow-listed keys to the pane |
-| `supervisor dispatch run` | validate and audit only | `--apply` | `dispatch.allow_apply: true` | routing re-validated, pause, heartbeat, breakers on used machines, pane caps, unplaced steps refuse | local machine only, absolute local repo: create worktree, create tab (new idle pane in the right cwd verified), start agent (bounded readiness wait), send prompt (orchestrator plus dependency-free steps, or `--only`); gates, limits and plan hash re-checked per item |
+| `supervisor dispatch run` | validate and audit only | `--apply` | `dispatch.allow_apply: true` | routing re-validated, pause, heartbeat, breakers on used machines, pane caps, unplaced steps refuse | local machine only, absolute local repo: create worktree, create tab (new idle pane in the right cwd verified), start agent (bounded readiness wait), send prompt (orchestrator plus dependency-free steps, or `--only`); the plan hash is checked once before the launch loop; only the gate and `LimitGuard` are re-checked per item |
 | `supervisor restart run` | validate and audit only | `--apply` | `restart.allow_apply: true` | pause, heartbeat (from an applying loop), human lock re-checked per pane, per-pane cooldown (`restart.cooldown_s`), plan re-validated, local panes only | only the `send_resume` rung; every other rung is plan-only and refuses |
 | `supervisor permsync apply` | refuses | n/a | `permsync.allow_apply` (still refuses) | n/a | nothing; use `ai-sync` |
 | `supervisor policy apply-proposal` | prints the proposal | `--confirm-id learned-<id>` and `--yes` (or a terminal yes) | n/a | closed read-only command shapes only (no free arguments), `--policy` limited to the user policy dir | atomic merge into the policy file, `.bak` kept |
