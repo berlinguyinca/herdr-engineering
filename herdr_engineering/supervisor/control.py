@@ -41,6 +41,7 @@ class Heartbeat:
     ts: float
     cycle: int
     interval_s: float
+    apply: bool = True  # False: the loop that beat is a dry run, so it proves nothing about an applying supervisor
 
 
 def _write_json(path: Path, payload: dict[str, Any]) -> None:
@@ -74,13 +75,15 @@ class Control:
         except (OSError, ValueError, KeyError, TypeError):
             return PauseInfo(0.0, "pause file unreadable; treating the supervisor as paused")
 
-    def beat(self, *, pid: int, cycle: int, interval_s: float) -> None:
-        _write_json(self._beat, {"pid": pid, "ts": self._clock(), "cycle": cycle, "interval_s": interval_s})
+    def beat(self, *, pid: int, cycle: int, interval_s: float, apply: bool = True) -> None:
+        _write_json(self._beat, {"pid": pid, "ts": self._clock(), "cycle": cycle, "interval_s": interval_s,
+                                 "apply": apply})
 
     def heartbeat(self) -> Heartbeat | None:
         try:
             raw = json.loads(self._beat.read_text())
-            return Heartbeat(int(raw["pid"]), float(raw["ts"]), int(raw["cycle"]), float(raw["interval_s"]))
+            return Heartbeat(int(raw["pid"]), float(raw["ts"]), int(raw["cycle"]), float(raw["interval_s"]),
+                             raw.get("apply", True) is not False)
         except (OSError, ValueError, KeyError, TypeError):
             return None
 
@@ -103,6 +106,8 @@ class SendGate:
         beat = self._control.heartbeat()
         if beat is None:
             return "no heartbeat from a running supervisor loop; failing closed"
+        if not beat.apply:
+            return "the last heartbeat is from a dry run (no --apply); failing closed"
         age = self._control.now() - beat.ts
         if age > self.max_age_s:
             return f"heartbeat is stale ({age:.0f}s old, limit {self.max_age_s:.0f}s); failing closed"

@@ -21,6 +21,8 @@ when:
 # nodes. One cron at a time: a slow run must not overlap the next schedule tick and pile up agents.
 labels:
   cluster: hive-heavy
+  cpus: "8"
+  mem: "46G"
 
 concurrency:
   limit: 1

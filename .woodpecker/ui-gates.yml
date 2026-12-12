@@ -23,8 +23,13 @@ when:
 # Only the hive `large` pool (metabolomicsgrp/high, 16 dedicated CPUs and 64 GB per agent) runs this. The gate renders ~270 pages in
 # Chromium and a shared 4-8 CPU agent host timed out under load (pipelines 113, 115, 121, 125); network/services/woodpecker-slurm
 # hive.env matches `label:cluster=hive` to that pool, the same way rust.yaml does.
+# Sized (2026-12-11): mem is measured peak RSS x 1.5 (2.5 GB peak over 80 whiteale runs). cpus stays 8, the size
+# those 80 runs passed with: the Chromium render is bursty, so average CPU use would understate it and fewer than
+# 4-8 cores is where it timed out before.
 labels:
   cluster: hive
+  cpus: "8"
+  mem: "4G"
 
 # One pipeline per branch at a time: the gate renders ~270 pages in ~15 min and a superseded commit would otherwise spend
 # that on the large pool while its successor is still queued; the freshness step exits it in seconds (same as unit-gates).

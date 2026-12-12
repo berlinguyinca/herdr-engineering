@@ -24,8 +24,8 @@ Reference to match: <repo/URL/screenshot>    (visual + API + behaviour parity re
 ## Criteria
 | # | Criterion (from the spec, in its words) | How it is verified (command / test / screenshot) | Status |
 |---|---|---|---|
-| A1 | Website: every nav link loads, no console errors | verify-web crawl, report.json | open |
-| A2 | Look and feel matches <reference> | side-by-side screenshots, listed differences = 0 | open |
+| A1 | Website: every nav link loads, no console errors | verify-web: crawl.py report.json + Screenwright `sw test` run passed | open |
+| A2 | Look and feel matches <reference> | Screenwright `sw review --before <reference-run> --after <site-run>`, screenshots opened, listed differences = 0 | open |
 | A3 | Denoising removes known-impossible peaks | golden fixture test against the deployed URL | open |
 | A4 | MCP server answers initialize + tools/list | verify-deploy probe.sh (initialize) + an MCP client call to tools/list from verify-functional | open |
 ...
@@ -58,6 +58,8 @@ Rules for the criteria:
   output is known and differs from the input (see `verify-functional`).
 - If the spec names a reference to imitate, add explicit parity rows for visuals, routes,
   API contract and operational setup (CI, deploy, config style).
+- Every row verified by screenshots names a Screenwright run as its evidence (`run.json` plus
+  screenshots, sealed and checked with `sw verify`), not loose PNGs; see `verify-web`.
 
 ## 2. Collect invariants before planning
 
