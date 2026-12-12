@@ -408,3 +408,168 @@ def test_the_callers_own_pane_is_not_counted_as_a_working_agent(tmp_path, monkey
         return subprocess.run([sys.executable, "-c", script], input=panes, capture_output=True, text=True, timeout=30,
                               env={**os.environ, "HERDR_SELF_PANE": me}).stdout.strip()
     assert run("") == "2" and run("wA:p1") == "1"
+
+
+# ---- policy rollout (ai-sync enforcement after the play) ----------------------------------------------------------
+
+def test_policy_rollout_skips_the_publisher(monkeypatch):
+    """The publisher host is never enforced (its own files are the source of truth)."""
+    monkeypatch.setattr("herdr_engineering.ai_sync_feed.resolve_binary", lambda *a, **kw: "/usr/bin/ai-sync")
+    monkeypatch.setattr("herdr_engineering.ai_sync_enforce.enforce", lambda *a, **kw: {"ok": True, "envs": {}})
+    # Mock subprocess.run for the remote bender host
+    remote_calls = []
+    def mock_run(cmd, **kwargs):
+        remote_calls.append(cmd)
+        class FakeProc:
+            returncode = 0
+            stdout = json.dumps({"ok": True, "envs": {"claude": {"pull_ok": True, "verify_ok": True}}})
+            stderr = ""
+        return FakeProc()
+    monkeypatch.setattr(fu.subprocess, "run", mock_run)
+    results = {
+        "beast": {"outcome": "updated", "ai_sync": {"collected": True, "installed": True, "publisher": True}},
+        "bender": {"outcome": "updated", "ai_sync": {"collected": True, "installed": True, "publisher": False}},
+    }
+    inventory = {"all": {"children": {"herdr_fleet": {"hosts": {"beast": {}, "bender": {"ansible_host": "bender"}}}}}}
+    out = fu._policy_rollout(["beast", "bender"], results, inventory)
+    assert out["beast"] == {"ok": True, "skipped": "publisher"}
+    # bender was enforced via SSH (publisher check skipped it)
+    assert "bender" in out and out["bender"]["ok"] is True
+    assert len(remote_calls) == 1  # only bender was called remotely
+
+
+def test_policy_rollout_skips_uninstalled_and_failed_hosts(monkeypatch):
+    """Hosts without ai-sync installed, or that failed in the play, are skipped."""
+    monkeypatch.setattr("herdr_engineering.ai_sync_feed.resolve_binary", lambda *a, **kw: "/usr/bin/ai-sync")
+    results = {
+        "futurama": {"outcome": "updated", "ai_sync": {"collected": True, "installed": False}},
+        "dead": {"outcome": "failed", "reason": "os packages failed"},
+        "offline": None,   # unreachable
+    }
+    inventory = {"all": {"children": {"herdr_fleet": {"hosts": {"futurama": {}, "dead": {}, "offline": {}}}}}}
+    out = fu._policy_rollout(["futurama", "dead", "offline"], results, inventory)
+    assert out["futurama"] == {"ok": True, "skipped": "ai-sync not installed"}
+    assert "dead" not in out    # failed hosts are skipped entirely
+    assert "offline" not in out  # unreachable hosts are skipped entirely
+
+
+def test_policy_rollout_remote_uses_ssh(monkeypatch):
+    """Remote hosts get enforcement via SSH with the reconstructed target and port as a separate flag.
+
+    The Python script is shell-quoted (shlex.quote) so the remote shell cannot mangle it."""
+    import shlex
+    calls = []
+    def mock_run(cmd, **kwargs):
+        calls.append(cmd)
+        class FakeProc:
+            returncode = 0
+            stdout = json.dumps({"ok": True, "envs": {"claude": {"pull_ok": True, "verify_ok": True}}})
+            stderr = ""
+        return FakeProc()
+    monkeypatch.setattr(fu.subprocess, "run", mock_run)
+    results = {
+        "macbook-pro": {"outcome": "updated", "ai_sync": {"collected": True, "installed": True, "publisher": False}},
+    }
+    inventory = {"all": {"children": {"herdr_fleet": {"hosts": {
+        "macbook-pro": {"ansible_host": "mbp.lan", "ansible_user": "gw", "ansible_port": 2222}}}}}}
+    out = fu._policy_rollout(["macbook-pro"], results, inventory)
+    assert out["macbook-pro"]["ok"] is True
+    assert len(calls) == 1
+    cmd = calls[0]
+    # Verify SSH flags: BatchMode, ConnectTimeout, port as -p flag, target as user@host
+    assert "-o" in cmd and "BatchMode=yes" in cmd
+    assert "-p" in cmd and "2222" in cmd
+    assert "gw@mbp.lan" in cmd
+    # No colon in the SSH target (port is a separate flag)
+    target_idx = cmd.index("--")
+    assert ":" not in cmd[target_idx + 1]
+    # The remote command is a single shell-quoted string using "$HOME"/.venvs/herdr-engineering/bin/python
+    remote_cmd = cmd[-1]
+    assert '"$HOME"/.venvs/herdr-engineering/bin/python' in remote_cmd
+    # The script is shlex.quoted: shlex.split should recover it as one argument
+    parts = shlex.split(remote_cmd)
+    assert len(parts) == 3  # python, -c, <script>
+    assert parts[0].endswith("/python")
+    assert "import json" in parts[2]  # the script is intact, not mangled by the shell
+
+
+def test_policy_rollout_local_enforcement(monkeypatch, tmp_path):
+    """The local host runs enforcement directly, not via SSH, and holds an exclusive lock."""
+    import fcntl
+    enforced = []
+    monkeypatch.setattr("herdr_engineering.ai_sync_feed.resolve_binary", lambda *a, **kw: "/usr/bin/ai-sync")
+    def mock_enforce(envs, *, binary, home):
+        enforced.append((envs, binary, home))
+        # Verify the lock is actually held exclusively by trying to acquire it from another fd
+        lock_file = home / ".cache/herdr-engineering/ai-sync-enforce.lock"
+        assert lock_file.exists(), "lock file should have been created"
+        with lock_file.open("w") as other:
+            try:
+                fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                # If we get here, the lock was NOT held — that's a bug
+                raise AssertionError("lock should have been held during enforcement")
+            except OSError:
+                pass  # Expected: lock is held
+        return {"ok": True, "envs": {"claude": {"pull_ok": True, "verify_ok": True}}}
+    monkeypatch.setattr("herdr_engineering.ai_sync_enforce.enforce", mock_enforce)
+    # Patch Path.home() to a tmp dir so the lock file and publisher marker work
+    import pathlib
+    monkeypatch.setattr(pathlib.Path, "home", classmethod(lambda cls: tmp_path))
+    results = {
+        "local": {"outcome": "updated", "ai_sync": {"collected": True, "installed": True, "publisher": False}},
+    }
+    inventory = {"all": {"children": {"herdr_fleet": {"hosts": {"local": {"ansible_connection": "local"}}}}}}
+    out = fu._policy_rollout(["local"], results, inventory)
+    assert out["local"]["ok"] is True
+    assert len(enforced) == 1
+    assert enforced[0][0] == ["claude"]  # default envs
+
+
+def test_policy_summary_phrases():
+    assert fu._policy_summary({}) == ""
+    assert fu._policy_summary({"ok": True, "skipped": "publisher"}) == "policy: publisher"
+    assert fu._policy_summary({"ok": True, "envs": {}}) == "policy: enforced"
+    assert "failed" in fu._policy_summary({"ok": False, "envs": {"claude": {"pull_ok": False, "verify_ok": True}}})
+    assert "error" in fu._policy_summary({"ok": False, "error": "something went wrong"})
+
+
+def test_render_shows_policy_results():
+    report = {
+        "check": False, "revision": "abc123def456", "error": None, "warnings": [],
+        "hosts": [{"host": "beast", "status": "updated", "restart_pending": False,
+                   "herdr_restart_pending": False, "detail": "up to date", "ai_sync": "in sync"}],
+        "policy": {
+            "beast": {"ok": True, "skipped": "publisher"},
+            "bender": {"ok": True, "envs": {"claude": {"pull_ok": True, "verify_ok": True}}},
+        },
+    }
+    text = fu.render(report)
+    assert "ai-sync policy enforced on: bender" in text
+    assert "skipped" in text and "publisher" in text
+
+
+def test_check_mode_never_runs_policy_rollout(monkeypatch):
+    """In check mode, policy rollout is never attempted."""
+    called = []
+    monkeypatch.setattr(fu, "_policy_rollout", lambda *a, **kw: called.append(1) or {})
+    monkeypatch.setattr(fu, "_controller_root", lambda: ROOT)
+    monkeypatch.setattr(fu, "fabric_machines", lambda h: [])
+    monkeypatch.setattr(fu, "build_inventory", lambda machines, hosts: {
+        "all": {"children": {"herdr_fleet": {"hosts": {"local": {}}}}}})
+    # Build a valid result line with check mode outcome (escaped JSON inside the debug task msg)
+    import json as _json
+    payload = _json.dumps({"host": "local", "outcome": "updated", "check": True, "busy": "yes",
+                           "reason": "check mode", "restart_pending": False})
+    # The ansible debug task prints: "msg": "HERDR_FLEET_UPDATE_RESULT <escaped-json>"
+    escaped = payload.replace('"', '\\"')
+    result_line = f'    "msg": "HERDR_FLEET_UPDATE_RESULT {escaped}"'
+    # Mock fleet_update to return a minimal successful result with per-host output
+    def mock_fleet_update(**kwargs):
+        return {"ok": True, "revision": "abc", "steps": {"fleet_sync": {"ok": True, "rc": 0}},
+                "ansible_stdout": f'{result_line}\nlocal : ok=1 changed=0\n'}
+    monkeypatch.setattr("herdr_engineering.fleet.fleet_update", mock_fleet_update)
+    import tempfile, os
+    monkeypatch.setenv("XDG_STATE_HOME", tempfile.mkdtemp())
+    report = fu.run_update(check=True)
+    assert report["ok"] is True
+    assert len(called) == 0  # policy rollout was never called in check mode
