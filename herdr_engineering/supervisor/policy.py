@@ -244,22 +244,8 @@ class Policy:
             return Decision(Verdict.ESCALATE, STALL_RULE_ID, f"{kind.value}: a remediation is proposed, a human decides")
         for rule in self.rules:
             if rule.matches(pane, kind, action, branch):
-                if rule.verdict is Verdict.APPROVE and not _single_command(action):
-                    return Decision(Verdict.ESCALATE, "guard-multiline",
-                                    f"rule {rule.id} matched but an approval needs a single plain line")
-                if rule.verdict is Verdict.APPROVE and _odd_program_case(action):
-                    return Decision(Verdict.ESCALATE, "guard-program-case",
-                                    f"rule {rule.id} matched but the program name is not in its lowercase form")
-                if rule.verdict is Verdict.APPROVE and not same_checkout(pane):
-                    return Decision(Verdict.ESCALATE, "guard-foreground-cwd",
-                                    f"rule {rule.id} matched but the command runs in {pane.foreground_cwd}, which is not the"
-                                    " pane's own checkout; relative paths would be judged against the wrong directory")
-                if rule.verdict is Verdict.APPROVE and action and (
-                        _protected_path_in(action) or _glob_may_hit_guarded_path(action) or _leaves_the_repo(action, pane.cwd)
-                        or _content_path_unsafe(action, effective_cwd(pane), checkout_root(pane), pane.machine == LOCAL_MACHINE)):
-                    return Decision(Verdict.ESCALATE, PROTECTED_PATH_RULE_ID,
-                                    f"rule {rule.id} matched but the action touches an agent, git, CI, policy or secret path,"
-                                    " a hidden or parent path, or a ~user home")
+                if rule.verdict is Verdict.APPROVE and (guard := approve_guard(pane, action)):
+                    return Decision(Verdict.ESCALATE, guard[0], guard[1].replace("{rule}", f"rule {rule.id}"))
                 return Decision(rule.verdict, rule.id, rule.reason, branch if rule.branch is not None else None,
                                 rule.verdict is Verdict.ESCALATE and rule.peer_approvable)
         return Decision(Verdict.ESCALATE, "default", "no rule matched; unknown prompts go to a human",
@@ -310,6 +296,24 @@ _WORKTREE_PATH = re.compile(r"(?:~|/Users/[^/]+|/home/[^/]+)/\.local/share/workt
 def _under(path: str, root: str) -> bool:
     root = root.rstrip("/")
     return bool(root) and (path == root or path.startswith(root + "/"))
+
+
+def approve_guard(pane: PaneRef, action: str | None) -> tuple[str, str] | None:
+    """The guards every APPROVE needs (rule match or peer approval): (escalation rule id, reason) or None. One function so
+    `Policy.decide` and the peer hard floor cannot drift apart."""
+    if not _single_command(action):
+        return "guard-multiline", "{rule} matched but an approval needs a single plain line"
+    if _odd_program_case(action):
+        return "guard-program-case", "{rule} matched but the program name is not in its lowercase form"
+    if not same_checkout(pane):
+        return ("guard-foreground-cwd",
+                f"{{rule}} matched but the command runs in {pane.foreground_cwd}, which is not the"
+                " pane's own checkout; relative paths would be judged against the wrong directory")
+    if action and (_protected_path_in(action) or _glob_may_hit_guarded_path(action) or _leaves_the_repo(action, pane.cwd)
+                   or _content_path_unsafe(action, effective_cwd(pane), checkout_root(pane), pane.machine == LOCAL_MACHINE)):
+        return (PROTECTED_PATH_RULE_ID, "{rule} matched but the action touches an agent, git, CI, policy or secret path,"
+                " a hidden or parent path, or a ~user home")
+    return None
 
 
 def _leaves_the_repo(action: str, cwd: str | None) -> bool:

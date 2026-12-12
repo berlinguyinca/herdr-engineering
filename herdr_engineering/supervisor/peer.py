@@ -33,13 +33,11 @@ from .audit import AuditLog, excerpt_hash
 from .models import LOCAL_MACHINE, Finding, PromptKind
 from .policy import (
     PROTECTED_PATH,
-    _glob_may_hit_guarded_path,
-    _odd_program_case,
-    _protected_path_in,
-    _single_command,
+    approve_guard,
 )
 
 DEFAULT_TTL_S = 900.0
+CLAIM_TTL_S = 120.0  # a claim never settled (crashed loop) is reclaimable after this
 REFILE_COOLDOWN_S = 3600.0  # after an answer or an expiry the same prompt goes to the human, not to a new request
 APPROVERS_FILE = Path.home() / ".config" / "herdr-eng" / "supervisor-approvers.yaml"
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:@/-]{0,63}")
@@ -76,9 +74,12 @@ def hard_floor(finding: Finding) -> str | None:
     action = finding.action or ""
     if finding.kind not in _PEER_KINDS:
         return "only a yes/no permission or continue prompt can be answered by a peer"
-    if not action.strip() or not _single_command(action) or _odd_program_case(action):
+    if not action.strip():
         return "an approval needs one plain single-line command"
-    if _protected_path_in(action) or _glob_may_hit_guarded_path(action) or PROTECTED_PATH.search(finding.excerpt):
+    guard = approve_guard(finding.pane, action)
+    if guard:
+        return guard[1].replace("{rule} matched but", "peer approval refused:").replace("{rule}", "peer approval")
+    if PROTECTED_PATH.search(finding.excerpt):
         return "touches an agent, git, CI, policy or secret path"
     for name, rx in _FLOOR:
         if rx.search(action):
@@ -298,6 +299,13 @@ class PeerInbox:
             return False
         return True
 
+    def _replace_marker(self, request_id: str, state: str, **fields: Any) -> None:
+        """Swap the marker atomically (temp file + rename): there is no moment without one, and a crash leaves either."""
+        final = self.root / "done" / f"{request_id}.json"
+        tmp = self.root / "done" / f"{request_id}.{secrets.token_hex(3)}.tmp"
+        _write_new(tmp, {"state": state, "ts": self._clock(), **fields})
+        os.replace(tmp, final)
+
     # --- the decision -------------------------------------------------------------------------------------------
     def _answer(self, request: Request, approvers: frozenset[str]) -> tuple[str, str] | None:
         """The first valid (decision, author) for a request; every invalid response is moved aside and audited."""
@@ -339,10 +347,16 @@ class PeerInbox:
             return Unavailable(f"peer approvals unavailable: {exc}")
         digest = action_hash(finding)
         now = self._clock()
+        reclaimed = False
         mine = [r for r in self.requests() if r.action_hash == digest]
         latest = mine[-1] if mine else None
         if latest is not None:
             marker = self.done(latest.id)
+            if marker is not None and marker.get("state") == "claimed" and now - float(marker.get("ts", 0)) >= CLAIM_TTL_S \
+                    and now < latest.expires:
+                self._replace_marker(latest.id, "reclaimed", by=str(marker.get("by", "")))  # the loop died before settle()
+                self.audit.record_event("peer_reclaimed", id=latest.id, pane=latest.pane, action_hash=digest)
+                marker, reclaimed = None, True
             if marker is not None:
                 if now - float(marker.get("ts", 0)) < REFILE_COOLDOWN_S:
                     return Unavailable(f"request {latest.id} was already {marker.get('state')}; a human decides now")
@@ -362,7 +376,9 @@ class PeerInbox:
                 self.audit.record_event("peer_response", id=latest.id, by=by, decision="deny", accepted=True,
                                         action_hash=digest)
             return Unavailable(f"request {latest.id} was denied by {by}; a human decides now")
-        if not self._finish(latest.id, "claimed", by=by):
+        if reclaimed:
+            self._replace_marker(latest.id, "claimed", by=by)
+        elif not self._finish(latest.id, "claimed", by=by):
             return Unavailable(f"request {latest.id} was already used")
         self.audit.record_event("peer_response", id=latest.id, by=by, decision="approve", accepted=True,
                                 action_hash=digest, pane=latest.pane, action=latest.action)
@@ -370,9 +386,9 @@ class PeerInbox:
 
     def settle(self, grant: Granted, *, burn: bool, result: str) -> None:
         """Burn the approval when keys went out or the prompt moved on; release it when a safeguard only paused the send."""
-        done = self.root / "done" / f"{grant.request.id}.json"
-        done.unlink(missing_ok=True)
         if burn:
-            self._finish(grant.request.id, "consumed", by=grant.by, result=result)
+            self._replace_marker(grant.request.id, "consumed", by=grant.by, result=result)
+        else:
+            (self.root / "done" / f"{grant.request.id}.json").unlink(missing_ok=True)
         self.audit.record_event("peer_outcome", id=grant.request.id, by=grant.by, result=result, consumed=burn,
                                 action_hash=grant.request.action_hash)

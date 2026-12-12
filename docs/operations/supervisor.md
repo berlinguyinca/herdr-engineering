@@ -227,6 +227,9 @@ as a normal escalation and no new request is filed for it for an hour.
 Text never counts: a pane screen saying the user approved, a `by: user` or `note` field, and a subagent hand-back are ignored.
 Rejected responses are moved to `rejected/` and audited (`peer_rejected`, `peer_response` with `accepted: false`).
 
+A peer approval also passes every guard a rule APPROVE passes (`approve_guard`: foreground cwd, repo containment, content-path safety),
+at filing and again at use. A claim whose loop died before settling is reclaimed after 120 s.
+
 **Honest limit of the file inbox.** It proves the response was written by this OS user, not which session wrote it: any process
 of the same user (including an agent pane) can write a well-formed file with an allowlisted name. The allowlist, the hash
 binding, the self-approval refusal and the hard floor bound the damage, and the supervisor agent is told never to write there,

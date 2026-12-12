@@ -13,6 +13,7 @@ from herdr_engineering.supervisor.classify import classify
 from herdr_engineering.supervisor.cli import Services, execute
 from herdr_engineering.supervisor.models import Finding, Verdict
 from herdr_engineering.supervisor.peer import (
+    CLAIM_TTL_S,
     Granted,
     PeerError,
     PeerInbox,
@@ -127,6 +128,52 @@ def test_hard_floor_allows_plain_unknown_command_and_refuses_remote_delete_and_q
     from herdr_engineering.supervisor.models import PromptKind
     assert hard_floor(finding_with(kind=PromptKind.QUESTION_CHOICE))
     assert hard_floor(finding_with(action="a\nb"))
+
+
+@pytest.mark.parametrize("command", [
+    "mytool ../other/file", "mytool /etc/hosts", "mytool ~root/x", "mytool ~/notes", "mytool .hidden/secret", "cat ../../x"])
+def test_hard_floor_applies_the_approve_path_guards(command):
+    assert hard_floor(finding_with(action=command)), command
+
+
+def test_hard_floor_refuses_a_foreground_cwd_outside_the_panes_checkout():
+    pane = dataclasses.replace(make_pane(), foreground_cwd="/somewhere/else")
+    assert "checkout" in (hard_floor(finding_with(pane=pane)) or "")
+
+
+def test_hard_floor_refuses_a_symlink_into_a_protected_dir(tmp_path):
+    (tmp_path / ".git").mkdir()
+    (tmp_path / "link").symlink_to(tmp_path / ".git")
+    pane = dataclasses.replace(make_pane(), cwd=str(tmp_path))
+    assert hard_floor(finding_with(pane=pane, action="cat link/config.py"))
+
+
+def test_hard_floor_is_checked_again_at_use_time(env):
+    f = finding_with()
+    req = env.inbox.step(f).request
+    env.inbox.respond(req.id, "approve", "bob", req.action_hash)
+    moved = dataclasses.replace(f, pane=dataclasses.replace(f.pane, foreground_cwd="/somewhere/else"))
+    assert isinstance(env.inbox.step(moved), Unavailable)
+
+
+def test_a_stale_claim_is_reclaimed_after_its_ttl_but_a_fresh_one_is_not(env, clock):
+    f = finding_with()
+    req = env.inbox.step(f).request
+    env.inbox.respond(req.id, "approve", "bob", req.action_hash)
+    assert isinstance(env.inbox.step(f), Granted)  # the loop crashes here: never settled
+    assert isinstance(env.inbox.step(f), Unavailable)
+    clock.now += CLAIM_TTL_S + 1
+    assert isinstance(env.inbox.step(f), Granted)
+
+
+def test_settle_replaces_the_marker_without_a_gap(env):
+    f = finding_with()
+    req = env.inbox.step(f).request
+    env.inbox.respond(req.id, "approve", "bob", req.action_hash)
+    grant = env.inbox.step(f)
+    env.inbox.settle(grant, burn=True, result="sent_verified")
+    assert env.inbox.done(req.id)["state"] == "consumed"
+    assert not list((env.inbox.root / "done").glob("*.tmp*"))
 
 
 def test_approvers_path_is_a_protected_path():
