@@ -60,6 +60,16 @@
     fleet_update_reason: ""
     fleet_update_restart_done: false
 
+# Live mode: a host deferred only because agents run (or its busy state is unknown) is updated anyway, without
+# anything that could interrupt them: OS packages are skipped below and the agent restart keeps its busy re-check.
+- name: "Fleet update: live mode updates a busy host without disrupting it"
+  ansible.builtin.set_fact:
+    fleet_update_live_busy: true
+    fleet_update_decision: "{{ fleet_update_decision | combine({'action': 'update', 'forced': false}) }}"
+  when:
+    - fleet_update_live | bool
+    - fleet_update_decision.action == 'defer'
+
 - name: "Fleet update: report the decision"
   ansible.builtin.debug:
     msg: >-
@@ -102,6 +112,9 @@
 
     - name: "Fleet update: OS packages"
       ansible.builtin.include_tasks: os-packages.yml
+      when:
+        - fleet_update_os_packages | bool
+        - not (fleet_update_live_busy | default(false) | bool)
 
     # Crash-safe retry marker: written as soon as something the agent depends
     # on changed, so a host that drops mid-update (or a killed controller)
@@ -408,3 +421,15 @@
 - name: "Fleet update: result"
   ansible.builtin.debug:
     msg: "{{ inventory_hostname }}: {{ (fleet_update_record.stdout | from_json)[fleet_update_host_id].payload.fleet_update.result }}"
+
+# One machine-readable line per host for `herdr-eng update` (herdr_engineering/fabric_update.py parses it).
+- name: "Fleet update: machine-readable result"
+  ansible.builtin.debug:
+    msg: >-
+      HERDR_FLEET_UPDATE_RESULT {{ {'host': inventory_hostname,
+        'outcome': fleet_update_report.outcome,
+        'reason': fleet_update_report.reason,
+        'restart_pending': fleet_update_report.restart_pending | bool,
+        'live_busy': fleet_update_live_busy | default(false) | bool,
+        'herdr_drift': (herdr_check.stderr | default('')) if 'DRIFT' in (herdr_check.stderr | default('')) else '',
+        'check': ansible_check_mode} | to_json }}

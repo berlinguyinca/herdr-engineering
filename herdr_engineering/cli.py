@@ -58,6 +58,9 @@ def _build_parser() -> argparse.ArgumentParser:
     from .pane_finder import register as register_pane_finder
     register_pane_finder(sub)
 
+    from .fabric_update import register as register_fabric_update
+    register_fabric_update(sub)
+
     from .side_pane.cli import register as register_side_pane
     register_side_pane(sub)
 

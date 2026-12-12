@@ -39,7 +39,9 @@
       - mc
       - btop
     state: present
-  when: brew_present | bool
+  when:
+    - brew_present | bool
+    - herdr_platform_packages | default(true) | bool   # `herdr-eng update` without --os installs no packages
 
 - name: "Install git, python@3, curl"
   ansible.builtin.homebrew:
@@ -48,7 +50,9 @@
       - python@3.12
       - curl
     state: present
-  when: brew_present | bool
+  when:
+    - brew_present | bool
+    - herdr_platform_packages | default(true) | bool   # `herdr-eng update` without --os installs no packages
 
 - name: "Verify Herdr (pinned compatible version) is present"
   ansible.builtin.shell: |
