@@ -60,6 +60,16 @@
     fleet_update_reason: ""
     fleet_update_restart_done: false
 
+# Live mode: a host deferred only because agents run (or its busy state is unknown) is updated anyway, without
+# anything that could interrupt them: OS packages are skipped below and the agent restart keeps its busy re-check.
+- name: "Fleet update: live mode updates a busy host without disrupting it"
+  ansible.builtin.set_fact:
+    fleet_update_live_busy: true
+    fleet_update_decision: "{{ fleet_update_decision | combine({'action': 'update', 'forced': false}) }}"
+  when:
+    - fleet_update_live | bool
+    - fleet_update_decision.action == 'defer'
+
 - name: "Fleet update: report the decision"
   ansible.builtin.debug:
     msg: >-
@@ -102,6 +112,9 @@
 
     - name: "Fleet update: OS packages"
       ansible.builtin.include_tasks: os-packages.yml
+      when:
+        - fleet_update_os_packages | bool
+        - not (fleet_update_live_busy | default(false) | bool)
 
     # Crash-safe retry marker: written as soon as something the agent depends
     # on changed, so a host that drops mid-update (or a killed controller)
@@ -172,6 +185,30 @@
     - name: "Fleet update: pi build-gate extension"
       ansible.builtin.include_tasks: "{{ playbook_dir }}/../tasks/pi-build-gate.yml"
       when: herdr_engineering_revision is defined
+
+    # Live mode (`herdr-eng update`) also converges what fleet-sync.yml keeps on every host and that never touches a
+    # running agent: the same task files, unchanged. ai-sync enforcement (a forced pull over local config) is NOT here:
+    # it reads ai_sync_enforce / ai_sync_publisher from the private inventory, which this run does not load, and would
+    # otherwise remove the publisher's marker; fleet-sync.yml with the private inventory keeps owning it.
+    - name: "Fleet update: skills from the selected release (summary, handoff, herdr-join, ship, herdr-update)"
+      ansible.builtin.include_tasks: "{{ playbook_dir }}/../tasks/summary-skill.yml"
+      when: [herdr_engineering_revision is defined, fleet_update_live | bool]
+
+    - name: "Fleet update: pinned shared agent rules"
+      ansible.builtin.include_tasks: "{{ playbook_dir }}/../tasks/agent-rules.yml"
+      when: [herdr_engineering_revision is defined, fleet_update_live | bool]
+
+    - name: "Fleet update: ai-sync status reporter (read-only)"
+      ansible.builtin.include_tasks: "{{ playbook_dir }}/../tasks/ai-sync-feed.yml"
+      when: [herdr_engineering_revision is defined, fleet_update_live | bool]
+
+    - name: "Fleet update: handoff pane-reap timer (its own policy decides on/off)"
+      ansible.builtin.include_tasks: "{{ playbook_dir }}/../tasks/handoff-reap.yml"
+      when: [herdr_engineering_revision is defined, fleet_update_live | bool]
+
+    - name: "Fleet update: pi session auto-resume hook"
+      ansible.builtin.include_tasks: "{{ playbook_dir }}/../tasks/pi-session-hook.yml"
+      when: [herdr_engineering_revision is defined, fleet_update_live | bool]
 
     - name: "Fleet update: pi-engineering runtime (when a revision is selected)"
       ansible.builtin.include_tasks: "{{ playbook_dir }}/../tasks/pi-runtime.yml"
@@ -342,6 +379,36 @@
         fleet_update_outcome: failed
         fleet_update_reason: "{{ ansible_failed_task.name | default('unknown step') | truncate(100) }}"
 
+# ---- 3b. ai-sync state for the report (live mode, every host, busy or not) ---------------------------------------
+# herdr_engineering.ai_sync_feed.collect_status, the status reporter's own collector, run once from the fleet install:
+# it only runs `ai-sync --version`, `env list`, `status` (a git fetch of remote refs) and `verify`. Only counts and a
+# few flags leave the host: no paths, no file contents.
+- name: "Fleet update: ai-sync state (read-only, the status reporter's collector)"
+  ansible.builtin.shell: |
+    "{{ fleet_home }}/.venvs/herdr-engineering/bin/python" - <<'PY'
+    import json, pathlib
+    try:
+        from herdr_engineering.ai_sync_feed import collect_status
+        s = collect_status("{{ inventory_hostname }}")
+    except Exception:
+        print(json.dumps({"collected": False}))
+    else:
+        err = s.get("last_error") or ""
+        print(json.dumps({"collected": True, "installed": "not installed" not in err,
+                          "version": s.get("ai_sync_version"), "behind": s.get("behind"), "ahead": s.get("ahead"),
+                          "drifted": s.get("drifted_files_count"), "verify_ok": s.get("verify_ok"),
+                          "verify_errors": s.get("verify_errors_count"), "error": bool(err) and "not installed" not in err,
+                          "publisher": (pathlib.Path.home() / ".config/herdr-engineering/ai-sync-publisher").exists()}))
+    PY
+  args:
+    executable: /bin/bash
+  register: fleet_update_ai_sync
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  become: false
+  when: fleet_update_live | bool
+
 # ---- 4. record + publish -----------------------------------------------------
 - name: "Fleet update: Collect this host's report"
   ansible.builtin.set_fact:
@@ -408,3 +475,19 @@
 - name: "Fleet update: result"
   ansible.builtin.debug:
     msg: "{{ inventory_hostname }}: {{ (fleet_update_record.stdout | from_json)[fleet_update_host_id].payload.fleet_update.result }}"
+
+# One machine-readable line per host for `herdr-eng update` (herdr_engineering/fabric_update.py parses it).
+- name: "Fleet update: machine-readable result"
+  ansible.builtin.debug:
+    msg: >-
+      HERDR_FLEET_UPDATE_RESULT {{ {'host': inventory_hostname,
+        'outcome': fleet_update_report.outcome,
+        'reason': fleet_update_report.reason,
+        'restart_pending': fleet_update_report.restart_pending | bool,
+        'live_busy': fleet_update_live_busy | default(false) | bool,
+        'busy': fleet_update_decision.busy | default('not checked'),
+        'busy_source': fleet_update_busy_source | default('control plane'),
+        'ai_sync': ((fleet_update_ai_sync.stdout | default('') | trim | from_json)
+                    if (fleet_update_ai_sync.stdout | default('') | trim).startswith('{') else {}),
+        'herdr_drift': (herdr_check.stderr | default('')) if 'DRIFT' in (herdr_check.stderr | default('')) else '',
+        'check': ansible_check_mode} | to_json }}

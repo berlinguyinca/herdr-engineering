@@ -58,6 +58,9 @@ def _build_parser() -> argparse.ArgumentParser:
     from .pane_finder import register as register_pane_finder
     register_pane_finder(sub)
 
+    from .fabric_update import register as register_fabric_update
+    register_fabric_update(sub)
+
     from .side_pane.cli import register as register_side_pane
     register_side_pane(sub)
 
@@ -695,7 +698,7 @@ def _build_parser() -> argparse.ArgumentParser:
         if name == "install":
             p2.add_argument("--check", action="store_true",
                             help="read-only: verify skills, OpenCode command, fabric listener and hook state; exit 1 on a failure")
-        p2.add_argument("--skill", choices=("summary", "handoff", "herdr-join", "all"), default="all",
+        p2.add_argument("--skill", choices=("summary", "handoff", "herdr-join", "herdr-update", "all"), default="all",
                         help="which skill to manage (default: /summary, /handoff and /herdr::join)")
         p2.add_argument("--json", action="store_true")
         p2.set_defaults(func=_cmd_summary_manage)

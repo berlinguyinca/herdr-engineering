@@ -23,6 +23,9 @@
   loop:
     - gh-app-shim
     - install-gh-app-shim.sh
+  # --check never stages the release this copies from (fabric-agent.yml runs in check mode too), so the source does
+  # not exist yet; the install below is check-mode-skipped for the same reason.
+  when: not ansible_check_mode
 
 - name: "gh-app-shim: install as gh ahead of the real binary"
   become: false
