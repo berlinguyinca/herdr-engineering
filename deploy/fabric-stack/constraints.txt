@@ -16,5 +16,4 @@ python-dateutil==2.9.0.post0
 pyyaml==6.0.3
 s3transfer==0.19.3
 six==1.17.0
-slack-sdk==3.45.0
 urllib3==2.8.0

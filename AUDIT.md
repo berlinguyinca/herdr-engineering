@@ -20,7 +20,6 @@ Read-only audit. No source edited, nothing deployed, no remote host touched.
 | Idempotency | key + request hash | `collab_intents.py` |
 | SSE | `/api/v1/events/stream`, publish via `repo.record_event` | `api.py` |
 | Dashboard | Fabric/Hosts tabs (`app.js` `SECTION_TABS`, `NAV`), `hosts-view.js`, `host-detail-view.js`; ui-gates (a11y, tokens, xss, states, visual) | `packages/` |
-| Slurm | read-only `sinfo` capacity probe only | `control_plane/slurm_placement.py` |
 
 ## Missing (confirmed by grep: zero hits for sccache / RUSTC_WRAPPER / CARGO_TARGET_DIR / CARGO_INCREMENTAL)
 sccache wrapper; durable build identity & lifecycle states; leases with epoch/fencing; cache-aware host selection; shared S3 cache; physical-write telemetry; `/api/v1/build-cache/*`; build-cache SSE events and table (next migration 0046); dashboard panel; Prometheus exporter / Grafana push (none in repo); Slurm job runner (none).

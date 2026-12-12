@@ -81,7 +81,7 @@ memory containers exist.
 * **Known trade-off:** `control_plane.*` is in the file the control-plane web/worker containers mount read-only, so
   those processes can read the memory secrets exactly as they can read the Postgres password today. If that is not
   acceptable for the `personal` key, a follow-up should move memory secrets to their own 0700 directory (as the GitHub
-  App key and `apps.key` are). Compose also exposes `POSTGRES_PASSWORD`/tenant list to `docker inspect` on the host.
+  App key is). Compose also exposes `POSTGRES_PASSWORD`/tenant list to `docker inspect` on the host.
 
 ## Exposure to other fabric hosts (HTTPS only)
 

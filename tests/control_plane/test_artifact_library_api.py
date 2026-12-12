@@ -231,7 +231,7 @@ def test_no_library_write_route_exists_and_nothing_changes(dash: Dash, method: s
 
 def test_the_dashboard_routes_no_library_verb_but_get_and_post_to_the_library_module() -> None:
     text = (ROOT / "herdr_engineering/control_plane/api.py").read_text()
-    assert '"/api/v1/library/"' not in text and '| {"library"}' not in text and '{"assistant-apps", "library"}' not in text
+    assert '"/api/v1/library/"' not in text and '| {"library"}' not in text
 
 
 def test_the_library_modules_have_no_write_handler_and_the_client_only_gets() -> None:

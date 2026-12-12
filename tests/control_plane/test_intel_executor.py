@@ -3,7 +3,7 @@ from datetime import UTC, datetime
 
 import pytest
 
-from herdr_engineering.control_plane import intel_assistant as ia
+from herdr_engineering.control_plane import intel_actions as ia
 from herdr_engineering.control_plane import project_intelligence as pi
 from herdr_engineering.control_plane.intel_executor import ProposalExecutor
 

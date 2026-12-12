@@ -15,7 +15,7 @@ Schema (``sections.control_plane.values.memory``)::
     db_password: <generated>             # database password (applied to an EMPTY volume only)
     tenants: {project: <key>, global: <key>, infra: <key>, personal: <key>}
 
-``personal`` is the personal-assistant tenant: its own key, its own tenant, never shared.
+``personal`` is a private tenant: its own key, its own tenant, never shared.
 The non-secret endpoint is also published to every host through ``sections.memory``
 (roles ``[all]``, only ``url``), which is how ``herdr-eng memory install`` learns it.
 
