@@ -24,7 +24,12 @@ import tempfile
 from pathlib import Path
 
 LOCAL = "local"
-DEFAULT_CHECKOUT = Path.home() / ".local" / "share" / "herdr-engineering" / "fleet-checkout"
+
+
+def default_checkout() -> Path:
+    """The fleet install's checkout. A function, not a module constant: the CLI imports this module at start-up, and a
+    process without a resolvable home must still run every other command (and get an error here, not a traceback)."""
+    return Path.home() / ".local" / "share" / "herdr-engineering" / "fleet-checkout"
 RESULT_MARK = "HERDR_FLEET_UPDATE_RESULT "
 _LABEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _TARGET = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._@:-]{0,253}$")   # an ssh alias or user@host[:port]; never '-…'
@@ -155,7 +160,9 @@ def host_row(name: str, result: dict | None, unreachable: bool) -> dict:
     drift = str(result.get("herdr_drift") or "")
     if status == "failed" and reason:
         reason = f"failed at: {reason}"
-    why = {"yes": "agents running", "unknown": "busy state unknown (control plane not readable)"}.get(
+    source = str(result.get("busy_source") or "")
+    why = {"yes": "agents running" + (" (herdr)" if source == "herdr" else ""),
+           "unknown": "busy state unknown (neither the control plane nor herdr could be read)"}.get(
         str(result.get("busy") or ""), "busy")
     if status == "staged":
         detail = f"{why}: new code staged, agent restart waits until idle" if result.get("live_busy") else (
@@ -196,8 +203,12 @@ def _controller_root() -> Path:
     try:
         return repo_root()
     except FleetError:
-        if (DEFAULT_CHECKOUT / "ansible" / "playbooks" / "fleet-update.yml").exists():
-            return DEFAULT_CHECKOUT
+        try:
+            fallback = default_checkout()
+        except (KeyError, RuntimeError):     # no resolvable home
+            raise
+        if (fallback / "ansible" / "playbooks" / "fleet-update.yml").exists():
+            return fallback
         raise
 
 
@@ -211,12 +222,15 @@ def run_update(*, hosts: list[str] | None = None, check: bool = False, os_packag
         root = _controller_root()
         machines = fabric_machines(herdr)
         inventory = build_inventory(machines, hosts)
+        state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "herdr-engineering"
     except (UpdateError, FleetError) as e:
         report["error"] = str(e)
         return report
+    except (KeyError, RuntimeError) as e:    # Path.home() without a resolvable home
+        report["error"] = f"cannot resolve the home directory ({e}); set HOME or HERDR_ENGINEERING_REPO"
+        return report
     names = list(inventory["all"]["children"]["herdr_fleet"]["hosts"])
     say(f"{'checking' if check else 'updating'} {', '.join(names)} from {root}")
-    state = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local" / "state")) / "herdr-engineering"
     state.mkdir(parents=True, exist_ok=True)
     fd, inv_path = tempfile.mkstemp(prefix="fabric-inventory-", suffix=".json", dir=state)
     try:

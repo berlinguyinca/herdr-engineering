@@ -262,6 +262,8 @@ def test_the_detail_says_whether_agents_run_or_the_busy_state_could_not_be_read(
     base = {"host": "h", "outcome": "updated", "restart_pending": True, "live_busy": True}
     assert fu.host_row("h", {**base, "busy": "yes"}, False)["detail"].startswith("agents running:")
     assert fu.host_row("h", {**base, "busy": "unknown"}, False)["detail"].startswith("busy state unknown")
+    assert fu.host_row("h", {**base, "busy": "yes", "busy_source": "herdr"}, False)["detail"].startswith(
+        "agents running (herdr):")
 
 
 def test_a_play_that_reports_no_host_says_why_instead_of_an_empty_table(tmp_path, monkeypatch):
@@ -280,3 +282,34 @@ def test_a_play_that_reports_no_host_says_why_instead_of_an_empty_table(tmp_path
     assert "could not be parsed" in report["error"]
     assert "error: ansible-playbook exited 4" in fu.render(report)
     assert not list((tmp_path / "state" / "herdr-engineering").glob("fabric-inventory-*"))   # temp inventory removed
+
+
+def test_busy_falls_back_to_herdrs_own_working_count_and_only_a_number_leaves_the_host():
+    import yaml
+    tasks = yaml.safe_load((ROOT / "ansible/roles/herdr_fleet_update/tasks/busy-probe.yml").read_text())
+    count = next(t for t in tasks if t["name"].startswith("Fleet update: count this host's working herdr agents"))
+    assert count["become"] is False and count["check_mode"] is False and count["failed_when"] is False
+    assert "delegate_to" not in count                                     # runs on the host whose panes it counts
+    assert "fleet_update_live" in count["when"]                            # on in live mode, opt-in for the nightly
+    shell = count["ansible.builtin.shell"]
+    assert 'agent_status") == "working"' in shell and "print(sum(" in shell and 'print("unknown")' in shell
+    fallback = next(t for t in tasks if t["name"].startswith("Fleet update: fall back to herdr"))["ansible.builtin.set_fact"]
+    assert "agents_running is none" in fallback["fleet_update_busy_input"]   # the control plane wins when readable
+
+
+def test_the_herdr_count_script_counts_working_agents_on_real_herdr_output(tmp_path):
+    """The exact script from busy-probe.yml, run on herdr-shaped output (and on garbage, and on nothing)."""
+    import yaml
+    tasks = yaml.safe_load((ROOT / "ansible/roles/herdr_fleet_update/tasks/busy-probe.yml").read_text())
+    shell = next(t for t in tasks if t["name"].startswith("Fleet update: count this host's working"))[
+        "ansible.builtin.shell"]
+    script = shell.split("python3 -c '", 1)[1].rsplit("'", 1)[0]
+    panes = {"id": "cli:pane:list", "result": {"panes": [
+        {"pane_id": "w1:p1", "agent": "claude", "agent_status": "working"},
+        {"pane_id": "w1:p2", "agent": "pi", "agent_status": "idle"},
+        {"pane_id": "w2:p1", "agent": None, "agent_status": "unknown"},
+        {"pane_id": "w2:p2", "agent": "codex", "agent_status": "working"}]}}
+    run = lambda data: subprocess.run([sys.executable, "-c", script], input=data, capture_output=True, text=True,
+                                      timeout=30).stdout.strip()
+    assert run(json.dumps(panes)) == "2"
+    assert run("not json") == "unknown" and run("") == "unknown"
