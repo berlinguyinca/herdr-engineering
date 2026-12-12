@@ -227,7 +227,25 @@ def main(args) -> int:
         print(json.dumps(report))
     else:
         print(render(report))
+    if getattr(args, "wait", False):
+        wait_for_key()
     return 0 if report["ok"] else 1
+
+
+def wait_for_key() -> None:
+    """Keep a herdr popup open on the result until a key is pressed (a popup closes when its command exits)."""
+    if not sys.stdin.isatty():
+        return
+    import termios
+    import tty
+    print("\npress any key to close", flush=True)
+    fd = sys.stdin.fileno()
+    old = termios.tcgetattr(fd)
+    try:
+        tty.setcbreak(fd)
+        os.read(fd, 16)
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, old)
 
 
 def register(sub) -> None:
@@ -238,4 +256,5 @@ def register(sub) -> None:
     p.add_argument("--os", action="store_true", help="also OS packages (apt security / brew), never on a busy host")
     p.add_argument("--host", action="append", default=None, help="only this fabric machine (repeatable; 'local' = here)")
     p.add_argument("--json", action="store_true", help="one JSON object on stdout")
+    p.add_argument("--wait", action="store_true", help="wait for a key before exiting (for the herdr popup)")
     p.set_defaults(func=main)

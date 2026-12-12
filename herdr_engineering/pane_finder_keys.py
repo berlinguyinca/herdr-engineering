@@ -24,6 +24,7 @@ BEGIN, END = f"# {MARKER} begin", f"# {MARKER} end"
 POPUP_KEYS = ("prefix+o", "prefix+f", "prefix+alt+f")
 PANE_KEYS = ("prefix+shift+o", "prefix+shift+f", "prefix+alt+shift+f")
 RELOCATE_KEYS = ("prefix+alt+o", "prefix+ctrl+o", "prefix+alt+n")
+UPDATE_KEYS = ("prefix+u", "prefix+alt+u", "prefix+ctrl+u")   # `herdr-eng update` in a popup (fabric_update.py)
 _MANAGED_LINE = re.compile(rf"^[a-z_]+[ \t]*=[ \t]*\"[^\"\n]*\"[ \t]*# {re.escape(MARKER)} \(moved[^\n]*\n?", re.M)
 
 
@@ -90,7 +91,8 @@ def pick(candidates, taken: set[str]) -> str | None:
     return next((c for c in candidates if c not in taken), None)
 
 
-def render_block(popup_key: str | None, pane_key: str | None, exe: str, keys_table: str = "") -> str:
+def render_block(popup_key: str | None, pane_key: str | None, exe: str, keys_table: str = "",
+                 update_key: str | None = None) -> str:
     q = shlex.quote(exe)
     parts = [BEGIN]
     if keys_table:
@@ -99,6 +101,8 @@ def render_block(popup_key: str | None, pane_key: str | None, exe: str, keys_tab
         parts.append(f'[[keys.command]]\nkey = "{popup_key}"\ntype = "popup"\ncommand = "{q} panes --popup"\nwidth = "90%"\nheight = "90%"\n')
     if pane_key:
         parts.append(f'[[keys.command]]\nkey = "{pane_key}"\ntype = "pane"\ncommand = "{q} panes"\n')
+    if update_key:
+        parts.append(f'[[keys.command]]\nkey = "{update_key}"\ntype = "popup"\ncommand = "{q} update --wait"\nwidth = "90%"\nheight = "80%"\n')
     parts.append(END + "\n")
     return "\n".join(parts)
 
@@ -117,6 +121,7 @@ def merge(text: str, default_text: str, exe: str) -> tuple[str, dict]:
             moved = (action, want, to)
             taken = (taken - {want}) | {to}
     popup, pane = pick(POPUP_KEYS, taken), pick(PANE_KEYS, taken)
+    update = pick(UPDATE_KEYS, taken | {popup, pane})
     line = f'{moved[0]} = "{moved[2]}"  # {MARKER} (moved from {moved[1]})\n' if moved else ""
     text = _MANAGED_LINE.sub("", text)
 
@@ -133,7 +138,7 @@ def merge(text: str, default_text: str, exe: str) -> tuple[str, dict]:
         return head + ("" if head.endswith("\n") else "\n") + line + t[m.end():]
 
     in_user_table = bool(line and user_keys_header(text))
-    block = render_block(popup, pane, exe, line if line and not in_user_table else "")
+    block = render_block(popup, pane, exe, line if line and not in_user_table else "", update)
     base = with_line(strip_block(text))
     text = with_line(text)
     had = BEGIN in text
@@ -156,7 +161,7 @@ def merge(text: str, default_text: str, exe: str) -> tuple[str, dict]:
         tomllib.loads(new)
     except tomllib.TOMLDecodeError as e:          # our own output, not the user's file: never blame theirs
         raise ConfigError(f"merging the bindings produced invalid TOML ({e}); nothing was changed") from e
-    return new, {"popup": popup, "pane": pane, "moved": moved}
+    return new, {"popup": popup, "pane": pane, "update": update, "moved": moved}
 
 
 def install(path: Path, *, exe: str | None = None, dry_run: bool = False, reload: bool = True,

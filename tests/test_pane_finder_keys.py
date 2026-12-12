@@ -21,10 +21,19 @@ def cmds(text):
 
 def test_merge_into_an_empty_config_adds_popup_and_pane_bindings():
     new, chosen = keys.merge("", DEFAULTS, "/bin/herdr-eng")
-    assert chosen == {"popup": "prefix+o", "pane": "prefix+shift+o", "moved": None}
+    assert chosen == {"popup": "prefix+o", "pane": "prefix+shift+o", "update": "prefix+u", "moved": None}
     c = cmds(new)
+    assert c["prefix+u"]["type"] == "popup" and c["prefix+u"]["command"] == "/bin/herdr-eng update --wait"
     assert c["prefix+o"]["type"] == "popup" and c["prefix+o"]["width"] == "90%" and c["prefix+o"]["command"].endswith("panes --popup")
     assert c["prefix+shift+o"]["type"] == "pane" and c["prefix+shift+o"]["command"] == "/bin/herdr-eng panes"
+
+
+def test_the_fabric_update_key_skips_a_chord_the_user_or_herdr_already_binds():
+    user = '[[keys.command]]\nkey = "prefix+u"\ntype = "shell"\ncommand = "mine"\n'
+    new, chosen = keys.merge(user, DEFAULTS, "herdr-eng")
+    assert chosen["update"] == "prefix+alt+u" and cmds(new)["prefix+u"]["command"] == "mine"
+    new, chosen = keys.merge(user, DEFAULTS + '# x = "prefix+alt+u"\n# y = "prefix+ctrl+u"\n', "herdr-eng")
+    assert chosen["update"] is None and "update --wait" not in new                   # none free: no binding at all
 
 
 def test_merge_is_idempotent_and_keeps_everything_else():
@@ -45,7 +54,8 @@ def test_a_changed_executable_replaces_the_block_in_place():
 def test_taken_keys_are_never_clobbered_a_free_one_is_chosen():
     user = '[keys]\nzoom = "prefix+o"\n\n[[keys.command]]\nkey = "prefix+shift+o"\ntype = "shell"\ncommand = "x"\n'
     new, chosen = keys.merge(user, DEFAULTS, "herdr-eng")
-    assert chosen == {"popup": "prefix+f", "pane": "prefix+shift+f", "moved": None}     # the user's own chords: never moved
+    assert chosen == {"popup": "prefix+f", "pane": "prefix+shift+f", "update": "prefix+u",
+                      "moved": None}                                                    # the user's own chords: never moved
     assert cmds(new)["prefix+shift+o"]["command"] == "x"
     new, chosen = keys.merge("", '# thing = "prefix+f"\n# other = "prefix+o"\n# third = "prefix+alt+o"\n', "herdr-eng")
     assert chosen["popup"] == "prefix+o" and chosen["moved"] == ("other", "prefix+o", "prefix+ctrl+o")
@@ -97,7 +107,7 @@ def test_install_backs_up_writes_atomically_and_dry_run_changes_nothing(tmp_path
 def test_install_creates_a_missing_config(tmp_path):
     cfg = tmp_path / "sub" / "config.toml"
     keys.install(cfg, exe="herdr-eng", reload=False, herdr=HERDR)
-    assert set(cmds(cfg.read_text())) == {"prefix+o", "prefix+shift+o"}
+    assert set(cmds(cfg.read_text())) == {"prefix+o", "prefix+shift+o", "prefix+u"}
     assert cfg.parent.is_dir() and not list(cfg.parent.glob(".tmp-config-*"))      # written in place, no temp left
 
 

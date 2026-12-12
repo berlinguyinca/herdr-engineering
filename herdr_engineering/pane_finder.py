@@ -1170,6 +1170,7 @@ def run(args) -> int:
             return 1
         print(diff or "no changes (the bindings are already current)")
         print(f"overview popup: {chosen['popup'] or 'none free'}   docked pane: {chosen['pane'] or 'none free'}"
+              f"   fabric update: {chosen.get('update') or 'none free'}"
               + ("   (dry run)" if args.dry_run else ""))
         if chosen.get("moved"):
             action, frm, to = chosen["moved"]
