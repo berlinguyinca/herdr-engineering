@@ -169,6 +169,15 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--json", action="store_true", help="stable machine-readable output")
     p.add_argument("--strict", action="store_true", help="fail when required integrations are missing")
     p.set_defaults(func=_cmd_doctor)
+    dsub = p.add_subparsers(dest="doctor_command")
+    p2 = dsub.add_parser("ssh", help="probe fleet ssh (BatchMode) and classify each failure with its fix; "
+                                     "hosts default to the fleet inventory")
+    p2.add_argument("hosts", nargs="*", help="hosts to probe (default: every host in the fleet inventory)")
+    p2.add_argument("--json", dest="ssh_json", action="store_true", help="machine-readable output")
+    p2.add_argument("--connect-timeout", type=int, default=8)
+    p2.add_argument("--ssh-config", default=None, help="ssh -F file (isolated testing)")
+    p2.add_argument("-o", "--ssh-option", action="append", help="extra ssh -o option (repeatable)")
+    p2.set_defaults(func=_cmd_doctor_ssh)
 
     # agent-mine -----------------------------------------------------------
     p = sub.add_parser("agent-mine", help="mine this host's agent transcripts into a redacted "
@@ -757,7 +766,7 @@ def _build_parser() -> argparse.ArgumentParser:
                                         "plan/install/status/doctor/repair/uninstall")
     wsub = p.add_subparsers(dest="workflow_command", required=True)
     for name, helptext in (("plan", "show what install would change (read-only)"),
-                           ("install", "register the managed SessionStart/PreToolUse hooks in ~/.claude/settings.json"),
+                           ("install", "register the managed SessionStart/PreToolUse/PostToolUse/PostToolUseFailure hooks in ~/.claude/settings.json"),
                            ("status", "managed-hook state (read-only)"),
                            ("doctor", "drift check"),
                            ("repair", "re-apply missing or drifted managed hooks"),
@@ -1552,6 +1561,11 @@ def _cmd_session_run(args) -> int:
     return run_session(cfg, project=args.project, command=command, session=args.session,
                        mission=args.mission, disable=args.no_llm_env,
                        require=args.require_llm_env, key_mode=args.key_mode)
+
+
+def _cmd_doctor_ssh(args) -> int:
+    from .doctor_ssh import doctor_ssh_main
+    return doctor_ssh_main(args)
 
 
 def _cmd_doctor(args) -> int:
@@ -4055,7 +4069,7 @@ def _cmd_dev_serve(args) -> int:
     import signal
     import time
 
-    from .devfabric import DevServiceRegistry, _normalize_routes, forwarder_for
+    from .devfabric import DevServiceRegistry, forwarder_for
     from .errors import ConflictError
     lease = DevServiceRegistry().get(args.lease_id)
     if lease is None:
@@ -6135,8 +6149,13 @@ def _cmd_cp_worker(args) -> int:
     from .control_plane.artifact_renderers import RendererRegistry
     from .control_plane.artifacts import ArtifactStore
     from .control_plane.db import Migrator
-    from .control_plane.worker import (BRIDGE_TEARDOWN_SECONDS, CONNECTION_CLOSE_SECONDS, WorkerGaveUp,
-                                       run_one_pass, run_worker)
+    from .control_plane.worker import (
+        BRIDGE_TEARDOWN_SECONDS,
+        CONNECTION_CLOSE_SECONDS,
+        WorkerGaveUp,
+        run_one_pass,
+        run_worker,
+    )
     logging.basicConfig(level=logging.INFO,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     # validated before anything connects: an invalid collab_artifacts section refuses the start (also with --once)
