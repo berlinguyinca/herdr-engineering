@@ -52,7 +52,16 @@ No herdr server stop or restart, no `pane.close`, no `pkill`/`killall`/`kill`, n
 services (`herdr-eng-fabric-agent`, `herdr-eng-fabric-enroll-sync`). `tests/test_fabric_update.py` scans the command, the
 play, every task file and role it includes and the scripts it runs on hosts for those, and fails if one appears.
 
-pi-engineering's runtime is not touched: it ships through its own release branches; run `/pie update` in pi.
+pi-engineering's runtime (the release pi loads) is not touched: it ships through its own release branches; run
+`/pie update` in pi. The platform roles still fast-forward the `~/pi-engineering` and `~/autospec` source clones to
+`main`, exactly as the nightly play does; pi does not load from that clone.
+
+`--check` changes nothing except one thing it cannot avoid: the ai-sync collector runs `ai-sync status`, which does a
+`git fetch` of remote-tracking refs in `~/.ai-sync` (the status reporter does the same every few minutes).
+
+A busy host that was staged is recorded as `updated` with `restart_pending` kept (shown as `staged` / `⟳agent`, and
+retried by every later run, including the nightly one); it does not count as "deferred", so the nightly play's
+max-defer escalation and the control plane's "updates deferred" Problem do not fire for it. Watch `⟳agent` instead.
 
 ## Statuses
 

@@ -329,7 +329,8 @@ def register(sub) -> None:
     p = sub.add_parser("update", help="update every herdr fabric system without interrupting running sessions",
                        description="Update this machine and every enabled `herdr machine list` machine. Busy hosts get "
                                    "new code staged; nothing restarts herdr, closes a pane or kills an agent.")
-    p.add_argument("--check", action="store_true", help="show the plan per host; change nothing")
+    p.add_argument("--check", action="store_true",
+                   help="show the plan per host; change nothing (only ai-sync's own git fetch runs)")
     p.add_argument("--os", action="store_true", help="also OS packages (apt security / brew), never on a busy host")
     p.add_argument("--host", action="append", default=None, help="only this fabric machine (repeatable; 'local' = here)")
     p.add_argument("--json", action="store_true", help="one JSON object on stdout")

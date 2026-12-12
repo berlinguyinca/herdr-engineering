@@ -13,7 +13,10 @@ herdr machine (over its saved SSH target), one host at a time:
   (`staged`, `⟳agent`), and OS packages never run on a busy host;
 - the herdr server is never restarted, no pane is closed and no agent is killed; a herdr binary that is not the pinned
   version is reported (`⟳herdr`), never replaced;
-- pi-engineering itself is updated separately with `/pie update` in pi.
+- the pi runtime is updated separately with `/pie update` in pi (the `~/pi-engineering` source clone is fast-forwarded,
+  as the nightly play does; pi does not load from it);
+- each row also shows the host's ai-sync state (in sync / behind / drifted / load errors / publisher); `ai-sync pull
+  --force` is never run by this command.
 
 ## Commands
 
