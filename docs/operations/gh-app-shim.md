@@ -29,6 +29,26 @@ for Woodpecker (webhooks, config fetch, statuses, clones), which stalls when it 
   is gh's answer as usual; nothing is retried. `HERDR_GH_APP=off` bypasses the shim.
 - Tokens are cached per owner in `~/.cache/herdr-gh-app/token-<app id>-<owner>.json` (0600) until 5 min before expiry.
 
+## Installation on every fleet host
+
+Fleet sync (`ansible/playbooks/fleet-sync.yml`) and the daily fleet update (with a pinned revision)
+run `ansible/tasks/gh-app-shim.yml`. It copies the shim from the selected release already on the
+host and runs `scripts/install-gh-app-shim.sh`, which:
+- installs the shim at `~/.local/share/herdr-gh-app/gh-app-shim` and links `~/.local/bin/gh` to it;
+- replaces an older hand copy of the shim;
+- leaves a real gh binary, or a link to one, alone and prints `kept:`.
+
+By hand, from a checkout: `scripts/install-gh-app-shim.sh scripts/gh-app-shim`.
+
+`herdr-eng doctor` reports `gh_app_shim`. It warns when the first `gh` on PATH is not the shim or
+the App key is missing or not 0600. A host whose agents and services use `/usr/bin/gh` directly
+spends the operator's personal 5000/h, which Woodpecker shares for commit statuses and config
+fetches.
+
+A service that sets `GH_TOKEN` for its own login bypasses the App, unless it sets
+`HERDR_GH_APP_OVER_CALLER_TOKEN=on`. Then its allowlisted reads use the App, and its writes and
+every other call keep its token.
+
 ## The App key
 
 `~/.config/herdr-engineering/github-app/github-app.pem` (dir 0700, file 0600) on bender (control plane), bigmac and

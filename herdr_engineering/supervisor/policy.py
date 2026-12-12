@@ -32,8 +32,8 @@ DEFAULT_POLICY_FILE = Path(str(resources.files(__package__) / "data" / "supervis
 POLICY_VERSION = 1
 SUSPECT_RULE_ID = "suspect-injection"
 STALL_RULE_ID = "stall"
-_RULE_KEYS = {"id", "verdict", "reason", "harness", "kind", "action", "cwd_glob", "machine", "branch"}
-_TOP_KEYS = {"version", "rules", "limits", "remediations", "ci", "permsync"}
+_RULE_KEYS = {"id", "verdict", "reason", "harness", "kind", "action", "cwd_glob", "machine", "branch", "peer_approvable"}
+_TOP_KEYS = {"version", "rules", "limits", "remediations", "ci", "dispatch", "restart", "permsync", "peer"}
 _CI_KEYS = {"pending_too_long_minutes", "actions"}
 _LIMIT_KEYS = ("per_pane_per_hour", "global_per_hour", "breaker_threshold", "breaker_window_s")
 # An APPROVE applies to exactly one physical line. A permission box may carry a description line under the command, but
@@ -66,7 +66,7 @@ PROTECTED_PATHS: tuple[str, ...] = CREDENTIAL_PATHS + (
     ".bashrc", ".bash_profile", ".bash_login", ".bash_logout", ".bashenv", ".profile", ".zshrc", ".zshenv", ".zprofile",
     ".zlogin", ".zlogout", ".zsh_profile", ".zsh_login", ".config/fish",
     "Library/LaunchAgents", "Library/LaunchDaemons", "crontab", "settings*.json", "AGENTS.md", "CLAUDE.md",
-    "supervisor-policy*", "supervisor-pricing*", ".config/herdr-eng", ".local/share/herdr-engineering",
+    "supervisor-policy*", "supervisor-pricing*", "supervisor-approvers*", ".config/herdr-eng", ".local/share/herdr-engineering",
 )
 
 
@@ -102,6 +102,7 @@ class Rule:
     cwd_glob: tuple[str, ...] | None = None
     machine: frozenset[str] | None = None
     branch: re.Pattern[str] | None = None
+    peer_approvable: bool = False  # an ESCALATE rule a peer approval may release (never the built-in hard floor)
 
     def matches(self, pane: PaneRef, kind: PromptKind, action: str | None, branch: str | None) -> bool:
         if self.harness is not None and pane.harness not in self.harness:
@@ -124,6 +125,7 @@ class Decision:
     rule_id: str
     reason: str
     gated_branch: str | None = None  # set when the matched rule is branch-gated: the branch it was decided on
+    peer_approvable: bool = False  # ESCALATE only: a peer approval may release it (see peer.py for the hard floor)
 
 
 @dataclass(frozen=True)
@@ -155,10 +157,62 @@ class CiPolicy:
 
 
 @dataclass(frozen=True)
+class DispatchPolicy:
+    """The `dispatch:` section. `allow_apply` (default false) is the policy gate on launching anything; the model ids
+    live here (not in code) so a model change is a config change; effort max/ultra and Fable need a human flag."""
+
+    allow_apply: bool = False
+    max_executors: int = 4
+    max_orchestrators: int = 2
+    qwen4_model: str = "metabolomics/qwen4-35b_a3b-modality-text-quant-w4a8"
+    autospec_profile: str = "qwen4-35b-w4a8-gateway"
+    define_model: str = "sonnet"
+    orchestrator_model: str = "opus"
+    allow_max_effort: bool = False
+    allow_fable: bool = False
+    worktree_root: str = "~/.local/share/worktrees"  # every orchestrator cwd and step worktree must be under it
+
+
+@dataclass(frozen=True)
+class RestartPolicy:
+    """The `restart:` section: `allow_apply` (default false) gates every restart action."""
+
+    allow_apply: bool = False
+    human_quiet_s: float = 300.0
+    handoff_max_age_s: float = 3600.0
+    cooldown_s: float = 900.0  # a pane that was restarted is left alone this long
+    resume_prompt: str = "Continue from where you stopped. If something failed, say what, then retry once."
+    pi_context_tokens: int = 131072
+    claude_context_tokens: int = 200000
+    codex_context_tokens: int = 200000
+
+    def context_tokens(self, harness: str) -> int:
+        """The context window configured for a harness; 0 (unknown) never qualifies as a switch target."""
+        return {"pi": self.pi_context_tokens, "claude": self.claude_context_tokens,
+                "codex": self.codex_context_tokens}.get(harness, 0)
+
+
+@dataclass(frozen=True)
 class PermsyncPolicy:
     """The `permsync:` section: `allow_apply` (default false) gates `permsync apply`, which is only a stub here."""
 
     allow_apply: bool = False
+
+
+# Built-in escalation reasons that no policy key can make peer-approvable: injection, stalls, the protected-path guard,
+# and the single-line guards (a multi-line or odd-case action may hide a second command).
+PEER_NEVER_REASONS = frozenset({SUSPECT_RULE_ID, STALL_RULE_ID, "guard-protected-path", "guard-multiline",
+                                "guard-program-case", "guard-foreground-cwd"})
+PEER_REASONS = frozenset({"default"})  # the only built-in reason code a policy may mark peer-approvable
+
+
+@dataclass(frozen=True)
+class PeerPolicy:
+    """The `peer:` section: how long a peer-approval request stays open, and which built-in escalation reason codes
+    (`default` = no rule matched, an unknown command) other sessions may answer. Empty by default: nothing is peer-approvable."""
+
+    ttl_s: float = 900.0
+    approvable_reasons: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -167,7 +221,10 @@ class Policy:
     limits: Limits = Limits()
     remediations: dict[PromptKind, Remediation] = field(default_factory=dict)
     ci: CiPolicy = CiPolicy()
+    dispatch: DispatchPolicy = DispatchPolicy()
+    restart: RestartPolicy = RestartPolicy()
     permsync: PermsyncPolicy = PermsyncPolicy()
+    peer: PeerPolicy = PeerPolicy()
 
     def remediation_for(self, kind: PromptKind) -> Remediation | None:
         """What may be proposed for a stall of this kind; anything the policy does not list is ESCALATE."""
@@ -187,24 +244,12 @@ class Policy:
             return Decision(Verdict.ESCALATE, STALL_RULE_ID, f"{kind.value}: a remediation is proposed, a human decides")
         for rule in self.rules:
             if rule.matches(pane, kind, action, branch):
-                if rule.verdict is Verdict.APPROVE and not _single_command(action):
-                    return Decision(Verdict.ESCALATE, "guard-multiline",
-                                    f"rule {rule.id} matched but an approval needs a single plain line")
-                if rule.verdict is Verdict.APPROVE and _odd_program_case(action):
-                    return Decision(Verdict.ESCALATE, "guard-program-case",
-                                    f"rule {rule.id} matched but the program name is not in its lowercase form")
-                if rule.verdict is Verdict.APPROVE and not same_checkout(pane):
-                    return Decision(Verdict.ESCALATE, "guard-foreground-cwd",
-                                    f"rule {rule.id} matched but the command runs in {pane.foreground_cwd}, which is not the"
-                                    " pane's own checkout; relative paths would be judged against the wrong directory")
-                if rule.verdict is Verdict.APPROVE and action and (
-                        _protected_path_in(action) or _glob_may_hit_guarded_path(action) or _leaves_the_repo(action, pane.cwd)
-                        or _content_path_unsafe(action, effective_cwd(pane), checkout_root(pane), pane.machine == LOCAL_MACHINE)):
-                    return Decision(Verdict.ESCALATE, PROTECTED_PATH_RULE_ID,
-                                    f"rule {rule.id} matched but the action touches an agent, git, CI, policy or secret path,"
-                                    " a hidden or parent path, or a ~user home")
-                return Decision(rule.verdict, rule.id, rule.reason, branch if rule.branch is not None else None)
-        return Decision(Verdict.ESCALATE, "default", "no rule matched; unknown prompts go to a human")
+                if rule.verdict is Verdict.APPROVE and (guard := approve_guard(pane, action)):
+                    return Decision(Verdict.ESCALATE, guard[0], guard[1].replace("{rule}", f"rule {rule.id}"))
+                return Decision(rule.verdict, rule.id, rule.reason, branch if rule.branch is not None else None,
+                                rule.verdict is Verdict.ESCALATE and rule.peer_approvable)
+        return Decision(Verdict.ESCALATE, "default", "no rule matched; unknown prompts go to a human",
+                        peer_approvable="default" in self.peer.approvable_reasons)
 
 
 def _single_command(action: str | None) -> bool:
@@ -251,6 +296,24 @@ _WORKTREE_PATH = re.compile(r"(?:~|/Users/[^/]+|/home/[^/]+)/\.local/share/workt
 def _under(path: str, root: str) -> bool:
     root = root.rstrip("/")
     return bool(root) and (path == root or path.startswith(root + "/"))
+
+
+def approve_guard(pane: PaneRef, action: str | None) -> tuple[str, str] | None:
+    """The guards every APPROVE needs (rule match or peer approval): (escalation rule id, reason) or None. One function so
+    `Policy.decide` and the peer hard floor cannot drift apart."""
+    if not _single_command(action):
+        return "guard-multiline", "{rule} matched but an approval needs a single plain line"
+    if _odd_program_case(action):
+        return "guard-program-case", "{rule} matched but the program name is not in its lowercase form"
+    if not same_checkout(pane):
+        return ("guard-foreground-cwd",
+                f"{{rule}} matched but the command runs in {pane.foreground_cwd}, which is not the"
+                " pane's own checkout; relative paths would be judged against the wrong directory")
+    if action and (_protected_path_in(action) or _glob_may_hit_guarded_path(action) or _leaves_the_repo(action, pane.cwd)
+                   or _content_path_unsafe(action, effective_cwd(pane), checkout_root(pane), pane.machine == LOCAL_MACHINE)):
+        return (PROTECTED_PATH_RULE_ID, "{rule} matched but the action touches an agent, git, CI, policy or secret path,"
+                " a hidden or parent path, or a ~user home")
+    return None
 
 
 def _leaves_the_repo(action: str, cwd: str | None) -> bool:
@@ -383,6 +446,9 @@ def _parse_rule(raw: Any, seen: set[str]) -> Rule:
         raise PolicyError(f"rule {rule_id}: verdict must be approve, escalate or ignore") from exc
     glob = raw.get("cwd_glob")
     machine = raw.get("machine")
+    peer_ok = raw.get("peer_approvable", False)
+    if not isinstance(peer_ok, bool) or (peer_ok and verdict is not Verdict.ESCALATE):
+        raise PolicyError(f"rule {rule_id}: peer_approvable must be a boolean and only applies to an escalate rule")
     return Rule(
         id=rule_id, verdict=verdict, reason=str(raw.get("reason") or rule_id),
         harness=_enum_set(rule_id, "harness", raw["harness"], Harness) if "harness" in raw else None,
@@ -391,7 +457,26 @@ def _parse_rule(raw: Any, seen: set[str]) -> Rule:
         if "action" in raw else None,
         cwd_glob=tuple(str(g) for g in glob) if isinstance(glob, list) and glob else None,
         machine=frozenset(str(m) for m in machine) if isinstance(machine, list) and machine else None,
-        branch=_regex(rule_id, "branch", raw["branch"], re.IGNORECASE) if "branch" in raw else None)
+        branch=_regex(rule_id, "branch", raw["branch"], re.IGNORECASE) if "branch" in raw else None,
+        peer_approvable=peer_ok)
+
+
+def _parse_peer(raw: Any) -> PeerPolicy:
+    if raw is None:
+        return PeerPolicy()
+    if not isinstance(raw, dict) or set(raw) - {"ttl_s", "approvable_reasons"}:
+        raise PolicyError("peer must be a mapping with only ttl_s and approvable_reasons")
+    ttl = raw.get("ttl_s", PeerPolicy.ttl_s)
+    if isinstance(ttl, bool) or not isinstance(ttl, (int, float)) or ttl <= 0:
+        raise PolicyError("peer: ttl_s must be a positive number")
+    reasons = raw.get("approvable_reasons", [])
+    if not isinstance(reasons, list) or not all(isinstance(r, str) for r in reasons):
+        raise PolicyError("peer: approvable_reasons must be a list of reason codes")
+    bad = set(reasons) - PEER_REASONS
+    if bad:
+        raise PolicyError(f"peer: {sorted(bad)} can never be peer-approvable (allowed here: {sorted(PEER_REASONS)}; "
+                          "mark an escalate rule `peer_approvable: true` instead)")
+    return PeerPolicy(float(ttl), frozenset(reasons))
 
 
 def _parse_limits(raw: Any) -> Limits:
@@ -511,7 +596,10 @@ def parse_policy(text: str) -> Policy:
     seen: set[str] = set()
     return Policy(tuple(_parse_rule(r, seen) for r in rules), _parse_limits(data.get("limits")),
                   _parse_remediations(data.get("remediations")), _parse_ci(data.get("ci")),
-                  _parse_section("permsync", data.get("permsync"), PermsyncPolicy))
+                  _parse_section("dispatch", data.get("dispatch"), DispatchPolicy),
+                  _parse_section("restart", data.get("restart"), RestartPolicy),
+                  _parse_section("permsync", data.get("permsync"), PermsyncPolicy),
+                  _parse_peer(data.get("peer")))
 
 
 def user_policy_file() -> Path:

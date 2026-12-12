@@ -21,6 +21,18 @@ def state_dir() -> Path:
     return Path(base) / "supervisor"
 
 
+def _redacted(node: Any) -> Any:
+    """Every string in a record passes through `redact` (tokens and keys never reach the audit log)."""
+    from .state import redact
+    if isinstance(node, str):
+        return redact(node)
+    if isinstance(node, dict):
+        return {k: _redacted(v) for k, v in node.items()}
+    if isinstance(node, (list, tuple)):
+        return [_redacted(v) for v in node]
+    return node
+
+
 def excerpt_hash(excerpt: str) -> str:
     """Whitespace-insensitive digest of a prompt excerpt (the identity of one live prompt)."""
     return hashlib.sha256(" ".join(excerpt.split()).encode()).hexdigest()[:16]
@@ -52,7 +64,7 @@ class AuditLog:
 
     def record_event(self, event: str, **fields: Any) -> None:
         """A non-finding record (a v2 plan, a launch, a refusal): `event` names it, `fields` must be JSON values."""
-        self._append({"event": event, **fields})
+        self._append({"event": event, **_redacted(fields)})
 
     def read(self, limit: int | None = None) -> list[dict[str, Any]]:
         if not self.path.is_file():

@@ -275,6 +275,7 @@ def run_doctor(config: dict[str, Any] | None = None,
 
     _add_build_cache_toolchain(report)
     _add_build_hygiene(report, config or {})
+    _add_gh_app_shim(report)
 
     # external providers
     ci_offline = not (config or {}).get("ci", {}).get("provider")
@@ -319,6 +320,48 @@ def _add_build_cache_toolchain(report: DoctorReport) -> None:
     report.add("build_cache_python_deps", "warn" if absent else "ok",
                f"missing python modules: {', '.join(absent)}; fix: pip install -e ." if absent
                else "python deps import (PyYAML)")
+
+
+_GH_SHIM_MARKS = (b"herdr-gh-app-shim", b"gh wrapper: run agent `gh` calls on the herdr-engineering")
+_GH_SHIM_FIX = "ansible-playbook -i inventory/hosts.yml playbooks/fleet-sync.yml -l <host> (or scripts/install-gh-app-shim.sh scripts/gh-app-shim)"
+
+
+def gh_app_shim_status(path_env: str, home: Path) -> tuple[str, str, dict[str, Any]]:
+    """(status, detail, data) for the gh-app-shim: is the first `gh` on PATH the shim, and is the App key usable.
+
+    Without the shim, agent and service `gh` reads use the operator's personal 5000/h, which Woodpecker
+    shares for commit statuses and config fetches (docs/operations/gh-app-shim.md).
+    """
+    import shutil
+
+    gh = shutil.which("gh", path=path_env)
+    key = home / ".config" / "herdr-engineering" / "github-app" / "github-app.pem"
+    data: dict[str, Any] = {"gh": gh, "key": str(key), "fix": _GH_SHIM_FIX}
+    if gh is None:
+        return "warn", "no gh on PATH", data
+    try:
+        with open(gh, "rb") as fh:
+            head = fh.read(4096)
+    except OSError:
+        head = b""
+    if not any(mark in head for mark in _GH_SHIM_MARKS):
+        return "warn", f"gh on PATH is {gh}, not the gh-app-shim: agent gh calls use the operator's login; fix: {_GH_SHIM_FIX}", data
+    try:
+        mode = key.stat().st_mode & 0o777
+    except OSError:
+        return "warn", f"gh-app-shim at {gh}, but the App key {key} is missing: every call falls back to the operator's login", data
+    if mode & 0o077:
+        return "warn", f"gh-app-shim at {gh}, but the App key {key} has mode {mode:o} (the shim needs 0600): it falls back", data
+    return "ok", f"gh-app-shim at {gh}, App key present", data
+
+
+def _add_gh_app_shim(report: DoctorReport) -> None:
+    try:
+        status, detail, data = gh_app_shim_status(os.environ.get("PATH", ""), Path.home())
+    except Exception as exc:  # doctor must never crash on an optional section
+        report.add("gh_app_shim", "warn", f"gh-app-shim check failed: {type(exc).__name__}")
+        return
+    report.add("gh_app_shim", status, detail, data)
 
 
 def _add_build_hygiene(report: DoctorReport, config: dict[str, Any]) -> None:

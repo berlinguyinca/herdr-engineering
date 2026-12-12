@@ -346,12 +346,20 @@ def _cleanup_job_wanted(cleanup: object) -> bool:
 def fleet_update(*, host: str | None = None, gateway: str = DEFAULT_GATEWAY,
                  inventory: Path | None = None, pull_controller: bool = True,
                  reinstall_local: bool = True, revision: str | None = None,
-                 pi_revision: str | None = None, fleet_config: Path | None = None) -> dict:
+                 pi_revision: str | None = None, fleet_config: Path | None = None,
+                 playbook: str = "fleet-sync.yml", extra_vars: dict | None = None,
+                 check: bool = False, status_pass: bool = True) -> dict:
     """Self-update the whole fleet (controller + all reachable hosts) to the
     current version, then report parity. One command.
 
-    Returns a JSON-serializable report.
+    ``playbook`` and ``extra_vars`` select the play (``herdr-eng update`` runs the busy-aware ``fleet-update.yml``
+    with a generated inventory). ``check`` changes nothing anywhere: no controller pull, reinstall or local
+    service refresh, ansible in ``--check`` mode, and no parity check (nothing was deployed to compare).
+
+    Returns a JSON-serializable report; with ``playbook`` set, ``report["ansible_stdout"]`` holds the full output.
     """
+    if check:
+        pull_controller = reinstall_local = False
     report: dict = {"target": host or "all inventory hosts", "steps": {}, "ok": False}
     try:
         root = repo_root()
@@ -464,6 +472,10 @@ def fleet_update(*, host: str | None = None, gateway: str = DEFAULT_GATEWAY,
     # transport's PATH happens to resolve - which installs the CLI somewhere the caller never intended and
     # leaves the entrypoint on PATH at the previous revision.  A failure here is reported, not fatal: a
     # host whose handoff install is broken still syncs, and `herdr-eng doctor` names the gap.
+    if check:
+        return _run_play(report, root, inv, playbook, revision, gateway, rules_vars, pi_revision, extra_vars,
+                         limit, step, check=True)
+
     _refresh_controller_handoff(root, report)
 
     from .config import load_config
@@ -506,19 +518,10 @@ def fleet_update(*, host: str | None = None, gateway: str = DEFAULT_GATEWAY,
             if not ok:
                 return report
 
-    playbook = root / "ansible" / "playbooks" / "fleet-sync.yml"
-    variables = {"fabric_agent_gateway_url": gateway, "herdr_engineering_revision": revision}
-    variables.update(rules_vars)
-    if pi_revision:
-        variables["pi_engineering_revision"] = pi_revision
-    cmd = ["ansible-playbook", "-i", str(inv), str(playbook), "-e", json.dumps(variables)]
-    if limit:
-        cmd += ["-l", limit]
-    ok, out = step("fleet_sync", cmd, 1800)
-    # Ansible usually puts host/task failures in stdout, not stderr.
-    report["steps"]["fleet_sync"]["stdout"] = out[-4000:]
-    # The tail above loses the failing task on a long run (every host's fingerprint prints after it).
-    report["steps"]["fleet_sync"]["failed_tasks"] = failed_ansible_tasks(out)
+    ok = _run_play(report, root, inv, playbook, revision, gateway, rules_vars, pi_revision, extra_vars, limit, step)
+    if not status_pass:   # the caller reads the play's own per-host results (herdr-eng update)
+        report["ok"] = ok
+        return report
     report["status"] = fleet_status(inventory=inv, host=limit)
     report["steps"]["revision_parity"] = _parity(
         report["status"], expected_hosts, revision, pi_revision, expected_build_gate=gate_checksum)
@@ -528,6 +531,35 @@ def fleet_update(*, host: str | None = None, gateway: str = DEFAULT_GATEWAY,
     report["ok"] = (ok and report["status"].get("rc") == 0
                     and report["steps"]["revision_parity"]["ok"] and not rules_failed)
     return report
+
+
+def _run_play(report: dict, root: Path, inv: Path, playbook: str, revision: str, gateway: str, rules_vars: dict,
+              pi_revision: str | None, extra_vars: dict | None, limit: str | None, step, *, check: bool = False):
+    """Run the fleet play; records it as the ``fleet_sync`` step. Returns ok, or with ``check`` the finished report."""
+    variables = {"fabric_agent_gateway_url": gateway, "herdr_engineering_revision": revision}
+    variables.update(rules_vars)
+    if pi_revision:
+        variables["pi_engineering_revision"] = pi_revision
+    variables.update(extra_vars or {})
+    cmd = ["ansible-playbook", "-i", str(inv), str(root / "ansible" / "playbooks" / playbook), "-e", json.dumps(variables)]
+    if limit:
+        cmd += ["-l", limit]
+    if check:
+        cmd.append("--check")
+    # A play that includes roles finds them through ansible/ansible.cfg's roles_path, which ansible only reads from the
+    # working directory; name the roles directory so the play works from anywhere (fleet-sync.yml uses no roles).
+    env = None if playbook == "fleet-sync.yml" else {"ANSIBLE_ROLES_PATH": str(root / "ansible" / "roles")}
+    ok, out = step("fleet_sync", cmd, 1800, env=env)
+    # Ansible usually puts host/task failures in stdout, not stderr.
+    report["steps"]["fleet_sync"]["stdout"] = out[-4000:]
+    # The tail above loses the failing task on a long run (every host's fingerprint prints after it).
+    report["steps"]["fleet_sync"]["failed_tasks"] = failed_ansible_tasks(out)
+    if playbook != "fleet-sync.yml":
+        report["ansible_stdout"] = out
+    if check:
+        report["ok"] = ok
+        return report
+    return ok
 
 
 def _status_error(message: str, kind: str) -> dict:

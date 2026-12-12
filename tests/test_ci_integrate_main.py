@@ -261,7 +261,7 @@ def test_artifact_handoff_and_ui_gates_fetch_full_history_for_the_merge():
 def test_main_push_pipeline_runs_the_full_suite():
     doc = yaml.safe_load((WOODPECKER / "unit-gates-main.yml").read_text())
     assert doc["when"] == [{"event": "push", "branch": "main"}]
-    assert doc["labels"] == {"cluster": "hive-heavy"}
+    assert doc["labels"] == {"cluster": "hive-heavy", "cpus": "8", "mem": "52G"}
     assert doc["concurrency"]["limit"] == 1 and doc["concurrency"]["group"] == "unit-gates-main"
     text = "\n".join(c for s in doc["steps"] for c in s["commands"])
     assert "scripts/ci-pipeline-freshness.sh" in text and "scripts/ci/unit-gates.sh" in text
