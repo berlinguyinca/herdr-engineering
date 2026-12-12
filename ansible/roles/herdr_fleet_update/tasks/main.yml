@@ -488,6 +488,6 @@
         'busy': fleet_update_decision.busy | default('not checked'),
         'busy_source': fleet_update_busy_source | default('control plane'),
         'ai_sync': ((fleet_update_ai_sync.stdout | default('') | trim | from_json)
-                    if (fleet_update_ai_sync.stdout | default('') | trim) is match('^\\{') else {}),
+                    if (fleet_update_ai_sync.stdout | default('') | trim).startswith('{') else {}),
         'herdr_drift': (herdr_check.stderr | default('')) if 'DRIFT' in (herdr_check.stderr | default('')) else '',
         'check': ansible_check_mode} | to_json }}
