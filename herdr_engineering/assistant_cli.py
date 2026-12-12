@@ -74,6 +74,9 @@ class AssistantConfig:
             raise ConfigError("set only one of HERDR_ASSISTANT_TOKEN or HERDR_ASSISTANT_TOKEN_FILE")
         if token_file:
             token = _read_token_file(Path(token_file).expanduser())
+        if not token:
+            from .secrets import read_secret
+            token = read_secret("HERDR_ASSISTANT_TOKEN", {})   # fixed local store, after env and _FILE
         return cls(
             base_url=os.environ.get("HERDR_ASSISTANT_URL", "http://127.0.0.1:8080"),
             token=token or "",

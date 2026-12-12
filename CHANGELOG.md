@@ -5,6 +5,15 @@ YYYY-MM-DD. The format follows Keep a Changelog.
 
 ## [Unreleased]
 
+### Fix: secret store review follow-ups
+
+- `herdr_engineering/secrets.py`: a registry with no or a misspelled `secrets` key, a non-list `secrets`, or items that are not mappings with a string `name` is now a `SecretError` (no more silent empty registry or `TypeError`/`KeyError` traceback in `secret list`). `secret path` applies the store-directory check to the legacy file like `read_secret(strict=True)`. `secret fix-perms` reports owned files it could not repair (exit 1, names the file, never its content) instead of `nothing to fix`, and repairs each file through the directory fd (fd opened `O_NOFOLLOW` and fstat-checked against the lstat when the file is readable; on the unreadable fallback a no-follow chmod is followed by an inode re-check, so a swap is detected after the chmod, not prevented).
+
+### Feat: standard local secret store (`herdr-eng secret`)
+
+- Plain files at one fixed path on every host, `~/.config/herdr-engineering/secrets/<NAME>` (dir 0700, files 0600, no encryption by owner decision). New `herdr_engineering/secrets.py` (`read_secret`, `secret_path`, atomic `write_secret`) and `herdr-eng secret dir|path|set|list|fix-perms|run|check|import`; no command prints a value. The legacy `llm-api-key` file is still read for `HERDR_LLM_API_KEY`.
+- Value-free registry `herdr_engineering/secrets_registry.yaml`; `secret list` and a new `secrets` check in `herdr-eng doctor` report names missing on this host. The fabric and assistant tokens fall back to the store after env, `_FILE` and their existing files.
+- `ansible/playbooks/site.yml` creates the 0700 directory and sets the global git identity on every host. Docs: `docs/operations/secrets.md`.
 ### Feature: `herdr-eng pi-rollout` (build, stage, restart pi panes)
 
 - `herdr_engineering/pi_rollout.py`, `pi_rollout_cli.py`: plan (default, read-only), build, stage, restart, run and doctor for rolling pi-engineering out to herdr pi panes (canary first, idle panes only, session resume, rollback decision, JSON record). Runbook: `docs/operations/pi-rollout.md`; contract: `docs/specs/2026-12-10-pi-rollout/ACCEPTANCE.md`. Tests: `tests/test_pi_rollout.py` (decision logic, real git repos, real `stage-release.py`) and `tests/test_pi_rollout_herdr_session.py` (the pane executor against a real herdr in isolated named sessions, with the `tests/fixtures/pi_rollout/pi_standin.sh` stand-in for pi).

@@ -265,6 +265,7 @@ def run_doctor(config: dict[str, Any] | None = None,
 
     _add_build_cache_toolchain(report)
     _add_build_hygiene(report, config or {})
+    _add_secrets(report)
     _add_gh_app_shim(report)
 
     # external providers
@@ -273,6 +274,45 @@ def run_doctor(config: dict[str, Any] | None = None,
                "no CI provider configured (offline-safe)" if ci_offline
                else "CI provider configured")
     return report
+
+
+def _add_secrets(report: DoctorReport) -> None:
+    """Perms of the local secret store and registry names missing on this host. Names only, never values."""
+    try:
+        from . import secrets as store
+        problems: list[str] = []
+        fixes: list[str] = []
+        dir_problem = store.dir_problem()
+        if dir_problem:
+            problems.append(dir_problem)
+            d = store.secrets_dir()
+            if d.is_symlink() or (d.exists() and not d.is_dir()):
+                fixes.append(f"move {d} aside (mv {d} {d}.old), then herdr-eng secret set <NAME>; nothing is deleted automatically")
+            else:
+                fixes.append(store.FIX_PERMS)
+        entries = store.list_entries()
+        bad = [e.name for e in entries if e.status == "bad-mode"]
+        if bad:
+            problems.append("files with mode != 0600: " + ", ".join(bad))
+            if store.FIX_PERMS not in fixes:
+                fixes.append(store.FIX_PERMS)
+        unsafe = [e for e in entries if e.status == "unsafe"]
+        for e in unsafe:       # not a permission problem: the reader refuses it; fix-perms would not help
+            problems.append(f"{e.name} refused by the reader: {e.fix}")
+            fixes.append(f"repair or replace {e.name} (herdr-eng secret set {e.name})")
+        missing = [e.name for e in entries if e.status == "missing"]
+        if missing:
+            problems.append("missing on this host: " + ", ".join(missing))
+            fixes.extend(f"herdr-eng secret set {n}" for n in missing)
+        data = {"dir": str(store.secrets_dir()), "missing": missing, "bad_mode": bad, "unsafe": [e.name for e in unsafe]}
+        if problems:
+            report.add("secrets", "warn", "; ".join(problems) + " | fix: " + "; ".join(fixes or [store.FIX_PERMS]), data)
+        else:
+            report.add("secrets", "ok", f"secret store ok ({store.secrets_dir()})", data)
+    except Exception as exc:  # doctor must never crash on an optional section
+        from .secrets import SecretError
+        detail = str(exc) if isinstance(exc, SecretError) else type(exc).__name__
+        report.add("secrets", "warn", f"secret store check failed: {detail}")
 
 
 _SCCACHE_FIX = "scripts/install.sh --build-cache-tools-only"

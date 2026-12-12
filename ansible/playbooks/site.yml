@@ -101,6 +101,35 @@
         mode: "0750"
         owner: "{{ fleet_user }}"
 
+    # Fixed local secret store (docs/operations/secrets.md): the same path on every host,
+    # directory 0700; files inside are 0600 and written by `herdr-eng secret set`. No values here.
+    - name: "Create the local secret store directory (0700)"
+      ansible.builtin.file:
+        path: "{{ herdr_engineering_config_dir }}/secrets"
+        state: directory
+        mode: "0700"
+        owner: "{{ fleet_user }}"
+
+    # Owner-approved global git identity (idempotent; no trust-all directory setting).
+    # become: false so it lands in the fleet user's ~/.gitconfig, not root's.
+    - name: "Set the global git identity for the fleet user"
+      ansible.builtin.shell: |
+        set -eu
+        [ "$(git config --global --get "$KEY" || true)" = "$VAL" ] && exit 0
+        git config --global "$KEY" "$VAL"
+        echo changed
+      args:
+        executable: /bin/sh
+      environment:
+        KEY: "{{ item.key }}"
+        VAL: "{{ item.value }}"
+      loop:
+        - { key: "user.name", value: "Gert Wohlgemuth" }
+        - { key: "user.email", value: "berlinguyinca@gmail.com" }
+      become: false
+      register: herdr_git_identity
+      changed_when: "'changed' in herdr_git_identity.stdout"
+
     - name: "Ensure HerdR Engineering config references the lab LLM endpoint"
       ansible.builtin.lineinfile:
         path: "{{ herdr_engineering_config_file }}"
