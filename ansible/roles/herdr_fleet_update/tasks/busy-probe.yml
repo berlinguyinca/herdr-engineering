@@ -80,17 +80,15 @@
   become: false
   when: fleet_update_herdr_busy | default(fleet_update_live | default(false)) | bool
 
-- name: "Fleet update: fall back to herdr's count when the control plane could not be read"
+- name: "Fleet update: add herdr's count to the busy signal (it can only add busy, never remove it)"
   vars:
-    herdr_count: "{{ (fleet_update_herdr_working.stdout | default('unknown') | trim) }}"
     herdr_ok: "{{ fleet_update_herdr_working is not skipped and (fleet_update_herdr_working.stdout | default('') | trim) is match('^[0-9]+$') }}"
   ansible.builtin.set_fact:
-    fleet_update_busy_source: >-
-      {{ 'control plane' if (fleet_update_busy_input.agents_running is not none and fleet_update_active_hosts is not none)
-         else ('herdr' if herdr_ok | bool else 'none') }}
     fleet_update_busy_input: >-
-      {{ fleet_update_busy_input | combine({'agents_running': herdr_count | int})
-         if (herdr_ok | bool and fleet_update_busy_input.agents_running is none) else fleet_update_busy_input }}
-    # herdr saw every pane on this host: with no working agent it has no active session either
-    fleet_update_active_hosts: >-
-      {{ [] if (herdr_ok | bool and fleet_update_active_hosts is none) else fleet_update_active_hosts }}
+      {{ fleet_update_busy_input | combine({'herdr_working': fleet_update_herdr_working.stdout | trim | int})
+         if herdr_ok | bool else fleet_update_busy_input }}
+    # where the answer came from, for the report: herdr alone only when the control plane gave nothing at all
+    fleet_update_busy_source: >-
+      {{ 'herdr' if (herdr_ok | bool and fleet_update_busy_input.agents_running is none
+                     and fleet_update_active_hosts is none)
+         else ('control plane + herdr' if herdr_ok | bool else 'control plane') }}

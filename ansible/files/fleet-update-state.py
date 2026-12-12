@@ -25,6 +25,11 @@ latest.agents_running > 0 OR the control plane lists an active session for it.
 The sessions list must be readable for a host to count as idle, even when
 agents_running is 0 (that count only sees the configured agent process names);
 otherwise the busy state is unknown and the host defers. ``force`` overrides both busy and unknown.
+
+herdr's own count (``herdr_working`` in the host probe: panes on the host whose agent is working, read on the host,
+only sent by live mode) can only ADD evidence of busy, never remove it: a positive count makes the host busy whatever
+the control plane says; a zero count stands in for an unreadable sessions list (herdr saw every pane on the host), but
+never overrides a control-plane record or session that says busy.
 """
 from __future__ import annotations
 
@@ -108,12 +113,13 @@ def busy_state(host_id, host_probe, sessions_probe=None, *, active_hosts=...) ->
     """
     host_probe = host_probe if isinstance(host_probe, dict) else {}
     running = _agents_running(host_probe)
-    if running is not None and running > 0:
+    herdr = _count(host_probe.get("herdr_working"))
+    if (running is not None and running > 0) or (herdr is not None and herdr > 0):
         return "yes"
     if active_hosts is ...:
         active_hosts = _active_hosts(sessions_probe)
     if not isinstance(active_hosts, list):
-        return "unknown"
+        return "no" if herdr == 0 else "unknown"   # herdr saw every pane on the host and none is working
     names = {host_id, *(n for n in host_probe.get("names") or [] if isinstance(n, str) and n)}
     return "yes" if any(h in names for h in active_hosts if isinstance(h, str)) else "no"
 

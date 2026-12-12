@@ -293,8 +293,9 @@ def test_busy_falls_back_to_herdrs_own_working_count_and_only_a_number_leaves_th
     assert "fleet_update_live" in count["when"]                            # on in live mode, opt-in for the nightly
     shell = count["ansible.builtin.shell"]
     assert 'agent_status") == "working"' in shell and "print(sum(" in shell and 'print("unknown")' in shell
-    fallback = next(t for t in tasks if t["name"].startswith("Fleet update: fall back to herdr"))["ansible.builtin.set_fact"]
-    assert "agents_running is none" in fallback["fleet_update_busy_input"]   # the control plane wins when readable
+    add = next(t for t in tasks if t["name"].startswith("Fleet update: add herdr's count"))["ansible.builtin.set_fact"]
+    # the YAML only passes the count on; the decision (herdr adds busy, never removes it) is in the tested helper
+    assert "'herdr_working'" in add["fleet_update_busy_input"] and "agents_running" not in add["fleet_update_busy_input"]
 
 
 def test_the_herdr_count_script_counts_working_agents_on_real_herdr_output(tmp_path):
@@ -309,7 +310,8 @@ def test_the_herdr_count_script_counts_working_agents_on_real_herdr_output(tmp_p
         {"pane_id": "w1:p2", "agent": "pi", "agent_status": "idle"},
         {"pane_id": "w2:p1", "agent": None, "agent_status": "unknown"},
         {"pane_id": "w2:p2", "agent": "codex", "agent_status": "working"}]}}
-    run = lambda data: subprocess.run([sys.executable, "-c", script], input=data, capture_output=True, text=True,
-                                      timeout=30).stdout.strip()
+    def run(data: str) -> str:
+        return subprocess.run([sys.executable, "-c", script], input=data, capture_output=True, text=True,
+                              timeout=30).stdout.strip()
     assert run(json.dumps(panes)) == "2"
     assert run("not json") == "unknown" and run("") == "unknown"

@@ -30,6 +30,7 @@ def default_checkout() -> Path:
     """The fleet install's checkout. A function, not a module constant: the CLI imports this module at start-up, and a
     process without a resolvable home must still run every other command (and get an error here, not a traceback)."""
     return Path.home() / ".local" / "share" / "herdr-engineering" / "fleet-checkout"
+
 RESULT_MARK = "HERDR_FLEET_UPDATE_RESULT "
 _LABEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _TARGET = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._@:-]{0,253}$")   # an ssh alias or user@host[:port]; never '-…'
