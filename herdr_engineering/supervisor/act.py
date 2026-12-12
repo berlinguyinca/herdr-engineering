@@ -50,6 +50,14 @@ class ActResult(StrEnum):
     RATE_LIMITED = "rate_limited"
     BREAKER_OPEN = "breaker_open"
     IGNORED = "ignored"
+    PEER_PENDING = "peer_pending"  # a peer-approval request is open; the human is not asked yet
+
+
+# Results after which a peer approval is spent: keys went out, or the approved prompt is gone. Anything else (a pause, a
+# cap, a human at the pane, a dry run) only deferred the send, so the approval stays usable until it expires.
+PEER_BURNING = frozenset({ActResult.SENT_VERIFIED, ActResult.SENT_UNVERIFIED, ActResult.SEND_FAILED,
+                          ActResult.ABORTED_SCREEN_CHANGED, ActResult.ABORTED_BRANCH_CHANGED,
+                          ActResult.KEYS_NOT_ALLOWED, ActResult.NO_KEYS})
 
 
 @dataclass(frozen=True)

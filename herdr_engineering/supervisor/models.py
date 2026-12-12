@@ -136,3 +136,4 @@ class Finding:
     recommended: Remediation | None = None  # the catalogued fix for a stall
     remediation: Remediation | None = None  # what the policy lets the supervisor propose (default: escalate)
     gated_branch: str | None = None  # the branch a branch-gated approval was decided on; act() re-reads it before sending
+    peer_approvable: bool = False  # ESCALATE only: the rule or reason code lets another session of the owner answer it
