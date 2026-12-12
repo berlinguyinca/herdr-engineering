@@ -334,9 +334,11 @@ def _insert_rule(text: str, rule: dict[str, Any]) -> str:
     item = yaml.safe_dump([rule], sort_keys=False, default_flow_style=False, width=1000)
     block = "".join("  " + line + "\n" for line in item.splitlines())
     lines = text.splitlines()
-    start = next((i for i, line in enumerate(lines) if re.fullmatch(r"rules:\s*", line)), None)
+    start = next((i for i, line in enumerate(lines) if re.fullmatch(r"rules:\s*(\[\s*\]\s*)?", line)), None)
     if start is None:
-        raise ProposalRefused("the policy has no `rules:` list")
+        raise ProposalRefused("the policy has no block-style `rules:` list (an empty `rules: []` is accepted; "
+                              "other flow-style lists are not)")
+    lines[start] = "rules:"
     end = next((i for i in range(start + 1, len(lines)) if re.match(r"[A-Za-z_]\w*:", lines[i])), len(lines))
     while end > start + 1 and (not lines[end - 1].strip() or lines[end - 1].startswith("#")):
         end -= 1

@@ -1,6 +1,7 @@
 """HerdrLaunchSink against REAL `herdr` output: recorded fixtures (always run) and an isolated named herdr session
-(`--session`, its own server and socket, never the user's default session). No test here skips: a missing `herdr`
-binary fails the live tests loudly."""
+(`--session`, its own server and socket, never the user's default session). The live tests carry the `herdr_live`
+marker, which the default gate deselects (the CI runners have no `herdr`); selected with `-m herdr_live`, none of them
+skips: a missing `herdr` binary fails them loudly."""
 
 from __future__ import annotations
 

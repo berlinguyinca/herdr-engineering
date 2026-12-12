@@ -155,7 +155,7 @@ def test_each_launch_is_recorded_in_the_limit_guard_and_replaying_the_plan_is_re
     assert any(r["event"] == "dispatch_launch" and "plan_hash" in r for r in audit.read())
 
 
-def test_an_open_dispatch_breaker_for_an_item_refuses_it(tmp_path: Path) -> None:
+def test_the_per_pane_hourly_cap_refuses_a_second_launch_on_the_same_machine(tmp_path: Path) -> None:
     limits = LimitGuard(tmp_path / "limits.json", Limits(per_pane_per_hour=1), Clock())
     p = plan([cap("local")])
     run(p, tmp_path, limits=limits)
@@ -282,5 +282,5 @@ def test_the_parser_rejects_a_dash_machine(tmp_path: Path, capsys) -> None:
     parser = argparse.ArgumentParser()
     register(parser.add_subparsers(dest="cmd"))
     with pytest.raises(SystemExit):
-        parser.parse_args(["supervisor", "scan", "--machine", "-oProxyCommand=x"])
+        parser.parse_args(["supervisor", "scan", "--machine=-oX"])
     assert Services is not None and execute is not None and MemoryFleet is not None
