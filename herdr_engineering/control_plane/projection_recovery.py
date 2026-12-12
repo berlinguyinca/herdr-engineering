@@ -217,9 +217,13 @@ async def _read_prepared_once(source, code, policy):
         candidates = await store.candidates(code, policy)
         # Retain the shipped row-selection/inspector optimization until an
         # explicit materializer has prepared a compatible complete capsule.
+        # The legacy recovery_checkpoint_active table may not exist (migration
+        # 0015 not applied, or tables dropped); guard with to_regclass so the
+        # prepared read path never touches a missing legacy table.
         if not candidates and not source.checkpoint_publish:
-            if await conn.fetchval('SELECT EXISTS(SELECT 1 FROM recovery_checkpoint_active)'):
-                return None
+            if await conn.fetchval("SELECT to_regclass('recovery_checkpoint_active') IS NOT NULL"):
+                if await conn.fetchval('SELECT EXISTS(SELECT 1 FROM recovery_checkpoint_active)'):
+                    return None
         for candidate in candidates:
             try:
                 checkpoint = decode_checkpoint(bytes(candidate['state']), candidate['checksum'])
