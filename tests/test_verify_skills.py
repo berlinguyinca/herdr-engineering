@@ -7,7 +7,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 INSTALL = ROOT / "scripts" / "install-verify-skills.py"
-SKILLS = ("spec-contract", "verify-web", "verify-functional", "verify-deploy", "evidence-report")
+SKILLS = ("spec-contract", "verify-web", "verify-functional", "verify-deploy", "evidence-report", "coordinate")
 STUB_SCAN = ROOT / "skills" / "verify-functional" / "scripts" / "stub_scan.sh"
 
 
@@ -769,3 +769,22 @@ def test_managed_defaults_route_screen_review_to_screenwright(tmp_path):
     reminder = workflow_hooks.REMINDER
     assert reminder.count("Screenwright") == 1 and "`screenwright-review` skill" in reminder
     assert "scripts/install-screenwright.sh" in reminder
+
+
+def test_block_points_every_harness_at_the_coordinate_skill(tmp_path):
+    assert run("--home", str(tmp_path), "--harness", "claude", "--activate").returncode == 0
+    block = (tmp_path / ".claude" / "CLAUDE.md").read_text()
+    assert "- Coordinate: before starting work, before every push" in block
+    assert '"~/.claude/skills/coordinate/SKILL.md"' in block
+    assert "`herdr agent list`" in block and "merge main before pushing" in block
+
+
+def test_coordinate_skill_names_the_documented_checks():
+    text = (ROOT / "skills" / "coordinate" / "SKILL.md").read_text()
+    for needle in ("herdr agent list", "herdr agent read <pane_id> --source recent --lines 80",
+                   'herdr agent rename "$HERDR_PANE_ID"', "gh pr list -R <owner>/<repo> --state open --search",
+                   "git log --oneline origin/main -30 -- ", "git worktree list", "git merge origin/main",
+                   "gh pr checks <n> --watch --fail-fast", "gh pr merge <n> --auto --squash", "mode: on",
+                   "herdr-eng ship --wip"):
+        assert needle in text, needle
+    assert "rebase" in text and "never rebase a pushed branch" in text
