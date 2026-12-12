@@ -471,6 +471,16 @@ def test_only_github_com_gets_the_app_token(args, env, ok, monkeypatch, tmp_path
     ("  corp.ghe.com:\n      user: a\n", False),
     ("  github.com:\n      user: a\n", True),
     ("{github.com: {user: a}, corp.ghe.com: {user: b}}\n", False),
+    # gh writes a one-line flow map for a user: no host in it, the App stays on
+    ("github.com:\n    users:\n        someone: {oauth_token: gho_x}\n    user: someone\n", True),
+    ("github.com:\n    users:\n        someone: {oauth_token: gho_x}\ncorp.ghe.com:\n    user: b\n", False),
+    ("github.com: {user: a}\ncorp.ghe.com: {user: b}\n", False),
+    # each of these is caught only by its own fail-closed branch (no other foreign host key in the file):
+    ("github.com:\n    users: {\n        someone: x}\n", False),  # a flow map spanning lines
+    ("github.com:\n    x: {corp.ghe.com: 1}\n", False),  # a host-like key inside a flow map
+    ("github.com:\n    <<: *h\n", False),  # an alias / merge key
+    ('github.com:\n    x: {"}": 1,\n    y: 2, "{": z}\n', False),  # quoted braces cannot balance a split map
+    ('github.com:\n    users:\n        someone: {oauth_token: "a{b"}\n', True),  # quoted brace in a value
     (None, True),
 ])
 def test_saved_default_host_is_respected(hosts, ok, monkeypatch, tmp_path):
