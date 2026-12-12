@@ -3,7 +3,7 @@
 Both halves exist because of issue #719. `main` ran no tests at all - unit-gates triggered on pull_request only, and with a
 `when: {path: ...}` filter the pipeline is never even created, so the context could never be required and a PR whose unit-gates
 failed merged anyway. The path decision now lives in scripts/ci/unit-gates-applicable.sh (which always reports), and
-scripts/ci/main-cron-gates.sh proves main on a schedule without paying a suite per quiet interval.
+.woodpecker/unit-gates-main.yml proves main on every push.
 
 These drive the real shell scripts against real throwaway git repositories, because the thing being guaranteed is a routing
 decision made from git state - a Python-level mock would test the mock.
@@ -21,11 +21,9 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 APPLICABLE = ROOT / "scripts" / "ci" / "unit-gates-applicable.sh"
-CRON = ROOT / "scripts" / "ci" / "main-cron-gates.sh"
 UI_GATES_YML = (ROOT / ".woodpecker" / "ui-gates.yml").read_text()
 UNIT_GATES_YML = (ROOT / ".woodpecker" / "unit-gates-shard-1.yml").read_text()   # the aggregate unit-gates.yml has no steps of its own
 UNIT_GATES_AGGREGATE_YML = (ROOT / ".woodpecker" / "unit-gates.yml").read_text()
-CRON_YML = (ROOT / ".woodpecker" / "main-cron.yml").read_text()
 
 GIT_ENV = {
     "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@e", "GIT_COMMITTER_NAME": "t",
@@ -211,101 +209,6 @@ def test_the_decision_uses_the_merge_base_not_the_branch_tip(repo):
     assert result.returncode == 3, "the base's own changes are not this PR's responsibility"
 
 
-# ------------------------------------------------------------------ the cron proof ------------------------------------------
-
-@pytest.fixture
-def tree(tmp_path: Path) -> Path:
-    """A minimal checkout whose scripts/ci/unit-gates.sh is a stub, so the cron logic can be tested without the suite."""
-    root = tmp_path / "tree"
-    (root / "scripts" / "ci").mkdir(parents=True)
-    shutil.copy(CRON, root / "scripts" / "ci" / "main-cron-gates.sh")
-    stub = root / "scripts" / "ci" / "unit-gates.sh"
-    stub.write_text('#!/bin/bash\necho ran >> "$RUN_LOG"\nexit "${FAKE_GATE_EXIT:-0}"\n')
-    stub.chmod(0o755)
-    (root / "README.md").write_text("x\n")
-    git(root, "init", "-q", "-b", "main")
-    git(root, "add", "-A")
-    git(root, "commit", "-qm", "base")
-    return root
-
-
-def run_cron(tree: Path, state: Path, ran: Path, gate_exit: str = "0") -> subprocess.CompletedProcess[str]:
-    env = {**os.environ, "HERDR_CI_STATE": str(state), "RUN_LOG": str(ran), "FAKE_GATE_EXIT": gate_exit}
-    return subprocess.run(["bash", str(tree / "scripts" / "ci" / "main-cron-gates.sh")],
-                          cwd=tree, env=env, capture_output=True, text=True)
-
-
-def test_an_unproven_commit_on_main_is_proven(tree, tmp_path):
-    state, ran = tmp_path / "state", tmp_path / "ran"
-    result = run_cron(tree, state, ran)
-    assert result.returncode == 0, result.stderr
-    assert ran.exists(), "the gate must actually run for a commit with no proof"
-    assert "proven green" in result.stdout
-
-
-def test_a_commit_already_proven_green_is_not_re_run(tree, tmp_path):
-    state, ran = tmp_path / "state", tmp_path / "ran"
-    assert run_cron(tree, state, ran).returncode == 0
-    before = ran.read_text()
-    result = run_cron(tree, state, ran)
-    assert result.returncode == 0, result.stderr
-    assert ran.read_text() == before, "a quiet schedule must not pay for the suite again"
-    assert "already proven green" in result.stdout
-
-
-def test_a_new_commit_on_main_is_proven_even_when_an_older_one_was(tree, tmp_path):
-    state, ran = tmp_path / "state", tmp_path / "ran"
-    run_cron(tree, state, ran)
-    (tree / "README.md").write_text("new commit\n")
-    git(tree, "add", "-A")
-    git(tree, "commit", "-qm", "second")
-    result = run_cron(tree, state, ran)
-    assert result.returncode == 0, result.stderr
-    assert ran.read_text().count("ran") == 2
-
-
-def test_a_red_gate_earns_no_memo(tree, tmp_path):
-    """Otherwise one failure buys a free pass for every later interval at the same commit."""
-    state, ran = tmp_path / "state", tmp_path / "ran"
-    result = run_cron(tree, state, ran, gate_exit="1")
-    assert result.returncode != 0
-    assert not (state / "main-unit-gates-green.txt").exists()
-
-
-def test_a_red_gate_leaves_the_previous_memo_alone(tree, tmp_path):
-    """A failure at a new commit must not discard the proof of the commit before it."""
-    state, ran = tmp_path / "state", tmp_path / "ran"
-    run_cron(tree, state, ran)
-    proven = (state / "main-unit-gates-green.txt").read_text()
-    (tree / "README.md").write_text("new commit\n")
-    git(tree, "add", "-A")
-    git(tree, "commit", "-qm", "second")
-    result = run_cron(tree, state, ran, gate_exit="1")
-    assert result.returncode != 0
-    assert (state / "main-unit-gates-green.txt").read_text() == proven
-
-
-def test_a_commit_already_proven_green_short_circuits_before_the_gate(tree, tmp_path):
-    """The memo is the whole economy of the cron, so it has to be consulted before any install work."""
-    state, ran = tmp_path / "state", tmp_path / "ran"
-    run_cron(tree, state, ran)
-    assert run_cron(tree, state, ran, gate_exit="1").returncode == 0, "a proven commit must not even reach the gate"
-
-
-def test_a_state_dir_that_cannot_be_written_still_runs_the_gate(tree, tmp_path):
-    """Fail-open: no memo means no idea what is proven, and 'unknown' must never mean 'green'."""
-    blocked = tmp_path / "blocked"
-    blocked.mkdir()
-    blocked.chmod(0o500)
-    try:
-        result = run_cron(tree, blocked / "state", tmp_path / "ran")
-    finally:
-        blocked.chmod(0o700)
-    assert result.returncode == 0, result.stderr
-    assert (tmp_path / "ran").exists(), "an unreadable memo must not skip the suite"
-    assert "not writable" in result.stderr
-
-
 # ------------------------------------------------------------------ the wiring that makes it count ------------------------------
 
 def test_unit_gates_is_no_longer_path_filtered():
@@ -327,38 +230,10 @@ def test_the_gate_script_is_still_reproducible_from_a_clean_checkout():
     assert "bash scripts/ci/unit-gates.sh" in UNIT_GATES_YML
 
 
-def test_the_cron_pipeline_triggers_on_cron_only():
-    events = {t.get("event") for t in yaml.safe_load(CRON_YML)["when"]}
-    assert events == {"cron"}, f"a cron pipeline must not double-run PRs or pushes: {events}"
-    assert "main-cron-gates.sh" in CRON_YML
-
-
-def test_the_cron_pipeline_runs_on_the_heavy_pool_and_never_overlaps_itself():
-    cron, unit = yaml.safe_load(CRON_YML), yaml.safe_load(UNIT_GATES_YML)
-    assert cron["labels"] == unit["labels"] == {"cluster": "hive-heavy"}, "cron runs landed on 4-CPU nodes without the label"
-    assert cron["concurrency"]["limit"] == 1 and cron["concurrency"]["group"]
-
-
-def test_both_scripts_are_valid_bash():
-    for script in (APPLICABLE, CRON):
+def test_the_applicability_script_is_valid_bash():
+    for script in (APPLICABLE,):
         out = subprocess.run(["bash", "-n", str(script)], capture_output=True, text=True)
         assert out.returncode == 0, f"{script.name}: {out.stderr}"
-
-
-def test_cron_without_a_state_dir_fails_loudly_instead_of_guessing(tree, tmp_path):
-    env = {k: v for k, v in os.environ.items() if k not in ("HERDR_CI_STATE", "XDG_STATE_HOME")}
-    env.update(RUN_LOG=str(tmp_path / "ran"), HOME=str(tmp_path / "home"))
-    result = subprocess.run(["bash", str(tree / "scripts" / "ci" / "main-cron-gates.sh")],
-                            cwd=tree, env=env, capture_output=True, text=True)
-    assert result.returncode == 2 and "HERDR_CI_STATE is not set" in result.stderr
-    assert not (tmp_path / "ran").exists() and not (tmp_path / "home").exists()
-
-
-def test_the_cron_pipeline_takes_its_state_dir_from_the_runner_with_runtime_escaping():
-    commands = yaml.safe_load(CRON_YML)["steps"][1]["commands"]
-    export = next(c for c in commands if "HERDR_CI_STATE" in c)
-    assert "$${WPCI_CI_DIR" in export, "Woodpecker substitutes single-$ vars at parse time; the runtime var needs $$"
-    assert "/home/" not in CRON_YML
 
 
 # ------------------------------------------------------------------ ui-gates: the same decision, a different path list -----------

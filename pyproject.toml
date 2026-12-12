@@ -53,7 +53,7 @@ addopts = "--import-mode=importlib -m 'not e2e and not integration and not herdr
 markers = [
     "e2e: real command-line end-to-end workflows; opt in explicitly",
     "integration: needs an external dependency (a live Postgres via PA_PG_DSN, or a real CLI such as claude); deselected by default, opt in with -m integration",
-    "herdr_live: opens real panes in the running Herdr and starts the installed harnesses; opt in with -m herdr_live",
+    "herdr_live: needs the herdr binary: opens real panes in the running Herdr, or runs an isolated headless herdr server (tests/supervisor/test_herdr_sink_contract.py); CI runners have none, so it is deselected by default; opt in with -m herdr_live",
     "herdr_server: starts a real isolated headless herdr server on a private socket; skips when herdr is not installed",
     "slow: minutes-long test (~1.77M Postgres rows); scripts/ci/unit-gates.sh runs it serially (one process, concurrently with the parallel pass, not under xdist)",
 ]
@@ -73,8 +73,8 @@ herdr_engineering = ["*.mjs", "extension_data/*.ts", "skill_data/summary/*.md", 
                      "skill_data/handoff/*.md", "skill_data/handoff/adapters/*.md",
                      "skill_data/herdr-join/*.md", "skill_data/herdr-join/adapters/*.md",
                      "skill_data/ship/*.md", "skill_data/ship/adapters/*.md",
+                     "skill_data/herdr-update/*.md", "skill_data/herdr-update/adapters/*.md",
                      "control_plane/share_static/*.html", "control_plane/share_static/*.js",
                      "control_plane/share_static/*.css", "control_plane/share_static/fonts/*.woff2",
                      "control_plane/share_static/fonts/OFL.txt", "control_plane/share_static/vendor/pdfjs/*",
-                     "control_plane/projection_compatibility.json",
                      "supervisor/data/*.yaml"]

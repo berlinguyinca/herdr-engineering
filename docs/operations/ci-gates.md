@@ -103,7 +103,7 @@ INTERNALERROR KeyError, pytest exit 3 (pipeline 1710, load 155 on 4 CPUs). `unit
   (14) days prints a loud `CHRONIC FLAKE` warning and carries `chronic_runs` in its `RETRIED-JSONL` row (a retry must not hide a flake
   forever); it fails the gate only with `HERDR_PYTEST_CHRONIC_FAIL=1`, so it cannot fail an unrelated PR by default. The counter is on only for `push`/`cron` pipelines (others log `RETRY HISTORY: off (untrusted event)` and touch nothing). It is
   `pytest-retried-history.jsonl` in `HERDR_CI_STATE` or the file `HERDR_PYTEST_RETRY_HISTORY` (explicit paths may be created); the default
-  `/home/wohlgemuth/woodpecker/ci/state/herdr` (the `main-cron-gates.sh` state dir) is used only if it already exists. Updates run under `flock`. If that directory cannot be written the counter is
+  `/home/wohlgemuth/woodpecker/ci/state/herdr` (the persistent shared CI state dir) is used only if it already exists. Updates run under `flock`. If that directory cannot be written the counter is
   off for the run, with a `RETRY HISTORY:` note in the log, and the gate is not failed for it.
 
 ### Quarantining a known-flaky test
