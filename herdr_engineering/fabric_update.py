@@ -225,7 +225,7 @@ def run_update(*, hosts: list[str] | None = None, check: bool = False, os_packag
         env_before = os.environ.get("HERDR_ENGINEERING_REPO")
         os.environ["HERDR_ENGINEERING_REPO"] = str(root)
         try:
-            raw = fleet_update(inventory=Path(inv_path), playbook="fleet-update.yml", check=check,
+            raw = fleet_update(inventory=Path(inv_path), playbook="fleet-update.yml", check=check, status_pass=False,
                                extra_vars=play_vars(os_packages=os_packages, become=os_packages))
         finally:
             if env_before is None:
@@ -242,7 +242,13 @@ def run_update(*, hosts: list[str] | None = None, check: bool = False, os_packag
     report["hosts"] = [host_row(n, results.get(n), n in down) for n in names] if (results or down or out) else []
     failed_step = next((k for k, v in raw.get("steps", {}).items()
                         if isinstance(v, dict) and v.get("ok") is False and k in FATAL_STEPS), None)
-    report["error"] = raw.get("error") or (f"controller step failed: {failed_step}" if failed_step else None)
+    play = raw.get("steps", {}).get("fleet_sync") or {}
+    play_error = None
+    if play and not results and not down:   # the play never reported a host: say why instead of an empty table
+        tail = (play.get("stderr") or play.get("stdout") or "").strip().splitlines()[-3:]
+        play_error = f"ansible-playbook exited {play.get('rc')} without a host result" + (
+            f": {' | '.join(t.strip() for t in tail)[:400]}" if tail else "")
+    report["error"] = raw.get("error") or (f"controller step failed: {failed_step}" if failed_step else None) or play_error
     report["warnings"] = sorted(k for k, v in raw.get("steps", {}).items()
                                 if isinstance(v, dict) and v.get("ok") is False and k in NONFATAL_STEPS)
     report["ok"] = (report["error"] is None and bool(report["hosts"])

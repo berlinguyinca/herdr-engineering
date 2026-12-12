@@ -348,7 +348,7 @@ def fleet_update(*, host: str | None = None, gateway: str = DEFAULT_GATEWAY,
                  reinstall_local: bool = True, revision: str | None = None,
                  pi_revision: str | None = None, fleet_config: Path | None = None,
                  playbook: str = "fleet-sync.yml", extra_vars: dict | None = None,
-                 check: bool = False) -> dict:
+                 check: bool = False, status_pass: bool = True) -> dict:
     """Self-update the whole fleet (controller + all reachable hosts) to the
     current version, then report parity. One command.
 
@@ -519,6 +519,9 @@ def fleet_update(*, host: str | None = None, gateway: str = DEFAULT_GATEWAY,
                 return report
 
     ok = _run_play(report, root, inv, playbook, revision, gateway, rules_vars, pi_revision, extra_vars, limit, step)
+    if not status_pass:   # the caller reads the play's own per-host results (herdr-eng update)
+        report["ok"] = ok
+        return report
     report["status"] = fleet_status(inventory=inv, host=limit)
     report["steps"]["revision_parity"] = _parity(
         report["status"], expected_hosts, revision, pi_revision, expected_build_gate=gate_checksum)

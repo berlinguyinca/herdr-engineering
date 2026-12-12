@@ -262,3 +262,21 @@ def test_the_detail_says_whether_agents_run_or_the_busy_state_could_not_be_read(
     base = {"host": "h", "outcome": "updated", "restart_pending": True, "live_busy": True}
     assert fu.host_row("h", {**base, "busy": "yes"}, False)["detail"].startswith("agents running:")
     assert fu.host_row("h", {**base, "busy": "unknown"}, False)["detail"].startswith("busy state unknown")
+
+
+def test_a_play_that_reports_no_host_says_why_instead_of_an_empty_table(tmp_path, monkeypatch):
+    clone = tmp_path / "checkout"
+    subprocess.run(["git", "clone", "-q", "--no-local", str(ROOT), str(clone)], check=True, timeout=300)
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    (bindir / "ansible-playbook").write_text("#!/bin/sh\necho 'ERROR! the playbook could not be parsed' >&2\nexit 4\n")
+    (bindir / "ansible-playbook").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("HERDR_ENGINEERING_REPO", str(clone))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    report = fu.run_update(check=True, herdr=fake_herdr(tmp_path, machines=[]))
+    assert report["ok"] is False and report["hosts"] == []
+    assert "ansible-playbook exited 4 without a host result" in report["error"]
+    assert "could not be parsed" in report["error"]
+    assert "error: ansible-playbook exited 4" in fu.render(report)
+    assert not list((tmp_path / "state" / "herdr-engineering").glob("fabric-inventory-*"))   # temp inventory removed
