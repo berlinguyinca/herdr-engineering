@@ -25,6 +25,8 @@ concurrency:
 # The whole suite starts real HTTP services and PostgreSQL clusters: the dedicated 16-CPU/64-GiB Hive pool (see unit-gates.yml).
 labels:
   cluster: hive-heavy
+  cpus: "8"
+  mem: "52G"
 
 skip_clone: true
 
