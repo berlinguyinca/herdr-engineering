@@ -33,7 +33,8 @@ def default_checkout() -> Path:
 
 RESULT_MARK = "HERDR_FLEET_UPDATE_RESULT "
 _LABEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
-_TARGET = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._@:-]{0,253}$")   # an ssh alias or user@host[:port]; never '-…'
+# an ssh alias, user@host or user@host:port; never '-…', and at most one ':' (an IPv6 literal would be mis-split)
+_TARGET = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._@-]{0,250}(?::[0-9]{1,5})?$")
 STATUSES = ("updated", "staged", "planned", "deferred", "unreachable", "failed")
 # fleet_update steps that end the run before anything is deployed (a failure is the run's error), and the ones it treats
 # as non-fatal (reported as warnings; the hosts' results still decide the exit code).

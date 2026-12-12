@@ -9,6 +9,7 @@
   when:
     - ansible_facts['os_family'] == "Debian"
     - herdr_platform_packages | default(true) | bool   # `herdr-eng update` without --os installs no packages
+    - not (fleet_update_live_busy | default(false) | bool)   # and never on a busy host
 
 - name: "Install baseline CLI tools (vim, mc, btop)"
   ansible.builtin.package:
@@ -17,7 +18,9 @@
       - mc
       - btop
     state: present
-  when: herdr_platform_packages | default(true) | bool
+  when:
+    - herdr_platform_packages | default(true) | bool
+    - not (fleet_update_live_busy | default(false) | bool)
 
 - name: "Install Python prerequisites for HerdR Engineering"
   ansible.builtin.package:
@@ -28,7 +31,9 @@
       - git
       - curl
     state: present
-  when: herdr_platform_packages | default(true) | bool
+  when:
+    - herdr_platform_packages | default(true) | bool
+    - not (fleet_update_live_busy | default(false) | bool)
 
 - name: "Verify Herdr (pinned compatible version) is present"
   ansible.builtin.shell: |

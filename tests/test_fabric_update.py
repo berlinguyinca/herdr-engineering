@@ -30,6 +30,7 @@ MACHINES = [
     {"id": "e", "label": "evil", "target": "-oProxyCommand=sh", "enabled": True},
     {"id": "f", "label": "local", "target": "elsewhere", "enabled": True},
     {"id": "g", "label": "beast", "target": "beast2", "enabled": True},
+    {"id": "h", "label": "v6", "target": "fe80::1", "enabled": True},
 ]
 
 
@@ -334,3 +335,10 @@ def test_the_fleet_checkout_drives_the_fabric_not_a_dev_checkout_around_the_work
     import shutil
     shutil.rmtree(fleet_co)                                    # no fleet checkout: the one around cwd
     assert fu._controller_root() == dev
+
+
+def test_platform_package_installs_skip_a_busy_host_even_with_os():
+    for role in ("herdr_macos", "herdr_linux"):
+        text = (ROOT / "ansible/roles" / role / "tasks/main.yml").read_text()
+        gated = text.count("herdr_platform_packages | default(true) | bool")
+        assert gated >= 2 and text.count("not (fleet_update_live_busy | default(false) | bool)") == gated, role

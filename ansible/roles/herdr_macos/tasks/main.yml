@@ -42,6 +42,7 @@
   when:
     - brew_present | bool
     - herdr_platform_packages | default(true) | bool   # `herdr-eng update` without --os installs no packages
+    - not (fleet_update_live_busy | default(false) | bool)   # and never on a busy host
 
 - name: "Install git, python@3, curl"
   ansible.builtin.homebrew:
@@ -53,6 +54,7 @@
   when:
     - brew_present | bool
     - herdr_platform_packages | default(true) | bool   # `herdr-eng update` without --os installs no packages
+    - not (fleet_update_live_busy | default(false) | bool)   # and never on a busy host
 
 - name: "Verify Herdr (pinned compatible version) is present"
   ansible.builtin.shell: |

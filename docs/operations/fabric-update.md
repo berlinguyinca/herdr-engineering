@@ -37,7 +37,8 @@ Also: `prefix+u` in herdr (a popup, installed by `herdr-eng panes --install-keys
    - "busy" comes from the control plane when it can be read; otherwise from herdr itself: each host counts its panes
      whose agent is `working` (`herdr pane list`, read on the host, no sudo; only the number leaves the host). A host
      with a working agent is staged and its agent restart waits; an idle host is updated and restarted now. When
-     neither can be read the host shows `busy state unknown` and is treated as busy.
+     neither can be read the host shows `busy state unknown` and is treated as busy. herdr's count only sees agents running in
+     herdr panes: a session started outside herdr (plain ssh, tmux) is invisible to it.
 
 ## What it never does
 
