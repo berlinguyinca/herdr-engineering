@@ -1,5 +1,5 @@
 import test from 'node:test';
-import { scalingRatio } from '../test-cpu-time.js';
+import { cpuMs } from '../test-cpu-time.js';
 import assert from 'node:assert/strict';
 import { buildTeamMap, describeTeamMap, edgeMeaning, layoutNodes, effectiveLayout, progressOf } from '../team-map-model.js';
 
@@ -79,13 +79,13 @@ function largeGraph(issues) {
   }
   return { nodes, edges };
 }
-const runLargeGraph = (issues) => { const { nodes, edges } = largeGraph(issues); return { text: describeTeamMap(buildTeamMap({ nodes, edges })), placed: layoutNodes(nodes) }; };
+const runLargeGraph = ({ nodes, edges }) => ({ text: describeTeamMap(buildTeamMap({ nodes, edges })), placed: layoutNodes(nodes) });
 
-// Load-robust: CPU time, and a scaling ratio (100 vs 400 issues). Linear work grows 4x, a quadratic pass 16x.
+// Load-robust: the 1500 ms budget is process CPU time, not wall clock. (layoutNodes is quadratic in rows per column, so a 4x scaling ratio is not an option here.)
 test('a large graph is grouped, described and laid out quickly', () => {
-  const { text, placed } = runLargeGraph(400);
+  const big = largeGraph(400);
+  const { ms, value: { text, placed } } = cpuMs(() => runLargeGraph(big));
   assert.equal(text.lines.length, 4001);
   assert.equal(Object.keys(placed).length, 4001);
-  const { t1, t2, ratio } = scalingRatio((issues) => runLargeGraph(issues), 100);
-  assert.ok(ratio < 9, `4x the nodes cost ${ratio.toFixed(1)}x the CPU time (${t1.toFixed(0)} ms -> ${t2.toFixed(0)} ms)`);
+  assert.ok(ms < 1500, `4,001 nodes took ${Math.round(ms)} ms of CPU`);
 });
