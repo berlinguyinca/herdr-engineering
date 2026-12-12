@@ -1,8 +1,8 @@
 ---
 # Provision WPCI_CI_DIR for Woodpecker runners.
 #
-# .woodpecker/main-cron.yml reads $${WPCI_CI_DIR}/state/herdr as the persistent
-# memo directory (HERDR_CI_STATE) and fails when the runner does not export it.
+# Pipelines can read $${WPCI_CI_DIR}/state/herdr as the persistent shared CI
+# state directory (HERDR_CI_STATE), e.g. the pytest retry history.
 # This play gives each runner agent a systemd drop-in that
 #   * injects WPCI_CI_DIR into every pipeline step (WOODPECKER_ENVIRONMENT), and
 #   * bind-mounts the shared CI store at that path inside step containers

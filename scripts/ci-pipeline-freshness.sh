@@ -29,7 +29,7 @@ event="${CI_PIPELINE_EVENT:-${CI_EVENT:-}}"
 # unit-gates-main). A run whose commit is no longer the head of origin/main prints "superseded by newer push", writes the marker
 # file .ci-main-superseded and exits 0 (NOT 1): a red pipeline on main shows up as a critical "CI failed - main" in the attention
 # inbox until the newer head's run finishes (~45 min), although nothing is wrong. The later unit-gates step sees the marker and
-# skips, and never runs `--record-green`, so a superseded commit is never recorded as proven. A superseded pull_request run still
+# skips. A superseded pull_request run still
 # exits 1 (below). Pushes to any other branch, cron and manual runs always run.
 if [ "$event" = "push" ] && [ "${CI_COMMIT_BRANCH:-}" = "main" ]; then
   rm -f .ci-main-superseded

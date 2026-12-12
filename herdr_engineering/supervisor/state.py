@@ -28,7 +28,7 @@ STATE_FILES: tuple[tuple[str, str], ...] = (
     ("pause.json", "kill switch"), ("heartbeat.json", "run loop heartbeat"), ("limits.json", "approval caps and breakers"),
     ("human.json", "panes a human used recently"), ("audit.jsonl", "every finding and action"),
     ("context", "cached session context"), ("stall.json", "per-pane state-change tracker"),
-    ("escalated.json", "sticky escalations"), ("followups.json", "pending follow-ups"),
+    ("escalated.json", "sticky escalations"), ("peer", "peer-approval requests, answers and single-use markers (0700)"), ("followups.json", "pending follow-ups"),
     (JOURNAL, "what the supervisor is tracking (generated)"))
 
 _SECRETS = re.compile(

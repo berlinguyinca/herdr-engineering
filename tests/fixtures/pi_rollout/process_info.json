@@ -1,0 +1,1 @@
+{"id":"cli:pane:process_info","result":{"process_info":{"foreground_process_group_id":21789,"foreground_processes":[{"argv0":"pi","cwd":"/Users/wohlgemuth","name":"node","pid":21789}],"pane_id":"w4:p1","shell_pid":10303},"type":"pane_process_info"}}
