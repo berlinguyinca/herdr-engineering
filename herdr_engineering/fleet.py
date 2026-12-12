@@ -543,7 +543,10 @@ def _run_play(report: dict, root: Path, inv: Path, playbook: str, revision: str,
         cmd += ["-l", limit]
     if check:
         cmd.append("--check")
-    ok, out = step("fleet_sync", cmd, 1800)
+    # A play that includes roles finds them through ansible/ansible.cfg's roles_path, which ansible only reads from the
+    # working directory; name the roles directory so the play works from anywhere (fleet-sync.yml uses no roles).
+    env = None if playbook == "fleet-sync.yml" else {"ANSIBLE_ROLES_PATH": str(root / "ansible" / "roles")}
+    ok, out = step("fleet_sync", cmd, 1800, env=env)
     # Ansible usually puts host/task failures in stdout, not stderr.
     report["steps"]["fleet_sync"]["stdout"] = out[-4000:]
     # The tail above loses the failing task on a long run (every host's fingerprint prints after it).
