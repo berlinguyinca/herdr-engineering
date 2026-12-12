@@ -212,10 +212,15 @@ def test_malformed_yaml_installs_disabled_not_enabled(tmp_path: Path, launcher: 
 
 def test_plist_template_is_valid_and_runs_the_same_command() -> None:
     text = (SCRIPTS / "com.herdr-engineering.handoff-reap.plist").read_text()
-    rendered = text.replace("__HERDR_ENG__", "/bin/echo").replace("__HOME__", "/h").replace("__INTERVAL_SECONDS__", "900")
+    rendered = (text.replace("__HERDR_ENG__", "/bin/echo").replace("__HOME__", "/h")
+                    .replace("__INTERVAL_SECONDS__", "900").replace("__PATH__", "/bin"))
     plist = plistlib.loads(rendered.encode())
     assert plist["ProgramArguments"] == ["/bin/echo", "handoff-reap", "run"]
-    assert plist["StartInterval"] == 900 and "EnvironmentVariables" not in plist
+    assert plist["StartInterval"] == 900
+    # The template carried no EnvironmentVariables when it was first written; it must now name a PATH,
+    # because launchd gives an agent none and the job shells out twice (herdr-eng -> herdr-handoff -> herdr).
+    # See test_macos_agent_carries_an_explicit_path for the failure this prevents.
+    assert plist["EnvironmentVariables"]["PATH"] == "/bin"
 
 
 def test_ansible_task_is_wired_into_both_playbooks_and_gated_on_the_yaml() -> None:
@@ -223,3 +228,14 @@ def test_ansible_task_is_wired_into_both_playbooks_and_gated_on_the_yaml() -> No
     assert "- handoff-reap\n          - status" in task and "herdr-eng-handoff-reap.timer" in task
     for playbook in ("site.yml", "fleet-sync.yml"):
         assert "../tasks/handoff-reap.yml" in (ROOT / "ansible/playbooks" / playbook).read_text()
+
+
+def test_macos_agent_carries_an_explicit_path() -> None:
+    """launchd gives an agent no PATH, and the job shells out twice (herdr-handoff -> herdr), so the
+    template must name one: without it reap dies with "needs a running herdr server (FileNotFoundError)"
+    and the stacked source panes it exists to close are never closed. Measured on 2026-12-08."""
+    plist = (SCRIPTS / "com.herdr-engineering.handoff-reap.plist").read_text()
+    assert "__PATH__" in plist, "the template must render a PATH from the installing host"
+    # the installer has to be the one that supplies it, or the placeholder ships unresolved
+    installer = (SCRIPTS / "install-handoff-reap.sh").read_text()
+    assert "__PATH__" in installer, "install-handoff-reap.sh must substitute __PATH__"
