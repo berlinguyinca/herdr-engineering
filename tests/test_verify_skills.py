@@ -7,7 +7,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 INSTALL = ROOT / "scripts" / "install-verify-skills.py"
-SKILLS = ("spec-contract", "verify-web", "verify-functional", "verify-deploy", "evidence-report")
+SKILLS = ("spec-contract", "verify-web", "verify-functional", "verify-deploy", "evidence-report", "coordinate")
 STUB_SCAN = ROOT / "skills" / "verify-functional" / "scripts" / "stub_scan.sh"
 
 
@@ -661,3 +661,70 @@ def test_probe_tls_check_is_bounded_by_the_deadline():
         srv.close()
         for c in held:
             c.close()
+
+
+def test_block_carries_the_unstuck_guidance_each_line_one_rule_and_action(tmp_path):
+    assert run("--home", str(tmp_path), "--harness", "codex", "--activate").returncode == 0
+    block = (tmp_path / ".codex" / "AGENTS.md").read_text()
+    for needle in ("- Waiting: never sleep-and-poll", "run_in_background + one Monitor `until <check>; do sleep 5; done`",
+                   "`gh pr checks <n> --watch --fail-fast`", "`gh run watch --exit-status`", "exit 8 means pending",
+                   "- Denied: if a tool call is denied or blocked, do not retry a variant",
+                   "- SSH: fleet ssh is `ssh -o BatchMode=yes <host> ...`", "`herdr-eng doctor ssh <host>`",
+                   "never search ~/.ssh, vaults or key paths", "never add or replace a host key",
+                   "report the fingerprint", "- Help first:", "`herdr-eng <sub> --help`",
+                   "- Repetition:", "never a third identical call", "- Owner questions:", "take the\n  safe default",
+                   "- Secrets:", "~/.config/herdr-engineering/secrets/<NAME>", "`herdr-eng secret run --env VAR=NAME -- cmd`",
+                   "`herdr-eng secret path NAME`", "never print, cat or paste a value"):
+        assert needle in block, needle
+    assert len(block.splitlines()) < 60  # the block stays short
+
+
+def test_unstuck_block_in_a_shared_file_is_written_once_and_converges_across_subsets(tmp_path):
+    shared = tmp_path / "shared.md"
+    shared.write_text("owner notes\n")
+    for rel in (".claude/CLAUDE.md", ".codex/AGENTS.md", ".config/opencode/AGENTS.md"):
+        (tmp_path / rel).parent.mkdir(parents=True)
+        (tmp_path / rel).symlink_to(shared)
+    assert run("--home", str(tmp_path), "--activate").returncode == 0
+    first = shared.read_text()
+    assert first.startswith("owner notes") and first.count("HERDR:VERIFY:START") == 1
+    for marker in ("- Waiting: never sleep-and-poll", "- Denied:", "- SSH:", "- Repetition:", "- Secrets:"):
+        assert first.count(marker) == 1, marker
+    assert "~/.opencode" not in first and "~/.config/opencode/skills/" in first
+    for subset in (["claude"], ["codex", "opencode"], ["opencode"]):
+        args = [a for h in subset for a in ("--harness", h)]
+        assert run("--home", str(tmp_path), *args, "--activate").returncode == 0
+        assert shared.read_text() == first  # nothing dropped, nothing duplicated
+    assert run("--home", str(tmp_path), "--activate").returncode == 0
+    assert shared.read_text() == first
+
+
+def test_stale_block_in_a_shared_file_is_replaced_in_place_not_appended(tmp_path):
+    shared = tmp_path / "shared.md"
+    shared.write_text("top\n\n<!-- HERDR:VERIFY:START -->\nold block without the unstuck rules\n<!-- HERDR:VERIFY:END -->\n\nbottom\n")
+    for rel in (".claude/CLAUDE.md", ".codex/AGENTS.md"):
+        (tmp_path / rel).parent.mkdir(parents=True)
+        (tmp_path / rel).symlink_to(shared)
+    assert run("--home", str(tmp_path), "--harness", "claude", "--harness", "codex", "--activate").returncode == 0
+    text = shared.read_text()
+    assert text.startswith("top\n\n") and text.endswith("\n\nbottom\n")
+    assert text.count("HERDR:VERIFY:START") == 1 and text.count("- Waiting:") == 1 and "old block" not in text
+
+
+def test_block_points_every_harness_at_the_coordinate_skill(tmp_path):
+    assert run("--home", str(tmp_path), "--harness", "claude", "--activate").returncode == 0
+    block = (tmp_path / ".claude" / "CLAUDE.md").read_text()
+    assert "- Coordinate: before starting work, before every push" in block
+    assert '"~/.claude/skills/coordinate/SKILL.md"' in block
+    assert "`herdr agent list`" in block and "merge main before pushing" in block
+
+
+def test_coordinate_skill_names_the_documented_checks():
+    text = (ROOT / "skills" / "coordinate" / "SKILL.md").read_text()
+    for needle in ("herdr agent list", "herdr agent read <pane_id> --source recent --lines 80",
+                   'herdr agent rename "$HERDR_PANE_ID"', "gh pr list -R <owner>/<repo> --state open --search",
+                   "git log --oneline origin/main -30 -- ", "git worktree list", "git merge origin/main",
+                   "gh pr checks <n> --watch --fail-fast", "gh pr merge <n> --auto --squash", "mode: on",
+                   "herdr-eng ship --wip"):
+        assert needle in text, needle
+    assert "rebase" in text and "never rebase a pushed branch" in text
