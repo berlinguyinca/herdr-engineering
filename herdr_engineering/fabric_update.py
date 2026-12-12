@@ -274,10 +274,14 @@ def _policy_rollout(names: list[str], results: dict[str, dict], inventory: dict,
         play_result = results.get(name)
         if play_result is None or play_result.get("outcome") in ("failed", "skipped"):
             continue
-        # Check publisher marker (reported by the play's ai-sync state collection).
-        # The play's collector checks ~/.config/herdr-engineering/ai-sync-publisher on each host.
+        # Check publisher marker locally (defensive: the play may not have collected ai_sync state)
         # The marker is provisioned by fleet-sync (not fleet-update) and persists across runs.
         # Only the publisher host (beast, Linux) has it; other hosts never do.
+        home = Path.home()
+        if name == LOCAL and (home / PUBLISHER_MARKER_REL).exists():
+            out[name] = {"ok": True, "skipped": "publisher"}
+            continue
+        # For remote hosts, check the play's collected state if available
         ai_sync_state = play_result.get("ai_sync") or {}
         if ai_sync_state.get("publisher"):
             out[name] = {"ok": True, "skipped": "publisher"}
@@ -321,7 +325,20 @@ def _enforce_local(envs: list[str]) -> dict:
     # Double-check publisher marker locally (defensive)
     if (home / PUBLISHER_MARKER_REL).exists():
         return {"ok": True, "skipped": "publisher"}
-    binary = resolve_binary()
+    # Augment PATH to match what the Ansible collector sees (system dirs + user dirs)
+    augmented_path = os.environ.get("PATH", "")
+    system_dirs = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
+    user_dirs = [str(home / ".local/bin"), str(home / ".npm-global/bin"), str(home / ".volta/bin"), str(home / "bin")]
+    augmented_path = ":".join(system_dirs + user_dirs + [augmented_path] if augmented_path else system_dirs + user_dirs)
+    old_path = os.environ.get("PATH")
+    try:
+        os.environ["PATH"] = augmented_path
+        binary = resolve_binary()
+    finally:
+        if old_path is None:
+            os.environ.pop("PATH", None)
+        else:
+            os.environ["PATH"] = old_path
     if binary is None:
         return {"ok": True, "skipped": "ai-sync not installed"}
     lock_path = home / LOCK_REL
@@ -335,8 +352,10 @@ def _enforce_local(envs: list[str]) -> dict:
     with lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            return {"ok": True, "skipped": "another enforcement run is in progress"}
+        except OSError as exc:
+            if exc.errno == errno.EAGAIN:
+                return {"ok": True, "skipped": "another enforcement run is in progress"}
+            return {"ok": False, "error": f"flock failed: {exc}"}
         try:
             return enforce(envs, binary=binary, home=home)
         except Exception as e:

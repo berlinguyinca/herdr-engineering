@@ -36,7 +36,7 @@ Successfully implemented ai-sync policy enforcement in `herdr-eng update` to ens
 
 4. **Check Mode**: Policy rollout is skipped entirely in `--check` mode
 
-5. **Error Handling**: Policy failures affect the update exit code (reported in the host row detail)
+5. **Error Handling**: Policy failures affect the update exit code (listed below the table as failed hosts)
 
 ### Code Changes
 
