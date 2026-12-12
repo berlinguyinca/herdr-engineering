@@ -13,7 +13,14 @@ class MemoryWorktreeSink:
         self.created: dict[str, tuple[str, str]] = {}  # path -> (repo, branch)
         self.unrelated: set[str] = set()
         self.fail = False
+        self.fail_ensure = False
+        self.ensured: list[str] = []
         self.timeline = timeline if timeline is not None else []
+
+    def ensure_dir(self, path: str) -> None:
+        if self.fail_ensure:
+            raise OSError(f"cannot create {path}")
+        self.ensured.append(path)
 
     def create(self, repo: str, path: str, branch: str) -> None:
         if self.fail:

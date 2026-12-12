@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { cpuMs } from './test-cpu-time.js';
 import {
   agentOpsEnabled, altTable, buildTimeline, contextInfo, cursorTime, describeEdge, describeNode, diffSnapshots, edgeId, edgeStyle, filterOptions, filterSnapshot,
   indexAtFraction, layoutScene, hostStrip, driftItems, TIMELINE_CAP, modeKinds, neighbour, nextIndex, replayFrame, ringGeometry, stateInfo, stepDelay, NODE_R, RING_R, HALO_R, estimateTextWidth,
@@ -397,11 +398,9 @@ test('layoutScene catastrophic-regression guard: best of 5 under 2000 ms on a ma
   layoutScene(snap);   // warm-up: the first call pays for JIT
   const runs = [];
   for (let run = 0; run < 5; run += 1) {
-    const t0 = performance.now();
-    layoutScene(snap);
-    runs.push(performance.now() - t0);
+    runs.push(cpuMs(() => layoutScene(snap)).ms);
   }
-  // Best of five against 2s: the quadratic placer took 13-16s, and a loaded CI runner only slows each run.
+  // Best of five against 2s: the quadratic placer took 13-16s, and CPU time (not wall clock) is unaffected by a loaded CI runner.
   const best = Math.min(...runs);
   assert.ok(best < 2000, `layoutScene best run took ${best.toFixed(0)}ms (runs ${runs.map((r) => r.toFixed(0)).join(', ')})`);
 });

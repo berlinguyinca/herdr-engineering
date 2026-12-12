@@ -72,6 +72,7 @@ from .placement import (
 )
 from .policy import (
     PROTECTED_PATH,
+    DispatchPolicy,
     Limits,
     Policy,
     PolicyError,
@@ -625,12 +626,12 @@ GOAL_FILE_MAX_BYTES = 8192
 _GOAL_FILE_DENY = PROTECTED_PATH
 
 
-def _goal_roots() -> tuple[Path, ...]:
-    """The only places a goal file may be read from: the current directory's tree and the worktree root."""
-    return (Path.cwd().resolve(), (Path.home() / ".local" / "share" / "worktrees").resolve())
+def _goal_roots(worktree_root: str) -> tuple[Path, ...]:
+    """The only places a goal file may be read from: the current directory's tree and the policy worktree root."""
+    return (Path.cwd().resolve(), Path(worktree_root).expanduser().resolve())
 
 
-def _goal_text(value: str) -> str:
+def _goal_text(value: str, worktree_root: str = DispatchPolicy().worktree_root) -> str:
     """The goal text. A value that names an existing file is read only when that file is a small regular file inside the
     current directory or the worktree root and is not a credential or protected path; its whitespace is folded into one
     line. Anything else naming a file is refused, never read. The result passes `validate_goal`."""
@@ -640,7 +641,7 @@ def _goal_text(value: str) -> str:
     path = candidate.resolve()
     home = str(Path.home().resolve())
     shown = str(path).replace(home, "~", 1) if str(path).startswith(home) else str(path)
-    if not any(path.is_relative_to(root) for root in _goal_roots()) or _GOAL_FILE_DENY.search(shown):
+    if not any(path.is_relative_to(root) for root in _goal_roots(worktree_root)) or _GOAL_FILE_DENY.search(shown):
         raise DispatchError(f"refusing to read {value!r} as a goal: only small files inside the current directory or "
                             "the worktree root, and never credential or protected paths")
     if path.stat().st_size > GOAL_FILE_MAX_BYTES:
@@ -679,9 +680,10 @@ def _cmd_dispatch_plan(args, svc: Services) -> int:
     machines = args.machine or [LOCAL_MACHINE, *[m for m in svc.fleet.machines() if m != LOCAL_MACHINE]]
     min_free = args.min_free_gb if args.min_free_gb is not None else disk_policy().lowdisk_min_free_gb
     try:
-        plan = build_plan(_goal_text(args.goal), args.repo or "unspecified", policy.dispatch,
-                          _fresh_capacity(args, svc, machines), executors=args.executors,
-                          worktrees_root=Path(args.worktrees_root).expanduser(), min_free_gb=min_free,
+        root = Path(args.worktrees_root or policy.dispatch.worktree_root).expanduser().resolve()
+        plan = build_plan(_goal_text(args.goal, policy.dispatch.worktree_root), args.repo or "unspecified",
+                          policy.dispatch, _fresh_capacity(args, svc, machines), executors=args.executors,
+                          worktrees_root=root, min_free_gb=min_free,
                           max_panes=args.max_panes, avoid=_avoid_map(svc, machines, policy))
     except DispatchError as exc:
         print(f"refused: {exc}", file=sys.stderr)
@@ -1014,7 +1016,8 @@ def register(sub) -> None:
     dpp.add_argument("--executors", type=int, default=1, help="parallel /autospec-run executors")
     dpp.add_argument("--min-free-gb", type=float, default=None)
     dpp.add_argument("--max-panes", type=int, default=DEFAULT_MAX_PANES)
-    dpp.add_argument("--worktrees-root", default="~/.local/share/worktrees")
+    dpp.add_argument("--worktrees-root", default=None,
+                     help="default: policy dispatch.worktree_root (resolved)")
     dpr = dsub.add_parser("run", help="validate and audit a saved plan; launch only with --apply and policy dispatch.allow_apply")
     _common(dpr, machine=False)
     dpr.add_argument("plan", help="plan.json from `dispatch plan --json`")
