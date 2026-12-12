@@ -25,8 +25,14 @@ Also: `prefix+u` in herdr (a popup, installed by `herdr-eng panes --install-keys
    `ansible/inventory/hosts.yml` is not used, so a machine added to herdr is updated with no inventory edit.
 3. **The busy-aware play in live mode.** `ansible/playbooks/fleet-update.yml` with `fleet_update_live: true`, one host at
    a time, an unreachable host skipped:
-   - herdr-eng is staged as a new release at the controller's revision, with the skills, the gh shim and the pi
-     build-gate extension;
+   - herdr-eng is staged as a new release at the controller's revision, with the gh shim and the pi build-gate
+     extension, and the same task files fleet-sync.yml uses for the skills (summary, handoff, herdr-join, ship,
+     herdr-update), the pinned agent rules, the ai-sync status reporter, the handoff pane-reap timer and the pi session
+     hook;
+   - **ai-sync is used as is**: each row shows the host's ai-sync state from the status reporter's own collector
+     (`ai_sync_feed.collect_status`: in sync / behind / drifted / load errors / publisher / not installed). Enforcement
+     (`ai-sync pull --force`) is not run here: it depends on the private inventory's `ai_sync_enforce` and
+     `ai_sync_publisher`, and `fleet-sync.yml` keeps owning it;
    - a host with agents running is **not** deferred (the nightly cron defers it): it gets every step above, and only
      the fabric-agent restart waits — it keeps the role's busy re-check, so it happens on a later run once the host is
      idle (`staged`, `⟳agent`);
