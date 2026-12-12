@@ -1,0 +1,45 @@
+# Updating the fabric without interrupting anyone: `herdr-eng update`
+
+One command updates this machine and every enabled `herdr machine list` machine:
+
+```bash
+herdr-eng update --check      # plan per host, changes nothing
+herdr-eng update              # do it
+herdr-eng update --host beast # one machine (repeatable; `local` = this machine)
+herdr-eng update --os         # also OS packages (apt security / brew); never on a busy host
+herdr-eng update --json       # {ok, check, revision, error, hosts: [{host, status, restart_pending, herdr_restart_pending, detail}]}
+```
+
+Also: `prefix+u` in herdr (a popup, installed by `herdr-eng panes --install-keys`), `/herdr update` in pi, and the
+`herdr-update` skill (`/herdr::update`) in Claude, Codex and OpenCode.
+
+## What it does
+
+1. **Controller first.** The herdr-engineering checkout it runs from (`HERDR_ENGINEERING_REPO`, the checkout around the
+   working directory, else `~/.local/share/herdr-engineering/fleet-checkout`) must be clean and on `main`; it is
+   fast-forwarded to `origin/main` and reinstalled, exactly as `herdr-eng fleet update` does. `--check` skips this.
+2. **The fabric is the inventory.** Hosts come from `herdr machine list --json` (enabled machines; the saved SSH target
+   becomes `ansible_host`) plus `local`, which runs with `ansible_connection: local`. The private
+   `ansible/inventory/hosts.yml` is not used, so a machine added to herdr is updated with no inventory edit.
+3. **The busy-aware play in live mode.** `ansible/playbooks/fleet-update.yml` with `fleet_update_live: true`, one host at
+   a time, an unreachable host skipped:
+   - herdr-eng is staged as a new release at the controller's revision, with the skills, the gh shim and the pi
+     build-gate extension;
+   - a host with agents running is **not** deferred (the nightly cron defers it): it gets every step above, and only
+     the fabric-agent restart waits — it keeps the role's busy re-check, so it happens on a later run once the host is
+     idle (`staged`, `⟳agent`);
+   - OS packages and the platform roles' package installs run only with `--os` (then with sudo), never on a busy host;
+   - the herdr binary is only checked against the pinned version (`⟳herdr`); it is never replaced or restarted.
+
+## What it never does
+
+No herdr server stop or restart, no `pane.close`, no `pkill`/`killall`/`kill`, no restart of anything but the fabric
+services (`herdr-eng-fabric-agent`, `herdr-eng-fabric-enroll-sync`). `tests/test_fabric_update.py` scans the command, the
+play, every task file and role it includes and the scripts it runs on hosts for those, and fails if one appears.
+
+pi-engineering's runtime is not touched: it ships through its own release branches; run `/pie update` in pi.
+
+## Statuses
+
+`updated` · `staged` (busy: staged, agent restart waits) · `planned` (`--check`) · `deferred` · `unreachable` ·
+`failed` (the failed step's name is shown). Exit 0 when every host is updated, staged or planned.

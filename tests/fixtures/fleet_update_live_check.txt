@@ -1,0 +1,5 @@
+    "msg": "HERDR_FLEET_UPDATE_RESULT {\"host\": \"local\", \"outcome\": \"updated\", \"reason\": \"\", \"restart_pending\": false, \"live_busy\": true, \"herdr_drift\": \"\", \"check\": true}"
+fatal: [nohost]: UNREACHABLE! => {"changed": false, "msg": "Task failed: Failed to connect to the host via ssh: ssh: Could not resolve hostname nohost.invalid: nodename nor servname provided, or not known", "unreachable": true}
+PLAY RECAP *********************************************************************
+local                      : ok=37   changed=3    unreachable=0    failed=0    skipped=34   rescued=0    ignored=0   
+nohost                     : ok=1    changed=0    unreachable=0    failed=0    skipped=0    rescued=0    ignored=1
