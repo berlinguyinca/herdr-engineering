@@ -42,6 +42,9 @@ FATAL_STEPS = ("controller_clean", "controller_branch", "controller_fetch", "con
                "controller_pull", "controller_revision", "controller_reinstall", "controller_cleanup_disabled",
                "controller_update_timer")
 NONFATAL_STEPS = ("controller_build_hygiene", "controller_handoff_refresh")
+# Policy rollout: the SSH timeout for enforcement and the envs to enforce per host (from fleet config or default).
+POLICY_ROLLOUT_TIMEOUT = 360.0
+POLICY_ROLLOUT_DEFAULT_ENVS = ["claude"]
 
 
 class UpdateError(RuntimeError):
@@ -218,6 +221,19 @@ def render(report: dict) -> str:
     if any(r["herdr_restart_pending"] for r in rows):
         lines.append("  ⟳herdr: herdr is not the pinned version; it is never restarted for you.")
     lines.append("  pi-engineering is updated separately: /pie update in pi.")
+    # Policy rollout summary
+    policy = report.get("policy") or {}
+    if policy:
+        enforced = [h for h, p in policy.items() if p.get("ok") and not p.get("skipped")]
+        skipped = [h for h, p in policy.items() if p.get("skipped")]
+        failed = [h for h, p in policy.items() if not p.get("ok")]
+        if enforced:
+            lines.append(f"  ai-sync policy enforced on: {', '.join(enforced)}")
+        if skipped:
+            reasons = sorted(set(policy[h]["skipped"] for h in skipped))
+            lines.append(f"  ai-sync policy skipped ({'; '.join(reasons)}): {', '.join(skipped)}")
+        if failed:
+            lines.append(f"  ai-sync policy FAILED on: {', '.join(failed)}")
     if report.get("warnings"):
         lines.append(f"  warning (non-fatal, see herdr-eng doctor): {', '.join(report['warnings'])}")
     if report.get("error"):
@@ -239,6 +255,164 @@ def _controller_root() -> Path:
         return repo_root()
     except FleetError as e:
         raise FleetError(f"{e}; or install the fleet checkout at {fallback}") from e
+
+
+def _policy_rollout(names: list[str], results: dict[str, dict], inventory: dict,
+                    envs: list[str] | None = None) -> dict[str, dict]:
+    """Enforce ai-sync policy on each non-publisher host after the ansible play. Returns ``{host: {ok, envs: {...}}}``.
+
+    Skips: hosts that failed/unreachable in the play, and the publisher (marked by its own ai-sync-publisher file).
+    Local host runs enforcement directly; remote hosts run it via SSH (the same pattern as the ai-sync status collector).
+    Only counts and error strings leave the host — no file contents."""
+    from .ai_sync_enforce import enforce, PUBLISHER_MARKER_REL
+    from .ai_sync_feed import resolve_binary
+
+    target_envs = envs or POLICY_ROLLOUT_DEFAULT_ENVS
+    out: dict[str, dict] = {}
+    for name in names:
+        # Skip hosts that already failed in the play
+        play_result = results.get(name)
+        if play_result is None or play_result.get("outcome") in ("failed", "skipped"):
+            continue
+        # Check publisher marker (reported by the play's ai-sync state collection).
+        # The play's collector checks ~/.config/herdr-engineering/ai-sync-publisher on each host.
+        # The marker is provisioned by fleet-sync (not fleet-update) and persists across runs.
+        # Only the publisher host (beast, Linux) has it; other hosts never do.
+        ai_sync_state = play_result.get("ai_sync") or {}
+        if ai_sync_state.get("publisher"):
+            out[name] = {"ok": True, "skipped": "publisher"}
+            continue
+        # Only enforce if ai-sync is installed on this host. A collector that did not run
+        # (collected=False) or was not collected at all is not proof of absence — try enforcement
+        # anyway (it handles missing ai-sync gracefully).
+        if ai_sync_state.get("collected") and not ai_sync_state.get("installed"):
+            out[name] = {"ok": True, "skipped": "ai-sync not installed"}
+            continue
+        # Determine how to run enforcement
+        if name == LOCAL:
+            entry = _enforce_local(target_envs)
+        else:
+            host_vars = inventory.get("all", {}).get("children", {}).get("herdr_fleet", {}).get("hosts", {}).get(name, {})
+            ssh_cmd = _ssh_cmd_for(name, host_vars)
+            entry = _enforce_remote(ssh_cmd, target_envs)
+        out[name] = entry
+    return out
+
+
+def _ssh_cmd_for(name: str, host_vars: dict) -> list[str]:
+    """Build the SSH command prefix from inventory vars. Handles user and port as separate flags."""
+    host = host_vars.get("ansible_host", name)
+    user = host_vars.get("ansible_user", "")
+    port = host_vars.get("ansible_port")
+    target = f"{user}@{host}" if user else host
+    cmd = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]
+    if port:
+        cmd += ["-p", str(port)]
+    cmd += ["--", target]
+    return cmd
+
+
+def _enforce_local(envs: list[str]) -> dict:
+    """Run ai-sync enforcement locally, respecting the same per-user lock as the CLI entry point."""
+    import fcntl
+    from .ai_sync_enforce import enforce, PUBLISHER_MARKER_REL, LOCK_REL
+    from .ai_sync_feed import resolve_binary
+    home = Path.home()
+    # Double-check publisher marker locally (defensive)
+    if (home / PUBLISHER_MARKER_REL).exists():
+        return {"ok": True, "skipped": "publisher"}
+    binary = resolve_binary()
+    if binary is None:
+        return {"ok": True, "skipped": "ai-sync not installed"}
+    lock_path = home / LOCK_REL
+    try:
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        lock = lock_path.open("w")
+    except OSError:
+        # Cannot create or open the lock file (e.g. read-only fs): report as error rather than
+        # silently skipping enforcement.
+        return {"ok": False, "error": f"cannot create lock file: {lock_path}"}
+    with lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return {"ok": True, "skipped": "another enforcement run is in progress"}
+        try:
+            return enforce(envs, binary=binary, home=home)
+        except Exception as e:
+            return {"ok": False, "error": str(e)[:200]}
+
+
+def _enforce_remote(ssh_cmd: list[str], envs: list[str]) -> dict:
+    """Run ai-sync enforcement on a remote host via SSH. Only the summary JSON leaves the host.
+
+    Passes the script via stdin to the fleet venv python on the remote host (resolves $HOME remotely).
+    The script respects the enforcement lock, same as the CLI entry point."""
+    import shlex
+    # The remote script: imports enforce, takes the lock, runs it, prints JSON.
+    # pathlib.Path.home() resolves to the remote user's home (script runs remotely).
+    script = (
+        "import json, sys, pathlib, fcntl, errno, os\n"
+        "home = pathlib.Path.home()\n"
+        "# Ensure the same PATH the ansible collector uses (homebrew + system dirs)\n"
+        "os.environ['PATH'] = os.pathsep.join(filter(None, [os.environ.get('PATH'),\n"
+        "    '/opt/homebrew/bin', '/usr/local/bin',\n"
+        "    str(home / '.local/bin'), str(home / '.npm-global/bin'),\n"
+        "    str(home / '.volta/bin'), str(home / 'bin')]))\n"
+        "sys.path.insert(0, str(home / '.local/share/herdr-engineering/fleet-checkout'))\n"
+        "from herdr_engineering.ai_sync_enforce import enforce, PUBLISHER_MARKER_REL, LOCK_REL\n"
+        "from herdr_engineering.ai_sync_feed import resolve_binary\n"
+        "if (home / PUBLISHER_MARKER_REL).exists():\n"
+        "    print(json.dumps({'ok': True, 'skipped': 'publisher'})); sys.exit(0)\n"
+        "binary = resolve_binary()\n"
+        "if binary is None:\n"
+        "    print(json.dumps({'ok': True, 'skipped': 'ai-sync not installed'})); sys.exit(0)\n"
+        "lock_path = home / LOCK_REL\n"
+        "try:\n"
+        "    lock_path.parent.mkdir(parents=True, exist_ok=True)\n"
+        "    lock = lock_path.open('w')\n"
+        "    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+        "except OSError as e:\n"
+        "    if e.errno == errno.EAGAIN:\n"
+        "        print(json.dumps({'ok': True, 'skipped': 'another enforcement run is in progress'})); sys.exit(0)\n"
+        "    print(json.dumps({'ok': False, 'error': f'cannot create lock file: {lock_path}'})); sys.exit(1)\n"
+        f"print(json.dumps(enforce({json.dumps(envs)}, binary=binary, home=home)))\n"
+    )
+    # Use the fleet venv python on the remote host (resolved remotely via $HOME).
+    # The script is shlex.quoted so the remote shell cannot mangle the Python source.
+    remote_cmd = f'"$HOME"/.venvs/herdr-engineering/bin/python -c {shlex.quote(script)}'
+    cmd = ssh_cmd + [remote_cmd]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=POLICY_ROLLOUT_TIMEOUT,
+                              stdin=subprocess.DEVNULL)
+    except (subprocess.TimeoutExpired, OSError) as e:
+        return {"ok": False, "error": str(e)[:200]}
+    if proc.returncode != 0:
+        # Non-zero could be enforcement failure or a real error
+        try:
+            return json.loads(proc.stdout.strip())
+        except (ValueError, json.JSONDecodeError):
+            return {"ok": False, "error": (proc.stderr or proc.stdout).strip()[:200]}
+    try:
+        return json.loads(proc.stdout.strip())
+    except (ValueError, json.JSONDecodeError):
+        return {"ok": False, "error": f"unexpected output: {proc.stdout.strip()[:100]}"}
+
+
+def _policy_summary(envs_results: dict) -> str:
+    """One short phrase for a host's policy rollout result (shown in the host row detail)."""
+    if not envs_results:
+        return ""
+    if envs_results.get("skipped"):
+        return f"policy: {envs_results['skipped']}"
+    if envs_results.get("ok"):
+        return "policy: enforced"
+    # Partial failure
+    env_details = envs_results.get("envs", {})
+    failed = [e for e, r in env_details.items() if not (r.get("pull_ok") and r.get("verify_ok"))]
+    if failed:
+        return f"policy: failed ({', '.join(failed)})"
+    return f"policy: error ({envs_results.get('error', 'unknown')[:60]})"
 
 
 def run_update(*, hosts: list[str] | None = None, check: bool = False, os_packages: bool = False,
@@ -294,8 +468,15 @@ def run_update(*, hosts: list[str] | None = None, check: bool = False, os_packag
     report["error"] = raw.get("error") or (f"controller step failed: {failed_step}" if failed_step else None) or play_error
     report["warnings"] = sorted(k for k, v in raw.get("steps", {}).items()
                                 if isinstance(v, dict) and v.get("ok") is False and k in NONFATAL_STEPS)
+    # Policy rollout: enforce ai-sync on non-publisher hosts (skipped in check mode)
+    policy_results: dict[str, dict] = {}
+    if not check and report["error"] is None:
+        say("enforcing ai-sync policy on non-publisher hosts")
+        policy_results = _policy_rollout(names, results, inventory)
+        report["policy"] = policy_results
     report["ok"] = (report["error"] is None and bool(report["hosts"])
-                    and all(r["status"] in ("updated", "staged", "planned") for r in report["hosts"]))
+                    and all(r["status"] in ("updated", "staged", "planned") for r in report["hosts"])
+                    and all(p.get("ok") for p in policy_results.values()))
     return report
 
 
