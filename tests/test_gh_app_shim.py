@@ -471,6 +471,12 @@ def test_only_github_com_gets_the_app_token(args, env, ok, monkeypatch, tmp_path
     ("  corp.ghe.com:\n      user: a\n", False),
     ("  github.com:\n      user: a\n", True),
     ("{github.com: {user: a}, corp.ghe.com: {user: b}}\n", False),
+    # gh writes a one-line flow map for a user: no host in it, the App stays on
+    ("github.com:\n    users:\n        someone: {oauth_token: gho_x}\n    user: someone\n", True),
+    ("github.com:\n    users:\n        someone: {oauth_token: gho_x}\ncorp.ghe.com:\n    user: b\n", False),
+    ("github.com: {user: a}\ncorp.ghe.com: {user: b}\n", False),
+    ("github.com:\n    users: {\n        someone: x}\n", False),
+    ("github.com: &h\n    user: a\ncorp.ghe.com: *h\n", False),
     (None, True),
 ])
 def test_saved_default_host_is_respected(hosts, ok, monkeypatch, tmp_path):

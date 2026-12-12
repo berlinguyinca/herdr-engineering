@@ -205,9 +205,17 @@ def _configured_hosts() -> set[str]:
             text = fh.read()
     except OSError:
         return set()
-    # Flow-style YAML ({...}) or anchors cannot be read line by line: report an unknown host (fail closed).
-    if re.search(r"[{}&*]", text):
-        return {"<unparsed>"}
+    # Flow-style YAML or anchors that could hide a host cannot be read line by line: report an unknown host
+    # (fail closed). gh itself writes a one-line flow map for a user (`name: {oauth_token: ...}`); that holds
+    # no host and must not switch the App off (it did, on every call, on a host whose gh wrote that form).
+    for line in text.splitlines():
+        if re.search(r"(^|[\s:\[{,])[&*][A-Za-z0-9_-]", line):
+            return {"<unparsed>"}  # an anchor or alias
+        if "{" in line or "}" in line:
+            if line.count("{") != line.count("}"):
+                return {"<unparsed>"}  # a flow map spanning lines
+            if re.search(r"\{.*?['\"]?[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+['\"]?[ \t]*:", line):
+                return {"<unparsed>"}  # a host-like key inside a flow map
     # Any key that looks like a host name, at any indentation: hosts.yml has no other dotted keys, and a
     # false positive only means the operator's login is used.
     return {m.group(1).lower() for m in re.finditer(
