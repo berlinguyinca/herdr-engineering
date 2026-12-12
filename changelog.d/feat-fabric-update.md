@@ -14,3 +14,5 @@
   skipped in check mode (their source is only staged by a real run).
 - `prefix+u` opens it in a herdr popup (`--wait`), installed with the pane finder keys; the `herdr-update` skill
   (`/herdr::update`) reaches Claude, Codex, pi and OpenCode. Docs: `docs/operations/fabric-update.md`.
+- Busy is read from the control plane, else from herdr on each host (panes whose agent is `working`; only the count
+  leaves the host), so idle hosts are updated and restarted in the same run and busy ones are staged.

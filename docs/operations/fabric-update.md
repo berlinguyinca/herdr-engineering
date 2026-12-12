@@ -32,10 +32,10 @@ Also: `prefix+u` in herdr (a popup, installed by `herdr-eng panes --install-keys
      Without `--os` the only sudo is a one-time `loginctl enable-linger` on a Linux host that does not linger yet
      (lingering is read without sudo first);
    - the herdr binary is only checked against the pinned version (`⟳herdr`); it is never replaced or restarted.
-   - "busy" comes from the control plane. The generated inventory carries no private group/host vars, so a control
-     plane that requires `fleet_update_api_key` cannot be read: such a host shows `busy state unknown`, is treated as
-     busy (staged, never restarted by this command) and its agent restart is left to a run that has the key (the
-     nightly play with the private inventory).
+   - "busy" comes from the control plane when it can be read; otherwise from herdr itself: each host counts its panes
+     whose agent is `working` (`herdr pane list`, read on the host, no sudo; only the number leaves the host). A host
+     with a working agent is staged and its agent restart waits; an idle host is updated and restarted now. When
+     neither can be read the host shows `busy state unknown` and is treated as busy.
 
 ## What it never does
 
