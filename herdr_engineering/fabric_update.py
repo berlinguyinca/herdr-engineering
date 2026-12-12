@@ -138,6 +138,26 @@ def unreachable_hosts(stdout: str) -> set[str]:
         m.group(1) for m in re.finditer(r"^(\S+)\s+:\s+ok=\d+.*\bunreachable=[1-9]", stdout, re.M)}
 
 
+def ai_sync_summary(state: object) -> str:
+    """One short phrase for a host's ai-sync state, from the play's collected counts ('' when not collected)."""
+    if not isinstance(state, dict) or not state.get("collected"):
+        return ""
+    if not state.get("installed"):
+        return "not installed"
+    def n(key: str) -> int:
+        v = state.get(key)
+        return v if isinstance(v, int) and not isinstance(v, bool) and v > 0 else 0
+    parts = ["publisher"] if state.get("publisher") else []
+    parts += [f"{n(k)} {k}" for k in ("behind", "ahead", "drifted") if n(k)]
+    if state.get("verify_ok") is False:
+        parts.append(f"{n('verify_errors') or 'some'} load errors")
+    if state.get("error"):
+        parts.append("status error")
+    if not any(p for p in parts if p != "publisher"):
+        parts.append("in sync")
+    return ", ".join(parts)
+
+
 def host_row(name: str, result: dict | None, unreachable: bool) -> dict:
     """One report row. ``status``: updated / staged (new code in place, the agent restart waits) / planned (check mode) /
     deferred / unreachable / failed. ``busy`` from the play is ``yes`` (agents running) or ``unknown`` (the control
@@ -146,7 +166,7 @@ def host_row(name: str, result: dict | None, unreachable: bool) -> dict:
         status = "unreachable" if unreachable else "failed"
         detail = "host not reachable over SSH" if unreachable else "no result from the play"
         return {"host": name, "status": status, "restart_pending": False, "herdr_restart_pending": False,
-                "detail": detail}
+                "detail": detail, "ai_sync": ""}
     outcome, reason = str(result.get("outcome") or ""), str(result.get("reason") or "")
     pending = bool(result.get("restart_pending"))
     if outcome == "failed":
@@ -173,8 +193,10 @@ def host_row(name: str, result: dict | None, unreachable: bool) -> dict:
         detail = f"{why}: would stage new code, agent restart would wait" if result.get("live_busy") else "would update"
     else:
         detail = reason
+    detail = (detail + ("; " if detail and drift else "") + drift.replace("DRIFT: ", "")).strip()
+    sync = ai_sync_summary(result.get("ai_sync"))
     return {"host": name, "status": status, "restart_pending": pending, "herdr_restart_pending": bool(drift),
-            "detail": (detail + ("; " if detail and drift else "") + drift.replace("DRIFT: ", "")).strip()}
+            "detail": (detail + (f" · ai-sync: {sync}" if sync else "")).strip(" ·"), "ai_sync": sync}
 
 
 def render(report: dict) -> str:

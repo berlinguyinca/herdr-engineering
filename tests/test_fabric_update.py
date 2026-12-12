@@ -342,3 +342,27 @@ def test_platform_package_installs_skip_a_busy_host_even_with_os():
         text = (ROOT / "ansible/roles" / role / "tasks/main.yml").read_text()
         gated = text.count("herdr_platform_packages | default(true) | bool")
         assert gated >= 2 and text.count("not (fleet_update_live_busy | default(false) | bool)") == gated, role
+
+
+@pytest.mark.parametrize("state,want", [
+    (None, ""),
+    ({"collected": False}, ""),
+    ({"collected": True, "installed": False}, "not installed"),
+    ({"collected": True, "installed": True, "behind": 0, "ahead": 0, "drifted": 0, "verify_ok": True}, "in sync"),
+    ({"collected": True, "installed": True, "publisher": True, "behind": 0, "verify_ok": True}, "publisher, in sync"),
+    ({"collected": True, "installed": True, "behind": 3, "drifted": 2, "verify_ok": False, "verify_errors": 1},
+     "3 behind, 2 drifted, 1 load errors"),
+    ({"collected": True, "installed": True, "behind": True, "error": True}, "status error"),   # a bool is not a count
+])
+def test_the_ai_sync_column_summarises_the_status_reporters_counts(state, want):
+    assert fu.ai_sync_summary(state) == want
+    row = fu.host_row("h", {"host": "h", "outcome": "updated", "ai_sync": state}, False)
+    assert row["ai_sync"] == want and (f"ai-sync: {want}" in row["detail"] if want else "ai-sync" not in row["detail"])
+
+
+def test_live_mode_reuses_the_fleet_sync_task_files_but_never_ai_sync_enforcement():
+    role = (ROOT / "ansible/roles/herdr_fleet_update/tasks/main.yml").read_text()
+    for task in ("summary-skill.yml", "agent-rules.yml", "ai-sync-feed.yml", "handoff-reap.yml", "pi-session-hook.yml"):
+        assert f"tasks/{task}" in role, task
+    assert "ai-sync-enforce.yml" not in role          # needs the private inventory's publisher flag
+    assert "from herdr_engineering.ai_sync_feed import collect_status" in role   # the reporter's own collector
