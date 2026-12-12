@@ -5,6 +5,9 @@ YYYY-MM-DD. The format follows Keep a Changelog.
 
 ## [Unreleased]
 
+### Feature: `herdr-eng pi-rollout` (build, stage, restart pi panes)
+
+- `herdr_engineering/pi_rollout.py`, `pi_rollout_cli.py`: plan (default, read-only), build, stage, restart, run and doctor for rolling pi-engineering out to herdr pi panes (canary first, idle panes only, session resume, rollback decision, JSON record). Runbook: `docs/operations/pi-rollout.md`; contract: `docs/specs/2026-12-10-pi-rollout/ACCEPTANCE.md`. Tests: `tests/test_pi_rollout.py` (decision logic, real git repos, real `stage-release.py`) and `tests/test_pi_rollout_herdr_session.py` (the pane executor against a real herdr in isolated named sessions, with the `tests/fixtures/pi_rollout/pi_standin.sh` stand-in for pi).
 ### Add: `coordinate` skill: look at other panes and upstream before working, pushing and fixing
 
 - Why: sessions between 2026-12-09 and 12-11 fixed one CI breakage three ways, fixed a uv.lock failure twice (woodpecker-slurm #59, #1099), built the same guard feature as main (pi-engineering #782 vs #787/#790), staged pi releases in parallel, messaged a CI owner that had handed off, and cancelled reviewed pipelines with extra pushes.
