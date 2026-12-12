@@ -132,8 +132,9 @@ def unreachable_hosts(stdout: str) -> set[str]:
 
 
 def host_row(name: str, result: dict | None, unreachable: bool) -> dict:
-    """One report row. ``status``: updated / staged (busy: new code staged, restart waits) / unchanged / planned
-    (check mode) / deferred / unreachable / failed."""
+    """One report row. ``status``: updated / staged (new code in place, the agent restart waits) / planned (check mode) /
+    deferred / unreachable / failed. ``busy`` from the play is ``yes`` (agents running) or ``unknown`` (the control
+    plane could not be read, e.g. it needs an API key this run does not have): the detail says which."""
     if result is None:
         status = "unreachable" if unreachable else "failed"
         detail = "host not reachable over SSH" if unreachable else "no result from the play"
@@ -146,7 +147,7 @@ def host_row(name: str, result: dict | None, unreachable: bool) -> dict:
     elif result.get("check"):
         status = "planned"
     elif outcome == "updated":
-        status = "staged" if (result.get("live_busy") and pending) else "updated"
+        status = "staged" if pending else "updated"
     elif outcome in ("deferred", "skipped"):
         status = "deferred"
     else:
@@ -154,9 +155,15 @@ def host_row(name: str, result: dict | None, unreachable: bool) -> dict:
     drift = str(result.get("herdr_drift") or "")
     if status == "failed" and reason:
         reason = f"failed at: {reason}"
-    detail = reason or {"staged": "agents running: new code staged, agent restart waits until idle",
-                        "planned": "agents running: would stage new code, agent restart would wait" if
-                        result.get("live_busy") else "would update"}.get(status, "")
+    why = {"yes": "agents running", "unknown": "busy state unknown (control plane not readable)"}.get(
+        str(result.get("busy") or ""), "busy")
+    if status == "staged":
+        detail = f"{why}: new code staged, agent restart waits until idle" if result.get("live_busy") else (
+            reason or "new code staged, agent restart waits")
+    elif status == "planned":
+        detail = f"{why}: would stage new code, agent restart would wait" if result.get("live_busy") else "would update"
+    else:
+        detail = reason
     return {"host": name, "status": status, "restart_pending": pending, "herdr_restart_pending": bool(drift),
             "detail": (detail + ("; " if detail and drift else "") + drift.replace("DRIFT: ", "")).strip()}
 

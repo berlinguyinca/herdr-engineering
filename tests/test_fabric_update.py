@@ -90,6 +90,8 @@ def test_a_real_play_run_is_read_back_per_host_including_an_unreachable_one():
 
 @pytest.mark.parametrize("result,status,pending", [
     ({"outcome": "updated", "restart_pending": True, "live_busy": True}, "staged", True),
+    ({"outcome": "updated", "restart_pending": True, "live_busy": False, "reason": "agent restart deferred"}, "staged",
+     True),
     ({"outcome": "updated", "restart_pending": False, "live_busy": True}, "updated", False),
     ({"outcome": "updated", "restart_pending": False, "live_busy": False}, "updated", False),
     ({"outcome": "deferred", "reason": "agents running"}, "deferred", False),
@@ -254,3 +256,9 @@ def test_a_nonfatal_controller_step_is_a_warning_not_a_failed_update():
     text = fu.render({"check": False, "revision": None, "warnings": ["controller_build_hygiene"],
                       "hosts": [fu.host_row("h", {"host": "h", "outcome": "updated"}, False)]})
     assert "warning (non-fatal" in text and "error:" not in text
+
+
+def test_the_detail_says_whether_agents_run_or_the_busy_state_could_not_be_read():
+    base = {"host": "h", "outcome": "updated", "restart_pending": True, "live_busy": True}
+    assert fu.host_row("h", {**base, "busy": "yes"}, False)["detail"].startswith("agents running:")
+    assert fu.host_row("h", {**base, "busy": "unknown"}, False)["detail"].startswith("busy state unknown")

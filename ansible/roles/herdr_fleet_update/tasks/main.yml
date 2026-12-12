@@ -431,5 +431,6 @@
         'reason': fleet_update_report.reason,
         'restart_pending': fleet_update_report.restart_pending | bool,
         'live_busy': fleet_update_live_busy | default(false) | bool,
+        'busy': fleet_update_decision.busy | default('not checked'),
         'herdr_drift': (herdr_check.stderr | default('')) if 'DRIFT' in (herdr_check.stderr | default('')) else '',
         'check': ansible_check_mode} | to_json }}
