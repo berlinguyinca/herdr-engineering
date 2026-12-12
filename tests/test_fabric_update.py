@@ -315,3 +315,22 @@ def test_the_herdr_count_script_counts_working_agents_on_real_herdr_output(tmp_p
                               timeout=30).stdout.strip()
     assert run(json.dumps(panes)) == "2"
     assert run("not json") == "unknown" and run("") == "unknown"
+
+
+def test_the_fleet_checkout_drives_the_fabric_not_a_dev_checkout_around_the_working_directory(tmp_path, monkeypatch):
+    home, dev = tmp_path / "home", tmp_path / "dev"
+    fleet_co = home / ".local/share/herdr-engineering/fleet-checkout"
+    for root in (fleet_co, dev):
+        (root / "ansible/playbooks").mkdir(parents=True)
+        (root / "ansible/playbooks/fleet-update.yml").write_text("---\n")
+        (root / "ansible/playbooks/fleet-status.yml").write_text("---\n")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("HERDR_ENGINEERING_REPO", raising=False)
+    monkeypatch.chdir(dev)                                     # started inside a dev checkout (pi, a popup)
+    assert fu._controller_root() == fleet_co
+    monkeypatch.setenv("HERDR_ENGINEERING_REPO", str(dev))     # an explicit choice still wins
+    assert fu._controller_root() == dev
+    monkeypatch.delenv("HERDR_ENGINEERING_REPO")
+    import shutil
+    shutil.rmtree(fleet_co)                                    # no fleet checkout: the one around cwd
+    assert fu._controller_root() == dev

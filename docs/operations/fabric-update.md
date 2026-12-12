@@ -15,8 +15,10 @@ Also: `prefix+u` in herdr (a popup, installed by `herdr-eng panes --install-keys
 
 ## What it does
 
-1. **Controller first.** The herdr-engineering checkout it runs from (`HERDR_ENGINEERING_REPO`, the checkout around the
-   working directory, else `~/.local/share/herdr-engineering/fleet-checkout`) must be clean and on `main`; it is
+1. **Controller first.** Any fabric machine can run it: it drives its own `herdr machine list` plus itself. The checkout
+   that drives the run is `HERDR_ENGINEERING_REPO`, else the fleet install's `~/.local/share/herdr-engineering/fleet-checkout`,
+   and only when that is missing the checkout around the working directory (a developer checkout never drives the fleet
+   just because the command started inside it). It must be clean and on `main`; it is
    fast-forwarded to `origin/main` and reinstalled, exactly as `herdr-eng fleet update` does. `--check` skips this.
 2. **The fabric is the inventory.** Hosts come from `herdr machine list --json` (enabled machines; the saved SSH target
    becomes `ansible_host`) plus `local`, which runs with `ansible_connection: local`. The private

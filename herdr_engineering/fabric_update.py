@@ -200,17 +200,19 @@ def render(report: dict) -> str:
 
 
 def _controller_root() -> Path:
+    """The checkout that drives the fabric: ``HERDR_ENGINEERING_REPO``, else the fleet install's checkout, and only when
+    there is none, a checkout around the working directory. A developer checkout must not drive the fleet just because
+    the command was started inside it (/herdr in pi, a herdr popup): its playbooks may be a feature branch's."""
     from .fleet import FleetError, repo_root
+    if os.environ.get("HERDR_ENGINEERING_REPO"):
+        return repo_root()
+    fallback = default_checkout()
+    if (fallback / "ansible" / "playbooks" / "fleet-update.yml").exists():
+        return fallback
     try:
         return repo_root()
-    except FleetError:
-        try:
-            fallback = default_checkout()
-        except (KeyError, RuntimeError):     # no resolvable home
-            raise
-        if (fallback / "ansible" / "playbooks" / "fleet-update.yml").exists():
-            return fallback
-        raise
+    except FleetError as e:
+        raise FleetError(f"{e}; or install the fleet checkout at {fallback}") from e
 
 
 def run_update(*, hosts: list[str] | None = None, check: bool = False, os_packages: bool = False,
