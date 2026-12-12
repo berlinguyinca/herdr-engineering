@@ -120,7 +120,9 @@ def host_row(name: str, result: dict | None, unreachable: bool) -> dict:
                 "detail": detail}
     outcome, reason = str(result.get("outcome") or ""), str(result.get("reason") or "")
     pending = bool(result.get("restart_pending"))
-    if result.get("check"):
+    if outcome == "failed":
+        status = "failed"
+    elif result.get("check"):
         status = "planned"
     elif outcome == "updated":
         status = "staged" if (result.get("live_busy") and pending) else "updated"
@@ -129,8 +131,11 @@ def host_row(name: str, result: dict | None, unreachable: bool) -> dict:
     else:
         status = "failed"
     drift = str(result.get("herdr_drift") or "")
-    detail = reason or ("agents running: new code staged, agent restart waits until idle" if status == "staged"
-                        else "")
+    if status == "failed" and reason:
+        reason = f"failed at: {reason}"
+    detail = reason or {"staged": "agents running: new code staged, agent restart waits until idle",
+                        "planned": "agents running: would stage new code, agent restart would wait" if
+                        result.get("live_busy") else "would update"}.get(status, "")
     return {"host": name, "status": status, "restart_pending": pending, "herdr_restart_pending": bool(drift),
             "detail": (detail + ("; " if detail and drift else "") + drift.replace("DRIFT: ", "")).strip()}
 
