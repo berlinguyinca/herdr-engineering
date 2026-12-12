@@ -95,6 +95,9 @@ def build_inventory(machines: list[dict], hosts: list[str] | None = None) -> dic
     """The ansible inventory: ``local`` (connection local) plus each machine (``ansible_host`` = its SSH target),
     all in group ``herdr_fleet``. ``hosts`` narrows it; an unknown name raises."""
     entries: dict[str, dict] = {LOCAL: {"ansible_connection": "local", "ansible_python_interpreter": sys.executable}}
+    self_pane = os.environ.get("HERDR_PANE_ID", "")
+    if re.fullmatch(r"[A-Za-z0-9]{1,16}:[A-Za-z0-9]{1,16}", self_pane):   # the caller's own pane is not "busy"
+        entries[LOCAL]["fleet_update_self_pane"] = self_pane
     for m in machines:
         entries[m["name"]] = ssh_vars(m["target"])
     if hosts:

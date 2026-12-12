@@ -67,12 +67,18 @@
 - name: "Fleet update: count this host's working herdr agents (read-only, no sudo)"
   ansible.builtin.shell: |
     herdr pane list 2>/dev/null | python3 -c '
-    import json, sys
+    import json, os, sys
+    me = os.environ.get("HERDR_SELF_PANE", "")
     try:
         panes = json.load(sys.stdin)["result"]["panes"]
-        print(sum(1 for p in panes if isinstance(p, dict) and p.get("agent_status") == "working"))
+        print(sum(1 for p in panes if isinstance(p, dict) and p.get("agent_status") == "working"
+                  and not (me and p.get("pane_id") == me)))
     except Exception:
         print("unknown")'
+  # the pane that started `herdr-eng update` on this machine (an agent running the skill, the prefix+u popup) is not
+  # counted: otherwise a run started from an agent would always find its own controller busy
+  environment:
+    HERDR_SELF_PANE: "{{ fleet_update_self_pane | default('') }}"
   register: fleet_update_herdr_working
   changed_when: false
   failed_when: false

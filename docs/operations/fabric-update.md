@@ -49,7 +49,12 @@ Also: `prefix+u` in herdr (a popup, installed by `herdr-eng panes --install-keys
 ## What it never does
 
 No herdr server stop or restart, no `pane.close`, no `pkill`/`killall`/`kill`, no restart of anything but the fabric
-services (`herdr-eng-fabric-agent`, `herdr-eng-fabric-enroll-sync`). `tests/test_fabric_update.py` scans the command, the
+background services (`herdr-eng-fabric-agent`, `herdr-eng-fabric-enroll-sync`, and the ai-sync status reporter
+`herdr-eng-ai-sync-feed`); none of them is an agent session. One opt-in exception touches panes, and it is the existing
+fleet feature, unchanged: the handoff pane-reap timer (`handoff-reap.yml`) closes panes that a confirmed handoff
+replaced, only on hosts whose own config enables it (off by default); the update converges the timer to that policy and
+never turns it on. The pane that started the update (an agent running the skill, the prefix+u popup) is not counted
+as a working agent on this machine. `tests/test_fabric_update.py` scans the command, the
 play, every task file and role it includes and the scripts it runs on hosts for those, and fails if one appears.
 
 pi-engineering's runtime (the release pi loads) is not touched: it ships through its own release branches; run

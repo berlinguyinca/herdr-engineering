@@ -120,7 +120,7 @@ _DISRUPTIVE = re.compile(
     r"\bkill\s+-|agent\.stop|\bherdr\s+(?:quit|exit)\b|systemctl[^\n]*\b(?:stop|restart)\b[^\n]*herdr(?!-eng)",
     re.I)
 _RESTARTABLE = {"herdr-eng-fabric-agent.service", "herdr-eng-fabric-enroll-sync.service",
-                "com.herdr-engineering.fabric-agent"}
+                "herdr-eng-ai-sync-feed.service", "com.herdr-engineering.fabric-agent"}
 
 
 def _play_files() -> list[Path]:
@@ -162,13 +162,38 @@ def test_nothing_in_the_command_or_its_play_stops_herdr_closes_a_pane_or_kills_a
         assert hit is None, f"{f.relative_to(ROOT)}: {hit.group(0)!r}"
 
 
+def _tasks(node):
+    """Every task dict in a parsed task file, inside block/rescue/always too."""
+    if isinstance(node, list):
+        for item in node:
+            yield from _tasks(item)
+    elif isinstance(node, dict):
+        yield node
+        for key in ("block", "rescue", "always"):
+            yield from _tasks(node.get(key))
+
+
 def test_the_only_services_the_play_may_restart_are_fabric_services_never_herdr():
+    """Any systemd/service module whose state can be 'restarted' (literal or templated, in any key order), and any
+    launchctl kickstart, may only name a fabric service."""
+    import yaml
+    checked = 0
     for f in _play_files():
-        text = f.read_text()
-        for m in re.finditer(r"name:\s*(\S+)\s*\n\s*state:\s*restarted", text):
-            assert m.group(1) in _RESTARTABLE, (f.name, m.group(1))
-        for m in re.finditer(r"kickstart[^\n]*?/(com\.[\w.-]+)", text):
-            assert m.group(1) in _RESTARTABLE, (f.name, m.group(1))
+        if f.suffix != ".yml":
+            continue
+        for task in _tasks(yaml.safe_load(f.read_text())):
+            for mod in ("ansible.builtin.systemd", "ansible.builtin.systemd_service", "ansible.builtin.service",
+                        "systemd", "service"):
+                args = task.get(mod)
+                if isinstance(args, dict) and "restarted" in str(args.get("state", "")):
+                    checked += 1
+                    assert args.get("name") in _RESTARTABLE, (f.name, args.get("name"))
+            argv = ((task.get("ansible.builtin.command") or {}).get("argv") if isinstance(
+                task.get("ansible.builtin.command"), dict) else None) or []
+            if "kickstart" in argv:
+                checked += 1
+                assert any(str(a).endswith(tuple(_RESTARTABLE)) for a in argv), (f.name, argv)
+    assert checked >= 4          # the agent (systemd + launchd), enroll-sync and the ai-sync reporter are all seen
 
 
 def test_live_mode_updates_a_busy_host_and_keeps_os_packages_and_the_restart_gated():
@@ -366,3 +391,20 @@ def test_live_mode_reuses_the_fleet_sync_task_files_but_never_ai_sync_enforcemen
         assert f"tasks/{task}" in role, task
     assert "ai-sync-enforce.yml" not in role          # needs the private inventory's publisher flag
     assert "from herdr_engineering.ai_sync_feed import collect_status" in role   # the reporter's own collector
+
+
+def test_the_callers_own_pane_is_not_counted_as_a_working_agent(tmp_path, monkeypatch):
+    import yaml
+    monkeypatch.setenv("HERDR_PANE_ID", "wA:p1")
+    assert fu.build_inventory([])["all"]["children"]["herdr_fleet"]["hosts"]["local"]["fleet_update_self_pane"] == "wA:p1"
+    monkeypatch.setenv("HERDR_PANE_ID", "-x; rm")
+    assert "fleet_update_self_pane" not in fu.build_inventory([])["all"]["children"]["herdr_fleet"]["hosts"]["local"]
+    tasks = yaml.safe_load((ROOT / "ansible/roles/herdr_fleet_update/tasks/busy-probe.yml").read_text())
+    count = next(t for t in tasks if t["name"].startswith("Fleet update: count this host's working"))
+    script = count["ansible.builtin.shell"].split("python3 -c '", 1)[1].rsplit("'", 1)[0]
+    panes = json.dumps({"result": {"panes": [{"pane_id": "wA:p1", "agent_status": "working"},
+                                             {"pane_id": "w2:p1", "agent_status": "working"}]}})
+    def run(me: str) -> str:
+        return subprocess.run([sys.executable, "-c", script], input=panes, capture_output=True, text=True, timeout=30,
+                              env={**os.environ, "HERDR_SELF_PANE": me}).stdout.strip()
+    assert run("") == "2" and run("wA:p1") == "1"

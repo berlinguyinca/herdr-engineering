@@ -11,7 +11,8 @@ herdr machine (over its saved SSH target), one host at a time:
 - herdr-eng is staged as a new release, plus skills, the gh shim and the pi build-gate extension;
 - a **busy** host (agents running) still gets all of that; only the fabric-agent restart waits until it is idle
   (`staged`, `⟳agent`), and OS packages never run on a busy host;
-- the herdr server is never restarted, no pane is closed and no agent is killed; a herdr binary that is not the pinned
+- the herdr server is never restarted, no pane is closed and no agent is killed (the only pane-closing piece is the
+  existing handoff pane-reap timer, which stays on whatever each host's own config says, off by default); a herdr binary that is not the pinned
   version is reported (`⟳herdr`), never replaced;
 - the pi runtime is updated separately with `/pie update` in pi (the `~/pi-engineering` source clone is fast-forwarded,
   as the nightly play does; pi does not load from it);
