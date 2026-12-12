@@ -530,3 +530,17 @@ def test_list_show_deny_commands(env, capsys):
     assert run_cli(["approvals", "deny", rid, "--by", "alice-session"], fleet, env, capsys)[0] == 0
     code, cap = loop(fleet, env, capsys)
     assert results(cap.out) == {"local/w1:p1": "escalated"} and fleet.sent == []
+
+
+def test_importing_the_supervisor_cli_needs_no_home_directory(tmp_path):
+    import subprocess
+    import sys
+
+    code = (
+        "import pwd; pwd.getpwuid = lambda uid: (_ for _ in ()).throw(KeyError(uid)); "
+        "import herdr_engineering.supervisor.cli"
+    )
+    repo = Path(__file__).resolve().parents[2]
+    p = subprocess.run([sys.executable, "-c", code], cwd=repo, env={"PATH": str(tmp_path), "PYTHONPATH": str(repo)},
+                       capture_output=True, text=True, timeout=60)
+    assert p.returncode == 0, p.stderr

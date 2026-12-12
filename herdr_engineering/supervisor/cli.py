@@ -60,7 +60,7 @@ from .models import (
     Verdict,
 )
 from .notify import EscalationNotifier, default_notifier
-from .peer import APPROVERS_FILE, Granted, PeerError, PeerInbox, Pending, Request
+from .peer import Granted, PeerError, PeerInbox, Pending, Request, approvers_file
 from .permsync import DirSource, SshSource, build_permsync_plan, load_canonical
 from .placement import (
     DEFAULT_MAX_PANES,
@@ -124,7 +124,7 @@ class Services:
 def default_services() -> Services:
     state = audit_mod.state_dir()
     return Services(fleet=HerdrFleet(), state=state, notifier=default_notifier(state), home=Path.home(),
-                    approvers_file=APPROVERS_FILE)
+                    approvers_file=approvers_file())
 
 
 def _finding_dict(f: Finding) -> dict[str, Any]:

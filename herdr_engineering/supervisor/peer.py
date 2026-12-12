@@ -39,7 +39,13 @@ from .policy import (
 DEFAULT_TTL_S = 900.0
 CLAIM_TTL_S = 120.0  # a claim never settled (crashed loop) is reclaimable after this
 REFILE_COOLDOWN_S = 3600.0  # after an answer or an expiry the same prompt goes to the human, not to a new request
-APPROVERS_FILE = Path.home() / ".config" / "herdr-eng" / "supervisor-approvers.yaml"
+
+
+def approvers_file() -> Path:
+    """The owner-controlled allowlist path; resolved on use, because an unresolvable home must not break import."""
+    return Path.home() / ".config" / "herdr-eng" / "supervisor-approvers.yaml"
+
+
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:@/-]{0,63}")
 _ID = re.compile(r"pa-[0-9a-f]{8}")
 _PEER_KINDS = frozenset({PromptKind.PERMISSION, PromptKind.CONTINUE_CONFIRM})
