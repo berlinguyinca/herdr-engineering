@@ -1042,6 +1042,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p2 = rsub.add_parser("request", help="request a review")
     p2.add_argument("--repo"); p2.add_argument("--session"); p2.add_argument("--candidate")
     p2.add_argument("--evidence", action="append", default=[])
+    p2.add_argument("--model", default=None,
+                    help="reviewer model (e.g. codex, sonnet, opus); loaded from config if not provided")
     p2.set_defaults(func=_cmd_review_request)
     p2 = rsub.add_parser("resolve", help="resolve a review")
     p2.add_argument("review_id"); p2.add_argument("decision")
@@ -4376,9 +4378,24 @@ def _cmd_review_gate_check_skips(args) -> int:
 
 def _cmd_review_request(args) -> int:
     from .browser import PlannotatorAdapter
+    from .review_models import validate_model, load_review_models_config
+    
+    # Load config and validate model if provided
+    config = load_review_models_config()
+    
+    # Explicitly check if --model was provided (even if empty string)
+    if args.model is not None:
+        is_valid, error = validate_model(args.model, config)
+        if not is_valid:
+            print(f"Error: {error}", file=sys.stderr)
+            return 1
+        model = args.model
+    else:
+        model = config.get("default")
+    
     review = PlannotatorAdapter().request_review(
         repository=args.repo, session_id=args.session, candidate_id=args.candidate,
-        evidence_links=args.evidence)
+        evidence_links=args.evidence, model=model)
     _print_json(review.to_dict())
     return 0
 

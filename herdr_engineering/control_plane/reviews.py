@@ -143,7 +143,9 @@ class ReviewService:
             "provenance": "authenticated_host_launcher", "created_at": now,
             "updated_at": now, "last_seen_at": now, "completed_at": None,
         }
-        for key in ("repository", "project_id", "revision", "mission_id", "session_id", "candidate_id", "host_id"):
+        # Optional fields that may be provided
+        for key in ("repository", "project_id", "revision", "mission_id", "session_id", 
+                    "candidate_id", "host_id", "model"):
             record[key] = _text(payload.get(key), key)
         # Optional and never guessed: absent means no pull request is named.
         record["pull_request_number"] = review_refs.pull_request_number(payload.get("pull_request_number"))
