@@ -14,6 +14,7 @@ pi-engineering's runtime is not touched: it ships through its own release branch
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import re
