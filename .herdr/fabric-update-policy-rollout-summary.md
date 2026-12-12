@@ -113,11 +113,11 @@ The implementation went through 4 rounds of automated Codex review:
 **PR**: #1124  
 **URL**: https://github.com/berlinguyinca/herdr-engineering/pull/1124  
 **Branch**: `feat/fabric-update`  
-**Commit**: 1202c036ba20e6bf1f34d78f6f4fc51b87836ad0
+**Commit**: f44b5e71 (latest after round 7 review fixes)
 
-**Status**: Open, mergeable, awaiting CI
+**Status**: Open, mergeable, blocked by Woodpecker CI infrastructure issue
 
-**CI Issue**: Woodpecker CI webhook is currently failing (all deliveries getting 400 responses). This is an infrastructure issue, not a code issue. GitGuardian security check passed.
+**CI Issue**: Woodpecker CI webhook is not triggering for this repo. The repo is not in Woodpecker's repo list (Found: 0 herdr-engineering repos). Main branch has Woodpecker statuses from earlier runs, but the webhook is broken. This is an infrastructure issue, not a code issue. GitGuardian security check passed.
 
 ## Verification
 
