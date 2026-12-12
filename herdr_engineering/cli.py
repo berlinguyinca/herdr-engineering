@@ -55,6 +55,9 @@ def _build_parser() -> argparse.ArgumentParser:
     from .agent_ops_tui import register as register_agent_ops_tui
     register_agent_ops_tui(sub)
 
+    from .pane_finder import register as register_pane_finder
+    register_pane_finder(sub)
+
     from .side_pane.cli import register as register_side_pane
     register_side_pane(sub)
 
