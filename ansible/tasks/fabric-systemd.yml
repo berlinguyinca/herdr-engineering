@@ -82,6 +82,7 @@
       when:
         - herdr_eng_resolve.stdout | trim != 'not-found'
         - enroll_sync_unit is changed
+        - not ansible_check_mode   # --check does not write the unit, so a new one is not there to restart
 
     - name: "Enable lingering (user units run at boot, no login session needed)"
       ansible.builtin.shell: |
