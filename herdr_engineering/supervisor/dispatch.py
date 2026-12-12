@@ -312,6 +312,10 @@ class WorktreeSink(Protocol):
 
     def create(self, repo: str, path: str, branch: str) -> None: ...
 
+    def ensure_dir(self, path: str) -> None:
+        """Creates the orchestrator's cwd (the worktree root) when missing; raises OSError when it cannot."""
+        ...
+
 
 class GateLike(Protocol):
     def refusal(self) -> str | None: ...
@@ -469,6 +473,9 @@ class GitWorktreeSink:
                 return True
         return False
 
+    def ensure_dir(self, path: str) -> None:
+        Path(path).mkdir(parents=True, exist_ok=True)
+
     def create(self, repo: str, path: str, branch: str) -> None:
         if not Path(repo).is_absolute() or not Path(repo).is_dir():
             raise OSError(f"{repo!r} is not a local git checkout (an absolute path is needed to create worktrees)")
@@ -544,9 +551,17 @@ def run_plan(plan: DispatchPlan, policy: Policy, sink: LaunchSink, audit: AuditL
               for s in chosen]
     done = {r.get("item") for r in audit.read() if r.get("event") == "dispatch_launch" and r.get("plan_hash") == digest}
     if again := [i[0] for i in items if i[0] in done]:
-        why = f"refused: this exact plan already launched {', '.join(again)} (plan hash {digest}); build a new plan"
+        why = (f"refused: this exact plan already launched {', '.join(again)} (plan hash {digest}); a rebuilt plan has "
+               "the same hash, so after a partial launch failure relaunch the missing steps with `--only <step>`")
         audit.record_event("dispatch_refused", reason=why)
         return RunOutcome(False, why)
+    for o in (() if only else plan.orchestrators):  # the orchestrator's cwd must exist before any worktree is created
+        try:
+            worktrees.ensure_dir(o.cwd)
+        except OSError as exc:
+            why = f"cannot create the orchestrator's cwd {o.cwd} ({o.id}): {exc}; create it or fix dispatch.worktree_root"
+            audit.record_event("dispatch_refused", reason=why, item=o.id)
+            return RunOutcome(False, why)
     for s in chosen:  # every step's worktree exists before anything is launched; a failure refuses the lot
         try:
             worktrees.create(plan.repo, s.worktree, branch_for(s.worktree))

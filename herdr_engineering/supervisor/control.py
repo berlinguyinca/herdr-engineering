@@ -83,7 +83,7 @@ class Control:
         try:
             raw = json.loads(self._beat.read_text())
             return Heartbeat(int(raw["pid"]), float(raw["ts"]), int(raw["cycle"]), float(raw["interval_s"]),
-                             raw.get("apply", True) is not False)
+                             raw.get("apply", False) is not False)
         except (OSError, ValueError, KeyError, TypeError):
             return None
 

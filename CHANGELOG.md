@@ -34,7 +34,7 @@ YYYY-MM-DD. The format follows Keep a Changelog.
 - `skills/verify-deploy` + `scripts/probe.sh`: an outside-in probe of DNS, TLS, redirect, routes, deployed commit and MCP initialize. On denoise all checks pass; on specdenoise it fails (/compare, /batch 404, no MCP).
 - `skills/evidence-report`: the final report is a criterion/evidence table; status is NOT DONE while any row lacks fresh evidence.
 - `scripts/install-verify-skills.py [--activate]`: links all five (six with `coordinate`) into claude/codex/pi/opencode and never replaces a foreign path. `--activate` adds a managed trigger block to each global instruction file. Tests: `tests/test_verify_skills.py`.
-- `scripts/install-verify-skills.py [--activate]`: links all five into claude/codex/pi/opencode and never replaces a foreign path. `--activate` adds a managed trigger block to each global instruction file. Tests: `tests/test_verify_skills.py`.
+
 ### Fix: supervisor apply paths (review findings on dispatch, restart, limits, learning)
 
 - `dispatch.py`: the launch sink parses the documented `result.root_pane.pane_id` of real `herdr tab create` output (fixture in `tests/supervisor/fixtures/herdr/`), requires exactly one distinct pane id, verifies the pane is new, idle and in the requested cwd before `agent start` (herdr silently falls back to `$HOME` for a missing cwd), waits for agent readiness with a bounded `--timeout` that fails closed, and closes an orphan tab on a failed verification. `--apply` refuses any machine but `local` and any repo that is not an absolute path; `--repo` help now says so. The plan hash makes a replayed plan refuse; the gate, pause and `LimitGuard` are re-checked per item and each launch is recorded. Goals must be one line of at most 500 characters; a define step's model must equal `dispatch.define_model` and never matches `/opus|fable/i`.
@@ -44,6 +44,16 @@ YYYY-MM-DD. The format follows Keep a Changelog.
 - `audit.py`: every string in an audit event is redacted before it is written.
 - `cli.py`, `permsync.py`, `placement.py`: `--machine` and `--machines` are validated as plain names at the CLI boundary, and ssh calls put `--` before the host. A `--goal` that names a file is read only when it is a small regular file inside the current directory or the worktree root and not a credential or protected path.
 - `learn.py`, `cli.py`: `policy apply-proposal` only merges a rule whose pattern is exactly the one learning builds for a closed, fixed command shape: a program, plus a fixed subcommand where it has one, plus only that command's listed read-only flags and plain relative file words. No program takes arbitrary arguments, and no option takes a free value: `--config=/etc/x`, `--basetemp=/home/u/w` and `--out=~/x` never match. A file word starts with a letter, digit or `_` and holds no `=`, `:`, `~` or `..`, so it cannot name an absolute path, the home directory, a parent directory or a URL. `npm run`, `pnpm run` and `yarn run` (any script name) are not learnable, only `npm test`, `pnpm test` and `yarn test`; formatters and linters are learnable only in check mode (`prettier --check`, `black --check` or `--diff`, `ruff format --check`, `cargo fmt --check`, `eslint` and `ruff check` without `--fix`, `tsc --noEmit`), and `--write`, `--fix`, `-w`, `-i` and `--in-place` never match. Commands off the list are not proposed at all. It accepts `--policy` only for a file directly inside the user policy directory, never creates a policy file at an explicit path, is idempotent, writes atomically and keeps a `.bak`.
+
+### Fix: supervisor v2 review notes (worktree root, fail-closed heartbeat, atomic limits, flow-style rules)
+
+- `cli.py`: `dispatch plan --worktrees-root` defaults to the policy `dispatch.worktree_root` and is always resolved, so a symlinked home no longer makes `dispatch run` refuse the plan; goal files are read from the cwd or that same policy root instead of a hardcoded `~/.local/share/worktrees`.
+- `control.py`: a heartbeat file without the `apply` key reads as a dry run (fail closed).
+- `limits.py`: `limits.json` is written to a temp file in the same directory, fsynced and renamed over the old one.
+- `learn.py`: `policy apply-proposal` accepts a flow-style `rules: []`; any other flow-style list gets an accurate error.
+- `dispatch.py`: the replay refusal says a rebuilt plan has the same hash and to relaunch missing steps with `--only <step>`; `--apply` creates the orchestrator's cwd (the worktree root) before any step worktree, or refuses with an actionable message and leaves no worktree behind (`WorktreeSink.ensure_dir`).
+- Tests: `tests/supervisor/test_review_notes.py`; `--machine=-oX` parser test, renamed per-pane cap test, corrected `herdr_live` docstring.
+- `docs/operations/supervisor.md`: the apply-path table says only the gate and `LimitGuard` are re-checked per item; the plan hash is checked once before the launch loop.
 
 ### Fix: the process scan skips the scanner's own unreadable wrapper chain
 
