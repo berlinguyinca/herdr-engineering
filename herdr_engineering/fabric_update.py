@@ -267,13 +267,35 @@ def _policy_rollout(names: list[str], results: dict[str, dict], inventory: dict,
     Only counts and error strings leave the host — no file contents."""
     from .ai_sync_enforce import enforce, PUBLISHER_MARKER_REL
     from .ai_sync_feed import resolve_binary
+    from .fleet_config_cli import DEFAULT_CONFIG_PATH
+    from .fleet_config import load_fleet_config
+    from .control_plane.ai_sync_config import parse_ai_sync
 
-    target_envs = envs or POLICY_ROLLOUT_DEFAULT_ENVS
+    # Read envs from fleet config if available, falling back to defaults
+    if envs is None:
+        envs = POLICY_ROLLOUT_DEFAULT_ENVS
+        try:
+            config_path = DEFAULT_CONFIG_PATH
+            if config_path.exists():
+                config = load_fleet_config(config_path)
+                section = config.section("ai_sync")
+                if section is not None:
+                    parsed = parse_ai_sync(section)
+                    envs = parsed["envs"]
+        except Exception:
+            # Fleet config is optional; fall back to defaults if unavailable
+            pass
+    target_envs = envs
     out: dict[str, dict] = {}
     for name in names:
         # Skip hosts that already failed in the play
         play_result = results.get(name)
         if play_result is None or play_result.get("outcome") in ("failed", "skipped"):
+            continue
+        # Check if host has opted in to enforcement (ai_sync_enforce: true in inventory)
+        host_vars = inventory.get("all", {}).get("children", {}).get("herdr_fleet", {}).get("hosts", {}).get(name, {})
+        if not host_vars.get("ai_sync_enforce", False):
+            out[name] = {"ok": True, "skipped": "ai_sync_enforce not enabled"}
             continue
         # Check publisher marker locally (defensive: the play may not have collected ai_sync state)
         # The marker is provisioned by fleet-sync (not fleet-update) and persists across runs.
@@ -297,7 +319,6 @@ def _policy_rollout(names: list[str], results: dict[str, dict], inventory: dict,
         if name == LOCAL:
             entry = _enforce_local(target_envs)
         else:
-            host_vars = inventory.get("all", {}).get("children", {}).get("herdr_fleet", {}).get("hosts", {}).get(name, {})
             ssh_cmd = _ssh_cmd_for(name, host_vars)
             entry = _enforce_remote(ssh_cmd, target_envs)
         out[name] = entry

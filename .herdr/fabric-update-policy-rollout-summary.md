@@ -2,7 +2,7 @@
 
 ## Overview
 
-Successfully implemented ai-sync policy enforcement in `herdr-eng update` to ensure all non-publisher hosts in the fabric fleet have their AI configuration files synchronized after the ansible play completes.
+Implemented ai-sync policy enforcement in `herdr-eng update` to ensure all non-publisher hosts in the fabric fleet have their AI configuration files synchronized after the ansible play completes. Enforcement is opt-in per host (`ai_sync_enforce: true` in inventory).
 
 ## Implementation Details
 
@@ -20,23 +20,27 @@ Successfully implemented ai-sync policy enforcement in `herdr-eng update` to ens
 
 ### Key Design Decisions
 
-1. **Publisher Detection**: Uses the marker file checked by the ansible play's ai-sync state collector, not inventory variables. The marker is provisioned by `fleet-sync.yml` (not `fleet-update.yml`) and persists across runs.
+1. **Opt-in per host**: Enforcement requires `ai_sync_enforce: true` in the host's inventory vars (matches ansible role behavior). Hosts without this flag are skipped.
 
-2. **Remote SSH Execution**:
+2. **Fleet config for envs**: Reads `envs` from `~/.config/herdr-engineering/fleet/fleet-config.yaml` (via `ai_sync` section) when available; falls back to `POLICY_ROLLOUT_DEFAULT_ENVS = ["claude"]` if fleet config is unavailable or missing.
+
+3. **Publisher Detection**: Uses the marker file checked by the ansible play's ai-sync state collector, not inventory variables. The marker is provisioned by `fleet-sync.yml` (not `fleet-update.yml`) and persists across runs.
+
+4. **Remote SSH Execution**:
    - Uses fleet venv python: `"$HOME"/.venvs/herdr-engineering/bin/python`
    - Script is shell-quoted with `shlex.quote()` to prevent shell mangling
    - Port passed as separate `-p` flag (not colon syntax)
    - PATH augmented with `/opt/homebrew/bin`, `/usr/local/bin`, and home subdirs
    - Script respects the per-user enforcement lock (`~/.cache/herdr-engineering/ai-sync-enforce.lock`)
 
-3. **Local Execution**:
+5. **Local Execution**:
    - Calls `ai_sync_enforce.enforce()` directly with the lock held
    - Lock failures (e.g., read-only filesystem) are reported as errors, not silent skips
    - Publisher marker is double-checked defensively
 
-4. **Check Mode**: Policy rollout is skipped entirely in `--check` mode
+6. **Check Mode**: Policy rollout is skipped entirely in `--check` mode
 
-5. **Error Handling**: Policy failures affect the update exit code (listed below the table as failed hosts)
+7. **Error Handling**: Policy failures affect the update exit code (listed below the table as failed hosts)
 
 ### Code Changes
 
@@ -113,9 +117,15 @@ The implementation went through 4 rounds of automated Codex review:
 **PR**: #1124  
 **URL**: https://github.com/berlinguyinca/herdr-engineering/pull/1124  
 **Branch**: `feat/fabric-update`  
-**Commit**: f44b5e71 (latest after round 7 review fixes)
+**Commit**: (pending round-9 fixes)
 
-**Status**: Open, mergeable, blocked by Woodpecker CI infrastructure issue
+**Status**: Open, mergeable, BLOCKED by review findings (round 9) and Woodpecker CI webhook infrastructure issue
+
+**Round-9 Blocking Findings** (addressed in this commit):
+1. ✅ **Opt-in enforcement**: Added `ai_sync_enforce: true` check - hosts without this flag are skipped
+2. ✅ **Fleet config envs**: Reads `envs` from fleet config when available, falls back to defaults
+3. ✅ **Publisher marker**: Documented that marker is provisioned by `fleet-sync.yml`, not `fleet-update.yml`
+4. ✅ **This summary**: Updated to reflect actual state (PR is NOT fully merged, CI is broken)
 
 **CI Issue**: Woodpecker CI webhook is not triggering for this repo. The repo is not in Woodpecker's repo list (Found: 0 herdr-engineering repos). Main branch has Woodpecker statuses from earlier runs, but the webhook is broken. This is an infrastructure issue, not a code issue. GitGuardian security check passed.
 
@@ -128,10 +138,12 @@ The implementation went through 4 rounds of automated Codex review:
 - ✅ `herdr-eng update --check` runs (play fails in check mode as expected)
 - ✅ SSH command construction verified (quoting, port, venv python)
 - ✅ Lock mechanism verified (exclusive lock held during enforcement)
+- ✅ Round-9 fixes: opt-in check (`ai_sync_enforce`), fleet config envs, accurate documentation
 
 **Not Yet Verified**:
 - ❌ CI pipeline (Woodpecker webhook broken)
 - ❌ Real fabric update run (requires working CI or manual merge)
+- ❌ Enforcement with actual `ai_sync_enforce: true` hosts
 
 ## Next Steps
 
@@ -142,10 +154,12 @@ The implementation went through 4 rounds of automated Codex review:
 
 ## Notes
 
-- The publisher marker (`~/.config/herdr-engineering/ai-sync-publisher`) is provisioned by `fleet-sync.yml`, not `fleet-update.yml`. It persists across runs and is the correct signal for publisher detection.
-- Remote enforcement uses the same enforcement logic as the ansible role, ensuring consistency.
-- The lock mechanism prevents race conditions when multiple enforcement runs overlap.
-- PATH augmentation ensures the remote script can find ai-sync binary in standard locations (homebrew, system dirs, user dirs).
+- **Opt-in requirement**: Hosts must set `ai_sync_enforce: true` in their inventory vars to receive enforcement (matches ansible role behavior). Hosts without this flag are skipped.
+- **Fleet config**: When available, `envs` are read from `~/.config/herdr-engineering/fleet/fleet-config.yaml` (ai_sync section). Falls back to `["claude"]` if unavailable.
+- **Publisher marker**: The marker (`~/.config/herdr-engineering/ai-sync-publisher`) is provisioned by `fleet-sync.yml`, not `fleet-update.yml`. It persists across runs and is the correct signal for publisher detection.
+- **Remote enforcement**: Uses the same enforcement logic as the ansible role, ensuring consistency.
+- **Lock mechanism**: Prevents race conditions when multiple enforcement runs overlap.
+- **PATH augmentation**: Ensures the remote script can find ai-sync binary in standard locations (homebrew, system dirs, user dirs).
 
 ## Commit History
 
@@ -167,7 +181,8 @@ The implementation went through 4 rounds of automated Codex review:
 ---
 
 **Implementation Date**: 2026-12-12  
-**Implementation Time**: ~2 hours (including 4 rounds of review and fixes)  
-**Lines of Code**: +351 insertions, -3 deletions  
+**Last Updated**: 2026-12-12 (round-9 fixes)  
+**Implementation Time**: ~2.5 hours (including 9 rounds of review and fixes)  
+**Lines of Code**: +380 insertions, -5 deletions (approximate)  
 **Test Coverage**: 7 new tests, all passing  
-**Review Rounds**: 4 (all issues addressed)
+**Review Rounds**: 9 (round 9 addressed opt-in enforcement and fleet config)

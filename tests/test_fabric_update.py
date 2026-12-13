@@ -430,7 +430,10 @@ def test_policy_rollout_skips_the_publisher(monkeypatch):
         "beast": {"outcome": "updated", "ai_sync": {"collected": True, "installed": True, "publisher": True}},
         "bender": {"outcome": "updated", "ai_sync": {"collected": True, "installed": True, "publisher": False}},
     }
-    inventory = {"all": {"children": {"herdr_fleet": {"hosts": {"beast": {}, "bender": {"ansible_host": "bender"}}}}}}
+    inventory = {"all": {"children": {"herdr_fleet": {"hosts": {
+        "beast": {"ai_sync_enforce": True},  # publisher: opted in but skipped
+        "bender": {"ansible_host": "bender", "ai_sync_enforce": True},  # opted in
+    }}}}}
     out = fu._policy_rollout(["beast", "bender"], results, inventory)
     assert out["beast"] == {"ok": True, "skipped": "publisher"}
     # bender was enforced via SSH (publisher check skipped it)
@@ -446,7 +449,11 @@ def test_policy_rollout_skips_uninstalled_and_failed_hosts(monkeypatch):
         "dead": {"outcome": "failed", "reason": "os packages failed"},
         "offline": None,   # unreachable
     }
-    inventory = {"all": {"children": {"herdr_fleet": {"hosts": {"futurama": {}, "dead": {}, "offline": {}}}}}}
+    inventory = {"all": {"children": {"herdr_fleet": {"hosts": {
+        "futurama": {"ai_sync_enforce": True},  # opted in but ai-sync not installed
+        "dead": {"ai_sync_enforce": True},
+        "offline": {"ai_sync_enforce": True},
+    }}}}}
     out = fu._policy_rollout(["futurama", "dead", "offline"], results, inventory)
     assert out["futurama"] == {"ok": True, "skipped": "ai-sync not installed"}
     assert "dead" not in out    # failed hosts are skipped entirely
@@ -471,7 +478,7 @@ def test_policy_rollout_remote_uses_ssh(monkeypatch):
         "macbook-pro": {"outcome": "updated", "ai_sync": {"collected": True, "installed": True, "publisher": False}},
     }
     inventory = {"all": {"children": {"herdr_fleet": {"hosts": {
-        "macbook-pro": {"ansible_host": "mbp.lan", "ansible_user": "gw", "ansible_port": 2222}}}}}}
+        "macbook-pro": {"ansible_host": "mbp.lan", "ansible_user": "gw", "ansible_port": 2222, "ai_sync_enforce": True}}}}}}
     out = fu._policy_rollout(["macbook-pro"], results, inventory)
     assert out["macbook-pro"]["ok"] is True
     assert len(calls) == 1
@@ -518,7 +525,8 @@ def test_policy_rollout_local_enforcement(monkeypatch, tmp_path):
     results = {
         "local": {"outcome": "updated", "ai_sync": {"collected": True, "installed": True, "publisher": False}},
     }
-    inventory = {"all": {"children": {"herdr_fleet": {"hosts": {"local": {"ansible_connection": "local"}}}}}}
+    inventory = {"all": {"children": {"herdr_fleet": {"hosts": {
+        "local": {"ansible_connection": "local", "ai_sync_enforce": True}}}}}}
     out = fu._policy_rollout(["local"], results, inventory)
     assert out["local"]["ok"] is True
     assert len(enforced) == 1
