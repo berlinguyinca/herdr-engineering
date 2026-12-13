@@ -379,13 +379,21 @@ def test_read_capsule_sections_rejects_integrity_failures_before_first_yield(pg_
             # Legacy path: a single-blob checkpoint whose JSON body has a deeply nested 'repo'
             # value. Build the raw JSON bytes directly (never json.loads the deep structure, which
             # would raise RecursionError on the test's own runtime), compress, and checksum so the
-            # blob is valid and reaches the decoder's json.loads.
+            # blob is valid and reaches the decoder's json.loads. Probe json.loads(legacy_raw)
+            # independently to determine whether THIS runtime accepts the legacy payload, then
+            # require decode_checkpoint to match.
             legacy_raw = b'{"schema":1,"repo":' + deep_raw + b'}'
             legacy_packed = zlib.compress(legacy_raw, level=3)
             legacy_checksum = hashlib.sha256(legacy_raw).hexdigest()
             assert not legacy_packed.startswith(SECTION_MAGIC)
-            # Require the legacy decoder to match the probe.
-            if deep_accepted:
+            # Probe the runtime: does json.loads accept this legacy payload or raise RecursionError?
+            legacy_accepted = True
+            try:
+                json.loads(legacy_raw)
+            except RecursionError:
+                legacy_accepted = False
+            # Require the legacy decoder to match the legacy probe.
+            if legacy_accepted:
                 result = decode_checkpoint(legacy_packed, legacy_checksum)
                 assert isinstance(result, dict) and result.get('schema') == 1, (
                     'legacy: runtime accepts deep nesting but decoder rejected it')
