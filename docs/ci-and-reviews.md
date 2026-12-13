@@ -43,11 +43,13 @@ Woodpecker reads the pipeline YAML from the PR head, so an open PR forked before
 
 When branch protection requires `ci/woodpecker/pr/*` but a PR shows **zero** checks, the server is usually fine and the repository has lost its GitHub webhook. With no webhook GitHub never notifies Woodpecker, so the pipeline YAML is never fetched, no config is cached and no pipeline is created. Checks already posted for an unchanged head still count towards branch protection, so only PRs that need a new run are blocked.
 
-Diagnose before touching branch protection:
+Diagnose before touching branch protection. The hook must be present *and* active *and* subscribed to `pull_request`; an inactive hook or one missing that event produces the same zero-check symptom:
 
 ```bash
-gh api "repos/OWNER/REPO/hooks"        # [] means the webhook is gone
+gh api "repos/OWNER/REPO/hooks" --jq '.[] | "active=\(.active) events=\(.events|join(","))"'
 ```
+
+An empty list means the webhook is gone. If it lists a hook, check `active` and the event list, then look at recent deliveries (`gh api "repos/OWNER/REPO/hooks/HOOK_ID/deliveries"`) — a `pull_request` delivery that never appears is a delivery problem the presence probe cannot see.
 
 Confirm the server is healthy by asking whether *other* repositories are still building; a shared Woodpecker instance keeps working while one repository is silent. Two traps worth knowing, both hit while diagnosing this on 2026-12-13:
 
