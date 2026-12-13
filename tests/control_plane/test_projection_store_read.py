@@ -329,15 +329,22 @@ def test_read_capsule_sections_rejects_integrity_failures_before_first_yield(pg_
                 'incompatible schema not rejected before first yield')
 
             # 5. RecursionError translation: probe the actual JSON decoder with a deeply nested
-            #    fixture and assert either successful decoding or CheckpointInvalid. This tests
-            #    the exception translation without mocks or Python version assumptions: if the
-            #    runtime's json.loads raises RecursionError (as 3.12 does for deep nesting), the
-            #    translation must catch it and raise CheckpointInvalid. If the runtime accepts the
-            #    nesting (as 3.15 does), decoding succeeds. The test only fails if RecursionError
-            #    escapes, meaning the translation is broken. Tested on both the sectioned and
-            #    legacy paths.
+            #    fixture, then require the decoder to match the probe. This tests the exception
+            #    translation without mocks or Python version assumptions: independently probe
+            #    json.loads on the deep payload to learn whether THIS runtime accepts it or raises
+            #    RecursionError, then require decode_checkpoint to succeed when the probe succeeds
+            #    and raise CheckpointInvalid when the probe raises RecursionError. A regression that
+            #    rejects valid deep checkpoints (or fails for an unrelated framing/checksum reason)
+            #    cannot pass, because the expected outcome is tied to the probe. Tested on both the
+            #    sectioned and legacy paths.
             depth = 100_000
             deep_raw = ('[' * depth + '1' + ']' * depth).encode('ascii')
+            # Probe the runtime: does json.loads accept this deep payload or raise RecursionError?
+            deep_accepted = True
+            try:
+                json.loads(deep_raw)
+            except RecursionError:
+                deep_accepted = False
             # Sectioned path: a valid stream with a deeply nested 'repo' section.
             nested_chunks = [SECTION_MAGIC, struct.pack('<I', 2)]
             nested_manifest_parts = []
@@ -353,17 +360,22 @@ def test_read_capsule_sections_rejects_integrity_failures_before_first_yield(pg_
             nested_chunks.append(nested_manifest)
             nested_stream = b''.join(nested_chunks)
             nested_checksum = nested_manifest.decode('ascii')
-            # Probe the sectioned decoder: accept success or CheckpointInvalid, fail on RecursionError.
-            try:
+            # Require the sectioned decoder to match the probe: success when accepted,
+            # CheckpointInvalid when the probe raised RecursionError.
+            if deep_accepted:
                 result = decode_checkpoint(nested_stream, nested_checksum)
-                # Decoding succeeded (runtime accepted the nesting). Verify it's a valid capsule.
                 assert isinstance(result, dict) and result.get('schema') == 1, (
-                    'sectioned decode returned unexpected result')
-            except CheckpointInvalid:
-                pass  # expected on runtimes where json.loads raises RecursionError
-            except RecursionError:
-                raise AssertionError(
-                    'sectioned: RecursionError not translated to CheckpointInvalid')
+                    'sectioned: runtime accepts deep nesting but decoder rejected it')
+            else:
+                try:
+                    decode_checkpoint(nested_stream, nested_checksum)
+                    raise AssertionError(
+                        'sectioned: runtime raises RecursionError but decoder accepted it')
+                except CheckpointInvalid:
+                    pass  # expected: RecursionError translated to CheckpointInvalid
+                except RecursionError:
+                    raise AssertionError(
+                        'sectioned: RecursionError not translated to CheckpointInvalid')
             # Legacy path: a single-blob checkpoint whose JSON body has a deeply nested 'repo'
             # value. Build the raw JSON bytes directly (never json.loads the deep structure, which
             # would raise RecursionError on the test's own runtime), compress, and checksum so the
@@ -372,16 +384,21 @@ def test_read_capsule_sections_rejects_integrity_failures_before_first_yield(pg_
             legacy_packed = zlib.compress(legacy_raw, level=3)
             legacy_checksum = hashlib.sha256(legacy_raw).hexdigest()
             assert not legacy_packed.startswith(SECTION_MAGIC)
-            try:
+            # Require the legacy decoder to match the probe.
+            if deep_accepted:
                 result = decode_checkpoint(legacy_packed, legacy_checksum)
-                # Decoding succeeded. Verify it's a valid capsule.
                 assert isinstance(result, dict) and result.get('schema') == 1, (
-                    'legacy decode returned unexpected result')
-            except CheckpointInvalid:
-                pass  # expected on runtimes where json.loads raises RecursionError
-            except RecursionError:
-                raise AssertionError(
-                    'legacy: RecursionError not translated to CheckpointInvalid')
+                    'legacy: runtime accepts deep nesting but decoder rejected it')
+            else:
+                try:
+                    decode_checkpoint(legacy_packed, legacy_checksum)
+                    raise AssertionError(
+                        'legacy: runtime raises RecursionError but decoder accepted it')
+                except CheckpointInvalid:
+                    pass  # expected: RecursionError translated to CheckpointInvalid
+                except RecursionError:
+                    raise AssertionError(
+                        'legacy: RecursionError not translated to CheckpointInvalid')
     asyncio.run(scenario())
 
 
