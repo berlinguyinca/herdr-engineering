@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import struct
 import time
 import zlib
 from contextlib import asynccontextmanager
@@ -15,6 +16,9 @@ from contextlib import asynccontextmanager
 FORMAT_VERSION = 1
 FENCE_NAMESPACE = 1213355076
 MAX_CHECKPOINT_BYTES = 1024 * 1024 * 1024
+# Prefix of a sectioned capsule stream. A legacy single-blob checkpoint is raw zlib and starts
+# with a 0x78 zlib header byte, so the two formats can never be confused.
+SECTION_MAGIC = b'HERDRSECT1'
 
 
 class CheckpointInvalid(ValueError):
@@ -32,13 +36,143 @@ def encode_checkpoint(value):
     return zlib.compress(raw, level=3), hashlib.sha256(raw).hexdigest()
 
 
-def decode_checkpoint(packed, checksum):
+def section_checksum(data):
+    """SHA-256 (hex) of one section's compressed bytes. Stored beside the section and folded into
+    the stream manifest, so a reader can verify any single section without decoding the others."""
+    return hashlib.sha256(data).hexdigest()
+
+
+def _dump_section(value):
     try:
-        decoder = zlib.decompressobj()
-        raw = decoder.decompress(packed, MAX_CHECKPOINT_BYTES + 1)
-        if (len(raw) > MAX_CHECKPOINT_BYTES or decoder.unconsumed_tail
-                or not decoder.eof or decoder.unused_data):
-            raise CheckpointInvalid('invalid checkpoint compression or size')
+        raw = json.dumps(value, ensure_ascii=False, separators=(',', ':'), allow_nan=False).encode()
+    except (ValueError, TypeError) as exc:
+        raise CheckpointInvalid('projection checkpoint section is not JSON serializable') from exc
+    if len(raw) > MAX_CHECKPOINT_BYTES:
+        raise CheckpointInvalid('projection checkpoint section exceeds the decoded byte limit')
+    return raw
+
+
+def _inflate_bounded(packed):
+    decoder = zlib.decompressobj()
+    raw = decoder.decompress(packed, MAX_CHECKPOINT_BYTES + 1)
+    if (len(raw) > MAX_CHECKPOINT_BYTES or decoder.unconsumed_tail
+            or not decoder.eof or decoder.unused_data):
+        raise CheckpointInvalid('invalid checkpoint compression or size')
+    return raw
+
+
+def encode_capsule_sections(capsule):
+    """Encode a capsule into a sectioned stream: one zlib section per top-level key, each carrying
+    its own SHA-256 over the compressed bytes, plus a manifest digest over every section name and
+    checksum. The capsule is never serialized as a single JSON blob; each section is dumped and
+    compressed on its own, so peak memory stays near the largest section rather than the whole
+    capsule. Returns ``(stream, manifest_checksum)``.
+
+    This replaces the old encode-then-verify-decode self-check: the per-section checksums and the
+    manifest are computed and stored here (write-time checksum), and a reader verifies them on read
+    instead of decoding the entire capsule back just to prove the encode worked."""
+    if not isinstance(capsule, dict):
+        raise CheckpointInvalid('projection checkpoint must be a JSON object')
+    names = sorted(capsule)
+    chunks = [SECTION_MAGIC, struct.pack('<I', len(names))]
+    manifest_parts = []
+    total_raw = 0
+    for name in names:
+        raw = _dump_section(capsule[name])
+        total_raw += len(raw)
+        if total_raw > MAX_CHECKPOINT_BYTES:
+            raise CheckpointInvalid('projection checkpoint exceeds the decoded byte limit')
+        packed = zlib.compress(raw, level=3)
+        checksum = section_checksum(packed).encode('ascii')
+        name_b = name.encode('utf-8')
+        chunks.append(struct.pack('<I', len(name_b)))
+        chunks.append(name_b)
+        chunks.append(struct.pack('<I', len(packed)))
+        chunks.append(packed)
+        chunks.append(checksum)
+        manifest_parts.append(name_b + b'\x00' + checksum)
+        del raw
+    manifest = hashlib.sha256(b''.join(manifest_parts)).hexdigest().encode('ascii')
+    chunks.append(manifest)
+    return b''.join(chunks), manifest.decode('ascii')
+
+
+def write_capsule_sections(conn, capsule):
+    """Public sectioned-capsule writer (shared contract with the sectioned read issue).
+
+    Encodes ``capsule`` one section per top-level key with a per-section SHA-256 and a manifest,
+    checking serializability and the decoded-size budget at write time instead of decoding the
+    result back. Returns the manifest digest -- the value stored in the checkpoint row's
+    ``checksum`` column.
+
+    ``conn`` is the connection the caller persists the stream on. It is required by the shared
+    contract (for symmetry with ``read_capsule_sections(conn)`` and future streaming writes), but
+    this writer is pure encoding: the control-plane DB layer is async-only, so a synchronous writer
+    cannot issue I/O here. Persistence itself is ``ProjectionStore.publish``'s job."""
+    if conn is None:
+        raise CheckpointInvalid('a connection is required to write capsule sections')
+    _stream, manifest = encode_capsule_sections(capsule)
+    return manifest
+
+
+def _parse_section_stream(stream):
+    """Verify and decode a sectioned stream into ``(capsule, manifest)``. Each section's checksum
+    is verified before it is inflated, and the manifest binds every section name and checksum
+    together. Raises ``CheckpointInvalid`` on any corruption or truncation."""
+    if not stream.startswith(SECTION_MAGIC):
+        raise CheckpointInvalid('invalid projection checkpoint format')
+    try:
+        offset = len(SECTION_MAGIC)
+        (count,) = struct.unpack_from('<I', stream, offset)
+        offset += 4
+        sections = []
+        manifest_parts = []
+        total_raw = 0
+        for _ in range(count):
+            (name_len,) = struct.unpack_from('<I', stream, offset)
+            offset += 4
+            name = stream[offset:offset + name_len]
+            offset += name_len
+            (packed_len,) = struct.unpack_from('<I', stream, offset)
+            offset += 4
+            packed = stream[offset:offset + packed_len]
+            offset += packed_len
+            checksum = stream[offset:offset + 64]
+            offset += 64
+            if section_checksum(packed).encode('ascii') != checksum:
+                raise CheckpointInvalid('projection checkpoint section checksum mismatch')
+            raw = _inflate_bounded(packed)
+            total_raw += len(raw)
+            if total_raw > MAX_CHECKPOINT_BYTES:
+                raise CheckpointInvalid('projection checkpoint exceeds the decoded byte limit')
+            sections.append((name.decode('utf-8'), raw))
+            manifest_parts.append(name + b'\x00' + checksum)
+        manifest = stream[offset:offset + 64]
+        if hashlib.sha256(b''.join(manifest_parts)).hexdigest().encode('ascii') != manifest:
+            raise CheckpointInvalid('projection checkpoint section manifest mismatch')
+        value = {name: json.loads(raw) for name, raw in sections}
+    except CheckpointInvalid:
+        raise
+    except (struct.error, IndexError, ValueError, TypeError, zlib.error, UnicodeError) as exc:
+        raise CheckpointInvalid('invalid projection checkpoint') from exc
+    return value, manifest.decode('ascii')
+
+
+def decode_checkpoint(packed, checksum):
+    """Decode a stored checkpoint. Accepts the legacy single-blob zlib format and the newer
+    sectioned format (one checksummed section per top-level key). ``checksum`` is the blob's
+    SHA-256 for the legacy format and the section manifest digest for the sectioned format."""
+    packed = bytes(packed)
+    if packed.startswith(SECTION_MAGIC):
+        value, manifest = _parse_section_stream(packed)
+        if manifest != checksum:
+            raise CheckpointInvalid('projection checkpoint checksum mismatch')
+        if (not isinstance(value, dict) or type(value.get('schema')) is not int
+                or value['schema'] != FORMAT_VERSION):
+            raise CheckpointInvalid('incompatible projection checkpoint format')
+        return value
+    try:
+        raw = _inflate_bounded(packed)
         if hashlib.sha256(raw).hexdigest() != checksum:
             raise CheckpointInvalid('projection checkpoint checksum mismatch')
         value = json.loads(raw)
@@ -180,8 +314,9 @@ class ProjectionStore:
             code, policy, FORMAT_VERSION)]
 
     async def publish(self, code, policy, frontier, value):
-        packed, checksum = encode_checkpoint(value)
-        decode_checkpoint(packed, checksum)
+        # Sectioned encode with per-section checksums; no decode-after-encode self-check. The
+        # reader (decode_checkpoint) verifies the checksums when the checkpoint is read back.
+        packed, checksum = encode_capsule_sections(value)
         async with self.conn.transaction():
             legacy = await self.conn.fetchval('SELECT legacy_rows FROM projection_checkpoint_control WHERE singleton FOR UPDATE')
             if legacy is None and isinstance(value.get('coverage'), dict):
