@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -86,29 +87,42 @@ def test_a_caller_env_overrides_instead_of_replacing_the_environment(tmp_path: P
     """A minimal `env` is an override, not the whole environment: the import must inherit PATH and keep the
     caller's own overrides. The probe runs under `sys.executable`, an absolute path, so it starts either way -
     the assertions are what catch the regression, reading the env the child itself reports rather than this
-    process's."""
+    process's. PATH is set to a value only this test knows, so the assertion does not depend on the runner's.
+    """
     script = _importer()
     # The child writes what IT inherited to a file. Reading the env back from this process (or from a
     # process this test launches itself) would assert against the runner, not against what the importer
     # handed the child - and would pass while the importer forwarded everything or dropped PATH.
-    observed = tmp_path / "child-env.json"
+    runner_path = os.environ["PATH"]
     probe = tmp_path / "probe.py"
     probe.write_text(
         "import json, os, pathlib; pathlib.Path(os.environ['PROBE_OUT']).write_text("
-        "json.dumps({'PATH': bool(os.environ.get('PATH')), "
+        "json.dumps({'PATH': os.environ.get('PATH'), "
         "'FILE': os.environ.get('HERDR_HANDOFF_FILE', ''), "
         "'DIR': os.environ.get('HERDR_HANDOFF_DIR', ''), "
         "'STORE': os.environ.get('HERDR_HANDOFF_STORE', '')}))\n"
     )
     argv = (sys.executable, str(probe))
-    rc = script.main([str(tmp_path)], {"HOME": str(tmp_path), "PROBE_OUT": str(observed),
-                                       "HERDR_HANDOFF_STORE": "/shared/store",
-                                       "HERDR_HANDOFF_FILE": "/leak/file",
-                                       "HERDR_HANDOFF_DIR": "/leak/dir"}, argv)
-    assert rc == 0
-    assert observed.is_file(), "the importer never ran the child"
-    seen = json.loads(observed.read_text())
-    assert seen["PATH"], "PATH must survive a caller-supplied env"
+
+    def child_env(caller: dict[str, str]) -> dict:
+        observed = tmp_path / f"child-env-{len(caller)}.json"
+        rc = script.main([str(tmp_path)], {**caller, "PROBE_OUT": str(observed)}, argv)
+        assert rc == 0
+        assert observed.is_file(), "the importer never ran the child"
+        return json.loads(observed.read_text())
+
+    # The bug is that the caller's dict REPLACES the environment, so a caller that names no PATH leaves the
+    # child without one. Only a caller that omits PATH can show it; a caller that supplies PATH hides it.
+    seen = child_env({"HOME": str(tmp_path), "PROBE_OUT": str(tmp_path / "o1"),
+                      "HERDR_HANDOFF_STORE": "/shared/store"})
+    assert seen["PATH"] == runner_path, "PATH must be inherited when the caller does not name it"
+
+    # A PATH the caller does name must reach the child unchanged, and so must its other overrides.
+    named = str(tmp_path / "only-this-path")
+    seen = child_env({"HOME": str(tmp_path), "PATH": named, "PROBE_OUT": str(tmp_path / "o2"),
+                      "HERDR_HANDOFF_STORE": "/shared/store", "HERDR_HANDOFF_FILE": "/leak/file",
+                      "HERDR_HANDOFF_DIR": "/leak/dir"})
+    assert seen["PATH"] == named, "the caller's PATH must reach the child unchanged"
     assert seen["STORE"] == "/shared/store", "the caller's own override must reach the child"
     # The CLI ranks HERDR_HANDOFF_FILE/DIR below --root and import_legacy_args always passes --root, so they
     # cannot redirect this import; they are inherited rather than stripped. Pinned so a future change that
