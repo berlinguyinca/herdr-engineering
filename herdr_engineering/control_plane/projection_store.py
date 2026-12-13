@@ -166,12 +166,16 @@ def _iter_sections(stream, checksum=None):
     Each section's SHA-256 checksum is verified before it is inflated and its decoded size budgeted
     against ``MAX_CHECKPOINT_BYTES``; the section is deserialized and its raw inflated bytes released
     before the next section is read, so the iterator never holds every inflated section at once
-    alongside the reconstructed capsule. After the final section the stream manifest -- which binds
-    the section count and every section name and checksum -- is verified, so a consumer that folds
-    and frees each yielded section still gets end-to-end integrity. When ``checksum`` is given it is
-    the stored manifest digest and is compared to the computed one; a mismatch (or any truncation,
-    corruption, or trailing bytes) raises ``CheckpointInvalid``. The manifest is only checkable once
-    the last section has been yielded, so a consumer must exhaust the iterator to trigger it.
+    alongside the reconstructed capsule. The schema section is validated in a cheap pre-pass that
+    walks only the section frames (no inflate) before the first section is yielded, so a streaming
+    consumer never folds an incompatible capsule into repository state even though the writer sorts
+    section names alphabetically (placing ``schema`` after ``coverage``/``inspector``/``repo``).
+    After the final section the stream manifest -- which binds the section count and every section
+    name and checksum -- is verified, so a consumer that folds and frees each yielded section still
+    gets end-to-end integrity. When ``checksum`` is given it is the stored manifest digest and is
+    compared to the computed one; a mismatch (or any truncation, corruption, or trailing bytes)
+    raises ``CheckpointInvalid``. The manifest is only checkable once the last section has been
+    yielded, so a consumer must exhaust the iterator to trigger it.
     """
     if not stream.startswith(SECTION_MAGIC):
         raise CheckpointInvalid('invalid projection checkpoint format')
@@ -179,26 +183,42 @@ def _iter_sections(stream, checksum=None):
         offset = len(SECTION_MAGIC)
         (count,) = struct.unpack_from('<I', stream, offset)
         offset += 4
-        manifest_parts = []
-        total_raw = 2  # the outer { and }, mirroring the writer
-        # Hold the previous section's decoded value across iterations only long enough to release it
-        # before the next section is inflated; setting it to None at the top of each iteration keeps
-        # the frame from holding two decoded sections at once (which would double the read peak).
-        value = None
-        seen_schema = False
-        for index in range(count):
-            (name_len,) = struct.unpack_from('<I', stream, offset)
-            offset += 4
-            name = stream[offset:offset + name_len]
-            offset += name_len
-            (packed_len,) = struct.unpack_from('<I', stream, offset)
-            offset += 4
-            packed = stream[offset:offset + packed_len]
-            offset += packed_len
-            stored = stream[offset:offset + 64]
-            offset += 64
+        # Pre-pass: walk every section frame (cheap, no inflate) to verify per-section checksums
+        # and locate the schema section, then inflate+decode+validate ONLY the schema section.
+        # This runs before the first yield, so an incompatible schema is rejected before any
+        # section is handed to a streaming consumer that might fold it into repository state.
+        frames = []  # (name, packed, stored, offset) per section, in stream order
+        schema_packed = None
+        scan = offset
+        for _ in range(count):
+            (name_len,) = struct.unpack_from('<I', stream, scan)
+            scan += 4
+            name = stream[scan:scan + name_len]
+            scan += name_len
+            (packed_len,) = struct.unpack_from('<I', stream, scan)
+            scan += 4
+            packed = stream[scan:scan + packed_len]
+            scan += packed_len
+            stored = stream[scan:scan + 64]
+            scan += 64
             if section_checksum(packed).encode('ascii') != stored:
                 raise CheckpointInvalid('projection checkpoint section checksum mismatch')
+            frames.append((name, packed, stored))
+            if name == b'schema':
+                schema_packed = packed
+        if schema_packed is None:
+            raise CheckpointInvalid('incompatible projection checkpoint format')
+        # Validate the schema section's value (it is tiny; decoding it once here is negligible).
+        schema_value = json.loads(_inflate_bounded(schema_packed))
+        if type(schema_value) is not int or schema_value != FORMAT_VERSION:
+            raise CheckpointInvalid('incompatible projection checkpoint format')
+        del schema_value
+        # Streaming pass: yield each section in stream order, releasing the previous decoded value
+        # before inflating the next so the frame never holds two decoded sections at once.
+        manifest_parts = []
+        total_raw = 2  # the outer { and }, mirroring the writer
+        value = None
+        for index, (name, packed, stored) in enumerate(frames):
             # Release the previous section's decoded value before inflating and parsing the next,
             # so the generator frame never holds two decoded sections at once. Without this the
             # previous Section's value stays live through the next json.loads, doubling the peak.
@@ -217,28 +237,17 @@ def _iter_sections(stream, checksum=None):
             # longer needed once it is a Python object, and the inflated copy is dropped as soon as
             # it is an object, so peak memory does not accumulate one inflated copy per section.
             value = json.loads(raw)
-            # Validate the schema section as it streams, so an incompatible capsule is rejected
-            # before the caller folds any section into repository state. decode_checkpoint enforces
-            # the same contract after collecting; this keeps the streaming reader at parity.
-            if name_str == 'schema':
-                seen_schema = True
-                if type(value) is not int or value != FORMAT_VERSION:
-                    raise CheckpointInvalid('incompatible projection checkpoint format')
             del raw
             # Unambiguous framing, mirroring the writer: length-prefix the name and bind the
             # section count, so a name containing a NUL or a checksum cannot forge the manifest.
             manifest_parts.append(struct.pack('<I', len(name)) + name + stored)
-            del packed
             yield Section(name_str, value)
-        # A capsule without a schema section is incompatible, matching decode_checkpoint's contract.
-        if not seen_schema:
-            raise CheckpointInvalid('incompatible projection checkpoint format')
         # The manifest must be exactly the final 64 bytes; trailing bytes after it are corruption
         # the legacy decoder would also reject (unused_data). Read the stream's own trailing manifest
         # so a corrupted copy of it is caught even when the caller passes the correct checksum.
-        if offset + 64 != len(stream):
+        if scan + 64 != len(stream):
             raise CheckpointInvalid('invalid projection checkpoint frame')
-        stored_manifest = stream[offset:offset + 64]
+        stored_manifest = stream[scan:scan + 64]
         manifest = hashlib.sha256(
             struct.pack('<I', count) + b''.join(manifest_parts)).hexdigest().encode('ascii')
         if manifest != stored_manifest:
@@ -335,8 +344,14 @@ async def read_capsule_sections(conn):
     packed = bytes(row['state'])
     checksum = row['checksum']
     if packed.startswith(SECTION_MAGIC):
+        # Bind the async wrapper's loop variable to None after each yield so it does not retain the
+        # previous Section's decoded value while the sync iterator inflates and parses the next.
+        # Without this, the wrapper's `section` name holds the previous decoded object through the
+        # next iteration, defeating the per-section release the sync iterator already performs.
+        section = None
         for section in _iter_sections(packed, checksum):
             yield section
+        section = None
         return
     # Legacy single-blob format: inflate and checksum-verify the whole blob, then yield its
     # top-level keys as sections so the reader stays format-agnostic for callers.
