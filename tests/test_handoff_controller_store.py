@@ -83,9 +83,11 @@ def test_the_import_script_reports_a_failure(tmp_path: Path) -> None:
 
 
 def test_a_caller_env_overrides_instead_of_replacing_the_environment(tmp_path: Path) -> None:
-    """A minimal `env` is an override, not the whole environment: with no PATH the child is unexecutable
-    (FileNotFoundError), which is how test_legacy_records_imported_once failed locally while CI passed. The
-    inherited HERDR_HANDOFF_FILE/DIR are dropped so a pane's own handoff cannot redirect the import."""
+    """A minimal `env` is an override, not the whole environment: the import must inherit PATH and the
+    caller's own overrides while dropping the two that would redirect it off the requested root.
+
+    The probe runs under `sys.executable`, an absolute path, so it starts either way - the assertions are what
+    catch the regression, and they read the env the child itself reports rather than this process's."""
     script = _importer()
     # The child writes what IT inherited to a file. Reading the env back from this process (or from a
     # process this test launches itself) would assert against the runner, not against what the importer
