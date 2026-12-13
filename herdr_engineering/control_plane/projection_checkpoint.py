@@ -27,6 +27,18 @@ COMPACT_TYPES = frozenset({'service', 'session'})
 # bump or an explicit NO_STATE_CHANGE marker fails the guard test.
 PROJECTION_SCHEMA_VERSION = 1
 
+# NO_STATE_CHANGE: the projection checkpoint is now written as a sectioned stream
+# (one checksummed section per top-level key, SECTION_MAGIC-prefixed) instead of a
+# single zlib blob, and the redundant decode-after-encode self-check in publish()
+# is gone. This changes the on-disk transport encoding only: decode_checkpoint
+# returns the identical capsule for both formats, legacy single-blob checkpoints
+# remain readable, and the reducers and captured state are unchanged, so restored
+# state is identical. Rollback caveat: a checkpoint written by this build carries
+# the sectioned format and is not readable by a pre-sectioning build, so a deploy
+# that publishes a new checkpoint must not be rolled back to a pre-sectioning
+# build without a full replay; the checkpoint identity (PROJECTION_SCHEMA_VERSION)
+# is unchanged because restored state is not.
+
 # NO_STATE_CHANGE: this PR replaces the all-files code_fingerprint() hash with
 # the explicit PROJECTION_SCHEMA_VERSION constant and drops the hand-edited
 # compatibility aliases; the reducers themselves and the capsule format are
