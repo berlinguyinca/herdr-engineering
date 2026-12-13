@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import importlib.util
 import json
-import os
 import sys
 from pathlib import Path
 
@@ -83,17 +82,19 @@ def test_the_import_script_reports_a_failure(tmp_path: Path) -> None:
     assert script.main([str(tmp_path)], {"HOME": str(tmp_path)}, (sys.executable, "-c", "import sys; sys.exit(3)")) == 1
 
 
-def test_a_caller_env_overrides_instead_of_replacing_the_environment(tmp_path: Path) -> None:
+def test_a_caller_env_overrides_instead_of_replacing_the_environment(tmp_path: Path,
+                                                                    monkeypatch: pytest.MonkeyPatch) -> None:
     """A minimal `env` is an override, not the whole environment: the import must inherit PATH and keep the
     caller's own overrides. The probe runs under `sys.executable`, an absolute path, so it starts either way -
     the assertions are what catch the regression, reading the env the child itself reports rather than this
-    process's. PATH is set to a value only this test knows, so the assertion does not depend on the runner's.
+    process's. The parent PATH is this test's own, so nothing here depends on how the runner was started.
     """
     script = _importer()
     # The child writes what IT inherited to a file. Reading the env back from this process (or from a
     # process this test launches itself) would assert against the runner, not against what the importer
     # handed the child - and would pass while the importer forwarded everything or dropped PATH.
-    runner_path = os.environ["PATH"]
+    inherited_path = str(tmp_path / "inherited-only")
+    monkeypatch.setenv("PATH", inherited_path)
     probe = tmp_path / "probe.py"
     probe.write_text(
         "import json, os, pathlib; pathlib.Path(os.environ['PROBE_OUT']).write_text("
@@ -115,7 +116,7 @@ def test_a_caller_env_overrides_instead_of_replacing_the_environment(tmp_path: P
     # child without one. Only a caller that omits PATH can show it; a caller that supplies PATH hides it.
     seen = child_env({"HOME": str(tmp_path), "PROBE_OUT": str(tmp_path / "o1"),
                       "HERDR_HANDOFF_STORE": "/shared/store"})
-    assert seen["PATH"] == runner_path, "PATH must be inherited when the caller does not name it"
+    assert seen["PATH"] == inherited_path, "PATH must be inherited when the caller does not name it"
 
     # A PATH the caller does name must reach the child unchanged, and so must its other overrides.
     named = str(tmp_path / "only-this-path")
