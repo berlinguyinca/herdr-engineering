@@ -25,7 +25,14 @@ def _repo_of(path: Path) -> Path | None:
 
 
 def main(argv: list[str], env: dict[str, str] | None = None, prefix: tuple[str, ...] = ("herdr-handoff",)) -> int:
-    env = dict(os.environ if env is None else env)
+    """A caller-supplied `env` is an override of the variables it names, not a replacement for the environment: a
+    minimal dict with no `PATH` would make the child unexecutable (FileNotFoundError) instead of importing. The
+    same rule `herdr_eng handoff-reap run` follows (`_child_env`), and it is what the shared store needs too:
+    HERDR_HANDOFF_FILE and HERDR_HANDOFF_DIR, which a pane inherits from its handoff, would redirect the CLI
+    away from the root passed with `--root`."""
+    env = {**os.environ, **(os.environ if env is None else env)}
+    for key in ("HERDR_HANDOFF_FILE", "HERDR_HANDOFF_DIR"):
+        env.pop(key, None)
     repos = [Path(a) for a in argv] or [_repo_of(Path.cwd()) or Path.cwd()]
     store = shared_store_root(env)
     failed = 0

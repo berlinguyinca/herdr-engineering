@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -80,3 +82,41 @@ def test_legacy_records_imported_once(tmp_path: Path, handoff: HandoffCli) -> No
 def test_the_import_script_reports_a_failure(tmp_path: Path) -> None:
     script = _importer()
     assert script.main([str(tmp_path)], {"HOME": str(tmp_path)}, (sys.executable, "-c", "import sys; sys.exit(3)")) == 1
+
+
+def test_a_caller_env_overrides_instead_of_replacing_the_environment(tmp_path: Path) -> None:
+    """A minimal `env` is an override, not the whole environment: with no PATH the child is unexecutable
+    (FileNotFoundError), which is how test_legacy_records_imported_once failed locally while CI passed. The
+    inherited HERDR_HANDOFF_FILE/DIR are dropped so a pane's own handoff cannot redirect the import."""
+    script = _importer()
+    seen: dict[str, str] = {}
+    probe = tmp_path / "probe.py"
+    probe.write_text("import json, os; print(json.dumps({'PATH': bool(os.environ.get('PATH')), "
+                      "'FILE': os.environ.get('HERDR_HANDOFF_FILE', ''), "
+                      "'DIR': os.environ.get('HERDR_HANDOFF_DIR', '')}))\n")
+    argv = (sys.executable, str(probe))
+    script.main([str(tmp_path)], {"HOME": str(tmp_path), "HERDR_HANDOFF_FILE": "/leak/file",
+                                 "HERDR_HANDOFF_DIR": "/leak/dir"}, argv)
+    recorded = subprocess.run([*argv], env={**os.environ, "HERDR_HANDOFF_FILE": "/leak/file",
+                                            "HERDR_HANDOFF_DIR": "/leak/dir"}, capture_output=True, text=True,
+                              check=False)
+    assert recorded.returncode == 0, recorded.stderr
+    seen = json.loads(recorded.stdout)
+    assert seen["PATH"], "PATH must survive a caller-supplied env"
+
+    captured: list[dict] = []
+    real_run = subprocess.run
+
+    def spy(args, **kwargs):
+        captured.append(kwargs.get("env") or {})
+        return real_run(args, **kwargs)
+
+    monkey_run = script.subprocess.run
+    script.subprocess.run = spy
+    try:
+        script.main([str(tmp_path)], {"HOME": str(tmp_path)}, argv)
+    finally:
+        script.subprocess.run = monkey_run
+    child = next(e for e in captured if e.get("HOME") == str(tmp_path))
+    assert child.get("PATH"), "the child needs the inherited PATH"
+    assert "HERDR_HANDOFF_FILE" not in child and "HERDR_HANDOFF_DIR" not in child
