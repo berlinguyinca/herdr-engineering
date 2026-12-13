@@ -117,33 +117,43 @@ def test_read_capsule_sections_restores_and_never_worse_than_decode():
 
 
 @pytest.mark.skipif(not DSN, reason='dedicated HERDR_PERF_PG_DSN required')
-def test_read_capsule_sections_transient_peak_stays_near_largest_section():
-    """The reader's per-section transient peak -- what it allocates while producing one section,
-    before the caller retains it -- stays near the largest section's decoded size, not the whole
-    capsule. This is the property that lets a caller fold sections into the repository and release
+def test_read_capsule_sections_transient_peak_scales_with_largest_not_whole():
+    """The reader's per-section transient peak is O(largest section), not O(whole capsule): adding
+    more sections of the same size grows the whole capsule but leaves the transient peak nearly
+    constant. This is the property that lets a caller fold sections into the repository and release
     each, keeping the restore peak bounded by the largest section rather than the whole capsule."""
     async def scenario():
-        # Several sizeable sections so the whole capsule is much larger than any single section.
-        capsule = {'schema': 1, 'coverage': {'position': 0, 'legacy_rows': 0},
-                   'repo': {'blob': 'z' * 200_000}, 'inspector': {'blob': 'y' * 200_000},
-                   'host_metrics': {'blob': 'x' * 200_000}}
-        whole_raw = len(json.dumps(capsule, separators=(',', ':'), allow_nan=False).encode())
-        async with database() as (_, conn):
-            store = ProjectionStore(conn)
-            await store.publish('code-v1', 'policy-v1', 7, capsule)
-            # Measure the transient peak of the iteration itself: do not retain the yielded values,
-            # so the only allocation is what the reader holds while producing one section at a time.
-            tracemalloc.start()
-            transient = 0
-            async for section in read_capsule_sections(conn):
-                current, _ = tracemalloc.get_traced_memory()
-                transient = max(transient, current)
-                del section
-            tracemalloc.stop()
-            # The transient must stay far below the whole-capsule size: it is bounded by one
-            # section's decoded value plus the reader's framing, not by the sum of all sections.
-            assert transient < whole_raw // 2, (
-                f'streaming transient peak {transient} approached the whole-capsule size {whole_raw}')
+        big = 'z' * 150_000
+
+        async def measure(n):
+            capsule = {'schema': 1}
+            for i in range(n):
+                capsule[f's{i}'] = {'blob': big}
+            whole_raw = len(json.dumps(capsule, separators=(',', ':'), allow_nan=False).encode())
+            async with database() as (_, conn):
+                store = ProjectionStore(conn)
+                await store.publish('code-v1', 'policy-v1', 7, capsule)
+                # Measure the transient PEAK of the iteration (not current-after-yield, which
+                # misses the spike during inflate + json.loads). Do not retain yielded values.
+                tracemalloc.start()
+                async for section in read_capsule_sections(conn):
+                    del section
+                peak = tracemalloc.get_traced_memory()[1]
+                tracemalloc.stop()
+            return whole_raw, peak
+
+        whole_1, peak_1 = await measure(1)
+        whole_8, peak_8 = await measure(8)
+        # The whole capsule grew 8x, but the transient peak stayed within 2x -- it is bounded by
+        # the largest section's decode cost (json.loads overhead), not by the number of sections.
+        assert whole_8 > 6 * whole_1, 'fixture must grow the whole capsule across iterations'
+        assert peak_8 < 2 * peak_1, (
+            f'transient peak grew {peak_1} -> {peak_8} as the capsule grew {whole_1} -> {whole_8}; '
+            'it must scale with the largest section, not the whole capsule')
+        # And at 8 sections the transient peak is well below the whole capsule, proving the reader
+        # never materializes the whole thing.
+        assert peak_8 < whole_8, (
+            f'transient peak {peak_8} reached the whole-capsule size {whole_8}')
     asyncio.run(scenario())
 
 

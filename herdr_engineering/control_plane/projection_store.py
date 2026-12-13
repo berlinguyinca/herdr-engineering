@@ -181,6 +181,11 @@ def _iter_sections(stream, checksum=None):
         offset += 4
         manifest_parts = []
         total_raw = 2  # the outer { and }, mirroring the writer
+        # Hold the previous section's decoded value across iterations only long enough to release it
+        # before the next section is inflated; setting it to None at the top of each iteration keeps
+        # the frame from holding two decoded sections at once (which would double the read peak).
+        value = None
+        seen_schema = False
         for index in range(count):
             (name_len,) = struct.unpack_from('<I', stream, offset)
             offset += 4
@@ -194,6 +199,10 @@ def _iter_sections(stream, checksum=None):
             offset += 64
             if section_checksum(packed).encode('ascii') != stored:
                 raise CheckpointInvalid('projection checkpoint section checksum mismatch')
+            # Release the previous section's decoded value before inflating and parsing the next,
+            # so the generator frame never holds two decoded sections at once. Without this the
+            # previous Section's value stays live through the next json.loads, doubling the peak.
+            value = None
             raw = _inflate_bounded(packed)
             # Mirror the writer's budget accounting exactly: the legacy-equivalent serialized
             # length (quoted key + ':' + value, plus the inter-member commas and outer braces), so
@@ -208,12 +217,22 @@ def _iter_sections(stream, checksum=None):
             # longer needed once it is a Python object, and the inflated copy is dropped as soon as
             # it is an object, so peak memory does not accumulate one inflated copy per section.
             value = json.loads(raw)
+            # Validate the schema section as it streams, so an incompatible capsule is rejected
+            # before the caller folds any section into repository state. decode_checkpoint enforces
+            # the same contract after collecting; this keeps the streaming reader at parity.
+            if name_str == 'schema':
+                seen_schema = True
+                if type(value) is not int or value != FORMAT_VERSION:
+                    raise CheckpointInvalid('incompatible projection checkpoint format')
             del raw
             # Unambiguous framing, mirroring the writer: length-prefix the name and bind the
             # section count, so a name containing a NUL or a checksum cannot forge the manifest.
             manifest_parts.append(struct.pack('<I', len(name)) + name + stored)
             del packed
             yield Section(name_str, value)
+        # A capsule without a schema section is incompatible, matching decode_checkpoint's contract.
+        if not seen_schema:
+            raise CheckpointInvalid('incompatible projection checkpoint format')
         # The manifest must be exactly the final 64 bytes; trailing bytes after it are corruption
         # the legacy decoder would also reject (unused_data). Read the stream's own trailing manifest
         # so a corrupted copy of it is caught even when the caller passes the correct checksum.
