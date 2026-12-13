@@ -34,6 +34,33 @@ from herdr_engineering.control_plane.projection_store import (
 DSN = os.environ.get('HERDR_PERF_PG_DSN')
 
 
+@pytest.fixture
+def pg_dsn(tmp_path_factory):
+    """Provide a database DSN: use HERDR_PERF_PG_DSN if set, otherwise a private throwaway Postgres."""
+    pytest.importorskip('asyncpg')
+    if DSN:
+        yield DSN
+        return
+    from tests.control_plane._private_pg import private_postgres
+    migrations_dir = Path(__file__).parents[2] / 'deploy/control-plane/migrations'
+    # Create a minimal fabric_events table, then apply the projection_checkpoints migration
+    fabric_sql = tmp_path_factory.mktemp('pg') / 'fabric.sql'
+    fabric_sql.write_text('''
+CREATE TABLE fabric_events (
+  event_id text PRIMARY KEY,
+  entity_type text NOT NULL,
+  entity_id text NOT NULL,
+  envelope jsonb NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+''')
+    projection_migration = migrations_dir / '0046_projection_checkpoints.sql'
+    with private_postgres(fabric_sql, projection_migration) as dsn:
+        if dsn is None:
+            pytest.skip('no postgres binaries')
+        yield dsn
+
+
 def _capsule():
     """A capsule shaped like the real one: several top-level keys, one of them sizeable."""
     return {
@@ -51,14 +78,15 @@ def event_loop_policy():
 
 
 @asynccontextmanager
-async def database():
+async def database(dsn):
+    """Create a temporary schema, apply migrations, yield (schema_name, conn)."""
     import asyncpg
 
     from herdr_engineering.control_plane.db import Migrator
-    admin = await asyncpg.connect(DSN)
+    admin = await asyncpg.connect(dsn)
     schema = 'sect_read_' + uuid.uuid4().hex
     await admin.execute(f'CREATE SCHEMA {schema}')
-    conn = await asyncpg.connect(DSN, server_settings={'search_path': schema})
+    conn = await asyncpg.connect(dsn, server_settings={'search_path': schema})
     try:
         await Migrator(conn).apply(str(Path(__file__).parents[2] / 'deploy/control-plane/migrations'))
         yield schema, conn
@@ -68,11 +96,11 @@ async def database():
         await admin.close()
 
 
-@pytest.mark.skipif(not DSN, reason='dedicated HERDR_PERF_PG_DSN required')
-def test_read_capsule_sections_restores_the_exact_original_capsule():
+@pytest.mark.usefixtures('pg_dsn')
+def test_read_capsule_sections_restores_the_exact_original_capsule(pg_dsn):
     async def scenario():
         capsule = _capsule()
-        async with database() as (_, conn):
+        async with database(pg_dsn) as (_, conn):
             store = ProjectionStore(conn)
             await store.publish('code-v1', 'policy-v1', 7, capsule)
             sections = [s async for s in read_capsule_sections(conn)]
@@ -85,8 +113,8 @@ def test_read_capsule_sections_restores_the_exact_original_capsule():
     asyncio.run(scenario())
 
 
-@pytest.mark.skipif(not DSN, reason='dedicated HERDR_PERF_PG_DSN required')
-def test_read_capsule_sections_restores_and_never_worse_than_decode():
+@pytest.mark.usefixtures('pg_dsn')
+def test_read_capsule_sections_restores_and_never_worse_than_decode(pg_dsn):
     """The streaming reader restores the exact capsule and its peak is never worse than the
     non-streaming ``decode_checkpoint`` it replaces. ``decode_checkpoint`` already releases each
     section's raw bytes as it decodes, so the streaming reader matches it when the caller retains
@@ -95,7 +123,7 @@ def test_read_capsule_sections_restores_and_never_worse_than_decode():
     async def scenario():
         capsule = {'schema': 1, 'coverage': {'position': 0, 'legacy_rows': 0},
                    'repo': {'blob': 'z' * 400_000}, 'inspector': {'a': 1}}
-        async with database() as (_, conn):
+        async with database(pg_dsn) as (_, conn):
             store = ProjectionStore(conn)
             await store.publish('code-v1', 'policy-v1', 7, capsule)
             row = await conn.fetchrow('SELECT state, checksum FROM projection_checkpoints')
@@ -164,15 +192,15 @@ def test_iter_sections_transient_peak_scales_with_largest_not_whole():
         f'transient peak {peak_32} reached the whole-capsule size {whole_32}')
 
 
-@pytest.mark.skipif(not DSN, reason='dedicated HERDR_PERF_PG_DSN required')
-def test_read_capsule_sections_reads_a_legacy_single_blob_checkpoint():
+@pytest.mark.usefixtures('pg_dsn')
+def test_read_capsule_sections_reads_a_legacy_single_blob_checkpoint(pg_dsn):
     """A checkpoint written in the legacy single-blob zlib format (no section magic) is still
     readable through the streaming reader: its top-level keys are yielded as sections."""
     async def scenario():
         capsule = _capsule()
         packed, checksum = encode_checkpoint(capsule)
         assert not packed.startswith(SECTION_MAGIC)
-        async with database() as (_, conn):
+        async with database(pg_dsn) as (_, conn):
             await conn.execute(
                 'INSERT INTO projection_checkpoints(code_fingerprint,policy_fingerprint,frontier,'
                 'format_version,state,checksum) VALUES($1,$2,$3,$4,$5,$6)',
@@ -182,11 +210,11 @@ def test_read_capsule_sections_reads_a_legacy_single_blob_checkpoint():
     asyncio.run(scenario())
 
 
-@pytest.mark.skipif(not DSN, reason='dedicated HERDR_PERF_PG_DSN required')
-def test_read_capsule_sections_rejects_a_corrupted_section():
+@pytest.mark.usefixtures('pg_dsn')
+def test_read_capsule_sections_rejects_a_corrupted_section(pg_dsn):
     async def scenario():
         capsule = _capsule()
-        async with database() as (_, conn):
+        async with database(pg_dsn) as (_, conn):
             store = ProjectionStore(conn)
             await store.publish('code-v1', 'policy-v1', 7, capsule)
             row = await conn.fetchrow('SELECT state, checksum FROM projection_checkpoints')
@@ -200,8 +228,8 @@ def test_read_capsule_sections_rejects_a_corrupted_section():
     asyncio.run(scenario())
 
 
-@pytest.mark.skipif(not DSN, reason='dedicated HERDR_PERF_PG_DSN required')
-def test_read_capsule_sections_rejects_integrity_failures_before_first_yield():
+@pytest.mark.usefixtures('pg_dsn')
+def test_read_capsule_sections_rejects_integrity_failures_before_first_yield(pg_dsn):
     """Integrity failures -- corrupted section names, mismatched stored checksums, duplicate names,
     incompatible schemas -- are rejected BEFORE the first section is yielded, so a streaming consumer
     never folds corrupted or incompatible state into the repository. These tests drive the public
@@ -209,7 +237,7 @@ def test_read_capsule_sections_rejects_integrity_failures_before_first_yield():
     raises, rather than yielding a section and raising on exhaustion."""
     async def scenario():
         capsule = _capsule()
-        async with database() as (_, conn):
+        async with database(pg_dsn) as (_, conn):
             store = ProjectionStore(conn)
             await store.publish('code-v1', 'policy-v1', 7, capsule)
             row = await conn.fetchrow('SELECT state, checksum FROM projection_checkpoints')
@@ -311,10 +339,10 @@ def test_read_capsule_sections_rejects_integrity_failures_before_first_yield():
     asyncio.run(scenario())
 
 
-@pytest.mark.skipif(not DSN, reason='dedicated HERDR_PERF_PG_DSN required')
-def test_read_capsule_sections_yields_nothing_when_no_checkpoint_exists():
+@pytest.mark.usefixtures('pg_dsn')
+def test_read_capsule_sections_yields_nothing_when_no_checkpoint_exists(pg_dsn):
     async def scenario():
-        async with database() as (_, conn):
+        async with database(pg_dsn) as (_, conn):
             sections = [s async for s in read_capsule_sections(conn)]
             assert sections == []
     asyncio.run(scenario())
