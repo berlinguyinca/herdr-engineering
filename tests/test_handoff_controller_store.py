@@ -3,8 +3,6 @@ from __future__ import annotations
 
 import importlib.util
 import json
-import os
-import subprocess
 import sys
 from pathlib import Path
 
@@ -89,34 +87,28 @@ def test_a_caller_env_overrides_instead_of_replacing_the_environment(tmp_path: P
     (FileNotFoundError), which is how test_legacy_records_imported_once failed locally while CI passed. The
     inherited HERDR_HANDOFF_FILE/DIR are dropped so a pane's own handoff cannot redirect the import."""
     script = _importer()
-    seen: dict[str, str] = {}
+    # The child writes what IT inherited to a file. Reading the env back from this process (or from a
+    # process this test launches itself) would assert against the runner, not against what the importer
+    # handed the child - and would pass while the importer forwarded everything or dropped PATH.
+    observed = tmp_path / "child-env.json"
     probe = tmp_path / "probe.py"
-    probe.write_text("import json, os; print(json.dumps({'PATH': bool(os.environ.get('PATH')), "
-                      "'FILE': os.environ.get('HERDR_HANDOFF_FILE', ''), "
-                      "'DIR': os.environ.get('HERDR_HANDOFF_DIR', '')}))\n")
+    probe.write_text(
+        "import json, os, pathlib; pathlib.Path(os.environ['PROBE_OUT']).write_text("
+        "json.dumps({'PATH': bool(os.environ.get('PATH')), "
+        "'FILE': os.environ.get('HERDR_HANDOFF_FILE', ''), "
+        "'DIR': os.environ.get('HERDR_HANDOFF_DIR', ''), "
+        "'STORE': os.environ.get('HERDR_HANDOFF_STORE', '')}))\n"
+    )
     argv = (sys.executable, str(probe))
-    script.main([str(tmp_path)], {"HOME": str(tmp_path), "HERDR_HANDOFF_FILE": "/leak/file",
-                                 "HERDR_HANDOFF_DIR": "/leak/dir"}, argv)
-    recorded = subprocess.run([*argv], env={**os.environ, "HERDR_HANDOFF_FILE": "/leak/file",
-                                            "HERDR_HANDOFF_DIR": "/leak/dir"}, capture_output=True, text=True,
-                              check=False)
-    assert recorded.returncode == 0, recorded.stderr
-    seen = json.loads(recorded.stdout)
+    rc = script.main([str(tmp_path)], {"HOME": str(tmp_path), "PROBE_OUT": str(observed),
+                                       "HERDR_HANDOFF_STORE": "/shared/store",
+                                       "HERDR_HANDOFF_FILE": "/leak/file",
+                                       "HERDR_HANDOFF_DIR": "/leak/dir"}, argv)
+    assert rc == 0
+    assert observed.is_file(), "the importer never ran the child"
+    seen = json.loads(observed.read_text())
     assert seen["PATH"], "PATH must survive a caller-supplied env"
-
-    captured: list[dict] = []
-    real_run = subprocess.run
-
-    def spy(args, **kwargs):
-        captured.append(kwargs.get("env") or {})
-        return real_run(args, **kwargs)
-
-    monkey_run = script.subprocess.run
-    script.subprocess.run = spy
-    try:
-        script.main([str(tmp_path)], {"HOME": str(tmp_path)}, argv)
-    finally:
-        script.subprocess.run = monkey_run
-    child = next(e for e in captured if e.get("HOME") == str(tmp_path))
-    assert child.get("PATH"), "the child needs the inherited PATH"
-    assert "HERDR_HANDOFF_FILE" not in child and "HERDR_HANDOFF_DIR" not in child
+    assert seen["STORE"] == "/shared/store", "the caller's own override must reach the child"
+    assert seen["FILE"] == "" and seen["DIR"] == "", (
+        "an inherited HERDR_HANDOFF_FILE/DIR would redirect the import off the --root the caller asked for"
+    )
