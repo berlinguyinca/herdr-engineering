@@ -142,6 +142,21 @@ def test_trailing_bytes_after_the_manifest_are_rejected():
         decode_checkpoint(stream[:-1], manifest)  # truncated manifest
 
 
+def test_oversized_section_name_is_rejected_by_the_decoded_budget(monkeypatch):
+    """The decoded-size budget must bound keys as well as values, the way the legacy single-blob
+    encoder bounded the whole serialized capsule. A capsule with a small value but a huge section
+    name must not slip past the limit just because its value is tiny."""
+    from herdr_engineering.control_plane import projection_store
+
+    monkeypatch.setattr(projection_store, 'MAX_CHECKPOINT_BYTES', 64)
+    capsule = {'schema': 1, 'x' * 1000: 0}
+    with pytest.raises(CheckpointInvalid):
+        encode_capsule_sections(capsule)
+    # The legacy encoder rejects the same capsule, so the two formats now agree on the budget.
+    with pytest.raises(CheckpointInvalid):
+        encode_checkpoint(capsule)
+
+
 def test_peak_allocation_stays_near_the_largest_section_not_the_whole_capsule():
     """The sectioned writer must not hold the whole capsule as one JSON blob.
 

@@ -86,7 +86,11 @@ def encode_capsule_sections(capsule):
     total_raw = 0
     for name in names:
         raw = _dump_section(capsule[name])
-        total_raw += len(raw)
+        # Bound the decoded size the same way the legacy single-blob encoder did: it limited the
+        # whole serialized capsule (keys AND values AND framing), so an arbitrarily large section
+        # name must not slip past the limit just because the value is small. Count each key's UTF-8
+        # bytes alongside its value's decoded bytes.
+        total_raw += len(raw) + len(name.encode('utf-8'))
         if total_raw > MAX_CHECKPOINT_BYTES:
             raise CheckpointInvalid('projection checkpoint exceeds the decoded byte limit')
         packed = zlib.compress(raw, level=3)
@@ -153,7 +157,10 @@ def _parse_section_stream(stream):
             if section_checksum(packed).encode('ascii') != checksum:
                 raise CheckpointInvalid('projection checkpoint section checksum mismatch')
             raw = _inflate_bounded(packed)
-            total_raw += len(raw)
+            # Mirror the writer's budget accounting: count the section name's bytes alongside the
+            # value's decoded bytes, so a stored stream with an oversized key is rejected on read
+            # exactly as it would have been on write.
+            total_raw += len(raw) + len(name)
             if total_raw > MAX_CHECKPOINT_BYTES:
                 raise CheckpointInvalid('projection checkpoint exceeds the decoded byte limit')
             # Deserialize immediately and drop the raw bytes: the section's compressed form is
