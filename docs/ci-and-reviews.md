@@ -39,6 +39,25 @@ Pushes to main queue (limit 1). When a queued run starts, `scripts/ci-pipeline-f
 
 Woodpecker reads the pipeline YAML from the PR head, so an open PR forked before the `integrate-main` step existed has no such step and tests only itself. Rebase or merge main into every such PR before branch protection `strict` is turned off.
 
+### A repository posting no checks at all
+
+When branch protection requires `ci/woodpecker/pr/*` but every new PR shows **zero** checks, the server is usually fine and the repository has lost its GitHub webhook. With no webhook GitHub never notifies Woodpecker, so the pipeline YAML is never fetched, no config is cached and no pipeline is created — the required checks then cannot report and every open PR is blocked.
+
+Diagnose before touching branch protection:
+
+```bash
+gh api repos/<owner>/<repo>/hooks        # [] means the webhook is gone
+```
+
+Confirm the server is healthy by asking whether *other* repositories are still building; a shared Woodpecker instance keeps working while one repository is silent. Two traps worth knowing, both hit while diagnosing this on 2026-12-13:
+
+- **The server journal can lie.** On the CI host `journalctl -u woodpecker-server` stopped hours before pipelines that the database shows as running. Trust the pipeline rows, not the journal.
+- **`token is unverifiable: error while executing keyfunc: sql: no rows in result set` is noise, not this fault.** Those lines continue while other repositories' pipelines succeed. They are not evidence of database corruption, and an empty `configs` table for a repository is a *consequence* of the missing webhook, not a cause.
+
+The webhook carries a hook token signed with the repository's `hash`; re-registering the repository through the Woodpecker UI is the durable fix, since Woodpecker then owns the secret. Hand-signing a token to recreate the hook works, but a later repository re-sync can silently clobber it.
+
+PRs opened before the webhook returned do not re-fire on their own. Close and reopen them (which emits a `pull_request` event) rather than pushing an empty commit, so no throwaway commit enters the history.
+
 ### CHANGELOG merges
 
 `.gitattributes` sets `CHANGELOG.md merge=union`, so two branches that add different bullets under `## [Unreleased]` merge with both lines kept. The union driver applies to local merges, including the CI integrate step; it does not apply to GitHub's server-side merge button, which can still report a conflict.
