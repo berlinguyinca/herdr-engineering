@@ -194,7 +194,7 @@ def restore_projection(repo, checkpoint, *, full_streams, tail_rows, structured,
 
     if checkpoint.get('schema') != 1 or not isinstance(checkpoint.get('repo'), dict):
         raise CheckpointInvalid('invalid complete projection capsule')
-    state = copy.deepcopy(checkpoint['repo'])
+    state = checkpoint['repo']  # Ownership transfer: restore owns the repo dict
     # These domains retain their complete reducer capsules. Rebuild them on
     # every restore; carrying the prefix dictionaries would suppress tail replay.
     state.pop('scheduler_reservations', None)
@@ -204,8 +204,8 @@ def restore_projection(repo, checkpoint, *, full_streams, tail_rows, structured,
     state.pop('scheduler_observations', None)
     state['telemetry'] = {}
     event_core = {name: state[name] for name in CORE_FIELDS}
-    cursors = copy.deepcopy(checkpoint.get('core_cursors', {}))
-    policies = copy.deepcopy(checkpoint.get('operator_policies', {}))
+    cursors = checkpoint.get('core_cursors', {})  # Ownership transfer
+    policies = checkpoint.get('operator_policies', {})  # Ownership transfer
     # Late/backdated rows can carry partial fields; recompute the entire affected
     # core stream instead of incorrectly overlaying only the last tail payload.
     dirty_core = {key: rows for key, rows in full_streams.items() if key[0] in COMPACT_TYPES or key[0] in {'host', 'mission', 'artifact'}}
@@ -237,7 +237,7 @@ def restore_projection(repo, checkpoint, *, full_streams, tail_rows, structured,
         event_core = dict(zip(CORE_FIELDS, rebuilt))
 
     streams = state['events']
-    streams.update(copy.deepcopy(checkpoint.get('private_streams', {})))
+    streams.update(checkpoint.get('private_streams', {}))  # Ownership transfer
     # Foldable streams keep their checkpointed rows: drop what retention deleted, append what arrived.
     folded = fold_removed or {}
     for (kind, identity), removed in folded.items():

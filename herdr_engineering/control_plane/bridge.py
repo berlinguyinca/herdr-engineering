@@ -826,12 +826,12 @@ def _load_full_into(repo, source: DurableSource, *, core_override=None,
         rmissions, rsessions, rhosts, rservices, rartifacts = _reconstruct_from_events(events)
     else:
         rmissions, rsessions, rhosts, rservices, rartifacts = (
-            copy.deepcopy(core_override[name])
+            core_override[name]  # Ownership transfer
             for name in ('missions', 'sessions', 'hosts', 'services', 'artifacts'))
     if capture_event_core:
-        repo._checkpoint_event_core = copy.deepcopy(dict(zip(
+        repo._checkpoint_event_core = dict(zip(
             ('missions','sessions','hosts','services','artifacts'),
-            (rmissions,rsessions,rhosts,rservices,rartifacts))))
+            (rmissions,rsessions,rhosts,rservices,rartifacts)))  # Ownership transfer
     phase("reconstruct entities from events")
     for mid, m in rmissions.items():
         _overlay(missions.setdefault(mid, m), m)
@@ -919,12 +919,13 @@ def _load_full_into(repo, source: DurableSource, *, core_override=None,
             for key, stream in events.items() if key.split('|', 1)[0] in COMPACT_TYPES and stream}
         repo._checkpoint_operator_policies = operator_policies(
             [row for key, stream in events.items() if key.startswith('host|') for row in stream])
-        repo._checkpoint_inspector_preferences = [copy.deepcopy(row)
+        repo._checkpoint_inspector_preferences = [row  # Ownership transfer
             for stream in events.values() for row in stream
             if row.get('entity_type') == 'inspector' and row.get('event_type') == 'inspector.preferences'
             and (row.get('payload') or {}).get('scope') == 'global']
         repo._checkpoint_private_streams = {
-            key: copy.deepcopy(rows) for key, rows in events.items()
+            key: rows  # Ownership transfer
+            for key, rows in events.items()
             if key.split('|', 1)[0] in PRIVATE_REPLAY_TYPES}
     repo.import_state(restored_state)
     # Compact projection recovery must not truncate the raw history API.
