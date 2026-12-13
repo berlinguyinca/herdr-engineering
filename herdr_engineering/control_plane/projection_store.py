@@ -218,16 +218,12 @@ def _iter_sections(stream, checksum=None):
                 schema_offset = packed_offset
         if schema_offset is None:
             raise CheckpointInvalid('incompatible projection checkpoint format')
-        # Validate the schema section's value (it is tiny; decoding it once here is negligible).
-        schema_packed_len = next(plen for (n, _, plen, _) in frames if n == b'schema')
-        schema_value = json.loads(_inflate_bounded(stream[schema_offset:schema_offset + schema_packed_len]))
-        if type(schema_value) is not int or schema_value != FORMAT_VERSION:
-            raise CheckpointInvalid('incompatible projection checkpoint format')
-        del schema_value
-        # Verify the manifest BEFORE yielding any section. The pre-pass already has every name and
-        # per-section checksum, so a corrupted name or checksum is caught before a consumer can
-        # fold any section into repository state. This is the integrity guarantee the post-yield
-        # check could not provide: a corrupted name would otherwise be yielded and applied first.
+        # Verify the manifest BEFORE yielding any section AND before decoding the schema section.
+        # The pre-pass already has every name and per-section checksum, so a corrupted name,
+        # checksum, or stale database checksum is caught before any decoding happens. This is the
+        # integrity guarantee the post-yield check could not provide: a corrupted name would
+        # otherwise be yielded and applied first, and a stale database checksum would otherwise
+        # permit expensive (or unbounded) decoding of an unverified schema section.
         # The manifest must be exactly the final 64 bytes; trailing bytes are corruption.
         if scan + 64 != len(stream):
             raise CheckpointInvalid('invalid projection checkpoint frame')
@@ -241,6 +237,12 @@ def _iter_sections(stream, checksum=None):
         if checksum is not None and manifest != checksum.encode('ascii'):
             raise CheckpointInvalid('projection checkpoint checksum mismatch')
         del manifest_parts
+        # Now that the manifest and DB checksum are verified, decode the (tiny) schema section.
+        schema_packed_len = next(plen for (n, _, plen, _) in frames if n == b'schema')
+        schema_value = json.loads(_inflate_bounded(stream[schema_offset:schema_offset + schema_packed_len]))
+        if type(schema_value) is not int or schema_value != FORMAT_VERSION:
+            raise CheckpointInvalid('incompatible projection checkpoint format')
+        del schema_value
         # Streaming pass: yield each section in stream order, releasing the previous decoded value
         # before inflating the next so the frame never holds two decoded sections at once.
         total_raw = 2  # the outer { and }, mirroring the writer

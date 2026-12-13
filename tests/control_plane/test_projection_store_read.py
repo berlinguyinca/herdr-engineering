@@ -242,37 +242,56 @@ def test_read_capsule_sections_rejects_integrity_failures_before_first_yield():
                 'stale checksum not rejected before first yield')
 
             # 3. Duplicate section names: build a stream with two sections sharing a name.
+            #    The manifest is VALID (computed over the actual names+checksums) and the DB
+            #    checksum matches, so the test only passes if duplicate-name detection fires.
+            def build_valid_stream(sections):
+                """Build a sectioned stream with a valid 64-byte hex manifest."""
+                names = list(sections)
+                chunks = [SECTION_MAGIC, struct.pack('<I', len(names))]
+                manifest_parts = []
+                for name in names:
+                    raw = json.dumps(sections[name], separators=(',', ':'),
+                                     ensure_ascii=False).encode()
+                    packed = zlib.compress(raw, level=3)
+                    cs = section_checksum(packed).encode('ascii')
+                    nb = name.encode()
+                    chunks.append(struct.pack('<I', len(nb)) + nb
+                                  + struct.pack('<I', len(packed)) + packed + cs)
+                    manifest_parts.append(struct.pack('<I', len(nb)) + nb + cs)
+                manifest = hashlib.sha256(
+                    struct.pack('<I', len(names)) + b''.join(manifest_parts)
+                ).hexdigest().encode('ascii')
+                chunks.append(manifest)
+                return b''.join(chunks), manifest.decode('ascii')
 
-            chunks = [SECTION_MAGIC, struct.pack('<I', 3)]
-            for name, val in [('schema', 1), ('dup', 1), ('dup', 2)]:
+            # Duplicate 'dup' name with a VALID manifest and matching DB checksum.
+            # If duplicate detection is removed, the manifest verifies and the stream is accepted.
+            dup_sections = [('schema', 1), ('dup', 1), ('dup', 2)]
+            dup_chunks = [SECTION_MAGIC, struct.pack('<I', 3)]
+            manifest_parts = []
+            for name, val in dup_sections:
                 raw = json.dumps(val, separators=(',', ':')).encode()
                 packed = zlib.compress(raw, level=3)
                 cs = section_checksum(packed).encode('ascii')
                 nb = name.encode()
-                chunks.append(struct.pack('<I', len(nb)) + nb + struct.pack('<I', len(packed)) + packed + cs)
-            chunks.append(hashlib.sha256(struct.pack('<I', 3)).digest())
-            dup_stream = b''.join(chunks)
-            assert await first_iter_raises(dup_stream, 'b' * 64, 102), (
+                dup_chunks.append(struct.pack('<I', len(nb)) + nb
+                                  + struct.pack('<I', len(packed)) + packed + cs)
+                manifest_parts.append(struct.pack('<I', len(nb)) + nb + cs)
+            dup_manifest = hashlib.sha256(
+                struct.pack('<I', 3) + b''.join(manifest_parts)).hexdigest().encode('ascii')
+            dup_chunks.append(dup_manifest)
+            dup_stream = b''.join(dup_chunks)
+            assert await first_iter_raises(dup_stream, dup_manifest.decode('ascii'), 102), (
                 'duplicate names not rejected before first yield')
 
-            # 4. Incompatible schema: a sectioned stream whose schema value is wrong.
-            bad_capsule = {'schema': 999, 'coverage': {'position': 0}}
-            try:
-                bad_packed, bad_checksum = encode_capsule_sections(bad_capsule)
-            except CheckpointInvalid:
-                # The encoder rejects bad schema; build the stream manually.
-
-                chunks = [SECTION_MAGIC, struct.pack('<I', 2)]
-                for name, val in [('schema', 999), ('coverage', {'position': 0})]:
-                    raw = json.dumps(val, separators=(',', ':')).encode()
-                    packed = zlib.compress(raw, level=3)
-                    cs = section_checksum(packed).encode('ascii')
-                    nb = name.encode()
-                    chunks.append(struct.pack('<I', len(nb)) + nb + struct.pack('<I', len(packed)) + packed + cs)
-                chunks.append(hashlib.sha256(struct.pack('<I', 2)).digest())
-                bad_packed = b''.join(chunks)
-                bad_checksum = None
-            assert await first_iter_raises(bad_packed, bad_checksum if bad_checksum else 'c' * 64, 103), (
+            # 4. Incompatible schema: a sectioned stream whose schema value is wrong (999).
+            #    Place an ordinary section ('coverage') BEFORE 'schema' so the test exercises
+            #    pre-validation: without schema validation, 'coverage' would be yielded first.
+            #    The manifest is VALID and the DB checksum matches, so the test only passes
+            #    if schema validation fires before the first yield.
+            bad_sections = [('coverage', {'position': 0}), ('schema', 999)]
+            bad_packed, bad_manifest = build_valid_stream(dict(bad_sections))
+            assert await first_iter_raises(bad_packed, bad_manifest, 103), (
                 'incompatible schema not rejected before first yield')
     asyncio.run(scenario())
 
