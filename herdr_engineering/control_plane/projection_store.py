@@ -166,16 +166,13 @@ def _iter_sections(stream, checksum=None):
     Each section's SHA-256 checksum is verified before it is inflated and its decoded size budgeted
     against ``MAX_CHECKPOINT_BYTES``; the section is deserialized and its raw inflated bytes released
     before the next section is read, so the iterator never holds every inflated section at once
-    alongside the reconstructed capsule. The schema section is validated in a cheap pre-pass that
-    walks only the section frames (no inflate) before the first section is yielded, so a streaming
-    consumer never folds an incompatible capsule into repository state even though the writer sorts
-    section names alphabetically (placing ``schema`` after ``coverage``/``inspector``/``repo``).
-    After the final section the stream manifest -- which binds the section count and every section
-    name and checksum -- is verified, so a consumer that folds and frees each yielded section still
-    gets end-to-end integrity. When ``checksum`` is given it is the stored manifest digest and is
-    compared to the computed one; a mismatch (or any truncation, corruption, or trailing bytes)
-    raises ``CheckpointInvalid``. The manifest is only checkable once the last section has been
-    yielded, so a consumer must exhaust the iterator to trigger it.
+    alongside the reconstructed capsule. The stream manifest -- which binds the section count and
+    every section name and checksum -- is verified in a cheap pre-pass that walks only the section
+    frames (no inflate) BEFORE the first section is yielded, along with the schema validation. This
+    ensures a streaming consumer never folds an incompatible or corrupted capsule into repository
+    state. When ``checksum`` is given it is the stored manifest digest and is compared to the
+    computed one; a mismatch (or any truncation, corruption, or trailing bytes) raises
+    ``CheckpointInvalid``.
     """
     if not stream.startswith(SECTION_MAGIC):
         raise CheckpointInvalid('invalid projection checkpoint format')
@@ -356,7 +353,8 @@ async def read_capsule_sections(conn):
     next is decoded -- keeping the read peak near the largest section instead of materializing the
     whole capsule. Per-section SHA-256 checksums and the decoded-size budget are enforced as each
     section is yielded, and the stream manifest (binding section count and every checksum) is
-    verified once the iterator is exhausted; any corruption raises ``CheckpointInvalid``.
+    verified BEFORE the first section is yielded, along with the database checksum; any corruption
+    raises ``CheckpointInvalid``.
 
     A legacy single-blob checkpoint (no section magic) is still readable: it is inflated, checksum
     verified, and its top-level keys yielded as sections, so callers need not branch on format.
