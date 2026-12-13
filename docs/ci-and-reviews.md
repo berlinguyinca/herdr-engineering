@@ -47,11 +47,11 @@ Diagnose before touching branch protection. The hook must be present *and* activ
 
 ```bash
 gh api "repos/OWNER/REPO/hooks" \
-  --jq '.[] | select(.config.url | test("ci\\.metabolomics\\.us"))
-        | "active=\(.active) events=\(.events|join(","))"'
+  --jq '.[] | select((.config.url | split("/")[2]) == "ci.metabolomics.us")
+        | "id=\(.id) active=\(.active) events=\(.events|join(","))"'
 ```
 
-Filter by the Woodpecker host: an unrelated webhook (a notification service, say) subscribed to `pull_request` would otherwise look like a healthy hook while the Woodpecker one is absent. An empty result means no Woodpecker webhook. If one is listed, check `active` and the event list, then look at recent deliveries (`gh api "repos/OWNER/REPO/hooks/HOOK_ID/deliveries"`) — a `pull_request` delivery that never appears is a delivery problem the presence probe cannot see.
+Compare the hostname for equality rather than matching the string anywhere in the URL: `test("ci\.metabolomics\.us")` also accepts a URL such as `https://example.com/?next=ci.metabolomics.us`, so an unrelated hook could stand in for the Woodpecker one. An empty result means no Woodpecker webhook. If one is listed, check `active` and the event list, then look at that hook's deliveries (`gh api "repos/OWNER/REPO/hooks/HOOK_ID/deliveries"`, using the `id` printed above) — a `pull_request` delivery that never appears is a delivery problem the presence probe cannot see.
 
 Confirm the server is healthy by asking whether *other* repositories are still building; a shared Woodpecker instance keeps working while one repository is silent. Two traps worth knowing, both hit while diagnosing this on 2026-12-13:
 
