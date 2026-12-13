@@ -20,7 +20,9 @@ from herdr_engineering.control_plane.projection_store import (
     CheckpointInvalid,
     ProjectionStore,
     Section,
+    _iter_sections,
     decode_checkpoint,
+    encode_capsule_sections,
     encode_checkpoint,
     read_capsule_sections,
 )
@@ -116,45 +118,46 @@ def test_read_capsule_sections_restores_and_never_worse_than_decode():
     asyncio.run(scenario())
 
 
-@pytest.mark.skipif(not DSN, reason='dedicated HERDR_PERF_PG_DSN required')
-def test_read_capsule_sections_transient_peak_scales_with_largest_not_whole():
-    """The reader's per-section transient peak is O(largest section), not O(whole capsule): adding
-    more sections of the same size grows the whole capsule but leaves the transient peak nearly
-    constant. This is the property that lets a caller fold sections into the repository and release
-    each, keeping the restore peak bounded by the largest section rather than the whole capsule."""
-    async def scenario():
-        big = 'z' * 150_000
+def test_iter_sections_transient_peak_scales_with_largest_not_whole():
+    """The sectioned reader's per-section transient peak is O(largest section), not O(whole capsule):
+    adding more sections of the same size grows the whole capsule but leaves the transient peak
+    nearly constant. This is the property that lets a caller fold sections into the repository and
+    release each, keeping the restore peak bounded by the largest section rather than the whole
+    capsule. Measured on the sync ``_iter_sections`` parser (which the async reader wraps), using
+    incompressible (random hex) sections so the compressed-capsule retention the pre-pass once
+    introduced would be visible -- the pre-pass now stores offsets, not packed slices, so the peak
+    stays flat regardless of section count."""
+    import secrets
 
-        async def measure(n):
-            capsule = {'schema': 1}
-            for i in range(n):
-                capsule[f's{i}'] = {'blob': big}
-            whole_raw = len(json.dumps(capsule, separators=(',', ':'), allow_nan=False).encode())
-            async with database() as (_, conn):
-                store = ProjectionStore(conn)
-                await store.publish('code-v1', 'policy-v1', 7, capsule)
-                # Measure the transient PEAK of the iteration (not current-after-yield, which
-                # misses the spike during inflate + json.loads). Do not retain yielded values.
-                tracemalloc.start()
-                async for section in read_capsule_sections(conn):
-                    del section
-                peak = tracemalloc.get_traced_memory()[1]
-                tracemalloc.stop()
-            return whole_raw, peak
+    def hex_section(n):
+        return {'blob': secrets.token_hex(n // 2)}
 
-        whole_1, peak_1 = await measure(1)
-        whole_8, peak_8 = await measure(8)
-        # The whole capsule grew 8x, but the transient peak stayed within 2x -- it is bounded by
-        # the largest section's decode cost (json.loads overhead), not by the number of sections.
-        assert whole_8 > 6 * whole_1, 'fixture must grow the whole capsule across iterations'
-        assert peak_8 < 2 * peak_1, (
-            f'transient peak grew {peak_1} -> {peak_8} as the capsule grew {whole_1} -> {whole_8}; '
-            'it must scale with the largest section, not the whole capsule')
-        # And at 8 sections the transient peak is well below the whole capsule, proving the reader
-        # never materializes the whole thing.
-        assert peak_8 < whole_8, (
-            f'transient peak {peak_8} reached the whole-capsule size {whole_8}')
-    asyncio.run(scenario())
+    def measure(n):
+        capsule = {'schema': 1}
+        for i in range(n):
+            capsule[f's{i}'] = hex_section(150_000)
+        whole_raw = len(json.dumps(capsule, separators=(',', ':'), allow_nan=False).encode())
+        packed, checksum = encode_capsule_sections(capsule)
+        tracemalloc.start()
+        for section in _iter_sections(packed, checksum):
+            del section
+        peak = tracemalloc.get_traced_memory()[1]
+        tracemalloc.stop()
+        return whole_raw, peak
+
+    whole_1, peak_1 = measure(1)
+    whole_8, peak_8 = measure(8)
+    whole_32, peak_32 = measure(32)
+    # The whole capsule grew 32x, but the transient peak stayed within 1.5x -- it is bounded by
+    # the largest section's decode cost (inflate + json.loads overhead), not by the section count.
+    assert whole_32 > 20 * whole_1, 'fixture must grow the whole capsule across iterations'
+    assert peak_32 < 1.5 * peak_1, (
+        f'transient peak grew {peak_1} -> {peak_32} as the capsule grew {whole_1} -> {whole_32}; '
+        'it must scale with the largest section, not the whole capsule')
+    # And at 32 sections the transient peak is well below the whole capsule, proving the reader
+    # never materializes the whole thing.
+    assert peak_32 < whole_32, (
+        f'transient peak {peak_32} reached the whole-capsule size {whole_32}')
 
 
 @pytest.mark.skipif(not DSN, reason='dedicated HERDR_PERF_PG_DSN required')

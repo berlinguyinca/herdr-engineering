@@ -187,8 +187,11 @@ def _iter_sections(stream, checksum=None):
         # and locate the schema section, then inflate+decode+validate ONLY the schema section.
         # This runs before the first yield, so an incompatible schema is rejected before any
         # section is handed to a streaming consumer that might fold it into repository state.
-        frames = []  # (name, packed, stored, offset) per section, in stream order
-        schema_packed = None
+        # Store only (name, packed_offset, packed_len, stored_offset) per section -- NOT the packed
+        # bytes themselves -- so the pre-pass does not retain a copy of the entire compressed
+        # capsule. The streaming pass re-slices each section from the original stream.
+        frames = []  # (name, packed_offset, packed_len, stored_offset) per section, in stream order
+        schema_offset = None
         scan = offset
         for _ in range(count):
             (name_len,) = struct.unpack_from('<I', stream, scan)
@@ -197,19 +200,21 @@ def _iter_sections(stream, checksum=None):
             scan += name_len
             (packed_len,) = struct.unpack_from('<I', stream, scan)
             scan += 4
-            packed = stream[scan:scan + packed_len]
-            scan += packed_len
-            stored = stream[scan:scan + 64]
-            scan += 64
-            if section_checksum(packed).encode('ascii') != stored:
+            packed_offset = scan
+            stored_offset = scan + packed_len
+            scan += packed_len + 64
+            packed = stream[packed_offset:stored_offset]
+            if section_checksum(packed).encode('ascii') != stream[stored_offset:stored_offset + 64]:
                 raise CheckpointInvalid('projection checkpoint section checksum mismatch')
-            frames.append((name, packed, stored))
+            frames.append((name, packed_offset, packed_len, stored_offset))
             if name == b'schema':
-                schema_packed = packed
-        if schema_packed is None:
+                schema_offset = packed_offset
+        if schema_offset is None:
             raise CheckpointInvalid('incompatible projection checkpoint format')
         # Validate the schema section's value (it is tiny; decoding it once here is negligible).
-        schema_value = json.loads(_inflate_bounded(schema_packed))
+        # Slice only the schema section's packed bytes, not the whole stream tail.
+        schema_packed_len = next(plen for (n, _, plen, _) in frames if n == b'schema')
+        schema_value = json.loads(_inflate_bounded(stream[schema_offset:schema_offset + schema_packed_len]))
         if type(schema_value) is not int or schema_value != FORMAT_VERSION:
             raise CheckpointInvalid('incompatible projection checkpoint format')
         del schema_value
@@ -218,11 +223,13 @@ def _iter_sections(stream, checksum=None):
         manifest_parts = []
         total_raw = 2  # the outer { and }, mirroring the writer
         value = None
-        for index, (name, packed, stored) in enumerate(frames):
+        for index, (name, packed_offset, packed_len, stored_offset) in enumerate(frames):
             # Release the previous section's decoded value before inflating and parsing the next,
             # so the generator frame never holds two decoded sections at once. Without this the
             # previous Section's value stays live through the next json.loads, doubling the peak.
             value = None
+            packed = stream[packed_offset:packed_offset + packed_len]
+            stored = stream[stored_offset:stored_offset + 64]
             raw = _inflate_bounded(packed)
             # Mirror the writer's budget accounting exactly: the legacy-equivalent serialized
             # length (quoted key + ':' + value, plus the inter-member commas and outer braces), so
@@ -238,6 +245,7 @@ def _iter_sections(stream, checksum=None):
             # it is an object, so peak memory does not accumulate one inflated copy per section.
             value = json.loads(raw)
             del raw
+            del packed
             # Unambiguous framing, mirroring the writer: length-prefix the name and bind the
             # section count, so a name containing a NUL or a checksum cannot forge the manifest.
             manifest_parts.append(struct.pack('<I', len(name)) + name + stored)
@@ -344,14 +352,14 @@ async def read_capsule_sections(conn):
     packed = bytes(row['state'])
     checksum = row['checksum']
     if packed.startswith(SECTION_MAGIC):
-        # Bind the async wrapper's loop variable to None after each yield so it does not retain the
-        # previous Section's decoded value while the sync iterator inflates and parses the next.
-        # Without this, the wrapper's `section` name holds the previous decoded object through the
-        # next iteration, defeating the per-section release the sync iterator already performs.
-        section = None
+        # Clear the loop variable immediately after each yield so the async wrapper does not retain
+        # the previous Section's decoded value while the sync iterator inflates and parses the next.
+        # Without this, `section` holds the previous decoded object through the gap between the
+        # yield resuming and the next iteration rebinding it, defeating the per-section release the
+        # sync iterator already performs.
         for section in _iter_sections(packed, checksum):
             yield section
-        section = None
+            section = None
         return
     # Legacy single-blob format: inflate and checksum-verify the whole blob, then yield its
     # top-level keys as sections so the reader stays format-agnostic for callers.
