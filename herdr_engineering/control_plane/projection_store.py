@@ -379,18 +379,10 @@ async def read_capsule_sections(conn):
             yield section
             section = None
         return
-    # Legacy single-blob format: inflate and checksum-verify the whole blob, then yield its
-    # top-level keys as sections so the reader stays format-agnostic for callers.
-    try:
-        raw = _inflate_bounded(packed)
-        if hashlib.sha256(raw).hexdigest() != checksum:
-            raise CheckpointInvalid('projection checkpoint checksum mismatch')
-        value = json.loads(raw)
-        if (not isinstance(value, dict) or type(value.get('schema')) is not int
-                or value['schema'] != FORMAT_VERSION):
-            raise CheckpointInvalid('incompatible projection checkpoint format')
-    except (ValueError, TypeError, zlib.error, UnicodeError) as exc:
-        raise CheckpointInvalid('invalid projection checkpoint') from exc
+    # Legacy single-blob format: delegate to decode_checkpoint so the legacy path gets the same
+    # RecursionError translation and schema validation as the sectioned path, keeping both public
+    # readers consistent. Then yield the decoded capsule's top-level keys as sections.
+    value = decode_checkpoint(packed, checksum)
     for name, section_value in value.items():
         yield Section(name, section_value)
 
