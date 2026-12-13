@@ -272,6 +272,11 @@ def _iter_sections(stream, checksum=None):
             yield Section(name_str, value)
     except CheckpointInvalid:
         raise
+    except RecursionError as exc:
+        # Deeply nested JSON raises RecursionError, which is not a subclass of ValueError.
+        # Translate it to CheckpointInvalid so the recovery candidate loop catches it and can
+        # fall back to an earlier checkpoint instead of aborting.
+        raise CheckpointInvalid('invalid projection checkpoint') from exc
     except (struct.error, IndexError, ValueError, TypeError, zlib.error, UnicodeError) as exc:
         raise CheckpointInvalid('invalid projection checkpoint') from exc
 
@@ -336,6 +341,8 @@ def decode_checkpoint(packed, checksum):
                 or value['schema'] != FORMAT_VERSION):
             raise CheckpointInvalid('incompatible projection checkpoint format')
         return value
+    except RecursionError as exc:
+        raise CheckpointInvalid('invalid projection checkpoint') from exc
     except (ValueError, TypeError, zlib.error, UnicodeError) as exc:
         raise CheckpointInvalid('invalid projection checkpoint') from exc
 

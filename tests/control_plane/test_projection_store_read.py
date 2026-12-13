@@ -293,6 +293,40 @@ def test_read_capsule_sections_rejects_integrity_failures_before_first_yield():
             bad_packed, bad_manifest = build_valid_stream(dict(bad_sections))
             assert await first_iter_raises(bad_packed, bad_manifest, 103), (
                 'incompatible schema not rejected before first yield')
+
+            # 5. Deeply nested JSON: a valid stream whose repo value is nested 50K arrays deep.
+            #    json.loads raises RecursionError, which must be translated to CheckpointInvalid
+            #    so the recovery candidate loop can fall back to an earlier checkpoint.
+            #    The manifest is VALID and the DB checksum matches, so only the RecursionError
+            #    translation can make this raise CheckpointInvalid (not RecursionError).
+            depth = 50_000
+            deep_raw = ('[' * depth + '1' + ']' * depth).encode('ascii')
+            nested_chunks = [SECTION_MAGIC, struct.pack('<I', 2)]
+            nested_manifest_parts = []
+            for name, raw in [(b'schema', b'1'), (b'repo', deep_raw)]:
+                packed = zlib.compress(raw, level=3)
+                cs = section_checksum(packed).encode('ascii')
+                nested_chunks.append(struct.pack('<I', len(name)) + name
+                                     + struct.pack('<I', len(packed)) + packed + cs)
+                nested_manifest_parts.append(struct.pack('<I', len(name)) + name + cs)
+            nested_manifest = hashlib.sha256(
+                struct.pack('<I', 2) + b''.join(nested_manifest_parts)
+            ).hexdigest().encode('ascii')
+            nested_chunks.append(nested_manifest)
+            nested_stream = b''.join(nested_chunks)
+            nested_checksum = nested_manifest.decode('ascii')
+            # The RecursionError fires on the second section (repo), not the first (schema),
+            # so exhaust the iterator via decode_checkpoint and assert CheckpointInvalid, not
+            # RecursionError. Without the translation, RecursionError propagates and bypasses
+            # the recovery candidate loop.
+            try:
+                decode_checkpoint(nested_stream, nested_checksum)
+                raise AssertionError('deeply nested JSON was accepted')
+            except CheckpointInvalid:
+                pass  # expected: RecursionError translated to CheckpointInvalid
+            except RecursionError:
+                raise AssertionError(
+                    'RecursionError not translated to CheckpointInvalid')
     asyncio.run(scenario())
 
 
