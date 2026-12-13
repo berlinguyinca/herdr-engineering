@@ -31,6 +31,11 @@ PROJECTION_SCHEMA_VERSION = 1
 # the explicit PROJECTION_SCHEMA_VERSION constant and drops the hand-edited
 # compatibility aliases; the reducers themselves and the capsule format are
 # unchanged, so restored state is identical across the switch.
+#
+# NO_STATE_CHANGE: This refactor removes redundant deepcopies by transferring
+# ownership of checkpoint data to the repository. The capsule format, wire
+# compatibility, and restored state are unchanged; the ownership contract is
+# documented in restore_projection's docstring.
 
 PRIVATE_REPLAY_TYPES = frozenset({'deployment', 'deployment_plan', 'deployment_request',
                                   'deployment_escalation'})

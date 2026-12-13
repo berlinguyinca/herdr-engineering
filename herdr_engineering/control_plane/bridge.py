@@ -12,6 +12,7 @@ CI. ``PostgresSource`` is the real asyncpg-backed implementation.
 from __future__ import annotations
 
 import asyncio
+import copy
 import datetime as _dt
 import json
 import os
@@ -829,12 +830,14 @@ def _load_full_into(repo, source: DurableSource, *, core_override=None,
         rmissions, rsessions, rhosts, rservices, rartifacts = _reconstruct_from_events(events)
     else:
         rmissions, rsessions, rhosts, rservices, rartifacts = (
-            core_override[name]  # Ownership transfer
+            core_override[name]  # Ownership transfer: core_override is isolated
             for name in ('missions', 'sessions', 'hosts', 'services', 'artifacts'))
     if capture_event_core:
-        repo._checkpoint_event_core = dict(zip(
+        # Capture BEFORE the overlay loop mutates rmissions/rsessions/etc.
+        # Keep deepcopy here because the overlay loop will mutate these objects.
+        repo._checkpoint_event_core = copy.deepcopy(dict(zip(
             ('missions','sessions','hosts','services','artifacts'),
-            (rmissions,rsessions,rhosts,rservices,rartifacts)))  # Ownership transfer
+            (rmissions,rsessions,rhosts,rservices,rartifacts))))
     phase("reconstruct entities from events")
     for mid, m in rmissions.items():
         _overlay(missions.setdefault(mid, m), m)
