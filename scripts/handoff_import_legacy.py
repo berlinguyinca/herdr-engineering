@@ -27,16 +27,15 @@ def _repo_of(path: Path) -> Path | None:
 def main(argv: list[str], env: dict[str, str] | None = None, prefix: tuple[str, ...] = ("herdr-handoff",)) -> int:
     """A caller-supplied `env` is an override of the variables it names, not a replacement for the environment.
 
-    Dropping `PATH` does not always make the child unexecutable - `os._execvpe` falls back to
-    `os.defpath` (`/bin:/usr/bin`) - but `herdr-handoff` is installed under `~/.local/bin`, so with no `PATH`
-    the import raises FileNotFoundError before the CLI is reached: `ls` still resolves, `herdr-handoff` does not.
+    Dropping `PATH` does not always make the child unexecutable - `os._execvpe` falls back to `os.defpath`
+    (`/bin:/usr/bin`) - but `herdr-handoff` is installed under `~/.local/bin`, so with no `PATH` the import raises
+    FileNotFoundError before the CLI is reached: `ls` still resolves, `herdr-handoff` does not. The same rule
+    `herdr_eng handoff-reap run` follows (`_child_env`).
 
-    The same rule `herdr_eng handoff-reap run` follows (`_child_env`), and it is what the shared store needs too:
-    HERDR_HANDOFF_FILE and HERDR_HANDOFF_DIR, which a pane inherits from its handoff, would redirect the CLI
-    away from the root passed with `--root`."""
+    HERDR_HANDOFF_FILE/HERDR_HANDOFF_DIR are deliberately left alone: the CLI ranks them below `--root`
+    (`_default_root` runs only when `args.root is None`) and `import_legacy_args` always passes `--root`, so they
+    cannot redirect this import. They matter to the reaper, which runs without `--root`."""
     env = {**os.environ, **(os.environ if env is None else env)}
-    for key in ("HERDR_HANDOFF_FILE", "HERDR_HANDOFF_DIR"):
-        env.pop(key, None)
     repos = [Path(a) for a in argv] or [_repo_of(Path.cwd()) or Path.cwd()]
     store = shared_store_root(env)
     failed = 0

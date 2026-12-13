@@ -83,11 +83,10 @@ def test_the_import_script_reports_a_failure(tmp_path: Path) -> None:
 
 
 def test_a_caller_env_overrides_instead_of_replacing_the_environment(tmp_path: Path) -> None:
-    """A minimal `env` is an override, not the whole environment: the import must inherit PATH and the
-    caller's own overrides while dropping the two that would redirect it off the requested root.
-
-    The probe runs under `sys.executable`, an absolute path, so it starts either way - the assertions are what
-    catch the regression, and they read the env the child itself reports rather than this process's."""
+    """A minimal `env` is an override, not the whole environment: the import must inherit PATH and keep the
+    caller's own overrides. The probe runs under `sys.executable`, an absolute path, so it starts either way -
+    the assertions are what catch the regression, reading the env the child itself reports rather than this
+    process's."""
     script = _importer()
     # The child writes what IT inherited to a file. Reading the env back from this process (or from a
     # process this test launches itself) would assert against the runner, not against what the importer
@@ -111,6 +110,7 @@ def test_a_caller_env_overrides_instead_of_replacing_the_environment(tmp_path: P
     seen = json.loads(observed.read_text())
     assert seen["PATH"], "PATH must survive a caller-supplied env"
     assert seen["STORE"] == "/shared/store", "the caller's own override must reach the child"
-    assert seen["FILE"] == "" and seen["DIR"] == "", (
-        "an inherited HERDR_HANDOFF_FILE/DIR would redirect the import off the --root the caller asked for"
-    )
+    # The CLI ranks HERDR_HANDOFF_FILE/DIR below --root and import_legacy_args always passes --root, so they
+    # cannot redirect this import; they are inherited rather than stripped. Pinned so a future change that
+    # starts stripping them (or that stops passing --root) is a deliberate edit here.
+    assert seen["FILE"] == "/leak/file" and seen["DIR"] == "/leak/dir"
