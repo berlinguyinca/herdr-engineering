@@ -174,6 +174,34 @@ def test_decoded_budget_matches_legacy_exactly_including_json_framing(monkeypatc
         encode_checkpoint(capsule)
 
 
+def test_decoded_budget_matches_legacy_for_non_ascii_keys(monkeypatch):
+    """The budget must serialize section names with ensure_ascii=False, matching the legacy encoder
+    and the section values. With the default ensure_ascii=True a non-ASCII key is escaped and
+    overcounted, so a valid capsule near the limit would be wrongly rejected. Sweep the boundary
+    for a non-ASCII key and require the sectioned and legacy decisions to agree at every step."""
+    from herdr_engineering.control_plane import projection_store
+
+    monkeypatch.setattr(projection_store, 'MAX_CHECKPOINT_BYTES', 200)
+    for n in range(0, 250):
+        capsule = {'schema': 1, 'siché': 'v' * n}
+        legacy_len = len(json.dumps(capsule, separators=(',', ':'), ensure_ascii=False,
+                                     allow_nan=False).encode())
+        legacy_ok = legacy_len <= 200
+        try:
+            encode_capsule_sections(capsule)
+            sectioned_ok = True
+        except CheckpointInvalid:
+            sectioned_ok = False
+        assert legacy_ok == sectioned_ok, (
+            f'budget diverges from legacy at value length {n}: '
+            f'legacy_len={legacy_len} legacy_ok={legacy_ok} sectioned_ok={sectioned_ok}')
+    # And a non-ASCII-keyed capsule round-trips regardless of the budget.
+    monkeypatch.setattr(projection_store, 'MAX_CHECKPOINT_BYTES', 1024 * 1024 * 1024)
+    capsule = {'schema': 1, 'siché': 'valeur', '日本': 'テキスト'}
+    stream, manifest = encode_capsule_sections(capsule)
+    assert decode_checkpoint(stream, manifest) == capsule
+
+
 def test_manifest_framing_blocks_a_nul_name_collision():
     """The manifest must bind section names unambiguously. A section name containing a NUL and a
     checksum must not be able to absorb a preceding section and forge the same manifest over

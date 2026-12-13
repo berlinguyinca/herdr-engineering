@@ -57,8 +57,12 @@ def _serialized_section_len(name, raw):
     JSON-quoted key, the ``:`` separator, and the value's raw bytes. Summing this over every
     section plus the outer ``{}`` and the inter-member commas reproduces exactly
     ``len(json.dumps(capsule))`` -- the size the legacy single-blob encoder bounded -- without ever
-    materializing the whole-capsule blob."""
-    return len(json.dumps(name).encode('utf-8')) + 1 + len(raw)
+    materializing the whole-capsule blob.
+
+    The key is serialized with ``ensure_ascii=False`` to match the legacy encoder and the section
+    values (``_dump_section``); the default ``ensure_ascii=True`` would escape non-ASCII keys to
+    backslash-u sequences and overcount them, wrongly rejecting valid checkpoints near the limit."""
+    return len(json.dumps(name, ensure_ascii=False).encode('utf-8')) + 1 + len(raw)
 
 
 def _inflate_bounded(packed):
