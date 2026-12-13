@@ -46,10 +46,12 @@ When branch protection requires `ci/woodpecker/pr/*` but a PR shows **zero** che
 Diagnose before touching branch protection. The hook must be present *and* active *and* subscribed to `pull_request`; an inactive hook or one missing that event produces the same zero-check symptom:
 
 ```bash
-gh api "repos/OWNER/REPO/hooks" --jq '.[] | "active=\(.active) events=\(.events|join(","))"'
+gh api "repos/OWNER/REPO/hooks" \
+  --jq '.[] | select(.config.url | test("ci\\.metabolomics\\.us"))
+        | "active=\(.active) events=\(.events|join(","))"'
 ```
 
-An empty list means the webhook is gone. If it lists a hook, check `active` and the event list, then look at recent deliveries (`gh api "repos/OWNER/REPO/hooks/HOOK_ID/deliveries"`) — a `pull_request` delivery that never appears is a delivery problem the presence probe cannot see.
+Filter by the Woodpecker host: an unrelated webhook (a notification service, say) subscribed to `pull_request` would otherwise look like a healthy hook while the Woodpecker one is absent. An empty result means no Woodpecker webhook. If one is listed, check `active` and the event list, then look at recent deliveries (`gh api "repos/OWNER/REPO/hooks/HOOK_ID/deliveries"`) — a `pull_request` delivery that never appears is a delivery problem the presence probe cannot see.
 
 Confirm the server is healthy by asking whether *other* repositories are still building; a shared Woodpecker instance keeps working while one repository is silent. Two traps worth knowing, both hit while diagnosing this on 2026-12-13:
 
