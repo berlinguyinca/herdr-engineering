@@ -189,7 +189,12 @@ def _host_metrics_after_tail(repo, state, host_projection, full_streams):
 
 
 def restore_projection(repo, checkpoint, *, full_streams, tail_rows, structured, coverage, fold_removed=None):
-    """Prepare a fresh repository. It is not published until every owner restores."""
+    """Prepare a fresh repository. It is not published until every owner restores.
+
+    **Ownership contract**: this function takes ownership of ``checkpoint`` and its
+    contents (repo, core_cursors, operator_policies, private_streams). The caller must
+    not reuse or mutate ``checkpoint`` after calling this function.
+    """
     from .bridge import _load_full_into, _reconstruct_from_events
 
     if checkpoint.get('schema') != 1 or not isinstance(checkpoint.get('repo'), dict):

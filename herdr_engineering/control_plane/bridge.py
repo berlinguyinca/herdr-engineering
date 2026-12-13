@@ -12,7 +12,6 @@ CI. ``PostgresSource`` is the real asyncpg-backed implementation.
 from __future__ import annotations
 
 import asyncio
-import copy
 import datetime as _dt
 import json
 import os
@@ -728,6 +727,10 @@ def _load_full_into(repo, source: DurableSource, *, core_override=None,
 
     Designed for a fresh repo at server startup: replaces all structured state
     with the durable view so the API/UI read exactly what Postgres holds.
+
+    **Ownership contract**: when ``core_override`` is provided, this function takes
+    ownership of the dict values (they are not copied). The caller must not mutate
+    ``core_override`` after calling this function.
     """
     from .repo import _BootPhases
     phase = _BootPhases("load_into")
