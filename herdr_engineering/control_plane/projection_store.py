@@ -125,14 +125,18 @@ def write_capsule_sections(conn, capsule):
 def _parse_section_stream(stream):
     """Verify and decode a sectioned stream into ``(capsule, manifest)``. Each section's checksum
     is verified before it is inflated, and the manifest binds every section name and checksum
-    together. Raises ``CheckpointInvalid`` on any corruption or truncation."""
+    together. Raises ``CheckpointInvalid`` on any corruption or truncation.
+
+    Each section is deserialized into the result dict as soon as it is verified and inflated, and
+    its raw bytes are released before the next section is read, so the parser never holds every
+    inflated section's raw bytes at once alongside the reconstructed capsule."""
     if not stream.startswith(SECTION_MAGIC):
         raise CheckpointInvalid('invalid projection checkpoint format')
     try:
         offset = len(SECTION_MAGIC)
         (count,) = struct.unpack_from('<I', stream, offset)
         offset += 4
-        sections = []
+        value = {}
         manifest_parts = []
         total_raw = 0
         for _ in range(count):
@@ -152,7 +156,11 @@ def _parse_section_stream(stream):
             total_raw += len(raw)
             if total_raw > MAX_CHECKPOINT_BYTES:
                 raise CheckpointInvalid('projection checkpoint exceeds the decoded byte limit')
-            sections.append((name.decode('utf-8'), raw))
+            # Deserialize immediately and drop the raw bytes: the section's compressed form is
+            # no longer needed once it is a Python object, so peak memory does not accumulate one
+            # inflated copy per section on top of the reconstructed capsule.
+            value[name.decode('utf-8')] = json.loads(raw)
+            del raw
             manifest_parts.append(name + b'\x00' + checksum)
         manifest = stream[offset:offset + 64]
         if len(manifest) != 64 or offset + 64 != len(stream):
@@ -161,7 +169,6 @@ def _parse_section_stream(stream):
             raise CheckpointInvalid('invalid projection checkpoint frame')
         if hashlib.sha256(b''.join(manifest_parts)).hexdigest().encode('ascii') != manifest:
             raise CheckpointInvalid('projection checkpoint section manifest mismatch')
-        value = {name: json.loads(raw) for name, raw in sections}
     except CheckpointInvalid:
         raise
     except (struct.error, IndexError, ValueError, TypeError, zlib.error, UnicodeError) as exc:
