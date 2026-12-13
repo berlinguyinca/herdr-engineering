@@ -157,6 +157,47 @@ def test_oversized_section_name_is_rejected_by_the_decoded_budget(monkeypatch):
         encode_checkpoint(capsule)
 
 
+def test_decoded_budget_matches_legacy_exactly_including_json_framing(monkeypatch):
+    """The sectioned budget must reproduce the legacy limit exactly, counting the JSON object
+    framing (quoted keys, ':' separators, commas, outer braces) and not just raw value bytes.
+    A capsule whose legacy serialization exceeds the limit must be rejected by the sectioned
+    encoder too, at the same boundary."""
+    from herdr_engineering.control_plane import projection_store
+
+    # {'schema':1,'x':'z'*54} serializes to 73 bytes; a 64-byte limit must reject it on both paths.
+    monkeypatch.setattr(projection_store, 'MAX_CHECKPOINT_BYTES', 64)
+    capsule = {'schema': 1, 'x': 'z' * 54}
+    assert len(json.dumps(capsule, separators=(',', ':'), allow_nan=False).encode()) == 73
+    with pytest.raises(CheckpointInvalid):
+        encode_capsule_sections(capsule)
+    with pytest.raises(CheckpointInvalid):
+        encode_checkpoint(capsule)
+
+
+def test_manifest_framing_blocks_a_nul_name_collision():
+    """The manifest must bind section names unambiguously. A section name containing a NUL and a
+    checksum must not be able to absorb a preceding section and forge the same manifest over
+    different state (the old name + NUL + checksum framing allowed that)."""
+    import zlib
+
+    # Capsule A: three sections {schema, a, b}.
+    capsule_a = {'schema': 1, 'a': 1, 'b': 2}
+    _stream_a, manifest_a = encode_capsule_sections(capsule_a)
+
+    # Build the adversarial name: 'a' + NUL + the compressed-checksum of section a's value 1 + 'b'.
+    raw_a = json.dumps(1, separators=(',', ':'), allow_nan=False).encode()
+    packed_a = zlib.compress(raw_a, level=3)
+    checksum_a = section_checksum(packed_a).encode('ascii')
+    evil_name = ('a' + '\x00' + checksum_a.decode('ascii') + 'b')
+    capsule_b = {'schema': 1, evil_name: 2}
+    _stream_b, manifest_b = encode_capsule_sections(capsule_b)
+
+    # The manifests must differ; even if they did not, B's stream must not verify under A's manifest.
+    assert manifest_a != manifest_b
+    with pytest.raises(CheckpointInvalid):
+        decode_checkpoint(_stream_b, manifest_a)
+
+
 def test_peak_allocation_stays_near_the_largest_section_not_the_whole_capsule():
     """The sectioned writer must not hold the whole capsule as one JSON blob.
 

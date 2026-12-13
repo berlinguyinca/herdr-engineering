@@ -52,6 +52,15 @@ def _dump_section(value):
     return raw
 
 
+def _serialized_section_len(name, raw):
+    """Bytes this section contributes to the legacy whole-capsule JSON serialization: the
+    JSON-quoted key, the ``:`` separator, and the value's raw bytes. Summing this over every
+    section plus the outer ``{}`` and the inter-member commas reproduces exactly
+    ``len(json.dumps(capsule))`` -- the size the legacy single-blob encoder bounded -- without ever
+    materializing the whole-capsule blob."""
+    return len(json.dumps(name).encode('utf-8')) + 1 + len(raw)
+
+
 def _inflate_bounded(packed):
     decoder = zlib.decompressobj()
     raw = decoder.decompress(packed, MAX_CHECKPOINT_BYTES + 1)
@@ -83,14 +92,17 @@ def encode_capsule_sections(capsule):
     names = sorted(capsule)
     chunks = [SECTION_MAGIC, struct.pack('<I', len(names))]
     manifest_parts = []
-    total_raw = 0
-    for name in names:
+    # Bound the decoded size exactly as the legacy single-blob encoder did: it limited
+    # len(json.dumps(capsule)), which is the outer {} plus each member's "key":value plus the
+    # commas between members. Accumulate that length section by section (see _serialized_section_len)
+    # so an oversized key, value, or the framing itself cannot slip past the limit, without ever
+    # materializing the whole-capsule blob.
+    total_raw = 2  # the outer { and }
+    for index, name in enumerate(names):
         raw = _dump_section(capsule[name])
-        # Bound the decoded size the same way the legacy single-blob encoder did: it limited the
-        # whole serialized capsule (keys AND values AND framing), so an arbitrarily large section
-        # name must not slip past the limit just because the value is small. Count each key's UTF-8
-        # bytes alongside its value's decoded bytes.
-        total_raw += len(raw) + len(name.encode('utf-8'))
+        total_raw += _serialized_section_len(name, raw)
+        if index < len(names) - 1:
+            total_raw += 1  # the comma between members
         if total_raw > MAX_CHECKPOINT_BYTES:
             raise CheckpointInvalid('projection checkpoint exceeds the decoded byte limit')
         packed = zlib.compress(raw, level=3)
@@ -101,9 +113,14 @@ def encode_capsule_sections(capsule):
         chunks.append(struct.pack('<I', len(packed)))
         chunks.append(packed)
         chunks.append(checksum)
-        manifest_parts.append(name_b + b'\x00' + checksum)
+        # Unambiguous manifest framing: length-prefix the name so a name containing a NUL (or a
+        # checksum) cannot absorb a preceding section and forge the same manifest over different
+        # state. Bind the section count as well, so a stream cannot claim a different number of
+        # sections while keeping the digest.
+        manifest_parts.append(struct.pack('<I', len(name_b)) + name_b + checksum)
         del raw
-    manifest = hashlib.sha256(b''.join(manifest_parts)).hexdigest().encode('ascii')
+    manifest = hashlib.sha256(
+        struct.pack('<I', len(names)) + b''.join(manifest_parts)).hexdigest().encode('ascii')
     chunks.append(manifest)
     return b''.join(chunks), manifest.decode('ascii')
 
@@ -142,8 +159,8 @@ def _parse_section_stream(stream):
         offset += 4
         value = {}
         manifest_parts = []
-        total_raw = 0
-        for _ in range(count):
+        total_raw = 2  # the outer { and }, mirroring the writer
+        for index in range(count):
             (name_len,) = struct.unpack_from('<I', stream, offset)
             offset += 4
             name = stream[offset:offset + name_len]
@@ -157,24 +174,30 @@ def _parse_section_stream(stream):
             if section_checksum(packed).encode('ascii') != checksum:
                 raise CheckpointInvalid('projection checkpoint section checksum mismatch')
             raw = _inflate_bounded(packed)
-            # Mirror the writer's budget accounting: count the section name's bytes alongside the
-            # value's decoded bytes, so a stored stream with an oversized key is rejected on read
-            # exactly as it would have been on write.
-            total_raw += len(raw) + len(name)
+            # Mirror the writer's budget accounting exactly: the legacy-equivalent serialized
+            # length (quoted key + ':' + value, plus the inter-member commas and outer braces), so
+            # a stored stream that would have exceeded the limit on write is rejected on read too.
+            name_str = name.decode('utf-8')
+            total_raw += _serialized_section_len(name_str, raw)
+            if index < count - 1:
+                total_raw += 1
             if total_raw > MAX_CHECKPOINT_BYTES:
                 raise CheckpointInvalid('projection checkpoint exceeds the decoded byte limit')
             # Deserialize immediately and drop the raw bytes: the section's compressed form is
             # no longer needed once it is a Python object, so peak memory does not accumulate one
             # inflated copy per section on top of the reconstructed capsule.
-            value[name.decode('utf-8')] = json.loads(raw)
+            value[name_str] = json.loads(raw)
             del raw
-            manifest_parts.append(name + b'\x00' + checksum)
+            # Unambiguous framing, mirroring the writer: length-prefix the name and bind the
+            # section count, so a name containing a NUL or a checksum cannot forge the manifest.
+            manifest_parts.append(struct.pack('<I', len(name)) + name + checksum)
         manifest = stream[offset:offset + 64]
         if len(manifest) != 64 or offset + 64 != len(stream):
             # The manifest must be exactly the final 64 bytes; trailing bytes after it are
             # corruption the legacy decoder would also reject (unused_data).
             raise CheckpointInvalid('invalid projection checkpoint frame')
-        if hashlib.sha256(b''.join(manifest_parts)).hexdigest().encode('ascii') != manifest:
+        if hashlib.sha256(
+                struct.pack('<I', count) + b''.join(manifest_parts)).hexdigest().encode('ascii') != manifest:
             raise CheckpointInvalid('projection checkpoint section manifest mismatch')
     except CheckpointInvalid:
         raise
