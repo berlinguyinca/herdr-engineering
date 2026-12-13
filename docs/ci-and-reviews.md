@@ -47,11 +47,11 @@ Diagnose before touching branch protection. The hook must be present *and* activ
 
 ```bash
 gh api --paginate "repos/OWNER/REPO/hooks" \
-  --jq '.[] | select(((.config.url | split("/")[2]) | split(":")[0]) == "ci.metabolomics.us")
+  --jq '.[] | select(((((.config.url | split("/")[2]) | split(":")[0]) | ascii_downcase)) == "ci.metabolomics.us")
         | "id=\(.id) active=\(.active) events=\(.events|join(","))"'
 ```
 
-Match the hostname, ignoring any explicit port, rather than matching the string anywhere in the URL: `test("ci\.metabolomics\.us")` also accepts `https://example.com/?next=ci.metabolomics.us`, so an unrelated hook could stand in for the Woodpecker one. `--paginate` matters: without it only the first page is fetched, so an empty result is not proof of a missing webhook on a repository with many hooks. An empty result means no Woodpecker webhook. If one is listed, check `active` and the event list, then look at that hook's deliveries (`gh api "repos/OWNER/REPO/hooks/HOOK_ID/deliveries"`, using the `id` printed above) — a `pull_request` delivery that never appears is a delivery problem the presence probe cannot see.
+Match the hostname, ignoring case and any explicit port, rather than matching the string anywhere in the URL: the `test()` form also accepts `https://example.com/?next=ci.metabolomics.us`, so an unrelated hook could stand in for the Woodpecker one. `--paginate` matters: without it only the first page is fetched, so an empty result is not proof of a missing webhook on a repository with many hooks. An empty result means no Woodpecker webhook. If one is listed, check `active` and the event list, then look at that hook's deliveries (`gh api "repos/OWNER/REPO/hooks/HOOK_ID/deliveries"`, using the `id` printed above) — a `pull_request` delivery that never appears is a delivery problem the presence probe cannot see.
 
 Confirm the server is healthy by asking whether *other* repositories are still building; a shared Woodpecker instance keeps working while one repository is silent. Two traps worth knowing, both hit while diagnosing this on 2026-12-13:
 
