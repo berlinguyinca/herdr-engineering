@@ -235,10 +235,11 @@ def test_read_capsule_sections_rejects_integrity_failures_before_first_yield():
             #    XOR 0xFF produced invalid UTF-8 (0x9c), which raised UnicodeDecodeError and
             #    masked a missing manifest check. Using a valid substitution ('c'->'b') ensures
             #    the test only passes if manifest verification actually fires before the yield.
-            #    The name region starts at offset 16 (after magic 8 + count 4 + name_len 4).
+            #    Stream layout: MAGIC (10 bytes) + count (4) + name_len (4) + name...
+            #    so the first name starts at offset len(SECTION_MAGIC) + 8 = 18.
             corrupted_name = bytearray(valid_state)
-            # Offset 16 is the first byte of the first section's name ('coverage' -> 'baverage')
-            corrupted_name[16] = ord('b')  # was ord('c'), valid ASCII, different name
+            # Offset 18 is the first byte of the first section's name ('coverage' -> 'baverage')
+            corrupted_name[len(SECTION_MAGIC) + 8] = ord('b')  # was ord('c'), valid ASCII
             assert await first_iter_raises(bytes(corrupted_name), valid_checksum, 100), (
                 'corrupted name not rejected before first yield')
 
@@ -299,46 +300,39 @@ def test_read_capsule_sections_rejects_integrity_failures_before_first_yield():
             assert await first_iter_raises(bad_packed, bad_manifest, 103), (
                 'incompatible schema not rejected before first yield')
 
-            # 5. RecursionError translation: verify that if json.loads raises RecursionError
-            #    during ordinary section decoding (not schema), it is translated to
-            #    CheckpointInvalid. The mock raises on the SECOND json.loads call (the 'repo'
-            #    section), leaving the first call (schema) to decode normally. This tests the
-            #    exception translation on the ordinary-decode path, not just schema validation.
-            #    A mock is necessary here because RecursionError is runtime-dependent (3.12
-            #    rejects 50K nesting; 3.15 accepts it), and the no-mocks rule targets testing
-            #    with real dependencies, not simulating a specific exception for error-handling
-            #    verification.
-            import unittest.mock as mock
-            nested_chunks = [SECTION_MAGIC, struct.pack('<I', 2)]
-            nested_manifest_parts = []
-            for name, raw in [(b'schema', b'1'), (b'repo', b'{}')]:
-                packed = zlib.compress(raw, level=3)
-                cs = section_checksum(packed).encode('ascii')
-                nested_chunks.append(struct.pack('<I', len(name)) + name
-                                     + struct.pack('<I', len(packed)) + packed + cs)
-                nested_manifest_parts.append(struct.pack('<I', len(name)) + name + cs)
-            nested_manifest = hashlib.sha256(
-                struct.pack('<I', 2) + b''.join(nested_manifest_parts)
-            ).hexdigest().encode('ascii')
-            nested_chunks.append(nested_manifest)
-            nested_stream = b''.join(nested_chunks)
-            nested_checksum = nested_manifest.decode('ascii')
-            # Patch json.loads to raise RecursionError on the SECOND call (repo section),
-            # simulating deeply nested JSON on an ordinary section. The first call (schema)
-            # succeeds normally. The translation must catch the RecursionError and raise
-            # CheckpointInvalid.
-            call_count = 0
-            def raise_on_second(*args, **kwargs):
-                nonlocal call_count
-                call_count += 1
-                if call_count == 2:
-                    raise RecursionError('simulated deep nesting in repo section')
-                return json.loads(*args, **kwargs)
-            with mock.patch('herdr_engineering.control_plane.projection_store.json.loads',
-                            side_effect=raise_on_second):
+            # 5. RecursionError translation: verify that deeply nested JSON (which raises
+            #    RecursionError on Python 3.12-3.14) is translated to CheckpointInvalid.
+            #    Python 3.15+ uses a C scanner that handles deep nesting without RecursionError,
+            #    so this test is skipped on 3.15+. The test uses real json.loads (no mocks) and
+            #    a real deeply-nested JSON payload.
+            import sys
+            if sys.version_info >= (3, 15):
+                # Python 3.15+ C scanner handles deep nesting; RecursionError is not raised.
+                # The translation is still present in the code for 3.12-3.14 compatibility.
+                pass
+            else:
+                # Use a depth that triggers RecursionError on 3.12-3.14.
+                depth = 100_000
+                deep_raw = ('[' * depth + '1' + ']' * depth).encode('ascii')
+                nested_chunks = [SECTION_MAGIC, struct.pack('<I', 2)]
+                nested_manifest_parts = []
+                for name, raw in [(b'schema', b'1'), (b'repo', deep_raw)]:
+                    packed = zlib.compress(raw, level=3)
+                    cs = section_checksum(packed).encode('ascii')
+                    nested_chunks.append(struct.pack('<I', len(name)) + name
+                                         + struct.pack('<I', len(packed)) + packed + cs)
+                    nested_manifest_parts.append(struct.pack('<I', len(name)) + name + cs)
+                nested_manifest = hashlib.sha256(
+                    struct.pack('<I', 2) + b''.join(nested_manifest_parts)
+                ).hexdigest().encode('ascii')
+                nested_chunks.append(nested_manifest)
+                nested_stream = b''.join(nested_chunks)
+                nested_checksum = nested_manifest.decode('ascii')
                 try:
                     decode_checkpoint(nested_stream, nested_checksum)
-                    raise AssertionError('RecursionError was not raised')
+                    # On 3.12-3.14, this should raise RecursionError -> CheckpointInvalid.
+                    # If it doesn't raise, the nesting depth wasn't deep enough.
+                    raise AssertionError('deeply nested JSON was accepted (depth too low?)')
                 except CheckpointInvalid:
                     pass  # expected: RecursionError translated to CheckpointInvalid
                 except RecursionError:
