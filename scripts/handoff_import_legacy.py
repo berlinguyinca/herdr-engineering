@@ -28,9 +28,9 @@ def main(argv: list[str], env: dict[str, str] | None = None, prefix: tuple[str, 
     """A caller-supplied `env` is an override of the variables it names, not a replacement for the environment.
 
     Dropping `PATH` does not always make the child unexecutable - `os.get_exec_path` falls back to `os.defpath`
-    (`/bin:/usr/bin`) - but `herdr-handoff` is installed under `~/.local/bin`, so with no `PATH` the import raises
-    FileNotFoundError before the CLI is reached: `ls` still resolves, `herdr-handoff` does not. The same rule
-    `herdr_eng handoff-reap run` follows (`_child_env`).
+    (`/bin:/usr/bin`), so an executable there is still found. `herdr-handoff` is installed under `~/.local/bin`,
+    outside that fallback, so on a normal host the import raises FileNotFoundError before the CLI is reached: `ls`
+    still resolves, `herdr-handoff` does not. The same rule `herdr_eng handoff-reap run` follows (`_child_env`).
 
     HERDR_HANDOFF_FILE/HERDR_HANDOFF_DIR are deliberately left alone: the CLI ranks them below `--root`
     (`_default_root` runs only when `args.root is None`) and `import_legacy_args` always passes `--root`, so they
