@@ -73,6 +73,13 @@ def encode_capsule_sections(capsule):
     instead of decoding the entire capsule back just to prove the encode worked."""
     if not isinstance(capsule, dict):
         raise CheckpointInvalid('projection checkpoint must be a JSON object')
+    # Enforce the reader's schema contract before persistence: a checkpoint whose schema is not
+    # exactly FORMAT_VERSION (an int) is rejected here, so it can never overwrite a valid
+    # checkpoint at the same frontier only to be refused on read. (bool is an int subclass, so
+    # the type check must exclude it explicitly.)
+    schema = capsule.get('schema')
+    if type(schema) is not int or schema != FORMAT_VERSION:
+        raise CheckpointInvalid('incompatible projection checkpoint format')
     names = sorted(capsule)
     chunks = [SECTION_MAGIC, struct.pack('<I', len(names))]
     manifest_parts = []
@@ -148,6 +155,10 @@ def _parse_section_stream(stream):
             sections.append((name.decode('utf-8'), raw))
             manifest_parts.append(name + b'\x00' + checksum)
         manifest = stream[offset:offset + 64]
+        if len(manifest) != 64 or offset + 64 != len(stream):
+            # The manifest must be exactly the final 64 bytes; trailing bytes after it are
+            # corruption the legacy decoder would also reject (unused_data).
+            raise CheckpointInvalid('invalid projection checkpoint frame')
         if hashlib.sha256(b''.join(manifest_parts)).hexdigest().encode('ascii') != manifest:
             raise CheckpointInvalid('projection checkpoint section manifest mismatch')
         value = {name: json.loads(raw) for name, raw in sections}

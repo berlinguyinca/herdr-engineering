@@ -116,6 +116,32 @@ def test_wrong_checksum_for_a_sectioned_stream_is_rejected():
         decode_checkpoint(stream, 'f' * 64)
 
 
+@pytest.mark.parametrize('bad', [
+    {'schema': True},          # bool is an int subclass; must not pass as schema 1
+    {'schema': '1'},           # non-int
+    {'schema': 1.0},           # float, not int
+    {'schema': 999},           # wrong version
+    {'no_schema': 1},          # missing schema
+])
+def test_encoder_rejects_an_incompatible_schema_before_persistence(bad):
+    """The old verify decode rejected a bad schema before it could overwrite a valid checkpoint.
+    The sectioned encoder must enforce the same contract at write time, so an incompatible capsule
+    is refused here rather than stored and rejected only on read."""
+    with pytest.raises(CheckpointInvalid):
+        encode_capsule_sections(bad)
+
+
+def test_trailing_bytes_after_the_manifest_are_rejected():
+    """A stream with junk appended after the manifest is corruption; the legacy decoder rejects
+    it via unused_data, so the sectioned parser must too (the manifest must be the final 64 bytes)."""
+    capsule = _capsule()
+    stream, manifest = encode_capsule_sections(capsule)
+    with pytest.raises(CheckpointInvalid):
+        decode_checkpoint(stream + b'junk', manifest)
+    with pytest.raises(CheckpointInvalid):
+        decode_checkpoint(stream[:-1], manifest)  # truncated manifest
+
+
 def test_peak_allocation_stays_near_the_largest_section_not_the_whole_capsule():
     """The sectioned writer must not hold the whole capsule as one JSON blob.
 
