@@ -95,18 +95,23 @@ def test_a_caller_env_overrides_instead_of_replacing_the_environment(tmp_path: P
     # handed the child - and would pass while the importer forwarded everything or dropped PATH.
     inherited_path = str(tmp_path / "inherited-only")
     monkeypatch.setenv("PATH", inherited_path)
+    # The probe reports both the argv and the env the child was actually started with. Env alone would not
+    # show that the routing variables are harmless: they are harmless BECAUSE --root is passed, and a child
+    # that only reads its environment cannot tell those two situations apart.
     probe = tmp_path / "probe.py"
     probe.write_text(
         "import json, os, pathlib; pathlib.Path(os.environ['PROBE_OUT']).write_text("
-        "json.dumps({'PATH': os.environ.get('PATH'), "
+        "json.dumps({'PATH': os.environ.get('PATH'), 'argv': __import__('sys').argv[1:], "
         "'FILE': os.environ.get('HERDR_HANDOFF_FILE', ''), "
         "'DIR': os.environ.get('HERDR_HANDOFF_DIR', ''), "
         "'STORE': os.environ.get('HERDR_HANDOFF_STORE', '')}))\n"
     )
     argv = (sys.executable, str(probe))
 
-    def child_env(caller: dict[str, str]) -> dict:
-        observed = tmp_path / f"child-env-{len(caller)}.json"
+    calls = iter(range(100))
+
+    def child(caller: dict[str, str]) -> dict:
+        observed = tmp_path / f"child-{next(calls)}.json"
         rc = script.main([str(tmp_path)], {**caller, "PROBE_OUT": str(observed)}, argv)
         assert rc == 0
         assert observed.is_file(), "the importer never ran the child"
@@ -114,18 +119,25 @@ def test_a_caller_env_overrides_instead_of_replacing_the_environment(tmp_path: P
 
     # The bug is that the caller's dict REPLACES the environment, so a caller that names no PATH leaves the
     # child without one. Only a caller that omits PATH can show it; a caller that supplies PATH hides it.
-    seen = child_env({"HOME": str(tmp_path), "PROBE_OUT": str(tmp_path / "o1"),
-                      "HERDR_HANDOFF_STORE": "/shared/store"})
+    seen = child({"HOME": str(tmp_path), "PROBE_OUT": str(tmp_path / "o1"),
+                  "HERDR_HANDOFF_STORE": "/shared/store"})
     assert seen["PATH"] == inherited_path, "PATH must be inherited when the caller does not name it"
+    assert seen["argv"][:3] == ["--root", "/shared/store", "store"], (
+        "the import must name the shared store it writes to, which is what makes the inherited routing "
+        "variables below harmless rather than a redirect"
+    )
 
     # A PATH the caller does name must reach the child unchanged, and so must its other overrides.
     named = str(tmp_path / "only-this-path")
-    seen = child_env({"HOME": str(tmp_path), "PATH": named, "PROBE_OUT": str(tmp_path / "o2"),
-                      "HERDR_HANDOFF_STORE": "/shared/store", "HERDR_HANDOFF_FILE": "/leak/file",
-                      "HERDR_HANDOFF_DIR": "/leak/dir"})
+    seen = child({"HOME": str(tmp_path), "PATH": named, "PROBE_OUT": str(tmp_path / "o2"),
+                  "HERDR_HANDOFF_STORE": "/shared/store", "HERDR_HANDOFF_FILE": "/leak/file",
+                  "HERDR_HANDOFF_DIR": "/leak/dir"})
     assert seen["PATH"] == named, "the caller's PATH must reach the child unchanged"
     assert seen["STORE"] == "/shared/store", "the caller's own override must reach the child"
-    # The CLI ranks HERDR_HANDOFF_FILE/DIR below --root and import_legacy_args always passes --root, so they
-    # cannot redirect this import; they are inherited rather than stripped. Pinned so a future change that
-    # starts stripping them (or that stops passing --root) is a deliberate edit here.
+    # --root outranks HERDR_HANDOFF_FILE/DIR (the CLI only falls back to them when --root is None), so they
+    # are inherited rather than stripped. Pinned together with the --root above: if a change ever stops
+    # passing --root, these two would start redirecting the import and this assertion is where that shows.
+    assert seen["argv"][:2] == ["--root", "/shared/store"], (
+        "losing --root would let the inherited HERDR_HANDOFF_FILE/DIR redirect the import"
+    )
     assert seen["FILE"] == "/leak/file" and seen["DIR"] == "/leak/dir"
