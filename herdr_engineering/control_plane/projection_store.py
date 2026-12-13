@@ -274,12 +274,15 @@ def _iter_sections(stream, checksum=None):
         raise CheckpointInvalid('invalid projection checkpoint') from exc
 
 
-def _parse_section_stream(stream):
+def _parse_section_stream(stream, checksum=None):
     """Verify and decode a sectioned stream into ``(capsule, manifest)``. Thin collector over
     ``_iter_sections``: it folds every yielded section into one dict and returns the computed
-    manifest. Raises ``CheckpointInvalid`` on any corruption or truncation."""
+    manifest. Raises ``CheckpointInvalid`` on any corruption or truncation. When ``checksum`` is
+    given it is forwarded to ``_iter_sections`` so the manifest is verified against the stored
+    digest BEFORE any section is decoded, preventing json.loads on a deeply nested section when
+    the database checksum is stale (which could raise RecursionError and bypass recovery)."""
     value = {}
-    for section in _iter_sections(stream):
+    for section in _iter_sections(stream, checksum):
         value[section.name] = section.value
     # Recompute the manifest for the caller to compare against the stored digest. _iter_sections
     # already verified per-section checksums, the budget, the frame, and (when given a checksum) the
@@ -315,7 +318,7 @@ def decode_checkpoint(packed, checksum):
     SHA-256 for the legacy format and the section manifest digest for the sectioned format."""
     packed = bytes(packed)
     if packed.startswith(SECTION_MAGIC):
-        value, manifest = _parse_section_stream(packed)
+        value, manifest = _parse_section_stream(packed, checksum)
         if manifest != checksum:
             raise CheckpointInvalid('projection checkpoint checksum mismatch')
         if (not isinstance(value, dict) or type(value.get('schema')) is not int

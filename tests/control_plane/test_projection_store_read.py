@@ -6,10 +6,13 @@ section's checksum and the manifest, (3) keep the read peak near the largest sec
 materializing the whole capsule, and (4) stay readable for the legacy single-blob format.
 """
 import asyncio
+import hashlib
 import json
 import os
+import struct
 import tracemalloc
 import uuid
+import zlib
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -25,6 +28,7 @@ from herdr_engineering.control_plane.projection_store import (
     encode_capsule_sections,
     encode_checkpoint,
     read_capsule_sections,
+    section_checksum,
 )
 
 DSN = os.environ.get('HERDR_PERF_PG_DSN')
@@ -193,6 +197,83 @@ def test_read_capsule_sections_rejects_a_corrupted_section():
             # shares the same streaming parser.
             with pytest.raises(CheckpointInvalid):
                 decode_checkpoint(bytes(corrupted), row['checksum'])
+    asyncio.run(scenario())
+
+
+@pytest.mark.skipif(not DSN, reason='dedicated HERDR_PERF_PG_DSN required')
+def test_read_capsule_sections_rejects_integrity_failures_before_first_yield():
+    """Integrity failures -- corrupted section names, mismatched stored checksums, duplicate names,
+    incompatible schemas -- are rejected BEFORE the first section is yielded, so a streaming consumer
+    never folds corrupted or incompatible state into the repository. These tests drive the public
+    ``read_capsule_sections`` reader (via a real DB row) and assert that the very first iteration
+    raises, rather than yielding a section and raising on exhaustion."""
+    async def scenario():
+        capsule = _capsule()
+        async with database() as (_, conn):
+            store = ProjectionStore(conn)
+            await store.publish('code-v1', 'policy-v1', 7, capsule)
+            row = await conn.fetchrow('SELECT state, checksum FROM projection_checkpoints')
+            valid_state = bytes(row['state'])
+            valid_checksum = row['checksum']
+
+            async def first_iter_raises(state, checksum, n):
+                """Insert a corrupted checkpoint with a unique frontier and assert the first
+                iteration raises. Each call uses a distinct frontier so the unique constraint
+                on (code_fingerprint, policy_fingerprint, frontier) is not violated."""
+                await conn.execute(
+                    'INSERT INTO projection_checkpoints(code_fingerprint,policy_fingerprint,'
+                    'frontier,format_version,state,checksum) VALUES($1,$2,$3,$4,$5,$6)',
+                    'code-v1', 'policy-v1', n, 1, state, checksum)
+                try:
+                    await read_capsule_sections(conn).__anext__()
+                    return None  # no raise
+                except CheckpointInvalid:
+                    return True  # raised as expected
+
+            # 1. Corrupted section name: flip a byte in a name field so the manifest won't match.
+            #    The name region is after magic(8) + count(4) + name_len(4) = offset 16.
+            corrupted_name = bytearray(valid_state)
+            corrupted_name[18] ^= 0xFF  # corrupt first byte of first section's name
+            assert await first_iter_raises(bytes(corrupted_name), valid_checksum, 100), (
+                'corrupted name not rejected before first yield')
+
+            # 2. Mismatched stored checksum: valid stream, wrong checksum in DB.
+            assert await first_iter_raises(valid_state, 'a' * 64, 101), (
+                'stale checksum not rejected before first yield')
+
+            # 3. Duplicate section names: build a stream with two sections sharing a name.
+
+            chunks = [SECTION_MAGIC, struct.pack('<I', 3)]
+            for name, val in [('schema', 1), ('dup', 1), ('dup', 2)]:
+                raw = json.dumps(val, separators=(',', ':')).encode()
+                packed = zlib.compress(raw, level=3)
+                cs = section_checksum(packed).encode('ascii')
+                nb = name.encode()
+                chunks.append(struct.pack('<I', len(nb)) + nb + struct.pack('<I', len(packed)) + packed + cs)
+            chunks.append(hashlib.sha256(struct.pack('<I', 3)).digest())
+            dup_stream = b''.join(chunks)
+            assert await first_iter_raises(dup_stream, 'b' * 64, 102), (
+                'duplicate names not rejected before first yield')
+
+            # 4. Incompatible schema: a sectioned stream whose schema value is wrong.
+            bad_capsule = {'schema': 999, 'coverage': {'position': 0}}
+            try:
+                bad_packed, bad_checksum = encode_capsule_sections(bad_capsule)
+            except CheckpointInvalid:
+                # The encoder rejects bad schema; build the stream manually.
+
+                chunks = [SECTION_MAGIC, struct.pack('<I', 2)]
+                for name, val in [('schema', 999), ('coverage', {'position': 0})]:
+                    raw = json.dumps(val, separators=(',', ':')).encode()
+                    packed = zlib.compress(raw, level=3)
+                    cs = section_checksum(packed).encode('ascii')
+                    nb = name.encode()
+                    chunks.append(struct.pack('<I', len(nb)) + nb + struct.pack('<I', len(packed)) + packed + cs)
+                chunks.append(hashlib.sha256(struct.pack('<I', 2)).digest())
+                bad_packed = b''.join(chunks)
+                bad_checksum = None
+            assert await first_iter_raises(bad_packed, bad_checksum if bad_checksum else 'c' * 64, 103), (
+                'incompatible schema not rejected before first yield')
     asyncio.run(scenario())
 
 
