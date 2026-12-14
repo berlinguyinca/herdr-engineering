@@ -62,14 +62,14 @@ gh api --paginate "repos/OWNER/REPO/hooks" --jq '
     | parts($u) as $p
     | select($p.host == "ci.metabolomics.us")
     | { id: .id, active: .active, events: ((.events // []) | join(",")),
-        host: $p.host,
+        scheme: $p.scheme, host: $p.host,
         port: ($p.port // (if $p.scheme == "http" then "80" else "443" end)),
         path: $p.path }'
 ```
 
 The query is removed before the authority is parsed. Otherwise a query can land in the port field — `https://ci.metabolomics.us:8443?x=a/b` reports port `8443?x=a` when parsed the other way round. Userinfo is stripped too, since reading the port first turns the password of `https://u:p@ci.metabolomics.us:8443/…` into the port.
 
-Output is an object of host, port, path and events, never the URL. The hook URL carries `?access_token=` holding a token signed with the repository's secret, so emitting `.config.url` publishes a credential into a terminal, ticket or log. The default port follows the scheme, so `http://` yields 80 rather than 443, and a hook at the host root reports path `/` instead of aborting the diagnostic.
+Output is an object of scheme, host, port, path and events, never the URL. The scheme is printed because it selects the default port and identifies the listener: a hook on `http://` is not the HTTPS endpoint Woodpecker serves, and without it the two are indistinguishable in the output. The hook URL carries `?access_token=` holding a token signed with the repository's secret, so emitting `.config.url` publishes a credential into a terminal, ticket or log. The default port follows the scheme, so `http://` yields 80 rather than 443, and a hook at the host root reports path `/` instead of aborting the diagnostic.
 
 This reports host, port, path and events without ever emitting the URL. That matters: the hook URL carries `?access_token=` holding a token signed with the repository's secret, so printing `.config.url` verbatim publishes a credential into a terminal, ticket or log.
 
