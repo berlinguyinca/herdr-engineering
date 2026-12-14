@@ -67,13 +67,15 @@ _NON_SOURCE_DIR_NAMES = frozenset({
 })
 
 
-def _is_non_source_dir(name: str) -> bool:
-    name = name.lower()
-    if name in _NON_SOURCE_DIR_NAMES or name.startswith(".venv"):
+def _is_non_source_dir(name: str, directory: Path) -> bool:
+    """`directory` is the directory named `name`, resolved against the root."""
+    lowered = name.lower()
+    if lowered in _NON_SOURCE_DIR_NAMES or lowered.startswith(".venv"):
         return True
-    # A virtualenv carries a pyvenv.cfg at its root; walking up to the nearest
-    # such marker is what distinguishes an environment from project source.
-    return False
+    # A virtualenv carries pyvenv.cfg at its root. Checking for it is what
+    # distinguishes an environment directory from project source that happens
+    # to have a venv-shaped name, so such a directory is still scanned.
+    return (directory / "pyvenv.cfg").is_file()
 
 
 def _launchers() -> list[Path]:
@@ -81,7 +83,10 @@ def _launchers() -> list[Path]:
     return [
         p for p in ROOT.rglob("*.py")
         if p.name not in skip
-        and not any(_is_non_source_dir(d) for d in p.relative_to(ROOT).parts[:-1])
+        and not any(
+            _is_non_source_dir(d, ROOT.joinpath(*p.relative_to(ROOT).parts[: i + 1]))
+            for i, d in enumerate(p.relative_to(ROOT).parts[:-1])
+        )
         and "listen_addresses" in p.read_text()
         and p.parts[-2] != "playwright"
     ]
