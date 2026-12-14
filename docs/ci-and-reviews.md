@@ -56,7 +56,7 @@ def parts($u):
   | first(first($rest; "?"); "#") as $noquery
   | (first($noquery; "/")) as $authority0
   | (lastof($authority0; "@")) as $authority
-  | { scheme: ($sc[0] // ""),
+  | { scheme: ((first($sc[0] // ""; "/?#@:") | if test("^[A-Za-z][A-Za-z0-9+.-]*$") then . else "" end)),
       host: (first($authority; ":") | ascii_downcase),
       port: ((($authority | split(":"))[1]) // ""),
       path: ("/" + pathof($noquery)) };
@@ -69,6 +69,8 @@ def parts($u):
       port: (if $p.port == "" then (if ($p.scheme | ascii_downcase) == "http" then "80" else "443" end) else $p.port end),
       path: $p.path }'
 ```
+
+The `scheme` field is bounded to a literal scheme token, so it can never carry URL text. For a scheme-less hook whose query holds an absolute URL — `ci.metabolomics.us/api/hook?access_token=SECRET` — an unbounded scheme field prints the credential. Bounding it also makes such a hook report an empty scheme rather than leaking, which is the correct reading: it has no scheme.
 
 The query is removed before the authority is parsed. Otherwise a query can land in the port field — `https://ci.metabolomics.us:8443?x=a/b` reports port `8443?x=a` when parsed the other way round. Userinfo is stripped too, since reading the port first turns the password of `https://u:p@ci.metabolomics.us:8443/…` into the port.
 
