@@ -54,9 +54,25 @@ def launcher_problems(path: str, text: str) -> list[str]:
 ROOT = Path(__file__).resolve().parents[2]
 
 
+# Trees rglob would otherwise walk into that are not project source: installed
+# distributions, build output, and VCS metadata. A launcher rule that applies to
+# our code says nothing about a third-party package's own test harness.
+_NON_SOURCE_DIRS = frozenset({
+    ".venv", "venv", ".tox", ".nox", "node_modules", ".git",
+    "__pycache__", ".mypy_cache", ".pytest_cache", ".ruff_cache",
+    "build", "dist", ".eggs",
+})
+
+
 def _launchers() -> list[Path]:
     skip = {Path(__file__).name, "pg_stop.py", "test_pg_stop.py"}
-    return [p for p in ROOT.rglob("*.py") if p.name not in skip and "listen_addresses" in p.read_text() and p.parts[-2] != "playwright"]
+    return [
+        p for p in ROOT.rglob("*.py")
+        if p.name not in skip
+        and not _NON_SOURCE_DIRS.intersection(p.relative_to(ROOT).parts[:-1])
+        and "listen_addresses" in p.read_text()
+        and p.parts[-2] != "playwright"
+    ]
 
 
 def test_every_private_postgres_launcher_skips_disk_syncs_and_stops_through_the_shared_helper():
