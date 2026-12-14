@@ -57,22 +57,23 @@ ROOT = Path(__file__).resolve().parents[2]
 # Trees rglob would otherwise walk into that are not project source: installed
 # distributions, build output, and VCS metadata. A launcher rule that applies to
 # our code says nothing about a third-party package's own test harness.
-# Virtualenvs, installed distributions and tool caches. Matching on a substring
-# rather than an enumerated name list keeps this correct for `.venv/`,
-# `.venv-test/` and `.venv312/`, all gitignored but all walked by rglob.
-_NON_SOURCE_DIR_MARKERS = ("venv", "tox", "nox", "site-packages", "__pycache__")
+# Virtualenvs, installed distributions and tool caches. The name list is exact;
+# virtualenvs are recognised by shape (a `pyvenv.cfg` marker or a `.venv`
+# prefix) so `.venv/`, `.venv-test/` and `.venv312/` are all caught without
+# exempting project directories whose names merely contain a marker substring.
 _NON_SOURCE_DIR_NAMES = frozenset({
-    "node_modules", ".git", ".mypy_cache", ".pytest_cache", ".ruff_cache",
-    "build", "dist", ".eggs",
+    "tox", "nox", "node_modules", ".git", "site-packages", "__pycache__",
+    ".mypy_cache", ".pytest_cache", ".ruff_cache", "build", "dist", ".eggs",
 })
 
 
 def _is_non_source_dir(name: str) -> bool:
-    lowered = name.lower()
-    return (
-        lowered in _NON_SOURCE_DIR_NAMES
-        or any(marker in lowered for marker in _NON_SOURCE_DIR_MARKERS)
-    )
+    name = name.lower()
+    if name in _NON_SOURCE_DIR_NAMES or name.startswith(".venv"):
+        return True
+    # A virtualenv carries a pyvenv.cfg at its root; walking up to the nearest
+    # such marker is what distinguishes an environment from project source.
+    return False
 
 
 def _launchers() -> list[Path]:
