@@ -69,7 +69,7 @@ timeout_method = "signal"
 
 
 [tool.setuptools.package-data]
-herdr_engineering = ["*.mjs", "extension_data/*.ts", "skill_data/summary/*.md", "skill_data/summary/adapters/*.md",
+herdr_engineering = ["*.mjs", "secrets_registry.yaml", "extension_data/*.ts", "skill_data/summary/*.md", "skill_data/summary/adapters/*.md",
                      "skill_data/handoff/*.md", "skill_data/handoff/adapters/*.md",
                      "skill_data/herdr-join/*.md", "skill_data/herdr-join/adapters/*.md",
                      "skill_data/ship/*.md", "skill_data/ship/adapters/*.md",

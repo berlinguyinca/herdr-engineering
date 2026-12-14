@@ -5,6 +5,15 @@ YYYY-MM-DD. The format follows Keep a Changelog.
 
 ## [Unreleased]
 
+### Fix: secret store review follow-ups
+
+- `herdr_engineering/secrets.py`: a registry with no or a misspelled `secrets` key, a non-list `secrets`, or items that are not mappings with a string `name` is now a `SecretError` (no more silent empty registry or `TypeError`/`KeyError` traceback in `secret list`). `secret path` applies the store-directory check to the legacy file like `read_secret(strict=True)`. `secret fix-perms` reports owned files it could not repair (exit 1, names the file, never its content) instead of `nothing to fix`, and repairs each file through the directory fd (fd opened `O_NOFOLLOW` and fstat-checked against the lstat when the file is readable; on the unreadable fallback a no-follow chmod is followed by an inode re-check, so a swap is detected after the chmod, not prevented).
+
+### Feat: standard local secret store (`herdr-eng secret`)
+
+- Plain files at one fixed path on every host, `~/.config/herdr-engineering/secrets/<NAME>` (dir 0700, files 0600, no encryption by owner decision). New `herdr_engineering/secrets.py` (`read_secret`, `secret_path`, atomic `write_secret`) and `herdr-eng secret dir|path|set|list|fix-perms|run|check|import`; no command prints a value. The legacy `llm-api-key` file is still read for `HERDR_LLM_API_KEY`.
+- Value-free registry `herdr_engineering/secrets_registry.yaml`; `secret list` and a new `secrets` check in `herdr-eng doctor` report names missing on this host. The fabric and assistant tokens fall back to the store after env, `_FILE` and their existing files.
+- `ansible/playbooks/site.yml` creates the 0700 directory and sets the global git identity on every host. Docs: `docs/operations/secrets.md`.
 ### Change: handoff instead of compaction (a Herdr-pane session is never compacted in place)
 
 - The handoff controller takes over with `herdr-handoff takeover --keep-source`: the original pane stays open and answers the successor's questions until it is released. New `herdr-eng handoff ask <handoff-id|source-pane> "<question>" [--timeout S] [--json]` (pi: its control socket `ask` op, retried while `busy`; other harnesses: `herdr agent prompt` and the pane's answer between `ANSWER-BEGIN`/`ANSWER-END` lines) and `herdr-eng handoff release <handoff-id> [--force]` (the existing `source_dirty` guard, then exit and close the pane). The controller marks the source answer-only (pi `handoff` op, else a typed notice), tells the successor the ids and both commands, and after `source_keep_hours` (24) without a question notifies the operator and closes the source only if clean.
