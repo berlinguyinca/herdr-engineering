@@ -68,6 +68,16 @@ def test_drain_order_fits_900_bytes_for_every_harness(harness, known):
     TypedInput(text=text, submit_keys=("Enter",))
 
 
+@pytest.mark.parametrize("harness", list(Harness))
+@pytest.mark.parametrize("known", [True, False])
+def test_drain_order_launches_the_created_handoff_before_stopping(harness, known):
+    text = drain_order(known, harness)
+    assert text.index("herdr-handoff create") < text.index("herdr-handoff takeover <handoff_id> --keep-source")
+    assert text.index("herdr-handoff takeover") < text.index("only after the successor is confirmed")
+    assert "Use the ID returned by create" in text
+    assert "report the blocker" in text
+
+
 def test_known_model_resolves_from_table():
     assert MODEL_WINDOWS["claude-opus-4-5"] == 200_000
     assert lookup_window("claude-opus-4-5") == (200_000, "model_table")

@@ -399,8 +399,9 @@ and nothing is created. `herdr-eng side-pane ensure --tab` is documented with pl
    attempt, so a restarted controller never types it twice. If the order could not be typed within 30 minutes, the chain
    ends red (`drain_timeout`, `blocked` and so on, below); over the ceiling it takes the last resort instead.
 3. The session carries out the order: starts no new work, waits for its subagents, commits and pushes to the feature branch,
-   and writes the briefing with `herdr-handoff create`. The controller looks for the briefing once per tick, for up to
-   5 minutes after the order was typed. `handoff.drained` and `handoff.briefing_written` follow. The controller then
+   writes the briefing with `herdr-handoff create`, and attempts takeover with the returned ID. The controller can
+   reuse that successor or launch it if the session could only create the briefing. It looks for the briefing once per tick,
+   for up to 5 minutes after the order was typed. `handoff.drained` and `handoff.briefing_written` follow. The controller then
    keeps looking while the session works: the fallback writer (step 4) runs only after the session has been quiet (idle,
    no live subagents) for 5 minutes, or 30 minutes after the trigger, and never sooner than 5 minutes after the order was
    typed. Over the ceiling the quiet time is not waited for: the fallback runs 5 minutes after the order was typed.
@@ -432,8 +433,9 @@ successor releases the source, and only when Herdr reports an agent in the pane.
 > Context is nearly full; hand off now. 1) Start no new work. 2) Wait for your subagents to finish. 3) If you changed files,
 > commit and push them to the feature branch, never main. 4) Always, even with nothing to commit, write the briefing:
 > herdr-handoff create --source-pane "$HERDR_PANE_ID" --target-harness <harness> --goal "<the task>" --resume-point "<the
-> next step>", plus one --completed, --remaining, --decision, --risk or --next-command per item. 5) Stop. Your successor may
-> ask you questions; answer them.
+> next step>", plus one --completed, --remaining, --decision, --risk or --next-command per item. 5) Use the ID returned
+> by create: herdr-handoff takeover <handoff_id> --keep-source. Stop only after the successor is confirmed. If takeover
+> fails, report the blocker. Your successor may ask you questions; answer them.
 
 Step 4 is spelled out because a session that finds nothing to commit otherwise stops without a briefing (qwen4 did in the
 end-to-end run), and the controller finds a briefing by its recorded source pane, which `herdr-handoff create` records only
