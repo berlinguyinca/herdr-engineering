@@ -63,7 +63,7 @@ gh api --paginate "repos/OWNER/REPO/hooks" --jq '
     | select($p.host == "ci.metabolomics.us")
     | { id: .id, active: .active, events: ((.events // []) | join(",")),
         scheme: $p.scheme, host: $p.host,
-        port: ($p.port // (if $p.scheme == "http" then "80" else "443" end)),
+        port: ($p.port // (if ($p.scheme | ascii_downcase) == "http" then "80" else "443" end)),
         path: $p.path }'
 ```
 
@@ -75,7 +75,7 @@ This reports host, port, path and events without ever emitting the URL. That mat
 
 The expression strips userinfo, the scheme and the query rather than splitting on `/` alone. Each part is load-bearing: splitting only on `/` accepts `https://ci.metabolomics.us:8@evil.org/x`, reading the port before stripping userinfo reports the password of `https://u:p@ci.metabolomics.us:8443/…` as the port, and keeping the query lets `https://ci.metabolomics.us?x=a/b` report `b` as the endpoint. The default port follows the scheme, so `http://` yields 80 rather than 443.
 
-Matching the host is not enough on its own: a hook on the Woodpecker host pointed at some other path delivers nothing to CI, so read the path too and expect `/api/hook`. A wildcard subscription counts as subscribed. GitHub accepts `events: ["*"]` in place of an explicit list and then delivers pull request events, so a hook showing `events=*` is correctly wired and must not be reported as an event mismatch. Host, port and path together establish that the hook reaches Woodpecker; a wildcard alone only settles the event question.
+Matching the host is not enough on its own: a hook on the Woodpecker host pointed at some other path delivers nothing to CI, so read the path too and expect `/api/hook`. A wildcard subscription counts as subscribed. GitHub accepts `events: ["*"]` in place of an explicit list and then delivers pull request events, so a hook showing `events=*` is correctly wired and must not be reported as an event mismatch. Host, port, scheme and path together show the hook is *addressed* to Woodpecker's endpoint. That is a configuration check, not proof of delivery: only a recorded delivery for a fresh event shows GitHub actually sent one. A wildcard alone settles only the event question.
 
 `--paginate` matters: without it only the first page is fetched, so an empty result is not proof of a missing webhook on a repository with many hooks. An empty result means no Woodpecker webhook, unless the host is spelled in a form this expression does not normalise (a trailing DNS root dot, for instance); eyeball the unfiltered listing before concluding, keeping the same redaction — an unfiltered `.config.url` carries the hook token. If a hook is listed, check `active` and the event list, then generate a fresh event (push a commit, or close and reopen the PR) before reading the deliveries — a *missing* delivery only means something once you know GitHub had an event to send while the hook was active; an empty log on an idle repository proves nothing. If the event was generated and no `pull_request` delivery appears, that is a delivery problem the presence probe cannot see.
 
