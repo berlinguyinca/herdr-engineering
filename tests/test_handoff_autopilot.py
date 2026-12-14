@@ -1985,3 +1985,6 @@ def test_standalone_autopilot_requires_takeover_after_creating_the_briefing():
     assert text.index("herdr-handoff create") < text.index("herdr-handoff takeover <handoff_id>")
     assert "herdr-handoff launch <handoff_id>" not in text
     assert "successor is confirmed" in text
+    assert "check for running background work before takeover" in text
+    assert "If that work cannot safely finish before closing this pane" in text
+    assert "herdr-handoff takeover <handoff_id> --keep-source" in text
