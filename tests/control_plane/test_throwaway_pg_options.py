@@ -61,10 +61,15 @@ ROOT = Path(__file__).resolve().parents[2]
 # virtualenvs are recognised by shape (a `pyvenv.cfg` marker or a `.venv`
 # prefix) so `.venv/`, `.venv-test/` and `.venv312/` are all caught without
 # exempting project directories whose names merely contain a marker substring.
+# Names that are never project source. `build` and `dist` are deliberately
+# absent: both are conventional *source* directory names in some projects, and
+# exempting them would silence the guard exactly where launchers are likely to
+# live. Generated output is recognised by marker instead, as with venvs.
 _NON_SOURCE_DIR_NAMES = frozenset({
     "tox", "nox", "node_modules", ".git", "site-packages", "__pycache__",
-    ".mypy_cache", ".pytest_cache", ".ruff_cache", "build", "dist", ".eggs",
+    ".mypy_cache", ".pytest_cache", ".ruff_cache", ".eggs",
 })
+_ENV_MARKER_FILES = ("pyvenv.cfg",)
 
 
 def _is_non_source_dir(name: str, directory: Path) -> bool:
@@ -79,7 +84,7 @@ def _is_non_source_dir(name: str, directory: Path) -> bool:
     # name is exactly a venv directory name.
     if lowered in {".venv", "venv", ".virtualenv"}:
         return True
-    return (directory / "pyvenv.cfg").is_file()
+    return any((directory / marker).is_file() for marker in _ENV_MARKER_FILES)
 
 
 def _launchers() -> list[Path]:
