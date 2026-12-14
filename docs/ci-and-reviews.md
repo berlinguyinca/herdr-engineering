@@ -49,10 +49,10 @@ Diagnose before touching branch protection. The hook must be present *and* activ
 gh api --paginate "repos/OWNER/REPO/hooks" \
   --jq '.[] | ((.config.url | split("//")[1] | split("/")[0] | split("?")[0] | split("#")[0] | split("@") | last | split(":")[0] | ascii_downcase)) as $h
         | select($h == "ci.metabolomics.us")
-        | "id=\(.id) active=\(.active) events=\(.events|join(","))"'
+        | "id=\(.id) active=\(.active) events=\(.events|join(",")) path=\(.config.url | split("//")[1] | split("/") | .[1:] | join("/") | split("?")[0])"'
 ```
 
-A wildcard subscription counts as subscribed. GitHub accepts `events: ["*"]` in place of an explicit list and then delivers pull request events, so a hook showing `events=*` is correctly wired and must not be reported as an event mismatch.
+Matching the host is not enough on its own: a hook on the Woodpecker host pointed at some other path delivers nothing to CI, so read the path too and expect `/api/hook`. A wildcard subscription counts as subscribed. GitHub accepts `events: ["*"]` in place of an explicit list and then delivers pull request events, so a hook showing `events=*` is correctly wired and must not be reported as an event mismatch.
 
 Extract the hostname — strip the path, query and fragment, then any userinfo, then a port, then downcase — rather than matching the string anywhere in the URL. A loose match lets unrelated URLs stand in for the Woodpecker hook: `test()` accepts `https://example.com/?next=ci.metabolomics.us`, and splitting only on `/` accepts `https://ci.metabolomics.us:8@evil.org/x` and `https://x?y@ci.metabolomics.us`, each of which would send the operator to the wrong hook's delivery log.
 
