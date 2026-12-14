@@ -6,11 +6,26 @@ watches Claude Code, Codex, Pi and OpenCode sessions that Herdr reports and acts
 switch (`herdr-eng handoff auto off|on`) and a global one (`HERDR_HANDOFF_AUTO=0`). The `/handoff` skill stays for people who
 hand off by hand.
 
+A session in a Herdr pane is never compacted in place. The trigger is the smaller of 80 percent of the window and the
+harness's compaction point minus a margin: Claude Code at `claude_handoff_tokens` (180000 tokens, because its catalogue
+window is not where it compacts), pi at its own `handoffAtTokens` from its control socket (else `window - reserve - 8192`
+from `models.json`), Codex and OpenCode at 80 percent. The successor is started with `--keep-source`: the original pane
+stays open, answers the successor's questions (`herdr-eng handoff ask`), and is closed only by `herdr-eng handoff release` or,
+after `source_keep_hours` (24) with no question, by the controller if its worktree is clean (the operator is notified
+either way). A failed takeover leaves the source running and notifies the operator; there is no compaction fallback. See
+[handoff.md](handoff.md#triggers-per-harness) and [handoff.md](handoff.md#the-kept-source-ask-and-release).
+
+The controller only sees a session when Herdr's agent-state integration for its harness is installed. `herdr-eng handoff auto
+install` installs `herdr integration install pi|claude|codex|opencode`; `handoff auto check`, `handoff controller status` and
+`doctor` fail or warn, with the fix command, for a running harness without its integration and for live panes skipped as
+`no_session`.
+
 Two older policies are gone:
 
 * the 50 percent `UserPromptSubmit` reminder (`herdr-eng handoff context-hook claude`) and the `/handoff` text in the
   managed `SessionStart` and `PreCompact` hooks of `herdr-eng workflow install`;
-* autospec's tmux context monitor (50 percent compact, 80 percent rollover) for sessions started from a Herdr pane.
+* autospec's tmux context monitor (50 percent compact, 80 percent rollover) for sessions started from a Herdr pane;
+* the controller's own last resort of compacting the source in place after a failed takeover (it now leaves the source running and notifies the operator).
 
 No hook of this repository asks an agent to run `/handoff` because of context size any more, and nothing in this repository
 edits user settings except the installers the user runs.
@@ -20,7 +35,7 @@ edits user settings except the installers the user runs.
 Run both once, on each host:
 
 ```
-herdr-eng handoff auto install
+herdr-eng handoff auto install      # hooks, and Herdr's agent-state integrations (pi, claude, codex, opencode)
 herdr-eng workflow install
 ```
 
