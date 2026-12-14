@@ -83,7 +83,7 @@ The query is removed before the authority is parsed. Otherwise a query can land 
 
 An authority with two colons is reported as `malformed` rather than silently truncated to its first port, so `https://ci.metabolomics.us:8443:9/x` cannot be read as a healthy hook on 8443.
 
-Only `http` and `https` get a default port; any other scheme reports `n/a` rather than inheriting 443, because `ssh://ci.metabolomics.us/x` is not a TLS endpoint and saying 443 would invent one.
+An explicit port is always shown as configured. Only when the port is *omitted* does the scheme decide: `http` defaults to 80, `https` to 443, and any other scheme to `n/a`, because `ssh://ci.metabolomics.us/x` is not a TLS endpoint and printing 443 for it would invent a port that was never configured. `ssh://ci.metabolomics.us:22/x` still reports 22.
 
 Output is an object of scheme, host, port, path and events, never the URL. The scheme is printed because it selects the default port and identifies the listener: a hook on `http://` is not the HTTPS endpoint Woodpecker serves, and without it the two are indistinguishable in the output. The hook URL carries `?access_token=` holding a token signed with the repository's secret, so emitting `.config.url` publishes a credential into a terminal, ticket or log. The default port follows the scheme, so `http://` yields 80 rather than 443, and a hook at the host root reports path `/` instead of aborting the diagnostic. Every indexed split is guarded, so a hook with a missing, null or non-string URL is skipped rather than fatal — one malformed entry must not hide the valid hook, and `split("?")` on an empty string yields `[]`, whose first element is null.
 
