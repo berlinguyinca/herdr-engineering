@@ -46,21 +46,31 @@ When branch protection requires `ci/woodpecker/pr/*` but a PR shows **zero** che
 Diagnose before touching branch protection. The hook must be present *and* active *and* subscribed to `pull_request`; an inactive hook or one missing that event produces the same zero-check symptom:
 
 ```bash
-gh api --paginate "repos/OWNER/REPO/hooks" \
-  --jq '.[] | ((.config.url | split("//")[1] | split("/")[0] | split("?")[0] | split("#")[0] | split("@") | last | split(":")[0] | ascii_downcase)) as $h
-        | select($h == "ci.metabolomics.us")
-        | "id=\(.id) active=\(.active) events=\(.events|join(",")) host=\($h) port=\((.config.url | split("//")[1] | split("?")[0] | split("#")[0] | split("/")[0] | split("@")[0] | split(":")[1] // "443")) path=\(.config.url | sub("^[a-zA-Z][a-zA-Z0-9+.-]*://[^/?#]*"; "") | sub("[?#].*$"; ""))"'
+gh api --paginate "repos/OWNER/REPO/hooks" --jq '
+  def strip_scheme($u): ($u | split("://")) as $s
+    | if ($s | length) > 1 then ($s[1:]) | join("://") else $u end;
+  .[]
+    | (.config.url // "") as $u
+    | (strip_scheme($u) | split("/")) as $segs
+    | ($segs[0] // "" | split("@") | last) as $authority
+    | ($authority | split(":")[0] | ascii_downcase) as $host
+    | select($host == "ci.metabolomics.us")
+    | ($u | split("://")[0]) as $scheme
+    | ($authority | split(":")[1]) as $praw
+    | (($segs[1:] // []) | join("/") | split("?")[0] | split("#")[0]) as $p
+    | { id: .id, active: .active, events: ((.events // []) | join(",")),
+        host: $host,
+        port: ($praw // (if $scheme == "http" then "80" else "443" end)),
+        path: ("/" + $p) }'
 ```
 
-Never print `.config.url` verbatim. It carries `?access_token=` holding a token signed with the repository's secret, so echoing it into a terminal, a ticket or a log publishes a credential. Report the host, port, path and event list, as above.
+This reports host, port, path and events without ever emitting the URL. That matters: the hook URL carries `?access_token=` holding a token signed with the repository's secret, so printing `.config.url` verbatim publishes a credential into a terminal, ticket or log.
 
-Strip the scheme, authority and query rather than splitting on `/`. Splitting drops the leading slash that the expectation below is written with, and collapses consecutive slashes; the real hook URL also carries `?access_token=`, so a split that keeps the query would let a query value stand in for the endpoint.
+The expression strips userinfo, the scheme and the query rather than splitting on `/` alone. Each part is load-bearing: splitting only on `/` accepts `https://ci.metabolomics.us:8@evil.org/x`, reading the port before stripping userinfo reports the password of `https://u:p@ci.metabolomics.us:8443/…` as the port, and keeping the query lets `https://ci.metabolomics.us?x=a/b` report `b` as the endpoint. The default port follows the scheme, so `http://` yields 80 rather than 443.
 
 Matching the host is not enough on its own: a hook on the Woodpecker host pointed at some other path delivers nothing to CI, so read the path too and expect `/api/hook`. A wildcard subscription counts as subscribed. GitHub accepts `events: ["*"]` in place of an explicit list and then delivers pull request events, so a hook showing `events=*` is correctly wired and must not be reported as an event mismatch. Host, port and path together establish that the hook reaches Woodpecker; a wildcard alone only settles the event question.
 
-Extract the hostname — strip the path, query and fragment, then any userinfo, then a port, then downcase — rather than matching the string anywhere in the URL. A loose match lets unrelated URLs stand in for the Woodpecker hook: `test()` accepts `https://example.com/?next=ci.metabolomics.us`, and splitting only on `/` accepts `https://ci.metabolomics.us:8@evil.org/x` and `https://x?y@ci.metabolomics.us`, each of which would send the operator to the wrong hook's delivery log.
-
-`--paginate` matters: without it only the first page is fetched, so an empty result is not proof of a missing webhook on a repository with many hooks. An empty result means no Woodpecker webhook, unless the host is spelled in a form this expression does not normalise (a trailing DNS root dot, for instance); eyeball the unfiltered listing before concluding. If a hook is listed, check `active` and the event list, then generate a fresh event (push a commit, or close and reopen the PR) before reading the deliveries — a *missing* delivery only means something once you know GitHub had an event to send while the hook was active; an empty log on an idle repository proves nothing. If the event was generated and no `pull_request` delivery appears, that is a delivery problem the presence probe cannot see.
+`--paginate` matters: without it only the first page is fetched, so an empty result is not proof of a missing webhook on a repository with many hooks. An empty result means no Woodpecker webhook, unless the host is spelled in a form this expression does not normalise (a trailing DNS root dot, for instance); eyeball the unfiltered listing before concluding, keeping the same redaction — an unfiltered `.config.url` carries the hook token. If a hook is listed, check `active` and the event list, then generate a fresh event (push a commit, or close and reopen the PR) before reading the deliveries — a *missing* delivery only means something once you know GitHub had an event to send while the hook was active; an empty log on an idle repository proves nothing. If the event was generated and no `pull_request` delivery appears, that is a delivery problem the presence probe cannot see.
 
 Confirm the server is healthy by asking whether *other* repositories are still building; a shared Woodpecker instance keeps working while one repository is silent. Two traps worth knowing, both hit while diagnosing this on 2026-12-13:
 
