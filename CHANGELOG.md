@@ -5,6 +5,9 @@ YYYY-MM-DD. The format follows Keep a Changelog.
 
 ## [Unreleased]
 
+### Fix: `herdr-eng ship` no longer refuses a fast-forward push after a plain `git push`
+
+- `ship` leased against the commit it last pushed itself. Once a plain `git push` (a person, a subagent) moved the branch past that commit, every later `ship` failed with `stale info` even though its push was a fast-forward. When origin's branch is already an ancestor of the approved commit, `ship` now pushes without the lease; git still refuses a non-fast-forward, and a diverged or foreign push keeps the lease, so nobody's push is lost.
 ### Fix: secret store review follow-ups
 
 - `herdr_engineering/secrets.py`: a registry with no or a misspelled `secrets` key, a non-list `secrets`, or items that are not mappings with a string `name` is now a `SecretError` (no more silent empty registry or `TypeError`/`KeyError` traceback in `secret list`). `secret path` applies the store-directory check to the legacy file like `read_secret(strict=True)`. `secret fix-perms` reports owned files it could not repair (exit 1, names the file, never its content) instead of `nothing to fix`, and repairs each file through the directory fd (fd opened `O_NOFOLLOW` and fstat-checked against the lstat when the file is readable; on the unreadable fallback a no-follow chmod is followed by an inode re-check, so a swap is detected after the chmod, not prevented).
