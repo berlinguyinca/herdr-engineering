@@ -49,15 +49,16 @@ Diagnose before touching branch protection. The hook must be present *and* activ
 gh api --paginate "repos/OWNER/REPO/hooks" --jq 'def first($s; $sep): (($s | split($sep))[0] // "");
 def lastof($s; $sep): (($s | split($sep)) | last // "");
 def pathof($s): (($s | split("/")) | .[1:] | join("/")) // "";
+def is_scheme($s): ($s | test("^[A-Za-z][A-Za-z0-9+.-]*$"));
 def parts($u):
   (if ($u | type) == "string" then $u else "" end) as $s
   | first(first($s; "?"); "#") as $noquery
   | ($noquery | split("://")) as $sc
-  | (($sc | length) > 1) as $has_scheme
-  | (if ($sc | length) > 1 then ($sc[1:] | join("://")) else $noquery end) as $rest
+  | (if ($sc | length) > 1 and is_scheme($sc[0]) then true else false end) as $has_scheme
+  | (if $has_scheme then ($sc[1:] | join("://")) else $noquery end) as $rest
   | (first($rest; "/")) as $authority0
   | (lastof($authority0; "@")) as $authority
-  | { scheme: (if $has_scheme then ((first($sc[0] // ""; "/?#@:") | if test("^[A-Za-z][A-Za-z0-9+.-]*$") then . else "" end)) else "" end),
+  | { scheme: (if $has_scheme then ($sc[0] // "") else "" end),
       host: (first($authority; ":") | ascii_downcase),
       port: ((($authority | split(":"))[1]) // ""),
       path: ("/" + pathof($rest)) };
@@ -67,13 +68,18 @@ def parts($u):
   | select($p.host == "ci.metabolomics.us")
   | { id: .id, active: .active, events: ((.events // []) | join(",")),
       scheme: $p.scheme, host: $p.host,
-      port: (if $p.port == "" then (if ($p.scheme | ascii_downcase) == "http" then "80" else "443" end) else $p.port end),
+      port: (if $p.port != "" then $p.port
+             elif ($p.scheme | ascii_downcase) == "http" then "80"
+             elif ($p.scheme | ascii_downcase) == "https" then "443"
+             else "n/a" end),
       path: $p.path }'
 ```
 
-The query and fragment are stripped from the whole URL before anything is split on `://`, so a query holding an absolute URL cannot be mistaken for a scheme separator: `ci.metabolomics.us?x=a://b@c/p` would otherwise report host `c`. A scheme is only reported when the string actually contains `://`. That matters separately: for a scheme-less hook such as `ci.metabolomics.us/api/hook?access_token=SECRET`, a bare hostname matches a scheme-shaped token regex, so an unbounded scheme field would print the whole URL — credential included — as the scheme. Gating on a real `://` makes that hook report an empty scheme instead, which is the correct reading: it has none.
+The query and fragment are stripped from the whole URL before anything is split on `://`, so a query holding an absolute URL cannot be mistaken for a scheme separator: `ci.metabolomics.us?x=a://b@c/p` would otherwise report host `c`. A scheme is only reported when the string contains `://` followed by something scheme-shaped, so a `://` inside a path does not become a separator: `ci.metabolomics.us/a://b` reports host `ci.metabolomics.us` and path `/a://b` rather than hiding the hook. That matters separately: for a scheme-less hook such as `ci.metabolomics.us/api/hook?access_token=SECRET`, a bare hostname matches a scheme-shaped token regex, so an unbounded scheme field would print the whole URL — credential included — as the scheme. Gating on a real `://` makes that hook report an empty scheme instead, which is the correct reading: it has none.
 
 The query is removed before the authority is parsed. Otherwise a query can land in the port field — `https://ci.metabolomics.us:8443?x=a/b` reports port `8443?x=a` when parsed the other way round. Userinfo is stripped too, since reading the port first turns the password of `https://u:p@ci.metabolomics.us:8443/…` into the port.
+
+Only `http` and `https` get a default port; any other scheme reports `n/a` rather than inheriting 443, because `ssh://ci.metabolomics.us/x` is not a TLS endpoint and saying 443 would invent one.
 
 Output is an object of scheme, host, port, path and events, never the URL. The scheme is printed because it selects the default port and identifies the listener: a hook on `http://` is not the HTTPS endpoint Woodpecker serves, and without it the two are indistinguishable in the output. The hook URL carries `?access_token=` holding a token signed with the repository's secret, so emitting `.config.url` publishes a credential into a terminal, ticket or log. The default port follows the scheme, so `http://` yields 80 rather than 443, and a hook at the host root reports path `/` instead of aborting the diagnostic. Every indexed split is guarded, so a hook with a missing, null or non-string URL is skipped rather than fatal — one malformed entry must not hide the valid hook, and `split("?")` on an empty string yields `[]`, whose first element is null.
 
