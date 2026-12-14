@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { cpuMs } from '../test-cpu-time.js';
 import { renderMarkdown } from '../conversation-markdown.js';
 
 test('conversation Markdown renders paragraphs, headings, lists, inline and fenced code', () => {
@@ -109,9 +110,7 @@ test('IDN and lookalike hosts reveal their punycode host', () => {
 test('adversarial long input renders quickly', () => {
   const inputs = ['['.repeat(100000), '[a]('.repeat(40000), 'http://'.repeat(30000), `https://a.com/${'('.repeat(100000)}`, `https://a.com/${')'.repeat(100000)}`, '`'.repeat(100000), '*a '.repeat(60000), `${'https://a.com/x.'.repeat(10000)}`, 'a'.repeat(199999)];
   for (const src of inputs) {
-    const start = process.hrtime.bigint();
-    renderMarkdown(src);
-    assert.ok(Number(process.hrtime.bigint() - start) / 1e6 < 1500, src.slice(0, 12));
+    assert.ok(cpuMs(() => renderMarkdown(src)).ms < 1500, src.slice(0, 12));
   }
 });
 
@@ -161,10 +160,11 @@ test('references work inside lists, tables and bold but not inside code or link 
 });
 
 test('a hostile reference flood stays linear', () => {
-  const started = Date.now();
-  renderMarkdown('session:'.repeat(20000) + ' ' + 'mission:'.repeat(20000), { references: refs });
-  renderMarkdown(('a' + ':').repeat(80000), { references: refs });
-  assert.ok(Date.now() - started < 2000, `took ${Date.now() - started} ms`);
+  const { ms } = cpuMs(() => {
+    renderMarkdown('session:'.repeat(20000) + ' ' + 'mission:'.repeat(20000), { references: refs });
+    renderMarkdown(('a' + ':').repeat(80000), { references: refs });
+  });
+  assert.ok(ms < 2000, `took ${ms} ms of CPU`);
 });
 
 test('the dashboard index resolves loaded entities and filters by id shape', async () => {

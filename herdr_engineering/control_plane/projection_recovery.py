@@ -13,12 +13,11 @@ from .projection_checkpoint import (
     PreparedSource,
     actor_id,
     capture_projection,
-    code_fingerprint,
+    checkpoint_identity,
     event_time,
     policy_fingerprint,
     restore_projection,
 )
-from .projection_compatibility import compatible_fingerprints
 from .projection_history import ENVELOPE_ONLY, PostgresHistory, hidden_history, public_event
 from .projection_store import CheckpointInvalid, ProjectionStore, SnapshotChanged, decode_checkpoint
 
@@ -215,12 +214,16 @@ async def _read_prepared_once(source, code, policy):
         schema = await conn.fetchval('SELECT current_schema()')
         structured = {name:[dict(row) for row in await conn.fetch(f'SELECT * FROM {name}')]
                       for name in ('missions','sessions','services','hosts')}
-        candidates = await store.candidates(code, policy, compatible_codes=compatible_fingerprints(code))
+        candidates = await store.candidates(code, policy)
         # Retain the shipped row-selection/inspector optimization until an
         # explicit materializer has prepared a compatible complete capsule.
+        # The legacy recovery_checkpoint_active table may not exist (migration
+        # 0015 not applied, or tables dropped); guard with to_regclass so the
+        # prepared read path never touches a missing legacy table.
         if not candidates and not source.checkpoint_publish:
-            if await conn.fetchval('SELECT EXISTS(SELECT 1 FROM recovery_checkpoint_active)'):
-                return None
+            if await conn.fetchval("SELECT to_regclass('recovery_checkpoint_active') IS NOT NULL"):
+                if await conn.fetchval('SELECT EXISTS(SELECT 1 FROM recovery_checkpoint_active)'):
+                    return None
         for candidate in candidates:
             try:
                 checkpoint = decode_checkpoint(bytes(candidate['state']), candidate['checksum'])
@@ -408,7 +411,7 @@ def _recover_repository(repo, source):
     source._checkpoint_inspector_clock = repo.inspector._clock
     source._checkpoint_inspector_factory = repo.inspector.empty_like
     source._checkpoint_ledger_factory = lambda: SourceLedger(now=repo._now)
-    code,policy = code_fingerprint(),policy_fingerprint(repo)
+    code,policy = checkpoint_identity(),policy_fingerprint(repo)
     prepared = source._run(_read_prepared(source,code,policy))
     if prepared is None:
         source.recovery_info={'mode':'legacy_full_replay','reason':'checkpoint_schema_unavailable'}

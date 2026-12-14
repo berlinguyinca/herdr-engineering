@@ -259,8 +259,9 @@ class _RejectSummaryRedirects(urllib.request.HTTPRedirectHandler):
 class OpenAICompatibleSummaryClient:
     """Explicit direct endpoint or authenticated, registered fabric model route."""
 
-    def __init__(self, endpoint, *, routing='direct', api_key=''):
+    def __init__(self, endpoint, *, routing='direct', api_key='', extra_headers=None):
         _validate_transport(routing, api_key)
+        self._extra_headers = {str(k): str(v) for k, v in (extra_headers or {}).items()}
         endpoint = _endpoint(endpoint)
         self.endpoint = (endpoint if endpoint.endswith('/chat/completions')
                          else endpoint + '/chat/completions')
@@ -270,7 +271,7 @@ class OpenAICompatibleSummaryClient:
                         if routing == 'fabric' else None)
 
     def __call__(self, payload, *, timeout):
-        headers = {'Content-Type': 'application/json'}
+        headers = {'Content-Type': 'application/json', **self._extra_headers}
         if self._routing == 'fabric':
             payload = dict(payload)
             metadata = payload.pop('metadata', {})

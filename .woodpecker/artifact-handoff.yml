@@ -4,6 +4,11 @@ when:
 
 skip_clone: true
 
+labels:
+  cluster: hive
+  cpus: "2"
+  mem: "3G"
+
 steps:
   - name: checkout
     image: bash

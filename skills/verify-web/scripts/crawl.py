@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
-"""Look at a website the way a user would, and fail loudly when it is broken.
+"""Crawl a website for mechanical defects, and fail loudly when it is broken.
 
-Crawls same-origin pages reachable from START (links, nav, buttons with href), and for each
-page records HTTP status, console errors, failed sub-requests (>=400), page title and
-visible text length, and takes a desktop and a phone screenshot. With --reference it crawls
-the reference site too and writes side-by-side pairs for visual comparison.
+Crawls same-origin pages reachable from START (links, nav, buttons with href) at a desktop and
+a phone viewport, and for each page records HTTP status, console errors, failed sub-requests
+(>=400), redirects, page title and visible text length. With --reference it crawls the reference
+site too and lists the reference's routes missing here.
+
+Screenshots are not taken here: capturing, looking at and comparing screens is Screenwright's
+job (`sw test` / `sw review`, see SKILL.md). This script covers what Screenwright does not:
+link discovery, per-page HTTP status and failed sub-requests.
 
 Exit status: 0 only when every page is 2xx, no console errors, no failed requests,
 and no page is near-empty. 2 = defects found. 3 = Playwright/Chromium missing (never a
@@ -14,21 +18,12 @@ playwright install chromium`).
 Usage: crawl.py START_URL OUT_DIR [--reference REF_URL] [--routes /a /b ...] [--max-pages 30]
 """
 import argparse
-import hashlib
 import json
 import os
-import re
 import sys
 from urllib.parse import urljoin, urlparse
 
 VIEWPORTS = {"desktop": (1440, 900), "phone": (390, 844)}
-
-
-def slug(url):
-    """Readable, unique file stem: path slug plus a short hash of the full URL (query and host included)."""
-    p = urlparse(url)
-    readable = re.sub(r"[^A-Za-z0-9._-]+", "_", (p.path.strip("/") or "index") + ("_" + p.query if p.query else ""))[:60]
-    return f"{readable}-{hashlib.sha256(url.encode()).hexdigest()[:8]}"
 
 
 def required_urls(start, routes):
@@ -51,11 +46,25 @@ def may_visit(url, seen, required, max_pages):
     return url not in seen and (url in required or len(seen) < max_pages)
 
 
-def crawl(browser, start, out, max_pages, routes=()):
-    os.makedirs(out, exist_ok=True)
+def _page_key(url):
+    """The page a URL names, as the browser normalises it: no fragment, empty path is "/", host case-folded."""
+    p = urlparse(url)
+    return p.scheme.lower(), p.netloc.lower(), p.path or "/", p.query
+
+
+def redirect_defect(url, final_url, start_url):
+    """A discovered link that lands on another page of the same origin. The start page may legitimately
+    redirect, and another origin is already reported by defects() ("navigation ended on another origin")."""
+    if _page_key(url) == _page_key(start_url) or urlparse(final_url).netloc != urlparse(url).netloc:
+        return False
+    return landing_mismatch(url, final_url)
+
+
+def crawl(browser, start, max_pages, routes=()):
     host = urlparse(start).netloc
     required = set(required_urls(start, routes))
     seen, queue, pages, skipped = set(), required_urls(start, routes), [], []
+    start_url = required_urls(start, routes)[0]
     explicit = set(required_urls(start, routes)[1:])  # --routes entries (the start page may legitimately redirect)
     while queue:
         url = queue.pop(0)  # discovered links are already fragment-free; required routes keep theirs (hash routes)
@@ -67,7 +76,7 @@ def crawl(browser, start, out, max_pages, routes=()):
             continue
         seen.add(url)
         rec = dict(url=url, status=None, phone_status=None, console_errors=[], failed_requests=[], errors=[],
-                   title="", text_chars=0, phone_text_chars=None, shots={})
+                   title="", text_chars=0, phone_text_chars=None)
         for vp, (w, h) in VIEWPORTS.items():
             tag = "" if vp == "desktop" else f"[{vp}] "
             ctx = browser.new_context(viewport={"width": w, "height": h})
@@ -81,7 +90,7 @@ def crawl(browser, start, out, max_pages, routes=()):
                 status = resp.status if resp else None
                 rec["final_url" if vp == "desktop" else "phone_final_url"] = pg.url
                 if url not in explicit and pg.url.split("#")[0] != url.split("#")[0]:
-                    rec.setdefault("redirects", []).append(dict(viewport=vp, url=url, final_url=pg.url))
+                    rec.setdefault("redirects", []).append(dict(viewport=vp, url=url, final_url=pg.url, mismatch=redirect_defect(url, pg.url, start_url)))
                 if url in explicit and landing_mismatch(url, pg.url):
                     rec["errors"].append(f"{tag}required route redirected to {pg.url}")
                 # Links are collected on both viewports: a phone-only nav (hamburger menu) must be crawled too.
@@ -103,12 +112,6 @@ def crawl(browser, start, out, max_pages, routes=()):
                 else:
                     rec["phone_status"] = msg
                 rec["errors"].append(f"{tag}navigation {msg}")
-            try:
-                path = f"{out}/{slug(url)}.{vp}.png"
-                pg.screenshot(path=path, full_page=True)
-                rec["shots"][vp] = path
-            except Exception as e:
-                rec["errors"].append(f"{tag}screenshot {type(e).__name__}: {str(e)[:200]}")
             ctx.close()
         rec["failed_requests"] = sorted(set(rec["failed_requests"]))
         pages.append(rec)
@@ -132,6 +135,10 @@ def defects(pages):
             out.append(f"{p['url']}: page is near-empty on the phone viewport ({pt} chars)")
         for e in p.get("errors", []):
             out.append(f"{p['url']}: {e}")
+        for r in p.get("redirects", []):  # a discovered link that lands on another path/origin is a broken link, not a note
+            if r.get("mismatch"):
+                vp = "" if r.get("viewport", "desktop") == "desktop" else f" ({r['viewport']})"
+                out.append(f"{p['url']}: discovered link redirected to a different page{vp}: {r['final_url']}")
         if p["console_errors"]:
             out.append(f"{p['url']}: {len(p['console_errors'])} console error(s): {p['console_errors'][0]}")
         if p["failed_requests"]:
@@ -158,8 +165,8 @@ def main():
         except Exception as e:
             print(f"FATAL: chromium did not launch ({e}). Run `python3 -m playwright install chromium`.", file=sys.stderr)
             sys.exit(3)
-        site, skipped = crawl(b, a.start, f"{a.out}/site", a.max_pages, a.routes)
-        ref = crawl(b, a.reference, f"{a.out}/reference", a.max_pages)[0] if a.reference else None
+        site, skipped = crawl(b, a.start, a.max_pages, a.routes)
+        ref = crawl(b, a.reference, a.max_pages)[0] if a.reference else None
         b.close()
     d = defects(site)
     redirects = [r for x in site for r in x.get("redirects", [])]
@@ -168,12 +175,13 @@ def main():
         rp = {urlparse(r["url"]).path for r in ref}
         sp = {urlparse(s["url"]).path for s in site}
         report["routes_in_reference_missing_here"] = sorted(rp - sp)
+    os.makedirs(a.out, exist_ok=True)
     json.dump(report, open(f"{a.out}/report.json", "w"), indent=1)
     for pg in site:
         print(f"{pg['status']!s:>5}  {pg['url']}  console_errors={len(pg['console_errors'])} failed={len(pg['failed_requests'])}")
     if ref is not None:
         print(f"reference pages: {len(ref)}; routes missing here: {report['routes_in_reference_missing_here']}")
-    print(f"\nscreenshots: {a.out}/site/*.png" + (f" and {a.out}/reference/*.png" if ref else ""))
+    print(f"\nreport: {a.out}/report.json")
     for rd in redirects:  # login and canonical-slash redirects are normal for discovered links: visible, not defects
         print(f"WARN  {rd['url']} redirected to {rd['final_url']}" + ("" if rd["viewport"] == "desktop" else f" ({rd['viewport']})"))
     if skipped:
@@ -185,7 +193,7 @@ def main():
         for x in d:
             print(" -", x)
         sys.exit(2)
-    print("\nno mechanical defects. You still have to LOOK at the screenshots (see SKILL.md step 3).")
+    print("\nno mechanical defects. You still have to capture the screens with Screenwright and LOOK at them (SKILL.md).")
 
 
 if __name__ == "__main__":

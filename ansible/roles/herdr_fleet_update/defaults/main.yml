@@ -47,3 +47,9 @@ fleet_update_helper: "{{ role_path }}/../../files/fleet-update-state.py"
 
 # Restart the fabric agent once every update step succeeded.
 fleet_update_restart_agent: true
+# Live mode (`herdr-eng update`): a busy host is not deferred. It still gets every step that cannot interrupt a
+# running session (herdr-eng staged as a new release, skills, gh shim, pi build-gate); the fabric-agent restart keeps
+# its busy re-check and waits, and OS packages are skipped on a busy host. The nightly cron leaves this off.
+fleet_update_live: false
+# OS packages (apt security / brew upgrade). `herdr-eng update` turns this off unless --os.
+fleet_update_os_packages: true

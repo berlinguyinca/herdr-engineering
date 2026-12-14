@@ -164,6 +164,10 @@ def read_fabric_token(*, strict: bool = True) -> str | None:
         from_file = None
     if from_file:
         return from_file
+    from .secrets import read_secret
+    stored = read_secret(_FABRIC_TOKEN_ENV, {}, strict=strict)      # ~/.config/herdr-engineering/secrets/<NAME>
+    if stored:
+        return stored.strip()
     try:
         return _host_config_token()
     except OSError:

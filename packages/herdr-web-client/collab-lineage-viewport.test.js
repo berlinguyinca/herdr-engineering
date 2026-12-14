@@ -1,6 +1,7 @@
 // The Mission Workbench lineage graph as a viewport, and the inspector's measured facts (S5).
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { cpuMs } from '../test-cpu-time.js';
 import {
   COL_W, FIT_FLOOR, MAX_DRAWN_EDGES, MAX_DRAWN_NODES, NOT_REPORTED, ROW_H, ZOOM_MAX, ZOOM_MIN, centerOn, clampView, cullGraph, edgeLabel, filterGraph, fitView,
   focusSubgraph, focusKey, focusSelector, inspectorFacts, isVisible, layoutCached, layoutGraph, mergePages, nextNode, panBy, renderGanttSvg, buildGantt, renderGraphSvg,
@@ -77,24 +78,23 @@ test('the selected and keyboard-focused nodes are drawn even when out of view, s
 });
 
 test('rendering is bounded: 5000 nodes at any zoom stay under the node and edge caps, and a redraw is fast', () => {
-  const nodes = Array.from({ length: 5000 }, (_, i) => node(`task:t${i}`, { state: i % 5 ? 'running' : 'done' }));
-  const edges = nodes.slice(1).map((n, i) => edge(i % 3 ? 'dependency' : 'spawn', nodes[Math.floor(i / 3)].id, n.id));
-  const g = { nodes, edges };
-  const t0 = Date.now();
-  const layout = layoutCached(g);
-  const built = Date.now() - t0;
+  const makeGraph = (size) => {
+    const nodes = Array.from({ length: size }, (_, i) => node(`task:t${i}`, { state: i % 5 ? 'running' : 'done' }));
+    const edges = nodes.slice(1).map((n, i) => edge(i % 3 ? 'dependency' : 'spawn', nodes[Math.floor(i / 3)].id, n.id));
+    return { nodes, edges };
+  };
+  const g = makeGraph(5000);
+  const { ms: built, value: layout } = cpuMs(() => layoutCached(g));
   assert.equal(layoutCached(g), layout, 'the layout is cached by content');
   for (const k of [ZOOM_MIN, 0.3, 1, ZOOM_MAX]) {
-    const t1 = Date.now();
-    const html = renderGraphSvg(g, layout, { vw: 1200, vh: 480, view: { x: 0, y: 0, k }, sel: 't1' });
-    const ms = Date.now() - t1;
+    const { ms, value: html } = cpuMs(() => renderGraphSvg(g, layout, { vw: 1200, vh: 480, view: { x: 0, y: 0, k }, sel: 't1' }));
     const n = count(html, /<g class="lin-node/g);
     assert.ok(n >= 1 && n <= MAX_DRAWN_NODES + 2, `zoom ${k}: ${n} nodes`);
     assert.ok(count(html, /<g class="lin-edge/g) <= MAX_DRAWN_EDGES, `zoom ${k}: edges bounded`);
-    assert.ok(ms < 250, `zoom ${k}: a viewport redraw took ${ms} ms`);
+    assert.ok(ms < 250, `zoom ${k}: a viewport redraw took ${ms} ms of CPU`);
     assert.ok(html.length < 400000, `zoom ${k}: ${html.length} bytes of markup`);
   }
-  assert.ok(built < 5000, `layout of 5000 nodes took ${built} ms`);
+  assert.ok(built < 5000, `layout of 5000 nodes took ${built} ms of CPU`);
 });
 
 test('far out the markup drops the second line and link words; close in it has them', () => {

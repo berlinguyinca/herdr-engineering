@@ -33,6 +33,7 @@ SK=$(ls -d ~/.claude/skills/verify-deploy ~/.codex/skills/verify-deploy ~/.pi/ag
 MCP_URL=https://svc.mcp.metabolomics.us/mcp bash "$SK/scripts/probe.sh" https://svc.metabolomics.us "$(git rev-parse HEAD)" /docs /v1/capabilities
 ssh <host> 'bash -s --' < "$SK/../verify-functional/scripts/stub_scan.sh" /opt/<svc>/app   # the deployed tree
 python3 "$SK/../verify-web/scripts/crawl.py" https://svc.metabolomics.us/ .verify/web --reference https://<reference>/
+# + for a web UI: the Screenwright capture from verify-web (`sw test` with base_url = the public URL), screenshots opened
 # + the golden known-answer fixtures from verify-functional, against the public URL
 ```
 

@@ -150,7 +150,7 @@ class ShellProbeRunner:
         if machine == LOCAL_MACHINE:
             cmd = ["sh", "-c", PROBE_SCRIPT]
         else:
-            cmd = [self._ssh, "-o", "BatchMode=yes", "-o", "ConnectTimeout=8",
+            cmd = [self._ssh, "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "--",
                    self._targets.get(machine, machine), "sh", "-s"]
         try:
             done = subprocess.run(cmd, input=None if machine == LOCAL_MACHINE else PROBE_SCRIPT,

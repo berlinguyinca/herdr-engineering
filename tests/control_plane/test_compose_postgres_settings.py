@@ -3,8 +3,9 @@
 Validates shared_buffers=1GB and maintenance_work_mem=256MB are set correctly,
 and that effective_cache_size is unchanged.
 """
-import yaml
 from pathlib import Path
+
+import yaml
 
 
 def test_postgres_memory_flags():

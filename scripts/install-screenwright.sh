@@ -11,7 +11,8 @@
 #   HERDR_SCREENWRIGHT_URL   upstream (default git@github.com:berlinguyinca/screenwright.git)
 #   HERDR_SCREENWRIGHT_DIR   checkout (default ~/.local/share/herdr-engineering/screenwright)
 #   HERDR_SCREENWRIGHT_REF   pin to a tag/sha (detached) instead of tracking main
-#   HERDR_SCREENWRIGHT_NPM=0 skip `npm install` (the dependency step the repo's scripts/sw tells you to run)
+#   HERDR_SCREENWRIGHT_NPM=0 skip the npm dependency step (`npm ci`; scripts/sw needs node_modules/.bin/tsx)
+#   HERDR_SCREENWRIGHT_SWIFT=0 skip building the macOS helper (swright-ax; macOS with swift only)
 #   HERDR_INSTALL_SCREENWRIGHT=0  do nothing
 set -euo pipefail
 
@@ -54,9 +55,22 @@ fi
 after=$(git -C "$DEST" rev-parse HEAD)
 changed=false; [[ $before != "$after" ]] && changed=true
 
-# Dependencies: scripts/sw reports "run: npm install" when node_modules/.bin/tsx is missing. Failure only warns.
+# Dependencies: scripts/sw needs node_modules/.bin/tsx. `npm ci` installs exactly the committed lockfile; `npm install`
+# can rewrite package-lock.json, which leaves the checkout dirty and makes every later run skip the update. Failure only warns.
 if [[ ${HERDR_SCREENWRIGHT_NPM:-1} != 0 && -f $DEST/package.json ]] && { [[ $changed = true ]] || [[ ! -x $DEST/node_modules/.bin/tsx ]]; }; then
-  (cd "$DEST" && npm install --no-audit --no-fund --loglevel=error) >&2 || say "WARNING: npm install failed; run it by hand in $DEST"
+  npm_cmd=(npm install); [[ -f $DEST/package-lock.json ]] && npm_cmd=(npm ci)
+  (cd "$DEST" && "${npm_cmd[@]}" --no-audit --no-fund --loglevel=error) >&2 || say "WARNING: ${npm_cmd[*]} failed; run it by hand in $DEST"
+fi
+
+# macOS adapter: `sw doctor` reports it blocked until the swright-ax helper is built (its .build/ is gitignored upstream).
+helper=$DEST/adapters/macos/helper
+if [[ ${HERDR_SCREENWRIGHT_SWIFT:-1} != 0 && $(uname -s) = Darwin && -f $helper/Package.swift ]] \
+   && { [[ $changed = true ]] || [[ ! -x $helper/.build/release/swright-ax ]]; }; then
+  if command -v swift >/dev/null 2>&1; then
+    swift build -c release --package-path "$helper" >&2 || say "WARNING: swift build of $helper failed; macOS checks stay blocked"
+  else
+    say "WARNING: swift not found (install Xcode or the command line tools); macOS checks stay blocked"
+  fi
 fi
 
 # The repo owns its skill linking (canonical ~/.agents/skills + the four harness dirs); a conflict only warns.

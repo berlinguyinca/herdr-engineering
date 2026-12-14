@@ -149,6 +149,13 @@ def test_a_float_or_bool_for_an_int_field_is_rejected_not_truncated(text: str) -
         parse_policy(f"version: 1\nrules: []\n{text}")
 
 
+@pytest.mark.parametrize("text", ["dispatch:\n  max_executors: 2.5\n", "restart:\n  pi_context_tokens: 1.5e5\n",
+                                  "dispatch:\n  max_executors: 2.0\n", "dispatch:\n  max_executors: true\n"])
+def test_a_float_or_bool_for_a_dispatch_or_restart_int_field_is_rejected_not_truncated(text: str) -> None:
+    with pytest.raises(PolicyError, match="whole number"):
+        parse_policy(f"version: 1\nrules: []\n{text}")
+
+
 def test_ints_for_int_fields_and_ints_or_floats_for_float_fields_still_parse() -> None:
     policy = parse_policy("version: 1\nrules: []\nlimits:\n  per_pane_per_hour: 3\n  breaker_window_s: 12.5\n")
     assert policy.limits.per_pane_per_hour == 3
@@ -911,3 +918,9 @@ def test_the_same_content_printing_reads_on_a_local_pane_are_still_approved(defa
 @pytest.mark.parametrize("action", ["ls src", "git status --short", "wc -l a.py"])
 def test_name_only_and_count_shapes_on_a_remote_pane_are_unchanged(default, action):
     assert decide(default, action, pane=_on("bender")).verdict is Verdict.APPROVE
+
+
+def test_dispatch_and_restart_int_and_float_fields_still_parse() -> None:
+    policy = parse_policy("version: 1\nrules: []\ndispatch:\n  max_executors: 3\nrestart:\n  human_quiet_s: 90\n  handoff_max_age_s: 12.5\n")
+    assert policy.dispatch.max_executors == 3
+    assert (policy.restart.human_quiet_s, policy.restart.handoff_max_age_s) == (90.0, 12.5)

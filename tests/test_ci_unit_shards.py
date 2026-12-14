@@ -182,7 +182,7 @@ def doc(name: str) -> dict:
 @pytest.mark.parametrize("i", range(1, SHARDS + 1))
 def test_each_shard_workflow_has_the_full_pr_pipeline_for_its_slice(i: int) -> None:
     d = doc(f"unit-gates-shard-{i}.yml")
-    assert d["labels"] == {"cluster": "hive-heavy"}
+    assert d["labels"] == {"cluster": "hive-heavy", "cpus": "7", "mem": "31G"}
     assert {"event": "pull_request"} in d["when"] and {"event": "manual"} in d["when"]
     assert d["concurrency"]["group"] == "${CI_WORKFLOW_NAME}-${CI_COMMIT_SOURCE_BRANCH}"
     names = [s["name"] for s in d["steps"]]

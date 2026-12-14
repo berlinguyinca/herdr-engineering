@@ -164,5 +164,5 @@ def evaluate(scanned: Sequence[ScannedPane], policy: Policy,
         findings.append(Finding(item.pane, kind, c.excerpt, c.proposed_keys, decision.verdict,
                                 decision.rule_id, decision.reason, c.action, context,
                                 recommend(kind, item.pane.harness), policy.remediation_for(kind),
-                                decision.gated_branch))
+                                decision.gated_branch, decision.peer_approvable))
     return findings

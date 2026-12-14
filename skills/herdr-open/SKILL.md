@@ -61,6 +61,12 @@ screenshots, dependency output, fixtures, and incidental documentation edits.
 Unchanged files merely read during the task should not trigger an offer. If
 there are no deliverables, finish normally without a viewing prompt.
 
+Screen/UI reviews use Screenwright (`screenwright-review` skill). Its screenshots live in the hidden
+`.screenwright/` directory, which the scan skips; do not copy them out to offer them. `sw review open`
+asks this launcher to open its live review page itself (`open-client.py url <url>`), and `open.ok` in its
+JSON says whether that worked. The URL carries an access key (`?key=`): never pass it to `discover`,
+and never paste it into issues or logs.
+
 Ask once, using the harness's native question UI when available:
 
 > There are 3 files to view. Open all, select files, or skip?

@@ -58,3 +58,43 @@
            else none }}
       # every form a session's host_id may take for this host
       names: "{{ ([fleet_update_host_id, ansible_facts['hostname'], inventory_hostname] + fleet_update_host_aliases) | unique }}"
+
+# herdr's own view, read on the host itself (no sudo, read-only, runs in --check too): how many panes have an agent
+# that is working right now. Only a number leaves the host, never a pane row (titles, directories). Used when the
+# control plane cannot be read (no API key in this run, gateway down), so an idle host is known to be idle and gets
+# its agent restart, and a host with a working agent is known to be busy. On by default in live mode
+# (`herdr-eng update`); the nightly play keeps its control-plane-only signal unless fleet_update_herdr_busy is set.
+- name: "Fleet update: count this host's working herdr agents (read-only, no sudo)"
+  ansible.builtin.shell: |
+    herdr pane list 2>/dev/null | python3 -c '
+    import json, os, sys
+    me = os.environ.get("HERDR_SELF_PANE", "")
+    try:
+        panes = json.load(sys.stdin)["result"]["panes"]
+        print(sum(1 for p in panes if isinstance(p, dict) and p.get("agent_status") == "working"
+                  and not (me and p.get("pane_id") == me)))
+    except Exception:
+        print("unknown")'
+  # the pane that started `herdr-eng update` on this machine (an agent running the skill, the prefix+u popup) is not
+  # counted: otherwise a run started from an agent would always find its own controller busy
+  environment:
+    HERDR_SELF_PANE: "{{ fleet_update_self_pane | default('') }}"
+  register: fleet_update_herdr_working
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  become: false
+  when: fleet_update_herdr_busy | default(fleet_update_live | default(false)) | bool
+
+- name: "Fleet update: add herdr's count to the busy signal (it can only add busy, never remove it)"
+  vars:
+    herdr_ok: "{{ fleet_update_herdr_working is not skipped and (fleet_update_herdr_working.stdout | default('') | trim) is match('^[0-9]+$') }}"
+  ansible.builtin.set_fact:
+    fleet_update_busy_input: >-
+      {{ fleet_update_busy_input | combine({'herdr_working': fleet_update_herdr_working.stdout | trim | int})
+         if herdr_ok | bool else fleet_update_busy_input }}
+    # where the answer came from, for the report: herdr alone only when the control plane gave nothing at all
+    fleet_update_busy_source: >-
+      {{ 'herdr' if (herdr_ok | bool and fleet_update_busy_input.agents_running is none
+                     and fleet_update_active_hosts is none)
+         else ('control plane + herdr' if herdr_ok | bool else 'control plane') }}

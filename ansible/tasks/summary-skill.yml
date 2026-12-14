@@ -11,7 +11,12 @@
     - name: "Install or upgrade the summary skill from the selected release"
       ansible.builtin.command:
         argv:
-          - python3
+          # The shared venv's interpreter, not the host's bare python3: the CLI imports
+          # PyYAML at startup and Homebrew's python3 on the Macs has none (fleet update
+          # 2026-12-11 failed this task on mac and bigmac with ModuleNotFoundError: yaml).
+          # stage-release.py installs the release's dependencies into this venv; the
+          # PYTHONPATH below still runs the selected release's own code.
+          - "{{ fleet_home }}/.venvs/herdr-engineering/bin/python"
           - -m
           - herdr_engineering.cli
           - summary
