@@ -79,14 +79,10 @@ def _is_non_source_dir(name: str, directory: Path) -> bool:
     # changing only its capitalisation.
     if name in _NON_SOURCE_DIR_NAMES:
         return True
-    # Name shape alone is not enough: `.venv_policy/` is a plausible source
-    # directory and exempting it would silence the guard there while the
-    # minimum-count assertion kept passing. A directory is only treated as an
-    # environment when it actually carries the pyvenv.cfg marker, or when its
-    # name is exactly a venv directory name.
     # The marker alone decides. Real environments carry pyvenv.cfg whatever
-    # they are named, and an exact-name exception would only add ways for a
-    # source directory to slip past the guard.
+    # they are named, so a name test adds nothing and only creates ways for a
+    # source directory - `.venv_policy/`, say - to slip past the guard while
+    # the minimum-count assertion kept passing.
     return any((directory / marker).is_file() for marker in _ENV_MARKER_FILES)
 
 
