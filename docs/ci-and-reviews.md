@@ -46,30 +46,33 @@ When branch protection requires `ci/woodpecker/pr/*` but a PR shows **zero** che
 Diagnose before touching branch protection. The hook must be present *and* active *and* subscribed to `pull_request`; an inactive hook or one missing that event produces the same zero-check symptom:
 
 ```bash
-gh api --paginate "repos/OWNER/REPO/hooks" --jq '
-  def parts($u):
-    ($u | split("://")) as $sc
-    | (if ($sc | length) > 1 then ($sc[1:]) | join("://") else $u end) as $rest
-    | ($rest | split("?")[0] | split("#")[0]) as $noquery
-    | ($noquery | split("/")) as $segs
-    | ($segs[0] // "" | split("@") | last) as $authority
-    | { scheme: ($sc[0] // ""),
-        host: ($authority | split(":")[0] | ascii_downcase),
-        port: ($authority | split(":")[1]),
-        path: ("/" + ((($segs[1:] // []) | join("/")))) };
-  .[]
-    | (.config.url // "") as $u
-    | parts($u) as $p
-    | select($p.host == "ci.metabolomics.us")
-    | { id: .id, active: .active, events: ((.events // []) | join(",")),
-        scheme: $p.scheme, host: $p.host,
-        port: ($p.port // (if ($p.scheme | ascii_downcase) == "http" then "80" else "443" end)),
-        path: $p.path }'
+gh api --paginate "repos/OWNER/REPO/hooks" --jq 'def first($s; $sep): (($s | split($sep))[0] // "");
+def lastof($s; $sep): (($s | split($sep)) | last // "");
+def pathof($s): (($s | split("/")) | .[1:] | join("/")) // "";
+def parts($u):
+  (if ($u | type) == "string" then $u else "" end) as $s
+  | ($s | split("://")) as $sc
+  | (if ($sc | length) > 1 then ($sc[1:] | join("://")) else $s end) as $rest
+  | first(first($rest; "?"); "#") as $noquery
+  | (first($noquery; "/")) as $authority0
+  | (lastof($authority0; "@")) as $authority
+  | { scheme: ($sc[0] // ""),
+      host: (first($authority; ":") | ascii_downcase),
+      port: ((($authority | split(":"))[1]) // ""),
+      path: ("/" + pathof($noquery)) };
+.[]
+  | (.config.url // "") as $u
+  | parts($u) as $p
+  | select($p.host == "ci.metabolomics.us")
+  | { id: .id, active: .active, events: ((.events // []) | join(",")),
+      scheme: $p.scheme, host: $p.host,
+      port: (if $p.port == "" then (if ($p.scheme | ascii_downcase) == "http" then "80" else "443" end) else $p.port end),
+      path: $p.path }'
 ```
 
 The query is removed before the authority is parsed. Otherwise a query can land in the port field — `https://ci.metabolomics.us:8443?x=a/b` reports port `8443?x=a` when parsed the other way round. Userinfo is stripped too, since reading the port first turns the password of `https://u:p@ci.metabolomics.us:8443/…` into the port.
 
-Output is an object of scheme, host, port, path and events, never the URL. The scheme is printed because it selects the default port and identifies the listener: a hook on `http://` is not the HTTPS endpoint Woodpecker serves, and without it the two are indistinguishable in the output. The hook URL carries `?access_token=` holding a token signed with the repository's secret, so emitting `.config.url` publishes a credential into a terminal, ticket or log. The default port follows the scheme, so `http://` yields 80 rather than 443, and a hook at the host root reports path `/` instead of aborting the diagnostic.
+Output is an object of scheme, host, port, path and events, never the URL. The scheme is printed because it selects the default port and identifies the listener: a hook on `http://` is not the HTTPS endpoint Woodpecker serves, and without it the two are indistinguishable in the output. The hook URL carries `?access_token=` holding a token signed with the repository's secret, so emitting `.config.url` publishes a credential into a terminal, ticket or log. The default port follows the scheme, so `http://` yields 80 rather than 443, and a hook at the host root reports path `/` instead of aborting the diagnostic. Every indexed split is guarded, so a hook with a missing, null or non-string URL is skipped rather than fatal — one malformed entry must not hide the valid hook, and `split("?")` on an empty string yields `[]`, whose first element is null.
 
 This reports host, port, path and events without ever emitting the URL. That matters: the hook URL carries `?access_token=` holding a token signed with the repository's secret, so printing `.config.url` verbatim publishes a credential into a terminal, ticket or log.
 
