@@ -57,11 +57,22 @@ ROOT = Path(__file__).resolve().parents[2]
 # Trees rglob would otherwise walk into that are not project source: installed
 # distributions, build output, and VCS metadata. A launcher rule that applies to
 # our code says nothing about a third-party package's own test harness.
-_NON_SOURCE_DIRS = frozenset({
-    ".venv", "venv", ".tox", ".nox", "node_modules", ".git",
-    "__pycache__", ".mypy_cache", ".pytest_cache", ".ruff_cache",
+# Virtualenvs, installed distributions and tool caches. Matching on a substring
+# rather than an enumerated name list keeps this correct for `.venv/`,
+# `.venv-test/` and `.venv312/`, all gitignored but all walked by rglob.
+_NON_SOURCE_DIR_MARKERS = ("venv", "tox", "nox", "site-packages", "__pycache__")
+_NON_SOURCE_DIR_NAMES = frozenset({
+    "node_modules", ".git", ".mypy_cache", ".pytest_cache", ".ruff_cache",
     "build", "dist", ".eggs",
 })
+
+
+def _is_non_source_dir(name: str) -> bool:
+    lowered = name.lower()
+    return (
+        lowered in _NON_SOURCE_DIR_NAMES
+        or any(marker in lowered for marker in _NON_SOURCE_DIR_MARKERS)
+    )
 
 
 def _launchers() -> list[Path]:
@@ -69,7 +80,7 @@ def _launchers() -> list[Path]:
     return [
         p for p in ROOT.rglob("*.py")
         if p.name not in skip
-        and not _NON_SOURCE_DIRS.intersection(p.relative_to(ROOT).parts[:-1])
+        and not any(_is_non_source_dir(d) for d in p.relative_to(ROOT).parts[:-1])
         and "listen_addresses" in p.read_text()
         and p.parts[-2] != "playwright"
     ]
