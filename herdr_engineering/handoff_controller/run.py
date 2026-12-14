@@ -786,6 +786,7 @@ def _successor_not_grown(ctl: Controller, events: Sequence[HandoffEvent], pane: 
     matches no session: the gate never applies to an arbitrary later session of the pane (the pane's successor is then
     handed off by the usual trigger, without waiting for growth)."""
     if not any(e.event == "handoff.succeeded" and e.successor_pane_id == pane.pane_id  # this pane's successor session,
+               and e.successor_session_id is not None  # a succeeded event without a successor id matches no session
                and e.successor_session_id == ref.session_id for e in events):  # not a later one
         return False
     base = ctl._successor_base.setdefault((pane.pane_id, ref.session_id), used)
