@@ -55,12 +55,8 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 # Trees rglob would otherwise walk into that are not project source: installed
-# distributions, build output, and VCS metadata. A launcher rule that applies to
+# distributions, tool caches and VCS metadata. A launcher rule that applies to
 # our code says nothing about a third-party package's own test harness.
-# Virtualenvs, installed distributions and tool caches. The name list is exact;
-# virtualenvs are recognised by shape (a `pyvenv.cfg` marker or a `.venv`
-# prefix) so `.venv/`, `.venv-test/` and `.venv312/` are all caught without
-# exempting project directories whose names merely contain a marker substring.
 # Names that are never project source. `build` and `dist` are deliberately
 # absent: both are conventional *source* directory names in some projects, and
 # exempting them would silence the guard exactly where launchers are likely to
@@ -77,8 +73,11 @@ _ENV_MARKER_FILES = ("pyvenv.cfg",)
 
 def _is_non_source_dir(name: str, directory: Path) -> bool:
     """`directory` is the directory named `name`, resolved against the root."""
-    lowered = name.lower()
-    if lowered in _NON_SOURCE_DIR_NAMES:
+    # Compared as written, not case-folded: on a case-sensitive filesystem
+    # `Node_Modules/` is a different directory from `node_modules/`, and
+    # folding the case would let a source directory bypass the guard by
+    # changing only its capitalisation.
+    if name in _NON_SOURCE_DIR_NAMES:
         return True
     # Name shape alone is not enough: `.venv_policy/` is a plausible source
     # directory and exempting it would silence the guard there while the
