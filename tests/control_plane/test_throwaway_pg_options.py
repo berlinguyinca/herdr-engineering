@@ -65,8 +65,11 @@ ROOT = Path(__file__).resolve().parents[2]
 # absent: both are conventional *source* directory names in some projects, and
 # exempting them would silence the guard exactly where launchers are likely to
 # live. Generated output is recognised by marker instead, as with venvs.
+# Only names whose bare form is unambiguous. `.tox` and `.nox` are the
+# conventional cache directories; a bare `tox/` or `nox/` can hold project
+# source and is therefore left to the marker check.
 _NON_SOURCE_DIR_NAMES = frozenset({
-    "tox", "nox", "node_modules", ".git", "site-packages", "__pycache__",
+    ".git", "node_modules", "__pycache__",
     ".mypy_cache", ".pytest_cache", ".ruff_cache", ".eggs",
 })
 _ENV_MARKER_FILES = ("pyvenv.cfg",)
