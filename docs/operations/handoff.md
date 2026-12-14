@@ -432,12 +432,17 @@ successor releases the source, and only when Herdr reports an agent in the pane.
 > Context is nearly full; hand off now. 1) Start no new work. 2) Wait for your subagents to finish. 3) If you changed files,
 > commit and push them to the feature branch, never main. 4) Always, even with nothing to commit, write the briefing:
 > herdr-handoff create --source-pane "$HERDR_PANE_ID" --target-harness <harness> --goal "<the task>" --resume-point "<the
-> next step>", plus one --completed, --remaining, --decision, --risk or --next-command per item. 5) Stop. Your successor may
-> ask you questions; answer them.
+> next step>", plus one --completed, --remaining, --decision, --risk or --next-command per item. 5) Stop after creating
+> the briefing. The Herdr controller will launch and confirm the successor. Do not launch a successor yourself. Stay
+> available for its questions.
 
 Step 4 is spelled out because a session that finds nothing to commit otherwise stops without a briefing (qwen4 did in the
 end-to-end run), and the controller finds a briefing by its recorded source pane, which `herdr-handoff create` records only
 with `--source-pane`. Without a briefing the controller writes the fallback one from the transcript.
+
+This order is for controller-managed sessions. The controller owns both checkpointing and launch, including when it writes
+a fallback briefing. For a manual or standalone autopilot handoff, run `herdr-handoff takeover <handoff_id>` after
+creating the briefing and require confirmation before reporting success.
 
 (When the controller does not know whether subagents run, step 2 says to list the background agents first.) It is submitted
 with `herdr agent prompt` (Herdr's own submission, bracketed paste), and only when Herdr reports the agent idle or done and

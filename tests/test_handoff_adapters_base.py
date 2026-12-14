@@ -50,7 +50,7 @@ def test_drain_order_briefing_step_is_unconditional_and_names_the_source_pane(kn
     text = drain_order(known, Harness.PI)
     assert "Always, even with nothing to commit, write the briefing" in text
     assert 'herdr-handoff create --source-pane "$HERDR_PANE_ID" --target-harness pi --goal' in text
-    assert "--resume-point" in text and "successor may ask you questions" in text
+    assert "--resume-point" in text and "Stay available for its questions" in text
 
 
 def test_drain_order_unknown_asks_to_list_and_wait_for_background_agents():
@@ -66,6 +66,13 @@ def test_drain_order_fits_900_bytes_for_every_harness(harness, known):
     text = drain_order(known, harness)
     assert harness.value in text
     TypedInput(text=text, submit_keys=("Enter",))
+
+
+@pytest.mark.parametrize("known", [True, False])
+def test_controller_drain_names_the_only_launch_owner(known):
+    text = drain_order(known, Harness.CODEX)
+    assert text.index("herdr-handoff create") < text.index("controller will launch and confirm")
+    assert "Do not launch a successor yourself" in text
 
 
 def test_known_model_resolves_from_table():
