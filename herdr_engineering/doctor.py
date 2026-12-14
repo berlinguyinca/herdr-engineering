@@ -234,6 +234,16 @@ def run_doctor(config: dict[str, Any] | None = None,
         report.add(name, "ok" if ok else ("fail" if strict and finding.blocking else "warn"),
                    finding.detail + (f"; fix: {finding.fix}" if finding.fix else ""), {"state": finding.state.value})
 
+    # sessions the controller can see: Herdr's agent-state integrations must be installed for every harness that runs
+    try:
+        from .handoff_controller_state import integration_items
+        rows = integration_items(os.environ)
+        bad = [r for r in rows if r.action == "missing"]
+        report.add("handoff_sessions", ("fail" if strict else "warn") if bad else ("ok" if rows[0].action == "ok" else "unknown"),
+                   "; ".join(r.detail for r in (bad or rows)), {"missing": [r.target for r in bad]})
+    except Exception as exc:  # doctor must never crash on an optional section
+        report.add("handoff_sessions", "warn", f"integration check failed: {type(exc).__name__}")
+
     # herdr-memory managed adapters (only when opted in; never fake healthy)
     try:
         from .memory_install import MemoryInstaller

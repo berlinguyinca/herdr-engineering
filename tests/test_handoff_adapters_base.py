@@ -43,6 +43,16 @@ def test_drain_order_known_lists_steps_in_spec_order():
     assert "main" in text and "pi" in text
 
 
+@pytest.mark.parametrize("known", [True, False])
+def test_drain_order_briefing_step_is_unconditional_and_names_the_source_pane(known):
+    """A session with nothing to commit must still write the briefing, and the controller only finds a briefing whose
+    source pane is recorded, which `herdr-handoff create` does only with `--source-pane`."""
+    text = drain_order(known, Harness.PI)
+    assert "Always, even with nothing to commit, write the briefing" in text
+    assert 'herdr-handoff create --source-pane "$HERDR_PANE_ID" --target-harness pi --goal' in text
+    assert "--resume-point" in text and "successor may ask you questions" in text
+
+
 def test_drain_order_unknown_asks_to_list_and_wait_for_background_agents():
     text = drain_order(False, Harness.CODEX)
     assert "List your background agents, then wait for them to finish" in text

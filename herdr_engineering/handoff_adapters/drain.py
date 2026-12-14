@@ -1,22 +1,26 @@
-"""The fixed drain order typed into a session whose context is nearly full."""
+"""The fixed drain order typed into a session whose context is nearly full.
+
+Step 4 names the exact command: a session that sees nothing to commit otherwise stops without a
+briefing (qwen4 did, in the end-to-end run), and `herdr-handoff create` records the source pane
+the controller matches the briefing by only when `--source-pane` is given."""
 from .base import Harness
 
 DRAIN_ORDER_KNOWN = (
     "Context is nearly full; hand off now. "
     "1) Start no new work. "
     "2) Wait for your subagents to finish. "
-    "3) Commit and push to the feature branch, never main. "
-    "4) Write the briefing with herdr-handoff create, target {target}. "
-    "5) Stop."
+    "3) If you changed files, commit and push them to the feature branch, never main. "
+    "4) Always, even with nothing to commit, write the briefing: herdr-handoff create --source-pane \"$HERDR_PANE_ID\" --target-harness {target} --goal \"<the task>\" --resume-point \"<the next step>\", plus one --completed, --remaining, --decision, --risk or --next-command per item. "
+    "5) Stop. Your successor may ask you questions; answer them."
 )
 
 DRAIN_ORDER_UNKNOWN_SUBAGENTS = (
     "Context is nearly full; hand off now. "
     "1) Start no new work. "
     "2) List your background agents, then wait for them to finish. "
-    "3) Commit and push to the feature branch, never main. "
-    "4) Write the briefing with herdr-handoff create, target {target}. "
-    "5) Stop."
+    "3) If you changed files, commit and push them to the feature branch, never main. "
+    "4) Always, even with nothing to commit, write the briefing: herdr-handoff create --source-pane \"$HERDR_PANE_ID\" --target-harness {target} --goal \"<the task>\" --resume-point \"<the next step>\", plus one --completed, --remaining, --decision, --risk or --next-command per item. "
+    "5) Stop. Your successor may ask you questions; answer them."
 )
 
 
