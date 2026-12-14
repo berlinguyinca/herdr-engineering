@@ -58,7 +58,7 @@ Extract the hostname — strip the path, query and fragment, then any userinfo, 
 
 Confirm the server is healthy by asking whether *other* repositories are still building; a shared Woodpecker instance keeps working while one repository is silent. Two traps worth knowing, both hit while diagnosing this on 2026-12-13:
 
-- **The server journal can lie.** On the CI host `journalctl -u woodpecker-server` stopped hours before pipelines that the database shows as running. Trust the pipeline rows, not the journal.
+- **The server journal looks stale after a redeploy.** A `woodpecker-server` restart replaces the unit's journal window, so `journalctl -u woodpecker-server` can appear to stop hours before pipelines the database shows as running. Compare `systemctl show woodpecker-server -p ActiveEnterTimestamp` with the gap before concluding the journal is unreliable; the pipeline rows remain the authority on what actually ran.
 - **`token is unverifiable: error while executing keyfunc: sql: no rows in result set` is noise, not this fault.** Those lines continue while other repositories' pipelines succeed. They are not evidence of database corruption, and an empty `configs` table for a repository is a *consequence* of the missing webhook, not a cause.
 
 The webhook carries a hook token signed with the repository's `hash`; re-registering the repository through the Woodpecker UI is the durable fix, since Woodpecker then owns the secret. Hand-signing a token to recreate the hook works, but a later repository re-sync can silently clobber it.
