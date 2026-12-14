@@ -51,15 +51,16 @@ def lastof($s; $sep): (($s | split($sep)) | last // "");
 def pathof($s): (($s | split("/")) | .[1:] | join("/")) // "";
 def parts($u):
   (if ($u | type) == "string" then $u else "" end) as $s
-  | ($s | split("://")) as $sc
-  | (if ($sc | length) > 1 then ($sc[1:] | join("://")) else $s end) as $rest
-  | first(first($rest; "?"); "#") as $noquery
-  | (first($noquery; "/")) as $authority0
+  | first(first($s; "?"); "#") as $noquery
+  | ($noquery | split("://")) as $sc
+  | (($sc | length) > 1) as $has_scheme
+  | (if ($sc | length) > 1 then ($sc[1:] | join("://")) else $noquery end) as $rest
+  | (first($rest; "/")) as $authority0
   | (lastof($authority0; "@")) as $authority
-  | { scheme: ((first($sc[0] // ""; "/?#@:") | if test("^[A-Za-z][A-Za-z0-9+.-]*$") then . else "" end)),
+  | { scheme: (if $has_scheme then ((first($sc[0] // ""; "/?#@:") | if test("^[A-Za-z][A-Za-z0-9+.-]*$") then . else "" end)) else "" end),
       host: (first($authority; ":") | ascii_downcase),
       port: ((($authority | split(":"))[1]) // ""),
-      path: ("/" + pathof($noquery)) };
+      path: ("/" + pathof($rest)) };
 .[]
   | (.config.url // "") as $u
   | parts($u) as $p
@@ -70,7 +71,7 @@ def parts($u):
       path: $p.path }'
 ```
 
-The `scheme` field is bounded to a literal scheme token, so it can never carry URL text. For a scheme-less hook whose query holds an absolute URL — `ci.metabolomics.us/api/hook?access_token=SECRET` — an unbounded scheme field prints the credential. Bounding it also makes such a hook report an empty scheme rather than leaking, which is the correct reading: it has no scheme.
+The query and fragment are stripped from the whole URL before anything is split on `://`, so a query holding an absolute URL cannot be mistaken for a scheme separator: `ci.metabolomics.us?x=a://b@c/p` would otherwise report host `c`. A scheme is only reported when the string actually contains `://`; a bare hostname matches a scheme-shaped regex, so the token test alone is not enough. For a scheme-less hook whose query holds an absolute URL — `ci.metabolomics.us/api/hook?access_token=SECRET` — an unbounded scheme field prints the credential. Bounding it also makes such a hook report an empty scheme rather than leaking, which is the correct reading: it has no scheme.
 
 The query is removed before the authority is parsed. Otherwise a query can land in the port field — `https://ci.metabolomics.us:8443?x=a/b` reports port `8443?x=a` when parsed the other way round. Userinfo is stripped too, since reading the port first turns the password of `https://u:p@ci.metabolomics.us:8443/…` into the port.
 
