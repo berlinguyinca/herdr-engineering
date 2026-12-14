@@ -70,11 +70,15 @@ _NON_SOURCE_DIR_NAMES = frozenset({
 def _is_non_source_dir(name: str, directory: Path) -> bool:
     """`directory` is the directory named `name`, resolved against the root."""
     lowered = name.lower()
-    if lowered in _NON_SOURCE_DIR_NAMES or lowered.startswith(".venv"):
+    if lowered in _NON_SOURCE_DIR_NAMES:
         return True
-    # A virtualenv carries pyvenv.cfg at its root. Checking for it is what
-    # distinguishes an environment directory from project source that happens
-    # to have a venv-shaped name, so such a directory is still scanned.
+    # Name shape alone is not enough: `.venv_policy/` is a plausible source
+    # directory and exempting it would silence the guard there while the
+    # minimum-count assertion kept passing. A directory is only treated as an
+    # environment when it actually carries the pyvenv.cfg marker, or when its
+    # name is exactly a venv directory name.
+    if lowered in {".venv", "venv", ".virtualenv"}:
+        return True
     return (directory / "pyvenv.cfg").is_file()
 
 
