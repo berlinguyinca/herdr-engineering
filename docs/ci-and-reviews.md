@@ -49,8 +49,10 @@ Diagnose before touching branch protection. The hook must be present *and* activ
 gh api --paginate "repos/OWNER/REPO/hooks" \
   --jq '.[] | ((.config.url | split("//")[1] | split("/")[0] | split("?")[0] | split("#")[0] | split("@") | last | split(":")[0] | ascii_downcase)) as $h
         | select($h == "ci.metabolomics.us")
-        | "id=\(.id) active=\(.active) events=\(.events|join(",")) path=\(.config.url | split("//")[1] | split("/") | .[1:] | join("/") | split("?")[0])"'
+        | "id=\(.id) active=\(.active) events=\(.events|join(",")) path=\((.config.url | split("//")[1] | split("?")[0] | split("#")[0] | split("/") | .[1:] | join("/")))"'
 ```
+
+Strip the query and fragment before splitting on `/`. The reverse order lets a query value stand in for the endpoint: `https://ci.metabolomics.us?x=a/b` reports path `b` under the split-first order and the empty path under the correct one.
 
 Matching the host is not enough on its own: a hook on the Woodpecker host pointed at some other path delivers nothing to CI, so read the path too and expect `/api/hook`. A wildcard subscription counts as subscribed. GitHub accepts `events: ["*"]` in place of an explicit list and then delivers pull request events, so a hook showing `events=*` is correctly wired and must not be reported as an event mismatch.
 
