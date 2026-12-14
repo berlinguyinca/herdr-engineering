@@ -85,8 +85,9 @@ def _is_non_source_dir(name: str, directory: Path) -> bool:
     # minimum-count assertion kept passing. A directory is only treated as an
     # environment when it actually carries the pyvenv.cfg marker, or when its
     # name is exactly a venv directory name.
-    if lowered in {".venv", "venv", ".virtualenv"}:
-        return True
+    # The marker alone decides. Real environments carry pyvenv.cfg whatever
+    # they are named, and an exact-name exception would only add ways for a
+    # source directory to slip past the guard.
     return any((directory / marker).is_file() for marker in _ENV_MARKER_FILES)
 
 
