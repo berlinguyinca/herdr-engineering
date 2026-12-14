@@ -1978,3 +1978,10 @@ def test_record_settles_the_ledger_it_wrote_and_not_the_one_the_shell_points_at(
     assert not (real_state / "handoff-autopilot.json").exists(), (
         "`--home` named a different tree; nothing may be written to the ambient one"
     )
+
+def test_standalone_autopilot_requires_takeover_after_creating_the_briefing():
+    text = ha.prompt_text(percent=90, threshold=80, harness="codex", boundary="stop", session_id="s1")
+    assert "herdr-handoff create --session-id s1" in text
+    assert text.index("herdr-handoff create") < text.index("herdr-handoff takeover <handoff_id>")
+    assert "herdr-handoff launch <handoff_id>" not in text
+    assert "successor is confirmed" in text

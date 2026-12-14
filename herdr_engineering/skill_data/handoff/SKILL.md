@@ -9,7 +9,7 @@ Usage: `/handoff [pi|claude|codex|opencode]`. With no argument the target is the
 
 This skill composes the briefing and then reuses the `herdr-handoff` CLI (`create`, then `takeover`); it does not fork it. It is the *default-target, history-grounded* form of the explicit `/herdr::toClaude`, `/herdr::toPi`, `/herdr::toCodex` and `/herdr::toOpenCode` commands, which use the same two CLI calls. Pi's built-in `/handoff` is a different, planner-worker feature: this skill does not replace it. For a read-only narrative of the session, use `/summary`.
 
-Remain otherwise read-only: never modify files, commit, push, build, deploy or restart anything. The only writes are the handoff files `herdr-handoff` makes under its own outbox, the new pane it opens, and the close of the pane it replaces (which happens only after the successor is proven live, and never while that pane still holds work).
+Make the source worktree durable when authorized, then transfer the session. Leave unrelated files and services alone. Close the source pane only through takeover, after the successor is confirmed live and the source’s work is durable.
 
 ## 1. Pick the target
 
@@ -46,8 +46,8 @@ Rules: never fabricate paths, hashes, URLs, counts or results; mark doubt in `un
 
 1. Check the CLI: `herdr-handoff --version` must print `0.5.0` or newer (older versions lack the flags below, and pre-0.3.0 cannot close a replaced pane at all). If it is missing or older, stop and tell the user to update herdr-handoff; do not fall back to a thinner briefing silently.
 2. Create, passing the JSON on stdin through a quoted heredoc:
-   `herdr-handoff create --goal "<goal>" --source-harness <source> --target-harness <target> --constraint "Source launches successor" --from-json - <<'HANDOFF_EOF'` ... `HANDOFF_EOF`
-   Add `--model <id>` only if the user asked for a model. The command prints the queued envelope; take `handoff_id` from it. A validation error means fix the briefing and retry. Creating the briefing only queues it. For a handoff, continue through takeover with the returned ID before reporting success or ending the turn. For an explicit queue-only request, omit the source-launch constraint.
+   `herdr-handoff create --goal "<goal>" --source-harness <source> --target-harness <target> --from-json - <<'HANDOFF_EOF'` ... `HANDOFF_EOF`
+   Add `--model <id>` only if the user asked for a model. The command prints the queued envelope; take `handoff_id` from it. A validation error means fix the briefing and retry. Creating the briefing only queues it. For a handoff, continue through takeover with the returned ID before reporting success or ending the turn. A request to queue a briefing without launching is the exception. When the Herdr controller sends a drain order, follow that order and let the controller launch the successor.
 3. Check for running work first. Closing this pane ends this session and every subagent or background task it started, and `takeover` cannot see them. Before running `herdr-handoff takeover`, wait for subagents and background tasks to finish and record their results in the briefing, or list what is still running under `remaining`. If something is still running and cannot be waited for, hand over with `--keep-source` so it is not killed, and tell the user the old pane is still open.
 4. Make the source worktree durable, then hand over: commit and push what matters, from the worktree `git -C <worktree>` resolves to (for a linked worktree that is its own path, not the upstream checkout), and only then run `herdr-handoff takeover <handoff_id> --cwd <worktree>`.
    - `status: interactive_started`: the target is running in this tab (a split of this pane, else a new tab or workspace) with a prompt to read the handoff document first, and this pane is closing. Report only what the result actually reports; never claim the old session was closed when it was not.

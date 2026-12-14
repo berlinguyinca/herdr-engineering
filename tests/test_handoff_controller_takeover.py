@@ -19,10 +19,8 @@ import pytest
 from herdr_engineering.handoff_adapters import adapter_for
 from herdr_engineering.handoff_adapters.base import ExitPlan, Harness, SessionRef, TypedInput
 from herdr_engineering.handoff_controller import kept as kept_store
-from herdr_engineering.handoff_controller import run as controller
 from herdr_engineering.handoff_controller.config import ControllerConfig
 from herdr_engineering.handoff_controller.events import (
-    Chain,
     Colour,
     EventLog,
     HandoffEvent,
@@ -628,44 +626,6 @@ def test_a_repeated_takeover_of_a_kept_source_reuses_the_one_child(server: Isola
                          server.cli, store_root=store, worktree=work, push_allowed=True, env=server.env, **FAST)
     assert (again.event, again.successor_pane_id) == ("handoff.succeeded", first.successor_pane_id)
     assert len(panes(server)) == 2
-
-
-@herdr_server
-@pytest.mark.parametrize("already_launched", [True, False])
-def test_controller_does_not_checkpoint_a_source_managed_launch(
-        server: IsolatedHerdr, handoff: HandoffCli, tmp_path: Path, already_launched: bool) -> None:
-    work, store = make_repo(tmp_path, dirty=False), tmp_path / "store"
-    source = start_idle(server)
-    args = ["--root", str(store), "create", "--goal", "carry on", "--source-pane", source,
-            "--source-harness", "claude", "--target-harness", "claude", "--worktree", str(work)]
-    if not already_launched:
-        args += ["--constraint", "Source launches successor"]
-    created = handoff.run(args, timeout_s=60)
-    assert created.returncode == 0, created.stderr
-    handoff_id = json.loads(created.stdout)["handoff_id"]
-    child = None
-    if already_launched:
-        launched = classify(handoff.takeover(store, handoff_id, parent_pane=source, worktree=work,
-                                             exit_plan=ADAPTER.exit_plan(), allow_dirty=False, keep_source=True,
-                                             confirm_timeout_s=60.0, timeout_s=90.0))
-        assert launched.outcome is Outcome.KEPT, launched
-        child = launched.child_pane
-
-    (work / "a.txt").write_text("work in progress\n")
-    ctl = controller.Controller(ControllerConfig(push_default=True), store, tmp_path / "state", server.env,
-                                server.cli, handoff, EventLog(store), adapters={Harness.CLAUDE: ADAPTER},
-                                takeover_kwargs={"confirm_timeout_s": 60.0, "retry_delay_s": 0.0})
-    controller._finish(ctl, make_ref(source, work), Chain(handoff_id, 0, None, handoff_id, False),
-                       controller.PaneRuntime(None), None)
-
-    diff = subprocess.run(["git", "-C", str(work), "diff", "--", "a.txt"], check=True,
-                          capture_output=True, text=True).stdout
-    assert "+work in progress" in diff
-    assert len(panes(server)) == 2
-    succeeded = [event for event in ctl.log.read() if event.event == "handoff.succeeded"]
-    assert len(succeeded) == 1
-    if child is not None:
-        assert succeeded[0].successor_pane_id == child
 
 
 @herdr_server

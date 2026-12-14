@@ -399,18 +399,15 @@ and nothing is created. `herdr-eng side-pane ensure --tab` is documented with pl
    attempt, so a restarted controller never types it twice. If the order could not be typed within 30 minutes, the chain
    ends red (`drain_timeout`, `blocked` and so on, below); over the ceiling it takes the last resort instead.
 3. The session carries out the order: starts no new work, waits for its subagents, commits and pushes to the feature branch,
-   writes the briefing with `herdr-handoff create`, and attempts takeover with the returned ID. The controller can
-   reuse that successor or launch it if the session could only create the briefing. It looks for the briefing once per tick,
-   for up to 5 minutes after the order was typed. `handoff.drained` and `handoff.briefing_written` follow. The controller then
+   and writes the briefing with `herdr-handoff create`. The controller looks for the briefing once per tick, for up to
+   5 minutes after the order was typed. `handoff.drained` and `handoff.briefing_written` follow. The controller then
    keeps looking while the session works: the fallback writer (step 4) runs only after the session has been quiet (idle,
    no live subagents) for 5 minutes, or 30 minutes after the trigger, and never sooner than 5 minutes after the order was
    typed. Over the ceiling the quiet time is not waited for: the fallback runs 5 minutes after the order was typed.
 4. If no briefing appeared by then, the controller writes one itself with the fallback writer (below):
    `handoff.briefing_fallback`. If that cannot write one either, the chain ends red (`no_briefing`).
 5. A checkpoint commit of tracked changes on the feature branch (`wip: auto-handoff checkpoint`), `handoff.wip_committed`.
-   The controller skips the checkpoint for a briefing marked `Source launches successor` or a takeover already underway.
-   The successor may already be editing that worktree. The controller never commits on main or master, and never on
-   a detached head, and an unknown git state ends the chain red
+   The controller never commits on main or master, and never on a detached head, and an unknown git state ends the chain red
    rather than guessing. If the status shows tracked changes but `git add -u` stages none (a dirty submodule), nothing is
    committed (`NOTHING_STAGEABLE`) and the takeover goes on with `--allow-dirty-source`. So does a refused push (`push_failed`): the local checkpoint commit stays, and the event's `error` says why. The last resort (below) makes no
    checkpoint commit while the session is still working: that event has reason `session_working` and no commit.
@@ -435,14 +432,17 @@ successor releases the source, and only when Herdr reports an agent in the pane.
 > Context is nearly full; hand off now. 1) Start no new work. 2) Wait for your subagents to finish. 3) If you changed files,
 > commit and push them to the feature branch, never main. 4) Always, even with nothing to commit, write the briefing:
 > herdr-handoff create --source-pane "$HERDR_PANE_ID" --target-harness <harness> --goal "<the task>" --resume-point "<the
-> next step>" --constraint "Source launches successor"
-> Include one --completed, --remaining, --decision, --risk or --next-command per item. 5) Use the ID returned
-> by create: herdr-handoff takeover <handoff_id> --keep-source. Stop only after the successor is confirmed. If takeover
-> fails, report the blocker. Your successor may ask you questions; answer them.
+> next step>", plus one --completed, --remaining, --decision, --risk or --next-command per item. 5) Stop after creating
+> the briefing. The Herdr controller will launch and confirm the successor. Do not launch a successor yourself. Stay
+> available for its questions.
 
 Step 4 is spelled out because a session that finds nothing to commit otherwise stops without a briefing (qwen4 did in the
 end-to-end run), and the controller finds a briefing by its recorded source pane, which `herdr-handoff create` records only
 with `--source-pane`. Without a briefing the controller writes the fallback one from the transcript.
+
+This order is for controller-managed sessions. The controller owns both checkpointing and launch, including when it writes
+a fallback briefing. For a manual or standalone autopilot handoff, run `herdr-handoff takeover <handoff_id>` after
+creating the briefing and require confirmation before reporting success.
 
 (When the controller does not know whether subagents run, step 2 says to list the background agents first.) It is submitted
 with `herdr agent prompt` (Herdr's own submission, bracketed paste), and only when Herdr reports the agent idle or done and
