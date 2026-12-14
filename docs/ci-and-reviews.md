@@ -58,9 +58,10 @@ def parts($u):
   | (if $has_scheme then ($sc[1:] | join("://")) else $noquery end) as $rest
   | (first($rest; "/")) as $authority0
   | (lastof($authority0; "@")) as $authority
+  | ($authority | split(":")) as $acolons
   | { scheme: (if $has_scheme then ($sc[0] // "") else "" end),
-      host: (first($authority; ":") | ascii_downcase),
-      port: ((($authority | split(":"))[1]) // ""),
+      host: ((($acolons[0]) // "") | ascii_downcase),
+      port: (if ($acolons | length) > 2 then "malformed" elif ($acolons | length) == 2 then $acolons[1] else "" end),
       path: ("/" + pathof($rest)) };
 .[]
   | (.config.url // "") as $u
@@ -71,13 +72,16 @@ def parts($u):
       port: (if $p.port != "" then $p.port
              elif ($p.scheme | ascii_downcase) == "http" then "80"
              elif ($p.scheme | ascii_downcase) == "https" then "443"
+             elif $p.port == "malformed" then "malformed"
              else "n/a" end),
       path: $p.path }'
 ```
 
-The query and fragment are stripped from the whole URL before anything is split on `://`, so a query holding an absolute URL cannot be mistaken for a scheme separator: `ci.metabolomics.us?x=a://b@c/p` would otherwise report host `c`. A scheme is only reported when the string contains `://` followed by something scheme-shaped, so a `://` inside a path does not become a separator: `ci.metabolomics.us/a://b` reports host `ci.metabolomics.us` and path `/a://b` rather than hiding the hook. That matters separately: for a scheme-less hook such as `ci.metabolomics.us/api/hook?access_token=SECRET`, a bare hostname matches a scheme-shaped token regex, so an unbounded scheme field would print the whole URL — credential included — as the scheme. Gating on a real `://` makes that hook report an empty scheme instead, which is the correct reading: it has none.
+The query and fragment are stripped from the whole URL before anything is split on `://`, so a query holding an absolute URL cannot be mistaken for a scheme separator: `ci.metabolomics.us?x=a://b@c/p` would otherwise report host `c`. A scheme is only reported when the text before `://` is itself scheme-shaped, so a `://` inside a path does not become a separator: `ci.metabolomics.us/a://b` reports host `ci.metabolomics.us` and path `/a://b` rather than hiding the hook. That matters separately: for a scheme-less hook such as `ci.metabolomics.us/api/hook?access_token=SECRET`, a bare hostname matches a scheme-shaped token regex, so an unbounded scheme field would print the whole URL — credential included — as the scheme. Gating on a real `://` makes that hook report an empty scheme instead, which is the correct reading: it has none.
 
 The query is removed before the authority is parsed. Otherwise a query can land in the port field — `https://ci.metabolomics.us:8443?x=a/b` reports port `8443?x=a` when parsed the other way round. Userinfo is stripped too, since reading the port first turns the password of `https://u:p@ci.metabolomics.us:8443/…` into the port.
+
+An authority with two colons is reported as `malformed` rather than silently truncated to its first port, so `https://ci.metabolomics.us:8443:9/x` cannot be read as a healthy hook on 8443.
 
 Only `http` and `https` get a default port; any other scheme reports `n/a` rather than inheriting 443, because `ssh://ci.metabolomics.us/x` is not a TLS endpoint and saying 443 would invent one.
 
