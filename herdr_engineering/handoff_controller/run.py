@@ -41,6 +41,7 @@ from ..handoff_adapters.base import (
     HarnessAdapter,
     SessionRef,
 )
+from ..handoff_adapters.drain import SOURCE_LAUNCH_CONSTRAINT
 from ..handoff_subagent_gate import prepare_drain
 from ..handoff_subagent_registry import live_entries, state_root
 from .briefing import HarnessRunner, headless_runner, wait_for_briefing, write_fallback_briefing
@@ -71,7 +72,7 @@ from .proc import run_group, use_tool
 from .qa import service_kept
 from .store import shared_store_root
 from .switch import is_enabled, toggled_at
-from .takeover import run_takeover, stuck_reason
+from .takeover import record_view, run_takeover, stuck_reason
 from .trigger import Decision, decide
 from .wip import WipReason, WipResult, unpushed_commits, wip_commit
 
@@ -492,7 +493,19 @@ def _finish(ctl: Controller, ref: SessionRef, chain: Chain, rt: PaneRuntime, pct
     allowed = push_allowed(ctl.cfg, worktree, _common_dir(worktree) if ctl.cfg.push_allowed_repos else None)
     wip: WipResult | None = None
     if not chain.takeover_started:
-        if last_resort and _not_ready(ctl, ref) is not None:  # a session still working: no commit under its own files
+        record = ctl.handoff.inspect(ctl.store_root, handoff_id)
+        if record is None:
+            _stuck(ctl, ref, chain.chain_id, StuckReason.RECORD_UNREADABLE.value, pct)
+            return
+        view = record_view(record)
+        context = record.get("context")
+        constraints = context.get("constraints") if isinstance(context, dict) else None
+        source_launch = isinstance(constraints, list) and SOURCE_LAUNCH_CONSTRAINT in constraints
+        # A marked source can start the child between this read and a checkpoint.
+        # Anything the child writes belongs to it, even if the source is idle.
+        if source_launch or view.phase or view.child_pane or view.successor_id:
+            _emit(ctl, ref, "handoff.wip_committed", chain.chain_id, reason="source_managed_launch", pct=pct)
+        elif last_resort and _not_ready(ctl, ref) is not None:  # a session still working: no commit under its own files
             _emit(ctl, ref, "handoff.wip_committed", chain.chain_id, reason=SESSION_WORKING, pct=pct)
         else:
             wip = _checkpoint(ctl, ref, chain.chain_id, worktree, allowed, pct)

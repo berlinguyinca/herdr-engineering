@@ -408,7 +408,9 @@ and nothing is created. `herdr-eng side-pane ensure --tab` is documented with pl
 4. If no briefing appeared by then, the controller writes one itself with the fallback writer (below):
    `handoff.briefing_fallback`. If that cannot write one either, the chain ends red (`no_briefing`).
 5. A checkpoint commit of tracked changes on the feature branch (`wip: auto-handoff checkpoint`), `handoff.wip_committed`.
-   The controller never commits on main or master, and never on a detached head, and an unknown git state ends the chain red
+   The controller skips the checkpoint for a briefing marked `Source launches successor` or a takeover already underway.
+   The successor may already be editing that worktree. The controller never commits on main or master, and never on
+   a detached head, and an unknown git state ends the chain red
    rather than guessing. If the status shows tracked changes but `git add -u` stages none (a dirty submodule), nothing is
    committed (`NOTHING_STAGEABLE`) and the takeover goes on with `--allow-dirty-source`. So does a refused push (`push_failed`): the local checkpoint commit stays, and the event's `error` says why. The last resort (below) makes no
    checkpoint commit while the session is still working: that event has reason `session_working` and no commit.
@@ -433,7 +435,8 @@ successor releases the source, and only when Herdr reports an agent in the pane.
 > Context is nearly full; hand off now. 1) Start no new work. 2) Wait for your subagents to finish. 3) If you changed files,
 > commit and push them to the feature branch, never main. 4) Always, even with nothing to commit, write the briefing:
 > herdr-handoff create --source-pane "$HERDR_PANE_ID" --target-harness <harness> --goal "<the task>" --resume-point "<the
-> next step>", plus one --completed, --remaining, --decision, --risk or --next-command per item. 5) Use the ID returned
+> next step>" --constraint "Source launches successor"
+> Include one --completed, --remaining, --decision, --risk or --next-command per item. 5) Use the ID returned
 > by create: herdr-handoff takeover <handoff_id> --keep-source. Stop only after the successor is confirmed. If takeover
 > fails, report the blocker. Your successor may ask you questions; answer them.
 

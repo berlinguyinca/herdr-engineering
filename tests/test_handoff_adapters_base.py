@@ -74,6 +74,7 @@ def test_drain_order_launches_the_created_handoff_before_stopping(harness, known
     text = drain_order(known, harness)
     assert text.index("herdr-handoff create") < text.index("herdr-handoff takeover <handoff_id> --keep-source")
     assert text.index("herdr-handoff takeover") < text.index("only after the successor is confirmed")
+    assert '--constraint "Source launches successor"\n' in text
     assert "Use the ID returned by create" in text
     assert "report the blocker" in text
 
