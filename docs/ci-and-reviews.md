@@ -49,12 +49,14 @@ Diagnose before touching branch protection. The hook must be present *and* activ
 gh api --paginate "repos/OWNER/REPO/hooks" \
   --jq '.[] | ((.config.url | split("//")[1] | split("/")[0] | split("?")[0] | split("#")[0] | split("@") | last | split(":")[0] | ascii_downcase)) as $h
         | select($h == "ci.metabolomics.us")
-        | "id=\(.id) active=\(.active) events=\(.events|join(",")) path=\(.config.url | sub("^[a-zA-Z][a-zA-Z0-9+.-]*://[^/?#]*"; "") | sub("[?#].*$"; ""))"'
+        | "id=\(.id) active=\(.active) events=\(.events|join(",")) host=\($h) port=\((.config.url | split("//")[1] | split("?")[0] | split("#")[0] | split("/")[0] | split("@")[0] | split(":")[1] // "443")) path=\(.config.url | sub("^[a-zA-Z][a-zA-Z0-9+.-]*://[^/?#]*"; "") | sub("[?#].*$"; ""))"'
 ```
+
+Never print `.config.url` verbatim. It carries `?access_token=` holding a token signed with the repository's secret, so echoing it into a terminal, a ticket or a log publishes a credential. Report the host, port, path and event list, as above.
 
 Strip the scheme, authority and query rather than splitting on `/`. Splitting drops the leading slash that the expectation below is written with, and collapses consecutive slashes; the real hook URL also carries `?access_token=`, so a split that keeps the query would let a query value stand in for the endpoint.
 
-Matching the host is not enough on its own: a hook on the Woodpecker host pointed at some other path delivers nothing to CI, so read the path too and expect `/api/hook`. A wildcard subscription counts as subscribed. GitHub accepts `events: ["*"]` in place of an explicit list and then delivers pull request events, so a hook showing `events=*` is correctly wired and must not be reported as an event mismatch.
+Matching the host is not enough on its own: a hook on the Woodpecker host pointed at some other path delivers nothing to CI, so read the path too and expect `/api/hook`. A wildcard subscription counts as subscribed. GitHub accepts `events: ["*"]` in place of an explicit list and then delivers pull request events, so a hook showing `events=*` is correctly wired and must not be reported as an event mismatch. Host, port and path together establish that the hook reaches Woodpecker; a wildcard alone only settles the event question.
 
 Extract the hostname — strip the path, query and fragment, then any userinfo, then a port, then downcase — rather than matching the string anywhere in the URL. A loose match lets unrelated URLs stand in for the Woodpecker hook: `test()` accepts `https://example.com/?next=ci.metabolomics.us`, and splitting only on `/` accepts `https://ci.metabolomics.us:8@evil.org/x` and `https://x?y@ci.metabolomics.us`, each of which would send the operator to the wrong hook's delivery log.
 
