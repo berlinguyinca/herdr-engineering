@@ -47,22 +47,29 @@ Diagnose before touching branch protection. The hook must be present *and* activ
 
 ```bash
 gh api --paginate "repos/OWNER/REPO/hooks" --jq '
-  def strip_scheme($u): ($u | split("://")) as $s
-    | if ($s | length) > 1 then ($s[1:]) | join("://") else $u end;
+  def parts($u):
+    ($u | split("://")) as $sc
+    | (if ($sc | length) > 1 then ($sc[1:]) | join("://") else $u end) as $rest
+    | ($rest | split("?")[0] | split("#")[0]) as $noquery
+    | ($noquery | split("/")) as $segs
+    | ($segs[0] // "" | split("@") | last) as $authority
+    | { scheme: ($sc[0] // ""),
+        host: ($authority | split(":")[0] | ascii_downcase),
+        port: ($authority | split(":")[1]),
+        path: ("/" + ((($segs[1:] // []) | join("/")))) };
   .[]
     | (.config.url // "") as $u
-    | (strip_scheme($u) | split("/")) as $segs
-    | ($segs[0] // "" | split("@") | last) as $authority
-    | ($authority | split(":")[0] | ascii_downcase) as $host
-    | select($host == "ci.metabolomics.us")
-    | ($u | split("://")[0]) as $scheme
-    | ($authority | split(":")[1]) as $praw
-    | (($segs[1:] // []) | join("/") | split("?")[0] | split("#")[0]) as $p
+    | parts($u) as $p
+    | select($p.host == "ci.metabolomics.us")
     | { id: .id, active: .active, events: ((.events // []) | join(",")),
-        host: $host,
-        port: ($praw // (if $scheme == "http" then "80" else "443" end)),
-        path: ("/" + $p) }'
+        host: $p.host,
+        port: ($p.port // (if $p.scheme == "http" then "80" else "443" end)),
+        path: $p.path }'
 ```
+
+The query is removed before the authority is parsed. Otherwise a query can land in the port field — `https://ci.metabolomics.us:8443?x=a/b` reports port `8443?x=a` when parsed the other way round. Userinfo is stripped too, since reading the port first turns the password of `https://u:p@ci.metabolomics.us:8443/…` into the port.
+
+Output is an object of host, port, path and events, never the URL. The hook URL carries `?access_token=` holding a token signed with the repository's secret, so emitting `.config.url` publishes a credential into a terminal, ticket or log. The default port follows the scheme, so `http://` yields 80 rather than 443, and a hook at the host root reports path `/` instead of aborting the diagnostic.
 
 This reports host, port, path and events without ever emitting the URL. That matters: the hook URL carries `?access_token=` holding a token signed with the repository's secret, so printing `.config.url` verbatim publishes a credential into a terminal, ticket or log.
 
