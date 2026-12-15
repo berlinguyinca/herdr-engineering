@@ -391,9 +391,11 @@ def recover_repository(repo, source):
 
 def _validate_publication(repo, capsule, structured):
     """Exercise every restore codec on a detached repository before publishing."""
-    from .projection_store import encode_checkpoint
+    from .projection_store import encode_capsule_sections
     from .repo import ControlPlaneRepo
-    packed, checksum = encode_checkpoint(capsule)
+    # Encode/decode through the same sectioned codec publish() uses, so validation exercises the
+    # production format and never materializes a whole-capsule JSON blob in memory.
+    packed, checksum = encode_capsule_sections(capsule)
     decoded = decode_checkpoint(packed, checksum)
     detached = ControlPlaneRepo(now=repo._now, service_archive_days=repo._service_archive_days,
                                 host_aliases=repo._host_aliases)
