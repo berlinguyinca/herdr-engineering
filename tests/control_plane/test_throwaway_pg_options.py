@@ -54,9 +54,50 @@ def launcher_problems(path: str, text: str) -> list[str]:
 ROOT = Path(__file__).resolve().parents[2]
 
 
+# Trees rglob would otherwise walk into that are not project source: installed
+# distributions, tool caches and VCS metadata. A launcher rule that applies to
+# our code says nothing about a third-party package's own test harness.
+# Names that are never project source. `build` and `dist` are deliberately
+# absent: both are conventional *source* directory names in some projects, and
+# exempting them would silence the guard exactly where launchers are likely to
+# live. Generated output is recognised by marker instead, as with venvs.
+# Only names whose bare form is unambiguous. `.tox` and `.nox` are the
+# conventional cache directories; a bare `tox/` or `nox/` can hold project
+# source and is therefore left to the marker check.
+_NON_SOURCE_DIR_NAMES = frozenset({
+    ".git", "node_modules", "__pycache__",
+    ".mypy_cache", ".pytest_cache", ".ruff_cache", ".eggs",
+})
+_ENV_MARKER_FILES = ("pyvenv.cfg",)
+
+
+def _is_non_source_dir(name: str, directory: Path) -> bool:
+    """`directory` is the directory named `name`, resolved against the root."""
+    # Compared as written, not case-folded: on a case-sensitive filesystem
+    # `Node_Modules/` is a different directory from `node_modules/`, and
+    # folding the case would let a source directory bypass the guard by
+    # changing only its capitalisation.
+    if name in _NON_SOURCE_DIR_NAMES:
+        return True
+    # The marker alone decides. Real environments carry pyvenv.cfg whatever
+    # they are named, so a name test adds nothing and only creates ways for a
+    # source directory - `.venv_policy/`, say - to slip past the guard while
+    # the minimum-count assertion kept passing.
+    return any((directory / marker).is_file() for marker in _ENV_MARKER_FILES)
+
+
 def _launchers() -> list[Path]:
     skip = {Path(__file__).name, "pg_stop.py", "test_pg_stop.py"}
-    return [p for p in ROOT.rglob("*.py") if p.name not in skip and "listen_addresses" in p.read_text() and p.parts[-2] != "playwright"]
+    return [
+        p for p in ROOT.rglob("*.py")
+        if p.name not in skip
+        and not any(
+            _is_non_source_dir(d, ROOT.joinpath(*p.relative_to(ROOT).parts[: i + 1]))
+            for i, d in enumerate(p.relative_to(ROOT).parts[:-1])
+        )
+        and "listen_addresses" in p.read_text()
+        and p.parts[-2] != "playwright"
+    ]
 
 
 def test_every_private_postgres_launcher_skips_disk_syncs_and_stops_through_the_shared_helper():

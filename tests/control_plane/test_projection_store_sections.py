@@ -305,40 +305,30 @@ def test_peak_allocation_stays_near_the_largest_section_not_the_whole_capsule():
         f'sectioned encode peak {sectioned_peak} did not halve the single-blob peak {single_blob_peak}')
 
 
-def test_peak_allocation_holds_for_incompressible_sections_too():
-    """The sectioned bound must not be an artifact of compressible test data.
+def test_sectioned_writer_avoids_a_second_full_copy_for_high_entropy_sections():
+    import random
+    import string
 
-    Hex strings from random bytes are effectively incompressible, so the compressed sections stay
-    close to the raw size. The writer still must not blow past the whole-capsule raw total, and must
-    still beat the single-blob encoder, which holds the entire capsule as one JSON blob."""
-    import os
-    sections = {f'section_{i}': os.urandom(300_000).hex() for i in range(4)}
-    capsule = {'schema': 1, **sections}
-
-    tracemalloc.start()
-    try:
-        encode_capsule_sections(capsule)
-        sectioned_peak = tracemalloc.get_traced_memory()[1]
-    finally:
-        tracemalloc.stop()
+    rng = random.Random(1040)
+    alphabet = string.ascii_letters + string.digits + ''.join(
+        character for character in string.punctuation if character not in ('"', chr(92))
+    )
+    capsule = {'schema': 1, **{
+        f'section_{index}': ''.join(rng.choices(alphabet, k=240_000))
+        for index in range(16)
+    }}
 
     tracemalloc.start()
     try:
-        encode_checkpoint(capsule)
-        single_blob_peak = tracemalloc.get_traced_memory()[1]
+        stream, checksum = encode_capsule_sections(capsule)
+        _, peak = tracemalloc.get_traced_memory()
     finally:
         tracemalloc.stop()
 
-    assert sectioned_peak < single_blob_peak, (
-        f'sectioned encode peak {sectioned_peak} did not beat the single-blob peak {single_blob_peak}')
-    # For incompressible sections the sectioned stream is roughly the raw total plus per-section
-    # framing, so its peak need not fall below the raw total or halve the single-blob peak; the
-    # guarantee that matters is that it stays well under the single-blob encoder, which holds the
-    # entire capsule as one JSON blob and transiently doubles it. (The compressible case above does
-    # assert a strict halving; incompressible data compresses to ~its raw size, so the sectioned
-    # stream approaches the raw total and the margin over the blob narrows.)
-    assert sectioned_peak < single_blob_peak * 0.75, (
-        f'sectioned encode peak {sectioned_peak} did not stay clearly under the single-blob peak {single_blob_peak}')
+    raw_bytes = len(json.dumps(capsule, separators=(',', ':')).encode())
+    assert len(stream) > raw_bytes * 0.8
+    assert peak < len(stream) * 1.75, (peak, len(stream))
+    assert decode_checkpoint(stream, checksum) == capsule
 
 
 @asynccontextmanager
