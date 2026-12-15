@@ -208,7 +208,7 @@ def test_the_aggregate_keeps_the_one_required_context_name_and_waits_for_every_s
     assert len(d["steps"]) == 1
 
 
-def run_aggregate(states: dict[str, str] | None, tmp_path: Path, *updates: dict[str, str]) -> subprocess.CompletedProcess[str]:
+def run_aggregate(states: dict[str, str] | None, tmp_path: Path, *updates: dict[str, str], malformed_response: bool = False) -> subprocess.CompletedProcess[str]:
     """Run the aggregate's real step against a real local HTTP server serving the Woodpecker pipeline JSON (None = nothing listening)."""
     import http.server
     import json
@@ -224,7 +224,12 @@ def run_aggregate(states: dict[str, str] | None, tmp_path: Path, *updates: dict[
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self) -> None:  # noqa: N802
                 assert self.path == "/api/repos/120/pipelines/7"
-                nonlocal current
+                nonlocal current, malformed_response
+                if malformed_response:
+                    malformed_response = False
+                    self.wfile.write(b"invalid HTTP status line\r\n")
+                    self.close_connection = True
+                    return
                 current = next(snapshots, current)
                 body = json.dumps({"workflows": [{"name": n, "state": st} for n, st in current.items()]}).encode()
                 self.send_response(200)
@@ -286,10 +291,16 @@ def test_the_aggregate_fails_when_a_shard_is_missing(tmp_path: Path) -> None:
     assert out.returncode != 0 and "missing" in out.stderr
 
 
+def test_the_aggregate_retries_a_malformed_http_response(tmp_path: Path) -> None:
+    out = run_aggregate(GREEN, tmp_path, malformed_response=True)
+    assert out.returncode == 0, out.stderr
+    assert "cannot read" in out.stdout
+
+
 def test_the_aggregate_fails_closed_when_the_api_is_unreachable(tmp_path: Path) -> None:
     out = run_aggregate(None, tmp_path)
-    assert out.returncode != 0 and "timed out" in out.stderr
-    assert "cannot read" in out.stdout
+    assert out.returncode != 0 and "failing closed" in out.stderr
+    assert out.stdout.count("cannot read") == 5
 
 
 # ------------------------------------------------------------------ the mid-run freshness re-check -----------------------------------

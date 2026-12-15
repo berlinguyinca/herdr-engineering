@@ -34,6 +34,7 @@ steps:
     commands:
       - |
         python3 - <<'PY'
+        import http.client
         import json, os, sys, time, urllib.request
         url = "%s/api/repos/%s/pipelines/%s" % (os.environ["CI_SYSTEM_URL"].rstrip("/"), os.environ["CI_REPO_ID"], os.environ["CI_PIPELINE_NUMBER"])
         want = ["unit-gates-shard-1", "unit-gates-shard-2", "unit-gates-shard-3"]
@@ -49,12 +50,12 @@ steps:
             try:
                 with urllib.request.urlopen(url, timeout=min(20, remaining)) as response:
                     states = {w["name"]: w["state"] for w in json.load(response)["workflows"]}
-            except (OSError, ValueError, KeyError, TypeError) as exc:
+            except (http.client.HTTPException, OSError, ValueError, KeyError, TypeError) as exc:
                 api_errors += 1
                 print("unit-gates: cannot read %s (%s)" % (url, exc), flush=True)
                 if api_errors == 5:
                     sys.exit("unit-gates: cannot read the shard states; failing closed")
-                delay = 2
+                delay = min(2, interval)
             else:
                 api_errors = 0
                 latest = {name: states.get(name, "missing") for name in want}
