@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import io
 import json
 import struct
 import time
@@ -78,8 +79,8 @@ def encode_capsule_sections(capsule):
     """Encode a capsule into a sectioned stream: one zlib section per top-level key, each carrying
     its own SHA-256 over the compressed bytes, plus a manifest digest over every section name and
     checksum. The capsule is never serialized as a single JSON blob; each section is dumped and
-    compressed on its own, so peak memory stays near the largest section rather than the whole
-    capsule. Returns ``(stream, manifest_checksum)``.
+    compressed on its own. The returned stream occupies its compressed size, with temporary
+    encoding memory bounded by the largest section. Returns ``(stream, manifest_checksum)``.
 
     This replaces the old encode-then-verify-decode self-check: the per-section checksums and the
     manifest are computed and stored here (write-time checksum), and a reader verifies them on read
@@ -94,8 +95,11 @@ def encode_capsule_sections(capsule):
     if type(schema) is not int or schema != FORMAT_VERSION:
         raise CheckpointInvalid('incompatible projection checkpoint format')
     names = sorted(capsule)
-    chunks = [SECTION_MAGIC, struct.pack('<I', len(names))]
-    manifest_parts = []
+    stream = io.BytesIO()
+    section_count = struct.pack('<I', len(names))
+    stream.write(SECTION_MAGIC)
+    stream.write(section_count)
+    manifest_hash = hashlib.sha256(section_count)
     # Bound the decoded size exactly as the legacy single-blob encoder did: it limited
     # len(json.dumps(capsule)), which is the outer {} plus each member's "key":value plus the
     # commas between members. Accumulate that length section by section (see _serialized_section_len)
@@ -110,23 +114,23 @@ def encode_capsule_sections(capsule):
         if total_raw > MAX_CHECKPOINT_BYTES:
             raise CheckpointInvalid('projection checkpoint exceeds the decoded byte limit')
         packed = zlib.compress(raw, level=3)
+        del raw
         checksum = section_checksum(packed).encode('ascii')
         name_b = name.encode('utf-8')
-        chunks.append(struct.pack('<I', len(name_b)))
-        chunks.append(name_b)
-        chunks.append(struct.pack('<I', len(packed)))
-        chunks.append(packed)
-        chunks.append(checksum)
-        # Unambiguous manifest framing: length-prefix the name so a name containing a NUL (or a
-        # checksum) cannot absorb a preceding section and forge the same manifest over different
-        # state. Bind the section count as well, so a stream cannot claim a different number of
-        # sections while keeping the digest.
-        manifest_parts.append(struct.pack('<I', len(name_b)) + name_b + checksum)
-        del raw
-    manifest = hashlib.sha256(
-        struct.pack('<I', len(names)) + b''.join(manifest_parts)).hexdigest().encode('ascii')
-    chunks.append(manifest)
-    return b''.join(chunks), manifest.decode('ascii')
+        name_length = struct.pack('<I', len(name_b))
+        stream.write(name_length)
+        stream.write(name_b)
+        stream.write(struct.pack('<I', len(packed)))
+        stream.write(packed)
+        stream.write(checksum)
+        del packed
+        # The section count, length-prefixed names and checksums use the existing wire format.
+        manifest_hash.update(name_length)
+        manifest_hash.update(name_b)
+        manifest_hash.update(checksum)
+    manifest = manifest_hash.hexdigest()
+    stream.write(manifest.encode('ascii'))
+    return stream.getvalue(), manifest
 
 
 def write_capsule_sections(conn, capsule):
