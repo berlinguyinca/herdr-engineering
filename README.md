@@ -733,6 +733,9 @@ Mint a key and an env file for a project (the key is never printed):
 `herdr-eng llm-env --project my-project` writes `~/.config/herdr-engineering/llm-my-project.env`
 (0600, `OPENAI_BASE_URL`, `OPENAI_API_KEY`); `source` it before starting an agent.
 
+Secrets in general live at one fixed path, `~/.config/herdr-engineering/secrets/<NAME>` (0700/0600), managed with
+`herdr-eng secret`; see [`docs/operations/secrets.md`](docs/operations/secrets.md).
+
 ### Sessions get the LLM env automatically
 
 `herdr-eng session run --project my-project [--session S] [--mission M] -- <command...>` starts

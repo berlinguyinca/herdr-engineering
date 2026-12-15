@@ -37,6 +37,9 @@ class ContextReading:
     source: str
     window_source: WindowSource
     measured_at: float
+    handoff_at_tokens: int | None = None  # the harness's own trigger when it reports one (pi's control socket), in tokens
+    compaction_tokens: int | None = None  # where the harness would compact this session (pi: window - reserve), when known
+    handoff_due: bool | None = None  # the harness itself says a handoff is due (pi's control socket)
 
     def __post_init__(self) -> None:
         if self.window_tokens <= 0:

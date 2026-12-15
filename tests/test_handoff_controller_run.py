@@ -292,9 +292,14 @@ def test_a_failed_lookup_is_retried_after_a_while_not_every_tick(tmp_path: Path)
     world.tick(world.pane())
     assert world.located == ["p1"]
     world.clock[0] += 31.0
+    world.tick(world.pane())
+    assert world.located == ["p1"]  # not yet: a pane with no session is looked at again every `no_session_recheck_s` (60 s)
+    world.clock[0] += 30.0
     world.session("p1", 10.0)
     world.tick(world.pane())
     assert world.located == ["p1", "p1"]
+    names = [(e.event, e.reason) for e in world.events()]
+    assert names == [("handoff.skipped", "no_session"), ("handoff.session_found", None)]  # the health check forgets the pane now
 
 
 def test_at_the_limit_a_working_session_is_triggered_once_and_nothing_is_typed(tmp_path: Path) -> None:
@@ -572,3 +577,53 @@ def test_restart_resumes_from_event_log(tmp_path: Path) -> None:
         assert [e.event for e in later[len(before):]] in ([], ["handoff.waiting"])  # no second drain_started; a busy pane is said once
         assert h.submitted.read_text().count("Context is nearly full") == 1
         assert restarted.runtime[pane].typed
+
+
+def test_a_successor_is_not_handed_off_again_until_its_context_grew(tmp_path: Path) -> None:
+    """End-to-end run: with a trigger point below a fresh Claude session's own starting context, the successor was
+    triggered three seconds after it started. A successor now waits until it grew `successor_min_growth_tokens`."""
+    w = World(tmp_path)
+    w.ctl.log.append(HandoffEvent("handoff.succeeded", "2026-12-10T00:00:00Z", "c0", "p1", "s-p1", Harness.CLAUDE,
+                                  "handoff_" + "0" * 32, None, None, Colour.GREEN, "source_kept", 90.0, "p2", "s-p2"))
+    w.session("p2", 95.0)  # starts over the trigger point and the ceiling
+    w.tick(w.pane("p2"))
+    w.tick(w.pane("p2"))
+    assert "handoff.triggered" not in w.names("p2")
+    assert [e.reason for e in w.events("p2") if e.event == "handoff.skipped"] == ["successor_not_grown"]
+    w.session("p2", 95.0 + 100 * CFG.successor_min_growth_tokens / WINDOW)  # grew by exactly the minimum
+    w.tick(w.pane("p2"))
+    assert "handoff.triggered" in w.names("p2")
+
+
+def test_the_successor_baseline_is_its_first_reading_not_the_one_that_crossed_the_trigger(tmp_path: Path) -> None:
+    """Review of #1082: a successor that started at 40% and later reached the trigger has grown; the baseline must not be
+    taken at the trigger crossing, which held the handoff back past the ceiling."""
+    w = World(tmp_path)
+    w.ctl.log.append(HandoffEvent("handoff.succeeded", "2026-12-10T00:00:00Z", "c0", "p1", "s-p1", Harness.CLAUDE,
+                                  "handoff_" + "0" * 32, None, None, Colour.GREEN, "source_kept", 90.0, "p2", "s-p2"))
+    w.session("p2", 40.0)
+    w.tick(w.pane("p2"))
+    assert "handoff.triggered" not in w.names("p2")
+    w.session("p2", 95.0)
+    w.tick(w.pane("p2"))
+    assert "handoff.triggered" in w.names("p2")
+    assert "successor_not_grown" not in [e.reason for e in w.events("p2")]
+
+
+def test_a_successor_event_without_a_session_id_gates_no_later_session_of_the_pane(tmp_path: Path) -> None:
+    """Review of #1082: with no recorded successor session the growth gate matched every later session in that pane."""
+    w = World(tmp_path)
+    w.ctl.log.append(HandoffEvent("handoff.succeeded", "2026-12-10T00:00:00Z", "c0", "p1", "s-p1", Harness.CLAUDE,
+                                  "handoff_" + "0" * 32, None, None, Colour.GREEN, "source_kept", 90.0, "p2", None))
+    w.session("p2", 95.0)
+    w.tick(w.pane("p2"))
+    assert "handoff.triggered" in w.names("p2")
+    assert "successor_not_grown" not in [e.reason for e in w.events("p2")]
+
+
+def test_a_session_that_is_no_successor_triggers_on_its_first_reading(tmp_path: Path) -> None:
+    w = World(tmp_path)
+    w.session("p1", 95.0)
+    w.tick(w.pane("p1"))
+    assert "handoff.triggered" in w.names("p1")
+    assert "successor_not_grown" not in [e.reason for e in w.events("p1")]
