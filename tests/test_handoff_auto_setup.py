@@ -31,7 +31,7 @@ def cli(home: Path, *argv: str, env: dict[str, str] | None = None) -> tuple[int,
 
 
 def hook_results(out: dict) -> list[dict]:
-    return [r for r in out["results"] if r["target"] not in ("controller", "side pane")]
+    return [r for r in out["results"] if r["target"] not in ("controller", "side pane") and not r["target"].startswith("herdr integration")]
 
 
 def settings_path(home: Path) -> Path:

@@ -80,7 +80,8 @@ def _fake_handoff(tmp_path: Path) -> tuple[HandoffCli, Path]:
         "args = sys.argv[1:]\n"
         "sub = args[2] if len(args) > 2 and args[0] == '--root' else ''\n"
         "if sub == 'takeover':\n"
-        "    print(json.dumps({'status': 'source_closed', 'source_closed': True, 'pane_id': 'child'}))\n"
+        "    kept = '--keep-source' in args\n"
+        "    print(json.dumps({'status': 'confirmed' if kept else 'source_closed', 'source_closed': not kept, 'pane_id': 'child'}))\n"
         "elif sub == 'inspect':\n"
         "    print(json.dumps({'handoff_id': args[3]}))\n"
         "elif sub == 'resume':\n"
@@ -164,7 +165,7 @@ def test_when_the_wait_bound_is_hit_the_fallback_briefing_lists_the_running_suba
     w = Wave(tmp_path)
     _repo_on("feat/x", w.repo, dirty=False)
     prompt = tmp_path / "prompt.txt"
-    w.ctl = w.controller(runner=script_runner("ok", prompt), compact_ready_timeout_s=0.1)
+    w.ctl = w.controller(runner=script_runner("ok", prompt))
     w.ctl.handoff = handoff
     w.ctl.look = lambda ref, adapter, herdr: drainmod.Look("working", False, False)
     _typed(w)
@@ -195,7 +196,7 @@ def test_takeover_waits_for_a_ready_pane_and_the_last_resort_follows_the_deadlin
     w = Wave(tmp_path)
     _repo_on("feat/x", w.repo, dirty=False)
     fake, calls = _fake_handoff(tmp_path)
-    w.ctl = w.controller(compact_ready_timeout_s=0.1)
+    w.ctl = w.controller()
     w.ctl.handoff = fake
     w.ctl.look = lambda ref, adapter, herdr: drainmod.Look("working", False, False)
     _typed(w)
@@ -206,10 +207,11 @@ def test_takeover_waits_for_a_ready_pane_and_the_last_resort_follows_the_deadlin
     w.clock[0] += B - 1
     w.tick(w.pane("p1", "working"))
     assert "handoff.takeover_started" not in w.names()
-    w.clock[0] += 1  # the deadline: no takeover attempts, and the compaction is typed only into a ready pane
+    w.clock[0] += 1  # the deadline: the takeover goes ahead into the busy source (it is kept, nothing is typed into it)
     w.tick(w.pane("p1", "working"))
-    assert w.names()[-2:] == ["handoff.takeover_started", "handoff.stuck"]
-    assert "takeover" not in calls.read_text().split() and "compaction_not_ready" in (w.events()[-1].reason or "")
+    assert w.names()[-2:] == ["handoff.takeover_started", "handoff.succeeded"]
+    assert "takeover" in calls.read_text().split() and "--keep-source" in calls.read_text()
+    assert "compact" not in calls.read_text()
 
 
 def test_takeover_is_entered_once_the_pane_is_ready_with_no_subagents(tmp_path: Path) -> None:
@@ -245,12 +247,12 @@ def test_only_a_fallback_written_over_the_ceiling_makes_a_last_resort_chain() ->
 
 
 @pytest.mark.parametrize("last_resort", [False, True])
-def test_a_chain_with_a_briefing_gets_the_normal_attempts_unless_it_is_the_last_resort(
+def test_a_chain_with_a_briefing_gets_the_normal_attempts_and_so_does_the_last_resort(
         tmp_path: Path, last_resort: bool) -> None:
     w = Wave(tmp_path)
     _repo_on("feat/x", w.repo, dirty=False)
     fake, calls = _fake_handoff(tmp_path)
-    w.ctl = w.controller(compact_ready_timeout_s=0.1)
+    w.ctl = w.controller()
     w.ctl.handoff = fake
     w.session("p1", 95.0)
     start = w.clock[0] - 10
@@ -263,7 +265,7 @@ def test_a_chain_with_a_briefing_gets_the_normal_attempts_unless_it_is_the_last_
         w.ctl.log.append(_event("handoff.briefing_written", start + 2, chain="c1", session="s-p1",
                                 handoff_id="handoff_" + "b" * 32))
     w.tick(w.pane("p1", "idle"))
-    assert ("takeover" in calls.read_text().split()) is (not last_resort)
+    assert "takeover" in calls.read_text().split()  # a last-resort chain is taken over too: the source is kept, never compacted
 
 
 def test_the_over_the_ceiling_last_resort_still_needs_no_ready_pane_to_write_the_briefing(tmp_path: Path) -> None:
@@ -282,7 +284,7 @@ def test_the_last_resort_makes_no_checkpoint_commit_under_a_working_session(tmp_
     _repo_on("feat/x", w.repo, dirty=True)
     head = subprocess.run(["git", "-C", str(w.repo), "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout
     fake, _ = _fake_handoff(tmp_path)
-    w.ctl = w.controller(compact_ready_timeout_s=0.1)
+    w.ctl = w.controller()
     w.ctl.handoff = fake
     w.session("p1", 95.0)
     start = w.clock[0] - 10
