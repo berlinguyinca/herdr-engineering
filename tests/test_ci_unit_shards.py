@@ -208,7 +208,7 @@ def test_the_aggregate_keeps_the_one_required_context_name_and_waits_for_every_s
     assert len(d["steps"]) == 1
 
 
-def run_aggregate(states: dict[str, str] | None, tmp_path: Path) -> subprocess.CompletedProcess[str]:
+def run_aggregate(states: dict[str, str] | None, tmp_path: Path, *updates: dict[str, str]) -> subprocess.CompletedProcess[str]:
     """Run the aggregate's real step against a real local HTTP server serving the Woodpecker pipeline JSON (None = nothing listening)."""
     import http.server
     import json
@@ -218,11 +218,15 @@ def run_aggregate(states: dict[str, str] | None, tmp_path: Path) -> subprocess.C
     port = 1
     server = None
     if states is not None:
-        body = json.dumps({"workflows": [{"name": n, "state": st} for n, st in states.items()]}).encode()
+        snapshots = iter((states, *updates))
+        current = states
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self) -> None:  # noqa: N802
                 assert self.path == "/api/repos/120/pipelines/7"
+                nonlocal current
+                current = next(snapshots, current)
+                body = json.dumps({"workflows": [{"name": n, "state": st} for n, st in current.items()]}).encode()
                 self.send_response(200)
                 self.end_headers()
                 self.wfile.write(body)
@@ -234,11 +238,13 @@ def run_aggregate(states: dict[str, str] | None, tmp_path: Path) -> subprocess.C
         port = server.server_address[1]
         threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
-        env = {**os.environ, "CI_SYSTEM_URL": f"http://127.0.0.1:{port}", "CI_REPO_ID": "120", "CI_PIPELINE_NUMBER": "7"}
-        return subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, cwd=tmp_path)
+        env = {**os.environ, "CI_SYSTEM_URL": f"http://127.0.0.1:{port}", "CI_REPO_ID": "120", "CI_PIPELINE_NUMBER": "7",
+               "HERDR_SHARD_WAIT_SECONDS": "1", "HERDR_SHARD_POLL_SECONDS": "0.05"}
+        return subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, cwd=tmp_path, timeout=20)
     finally:
         if server:
             server.shutdown()
+            server.server_close()
 
 
 GREEN = {f"unit-gates-shard-{i}": "success" for i in range(1, SHARDS + 1)}
@@ -249,10 +255,30 @@ def test_the_aggregate_passes_only_when_every_shard_succeeded(tmp_path: Path) ->
     assert out.returncode == 0, out.stderr
 
 
-@pytest.mark.parametrize("state", ["failure", "killed", "error", "skipped", "running", "pending"])
+@pytest.mark.parametrize("state", ["failure", "killed", "error", "skipped"])
 def test_the_aggregate_fails_when_any_shard_is_not_green(state: str, tmp_path: Path) -> None:
     out = run_aggregate({**GREEN, "unit-gates-shard-2": state}, tmp_path)
     assert out.returncode != 0 and "unit-gates-shard-2" in out.stderr
+
+
+@pytest.mark.parametrize("state", ["pending", "running"])
+def test_the_aggregate_waits_for_a_shard_to_succeed(state: str, tmp_path: Path) -> None:
+    out = run_aggregate({**GREEN, "unit-gates-shard-2": state}, tmp_path, GREEN)
+    assert out.returncode == 0, out.stderr
+
+
+def test_the_aggregate_reports_a_failure_after_waiting(tmp_path: Path) -> None:
+    out = run_aggregate(
+        {**GREEN, "unit-gates-shard-2": "running"}, tmp_path,
+        {**GREEN, "unit-gates-shard-2": "failure"},
+    )
+    assert out.returncode != 0 and "'unit-gates-shard-2': 'failure'" in out.stderr
+
+
+def test_the_aggregate_times_out_if_a_shard_stays_running(tmp_path: Path) -> None:
+    out = run_aggregate({**GREEN, "unit-gates-shard-2": "running"}, tmp_path)
+    assert out.returncode != 0 and "timed out" in out.stderr
+    assert "'unit-gates-shard-2': 'running'" in out.stderr
 
 
 def test_the_aggregate_fails_when_a_shard_is_missing(tmp_path: Path) -> None:
@@ -262,7 +288,8 @@ def test_the_aggregate_fails_when_a_shard_is_missing(tmp_path: Path) -> None:
 
 def test_the_aggregate_fails_closed_when_the_api_is_unreachable(tmp_path: Path) -> None:
     out = run_aggregate(None, tmp_path)
-    assert out.returncode != 0 and "failing closed" in out.stderr
+    assert out.returncode != 0 and "timed out" in out.stderr
+    assert "cannot read" in out.stdout
 
 
 # ------------------------------------------------------------------ the mid-run freshness re-check -----------------------------------
