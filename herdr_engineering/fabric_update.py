@@ -44,7 +44,7 @@ FATAL_STEPS = ("controller_clean", "controller_branch", "controller_fetch", "con
                "controller_update_timer")
 NONFATAL_STEPS = ("controller_build_hygiene", "controller_handoff_refresh")
 # Policy rollout: the SSH timeout for enforcement and the envs to enforce per host (from fleet config or default).
-POLICY_ROLLOUT_TIMEOUT = 360.0
+POLICY_SSH_STARTUP_SECONDS = 30
 POLICY_ROLLOUT_DEFAULT_ENVS = ["claude"]
 
 
@@ -396,6 +396,8 @@ def _enforce_remote(ssh_cmd: list[str], envs: list[str]) -> dict:
     Passes the script via stdin to the fleet venv python on the remote host (resolves $HOME remotely).
     The script respects the enforcement lock, same as the CLI entry point."""
     import shlex
+
+    from .ai_sync_enforce import PULL_TIMEOUT, VERIFY_TIMEOUT
     # The remote script: imports enforce, takes the lock, runs it, prints JSON.
     # pathlib.Path.home() resolves to the remote user's home (script runs remotely).
     script = (
@@ -429,8 +431,9 @@ def _enforce_remote(ssh_cmd: list[str], envs: list[str]) -> dict:
     # The script is shlex.quoted so the remote shell cannot mangle the Python source.
     remote_cmd = f'"$HOME"/.venvs/herdr-engineering/bin/python -c {shlex.quote(script)}'
     cmd = ssh_cmd + [remote_cmd]
+    timeout = POLICY_SSH_STARTUP_SECONDS + len(envs) * (PULL_TIMEOUT + VERIFY_TIMEOUT)
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=POLICY_ROLLOUT_TIMEOUT,
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,
                               stdin=subprocess.DEVNULL)
     except (subprocess.TimeoutExpired, OSError) as e:
         return {"ok": False, "error": str(e)[:200]}

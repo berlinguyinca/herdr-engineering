@@ -20,9 +20,9 @@ Implemented ai-sync policy enforcement in `herdr-eng update` to ensure all non-p
 
 ### Key Design Decisions
 
-1. **Opt-in per host**: Enforcement requires `ai_sync_enforce: true` in the host's inventory vars (matches ansible role behavior). Hosts without this flag are skipped.
+1. **Opt-in per host**: Pass `--enforce-ai-sync HOST` for each host to enforce. The command sets `ai_sync_enforce: true` for those hosts in its generated inventory.
 
-2. **Fleet config for envs**: Reads `envs` from `~/.config/herdr-engineering/fleet/fleet-config.yaml` (via `ai_sync` section) when available; falls back to `POLICY_ROLLOUT_DEFAULT_ENVS = ["claude"]` if fleet config is unavailable or missing.
+2. **Fleet config for envs**: Reads `envs` from `~/.config/herdr-engineering/fleet/fleet-config.yaml` (at `sections.control_plane.values.ai_sync`) when present. It falls back to `POLICY_ROLLOUT_DEFAULT_ENVS = ["claude"]` when the file or policy section is absent. Invalid configuration stops the update before the play.
 
 3. **Publisher Detection**: Uses the marker file checked by the ansible play's ai-sync state collector, not inventory variables. The marker is provisioned by `fleet-sync.yml` (not `fleet-update.yml`) and persists across runs.
 

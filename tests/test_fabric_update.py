@@ -605,3 +605,6 @@ def test_policy_environments_come_from_nested_fleet_config(tmp_path):
     )
     config.chmod(0o600)
     assert fu._policy_environments(config) == ["codex", "pi"]
+    config.write_text(config.read_text().replace("[codex, pi]", "[{bad: value}]"))
+    with pytest.raises(fu.UpdateError, match="ai_sync.envs"):
+        fu._policy_environments(config)
