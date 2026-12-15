@@ -432,8 +432,10 @@ def _enforce_remote(ssh_cmd: list[str], envs: list[str]) -> dict:
     cmd = ssh_cmd + [remote_cmd]
     timeout = POLICY_SSH_STARTUP_SECONDS + len(envs) * (PULL_TIMEOUT + VERIFY_TIMEOUT)
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,
+        proc = subprocess.run(cmd, capture_output=True, encoding="utf-8", timeout=timeout,
                               stdin=subprocess.DEVNULL)
+    except UnicodeDecodeError:
+        return {"ok": False, "error": "remote enforcement result is not valid UTF-8"}
     except (subprocess.TimeoutExpired, OSError) as e:
         return {"ok": False, "error": str(e)[:200]}
     try:
@@ -450,6 +452,15 @@ def _enforce_remote(ssh_cmd: list[str], envs: list[str]) -> dict:
         return {"ok": False, "error": f"invalid remote enforcement result (exit {proc.returncode})"}
     if proc.returncode and result["ok"]:
         return {"ok": False, "error": f"remote enforcement exited {proc.returncode}"}
+    skip = result.get("skipped")
+    if skip and skip not in {"publisher", "ai-sync not installed", "another enforcement run is in progress"}:
+        return {"ok": False, "error": "unrecognized remote enforcement skip reason"}
+    if result["ok"] and not skip:
+        outcomes = result.get("envs", {})
+        for environment in envs:
+            outcome = outcomes.get(environment, {})
+            if outcome.get("pull_ok") is not True or outcome.get("verify_ok") is not True:
+                return {"ok": False, "error": f"remote enforcement did not confirm {environment}"}
     return result
 
 

@@ -630,6 +630,8 @@ def test_remote_policy_script_executes_and_skips_a_publisher(tmp_path):
 @pytest.mark.parametrize("stdout, returncode", [
     ('{"ok": true, "skipped": "publisher"}', 1),
     ('{"ok": "true"}', 0),
+    ('{"ok": true, "envs": {}}', 0),
+    ('{"ok": true, "envs": {"codex": {"pull_ok": true, "verify_ok": false}}}', 0),
     ('[]', 0),
     ('{"ok": false, "envs": {"codex": null}}', 0),
 ])
@@ -638,5 +640,12 @@ def test_remote_enforcement_rejects_invalid_process_results(stdout, returncode):
 
     shell = f"printf '%s' {shlex.quote(stdout)}; exit {returncode}"
     result = fu._enforce_remote(["sh", "-c", shell], ["codex"])
+    assert result["ok"] is False
+    assert result["error"]
+
+
+
+def test_remote_enforcement_rejects_non_utf8_output():
+    result = fu._enforce_remote(["sh", "-c", r"printf '\377'"], ["codex"])
     assert result["ok"] is False
     assert result["error"]
