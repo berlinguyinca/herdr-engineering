@@ -804,10 +804,11 @@ def _build_parser() -> argparse.ArgumentParser:
     # ship -----------------------------------------------------------------
     p = sub.add_parser(
         "ship",
-        help="review the current commit locally with Opus, then push it and open or update the pull request",
+        help="review the current commit locally, then push it and open or update the pull request",
     )
     p.add_argument("--wip", action="store_true", help="push the branch WITHOUT review (work in progress): no pull request, nothing posted")
     p.add_argument("--base", default=None, help="base ref to diff against (default: origin/HEAD)")
+    p.add_argument("--reviewer", choices=("auto", "codex"), default="auto", help="review with Opus and Codex fallback (auto), or use Codex directly")
     p.add_argument("--claude-cmd", default="claude", help=argparse.SUPPRESS)
     p.add_argument("--codex-cmd", default="codex", help=argparse.SUPPRESS)
     p.add_argument("--gh-cmd", default="gh", help=argparse.SUPPRESS)
@@ -2036,6 +2037,7 @@ def _cmd_ship(args) -> int:
     return int(run_ship(
         Path.cwd(), wip=args.wip, base=args.base, claude=shlex.split(args.claude_cmd),
         codex=shlex.split(args.codex_cmd) or None, gh=shlex.split(args.gh_cmd), out=sys.stdout,
+        review_engine=args.reviewer,
     ))
 
 
