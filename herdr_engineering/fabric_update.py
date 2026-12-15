@@ -220,27 +220,16 @@ def render(report: dict) -> str:
     if report.get("revision"):
         head += f" · herdr-engineering {report['revision'][:12]}"
     lines = [head, ""]
+    policy = report.get("policy") or {}
     for r in rows:
         marks = (" ⟳agent" if r["restart_pending"] else "") + (" ⟳herdr" if r["herdr_restart_pending"] else "")
-        lines.append(f"  {r['host']:<{width}}  {r['status']:<11}{marks}  {r['detail']}".rstrip())
+        detail = " · ".join(filter(None, (r["detail"], _policy_summary(policy.get(r["host"], {})))))
+        lines.append(f"  {r['host']:<{width}}  {r['status']:<11}{marks}  {detail}".rstrip())
     if any(r["restart_pending"] for r in rows):
         lines.append("\n  ⟳agent: the fabric agent picks up the new release once the host is idle (next run).")
     if any(r["herdr_restart_pending"] for r in rows):
         lines.append("  ⟳herdr: herdr is not the pinned version; it is never restarted for you.")
     lines.append("  pi-engineering is updated separately: /pie update in pi.")
-    # Policy rollout summary
-    policy = report.get("policy") or {}
-    if policy:
-        enforced = [h for h, p in policy.items() if p.get("ok") and not p.get("skipped")]
-        skipped = [h for h, p in policy.items() if p.get("skipped")]
-        failed = [h for h, p in policy.items() if not p.get("ok")]
-        if enforced:
-            lines.append(f"  ai-sync policy enforced on: {', '.join(enforced)}")
-        if skipped:
-            reasons = sorted(set(policy[h]["skipped"] for h in skipped))
-            lines.append(f"  ai-sync policy skipped ({'; '.join(reasons)}): {', '.join(skipped)}")
-        if failed:
-            lines.append(f"  ai-sync policy FAILED on: {', '.join(failed)}")
     if report.get("warnings"):
         lines.append(f"  warning (non-fatal, see herdr-eng doctor): {', '.join(report['warnings'])}")
     if report.get("error"):
@@ -268,15 +257,18 @@ def _policy_environments(path: Path) -> list[str]:
     from .control_plane.ai_sync_config import parse_ai_sync
     from .fleet_config import CONTROL_PLANE_SECTION, load_fleet_config
 
-    path = path.expanduser()
     try:
-        if path.exists() or path.is_symlink():
-            config = load_fleet_config(path)
-            if CONTROL_PLANE_SECTION in config.section_names():
-                section = config.section(CONTROL_PLANE_SECTION)
-                if "ai_sync" in section:
-                    return parse_ai_sync(section["ai_sync"])["envs"]
-    except (OSError, ValueError) as exc:
+        path = path.expanduser()
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            return list(POLICY_ROLLOUT_DEFAULT_ENVS)
+        config = load_fleet_config(path)
+        if CONTROL_PLANE_SECTION in config.section_names():
+            section = config.section(CONTROL_PLANE_SECTION)
+            if "ai_sync" in section:
+                return parse_ai_sync(section["ai_sync"])["envs"]
+    except (OSError, RuntimeError, ValueError) as exc:
         raise UpdateError(f"cannot load ai-sync environments: {exc}") from exc
     return list(POLICY_ROLLOUT_DEFAULT_ENVS)
 

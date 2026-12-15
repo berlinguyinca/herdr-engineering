@@ -544,16 +544,15 @@ def test_policy_summary_phrases():
 def test_render_shows_policy_results():
     report = {
         "check": False, "revision": "abc123def456", "error": None, "warnings": [],
-        "hosts": [{"host": "beast", "status": "updated", "restart_pending": False,
-                   "herdr_restart_pending": False, "detail": "up to date", "ai_sync": "in sync"}],
+        "hosts": [fu.host_row(host, {"outcome": "updated"}, False) for host in ("beast", "bender")],
         "policy": {
             "beast": {"ok": True, "skipped": "publisher"},
             "bender": {"ok": True, "envs": {"claude": {"pull_ok": True, "verify_ok": True}}},
         },
     }
     text = fu.render(report)
-    assert "ai-sync policy enforced on: bender" in text
-    assert "skipped" in text and "publisher" in text
+    assert any("bender" in line and "policy: enforced" in line for line in text.splitlines())
+    assert any("beast" in line and "policy: publisher" in line for line in text.splitlines())
 
 
 def test_check_mode_never_runs_policy_rollout(monkeypatch, tmp_path):
@@ -662,3 +661,23 @@ def test_policy_rejects_a_dangling_fleet_config_symlink(tmp_path):
 def test_policy_ignores_hosts_without_a_successful_update(outcome):
     inventory = fu.build_inventory([], ["local"])
     assert fu._policy_rollout(["local"], {"local": {"outcome": outcome}}, inventory) == {}
+
+
+def test_policy_rejects_a_fleet_config_path_with_a_non_directory_parent(tmp_path):
+    parent = tmp_path / "not-a-directory"
+    parent.touch()
+    with pytest.raises(fu.UpdateError, match="cannot load ai-sync environments"):
+        fu._policy_environments(parent / "fleet.yaml")
+
+
+def test_render_keeps_each_policy_skip_reason_with_its_host():
+    report = {
+        "hosts": [fu.host_row(host, {"outcome": "updated"}, False) for host in ("beast", "bender")],
+        "policy": {
+            "beast": {"ok": True, "skipped": "publisher"},
+            "bender": {"ok": True, "skipped": "ai-sync not installed"},
+        },
+    }
+    lines = fu.render(report).splitlines()
+    assert any("beast" in line and "policy: publisher" in line for line in lines)
+    assert any("bender" in line and "policy: ai-sync not installed" in line for line in lines)
