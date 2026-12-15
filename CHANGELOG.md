@@ -2110,6 +2110,9 @@ Key files must be mode 0600 and are refused otherwise; the key is never printed.
 ### Fixed: shadow comment headline
 
 - `deploy/ci-review/always-on-review.py`: the shadow comment's first line now says `local review result: <state>` instead of `would post: <state> on the required status`, which read as a contradiction on risky heads where mode on runs its own review. Test: `tests/ci_review/test_always_on_review_pipeline.py`.
+### Docs: host-wide merge gates
+
+- `deploy/ci-review/README.md`: the `gates` block is host-wide, and at `mode: on` the merge sweep waits for the ruleset, classic protection and `gates.required` checks together, so `gates.required` must hold only names every `mode: on` repository reports; per-repository checks belong in each repository's ruleset or branch protection.
 
 ## [0.1.0] - 2026-09-24
 
