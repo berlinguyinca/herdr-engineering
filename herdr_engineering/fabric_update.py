@@ -280,8 +280,6 @@ def _policy_rollout(names: list[str], results: dict[str, dict], inventory: dict,
     Skips: hosts that failed/unreachable in the play, and the publisher (marked by its own ai-sync-publisher file).
     Local host runs enforcement directly; remote hosts run it via SSH (the same pattern as the ai-sync status collector).
     Only counts and error strings leave the host — no file contents."""
-    from .ai_sync_enforce import PUBLISHER_MARKER_REL
-
     target_envs = envs if envs is not None else list(POLICY_ROLLOUT_DEFAULT_ENVS)
     out: dict[str, dict] = {}
     for name in names:
@@ -293,13 +291,6 @@ def _policy_rollout(names: list[str], results: dict[str, dict], inventory: dict,
         host_vars = inventory.get("all", {}).get("children", {}).get("herdr_fleet", {}).get("hosts", {}).get(name, {})
         if not host_vars.get("ai_sync_enforce", False):
             out[name] = {"ok": True, "skipped": "ai_sync_enforce not enabled"}
-            continue
-        # Check publisher marker locally (defensive: the play may not have collected ai_sync state)
-        # The marker is provisioned by fleet-sync (not fleet-update) and persists across runs.
-        # Only the publisher host (beast, Linux) has it; other hosts never do.
-        home = Path.home()
-        if name == LOCAL and (home / PUBLISHER_MARKER_REL).exists():
-            out[name] = {"ok": True, "skipped": "publisher"}
             continue
         # For remote hosts, check the play's collected state if available
         ai_sync_state = play_result.get("ai_sync") or {}
@@ -339,11 +330,14 @@ def _enforce_local(envs: list[str]) -> dict:
     """Run ai-sync enforcement locally, respecting the same per-user lock as the CLI entry point."""
     import fcntl
 
-    from .ai_sync_enforce import LOCK_REL, PUBLISHER_MARKER_REL, enforce
+    from .ai_sync_enforce import LOCK_REL, enforce, publisher_marker_present
     from .ai_sync_feed import resolve_binary
     home = Path.home()
-    # Double-check publisher marker locally (defensive)
-    if (home / PUBLISHER_MARKER_REL).exists():
+    try:
+        publisher = publisher_marker_present(home)
+    except OSError:
+        return {"ok": False, "error": "cannot inspect the ai-sync publisher marker"}
+    if publisher:
         return {"ok": True, "skipped": "publisher"}
     # Augment PATH to match what the Ansible collector sees (system dirs + user dirs)
     augmented_path = os.environ.get("PATH", "")
@@ -400,9 +394,13 @@ def _enforce_remote(ssh_cmd: list[str], envs: list[str]) -> dict:
         "    '/opt/homebrew/bin', '/usr/local/bin',\n"
         "    str(home / '.local/bin'), str(home / '.npm-global/bin'),\n"
         "    str(home / '.volta/bin'), str(home / 'bin')]))\n"
-        "from herdr_engineering.ai_sync_enforce import enforce, PUBLISHER_MARKER_REL, LOCK_REL\n"
+        "from herdr_engineering.ai_sync_enforce import enforce, publisher_marker_present, LOCK_REL\n"
         "from herdr_engineering.ai_sync_feed import resolve_binary\n"
-        "if (home / PUBLISHER_MARKER_REL).exists():\n"
+        "try:\n"
+        "    publisher = publisher_marker_present(home)\n"
+        "except OSError:\n"
+        "    print(json.dumps({'ok': False, 'error': 'cannot inspect the ai-sync publisher marker'})); sys.exit(1)\n"
+        "if publisher:\n"
         "    print(json.dumps({'ok': True, 'skipped': 'publisher'})); sys.exit(0)\n"
         "binary = resolve_binary()\n"
         "if binary is None:\n"

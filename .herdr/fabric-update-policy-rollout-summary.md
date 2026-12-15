@@ -40,7 +40,7 @@ Implemented ai-sync policy enforcement in `herdr-eng update` to ensure all non-p
 
 6. **Check Mode**: Policy rollout is skipped entirely in `--check` mode
 
-7. **Error Handling**: Policy failures affect the update exit code (listed below the table as failed hosts)
+7. **Error Handling**: Policy failures appear in the affected host’s row and make the command exit unsuccessfully
 
 ### Code Changes
 

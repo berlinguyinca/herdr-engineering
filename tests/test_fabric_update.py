@@ -681,3 +681,18 @@ def test_render_keeps_each_policy_skip_reason_with_its_host():
     lines = fu.render(report).splitlines()
     assert any("beast" in line and "policy: publisher" in line for line in lines)
     assert any("bender" in line and "policy: ai-sync not installed" in line for line in lines)
+
+
+def test_publisher_marker_checks_fail_closed(tmp_path):
+    from herdr_engineering.ai_sync_enforce import PUBLISHER_MARKER_REL, publisher_marker_present
+
+    marker = tmp_path / PUBLISHER_MARKER_REL
+    assert not publisher_marker_present(tmp_path)
+    marker.parent.mkdir(parents=True)
+    marker.symlink_to(marker.parent / "missing")
+    assert publisher_marker_present(tmp_path)
+
+    invalid_home = tmp_path / "regular-file"
+    invalid_home.touch()
+    with pytest.raises(NotADirectoryError):
+        publisher_marker_present(invalid_home)
