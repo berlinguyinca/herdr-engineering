@@ -12,19 +12,31 @@ can be green here and red in CI, or green when the fix is missing entirely.
 
 The isolation is the explicit `-c core.excludesFile=` on every query plus a committed-copy `.gitignore` in a
 fresh repository, which together outrank the global file: verified that a poisoned global excludesFile is
-honoured for a bare `check-ignore` but not once that flag is passed. `GIT_CONFIG_GLOBAL` is deliberately not
-relied on -- this git ignores it for `core.excludesFile`, so a test leaning on it would look isolated and not
-be.
+honoured for a bare `check-ignore` but not once that flag is passed. The query also runs with the inherited
+`GIT_*` environment stripped, because `GIT_DIR` and `GIT_WORK_TREE` silently retarget `git -C` at another
+repository -- measured: with those exported, a query against a clean repo returned "ignored".
 """
 
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 
 import pytest
 
 COMMITTED_GITIGNORE = Path(__file__).resolve().parents[1] / ".gitignore"
+
+
+def _hermetic_env(cwd: Path) -> dict[str, str]:
+    """The environment for a query, with the inherited `GIT_*` variables dropped.
+
+    `GIT_DIR`, `GIT_WORK_TREE` and `GIT_INDEX_FILE` retarget `git -C` at whatever repository they name, so a
+    pytest run started inside a git hook can query a different checkout than the one the fixture built.
+    """
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env["HOME"] = str(cwd)
+    return env
 
 
 @pytest.fixture
@@ -39,10 +51,12 @@ def isolated_ignore(tmp_path: Path) -> Path:
     repo.mkdir()
 
     git = ["git", "-C", str(repo)]
-    subprocess.run(git + ["init", "-q", "-b", "main"], check=True)
+    env = _hermetic_env(repo)
+    subprocess.run(git + ["init", "-q", "-b", "main"], check=True, env=env)
     subprocess.run(
         git + ["config", "--unset-all", "core.excludesFile"],
         check=False,  # the key is absent by default; --unset-all on a missing key is an error
+        env=env,
     )
     (repo / ".git" / "info").mkdir(parents=True, exist_ok=True)
     (repo / ".git" / "info" / "exclude").write_text("")
@@ -64,6 +78,7 @@ def _ignored(isolated_ignore: Path, rel: str) -> bool:
             "--no-index",
             rel,
         ],
+        env=_hermetic_env(isolated_ignore),
         check=False,
     )
     return done.returncode == 0
