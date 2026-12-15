@@ -1,4 +1,4 @@
-"""Local Opus review of the exact commit, in a clean copy, with Codex only when Opus is out of quota.
+"""Local Opus or Codex review of the exact commit, in a clean copy.
 
 `herdr-eng ship` calls `review_commit` before it pushes. The reviewer sees a detached `git worktree` of the commit
 (never the dirty working tree) under `<git-common-dir>/herdr-review/work/<sha>`, with the diff and commit log in the
@@ -52,7 +52,7 @@ SYSTEM = (
     "security, tests)."
 )
 CODEX_TOOLS = (
-    "You are the fallback reviewer: another reviewer is out of quota. Your sandbox is read-only: you may read the "
+    "Your sandbox is read-only: you may read the "
     "checked-out commit in the current directory (callers, tests, migrations, config). The diff and commit log are "
     "in the message.\n"
 )
@@ -343,6 +343,8 @@ def review_commit(
             try:
                 answer = _run_codex(codex, req, copy, local, time_cap_s, earlier)
                 return parse_verdict(answer, sha, "codex")
+            except reviewer.UsageLimit as exc:
+                raise ReviewerFailed(f"Codex hit a usage limit: {exc}", usage_limit=True) from exc
             except reviewer.ReviewFailed as exc:
                 raise ReviewerFailed(f"Codex review failed: {exc}") from exc
         try:
