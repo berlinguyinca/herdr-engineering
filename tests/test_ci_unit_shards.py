@@ -208,11 +208,12 @@ def test_the_aggregate_keeps_the_one_required_context_name_and_waits_for_every_s
     assert len(d["steps"]) == 1
 
 
-def run_aggregate(states: dict[str, str] | None, tmp_path: Path, *updates: dict[str, str], malformed_response: bool = False) -> subprocess.CompletedProcess[str]:
+def run_aggregate(states: dict[str, str] | None, tmp_path: Path, *updates: dict[str, str], malformed_response: bool = False, slow_response: bool = False) -> subprocess.CompletedProcess[str]:
     """Run the aggregate's real step against a real local HTTP server serving the Woodpecker pipeline JSON (None = nothing listening)."""
     import http.server
     import json
     import threading
+    import time
 
     script = doc("unit-gates.yml")["steps"][0]["commands"][0]
     port = 1
@@ -234,7 +235,13 @@ def run_aggregate(states: dict[str, str] | None, tmp_path: Path, *updates: dict[
                 body = json.dumps({"workflows": [{"name": n, "state": st} for n, st in current.items()]}).encode()
                 self.send_response(200)
                 self.end_headers()
-                self.wfile.write(body)
+                if slow_response:
+                    for offset in range(0, len(body), 65):
+                        self.wfile.write(body[offset:offset + 65])
+                        self.wfile.flush()
+                        time.sleep(0.6)
+                else:
+                    self.wfile.write(body)
 
             def log_message(self, *a: object) -> None:
                 pass
@@ -277,7 +284,8 @@ def test_the_aggregate_reports_a_failure_after_waiting(tmp_path: Path) -> None:
         {**GREEN, "unit-gates-shard-2": "running"}, tmp_path,
         {**GREEN, "unit-gates-shard-2": "failure"},
     )
-    assert out.returncode != 0 and "'unit-gates-shard-2': 'failure'" in out.stderr
+    assert out.returncode != 0 and "shards not green" in out.stderr
+    assert "'unit-gates-shard-2': 'failure'" in out.stderr
 
 
 def test_the_aggregate_times_out_if_a_shard_stays_running(tmp_path: Path) -> None:
@@ -289,6 +297,11 @@ def test_the_aggregate_times_out_if_a_shard_stays_running(tmp_path: Path) -> Non
 def test_the_aggregate_fails_when_a_shard_is_missing(tmp_path: Path) -> None:
     out = run_aggregate({k: v for k, v in GREEN.items() if k != "unit-gates-shard-3"}, tmp_path)
     assert out.returncode != 0 and "missing" in out.stderr
+
+
+def test_the_aggregate_rejects_a_green_response_after_the_deadline(tmp_path: Path) -> None:
+    out = run_aggregate(GREEN, tmp_path, slow_response=True)
+    assert out.returncode != 0 and "timed out" in out.stderr
 
 
 def test_the_aggregate_retries_a_malformed_http_response(tmp_path: Path) -> None:

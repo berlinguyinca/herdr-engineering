@@ -35,7 +35,7 @@ steps:
       - |
         python3 - <<'PY'
         import http.client
-        import json, os, sys, time, urllib.request
+        import json, os, signal, sys, time, urllib.request
         url = "%s/api/repos/%s/pipelines/%s" % (os.environ["CI_SYSTEM_URL"].rstrip("/"), os.environ["CI_REPO_ID"], os.environ["CI_PIPELINE_NUMBER"])
         want = ["unit-gates-shard-1", "unit-gates-shard-2", "unit-gates-shard-3"]
         deadline = time.monotonic() + float(os.environ.get("HERDR_SHARD_WAIT_SECONDS", "2700"))
@@ -43,13 +43,23 @@ steps:
         pending = {"pending", "running", "blocked"}
         latest = {}
         api_errors = 0
+
+        def request_timeout(signum, frame):
+            raise TimeoutError("shard status request exceeded its time limit")
+
+        signal.signal(signal.SIGALRM, request_timeout)
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 sys.exit("unit-gates: timed out waiting for shards: %s" % latest)
             try:
-                with urllib.request.urlopen(url, timeout=min(20, remaining)) as response:
-                    states = {w["name"]: w["state"] for w in json.load(response)["workflows"]}
+                request_budget = min(20, remaining)
+                signal.setitimer(signal.ITIMER_REAL, request_budget)
+                try:
+                    with urllib.request.urlopen(url, timeout=request_budget) as response:
+                        states = {w["name"]: w["state"] for w in json.load(response)["workflows"]}
+                finally:
+                    signal.setitimer(signal.ITIMER_REAL, 0)
             except (http.client.HTTPException, OSError, ValueError, KeyError, TypeError) as exc:
                 api_errors += 1
                 print("unit-gates: cannot read %s (%s)" % (url, exc), flush=True)
@@ -59,6 +69,8 @@ steps:
             else:
                 api_errors = 0
                 latest = {name: states.get(name, "missing") for name in want}
+                if time.monotonic() >= deadline:
+                    sys.exit("unit-gates: timed out waiting for shards: %s" % latest)
                 failed = {name: state for name, state in latest.items() if state != "success" and state not in pending}
                 if failed:
                     sys.exit("unit-gates: shards not green: %s" % failed)
