@@ -649,3 +649,16 @@ def test_remote_enforcement_rejects_non_utf8_output():
     result = fu._enforce_remote(["sh", "-c", r"printf '\377'"], ["codex"])
     assert result["ok"] is False
     assert result["error"]
+
+
+def test_policy_rejects_a_dangling_fleet_config_symlink(tmp_path):
+    config = tmp_path / "fleet.yaml"
+    config.symlink_to(tmp_path / "missing.yaml")
+    with pytest.raises(fu.UpdateError, match="cannot load ai-sync environments"):
+        fu._policy_environments(config)
+
+
+@pytest.mark.parametrize("outcome", ["deferred", "unrecognized", None])
+def test_policy_ignores_hosts_without_a_successful_update(outcome):
+    inventory = fu.build_inventory([], ["local"])
+    assert fu._policy_rollout(["local"], {"local": {"outcome": outcome}}, inventory) == {}

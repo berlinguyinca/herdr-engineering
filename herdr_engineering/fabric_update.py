@@ -270,7 +270,7 @@ def _policy_environments(path: Path) -> list[str]:
 
     path = path.expanduser()
     try:
-        if path.exists():
+        if path.exists() or path.is_symlink():
             config = load_fleet_config(path)
             if CONTROL_PLANE_SECTION in config.section_names():
                 section = config.section(CONTROL_PLANE_SECTION)
@@ -293,9 +293,9 @@ def _policy_rollout(names: list[str], results: dict[str, dict], inventory: dict,
     target_envs = envs if envs is not None else list(POLICY_ROLLOUT_DEFAULT_ENVS)
     out: dict[str, dict] = {}
     for name in names:
-        # Skip hosts that already failed in the play
+        # Only force-pull after the live play reports a successful update.
         play_result = results.get(name)
-        if play_result is None or play_result.get("outcome") in ("failed", "skipped"):
+        if play_result is None or play_result.get("outcome") != "updated":
             continue
         # Check if host has opted in to enforcement (ai_sync_enforce: true in inventory)
         host_vars = inventory.get("all", {}).get("children", {}).get("herdr_fleet", {}).get("hosts", {}).get(name, {})
