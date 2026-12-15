@@ -907,10 +907,12 @@ class FabricGateway:
         for route in routes if isinstance(routes, list) else ():
             host = route.get("host") if isinstance(route, dict) else getattr(route, "host", None)
             validate_target_host(str(host or ""), self.allowed_target_networks)
+        target_port = int(body["target_port"])
+        preferred_port = body.get("preferred_port")
         lease = self.registry.register(
             target_machine_id=body["target_machine_id"],
             target_host=body["target_host"],
-            target_port=int(body["target_port"]),
+            target_port=target_port,
             protocol=body.get("protocol", "http"),
             owner_herdr_session_id=body.get("owner_herdr_session_id"),
             owner_repository=body.get("owner_repository"),
@@ -921,7 +923,7 @@ class FabricGateway:
             # Port-matching by default: prefer external dev.<port> == target port
             # (localhost:4040 -> dev.lan:4040). Falls back to the range when the
             # preferred port is taken by another host or unbindable.
-            preferred_port=int(body.get("preferred_port", body["target_port"])),
+            preferred_port=target_port if preferred_port is None else int(preferred_port),
             # Optional same-origin routes: [{prefix, host, port}, ...]. When
             # present, the gateway edge splits this origin by path (the lease's
             # own target is the catch-all); when absent, plain 1:1 forwarding.
