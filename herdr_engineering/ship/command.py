@@ -11,7 +11,7 @@ import sys
 from collections.abc import Sequence
 from enum import IntEnum
 from pathlib import Path
-from typing import TextIO
+from typing import Literal, TextIO
 
 from herdr_engineering.ship import approval, hook, review
 from herdr_engineering.ship.github import GhClient, GhError
@@ -333,6 +333,7 @@ def run_ship(
     gh: Sequence[str],
     out: TextIO,
     err: TextIO | None = None,
+    review_engine: Literal["auto", "codex"] = "auto",
 ) -> ShipExit:
     err = err or sys.stderr
     try:
@@ -379,7 +380,7 @@ def run_ship(
         return ShipExit.ROUND_LIMIT
     try:
         outcome = review.review_commit(
-            repo, sha, review_base, claude=claude, codex=codex, earlier=ledger
+            repo, sha, review_base, claude=claude, codex=codex, earlier=ledger, review_engine=review_engine
         )
     except review.ReviewerFailed as e:
         print(f"ship failed: the reviewer gave no verdict: {e}", file=err)

@@ -1,4 +1,4 @@
-"""Local Opus review of the exact commit, in a clean copy, with Codex only when Opus is out of quota.
+"""Local Opus or Codex review of the exact commit, in a clean copy.
 
 `herdr-eng ship` calls `review_commit` before it pushes. The reviewer sees a detached `git worktree` of the commit
 (never the dirty working tree) under `<git-common-dir>/herdr-review/work/<sha>`, with the diff and commit log in the
@@ -52,7 +52,7 @@ SYSTEM = (
     "security, tests)."
 )
 CODEX_TOOLS = (
-    "You are the fallback reviewer: another reviewer is out of quota. Your sandbox is read-only: you may read the "
+    "Your sandbox is read-only: you may read the "
     "checked-out commit in the current directory (callers, tests, migrations, config). The diff and commit log are "
     "in the message.\n"
 )
@@ -73,7 +73,7 @@ class ReviewOutcome:
     head_sha: str
     findings: tuple[dict[str, Any], ...]
     checked: tuple[str, ...]
-    reviewer: Literal["opus", "codex-fallback"]
+    reviewer: Literal["opus", "codex", "codex-fallback"]
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -208,7 +208,7 @@ def _demote_unsupported(f: dict) -> dict:
     return f
 
 
-def parse_verdict(raw: Any, sha: str, who: Literal["opus", "codex-fallback"]) -> ReviewOutcome:
+def parse_verdict(raw: Any, sha: str, who: Literal["opus", "codex", "codex-fallback"]) -> ReviewOutcome:
     """The reviewer's whole answer, strictly, for exactly `sha`. Only a blocking finding makes the verdict block."""
     d = _answer_object(raw)
     allowed = {*reviewer.VERDICT_KEYS, *reviewer.VERDICT_OPTIONAL}
@@ -323,9 +323,10 @@ def review_commit(
     claude: Sequence[str] = ("claude",),
     codex: Sequence[str] | None = ("codex",),
     time_cap_s: float = 1800,
+    review_engine: Literal["auto", "codex"] = "auto",
     earlier: Sequence[dict[str, Any]] = (),
 ) -> ReviewOutcome:
-    """Opus reviews `base...sha` in a clean copy.
+    """Review `base...sha` in a clean copy.
 
     `time_cap_s` is the total budget for Opus and any Codex fallback. Only a usage limit moves on to Codex (if given);
     anything else raises ReviewerFailed. The verdict is for `sha` or the review failed. `earlier` is the branch's
@@ -336,6 +337,16 @@ def review_commit(
     )
     with clean_copy(repo, sha) as copy:
         req = _request(repo, copy, sha, base)
+        if review_engine == "codex":
+            if codex is None:
+                raise ReviewerFailed("Codex review requested but no Codex command is configured")
+            try:
+                answer = _run_codex(codex, req, copy, local, time_cap_s, earlier)
+                return parse_verdict(answer, sha, "codex")
+            except reviewer.UsageLimit as exc:
+                raise ReviewerFailed(f"Codex hit a usage limit: {exc}", usage_limit=True) from exc
+            except reviewer.ReviewFailed as exc:
+                raise ReviewerFailed(f"Codex review failed: {exc}") from exc
         try:
             answer = _run_claude(claude, req, copy, local, time_cap_s, earlier)
             return parse_verdict(answer, sha, "opus")
