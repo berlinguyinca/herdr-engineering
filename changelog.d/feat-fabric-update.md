@@ -18,6 +18,6 @@
   leaves the host), so idle hosts are updated and restarted in the same run and busy ones are staged.
 - Live mode also converges fleet-sync's safe task files (skills incl. herdr-update, agent rules, ai-sync status reporter,
   handoff reap, pi session hook) and shows each host's ai-sync state via the reporter's own collector.
-- After the play, `herdr-eng update` enforces the ai-sync policy on every non-publisher host (`ai-sync pull --force +
-  verify`); the publisher is skipped by its marker file, and hosts where ai-sync is not installed or the play failed are
-  skipped too. `--check` never enforces. The policy result is shown per host in the report and affects the exit code.
+- After the play, `herdr-eng update --enforce-ai-sync HOST` enforces ai-sync policy on the explicitly selected host.
+  Repeat the option to opt in additional hosts. The publisher and hosts with a failed play or no ai-sync installation
+  are skipped. Check mode never enforces policy. The report includes the per-host result.

@@ -556,14 +556,12 @@ def test_render_shows_policy_results():
     assert "skipped" in text and "publisher" in text
 
 
-def test_check_mode_never_runs_policy_rollout(monkeypatch):
+def test_check_mode_never_runs_policy_rollout(monkeypatch, tmp_path):
     """In check mode, policy rollout is never attempted."""
     called = []
     monkeypatch.setattr(fu, "_policy_rollout", lambda *a, **kw: called.append(1) or {})
     monkeypatch.setattr(fu, "_controller_root", lambda: ROOT)
     monkeypatch.setattr(fu, "fabric_machines", lambda h: [])
-    monkeypatch.setattr(fu, "build_inventory", lambda machines, hosts: {
-        "all": {"children": {"herdr_fleet": {"hosts": {"local": {}}}}}})
     # Build a valid result line with check mode outcome (escaped JSON inside the debug task msg)
     import json as _json
     payload = _json.dumps({"host": "local", "outcome": "updated", "check": True, "busy": "yes",
@@ -576,8 +574,34 @@ def test_check_mode_never_runs_policy_rollout(monkeypatch):
         return {"ok": True, "revision": "abc", "steps": {"fleet_sync": {"ok": True, "rc": 0}},
                 "ansible_stdout": f'{result_line}\nlocal : ok=1 changed=0\n'}
     monkeypatch.setattr("herdr_engineering.fleet.fleet_update", mock_fleet_update)
-    import tempfile, os
-    monkeypatch.setenv("XDG_STATE_HOME", tempfile.mkdtemp())
-    report = fu.run_update(check=True)
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    report = fu.run_update(check=True, enforce_ai_sync=["local"])
     assert report["ok"] is True
     assert len(called) == 0  # policy rollout was never called in check mode
+
+
+def test_policy_opt_in_is_pinned_to_selected_hosts():
+    machines = [{"name": "beast", "target": "beast"}, {"name": "bender", "target": "bender"}]
+    inventory = fu.build_inventory(machines, ["beast", "bender"], enforce_ai_sync=["bender"])
+    hosts = inventory["all"]["children"]["herdr_fleet"]["hosts"]
+    assert hosts["bender"]["ai_sync_enforce"] is True
+    assert "ai_sync_enforce" not in hosts["beast"]
+    with pytest.raises(fu.UpdateError, match="not selected"):
+        fu.build_inventory(machines, ["beast"], enforce_ai_sync=["bender"])
+
+
+def test_policy_environments_come_from_nested_fleet_config(tmp_path):
+    config = tmp_path / "fleet.yaml"
+    config.write_text(
+        "version: 1\n"
+        "sections:\n"
+        "  control_plane:\n"
+        "    roles: []\n"
+        "    values:\n"
+        "      ai_sync:\n"
+        "        repo_url: https://git.example.org/fleet/policy\n"
+        "        envs: [codex, pi]\n"
+        "hosts: {}\n"
+    )
+    config.chmod(0o600)
+    assert fu._policy_environments(config) == ["codex", "pi"]

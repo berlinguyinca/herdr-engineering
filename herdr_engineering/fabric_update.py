@@ -95,7 +95,8 @@ def ssh_vars(target: str) -> dict:
     return out
 
 
-def build_inventory(machines: list[dict], hosts: list[str] | None = None) -> dict:
+def build_inventory(machines: list[dict], hosts: list[str] | None = None, *,
+                    enforce_ai_sync: list[str] | None = None) -> dict:
     """The ansible inventory: ``local`` (connection local) plus each machine (``ansible_host`` = its SSH target),
     all in group ``herdr_fleet``. ``hosts`` narrows it; an unknown name raises."""
     entries: dict[str, dict] = {LOCAL: {"ansible_connection": "local", "ansible_python_interpreter": sys.executable}}
@@ -109,6 +110,11 @@ def build_inventory(machines: list[dict], hosts: list[str] | None = None) -> dic
         if unknown:
             raise UpdateError(f"not a fabric machine: {', '.join(unknown)} (known: {', '.join(entries)})")
         entries = {h: entries[h] for h in entries if h in hosts}
+    opted_in = set(enforce_ai_sync or ())
+    if unselected := sorted(opted_in - entries.keys()):
+        raise UpdateError(f"ai-sync enforcement hosts not selected: {', '.join(unselected)}")
+    for name in opted_in:
+        entries[name]["ai_sync_enforce"] = True
     return {"all": {"children": {"herdr_fleet": {"hosts": entries}}}}
 
 
@@ -258,6 +264,23 @@ def _controller_root() -> Path:
         raise FleetError(f"{e}; or install the fleet checkout at {fallback}") from e
 
 
+def _policy_environments(path: Path) -> list[str]:
+    from .control_plane.ai_sync_config import parse_ai_sync
+    from .fleet_config import CONTROL_PLANE_SECTION, load_fleet_config
+
+    path = path.expanduser()
+    try:
+        if path.exists():
+            config = load_fleet_config(path)
+            if CONTROL_PLANE_SECTION in config.section_names():
+                section = config.section(CONTROL_PLANE_SECTION)
+                if "ai_sync" in section:
+                    return parse_ai_sync(section["ai_sync"])["envs"]
+    except (OSError, ValueError) as exc:
+        raise UpdateError(f"cannot load ai-sync environments: {exc}") from exc
+    return list(POLICY_ROLLOUT_DEFAULT_ENVS)
+
+
 def _policy_rollout(names: list[str], results: dict[str, dict], inventory: dict,
                     envs: list[str] | None = None) -> dict[str, dict]:
     """Enforce ai-sync policy on each non-publisher host after the ansible play. Returns ``{host: {ok, envs: {...}}}``.
@@ -265,27 +288,9 @@ def _policy_rollout(names: list[str], results: dict[str, dict], inventory: dict,
     Skips: hosts that failed/unreachable in the play, and the publisher (marked by its own ai-sync-publisher file).
     Local host runs enforcement directly; remote hosts run it via SSH (the same pattern as the ai-sync status collector).
     Only counts and error strings leave the host — no file contents."""
-    from .ai_sync_enforce import enforce, PUBLISHER_MARKER_REL
-    from .ai_sync_feed import resolve_binary
-    from .fleet_config_cli import DEFAULT_CONFIG_PATH
-    from .fleet_config import load_fleet_config
-    from .control_plane.ai_sync_config import parse_ai_sync
+    from .ai_sync_enforce import PUBLISHER_MARKER_REL
 
-    # Read envs from fleet config if available, falling back to defaults
-    if envs is None:
-        envs = POLICY_ROLLOUT_DEFAULT_ENVS
-        try:
-            config_path = DEFAULT_CONFIG_PATH
-            if config_path.exists():
-                config = load_fleet_config(config_path)
-                section = config.section("ai_sync")
-                if section is not None:
-                    parsed = parse_ai_sync(section)
-                    envs = parsed["envs"]
-        except Exception:
-            # Fleet config is optional; fall back to defaults if unavailable
-            pass
-    target_envs = envs
+    target_envs = envs if envs is not None else list(POLICY_ROLLOUT_DEFAULT_ENVS)
     out: dict[str, dict] = {}
     for name in names:
         # Skip hosts that already failed in the play
@@ -341,7 +346,8 @@ def _ssh_cmd_for(name: str, host_vars: dict) -> list[str]:
 def _enforce_local(envs: list[str]) -> dict:
     """Run ai-sync enforcement locally, respecting the same per-user lock as the CLI entry point."""
     import fcntl
-    from .ai_sync_enforce import enforce, PUBLISHER_MARKER_REL, LOCK_REL
+
+    from .ai_sync_enforce import LOCK_REL, PUBLISHER_MARKER_REL, enforce
     from .ai_sync_feed import resolve_binary
     home = Path.home()
     # Double-check publisher marker locally (defensive)
@@ -457,15 +463,17 @@ def _policy_summary(envs_results: dict) -> str:
 
 
 def run_update(*, hosts: list[str] | None = None, check: bool = False, os_packages: bool = False,
-               herdr: str | None = None, progress=None) -> dict:
+               herdr: str | None = None, progress=None, enforce_ai_sync: list[str] | None = None) -> dict:
     """Update the fabric. Returns ``{"ok", "check", "revision", "error", "hosts": [rows], "steps"}``."""
     from .fleet import FleetError, fleet_update
+    from .fleet_config_cli import DEFAULT_CONFIG_PATH
     say = progress or (lambda _msg: None)
     report: dict = {"ok": False, "check": check, "revision": None, "error": None, "hosts": []}
     try:
         root = _controller_root()
         machines = fabric_machines(herdr)
-        inventory = build_inventory(machines, hosts)
+        inventory = build_inventory(machines, hosts, enforce_ai_sync=enforce_ai_sync)
+        policy_envs = _policy_environments(DEFAULT_CONFIG_PATH) if enforce_ai_sync and not check else None
         state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "herdr-engineering"
     except (UpdateError, FleetError) as e:
         report["error"] = str(e)
@@ -511,9 +519,9 @@ def run_update(*, hosts: list[str] | None = None, check: bool = False, os_packag
                                 if isinstance(v, dict) and v.get("ok") is False and k in NONFATAL_STEPS)
     # Policy rollout: enforce ai-sync on non-publisher hosts (skipped in check mode)
     policy_results: dict[str, dict] = {}
-    if not check and report["error"] is None:
-        say("enforcing ai-sync policy on non-publisher hosts")
-        policy_results = _policy_rollout(names, results, inventory)
+    if enforce_ai_sync and not check and report["error"] is None:
+        say("enforcing ai-sync policy on selected hosts")
+        policy_results = _policy_rollout(names, results, inventory, policy_envs)
         report["policy"] = policy_results
     report["ok"] = (report["error"] is None and bool(report["hosts"])
                     and all(r["status"] in ("updated", "staged", "planned") for r in report["hosts"])
@@ -524,7 +532,8 @@ def run_update(*, hosts: list[str] | None = None, check: bool = False, os_packag
 def main(args) -> int:
     def progress(msg: str) -> None:
         print(msg, file=sys.stderr, flush=True)
-    report = run_update(hosts=args.host or None, check=args.check, os_packages=args.os, progress=progress)
+    report = run_update(hosts=args.host or None, check=args.check, os_packages=args.os, progress=progress,
+                        enforce_ai_sync=args.enforce_ai_sync)
     if args.json:
         print(json.dumps(report))
     else:
@@ -558,6 +567,8 @@ def register(sub) -> None:
                    help="show the plan per host; change nothing (only ai-sync's own git fetch runs)")
     p.add_argument("--os", action="store_true", help="also OS packages (apt security / brew), never on a busy host")
     p.add_argument("--host", action="append", default=None, help="only this fabric machine (repeatable; 'local' = here)")
+    p.add_argument("--enforce-ai-sync", action="append", metavar="HOST",
+                   help="force and verify ai-sync policy on a selected host (repeatable; publishers are skipped)")
     p.add_argument("--json", action="store_true", help="one JSON object on stdout")
     p.add_argument("--wait", action="store_true", help="wait for a key before exiting (for the herdr popup)")
     p.set_defaults(func=main)
