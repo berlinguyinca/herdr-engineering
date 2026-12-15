@@ -436,16 +436,21 @@ def _enforce_remote(ssh_cmd: list[str], envs: list[str]) -> dict:
                               stdin=subprocess.DEVNULL)
     except (subprocess.TimeoutExpired, OSError) as e:
         return {"ok": False, "error": str(e)[:200]}
-    if proc.returncode != 0:
-        # Non-zero could be enforcement failure or a real error
-        try:
-            return json.loads(proc.stdout.strip())
-        except (ValueError, json.JSONDecodeError):
-            return {"ok": False, "error": (proc.stderr or proc.stdout).strip()[:200]}
     try:
-        return json.loads(proc.stdout.strip())
-    except (ValueError, json.JSONDecodeError):
-        return {"ok": False, "error": f"unexpected output: {proc.stdout.strip()[:100]}"}
+        result = json.loads(proc.stdout)
+    except ValueError:
+        result = None
+    if (
+        not isinstance(result, dict)
+        or type(result.get("ok")) is not bool
+        or any(not isinstance(result.get(key, ""), str) for key in ("error", "skipped"))
+        or not isinstance(result.get("envs", {}), dict)
+        or any(not isinstance(entry, dict) for entry in result.get("envs", {}).values())
+    ):
+        return {"ok": False, "error": f"invalid remote enforcement result (exit {proc.returncode})"}
+    if proc.returncode and result["ok"]:
+        return {"ok": False, "error": f"remote enforcement exited {proc.returncode}"}
+    return result
 
 
 def _policy_summary(envs_results: dict) -> str:
