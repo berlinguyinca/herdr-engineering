@@ -608,3 +608,20 @@ def test_policy_environments_come_from_nested_fleet_config(tmp_path):
     config.write_text(config.read_text().replace("[codex, pi]", "[{bad: value}]"))
     with pytest.raises(fu.UpdateError, match="ai_sync.envs"):
         fu._policy_environments(config)
+
+
+def test_remote_policy_script_executes_and_skips_a_publisher(tmp_path):
+    from herdr_engineering.ai_sync_enforce import PUBLISHER_MARKER_REL
+
+    python = tmp_path / ".venvs/herdr-engineering/bin/python"
+    python.parent.mkdir(parents=True)
+    python.symlink_to(sys.executable)
+    marker = tmp_path / PUBLISHER_MARKER_REL
+    marker.parent.mkdir(parents=True)
+    marker.touch()
+
+    result = fu._enforce_remote(
+        ["env", f"HOME={tmp_path}", f"PYTHONPATH={ROOT}", "sh", "-c"],
+        ["codex", "pi"],
+    )
+    assert result == {"ok": True, "skipped": "publisher"}

@@ -408,7 +408,6 @@ def _enforce_remote(ssh_cmd: list[str], envs: list[str]) -> dict:
         "    '/opt/homebrew/bin', '/usr/local/bin',\n"
         "    str(home / '.local/bin'), str(home / '.npm-global/bin'),\n"
         "    str(home / '.volta/bin'), str(home / 'bin')]))\n"
-        "sys.path.insert(0, str(home / '.local/share/herdr-engineering/fleet-checkout'))\n"
         "from herdr_engineering.ai_sync_enforce import enforce, PUBLISHER_MARKER_REL, LOCK_REL\n"
         "from herdr_engineering.ai_sync_feed import resolve_binary\n"
         "if (home / PUBLISHER_MARKER_REL).exists():\n"
