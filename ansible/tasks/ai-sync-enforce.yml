@@ -7,7 +7,7 @@
   ansible.builtin.file:
     path: "{{ fleet_home }}/.config/herdr-engineering"
     state: directory
-    mode: "0755"
+    mode: "0700"
 
 - name: "Mark the publisher host (the enforcer refuses to run where this file exists)"
   become: false
