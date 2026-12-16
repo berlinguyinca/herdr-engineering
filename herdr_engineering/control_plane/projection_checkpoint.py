@@ -26,6 +26,7 @@ COMPACT_TYPES = frozenset({'service', 'session'})
 # docs/operations/projection-schema-version.md. A reducer-file change without a
 # bump or an explicit NO_STATE_CHANGE marker fails the guard test.
 PROJECTION_SCHEMA_VERSION = 1
+# NO_STATE_CHANGE: Read the same verified checkpoint values one section at a time.
 
 # NO_STATE_CHANGE: the projection checkpoint is now written as a sectioned stream
 # (one checksummed section per top-level key, SECTION_MAGIC-prefixed) instead of a
@@ -204,9 +205,11 @@ def restore_projection(repo, checkpoint, *, full_streams, tail_rows, structured,
     """Prepare a fresh repository. It is not published until every owner restores."""
     from .bridge import _load_full_into, _reconstruct_from_events
 
-    if checkpoint.get('schema') != 1 or not isinstance(checkpoint.get('repo'), dict):
+    repo_state = checkpoint.get('repo')
+    if checkpoint.get('schema') != 1 or not isinstance(repo_state, dict):
         raise CheckpointInvalid('invalid complete projection capsule')
-    state = copy.deepcopy(checkpoint['repo'])
+    state = copy.deepcopy(repo_state)
+    del repo_state
     # These domains retain their complete reducer capsules. Rebuild them on
     # every restore; carrying the prefix dictionaries would suppress tail replay.
     state.pop('scheduler_reservations', None)
