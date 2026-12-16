@@ -26,6 +26,7 @@ COMPACT_TYPES = frozenset({'service', 'session'})
 # docs/operations/projection-schema-version.md. A reducer-file change without a
 # bump or an explicit NO_STATE_CHANGE marker fails the guard test.
 PROJECTION_SCHEMA_VERSION = 1
+# NO_STATE_CHANGE: Read the same verified checkpoint values one section at a time.
 
 # NO_STATE_CHANGE: the projection checkpoint is now written as a sectioned stream
 # (one checksummed section per top-level key, SECTION_MAGIC-prefixed) instead of a
