@@ -533,3 +533,32 @@ def test_postgres_checkpoint_restore_preserves_owned_projections(pg_dsn):
             assert restored.inspector.export_checkpoint() == reference.inspector.export_checkpoint()
 
     asyncio.run(scenario())
+
+
+def test_on_demand_decode_translates_recursion_failure(pg_dsn):
+    import sys
+
+    from herdr_engineering.control_plane.projection_store import open_checkpoint
+
+    async def scenario():
+        async with database(pg_dsn) as (_, conn):
+            value = []
+            for _ in range(150):
+                value = [value]
+            await ProjectionStore(conn).publish('code-v1', 'policy-v1', 0, {'schema': 1, 'repo': value})
+            checkpoint_id = await conn.fetchval('SELECT checkpoint_id FROM projection_checkpoints')
+            checkpoint = await open_checkpoint(conn, checkpoint_id)
+            previous_limit = sys.getrecursionlimit()
+            try:
+                sys.setrecursionlimit(100)
+                try:
+                    json.loads('[' * 150 + '[]' + ']' * 150)
+                except RecursionError:
+                    with pytest.raises(CheckpointInvalid, match='invalid projection checkpoint'):
+                        checkpoint['repo']
+                else:
+                    assert isinstance(checkpoint['repo'], list)
+            finally:
+                sys.setrecursionlimit(previous_limit)
+
+    asyncio.run(scenario())
