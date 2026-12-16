@@ -728,6 +728,10 @@ def _load_full_into(repo, source: DurableSource, *, core_override=None,
 
     Designed for a fresh repo at server startup: replaces all structured state
     with the durable view so the API/UI read exactly what Postgres holds.
+
+    **Ownership contract**: when ``core_override`` is provided, this function takes
+    ownership of the dict values (they are not copied). The caller must not mutate
+    ``core_override`` after calling this function.
     """
     from .repo import _BootPhases
     phase = _BootPhases("load_into")
@@ -826,9 +830,11 @@ def _load_full_into(repo, source: DurableSource, *, core_override=None,
         rmissions, rsessions, rhosts, rservices, rartifacts = _reconstruct_from_events(events)
     else:
         rmissions, rsessions, rhosts, rservices, rartifacts = (
-            copy.deepcopy(core_override[name])
+            core_override[name]  # Ownership transfer: core_override is isolated
             for name in ('missions', 'sessions', 'hosts', 'services', 'artifacts'))
     if capture_event_core:
+        # Capture BEFORE the overlay loop mutates rmissions/rsessions/etc.
+        # Keep deepcopy here because the overlay loop will mutate these objects.
         repo._checkpoint_event_core = copy.deepcopy(dict(zip(
             ('missions','sessions','hosts','services','artifacts'),
             (rmissions,rsessions,rhosts,rservices,rartifacts))))
@@ -919,12 +925,14 @@ def _load_full_into(repo, source: DurableSource, *, core_override=None,
             for key, stream in events.items() if key.split('|', 1)[0] in COMPACT_TYPES and stream}
         repo._checkpoint_operator_policies = operator_policies(
             [row for key, stream in events.items() if key.startswith('host|') for row in stream])
-        repo._checkpoint_inspector_preferences = [copy.deepcopy(row)
+        # Retain references to event rows. Publication copies their nested payloads.
+        repo._checkpoint_inspector_preferences = [row
             for stream in events.values() for row in stream
             if row.get('entity_type') == 'inspector' and row.get('event_type') == 'inspector.preferences'
             and (row.get('payload') or {}).get('scope') == 'global']
         repo._checkpoint_private_streams = {
-            key: copy.deepcopy(rows) for key, rows in events.items()
+            key: rows
+            for key, rows in events.items()
             if key.split('|', 1)[0] in PRIVATE_REPLAY_TYPES}
     repo.import_state(restored_state)
     # Compact projection recovery must not truncate the raw history API.
