@@ -5,6 +5,25 @@ YYYY-MM-DD. The format follows Keep a Changelog.
 
 ## [Unreleased]
 
+### Fix: `herdr-eng ship` no longer refuses a fast-forward push after a plain `git push`
+
+- `ship` leased against the commit it last pushed itself. Once a plain `git push` (a person, a subagent) moved the branch past that commit, every later `ship` failed with `stale info` even though its push was a fast-forward. When origin's branch is already an ancestor of the approved commit, `ship` now pushes without the lease; git still refuses a non-fast-forward, and a diverged or foreign push keeps the lease, so nobody's push is lost.
+### Fix: secret store review follow-ups
+
+- `herdr_engineering/secrets.py`: a registry with no or a misspelled `secrets` key, a non-list `secrets`, or items that are not mappings with a string `name` is now a `SecretError` (no more silent empty registry or `TypeError`/`KeyError` traceback in `secret list`). `secret path` applies the store-directory check to the legacy file like `read_secret(strict=True)`. `secret fix-perms` reports owned files it could not repair (exit 1, names the file, never its content) instead of `nothing to fix`, and repairs each file through the directory fd (fd opened `O_NOFOLLOW` and fstat-checked against the lstat when the file is readable; on the unreadable fallback a no-follow chmod is followed by an inode re-check, so a swap is detected after the chmod, not prevented).
+
+### Feat: standard local secret store (`herdr-eng secret`)
+
+- Plain files at one fixed path on every host, `~/.config/herdr-engineering/secrets/<NAME>` (dir 0700, files 0600, no encryption by owner decision). New `herdr_engineering/secrets.py` (`read_secret`, `secret_path`, atomic `write_secret`) and `herdr-eng secret dir|path|set|list|fix-perms|run|check|import`; no command prints a value. The legacy `llm-api-key` file is still read for `HERDR_LLM_API_KEY`.
+- Value-free registry `herdr_engineering/secrets_registry.yaml`; `secret list` and a new `secrets` check in `herdr-eng doctor` report names missing on this host. The fabric and assistant tokens fall back to the store after env, `_FILE` and their existing files.
+- `ansible/playbooks/site.yml` creates the 0700 directory and sets the global git identity on every host. Docs: `docs/operations/secrets.md`.
+### Change: handoff instead of compaction (a Herdr-pane session is never compacted in place)
+
+- The handoff controller takes over with `herdr-handoff takeover --keep-source`: the original pane stays open and answers the successor's questions until it is released. New `herdr-eng handoff ask <handoff-id|source-pane> "<question>" [--timeout S] [--json]` (pi: its control socket `ask` op, retried while `busy`; other harnesses: `herdr agent prompt` and the pane's answer between `ANSWER-BEGIN`/`ANSWER-END` lines) and `herdr-eng handoff release <handoff-id> [--force]` (the existing `source_dirty` guard, then exit and close the pane). The controller marks the source answer-only (pi `handoff` op, else a typed notice), tells the successor the ids and both commands, and after `source_keep_hours` (24) without a question notifies the operator and closes the source only if clean.
+- Triggers per harness: Claude Code at `claude_handoff_tokens` (180000, absolute; `HERDR_HANDOFF_CLAUDE_TOKENS`), pi at its control socket's `handoffAtTokens`/`handoffDue` (else `window - reserve - 8192` from `models.json`), others at 80 percent; every trigger is capped at 80 percent.
+- Removed the compact-in-place last resort (`handoff_controller/compaction.py`): a failed takeover leaves the source running, ends the chain `handoff.stuck` (`takeover_failed_source_kept`) and notifies the operator through `herdr notification show`.
+- Session visibility: `herdr-eng handoff auto install` installs Herdr's agent-state integrations (pi, claude, codex, opencode); `handoff auto check`, `handoff controller status` and `doctor` report a running harness without its integration and live panes skipped as `no_session` (with the fix command); a pane with no session is re-checked every 60 s and `handoff.session_found` clears the finding.
+- Review fixes (identity before closing or typing): `release` re-checks the source session and its subagents right after its wait for idle, and the idle timeout refuses a close when an ask landed after the ask it decided on (`authorised_last_ask_at`); the successor notice is typed only into the recorded successor session; the kept source's session is the one read before the takeover and is left unknown when the pane shows another afterwards; a `handoff.succeeded` without a successor session id no longer applies the growth gate to later sessions of that pane.
 ### Feature: `herdr-eng pi-rollout` (build, stage, restart pi panes)
 
 - `herdr_engineering/pi_rollout.py`, `pi_rollout_cli.py`: plan (default, read-only), build, stage, restart, run and doctor for rolling pi-engineering out to herdr pi panes (canary first, idle panes only, session resume, rollback decision, JSON record). Runbook: `docs/operations/pi-rollout.md`; contract: `docs/specs/2026-12-10-pi-rollout/ACCEPTANCE.md`. Tests: `tests/test_pi_rollout.py` (decision logic, real git repos, real `stage-release.py`) and `tests/test_pi_rollout_herdr_session.py` (the pane executor against a real herdr in isolated named sessions, with the `tests/fixtures/pi_rollout/pi_standin.sh` stand-in for pi).
@@ -32,6 +51,7 @@ YYYY-MM-DD. The format follows Keep a Changelog.
 - `skills/verify-web` + `scripts/crawl.py`: a Playwright crawl with desktop and phone screenshots, console errors, failed sub-requests, spec-required `--routes`, and reference side-by-side. Exits 3 when Playwright is missing, never a silent fallback. On specdenoise it reports 7 defects; on the denoise reference, 0.
 - `skills/verify-functional` + `scripts/stub_scan.sh`: known-answer fixtures that must change the input, black-box REST/MCP tests, and a stub scan of shipped code. It flags the stub on the deployed specdenoise tree; the repo itself scans clean.
 - `skills/verify-deploy` + `scripts/probe.sh`: an outside-in probe of DNS, TLS, redirect, routes, deployed commit and MCP initialize. On denoise all checks pass; on specdenoise it fails (/compare, /batch 404, no MCP).
+- `skills/verify-web` crawl: a discovered same-origin link that redirects to a different path or scheme (e.g. a nav link bouncing to /login) is now a defect (exit 2) instead of a WARN-only note. Trailing-slash redirects stay benign, the start page may redirect, and a landing on another host is reported once by the existing origin check. Hash routes are checked only for `--routes` entries (discovered links are crawled without their fragment).
 - `skills/evidence-report`: the final report is a criterion/evidence table; status is NOT DONE while any row lacks fresh evidence.
 - `scripts/install-verify-skills.py [--activate]`: links all five (six with `coordinate`) into claude/codex/pi/opencode and never replaces a foreign path. `--activate` adds a managed trigger block to each global instruction file. Tests: `tests/test_verify_skills.py`.
 
@@ -2087,6 +2107,9 @@ Key files must be mode 0600 and are refused otherwise; the key is never printed.
 
 - `tests/test_cleanup_round8.py`: the zombie-scan test reads a view of `/proc` holding only its own two processes, not the whole node, so an unrelated process named herdr that this user cannot read no longer fails it.
 - `scripts/ci/host-facts.sh`: the gate's host banner lists each process of this user whose `/proc/<pid>/exe` is unreadable, with its name and parent. One of them named herdr, or descending from a process named herdr, makes every sweep scan refuse ("process list unreadable: Permission denied: '/proc/N/exe'"); it failed the size-cap, lease and zombie tests on kvm-node-9 (pipelines 2612, 2629, 2633) with nothing in the log naming the cause. The sweep tests still scan the whole node, by design; the banner names the node to fix.
+### Fixed: shadow comment headline
+
+- `deploy/ci-review/always-on-review.py`: the shadow comment's first line now says `local review result: <state>` instead of `would post: <state> on the required status`, which read as a contradiction on risky heads where mode on runs its own review. Test: `tests/ci_review/test_always_on_review_pipeline.py`.
 
 ## [0.1.0] - 2026-09-24
 

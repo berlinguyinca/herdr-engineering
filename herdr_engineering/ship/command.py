@@ -11,7 +11,7 @@ import sys
 from collections.abc import Sequence
 from enum import IntEnum
 from pathlib import Path
-from typing import TextIO
+from typing import Literal, TextIO
 
 from herdr_engineering.ship import approval, hook, review
 from herdr_engineering.ship.github import GhClient, GhError
@@ -148,9 +148,11 @@ def push_approved(
     repo: Path, branch: str, sha: str, last_pushed: str | None, *, wip: bool = False
 ) -> None:
     """Push exactly `sha` to the branch. With `last_pushed` set, only overwrite that value (a lease), so a push by
-    someone else is never lost. Raises PushFailed."""
+    someone else is never lost. When the branch on origin is already an ancestor of `sha` (someone, or a plain
+    `git push`, moved it past `last_pushed` within this history), the push is a fast-forward: it goes without the
+    lease, and git itself still refuses it if origin moves in between. Raises PushFailed."""
     argv = ["git", "-C", str(repo), "push"]
-    if last_pushed:
+    if last_pushed and not _fast_forward_of_origin(repo, branch, sha):
         argv.append(f"--force-with-lease=refs/heads/{branch}:{last_pushed}")
     argv += ["origin", f"{sha}:refs/heads/{branch}"]
     env = {k: v for k, v in os.environ.items() if k != "HERDR_SHIP_WIP"}
@@ -166,6 +168,16 @@ def push_approved(
         raise PushFailed(
             (done.stderr or done.stdout).strip() or f"git push exited {done.returncode}"
         )
+
+
+def _fast_forward_of_origin(repo: Path, branch: str, sha: str) -> bool:
+    """Whether origin's `refs/heads/<branch>` is a commit this repository has and an ancestor of `sha`. An unknown,
+    unreachable or diverged origin answers False (the lease then decides)."""
+    done = _git(repo, "ls-remote", "--exit-code", "origin", f"refs/heads/{branch}")
+    if done.returncode != 0 or not done.stdout.split():
+        return False
+    remote = done.stdout.split()[0]
+    return _git(repo, "merge-base", "--is-ancestor", remote, sha).returncode == 0
 
 
 def _remote_has(repo: Path, branch: str) -> bool:
@@ -321,6 +333,7 @@ def run_ship(
     gh: Sequence[str],
     out: TextIO,
     err: TextIO | None = None,
+    review_engine: Literal["auto", "codex"] = "auto",
 ) -> ShipExit:
     err = err or sys.stderr
     try:
@@ -367,7 +380,7 @@ def run_ship(
         return ShipExit.ROUND_LIMIT
     try:
         outcome = review.review_commit(
-            repo, sha, review_base, claude=claude, codex=codex, earlier=ledger
+            repo, sha, review_base, claude=claude, codex=codex, earlier=ledger, review_engine=review_engine
         )
     except review.ReviewerFailed as e:
         print(f"ship failed: the reviewer gave no verdict: {e}", file=err)

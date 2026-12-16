@@ -81,6 +81,19 @@ trigger, and it runs only after the instruction was actually delivered. Codex an
 have no installed trigger yet — `check` answers `harness_unsupported` and says so rather
 than inventing a boundary they do not provide.
 
+## In a Herdr pane the controller decides, and nothing compacts
+
+Inside a Herdr pane the [handoff controller](operations/handoff.md#automatic-handoff-controller) is the policy (this autopilot
+stands down there). A session is never compacted in place: the controller asks it for a briefing before its harness would
+compact it (Claude Code at 180000 tokens, pi at its own trigger, Codex and OpenCode at 80 percent), starts the successor in a
+new pane with `herdr-handoff takeover --keep-source`, and keeps the original open. The successor reads the briefing and may ask
+the original any follow-up question with `herdr-eng handoff ask <handoff-id> "<question>"` (pi answers over its control socket,
+the other harnesses through the pane); it ends the original with `herdr-eng handoff release <handoff-id>`, which refuses a
+worktree with unpushed work unless `--force`. With no question or release for 24 hours the operator is notified and the
+original is closed only if clean. If no successor can be confirmed the original keeps running untouched and the operator is
+notified. This needs Herdr's agent-state integrations (`herdr-eng handoff auto install`); without them the controller cannot see
+the session at all and `handoff auto check` and `doctor` say so.
+
 ## Why the trigger is the turn boundary, not compaction
 
 Pi compacts **inside the same session** (`pi-coding-agent/dist/core/compact.js`:
