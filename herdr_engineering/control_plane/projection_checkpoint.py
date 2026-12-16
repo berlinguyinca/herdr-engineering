@@ -26,7 +26,7 @@ COMPACT_TYPES = frozenset({'service', 'session'})
 # docs/operations/projection-schema-version.md. A reducer-file change without a
 # bump or an explicit NO_STATE_CHANGE marker fails the guard test.
 PROJECTION_SCHEMA_VERSION = 1
-# NO_STATE_CHANGE: Read the same verified checkpoint values one section at a time.
+# NO_STATE_CHANGE: Transfer decoded checkpoint ownership while preserving restored state.
 
 # NO_STATE_CHANGE: the projection checkpoint is now written as a sectioned stream
 # (one checksummed section per top-level key, SECTION_MAGIC-prefixed) instead of a
@@ -44,11 +44,6 @@ PROJECTION_SCHEMA_VERSION = 1
 # the explicit PROJECTION_SCHEMA_VERSION constant and drops the hand-edited
 # compatibility aliases; the reducers themselves and the capsule format are
 # unchanged, so restored state is identical across the switch.
-#
-# NO_STATE_CHANGE: This refactor removes redundant deepcopies by transferring
-# ownership of checkpoint data to the repository. The capsule format, wire
-# compatibility, and restored state are unchanged; the ownership contract is
-# documented in restore_projection's docstring.
 
 PRIVATE_REPLAY_TYPES = frozenset({'deployment', 'deployment_plan', 'deployment_request',
                                   'deployment_escalation'})
