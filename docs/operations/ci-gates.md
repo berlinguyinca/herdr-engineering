@@ -11,7 +11,7 @@ checkout without touching CI.
 | `unit-gates` | `.woodpecker/unit-gates.yml` (aggregate; the work is in `unit-gates-shard-{1,2,3}.yml`) | `scripts/ci/unit-gates.sh` | **always** (`applicability` step skips in seconds when no covered path changed) | ~15 min (3 shards), seconds when skipped |
 | `ui-gates` | `.woodpecker/ui-gates.yml` | `scripts/ci/ui-gates.sh` | **always** (`applicability` step skips in seconds when no UI path changed) | ~15 min, seconds when skipped |
 
-`structural-gates` is also the only pipeline that triggers on `event: push, branch: main`.
+`structural-gates`, the three `unit-gates-shard-N` workflows and the `unit-gates` aggregate trigger on `event: push, branch: main`.
 
 ## Sharded unit gate
 

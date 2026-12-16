@@ -9,11 +9,11 @@
 # Original description of the gate follows.
 #
 # Same conventions as ui-gates.yml: `image:` names an executable on the agent, skip_clone plus a plain git checkout with the staged
-# credential, pull_request and manual only (a push to a PR branch must not build twice). The step logic lives in the script so
+# credential, pull_request, manual and push-to-main (a push to a PR branch must not build twice). The step logic lives in the script so
 # `bash scripts/ci/unit-gates.sh` reproduces CI from a clean checkout. The browser (Playwright) suites stay in ui-gates.yml.
 #
 # On a pull request, the integrate-main step merges current main into the PR head before the gates run, so green means "PR + main".
-# The push-to-main run of the same suite is unit-gates-main.yml.
+# A push to main runs the same three shards (the former unsharded unit-gates-main.yml is gone).
 #
 # Whole suites, not scoped subsets; nothing is deselected. Green on the hive exec host (Python 3.13) once the host-dependent
 # tests were made host-independent. Still timing-sensitive under load: test_ci_api.py's telemetry race and a few fabric tests.
@@ -61,7 +61,7 @@ steps:
       - 'git checkout -q FETCH_HEAD'
       - 'git --no-pager log --oneline -1'
 
-  # A superseded commit stops here (exit 1) before any install work; rules and fail-open cases in the script.
+  # A superseded pull-request commit stops here (exit 1) before any install work (a superseded main push marks .ci-main-superseded, exit 0); rules and fail-open cases in the script.
   - name: freshness
     image: bash
     commands:

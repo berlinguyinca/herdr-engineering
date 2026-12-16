@@ -507,3 +507,25 @@ def test_each_shard_writes_its_own_journal_and_the_retry_history_names_the_workf
     assert 'ci_journal "unit-gates${HERDR_UNIT_SHARD:+-shard${HERDR_UNIT_SHARD%%/*}}"' in GATE
     plugin = (ROOT / "scripts" / "ci" / "herdr_flaky_plugin.py").read_text()
     assert "CI_WORKFLOW_NAME" in plugin
+
+
+def test_two_shards_of_one_pipeline_keep_each_others_retry_history(tmp_path: Path) -> None:
+    spec = importlib.util.spec_from_file_location("flaky_under_test", ROOT / "scripts" / "ci" / "herdr_flaky_plugin.py")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["flaky_under_test"] = mod
+    spec.loader.exec_module(mod)
+    history = tmp_path / "history.jsonl"
+    saved = {k: os.environ.get(k) for k in ("CI_PIPELINE_NUMBER", "CI_WORKFLOW_NAME")}
+    try:
+        os.environ["CI_PIPELINE_NUMBER"] = "77"
+        for shard, nodeid in (("unit-gates-shard-1", "tests/a.py::t1"), ("unit-gates-shard-2", "tests/b.py::t2")):
+            os.environ["CI_WORKFLOW_NAME"] = shard
+            first, again, out = tmp_path / f"f-{shard}", tmp_path / f"a-{shard}", tmp_path / f"o-{shard}"
+            first.write_text(json.dumps({"failed": [{"nodeid": nodeid, "summary": "boom"}], "passed": []}))
+            again.write_text(json.dumps({"failed": [], "passed": [nodeid]}))
+            mod.settle(str(first), str(again), str(out), history=str(history))
+    finally:
+        for k, v in saved.items():
+            os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+    rows = [json.loads(line) for line in history.read_text().splitlines()]
+    assert {r["nodeid"] for r in rows} == {"tests/a.py::t1", "tests/b.py::t2"}, rows
