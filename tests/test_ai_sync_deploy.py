@@ -84,7 +84,7 @@ def test_enforce_timer_runs_every_half_hour_with_jitter():
 
 
 def enforce_block():
-    return yaml.safe_load(ENFORCE_TASKS.read_text())[0]
+    return next(task for task in yaml.safe_load(ENFORCE_TASKS.read_text()) if "block" in task)
 
 
 def test_enforce_tasks_are_opt_in_and_never_enable_on_the_publisher():
@@ -96,9 +96,12 @@ def test_enforce_tasks_are_opt_in_and_never_enable_on_the_publisher():
     assert timer["name"] == "herdr-eng-ai-sync-enforce.timer" and timer["scope"] == "user"
     assert "enforce_wanted" in timer["enabled"] and "ai_sync_present_for_enforce" in timer["enabled"]
     assert "'stopped'" in timer["state"]
-    marker = next(t["ansible.builtin.file"] for t in tasks
-                  if "ansible.builtin.file" in t and str(t["ansible.builtin.file"].get("path", "")).endswith("ai-sync-publisher"))
-    assert "ai_sync_publisher" in marker["state"] and "absent" in marker["state"]
+    top_level_tasks = yaml.safe_load(ENFORCE_TASKS.read_text())
+    marker = next(t for t in top_level_tasks
+                  if t.get("ansible.builtin.file", {}).get("path", "").endswith("ai-sync-publisher"))
+    assert "when" not in marker
+    assert "ai_sync_publisher" in marker["ansible.builtin.file"]["state"]
+    assert "absent" in marker["ansible.builtin.file"]["state"]
 
 
 @pytest.mark.parametrize("playbook", ["fleet-sync.yml", "site.yml"])
