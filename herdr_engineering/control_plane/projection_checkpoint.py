@@ -204,9 +204,11 @@ def restore_projection(repo, checkpoint, *, full_streams, tail_rows, structured,
     """Prepare a fresh repository. It is not published until every owner restores."""
     from .bridge import _load_full_into, _reconstruct_from_events
 
-    if checkpoint.get('schema') != 1 or not isinstance(checkpoint.get('repo'), dict):
+    repo_state = checkpoint.get('repo')
+    if checkpoint.get('schema') != 1 or not isinstance(repo_state, dict):
         raise CheckpointInvalid('invalid complete projection capsule')
-    state = copy.deepcopy(checkpoint['repo'])
+    state = copy.deepcopy(repo_state)
+    del repo_state
     # These domains retain their complete reducer capsules. Rebuild them on
     # every restore; carrying the prefix dictionaries would suppress tail replay.
     state.pop('scheduler_reservations', None)

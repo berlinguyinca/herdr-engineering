@@ -417,3 +417,85 @@ def test_read_capsule_sections_yields_nothing_when_no_checkpoint_exists(pg_dsn):
             sections = [s async for s in read_capsule_sections(conn)]
             assert sections == []
     asyncio.run(scenario())
+
+
+def test_recovery_prepares_only_the_selected_checkpoint_sections(pg_dsn):
+    from herdr_engineering.control_plane.bridge import PostgresSource
+    from herdr_engineering.control_plane.projection_recovery import _read_prepared_once
+
+    async def scenario():
+        async with database(pg_dsn) as (_, conn):
+            store = ProjectionStore(conn)
+            capsule = {
+                'schema': 1,
+                'coverage': {'position': 0, 'legacy_rows': 0, 'raw_rows': 0, 'public_rows': 0},
+                'repo': {'events': {}},
+                **{f'extension_{i}': chr(65 + i) * 350_000 for i in range(16)},
+            }
+            await store.publish('code-v1', 'policy-v1', 0, capsule)
+            source = PostgresSource(conn, run=None, dsn=pg_dsn,
+                                    use_checkpoints=True, checkpoint_publish=False)
+            size = len(json.dumps(capsule, separators=(',', ':')).encode())
+            tracemalloc.start()
+            try:
+                prepared = await _read_prepared_once(source, 'code-v1', 'policy-v1')
+                peak = tracemalloc.get_traced_memory()[1]
+            finally:
+                tracemalloc.stop()
+            assert prepared['checkpoint']['repo'] == capsule['repo']
+            assert peak < size / 2, (peak, size)
+
+    asyncio.run(scenario())
+
+
+def test_postgres_checkpoint_restore_preserves_owned_projections(pg_dsn):
+    from herdr_engineering.control_plane.bridge import PostgresSource
+    from herdr_engineering.control_plane.projection_checkpoint import (
+        CORE_FIELDS,
+        capture_projection,
+        restore_projection,
+    )
+    from herdr_engineering.control_plane.projection_recovery import _read_prepared_once
+    from herdr_engineering.control_plane.repo import ControlPlaneRepo
+
+    async def scenario():
+        reference = ControlPlaneRepo()
+        mission = reference.create_mission('Sectioned checkpoint')
+        reference.upsert_session('session-one', name='Ada', mission_id=mission)
+        reference.inspector.ingest('session-one', {
+            'kind': 'message', 'role': 'assistant', 'text': 'Recovered inspector message',
+            'message_id': 'message-one',
+        })
+        for index in range(350):
+            mission_id = reference.create_mission(f'Mission {index}', purpose=f'{index}: ' + 'plan ' * 450)
+            session_id = f'recovery-session-{index}'
+            reference.upsert_session(session_id, name=f'Agent {index}', mission_id=mission_id)
+            reference.inspector.ingest(session_id, {
+                'kind': 'message', 'role': 'assistant', 'text': f'{index}: ' + 'work ' * 450,
+                'message_id': f'message-{index}',
+            })
+        exported = reference.export_state(include_history=False)
+        coverage = {'position': 0, 'legacy_rows': 0, 'raw_rows': 0, 'public_rows': 0}
+        capsule = capture_projection(reference, {name: exported[name] for name in CORE_FIELDS},
+                                     coverage=coverage)
+        async with database(pg_dsn) as (_, conn):
+            await ProjectionStore(conn).publish('code-v1', 'policy-v1', 0, capsule)
+            source = PostgresSource(conn, run=None, dsn=pg_dsn,
+                                    use_checkpoints=True, checkpoint_publish=False)
+            tracemalloc.start()
+            try:
+                result = await _read_prepared_once(source, 'code-v1', 'policy-v1')
+                restored = ControlPlaneRepo()
+                restore_projection(restored, result['checkpoint'], full_streams=result['full_streams'],
+                                   tail_rows=result['tail_rows'], fold_removed=result['fold_removed'],
+                                   structured=result['structured'], coverage=result['coverage'])
+                del result
+                steady, peak = tracemalloc.get_traced_memory()
+            finally:
+                tracemalloc.stop()
+            assert peak <= steady * 1.5, (peak, steady)
+            assert restored.list_missions() == reference.list_missions()
+            assert restored.list_sessions() == reference.list_sessions()
+            assert restored.inspector.export_checkpoint() == reference.inspector.export_checkpoint()
+
+    asyncio.run(scenario())
