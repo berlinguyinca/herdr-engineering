@@ -86,6 +86,35 @@ def pytest_configure(config):
     _flaky_plugin().register(config)
 
 
+def _unit_shard_tool():
+    """scripts/ci/unit-shard.py loaded by path (its name has a dash): the one place that decides which shard owns which test."""
+    path = Path(__file__).resolve().parents[1] / "scripts" / "ci" / "unit-shard.py"
+    spec = importlib.util.spec_from_file_location("herdr_unit_shard", path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules.setdefault("herdr_unit_shard", module)
+    spec.loader.exec_module(module)
+    return module
+
+
+def pytest_collection_modifyitems(config, items):
+    """With HERDR_UNIT_SHARD=<i>/<n> (the sharded unit gate), a test file listed under "split" in scripts/ci/unit-shard-weights.json
+    is handed to every shard and each shard keeps only the tests whose node id hashes to it, so each test runs in exactly one shard.
+    Every other file is selected whole by the shard's file arguments. Unset (a plain pytest run): nothing is deselected."""
+    import os
+
+    spec = os.environ.get("HERDR_UNIT_SHARD")
+    if not spec:
+        return
+    tool = _unit_shard_tool()
+    manifest = tool.load_manifest()
+    keep, drop = [], []
+    for item in items:
+        (keep if tool.owns_node(item.nodeid, spec, manifest) else drop).append(item)
+    if drop:
+        config.hook.pytest_deselected(items=drop)
+        items[:] = keep
+
+
 _GUARDED = ("test_side_pane_", "test_handoff_controller_")
 _RIG_MARKERS = ("herdr_server", "herdr_live")
 

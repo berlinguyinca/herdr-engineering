@@ -26,8 +26,12 @@
 when:
   - event: manual
   - event: pull_request
+  # Pushes to main run the same three shards (formerly the unsharded 43-minute unit-gates-main.yml). On a push the integrate-main and
+  # applicability scripts are no-ops / "always run", and the freshness step marks a superseded push (.ci-main-superseded, exit 0).
+  - event: push
+    branch: main
 
-# One pipeline per branch at a time: the gate takes ~45 min and the agent loop lands a new commit on a PR branch every
+# One pipeline per branch at a time (pushes to main queue one at a time per shard through the same group): the gate took ~45 min and the agent loop lands a new commit on a PR branch every
 # 30-60 min, so without this a superseded commit spent a second agent-hour in parallel with its successor, and most PR
 # pipelines were killed before finishing (2026-11: 14 of 45 recent pipelines killed). The freshness step below exits a
 # superseded pipeline in seconds instead of letting it run the gate.
@@ -87,6 +91,7 @@ steps:
     commands:
       - 'set -eu'
       - 'if [ -f .ci-unit-gates-not-applicable ]; then echo "unit-gates: no covered path changed; nothing to run"; exit 0; fi'
+      - 'if [ -f .ci-main-superseded ]; then echo "unit-gates: superseded by a newer push to main; nothing to run, nothing recorded"; exit 0; fi'
       - 'bash scripts/ci/unit-gates.sh'
 
   # Main takes dozens of merges a day: if it moved since integrate-main, say so (conflict = fail, covered change = warning; policy in
@@ -95,5 +100,5 @@ steps:
     image: bash
     commands:
       - 'set -eu'
-      - 'if [ -f .ci-unit-gates-not-applicable ]; then echo "main-moved-check: nothing ran; nothing to re-check"; exit 0; fi'
+      - 'if [ -f .ci-unit-gates-not-applicable ] || [ -f .ci-main-superseded ]; then echo "main-moved-check: nothing ran; nothing to re-check"; exit 0; fi'
       - 'bash scripts/ci/main-moved-check.sh'

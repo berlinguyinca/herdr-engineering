@@ -8,7 +8,7 @@ checkout without touching CI.
 |---|---|---|---|---|
 | `structural-gates` | `.woodpecker/structural-gates.yml` | `scripts/ci/structural-gates.sh` | **always** | ~1.5 s |
 | `artifact-handoff` | `.woodpecker/artifact-handoff.yml` | `scripts/ci/artifact-handoff-gates.sh` | **always** | ~1 min |
-| `unit-gates` | `.woodpecker/unit-gates.yml` (aggregate; the work is in `unit-gates-shard-{1,2,3}.yml`) | `scripts/ci/unit-gates.sh` | **always** (`applicability` step skips in seconds when no covered path changed) | ~55 min, seconds when skipped |
+| `unit-gates` | `.woodpecker/unit-gates.yml` (aggregate; the work is in `unit-gates-shard-{1,2,3}.yml`) | `scripts/ci/unit-gates.sh` | **always** (`applicability` step skips in seconds when no covered path changed) | ~15 min (3 shards), seconds when skipped |
 | `ui-gates` | `.woodpecker/ui-gates.yml` | `scripts/ci/ui-gates.sh` | **always** (`applicability` step skips in seconds when no UI path changed) | ~15 min, seconds when skipped |
 
 `structural-gates` is also the only pipeline that triggers on `event: push, branch: main`.
@@ -18,7 +18,7 @@ checkout without touching CI.
 The pull-request unit gate is three workflows, `unit-gates-shard-1.yml` .. `unit-gates-shard-3.yml`, that run in parallel on three
 `hive-heavy` agents. Each has the full pipeline (checkout, freshness, integrate-main, applicability, `unit-gates.sh` with
 `HERDR_UNIT_SHARD=<i>/3`, `main-moved-check`). `scripts/ci/unit-shard.py` assigns every `tests/**/test_*.py` / `*_test.py` file to a
-shard by `sha256(path)`, so the split needs no shared state and a new test file is picked up by itself; the slow-marked file and the
+shard by the pins in `scripts/ci/unit-shard-weights.json` (longest-processing-time packing of measured seconds per file; regenerate with `python3 scripts/ci/unit-shard.py plan 3`) and otherwise by `sha256(path)`, so the split needs no shared state and a new test file is picked up by itself. Files over ~7 minutes (`split` in the manifest: `test_deploy_scripts.py`, `test_deploy_coordination.py`, `test_artifact_host_deploy.py`, `test_workflow_guard.py`) go to every shard and `tests/conftest.py` keeps the tests whose node id hashes to that shard, because `--dist=loadfile` would otherwise pin a 30-minute file to one worker; the slow-marked file and the
 client (node) tests have one owner each (the slow tail follows its file, client tests run in shard 1). `tests/test_ci_unit_shards.py`
 proves the shards partition the real suite (no test dropped, none twice) and that exactly one shard owns the slow tail.
 
@@ -28,7 +28,7 @@ whatever their result (`runs_on: [success, failure]`) and reads their states fro
 succeeded, red otherwise (and red if the API cannot be read). Without `runs_on` a red shard left the context `pending` forever. The shards also report their own `ci/woodpecker/pr/unit-gates-shard-N`
 contexts (informational, not required). To change the shard count, add or remove a shard file, update `depends_on` in the aggregate and
 the `/N` in each shard's `HERDR_UNIT_SHARD`, and `SHARDS` in the test. Coverage is not enforced in this gate (no `--cov` anywhere), so
-there is nothing to combine. `unit-gates-main.yml` (push to main) stays a single unsharded run.
+there is nothing to combine. Pushes to main run the same shards (no separate main job).
 
 `main-moved-check` (last step of each shard) re-fetches `origin/main` after the tests: unchanged is one fetch; moved in uncovered paths
 passes; moved in covered paths with a clean merge passes with a loud WARNING (the push-to-main run proves the combination; set
@@ -121,3 +121,12 @@ The plugin is `scripts/ci/herdr_flaky_plugin.py`.
 ## Rust-toolchain module gates
 
 `scripts/ci/module-gates.sh` (shard 1) runs the scratch-retention and cargo-host coverage gates only with a real `cargo` and `rustc`. `scripts/ci/require-cargo.sh` decides: toolchain present runs them; absent on a local run skips with a NOTICE; absent in CI (`CI` or `CI_PIPELINE_EVENT` set) **fails** the gate, unless the runner is known to have no Rust and sets `HERDR_ALLOW_NO_CARGO=1`, which skips with a logged NOTICE. Tested by `tests/test_ci_require_cargo.py`.
+
+
+### Shard isolation (what two shards on one node, or two pipelines, share)
+
+Each shard is its own Woodpecker workflow: own workspace, own `$TMPDIR`-based venv (`mktemp -d`), own pytest cache, own journal file
+(`<pipeline>-unit-gates-shard<N>.log`). Test PostgreSQL servers listen on a unix socket only, inside a per-test temp dir (no TCP port);
+the HTTP/socket tests bind port 0; `run-watched.py` kills only processes carrying its own per-run token. Shared and safe: the pip/npm caches
+on pushes to main (content-addressed, concurrent writers safe), the Playwright download (`flock`), and the retry-history file (read-modify-write
+under `flock`, row id = pipeline number plus workflow name, temp file named by host, pid and time). Pull requests use a private cold cache.

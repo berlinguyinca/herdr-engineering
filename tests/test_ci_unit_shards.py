@@ -6,6 +6,8 @@ Real pytest runs in throwaway projects and real git repositories; nothing is moc
 
 from __future__ import annotations
 
+import importlib.util
+import json
 import os
 import re
 import subprocess
@@ -22,6 +24,7 @@ RERUN = ROOT / "scripts" / "ci" / "pytest-rerun.sh"
 GATE = (ROOT / "scripts" / "ci" / "unit-gates.sh").read_text()
 RECHECK = ROOT / "scripts" / "ci" / "main-moved-check.sh"
 WOODPECKER = ROOT / ".woodpecker"
+MANIFEST = ROOT / "scripts" / "ci" / "unit-shard-weights.json"
 SHARDS = 3  # keep in step with the number of .woodpecker/unit-gates-shard-N.yml files
 
 GIT_ENV = {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null", "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@e",
@@ -48,8 +51,12 @@ def test_the_shards_partition_every_test_file_of_the_real_suite() -> None:
         files = listed(ROOT, "files", f"{i}/{SHARDS}")
         assert files, f"shard {i} is empty"
         seen += files
-    assert sorted(seen) == sorted(set(every)), "a test file is in no shard or in two shards"
-    assert len(seen) == len(set(seen))
+    split = set(json.loads(MANIFEST.read_text())["split"])
+    whole = [f for f in seen if f not in split]
+    assert sorted(whole) == sorted(set(every) - split), "a test file is in no shard or in two shards"
+    assert len(whole) == len(set(whole))
+    for f in split:   # a split file goes to every shard; which tests each runs is proven by the node-id test below
+        assert seen.count(f) == SHARDS, f
 
 
 def test_the_check_command_proves_the_partition_and_a_slow_file_exists() -> None:
@@ -410,3 +417,93 @@ def test_recheck_fails_when_origin_main_cannot_be_fetched(pr) -> None:
 def test_recheck_rejects_an_unknown_policy(pr) -> None:
     done = recheck(pr["ws"], pr["head"], HERDR_MAIN_MOVED_POLICY="maybe")
     assert done.returncode == 2
+
+
+# ------------------------------------------------------------------ balance by measured duration, split files, main ------------------
+
+def test_the_manifest_balances_shards_by_measured_seconds() -> None:
+    """The committed pins are the longest-processing-time packing of the measured weights: re-planning changes nothing, and the planned
+    load of the heaviest shard is within 5% of the lightest (the handicaps model the client tests and the slow tail)."""
+    manifest = json.loads(MANIFEST.read_text())
+    assert manifest["total"] == SHARDS
+    done = shard_cli(ROOT, "plan", str(SHARDS))
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout) == manifest["pins"], "pins are stale: run `python3 scripts/ci/unit-shard.py plan 3` and paste them in"
+    spec = importlib.util.spec_from_file_location("unit_shard_under_test", SHARD)
+    tool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tool)
+    load = dict(tool.HANDICAP)
+    load.setdefault(3, 0.0)
+    for path, seconds in manifest["weights"].items():
+        if path in manifest["split"]:
+            for i in load:
+                load[i] += seconds / SHARDS
+        elif path in manifest["pins"]:
+            load[manifest["pins"][path]] += seconds
+    assert max(load.values()) <= 1.05 * min(load.values()), load
+
+
+def test_no_single_unsplit_file_is_longer_than_a_worker_can_afford() -> None:
+    """--dist=loadfile pins a file to one worker, so one 30-minute file sets the shard's wall time however many CPUs it has."""
+    manifest = json.loads(MANIFEST.read_text())
+    unsplit = {f: s for f, s in manifest["weights"].items() if f not in manifest["split"]}
+    assert max(unsplit.values()) <= 400, max(unsplit.items(), key=lambda kv: kv[1])
+    for f in manifest["split"]:
+        assert manifest["weights"][f] / SHARDS <= 700, f
+
+
+def test_every_test_of_a_split_file_runs_in_exactly_one_shard() -> None:
+    """Real collection of the split files under each shard's own environment: the union is the unsharded collection and no test repeats."""
+    manifest = json.loads(MANIFEST.read_text())
+
+    def collect(shard: str | None) -> list[str]:
+        env = {k: v for k, v in os.environ.items() if k != "HERDR_UNIT_SHARD"}
+        if shard:
+            env["HERDR_UNIT_SHARD"] = shard
+        done = subprocess.run([sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider", *manifest["split"]],
+                              cwd=ROOT, capture_output=True, text=True, env=env, timeout=600)
+        assert done.returncode == 0, done.stdout[-2000:] + done.stderr[-2000:]
+        return [line for line in done.stdout.splitlines() if "::" in line]
+
+    baseline = collect(None)
+    assert len(baseline) > 100
+    parts = [collect(f"{i}/{SHARDS}") for i in range(1, SHARDS + 1)]
+    flat = [n for part in parts for n in part]
+    assert len(flat) == len(set(flat)), "a test would run in two shards"
+    assert sorted(flat) == sorted(baseline), "a test belongs to no shard"
+    assert all(parts), "a shard got none of the split tests"
+
+
+def test_a_file_outside_the_split_list_is_never_divided_by_node_id() -> None:
+    spec = importlib.util.spec_from_file_location("unit_shard_under_test2", SHARD)
+    tool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tool)
+    manifest = {"total": 3, "pins": {}, "split": ["tests/big.py"], "weights": {}}
+    assert all(tool.owns_node("tests/small.py::test_x[%d]" % n, "2/3", manifest) for n in range(20))
+    owners = [sum(tool.owns_node("tests/big.py::test_x[%d]" % n, f"{i}/3", manifest) for i in (1, 2, 3)) for n in range(50)]
+    assert owners == [1] * 50
+
+
+def test_pins_are_ignored_for_another_shard_count() -> None:
+    tool_spec = importlib.util.spec_from_file_location("unit_shard_under_test3", SHARD)
+    tool = importlib.util.module_from_spec(tool_spec)
+    tool_spec.loader.exec_module(tool)
+    manifest = {"total": 3, "pins": {"tests/a.py": 3}, "split": [], "weights": {}}
+    assert tool.shard_of("tests/a.py", 3, manifest) == 3
+    assert tool.shard_of("tests/a.py", 4, manifest) == tool._hash_shard("tests/a.py", 4)
+
+
+def test_pushes_to_main_use_the_same_three_shards_not_an_unsharded_job() -> None:
+    assert not (WOODPECKER / "unit-gates-main.yml").exists(), "the unsharded 43-minute main job must be gone"
+    for name in ["unit-gates.yml", *(f"unit-gates-shard-{i}.yml" for i in range(1, SHARDS + 1))]:
+        doc = yaml.safe_load((WOODPECKER / name).read_text())
+        assert {"event": "push", "branch": "main"} in doc["when"], name
+    for i in range(1, SHARDS + 1):
+        text = "\n".join(c for s in yaml.safe_load((WOODPECKER / f"unit-gates-shard-{i}.yml").read_text())["steps"] for c in s["commands"])
+        assert ".ci-main-superseded" in text and "scripts/ci-pipeline-freshness.sh" in text
+
+
+def test_each_shard_writes_its_own_journal_and_the_retry_history_names_the_workflow() -> None:
+    assert 'ci_journal "unit-gates${HERDR_UNIT_SHARD:+-shard${HERDR_UNIT_SHARD%%/*}}"' in GATE
+    plugin = (ROOT / "scripts" / "ci" / "herdr_flaky_plugin.py").read_text()
+    assert "CI_WORKFLOW_NAME" in plugin
