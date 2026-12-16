@@ -390,7 +390,7 @@ def test_recheck_warns_loudly_when_covered_paths_moved_but_the_merge_is_clean(pr
     git(pr["seed"], "push", "-q", "origin", "main")
     done = recheck(pr["ws"], pr["head"])
     assert done.returncode == 0
-    assert "WARNING" in done.stdout and "unit-gates-main" in done.stdout
+    assert "WARNING" in done.stdout and "push-to-main run" in done.stdout
 
 
 def test_recheck_fails_on_covered_movement_when_the_policy_says_fail(pr) -> None:
