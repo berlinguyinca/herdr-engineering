@@ -32,8 +32,9 @@ def parse_ai_sync(section: Any) -> dict:
             or branch.endswith(("/", ".", ".lock")) or "/." in branch or "@{" in branch):
         raise ValueError("ai_sync.branch is not a safe git ref name")
     envs = section.get("envs", ["claude"])
-    if (not isinstance(envs, list) or not envs or len(set(envs)) != len(envs)
-            or not all(isinstance(e, str) and e in ENV_ALLOWLIST for e in envs)):
+    if (not isinstance(envs, list) or not envs
+            or not all(isinstance(e, str) and e in ENV_ALLOWLIST for e in envs)
+            or len(set(envs)) != len(envs)):
         raise ValueError(f"ai_sync.envs must be a non-empty unique list from {', '.join(ENV_ALLOWLIST)}")
     merge = section.get("merge_enabled", False)
     if not isinstance(merge, bool):
