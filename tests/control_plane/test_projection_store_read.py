@@ -420,22 +420,29 @@ def test_read_capsule_sections_yields_nothing_when_no_checkpoint_exists(pg_dsn):
 
 
 def test_recovery_prepares_only_the_selected_checkpoint_sections(pg_dsn):
+    import random
+    import string
+
     from herdr_engineering.control_plane.bridge import PostgresSource
     from herdr_engineering.control_plane.projection_recovery import _read_prepared_once
 
     async def scenario():
         async with database(pg_dsn) as (_, conn):
             store = ProjectionStore(conn)
+            rng = random.Random(1041)
+            alphabet = string.ascii_letters + string.digits + "-_~!@#%^&*()+=[]{}:,.?/"
             capsule = {
                 'schema': 1,
                 'coverage': {'position': 0, 'legacy_rows': 0, 'raw_rows': 0, 'public_rows': 0},
                 'repo': {'events': {}},
-                **{f'extension_{i}': chr(65 + i) * 350_000 for i in range(16)},
+                **{f'extension_{i}': ''.join(rng.choices(alphabet, k=350_000)) for i in range(16)},
             }
             await store.publish('code-v1', 'policy-v1', 0, capsule)
+            stored_size = await conn.fetchval('SELECT octet_length(state) FROM projection_checkpoints')
             source = PostgresSource(conn, run=None, dsn=pg_dsn,
                                     use_checkpoints=True, checkpoint_publish=False)
             size = len(json.dumps(capsule, separators=(',', ':')).encode())
+            assert stored_size > size * 0.8
             tracemalloc.start()
             try:
                 prepared = await _read_prepared_once(source, 'code-v1', 'policy-v1')
@@ -444,6 +451,18 @@ def test_recovery_prepares_only_the_selected_checkpoint_sections(pg_dsn):
                 tracemalloc.stop()
             assert prepared['checkpoint']['repo'] == capsule['repo']
             assert peak < size / 2, (peak, size)
+            del prepared
+            tracemalloc.start()
+            try:
+                names = set()
+                async for section in read_capsule_sections(conn):
+                    names.add(section.name)
+                    del section
+                public_peak = tracemalloc.get_traced_memory()[1]
+            finally:
+                tracemalloc.stop()
+            assert names == capsule.keys()
+            assert public_peak < size / 2, (public_peak, size)
 
     asyncio.run(scenario())
 

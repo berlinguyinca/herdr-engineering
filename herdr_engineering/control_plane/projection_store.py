@@ -10,11 +10,13 @@ import hashlib
 import io
 import json
 import struct
+import tempfile
 import time
+import weakref
 import zlib
 from collections.abc import Mapping
 from contextlib import asynccontextmanager
-from typing import Any, NamedTuple
+from typing import Any, BinaryIO, NamedTuple
 
 FORMAT_VERSION = 1
 FENCE_NAMESPACE = 1213355076
@@ -165,13 +167,67 @@ def write_capsule_sections(conn, capsule):
     return manifest
 
 
+class _CheckpointFile:
+    """A disk-backed byte sequence for a checkpoint copied from Postgres."""
+
+    def __init__(self, file: BinaryIO, size: int):
+        self.file = file
+        self.size = size
+        weakref.finalize(self, file.close)
+
+    def __len__(self) -> int:
+        return self.size
+
+    def __getitem__(self, span: slice) -> bytes:
+        start, end, _ = span.indices(self.size)
+        self.file.seek(start)
+        return self.file.read(max(0, end - start))
+
+    def close(self) -> None:
+        self.file.close()
+
+
+async def _spool_checkpoint(conn, checkpoint_id=None):
+    """Copy a single snapshot of the stored bytes in bounded chunks."""
+    file = tempfile.TemporaryFile()
+    checksum = None
+    size = 0
+    try:
+        async with conn.transaction():
+            chunks = conn.cursor(
+                """
+                WITH candidate AS MATERIALIZED (
+                    SELECT state, checksum FROM projection_checkpoints
+                    WHERE $1::bigint IS NULL OR checkpoint_id = $1
+                    ORDER BY created_at DESC, checkpoint_id DESC LIMIT 1
+                )
+                SELECT chunk_start, substring(state FROM chunk_start FOR $2::int) AS chunk, checksum
+                FROM candidate
+                CROSS JOIN LATERAL generate_series(1, greatest(octet_length(state), 1), $2::int) AS chunk_start
+                """,
+                checkpoint_id, 256 * 1024, prefetch=1,
+            )
+            async for row in chunks:
+                checksum = row['checksum']
+                file.seek(row['chunk_start'] - 1)
+                file.write(row['chunk'])
+                size = max(size, file.tell())
+        if checksum is not None:
+            return _CheckpointFile(file, size), checksum
+    except BaseException:
+        file.close()
+        raise
+    file.close()
+    return None
+
+
 def _section_frames(stream, checksum):
     """Verify the section framing and manifest before decoding any section."""
-    if not stream.startswith(SECTION_MAGIC):
+    if stream[:len(SECTION_MAGIC)] != SECTION_MAGIC:
         raise CheckpointInvalid('invalid projection checkpoint format')
     try:
         offset = len(SECTION_MAGIC)
-        (count,) = struct.unpack_from('<I', stream, offset)
+        (count,) = struct.unpack('<I', stream[offset:offset + 4])
         offset += 4
         # Pre-pass: walk every section frame (cheap, no inflate) to verify per-section checksums
         # and locate the schema section, then inflate+decode+validate ONLY the schema section.
@@ -185,11 +241,11 @@ def _section_frames(stream, checksum):
         seen_names = set()
         scan = offset
         for _ in range(count):
-            (name_len,) = struct.unpack_from('<I', stream, scan)
+            (name_len,) = struct.unpack('<I', stream[scan:scan + 4])
             scan += 4
             name = stream[scan:scan + name_len]
             scan += name_len
-            (packed_len,) = struct.unpack_from('<I', stream, scan)
+            (packed_len,) = struct.unpack('<I', stream[scan:scan + 4])
             scan += 4
             packed_offset = scan
             stored_offset = scan + packed_len
@@ -200,9 +256,10 @@ def _section_frames(stream, checksum):
             if name in seen_names:
                 raise CheckpointInvalid('projection checkpoint has duplicate section names')
             seen_names.add(name)
-            packed = memoryview(stream)[packed_offset:stored_offset]
+            packed = stream[packed_offset:stored_offset]
             if section_checksum(packed).encode('ascii') != stream[stored_offset:stored_offset + 64]:
                 raise CheckpointInvalid('projection checkpoint section checksum mismatch')
+            del packed
             frames.append((name, packed_offset, packed_len, stored_offset))
             if name == b'schema':
                 schema_offset = packed_offset
@@ -257,7 +314,7 @@ def _iter_sections(stream, checksum=None, *, frames=None):
             # so the generator frame never holds two decoded sections at once. Without this the
             # previous Section's value stays live through the next json.loads, doubling the peak.
             value = None
-            packed = memoryview(stream)[packed_offset:packed_offset + packed_len]
+            packed = stream[packed_offset:packed_offset + packed_len]
             raw = _inflate_bounded(packed)
             # Mirror the writer's budget accounting exactly: the legacy-equivalent serialized
             # length (quoted key + ':' + value, plus the inter-member commas and outer braces), so
@@ -284,7 +341,7 @@ def _iter_sections(stream, checksum=None, *, frames=None):
 class _SectionedCheckpoint(Mapping[str, Any]):
     """A validated checkpoint that decodes its sections on demand."""
 
-    def __init__(self, packed: bytes, checksum: str):
+    def __init__(self, packed: _CheckpointFile, checksum: str):
         frames = _section_frames(packed, checksum)
         self._packed = packed
         # Validate decoded sizes and JSON before recovery can accept this candidate.
@@ -294,7 +351,7 @@ class _SectionedCheckpoint(Mapping[str, Any]):
 
     def __getitem__(self, name: str) -> Any:
         offset, size = self._frames[name]
-        return json.loads(_inflate_bounded(memoryview(self._packed)[offset:offset + size]))
+        return json.loads(_inflate_bounded(self._packed[offset:offset + size]))
 
     def __iter__(self):
         return iter(self._frames)
@@ -303,11 +360,21 @@ class _SectionedCheckpoint(Mapping[str, Any]):
         return len(self._frames)
 
 
-def open_checkpoint(packed: bytes, checksum: str) -> Mapping[str, Any]:
+async def open_checkpoint(conn, checkpoint_id: int) -> Mapping[str, Any]:
     """Open a checkpoint for selective reads, with support for legacy blobs."""
-    if packed.startswith(SECTION_MAGIC):
-        return _SectionedCheckpoint(packed, checksum)
-    return decode_checkpoint(packed, checksum)
+    spooled = await _spool_checkpoint(conn, checkpoint_id)
+    if spooled is None:
+        raise CheckpointInvalid('projection checkpoint disappeared')
+    stream, checksum = spooled
+    try:
+        if stream[:len(SECTION_MAGIC)] == SECTION_MAGIC:
+            return _SectionedCheckpoint(stream, checksum)
+        value = decode_checkpoint(stream[:], checksum)
+    except BaseException:
+        stream.close()
+        raise
+    stream.close()
+    return value
 
 
 def _parse_section_stream(stream, checksum=None):
@@ -368,29 +435,20 @@ async def read_capsule_sections(conn):
     verified, and its top-level keys yielded as sections, so callers need not branch on format.
     Returns no sections when no checkpoint has been published yet.
     """
-    row = await conn.fetchrow(
-        'SELECT state, checksum FROM projection_checkpoints '
-        'ORDER BY created_at DESC, checkpoint_id DESC LIMIT 1')
-    if row is None:
+    spooled = await _spool_checkpoint(conn)
+    if spooled is None:
         return
-    packed = bytes(row['state'])
-    checksum = row['checksum']
-    if packed.startswith(SECTION_MAGIC):
-        # Clear the loop variable immediately after each yield so the async wrapper does not retain
-        # the previous Section's decoded value while the sync iterator inflates and parses the next.
-        # Without this, `section` holds the previous decoded object through the gap between the
-        # yield resuming and the next iteration rebinding it, defeating the per-section release the
-        # sync iterator already performs.
-        for section in _iter_sections(packed, checksum):
-            yield section
-            section = None
-        return
-    # Legacy single-blob format: delegate to decode_checkpoint so the legacy path gets the same
-    # RecursionError translation and schema validation as the sectioned path, keeping both public
-    # readers consistent. Then yield the decoded capsule's top-level keys as sections.
-    value = decode_checkpoint(packed, checksum)
-    for name, section_value in value.items():
-        yield Section(name, section_value)
+    stream, checksum = spooled
+    try:
+        if stream[:len(SECTION_MAGIC)] == SECTION_MAGIC:
+            for section in _iter_sections(stream, checksum):
+                yield section
+                del section
+        else:
+            for name, value in decode_checkpoint(stream[:], checksum).items():
+                yield Section(name, value)
+    finally:
+        stream.close()
 
 
 class ProjectionStore:
