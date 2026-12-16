@@ -91,6 +91,15 @@ def enforce(envs: list[str], *, binary: str, home: Path) -> dict:
     return {"ok": all(r["pull_ok"] and r["verify_ok"] for r in results.values()), "envs": results}
 
 
+def publisher_marker_present(home: Path) -> bool:
+    """Treat marker entries as present and propagate any error other than absence."""
+    try:
+        (home / PUBLISHER_MARKER_REL).lstat()
+    except FileNotFoundError:
+        return False
+    return True
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--env", action="append", choices=ENV_ALLOWLIST, dest="envs",
@@ -101,7 +110,12 @@ def main(argv: list[str] | None = None) -> int:
     home = Path(args.home) if args.home else Path.home()
     envs = list(dict.fromkeys(args.envs or ["claude"]))
 
-    if (home / PUBLISHER_MARKER_REL).exists():
+    try:
+        publisher = publisher_marker_present(home)
+    except OSError:
+        print("cannot inspect the ai-sync publisher marker; refusing to force-pull", file=sys.stderr)
+        return EXIT_REFUSED_PUBLISHER
+    if publisher:
         print("this host is the ai-sync publisher; refusing to force-pull over its own files", file=sys.stderr)
         return EXIT_REFUSED_PUBLISHER
     binary = resolve_binary(args.ai_sync_bin, home)

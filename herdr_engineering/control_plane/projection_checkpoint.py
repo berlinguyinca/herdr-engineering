@@ -26,6 +26,7 @@ COMPACT_TYPES = frozenset({'service', 'session'})
 # docs/operations/projection-schema-version.md. A reducer-file change without a
 # bump or an explicit NO_STATE_CHANGE marker fails the guard test.
 PROJECTION_SCHEMA_VERSION = 1
+# NO_STATE_CHANGE: Read the same verified checkpoint values one section at a time.
 # NO_STATE_CHANGE: Transfer decoded checkpoint ownership while preserving restored state.
 
 # NO_STATE_CHANGE: the projection checkpoint is now written as a sectioned stream
@@ -206,7 +207,8 @@ def restore_projection(repo, checkpoint, *, full_streams, tail_rows, structured,
 
     **Ownership contract**: this function takes ownership of ``checkpoint`` and its
     contents (repo, core_cursors, operator_policies, private_streams). The caller must
-    not reuse or mutate ``checkpoint`` after calling this function.
+    not reuse or mutate ``checkpoint`` after calling this function. A sectioned
+    checkpoint supplies a freshly decoded object on each access.
     """
     from .bridge import _load_full_into, _reconstruct_from_events
 
