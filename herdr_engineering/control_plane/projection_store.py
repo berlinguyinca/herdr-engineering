@@ -359,7 +359,10 @@ class _SectionedCheckpoint(Mapping[str, Any]):
 
     def __getitem__(self, name: str) -> Any:
         offset, size = self._frames[name]
-        return json.loads(_inflate_bounded(self._packed[offset:offset + size]))
+        try:
+            return json.loads(_inflate_bounded(self._packed[offset:offset + size]))
+        except RecursionError as exc:
+            raise CheckpointInvalid('invalid projection checkpoint') from exc
 
     def __iter__(self):
         return iter(self._frames)
