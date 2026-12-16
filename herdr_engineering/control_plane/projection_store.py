@@ -24,6 +24,7 @@ MAX_CHECKPOINT_BYTES = 1024 * 1024 * 1024
 # Prefix of a sectioned capsule stream. A legacy single-blob checkpoint is raw zlib and starts
 # with a 0x78 zlib header byte, so the two formats can never be confused.
 SECTION_MAGIC = b'HERDRSECT1'
+CHECKPOINT_CHUNK_BYTES = 256 * 1024
 
 
 class Section(NamedTuple):
@@ -205,7 +206,7 @@ async def _spool_checkpoint(conn, checkpoint_id=None):
                 FROM candidate
                 CROSS JOIN LATERAL generate_series(1, greatest(octet_length(state), 1), $2::int) AS chunk_start
                 """,
-                checkpoint_id, 256 * 1024, prefetch=1,
+                checkpoint_id, CHECKPOINT_CHUNK_BYTES, prefetch=1,
             )
             async for row in chunks:
                 checksum = row['checksum']
@@ -240,9 +241,13 @@ def _section_frames(stream, checksum):
         schema_offset = None
         seen_names = set()
         scan = offset
+        manifest_start = len(stream) - 64
+        manifest_hash = hashlib.sha256(struct.pack('<I', count))
         for _ in range(count):
             (name_len,) = struct.unpack('<I', stream[scan:scan + 4])
             scan += 4
+            if scan + name_len + 4 > manifest_start:
+                raise CheckpointInvalid('invalid projection checkpoint frame')
             name = stream[scan:scan + name_len]
             scan += name_len
             (packed_len,) = struct.unpack('<I', stream[scan:scan + 4])
@@ -250,16 +255,23 @@ def _section_frames(stream, checksum):
             packed_offset = scan
             stored_offset = scan + packed_len
             scan += packed_len + 64
+            if scan > manifest_start:
+                raise CheckpointInvalid('invalid projection checkpoint frame')
             # Reject duplicate section names: the writer produces each key once (dict), so a
             # duplicate is corruption. Without this, a stream with two 'schema' sections could
             # have the pre-pass validate one while the streaming pass yields the other.
             if name in seen_names:
                 raise CheckpointInvalid('projection checkpoint has duplicate section names')
             seen_names.add(name)
-            packed = stream[packed_offset:stored_offset]
-            if section_checksum(packed).encode('ascii') != stream[stored_offset:stored_offset + 64]:
+            section_hash = hashlib.sha256()
+            for start in range(packed_offset, stored_offset, CHECKPOINT_CHUNK_BYTES):
+                section_hash.update(stream[start:min(start + CHECKPOINT_CHUNK_BYTES, stored_offset)])
+            stored_checksum = stream[stored_offset:scan]
+            if section_hash.hexdigest().encode('ascii') != stored_checksum:
                 raise CheckpointInvalid('projection checkpoint section checksum mismatch')
-            del packed
+            manifest_hash.update(struct.pack('<I', name_len))
+            manifest_hash.update(name)
+            manifest_hash.update(stored_checksum)
             frames.append((name, packed_offset, packed_len, stored_offset))
             if name == b'schema':
                 schema_offset = packed_offset
@@ -275,15 +287,11 @@ def _section_frames(stream, checksum):
         if scan + 64 != len(stream):
             raise CheckpointInvalid('invalid projection checkpoint frame')
         stored_manifest = stream[scan:scan + 64]
-        manifest_parts = [struct.pack('<I', len(n)) + n + stream[so:so + 64]
-                          for (n, _, _, so) in frames]
-        manifest = hashlib.sha256(
-            struct.pack('<I', count) + b''.join(manifest_parts)).hexdigest().encode('ascii')
+        manifest = manifest_hash.hexdigest().encode('ascii')
         if manifest != stored_manifest:
             raise CheckpointInvalid('projection checkpoint section manifest mismatch')
         if checksum is not None and manifest != checksum.encode('ascii'):
             raise CheckpointInvalid('projection checkpoint checksum mismatch')
-        del manifest_parts
         # Now that the manifest and DB checksum are verified, decode the (tiny) schema section.
         schema_packed_len = next(plen for (n, _, plen, _) in frames if n == b'schema')
         schema_value = json.loads(_inflate_bounded(stream[schema_offset:schema_offset + schema_packed_len]))
