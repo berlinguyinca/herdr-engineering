@@ -925,12 +925,13 @@ def _load_full_into(repo, source: DurableSource, *, core_override=None,
             for key, stream in events.items() if key.split('|', 1)[0] in COMPACT_TYPES and stream}
         repo._checkpoint_operator_policies = operator_policies(
             [row for key, stream in events.items() if key.startswith('host|') for row in stream])
-        repo._checkpoint_inspector_preferences = [row  # Ownership transfer
+        # Retain references to event rows. Publication copies their nested payloads.
+        repo._checkpoint_inspector_preferences = [row
             for stream in events.values() for row in stream
             if row.get('entity_type') == 'inspector' and row.get('event_type') == 'inspector.preferences'
             and (row.get('payload') or {}).get('scope') == 'global']
         repo._checkpoint_private_streams = {
-            key: rows  # Ownership transfer
+            key: rows
             for key, rows in events.items()
             if key.split('|', 1)[0] in PRIVATE_REPLAY_TYPES}
     repo.import_state(restored_state)
