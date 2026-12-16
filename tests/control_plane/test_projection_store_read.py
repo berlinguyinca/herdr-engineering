@@ -463,6 +463,21 @@ def test_recovery_prepares_only_the_selected_checkpoint_sections(pg_dsn):
                 tracemalloc.stop()
             assert names == capsule.keys()
             assert public_peak < size / 2, (public_peak, size)
+            invalid = bytearray(await conn.fetchval('SELECT state FROM projection_checkpoints'))
+            name_size_offset = len(SECTION_MAGIC) + 4
+            name_size = struct.unpack_from('<I', invalid, name_size_offset)[0]
+            payload_size_offset = name_size_offset + 4 + name_size
+            payload_offset = payload_size_offset + 4
+            struct.pack_into('<I', invalid, payload_size_offset, len(invalid) - payload_offset - 128)
+            await conn.execute('UPDATE projection_checkpoints SET state=$1', bytes(invalid))
+            tracemalloc.start()
+            try:
+                with pytest.raises(CheckpointInvalid):
+                    await anext(read_capsule_sections(conn))
+                corrupt_peak = tracemalloc.get_traced_memory()[1]
+            finally:
+                tracemalloc.stop()
+            assert corrupt_peak < size / 2, (corrupt_peak, size)
 
     asyncio.run(scenario())
 
