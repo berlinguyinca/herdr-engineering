@@ -233,9 +233,7 @@ async def _read_prepared_once(source, code, policy):
         checkpoint = None
         for candidate in candidates:
             try:
-                checkpoint = open_checkpoint(await conn.fetchval(
-                    'SELECT state FROM projection_checkpoints WHERE checkpoint_id=$1', candidate['checkpoint_id']),
-                    candidate['checksum'])
+                checkpoint = await open_checkpoint(conn, candidate['checkpoint_id'])
                 prefix = checkpoint['coverage']
                 frontier = candidate['frontier']
                 if (type(frontier) is not int or prefix['position'] != frontier
