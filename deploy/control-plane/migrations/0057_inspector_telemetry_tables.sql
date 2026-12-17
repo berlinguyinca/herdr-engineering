@@ -64,8 +64,11 @@ CREATE INDEX IF NOT EXISTS idx_rollup_seen_applied
 CREATE TABLE IF NOT EXISTS inspector_events_default PARTITION OF inspector_events DEFAULT;
 
 -- Seed day partitions for today and the next DAYS_AHEAD days. This is a convenience so a fresh
--- install is writable immediately; ongoing maintenance is control_plane.fabric_partitioning
--- .ensure_partitions(), which the ingest job calls on its schedule.
+-- install is writable immediately. Ongoing maintenance is control_plane.fabric_partitioning
+-- .ensure_partitions(), which NO job calls yet: nothing in this repository schedules it, so after the
+-- seeded days run out every event lands in the DEFAULT partition above. The DEFAULT partition keeps the
+-- install writable; it does not keep it partitioned. Wiring ensure_partitions into a scheduled job is the
+-- remaining work, and until that lands retention cannot reclaim anything but these seeded days.
 DO $$
 DECLARE
     days_ahead CONSTANT INTEGER := 30;

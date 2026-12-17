@@ -619,7 +619,10 @@ def test_retry_after_crash_does_not_launch_second_child(server: IsolatedHerdr, h
     handoff_id = new_record(handoff, store, source, work)
     crashed = handoff.takeover(store, handoff_id, parent_pane=source, worktree=work, exit_plan=ADAPTER.exit_plan(),
                                allow_dirty=False, confirm_timeout_s=15.0, keep_source=False, timeout_s=90.0)
-    assert json.loads(crashed.stdout)["status"] in ("confirmed", "source_closed"), crashed
+    # Asserted exactly, not loosely: a 'confirmed' status means the source did NOT close, and a rerun against an
+    # open source ends stuck rather than succeeded, so accepting both would let the test pass for the wrong reason.
+    first = json.loads(crashed.stdout)
+    assert first["status"] == "source_closed", f"the fixture did not close the source: {first}"
     before = set(panes(server))
     log = EventLog(store)
     done = run_takeover(make_ref(source, work), ADAPTER, handoff_id, ControllerConfig(), log, handoff, server.cli,

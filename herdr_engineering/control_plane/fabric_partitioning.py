@@ -354,16 +354,39 @@ async def drop_old(conn, settings: FabricPartitioningSettings) -> dict:
 INSPECTOR_PARTITION_DAY = 1
 
 
-async def ensure_partitions(conn, days_ahead: int) -> list[str]:
+@dataclass(frozen=True)
+class PartitionOutcome:
+    """What one ``ensure_partitions`` call did.
+
+    ``created`` and ``blocked`` are separate because a blocked day is a real outcome, not a non-event: the
+    window was not covered for that day, and only an operator can fix it by moving the rows that sit in the
+    DEFAULT partition. Returning only the successes would hide that.
+    """
+
+    created: tuple[str, ...] = ()
+    blocked: tuple[str, ...] = ()
+
+    def __bool__(self) -> bool:
+        """A day that could not be created means the window was not fully covered."""
+        return not self.blocked
+
+
+async def ensure_partitions(conn, days_ahead: int) -> PartitionOutcome:
     """Create day partitions for ``inspector_events`` from today through ``days_ahead`` days out.
 
-    Returns the partition names actually created, in date order; existing ones are skipped, so calling it again
-    is free. The dates are computed by Postgres (``generate_series`` over ``CURRENT_DATE``), not here, so a
+    Returns a :class:`PartitionOutcome` carrying the names actually created, in date order. Existing partitions
+    are skipped, so calling it again is free. The dates are computed by Postgres (``generate_series`` over ``CURRENT_DATE``), not here, so a
     partition's name and its ``FOR VALUES`` bounds can never disagree about a month boundary or a leap day.
     Migration 0057 seeds the same names with the same expression; a test holds the two in step.
 
     A ``DEFAULT`` partition (created by the migration) takes anything outside these ranges, so falling behind
-    costs storage, not writes.
+    costs storage, not writes. It also blocks recovery: once a row for a past day has landed in the DEFAULT
+    partition, creating that day's partition raises, because the DEFAULT partition's implicit constraint would
+    be violated. Those days are reported in ``blocked`` and left alone, so one such day does not stop the days
+    after it from being created. Moving the offending rows is an operator decision (they are telemetry, and
+    moving them changes which day they count towards), so this does not do it unprompted. The blocked names are
+    in ``PartitionOutcome.blocked`` so the caller can report them instead of losing them: a function that
+    swallows a refusal and returns nothing has told the operator that a window was covered when it was not.
     """
     if days_ahead < 0:
         raise ValueError(f"days_ahead must not be negative, got {days_ahead}")
@@ -393,6 +416,7 @@ async def ensure_partitions(conn, days_ahead: int) -> list[str]:
     )
 
     created: list[str] = []
+    blocked: list[str] = []
     for row in rows:
         part_name = row["part_name"]
         day = row["day"]
@@ -404,9 +428,19 @@ async def ensure_partitions(conn, days_ahead: int) -> list[str]:
             + " PARTITION OF inspector_events FOR VALUES FROM ('" + day.isoformat()
             + "') TO ('" + (day + timedelta(days=INSPECTOR_PARTITION_DAY)).isoformat() + "')"
         )
-        await conn.execute(sql)
+        try:
+            await conn.execute(sql)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - one day's failure must not stop the days after it
+            # The DEFAULT partition already holds a row for this day, so its implicit constraint forbids the
+            # new partition. Skip it and carry on: the next day is unrelated and still worth creating.
+            if "constraint" in str(exc).lower() or "would be violated" in str(exc).lower():
+                blocked.append(part_name)
+                continue
+            raise
         created.append(part_name)
-    return created
+    return PartitionOutcome(created=tuple(created), blocked=tuple(blocked))
 
 
 #: The name shape migration 0057 and this module both derive.

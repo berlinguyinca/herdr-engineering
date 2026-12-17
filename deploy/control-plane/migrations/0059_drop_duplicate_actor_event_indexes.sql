@@ -1,5 +1,5 @@
 -- Drop duplicate actor-event indexes (issue #1069)
--- Renumbered from 0059 to 0058 (0058 was unused).
+-- Numbered 0059 because 0058 is unused; the gap is deliberate, not a renumbering.
 -- Keeps only the unique index from migration 0005: uq_fabric_events_actor_event_id
 -- Drops redundant non-unique indexes that duplicate the unique constraint.
 

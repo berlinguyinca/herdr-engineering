@@ -22,28 +22,26 @@ class PruneConfig:
 
 async def prune(conn, config: PruneConfig) -> int:
     """Prune wg_assertion rows older than ttl_days.
-    
+
     Returns the number of rows deleted (or would be deleted if dry_run=True).
     """
     if not config.enabled:
         log.debug("wg_assertion prune disabled, skipping")
         return 0
-    
-    cutoff = f"NOW() - INTERVAL '{config.ttl_days} days'"
-    
+
     # Count rows to be deleted
     count_sql = """
         SELECT COUNT(*) FROM wg_assertion
         WHERE occurred_at < NOW() - make_interval(days => $1)
     """
-    
+
     total_to_delete = await conn.fetchval(count_sql, config.ttl_days)
     log.info("wg_assertion prune: %d rows older than %d days", total_to_delete, config.ttl_days)
-    
+
     if config.dry_run:
         log.info("dry_run=True, no rows deleted")
         return total_to_delete
-    
+
     # Delete in batches
     deleted = 0
     while True:
@@ -55,14 +53,14 @@ async def prune(conn, config: PruneConfig) -> int:
                 LIMIT $1
             )
         """
-        
+
         result = await conn.execute(delete_sql, config.batch_size, config.ttl_days)
         batch_deleted = int(result.split()[-1])
-        
+
         if batch_deleted == 0:
             break
-        
+
         deleted += batch_deleted
         log.info("wg_assertion prune: deleted batch of %d rows (%d total)", batch_deleted, deleted)
-    
+
     return deleted

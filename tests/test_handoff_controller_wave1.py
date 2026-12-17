@@ -15,7 +15,7 @@ from herdr_engineering.handoff_adapters.base import Harness
 from herdr_engineering.handoff_controller import drain as drainmod
 from herdr_engineering.handoff_controller import run as ctlrun
 from herdr_engineering.handoff_controller.briefing import write_fallback_briefing
-from herdr_engineering.handoff_controller.events import Colour, HandoffEvent
+from herdr_engineering.handoff_controller.events import SESSION_WORKING, Colour, HandoffEvent
 from herdr_engineering.handoff_controller.handoff_cli import HandoffCli
 from herdr_engineering.handoff_controller.herdr_cli import AgentPane
 from herdr_engineering.handoff_subagent_registry import record
@@ -214,6 +214,31 @@ def test_takeover_waits_for_a_ready_pane_and_the_last_resort_follows_the_deadlin
     assert "takeover" in calls.read_text().split()
     assert "--source-exit-text" in calls.read_text() and "--source-exit-key" in calls.read_text()
     assert "compact" not in calls.read_text()
+
+
+def test_the_last_resort_takes_no_checkpoint_under_a_working_session(tmp_path: Path) -> None:
+    """The last-resort path proceeds into a busy pane, so it must not commit under that pane's own files.
+
+    run_takeover passes keep_source=False, so herdr-handoff types the exit into the source pane. A session still
+    working at the deadline is exactly the one holding a half-written draft: the checkpoint is what would disturb
+    it, so the last resort emits handoff.wip_committed with reason session_working instead of committing.
+    """
+    w = Wave(tmp_path)
+    _repo_on("feat/x", w.repo, dirty=True)  # uncommitted tracked work: a checkpoint would commit it
+    fake, calls = _fake_handoff(tmp_path)
+    w.ctl = w.controller()
+    w.ctl.handoff = fake
+    w.ctl.look = lambda ref, adapter, herdr: drainmod.Look("working", False, False)
+    _typed(w)
+    _briefing_record(w.store, "p1", "2999-01-01T00:00:00Z")
+    w.tick(w.pane("p1", "working"))
+    w.clock[0] += B + 1  # past the deadline: the chain takes the last-resort path
+    w.tick(w.pane("p1", "working"))
+    names = w.names()
+    assert "handoff.takeover_started" in names, names
+    committed = [e for e in w.events() if e.event == "handoff.wip_committed"]
+    assert committed, f"the last resort said nothing about the uncommitted work: {names}"
+    assert all(e.reason == SESSION_WORKING for e in committed), [e.reason for e in committed]
 
 
 def test_takeover_is_entered_once_the_pane_is_ready_with_no_subagents(tmp_path: Path) -> None:

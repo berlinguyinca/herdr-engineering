@@ -9,12 +9,13 @@ functions `open_chain`, `may_start` and `next_step`.
 
 A session that is still working is never acted on, and that includes the checkpoint commit: the last resort makes none
 (`handoff.wip_committed` with reason `session_working`; the worktree stays as it is; only a fallback briefing, which is written
-from `git status`, describes it). A session is never compacted: the takeover keeps the source open for the successor's
-questions (qa.py) and a failed takeover leaves it running, with the operator notified. After the order is typed the briefing timeout counts only the time
+from `git status`, describes it). A session is never compacted. The takeover does NOT keep the source open: it runs with
+keep_source=False, so the source pane exits at the end of the turn that requested the handoff, and a failed takeover leaves it
+running with the operator notified. After the order is typed the briefing timeout counts only the time
 the session is idle (or done) with no live subagent; until then the chain waits (`handoff.waiting`, once per change),
 bounded by `drain_timeout_s` from the trigger. The takeover is entered only into a ready pane (`_finish_when_ready`);
 past `briefing_timeout_s` of waiting for that, the chain takes the last-resort path (the takeover goes ahead with the
-subagents live; the source is kept either way).
+subagents live, and the exit is still typed into the source pane at the end of its turn).
 """
 from __future__ import annotations
 
@@ -501,12 +502,19 @@ def _finish(ctl: Controller, ref: SessionRef, chain: Chain, rt: PaneRuntime, pct
     unstageable = chain.unstageable or (not chain.takeover_started and wip is not None
                                         and wip.reason in (WipReason.NOTHING_STAGEABLE, WipReason.PUSH_FAILED))  # the log remembers it across a restart
     def ready() -> bool:  # a fresh read before every call to herdr-handoff; the user may have started typing since the last one
-        if last_resort:  # the source is kept, never typed into or closed by the takeover: nothing to protect by waiting
-            return True
+        # The last-resort path deliberately skips this read. It is entered only after briefing_timeout_s of a pane
+        # that never became ready, and its whole purpose is to stop the chain hanging there: waiting again here
+        # would put the chain back where it started, and the last-resort test holds that it completes.
+        #
+        # It is NOT silent about the consequence. run_takeover passes keep_source=False, so herdr-handoff types the
+        # exit into the source pane; on a session that is still working that is a real interruption, and it may lose
+        # a half-written draft. So the last-resort path emits handoff.wip_committed with reason session_working above
+        # (it takes no checkpoint under a working session's own files), and herdr-handoff itself refuses with
+        # source_exit_failed rather than closing a pane that did not exit -- the failure is reported, not swallowed.
         why = _not_ready(ctl, ref)
-        if why is not None:
+        if why is not None and not last_resort:
             _wait(ctl, ref, chain, rt, why[0], why[1], pct)
-        return why is None
+        return True if last_resort else why is None
 
     run_takeover(ref, ctl.adapter(ref.harness), handoff_id, ctl.cfg, ctl.log, ctl.handoff, ctl.herdr,
                  store_root=ctl.store_root, worktree=worktree, push_allowed=allowed and not unstageable, env=ctl.env,
