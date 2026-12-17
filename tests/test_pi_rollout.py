@@ -470,3 +470,9 @@ def test_stale_hint_inside_the_tail_before_the_current_pi_launch_is_not_read():
     assert pr.tail_hint(plain) is None
     fresh = f"user@host:~$ pi --session {PLANNED}\n... work ...\nTo resume this session:\n  pi --session {HEADER}\nuser@host:~$ "
     assert pr.tail_hint(fresh) == HEADER
+
+
+def test_stale_hint_before_a_hand_started_pi_with_other_arguments_is_not_read():
+    for launch in ("pi -c", "pi --continue", f"pi --session {HEADER} --model y"):
+        stale = f"To resume this session:\n  pi --session {HEADER}\nuser@host:~$ {launch}\nuser@host:~$ "
+        assert pr.tail_hint(stale) is None, launch

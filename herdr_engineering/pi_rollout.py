@@ -121,7 +121,7 @@ def resolve_session(pane: PiPane, pane_text: str | None) -> tuple[str | None, st
 
 
 HINT_TAIL_LINES = 15
-PI_LAUNCH_RE = re.compile(r"(^|[\s$#%>])pi(\s+--session\s+\S+)?\s*$")
+PI_LAUNCH_RE = re.compile(r"(^|[\s$#%>])pi(\s+\S.*)?$")   # `pi` with any arguments: a launch line
 
 
 def tail_hint(text: str, lines: int = HINT_TAIL_LINES) -> str | None:
@@ -144,7 +144,8 @@ def resolve_post_quit_session(pane: PiPane, pane_text: str | None) -> tuple[str 
     exit (tail of the screen) is authoritative: pi resumes by the id in the session file's header, which can differ
     from the uuid in the file NAME that herdr's path agent_session yields."""
     hint = tail_hint(pane_text) if pane_text is not None else None
-    planned, source = resolve_session(pane, pane_text if hint else None)
+    # only the tail hint is ever read: hand resolve_session the hint itself, never the full screen
+    planned, source = resolve_session(pane, f"{RESUME_MARKER}\n  pi --session {hint}" if hint else None)
     if source == "agent_session" and hint and hint != planned:
         return hint, "resume_hint", planned
     return planned, source, None
