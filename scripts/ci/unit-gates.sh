@@ -47,7 +47,7 @@ herdr_pytest_shard_load || exit 1        # HERDR_UNIT_SHARD=<i>/<n>: only this s
 # --- dependency cache ----------------------------------------------------------------
 # The exec agents get a private per-job /tmp; the shared path is the rw CI store mount /home/wohlgemuth/woodpecker/ci (host:
 # /quobyte/metabolomicsgrp/it/ci/woodpecker; /quobyte inside the image is NOT mounted). Only trusted events (push/cron/manual
-# on main) use it; pull_request pipelines get a private cold cache. See herdr_ci_cache_setup in scripts/ci/cache-trust.sh.
+# on main) use it; pull_request pipelines get a private cache seeded read-only from it. See herdr_ci_cache_setup in scripts/ci/cache-trust.sh.
 . scripts/ci/cache-trust.sh
 herdr_ci_cache_setup unit-gates
 cache_root="$HERDR_CI_CACHE_ROOT"; private_cache="$HERDR_CI_PRIVATE_CACHE"

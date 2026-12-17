@@ -29,7 +29,7 @@ herdr_ci_cache_setup() {
   else
     HERDR_CI_PRIVATE_CACHE="$(mktemp -d "${TMPDIR:-/tmp}/herdr-ci-cache.XXXXXX")"
     root="$HERDR_CI_PRIVATE_CACHE"
-    echo "$tag: untrusted event or shared cache unwritable; private cold cache $root" >&2
+    echo "$tag: untrusted event or shared cache unwritable; private cache $root (seeded below when the shared store has content)" >&2
   fi
   export PIP_CACHE_DIR="$root/pip" npm_config_cache="$root/npm" PLAYWRIGHT_BROWSERS_PATH="$root/playwright"
   export PLAYWRIGHT_SKIP_BROWSER_GC=1   # an install must never delete a browser build another running job still uses
@@ -37,12 +37,14 @@ herdr_ci_cache_setup() {
   # Untrusted events READ the shared store, never write it: seed the private cache from what main/cron built (pip wheels, the npm
   # cache, the Chromium build), so a PR does not re-download ~150 MB of browser and every wheel per run. The shared directory is only
   # a copy source (cp -R reads it); every write lands in this job's private directory, which the caller removes by its exact path.
-  # A missing, partial or unreadable shared store (cp fails) just leaves the private cache cold: the install steps that follow are
-  # idempotent and fetch whatever is missing, so a bad seed can cost time but never a result.
+  # A failed copy of a subdirectory is deleted again, so the cache is either that complete copy or cold. Accepted: a PR job can write the
+  # rw mount directly (advisory note above), so PR-to-PR poisoning of this seed is possible until the runner mounts the store read-only.
   if [ -n "$HERDR_CI_PRIVATE_CACHE" ] && [ -d "$shared" ] && [ -r "$shared" ]; then
     local sub seeded=""
     for sub in pip npm playwright; do
-      if [ -d "$shared/$sub" ] && cp -R "$shared/$sub/." "$root/$sub/" 2>/dev/null; then seeded="$seeded $sub"; fi
+      [ -d "$shared/$sub" ] || continue
+      if cp -R "$shared/$sub/." "$root/$sub/" 2>/dev/null; then seeded="$seeded $sub"
+      else rm -rf "${root:?}/$sub"; mkdir -p "$root/$sub"; fi    # a partial copy (marker without the binary) is worse than cold
     done
     echo "$tag: private cache seeded read-only from $shared:${seeded:- nothing (cold)}" >&2
   fi

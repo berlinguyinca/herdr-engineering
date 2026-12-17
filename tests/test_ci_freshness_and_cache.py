@@ -170,3 +170,18 @@ def test_pull_request_seeds_a_private_cache_from_the_shared_store_without_writin
     assert (Path(got["pip"]) / "wheel").read_text() == "w"
     assert got["pw"].startswith(got["private"]) and got["private"].startswith(str(tmp_path))
     assert sorted(str(p.relative_to(shared)) for p in shared.rglob("*")) == before   # nothing written into the shared store
+
+
+def test_failed_seed_copy_leaves_that_subdirectory_empty(tmp_path: Path) -> None:
+    shared = tmp_path / "shared"
+    (shared / "playwright").mkdir(parents=True)
+    (shared / "playwright" / "INSTALLATION_COMPLETE").write_text("x")
+    (shared / "playwright" / "secret").write_text("y")
+    (shared / "playwright" / "secret").chmod(0)
+    try:
+        if os.access(shared / "playwright" / "secret", os.R_OK):
+            pytest.skip("running as a user that reads mode 000 files")
+        got = cache_setup(tmp_path, CI_PIPELINE_EVENT="pull_request", CI_COMMIT_BRANCH="feat/x", CI_REPO="o/r")
+        assert list(Path(got["pw"]).iterdir()) == []
+    finally:
+        (shared / "playwright" / "secret").chmod(0o600)
