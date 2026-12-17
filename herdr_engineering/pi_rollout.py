@@ -58,6 +58,23 @@ class PiPane:
         return asdict(self)
 
 
+SESSION_FILE_UUID_RE = re.compile(r"_([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl")
+
+
+def session_id_from_agent_session(session: dict[str, Any] | None) -> str | None:
+    """The id `pi --session` takes. kind "id" carries it; kind "path" (herdr's installed pi integration) is the
+    session JSONL `<timestamp>_<uuid>.jsonl`, whose uuid is the id pi prints in its resume hint."""
+    if not session or not session.get("value"):
+        return None
+    value = str(session["value"])
+    if session.get("kind") == "id":
+        return value
+    if session.get("kind") == "path":
+        m = SESSION_FILE_UUID_RE.fullmatch(os.path.basename(value)[os.path.basename(value).rfind("_"):])
+        return m.group(1) if m else None
+    return None
+
+
 def parse_pi_panes(agent_list: dict[str, Any], machine: str | None = None) -> list[PiPane]:
     """Pi panes from `herdr agent list` (or one `agent get`) JSON. Tolerates missing agent_session/tokens."""
     result = agent_list.get("result", {})
@@ -69,7 +86,7 @@ def parse_pi_panes(agent_list: dict[str, Any], machine: str | None = None) -> li
         if a.get("agent") != "pi" or not a.get("pane_id"):
             continue
         session = a.get("agent_session") if isinstance(a.get("agent_session"), dict) else None
-        sid = session.get("value") if session and session.get("kind") == "id" and session.get("value") else None
+        sid = session_id_from_agent_session(session)
         rev = (a.get("tokens") or {}).get(TOKEN_REV)
         panes.append(PiPane(pane_id=a["pane_id"], status=a.get("agent_status", "unknown"), machine=machine,
                             session_id=sid, session_source="agent_session" if sid else "unknown",

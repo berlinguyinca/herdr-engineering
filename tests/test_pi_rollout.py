@@ -377,3 +377,20 @@ def test_remote_restart_rejects_a_malformed_revision_before_touching_panes(bad, 
     assert rc == 1
     assert "40 lowercase hex" in capsys.readouterr().err
     assert not state.exists()                     # nothing ran, so nothing was recorded
+
+
+def test_session_id_from_a_path_agent_session():
+    # herdr's installed pi integration reports the session as the JSONL file (kind "path"), captured live
+    # 2026-12-16. The id pi prints in its resume hint is the uuid after the last `_` of the file name;
+    # ignoring path sessions left every restarted pane at a shell when the resume hint had scrolled.
+    (pane,) = pr.parse_pi_panes(load("agent_get_session_path.json"))
+    assert (pane.session_id, pane.session_source) == ("01a1bdc0-4d5e-7086-a4c2-6ff7896da9fd", "agent_session")
+    assert pr.resolve_session(pane, None) == ("01a1bdc0-4d5e-7086-a4c2-6ff7896da9fd", "agent_session")
+
+
+@pytest.mark.parametrize("value", ["/x/sessions/notes.txt", "/x/sessions/2026_bad;rm.jsonl", "", "/x/s/_.jsonl"])
+def test_unusable_session_paths_give_no_id(value):
+    agents = {"result": {"agents": [{"agent": "pi", "pane_id": "w1:p1", "agent_status": "idle",
+                                     "agent_session": {"kind": "path", "value": value}}]}}
+    (pane,) = pr.parse_pi_panes(agents)
+    assert pane.session_id is None
