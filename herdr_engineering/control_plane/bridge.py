@@ -199,7 +199,7 @@ class PostgresSource(DurableSource):
                  use_checkpoints: bool = True, checkpoint_publish: bool = False,
                  inspector_snapshots: bool = False,
                  checkpoint_lock_wait: float = 0.0,
-                 checkpoint_budgets: Any = None):
+                 checkpoint_budgets: Any = None, require_checkpoint: bool = False):
         self._owned_runner = None
         if run is None:
             self._owned_runner = _LoopRunner()
@@ -214,19 +214,23 @@ class PostgresSource(DurableSource):
         self._query_lock = threading.RLock()
         self.checkpoint_enabled = bool(use_checkpoints and dsn and events_table == 'fabric_events')
         self.checkpoint_publish = checkpoint_publish
+        self.require_checkpoint = require_checkpoint
         self.checkpoint_lock_wait = checkpoint_lock_wait
         self.checkpoint_budgets = checkpoint_budgets  # None = projection_recovery defaults
         self.recovery_info = None
         self._history_provider = None
 
     def recover_projection(self, repo):
+        from .projection_recovery import CheckpointRebuildRequired, recover_repository
+
         if not self.checkpoint_enabled:
+            if self.require_checkpoint:
+                raise CheckpointRebuildRequired()
             return None
-        from .projection_recovery import recover_repository
         try:
             return recover_repository(repo, self)
         except Exception as exc:
-            if self.checkpoint_publish:
+            if self.checkpoint_publish or self.require_checkpoint:
                 raise
             import logging
             logging.getLogger(__name__).warning('checkpoint recovery unavailable (%s); replaying complete retained history',type(exc).__name__)
