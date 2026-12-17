@@ -41,37 +41,40 @@ herdr_ci_cache_setup() {
   HERDR_CI_CACHE_ROOT="$root"
 }
 
-# herdr_ci_cache_prune: TRUSTED runs only. Bound the shared Playwright store (the only part that grows without limit: every Chromium
-# revision stays because PLAYWRIGHT_SKIP_BROWSER_GC=1). Only entries a trusted run itself created are ever removed, by exact recorded
-# name: the ledger $root/.main-created lists the top-level playwright entries that appeared during a trusted install. Over the cap
-# (HERDR_CI_PW_CAP_MB, default 3072), the oldest ledger entries go, keeping the newest HERDR_CI_PW_KEEP (default 2) and anything touched in
-# the last day (another running job may still use it). Entries a unit-gates run did not install (ui-gates PR runs use private caches; builds
-# from before this ledger) are never touched, so the cap bounds what trusted runs add, not the whole store. The ledger sits on the advisory-rw
-# mount: a PR job could add a name to it and cost a re-download, nothing more. Names are one path component under $root/playwright, checked before rm.
-_herdr_du_kb() { { du -sk --apparent-size "$1" 2>/dev/null || du -sk "$1" 2>/dev/null; } | cut -f1; }   # apparent size: ZFS/compressing stores under-report blocks
+# herdr_ci_cache_prune: TRUSTED runs only. Bound the Playwright browsers a trusted run installed into the shared store (every revision
+# stays because PLAYWRIGHT_SKIP_BROWSER_GC=1). One Chromium install adds several top-level directories (chromium-N, chromium_headless_shell-N,
+# maybe ffmpeg-M), so the ledger $root/.main-created records them as ONE line per install generation: the names that appeared during
+# this trusted run. Over the cap (HERDR_CI_PW_CAP_MB, default 3072, measured over the ledger's own live directories only, so builds from
+# before the ledger can neither trigger nor satisfy it), whole OLD generations are removed, oldest first, by exact recorded name, always
+# keeping the newest HERDR_CI_PW_KEEP generations (default 2) and anything touched in the last day. A name that a newer generation also
+# lists is never removed. The ledger is on the advisory-rw mount: a PR job could add a line to it and cost a re-download, nothing more.
+_herdr_du_kb() { { du -sk --apparent-size "$@" 2>/dev/null || du -sk "$@" 2>/dev/null; } | awk '{s+=$1} END {print s+0}'; }   # apparent size: ZFS under-reports blocks
 herdr_ci_cache_prune() {
   [ -z "${HERDR_CI_PRIVATE_CACHE:-}" ] && [ -n "${HERDR_CI_CACHE_ROOT:-}" ] || return 0
-  local root="$HERDR_CI_CACHE_ROOT" pw="$HERDR_CI_CACHE_ROOT/playwright" ledger="$HERDR_CI_CACHE_ROOT/.main-created" name
+  local pw="$HERDR_CI_CACHE_ROOT/playwright" ledger="$HERDR_CI_CACHE_ROOT/.main-created" name line
   local cap_kb=$(( ${HERDR_CI_PW_CAP_MB:-3072} * 1024 )) keep="${HERDR_CI_PW_KEEP:-2}"
   [ -d "$pw" ] || return 0
   touch "$ledger" 2>/dev/null || return 0
+  local -a fresh=()
   while IFS= read -r name; do
-    [ -n "$name" ] && ! printf '%s\n' "$HERDR_CI_PW_BEFORE" | grep -qxF -- "$name" && ! grep -qxF -- "$name" "$ledger" && echo "$name" >> "$ledger"
+    [ -n "$name" ] && ! printf '%s\n' "$HERDR_CI_PW_BEFORE" | grep -qxF -- "$name" && ! grep -qwF -- "$name" "$ledger" && fresh+=("$name")
   done < <(ls -1 "$pw" 2>/dev/null | sort)
-  local used_kb; used_kb="$(_herdr_du_kb "$pw")"; used_kb="${used_kb:-0}"
-  echo "cache-prune: playwright store ${used_kb} KiB (cap ${cap_kb} KiB)" >&2
-  [ "$used_kb" -gt "$cap_kb" ] || return 0
-  local -a live=()
-  # live ledger entries, oldest first by modification time (entries not in the ledger are never candidates)
-  while IFS= read -r name; do
-    case "$name" in ''|.|..|*/*) continue ;; esac
-    grep -qxF -- "$name" "$ledger" && [ -d "$pw/$name" ] && live+=("$name")
-  done < <(cd "$pw" && ls -1tr 2>/dev/null)
-  local i=0
-  while [ "$used_kb" -gt "$cap_kb" ] && [ $(( ${#live[@]} - i )) -gt "$keep" ]; do
-    name="${live[$i]}"; i=$((i+1))
-    [ -z "$(find "$pw/$name" -maxdepth 0 -mtime -1 2>/dev/null)" ] || continue   # touched in the last day: maybe in use
-    rm -rf -- "${pw:?}/$name" && echo "cache-prune: removed $pw/$name" >&2
-    used_kb="$(_herdr_du_kb "$pw")"; used_kb="${used_kb:-0}"
+  [ "${#fresh[@]}" -eq 0 ] || echo "${fresh[*]}" >> "$ledger"
+  local -a groups=(); while IFS= read -r line; do [ -n "$line" ] && groups+=("$line"); done < "$ledger"
+  local -a owned=() ; for line in "${groups[@]}"; do for name in $line; do [ -d "$pw/$name" ] && owned+=("$pw/$name"); done; done
+  local used_kb=0; [ "${#owned[@]}" -eq 0 ] || used_kb="$(_herdr_du_kb "${owned[@]}")"
+  echo "cache-prune: trusted-installed playwright builds ${used_kb} KiB (cap ${cap_kb} KiB, ${#groups[@]} generations)" >&2
+  local i=0 g n
+  while [ "$used_kb" -gt "$cap_kb" ] && [ $(( ${#groups[@]} - i )) -gt "$keep" ]; do
+    for name in ${groups[$i]}; do
+      case "$name" in ''|.|..|*/*) continue ;; esac
+      [ -d "$pw/$name" ] || continue
+      for ((g = i + 1; g < ${#groups[@]}; g++)); do case " ${groups[$g]} " in *" $name "*) continue 2 ;; esac; done   # newer generation lists it
+      [ -z "$(find "$pw/$name" -maxdepth 0 -mtime -1 2>/dev/null)" ] || continue   # touched in the last day: maybe in use
+      rm -rf -- "${pw:?}/$name" && echo "cache-prune: removed $pw/$name" >&2
+    done
+    i=$((i+1))
+    owned=(); for line in "${groups[@]}"; do for name in $line; do [ -d "$pw/$name" ] && owned+=("$pw/$name"); done; done
+    used_kb=0; [ "${#owned[@]}" -eq 0 ] || used_kb="$(_herdr_du_kb "${owned[@]}")"
   done
 }

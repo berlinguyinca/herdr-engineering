@@ -35,7 +35,7 @@ _SCAN = ("import json, os, shutil, sys, tempfile; from pathlib import Path; from
          "            if os.getsid(int(n)) == sid: (view / n).symlink_to('/proc/' + n)\n"
          "        except OSError: pass\n"
          "p = os.getpid()\n"
-         "while p > 1:\n"       # the scanner's own ancestors too: an ancestry walk must reach init, not a hole in the view
+         "while p >= 1:\n"       # the scanner's own ancestors too: an ancestry walk must reach init, not a hole in the view
          "    (view / str(p)).exists() or (view / str(p)).symlink_to('/proc/' + str(p))\n"
          "    p = int(open('/proc/%d/stat' % p).read().rsplit(')', 1)[1].split()[1])\n"
          "try:\n"

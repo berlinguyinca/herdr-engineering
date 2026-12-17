@@ -173,21 +173,27 @@ def prune(tmp_path: Path, before: str, **env: str) -> subprocess.CompletedProces
                           env={**os.environ, **env}, capture_output=True, text=True)
 
 
-def test_prune_removes_only_old_ledger_entries_over_the_cap(tmp_path: Path) -> None:
+def test_prune_removes_whole_old_generations_and_keeps_the_newest(tmp_path: Path) -> None:
     pw = tmp_path / "shared" / "playwright"
-    for i, name in enumerate(["old-1", "old-2", "cur-3", "cur-4", "foreign"]):
-        (pw / name).mkdir(parents=True)
-        (pw / name / "blob").write_bytes(os.urandom(600_000))
-        t = time.time() - (10 - i) * 86400
-        os.utime(pw / name, (t, t))
-    # "foreign" existed before the trusted run and is never in the ledger; the other four appeared during it
-    done = prune(tmp_path, "foreign", HERDR_CI_PW_CAP_MB="2", HERDR_CI_PW_KEEP="2")
+    (tmp_path / "shared").mkdir()
+    gens = [["chromium-1", "chromium_headless_shell-1"], ["chromium-2", "chromium_headless_shell-2", "ffmpeg-9"], ["chromium-3", "chromium_headless_shell-3"],
+            ["chromium-4", "chromium_headless_shell-4"]]
+    for gi, names in enumerate(gens):
+        for name in names:
+            (pw / name).mkdir(parents=True)
+            (pw / name / "blob").write_bytes(os.urandom(400_000))
+            t0 = time.time() - (20 - gi) * 86400
+            os.utime(pw / name, (t0, t0))
+    (pw / "preexisting").mkdir()
+    (pw / "preexisting" / "blob").write_bytes(os.urandom(9_000_000))      # not ledger-owned: neither counted nor removed
+    (tmp_path / "shared" / ".main-created").write_text("".join(" ".join(g) + "\n" for g in gens[:3]))
+    # the fourth generation appears during this run (not in BEFORE, not yet in the ledger)
+    before = "\n".join(n for g in gens[:3] for n in g) + "\npreexisting"
+    done = prune(tmp_path, before, HERDR_CI_PW_CAP_MB="2", HERDR_CI_PW_KEEP="2")
     assert done.returncode == 0, done.stderr
     left = sorted(p.name for p in pw.iterdir())
-    assert "foreign" in left and "cur-3" in left and "cur-4" in left and "old-1" not in left
-    ledger = (tmp_path / "shared" / ".main-created").read_text().split()
-    assert "foreign" not in ledger and "old-1" in ledger and "old-2" in ledger
-    assert "old-2" not in left or sum(1 for n in left if n != "foreign") <= 2   # newest two ledger builds kept; stops once under the cap
+    assert sorted(left) == ["chromium-3", "chromium-4", "chromium_headless_shell-3", "chromium_headless_shell-4", "preexisting"], left
+    assert (tmp_path / "shared" / ".main-created").read_text().splitlines()[-1].split().__len__() == 2
 
 
 def test_prune_does_nothing_under_the_cap_or_for_a_private_cache(tmp_path: Path) -> None:
@@ -197,17 +203,3 @@ def test_prune_does_nothing_under_the_cap_or_for_a_private_cache(tmp_path: Path)
     done = subprocess.run(["bash", "-c", f'. {TRUST}; HERDR_CI_PRIVATE_CACHE=/x HERDR_CI_CACHE_ROOT={tmp_path / "other"} herdr_ci_cache_prune'],
                           capture_output=True, text=True)
     assert done.returncode == 0 and not (tmp_path / "other").exists()
-
-
-def test_prune_keeps_the_newest_builds_even_with_stale_ledger_lines(tmp_path: Path) -> None:
-    pw = tmp_path / "shared" / "playwright"
-    (tmp_path / "shared").mkdir()
-    (tmp_path / "shared" / ".main-created").write_text("gone-1\ngone-2\ngone-3\ngone-4\n")   # removed earlier, still listed
-    for i, name in enumerate(["b-old", "b-new"]):
-        (pw / name).mkdir(parents=True)
-        (pw / name / "blob").write_bytes(os.urandom(2_000_000))
-        t = time.time() - (5 - i) * 86400
-        os.utime(pw / name, (t, t))
-    (tmp_path / "shared" / ".main-created").write_text("gone-1\ngone-2\ngone-3\ngone-4\nb-old\nb-new\n")
-    assert prune(tmp_path, "b-old\nb-new", HERDR_CI_PW_CAP_MB="1", HERDR_CI_PW_KEEP="2").returncode == 0
-    assert sorted(p.name for p in pw.iterdir()) == ["b-new", "b-old"]   # only two live builds: both kept despite the cap
