@@ -404,16 +404,35 @@ HINT = f"\nTo resume this session:\n  pi --session {HEADER}\n$ "
 def test_resume_hint_beats_planned_session_id_when_they_differ():
     # Production 2026-12-16: the file name carried PLANNED but pi only resumes by the header id it prints on /quit.
     pane = pr.PiPane("p", "idle", session_id=PLANNED, session_source="agent_session")
-    assert pr.resolve_post_quit_session(pane, HINT, hints_before=0) == (HEADER, "resume_hint", PLANNED)
+    assert pr.resolve_post_quit_session(pane, HINT) == (HEADER, "resume_hint", PLANNED)
 
 
-def test_planned_session_id_is_kept_when_hint_agrees_or_is_absent_or_stale():
+FILLER = "".join(f"output line {i}\n" for i in range(60))
+OLD_HINT = "To resume this session:\n  pi --session 01a00000-0000-7000-8000-00000000000a\n"
+
+
+def test_planned_session_id_is_kept_when_hint_agrees_or_is_absent_or_invalid():
     pane = pr.PiPane("p", "idle", session_id=PLANNED, session_source="agent_session")
     same = f"To resume this session:\n  pi --session {PLANNED}\n"
-    assert pr.resolve_post_quit_session(pane, same, 0) == (PLANNED, "agent_session", None)
-    assert pr.resolve_post_quit_session(pane, "$ ", 0) == (PLANNED, "agent_session", None)
-    assert pr.resolve_post_quit_session(pane, HINT, hints_before=1) == (PLANNED, "agent_session", None)   # earlier session's hint
-    assert pr.resolve_post_quit_session(pane, "To resume this session:\n  pi --session $(x)\n", 0) == (PLANNED, "agent_session", None)
+    assert pr.resolve_post_quit_session(pane, same) == (PLANNED, "agent_session", None)
+    assert pr.resolve_post_quit_session(pane, "$ ") == (PLANNED, "agent_session", None)
+    assert pr.resolve_post_quit_session(pane, None) == (PLANNED, "agent_session", None)
+    assert pr.resolve_post_quit_session(pane, "To resume this session:\n  pi --session $(x)\n") == (PLANNED, "agent_session", None)
+
+
+def test_old_hint_far_up_the_screen_does_not_hide_the_new_hint_at_the_tail():
+    # Counting markers broke when the older hint scrolled out of the pre-quit read while /quit printed the new one.
+    pane = pr.PiPane("p", "idle", session_id=PLANNED, session_source="agent_session")
+    screen = OLD_HINT + FILLER + HINT.rstrip("$ ") + "\n\n$ \n\n"
+    assert pr.resolve_post_quit_session(pane, screen) == (HEADER, "resume_hint", PLANNED)
+
+
+def test_old_hint_far_up_the_screen_is_not_a_hint_when_the_tail_has_none():
+    pane = pr.PiPane("p", "idle", session_id=PLANNED, session_source="agent_session")
+    screen = OLD_HINT + FILLER + "$ \n"
+    assert pr.resolve_post_quit_session(pane, screen) == (PLANNED, "agent_session", None)
+    bare = pr.PiPane("p", "idle")
+    assert pr.resolve_post_quit_session(bare, screen) == (None, "unknown", None)
 
 
 def test_verify_accepts_planned_id_reported_by_a_path_session_after_hint_resume():
@@ -425,12 +444,11 @@ def test_verify_accepts_planned_id_reported_by_a_path_session_after_hint_resume(
     assert not ok and "other" in why
 
 
-def test_post_quit_without_agent_session_reads_the_new_hint_only():
+def test_post_quit_without_agent_session_reads_the_tail_hint():
     bare = pr.PiPane("p", "idle")
-    assert pr.resolve_post_quit_session(bare, HINT, hints_before=0) == (HEADER, "pane_read", None)
-    assert pr.resolve_post_quit_session(bare, HINT, hints_before=1) == (None, "unknown", None)   # stale hint
+    assert pr.resolve_post_quit_session(bare, HINT) == (HEADER, "pane_read", None)
     evil = pr.PiPane("p", "idle", session_id="x; rm -rf ~", session_source="agent_session")
-    assert pr.resolve_post_quit_session(evil, HINT, 0) == (None, "invalid", None)
+    assert pr.resolve_post_quit_session(evil, HINT) == (None, "invalid", None)
 
 
 def test_rollback_identity_accepts_planned_file_name_id_after_hint_resume():

@@ -120,14 +120,22 @@ def resolve_session(pane: PiPane, pane_text: str | None) -> tuple[str | None, st
     return (parsed, "pane_read") if parsed else (None, "unknown")
 
 
-def resolve_post_quit_session(pane: PiPane, pane_text: str | None, hints_before: int) -> tuple[str | None, str, str | None]:
-    """(session id, source, planned id) after /quit. The resume hint pi printed after the quit is authoritative: pi
-    resumes by the id in the session file's header, which can differ from the uuid in the file NAME that herdr's
-    path agent_session yields. A hint only counts when it is new (more markers than before the quit) and valid."""
-    hint = None
-    if pane_text is not None and pane_text.count(RESUME_MARKER) > hints_before:
-        hint = parse_resume_session(pane_text)
-    planned, source = resolve_session(pane, pane_text if hint else None)   # a stale hint is not read
+HINT_TAIL_LINES = 15
+
+
+def tail_hint(text: str, lines: int = HINT_TAIL_LINES) -> str | None:
+    """The resume hint in the last `lines` non-blank lines of the screen, or None. pi prints it at exit right before
+    the shell prompt, so a hint there is the one just printed; an older hint scrolled up the screen is never read."""
+    non_blank = [ln for ln in text.splitlines() if ln.strip()]
+    return parse_resume_session("\n".join(non_blank[-lines:]))
+
+
+def resolve_post_quit_session(pane: PiPane, pane_text: str | None) -> tuple[str | None, str, str | None]:
+    """(session id, source, planned id) after /quit, with the pane back at a shell. The resume hint pi printed at
+    exit (tail of the screen) is authoritative: pi resumes by the id in the session file's header, which can differ
+    from the uuid in the file NAME that herdr's path agent_session yields."""
+    hint = tail_hint(pane_text) if pane_text is not None else None
+    planned, source = resolve_session(pane, pane_text if hint else None)
     if source == "agent_session" and hint and hint != planned:
         return hint, "resume_hint", planned
     return planned, source, None
@@ -542,7 +550,6 @@ def _restart_pane(h: Herdr, pane: PiPane, target: str, staged_at: float, timing:
         return {**rec, "result": "skipped", "reason": "reported session id is not a plain token; nothing typed"}
     if current.session_id and UUID_RE.fullmatch(current.session_id):
         rec.update(session_id=current.session_id, session_source="agent_session")   # kept even if a later call fails
-    hints_before = h.read(pane.pane_id, 400).count(RESUME_MARKER)
     why_not = pre_quit_abort(current.session_id, old_pid, h.pane(pane.pane_id), h.foreground(pane.pane_id))
     if why_not:
         return {**rec, "result": "skipped", "reason": why_not}
@@ -555,8 +562,8 @@ def _restart_pane(h: Herdr, pane: PiPane, target: str, staged_at: float, timing:
         if time.monotonic() > deadline:
             return {**rec, "result": "failed", "reason": f"old pid {old_pid} still running after /quit"}
         time.sleep(timing.poll)
-    # only a NEW resume hint counts: an older one would belong to an earlier session in the scrollback
-    session, source, planned = resolve_post_quit_session(current, h.read(pane.pane_id, 400), hints_before)
+    # the pane is back at a shell: the hint pi just printed is at the tail of the screen
+    session, source, planned = resolve_post_quit_session(current, h.read(pane.pane_id, 400))
     rec.update(session_id=session, session_source=source)
     if planned:
         rec["planned_session_id"] = planned
