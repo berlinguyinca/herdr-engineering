@@ -450,6 +450,7 @@ def test_concurrent_updates_of_one_kept_record_lose_nothing(tmp_path: Path) -> N
 def test_a_command_waits_for_a_kept_record_that_is_being_published(tmp_path: Path) -> None:
     """Review of #1082: the successor's first prompt names `ask` and `release` before the record is written."""
     import threading
+
     from herdr_engineering.handoff_controller.qa import wait_for_record
     handoff_id = "handoff_" + "b" * 32
     writer = threading.Timer(1.0, lambda: _kept(tmp_path))
