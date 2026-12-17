@@ -735,16 +735,49 @@ def test_reload_safe_point_timeout_retries_next_pass(tmp_path):
         if request["action"] == "reload":
             attempts.append(request["operationId"])
             if len(attempts) == 1:
+                # Only the message text, no failedStage: exercises the text path.
                 return {
                     "maintenance": {
                         "operationId": request["operationId"],
                         "action": "reload",
                         "status": "failed",
                         "error": "timed out waiting for a safe point",
+                    }
+                }
+        return original(target, root, instance, request)
+
+    wire.maintenance = safe_point_timeout_once
+    first = apply(store, plan, wire)
+    state = first["hosts"]["bender"]["sessions"]["bender-conversation"]
+    assert state["status"] == "pending"
+    second = apply(store, plan, wire)
+    assert len(attempts) == 2 and attempts[0] != attempts[1]
+    assert (
+        second["hosts"]["bender"]["sessions"]["bender-conversation"]["status"]
+        == "awaiting_progress"
+    )
+
+
+def test_reload_safe_point_failed_stage_retries_next_pass(tmp_path):
+    """The typed failedStage alone (no message text) is also retryable (#844)."""
+    store, plan = setup_rollout(tmp_path)
+    wire = Wire()
+    original = wire.maintenance
+    attempts = []
+
+    def safe_point_timeout_once(target, root, instance, request):
+        if request["action"] == "reload":
+            attempts.append(request["operationId"])
+            if len(attempts) == 1:
+                # Only failedStage, no message text: exercises the stage path.
+                return {
+                    "maintenance": {
+                        "operationId": request["operationId"],
+                        "action": "reload",
+                        "status": "failed",
                         "result": {
                             "ok": False,
                             "failedStage": "waiting_safe_point",
-                            "error": "timed out waiting for a safe point",
                         },
                     }
                 }

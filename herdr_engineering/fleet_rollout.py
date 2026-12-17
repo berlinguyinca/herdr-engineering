@@ -955,10 +955,11 @@ def _safe_point_timeout(receipt):
     """
     result = receipt.get("result") or {}
     text = str(receipt.get("error") or result.get("error") or result.get("failure") or "")
-    return (
-        receipt["status"] == "failed"
-        and "timed out waiting for a safe point" in text
-    ) or result.get("failedStage") == "waiting_safe_point"
+    if receipt["status"] != "failed":
+        return False
+    return "timed out waiting for a safe point" in text or (
+        result.get("failedStage") == "waiting_safe_point"
+    )
 
 
 def _archive_operation(state, key):
