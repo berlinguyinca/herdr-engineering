@@ -80,6 +80,13 @@ def test_not_an_agent_credential_is_refused() -> None:
         parse_whoami({"kind": "person", "agent": None})
 
 
+def test_malformed_memberships_are_an_agar_error_not_a_crash() -> None:
+    body = whoami("session:x", 1, [])
+    body["memberships"] = 7
+    with pytest.raises(AgarError):
+        parse_whoami(body)
+
+
 def test_harness_configs_are_read_from_their_real_formats(tmp_path: Path) -> None:
     (tmp_path / ".pi" / "agent").mkdir(parents=True)
     (tmp_path / ".pi" / "agent" / "mcp.json").write_text(json.dumps(
@@ -225,3 +232,24 @@ def test_cli_once_badges_agent_panes_from_config(agar: Agar, tmp_path: Path) -> 
         assert done.returncode == 0, done.stderr
         assert pane_info(h, pane)["tokens"]["agar_session"] == "owner-claude (no session)"
         assert agar.tokens["owner-claude"] not in done.stdout + done.stderr
+
+
+def test_unchanged_badge_is_renewed_on_every_refresh(agar: Agar, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The tokens carry a TTL, so a refresh whose title did not change must still write them: herdr drops them otherwise.
+    Expiry is reproduced by clearing the metadata through the real herdr API; the next refresh must put it back."""
+    agar.room("owner-claude", "renewal room")
+    session = agar.attach("owner-claude", "herdr-renew")
+    with isolated_herdr("agar-badge-renew") as h:
+        monkeypatch.chdir(h.root)
+        pane = h.start(extra_env=f"AGAR_URL={agar.url} AGAR_SESSION_TOKEN={session}")
+        assert wait_for(lambda: detected(h, [pane]), 20.0)
+        client = HerdrPaneClient("s.sock")
+        watcher = Watcher(client, tmp_path, refresh_s=0.0)
+        watcher.tick()
+        want = "\u2b22 AGAR \u00b7 herdr-renew (owner-claude) \u00b7 1 room: renewal-room"
+        assert pane_info(h, pane)["title"] == want
+        client.clear_metadata(pane, agar_badge.SOURCE, list(agar_badge.TOKEN_NAMES))
+        assert "title" not in pane_info(h, pane)
+        watcher.tick()
+        info = pane_info(h, pane)
+        assert info["title"] == want and info["tokens"]["agar_session"] == "herdr-renew"
