@@ -476,3 +476,70 @@ def test_stale_hint_before_a_hand_started_pi_with_other_arguments_is_not_read():
     for launch in ("pi -c", "pi --continue", f"pi --session {HEADER} --model y"):
         stale = f"To resume this session:\n  pi --session {HEADER}\nuser@host:~$ {launch}\nuser@host:~$ "
         assert pr.tail_hint(stale) is None, launch
+
+
+# ---- real pi hint format (pi-coding-agent 1.5.0 interactive-mode.js): ONE line, `<marker> <resumeCommand>` -------
+REAL = f"To resume this session: pi --session {HEADER}"
+
+
+def test_parse_real_one_line_hint_and_the_bender_screen():
+    assert pr.parse_resume_session(REAL + "\nwohlgemuth@bender:~/IdeaProjects$ ") == HEADER
+    assert pr.tail_hint(REAL + "\nwohlgemuth@bender:~/IdeaProjects$ ") == HEADER
+
+
+@pytest.mark.parametrize("cmd", [
+    f"pi --session-dir /var/tmp/sessions --session {HEADER}",
+    f"pi --session-dir '/var/tmp/my sessions' --session {HEADER}",
+    f'pi --session-dir "/var/tmp/my sessions" --session {HEADER}',
+])
+def test_parse_one_line_hint_with_session_dir(cmd):
+    assert pr.parse_resume_session(f"To resume this session: {cmd}\n$ ") == HEADER
+
+
+@pytest.mark.parametrize("text", [
+    f"To resume this session: pi --session\n{HEADER}\n$ ",                      # wrapped right after --session
+    f"To resume this session: pi --session {HEADER[:20]}\n{HEADER[20:]}\n$ ",   # wrapped inside the uuid
+    f"To resume this session: pi --session {HEADER[:8]}\n{HEADER[8:]}\n$ ",
+    f"To resume this session: pi --session-dir '/var/tmp/my sessions' --session {HEADER[:30]}\n{HEADER[30:]}\n$ ",
+])
+def test_parse_soft_wrapped_hint(text):
+    assert pr.parse_resume_session(text) == HEADER
+    assert pr.tail_hint(text) == HEADER
+
+
+def test_parse_ansi_dimmed_marker():
+    text = f"\x1b[2mTo resume this session:\x1b[22m pi --session {HEADER}\n\x1b[0m$ "
+    assert pr.parse_resume_session(text) == HEADER
+    assert pr.tail_hint(text) == HEADER
+
+
+def test_unsafe_one_line_hints_are_rejected():
+    for bad in ("rm -rf x", "pi --session $(x)", "pi --session x; rm -rf ~", "pi --session `x`"):
+        assert pr.parse_resume_session(f"To resume this session: {bad}\n$ ") is None, bad
+
+
+@pytest.mark.parametrize("prompt", ["host pi> ", "(pi) $ "])
+def test_prompts_mentioning_pi_after_a_fresh_hint_do_not_reject_it(prompt):
+    assert pr.tail_hint(f"{REAL}\n{prompt}") == HEADER
+
+
+def test_launch_guard_requires_a_prompt_terminator_before_pi():
+    for launch in ("user@host:~$ pi -c", "$ pi", "root# pi --continue", "~ % pi x", "❯ pi", "> pi -c"):
+        assert pr.PI_LAUNCH_RE.search(launch), launch
+    for text in ("Goodbye from pi", "host pi> ", "(pi) $ ", "pi --session x", "echo pi"):
+        assert not pr.PI_LAUNCH_RE.search(text), text
+    stale = f"{REAL}\nuser@host:~$ pi -c\nuser@host:~$ "
+    assert pr.tail_hint(stale) is None
+
+
+def test_hint_must_be_the_last_output_before_the_prompt():
+    assert pr.tail_hint(f"{REAL}\nuser@host:~$ ") == HEADER
+    assert pr.tail_hint(f"{REAL}\n") == HEADER
+    assert pr.tail_hint(f"{REAL}\nuser@host:~$ \n\n") == HEADER
+    # an old prompt line, then the new prompt: the launching command was not seen but the hint is not the last output
+    assert pr.tail_hint(f"{REAL}\nuser@host:~$ \nuser@host:~$ ") is None
+    # command output after the hint
+    assert pr.tail_hint(f"{REAL}\nsome command output\nuser@host:~$ ") is None
+    assert pr.tail_hint(f"{REAL}\nuser@host:~$ ls\nuser@host:~$ ") is None
+    # a last line with text after the prompt terminator is not an idle prompt
+    assert pr.tail_hint(f"{REAL}\nuser@host:~$ make") is None

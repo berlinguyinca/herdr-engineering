@@ -1,2 +1,4 @@
 ### Fixed: pi-rollout reads the resume hint from the screen tail
 After `/quit`, the rollout now parses `To resume this session:` only from the last 15 non-blank lines of the pane (pi prints it right before the shell prompt) instead of counting hint markers before and after the quit. An older hint scrolling out of the 400-line window no longer hides the new one, which had made the rollout fall back to the wrong file-name session id.
+
+The parser now reads pi's real one-line hint (`To resume this session: pi [--session-dir <dir>] --session <id>`), tolerating a terminal soft wrap at any column and ANSI dimming; only a plain id is ever returned. The stale-hint guard only treats a shell prompt followed by `pi` as a launch line (so `Goodbye from pi` no longer rejects a fresh hint), and a hint is read only when it is the last output before the idle shell prompt.

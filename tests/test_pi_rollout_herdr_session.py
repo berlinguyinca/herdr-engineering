@@ -135,6 +135,14 @@ def test_happy_restart_resumes_same_session_on_target(rig):
     assert [s[1] for s in rig.starts()] == ["sess-happy", "sess-happy"]       # same session resumed
 
 
+def test_wrapped_two_row_hint_is_read_too(rig):
+    """A narrow pane soft-wraps pi's one-line hint over two rows; the default stand-in prints the real one-line form."""
+    before = rig.launch("sess-wrap", [f"{OLD} - idle 0 0 - wrap", f"{T} - idle 0 0"])
+    res = pr.restart_pane(rig.h, before, T, time.time(), FAST)
+    assert res["result"] == "restarted", res
+    assert res["session_source"] == "pane_read" and res["session_id"] == "sess-wrap"
+
+
 def test_busy_pane_is_never_sent_quit(rig):
     before = rig.launch("sess-busy", [f"{OLD} - working 0 0"])
     res = pr.restart_pane(rig.h, before, T, time.time(), FAST)
