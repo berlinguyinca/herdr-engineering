@@ -2473,8 +2473,9 @@ def _review_tier(cfg: dict, repo: str, n: int, tier_name: str, post_flag: bool, 
             raise ReviewFailed("no head SHA")
         if (pr.get("isDraft") and cfg["skip_drafts"]) or str(pr.get("state", "OPEN")).upper() != "OPEN":
             return SKIPPED
-        if not force and state.get(key).get("permanent_sha") == sha:
-            return SKIPPED                              # parked: this head can never be reviewed (see PermanentNotRun)
+        ctx_base = str(pr.get("baseRefName") or "main")
+        if not force and state.get(key).get("permanent_sha") == sha and state.get(key).get("permanent_base") == ctx_base:
+            return SKIPPED                              # parked: this head+base can never be reviewed (see PermanentNotRun)
         pipeline = pipeline_for(cfg, gh, repo, str(pr.get("baseRefName") or "main"))
         if pipeline is None:
             ai.say(f"{key}: not enrolled in the pipeline (no {_pipeline.PIPELINE_FILE} on base)")
@@ -2527,7 +2528,7 @@ def _review_tier(cfg: dict, repo: str, n: int, tier_name: str, post_flag: bool, 
             if isinstance(e, UsageLimit):               # out of quota is nobody's strike; just retry next time
                 state.put(key, limit_sha=sha)
             elif isinstance(e, PermanentNotRun):         # not a strike either: it is parked until the head moves
-                state.put(key, permanent_sha=sha, permanent_why=str(e)[:200])
+                state.put(key, permanent_sha=sha, permanent_base=str(ctx_base), permanent_why=str(e)[:200])
             elif isinstance(e, ReviewFailed):
                 old = state.get(key)
                 count = old.get("failures", 0) + 1 if old.get("failure_sha") == sha else 1

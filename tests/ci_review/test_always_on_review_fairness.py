@@ -28,11 +28,11 @@ def env(tmp_path, monkeypatch):
     return B.Env(tmp_path, monkeypatch)
 
 
-def add_pr(env, n: int, updated: str, empty: bool = False) -> str:
+def add_pr(env, n: int, updated: str, empty: bool = False, salt: str = "") -> str:
     """PR n with its own head commit (so its statuses are its own), refs/pull/n/head pushed, updatedAt as given."""
     sh("git", "checkout", "-q", "-B", f"pr{n}", env.base, cwd=env.clone)
-    (env.clone / "src/a.py").write_text(f"def f(x):\n    return eval(x) + {n}\n")
-    sh("git", "commit", "-qam", f"pr {n}", cwd=env.clone)
+    (env.clone / "src/a.py").write_text(f"def f(x):\n    return eval(x) + {n}{salt}\n")
+    sh("git", "commit", "-qam", f"pr {n} {salt}", cwd=env.clone)
     head = sh("git", "rev-parse", "HEAD", cwd=env.clone)
     sh("git", "push", "-q", "origin", f"+{head}:refs/pull/{n}/head", cwd=env.clone)
     diff = "" if empty else sh("git", "diff", f"{env.base}...{head}", cwd=env.clone) + "\n"
@@ -127,7 +127,7 @@ def test_a_parked_head_is_reviewed_again_once_it_moves(env):
     state = env.mod.State(env.mod.load_config(str(env.cfg_path)))
     assert state.get(f"{REPO}#7#tier2")["permanent_sha"] == env.gh_state()["prs"]["7"]["head"]
     assert env.reviewer_calls() == []
-    add_pr(env, 7, "2026-12-02T00:00:00Z")                  # a new head for #7 with a real diff
+    add_pr(env, 7, "2026-12-02T00:00:00Z", salt="v2")               # a new head for #7 with a real diff
     assert run_poll(env, REPO) == env.mod.OK
     assert status_repos(env) == [REPO]                      # reviewed now: the park was for the old head only
 
@@ -139,3 +139,22 @@ def test_a_transient_failure_still_fails_the_run_and_counts(env):
     env.reviewer("claude", exit=1)
     assert run_poll(env, REPO) == env.mod.FAILED
     assert env.mod.State(env.mod.load_config(str(env.cfg_path))).get(f"{REPO}#7#tier2")["failures"] == 1
+
+
+def test_force_reviews_a_parked_head_and_a_new_base_unparks_it(env):
+    only_tier2(env, 5)
+    env.update_gh(prs={})
+    add_pr(env, 7, "2026-12-01T00:00:00Z", empty=True)
+    assert run_poll(env, REPO) == env.mod.OK
+    assert env.review("tier2", post=True) == env.mod.SKIPPED            # parked: skipped before any read of the diff
+    n_diffs = lambda: sum(1 for x in (env.bin / "gh.log").read_text().splitlines()
+                          if json.loads(x)["argv"][:3] == ["pr", "diff", "7"])
+    assert n_diffs() == 1
+    env.review("tier2", "--force", post=True)                           # forced: it really tries again
+    assert n_diffs() == 2
+    st = env.gh_state()
+    st["prs"]["7"]["base"] = "release"                                  # retargeted: same head, another base
+    env.write_gh(st)
+    env.update_gh(contents={})
+    run_poll(env, REPO)
+    assert n_diffs() == 3
