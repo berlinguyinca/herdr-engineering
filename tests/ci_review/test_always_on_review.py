@@ -82,7 +82,8 @@ elif argv[:2] == ["pr", "diff"]:
 elif argv[:2] == ["pr", "list"]:
     out([{"number": int(n), "headRefOid": head(n), "isDraft": pr(n).get("draft", False),
           "updatedAt": pr(n).get("updated_at", "2999-01-01T00:00:00Z"),
-          "baseRefName": pr(n).get("base", "main")} for n in st["prs"]])
+          "baseRefName": pr(n).get("base", "main")}
+         for n in st.get("lists", {}).get(argv[argv.index("--repo") + 1], st["prs"])])
 elif argv[:2] == ["repo", "view"]:
     out(st.get("repos", {}).get(argv[2], {"isArchived": False, "isFork": False}))
 elif argv[:2] == ["auth", "token"]:
