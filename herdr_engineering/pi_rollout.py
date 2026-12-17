@@ -58,6 +58,23 @@ class PiPane:
         return asdict(self)
 
 
+SESSION_FILE_UUID_RE = re.compile(r"_([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl")
+
+
+def session_id_from_agent_session(session: dict[str, Any] | None) -> str | None:
+    """The id `pi --session` takes. kind "id" carries it; kind "path" (herdr's installed pi integration) is the
+    session JSONL `<timestamp>_<uuid>.jsonl`, whose uuid is the id pi prints in its resume hint."""
+    if not session or not session.get("value"):
+        return None
+    value = str(session["value"])
+    if session.get("kind") == "id":
+        return value
+    if session.get("kind") == "path":
+        m = SESSION_FILE_UUID_RE.fullmatch(os.path.basename(value)[os.path.basename(value).rfind("_"):])
+        return m.group(1) if m else None
+    return None
+
+
 def parse_pi_panes(agent_list: dict[str, Any], machine: str | None = None) -> list[PiPane]:
     """Pi panes from `herdr agent list` (or one `agent get`) JSON. Tolerates missing agent_session/tokens."""
     result = agent_list.get("result", {})
@@ -69,7 +86,7 @@ def parse_pi_panes(agent_list: dict[str, Any], machine: str | None = None) -> li
         if a.get("agent") != "pi" or not a.get("pane_id"):
             continue
         session = a.get("agent_session") if isinstance(a.get("agent_session"), dict) else None
-        sid = session.get("value") if session and session.get("kind") == "id" and session.get("value") else None
+        sid = session_id_from_agent_session(session)
         rev = (a.get("tokens") or {}).get(TOKEN_REV)
         panes.append(PiPane(pane_id=a["pane_id"], status=a.get("agent_status", "unknown"), machine=machine,
                             session_id=sid, session_source="agent_session" if sid else "unknown",
@@ -371,6 +388,27 @@ def verify_staged(revision: str, home: Path, out: dict[str, Any] | None = None) 
 # ---------------------------------------------------------------------------------------------------
 # herdr access (real CLI through NativeHerdrAdapter)
 # ---------------------------------------------------------------------------------------------------
+def _with_argv0(proc: dict[str, Any]) -> dict[str, Any]:
+    """Every caller compares `argv0` with "pi". herdr 0.9.5 sends `argv0` on macOS but `argv` (a list) and `name`
+    on Linux; take the basename so a launcher path (`/usr/local/bin/pi`) still reads as pi. A leading `-` (login
+    shell) is kept for `at_shell`."""
+    raw = proc.get("argv0")
+    if raw is None:
+        argv = proc.get("argv") or []
+        raw = argv[0] if argv else proc.get("name") or ""
+    return {**proc, "argv0": os.path.basename(str(raw))}
+
+
+def foreground_process(info: dict[str, Any]) -> dict[str, Any] | None:
+    """The pane's foreground process from `herdr pane process-info`, with `argv0` always set.
+
+    pi may have child processes in the foreground group (tools, shells): the pi process itself is the one whose
+    argv0 is "pi"; otherwise the first process (a shell) is the foreground.
+    """
+    procs = [_with_argv0(p) for p in info.get("foreground_processes") or []]
+    return next((p for p in procs if p["argv0"] == "pi"), procs[0] if procs else None)
+
+
 class Herdr:
     def __init__(self, machine: str | None = None, adapter: NativeHerdrAdapter | None = None,
                  session: str | None = None):
@@ -401,11 +439,7 @@ class Herdr:
         return got[0] if got else None
 
     def foreground(self, pane_id: str) -> dict[str, Any] | None:
-        info = self.json(["pane", "process-info", "--pane", pane_id])["result"]["process_info"]
-        procs = info.get("foreground_processes") or []
-        # pi may have child processes in the foreground group (tools, shells): the pi process itself is the one
-        # whose argv0 is "pi"; otherwise the first process (a shell) is the foreground
-        return next((p for p in procs if p.get("argv0") == "pi"), procs[0] if procs else None)
+        return foreground_process(self.json(["pane", "process-info", "--pane", pane_id])["result"]["process_info"])
 
     def foreground_pid(self, pane_id: str) -> int | None:
         proc = self.foreground(pane_id)
