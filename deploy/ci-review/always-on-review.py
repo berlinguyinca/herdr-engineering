@@ -1745,10 +1745,12 @@ def codex_review(cfg: dict, req: ReviewRequest, tier_name: str, post_on: bool, s
     return v, usage, raw.model, n
 
 
-def make_backend(cfg: dict, tier: dict) -> Backend:
+def make_backend(cfg: dict, tier: dict, fan_out: bool = True) -> Backend:
+    """`fan_out=False` (replay): the claude backend runs here with this host's login, as before review_fanout.py; a
+    replay spends no reviewer account and submits no Slurm job."""
     name = tier["backend"]
     if name == "claude":                                # accounts and executor: review_fanout.py
-        return ClaudeBackend(cfg["backends"]["claude"], tier["model"], cfg)
+        return ClaudeBackend(cfg["backends"]["claude"], tier["model"], cfg if fan_out else None)
     ctor: Callable[[dict, str], Backend] = {"gateway": GatewayBackend, "pi": PiBackend}[name]
     return ctor(cfg["backends"][name], tier["model"])
 
@@ -2654,8 +2656,8 @@ def _review_tier(cfg: dict, repo: str, n: int, tier_name: str, post_flag: bool, 
                     fanout.outage_start(cfg, str(e))    # every account is out: alert once, tell this head now
                     with contextlib.suppress(Exception):
                         out_of_usage_wait(cfg, gh, repo, n, sha, tier, state, key, post_on)
-            elif isinstance(e, fanout.CapacityWait):    # no worker free / cluster unreachable: no strike either
-                pass
+            elif isinstance(e, fanout.CapacityWait):    # no worker free / cluster unreachable: no strike either,
+                state.put(key, waiting_sha=sha)         # but retried on the next poll despite its own pending status
             elif isinstance(e, PermanentNotRun):         # not a strike either: it is parked until the head moves
                 state.put(key, permanent_sha=sha, permanent_base=str(ctx_base), permanent_why=str(e)[:200])
             elif isinstance(e, ReviewFailed):
@@ -3246,7 +3248,7 @@ def replay(cfg: dict, corpus: Path, tier_name: str, out: Path, limit: int | None
         return SKIPPED
     try:
         with replay_guard():
-            backend = make_backend(cfg, tier)
+            backend = make_backend(cfg, tier, fan_out=False)
             hashes = {cid: case_hash(case) for cid, case in cases}
             done = {c["id"] for c in report["cases"]
                     if c.get("state") == "scored" and c.get("case_hash") == hashes.get(c["id"])}

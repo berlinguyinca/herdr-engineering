@@ -554,7 +554,10 @@ def test_a_busy_cluster_is_no_strike_against_the_pr(env, capsys):
     st = json.loads(sp.read_text()) if sp.exists() else {}
     assert not st.get(f"{REPO}#7#tier2", {}).get("failures")              # no cooldown strike
     assert not any(k.startswith("job:") for k in json.loads((env.tmp / "state/fanout.json").read_text()))
-    assert head
+    assert agent(env, head)[0]["state"] == "pending"                     # its own "Review running" is still there,
+    (env.bin / "worker.json").write_text(json.dumps({**w, "max_jobs": 4}))   # yet the next poll with a free worker
+    assert env.run("poll", "--repo", REPO, post=True) == env.mod.OK      # reviews it, not pending_stale_minutes later
+    assert len(c.log("sbatch.log")) == 1 and agent(env, head)[0]["state"] == "success"
 
 
 def test_an_adopted_job_is_booked_to_the_account_it_runs_on(env):
@@ -591,3 +594,15 @@ def test_a_claim_for_a_job_that_never_reached_the_cluster_is_resubmitted(env):
     assert env.review("tier2", post=True) == env.mod.OK
     assert f"status {'e' * 32}" in [x["cmd"] for x in c.log("ssh.log")] and len(c.log("sbatch.log")) == 1
     assert agent(env, head)[0]["state"] == "success"
+
+
+def test_replay_spends_no_reviewer_account_and_submits_no_slurm_job(env):
+    """A replay's claude backend is the host's own one-run path, whatever executor and accounts the config has."""
+    c = Cluster(env)
+    env.config(c.cfg())
+    m = env.mod
+    cfg = m.load_config(str(env.cfg_path))
+    assert m.make_backend(cfg, cfg["tiers"]["tier2"], fan_out=False).cfg is None
+    assert m.make_backend(cfg, cfg["tiers"]["tier2"]).cfg is cfg
+    assert "fan_out=False" in Path(ROOT / "deploy/ci-review/always-on-review.py").read_text().split("def replay(")[1] \
+        .split("\ndef ")[0]
