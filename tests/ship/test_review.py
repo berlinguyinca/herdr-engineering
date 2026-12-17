@@ -602,3 +602,11 @@ def test_earlier_findings_and_diff_have_distinct_fences_named_in_the_instruction
         if who == "codex":
             assert all(f in stdin.split("Earlier rounds (trusted rules")[0] for f in distinct)
     assert "earlier" in review.SYSTEM.lower() and "diff" in review.SYSTEM
+
+
+def test_direct_codex_requires_codex_without_launching_opus(repo: Path) -> None:
+    with pytest.raises(ReviewerFailed, match="Codex review requested"):
+        review_commit(
+            repo, git(repo, "rev-parse", "HEAD"), "HEAD",
+            claude=(str(repo / "missing-claude"),), codex=None, review_engine="codex",
+        )

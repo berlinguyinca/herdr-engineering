@@ -27,7 +27,7 @@ class CheckpointNotPublished(RuntimeError):
 
 
 def refresh_checkpoint(dsn, *, host_aliases=None, inspector_limits=None, lock_wait=0.0,
-                       checkpoint_budgets=None, inspector_snapshots=False):
+                       checkpoint_budgets=None, inspector_snapshots=False, require_checkpoint=False):
     """Build the same projection policy as the web host; always release the source.
 
     ``inspector_snapshots`` (``control_plane.inspector_snapshots.enabled``, the same switch the web host honours) lets a complete
@@ -37,6 +37,8 @@ def refresh_checkpoint(dsn, *, host_aliases=None, inspector_limits=None, lock_wa
     options = {'checkpoint_lock_wait': lock_wait} if lock_wait else {}
     if checkpoint_budgets is not None:
         options['checkpoint_budgets'] = checkpoint_budgets
+    if require_checkpoint:
+        options["require_checkpoint"] = True
     source = bridge.PostgresSource(dsn=dsn, checkpoint_publish=True, inspector_snapshots=inspector_snapshots, **options)
     try:
         counts = bridge.load_into(repo, source)
@@ -58,6 +60,25 @@ def refresh_checkpoint(dsn, *, host_aliases=None, inspector_limits=None, lock_wa
                            and type(value) is int}, 'recovery_info': recovery}
     finally:
         source.close()
+
+
+async def require_compatible_checkpoint(conn, dsn, *, host_aliases=None, inspector_limits=None,
+                                        checkpoint_budgets=None):
+    """Check the candidate's recovery plan before the deploy applies migrations."""
+    from .projection_checkpoint import checkpoint_identity, policy_fingerprint, restore_projection
+    from .projection_recovery import CheckpointRebuildRequired, _read_prepared
+
+    repo = ControlPlaneRepo(host_aliases=host_aliases, inspector_limits=inspector_limits)
+    source = bridge.PostgresSource(conn, run=asyncio.run, dsn=dsn, checkpoint_publish=True,
+                                   require_checkpoint=True, checkpoint_budgets=checkpoint_budgets)
+    source._checkpoint_inspector_clock = repo.inspector._clock
+    prepared = await _read_prepared(source, checkpoint_identity(), policy_fingerprint(repo))
+    try:
+        restore_projection(repo, prepared['checkpoint'], full_streams=prepared['full_streams'],
+                           tail_rows=prepared['tail_rows'], fold_removed=prepared['fold_removed'],
+                           structured=prepared['structured'], coverage=prepared['coverage'])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise CheckpointRebuildRequired() from exc
 
 
 def checkpoint_is_current(dsn, *, host_aliases=None, inspector_limits=None, checkpoint_budgets=None):

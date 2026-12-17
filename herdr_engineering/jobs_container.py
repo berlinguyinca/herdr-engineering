@@ -27,6 +27,7 @@ FABRIC_CERTS = "fabric-certs"
 COLLAB_CERT_RENEW = "collab-cert-renew"
 COLLAB_SYNC = "collab-sync"
 PIPELINES_SYNC = "pipelines-sync"
+CI_REPORT_RELAY = "ci-report-relay"
 
 # state and labels only: the container's environment never leaves docker
 INSPECT_FORMAT = '{"State":{{json .State}},"Labels":{{json .Config.Labels}}}'

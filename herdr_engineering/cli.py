@@ -64,6 +64,9 @@ def _build_parser() -> argparse.ArgumentParser:
     from .side_pane.cli import register as register_side_pane
     register_side_pane(sub)
 
+    from .agar_badge import register as register_agar_badge
+    register_agar_badge(sub)
+
     p = sub.add_parser("build-cleanup", help="reclaim stale Rust build caches")
     cleanup_sub = p.add_subparsers(dest="cleanup_command", required=True)
     for action in ("run", "watch", "status"):
@@ -804,10 +807,11 @@ def _build_parser() -> argparse.ArgumentParser:
     # ship -----------------------------------------------------------------
     p = sub.add_parser(
         "ship",
-        help="review the current commit locally with Opus, then push it and open or update the pull request",
+        help="review the current commit locally, then push it and open or update the pull request",
     )
     p.add_argument("--wip", action="store_true", help="push the branch WITHOUT review (work in progress): no pull request, nothing posted")
     p.add_argument("--base", default=None, help="base ref to diff against (default: origin/HEAD)")
+    p.add_argument("--reviewer", choices=("auto", "codex"), default="auto", help="review with Opus and Codex fallback (auto), or use Codex directly")
     p.add_argument("--claude-cmd", default="claude", help=argparse.SUPPRESS)
     p.add_argument("--codex-cmd", default="codex", help=argparse.SUPPRESS)
     p.add_argument("--gh-cmd", default="gh", help=argparse.SUPPRESS)
@@ -1108,6 +1112,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p2.add_argument("--lock-wait", type=float, default=0.0, metavar="SECONDS",
                     help="keep retrying for up to SECONDS when another materializer (the worker's "
                          "periodic refresh) holds the checkpoint lock; default 0 fails at once")
+    p2.add_argument("--require-checkpoint", action="store_true",
+                    help="refuse full replay and check for a usable prefix before applying migrations")
     p2.set_defaults(func=_cmd_cp_checkpoint)
     p2 = csub.add_parser("fabric-partition", help="explicit steps to move fabric_events onto a partitioned table "
                          "(off unless control_plane.fabric_partitioning.enabled; nothing runs automatically)")
@@ -2036,6 +2042,7 @@ def _cmd_ship(args) -> int:
     return int(run_ship(
         Path.cwd(), wip=args.wip, base=args.base, claude=shlex.split(args.claude_cmd),
         codex=shlex.split(args.codex_cmd) or None, gh=shlex.split(args.gh_cmd), out=sys.stdout,
+        review_engine=args.reviewer,
     ))
 
 
@@ -4606,7 +4613,11 @@ def _cmd_cp_checkpoint(args) -> int:
     import asyncio
 
     from .control_plane.db import Migrator
-    from .control_plane.projection_refresh import _safe_message, refresh_checkpoint
+    from .control_plane.projection_refresh import (
+        _safe_message,
+        refresh_checkpoint,
+        require_compatible_checkpoint,
+    )
     from .control_plane.projection_store import CheckpointInvalid, ProjectionStore
 
     # deploy.sh captures stderr into the prewarm log; without a handler the replay's progress lines (INFO) are dropped.
@@ -4620,11 +4631,19 @@ def _cmd_cp_checkpoint(args) -> int:
             _print_json({"ok": False, "error": "checkpoint requires control_plane.pg_dsn"})
             return 1
 
+        require_checkpoint = getattr(args, "require_checkpoint", False)
+        policy = dict(host_aliases=_host_aliases_from(cp),
+                      inspector_limits=cp.get("inspector_limits") or {},
+                      checkpoint_budgets=_checkpoint_budgets_from(cp))
+
         async def migrate():
             nonlocal stage
             stage = 'database_connection'
             conn = await _cp_connect(dsn)
             try:
+                if require_checkpoint:
+                    stage = 'checkpoint_compatibility'
+                    await require_compatible_checkpoint(conn, dsn, **policy)
                 stage = 'migration'
                 await Migrator(conn).apply(args.migrations or _cp_migrations_dir())
                 # Migrator has committed: concurrent indexes must run outside its transaction.
@@ -4635,9 +4654,8 @@ def _cmd_cp_checkpoint(args) -> int:
 
         asyncio.run(migrate())
         stage = 'materialization'
-        result = refresh_checkpoint(dsn, host_aliases=_host_aliases_from(cp),
-                                    inspector_limits=cp.get("inspector_limits") or {},
-                                    checkpoint_budgets=_checkpoint_budgets_from(cp),
+        result = refresh_checkpoint(dsn, **policy,
+                                    **({"require_checkpoint": True} if require_checkpoint else {}),
                                     inspector_snapshots=_inspector_snapshot_settings(cp)[0],
                                     lock_wait=max(0.0, getattr(args, "lock_wait", 0.0) or 0.0))
     except (Exception, SystemExit) as exc:

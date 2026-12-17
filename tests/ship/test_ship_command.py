@@ -211,6 +211,7 @@ def test_ship_help_says_what_wip_and_the_command_do(repo: Path) -> None:
     )
     flat = " ".join(done.stdout.split())
     assert "WITHOUT review" in flat and "pull request" in flat
+    assert "--reviewer {auto,codex}" in flat and "use Codex directly" in flat
 
 
 def test_a_remote_url_only_mentioning_github_is_not_a_github_remote(repo: Path) -> None:

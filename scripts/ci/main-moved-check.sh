@@ -9,7 +9,7 @@
 #     main moved, no covered path changed         -> exit 0, says so (the unit-gates-applicable.sh path list decides "covered")
 #     main moved in covered paths, merges cleanly -> exit 0 with a WARNING by default: the suite did not see those commits. The design
 #                                                    (strict off, docs/ci-and-reviews.md) accepts that: the push-to-main run
-#                                                    (.woodpecker/unit-gates-main.yml) proves the combination on main. Re-running the
+#                                                    (the unit-gates shards on push to main) proves the combination on main. Re-running the
 #                                                    suite here would restart a ~10 min race against the next merge, forever.
 #                                                    HERDR_MAIN_MOVED_POLICY=fail turns this into exit 1 for a repo that wants the strict reading.
 #     main moved and no longer merges cleanly     -> exit 1 always, naming the conflicting files: the green was for a merge that can
@@ -66,5 +66,5 @@ if [ "$policy" = fail ]; then
   echo "main-moved-check: main moved in covered paths while the suite ran, and HERDR_MAIN_MOVED_POLICY=fail: re-run this pipeline to test PR + the new main" >&2
   exit 1
 fi
-echo "main-moved-check: WARNING: ${target} gained covered changes after integrate-main; this green is for the PR plus ${target} at $(git rev-parse --short "$old"). The merge with the new main is clean, and the push-to-main run (unit-gates-main) proves the combination once it lands."
+echo "main-moved-check: WARNING: ${target} gained covered changes after integrate-main; this green is for the PR plus ${target} at $(git rev-parse --short "$old"). The merge with the new main is clean, and the push-to-main run (the unit-gates shards) proves the combination once it lands."
 exit 0

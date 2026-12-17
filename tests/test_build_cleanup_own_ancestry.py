@@ -23,11 +23,29 @@ linux = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="needs a
 
 _NON_DUMPABLE = "import ctypes; ctypes.CDLL(None).prctl(4, 0, 0, 0, 0)"
 # Runs inside the scanner process: reports instead of raising, so the test can read the verdict.
-_SCAN = ("import json, sys; from herdr_engineering import build_cleanup as c\n"
+# The scan sees ONLY this test's own session: on a shared CI node (two unit-gate shards on one host, same uid) the real /proc also
+# holds other tests' and other jobs' non-dumpable "herdr" processes, which the scanner rightly refuses on (fail closed) and which
+# must not decide this test's verdict. A /proc view of symlinks to this session's pids keeps every process the test owns.
+_SCAN = ("import json, os, shutil, sys, tempfile; from pathlib import Path; from herdr_engineering import build_cleanup as c\n"
+         "view = Path(tempfile.mkdtemp(prefix='proc-view-'))\n"
+         "sid = os.getsid(0)\n"
+         "for n in os.listdir('/proc'):\n"
+         "    if n.isdigit():\n"
+         "        try:\n"
+         "            if os.getsid(int(n)) == sid: (view / n).symlink_to('/proc/' + n)\n"
+         "        except OSError: pass\n"
+         "p = os.getpid()\n"
+         "while p >= 1:\n"       # the scanner's own ancestors too: an ancestry walk must reach init, not a hole in the view
+         "    try:\n"
+         "        (view / str(p)).exists() or (view / str(p)).symlink_to('/proc/' + str(p))\n"
+         "        p = int(open('/proc/%d/stat' % p).read().rsplit(')', 1)[1].split()[1])\n"
+         "    except (OSError, ValueError, IndexError): break   # a hidepid host hides the job's root slurmstepd: the view ends there\n"
          "try:\n"
-         "    print(json.dumps({'ok': len(c._scan(paths_only=sys.argv[1] == 'paths')), 'cmdline': [str(h[3]) for h in c._scan(paths_only=True)]}))\n"
+         "    print(json.dumps({'ok': len(c._scan(view, paths_only=sys.argv[1] == 'paths')), 'cmdline': [str(h[3]) for h in c._scan(view, paths_only=True)]}))\n"
          "except OSError as exc:\n"
-         "    print(json.dumps({'error': type(exc).__name__ + ': ' + str(exc)}))\n")
+         "    print(json.dumps({'error': type(exc).__name__ + ': ' + str(exc)}))\n"
+         "finally:\n"
+         "    shutil.rmtree(view, ignore_errors=True)\n")
 
 
 def _stop(proc: subprocess.Popen) -> None:
@@ -151,3 +169,29 @@ def test_an_ancestor_that_vanished_still_fails_closed(tmp_path):
     proc, child = _tree(tmp_path, 2**22 - 3)  # no such process: could be a Herdr that just exited
     with pytest.raises(OSError, match="ancestry changed"):
         cleanup._managed_process(child, proc)
+
+
+@linux
+def test_an_unreadable_process_outside_herdr_is_skipped_not_an_error(tmp_path):
+    """A non-dumpable process that does not descend from Herdr (another job's, a daemon) raises PermissionError on /proc/<pid>/exe;
+    the scan skips it and still reports what the test's own wrapper holds."""
+    pid, chain = os.getpid(), []
+    while pid >= 1:    # under a Herdr pane the walk legitimately finds Herdr and fails closed; this case needs a host without one
+        try:
+            chain.append(Path(f"/proc/{pid}/comm").read_text().strip())
+            pid = int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[1])
+        except (OSError, ValueError, IndexError):
+            break    # a hidepid host hides the job's root slurmstepd: nothing above it can be read
+    if "herdr" in chain:
+        pytest.skip("this test run descends from a herdr process")
+    sibling = _wrapper_code(scan=False)
+    scanner = f"{sys.executable} -c \"$SCAN\" paths"
+    script = f"{sys.executable} -c \"$SIBLING\" & sleep 1; {scanner}; kill %1"
+    proc = subprocess.Popen(["sh", "-c", script], env={**_env(), "SIBLING": sibling, "SCAN": _SCAN},
+                            stdout=subprocess.PIPE, text=True, start_new_session=True)
+    try:
+        assert "up" == proc.stdout.readline().strip()  # type: ignore[union-attr]
+        answer = _verdict(proc)
+        assert "error" not in answer and answer["ok"] > 0, answer
+    finally:
+        _stop(proc)

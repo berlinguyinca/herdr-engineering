@@ -183,9 +183,10 @@ def _three_runs(proj: Path, **env: str) -> list[tuple[int, bool]]:
 
 def test_the_same_test_retried_in_three_runs_is_a_chronic_flake_warning_that_does_not_fail_the_gate(tmp_path: Path) -> None:
     proj = make_project(tmp_path, {"test_flaky.py": FLAKY_ONCE})
-    assert _three_runs(proj) == [(0, False), (0, False), (0, True)]
+    workflow = "unit-gates-shard-3"
+    assert _three_runs(proj, CI_WORKFLOW_NAME=workflow) == [(0, False), (0, False), (0, True)]
     history = [json.loads(x) for x in (proj / "ci-state" / "pytest-retried-history.jsonl").read_text().splitlines()]
-    assert [h["run"] for h in history] == ["101", "102", "103"]
+    assert [h["run"] for h in history] == [f"{pipeline}/{workflow}" for pipeline in ("101", "102", "103")]
 
 
 def test_the_chronic_flake_fails_the_gate_only_when_asked(tmp_path: Path) -> None:

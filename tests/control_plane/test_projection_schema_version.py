@@ -218,8 +218,12 @@ def test_state_shaping_change_requires_version_bump_or_marker():
     diff = _git("diff", "--unified=0", "origin/main...HEAD", "--", *STATE_SHAPING_FILES)
     if diff is None:
         pytest.skip("no origin/main ref to compare against")
+    # Extract the post-prefix path from each +++/--- header line. The prefix is
+    # "+++ b/" or "--- a/" (6 characters); slicing at 3 instead left a leading
+    # space and the "b/"/"a/" marker, so no extracted path ever matched the
+    # watched set and the guard silently skipped every change.
     changed = {
-        line[3:]
+        line[6:]
         for line in diff.splitlines()
         if (line.startswith("+++ b/") or line.startswith("--- a/")) and len(line) > 6
     }
