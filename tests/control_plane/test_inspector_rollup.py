@@ -18,13 +18,14 @@ from herdr_engineering.control_plane.inspector_rollup import apply_event
 MIGRATION_DIR = str(Path(__file__).resolve().parents[2] / "deploy" / "control-plane" / "migrations")
 
 
-@pytest.fixture
-async def postgres_container():
+@pytest.fixture(scope="function")
+def postgres_container():
     """Spin up a disposable Postgres container."""
     import subprocess
     import time
+    import uuid
     
-    container_name = f"test-rollup-{asyncio.get_event_loop().time()}".replace(".", "-")
+    container_name = f"test-rollup-{uuid.uuid4().hex[:8]}"
     
     # Start container
     subprocess.run([
