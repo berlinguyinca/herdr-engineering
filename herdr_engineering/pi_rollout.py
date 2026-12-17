@@ -63,7 +63,8 @@ SESSION_FILE_UUID_RE = re.compile(r"_([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-
 
 def session_id_from_agent_session(session: dict[str, Any] | None) -> str | None:
     """The id `pi --session` takes. kind "id" carries it; kind "path" (herdr's installed pi integration) is the
-    session JSONL `<timestamp>_<uuid>.jsonl`, whose uuid is the id pi prints in its resume hint."""
+    session JSONL `<timestamp>_<uuid>.jsonl`. That file-name uuid is only the planned id: pi resumes by the id in
+    the file's header, which can differ, so after /quit `resolve_post_quit_session` prefers the printed hint."""
     if not session or not session.get("value"):
         return None
     value = str(session["value"])
@@ -126,13 +127,10 @@ def resolve_post_quit_session(pane: PiPane, pane_text: str | None, hints_before:
     hint = None
     if pane_text is not None and pane_text.count(RESUME_MARKER) > hints_before:
         hint = parse_resume_session(pane_text)
-    if pane.session_id and UUID_RE.fullmatch(pane.session_id):
-        if hint and hint != pane.session_id:
-            return hint, "resume_hint", pane.session_id
-        return pane.session_id, "agent_session", None
-    if pane.session_id:
-        return None, "invalid", None
-    return (hint, "pane_read", None) if hint else (None, "unknown", None)
+    planned, source = resolve_session(pane, pane_text if hint else None)   # a stale hint is not read
+    if source == "agent_session" and hint and hint != planned:
+        return hint, "resume_hint", planned
+    return planned, source, None
 
 
 def pane_action(pane: PiPane, target: str) -> str:

@@ -423,3 +423,20 @@ def test_verify_accepts_planned_id_reported_by_a_path_session_after_hint_resume(
     ok, why = pr.verify_new_build(T, T, None, 0.0, 1, 2, reported_session="other", expected_session=HEADER,
                                   alt_session=PLANNED)
     assert not ok and "other" in why
+
+
+def test_post_quit_without_agent_session_reads_the_new_hint_only():
+    bare = pr.PiPane("p", "idle")
+    assert pr.resolve_post_quit_session(bare, HINT, hints_before=0) == (HEADER, "pane_read", None)
+    assert pr.resolve_post_quit_session(bare, HINT, hints_before=1) == (None, "unknown", None)   # stale hint
+    evil = pr.PiPane("p", "idle", session_id="x; rm -rf ~", session_source="agent_session")
+    assert pr.resolve_post_quit_session(evil, HINT, 0) == (None, "invalid", None)
+
+
+def test_rollback_identity_accepts_planned_file_name_id_after_hint_resume():
+    # After a hint-based resume herdr's path agent_session still reports the file-name uuid (PLANNED).
+    assert pr.rollback_identity_ok(PLANNED, HEADER, None, None, None, None, alt_session=PLANNED)
+    assert pr.rollback_identity_ok(HEADER, HEADER, None, None, None, None, alt_session=PLANNED)
+    assert not pr.rollback_identity_ok("01a00000-0000-7000-8000-000000000000", HEADER, None, None, None, None,
+                                       alt_session=PLANNED)
+    assert not pr.rollback_identity_ok(PLANNED, HEADER, None, None, None, None)   # no alt: only the planned id
