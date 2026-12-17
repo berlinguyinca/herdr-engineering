@@ -36,8 +36,10 @@ _SCAN = ("import json, os, shutil, sys, tempfile; from pathlib import Path; from
          "        except OSError: pass\n"
          "p = os.getpid()\n"
          "while p >= 1:\n"       # the scanner's own ancestors too: an ancestry walk must reach init, not a hole in the view
-         "    (view / str(p)).exists() or (view / str(p)).symlink_to('/proc/' + str(p))\n"
-         "    p = int(open('/proc/%d/stat' % p).read().rsplit(')', 1)[1].split()[1])\n"
+         "    try:\n"
+         "        (view / str(p)).exists() or (view / str(p)).symlink_to('/proc/' + str(p))\n"
+         "        p = int(open('/proc/%d/stat' % p).read().rsplit(')', 1)[1].split()[1])\n"
+         "    except (OSError, ValueError, IndexError): break   # a hidepid host hides the job's root slurmstepd: the view ends there\n"
          "try:\n"
          "    print(json.dumps({'ok': len(c._scan(view, paths_only=sys.argv[1] == 'paths')), 'cmdline': [str(h[3]) for h in c._scan(view, paths_only=True)]}))\n"
          "except OSError as exc:\n"

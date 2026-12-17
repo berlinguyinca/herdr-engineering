@@ -85,6 +85,7 @@ if [ -z "${HERDR_UNIT_SHARD:-}" ] || [ "${HERDR_UNIT_SHARD%%/*}" = 1 ]; then
   # cache so two pipelines never race the same download (a private cache has no contention). A no-op once the build is
   # present. Quobyte flock is advisory and its scope across clients is not guaranteed, so this narrows the race rather than
   # proving exclusion; the install is idempotent (content-addressed, GC disabled), so a lost race costs time, not correctness.
+  HERDR_CI_PW_BEFORE="$(ls -1 "$cache_root/playwright" 2>/dev/null | sort)"   # attribution snapshot: only what THIS install adds is recorded (prune reads it)
   flock "$cache_root/playwright-install.lock" npx playwright install chromium
   ( flock 9; herdr_ci_cache_prune ) 9>"$cache_root/playwright-install.lock" || echo "cache-prune: skipped (non-fatal)" >&2   # trusted runs only: bounds the store
   node --test --test-timeout=300000 packages/herdr-web-client/*.test.js packages/herdr-web-components/*.test.js packages/*.test.js
