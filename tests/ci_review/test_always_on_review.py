@@ -1361,7 +1361,10 @@ def test_a_usage_limit_is_not_run_and_not_a_cooldown_strike(env, msg):
     line = next(x for x in read_log(env) if x["tier"] == "tier2")
     assert line["state"] == "not-run" and line["why"].startswith("usage-limit:")
     assert env.mod.State(env.mod.load_config(str(env.cfg_path))).get(f"{REPO}#7#tier2").get("failures", 0) == 0
-    assert only_pending(env)
+    # nothing terminal; since 2026-12-16 the head is told why it waits (owner: out of usage must say so)
+    posted = env.statuses_posted()
+    assert [s["state"] for s in posted] == ["pending", "pending"]
+    assert posted[-1]["description"].startswith("Reviewer out of usage since ")
     for _ in range(4):                                                  # never cools down: it is retried next time
         env.review("tier2", post=True)
     assert len(opus_calls(env)) == 5
