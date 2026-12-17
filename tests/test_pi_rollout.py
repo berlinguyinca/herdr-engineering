@@ -1,7 +1,8 @@
 """pi-rollout: decision logic on recorded live herdr JSON, real git repos, real stage-release.py, real herdr (read-only).
 
 Fixtures in tests/fixtures/pi_rollout are verbatim `herdr 0.9.5` output (agent list/get, pane process-info,
-integration status). pane_read_resume.txt is the tail of a real `herdr pane read` captured on bigmac on
+integration status). process_info.json is macOS (`argv0` key); process_info_argv.json was captured on Linux
+(bender, 2026-12-16), where the same herdr reports `argv` (a list) and `name` instead. pane_read_resume.txt is the tail of a real `herdr pane read` captured on bigmac on
 2026-12-10, right after `/quit` in a pi pane during the manual rollout this command automates. The agent_session/tokens variants
 are the recorded agents with the schema's `AgentInfo.agent_session` and `tokens.pi_eng_rev` fields added.
 """
@@ -124,8 +125,8 @@ def test_process_info_fixture_matches_accessor_shape():
 
 @pytest.mark.parametrize("fixture", ["process_info.json", "process_info_argv.json"])
 def test_foreground_finds_pi_in_both_herdr_process_shapes(fixture):
-    # process_info.json: older herdr, `argv0` key (node process launched as pi).
-    # process_info_argv.json: herdr 0.9.5 as captured live 2026-12-16, `argv` list + `name`, no `argv0`.
+    # process_info.json: herdr 0.9.5 on macOS, `argv0` key (node process launched as pi).
+    # process_info_argv.json: herdr 0.9.5 on Linux, captured live 2026-12-16: `argv` list + `name`, no `argv0`.
     # Reading only `argv0` skipped every live pi pane as "foreground process is not pi".
     info = load(fixture)["result"]["process_info"]
     fg = pr.foreground_process(info)
@@ -137,6 +138,8 @@ def test_foreground_falls_back_to_first_process_with_normalized_argv0():
     fg = pr.foreground_process(info)
     assert fg["pid"] == 7 and pr.at_shell(fg)
     assert pr.foreground_process({"foreground_processes": []}) is None
+    by_path = pr.foreground_process({"foreground_processes": [{"argv": ["/usr/local/bin/pi"], "pid": 9}]})
+    assert by_path["argv0"] == "pi"
 
 
 # ---- records ------------------------------------------------------------------------------------

@@ -372,11 +372,14 @@ def verify_staged(revision: str, home: Path, out: dict[str, Any] | None = None) 
 # herdr access (real CLI through NativeHerdrAdapter)
 # ---------------------------------------------------------------------------------------------------
 def _with_argv0(proc: dict[str, Any]) -> dict[str, Any]:
-    """Every caller reads `argv0`. Older herdr sent it; herdr 0.9.5 sends `argv` (a list) and `name` instead."""
-    if "argv0" in proc:
-        return proc
-    argv = proc.get("argv") or []
-    return {**proc, "argv0": str(argv[0]) if argv else str(proc.get("name") or "")}
+    """Every caller compares `argv0` with "pi". herdr 0.9.5 sends `argv0` on macOS but `argv` (a list) and `name`
+    on Linux; take the basename so a launcher path (`/usr/local/bin/pi`) still reads as pi. A leading `-` (login
+    shell) is kept for `at_shell`."""
+    raw = proc.get("argv0")
+    if raw is None:
+        argv = proc.get("argv") or []
+        raw = argv[0] if argv else proc.get("name") or ""
+    return {**proc, "argv0": os.path.basename(str(raw))}
 
 
 def foreground_process(info: dict[str, Any]) -> dict[str, Any] | None:
