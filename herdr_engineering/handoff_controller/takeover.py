@@ -1,9 +1,8 @@
-"""Hand the source session over to its successor with `herdr-handoff takeover --keep-source`, and retry.
+"""Hand the source session over to its successor with `herdr-handoff takeover`, and retry.
 
 herdr-handoff does the work (launch the same harness in a pane below, wait for proof it is live) and records every step
 in the handoff record, so a rerun for the same handoff id continues from the record: it reuses the recorded child pane and
-never launches a second one. The source is ALWAYS kept: it stays open to answer the successor's questions
-(`herdr-eng handoff ask`) until the successor releases it (`herdr-eng handoff release`, see qa.py). The controller only
+never launches a second one. The source pane exits at the end of the turn that requested the handoff. The controller only
 decides whether to call takeover again and what the chain's terminal event is. It never closes a pane itself.
 
 A session is never compacted in place: when no successor can be confirmed the source keeps running untouched, the chain
@@ -152,14 +151,12 @@ def run_takeover(ref: SessionRef, adapter: HarnessAdapter, handoff_id: str, cfg:
                  predecessor_id: str | None = None, context_pct: float | None = None, started: bool = False,
                  confirm_timeout_s: float = 25.0, call_margin_s: float = 60.0, retry_delay_s: float = 2.0,
                  sleep: Callable[[float], None] = time.sleep) -> HandoffEvent | None:
-    """Up to `cfg.max_attempts` takeovers (each preceded by a look at the record), always with `--keep-source`. The returned
-    event, `handoff.succeeded` (the successor is confirmed; the source is kept and recorded in `kept/`) or `handoff.stuck`
-    (no successor: the source runs on untouched and the operator is notified), is appended to `log` exactly once, after
-    `handoff.takeover_started`. `push_allowed` False is remembered with the kept source: its release then does not insist on
-    pushed commits, which the briefing records instead (a controller that may not push cannot make them durable).
-    `started`: the chain's `handoff.takeover_started` is already in the log.
-    `ready` is asked right before every call to herdr-handoff, after the look at the record; when it says no, nothing is
-    called and None is returned with no terminal event: the chain goes on waiting, and the next call starts over.
+    """Up to `cfg.max_attempts` takeovers (each preceded by a look at the record), with the source pane exiting at the end
+    of the turn that requested the handoff. The returned event, `handoff.succeeded` (the successor is confirmed and the source
+    pane has exited) or `handoff.stuck` (no successor: the source runs on untouched and the operator is notified), is appended
+    to `log` exactly once, after `handoff.takeover_started`. `started`: the chain's `handoff.takeover_started` is already in
+    the log. `ready` is asked right before every call to herdr-handoff, after the look at the record; when it says no, nothing
+    is called and None is returned with no terminal event: the chain goes on waiting, and the next call starts over.
     `attempts_made`: the calls the log already counts for this chain; only the rest of `cfg.max_attempts` is made."""
     chain = chain_id or handoff_id
 
@@ -236,12 +233,10 @@ def run_takeover(ref: SessionRef, adapter: HarnessAdapter, handoff_id: str, cfg:
         event("handoff.takeover_started", reason=ATTEMPT)  # counted in the log: a later call never exceeds `max_attempts`
         result = classify(handoff.takeover(store_root, handoff_id, parent_pane=ref.pane_id, worktree=worktree,
                                            exit_plan=exit_plan, allow_dirty=not push_allowed,
-                                           confirm_timeout_s=confirm_timeout_s, keep_source=True, timeout_s=timeout_s,
+                                           confirm_timeout_s=confirm_timeout_s, keep_source=False, timeout_s=timeout_s,
                                            successor_note=note))
-        if note is not None and result.outcome is not Outcome.KEPT and "--successor-note" in (result.reason or ""):
+        if note is not None and result.outcome is not Outcome.CLOSED and "--successor-note" in (result.reason or ""):
             note = None  # the note made the typed command too long: the next attempt goes without it (typed later)
-        if result.outcome is Outcome.KEPT:
-            return succeeded(record_view(handoff.inspect(store_root, handoff_id)), result.child_pane, kept=True)
         if result.outcome is Outcome.CLOSED:
             return succeeded(record_view(handoff.inspect(store_root, handoff_id)), result.child_pane, kept=False)
         last, last_pane = result.reason, result.child_pane or last_pane
@@ -256,7 +251,7 @@ def run_takeover(ref: SessionRef, adapter: HarnessAdapter, handoff_id: str, cfg:
         case Action.DONE:
             return succeeded(view, pane, kept=False)
         case Action.SUCCESSOR_LIVE:  # the child is confirmed; the call that said so did not get through to us
-            return succeeded(view, pane, kept=True)
+            return succeeded(view, pane, kept=False)
         case Action.STUCK:
             return stuck(stuck_reason(StuckReason.SUCCESSOR_WITHOUT_TAKEOVER, view.successor_id, last), view, pane)
         case Action.LAUNCH_UNKNOWN:

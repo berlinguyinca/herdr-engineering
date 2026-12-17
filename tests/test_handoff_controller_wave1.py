@@ -210,7 +210,9 @@ def test_takeover_waits_for_a_ready_pane_and_the_last_resort_follows_the_deadlin
     w.clock[0] += 1  # the deadline: the takeover goes ahead into the busy source (it is kept, nothing is typed into it)
     w.tick(w.pane("p1", "working"))
     assert w.names()[-2:] == ["handoff.takeover_started", "handoff.succeeded"]
-    assert "takeover" in calls.read_text().split() and "--keep-source" in calls.read_text()
+    # With the fix for issue #1081, the source exits at end of turn instead of being kept for Q&A
+    assert "takeover" in calls.read_text().split()
+    assert "--source-exit-text" in calls.read_text() and "--source-exit-key" in calls.read_text()
     assert "compact" not in calls.read_text()
 
 
