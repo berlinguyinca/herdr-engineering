@@ -26,7 +26,7 @@ _NON_DUMPABLE = "import ctypes; ctypes.CDLL(None).prctl(4, 0, 0, 0, 0)"
 # The scan sees ONLY this test's own session: on a shared CI node (two unit-gate shards on one host, same uid) the real /proc also
 # holds other tests' and other jobs' non-dumpable "herdr" processes, which the scanner rightly refuses on (fail closed) and which
 # must not decide this test's verdict. A /proc view of symlinks to this session's pids keeps every process the test owns.
-_SCAN = ("import json, os, sys, tempfile; from pathlib import Path; from herdr_engineering import build_cleanup as c\n"
+_SCAN = ("import json, os, shutil, sys, tempfile; from pathlib import Path; from herdr_engineering import build_cleanup as c\n"
          "view = Path(tempfile.mkdtemp(prefix='proc-view-'))\n"
          "sid = os.getsid(0)\n"
          "for n in os.listdir('/proc'):\n"
@@ -41,7 +41,9 @@ _SCAN = ("import json, os, sys, tempfile; from pathlib import Path; from herdr_e
          "try:\n"
          "    print(json.dumps({'ok': len(c._scan(view, paths_only=sys.argv[1] == 'paths')), 'cmdline': [str(h[3]) for h in c._scan(view, paths_only=True)]}))\n"
          "except OSError as exc:\n"
-         "    print(json.dumps({'error': type(exc).__name__ + ': ' + str(exc)}))\n")
+         "    print(json.dumps({'error': type(exc).__name__ + ': ' + str(exc)}))\n"
+         "finally:\n"
+         "    shutil.rmtree(view, ignore_errors=True)\n")
 
 
 def _stop(proc: subprocess.Popen) -> None:

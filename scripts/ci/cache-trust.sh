@@ -45,7 +45,10 @@ herdr_ci_cache_setup() {
 # revision stays because PLAYWRIGHT_SKIP_BROWSER_GC=1). Only entries a trusted run itself created are ever removed, by exact recorded
 # name: the ledger $root/.main-created lists the top-level playwright entries that appeared during a trusted install. Over the cap
 # (HERDR_CI_PW_CAP_MB, default 3072), the oldest ledger entries go, keeping the newest HERDR_CI_PW_KEEP (default 2) and anything touched in
-# the last day (another running job may still use it). Names are one path component under $root/playwright, checked before rm.
+# the last day (another running job may still use it). Entries a unit-gates run did not install (ui-gates PR runs use private caches; builds
+# from before this ledger) are never touched, so the cap bounds what trusted runs add, not the whole store. The ledger sits on the advisory-rw
+# mount: a PR job could add a name to it and cost a re-download, nothing more. Names are one path component under $root/playwright, checked before rm.
+_herdr_du_kb() { { du -sk --apparent-size "$1" 2>/dev/null || du -sk "$1" 2>/dev/null; } | cut -f1; }   # apparent size: ZFS/compressing stores under-report blocks
 herdr_ci_cache_prune() {
   [ -z "${HERDR_CI_PRIVATE_CACHE:-}" ] && [ -n "${HERDR_CI_CACHE_ROOT:-}" ] || return 0
   local root="$HERDR_CI_CACHE_ROOT" pw="$HERDR_CI_CACHE_ROOT/playwright" ledger="$HERDR_CI_CACHE_ROOT/.main-created" name
@@ -55,18 +58,20 @@ herdr_ci_cache_prune() {
   while IFS= read -r name; do
     [ -n "$name" ] && ! printf '%s\n' "$HERDR_CI_PW_BEFORE" | grep -qxF -- "$name" && ! grep -qxF -- "$name" "$ledger" && echo "$name" >> "$ledger"
   done < <(ls -1 "$pw" 2>/dev/null | sort)
-  local used_kb; used_kb="$(du -sk "$pw" 2>/dev/null | cut -f1)"; used_kb="${used_kb:-0}"
+  local used_kb; used_kb="$(_herdr_du_kb "$pw")"; used_kb="${used_kb:-0}"
   echo "cache-prune: playwright store ${used_kb} KiB (cap ${cap_kb} KiB)" >&2
   [ "$used_kb" -gt "$cap_kb" ] || return 0
-  local n=0 total; total="$(grep -c . "$ledger" || true)"
-  # oldest first by modification time, restricted to ledger names that still exist
+  local -a live=()
+  # live ledger entries, oldest first by modification time (entries not in the ledger are never candidates)
   while IFS= read -r name; do
-    [ "$used_kb" -gt "$cap_kb" ] || break
-    n=$((n+1)); [ $((total - n)) -ge "$keep" ] || break
     case "$name" in ''|.|..|*/*) continue ;; esac
-    grep -qxF -- "$name" "$ledger" && [ -d "$pw/$name" ] || continue
-    [ -z "$(find "$pw/$name" -maxdepth 0 -mtime -1 2>/dev/null)" ] || continue
-    rm -rf -- "${pw:?}/$name" && echo "cache-prune: removed $pw/$name" >&2
-    used_kb="$(du -sk "$pw" 2>/dev/null | cut -f1)"; used_kb="${used_kb:-0}"
+    grep -qxF -- "$name" "$ledger" && [ -d "$pw/$name" ] && live+=("$name")
   done < <(cd "$pw" && ls -1tr 2>/dev/null)
+  local i=0
+  while [ "$used_kb" -gt "$cap_kb" ] && [ $(( ${#live[@]} - i )) -gt "$keep" ]; do
+    name="${live[$i]}"; i=$((i+1))
+    [ -z "$(find "$pw/$name" -maxdepth 0 -mtime -1 2>/dev/null)" ] || continue   # touched in the last day: maybe in use
+    rm -rf -- "${pw:?}/$name" && echo "cache-prune: removed $pw/$name" >&2
+    used_kb="$(_herdr_du_kb "$pw")"; used_kb="${used_kb:-0}"
+  done
 }
