@@ -404,16 +404,35 @@ HINT = f"\nTo resume this session:\n  pi --session {HEADER}\n$ "
 def test_resume_hint_beats_planned_session_id_when_they_differ():
     # Production 2026-12-16: the file name carried PLANNED but pi only resumes by the header id it prints on /quit.
     pane = pr.PiPane("p", "idle", session_id=PLANNED, session_source="agent_session")
-    assert pr.resolve_post_quit_session(pane, HINT, hints_before=0) == (HEADER, "resume_hint", PLANNED)
+    assert pr.resolve_post_quit_session(pane, HINT) == (HEADER, "resume_hint", PLANNED)
 
 
-def test_planned_session_id_is_kept_when_hint_agrees_or_is_absent_or_stale():
+FILLER = "".join(f"output line {i}\n" for i in range(60))
+OLD_HINT = "To resume this session:\n  pi --session 01a00000-0000-7000-8000-00000000000a\n"
+
+
+def test_planned_session_id_is_kept_when_hint_agrees_or_is_absent_or_invalid():
     pane = pr.PiPane("p", "idle", session_id=PLANNED, session_source="agent_session")
     same = f"To resume this session:\n  pi --session {PLANNED}\n"
-    assert pr.resolve_post_quit_session(pane, same, 0) == (PLANNED, "agent_session", None)
-    assert pr.resolve_post_quit_session(pane, "$ ", 0) == (PLANNED, "agent_session", None)
-    assert pr.resolve_post_quit_session(pane, HINT, hints_before=1) == (PLANNED, "agent_session", None)   # earlier session's hint
-    assert pr.resolve_post_quit_session(pane, "To resume this session:\n  pi --session $(x)\n", 0) == (PLANNED, "agent_session", None)
+    assert pr.resolve_post_quit_session(pane, same) == (PLANNED, "agent_session", None)
+    assert pr.resolve_post_quit_session(pane, "$ ") == (PLANNED, "agent_session", None)
+    assert pr.resolve_post_quit_session(pane, None) == (PLANNED, "agent_session", None)
+    assert pr.resolve_post_quit_session(pane, "To resume this session:\n  pi --session $(x)\n") == (PLANNED, "agent_session", None)
+
+
+def test_old_hint_far_up_the_screen_does_not_hide_the_new_hint_at_the_tail():
+    # Counting markers broke when the older hint scrolled out of the pre-quit read while /quit printed the new one.
+    pane = pr.PiPane("p", "idle", session_id=PLANNED, session_source="agent_session")
+    screen = OLD_HINT + FILLER + HINT.rstrip("$ ") + "\n\n$ \n\n"
+    assert pr.resolve_post_quit_session(pane, screen) == (HEADER, "resume_hint", PLANNED)
+
+
+def test_old_hint_far_up_the_screen_is_not_a_hint_when_the_tail_has_none():
+    pane = pr.PiPane("p", "idle", session_id=PLANNED, session_source="agent_session")
+    screen = OLD_HINT + FILLER + "$ \n"
+    assert pr.resolve_post_quit_session(pane, screen) == (PLANNED, "agent_session", None)
+    bare = pr.PiPane("p", "idle")
+    assert pr.resolve_post_quit_session(bare, screen) == (None, "unknown", None)
 
 
 def test_verify_accepts_planned_id_reported_by_a_path_session_after_hint_resume():
@@ -425,12 +444,11 @@ def test_verify_accepts_planned_id_reported_by_a_path_session_after_hint_resume(
     assert not ok and "other" in why
 
 
-def test_post_quit_without_agent_session_reads_the_new_hint_only():
+def test_post_quit_without_agent_session_reads_the_tail_hint():
     bare = pr.PiPane("p", "idle")
-    assert pr.resolve_post_quit_session(bare, HINT, hints_before=0) == (HEADER, "pane_read", None)
-    assert pr.resolve_post_quit_session(bare, HINT, hints_before=1) == (None, "unknown", None)   # stale hint
+    assert pr.resolve_post_quit_session(bare, HINT) == (HEADER, "pane_read", None)
     evil = pr.PiPane("p", "idle", session_id="x; rm -rf ~", session_source="agent_session")
-    assert pr.resolve_post_quit_session(evil, HINT, 0) == (None, "invalid", None)
+    assert pr.resolve_post_quit_session(evil, HINT) == (None, "invalid", None)
 
 
 def test_rollback_identity_accepts_planned_file_name_id_after_hint_resume():
@@ -440,3 +458,88 @@ def test_rollback_identity_accepts_planned_file_name_id_after_hint_resume():
     assert not pr.rollback_identity_ok("01a00000-0000-7000-8000-000000000000", HEADER, None, None, None, None,
                                        alt_session=PLANNED)
     assert not pr.rollback_identity_ok(PLANNED, HEADER, None, None, None, None)   # no alt: only the planned id
+
+
+def test_stale_hint_inside_the_tail_before_the_current_pi_launch_is_not_read():
+    # pi exited without printing a new hint: the old hint sits just above the command that started this pi
+    pane = pr.PiPane("p", "idle", session_id=PLANNED, session_source="agent_session")
+    stale = f"To resume this session:\n  pi --session {HEADER}\nuser@host:~$ pi --session {HEADER}\nbye\nuser@host:~$ "
+    assert pr.tail_hint(stale) is None
+    assert pr.resolve_post_quit_session(pane, stale) == (PLANNED, "agent_session", None)
+    plain = f"To resume this session:\n  pi --session {HEADER}\nuser@host:~$ pi\nuser@host:~$ "
+    assert pr.tail_hint(plain) is None
+    fresh = f"user@host:~$ pi --session {PLANNED}\n... work ...\nTo resume this session:\n  pi --session {HEADER}\nuser@host:~$ "
+    assert pr.tail_hint(fresh) == HEADER
+
+
+def test_stale_hint_before_a_hand_started_pi_with_other_arguments_is_not_read():
+    for launch in ("pi -c", "pi --continue", f"pi --session {HEADER} --model y"):
+        stale = f"To resume this session:\n  pi --session {HEADER}\nuser@host:~$ {launch}\nuser@host:~$ "
+        assert pr.tail_hint(stale) is None, launch
+
+
+# ---- real pi hint format (pi-coding-agent 1.5.0 interactive-mode.js): ONE line, `<marker> <resumeCommand>` -------
+REAL = f"To resume this session: pi --session {HEADER}"
+
+
+def test_parse_real_one_line_hint_and_the_bender_screen():
+    assert pr.parse_resume_session(REAL + "\nwohlgemuth@bender:~/IdeaProjects$ ") == HEADER
+    assert pr.tail_hint(REAL + "\nwohlgemuth@bender:~/IdeaProjects$ ") == HEADER
+
+
+@pytest.mark.parametrize("cmd", [
+    f"pi --session-dir /var/tmp/sessions --session {HEADER}",
+    f"pi --session-dir '/var/tmp/my sessions' --session {HEADER}",
+    f'pi --session-dir "/var/tmp/my sessions" --session {HEADER}',
+])
+def test_parse_one_line_hint_with_session_dir(cmd):
+    assert pr.parse_resume_session(f"To resume this session: {cmd}\n$ ") == HEADER
+
+
+@pytest.mark.parametrize("text", [
+    f"To resume this session: pi --session\n{HEADER}\n$ ",                      # wrapped right after --session
+    f"To resume this session: pi --session {HEADER[:20]}\n{HEADER[20:]}\n$ ",   # wrapped inside the uuid
+    f"To resume this session: pi --session {HEADER[:8]}\n{HEADER[8:]}\n$ ",
+    f"To resume this session: pi --session-dir '/var/tmp/my sessions' --session {HEADER[:30]}\n{HEADER[30:]}\n$ ",
+])
+def test_parse_soft_wrapped_hint(text):
+    assert pr.parse_resume_session(text) == HEADER
+    assert pr.tail_hint(text) == HEADER
+
+
+def test_parse_ansi_dimmed_marker():
+    text = f"\x1b[2mTo resume this session:\x1b[22m pi --session {HEADER}\n\x1b[0m$ "
+    assert pr.parse_resume_session(text) == HEADER
+    assert pr.tail_hint(text) == HEADER
+
+
+def test_unsafe_one_line_hints_are_rejected():
+    for bad in ("rm -rf x", "pi --session $(x)", "pi --session x; rm -rf ~", "pi --session `x`"):
+        assert pr.parse_resume_session(f"To resume this session: {bad}\n$ ") is None, bad
+
+
+@pytest.mark.parametrize("prompt", ["host pi> ", "(pi) $ "])
+def test_prompts_mentioning_pi_after_a_fresh_hint_do_not_reject_it(prompt):
+    assert pr.tail_hint(f"{REAL}\n{prompt}") == HEADER
+
+
+def test_launch_guard_requires_a_prompt_terminator_before_pi():
+    for launch in ("user@host:~$ pi -c", "$ pi", "root# pi --continue", "~ % pi x", "❯ pi", "> pi -c"):
+        assert pr.PI_LAUNCH_RE.search(launch), launch
+    for text in ("Goodbye from pi", "host pi> ", "(pi) $ ", "pi --session x", "echo pi"):
+        assert not pr.PI_LAUNCH_RE.search(text), text
+    stale = f"{REAL}\nuser@host:~$ pi -c\nuser@host:~$ "
+    assert pr.tail_hint(stale) is None
+
+
+def test_hint_must_be_the_last_output_before_the_prompt():
+    assert pr.tail_hint(f"{REAL}\nuser@host:~$ ") == HEADER
+    assert pr.tail_hint(f"{REAL}\n") == HEADER
+    assert pr.tail_hint(f"{REAL}\nuser@host:~$ \n\n") == HEADER
+    # an old prompt line, then the new prompt: the launching command was not seen but the hint is not the last output
+    assert pr.tail_hint(f"{REAL}\nuser@host:~$ \nuser@host:~$ ") is None
+    # command output after the hint
+    assert pr.tail_hint(f"{REAL}\nsome command output\nuser@host:~$ ") is None
+    assert pr.tail_hint(f"{REAL}\nuser@host:~$ ls\nuser@host:~$ ") is None
+    # a last line with text after the prompt terminator is not an idle prompt
+    assert pr.tail_hint(f"{REAL}\nuser@host:~$ make") is None
