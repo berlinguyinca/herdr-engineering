@@ -1060,6 +1060,15 @@ BACKUP_SCRIPT="$(pick_backup_script)"
 # network namespace so its database names/routes work without starting any service.
 # A first deploy has no live database/network; legacy targets lack this CLI.
 if [ -n "$PREVIOUS_IMAGE" ] && grep -q '^def _cmd_cp_checkpoint(' "$WORK/herdr_engineering/cli.py"; then
+  CHECKPOINT_REPLAY_ARGS=()
+  if [ "$ALLOW_FULL_REPLAY" = 0 ]; then
+    if ! grep -Fq '"--require-checkpoint"' "$WORK/herdr_engineering/cli.py"; then
+      "$PY" "$STATE_HELPER" outcome "$ATTEMPT" schema_rebuild_required
+      echo "schema_rebuild_required: this older target cannot verify checkpoint compatibility; pass --allow-full-replay to deploy it explicitly" >&2
+      exit 1
+    fi
+    CHECKPOINT_REPLAY_ARGS+=(--require-checkpoint)
+  fi
   CANDIDATE_IMAGE_ID="$("$PY" -c 'import json,sys; print(json.load(open(sys.argv[1]))["candidate"]["image_id"])' "$ATTEMPT/metadata.json")"
   PREWARM_LOG="$ATTEMPT/checkpoint-prewarm.log"
   (umask 077; : > "$PREWARM_LOG")
@@ -1105,10 +1114,6 @@ if [ -n "$PREVIOUS_IMAGE" ] && grep -q '^def _cmd_cp_checkpoint(' "$WORK/herdr_e
   # instead of letting it take the host. Either limit fails into the prewarm_failed path below.
   PREWARM_NAME="herdr-cp-prewarm-$(basename "$ATTEMPT")"
   PREWARM_TIMED_OUT=0
-  CHECKPOINT_REPLAY_ARGS=()
-  if [ "$ALLOW_FULL_REPLAY" = 0 ]; then
-    CHECKPOINT_REPLAY_ARGS+=(--require-checkpoint)
-  fi
   # No --rm: the exit state is read below (was it the memory limit?) before the container is removed.
   docker run --init --name "$PREWARM_NAME" \
       --memory "$CHECKPOINT_MEMORY" --memory-swap "$CHECKPOINT_MEMORY" \

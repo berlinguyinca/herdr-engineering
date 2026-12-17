@@ -96,6 +96,7 @@ def test_checkpoint_cli_requires_explicit_replay_override(pg_dsn, tmp_path):
             (migrations / '9900_deploy_gate_probe.sql').write_text('CREATE TABLE deploy_gate_probe (id integer);')
             pending = subprocess.run([*argv, '--migrations', str(migrations), '--require-checkpoint'],
                                      capture_output=True, text=True, timeout=60)
+            assert pending.returncode == 1
             assert json.loads(pending.stdout)['reason'] == 'schema_rebuild_required'
             assert await conn.fetchval("SELECT to_regclass('deploy_gate_probe')") is None
             await conn.execute('UPDATE projection_checkpoints SET state=$1, checksum=$2 WHERE checkpoint_id=$3',

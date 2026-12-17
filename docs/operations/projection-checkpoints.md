@@ -114,7 +114,8 @@ recovery plan in PostgreSQL before applying migrations. If no candidate can be u
 job to build the candidate checkpoint while the current release serves. The job stops after prewarm and records
 `checkpoint_ready` on success. Retry the regular deploy after that receipt. The deploy checks PostgreSQL again for the
 candidate's actual checkpoint. Pass `--allow-full-replay` on a regular deploy only to explicitly allow its prewarm to
-rebuild from the journal.
+rebuild from the journal. Older targets without the compatibility check require this override. Increase
+`--checkpoint-memory` if a measured rebuild needs more than the default.
 
 The limit is enforced by polling the backgrounded `docker run` (bash defers signals while waiting on a
 foreground child, so `timeout` could not stop it), then `docker kill`. Exceeding either limit takes the
