@@ -306,10 +306,15 @@ def test_superseded_pull_request_still_exits_1_without_a_marker(origin):
 
 def test_unit_gates_main_skips_on_the_marker(tmp_path):
     steps_by_name = {s["name"]: s for s in steps("unit-gates-shard-1.yml")}
-    for marked, expect_run in ((True, False), (False, True)):
-        root = tmp_path / f"ws{marked}"
+    cases = (
+        ("push", "main", True, False), ("push", "main", False, True),
+        ("pull_request", "main", True, True), ("manual", "main", True, True),
+        ("push", "release", True, True),
+    )
+    for index, (event, branch, marked, expect_run) in enumerate(cases):
+        root = tmp_path / f"ws{index}"
         (root / "scripts" / "ci").mkdir(parents=True)
-        log = tmp_path / f"log{marked}"
+        log = tmp_path / f"log{index}"
         for name in ("unit-gates.sh",):
             (root / "scripts" / "ci" / name).write_text(f'#!/bin/bash\necho "{name} $* state=${{HERDR_CI_STATE:-}}" >> "{log}"\n')
         if marked:
@@ -317,6 +322,7 @@ def test_unit_gates_main_skips_on_the_marker(tmp_path):
         # Woodpecker turns $$ into $ before the shell sees the command.
         script = "\n".join(steps_by_name["unit-gates"]["commands"]).replace("$$", "$")
         env = {k: v for k, v in os.environ.items() if k != "HERDR_CI_STATE"}
+        env.update(CI_PIPELINE_EVENT=event, CI_COMMIT_BRANCH=branch)
         env["WPCI_CI_DIR"] = str(tmp_path / "ci")
         r = subprocess.run(["bash", "-c", script], cwd=root, env=env, capture_output=True, text=True)
         assert r.returncode == 0, r.stdout + r.stderr
