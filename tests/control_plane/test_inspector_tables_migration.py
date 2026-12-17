@@ -89,7 +89,7 @@ async def test_inspector_tables_migration_creates_tables(postgres_container):
             SELECT relkind FROM pg_class 
             WHERE relname = 'inspector_events'
         """)
-        assert relkind == "p"  # 'p' = partitioned table
+        assert relkind.decode() == "p"  # 'p' = partitioned table
         
         # Verify partitions were created (at least today's partition)
         partition_count = await conn.fetchval("""
