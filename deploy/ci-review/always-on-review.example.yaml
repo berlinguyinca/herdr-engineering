@@ -205,6 +205,7 @@ executor:
     queue_timeout_s: 1800                # a job still pending this long is cancelled; no strike against the PR
     poll_s: 10
     connect_timeout_s: 120
+    max_time_s: 7200                     # = the cluster's review_workers_max_time_s; a tier time_cap_s above it is refused
 usage:
   retry_minutes: 0                       # an account that hit its limit is skipped this long (15-30 with several)
   strategy: failover                     # failover: accounts in order; round_robin: least recently used first

@@ -963,9 +963,11 @@ class ClaudeBackend:
         call = fanout.ClaudeCall(self.bcfg, self.model, system, stdin, req.worktree, req.repo, req.pr, req.sha,
                                  fanout.claim_key(req.repo, req.pr, req.sha, self.model, req.focus, req.verify))
         deadline, tried = time.monotonic() + time_cap_s, []
-        for acc in pool.candidates():
+        for acc in pool.with_claimed_first(executor.claimed_account(call)):
             remaining = deadline - time.monotonic()
             if remaining <= 1:
+                if tried:                               # the time went on accounts out of usage: not the PR's fault
+                    raise fanout.CapacityWait(f"accounts out of usage ({', '.join(tried)}) used up the time cap")
                 raise ReviewFailed(f"the review took longer than the time cap ({time_cap_s:.0f}s)")
             try:
                 out, took, node = executor.run(call, acc, remaining)
@@ -2430,7 +2432,7 @@ def local_gate(p: PassCtx, pipeline: PipelineConfig, risky: bool | None = None, 
     if not ok and mine and mine.get("state") == "failure" and mine.get("description") == ai.fit(decision.description):
         return SKIPPED                                  # already says exactly this: no re-post, no max_per_run slot
     post_status(p.gh, p.repo, p.sha, context, decision, None, status_app_from(p.cfg))
-    p.state.put(p.key, failures=0, **({} if p.post_on else {"dry_sha": p.sha}))
+    p.state.put(p.key, failures=0, waiting_sha=None, **({} if p.post_on else {"dry_sha": p.sha}))
     if p.post_on and ok:
         record_agent_success(p.cfg, p.state, p.key, p.sha, p.base)
     elif p.post_on:

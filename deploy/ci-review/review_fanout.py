@@ -57,7 +57,7 @@ DEFAULTS: dict = {
     "executor": {"kind": "local", "workers": 1,
                  "slurm": {"ssh": ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=30"], "host": "",
                            "cpus": 2, "mem_mib": 4096, "queue_timeout_s": 1800, "poll_s": 10.0,
-                           "connect_timeout_s": 120}},
+                           "connect_timeout_s": 120, "max_time_s": 7200}},
     "usage": {"retry_minutes": 0, "strategy": "failover"},
     "alerts": {"herdr_toast": False, "command": []},
 }
@@ -120,6 +120,14 @@ def check_config(cfg: dict) -> None:
                 raise Refused(f"config: executor.slurm.{k} must be an integer >= {lo}")
         if not _num(s["poll_s"], 0.01):
             raise Refused("config: executor.slurm.poll_s must be a positive number")
+        if isinstance(s["max_time_s"], bool) or not isinstance(s["max_time_s"], int) or s["max_time_s"] < 60:
+            raise Refused("config: executor.slurm.max_time_s must be an integer >= 60")
+        for name, t in cfg["tiers"].items():
+            if (isinstance(t, dict) and t.get("enabled") and t.get("backend") == "claude"
+                    and _num(t.get("time_cap_s"), 0) and t["time_cap_s"] > s["max_time_s"]):
+                raise Refused(f"config: tiers.{name}.time_cap_s ({t['time_cap_s']}) is above "
+                              f"executor.slurm.max_time_s ({s['max_time_s']}), the longest job the cluster accepts "
+                              "(review_workers_max_time_s); every Slurm review would be refused")
 
 
 def _num(v, lo: float) -> bool:
@@ -248,6 +256,13 @@ class AccountPool:
             ok.sort(key=lambda a: float(self.store.get(f"account:{a.name}").get("last_used", 0)))   # stable
         return ok
 
+    def with_claimed_first(self, claimed: str | None, now: float | None = None) -> list[Account]:
+        """candidates(), with the account of a live job claim first even if it is marked out now: that job already runs
+        on it, and adopting it under any other account would book its limit or spend to the wrong one."""
+        ok = self.candidates(now)
+        first = [a for a in self.accounts if a.name == claimed]
+        return first + [a for a in ok if a.name != claimed]
+
     def mark_limited(self, acc: Account, why: str) -> None:
         now = time.time()
         self.store.put(f"account:{acc.name}", limited_at=now, why=ai.redact(why)[:200],
@@ -331,6 +346,9 @@ class LocalExecutor:
     def __init__(self, cfg: dict):
         self.cfg = cfg
 
+    def claimed_account(self, call: ClaudeCall) -> str | None:
+        return None                                     # a local run dies with its coordinator: nothing to adopt
+
     def run(self, call: ClaudeCall, acc: Account, cap: float) -> tuple[str, float, str]:
         argv = R.claude_argv(call.bcfg["command"], call.bcfg["wrapper"], call.model, call.system,
                              call.bcfg["max_turns"])
@@ -347,6 +365,10 @@ class LocalExecutor:
         finally:
             shutil.rmtree(conf, ignore_errors=True)
         return out, took, ""
+
+
+class JobGone(Exception):
+    """The gate knows no such job (never submitted, or cleaned up)."""
 
 
 class SlurmExecutor:
@@ -394,12 +416,20 @@ class SlurmExecutor:
             with contextlib.suppress(ReviewFailed):
                 self.remote(cmd, jid)
 
+    def claimed_account(self, call: ClaudeCall) -> str | None:
+        """The account of a live claim for this run (a job an earlier, killed run submitted), so the review adopts the
+        job under the account it really runs on: a usage limit or the spend is then booked to that account."""
+        c = self.store.get(f"job:{call.claim}")
+        live = c.get("sha") == call.sha and float(c.get("deadline", 0)) > time.time() and isinstance(c.get("id"), str)
+        return str(c.get("account")) if live and c.get("account") else None
+
     def run(self, call: ClaudeCall, acc: Account, cap: float) -> tuple[str, float, str]:
         if acc.kind == "login":
             raise Refused("the host's own login is never sent to the cluster")
         key, now = f"job:{call.claim}", time.time()
         c, jid = self.store.get(key), None
-        if c.get("sha") == call.sha and float(c.get("deadline", 0)) > now and isinstance(c.get("id"), str):
+        if (c.get("sha") == call.sha and float(c.get("deadline", 0)) > now and isinstance(c.get("id"), str)
+                and c.get("account") == acc.name):
             jid = c["id"]
             ai.say(f"{call.repo}#{call.pr} @ {call.sha[:12]}: adopting review job {jid[:8]} a previous run started")
         elif c:
@@ -427,6 +457,12 @@ class SlurmExecutor:
                    f"({jid[:8]}, account {acc.name})")
         try:
             res = self.wait(jid, cap)
+        except JobGone:
+            self._forget(jid)
+            self.store.drop(key)
+            if c and c.get("id") == jid:                # an adopted claim whose submit never happened (killed between
+                return self.run(call, acc, cap)         # the claim and the submit): submit it now, once
+            raise ReviewFailed("the Slurm review job is gone") from None
         except Exception:
             self._forget(jid)
             self.store.drop(key)
@@ -454,7 +490,9 @@ class SlurmExecutor:
                 finishing = finishing or now
                 if now - finishing > 120:
                     raise ReviewFailed(f"the Slurm job ended ({st.get('slurm')}) without a result")
-            if state in ("failed", "gone"):
+            if state == "gone":
+                raise JobGone(jid)
+            if state == "failed":
                 raise ReviewFailed(f"the Slurm review job {state} ({ai.redact(str(st.get('slurm', '')))[:40]})")
             time.sleep(float(self.s["poll_s"]))
 

@@ -165,7 +165,8 @@ per pass) becomes a Slurm job:
 
 A coordinator that dies while a job runs leaves its claim; the next pass on that head adopts the job (whatever pending
 status the dead run posted) instead of submitting a second one. A claim past its deadline is cancelled and the head is
-reviewed afresh. A job still pending after `queue_timeout_s`, a busy or unreachable cluster, is no strike against the
+reviewed afresh. An adopted job is booked to the account it was submitted with; a claim whose job never reached the
+cluster (killed between claim and submit) is submitted afresh. A job still pending after `queue_timeout_s`, a busy or unreachable cluster, is no strike against the
 PR (no cooldown).
 
 Why the coordinator stays on bender: it holds what posting needs (the GitHub App key for `status_app`, the `gh` login
@@ -226,7 +227,8 @@ subscription's allowance faster, so add accounts before adding workers.
 3. Check the gate from bender: `ssh -i ~/.ssh/herdr_review_gate <user>@<whiteale-head> ping` answers
    `{"ok": true, "jobs": 0, ...}`.
 4. On bender, in `~/.config/herdr-engineering/always-on-review.yaml`, add `accounts:` (the NAMEs from step 1), set
-   `executor: {kind: slurm, workers: 4, slurm: {host: <user>@<whiteale-head>}}`, `usage: {retry_minutes: 30}`,
+   `executor: {kind: slurm, workers: 4, slurm: {host: <user>@<whiteale-head>, max_time_s: 7200}}` (`max_time_s` = the
+   role's `review_workers_max_time_s`; a tier `time_cap_s` above it is refused at load), `usage: {retry_minutes: 30}`,
    `poll: {max_per_run: 16}`, `alerts: {herdr_toast: true}`; update bender's checkout
    (`~/fleet/herdr-engineering`) to a commit with this change. Then one forced review of a test PR:
    `python3 ~/fleet/herdr-engineering/deploy/ci-review/always-on-review.py review --repo OWNER/NAME --pr N --tier tier2 --config ~/.config/herdr-engineering/always-on-review.yaml --force`

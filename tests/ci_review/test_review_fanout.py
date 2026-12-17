@@ -242,6 +242,8 @@ def test_worker_builds_exactly_the_read_only_claude_command_line(env):
     ("executor: {workers: 0}\n", "workers"),
     ("usage: {strategy: random}\n", "strategy"),
     ("executor: {kind: slurm, slurm: {host: 'a b'}}\naccounts: [{name: a, kind: api_key, secret: K1}]\n", "host"),
+    ("executor: {kind: slurm, slurm: {host: w@h, max_time_s: 600}}\naccounts: [{name: a, kind: api_key, secret: K1}]\n",
+     "above executor.slurm.max_time_s"),
 ])
 def test_bad_fanout_config_is_refused(env, extra, why, capsys):
     env.config(extra)
@@ -494,13 +496,8 @@ def test_slurm_job_refuses_the_head_node(env, capsys):
     assert [s["state"] for s in agent(env, head)] == ["pending"]          # never success or failure by guesswork
 
 
-def test_a_live_claim_is_adopted_not_resubmitted(env):
-    """The coordinator is killed while its job runs; the next run adopts that job (one sbatch, one reviewer run)."""
-    set_secret(env, "REVIEW_TOKEN_A", TOKEN_A), set_secret(env, "REVIEW_TOKEN_B", TOKEN_B)
-    c = Cluster(env)
-    head = add_pr(env, 7)
-    env.config(c.cfg(), post=True, wait=False)
-    claude(env, sleep=4)
+def kill_coordinator_after_submit(env, c) -> None:
+    """Start `review --post` in its own process group and SIGKILL it once its Slurm job is submitted."""
     code = ("import importlib.util, sys\n"
             f"spec = importlib.util.spec_from_file_location('aor', {str(ROOT / 'deploy/ci-review/always-on-review.py')!r})\n"
             "m = importlib.util.module_from_spec(spec); sys.modules['aor'] = m; spec.loader.exec_module(m)\n"
@@ -513,6 +510,16 @@ def test_a_live_claim_is_adopted_not_resubmitted(env):
     time.sleep(0.5)
     os.killpg(coord.pid, signal.SIGKILL)
     coord.wait()
+
+
+def test_a_live_claim_is_adopted_not_resubmitted(env):
+    """The coordinator is killed while its job runs; the next run adopts that job (one sbatch, one reviewer run)."""
+    set_secret(env, "REVIEW_TOKEN_A", TOKEN_A), set_secret(env, "REVIEW_TOKEN_B", TOKEN_B)
+    c = Cluster(env)
+    head = add_pr(env, 7)
+    env.config(c.cfg(), post=True, wait=False)
+    claude(env, sleep=4)
+    kill_coordinator_after_submit(env, c)
     claims = {k: v for k, v in json.loads((env.tmp / "state/fanout.json").read_text()).items() if k.startswith("job:")}
     assert len(claims) == 1 and next(iter(claims.values()))["sha"] == head
     assert env.review("tier2", post=True) == env.mod.OK                  # fresh "Review running" pending: still adopted
@@ -548,3 +555,39 @@ def test_a_busy_cluster_is_no_strike_against_the_pr(env, capsys):
     assert not st.get(f"{REPO}#7#tier2", {}).get("failures")              # no cooldown strike
     assert not any(k.startswith("job:") for k in json.loads((env.tmp / "state/fanout.json").read_text()))
     assert head
+
+
+def test_an_adopted_job_is_booked_to_the_account_it_runs_on(env):
+    """The killed run's job runs on account b (a was out then). a is available again when the next run adopts the job:
+    the spend and usage.account name b, the account the job really used, not a, the first in failover order."""
+    set_secret(env, "REVIEW_TOKEN_A", TOKEN_A), set_secret(env, "REVIEW_TOKEN_B", TOKEN_B)
+    c = Cluster(env)
+    head = add_pr(env, 7)
+    env.config(c.cfg("usage: {retry_minutes: 60}\n"), post=True, wait=False)
+    m = env.mod
+    cfg = m.load_config(str(env.cfg_path))
+    m.fanout.AccountPool(cfg).mark_limited(m.fanout.Account("a", "oauth_token", "REVIEW_TOKEN_A"), "usage limit (setup)")
+    claude(env, sleep=4)
+    kill_coordinator_after_submit(env, c)
+    m.fanout.Store(cfg).put("account:a", limited_until=0)                # a is back before the job is adopted
+    assert env.review("tier2", post=True) == env.mod.OK
+    assert len(c.log("sbatch.log")) == 1 and [x["tag"] for x in calls(env)] == [TOKEN_B[-6:]]
+    assert [r["account"] for r in jsonl(env, "accounts.jsonl")] == ["b"]
+    assert jsonl(env, "reviews.jsonl")[-1]["usage"]["account"] == "b"
+    assert agent(env, head)[0]["state"] == "success"
+
+
+def test_a_claim_for_a_job_that_never_reached_the_cluster_is_resubmitted(env):
+    """Killed between writing the claim and the submit: the gate knows no such job. The next run submits it afresh
+    in the same review; nothing counts against the PR."""
+    set_secret(env, "REVIEW_TOKEN_A", TOKEN_A), set_secret(env, "REVIEW_TOKEN_B", TOKEN_B)
+    c = Cluster(env)
+    head = add_pr(env, 7)
+    env.config(c.cfg(), post=True, wait=False)
+    m = env.mod
+    key = m.fanout.claim_key(REPO, 7, head, "opus", "", False)
+    m.fanout.Store(m.load_config(str(env.cfg_path))).put(f"job:{key}", id="e" * 32, sha=head, account="a",
+                                                          deadline=time.time() + 3600)
+    assert env.review("tier2", post=True) == env.mod.OK
+    assert f"status {'e' * 32}" in [x["cmd"] for x in c.log("ssh.log")] and len(c.log("sbatch.log")) == 1
+    assert agent(env, head)[0]["state"] == "success"
