@@ -75,7 +75,7 @@ async def test_plan_lists_old_partitions(postgres_container):
         # Create partitioned table
         await conn.execute("""
             CREATE TABLE inspector_events (
-                event_id UUID PRIMARY KEY,
+                event_id UUID,
                 ingest_time TIMESTAMPTZ NOT NULL
             ) PARTITION BY RANGE (ingest_time)
         """)
@@ -113,7 +113,7 @@ async def test_dry_run_does_not_drop(postgres_container):
         # Create partitioned table with one old partition
         await conn.execute("""
             CREATE TABLE inspector_events (
-                event_id UUID PRIMARY KEY,
+                event_id UUID,
                 ingest_time TIMESTAMPTZ NOT NULL
             ) PARTITION BY RANGE (ingest_time)
         """)
@@ -153,7 +153,7 @@ async def test_disabled_does_nothing(postgres_container):
         # Create old partition
         await conn.execute("""
             CREATE TABLE inspector_events (
-                event_id UUID PRIMARY KEY,
+                event_id UUID,
                 ingest_time TIMESTAMPTZ NOT NULL
             ) PARTITION BY RANGE (ingest_time)
         """)
@@ -185,7 +185,7 @@ async def test_rollups_unchanged_after_drop(postgres_container):
         # Create partitioned table
         await conn.execute("""
             CREATE TABLE inspector_events (
-                event_id UUID PRIMARY KEY,
+                event_id UUID,
                 ingest_time TIMESTAMPTZ NOT NULL
             ) PARTITION BY RANGE (ingest_time)
         """)
