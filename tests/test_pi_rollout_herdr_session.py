@@ -213,7 +213,7 @@ class PathSessionHerdr(pr.Herdr):
     """Real herdr for everything (panes, process-info, read, type, tokens). Only `pane()` overlays the planned id A as
     herdr's real pi integration reports it (agent_session kind "path"): herdr 0.9.5 never exposes a session reported
     through `pane report-agent-session` / `--agent-session-path` in `agent get` (probed: both ids and paths, sources
-    `standin` and `herdr:pi`), so the stand-in cannot make a real herdr say it. The overlay is dropped once pi quits."""
+    `standin` and `herdr:pi`), so the stand-in cannot make a real herdr say it. The overlay is dropped once the stand-in releases the agent (real herdr pane() then returns None)."""
 
     def pane(self, pane_id):
         p = super().pane(pane_id)

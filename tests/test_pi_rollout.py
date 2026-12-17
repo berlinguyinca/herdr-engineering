@@ -458,3 +458,15 @@ def test_rollback_identity_accepts_planned_file_name_id_after_hint_resume():
     assert not pr.rollback_identity_ok("01a00000-0000-7000-8000-000000000000", HEADER, None, None, None, None,
                                        alt_session=PLANNED)
     assert not pr.rollback_identity_ok(PLANNED, HEADER, None, None, None, None)   # no alt: only the planned id
+
+
+def test_stale_hint_inside_the_tail_before_the_current_pi_launch_is_not_read():
+    # pi exited without printing a new hint: the old hint sits just above the command that started this pi
+    pane = pr.PiPane("p", "idle", session_id=PLANNED, session_source="agent_session")
+    stale = f"To resume this session:\n  pi --session {HEADER}\nuser@host:~$ pi --session {HEADER}\nbye\nuser@host:~$ "
+    assert pr.tail_hint(stale) is None
+    assert pr.resolve_post_quit_session(pane, stale) == (PLANNED, "agent_session", None)
+    plain = f"To resume this session:\n  pi --session {HEADER}\nuser@host:~$ pi\nuser@host:~$ "
+    assert pr.tail_hint(plain) is None
+    fresh = f"user@host:~$ pi --session {PLANNED}\n... work ...\nTo resume this session:\n  pi --session {HEADER}\nuser@host:~$ "
+    assert pr.tail_hint(fresh) == HEADER

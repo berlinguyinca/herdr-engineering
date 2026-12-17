@@ -121,13 +121,22 @@ def resolve_session(pane: PiPane, pane_text: str | None) -> tuple[str | None, st
 
 
 HINT_TAIL_LINES = 15
+PI_LAUNCH_RE = re.compile(r"(^|[\s$#%>])pi(\s+--session\s+\S+)?\s*$")
 
 
 def tail_hint(text: str, lines: int = HINT_TAIL_LINES) -> str | None:
     """The resume hint in the last `lines` non-blank lines of the screen, or None. pi prints it at exit right before
-    the shell prompt, so a hint there is the one just printed; an older hint scrolled up the screen is never read."""
-    non_blank = [ln for ln in text.splitlines() if ln.strip()]
-    return parse_resume_session("\n".join(non_blank[-lines:]))
+    the shell prompt, so a hint there is the one just printed. An older hint is never read: one scrolled further up is outside the
+    tail, and one followed by the command line that started the current pi predates it."""
+    tail = [ln for ln in text.splitlines() if ln.strip()][-lines:]
+    marks = [i for i, ln in enumerate(tail) if RESUME_MARKER in ln]
+    if not marks:
+        return None
+    # a hint followed by a line that starts pi again (`$ pi --session X`, `$ pi`) was printed BEFORE the current pi
+    # started: pi exited without a new hint, so the old one must not be read
+    if any(PI_LAUNCH_RE.search(ln) for ln in tail[marks[-1] + 2:]):
+        return None
+    return parse_resume_session("\n".join(tail))
 
 
 def resolve_post_quit_session(pane: PiPane, pane_text: str | None) -> tuple[str | None, str, str | None]:
