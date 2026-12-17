@@ -29,6 +29,7 @@ PROJECTION_SCHEMA_VERSION = 1
 # NO_STATE_CHANGE: Gate deployment replay without changing checkpoint contents.
 # NO_STATE_CHANGE: Read the same verified checkpoint values one section at a time.
 # NO_STATE_CHANGE: Transfer decoded checkpoint ownership while preserving restored state.
+# NO_STATE_CHANGE: cli.py only registers the agar-badge subcommand; no restored state changes.
 
 # NO_STATE_CHANGE: the projection checkpoint is now written as a sectioned stream
 # (one checksummed section per top-level key, SECTION_MAGIC-prefixed) instead of a

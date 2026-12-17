@@ -64,6 +64,9 @@ def _build_parser() -> argparse.ArgumentParser:
     from .side_pane.cli import register as register_side_pane
     register_side_pane(sub)
 
+    from .agar_badge import register as register_agar_badge
+    register_agar_badge(sub)
+
     p = sub.add_parser("build-cleanup", help="reclaim stale Rust build caches")
     cleanup_sub = p.add_subparsers(dest="cleanup_command", required=True)
     for action in ("run", "watch", "status"):
