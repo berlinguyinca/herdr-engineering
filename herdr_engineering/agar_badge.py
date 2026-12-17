@@ -84,8 +84,11 @@ def parse_whoami(body: object) -> Identity:
         label = token.get("label")
         label = label.removeprefix(_LABEL_PREFIX) if isinstance(label, str) else ""
         session_name = label if label and label != _SESSION_LABEL_FALLBACK else f"session-{session_id}"
+    memberships = body.get("memberships") or []
+    if not isinstance(memberships, list):
+        raise AgarError("whoami reply has malformed memberships")
     rooms: list[str] = []
-    for m in body.get("memberships") or []:
+    for m in memberships:
         slug = m.get("slug") if isinstance(m, dict) else None
         status = m.get("status") if isinstance(m, dict) else None
         if isinstance(slug, str) and slug and status != "closed":
@@ -218,8 +221,11 @@ def process_env_text(pid: int) -> str:
         return Path(f"/proc/{pid}/environ").read_bytes().replace(b"\0", b" ").decode("utf-8", "replace")
     except OSError:
         pass
-    done = subprocess.run(["ps", "eww", "-o", "command=", "-p", str(pid)], capture_output=True, text=True, check=False,
-                          timeout=5)
+    try:
+        done = subprocess.run(["ps", "eww", "-o", "command=", "-p", str(pid)], capture_output=True, text=True,
+                              check=False, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
     return done.stdout if done.returncode == 0 else ""
 
 
@@ -267,18 +273,24 @@ class Watcher:
         for gone in set(self.state) - live:
             del self.state[gone]
         for pane in panes:
-            pid = pane["pane_id"]
-            cred = self.credential_for(pane)
-            known = self.state.get(pid)
-            if cred is None:
-                if known is not None:  # it was an AGAR agent and no longer is
-                    self.client.clear_metadata(pid, SOURCE, list(TOKEN_NAMES))
-                    del self.state[pid]
-                continue
-            if known is None or known.credential != cred:
-                known = self.state[pid] = PaneState(cred)
-            if self.clock() - known.fetched_at >= self.refresh_s or not known.shown:
-                self.refresh(pid, known)
+            try:
+                self._tick_pane(pane)
+            except HerdrError as error:  # e.g. the pane closed between list_panes and the write: the others still get theirs
+                print(f"agar-badge {pane['pane_id']}: {error}", file=sys.stderr)
+
+    def _tick_pane(self, pane: dict) -> None:
+        pid = pane["pane_id"]
+        cred = self.credential_for(pane)
+        known = self.state.get(pid)
+        if cred is None:
+            if known is not None:  # it was an AGAR agent and no longer is
+                self.client.clear_metadata(pid, SOURCE, list(TOKEN_NAMES))
+                del self.state[pid]
+            return
+        if known is None or known.credential != cred:
+            known = self.state[pid] = PaneState(cred)
+        if self.clock() - known.fetched_at >= self.refresh_s or not known.shown:
+            self.refresh(pid, known)
 
     def refresh(self, pid: str, st: PaneState) -> None:
         try:
@@ -288,8 +300,7 @@ class Watcher:
             st.identity = None  # never keep showing rooms we could not confirm
         st.fetched_at = self.clock()
         title, tokens = format_badge(st.identity, name=st.last_who)
-        if title == st.shown:
-            return
+        # Written on every refresh, unchanged or not: the tokens carry a TTL of three refresh periods and expire unless renewed.
         stale = {k: None for k in TOKEN_NAMES if k not in tokens}
         self.client.report_metadata(pid, SOURCE, title=title, tokens={**stale, **tokens}, ttl_ms=min(86_400_000, max(60_000, int(self.refresh_s * 3000))))
         st.shown = title
