@@ -65,14 +65,20 @@ def refresh_checkpoint(dsn, *, host_aliases=None, inspector_limits=None, lock_wa
 async def require_compatible_checkpoint(conn, dsn, *, host_aliases=None, inspector_limits=None,
                                         checkpoint_budgets=None):
     """Check the candidate's recovery plan before the deploy applies migrations."""
-    from .projection_checkpoint import checkpoint_identity, policy_fingerprint
-    from .projection_recovery import _read_prepared_once
+    from .projection_checkpoint import checkpoint_identity, policy_fingerprint, restore_projection
+    from .projection_recovery import CheckpointRebuildRequired, _read_prepared_once
 
     repo = ControlPlaneRepo(host_aliases=host_aliases, inspector_limits=inspector_limits)
     source = bridge.PostgresSource(conn, run=asyncio.run, dsn=dsn, checkpoint_publish=True,
                                    require_checkpoint=True, checkpoint_budgets=checkpoint_budgets)
     source._checkpoint_inspector_clock = repo.inspector._clock
-    await _read_prepared_once(source, checkpoint_identity(), policy_fingerprint(repo))
+    prepared = await _read_prepared_once(source, checkpoint_identity(), policy_fingerprint(repo))
+    try:
+        restore_projection(repo, prepared['checkpoint'], full_streams=prepared['full_streams'],
+                           tail_rows=prepared['tail_rows'], fold_removed=prepared['fold_removed'],
+                           structured=prepared['structured'], coverage=prepared['coverage'])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise CheckpointRebuildRequired() from exc
 
 
 def checkpoint_is_current(dsn, *, host_aliases=None, inspector_limits=None, checkpoint_budgets=None):

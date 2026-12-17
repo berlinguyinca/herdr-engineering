@@ -8,7 +8,11 @@ from herdr_engineering.control_plane.bridge import PostgresSource
 from herdr_engineering.control_plane.envelope import SourceLedger
 from herdr_engineering.control_plane.projection_checkpoint import CORE_FIELDS, capture_projection
 from herdr_engineering.control_plane.projection_recovery import _read_prepared_once
-from herdr_engineering.control_plane.projection_store import CheckpointInvalid, ProjectionStore
+from herdr_engineering.control_plane.projection_store import (
+    CheckpointInvalid,
+    ProjectionStore,
+    encode_capsule_sections,
+)
 from herdr_engineering.control_plane.repo import ControlPlaneRepo
 from tests.control_plane.test_projection_store_read import database
 from tests.control_plane.test_projection_store_read import pg_dsn as pg_dsn
@@ -49,6 +53,7 @@ def test_checkpoint_cli_requires_explicit_replay_override(pg_dsn, tmp_path):
     import json
     import subprocess
     import sys
+    from pathlib import Path
     from urllib.parse import urlencode
 
     async def scenario():
@@ -75,6 +80,26 @@ def test_checkpoint_cli_requires_explicit_replay_override(pg_dsn, tmp_path):
             assert rebuilt.returncode == 0, rebuilt.stderr
             assert json.loads(rebuilt.stdout)['recovery_info']['mode'] == 'full_replay'
             assert await conn.fetchval('SELECT count(*) FROM projection_checkpoints') == 1
+
+            row = await conn.fetchrow('SELECT checkpoint_id, state, checksum FROM projection_checkpoints')
+            from herdr_engineering.control_plane.projection_store import decode_checkpoint
+            corrupt = decode_checkpoint(row['state'], row['checksum'])
+            corrupt['repo'] = []
+            packed, checksum = encode_capsule_sections(corrupt)
+            await conn.execute('UPDATE projection_checkpoints SET state=$1, checksum=$2 WHERE checkpoint_id=$3',
+                               packed, checksum, row['checkpoint_id'])
+            migrations = tmp_path / 'migrations'
+            migrations.mkdir()
+            source_files = Path(__file__).resolve().parents[2] / 'deploy/control-plane/migrations'
+            for migration in source_files.glob('*.sql'):
+                (migrations / migration.name).symlink_to(migration)
+            (migrations / '9900_deploy_gate_probe.sql').write_text('CREATE TABLE deploy_gate_probe (id integer);')
+            pending = subprocess.run([*argv, '--migrations', str(migrations), '--require-checkpoint'],
+                                     capture_output=True, text=True, timeout=60)
+            assert json.loads(pending.stdout)['reason'] == 'schema_rebuild_required'
+            assert await conn.fetchval("SELECT to_regclass('deploy_gate_probe')") is None
+            await conn.execute('UPDATE projection_checkpoints SET state=$1, checksum=$2 WHERE checkpoint_id=$3',
+                               row['state'], row['checksum'], row['checkpoint_id'])
 
             accepted = subprocess.run([*argv, '--require-checkpoint'], capture_output=True,
                                       text=True, timeout=60)

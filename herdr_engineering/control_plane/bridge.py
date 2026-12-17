@@ -221,13 +221,16 @@ class PostgresSource(DurableSource):
         self._history_provider = None
 
     def recover_projection(self, repo):
+        from .projection_recovery import CheckpointRebuildRequired, recover_repository
+
         if not self.checkpoint_enabled:
+            if self.require_checkpoint:
+                raise CheckpointRebuildRequired()
             return None
-        from .projection_recovery import recover_repository
         try:
             return recover_repository(repo, self)
         except Exception as exc:
-            if self.checkpoint_publish:
+            if self.checkpoint_publish or self.require_checkpoint:
                 raise
             import logging
             logging.getLogger(__name__).warning('checkpoint recovery unavailable (%s); replaying complete retained history',type(exc).__name__)
