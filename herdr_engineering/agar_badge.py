@@ -179,8 +179,16 @@ def _base(url: str) -> str:
     return url.rstrip("/").removesuffix("/mcp")
 
 
+# What `herdr-eng agar-session enable` writes: claude `Bearer ${AGAR_SESSION_TOKEN:-<parent>}`, pi the same inside
+# `!echo "..."`. The parent token is the default; that is the credential a pane without a session acts under.
+_DEFAULTED = re.compile(r'(?:!echo\s+")?bearer\s+\$\{AGAR_SESSION_TOKEN:-([^}\s"]+)\}"?', re.IGNORECASE)
+
+
 def _bearer(headers: object) -> str | None:
     value = headers.get("Authorization") if isinstance(headers, dict) else None
+    defaulted = _DEFAULTED.fullmatch(value.strip()) if isinstance(value, str) else None
+    if defaulted:
+        return defaulted.group(1)
     if isinstance(value, str) and value.lower().startswith("bearer "):
         return value[7:].strip() or None
     return None
