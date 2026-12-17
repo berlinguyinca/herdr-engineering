@@ -25,8 +25,8 @@ set -eu
 
 event="${CI_PIPELINE_EVENT:-${CI_EVENT:-}}"
 
-# A push to main is superseded the same way: .woodpecker/unit-gates-main.yml queues one run at a time (concurrency group
-# unit-gates-main). A run whose commit is no longer the head of origin/main prints "superseded by newer push", writes the marker
+# A push to main is superseded the same way: the unit-gates shard workflows queue one run at a time (concurrency group
+# per shard and branch). A run whose commit is no longer the head of origin/main prints "superseded by newer push", writes the marker
 # file .ci-main-superseded and exits 0 (NOT 1): a red pipeline on main shows up as a critical "CI failed - main" in the attention
 # inbox until the newer head's run finishes (~45 min), although nothing is wrong. The later unit-gates step sees the marker and
 # skips. A superseded pull_request run still

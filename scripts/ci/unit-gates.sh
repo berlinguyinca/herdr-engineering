@@ -27,7 +27,10 @@ set -euo pipefail
 # exits 1 (every unit-gates shard failed at setup from Dec 7). C.UTF-8 is always built in; runner/ci-steps/backend.sh pins it the same way.
 export LC_ALL=C.UTF-8 LANG=C.UTF-8
 cd "$(dirname "$0")/../.."
-. scripts/ci/journal.sh; ci_journal unit-gates
+. scripts/ci/journal.sh
+# One journal file per shard: the shards of a pipeline share the durable log directory, and <pipeline>-unit-gates.log would be truncated and
+# interleaved by all of them.
+ci_journal "unit-gates${HERDR_UNIT_SHARD:+-shard${HERDR_UNIT_SHARD%%/*}}"
 
 need() { command -v "$1" >/dev/null 2>&1 || { echo "missing on this host: $1" >&2; exit 1; }; }
 need python3; need node; need git; need flock
@@ -86,7 +89,7 @@ if [ -z "${HERDR_UNIT_SHARD:-}" ] || [ "${HERDR_UNIT_SHARD%%/*}" = 1 ]; then
   node --test --test-timeout=300000 packages/herdr-web-client/*.test.js packages/herdr-web-components/*.test.js packages/*.test.js
   # Per-module coverage gates (ported from the retired GitHub Actions workflows); also shard 1 only. scripts/ci/module-gates.sh.
   echo "== module gates =="
-  bash scripts/ci/module-gates.sh
+  env -u HERDR_UNIT_SHARD bash scripts/ci/module-gates.sh   # its own pytest runs name their files; never shard-filtered
 else
   echo "== client tests: run in shard 1 (this is shard $HERDR_UNIT_SHARD) =="
 fi
@@ -94,4 +97,8 @@ t4=$(date +%s)
 
 # Per-phase totals at the end of the step log: this is what the fast/full gate split (docs/operations/ui-gates.md
 # budgets, wpci-timing elsewhere) is designed from.
+# Peak memory of this job, for sizing the workflow `mem` label (owner rule: peak RSS x 1.5). cgroup v2 memory.peak, v1 max_usage_in_bytes.
+peak=""
+for f in /sys/fs/cgroup/memory.peak /sys/fs/cgroup/memory/memory.max_usage_in_bytes; do [ -r "$f" ] && { peak="$(cat "$f" 2>/dev/null)"; break; }; done
+[ -n "$peak" ] && echo "unit-gates memory: cgroup peak $((peak/1024/1024)) MiB" || echo "unit-gates memory: cgroup peak not readable on this host"
 echo "unit-gates timing: venv+deps $((t2-t1))s pytest $((t3-t2))s client $((t4-t3))s total $((t4-t0))s"

@@ -309,7 +309,7 @@ def chronic(history: str, retried: list[str], stamp: dt.datetime, run: str) -> t
                 continue
         rows += [{"nodeid": n, "at": stamp.isoformat(timespec="seconds"), "run": run} for n in retried]
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+        tmp = path.with_name(f"{path.name}.{os.uname().nodename}.{os.getpid()}.{time.time_ns()}.tmp")   # shared store: pids repeat across nodes
         tmp.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
         tmp.replace(path)
         return rows
@@ -336,6 +336,10 @@ def settle(first: str, second: str, out: str, history: str | None = None) -> int
     stamp = now.isoformat(timespec="seconds")
     context = {k: os.environ[v] for k, v in (("pipeline", "CI_PIPELINE_NUMBER"), ("commit", "CI_COMMIT_SHA")) if os.environ.get(v)}
     run = context.get("pipeline") or context.get("commit") or f"{os.getpid()}-{time.time_ns()}"
+    # One pipeline is now several shard workflows that each update this file; `update` drops the rows of the SAME run id before adding its
+    # own, so the id must name the workflow too or shard 2 would erase the retries shard 1 had just recorded.
+    if os.environ.get("CI_WORKFLOW_NAME"):
+        run = f"{run}/{os.environ['CI_WORKFLOW_NAME']}"
     if history is None:
         history, note = resolve_history()
         note = f"RETRY HISTORY: {note}" if note and retried else ""

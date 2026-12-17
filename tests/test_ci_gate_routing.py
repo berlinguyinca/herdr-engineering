@@ -3,7 +3,7 @@
 Both halves exist because of issue #719. `main` ran no tests at all - unit-gates triggered on pull_request only, and with a
 `when: {path: ...}` filter the pipeline is never even created, so the context could never be required and a PR whose unit-gates
 failed merged anyway. The path decision now lives in scripts/ci/unit-gates-applicable.sh (which always reports), and
-.woodpecker/unit-gates-main.yml proves main on every push.
+the push-to-main shard runs prove main on every push.
 
 These drive the real shell scripts against real throwaway git repositories, because the thing being guaranteed is a routing
 decision made from git state - a Python-level mock would test the mock.

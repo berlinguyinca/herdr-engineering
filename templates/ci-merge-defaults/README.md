@@ -2,7 +2,7 @@
 
 Repo-agnostic defaults from herdr-engineering (PRs #901, #905, #906, #910). Goal: nobody rebases, updates or re-reviews a PR just
 because main moved; CI proves "PR + current main" and main proves itself. Reference implementation and rationale:
-`docs/ci-and-reviews.md` ("Merge gating"), `scripts/ci/integrate-main.sh`, `.woodpecker/unit-gates-main.yml`.
+`docs/ci-and-reviews.md` ("Merge gating"), `scripts/ci/integrate-main.sh`, the `.woodpecker/unit-gates-shard-N.yml` workflows (push to main).
 
 ## Files
 
