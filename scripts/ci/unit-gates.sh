@@ -47,7 +47,7 @@ herdr_pytest_shard_load || exit 1        # HERDR_UNIT_SHARD=<i>/<n>: only this s
 # --- dependency cache ----------------------------------------------------------------
 # The exec agents get a private per-job /tmp; the shared path is the rw CI store mount /home/wohlgemuth/woodpecker/ci (host:
 # /quobyte/metabolomicsgrp/it/ci/woodpecker; /quobyte inside the image is NOT mounted). Only trusted events (push/cron/manual
-# on main) use it; pull_request pipelines get a private cache seeded read-only from it. See herdr_ci_cache_setup in scripts/ci/cache-trust.sh.
+# on main) use it; pull_request pipelines get a private cold cache. See herdr_ci_cache_setup in scripts/ci/cache-trust.sh.
 . scripts/ci/cache-trust.sh
 herdr_ci_cache_setup unit-gates
 cache_root="$HERDR_CI_CACHE_ROOT"; private_cache="$HERDR_CI_PRIVATE_CACHE"
@@ -86,6 +86,7 @@ if [ -z "${HERDR_UNIT_SHARD:-}" ] || [ "${HERDR_UNIT_SHARD%%/*}" = 1 ]; then
   # present. Quobyte flock is advisory and its scope across clients is not guaranteed, so this narrows the race rather than
   # proving exclusion; the install is idempotent (content-addressed, GC disabled), so a lost race costs time, not correctness.
   flock "$cache_root/playwright-install.lock" npx playwright install chromium
+  ( flock 9; herdr_ci_cache_prune ) 9>"$cache_root/playwright-install.lock" || echo "cache-prune: skipped (non-fatal)" >&2   # trusted runs only: bounds the store
   node --test --test-timeout=300000 packages/herdr-web-client/*.test.js packages/herdr-web-components/*.test.js packages/*.test.js
   # Per-module coverage gates (ported from the retired GitHub Actions workflows); also shard 1 only. scripts/ci/module-gates.sh.
   echo "== module gates =="

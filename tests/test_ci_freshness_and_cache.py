@@ -6,6 +6,7 @@ Drives the real shell scripts with env vars against a real throwaway git remote;
 from __future__ import annotations
 
 import os
+import time
 import subprocess
 from pathlib import Path
 
@@ -158,30 +159,40 @@ def test_trusted_event_uses_the_shared_cache(tmp_path: Path) -> None:
     assert got["private"] == "" and got["pw"] == got["shared"] + "/playwright"
 
 
-def test_pull_request_seeds_a_private_cache_from_the_shared_store_without_writing_it(tmp_path: Path) -> None:
+def test_pull_request_never_reads_the_shared_store(tmp_path: Path) -> None:
     shared = tmp_path / "shared"
     (shared / "playwright" / "chromium-1").mkdir(parents=True)
-    (shared / "playwright" / "chromium-1" / "chrome").write_text("browser")
-    (shared / "pip").mkdir()
-    (shared / "pip" / "wheel").write_text("w")
-    before = sorted(str(p.relative_to(shared)) for p in shared.rglob("*"))
+    (shared / "playwright" / "chromium-1" / "chrome").write_text("planted")
     got = cache_setup(tmp_path, CI_PIPELINE_EVENT="pull_request", CI_COMMIT_BRANCH="feat/x", CI_REPO="o/r")
-    assert (Path(got["pw"]) / "chromium-1" / "chrome").read_text() == "browser"
-    assert (Path(got["pip"]) / "wheel").read_text() == "w"
-    assert got["pw"].startswith(got["private"]) and got["private"].startswith(str(tmp_path))
-    assert sorted(str(p.relative_to(shared)) for p in shared.rglob("*")) == before   # nothing written into the shared store
+    assert list(Path(got["pw"]).iterdir()) == []
 
 
-def test_failed_seed_copy_leaves_that_subdirectory_empty(tmp_path: Path) -> None:
-    shared = tmp_path / "shared"
-    (shared / "playwright").mkdir(parents=True)
-    (shared / "playwright" / "INSTALLATION_COMPLETE").write_text("x")
-    (shared / "playwright" / "secret").write_text("y")
-    (shared / "playwright" / "secret").chmod(0)
-    try:
-        if os.access(shared / "playwright" / "secret", os.R_OK):
-            pytest.skip("running as a user that reads mode 000 files")
-        got = cache_setup(tmp_path, CI_PIPELINE_EVENT="pull_request", CI_COMMIT_BRANCH="feat/x", CI_REPO="o/r")
-        assert list(Path(got["pw"]).iterdir()) == []
-    finally:
-        (shared / "playwright" / "secret").chmod(0o600)
+def prune(tmp_path: Path, before: str, **env: str) -> subprocess.CompletedProcess:
+    root = tmp_path / "shared"
+    return subprocess.run(["bash", "-c", f'. {TRUST}; HERDR_CI_PRIVATE_CACHE="" HERDR_CI_CACHE_ROOT={root} HERDR_CI_PW_BEFORE="{before}" herdr_ci_cache_prune'],
+                          env={**os.environ, **env}, capture_output=True, text=True)
+
+
+def test_prune_removes_only_old_ledger_entries_over_the_cap(tmp_path: Path) -> None:
+    pw = tmp_path / "shared" / "playwright"
+    for i, name in enumerate(["old-1", "old-2", "cur-3", "cur-4", "foreign"]):
+        (pw / name).mkdir(parents=True)
+        (pw / name / "blob").write_bytes(b"x" * 600_000)
+        t = time.time() - (10 - i) * 86400
+        os.utime(pw / name, (t, t))
+    # "foreign" existed before the trusted run and is never in the ledger; the other four appeared during it
+    done = prune(tmp_path, "foreign", HERDR_CI_PW_CAP_MB="2", HERDR_CI_PW_KEEP="2")
+    assert done.returncode == 0, done.stderr
+    left = sorted(p.name for p in pw.iterdir())
+    assert "foreign" in left and "cur-3" in left and "cur-4" in left and "old-1" not in left
+    ledger = (tmp_path / "shared" / ".main-created").read_text().split()
+    assert "foreign" not in ledger and "old-2" in ledger or "old-2" not in left
+
+
+def test_prune_does_nothing_under_the_cap_or_for_a_private_cache(tmp_path: Path) -> None:
+    pw = tmp_path / "shared" / "playwright"
+    (pw / "a").mkdir(parents=True)
+    assert prune(tmp_path, "", HERDR_CI_PW_CAP_MB="100").returncode == 0 and (pw / "a").is_dir()
+    done = subprocess.run(["bash", "-c", f'. {TRUST}; HERDR_CI_PRIVATE_CACHE=/x HERDR_CI_CACHE_ROOT={tmp_path / "other"} herdr_ci_cache_prune'],
+                          capture_output=True, text=True)
+    assert done.returncode == 0 and not (tmp_path / "other").exists()

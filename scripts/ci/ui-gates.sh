@@ -14,7 +14,7 @@ test -d /etc/fonts/conf.d || { echo "no /etc/fonts/conf.d: the screenshots depen
 
 # --- dependency cache ----------------------------------------------------------------
 # Same as unit-gates.sh: only trusted events (push/cron/manual on main) use the shared rw CI store; pull_request pipelines
-# get a private cache seeded read-only from the shared one (herdr_ci_cache_setup in scripts/ci/cache-trust.sh).
+# get a private cold cache (herdr_ci_cache_setup in scripts/ci/cache-trust.sh).
 . "$(dirname "$0")/cache-trust.sh"
 herdr_ci_cache_setup ui-gates
 cache_root="$HERDR_CI_CACHE_ROOT"; cache_root_fallback="$HERDR_CI_PRIVATE_CACHE"
