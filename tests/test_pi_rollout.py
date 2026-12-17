@@ -122,6 +122,23 @@ def test_process_info_fixture_matches_accessor_shape():
     assert isinstance(info["foreground_processes"][0]["pid"], int)
 
 
+@pytest.mark.parametrize("fixture", ["process_info.json", "process_info_argv.json"])
+def test_foreground_finds_pi_in_both_herdr_process_shapes(fixture):
+    # process_info.json: older herdr, `argv0` key (node process launched as pi).
+    # process_info_argv.json: herdr 0.9.5 as captured live 2026-12-16, `argv` list + `name`, no `argv0`.
+    # Reading only `argv0` skipped every live pi pane as "foreground process is not pi".
+    info = load(fixture)["result"]["process_info"]
+    fg = pr.foreground_process(info)
+    assert fg is not None and fg["argv0"] == "pi" and isinstance(fg["pid"], int)
+
+
+def test_foreground_falls_back_to_first_process_with_normalized_argv0():
+    info = {"foreground_processes": [{"argv": ["-bash"], "name": "bash", "pid": 7}]}
+    fg = pr.foreground_process(info)
+    assert fg["pid"] == 7 and pr.at_shell(fg)
+    assert pr.foreground_process({"foreground_processes": []}) is None
+
+
 # ---- records ------------------------------------------------------------------------------------
 def test_record_written_privately(tmp_path):
     path = pr.write_record({"revision": T, "previous_revision": OLD, "panes": [{"pane": "w1:p1", "result": "restarted"}],

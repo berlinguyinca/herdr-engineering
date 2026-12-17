@@ -371,6 +371,24 @@ def verify_staged(revision: str, home: Path, out: dict[str, Any] | None = None) 
 # ---------------------------------------------------------------------------------------------------
 # herdr access (real CLI through NativeHerdrAdapter)
 # ---------------------------------------------------------------------------------------------------
+def _with_argv0(proc: dict[str, Any]) -> dict[str, Any]:
+    """Every caller reads `argv0`. Older herdr sent it; herdr 0.9.5 sends `argv` (a list) and `name` instead."""
+    if "argv0" in proc:
+        return proc
+    argv = proc.get("argv") or []
+    return {**proc, "argv0": str(argv[0]) if argv else str(proc.get("name") or "")}
+
+
+def foreground_process(info: dict[str, Any]) -> dict[str, Any] | None:
+    """The pane's foreground process from `herdr pane process-info`, with `argv0` always set.
+
+    pi may have child processes in the foreground group (tools, shells): the pi process itself is the one whose
+    argv0 is "pi"; otherwise the first process (a shell) is the foreground.
+    """
+    procs = [_with_argv0(p) for p in info.get("foreground_processes") or []]
+    return next((p for p in procs if p["argv0"] == "pi"), procs[0] if procs else None)
+
+
 class Herdr:
     def __init__(self, machine: str | None = None, adapter: NativeHerdrAdapter | None = None,
                  session: str | None = None):
@@ -401,11 +419,7 @@ class Herdr:
         return got[0] if got else None
 
     def foreground(self, pane_id: str) -> dict[str, Any] | None:
-        info = self.json(["pane", "process-info", "--pane", pane_id])["result"]["process_info"]
-        procs = info.get("foreground_processes") or []
-        # pi may have child processes in the foreground group (tools, shells): the pi process itself is the one
-        # whose argv0 is "pi"; otherwise the first process (a shell) is the foreground
-        return next((p for p in procs if p.get("argv0") == "pi"), procs[0] if procs else None)
+        return foreground_process(self.json(["pane", "process-info", "--pane", pane_id])["result"]["process_info"])
 
     def foreground_pid(self, pane_id: str) -> int | None:
         proc = self.foreground(pane_id)
