@@ -45,6 +45,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -63,6 +64,17 @@ def _load_ai():
 
 
 ai = _load_ai()
+
+
+def _load_fanout():
+    spec = importlib.util.spec_from_file_location("review_fanout", HERE / "review_fanout.py")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["review_fanout"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+fanout = _load_fanout()                 # accounts, executors (local, slurm), the outage, the poll summary
 _reviewer = ai.load_ship_module("reviewer")
 _pipeline = ai.load_ship_module("pipeline_config")
 _local = ai.load_ship_module("local_result")
@@ -127,6 +139,7 @@ DEFAULTS: dict = {
         "claude": {"command": "claude", "wrapper": [], "max_turns": 40, "diff_bytes": 200000},
         "pi": {"command": "pi", "wrapper": [], "thinking": "off", "diff_bytes": 60000},
     },
+    **fanout.DEFAULTS,                  # accounts, executor, usage, alerts: see review_fanout.py
 }
 
 # Defaults of a tier-1 `reviewers:` entry that uses `backend: openai`. All of it is YAML (never environment variables).
@@ -197,6 +210,7 @@ def load_config(path: str | None) -> dict:
     _check_risky(cfg)
     _check_scope(cfg)
     _check_reviewers(cfg)
+    fanout.check_config(cfg)
     if not isinstance(cfg["gates"]["wait_for_green"], bool):
         raise Refused("config: gates.wait_for_green must be true or false")
     for g in ("required", "when_present"):
@@ -918,24 +932,58 @@ def run_reviewer(argv: list[str], cwd: Path, stdin: str | None, time_cap_s: floa
 
 
 class ClaudeBackend:
+    """Headless read-only claude. With a config (`cfg`), the run goes through the reviewer accounts and the executor of
+    review_fanout.py: each available account in turn until one is not out of usage, here or as a Slurm job. Without
+    accounts and with the local executor that is exactly one run with this host's own login, as before."""
     name, needs_worktree = "claude", True
 
-    def __init__(self, bcfg: dict, model: str):
-        self.bcfg, self.model = bcfg, model
+    def __init__(self, bcfg: dict, model: str, cfg: dict | None = None):
+        self.bcfg, self.model, self.cfg = bcfg, model, cfg
 
-    def argv(self, req: ReviewRequest) -> tuple[list[str], str]:
+    def prompts(self, req: ReviewRequest) -> tuple[str, str]:
         fence = "=====UNTRUSTED-" + secrets.token_hex(8) + "====="
         tools = ("Your tools are read-only: Read, Grep and Glob, on the checked-out PR head in the current directory "
                  "(for the code around the change). You have no shell. The diff and commit log are in the message.\n"
                  "INVESTIGATE BEFORE YOUR VERDICT: read the callers of every changed function, the existing tests of "
                  "every changed module, and the related migrations and config schemas. Do not judge from the diff "
                  "alone; a finding you did not check against the surrounding code is a guess.\n")
-        return (claude_argv(self.bcfg, self.model, instructions(req, fence, tools)),
-                untrusted(req, fence, self.bcfg["diff_bytes"]))
+        return instructions(req, fence, tools), untrusted(req, fence, self.bcfg["diff_bytes"])
+
+    def argv(self, req: ReviewRequest) -> tuple[list[str], str]:
+        system, stdin = self.prompts(req)
+        return claude_argv(self.bcfg, self.model, system), stdin
 
     def review(self, req: ReviewRequest, time_cap_s: float) -> RawReview:
-        argv, stdin = self.argv(req)
-        out, took = run_reviewer(argv, req.worktree, stdin, time_cap_s)
+        if self.cfg is None:
+            argv, stdin = self.argv(req)
+            out, took = run_reviewer(argv, req.worktree, stdin, time_cap_s)
+            return self.parse(out, took)
+        system, stdin = self.prompts(req)
+        pool, executor = fanout.AccountPool(self.cfg), fanout.executor_from(self.cfg)
+        call = fanout.ClaudeCall(self.bcfg, self.model, system, stdin, req.worktree, req.repo, req.pr, req.sha,
+                                 fanout.claim_key(req.repo, req.pr, req.sha, self.model, req.focus, req.verify))
+        deadline, tried = time.monotonic() + time_cap_s, []
+        for acc in pool.candidates():
+            remaining = deadline - time.monotonic()
+            if remaining <= 1:
+                raise ReviewFailed(f"the review took longer than the time cap ({time_cap_s:.0f}s)")
+            try:
+                out, took, node = executor.run(call, acc, remaining)
+                raw = self.parse(out, took)
+            except UsageLimit as e:
+                pool.mark_limited(acc, str(e))
+                tried.append(acc.name)
+                continue
+            pool.record(acc, raw.usage.get("cost_usd"))
+            fanout.outage_end(self.cfg)                 # one review ran: whatever outage there was is over
+            raw.usage.update(account=acc.name, **({"node": node} if node else {}))
+            return raw
+        skipped = {a: w for a, w in pool.status().items() if a not in tried and w != "available"}
+        raise UsageLimit("usage-limit: every reviewer account is out of usage ("
+                         + ", ".join([f"{a}: limit reached" for a in tried]
+                                     + [f"{a}: {w}" for a, w in skipped.items()]) + ")")
+
+    def parse(self, out: str, took: float) -> RawReview:
         try:
             d = json.loads(out)
         except json.JSONDecodeError:
@@ -1697,7 +1745,9 @@ def codex_review(cfg: dict, req: ReviewRequest, tier_name: str, post_on: bool, s
 
 def make_backend(cfg: dict, tier: dict) -> Backend:
     name = tier["backend"]
-    ctor: Callable[[dict, str], Backend] = {"gateway": GatewayBackend, "claude": ClaudeBackend, "pi": PiBackend}[name]
+    if name == "claude":                                # accounts and executor: review_fanout.py
+        return ClaudeBackend(cfg["backends"]["claude"], tier["model"], cfg)
+    ctor: Callable[[dict, str], Backend] = {"gateway": GatewayBackend, "pi": PiBackend}[name]
     return ctor(cfg["backends"][name], tier["model"])
 
 
@@ -1789,6 +1839,16 @@ def clone_for_review(cfg: dict, repo: str) -> Path:
     return managed_clone(cfg, repo)
 
 
+@contextlib.contextmanager
+def clone_lock(clone: Path):
+    """Parallel reviews (executor.workers > 1) share a clone: its fetch and `worktree add` run one at a time. The lock
+    file sits beside the clone's git dir, so every process using the clone sees the same one."""
+    d = Path(git(["rev-parse", "--absolute-git-dir"], clone))
+    with open(d / "herdr-review.lock", "a") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        yield
+
+
 class Worktree:
     """A fresh detached worktree of exactly the pinned head, read-only fetched, removed afterwards."""
 
@@ -1836,11 +1896,15 @@ class Worktree:
             if self.base_sha == self.sha:
                 raise ReviewFailed("the case has an empty diff (the head is already in the base); give base_sha")
         else:
-            git(["fetch", "--no-tags", "--quiet", "origin", f"+refs/pull/{self.pr}/head:{ref}",
-                 f"+refs/heads/{self.base_ref}:{self.base_ref_name}"], self.clone, auth=True)
-            if git(["rev-parse", ref], self.clone) != self.sha:
-                raise HeadMoved("the fetched PR head is not the pinned SHA")
-            self.base_sha = git(["merge-base", self.sha, self.base_ref_name], self.clone)
+            with clone_lock(self.clone):
+                git(["fetch", "--no-tags", "--quiet", "origin", f"+refs/pull/{self.pr}/head:{ref}",
+                     f"+refs/heads/{self.base_ref}:{self.base_ref_name}"], self.clone, auth=True)
+                if git(["rev-parse", ref], self.clone) != self.sha:
+                    raise HeadMoved("the fetched PR head is not the pinned SHA")
+                self.base_sha = git(["merge-base", self.sha, self.base_ref_name], self.clone)
+                self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                git(["worktree", "add", "--detach", "--quiet", str(self.path), self.sha], self.clone)
+            return self
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         git(["worktree", "add", "--detach", "--quiet", str(self.path), self.sha], self.clone)
         return self
@@ -2073,7 +2137,8 @@ class State:
 
     def failed_here(self, key: str, sha: str) -> bool:
         e = self.get(key)
-        return (e.get("failures", 0) > 0 and e.get("failure_sha") == sha) or e.get("limit_sha") == sha
+        return ((e.get("failures", 0) > 0 and e.get("failure_sha") == sha) or e.get("limit_sha") == sha
+                or e.get("waiting_sha") == sha)
 
     def cooling(self, key: str, sha: str, cfg: dict) -> bool:
         e = self.get(key)
@@ -2379,20 +2444,68 @@ def local_gate(p: PassCtx, pipeline: PipelineConfig, risky: bool | None = None, 
     return OK
 
 
+def out_of_usage_wait(cfg: dict, gh, repo: str, n: int, sha: str, tier: dict, state: State, key: str,
+                      post_on: bool) -> int:
+    """Every reviewer account is out of usage and this head needs a reviewer: say so on the PR instead of a silent
+    pending ("Reviewer out of usage since ..., retrying", posted once per head and outage), and remember the head
+    (waiting_sha) so the first poll with quota reviews it whatever pending status it carries. Takes no max_per_run
+    slot."""
+    since = fanout.outage(cfg).get("since") or fanout.now_iso()
+    desc = ai.fit(fanout.outage_description(since))
+    state.put(key, waiting_sha=sha)
+    mine = [s for s in gh.statuses(repo, sha) if s.get("context") == tier["context"]]
+    if mine and mine[0].get("state") == "pending" and mine[0].get("description") == desc:
+        return SKIPPED
+    if post_on:
+        clear_agent_success(state, key)
+        gh.write("POST", f"repos/{repo}/statuses/{sha}", {"state": "pending", "context": tier["context"],
+                                                         "description": desc})
+    ai.say(f"{key} @ {sha[:12]}: {desc}")
+    return SKIPPED
+
+
+def slot_name(i: int) -> str:
+    return "host-review" if i == 0 else f"host-review-{i}"
+
+
 def host_lock(cfg: dict, wait_s: float):
-    """The host-wide review slot: one review at a time per host, whoever started it (a Woodpecker step, the timer sweep,
-    a person). Waits up to `wait_s` seconds, polling; returns the held file or None if the slot stayed taken."""
+    """A host-wide review slot: `executor.workers` reviews at a time per host (1 by default), whoever started them (a
+    Woodpecker step, the timer sweep, a person). Waits up to `wait_s` seconds, polling; returns the held file (its
+    `slot` attribute names which) or None if every slot stayed taken."""
     deadline = time.monotonic() + wait_s
     while True:
-        held = ai.lock(cfg, "host-review")
-        if held is not None or time.monotonic() >= deadline:
-            return held
+        for i in range(cfg["executor"]["workers"]):
+            held = ai.lock(cfg, slot_name(i))
+            if held is not None:
+                held.slot = i
+                return held
+        if time.monotonic() >= deadline:
+            return None
         time.sleep(min(2.0, max(0.05, deadline - time.monotonic())))
+
+
+@contextlib.contextmanager
+def all_other_slots(cfg: dict, mine: int | None):
+    """Yields True while this process holds every review slot but `mine` (none is running a review), else False."""
+    held, ok = [], True
+    try:
+        for i in range(cfg["executor"]["workers"]):
+            if i == mine:
+                continue
+            h = ai.lock(cfg, slot_name(i))
+            if h is None:
+                ok = False
+                break
+            held.append(h)
+        yield ok
+    finally:
+        for h in held:
+            h.close()
 
 
 def clean_stale(cfg: dict) -> None:
     """Remove what a killed review left: worktrees under state_dir/worktrees and refs/herdr-review/* in the clones.
-    Called only while holding the host lock (no other review is live here); skipped while a replay runs."""
+    Called only while holding every host slot (no other review is live here); skipped while a replay runs."""
     replay = ai.lock(cfg, "always-on-replay")
     if replay is None:
         return
@@ -2421,21 +2534,26 @@ def clean_stale(cfg: dict) -> None:
 _CLEANED = False
 
 
-def clean_stale_once(cfg: dict) -> None:
-    """clean_stale at most once per process (a `review --tier all` runs two tiers under the same slot)."""
+def clean_stale_once(cfg: dict, mine: int | None = 0) -> None:
+    """clean_stale at most once per process (a `review --tier all` runs two tiers under the same slot), and only while
+    no other slot runs a review (with executor.workers > 1 another one may be live; then nothing is cleaned)."""
     global _CLEANED
     if not _CLEANED:
         _CLEANED = True
-        clean_stale(cfg)
+        with all_other_slots(cfg, mine) as free:
+            if free:
+                clean_stale(cfg)
+            else:
+                ai.say("another review slot is busy; stale worktrees are left for a later run")
 
 
 def review_tier(cfg: dict, repo: str, n: int, tier_name: str, post_flag: bool, force: bool = False,
-                codex_blocked: bool = False) -> int:
+                codex_blocked: bool = False, quota_out: bool = False) -> int:
     """One review pass; then, in pipeline mode on, the merge step for tier 2, but only after a pass that posted a
     success itself. A head that already has one is merged by `poll`'s merge sweep, the merge path for every enrolled
     PR; a pass that skips merges nothing."""
     ctx: dict = {}
-    rc = _review_tier(cfg, repo, n, tier_name, post_flag, force, codex_blocked, ctx)
+    rc = _review_tier(cfg, repo, n, tier_name, post_flag, force, codex_blocked, ctx, quota_out)
     pipeline = ctx.get("pipeline")
     if tier_name == "tier2" and rc == OK and pipeline is not None and pipeline.mode is Mode.ON:
         merge_when_green(cfg, ctx["gh"], repo, n, ctx["sha"], pipeline)    # never raises; what the pass reports is unchanged
@@ -2443,7 +2561,7 @@ def review_tier(cfg: dict, repo: str, n: int, tier_name: str, post_flag: bool, f
 
 
 def _review_tier(cfg: dict, repo: str, n: int, tier_name: str, post_flag: bool, force: bool, codex_blocked: bool,
-                 ctx: dict) -> int:
+                 ctx: dict, quota_out: bool = False) -> int:
     global LAST_RESULT
     LAST_RESULT = None
     assert_not_replaying("a review of a live pull request")
@@ -2488,7 +2606,8 @@ def _review_tier(cfg: dict, repo: str, n: int, tier_name: str, post_flag: bool, 
             if not force and state.get(key).get("done_sha") == sha:
                 return SKIPPED
         elif not force and not needs_review(gh.statuses(repo, sha), tier["context"],
-                                            cfg["poll"]["pending_stale_minutes"], state.failed_here(key, sha),
+                                            cfg["poll"]["pending_stale_minutes"],
+                                            state.failed_here(key, sha) or fanout.claimed(cfg, repo, n, sha),
                                             tier_name == "tier2" and pipeline is not None
                                             and pipeline.mode is Mode.ON,
                                             host_recorded=state.get(key).get("agent_success") == {
@@ -2517,7 +2636,9 @@ def _review_tier(cfg: dict, repo: str, n: int, tier_name: str, post_flag: bool, 
             ai.say(f"{key} @ {sha[:12]}: {tier_name} daily budget exhausted (${spent:.2f} of ${budget:.2f} spent today, "
                    "UTC); review skipped, status unchanged")
             return SKIPPED
-        clean_stale_once(cfg)                           # only a run that will review; no-op runs leave things alone
+        if quota_out and tier_name == "tier2" and not ensemble:
+            return out_of_usage_wait(cfg, gh, repo, n, sha, tier, state, key, post_on)
+        clean_stale_once(cfg, getattr(slot, "slot", 0))  # only a run that will review; no-op runs leave things alone
         backend = None if ensemble else make_backend(cfg, tier)
         try:
             if ensemble:
@@ -2527,6 +2648,12 @@ def _review_tier(cfg: dict, repo: str, n: int, tier_name: str, post_flag: bool, 
         except (ReviewFailed, Refused) as e:
             if isinstance(e, UsageLimit):               # out of quota is nobody's strike; just retry next time
                 state.put(key, limit_sha=sha)
+                if tier_name == "tier2" and (e.bucket or "tier2") == "tier2" and not ensemble:
+                    fanout.outage_start(cfg, str(e))    # every account is out: alert once, tell this head now
+                    with contextlib.suppress(Exception):
+                        out_of_usage_wait(cfg, gh, repo, n, sha, tier, state, key, post_on)
+            elif isinstance(e, fanout.CapacityWait):    # no worker free / cluster unreachable: no strike either
+                pass
             elif isinstance(e, PermanentNotRun):         # not a strike either: it is parked until the head moves
                 state.put(key, permanent_sha=sha, permanent_base=str(ctx_base), permanent_why=str(e)[:200])
             elif isinstance(e, ReviewFailed):
@@ -2812,7 +2939,8 @@ def _run(cfg, gh, pr, repo, n, sha, tier_name, tier, backend, post_on, state, ke
         else:
             ai.say(f"{key} @ {sha[:12]}: max_comments_per_hour reached; comment skipped, status still posted")
     post_status(gh, repo, sha, context, decision, url, status_app_from(cfg))
-    state.put(key, failures=0, opus_approved=None, limit_sha=None, **({} if post_on else {"dry_sha": sha}))
+    state.put(key, failures=0, opus_approved=None, limit_sha=None, waiting_sha=None,
+              **({} if post_on else {"dry_sha": sha}))
     if post_on and decision.state == "success":
         record_agent_success(cfg, state, key, sha, str(pr.get("baseRefName") or "main"))
     elif post_on:
@@ -3469,34 +3597,88 @@ def poll(cfg: dict, repos: list[str], post_flag: bool) -> int:
                 worst = FAILED
         ordered = waiting_order(state, candidates)
         now = dt.datetime.now(dt.UTC)
+        workers = cfg["executor"]["workers"]
         ai.say(f"poll: {len(ordered)} head(s) in scope"
                + (f", oldest updated {age_text(ordered[0][1], now)} ago ({ordered[0][0]}#{ordered[0][1].get('number')})"
-                  if ordered else "") + f"; at most {cfg['poll']['max_per_run']} reviewed, longest-waiting first")
-        for i, (repo, p) in enumerate(ordered):
-            for tier_name in ("tier1", "tier2"):
-                if tier_name in out_of_quota:
-                    continue
-                if done >= cfg["poll"]["max_per_run"]:
-                    rest = ordered[i:]
-                    ai.say(f"max_per_run reached; {len(rest)} head(s) wait for the next poll, oldest updated "
-                           f"{age_text(rest[0][1], now)} ago ({rest[0][0]}#{rest[0][1].get('number')})")
-                    return worst
-                rc = _poll_one(cfg, repo, int(p["number"]), tier_name, post_flag, out_of_quota)
-                done += rc not in (SKIPPED,)
-                worst = FAILED if rc in (FAILED, REFUSED) else worst
-        return worst
+                  if ordered else "") + f"; at most {cfg['poll']['max_per_run']} reviewed, longest-waiting first, "
+               f"{workers} at a time ({cfg['executor']['kind']})")
+        pool = fanout.AccountPool(cfg)
+        if cfg["tiers"]["tier2"]["enabled"] and not pool.candidates():
+            out_of_quota.add("tier2")                   # every account is marked out: say so, try none this run
+            fanout.outage_start(cfg, "every reviewer account is marked out of usage")
+        run = {"done": 0, "busy": 0, "busy_max": 0, "worst": worst, "stopped": False}
+        if workers > 1:
+            clean_stale_once(cfg, None)                 # before any slot is in use: nothing of ours is live yet
+            fanout.register_secrets(cfg)
+        _poll_heads(cfg, ordered, post_flag, out_of_quota, run, now)
+        out = fanout.outage(cfg)
+        fanout.summary(cfg, in_scope=len(ordered), oldest_wait_h=age_text(ordered[0][1], now) if ordered else "-",
+                       reviewed=run["done"], workers=workers, busy_max=run["busy_max"],
+                       executor=cfg["executor"]["kind"], accounts=pool.status(),
+                       out_of_usage_since=out.get("since", ""), max_per_run_reached=run["stopped"])
+        return run["worst"]
     finally:
         held.close()
 
 
+def _poll_heads(cfg: dict, ordered: list[tuple[str, dict]], post_flag: bool, out_of_quota: set[str], run: dict,
+                now: dt.datetime) -> None:
+    """Review the heads in `ordered`, longest-waiting first, `executor.workers` at a time. Exactly-once holds as with one
+    worker: each review takes the PR's lock and a host slot. A head counts toward max_per_run once its review ran (a
+    skip frees its place at once); in flight counts too, so no more than max_per_run reviews start."""
+    lock, cap, workers = threading.Lock(), cfg["poll"]["max_per_run"], cfg["executor"]["workers"]
+
+    def one_head(repo: str, p: dict) -> None:
+        with lock:
+            run["busy"] += 1
+            run["busy_max"] = max(run["busy_max"], run["busy"])
+        try:
+            for tier_name in ("tier1", "tier2"):
+                quota_out = tier_name in out_of_quota
+                if quota_out and tier_name != "tier2":
+                    continue
+                rc = _poll_one(cfg, repo, int(p["number"]), tier_name, post_flag, out_of_quota, quota_out=quota_out)
+                with lock:
+                    run["done"] += rc not in (SKIPPED,)
+                    run["worst"] = FAILED if rc in (FAILED, REFUSED) else run["worst"]
+        finally:
+            with lock:
+                run["busy"] -= 1
+
+    def stop_at(i: int) -> None:
+        rest = ordered[i:]
+        run["stopped"] = True
+        ai.say(f"max_per_run reached; {len(rest)} head(s) wait for the next poll, oldest updated "
+               f"{age_text(rest[0][1], now)} ago ({rest[0][0]}#{rest[0][1].get('number')})")
+
+    if workers == 1:                                    # in this thread, exactly as before
+        for i, (repo, p) in enumerate(ordered):
+            if run["done"] >= cap:
+                return stop_at(i)
+            one_head(repo, p)
+        return None
+    inflight: set = set()
+    with concurrent.futures.ThreadPoolExecutor(workers, thread_name_prefix="review") as ex:
+        for i, (repo, p) in enumerate(ordered):
+            while inflight and (len(inflight) >= workers or run["done"] + len(inflight) >= cap):
+                _, inflight = concurrent.futures.wait(inflight, return_when=concurrent.futures.FIRST_COMPLETED)
+            if run["done"] >= cap:
+                stop_at(i)
+                break
+            inflight.add(ex.submit(one_head, repo, p))
+        concurrent.futures.wait(inflight)
+    return None
+
+
 def _poll_one(cfg: dict, repo: str, n: int, tier_name: str, post_flag: bool,
-              out_of_quota: set[str] | None = None, force: bool = False) -> int:
+              out_of_quota: set[str] | None = None, force: bool = False, quota_out: bool = False) -> int:
     try:
         return review_tier(cfg, repo, n, tier_name, post_flag, force,
-                           codex_blocked="codex" in (out_of_quota or ()))
+                           codex_blocked="codex" in (out_of_quota or ()), quota_out=quota_out)
     except UsageLimit as e:
         bucket = e.bucket or tier_name
-        ai.say(f"{repo}#{n} {tier_name}: {e}; no further {bucket} reviews in this poll run")
+        ai.say(f"{repo}#{n} {tier_name}: {e}; no further {bucket} reviews in this poll run"
+               + ("; waiting heads are told so" if bucket == "tier2" else ""))
         if out_of_quota is not None:
             out_of_quota.add(bucket)
         return FAILED

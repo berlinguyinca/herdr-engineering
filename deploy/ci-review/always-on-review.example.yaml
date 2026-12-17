@@ -184,3 +184,30 @@ backends:
     wrapper: []
     thinking: "off"                      # pi --thinking level
     diff_bytes: 60000                    # the diff is in the prompt (pi has no shell); cut here
+
+# ---- reviewer accounts, parallel workers, whiteale Slurm fan-out, out of usage (review_fanout.py) ----
+# All optional. Without them: one review at a time, on this host, with this host's own `claude` login (as before).
+# Details and enable steps: docs/operations/independent-ai-review.md, "Fan-out to whiteale".
+accounts: []                             # tried per review in `usage.strategy` order; one out of usage -> the next one
+#  - {name: main, kind: login}            # this host's own claude login (executor local only)
+#  - {name: sub2, kind: oauth_token, secret: REVIEW_CLAUDE_OAUTH_TOKEN_2}   # `claude setup-token` of a 2nd subscription
+#  - {name: paid, kind: api_key, secret: REVIEW_ANTHROPIC_API_KEY, daily_budget_usd: 50, enabled: false}
+#    secret = a NAME in ~/.config/herdr-engineering/secrets/ on the host that runs the reviewer (whiteale: the
+#    compute nodes' home, /mnt/beegfs/home/<user>/.config/herdr-engineering/secrets/ seen from the head)
+executor:
+  kind: local                            # local: reviews run here; slurm: each reviewer run is a Slurm job on whiteale
+  workers: 1                             # reviews at the same time (host slots; Slurm jobs for kind slurm)
+  slurm:
+    ssh: [ssh, -o, BatchMode=yes, -o, ConnectTimeout=30, -i, ~/.ssh/herdr_review_gate]   # key with the forced command
+    host: ""                             # [user@]host of the whiteale head (the gate only submits; reviews run on nodes)
+    cpus: 2
+    mem_mib: 4096
+    queue_timeout_s: 1800                # a job still pending this long is cancelled; no strike against the PR
+    poll_s: 10
+    connect_timeout_s: 120
+usage:
+  retry_minutes: 0                       # an account that hit its limit is skipped this long (15-30 with several)
+  strategy: failover                     # failover: accounts in order; round_robin: least recently used first
+alerts:
+  herdr_toast: false                     # also `herdr notification show` (when herdr is installed on this host)
+  command: []                            # argv; gets the alert row as JSON on stdin (e.g. a script posting to AGAR)
