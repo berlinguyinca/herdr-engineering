@@ -199,7 +199,7 @@ class PostgresSource(DurableSource):
                  use_checkpoints: bool = True, checkpoint_publish: bool = False,
                  inspector_snapshots: bool = False,
                  checkpoint_lock_wait: float = 0.0,
-                 checkpoint_budgets: Any = None):
+                 checkpoint_budgets: Any = None, require_checkpoint: bool = False):
         self._owned_runner = None
         if run is None:
             self._owned_runner = _LoopRunner()
@@ -214,6 +214,7 @@ class PostgresSource(DurableSource):
         self._query_lock = threading.RLock()
         self.checkpoint_enabled = bool(use_checkpoints and dsn and events_table == 'fabric_events')
         self.checkpoint_publish = checkpoint_publish
+        self.require_checkpoint = require_checkpoint
         self.checkpoint_lock_wait = checkpoint_lock_wait
         self.checkpoint_budgets = checkpoint_budgets  # None = projection_recovery defaults
         self.recovery_info = None

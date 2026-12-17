@@ -208,6 +208,11 @@ async def _read_prepared(source, code, policy):
                 raise
 
 
+class CheckpointRebuildRequired(CheckpointInvalid):
+    def __init__(self):
+        super().__init__('schema_rebuild_required')
+
+
 async def _read_prepared_once(source, code, policy):
     import asyncpg
     if source._conn is None or source._conn.is_closed():
@@ -215,6 +220,8 @@ async def _read_prepared_once(source, code, policy):
     conn = source._conn
     store = ProjectionStore(conn)
     if not await store.available():
+        if source.require_checkpoint:
+            raise CheckpointRebuildRequired()
         return None
     async with store.snapshot() as point:
         schema = await conn.fetchval('SELECT current_schema()')
@@ -226,7 +233,7 @@ async def _read_prepared_once(source, code, policy):
         # The legacy recovery_checkpoint_active table may not exist (migration
         # 0015 not applied, or tables dropped); guard with to_regclass so the
         # prepared read path never touches a missing legacy table.
-        if not candidates and not source.checkpoint_publish:
+        if not candidates and not source.checkpoint_publish and not source.require_checkpoint:
             if await conn.fetchval("SELECT to_regclass('recovery_checkpoint_active') IS NOT NULL"):
                 if await conn.fetchval('SELECT EXISTS(SELECT 1 FROM recovery_checkpoint_active)'):
                     return None
@@ -351,6 +358,8 @@ async def _read_prepared_once(source, code, policy):
             except (CheckpointInvalid, KeyError, TypeError, ValueError) as exc:
                 checkpoint = None
                 log.warning('projection checkpoint candidate rejected: %s%s',type(exc).__name__,_rejection_detail(exc))
+        if source.require_checkpoint:
+            raise CheckpointRebuildRequired()
         return await _read_complete(source, conn, point, structured, schema)
 
 
@@ -438,6 +447,8 @@ def _recover_repository(repo, source):
                 structured=prepared['structured'],coverage=prepared['coverage'])
             mode='checkpoint'
         except (ValueError,KeyError,TypeError) as exc:
+            if source.require_checkpoint:
+                raise CheckpointRebuildRequired() from exc
             from .projection_refresh import _safe_message
             log.warning('projection restore rejected; complete replay required: %s: %s',
                         type(exc).__name__,_safe_message(exc))
