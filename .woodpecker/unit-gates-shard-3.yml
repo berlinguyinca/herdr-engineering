@@ -91,7 +91,7 @@ steps:
     commands:
       - 'set -eu'
       - 'if [ -f .ci-unit-gates-not-applicable ]; then echo "unit-gates: no covered path changed; nothing to run"; exit 0; fi'
-      - 'if [ -f .ci-main-superseded ]; then echo "unit-gates: superseded by a newer push to main; nothing to run, nothing recorded"; exit 0; fi'
+      - 'if { [ "${CI_PIPELINE_EVENT:-}" = push ] && [ "${CI_COMMIT_BRANCH:-}" = main ] && [ -f .ci-main-superseded ]; }; then echo "unit-gates: superseded by a newer push to main; nothing to run, nothing recorded"; exit 0; fi'
       - 'bash scripts/ci/unit-gates.sh'
 
   # Main takes dozens of merges a day: if it moved since integrate-main, say so (conflict = fail, covered change = warning; policy in
@@ -100,5 +100,5 @@ steps:
     image: bash
     commands:
       - 'set -eu'
-      - 'if [ -f .ci-unit-gates-not-applicable ] || [ -f .ci-main-superseded ]; then echo "main-moved-check: nothing ran; nothing to re-check"; exit 0; fi'
+      - 'if [ -f .ci-unit-gates-not-applicable ] || { [ "${CI_PIPELINE_EVENT:-}" = push ] && [ "${CI_COMMIT_BRANCH:-}" = main ] && [ -f .ci-main-superseded ]; }; then echo "main-moved-check: nothing ran; nothing to re-check"; exit 0; fi'
       - 'bash scripts/ci/main-moved-check.sh'

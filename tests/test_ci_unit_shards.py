@@ -501,6 +501,12 @@ def test_pushes_to_main_use_the_same_three_shards_not_an_unsharded_job() -> None
     for i in range(1, SHARDS + 1):
         text = "\n".join(c for s in yaml.safe_load((WOODPECKER / f"unit-gates-shard-{i}.yml").read_text())["steps"] for c in s["commands"])
         assert ".ci-main-superseded" in text and "scripts/ci-pipeline-freshness.sh" in text
+        supersession = [line for line in text.splitlines()
+                        if "exit 0" in line and "[ -f .ci-main-superseded ]" in line]
+        assert len(supersession) == 2
+        assert all('"${CI_PIPELINE_EVENT:-}" = push' in line and
+                   '"${CI_COMMIT_BRANCH:-}" = main' in line for line in supersession)
+
 
 
 def test_each_shard_writes_its_own_journal_and_the_retry_history_names_the_workflow() -> None:
