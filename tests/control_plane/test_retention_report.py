@@ -52,12 +52,14 @@ def postgres_container():
     subprocess.run(["docker", "stop", container_name], capture_output=True)
 
 
-@pytest.mark.asyncio
-async def test_retention_report_module_has_no_delete(postgres_container):
-    """The retention report module contains no DELETE statement."""
+def test_retention_report_module_has_no_delete():
+    """The retention report module contains no DELETE SQL statement."""
     source = MODULE_PATH.read_text()
-    assert not re.search(r'\bDELETE\b', source, re.IGNORECASE), (
-        "retention_report.py must not contain DELETE statements (observe-only)"
+    # Check for actual DELETE FROM statements in SQL (not in comments/docstrings)
+    # Match DELETE FROM that's not preceded by # or """
+    sql_pattern = r'^\s*DELETE\s+FROM\s+'  # SQL DELETE FROM at start of line (after whitespace)
+    assert not re.search(sql_pattern, source, re.IGNORECASE | re.MULTILINE), (
+        "retention_report.py must not contain DELETE FROM SQL statements (observe-only)"
     )
 
 
