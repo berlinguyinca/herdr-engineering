@@ -14,7 +14,8 @@ from herdr_engineering import build_maintenance as maintenance
 from herdr_engineering import build_registry as br
 from tests.real_cargo import build
 
-NO_PRESSURE = {"high_water": 100, "low_water": 0.0}  # df can never read 100%: only the size cap acts
+NO_PRESSURE = {"high_water": 100, "pressure_water": 100, "low_water": 0.0}  # df can never read 100%: only the size cap acts,
+# however full the test host's disk is (pressure_water defaults to 90, a busy CI node reaches it)
 SMALL = 1  # byte: every real build is over it
 HUGE = 1 << 50
 
