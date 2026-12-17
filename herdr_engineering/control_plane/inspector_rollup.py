@@ -1,75 +1,73 @@
 """Idempotent usage rollup writer (issue #1046).
 
-Applies usage events to the rollup table with dedup on event_id so redelivery never double counts.
+Applies one inspector usage event to ``inspector_rollup``, deduped on ``event_id`` so a redelivered event
+never double counts. Tables come from migration 0057.
 """
 from __future__ import annotations
 
+from datetime import UTC, date, datetime
 from typing import Any
+
+#: The rollup key. ``day`` is derived from the event's own time, not the ingest time, so a backfill of
+#: yesterday's events lands in yesterday's bucket.
+KEY_COLUMNS = ("day", "session_id", "agent_id", "model_id", "tool_name", "event_kind")
+
+
+def _occurred_day(event: dict[str, Any]) -> date:
+    """The rollup bucket day, from the event's own timestamp (UTC when naive).
+
+    Returns a ``datetime.date``, not an ISO string: asyncpg binds a ``DATE`` parameter from a date object and
+    rejects a str outright, so passing one would fail at the driver rather than in the database.
+    """
+    occurred_at = event.get("occurred_at") or event.get("source_timestamp")
+    if not occurred_at:
+        raise ValueError("event must have occurred_at or source_timestamp")
+    if isinstance(occurred_at, str):
+        occurred_at = datetime.fromisoformat(occurred_at.replace("Z", "+00:00"))
+    if occurred_at.tzinfo is None:
+        occurred_at = occurred_at.replace(tzinfo=UTC)
+    return occurred_at.date()
 
 
 async def apply_event(conn, event: dict[str, Any]) -> bool:
-    """Apply a usage event to the rollup, deduped on event_id.
-    
-    Returns True if the event was applied (not a duplicate), False if already seen.
-    
-    Increments counters for (day, session, agent, model, tool, kind) in the same transaction.
+    """Apply ``event`` to the rollup. Returns True when it was new, False when already seen.
+
+    Raises ValueError when ``event_id`` or a timestamp is missing.
+
+    The dedup gate and the counter increment are one transaction: ``rollup_seen`` is claimed with
+    ``ON CONFLICT DO NOTHING`` and the number of rows that came back decides whether the counter moves. Doing
+    the claim and the increment separately would let a crash between them record the event as seen without
+    counting it, and would let two concurrent callers both pass a read-then-write check and count it twice.
+    ``conn`` may be a pool, a connection, or a transaction that already owns outer work: ``transaction()``
+    nests (SAVEPOINT) when one is already open.
     """
     event_id = event.get("event_id")
     if not event_id:
         raise ValueError("event_id is required")
-    
-    # Check dedup table first
-    existing = await conn.fetchval(
-        "SELECT 1 FROM rollup_seen WHERE event_id = $1",
-        event_id
-    )
-    if existing:
-        return False  # already applied
-    
-    # Extract dimensions
-    occurred_at = event.get("occurred_at") or event.get("source_timestamp")
-    if not occurred_at:
-        raise ValueError("event must have occurred_at or source_timestamp")
-    
-    from datetime import datetime
-    if isinstance(occurred_at, str):
-        occurred_at = datetime.fromisoformat(occurred_at.replace("Z", "+00:00"))
-    
-    day = occurred_at.date().isoformat()
-    session_id = event.get("session_id", "")
-    agent_id = event.get("agent_id", "")
-    model = event.get("model", "")
-    tool = event.get("tool", "")
-    kind = event.get("kind", "")
-    
-    tokens_in = event.get("tokens_in", 0) or 0
-    tokens_out = event.get("tokens_out", 0) or 0
-    cost_usd = event.get("cost_usd", 0.0) or 0.0
-    
-    # Insert into rollup_seen first (dedup gate), in transaction
-    result = await conn.execute(
-        """INSERT INTO rollup_seen (event_id, applied_at)
-           VALUES ($1, now())
-           ON CONFLICT (event_id) DO NOTHING""",
-        event_id
-    )
-    
-    # Check if we actually inserted (not a duplicate)
-    if result == "INSERT 0 0":
-        return False  # already seen
-    
-    # Upsert into rollup table (schema matches migration 0057)
-    await conn.execute(
-        """INSERT INTO inspector_rollup
-           (day, session_id, agent_id, model_id, tool_name, event_kind,
-            count, first_seen, last_seen)
-           VALUES ($1, $2, $3, $4, $5, $6,
-                   1, now(), now())
-           ON CONFLICT (day, session_id, agent_id, model_id, tool_name, event_kind)
-           DO UPDATE SET
-             count = inspector_rollup.count + 1,
-             last_seen = now()""",
-        day, session_id, agent_id, model, tool, kind
-    )
-    
+    day = _occurred_day(event)
+
+    async with conn.transaction():
+        claim = await conn.execute(
+            "INSERT INTO rollup_seen (event_id, applied_at) VALUES ($1::uuid, now())"
+            " ON CONFLICT (event_id) DO NOTHING",
+            str(event_id),
+        )
+        if claim != "INSERT 0 1":  # asyncpg reports the row count; anything else means the row was there
+            return False
+
+        await conn.execute(
+            "INSERT INTO inspector_rollup"
+            " (day, session_id, agent_id, model_id, tool_name, event_kind, count, first_seen, last_seen)"
+            " VALUES ($1::date, $2, $3, $4, $5, $6, 1, now(), now())"
+            " ON CONFLICT (day, session_id, agent_id, model_id, tool_name, event_kind) DO UPDATE SET"
+            " count = inspector_rollup.count + 1, last_seen = now()",
+            day,
+
+            event.get("session_id", ""),
+            event.get("agent_id", ""),
+            event.get("model", ""),
+            event.get("tool", ""),
+            event.get("kind", ""),
+        )
+
     return True

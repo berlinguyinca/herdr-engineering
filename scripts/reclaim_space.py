@@ -1,126 +1,118 @@
-"""Space reclamation and size measurement tooling (issue #1070).
+"""Space reclamation planning (issue #1070).
 
-Records database and table sizes and prints (never runs by default) the pg_repack or VACUUM FULL commands.
+Records database and per-table sizes and PRINTS the ``pg_repack`` / ``VACUUM FULL`` commands an operator would
+run. It never runs them: ``docs/specs/2026-12-05-control-plane-memory-design.md`` puts "executing reclamation"
+and "running anything against the live database" out of scope for this tool, and a ``VACUUM FULL`` takes an
+ACCESS EXCLUSIVE lock for as long as it runs -- that choice of window belongs to a person, not to a script.
+
+So this tool measures and plans, and writes a before-record. There is deliberately no ``--execute``: an option
+that promised to run reclamation while running nothing would put ``executed: true`` in the JSON record for work
+that never happened, which is worse than not offering it.
 """
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
+
+#: pg_statio_user_tables lists every partition as its own row. Roll them into one number per partitioned table
+#: so the report does not show a hundred ``inspector_events_*`` rows and hide the tables that matter.
+_MEASURE_SQL = """
+    SELECT c.relname AS name, pg_total_relation_size(c.oid) AS size_bytes
+    FROM pg_catalog.pg_class c
+    WHERE c.relkind IN ('r', 'p')
+      AND c.relnamespace = 'public'::regnamespace
+      AND NOT c.relispartition
+    ORDER BY pg_total_relation_size(c.oid) DESC
+    LIMIT 50
+"""
 
 
-async def measure(conn) -> dict:
-    """Measure database and per-table sizes.
-    
-    Returns dict with pg_database_size and per-table sizes.
-    """
+_QUOTE = '"{}"'.format
+
+
+def _quote_ident(name: str) -> str:
+    """Double-quote a SQL identifier for the printed command, doubling any embedded quote."""
+    return _QUOTE(name.replace('"', '""'))
+
+
+async def measure(conn) -> dict[str, Any]:
+    """Measure the current database and its user tables. Returns sizes in bytes."""
     db_size = await conn.fetchval("SELECT pg_database_size(current_database())")
-    
-    tables = await conn.fetch("""
-        SELECT relname, pg_total_relation_size(relid) as size_bytes
-        FROM pg_catalog.pg_statio_user_tables
-        ORDER BY pg_total_relation_size(relid) DESC
-        LIMIT 20
-    """)
-    
+    rows = await conn.fetch(_MEASURE_SQL)
     return {
-        "database_size_bytes": db_size,
-        "tables": [
-            {"name": row["relname"], "size_bytes": row["size_bytes"]}
-            for row in tables
-        ]
+        "database_size_bytes": int(db_size),
+        "tables": [{"name": r["name"], "size_bytes": int(r["size_bytes"] or 0)} for r in rows],
     }
 
 
-async def plan(conn, tables: list[str], tool: str = "pg_repack") -> list[str]:
-    """Plan reclamation commands for the given tables.
-    
-    Returns list of command strings. Does not execute them.
+def plan(tables: list[str], tool: str = "pg_repack") -> list[str]:
+    """The commands an operator would run for ``tables``. Pure: no connection, nothing executed.
+
+    ``tool`` is ``pg_repack`` (online, needs the extension and the external binary) or ``vacuum``
+    (``VACUUM FULL``, built in, rewrites the table under an ACCESS EXCLUSIVE lock).
     """
-    commands = []
-    
     if tool == "pg_repack":
-        for table in tables:
-            commands.append(f"pg_repack --table {table} --no-order")
-    elif tool == "vacuum":
-        for table in tables:
-            commands.append(f"VACUUM FULL {table};")
-    else:
-        raise ValueError(f"Unknown tool: {tool}")
-    
-    return commands
+        return [f"pg_repack --table {_quote_ident(t)} --no-order" for t in tables]
+    if tool == "vacuum":
+        return [f"VACUUM FULL {_quote_ident(t)};" for t in tables]
+    raise ValueError(f"Unknown tool: {tool!r}; expected 'pg_repack' or 'vacuum'")
 
 
-def main(argv: list[str]) -> int:
-    """CLI entry point for space reclamation tooling."""
-    parser = argparse.ArgumentParser(description="Measure database sizes and plan reclamation")
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Measure database sizes and print the reclamation commands (never runs them)")
     parser.add_argument("--dsn", required=True, help="Postgres DSN")
-    parser.add_argument("--tables", nargs="*", help="Tables to reclaim (default: all user tables)")
-    parser.add_argument("--tool", choices=["pg_repack", "vacuum"], default="pg_repack", help="Reclamation tool")
-    parser.add_argument("--execute", action="store_true", help="Execute the commands (dangerous)")
-    parser.add_argument("--json", action="store_true", help="Output as JSON")
-    parser.add_argument("--output", help="Write before/after JSON record to this file")
-    
+    parser.add_argument("--tables", nargs="*", help="Tables to plan for (default: every user table found)")
+    parser.add_argument("--tool", choices=["pg_repack", "vacuum"], default="pg_repack")
+    parser.add_argument("--json", action="store_true", help="Print the record as JSON")
+    parser.add_argument("--output", help="Write the before-record JSON to this file")
+
     args = parser.parse_args(argv)
-    
-    import asyncio
-    import asyncpg
-    
-    async def run_tool():
+
+    async def run() -> dict[str, Any]:
+        import asyncpg
+
         conn = await asyncpg.connect(args.dsn)
         try:
             before = await measure(conn)
-            
-            if not args.tables:
-                # Get all user tables
-                tables = [row["name"] for row in before["tables"]]
-            else:
-                tables = args.tables
-            
-            commands = await plan(conn, tables, args.tool)
-            
-            if args.execute:
-                print(f"Executing {len(commands)} commands...")
-                # In real implementation, would execute here
-                # For now, just print them
-                for cmd in commands:
-                    print(f"  {cmd}")
-            
-            after = await measure(conn) if args.execute else None
-            
-            result = {
-                "timestamp": datetime.now(timezone.utc).isoformat(),
-                "before": before,
-                "commands": commands,
-                "executed": args.execute,
-                "after": after,
-            }
-            
-            if args.output:
-                Path(args.output).write_text(json.dumps(result, indent=2))
-                print(f"Wrote record to {args.output}")
-            
-            return result
         finally:
             await conn.close()
-    
-    result = asyncio.run(run_tool())
-    
+
+        tables = args.tables or [t["name"] for t in before["tables"]]
+        return {
+            "timestamp": datetime.now(UTC).isoformat(),
+            "tool": args.tool,
+            "before": before,
+            "commands": plan(tables, args.tool),
+            # Always false: this tool plans only. Kept so a reader of an old record is not left guessing.
+            "executed": False,
+        }
+
+    result = asyncio.run(run())
+
+    if args.output:
+        Path(args.output).write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+        if not args.json:
+            print(f"Wrote record to {args.output}")
+
     if args.json:
         print(json.dumps(result, indent=2))
     else:
         print(f"Database size: {result['before']['database_size_bytes']:,} bytes")
-        print(f"\nTop tables by size:")
-        for table in result['before']['tables'][:10]:
+        print("\nTop tables by size:")
+        for table in result["before"]["tables"][:10]:
             print(f"  {table['name']}: {table['size_bytes']:,} bytes")
-        print(f"\nPlanned commands ({len(result['commands'])}):")
-        for cmd in result['commands'][:5]:
+        print(f"\nCommands to run by hand ({len(result['commands'])}), with {args.tool}:")
+        for cmd in result["commands"]:
             print(f"  {cmd}")
-        if len(result['commands']) > 5:
-            print(f"  ... and {len(result['commands']) - 5} more")
-    
+        print("\nNothing was executed. VACUUM FULL takes an ACCESS EXCLUSIVE lock while it runs;"
+              "\npick the window yourself.")
+
     return 0
 
 

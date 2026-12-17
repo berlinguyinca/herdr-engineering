@@ -1,149 +1,174 @@
-"""W1: Inspector partition retention job (issue #1053).
+"""Inspector partition retention (issue #1053, control-plane memory design W1).
 
-Drops day partitions older than a configurable ingest-time TTL.
-Defaults to report-only (dry_run=True, enabled=False).
+Drops day partitions of ``inspector_events`` older than an ingest-time TTL. Off and report-only by default:
+``RetentionConfig()`` is ``enabled=False, dry_run=True``, so importing this module and calling ``run`` changes
+nothing.
+
+Two independent gates, both of which must open before a partition is dropped:
+
+* ``enabled`` -- the job may act at all.
+* ``dry_run`` -- the job reports only.
+
+``plan()`` always answers "which partitions are past the TTL", whether or not the job is enabled, so an
+operator can see what retention *would* do without enabling anything. ``run()`` returns that same list in
+dry-run mode; only an enabled, non-dry-run call drops.
 """
 from __future__ import annotations
 
 import argparse
+import asyncio
+import json
 import logging
 import re
 import sys
 from dataclasses import dataclass
 from datetime import date, timedelta
-from typing import Any
 
 log = logging.getLogger(__name__)
+
+#: Partition names are made by migration 0057 and ``fabric_partitioning.ensure_partitions`` from the day
+#: they cover. A partition whose name does not carry a date is never dropped: it is not ours to interpret.
+_NAME = re.compile(r"^inspector_events_y(\d{4})m(\d{2})d(\d{2})$")
 
 
 @dataclass(frozen=True)
 class RetentionConfig:
-    """Configuration for inspector partition retention.
-    
-    ttl_days: Age threshold for partitions to drop (default 30).
-    enabled: Must be True for run() to drop partitions (default False).
-    dry_run: If True, only report partitions that would be dropped (default True).
-    """
+    """Retention settings. Defaults are safe: nothing is enabled and nothing is dropped."""
+
     ttl_days: int = 30
     enabled: bool = False
     dry_run: bool = True
 
+    def __post_init__(self) -> None:
+        if self.ttl_days < 0:
+            raise ValueError(f"ttl_days must not be negative, got {self.ttl_days}")
 
-def _partition_name_to_date(part_name: str) -> date | None:
-    """Extract the date from a partition name like 'inspector_events_y2026m12d05'.
-    
-    Returns None if the name doesn't match the pattern.
-    """
-    match = re.search(r"inspector_events_y(\d{4})m(\d{2})d(\d{2})", part_name)
+
+def _partition_date(part_name: str) -> date | None:
+    """The day a partition name covers, or None when the name is not one of ours."""
+    match = _NAME.match(part_name.split(".")[-1])  # tolerate a schema-qualified name
     if not match:
         return None
-    
-    year, month, day = match.groups()
+    year, month, day = (int(g) for g in match.groups())
     try:
-        return date(int(year), int(month), int(day))
-    except ValueError:
+        return date(year, month, day)
+    except ValueError:  # e.g. y2026m13d45: a name that looks ours but is not
         return None
 
 
 async def plan(conn, cfg: RetentionConfig) -> list[str]:
-    """Return the list of partitions older than ttl_days.
-    
-    Does not drop anything. Used for reporting and dry-run mode.
+    """Partitions whose day is entirely older than ``cfg.ttl_days``, oldest first.
+
+    Reads the partition bounds from the catalog rather than parsing names alone, so a partition is only ever a
+    candidate when *every* row it could hold is past the cutoff. Name parsing is the fallback for a partition
+    attached outside the normal naming scheme, and even then it must parse.
+
+    Drops nothing, and is safe to call whatever ``enabled``/``dry_run`` say.
     """
     cutoff = date.today() - timedelta(days=cfg.ttl_days)
-    
-    # Get all partitions for inspector_events
-    partitions = await conn.fetch("""
-        SELECT inhrelid::regclass::text AS part_name
-        FROM pg_inherits
-        WHERE inhparent = 'inspector_events'::regclass
-        ORDER BY inhrelid::regclass::text
-    """)
-    
-    old_partitions = []
-    for row in partitions:
+
+    rows = await conn.fetch(
+        """
+        SELECT c.relname AS part_name,
+               COALESCE(pg_get_expr(c.relpartbound, c.oid), '') AS bounds
+        FROM pg_inherits i
+        JOIN pg_class c ON c.oid = i.inhrelid
+        JOIN pg_class parent ON parent.oid = i.inhparent
+        WHERE parent.relname = 'inspector_events'
+        """)
+
+    candidates: list[tuple[date, str]] = []
+    for row in rows:
         part_name = row["part_name"]
-        part_date = _partition_name_to_date(part_name)
-        
-        if part_date and part_date < cutoff:
-            old_partitions.append(part_name)
-    
-    return old_partitions
+        # A DEFAULT partition holds anything, including fresh rows, so it is never a candidate. Its bounds
+        # render as "DEFAULT"; a RANGE partition renders as "FOR VALUES FROM ('2026-11-07') TO ('2026-11-08')".
+        # An unparseable bound is also skipped: a partition whose bounds this cannot read is not ours to drop.
+        if not row["bounds"].upper().startswith("FOR VALUES"):
+            continue
+        day = _partition_date(part_name)
+        if day is not None and day < cutoff:
+            candidates.append((day, part_name))
+
+    candidates.sort()
+    return [name for _, name in candidates]
 
 
 async def run(conn, cfg: RetentionConfig) -> list[str]:
-    """Drop partitions older than ttl_days.
-    
-    Returns the list of partitions that were dropped (or would be dropped in dry-run).
-    Does nothing if enabled=False.
+    """Drop the expired partitions, or report them. Returns the partitions it acted on.
+
+    A disabled job returns ``[]`` without even looking, so an unconfigured deployment does no work at all. An
+    enabled dry run returns the partitions it *would* drop, which is what an operator wants to see before
+    flipping ``dry_run`` off.
     """
     if not cfg.enabled:
-        log.info("inspector retention is disabled (enabled=False)")
+        log.info("inspector partition retention is disabled (enabled=False); nothing to do")
         return []
-    
-    old_partitions = await plan(conn, cfg)
-    
-    if not old_partitions:
-        log.info("no partitions older than %d days", cfg.ttl_days)
+
+    expired = await plan(conn, cfg)
+    if not expired:
+        log.info("no inspector partitions older than %d days", cfg.ttl_days)
         return []
-    
+
     if cfg.dry_run:
-        log.info("dry-run: would drop %d partitions: %s", len(old_partitions), old_partitions)
-        return old_partitions
-    
-    # Actually drop the partitions
-    dropped = []
-    for part_name in old_partitions:
+        log.info("dry run: would drop %d partition(s): %s", len(expired), ", ".join(expired))
+        return expired
+
+    dropped: list[str] = []
+    for part_name in expired:
+        # Re-derive the identifier from the catalog name we just read, and quote it. It came from pg_class, so
+        # it is a real relation, but quoting keeps a hostile name from becoming two statements.
+        quoted = '"{}"'.format(part_name.replace('"', '""'))
         try:
-            await conn.execute(f"DROP TABLE {part_name}")
-            log.info("dropped partition %s", part_name)
-            dropped.append(part_name)
-        except Exception as exc:
-            log.error("failed to drop partition %s: %s", part_name, exc)
-    
+            await conn.execute(f"DROP TABLE {quoted}")
+        except Exception as exc:  # one bad partition must not abandon the rest
+            log.error("could not drop partition %s: %s", part_name, exc)
+            continue
+        log.info("dropped partition %s", part_name)
+        dropped.append(part_name)
     return dropped
 
 
-def main(argv: list[str]) -> int:
-    """CLI entry point for inspector partition retention."""
-    parser = argparse.ArgumentParser(description="Inspector partition retention job")
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Inspector partition retention (report-only by default)")
     parser.add_argument("--dsn", required=True, help="PostgreSQL DSN")
-    parser.add_argument("--ttl-days", type=int, default=30, help="Age threshold in days (default: 30)")
-    parser.add_argument("--enabled", action="store_true", help="Enable real partition drops")
-    parser.add_argument("--dry-run", action="store_true", help="Only report, do not drop")
-    parser.add_argument("--json", action="store_true", help="Output as JSON")
-    
+    parser.add_argument("--ttl-days", type=int, default=30)
+    parser.add_argument("--enabled", action="store_true",
+                        help="let the job act; without it nothing is dropped even with --no-dry-run")
+    parser.add_argument("--dry-run", action="store_true", help="report only (the default)")
+    parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
-    
-    cfg = RetentionConfig(
-        ttl_days=args.ttl_days,
-        enabled=args.enabled,
-        dry_run=not args.enabled or args.dry_run,
-    )
-    
-    import asyncio
-    import json
-    
-    async def run_job():
+
+    if args.ttl_days < 0:
+        parser.error("--ttl-days must not be negative")
+
+    cfg = RetentionConfig(ttl_days=args.ttl_days, enabled=args.enabled,
+                          dry_run=args.dry_run or not args.enabled)
+
+    async def run_job() -> list[str]:
         import asyncpg
+
         conn = await asyncpg.connect(args.dsn)
         try:
             return await run(conn, cfg)
         finally:
             await conn.close()
-    
+
     partitions = asyncio.run(run_job())
-    
+
     if args.json:
-        print(json.dumps({"partitions": partitions, "count": len(partitions)}, indent=2))
+        print(json.dumps({"partitions": partitions, "count": len(partitions),
+                          "enabled": cfg.enabled, "dry_run": cfg.dry_run}, indent=2))
     else:
+        verb = "would be" if cfg.dry_run else "were"
         if not partitions:
-            print("No partitions to drop.")
+            print("No expired inspector partitions.")
         else:
-            print(f"Partitions {'that would be' if cfg.dry_run else ''} dropped ({len(partitions)}):")
+            print(f"Partition(s) {verb} dropped ({len(partitions)}), ttl_days={cfg.ttl_days}:")
             for part in partitions:
                 print(f"  {part}")
-    
+        if not cfg.enabled:
+            print("\nThe job is disabled; pass --enabled to let it act.")
+
     return 0
 
 

@@ -1,8 +1,10 @@
 -- Migration 0057: Inspector telemetry tables (W1 from control-plane memory design)
 -- Creates day-partitioned inspector detail tables and the rollup table.
 -- Additive only: no change to fabric_events.
-
-BEGIN;
+--
+-- No BEGIN/COMMIT here on purpose: control_plane.db.Migrator wraps every migration file in its own
+-- BEGIN/COMMIT (db.py) so a failure rolls the whole file back. A nested COMMIT would end that
+-- transaction early and leave the rest of the file committed even if a later statement failed.
 
 -- Inspector events: partitioned by day on ingest time, keyed by event_id
 CREATE TABLE IF NOT EXISTS inspector_events (
@@ -56,30 +58,35 @@ CREATE INDEX IF NOT EXISTS idx_inspector_rollup_agent
 CREATE INDEX IF NOT EXISTS idx_rollup_seen_applied 
     ON rollup_seen (applied_at DESC);
 
--- Create partitions for today and 7 days ahead
+-- A DEFAULT partition so an event whose ingest_time falls outside every created day partition is
+-- never rejected: without it an insert lands in no partition and raises 'no partition of relation
+-- ... found for row', losing telemetry the moment ensure_partitions falls behind.
+CREATE TABLE IF NOT EXISTS inspector_events_default PARTITION OF inspector_events DEFAULT;
+
+-- Seed day partitions for today and the next DAYS_AHEAD days. This is a convenience so a fresh
+-- install is writable immediately; ongoing maintenance is control_plane.fabric_partitioning
+-- .ensure_partitions(), which the ingest job calls on its schedule.
 DO $$
 DECLARE
-    start_date DATE := CURRENT_DATE;
-    end_date DATE := CURRENT_DATE + INTERVAL '7 days';
-    part_name TEXT;
-    part_start DATE;
+    days_ahead CONSTANT INTEGER := 30;
+    part_start DATE := CURRENT_DATE;
     part_end DATE;
+    part_name TEXT;
 BEGIN
-    part_start := start_date;
-    WHILE part_start < end_date LOOP
-        part_end := part_start + INTERVAL '1 day';
-        part_name := 'inspector_events_y' || TO_CHAR(part_start, 'YYYY') || 'm' || TO_CHAR(part_start, 'MM') || 'd' || TO_CHAR(part_start, 'DD');
-        
-        IF NOT EXISTS (SELECT 1 FROM pg_class WHERE relname = part_name) THEN
-            EXECUTE format(
-                'CREATE TABLE %I PARTITION OF inspector_events FOR VALUES FROM (%L) TO (%L)',
-                part_name, part_start, part_end
-            );
+    WHILE part_start < CURRENT_DATE + days_ahead LOOP
+        part_end := part_start + 1;
+        part_name := 'inspector_events_y' || TO_CHAR(part_start, 'YYYY')
+                     || 'm' || TO_CHAR(part_start, 'MM')
+                     || 'd' || TO_CHAR(part_start, 'DD');
+
+        IF NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                       WHERE c.relname = part_name AND n.nspname = current_schema())
+        THEN
+            EXECUTE format('CREATE TABLE %I PARTITION OF inspector_events FOR VALUES FROM (%L) TO (%L)',
+                           part_name, part_start, part_end);
             RAISE NOTICE 'Created partition %', part_name;
         END IF;
-        
+
         part_start := part_end;
     END LOOP;
 END $$;
-
-COMMIT;

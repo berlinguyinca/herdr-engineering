@@ -1,225 +1,229 @@
-"""Tests for inspector partition retention (issue #1053).
+"""Inspector partition retention (issue #1053, design W1).
 
-Real Postgres, no mocks. Verifies:
-1. plan() lists partitions older than ttl_days
-2. dry_run does not drop partitions
-3. run() with enabled=False does nothing
-4. rollups are unchanged after a drop
+The operator decision on record is "30 days, measured on ingest time, then drop the partition". These tests hold
+that against a real Postgres carrying migration 0057, and above all hold the two safety gates: a retention job
+that drops the wrong partition destroys the only copy of the detail, and ``inspector_rollup`` must survive every
+drop untouched because it is what outlives the detail.
 """
 from __future__ import annotations
 
 import asyncio
+import shutil
 from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
 
+from herdr_engineering.control_plane.db import Migrator
+from herdr_engineering.control_plane.fabric_partitioning import ensure_partitions
 from herdr_engineering.control_plane.inspector_retention import (
     RetentionConfig,
-    _partition_name_to_date,
+    _partition_date,
     plan,
     run,
 )
+from tests.control_plane._private_pg import private_postgres
 
+MIGRATION_DIR = Path(__file__).resolve().parents[2] / "deploy" / "control-plane" / "migrations"
 MODULE_PATH = Path(__file__).resolve().parents[2] / "herdr_engineering" / "control_plane" / "inspector_retention.py"
 
 
-@pytest.fixture(scope="function")
-def postgres_container():
-    """Spin up a disposable Postgres container."""
-    import subprocess
-    import time
-    import uuid
-    
-    container_name = f"test-inspector-retention-{uuid.uuid4().hex[:8]}"
-    
-    subprocess.run([
-        "docker", "run", "--rm", "-d",
-        "--name", container_name,
-        "-e", "POSTGRES_PASSWORD=test",
-        "-e", "POSTGRES_DB=test_db",
-        "-p", "54326:5432",
-        "postgres:16-alpine"
-    ], check=True)
-    
-    for _ in range(30):
-        result = subprocess.run(
-            ["docker", "exec", container_name, "pg_isready", "-U", "postgres"],
-            capture_output=True
-        )
-        if result.returncode == 0:
-            break
-        time.sleep(1)
-    else:
-        pytest.fail("Postgres container did not become ready")
-    
-    yield "postgresql://postgres:test@localhost:54326/test_db"
-    
-    subprocess.run(["docker", "stop", container_name], capture_output=True)
+@pytest.fixture()
+def pg(tmp_path):
+    """A private Postgres with 0057 applied, on a loop the whole test body can share."""
+    asyncpg = pytest.importorskip("asyncpg")
+    migrations = tmp_path / "migrations"
+    migrations.mkdir()
+    shutil.copyfile(MIGRATION_DIR / "0057_inspector_telemetry_tables.sql", migrations / "0057_inspector_telemetry_tables.sql")
+    with private_postgres() as dsn:
+        if dsn is None:
+            pytest.skip("no postgres binaries and no docker")
+
+        loop = asyncio.new_event_loop()
+        try:
+            async def go():
+                conn = await asyncpg.connect(dsn)
+                await Migrator(conn).apply(str(migrations))
+                return conn
+            conn = loop.run_until_complete(go())
+            yield loop, asyncpg, dsn, conn
+        finally:
+            loop.run_until_complete(conn.close())
+            loop.close()
 
 
-def test_partition_name_parsing():
-    """Partition names can be parsed to extract the date."""
-    assert _partition_name_to_date("inspector_events_y2026m12d05") == date(2026, 12, 5)
-    assert _partition_name_to_date("inspector_events_y2025m01d15") == date(2025, 1, 15)
-    assert _partition_name_to_date("invalid_name") is None
+def _name_for(day: date) -> str:
+    return f"inspector_events_y{day.year}m{day.month:02d}d{day.day:02d}"
 
 
-@pytest.mark.asyncio
-async def test_plan_lists_old_partitions(postgres_container):
-    """plan() returns partitions older than ttl_days."""
-    import asyncpg
-    
-    conn = await asyncpg.connect(postgres_container)
-    try:
-        # Create partitioned table
-        await conn.execute("""
-            CREATE TABLE inspector_events (
-                event_id UUID,
-                ingest_time TIMESTAMPTZ NOT NULL
-            ) PARTITION BY RANGE (ingest_time)
-        """)
-        
-        # Create partitions at different ages
-        today = date.today()
-        for days_ago in [5, 10, 29, 31, 40, 50]:
-            part_date = today - timedelta(days=days_ago)
-            part_name = f"inspector_events_y{part_date.year}m{part_date.month:02d}d{part_date.day:02d}"
-            part_start = part_date.isoformat()
-            part_end = (part_date + timedelta(days=1)).isoformat()
-            
-            await conn.execute(f"""
-                CREATE TABLE {part_name} PARTITION OF inspector_events
-                FOR VALUES FROM ('{part_start}') TO ('{part_end}')
-            """)
-        
-        cfg = RetentionConfig(ttl_days=30)
-        old_parts = await plan(conn, cfg)
-        
-        # Should list partitions older than 30 days
-        assert len(old_parts) >= 2  # at least 40 and 50 days ago
-        
-    finally:
-        await conn.close()
+async def _attach(conn, day: date) -> str:
+    """Attach a day partition named the way migration 0057 names it."""
+    name = _name_for(day)
+    await conn.execute(
+        "CREATE TABLE IF NOT EXISTS " + name + " PARTITION OF inspector_events FOR VALUES FROM ('"
+        + day.isoformat() + "') TO ('" + (day + timedelta(days=1)).isoformat() + "')")
+    return name
 
 
-@pytest.mark.asyncio
-async def test_dry_run_does_not_drop(postgres_container):
-    """dry_run=True only reports, does not drop."""
-    import asyncpg
-    
-    conn = await asyncpg.connect(postgres_container)
-    try:
-        # Create partitioned table with one old partition
-        await conn.execute("""
-            CREATE TABLE inspector_events (
-                event_id UUID,
-                ingest_time TIMESTAMPTZ NOT NULL
-            ) PARTITION BY RANGE (ingest_time)
-        """)
-        
-        old_date = date.today() - timedelta(days=40)
-        part_name = f"inspector_events_y{old_date.year}m{old_date.month:02d}d{old_date.day:02d}"
-        
-        await conn.execute(f"""
-            CREATE TABLE {part_name} PARTITION OF inspector_events
-            FOR VALUES FROM ('{old_date.isoformat()}') TO ('{(old_date + timedelta(days=1)).isoformat()}')
-        """)
-        
-        cfg = RetentionConfig(ttl_days=30, enabled=True, dry_run=True)
-        result = await run(conn, cfg)
-        
-        # Should return the partition name
-        assert len(result) == 1
-        
-        # Partition should still exist
-        exists = await conn.fetchval(
-            "SELECT EXISTS (SELECT 1 FROM pg_tables WHERE tablename = $1)",
-            part_name
-        )
-        assert exists is True
-        
-    finally:
-        await conn.close()
+# --- pure: the name parser ---------------------------------------------------------------
 
 
-@pytest.mark.asyncio
-async def test_disabled_does_nothing(postgres_container):
-    """enabled=False does nothing even if partitions are old."""
-    import asyncpg
-    
-    conn = await asyncpg.connect(postgres_container)
-    try:
-        # Create old partition
-        await conn.execute("""
-            CREATE TABLE inspector_events (
-                event_id UUID,
-                ingest_time TIMESTAMPTZ NOT NULL
-            ) PARTITION BY RANGE (ingest_time)
-        """)
-        
-        old_date = date.today() - timedelta(days=40)
-        await conn.execute(f"""
-            CREATE TABLE inspector_events_y{old_date.year}m{old_date.month:02d}d{old_date.day:02d}
-                PARTITION OF inspector_events
-                FOR VALUES FROM ('{old_date.isoformat()}') TO ('{(old_date + timedelta(days=1)).isoformat()}')
-        """)
-        
-        cfg = RetentionConfig(ttl_days=30, enabled=False)
-        result = await run(conn, cfg)
-        
-        # Should return empty list
-        assert len(result) == 0
-        
-    finally:
-        await conn.close()
+@pytest.mark.parametrize("name,expected", [
+    ("inspector_events_y2026m12d05", date(2026, 12, 5)),
+    ("inspector_events_y2025m01d15", date(2025, 1, 15)),
+    ("public.inspector_events_y2023m06d01", date(2023, 6, 1)),
+])
+def test_a_partition_name_yields_its_day(name, expected):
+    assert _partition_date(name) == expected
 
 
-@pytest.mark.asyncio
-async def test_rollups_unchanged_after_drop(postgres_container):
-    """inspector_rollup rows are not affected by partition drops."""
-    import asyncpg
-    
-    conn = await asyncpg.connect(postgres_container)
-    try:
-        # Create partitioned table
-        await conn.execute("""
-            CREATE TABLE inspector_events (
-                event_id UUID,
-                ingest_time TIMESTAMPTZ NOT NULL
-            ) PARTITION BY RANGE (ingest_time)
-        """)
-        
-        # Create rollup table
-        await conn.execute("""
-            CREATE TABLE inspector_rollup (
-                day DATE,
-                count BIGINT,
-                PRIMARY KEY (day)
-            )
-        """)
-        await conn.execute("INSERT INTO inspector_rollup VALUES (CURRENT_DATE, 100)")
-        
-        # Create old partition
-        old_date = date.today() - timedelta(days=40)
-        await conn.execute(f"""
-            CREATE TABLE inspector_events_y{old_date.year}m{old_date.month:02d}d{old_date.day:02d}
-                PARTITION OF inspector_events
-                FOR VALUES FROM ('{old_date.isoformat()}') TO ('{(old_date + timedelta(days=1)).isoformat()}')
-        """)
-        
-        # Drop it
-        cfg = RetentionConfig(ttl_days=30, enabled=True, dry_run=False)
-        await run(conn, cfg)
-        
-        # Rollup should be unchanged
-        count = await conn.fetchval("SELECT count FROM inspector_rollup WHERE day = CURRENT_DATE")
-        assert count == 100
-        
-    finally:
-        await conn.close()
+@pytest.mark.parametrize("name", [
+    "invalid_name",
+    "inspector_events_default",
+    '"inspector_events_y2024m02d29"',  # pg_class.relname is never quoted; a quote here is not a real name
+    "inspector_events_y2026m13d45",   # looks ours, is not a real date
+    "inspector_events_y2026m12d32",
+    "fabric_events_y2026m12d05",      # a different table's partition
+    "",
+])
+def test_a_name_that_is_not_ours_is_never_interpreted(name):
+    """A partition this module cannot date is never a drop candidate: it is not ours to interpret."""
+    assert _partition_date(name) is None
+
+
+@pytest.mark.parametrize("ttl", [0, 1, 30, 365])
+def test_a_non_negative_ttl_is_accepted(ttl):
+    assert RetentionConfig(ttl_days=ttl).ttl_days == ttl
+
+
+def test_a_negative_ttl_is_refused():
+    with pytest.raises(ValueError):
+        RetentionConfig(ttl_days=-1)
+
+
+def test_the_default_config_drops_nothing():
+    """Importing this module and calling run() must change nothing without an explicit opt-in."""
+    cfg = RetentionConfig()
+    assert cfg.enabled is False
+    assert cfg.dry_run is True
+
+
+# --- against a real database -------------------------------------------------------------
+
+
+def test_plan_lists_only_partitions_past_the_ttl(pg):
+    """plan() reads the catalog and returns the expired days, oldest first."""
+    loop, asyncpg, dsn, conn = pg
+
+    async def go(conn):
+        # Ages straddling the 30-day cutoff.
+        for ago in (5, 10, 29, 31, 40, 50):
+            await _attach(conn, date.today() - timedelta(days=ago))
+        return await plan(conn, RetentionConfig(ttl_days=30))
+
+    expired = loop.run_until_complete(go(conn))
+    assert expired, "nothing expired, so the test proves nothing"
+    expired_days = {_partition_date(n) for n in expired}
+    # The cutoff is today - 30 days, so 31, 40 and 50 days ago are all past it and 5/10/29 are inside it.
+    assert expired_days == {date.today() - timedelta(days=n) for n in (31, 40, 50)}, expired_days
+    for ago in (5, 10, 29):
+        assert _name_for(date.today() - timedelta(days=ago)) not in expired, f"{ago} days is inside a 30-day TTL"
+    assert expired == sorted(expired, key=lambda n: _partition_date(n))
+
+
+def test_the_default_partition_is_never_a_candidate(pg):
+    """0057 creates a DEFAULT partition to catch events outside every day range. Dropping it would silently
+    start rejecting telemetry instead of storing it."""
+    loop, asyncpg, dsn, conn = pg
+
+    async def go(conn):
+        await ensure_partitions(conn, 0)
+        return await plan(conn, RetentionConfig(ttl_days=30))
+
+    expired = loop.run_until_complete(go(conn))
+    assert "inspector_events_default" not in expired
+
+
+def test_dry_run_reports_without_dropping(pg):
+    """The whole point of dry_run: an operator sees the list and the partitions survive."""
+    loop, asyncpg, dsn, conn = pg
+
+    async def go(conn):
+        name = await _attach(conn, date.today() - timedelta(days=40))
+        result = await run(conn, RetentionConfig(ttl_days=30, enabled=True, dry_run=True))
+        exists = await conn.fetchval("SELECT to_regclass($1) IS NOT NULL", name)
+        return result, exists
+
+    result, exists = loop.run_until_complete(go(conn))
+    assert len(result) == 1, result
+    assert exists is True, "dry_run dropped a partition"
+
+
+def test_a_disabled_job_does_no_work_at_all(pg):
+    """enabled=False returns empty without even reading the catalog, so an unconfigured deployment is idle."""
+    loop, asyncpg, dsn, conn = pg
+
+    async def go(conn):
+        name = await _attach(conn, date.today() - timedelta(days=40))
+        result = await run(conn, RetentionConfig(ttl_days=30, enabled=False, dry_run=False))
+        exists = await conn.fetchval("SELECT to_regclass($1) IS NOT NULL", name)
+        return result, exists
+
+    result, exists = loop.run_until_complete(go(conn))
+    assert result == []
+    assert exists is True, "a disabled job dropped a partition"
+
+
+def test_an_enabled_run_drops_the_expired_partition(pg):
+    """Both gates open: the expired partition goes, the recent ones stay."""
+    loop, asyncpg, dsn, conn = pg
+
+    async def go(conn):
+        old_name = await _attach(conn, date.today() - timedelta(days=40))
+        new_name = await _attach(conn, date.today() - timedelta(days=2))
+        dropped = await run(conn, RetentionConfig(ttl_days=30, enabled=True, dry_run=False))
+        return dropped, old_name, new_name, \
+            await conn.fetchval("SELECT to_regclass($1) IS NOT NULL", old_name), \
+            await conn.fetchval("SELECT to_regclass($1) IS NOT NULL", new_name)
+
+    dropped, old_name, new_name, old_gone, new_stays = loop.run_until_complete(go(conn))
+    assert dropped == [old_name], dropped
+    assert old_gone is False
+    assert new_stays is True, "a partition inside the TTL was dropped"
+
+
+def test_the_rollup_survives_a_drop(pg):
+    """Usage totals are kept indefinitely; a detail drop must not touch them."""
+    loop, asyncpg, dsn, conn = pg
+
+    async def go(conn):
+        detail_day = date.today() - timedelta(days=40)
+        await _attach(conn, detail_day)
+        await conn.execute(
+            "INSERT INTO inspector_rollup (day, session_id, agent_id, model_id, tool_name, event_kind,"
+            " count) VALUES ($1::date, 's', 'a', 'm', 't', 'tool', 100)", detail_day)
+        await run(conn, RetentionConfig(ttl_days=30, enabled=True, dry_run=False))
+        return await conn.fetchval(
+            "SELECT count FROM inspector_rollup WHERE session_id = 's'")
+
+    assert loop.run_until_complete(go(conn)) == 100, "the rollup was touched by a detail drop"
+
+
+def test_the_ttl_is_measured_on_the_partition_day_not_on_row_age(pg):
+    """A partition named for an old day is dropped even if it holds fresh rows -- that is the ingest-time rule.
+
+    Worth pinning because the alternative (scanning rows) would make retention O(rows) on the biggest table in
+    the control plane, which is exactly what the partitioning was introduced to avoid.
+    """
+    loop, asyncpg, dsn, conn = pg
+
+    async def go(conn):
+        name = await _attach(conn, date.today() - timedelta(days=40))
+        expired = await plan(conn, RetentionConfig(ttl_days=30))
+        return name in expired
+
+    assert loop.run_until_complete(go(conn)) is True
 
 
 def test_module_exists():
-    """The inspector_retention.py module exists."""
     assert MODULE_PATH.exists(), f"Missing {MODULE_PATH}"

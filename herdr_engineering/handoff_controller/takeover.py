@@ -104,11 +104,15 @@ class TakeoverResult:
 
 
 def first_prompt_note(handoff_id: str, source_pane: str) -> str:
-    """The ask/release commands for the successor's first prompt (`herdr-handoff takeover --successor-note`); short, since
-    the whole typed command must stay under herdr-handoff's 900-byte limit."""
-    return (f"Pane {source_pane} still answers questions about this work: before you start, ask it anything the briefing "
-            f'leaves unclear with herdr-eng handoff ask {handoff_id} "<question>", then run '
-            f"herdr-eng handoff release {handoff_id} to close it.")
+    """A short note for the successor's first prompt (`herdr-handoff takeover --successor-note`); kept under
+    herdr-handoff's 900-byte typed-command limit.
+
+    It must not offer ask/release: the source is taken over WITHOUT `--keep-source`, so herdr-handoff sends
+    `--source-exit-text`/`--source-exit-key` and the source pane exits at the end of the turn that requested the
+    handoff. Telling the successor to ask that pane anything would send it to a pane that is closing.
+    """
+    return (f"This handoff ({handoff_id}) replaces pane {source_pane}, which exits at the end of its turn. "
+            f"Carry on from the briefing; the source pane is no longer there to ask.")
 
 
 def retry_can_help(result: TakeoverResult) -> bool:
@@ -239,6 +243,13 @@ def run_takeover(ref: SessionRef, adapter: HarnessAdapter, handoff_id: str, cfg:
             note = None  # the note made the typed command too long: the next attempt goes without it (typed later)
         if result.outcome is Outcome.CLOSED:
             return succeeded(record_view(handoff.inspect(store_root, handoff_id)), result.child_pane, kept=False)
+        if result.outcome is Outcome.KEPT:
+            # The successor is confirmed but the source is still open, which `keep_source=False` does not plan for
+            # (herdr-handoff could not send the exit text). Retrying cannot help: a second takeover reuses the
+            # recorded child and would not close the source either. Leave the chain for post-loop resolution, which
+            # reports the successor as live and names the source as still open.
+            last_pane = result.child_pane or last_pane
+            break
         last, last_pane = result.reason, result.child_pane or last_pane
         if not retry_can_help(result):
             break
@@ -250,8 +261,17 @@ def run_takeover(ref: SessionRef, adapter: HarnessAdapter, handoff_id: str, cfg:
     match next_after_attempts(view):
         case Action.DONE:
             return succeeded(view, pane, kept=False)
-        case Action.SUCCESSOR_LIVE:  # the child is confirmed; the call that said so did not get through to us
-            return succeeded(view, pane, kept=False)
+        case Action.SUCCESSOR_LIVE:
+            # The child is proven live but the record never reached a closed phase, so the source pane is still
+            # open. Reporting kept=False here would close it (or claim it did) while it is in fact running, and
+            # `source_exit_failed` is exactly the phase where the close was attempted and did not happen. Report it
+            # as stuck with SOURCE_NOT_CLOSED_SUCCESSOR_LIVE: the successor is running, only the close failed, and
+            # events.is_successor_live_close_failure() already treats that as a handoff that happened.
+            return stuck(stuck_reason(StuckReason.SOURCE_NOT_CLOSED_SUCCESSOR_LIVE, last,
+                                      f"successor {view.successor_id or 'unknown'} is live in {pane or 'an unknown pane'}, "
+                                      f"but the record reached phase {view.phase or 'none'} instead of a closed one; "
+                                      f"the source pane was left open"),
+                         view, pane)
         case Action.STUCK:
             return stuck(stuck_reason(StuckReason.SUCCESSOR_WITHOUT_TAKEOVER, view.successor_id, last), view, pane)
         case Action.LAUNCH_UNKNOWN:

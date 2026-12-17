@@ -22,8 +22,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import Any
 
 log = logging.getLogger(__name__)
@@ -349,19 +351,74 @@ async def drop_old(conn, settings: FabricPartitioningSettings) -> dict:
     return {"dropped": "fabric_events_unpartitioned"}
 
 
+INSPECTOR_PARTITION_DAY = 1
+
+
 async def ensure_partitions(conn, days_ahead: int) -> list[str]:
-    """Create day partitions for inspector_events up to days_ahead days from today.
-    
-    Returns the list of partition names created. Idempotent: existing partitions are skipped.
+    """Create day partitions for ``inspector_events`` from today through ``days_ahead`` days out.
+
+    Returns the partition names actually created, in date order; existing ones are skipped, so calling it again
+    is free. The dates are computed by Postgres (``generate_series`` over ``CURRENT_DATE``), not here, so a
+    partition's name and its ``FOR VALUES`` bounds can never disagree about a month boundary or a leap day.
+    Migration 0057 seeds the same names with the same expression; a test holds the two in step.
+
+    A ``DEFAULT`` partition (created by the migration) takes anything outside these ranges, so falling behind
+    costs storage, not writes.
     """
-    created = []
-    start_date = "CURRENT_DATE"
-    for i in range(days_ahead + 1):
-        part_name = f"inspector_events_y{{year}}m{{month}}d{{day}}".format(
-            year="'" + str(2024 + (i // 365)) + "'",
-            month="'{{:02d}}'.format({{}})".format(1 + (i % 365) // 30),
-            day="'{{:02d}}'.format({{}})".format(1 + i % 30)
+    if days_ahead < 0:
+        raise ValueError(f"days_ahead must not be negative, got {days_ahead}")
+
+    # One round trip for the candidate list: each row carries the day and the name derived from it, so the
+    # CREATE TABLE below can never be handed a name that does not match its own bounds.
+    rows = await conn.fetch(
+        """
+        WITH days AS (
+            SELECT (CURRENT_DATE + n)::date AS day
+            FROM generate_series(0, $1) AS n
         )
-        # This is a placeholder; real implementation will use SQL to compute dates
+        SELECT d.day,
+               'inspector_events_y' || TO_CHAR(d.day, 'YYYY')
+                 || 'm' || TO_CHAR(d.day, 'MM')
+                 || 'd' || TO_CHAR(d.day, 'DD') AS part_name
+        FROM days d
+        WHERE NOT EXISTS (
+            SELECT 1 FROM pg_class c JOIN pg_namespace ns ON ns.oid = c.relnamespace
+            WHERE c.relname = 'inspector_events_y' || TO_CHAR(d.day, 'YYYY')
+                  || 'm' || TO_CHAR(d.day, 'MM') || 'd' || TO_CHAR(d.day, 'DD')
+              AND ns.nspname = current_schema()
+        )
+        ORDER BY d.day
+        """,
+        int(days_ahead),
+    )
+
+    created: list[str] = []
+    for row in rows:
+        part_name = row["part_name"]
+        day = row["day"]
+        # SQL's format() placeholders (%I/%L) collide with Python's % operator, so the name is validated and
+        # quoted here and the day bounds go in as date literals. Both names come from the same query that
+        # produced them, so a partition can never be created under a name that disagrees with its own bounds.
+        sql = (
+            "CREATE TABLE IF NOT EXISTS " + _partition_ident(part_name)
+            + " PARTITION OF inspector_events FOR VALUES FROM ('" + day.isoformat()
+            + "') TO ('" + (day + timedelta(days=INSPECTOR_PARTITION_DAY)).isoformat() + "')"
+        )
+        await conn.execute(sql)
         created.append(part_name)
     return created
+
+
+#: The name shape migration 0057 and this module both derive.
+_PARTITION_NAME_RE = re.compile(r"inspector_events_y\d{4}m\d{2}d\d{2}")
+
+
+def _partition_ident(name: str) -> str:
+    """Quote a generated partition name as a SQL identifier.
+
+    The name is derived from a date format, but it is interpolated into DDL, so it is validated rather than
+    assumed: a name outside the expected shape is a bug worth failing on, not something to escape around.
+    """
+    if not _PARTITION_NAME_RE.fullmatch(name):
+        raise ValueError(f"refusing to create a partition with an unexpected name: {name!r}")
+    return '"' + name + '"'

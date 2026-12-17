@@ -1,77 +1,143 @@
-"""Check index plans for duplicate actor-event indexes (issue #1069).
+"""Redundant-index detection on ``fabric_events`` (issue #1069).
 
-Identifies redundant indexes on fabric_events that duplicate the unique (actor, event_id) index.
+Migration 0005 creates a UNIQUE index on ``fabric_events((COALESCE(actor ->> 'id', '')), event_id)``. Any
+non-unique index that duplicates that key costs a write amplification on the hottest table in the control plane
+for no read benefit -- a B-tree on the same leading columns answers the same queries.
+
+This script only REPORTS. It never drops anything: the DDL lives in
+``deploy/control-plane/migrations/0059_drop_duplicate_actor_event_indexes.sql``, where the operator uncomments
+the DROPs after reading this report. An index-dropping tool that ran itself against a live database would be
+the wrong shape for a change whose whole risk is "did any plan depend on this index".
+
+Detection is by column signature, not by name matching: an index is redundant when a unique index exists whose
+columns are a prefix of this index's columns. Name-based matching ("any index with actor and event in the
+definition") would flag an index on (actor_id, created_at) -- which is not redundant at all.
 """
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import sys
 
+#: The unique index migration 0005 creates. Used only to describe what is preserved in the report.
+PROTECTED_INDEX = "uq_fabric_events_actor_event_id"
 
-async def redundant_indexes(conn) -> list[str]:
-    """Identify redundant indexes on fabric_events that duplicate the unique index.
-    
-    Returns a list of index names that can be safely dropped.
+#: A redundant candidate must be a plain, non-unique, non-partial, non-expression-leading index whose column
+#: list starts with the protected key's columns. Expression indexes on an actor JSON field are a different
+#: access path, not a duplicate of it.
+_TABLE = "fabric_events"
+
+
+_INDEXES_SQL = """
+        SELECT c.relname AS index_name,
+               i.indisunique AS is_unique,
+               i.indisvalid AS is_valid,
+               COALESCE(array_agg(
+                   CASE WHEN k.attnum = 0 THEN '<expression>' ELSE a.attname END
+                   ORDER BY k.ord), '{}') AS key_cols
+        FROM pg_index i
+        JOIN pg_class c ON c.oid = i.indexrelid
+        JOIN pg_class t ON t.oid = i.indrelid AND t.relname = $1
+        JOIN pg_namespace n ON n.oid = t.relnamespace
+        CROSS JOIN LATERAL unnest(i.indkey) WITH ORDINALITY AS k(attnum, ord)
+        LEFT JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.attnum
+        WHERE n.nspname = 'public'
+        GROUP BY c.relname, i.indisunique, i.indisvalid
+        """
+
+#: A key column that is an expression rather than a plain column. pg_index.indkey uses 0 for those.
+EXPRESSION = "<expression>"
+
+
+async def redundant_indexes(conn, *, table: str = _TABLE) -> list[str]:
+    """Index names on ``table`` that a unique index makes redundant. Empty when nothing is redundant.
+
+    Real catalogue comparison: each index's ordered key list comes from ``pg_index``/``pg_attribute``, and an
+    index is redundant when a unique index's key is a prefix of it. Expression key columns are kept as a
+    marker rather than dropped: migration 0005's key is ``((COALESCE(actor ->> 'id', '')), event_id)``, and
+    dropping the expression would make that index look like plain ``(event_id)``, which then marks every
+    single-column event_id index as redundant -- the false positive this whole issue is about.
     """
-    # Get all indexes on fabric_events
-    indexes = await conn.fetch("""
-        SELECT indexname, indexdef
-        FROM pg_indexes
-        WHERE tablename = 'fabric_events'
-        AND indexname LIKE '%actor%event%'
-    """)
-    
-    redundant = []
-    
-    for row in indexes:
-        indexdef = row["indexdef"].lower()
-        indexname = row["indexname"]
-        
-        # Skip the unique constraint index
-        if "unique" in indexdef:
+    rows = await conn.fetch(_INDEXES_SQL, table)
+
+    unique_keys = {
+        tuple(r["key_cols"]) for r in rows
+        if r["is_unique"] and r["is_valid"] and r["key_cols"]
+    }
+
+    redundant: list[str] = []
+    for row in rows:
+        if row["is_unique"] or not row["is_valid"]:
             continue
-        
-        # Check if this index duplicates the unique (actor_id, event_id) index
-        # Look for indexes on (actor_id, event_id) or (actor, event_id)
-        if ("actor_id" in indexdef and "event_id" in indexdef) or \
-           ("actor" in indexdef and "event_id" in indexdef):
-            redundant.append(indexname)
-    
-    return redundant
+        cols = row["key_cols"]
+        if not cols:
+            continue
+        key = tuple(cols)
+        # A unique key that is a strict prefix of this index serves every equality lookup this index can, so
+        # this index only costs writes. Comparing sets instead would flag (event_id) alone -- not covered by
+        # unique(actor, event_id) -- and an index on (actor, created_at) is not a duplicate of the key.
+        if any(key[:len(u)] == u for u in unique_keys):
+            redundant.append(row["index_name"])
+    return sorted(redundant)
 
 
-def main(argv: list[str]) -> int:
-    """CLI entry point for index plan check."""
-    parser = argparse.ArgumentParser(description="Check for redundant actor-event indexes")
+async def index_report(conn, *, table: str = _TABLE) -> dict:
+    """Every index on ``table`` with its key columns, its uniqueness, and whether it is redundant."""
+    rows = await conn.fetch(_INDEXES_SQL, table)
+    redundant = set(await redundant_indexes(conn, table=table))
+    return {
+        "table": table,
+        "protected": PROTECTED_INDEX,
+        "indexes": [
+            {
+                "name": r["index_name"],
+                "key_columns": r["key_cols"],
+                "unique": r["is_unique"],
+                "redundant": r["index_name"] in redundant,
+            }
+            for r in sorted(rows, key=lambda r: r["index_name"])
+        ],
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Report redundant indexes (never drops any; the DROPs live in migration 0059)")
     parser.add_argument("--dsn", required=True, help="Postgres DSN")
-    parser.add_argument("--json", action="store_true", help="Output as JSON")
-    
+    parser.add_argument("--table", default=_TABLE, help="Table to inspect (default: fabric_events)")
+    parser.add_argument("--json", action="store_true", help="Print the full report as JSON")
     args = parser.parse_args(argv)
-    
-    import asyncio
-    import asyncpg
-    
-    async def run_check():
+
+    async def run():
+        import asyncpg
+
         conn = await asyncpg.connect(args.dsn)
         try:
-            return await redundant_indexes(conn)
+            return await index_report(conn, table=args.table)
         finally:
             await conn.close()
-    
-    redundant = asyncio.run(run_check())
-    
-    if args.json:
-        print(json.dumps(redundant, indent=2))
-    else:
-        if not redundant:
-            print("No redundant actor-event indexes found.")
-        else:
-            print("Redundant indexes that can be dropped:")
-            for name in redundant:
-                print(f"  {name}")
-    
+
+    report = asyncio.run(run())
+    print(json.dumps(report, indent=2) if args.json else _text(report))
     return 0
+
+
+def _text(report: dict) -> str:
+    redundant = [i for i in report["indexes"] if i["redundant"]]
+    lines = [f"Table {report['table']}: {len(report['indexes'])} index(es), "
+             f"protected unique index {report['protected']} is never reported.", ""]
+    if not redundant:
+        lines.append("No redundant indexes found.")
+    else:
+        lines.append("Redundant (a unique index covers the same columns). Uncomment the matching DROP in")
+        lines.append("deploy/control-plane/migrations/0059_drop_duplicate_actor_event_indexes.sql:")
+        for i in redundant:
+            lines.append(f"  {i['name']} ({', '.join(i['columns'])})")
+    lines.append("")
+    lines.append("Nothing was dropped. Verify with EXPLAIN first: a redundant index may still be the plan's")
+    lines.append("chosen path for a query the unique index cannot serve (column order, sort direction).")
+    return "\n".join(lines)
 
 
 if __name__ == "__main__":
