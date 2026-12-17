@@ -176,9 +176,12 @@ def test_an_unreadable_process_outside_herdr_is_skipped_not_an_error(tmp_path):
     """A non-dumpable process that does not descend from Herdr (another job's, a daemon) raises PermissionError on /proc/<pid>/exe;
     the scan skips it and still reports what the test's own wrapper holds."""
     pid, chain = os.getpid(), []
-    while pid > 1:    # under a Herdr pane the walk legitimately finds Herdr and fails closed; this case needs a host without one
-        chain.append(Path(f"/proc/{pid}/comm").read_text().strip())
-        pid = int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[1])
+    while pid >= 1:    # under a Herdr pane the walk legitimately finds Herdr and fails closed; this case needs a host without one
+        try:
+            chain.append(Path(f"/proc/{pid}/comm").read_text().strip())
+            pid = int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[1])
+        except (OSError, ValueError, IndexError):
+            break    # a hidepid host hides the job's root slurmstepd: nothing above it can be read
     if "herdr" in chain:
         pytest.skip("this test run descends from a herdr process")
     sibling = _wrapper_code(scan=False)
