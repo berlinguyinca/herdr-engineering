@@ -41,7 +41,7 @@ async def report(conn, ttls: RetentionTtls) -> dict[str, int]:
         cutoff = now - timedelta(days=ttls.archive_days)
         count = await conn.fetchval("""
             SELECT COUNT(*) FROM fabric_events_archive
-            WHERE created_at < $1
+            WHERE archived_at < $1
         """, cutoff)
         counts["fabric_events_archive"] = count
     
@@ -49,7 +49,7 @@ async def report(conn, ttls: RetentionTtls) -> dict[str, int]:
         cutoff = now - timedelta(days=ttls.wg_assertion_days)
         count = await conn.fetchval("""
             SELECT COUNT(*) FROM wg_assertion
-            WHERE created_at < $1
+            WHERE occurred_at < $1
         """, cutoff)
         counts["wg_assertion"] = count
     
