@@ -2948,6 +2948,8 @@ def _run(cfg, gh, pr, repo, n, sha, tier_name, tier, backend, post_on, state, ke
     post_status(gh, repo, sha, context, decision, url, status_app_from(cfg))
     state.put(key, failures=0, opus_approved=None, limit_sha=None, waiting_sha=None,
               **({} if post_on else {"dry_sha": sha}))
+    if tier_name == "tier2" and getattr(backend, "name", "claude") != "claude":
+        fanout.outage_end(cfg)                          # a non-claude tier 2 ran: its outage is over (claude: in its loop)
     if post_on and decision.state == "success":
         record_agent_success(cfg, state, key, sha, str(pr.get("baseRefName") or "main"))
     elif post_on:

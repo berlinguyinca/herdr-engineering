@@ -337,6 +337,8 @@ def status(cfg: dict, jid: str) -> dict:
         return {"state": "running", "slurm": st}
     if st in ("COMPLETED", "UNKNOWN"):                      # the result file lands a moment after the step ends;
         return {"state": "finishing", "slurm": st}          # the coordinator gives that a short grace, then fails
+    if st in ("PREEMPTED", "NODE_FAIL", "BOOT_FAIL", "CANCELLED", "DEADLINE", "REVOKED"):
+        return {"state": "lost", "slurm": st}               # the cluster took the job away: capacity, not the PR
     return {"state": "failed", "slurm": st}
 
 

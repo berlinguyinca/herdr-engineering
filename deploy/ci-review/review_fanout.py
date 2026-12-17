@@ -492,6 +492,8 @@ class SlurmExecutor:
                     raise ReviewFailed(f"the Slurm job ended ({st.get('slurm')}) without a result")
             if state == "gone":
                 raise JobGone(jid)
+            if state == "lost":                         # preempted, node failure, cancelled by an admin
+                raise CapacityWait(f"the cluster lost the review job ({ai.redact(str(st.get('slurm', '')))[:40]})")
             if state == "failed":
                 raise ReviewFailed(f"the Slurm review job {state} ({ai.redact(str(st.get('slurm', '')))[:40]})")
             time.sleep(float(self.s["poll_s"]))

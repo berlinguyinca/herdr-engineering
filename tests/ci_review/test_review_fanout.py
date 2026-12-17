@@ -10,6 +10,7 @@ and for the cluster `ssh` (runs the gate locally with SSH_ORIGINAL_COMMAND, as s
 from __future__ import annotations
 
 import ast
+import contextlib
 import json
 import os
 import signal
@@ -607,3 +608,35 @@ def test_replay_spends_no_reviewer_account_and_submits_no_slurm_job(env):
     assert m.make_backend(cfg, cfg["tiers"]["tier2"]).cfg is cfg
     assert "fan_out=False" in Path(ROOT / "deploy/ci-review/always-on-review.py").read_text().split("def replay(")[1] \
         .split("\ndef ")[0]
+
+
+def test_a_preempted_job_is_no_strike_against_the_pr(env, capsys):
+    """partition low may preempt: the job dies without a result and Slurm says PREEMPTED. That is capacity, retried on
+    the next poll, never a cooldown strike."""
+    import threading
+    set_secret(env, "REVIEW_TOKEN_A", TOKEN_A), set_secret(env, "REVIEW_TOKEN_B", TOKEN_B)
+    c = Cluster(env)
+    write_exe(env.bin / "sacct", "#!/bin/sh\necho PREEMPTED\n")
+    head = add_pr(env, 7)
+    env.config(c.cfg(), post=True, wait=False)
+    claude(env, sleep=30)
+
+    def preempt():
+        jobs = env.bin / "jobs"
+        for _ in range(400):
+            if jobs.is_dir() and list(jobs.iterdir()):
+                break
+            time.sleep(0.05)
+        time.sleep(1.0)
+        for j in jobs.iterdir():
+            with contextlib.suppress(OSError):
+                os.killpg(int(j.read_text()), signal.SIGKILL)
+
+    t = threading.Thread(target=preempt)
+    t.start()
+    assert env.review("tier2", post=True) == env.mod.FAILED
+    t.join()
+    assert "the cluster lost the review job (PREEMPTED)" in capsys.readouterr().err
+    sp = env.tmp / "state/state.json"
+    st = json.loads(sp.read_text()) if sp.exists() else {}
+    assert not st.get(f"{REPO}#7#tier2", {}).get("failures") and st[f"{REPO}#7#tier2"]["waiting_sha"] == head
