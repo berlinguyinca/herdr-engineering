@@ -724,6 +724,44 @@ def test_reload_blocked_by_runtime_update_lock_retries_next_pass(tmp_path):
     )
 
 
+def test_reload_safe_point_timeout_retries_next_pass(tmp_path):
+    """A busy agent never reaches a safe point; that is time, not attention (#844)."""
+    store, plan = setup_rollout(tmp_path)
+    wire = Wire()
+    original = wire.maintenance
+    attempts = []
+
+    def safe_point_timeout_once(target, root, instance, request):
+        if request["action"] == "reload":
+            attempts.append(request["operationId"])
+            if len(attempts) == 1:
+                return {
+                    "maintenance": {
+                        "operationId": request["operationId"],
+                        "action": "reload",
+                        "status": "failed",
+                        "error": "timed out waiting for a safe point",
+                        "result": {
+                            "ok": False,
+                            "failedStage": "waiting_safe_point",
+                            "error": "timed out waiting for a safe point",
+                        },
+                    }
+                }
+        return original(target, root, instance, request)
+
+    wire.maintenance = safe_point_timeout_once
+    first = apply(store, plan, wire)
+    state = first["hosts"]["bender"]["sessions"]["bender-conversation"]
+    assert state["status"] == "pending"
+    second = apply(store, plan, wire)
+    assert len(attempts) == 2 and attempts[0] != attempts[1]
+    assert (
+        second["hosts"]["bender"]["sessions"]["bender-conversation"]["status"]
+        == "awaiting_progress"
+    )
+
+
 def test_stale_fence_code_retries_with_fresh_revision_and_generation(tmp_path):
     store, plan = setup_rollout(tmp_path)
     wire = Wire()
