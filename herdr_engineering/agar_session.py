@@ -30,6 +30,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -243,7 +244,8 @@ for d in $PATH; do
 done
 IFS=$old_ifs
 [ -n "$real" ] || {{ echo "{name}: not found on PATH" >&2; exit 127; }}
-if [ -z "$HERDR_PANE_ID" ] || [ -n "$AGAR_SESSION_TOKEN" ] || [ "$AGAR_SESSIONS" = 0 ]; then exec "$real" "$@"; fi
+case "$AGAR_SESSIONS" in 0|[Oo][Ff][Ff]|[Ff][Aa][Ll][Ss][Ee]|[Nn][Oo]) exec "$real" "$@";; esac
+if [ -z "$HERDR_PANE_ID" ] || [ -n "$AGAR_SESSION_TOKEN" ]; then exec "$real" "$@"; fi
 exec {eng} agar-session run --harness {name} -- "$real" "$@"
 """
 
@@ -253,7 +255,7 @@ def write_shims(directory: Path, eng: str) -> list[Path]:
     written = []
     for name in HARNESSES:
         path = directory / name
-        path.write_text(SHIM.format(name=name, eng=eng), encoding="utf-8")
+        path.write_text(SHIM.format(name=name, eng=shlex.quote(eng)), encoding="utf-8")
         path.chmod(0o755)
         written.append(path)
     return written
@@ -301,7 +303,10 @@ def enable(home: Path, harnesses: Sequence[str], *, write: bool) -> dict[str, st
                 shutil.copy2(path, backup)
                 backup.chmod(0o600)
             tmp = path.with_name(path.name + ".agar-sessions.tmp")
-            tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+            tmp.unlink(missing_ok=True)
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)  # it holds the parent token: never world-readable
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(json.dumps(data, indent=2) + "\n")
             tmp.chmod(path.stat().st_mode & 0o777)
             tmp.replace(path)
     return out
