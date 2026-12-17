@@ -70,6 +70,12 @@ Mode, PipelineConfig, PipelineConfigError = _pipeline.Mode, _pipeline.PipelineCo
 OK, FAILED, REFUSED, MOVED, SKIPPED = ai.OK, ai.FAILED, ai.REFUSED, ai.MOVED, ai.SKIPPED
 Refused, ReviewFailed, HeadMoved = ai.Refused, ai.ReviewFailed, ai.HeadMoved
 
+
+class PermanentNotRun(ReviewFailed):
+    """A review that cannot run for THIS head however often it is retried (an empty diff, nothing reviewable in it).
+    It is recorded per head (`permanent_sha`), is not retried until the head moves, takes no max_per_run slot and is
+    not a failed run: poll maps it to SKIPPED. Anything that may succeed later stays a plain ReviewFailed."""
+
 SEVERITIES, CATEGORIES = _reviewer.SEVERITIES, _reviewer.CATEGORIES
 BACKENDS = ("gateway", "claude", "pi")
 REVIEWER_BACKENDS = ("gateway", "openai")      # what a tier-1 `reviewers:` entry may use
@@ -1030,7 +1036,7 @@ class GatewayBackend:
         files = [f for f in ai.parse_diff(req.diff) if not ai.skip_reason(f, ai.DEFAULTS["skip_globs"])]
         chunks = ai.make_chunks(files, self.bcfg["chunk_bytes"])
         if not chunks:
-            raise ReviewFailed("nothing reviewable in the diff (every file is binary or skipped)")
+            raise PermanentNotRun("nothing reviewable in the diff (every file is binary or skipped)")
         deadline, parts, used, took = time.monotonic() + time_cap_s, [], self.model, 0.0
         for i, ch in enumerate(chunks, 1):
             remaining = deadline - time.monotonic()
@@ -1435,7 +1441,7 @@ def _run_tier1(cfg, gh, pr, repo, n, sha, tier, state, key, started, post_on) ->
         raise HeadMoved("the head moved while the diff was read")
     files = ai.parse_diff(diff) if diff is not None else []
     if diff is not None and not files:
-        raise ReviewFailed("the diff is empty")
+        raise PermanentNotRun("the diff is empty")
     req = ReviewRequest(repo, n, sha, str(pr.get("title", "")), str(pr.get("body") or ""), "", diff or "",
                         sorted(f.path for f in files))
     with Worktree(cfg, n, sha, str(pr.get("baseRefName", "main")), repo=repo) as wt:
@@ -2467,6 +2473,9 @@ def _review_tier(cfg: dict, repo: str, n: int, tier_name: str, post_flag: bool, 
             raise ReviewFailed("no head SHA")
         if (pr.get("isDraft") and cfg["skip_drafts"]) or str(pr.get("state", "OPEN")).upper() != "OPEN":
             return SKIPPED
+        ctx_base = str(pr.get("baseRefName") or "main")
+        if not force and state.get(key).get("permanent_sha") == sha and state.get(key).get("permanent_base") == ctx_base:
+            return SKIPPED                              # parked: this head+base can never be reviewed (see PermanentNotRun)
         pipeline = pipeline_for(cfg, gh, repo, str(pr.get("baseRefName") or "main"))
         if pipeline is None:
             ai.say(f"{key}: not enrolled in the pipeline (no {_pipeline.PIPELINE_FILE} on base)")
@@ -2518,6 +2527,8 @@ def _review_tier(cfg: dict, repo: str, n: int, tier_name: str, post_flag: bool, 
         except (ReviewFailed, Refused) as e:
             if isinstance(e, UsageLimit):               # out of quota is nobody's strike; just retry next time
                 state.put(key, limit_sha=sha)
+            elif isinstance(e, PermanentNotRun):         # not a strike either: it is parked until the head moves
+                state.put(key, permanent_sha=sha, permanent_base=str(ctx_base), permanent_why=str(e)[:200])
             elif isinstance(e, ReviewFailed):
                 old = state.get(key)
                 count = old.get("failures", 0) + 1 if old.get("failure_sha") == sha else 1
@@ -2677,7 +2688,7 @@ def _run(cfg, gh, pr, repo, n, sha, tier_name, tier, backend, post_on, state, ke
         raise HeadMoved("the head moved while the diff was read")
     files = ai.parse_diff(diff) if diff is not None else []
     if diff is not None and not files:
-        raise ReviewFailed("the diff is empty")
+        raise PermanentNotRun("the diff is empty")
     index = {f.path: f for f in files}
     risky = tier_name == "tier2" and bool(risky_paths(cfg, files))
     if risky and not on and (why := codex_budget_left(cfg)
@@ -2707,7 +2718,7 @@ def _run(cfg, gh, pr, repo, n, sha, tier_name, tier, backend, post_on, state, ke
                 req.diff = local_diff(wt)
                 files = ai.parse_diff(req.diff)
                 if not files:
-                    raise ReviewFailed("the diff is empty")
+                    raise PermanentNotRun("the diff is empty")
                 index = {f.path: f for f in files}
                 req.files = sorted(index)
                 risky = tier_name == "tier2" and bool(risky_paths(cfg, files))
@@ -3384,13 +3395,27 @@ def poll_prs(cfg: dict, state: State, repo: str, prs: list[dict]) -> list[dict]:
     return out
 
 
+def is_stuck(state: State, repo: str, p: dict) -> bool:
+    return state.get(f"{repo}#{p.get('number')}#tier2").get("limit_sha") == p.get("headRefOid")
+
+
 def stuck_last(state: State, repo: str, prs: list[dict]) -> list[dict]:
     """PRs whose tier-2 review last stopped on a usage limit (for this very head) go after the others, so one stuck
     risky PR is retried only once the rest have had their turn (and their share of max_per_run)."""
-    def stuck(p: dict) -> bool:
-        return state.get(f"{repo}#{p.get('number')}#tier2").get("limit_sha") == p.get("headRefOid")
+    return sorted(prs, key=lambda p: is_stuck(state, repo, p))            # stable: number order within each group
 
-    return sorted(prs, key=stuck)                                         # stable: number order within each group
+
+def waiting_order(state: State, candidates: list[tuple[str, dict]]) -> list[tuple[str, dict]]:
+    """Every (repo, PR) head across ALL repos, the one waiting longest first (oldest updatedAt; an unreadable one
+    last), so no repo's place in the list can starve another's. Stuck (usage-limited) heads still go after the rest."""
+    far = dt.datetime.max.replace(tzinfo=dt.UTC)
+    return sorted(candidates, key=lambda c: (is_stuck(state, c[0], c[1]),
+                                             parse_when(str(c[1].get("updatedAt", ""))) or far))
+
+
+def age_text(p: dict, now: dt.datetime) -> str:
+    upd = parse_when(str(p.get("updatedAt", "")))
+    return "unknown" if upd is None else f"{max(0.0, (now - upd).total_seconds()) / 3600:.1f}h"
 
 
 def merge_sweep(cfg: dict, repo: str, prs: list[dict], post_on: bool) -> None:
@@ -3430,28 +3455,35 @@ def poll(cfg: dict, repos: list[str], post_flag: bool) -> int:
     gh, worst, done, state = ai.Gh(dry_run=True), OK, 0, State(cfg)
     out_of_quota: set[str] = set()          # quotas ("tier1", "tier2", "codex") that reported a usage limit this run
     try:
-        for repo in repos:
+        candidates: list[tuple[str, dict]] = []
+        for repo in repos:                  # collect first: the order of the repos in the list must not decide who waits
             try:
                 if why := repo_skip_reason(cfg, gh, repo):
                     ai.say(f"{repo}: {why}; skipped")
                     continue
                 open_prs = gh.open_prs(repo)
                 merge_sweep(cfg, repo, open_prs, post_on)
-                prs = poll_prs(cfg, state, repo, open_prs)
+                candidates += [(repo, p) for p in poll_prs(cfg, state, repo, open_prs)]
             except ReviewFailed as e:
                 ai.say(f"{repo}: {e}")
                 worst = FAILED
-                continue
-            for p in stuck_last(state, repo, prs):
-                for tier_name in ("tier1", "tier2"):
-                    if tier_name in out_of_quota:
-                        continue
-                    if done >= cfg["poll"]["max_per_run"]:
-                        ai.say("max_per_run reached; the rest waits for the next poll")
-                        return worst
-                    rc = _poll_one(cfg, repo, int(p["number"]), tier_name, post_flag, out_of_quota)
-                    done += rc not in (SKIPPED,)
-                    worst = FAILED if rc in (FAILED, REFUSED) else worst
+        ordered = waiting_order(state, candidates)
+        now = dt.datetime.now(dt.UTC)
+        ai.say(f"poll: {len(ordered)} head(s) in scope"
+               + (f", oldest updated {age_text(ordered[0][1], now)} ago ({ordered[0][0]}#{ordered[0][1].get('number')})"
+                  if ordered else "") + f"; at most {cfg['poll']['max_per_run']} reviewed, longest-waiting first")
+        for i, (repo, p) in enumerate(ordered):
+            for tier_name in ("tier1", "tier2"):
+                if tier_name in out_of_quota:
+                    continue
+                if done >= cfg["poll"]["max_per_run"]:
+                    rest = ordered[i:]
+                    ai.say(f"max_per_run reached; {len(rest)} head(s) wait for the next poll, oldest updated "
+                           f"{age_text(rest[0][1], now)} ago ({rest[0][0]}#{rest[0][1].get('number')})")
+                    return worst
+                rc = _poll_one(cfg, repo, int(p["number"]), tier_name, post_flag, out_of_quota)
+                done += rc not in (SKIPPED,)
+                worst = FAILED if rc in (FAILED, REFUSED) else worst
         return worst
     finally:
         held.close()
@@ -3471,6 +3503,9 @@ def _poll_one(cfg: dict, repo: str, n: int, tier_name: str, post_flag: bool,
     except Refused as e:
         ai.say(f"{repo}#{n} {tier_name}: refused: {e}")
         return REFUSED
+    except PermanentNotRun as e:
+        ai.say(f"{repo}#{n} {tier_name}: cannot be reviewed ({e}); parked until the head moves, no slot used")
+        return SKIPPED
     except ReviewFailed as e:
         ai.say(f"{repo}#{n} {tier_name}: review failed, status stays pending: {e}")
         return FAILED
