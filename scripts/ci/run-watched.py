@@ -24,6 +24,7 @@ import time
 
 TICKS = os.sysconf("SC_CLK_TCK")
 TERM_GRACE = 5.0
+PAGE = os.sysconf("SC_PAGE_SIZE")
 
 
 def read_stat(pid: int):
@@ -102,9 +103,26 @@ class Tree:
         self.known = {p: t for p, t in self.known.items() if p in members or p == self.root}
         self.cpu = {k: v for k, v in self.cpu.items() if k[0] in members and snap[k[0]][3] == k[1]}
         self.alive = {p for p in members if p != self.root}
+        self.sample_resources(snap, members)
         return progress
 
     alive: set = set()
+    # Resource peaks of the tree (for sizing the workflow cpus/mem labels): summed resident set (shared pages are counted once per
+    # process, so this over-states a little, which is the safe side for a memory label), process count, and the most processes
+    # runnable (state R) at one sample, a floor for the parallelism the run really used.
+    peak_rss = peak_procs = peak_running = 0
+
+    def sample_resources(self, snap: dict, members: set) -> None:
+        rss = 0
+        for p in members:
+            try:
+                with open(f"/proc/{p}/statm") as f:
+                    rss += int(f.read().split()[1]) * PAGE
+            except (OSError, ValueError, IndexError):
+                pass
+        self.peak_rss = max(self.peak_rss, rss)
+        self.peak_procs = max(self.peak_procs, len(members))
+        self.peak_running = max(self.peak_running, sum(1 for p in members if snap[p][4] == "R"))
 
     def signal_all(self, sig: int) -> None:
         for pid, start in list(self.known.items()):
@@ -293,6 +311,11 @@ def main() -> int:
                 return 124          # the finally block stops the tree: SIGTERM, grace, SIGKILL
     finally:
         stop_tree(proc, tree, out)
+        try:
+            print(f"[run-watched] resources: peak tree RSS {tree.peak_rss // (1 << 20)} MiB, peak {tree.peak_procs} processes, "
+                  f"peak {tree.peak_running} runnable at once, wall {time.monotonic() - start:.0f}s", file=sys.stderr)
+        except (OSError, ValueError):
+            pass
 
 
 if __name__ == "__main__":

@@ -50,12 +50,30 @@ class PiPane:
     status: str
     machine: str | None = None
     session_id: str | None = None
-    session_source: str = "unknown"      # "agent_session" | "unknown"
+    session_source: str = "unknown"      # "agent_session" | "resume_hint" | "pane_read" | "unknown"
     pi_eng_rev: str | None = None
     cwd: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+SESSION_FILE_UUID_RE = re.compile(r"_([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl")
+
+
+def session_id_from_agent_session(session: dict[str, Any] | None) -> str | None:
+    """The id `pi --session` takes. kind "id" carries it; kind "path" (herdr's installed pi integration) is the
+    session JSONL `<timestamp>_<uuid>.jsonl`. That file-name uuid is only the planned id: pi resumes by the id in
+    the file's header, which can differ, so after /quit `resolve_post_quit_session` prefers the printed hint."""
+    if not session or not session.get("value"):
+        return None
+    value = str(session["value"])
+    if session.get("kind") == "id":
+        return value
+    if session.get("kind") == "path":
+        m = SESSION_FILE_UUID_RE.fullmatch(os.path.basename(value)[os.path.basename(value).rfind("_"):])
+        return m.group(1) if m else None
+    return None
 
 
 def parse_pi_panes(agent_list: dict[str, Any], machine: str | None = None) -> list[PiPane]:
@@ -69,7 +87,7 @@ def parse_pi_panes(agent_list: dict[str, Any], machine: str | None = None) -> li
         if a.get("agent") != "pi" or not a.get("pane_id"):
             continue
         session = a.get("agent_session") if isinstance(a.get("agent_session"), dict) else None
-        sid = session.get("value") if session and session.get("kind") == "id" and session.get("value") else None
+        sid = session_id_from_agent_session(session)
         rev = (a.get("tokens") or {}).get(TOKEN_REV)
         panes.append(PiPane(pane_id=a["pane_id"], status=a.get("agent_status", "unknown"), machine=machine,
                             session_id=sid, session_source="agent_session" if sid else "unknown",
@@ -100,6 +118,19 @@ def resolve_session(pane: PiPane, pane_text: str | None) -> tuple[str | None, st
         return (pane.session_id, "agent_session") if UUID_RE.fullmatch(pane.session_id) else (None, "invalid")
     parsed = parse_resume_session(pane_text) if pane_text else None
     return (parsed, "pane_read") if parsed else (None, "unknown")
+
+
+def resolve_post_quit_session(pane: PiPane, pane_text: str | None, hints_before: int) -> tuple[str | None, str, str | None]:
+    """(session id, source, planned id) after /quit. The resume hint pi printed after the quit is authoritative: pi
+    resumes by the id in the session file's header, which can differ from the uuid in the file NAME that herdr's
+    path agent_session yields. A hint only counts when it is new (more markers than before the quit) and valid."""
+    hint = None
+    if pane_text is not None and pane_text.count(RESUME_MARKER) > hints_before:
+        hint = parse_resume_session(pane_text)
+    planned, source = resolve_session(pane, pane_text if hint else None)   # a stale hint is not read
+    if source == "agent_session" and hint and hint != planned:
+        return hint, "resume_hint", planned
+    return planned, source, None
 
 
 def pane_action(pane: PiPane, target: str) -> str:
@@ -134,11 +165,11 @@ def verify_new_build(target: str, pi_eng_rev: str | None, new_pid_started: float
                      staged_at: float, old_pid: int | None, new_pid: int | None,
                      new_is_pi: bool = True, token_before: str | None = None,
                      settled: bool = True, reported_session: str | None = None,
-                     expected_session: str | None = None) -> tuple[bool, str]:
+                     expected_session: str | None = None, alt_session: str | None = None) -> tuple[bool, str]:
     """Reported build wins; a pane that reports none passes on a new pid started after staging.
     A token equal to the one the pane carried before the restart may predate the new pid: it counts only
     once `settled` (the new pid has been observed for the reporting grace period)."""
-    if reported_session and expected_session and reported_session != expected_session:
+    if reported_session and expected_session and reported_session not in (expected_session, alt_session):
         return False, f"pane reports session {reported_session}, expected {expected_session}"
     fresh = new_pid is not None and new_pid != old_pid and new_is_pi   # a stale token cannot certify a dead process
     if pi_eng_rev is not None:
@@ -170,11 +201,12 @@ def refuse_current_canary(canary: PiPane | None, target: str) -> str | None:
 
 
 def rollback_identity_ok(live_session: str | None, planned_session: str, fg_pid: int | None, failed_pid: int | None,
-                         pid_started: float | None, restart_sent_at: float | None) -> bool:
+                         pid_started: float | None, restart_sent_at: float | None,
+                         alt_session: str | None = None) -> bool:
     """Positive identity of the pi a rollback may quit: the planned session id, or the failed restart's pid
     that also started after the failed restart was sent. A matching pid alone is not enough."""
     if live_session is not None:
-        return live_session == planned_session
+        return live_session in (planned_session, alt_session)
     return (fg_pid is not None and fg_pid == failed_pid and pid_started is not None
             and restart_sent_at is not None and pid_started >= int(restart_sent_at))
 
@@ -371,6 +403,27 @@ def verify_staged(revision: str, home: Path, out: dict[str, Any] | None = None) 
 # ---------------------------------------------------------------------------------------------------
 # herdr access (real CLI through NativeHerdrAdapter)
 # ---------------------------------------------------------------------------------------------------
+def _with_argv0(proc: dict[str, Any]) -> dict[str, Any]:
+    """Every caller compares `argv0` with "pi". herdr 0.9.5 sends `argv0` on macOS but `argv` (a list) and `name`
+    on Linux; take the basename so a launcher path (`/usr/local/bin/pi`) still reads as pi. A leading `-` (login
+    shell) is kept for `at_shell`."""
+    raw = proc.get("argv0")
+    if raw is None:
+        argv = proc.get("argv") or []
+        raw = argv[0] if argv else proc.get("name") or ""
+    return {**proc, "argv0": os.path.basename(str(raw))}
+
+
+def foreground_process(info: dict[str, Any]) -> dict[str, Any] | None:
+    """The pane's foreground process from `herdr pane process-info`, with `argv0` always set.
+
+    pi may have child processes in the foreground group (tools, shells): the pi process itself is the one whose
+    argv0 is "pi"; otherwise the first process (a shell) is the foreground.
+    """
+    procs = [_with_argv0(p) for p in info.get("foreground_processes") or []]
+    return next((p for p in procs if p["argv0"] == "pi"), procs[0] if procs else None)
+
+
 class Herdr:
     def __init__(self, machine: str | None = None, adapter: NativeHerdrAdapter | None = None,
                  session: str | None = None):
@@ -401,11 +454,7 @@ class Herdr:
         return got[0] if got else None
 
     def foreground(self, pane_id: str) -> dict[str, Any] | None:
-        info = self.json(["pane", "process-info", "--pane", pane_id])["result"]["process_info"]
-        procs = info.get("foreground_processes") or []
-        # pi may have child processes in the foreground group (tools, shells): the pi process itself is the one
-        # whose argv0 is "pi"; otherwise the first process (a shell) is the foreground
-        return next((p for p in procs if p.get("argv0") == "pi"), procs[0] if procs else None)
+        return foreground_process(self.json(["pane", "process-info", "--pane", pane_id])["result"]["process_info"])
 
     def foreground_pid(self, pane_id: str) -> int | None:
         proc = self.foreground(pane_id)
@@ -493,7 +542,7 @@ def _restart_pane(h: Herdr, pane: PiPane, target: str, staged_at: float, timing:
         return {**rec, "result": "skipped", "reason": "reported session id is not a plain token; nothing typed"}
     if current.session_id and UUID_RE.fullmatch(current.session_id):
         rec.update(session_id=current.session_id, session_source="agent_session")   # kept even if a later call fails
-    hints_before = 0 if current.session_id else h.read(pane.pane_id, 400).count(RESUME_MARKER)
+    hints_before = h.read(pane.pane_id, 400).count(RESUME_MARKER)
     why_not = pre_quit_abort(current.session_id, old_pid, h.pane(pane.pane_id), h.foreground(pane.pane_id))
     if why_not:
         return {**rec, "result": "skipped", "reason": why_not}
@@ -506,11 +555,11 @@ def _restart_pane(h: Herdr, pane: PiPane, target: str, staged_at: float, timing:
         if time.monotonic() > deadline:
             return {**rec, "result": "failed", "reason": f"old pid {old_pid} still running after /quit"}
         time.sleep(timing.poll)
-    text = None if current.session_id else h.read(pane.pane_id, 400)
-    if text is not None and text.count(RESUME_MARKER) <= hints_before:
-        text = None          # no NEW resume hint: it would belong to an earlier session in the scrollback
-    session, source = resolve_session(current, text)
+    # only a NEW resume hint counts: an older one would belong to an earlier session in the scrollback
+    session, source, planned = resolve_post_quit_session(current, h.read(pane.pane_id, 400), hints_before)
     rec.update(session_id=session, session_source=source)
+    if planned:
+        rec["planned_session_id"] = planned
     if not session:
         return {**rec, "result": "failed", "reason": "pi quit but no session id (agent_session or resume hint); "
                 "pane is at a shell, resume by hand"}
@@ -536,7 +585,8 @@ def _restart_pane(h: Herdr, pane: PiPane, target: str, staged_at: float, timing:
         ok, why = verify_new_build(target, now.pi_eng_rev if now else None, started, staged_at, old_pid, new_pid,
                                    new_is_pi=(fg.get("argv0") == "pi" and now is not None),
                                    token_before=pane.pi_eng_rev, settled=time.monotonic() >= settle_at,
-                                   reported_session=now.session_id if now else None, expected_session=session)
+                                   reported_session=now.session_id if now else None, expected_session=session,
+                                   alt_session=planned)
         if ok:
             break
     rec.update(new_pid=new_pid, verify=why)
@@ -613,17 +663,18 @@ def rollback_canary(h: Herdr, pane: PiPane, failed: dict[str, Any], previous: st
     restage(previous)            # needs no session id: the previous release is back even if the canary cannot be
     staged_at = time.time()
     session = failed.get("session_id")
+    planned = failed.get("planned_session_id")    # a path agent_session keeps reporting the file-name uuid
     if not session:
         return {"result": "restaged_only", "revision": previous, "reason": "canary has no session id; restart it by hand"}
     live = h.pane(pane.pane_id)
-    if live is not None and live.session_id and live.session_id != session:
+    if live is not None and live.session_id and live.session_id not in (session, planned):
         return {"result": "skipped", "reason": f"pane now runs session {live.session_id}, not {session}; not touched; "
                 f"restaged {previous[:12]}"}
     fg_first = h.foreground(pane.pane_id)
     if fg_first and fg_first.get("argv0") == "pi":
         started = pid_start_time(fg_first["pid"]) if h.machine is None else None
         if not rollback_identity_ok(live.session_id if live else None, session, fg_first["pid"],
-                                    failed.get("new_pid"), started, failed.get("started_sent_at")):
+                                    failed.get("new_pid"), started, failed.get("started_sent_at"), planned):
             return {"result": "skipped", "reason": "cannot positively identify the running pi as the failed restart "
                     f"(no matching session id, or pid not started after the restart); not touched; restaged {previous[:12]}"}
     if at_shell(fg_first):
@@ -641,7 +692,7 @@ def rollback_canary(h: Herdr, pane: PiPane, failed: dict[str, Any], previous: st
         if why_not is None and not rollback_identity_ok(
                 fresh_pane.session_id if fresh_pane else None, session, fresh_fg["pid"] if fresh_fg else None,
                 failed.get("new_pid"), pid_start_time(fresh_fg["pid"]) if fresh_fg and h.machine is None else None,
-                failed.get("started_sent_at")):
+                failed.get("started_sent_at"), planned):
             why_not = "identity of the running pi not confirmed just before /quit; nothing typed"
         if why_not:
             return {"result": "skipped", "reason": f"{why_not}; restaged {previous[:12]}"}
@@ -677,7 +728,8 @@ def rollback_canary(h: Herdr, pane: PiPane, failed: dict[str, Any], previous: st
                                    failed.get("new_pid"), pid,
                                    new_is_pi=bool(fg and fg.get("argv0") == "pi" and now is not None),
                                    token_before=token_before, settled=time.monotonic() >= settle_until,
-                                   reported_session=now.session_id if now else None, expected_session=session)
+                                   reported_session=now.session_id if now else None, expected_session=session,
+                                   alt_session=planned)
         if ok:
             return {"result": "restarted", "revision": previous, "verify": why}
     return {"result": "failed", "revision": previous, "reason": "canary did not come back on the previous build"}

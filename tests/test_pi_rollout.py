@@ -1,7 +1,8 @@
 """pi-rollout: decision logic on recorded live herdr JSON, real git repos, real stage-release.py, real herdr (read-only).
 
 Fixtures in tests/fixtures/pi_rollout are verbatim `herdr 0.9.5` output (agent list/get, pane process-info,
-integration status). pane_read_resume.txt is the tail of a real `herdr pane read` captured on bigmac on
+integration status). process_info.json is macOS (`argv0` key); process_info_argv.json was captured on Linux
+(bender, 2026-12-16), where the same herdr reports `argv` (a list) and `name` instead. pane_read_resume.txt is the tail of a real `herdr pane read` captured on bigmac on
 2026-12-10, right after `/quit` in a pi pane during the manual rollout this command automates. The agent_session/tokens variants
 are the recorded agents with the schema's `AgentInfo.agent_session` and `tokens.pi_eng_rev` fields added.
 """
@@ -120,6 +121,25 @@ def test_plan_report_lists_target_and_actions():
 def test_process_info_fixture_matches_accessor_shape():
     info = load("process_info.json")["result"]["process_info"]
     assert isinstance(info["foreground_processes"][0]["pid"], int)
+
+
+@pytest.mark.parametrize("fixture", ["process_info.json", "process_info_argv.json"])
+def test_foreground_finds_pi_in_both_herdr_process_shapes(fixture):
+    # process_info.json: herdr 0.9.5 on macOS, `argv0` key (node process launched as pi).
+    # process_info_argv.json: herdr 0.9.5 on Linux, captured live 2026-12-16: `argv` list + `name`, no `argv0`.
+    # Reading only `argv0` skipped every live pi pane as "foreground process is not pi".
+    info = load(fixture)["result"]["process_info"]
+    fg = pr.foreground_process(info)
+    assert fg is not None and fg["argv0"] == "pi" and isinstance(fg["pid"], int)
+
+
+def test_foreground_falls_back_to_first_process_with_normalized_argv0():
+    info = {"foreground_processes": [{"argv": ["-bash"], "name": "bash", "pid": 7}]}
+    fg = pr.foreground_process(info)
+    assert fg["pid"] == 7 and pr.at_shell(fg)
+    assert pr.foreground_process({"foreground_processes": []}) is None
+    by_path = pr.foreground_process({"foreground_processes": [{"argv": ["/usr/local/bin/pi"], "pid": 9}]})
+    assert by_path["argv0"] == "pi"
 
 
 # ---- records ------------------------------------------------------------------------------------
@@ -357,3 +377,66 @@ def test_remote_restart_rejects_a_malformed_revision_before_touching_panes(bad, 
     assert rc == 1
     assert "40 lowercase hex" in capsys.readouterr().err
     assert not state.exists()                     # nothing ran, so nothing was recorded
+
+
+def test_session_id_from_a_path_agent_session():
+    # herdr's installed pi integration reports the session as the JSONL file (kind "path"), captured live
+    # 2026-12-16. The id pi prints in its resume hint is the uuid after the last `_` of the file name;
+    # ignoring path sessions left every restarted pane at a shell when the resume hint had scrolled.
+    (pane,) = pr.parse_pi_panes(load("agent_get_session_path.json"))
+    assert (pane.session_id, pane.session_source) == ("01a1bdc0-4d5e-7086-a4c2-6ff7896da9fd", "agent_session")
+    assert pr.resolve_session(pane, None) == ("01a1bdc0-4d5e-7086-a4c2-6ff7896da9fd", "agent_session")
+
+
+@pytest.mark.parametrize("value", ["/x/sessions/notes.txt", "/x/sessions/2026_bad;rm.jsonl", "", "/x/s/_.jsonl"])
+def test_unusable_session_paths_give_no_id(value):
+    agents = {"result": {"agents": [{"agent": "pi", "pane_id": "w1:p1", "agent_status": "idle",
+                                     "agent_session": {"kind": "path", "value": value}}]}}
+    (pane,) = pr.parse_pi_panes(agents)
+    assert pane.session_id is None
+
+
+PLANNED = "01a1a796-bdf0-7080-a699-18503e9d4f21"      # uuid in the session file NAME
+HEADER = "01a1ae51-6a05-719f-85e1-a59e62a8f99a"       # id in the file's header line: what `pi --session` resolves
+HINT = f"\nTo resume this session:\n  pi --session {HEADER}\n$ "
+
+
+def test_resume_hint_beats_planned_session_id_when_they_differ():
+    # Production 2026-12-16: the file name carried PLANNED but pi only resumes by the header id it prints on /quit.
+    pane = pr.PiPane("p", "idle", session_id=PLANNED, session_source="agent_session")
+    assert pr.resolve_post_quit_session(pane, HINT, hints_before=0) == (HEADER, "resume_hint", PLANNED)
+
+
+def test_planned_session_id_is_kept_when_hint_agrees_or_is_absent_or_stale():
+    pane = pr.PiPane("p", "idle", session_id=PLANNED, session_source="agent_session")
+    same = f"To resume this session:\n  pi --session {PLANNED}\n"
+    assert pr.resolve_post_quit_session(pane, same, 0) == (PLANNED, "agent_session", None)
+    assert pr.resolve_post_quit_session(pane, "$ ", 0) == (PLANNED, "agent_session", None)
+    assert pr.resolve_post_quit_session(pane, HINT, hints_before=1) == (PLANNED, "agent_session", None)   # earlier session's hint
+    assert pr.resolve_post_quit_session(pane, "To resume this session:\n  pi --session $(x)\n", 0) == (PLANNED, "agent_session", None)
+
+
+def test_verify_accepts_planned_id_reported_by_a_path_session_after_hint_resume():
+    ok, _ = pr.verify_new_build(T, T, None, 0.0, 1, 2, reported_session=PLANNED, expected_session=HEADER,
+                                alt_session=PLANNED)
+    assert ok
+    ok, why = pr.verify_new_build(T, T, None, 0.0, 1, 2, reported_session="other", expected_session=HEADER,
+                                  alt_session=PLANNED)
+    assert not ok and "other" in why
+
+
+def test_post_quit_without_agent_session_reads_the_new_hint_only():
+    bare = pr.PiPane("p", "idle")
+    assert pr.resolve_post_quit_session(bare, HINT, hints_before=0) == (HEADER, "pane_read", None)
+    assert pr.resolve_post_quit_session(bare, HINT, hints_before=1) == (None, "unknown", None)   # stale hint
+    evil = pr.PiPane("p", "idle", session_id="x; rm -rf ~", session_source="agent_session")
+    assert pr.resolve_post_quit_session(evil, HINT, 0) == (None, "invalid", None)
+
+
+def test_rollback_identity_accepts_planned_file_name_id_after_hint_resume():
+    # After a hint-based resume herdr's path agent_session still reports the file-name uuid (PLANNED).
+    assert pr.rollback_identity_ok(PLANNED, HEADER, None, None, None, None, alt_session=PLANNED)
+    assert pr.rollback_identity_ok(HEADER, HEADER, None, None, None, None, alt_session=PLANNED)
+    assert not pr.rollback_identity_ok("01a00000-0000-7000-8000-000000000000", HEADER, None, None, None, None,
+                                       alt_session=PLANNED)
+    assert not pr.rollback_identity_ok(PLANNED, HEADER, None, None, None, None)   # no alt: only the planned id
