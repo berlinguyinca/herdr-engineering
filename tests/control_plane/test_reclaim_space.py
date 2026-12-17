@@ -107,40 +107,34 @@ def test_plan_needs_no_connection():
 
 
 def test_the_parser_offers_no_execute_flag():
-    """The tool must not offer to run reclamation. A --execute that ran nothing would be worse than none."""
+    """The tool must not offer to run reclamation. A --execute that ran nothing would be worse than none.
+
+    The real parser main() builds is captured and interrogated, so this cannot pass on a parser the test made
+    up. A text search would not do either: the module docstring discusses --execute to explain why it is absent.
+    """
 
     import scripts.reclaim_space as rs
 
-    captured: dict = {}
-    real = argparse.ArgumentParser.parse_args
+    built: list[argparse.ArgumentParser] = []
+    real_init = argparse.ArgumentParser.__init__
 
-    def spy(self, argv=None):
-        args = real(self, argv)
-        captured["args"] = args
-        return args
+    def spy_init(self, *a, **kw):  # the parser is captured the moment main() builds it, before parse_args raises
+        real_init(self, *a, **kw)
+        built.append(self)
 
-    # Build the parser the way main() does, then ask it. Probing the parser beats grepping the source: the
-    # docstring discusses --execute to explain why it is absent, so a text search cannot tell the two apart.
     monkeypatch = pytest.MonkeyPatch()
-    monkeypatch.setattr(argparse.ArgumentParser, "parse_args", spy)
+    monkeypatch.setattr(argparse.ArgumentParser, "__init__", spy_init)
     try:
         with pytest.raises(SystemExit):
             rs.main(["--dsn", "x", "--execute"])
     finally:
         monkeypatch.undo()
 
-    assert "execute" not in {a.dest for a in _parser_actions()}, "the parser gained an execute option"
-    assert captured == {}, "main() must refuse before connecting"
-
-
-def _parser_actions():
-    parser = argparse.ArgumentParser(add_help=False)
-    parser.add_argument("--dsn")
-    parser.add_argument("--tables", nargs="*")
-    parser.add_argument("--tool", choices=["pg_repack", "vacuum"])
-    parser.add_argument("--json", action="store_true")
-    parser.add_argument("--output")
-    return parser._actions
+    assert built, "main() never built a parser"
+    offered = {a.dest for a in built[0]._actions}
+    assert "execute" not in offered, f"the parser gained an execute option: {sorted(offered)}"
+    # The capture must be main's own parser, not a lookalike: these are main's options.
+    assert {"dsn", "tables", "tool"} <= offered, sorted(offered)
 
 
 def test_the_record_written_by_main_says_executed_false(pg, tmp_path, monkeypatch):

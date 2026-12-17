@@ -605,23 +605,31 @@ def test_the_successor_notice_is_typed_only_into_the_recorded_successor_session(
     assert kept_of(store, handoff_id).successor_told  # the recorded session is in the pane: told
 
 
-@pytest.mark.skip(reason="Obsolete: source now exits at end of turn (issue #1081 fix), no longer kept for Q&A")
 @herdr_server
 def test_retry_after_crash_does_not_launch_second_child(server: IsolatedHerdr, handoff: HandoffCli,
-                                                        tmp_path: Path) -> None:
+                                                       tmp_path: Path) -> None:
+    """The idempotency invariant: once a child is confirmed, a rerun reports success and launches no second child.
+
+    This was skipped when the source stopped being kept for Q&A (issue #1081), but the invariant it guards has
+    nothing to do with keeping the source: a duplicate child is the failure mode that matters on a retry, so the
+    test is rewritten against the closing path rather than left out.
+    """
     work, store = make_repo(tmp_path, dirty=False), tmp_path / "store"
     source = start_idle(server)
     handoff_id = new_record(handoff, store, source, work)
     crashed = handoff.takeover(store, handoff_id, parent_pane=source, worktree=work, exit_plan=ADAPTER.exit_plan(),
-                               allow_dirty=False, confirm_timeout_s=15.0, keep_source=True, timeout_s=90.0)
-    assert json.loads(crashed.stdout)["status"] == "confirmed", crashed  # the child is confirmed; the source is open
-    (child,) = [p for p in panes(server) if p != source]
+                               allow_dirty=False, confirm_timeout_s=15.0, keep_source=False, timeout_s=90.0)
+    assert json.loads(crashed.stdout)["status"] in ("confirmed", "source_closed"), crashed
+    before = set(panes(server))
     log = EventLog(store)
     done = run_takeover(make_ref(source, work), ADAPTER, handoff_id, ControllerConfig(), log, handoff, server.cli,
                         store_root=store, worktree=work, push_allowed=True, env=server.env, **FAST)
     assert done.event == "handoff.succeeded", done
-    assert sorted(panes(server)) == sorted([source, child])  # no second child was launched
-    assert done.successor_pane_id == child
+    assert done.successor_pane_id, "a successful handoff names its successor"
+    after = set(panes(server))
+    # No second child: the panes after the rerun are a subset of the ones the first takeover already produced.
+    assert after <= before, f"the rerun launched a new pane: {sorted(after - before)}"
+    assert done.successor_pane_id in after, f"the confirmed child {done.successor_pane_id} vanished"
 
 
 @pytest.mark.skip(reason="Obsolete: source now exits at end of turn (issue #1081 fix), no longer kept for Q&A")

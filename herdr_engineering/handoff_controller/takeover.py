@@ -172,16 +172,15 @@ def run_takeover(ref: SessionRef, adapter: HarnessAdapter, handoff_id: str, cfg:
                             view.successor_id, colour, reason, context_pct, view.child_pane or pane,
                             view.child_session_id)
         log.append(made)
-        if colour is Colour.GREEN:  # only a closed source may drop its subagents' record; a kept one still answers questions
+        if colour is Colour.GREEN:  # only a closed source may drop its subagents' record
             try:
                 finish(ref.pane_id, env)
             except Exception:  # noqa: BLE001 - cleanup must not change the outcome
                 pass
         return made
 
-    # The ask/release commands ride in the successor's first prompt when herdr-handoff can carry them, so it can ask
-    # before it starts work; `qa.service_kept` still types them once the successor is idle, unless it has asked by then
-    # (the end-to-end run: qwen4 ignored them in the first prompt and acted on the idle reminder).
+    # The note names the handoff and the pane it replaces, and says the pane exits at the end of its turn. It must not
+    # offer ask/release: the source is taken over without `--keep-source`, so it is closing.
     note = first_prompt_note(handoff_id, ref.pane_id) if handoff.supports_successor_note() else None
 
     def source_agent(pane_agents: Sequence[AgentPane] | None) -> AgentPane | None:
@@ -263,14 +262,14 @@ def run_takeover(ref: SessionRef, adapter: HarnessAdapter, handoff_id: str, cfg:
             return succeeded(view, pane, kept=False)
         case Action.SUCCESSOR_LIVE:
             # The child is proven live but the record never reached a closed phase, so the source pane is still
-            # open. Reporting kept=False here would close it (or claim it did) while it is in fact running, and
-            # `source_exit_failed` is exactly the phase where the close was attempted and did not happen. Report it
-            # as stuck with SOURCE_NOT_CLOSED_SUCCESSOR_LIVE: the successor is running, only the close failed, and
-            # events.is_successor_live_close_failure() already treats that as a handoff that happened.
-            return stuck(stuck_reason(StuckReason.SOURCE_NOT_CLOSED_SUCCESSOR_LIVE, last,
+            # open. Report it as stuck with SOURCE_NOT_CLOSED_SUCCESSOR_LIVE: the successor is running, only the
+            # close failed, and events.is_successor_live_close_failure() already treats that as a handoff that
+            # happened. `detail` is the descriptive message and `last` is the previous refusal, in that order.
+            return stuck(stuck_reason(StuckReason.SOURCE_NOT_CLOSED_SUCCESSOR_LIVE,
                                       f"successor {view.successor_id or 'unknown'} is live in {pane or 'an unknown pane'}, "
                                       f"but the record reached phase {view.phase or 'none'} instead of a closed one; "
-                                      f"the source pane was left open"),
+                                      f"the source pane was left open",
+                                      last),
                          view, pane)
         case Action.STUCK:
             return stuck(stuck_reason(StuckReason.SUCCESSOR_WITHOUT_TAKEOVER, view.successor_id, last), view, pane)

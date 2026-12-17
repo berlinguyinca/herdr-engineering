@@ -133,7 +133,7 @@ def _text(report: dict) -> str:
         lines.append("Redundant (a unique index covers the same columns). Uncomment the matching DROP in")
         lines.append("deploy/control-plane/migrations/0059_drop_duplicate_actor_event_indexes.sql:")
         for i in redundant:
-            lines.append(f"  {i['name']} ({', '.join(i['columns'])})")
+            lines.append(f"  {i['name']} ({', '.join(i['key_columns'])})")
     lines.append("")
     lines.append("Nothing was dropped. Verify with EXPLAIN first: a redundant index may still be the plan's")
     lines.append("chosen path for a query the unique index cannot serve (column order, sort direction).")

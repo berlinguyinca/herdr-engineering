@@ -38,8 +38,10 @@ async def apply_event(conn, event: dict[str, Any]) -> bool:
     ``ON CONFLICT DO NOTHING`` and the number of rows that came back decides whether the counter moves. Doing
     the claim and the increment separately would let a crash between them record the event as seen without
     counting it, and would let two concurrent callers both pass a read-then-write check and count it twice.
-    ``conn`` may be a pool, a connection, or a transaction that already owns outer work: ``transaction()``
-    nests (SAVEPOINT) when one is already open.
+    ``conn`` must be an ``asyncpg.Connection`` or a transaction that already owns outer work: ``transaction()``
+    nests (SAVEPOINT) when one is already open. It is deliberately NOT a pool -- ``asyncpg.Pool`` has no
+    ``transaction()`` and would raise AttributeError, so accepting one here would only move the failure to
+    runtime while looking supported in the signature.
     """
     event_id = event.get("event_id")
     if not event_id:
