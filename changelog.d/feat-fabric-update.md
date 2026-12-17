@@ -17,5 +17,7 @@
 - Busy is read from the control plane, else from herdr on each host (panes whose agent is `working`; only the count
   leaves the host), so idle hosts are updated and restarted in the same run and busy ones are staged.
 - Live mode also converges fleet-sync's safe task files (skills incl. herdr-update, agent rules, ai-sync status reporter,
-  handoff reap, pi session hook) and shows each host's ai-sync state via the reporter's own collector; ai-sync
-  enforcement stays with fleet-sync.yml and the private inventory.
+  handoff reap, pi session hook) and shows each host's ai-sync state via the reporter's own collector.
+- After the play, `herdr-eng update --enforce-ai-sync HOST` enforces ai-sync policy on the explicitly selected host.
+  Repeat the option to opt in additional hosts. The publisher and hosts with a failed play or no ai-sync installation
+  are skipped. Check mode never enforces policy. The report includes the per-host result.

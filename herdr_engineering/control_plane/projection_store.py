@@ -10,9 +10,13 @@ import hashlib
 import io
 import json
 import struct
+import tempfile
 import time
+import weakref
 import zlib
+from collections.abc import Mapping
 from contextlib import asynccontextmanager
+from typing import Any, BinaryIO, NamedTuple
 
 FORMAT_VERSION = 1
 FENCE_NAMESPACE = 1213355076
@@ -20,6 +24,19 @@ MAX_CHECKPOINT_BYTES = 1024 * 1024 * 1024
 # Prefix of a sectioned capsule stream. A legacy single-blob checkpoint is raw zlib and starts
 # with a 0x78 zlib header byte, so the two formats can never be confused.
 SECTION_MAGIC = b'HERDRSECT1'
+CHECKPOINT_CHUNK_BYTES = 256 * 1024
+
+
+class Section(NamedTuple):
+    """One decoded top-level section of a projection capsule, as yielded by the streaming reader.
+
+    ``name`` is the capsule's top-level key (for example ``repo``, ``coverage``, ``inspector``) and
+    ``value`` its decoded JSON value. The streaming reader yields one of these per section so a
+    caller can fold each into the repository state and release it before the next is decoded, which
+    keeps the read peak near the largest section instead of the whole capsule."""
+
+    name: str
+    value: Any
 
 
 class CheckpointInvalid(ValueError):
@@ -151,36 +168,161 @@ def write_capsule_sections(conn, capsule):
     return manifest
 
 
-def _parse_section_stream(stream):
-    """Verify and decode a sectioned stream into ``(capsule, manifest)``. Each section's checksum
-    is verified before it is inflated, and the manifest binds every section name and checksum
-    together. Raises ``CheckpointInvalid`` on any corruption or truncation.
+class _CheckpointFile:
+    """A disk-backed byte sequence for a checkpoint copied from Postgres."""
 
-    Each section is deserialized into the result dict as soon as it is verified and inflated, and
-    its raw bytes are released before the next section is read, so the parser never holds every
-    inflated section's raw bytes at once alongside the reconstructed capsule."""
-    if not stream.startswith(SECTION_MAGIC):
+    def __init__(self, file: BinaryIO, size: int):
+        self.file = file
+        self.size = size
+        weakref.finalize(self, file.close)
+
+    def __len__(self) -> int:
+        return self.size
+
+    def __getitem__(self, span: slice) -> bytes:
+        start, end, _ = span.indices(self.size)
+        self.file.seek(start)
+        return self.file.read(max(0, end - start))
+
+    def close(self) -> None:
+        self.file.close()
+
+
+async def _spool_checkpoint(conn, checkpoint_id=None):
+    """Copy a single snapshot of the stored bytes in bounded chunks."""
+    file = tempfile.TemporaryFile()
+    checksum = None
+    size = 0
+    try:
+        async with conn.transaction():
+            chunks = conn.cursor(
+                """
+                WITH candidate AS MATERIALIZED (
+                    SELECT state, checksum FROM projection_checkpoints
+                    WHERE $1::bigint IS NULL OR checkpoint_id = $1
+                    ORDER BY created_at DESC, checkpoint_id DESC LIMIT 1
+                )
+                SELECT chunk_start, substring(state FROM chunk_start FOR $2::int) AS chunk, checksum
+                FROM candidate
+                CROSS JOIN LATERAL generate_series(1, greatest(octet_length(state), 1), $2::int) AS chunk_start
+                """,
+                checkpoint_id, CHECKPOINT_CHUNK_BYTES, prefetch=1,
+            )
+            async for row in chunks:
+                checksum = row['checksum']
+                file.seek(row['chunk_start'] - 1)
+                file.write(row['chunk'])
+                size = max(size, file.tell())
+        if checksum is not None:
+            return _CheckpointFile(file, size), checksum
+    except BaseException:
+        file.close()
+        raise
+    file.close()
+    return None
+
+
+def _section_frames(stream, checksum):
+    """Verify the section framing and manifest before decoding any section."""
+    if stream[:len(SECTION_MAGIC)] != SECTION_MAGIC:
         raise CheckpointInvalid('invalid projection checkpoint format')
     try:
         offset = len(SECTION_MAGIC)
-        (count,) = struct.unpack_from('<I', stream, offset)
+        (count,) = struct.unpack('<I', stream[offset:offset + 4])
         offset += 4
-        value = {}
-        manifest_parts = []
-        total_raw = 2  # the outer { and }, mirroring the writer
-        for index in range(count):
-            (name_len,) = struct.unpack_from('<I', stream, offset)
-            offset += 4
-            name = stream[offset:offset + name_len]
-            offset += name_len
-            (packed_len,) = struct.unpack_from('<I', stream, offset)
-            offset += 4
-            packed = stream[offset:offset + packed_len]
-            offset += packed_len
-            checksum = stream[offset:offset + 64]
-            offset += 64
-            if section_checksum(packed).encode('ascii') != checksum:
+        # Pre-pass: walk every section frame (cheap, no inflate) to verify per-section checksums
+        # and locate the schema section, then inflate+decode+validate ONLY the schema section.
+        # This runs before the first yield, so an incompatible schema is rejected before any
+        # section is handed to a streaming consumer that might fold it into repository state.
+        # Store only (name, packed_offset, packed_len, stored_offset) per section -- NOT the packed
+        # bytes themselves -- so the pre-pass does not retain a copy of the entire compressed
+        # capsule. The streaming pass re-slices each section from the original stream.
+        frames = []  # (name, packed_offset, packed_len, stored_offset) per section, in stream order
+        schema_offset = None
+        seen_names = set()
+        scan = offset
+        manifest_start = len(stream) - 64
+        manifest_hash = hashlib.sha256(struct.pack('<I', count))
+        for _ in range(count):
+            (name_len,) = struct.unpack('<I', stream[scan:scan + 4])
+            scan += 4
+            if scan + name_len + 4 > manifest_start:
+                raise CheckpointInvalid('invalid projection checkpoint frame')
+            name = stream[scan:scan + name_len]
+            scan += name_len
+            (packed_len,) = struct.unpack('<I', stream[scan:scan + 4])
+            scan += 4
+            packed_offset = scan
+            stored_offset = scan + packed_len
+            scan += packed_len + 64
+            if scan > manifest_start:
+                raise CheckpointInvalid('invalid projection checkpoint frame')
+            # Reject duplicate section names: the writer produces each key once (dict), so a
+            # duplicate is corruption. Without this, a stream with two 'schema' sections could
+            # have the pre-pass validate one while the streaming pass yields the other.
+            if name in seen_names:
+                raise CheckpointInvalid('projection checkpoint has duplicate section names')
+            seen_names.add(name)
+            section_hash = hashlib.sha256()
+            for start in range(packed_offset, stored_offset, CHECKPOINT_CHUNK_BYTES):
+                section_hash.update(stream[start:min(start + CHECKPOINT_CHUNK_BYTES, stored_offset)])
+            stored_checksum = stream[stored_offset:scan]
+            if section_hash.hexdigest().encode('ascii') != stored_checksum:
                 raise CheckpointInvalid('projection checkpoint section checksum mismatch')
+            manifest_hash.update(struct.pack('<I', name_len))
+            manifest_hash.update(name)
+            manifest_hash.update(stored_checksum)
+            frames.append((name, packed_offset, packed_len, stored_offset))
+            if name == b'schema':
+                schema_offset = packed_offset
+        if schema_offset is None:
+            raise CheckpointInvalid('incompatible projection checkpoint format')
+        # Verify the manifest BEFORE yielding any section AND before decoding the schema section.
+        # The pre-pass already has every name and per-section checksum, so a corrupted name,
+        # checksum, or stale database checksum is caught before any decoding happens. This is the
+        # integrity guarantee the post-yield check could not provide: a corrupted name would
+        # otherwise be yielded and applied first, and a stale database checksum would otherwise
+        # permit expensive (or unbounded) decoding of an unverified schema section.
+        # The manifest must be exactly the final 64 bytes; trailing bytes are corruption.
+        if scan + 64 != len(stream):
+            raise CheckpointInvalid('invalid projection checkpoint frame')
+        stored_manifest = stream[scan:scan + 64]
+        manifest = manifest_hash.hexdigest().encode('ascii')
+        if manifest != stored_manifest:
+            raise CheckpointInvalid('projection checkpoint section manifest mismatch')
+        if checksum is not None and manifest != checksum.encode('ascii'):
+            raise CheckpointInvalid('projection checkpoint checksum mismatch')
+        # Now that the manifest and DB checksum are verified, decode the (tiny) schema section.
+        schema_packed_len = next(plen for (n, _, plen, _) in frames if n == b'schema')
+        schema_value = json.loads(_inflate_bounded(stream[schema_offset:schema_offset + schema_packed_len]))
+        if type(schema_value) is not int or schema_value != FORMAT_VERSION:
+            raise CheckpointInvalid('incompatible projection checkpoint format')
+        return frames
+    except CheckpointInvalid:
+        raise
+    except RecursionError as exc:
+        # Deeply nested JSON raises RecursionError, which is not a subclass of ValueError.
+        # Translate it to CheckpointInvalid so the recovery candidate loop catches it and can
+        # fall back to an earlier checkpoint instead of aborting.
+        raise CheckpointInvalid('invalid projection checkpoint') from exc
+    except (struct.error, IndexError, ValueError, TypeError, zlib.error, UnicodeError) as exc:
+        raise CheckpointInvalid('invalid projection checkpoint') from exc
+
+
+def _iter_sections(stream, checksum=None, *, frames=None):
+    """Decode verified frames in order without retaining previous sections."""
+    if frames is None:
+        frames = _section_frames(stream, checksum)
+    count = len(frames)
+    try:
+        total_raw = 2  # the outer { and }, mirroring the writer
+        value = None
+        for index, (name, packed_offset, packed_len, stored_offset) in enumerate(frames):
+            # Release the previous section's decoded value before inflating and parsing the next,
+            # so the generator frame never holds two decoded sections at once. Without this the
+            # previous Section's value stays live through the next json.loads, doubling the peak.
+            value = None
+            packed = stream[packed_offset:packed_offset + packed_len]
             raw = _inflate_bounded(packed)
             # Mirror the writer's budget accounting exactly: the legacy-equivalent serialized
             # length (quoted key + ':' + value, plus the inter-member commas and outer braces), so
@@ -191,27 +333,73 @@ def _parse_section_stream(stream):
                 total_raw += 1
             if total_raw > MAX_CHECKPOINT_BYTES:
                 raise CheckpointInvalid('projection checkpoint exceeds the decoded byte limit')
-            # Deserialize immediately and drop the raw bytes: the section's compressed form is
-            # no longer needed once it is a Python object, so peak memory does not accumulate one
-            # inflated copy per section on top of the reconstructed capsule.
-            value[name_str] = json.loads(raw)
+            # Deserialize immediately and drop the raw bytes: the section's compressed form is no
+            # longer needed once it is a Python object, and the inflated copy is dropped as soon as
+            # it is an object, so peak memory does not accumulate one inflated copy per section.
+            value = json.loads(raw)
             del raw
-            # Unambiguous framing, mirroring the writer: length-prefix the name and bind the
-            # section count, so a name containing a NUL or a checksum cannot forge the manifest.
-            manifest_parts.append(struct.pack('<I', len(name)) + name + checksum)
-        manifest = stream[offset:offset + 64]
-        if len(manifest) != 64 or offset + 64 != len(stream):
-            # The manifest must be exactly the final 64 bytes; trailing bytes after it are
-            # corruption the legacy decoder would also reject (unused_data).
-            raise CheckpointInvalid('invalid projection checkpoint frame')
-        if hashlib.sha256(
-                struct.pack('<I', count) + b''.join(manifest_parts)).hexdigest().encode('ascii') != manifest:
-            raise CheckpointInvalid('projection checkpoint section manifest mismatch')
-    except CheckpointInvalid:
-        raise
-    except (struct.error, IndexError, ValueError, TypeError, zlib.error, UnicodeError) as exc:
+            del packed
+            yield Section(name_str, value)
+    except (ValueError, TypeError, zlib.error, RecursionError) as exc:
+        if isinstance(exc, CheckpointInvalid):
+            raise
         raise CheckpointInvalid('invalid projection checkpoint') from exc
-    return value, manifest.decode('ascii')
+
+
+class _SectionedCheckpoint(Mapping[str, Any]):
+    """A validated checkpoint that decodes its sections on demand."""
+
+    def __init__(self, packed: _CheckpointFile, checksum: str):
+        frames = _section_frames(packed, checksum)
+        self._packed = packed
+        # Validate decoded sizes and JSON before recovery can accept this candidate.
+        for section in _iter_sections(packed, frames=frames):
+            del section
+        self._frames = {name.decode('utf-8'): (offset, size) for name, offset, size, _ in frames}
+
+    def __getitem__(self, name: str) -> Any:
+        offset, size = self._frames[name]
+        try:
+            return json.loads(_inflate_bounded(self._packed[offset:offset + size]))
+        except RecursionError as exc:
+            raise CheckpointInvalid('invalid projection checkpoint') from exc
+
+    def __iter__(self):
+        return iter(self._frames)
+
+    def __len__(self) -> int:
+        return len(self._frames)
+
+
+async def open_checkpoint(conn, checkpoint_id: int) -> Mapping[str, Any]:
+    """Open a checkpoint for selective reads, with support for legacy blobs."""
+    spooled = await _spool_checkpoint(conn, checkpoint_id)
+    if spooled is None:
+        raise CheckpointInvalid('projection checkpoint disappeared')
+    stream, checksum = spooled
+    try:
+        if stream[:len(SECTION_MAGIC)] == SECTION_MAGIC:
+            return _SectionedCheckpoint(stream, checksum)
+        value = decode_checkpoint(stream[:], checksum)
+    except BaseException:
+        stream.close()
+        raise
+    stream.close()
+    return value
+
+
+def _parse_section_stream(stream, checksum=None):
+    """Verify and decode a sectioned stream into ``(capsule, manifest)``. Thin collector over
+    ``_iter_sections``: it folds every yielded section into one dict and returns the computed
+    manifest. Raises ``CheckpointInvalid`` on any corruption or truncation. When ``checksum`` is
+    given it is forwarded to ``_iter_sections`` so the manifest is verified against the stored
+    digest BEFORE any section is decoded, preventing json.loads on a deeply nested section when
+    the database checksum is stale (which could raise RecursionError and bypass recovery)."""
+    value = {}
+    for section in _iter_sections(stream, checksum):
+        value[section.name] = section.value
+    # The iterator verified these final bytes against every frame and the database checksum.
+    return value, stream[-64:].decode('ascii')
 
 
 def decode_checkpoint(packed, checksum):
@@ -220,7 +408,7 @@ def decode_checkpoint(packed, checksum):
     SHA-256 for the legacy format and the section manifest digest for the sectioned format."""
     packed = bytes(packed)
     if packed.startswith(SECTION_MAGIC):
-        value, manifest = _parse_section_stream(packed)
+        value, manifest = _parse_section_stream(packed, checksum)
         if manifest != checksum:
             raise CheckpointInvalid('projection checkpoint checksum mismatch')
         if (not isinstance(value, dict) or type(value.get('schema')) is not int
@@ -236,8 +424,42 @@ def decode_checkpoint(packed, checksum):
                 or value['schema'] != FORMAT_VERSION):
             raise CheckpointInvalid('incompatible projection checkpoint format')
         return value
+    except RecursionError as exc:
+        raise CheckpointInvalid('invalid projection checkpoint') from exc
     except (ValueError, TypeError, zlib.error, UnicodeError) as exc:
         raise CheckpointInvalid('invalid projection checkpoint') from exc
+
+
+async def read_capsule_sections(conn):
+    """Stream the newest projection checkpoint's sections, verifying each as it is produced.
+
+    The shared-contract streaming reader for the sectioned capsule format. It reads the most recent
+    ``projection_checkpoints`` row and yields one ``Section`` per top-level capsule key, in stream
+    order, so a caller can fold each section into the repository state and release it before the
+    next is decoded -- keeping the read peak near the largest section instead of materializing the
+    whole capsule. Per-section SHA-256 checksums and the decoded-size budget are enforced as each
+    section is yielded, and the stream manifest (binding section count and every checksum) is
+    verified BEFORE the first section is yielded, along with the database checksum; any corruption
+    raises ``CheckpointInvalid``.
+
+    A legacy single-blob checkpoint (no section magic) is still readable: it is inflated, checksum
+    verified, and its top-level keys yielded as sections, so callers need not branch on format.
+    Returns no sections when no checkpoint has been published yet.
+    """
+    spooled = await _spool_checkpoint(conn)
+    if spooled is None:
+        return
+    stream, checksum = spooled
+    try:
+        if stream[:len(SECTION_MAGIC)] == SECTION_MAGIC:
+            for section in _iter_sections(stream, checksum):
+                yield section
+                del section
+        else:
+            for name, value in decode_checkpoint(stream[:], checksum).items():
+                yield Section(name, value)
+    finally:
+        stream.close()
 
 
 class ProjectionStore:
@@ -363,9 +585,10 @@ class ProjectionStore:
             'SELECT * FROM projection_event_changes WHERE position>$1 AND ($2::bigint IS NULL OR position<=$2) ORDER BY position',
             frontier, through)]
 
-    async def candidates(self, code, policy):
+    async def candidates(self, code, policy, *, include_state=True):
+        columns = '*' if include_state else 'checkpoint_id, frontier, checksum'
         return [dict(row) for row in await self.conn.fetch(
-            'SELECT * FROM projection_checkpoints WHERE code_fingerprint=$1 AND policy_fingerprint=$2 '
+            f'SELECT {columns} FROM projection_checkpoints WHERE code_fingerprint=$1 AND policy_fingerprint=$2 '
             'AND format_version=$3 ORDER BY frontier DESC, checkpoint_id DESC LIMIT 4',
             code, policy, FORMAT_VERSION)]
 
