@@ -132,7 +132,7 @@ def pause(seconds: float) -> None:
 
 def redact(text) -> str:
     t = str(text)
-    for s in REDACT:
+    for s in tuple(REDACT):                             # a snapshot: parallel reviews may add a key meanwhile
         if s:
             t = t.replace(s, "[redacted]")
     return t

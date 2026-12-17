@@ -363,7 +363,8 @@ exec '{real_git}' "$@"
 
 @pytest.fixture
 def tool_routes(env):
-    """Actual new tooling committed only in a disposable clone, older caller HEAD."""
+    """The tooling committed in a disposable clone and installed by install-deploy-tool.py (its launcher is the pinned
+    tool, so HERDR_DEPLOY_TOOL points at it, as on a real host), plus a caller worktree at the candidate HEAD."""
     from tests.test_deploy_install import INSTALLER, git
 
     repo = env["tmp"] / "tool-source"
@@ -380,7 +381,9 @@ def tool_routes(env):
     subprocess.run(["python3", str(INSTALLER), "--repo", str(repo), "--ref", tool_commit,
                     "--home", str(env["home"]), "--legacy", str(legacy)], check=True,
                    capture_output=True)
-    return repo, caller, env["home"] / ".local/bin/herdr-deploy", legacy, tool_commit
+    launcher = env["home"] / ".local/bin/herdr-deploy"
+    env["env"]["HERDR_DEPLOY_TOOL"] = str(launcher)  # the real case: installed launcher == pinned tool
+    return repo, caller, launcher, legacy, tool_commit
 
 
 @pytest.mark.parametrize("route", ["canonical", "legacy"])
@@ -396,6 +399,24 @@ def test_installed_routes_resolve_head_in_proven_caller_worktree(env, tool_route
     assert receipt.exists(), "caller HEAD was silently replaced by canonical tool HEAD"
     assert json.loads(receipt.read_text())["commit"] == env["ref"]
     assert not (state(env) / f"{tool_commit[:12]}.json").exists()
+
+
+def test_installed_launcher_against_a_different_target_warns_and_proceeds(env, tool_routes):
+    from tests.test_deploy_install import git
+
+    repo, caller, launcher, _, tool_commit = tool_routes
+    git(repo, "checkout", "-q", "-b", "newer-target")
+    helper = repo / "deploy/control-plane/deploy-state.py"
+    helper.write_text(helper.read_text() + "# a newer helper\n")
+    git(repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qam", "newer target")
+    target = git(repo, "rev-parse", "HEAD")
+    result = subprocess.run([str(launcher), "--no-fetch", "--ref", target, "--fleet-config", str(env["central"])],
+                            cwd=caller / "deploy/control-plane", env=env["env"], capture_output=True, text=True,
+                            timeout=DEPLOY_TIMEOUT)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"WARNING: this deploy/control-plane" in result.stderr and "deploy-state.py" in result.stderr
+    assert "deploying with the pinned tool's own scripts" in result.stderr
+    assert (state(env) / f"{target[:12]}.json").exists()
 
 
 @pytest.mark.parametrize("outside_repo", [False, True])

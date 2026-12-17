@@ -5,17 +5,22 @@
 #                                  [--fleet-config PATH] [--collab-lock-wait SECONDS]
 #                                  [--deploy-lock-wait SECONDS]
 #                                  [--checkpoint-lock-wait SECONDS] [--pause-worker]
-#                                  [--checkpoint-timeout SECONDS] [--checkpoint-memory LIMIT]
+#                                  [--checkpoint-timeout SECONDS] [--checkpoint-memory LIMIT] [--allow-full-replay] [--checkpoint-only]
 #                                  [--with-memory [--memory-checkout PATH]]
 #                                  [--memory-client-config PATH]
 #                                  [--memory-private-egress --memory-private-egress-gateway IPV4/32]
 #                                  [--no-memory-private-egress]
 #                                  [--memory-private-egress-cidr CIDR]
 #                                  [--memory-private-egress-recover SAVED_ATTEMPT]
-#                                  [--allow-divergent]
-#   HEAD expressions use the caller worktree only after common-repository proof.
-#   Normal rollouts must descend from the verified deployed commit; intentional
-#   manual rollback requires --allow-divergent (automatic rollback is unchanged).
+#                                  [--allow-divergent] [--allow-script-mismatch]
+#   The script that runs is not the target's: it deploys --ref's compose files and helpers. Right after it
+#   resolves --ref (under the lock, before any deploy step), the whole deploy/control-plane/ directory it runs
+#   from (deploy.sh and the helpers it sources) is compared with that directory at the target commit, working
+#   tree included: uncommitted edits and untracked files count. Identical: silent.
+#   Different, and this IS the pinned tool (realpath of ${HERDR_DEPLOY_TOOL:-~/.local/bin/herdr-deploy}): one
+#   WARNING naming up to 5 differing paths and the count, then it deploys (the tool was tested before it was
+#   installed). Different from any other checkout or worktree: refused, exit 1, naming the pinned tool path
+#   (git pull it, or use the tool); --allow-script-mismatch continues with a WARNING. --dry-run only warns.
 #
 # What it does, in order:
 #   1. checks the central fleet config (default
@@ -85,7 +90,7 @@
 # that time. See docs/operations/projection-checkpoints.md.
 #
 # The prewarm container is bounded: `docker run --init` (reaped, so it can be stopped), a
-# memory ceiling (--checkpoint-memory, default 24g, swap off) and a wall-clock limit
+# memory ceiling (--checkpoint-memory, default 4g, swap off) and a wall-clock limit
 # (--checkpoint-timeout, default 21600s) enforced by polling, which bash honours where it
 # defers a signal while waiting on a foreground child. Either limit fails into the same
 # prewarm_failed outcome, with no host file or service changed. 2026-11-30: an unbounded
@@ -143,25 +148,30 @@ set -euo pipefail
 
 REF="origin/main"; DRY=0; FETCH=1; ALLOW_DIVERGENT=0; COLLAB_LOCK_WAIT=300; DEPLOY_LOCK_WAIT=600
 CHECKPOINT_LOCK_WAIT=420; PAUSE_WORKER=0; WORKER_PAUSED=0
-CHECKPOINT_TIMEOUT=21600; CHECKPOINT_MEMORY=24g; PREWARM_NAME=; PREWARM_PID=
+CHECKPOINT_TIMEOUT=21600; CHECKPOINT_MEMORY=4g; PREWARM_NAME=; PREWARM_PID=
+ALLOW_FULL_REPLAY=0; CHECKPOINT_ONLY=0
 MEMORY_PRIVATE_EGRESS=auto; MEMORY_PRIVATE_EGRESS_RECOVER=""
 MEMORY_PRIVATE_EGRESS_CIDR="172.31.252.32/29"; MEMORY_PRIVATE_EGRESS_CIDR_SET=0
 MEMORY_PRIVATE_EGRESS_GATEWAY="${HERDR_CP_MEMORY_PRIVATE_EGRESS_GATEWAY:-}"
 MEMORY=0; MEMORY_CHECKOUT="${HERDR_MEMORY_CHECKOUT:-}"
 MEMORY_CLIENT_CONFIG="${HERDR_CP_MEMORY_CLIENT_CONFIG:-}"
 CENTRAL="$HOME/.config/herdr-engineering/fleet/fleet-config.yaml"
+ALLOW_SCRIPT_MISMATCH=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --ref) REF="${2:?--ref needs a value}"; shift 2 ;;
     --dry-run) DRY=1; shift ;;
     --no-fetch) FETCH=0; shift ;;
     --allow-divergent) ALLOW_DIVERGENT=1; shift ;;
+    --allow-script-mismatch) ALLOW_SCRIPT_MISMATCH=1; shift ;;
     --fleet-config) CENTRAL="${2:?--fleet-config needs a value}"; shift 2 ;;
     --collab-lock-wait) COLLAB_LOCK_WAIT="${2:?--collab-lock-wait needs a value}"; shift 2 ;;
     --deploy-lock-wait) DEPLOY_LOCK_WAIT="${2:?--deploy-lock-wait needs a value}"; shift 2 ;;
     --checkpoint-lock-wait) CHECKPOINT_LOCK_WAIT="${2:?--checkpoint-lock-wait needs a value}"; shift 2 ;;
     --checkpoint-timeout) CHECKPOINT_TIMEOUT="${2:?--checkpoint-timeout needs a value}"; shift 2 ;;
     --checkpoint-memory) CHECKPOINT_MEMORY="${2:?--checkpoint-memory needs a value}"; shift 2 ;;
+    --allow-full-replay) ALLOW_FULL_REPLAY=1; shift ;;
+    --checkpoint-only) CHECKPOINT_ONLY=1; shift ;;
     --pause-worker) PAUSE_WORKER=1; shift ;;
     --memory-private-egress-recover) MEMORY_PRIVATE_EGRESS_RECOVER="${2:?needs the saved deploy attempt}"; shift 2 ;;
     --memory-private-egress) MEMORY_PRIVATE_EGRESS=1; shift ;;
@@ -178,7 +188,7 @@ done
 [[ "$COLLAB_LOCK_WAIT" =~ ^[0-9]+$ ]] || { echo "--collab-lock-wait needs a whole number of seconds" >&2; exit 2; }
 [[ "$CHECKPOINT_LOCK_WAIT" =~ ^[0-9]+$ ]] || { echo "--checkpoint-lock-wait needs a whole number of seconds" >&2; exit 2; }
 [[ "$CHECKPOINT_TIMEOUT" =~ ^[1-9][0-9]*$ ]] || { echo "--checkpoint-timeout needs a whole number of seconds" >&2; exit 2; }
-[[ "$CHECKPOINT_MEMORY" =~ ^[1-9][0-9]*[bkmg]?$ ]] || { echo "--checkpoint-memory needs a docker memory limit such as 24g" >&2; exit 2; }
+[[ "$CHECKPOINT_MEMORY" =~ ^[1-9][0-9]*[bkmg]?$ ]] || { echo "--checkpoint-memory needs a docker memory limit such as 4g" >&2; exit 2; }
 [[ "$DEPLOY_LOCK_WAIT" =~ ^[0-9]+$ ]] || { echo "--deploy-lock-wait needs a whole number of seconds" >&2; exit 2; }
 if [ -n "$MEMORY_CLIENT_CONFIG" ]; then
   MEMORY_CLIENT_CONFIG="$(python3 -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).expanduser().absolute())' "$MEMORY_CLIENT_CONFIG")"
@@ -424,6 +434,44 @@ trap finish EXIT
 trap 'trap "" INT TERM HUP; exit 130' INT
 trap 'trap "" INT TERM HUP; exit 143' TERM HUP
 
+# Compare this deploy/control-plane/ directory (deploy.sh and the helpers it sources or runs from $HERE) with the
+# target's: tracked edits, committed differences and untracked files all count. Called right after FULL is resolved,
+# before any deploy step; a refusal exits holding the deploy lock, which the kernel releases.
+differing_control_plane_paths() {
+  # The target's objects may live in another repository (REF_REPO); borrow them read-only for the diff.
+  local objs
+  objs="$(git -C "$REF_REPO" rev-parse --path-format=absolute --git-path objects)"
+  {
+    GIT_ALTERNATE_OBJECT_DIRECTORIES="$objs" git -C "$HERE" diff --relative --name-only "$FULL" -- . \
+      || echo "(could not compare with $SHA)"
+    git -C "$HERE" ls-files --others --exclude-standard -- . || true
+  } | sort -u
+}
+
+check_control_plane_matches_target() {
+  local self msg tool paths count shown
+  git -C "$REF_REPO" rev-parse --verify -q "$FULL:deploy/control-plane/deploy.sh" >/dev/null 2>&1 \
+    || { echo "WARNING: $SHA has no deploy/control-plane/deploy.sh; running this one" >&2; return 0; }
+  paths="$(differing_control_plane_paths)"
+  [ -n "$paths" ] || return 0
+  count="$(printf '%s\n' "$paths" | wc -l)"
+  # awk reads all its input (head would close the pipe early: SIGPIPE, and set -e under pipefail would end the deploy silently)
+  shown="$(printf '%s\n' "$paths" | awk 'NR <= 5 { printf "%s%s", (NR > 1 ? ", " : ""), $0 }')"
+  [ "$count" -le 5 ] || shown="$shown, and $((count - 5)) more"
+  self="$(readlink -f "${BASH_SOURCE[0]}")"
+  tool="${HERDR_DEPLOY_TOOL:-$HOME/.local/bin/herdr-deploy}"
+  msg="this deploy/control-plane ($HERE) differs from $SHA's in $count path(s): $shown"
+  if [ "$DRY" = 1 ]; then
+    echo "WARNING: $msg; a real deploy from a checkout is refused (the pinned tool $tool only warns, and --allow-script-mismatch deploys anyway)" >&2
+  elif [ "$self" = "$(readlink -f "$tool" 2>/dev/null || true)" ]; then
+    echo "WARNING: $msg; deploying with the pinned tool's own scripts" >&2
+  elif [ "$ALLOW_SCRIPT_MISMATCH" = 1 ]; then
+    echo "WARNING: $msg; continuing because of --allow-script-mismatch" >&2
+  else
+    echo "$msg: deploy with the pinned tool $tool, or git pull this checkout; --allow-script-mismatch overrides" >&2
+    exit 1
+  fi
+}
 # One deploy at a time (both locks released by the kernel on any exit). A dry run changes
 # nothing, so it neither takes nor waits for the lock.
 if [ "$DRY" = 0 ]; then
@@ -439,6 +487,7 @@ if [ "$DRY" = 0 ] && [ "$FETCH" = 1 ]; then git -C "$REPO" fetch -q origin; fi
 FULL="$(git -C "$REF_REPO" rev-parse --verify "$REF^{commit}")"
 SHA="${FULL:0:12}"
 TAG="$SHA"
+check_control_plane_matches_target
 
 WORK="$(mktemp -d)"
 if [ "$DRY" = 1 ]; then
@@ -856,6 +905,10 @@ if [ "$DRY" = 1 ]; then
     echo "[dry-run] herdr-jobs: would build herdr-jobs:$TAG on herdr-engineering:$TAG (gateway monitor, both backups, fabric and collab certificates, collab sync, pipelines sync and the CI report relay under supercronic, running as uid $HERDR_JOBS_UID with docker gid $HERDR_JOBS_DOCKER_GID), create its bind-mounted directories, and install NO systemd backup timer; once it is healthy would disable the superseded user timers herdr-gateway-monitor.timer, herdr-hindsight-backup.timer, herdr-controlplane-backup.timer, herdr-fabric-certs.timer, herdr-collab-cert-renew.timer, herdr-collab-sync.timer, herdr-pipelines-sync.timer and herdr-ci-report-relay.timer if present; herdr-collab-spawn stays native"
   fi
   echo "[dry-run] would prewarm the target image checkpoint on an existing deployment when its CLI supports it, before host or service changes (waiting up to ${CHECKPOINT_LOCK_WAIT}s for the worker's materializer lock; stopped after ${CHECKPOINT_TIMEOUT}s or at ${CHECKPOINT_MEMORY} of memory$([ "$PAUSE_WORKER" = 1 ] && echo '; --pause-worker: herdr-cp-worker is stopped for the prewarm and started again after'))"
+  if [ "$CHECKPOINT_ONLY" = 1 ]; then
+    echo "[dry-run] would stop after checkpoint prewarm and record checkpoint_ready"
+    exit 0
+  fi
   echo "[dry-run] would build herdr-engineering:$TAG and recreate ${APP_SERVICES[*]} ${EDGE_SERVICE[*]}${SHARE_SERVICE[*]:+ ${SHARE_SERVICE[*]}}"
   exit 0
 fi
@@ -1008,6 +1061,15 @@ BACKUP_SCRIPT="$(pick_backup_script)"
 # network namespace so its database names/routes work without starting any service.
 # A first deploy has no live database/network; legacy targets lack this CLI.
 if [ -n "$PREVIOUS_IMAGE" ] && grep -q '^def _cmd_cp_checkpoint(' "$WORK/herdr_engineering/cli.py"; then
+  CHECKPOINT_REPLAY_ARGS=()
+  if [ "$ALLOW_FULL_REPLAY" = 0 ]; then
+    if ! grep -Fq '"--require-checkpoint"' "$WORK/herdr_engineering/cli.py"; then
+      "$PY" "$STATE_HELPER" outcome "$ATTEMPT" schema_rebuild_required
+      echo "schema_rebuild_required: this older target cannot verify checkpoint compatibility; pass --allow-full-replay to deploy it explicitly" >&2
+      exit 1
+    fi
+    CHECKPOINT_REPLAY_ARGS+=(--require-checkpoint)
+  fi
   CANDIDATE_IMAGE_ID="$("$PY" -c 'import json,sys; print(json.load(open(sys.argv[1]))["candidate"]["image_id"])' "$ATTEMPT/metadata.json")"
   PREWARM_LOG="$ATTEMPT/checkpoint-prewarm.log"
   (umask 077; : > "$PREWARM_LOG")
@@ -1061,7 +1123,7 @@ if [ -n "$PREVIOUS_IMAGE" ] && grep -q '^def _cmd_cp_checkpoint(' "$WORK/herdr_e
       --entrypoint herdr-eng "$CANDIDATE_IMAGE_ID" \
       control-plane checkpoint --fleet-config "$MOUNT_TARGET" \
       --migrations /app/control-plane/migrations \
-      --lock-wait "$CHECKPOINT_LOCK_WAIT" >"$PREWARM_LOG" 2>&1 &
+      --lock-wait "$CHECKPOINT_LOCK_WAIT" ${CHECKPOINT_REPLAY_ARGS[@]+"${CHECKPOINT_REPLAY_ARGS[@]}"} >"$PREWARM_LOG" 2>&1 &
   PREWARM_PID=$!
   PREWARM_DEADLINE=$((SECONDS + CHECKPOINT_TIMEOUT))
   while kill -0 "$PREWARM_PID" 2>/dev/null; do
@@ -1085,7 +1147,12 @@ if [ -n "$PREVIOUS_IMAGE" ] && grep -q '^def _cmd_cp_checkpoint(' "$WORK/herdr_e
   PREWARM_PID=
   if [ "$PREWARM_TIMED_OUT" = 1 ] || [ "$PREWARM_RC" != 0 ]; then
     resume_worker
-    "$PY" "$STATE_HELPER" outcome "$ATTEMPT" prewarm_failed
+    if grep -q '"reason": "schema_rebuild_required"' "$PREWARM_LOG"; then
+      "$PY" "$STATE_HELPER" outcome "$ATTEMPT" schema_rebuild_required
+      echo "schema_rebuild_required: build a compatible checkpoint before deploying, or explicitly pass --allow-full-replay" >&2
+    else
+      "$PY" "$STATE_HELPER" outcome "$ATTEMPT" prewarm_failed
+    fi
     [ "$PREWARM_TIMED_OUT" = 0 ] || echo "the prewarm was stopped at the ${CHECKPOINT_TIMEOUT}s wall-clock limit (--checkpoint-timeout; memory limit ${CHECKPOINT_MEMORY}, --checkpoint-memory)" >&2
     if [ "$PREWARM_TIMED_OUT" = 0 ] && { [ "$PREWARM_OOM" = true ] || { [ "$PREWARM_RC" = 137 ] && [ "$PREWARM_OOM" != false ]; }; }; then
       if [ "$PREWARM_OOM" = true ]; then
@@ -1100,7 +1167,17 @@ if [ -n "$PREVIOUS_IMAGE" ] && grep -q '^def _cmd_cp_checkpoint(' "$WORK/herdr_e
   fi
   resume_worker
   echo "projection checkpoint prewarm succeeded; metrics saved in private log: $PREWARM_LOG"
+  if [ "$CHECKPOINT_ONLY" = 1 ]; then
+    "$PY" "$STATE_HELPER" outcome "$ATTEMPT" checkpoint_ready
+    echo "checkpoint_ready: candidate checkpoint is available in PostgreSQL"
+    exit 0
+  fi
 else
+  if [ "$CHECKPOINT_ONLY" = 1 ]; then
+    "$PY" "$STATE_HELPER" outcome "$ATTEMPT" prewarm_failed
+    echo "--checkpoint-only requires a running control plane and a target with checkpoint support" >&2
+    exit 1
+  fi
   echo "projection checkpoint prewarm skipped (first deploy or target predates checkpoint CLI)"
 fi
 
@@ -1867,7 +1944,7 @@ rollback() {
   PREV_CONFIG="$ATTEMPT/previous/fleet-config.yaml"
   FLEET_DIR="$(dirname "$PREV_CONFIG")"
   ROLLBACK_IMAGES="$ATTEMPT/rollback-images.json"
-  printf -v MANUAL '%q --ref %q --no-fetch --allow-divergent --fleet-config %q' \
+  printf -v MANUAL '%q --ref %q --no-fetch --allow-divergent --allow-script-mismatch --fleet-config %q' \
     "$REPO/deploy/control-plane/deploy.sh" "$PREV_COMMIT" "$PREV_CONFIG"
   PREV_WORK="$ENV_DIR/rollback-worktree"
   PREV_ENV="$ENV_DIR/rollback-compose.env"

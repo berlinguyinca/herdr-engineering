@@ -3,7 +3,7 @@
 Both halves exist because of issue #719. `main` ran no tests at all - unit-gates triggered on pull_request only, and with a
 `when: {path: ...}` filter the pipeline is never even created, so the context could never be required and a PR whose unit-gates
 failed merged anyway. The path decision now lives in scripts/ci/unit-gates-applicable.sh (which always reports), and
-.woodpecker/unit-gates-main.yml proves main on every push.
+the push-to-main shard runs prove main on every push.
 
 These drive the real shell scripts against real throwaway git repositories, because the thing being guaranteed is a routing
 decision made from git state - a Python-level mock would test the mock.
@@ -395,3 +395,15 @@ def test_every_file_ui_gates_sh_runs_or_sources_is_covered():
 def test_ui_gates_workflow_files_are_covered():
     for path in (".woodpecker/ui-gates.yml", "scripts/ci/unit-gates-applicable.sh", "scripts/ci/ui-gates.sh"):
         assert _ui_covered(path), path
+
+
+WORKFLOWS = sorted((ROOT / ".woodpecker").glob("*.yml")) + sorted((ROOT / ".woodpecker").glob("*.yaml"))
+assert WORKFLOWS, "no workflow files found under .woodpecker/"
+
+
+@pytest.mark.parametrize("workflow", WORKFLOWS, ids=lambda p: p.name)
+def test_every_workflow_is_pinned_to_a_linux_cluster(workflow):
+    # An unlabelled workflow is taken by any agent, including the darwin local agent, which has no
+    # /etc/woodpecker-git-credentials and fails at checkout. Every workflow names the cluster that may run it.
+    labels = yaml.safe_load(workflow.read_text()).get("labels") or {}
+    assert labels.get("cluster") in {"hive", "hive-heavy"}, f"{workflow.name} has no cluster label"

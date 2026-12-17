@@ -30,6 +30,33 @@ from herdr_engineering.control_plane.projection_store import (
 DSN = os.environ.get('HERDR_PERF_PG_DSN')
 
 
+@pytest.fixture
+def pg_dsn(tmp_path_factory):
+    """Provide a database DSN: use HERDR_PERF_PG_DSN if set, otherwise a private throwaway Postgres."""
+    pytest.importorskip('asyncpg')
+    if DSN:
+        yield DSN
+        return
+    from tests.control_plane._private_pg import private_postgres
+    migrations_dir = Path(__file__).parents[2] / 'deploy/control-plane/migrations'
+    # Create a minimal fabric_events table, then apply the projection_checkpoints migration
+    fabric_sql = tmp_path_factory.mktemp('pg') / 'fabric.sql'
+    fabric_sql.write_text('''
+CREATE TABLE fabric_events (
+  event_id text PRIMARY KEY,
+  entity_type text NOT NULL,
+  entity_id text NOT NULL,
+  envelope jsonb NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+''')
+    projection_migration = migrations_dir / '0046_projection_checkpoints.sql'
+    with private_postgres(fabric_sql, projection_migration) as dsn:
+        if dsn is None:
+            pytest.skip('no postgres binaries')
+        yield dsn
+
+
 def _capsule():
     """A capsule shaped like the real one: several top-level keys, one of them sizeable."""
     return {
@@ -305,15 +332,15 @@ def test_sectioned_writer_avoids_a_second_full_copy_for_high_entropy_sections():
 
 
 @asynccontextmanager
-async def database():
+async def database(dsn):
     import asyncpg
 
     from herdr_engineering.control_plane.db import Migrator
 
-    admin = await asyncpg.connect(DSN)
+    admin = await asyncpg.connect(dsn)
     schema = 'sections_' + uuid.uuid4().hex
     await admin.execute(f'CREATE SCHEMA {schema}')
-    conn = await asyncpg.connect(DSN, server_settings={'search_path': schema})
+    conn = await asyncpg.connect(dsn, server_settings={'search_path': schema})
     try:
         await Migrator(conn).apply(str(Path(__file__).parents[2] / 'deploy/control-plane/migrations'))
         yield schema, conn
@@ -323,11 +350,11 @@ async def database():
         await admin.close()
 
 
-@pytest.mark.skipif(not DSN, reason='dedicated HERDR_PERF_PG_DSN required')
-def test_publish_stores_a_sectioned_capsule_with_per_section_checksums():
+@pytest.mark.usefixtures('pg_dsn')
+def test_publish_stores_a_sectioned_capsule_with_per_section_checksums(pg_dsn):
     async def scenario():
         capsule = _capsule()
-        async with database() as (_, conn):
+        async with database(pg_dsn) as (_, conn):
             store = ProjectionStore(conn)
             await store.publish('code-v1', 'policy-v1', 7, capsule)
             row = await conn.fetchrow(
@@ -348,11 +375,11 @@ def test_publish_stores_a_sectioned_capsule_with_per_section_checksums():
     asyncio.run(scenario())
 
 
-@pytest.mark.skipif(not DSN, reason='dedicated HERDR_PERF_PG_DSN required')
-def test_a_corrupted_stored_section_is_rejected_on_read():
+@pytest.mark.usefixtures('pg_dsn')
+def test_a_corrupted_stored_section_is_rejected_on_read(pg_dsn):
     async def scenario():
         capsule = _capsule()
-        async with database() as (_, conn):
+        async with database(pg_dsn) as (_, conn):
             store = ProjectionStore(conn)
             await store.publish('code-v1', 'policy-v1', 1, capsule)
             row = await conn.fetchrow(

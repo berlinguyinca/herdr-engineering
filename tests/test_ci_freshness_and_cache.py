@@ -6,6 +6,7 @@ Drives the real shell scripts with env vars against a real throwaway git remote;
 from __future__ import annotations
 
 import os
+import time
 import subprocess
 from pathlib import Path
 
@@ -156,3 +157,49 @@ def test_pull_request_never_touches_the_shared_cache(tmp_path: Path) -> None:
 def test_trusted_event_uses_the_shared_cache(tmp_path: Path) -> None:
     got = cache_setup(tmp_path, CI_PIPELINE_EVENT="push", CI_COMMIT_BRANCH="main", CI_REPO="o/r")
     assert got["private"] == "" and got["pw"] == got["shared"] + "/playwright"
+
+
+def test_pull_request_never_reads_the_shared_store(tmp_path: Path) -> None:
+    shared = tmp_path / "shared"
+    (shared / "playwright" / "chromium-1").mkdir(parents=True)
+    (shared / "playwright" / "chromium-1" / "chrome").write_text("planted")
+    got = cache_setup(tmp_path, CI_PIPELINE_EVENT="pull_request", CI_COMMIT_BRANCH="feat/x", CI_REPO="o/r")
+    assert list(Path(got["pw"]).iterdir()) == []
+
+
+def prune(tmp_path: Path, before: str, **env: str) -> subprocess.CompletedProcess:
+    root = tmp_path / "shared"
+    return subprocess.run(["bash", "-c", f'. {TRUST}; HERDR_CI_PRIVATE_CACHE="" HERDR_CI_CACHE_ROOT={root} HERDR_CI_PW_BEFORE="{before}" herdr_ci_cache_prune'],
+                          env={**os.environ, **env}, capture_output=True, text=True)
+
+
+def test_prune_removes_whole_old_generations_and_keeps_the_newest(tmp_path: Path) -> None:
+    pw = tmp_path / "shared" / "playwright"
+    (tmp_path / "shared").mkdir()
+    gens = [["chromium-1", "chromium_headless_shell-1"], ["chromium-2", "chromium_headless_shell-2", "ffmpeg-9"], ["chromium-3", "chromium_headless_shell-3"],
+            ["chromium-4", "chromium_headless_shell-4"]]
+    for gi, names in enumerate(gens):
+        for name in names:
+            (pw / name).mkdir(parents=True)
+            (pw / name / "blob").write_bytes(os.urandom(400_000))
+            t0 = time.time() - (20 - gi) * 86400
+            os.utime(pw / name, (t0, t0))
+    (pw / "preexisting").mkdir()
+    (pw / "preexisting" / "blob").write_bytes(os.urandom(9_000_000))      # not ledger-owned: neither counted nor removed
+    (tmp_path / "shared" / ".main-created").write_text("".join(" ".join(g) + "\n" for g in gens[:3]))
+    # the fourth generation appears during this run (not in BEFORE, not yet in the ledger)
+    before = "\n".join(n for g in gens[:3] for n in g) + "\npreexisting"
+    done = prune(tmp_path, before, HERDR_CI_PW_CAP_MB="2", HERDR_CI_PW_KEEP="2")
+    assert done.returncode == 0, done.stderr
+    left = sorted(p.name for p in pw.iterdir())
+    assert sorted(left) == ["chromium-3", "chromium-4", "chromium_headless_shell-3", "chromium_headless_shell-4", "preexisting"], left
+    assert (tmp_path / "shared" / ".main-created").read_text().splitlines()[-1].split().__len__() == 2
+
+
+def test_prune_does_nothing_under_the_cap_or_for_a_private_cache(tmp_path: Path) -> None:
+    pw = tmp_path / "shared" / "playwright"
+    (pw / "a").mkdir(parents=True)
+    assert prune(tmp_path, "", HERDR_CI_PW_CAP_MB="100").returncode == 0 and (pw / "a").is_dir()
+    done = subprocess.run(["bash", "-c", f'. {TRUST}; HERDR_CI_PRIVATE_CACHE=/x HERDR_CI_CACHE_ROOT={tmp_path / "other"} herdr_ci_cache_prune'],
+                          capture_output=True, text=True)
+    assert done.returncode == 0 and not (tmp_path / "other").exists()

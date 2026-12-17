@@ -19,7 +19,13 @@ from .projection_checkpoint import (
     restore_projection,
 )
 from .projection_history import ENVELOPE_ONLY, PostgresHistory, hidden_history, public_event
-from .projection_store import CheckpointInvalid, ProjectionStore, SnapshotChanged, decode_checkpoint
+from .projection_store import (
+    CheckpointInvalid,
+    ProjectionStore,
+    SnapshotChanged,
+    decode_checkpoint,
+    open_checkpoint,
+)
 
 log = logging.getLogger(__name__)
 RETENTION_TYPES = frozenset({'inspector','host_metrics','token_usage','resource_usage',
@@ -202,6 +208,11 @@ async def _read_prepared(source, code, policy):
                 raise
 
 
+class CheckpointRebuildRequired(CheckpointInvalid):
+    def __init__(self):
+        super().__init__('schema_rebuild_required')
+
+
 async def _read_prepared_once(source, code, policy):
     import asyncpg
     if source._conn is None or source._conn.is_closed():
@@ -209,24 +220,27 @@ async def _read_prepared_once(source, code, policy):
     conn = source._conn
     store = ProjectionStore(conn)
     if not await store.available():
+        if source.require_checkpoint:
+            raise CheckpointRebuildRequired()
         return None
     async with store.snapshot() as point:
         schema = await conn.fetchval('SELECT current_schema()')
         structured = {name:[dict(row) for row in await conn.fetch(f'SELECT * FROM {name}')]
                       for name in ('missions','sessions','services','hosts')}
-        candidates = await store.candidates(code, policy)
+        candidates = await store.candidates(code, policy, include_state=False)
         # Retain the shipped row-selection/inspector optimization until an
         # explicit materializer has prepared a compatible complete capsule.
         # The legacy recovery_checkpoint_active table may not exist (migration
         # 0015 not applied, or tables dropped); guard with to_regclass so the
         # prepared read path never touches a missing legacy table.
-        if not candidates and not source.checkpoint_publish:
+        if not candidates and not source.checkpoint_publish and not source.require_checkpoint:
             if await conn.fetchval("SELECT to_regclass('recovery_checkpoint_active') IS NOT NULL"):
                 if await conn.fetchval('SELECT EXISTS(SELECT 1 FROM recovery_checkpoint_active)'):
                     return None
+        checkpoint = None
         for candidate in candidates:
             try:
-                checkpoint = decode_checkpoint(bytes(candidate['state']), candidate['checksum'])
+                checkpoint = await open_checkpoint(conn, candidate['checkpoint_id'])
                 prefix = checkpoint['coverage']
                 frontier = candidate['frontier']
                 if (type(frontier) is not int or prefix['position'] != frontier
@@ -283,6 +297,8 @@ async def _read_prepared_once(source, code, policy):
                 append_pairs = set()
                 blocked = {}
                 cursors = checkpoint.get('core_cursors', {})
+                checkpoint_events = checkpoint['repo']['events'] if any(
+                    kind in COMPACT_TYPES for kind, _ in pairs) else {}
                 for kind, identity in pairs:
                     if kind not in COMPACT_TYPES:
                         continue
@@ -291,11 +307,12 @@ async def _read_prepared_once(source, code, policy):
                     operations = changes_by_pair[(kind, identity)]
                     previous = cursors.get(key)
                     reason = _append_blocker(operations, tail, previous,
-                                             key in checkpoint['repo']['events'])
+                                             key in checkpoint_events)
                     if reason is None:
                         append_pairs.add((kind,identity))
                     else:
                         blocked[(kind, reason)] = blocked.get((kind, reason), 0) + 1
+                del checkpoint_events
                 fold_removed = {}
                 for kind, identity in pairs:
                     if kind not in FOLDABLE_TYPES:
@@ -339,7 +356,10 @@ async def _read_prepared_once(source, code, policy):
                     coverage=coverage, schema=schema, refolded_rows=refolded, folded_streams=len(fold_removed),
                     scanned=refolded+len(raw_tail))
             except (CheckpointInvalid, KeyError, TypeError, ValueError) as exc:
+                checkpoint = None
                 log.warning('projection checkpoint candidate rejected: %s%s',type(exc).__name__,_rejection_detail(exc))
+        if source.require_checkpoint:
+            raise CheckpointRebuildRequired()
         return await _read_complete(source, conn, point, structured, schema)
 
 
@@ -427,6 +447,8 @@ def _recover_repository(repo, source):
                 structured=prepared['structured'],coverage=prepared['coverage'])
             mode='checkpoint'
         except (ValueError,KeyError,TypeError) as exc:
+            if source.require_checkpoint:
+                raise CheckpointRebuildRequired() from exc
             from .projection_refresh import _safe_message
             log.warning('projection restore rejected; complete replay required: %s: %s',
                         type(exc).__name__,_safe_message(exc))

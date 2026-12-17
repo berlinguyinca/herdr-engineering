@@ -132,6 +132,109 @@ Operating rules:
   beast; a dedicated node later needs only the same files. Watch it with `herdr-review-pane.example.sh` in a herdr pane.
 - Cost: only tier 2 spends Opus tokens, once per head it reviews (every head by default, only green heads with `gates.wait_for_green`); `reviews.jsonl` records cost and duration.
 
+### Fan-out to whiteale, reviewer accounts and out of usage
+
+Added 2026-12-16 (owner: "the reviewer should be running on the whiteale cluster as well, so they can scale"; "if we are
+out of usage, we don't shut everything down"). All of it is configuration (`accounts`, `executor`, `usage`, `alerts`
+in the YAML, see `always-on-review.example.yaml`); without those keys nothing changes. Code: `review_fanout.py`
+(coordinator side) and `review-worker.py` (cluster side, Python 3.9, standard library only).
+
+**One coordinator, many executors.** `poll` stays the only place that lists PRs, claims a head, decides and posts, so
+exactly-once holds as before: a review takes the PR's lock and one of `executor.workers` host slots, and a head with a
+terminal status is never reviewed again. With `workers > 1` the poll runs that many reviews at once (threads; each git
+fetch and `worktree add` on a shared clone takes the clone's lock). With `executor.kind: slurm` each reviewer run (one
+per pass) becomes a Slurm job:
+
+1. the coordinator records a claim for the run in `state_dir/fanout.json` (job id, head, deadline), then
+2. `git push`es the pinned head into the cluster's mirror and sends the job (model, system prompt, prompt, time cap,
+   account kind and secret NAME, never a command line or a secret) over SSH to the gate, a forced command
+   (`review-worker.py gate`) that accepts only `ping`, `git-receive-pack` into the mirror (only
+   `refs/herdr-review/<id>`), `submit`, `status`, `result`, `cancel` and `cleanup`;
+3. the gate checks every field, refuses a secret NAME the cluster does not list, refuses when `max_jobs` of its jobs
+   are queued or running (the coordinator then retries later, no strike), and `sbatch`es on partition `low` with
+   `--mem`, `--export NONE`, the time cap plus 10 minutes;
+4. on a compute node (never the head: `forbidden_hosts`), the job checks out exactly the pinned commit into its own
+   scratch directory (no `.git`, symlinks written as plain files, no submodules), reads the account's secret from
+   `~/.config/herdr-engineering/secrets/<NAME>` (0600, the node's home), and runs the same read-only `claude`
+   command line as here (`review-worker.py` builds it; a test holds it equal to `herdr_engineering/ship/reviewer.py`)
+   with a scrubbed environment, private `HOME`/`TMPDIR`/`CLAUDE_CONFIG_DIR` and the secret as
+   `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY` only. The result (exit status, stdout, stderr tail, the secret
+   replaced by `[REDACTED]`) is written 0600 next to the job and the scratch directory is removed;
+5. the coordinator polls `status`, reads `result`, then `cleanup`s the job and drops the claim. The verdict is parsed,
+   checked and posted here exactly as for a local run.
+
+A coordinator that dies while a job runs leaves its claim; the next pass on that head adopts the job (whatever pending
+status the dead run posted) instead of submitting a second one. A claim past its deadline is cancelled and the head is
+reviewed afresh. An adopted job is booked to the account it was submitted with; a claim whose job never reached the
+cluster (killed between claim and submit) is submitted afresh. A job still pending after `queue_timeout_s`, a busy or unreachable cluster, is no strike against the
+PR (no cooldown).
+
+Why the coordinator stays on bender: it holds what posting needs (the GitHub App key for `status_app`, the `gh` login
+for merges, `state.json` and `reviews.jsonl` with the cooldown and budget history) and its work is light; the
+whiteale head is failover-only and runs nothing but the gate, and running the coordinator as a Slurm job would put the
+App key on shared storage and make the one place that posts depend on queue time. It can move later: it needs only
+this checkout, the config and those credentials.
+
+whiteale gotcha (measured 2026-12-16): the head's `/home` is its local disk, the nodes' `/home` is BeeGFS, which the
+head sees as `/mnt/beegfs/home`. Every path in the worker's config (jobs, mirrors, secrets, the `claude` binary and the
+script itself) is therefore the `/mnt/beegfs/home/...` path, valid on both. Jobs also took about 30 s each on top of
+their work (probe jobs 18521, 18525, 18528, 18529), so a review on Slurm takes about 30 s per pass longer than here.
+
+**Accounts.** `accounts:` lists reviewer credentials, tried per run: `failover` (config order) or `round_robin` (least
+recently used first). `login` is this host's own `claude` login (local executor only; it is never sent to the
+cluster); `oauth_token` is a `claude setup-token` token of a (second) subscription; `api_key` is an Anthropic API key,
+normally with `daily_budget_usd` (counted in `state_dir/accounts.jsonl` from the cost claude reports). An account that
+reports a usage limit is skipped for `usage.retry_minutes` and the same review goes on with the next account. Locally a
+token account runs with a private `CLAUDE_CONFIG_DIR`, so the host's stored login is never used for it. Which fallback
+is enabled (second subscription, API key with a cap, or Codex, which still stands in for Opus only on risky heads at
+pipeline mode on) is the owner's decision; the API-key path is implemented and stays off until an account of that
+kind is listed and enabled.
+
+**Out of usage degrades, it does not stop.** When every account is out (a run hit the limit, or all are marked):
+
+- the head that hit it, and every later head in that poll and in later polls that needs a reviewer, gets a pending
+  `Opus agent review` status "Reviewer out of usage since YYYY-MM-DD HH:MMZ, retrying" (once per head and outage) and
+  is remembered, so the first poll with quota reviews it whatever pending status it carries;
+- heads that need no reviewer are still decided: at pipeline mode `on` a non-risky head with a clean local result is
+  approved and merged as usual, and a risky one gets Codex in place of Opus as before;
+- an alert is raised once per outage and once on recovery: a row in `state_dir/alerts.jsonl` and the log always, a
+  herdr toast (`alerts.herdr_toast`, the supervisor's `herdr notification show` sink) and `alerts.command` (gets the
+  row as JSON on stdin) when configured.
+
+**Observability.** Each poll writes one summary line to the log and `state_dir/poll.jsonl`: heads in scope, oldest
+wait, reviews run, workers and the most busy at once, the executor, each account's state (available, out of usage
+until, daily budget used) and since when the reviewer is out of usage. `reviews.jsonl` rows carry `usage.account` and,
+for Slurm, `usage.node`. `poll.jsonl` is the source for a ci.mcp view later.
+
+**Capacity.** Measured on bender 2026-12-09..17 (520 Opus reviews): median 138 s, p90 214 s per review. On Slurm add
+about 30 s per pass (2 passes configured): about 200 s, so roughly 18 reviews an hour per worker: 4 workers about 70/h,
+8 about 140/h, against about 10/h today. Raise `poll.max_per_run` with the workers (about 4 x workers), or a run stops
+early. Quota, not workers, is the real limit (0 reviews on 2026-12-07..08 and 12-13..15): more workers spend a
+subscription's allowance faster, so add accounts before adding workers.
+
+**Enable (owner steps; nothing of this is live).**
+
+1. On a machine with a browser, for each subscription that should review: `claude setup-token`, then put the token on
+   whiteale (BeeGFS home, as the nodes see it) by name, never on a command line:
+   `ssh <whiteale-head> 'umask 077; mkdir -p /mnt/beegfs/home/$USER/.config/herdr-engineering/secrets && cat > /mnt/beegfs/home/$USER/.config/herdr-engineering/secrets/REVIEW_CLAUDE_OAUTH_TOKEN_1'`
+   (paste, Ctrl-D), or add it to the Ansible vault as `vault_review_workers_secrets` (preferred: rebuildable).
+   For an API key: the same with `REVIEW_ANTHROPIC_API_KEY`.
+2. On bender: `ssh-keygen -t ed25519 -N '' -f ~/.ssh/herdr_review_gate -C herdr-review-gate`; put the public key into
+   `review_workers_coordinator_pubkey` (fiehnlab-slurm-cluster, `group_vars/head.yml`), list the secret NAMEs in
+   `review_workers_allowed_secrets`, set `review_workers_worker_ref` to the herdr-engineering commit that holds
+   `deploy/ci-review/review-worker.py` (and its sha256), then converge
+   `ansible-playbook playbooks/review-workers.yml --check --diff` and without `--check`.
+3. Check the gate from bender: `ssh -i ~/.ssh/herdr_review_gate <user>@<whiteale-head> ping` answers
+   `{"ok": true, "jobs": 0, ...}`.
+4. On bender, in `~/.config/herdr-engineering/always-on-review.yaml`, add `accounts:` (the NAMEs from step 1), set
+   `executor: {kind: slurm, workers: 4, slurm: {host: <user>@<whiteale-head>, max_time_s: 7200}}` (`max_time_s` = the
+   role's `review_workers_max_time_s`; a tier `time_cap_s` above it is refused at load), `usage: {retry_minutes: 30}`,
+   `poll: {max_per_run: 16}`, `alerts: {herdr_toast: true}`; update bender's checkout
+   (`~/fleet/herdr-engineering`) to a commit with this change. Then one forced review of a test PR:
+   `python3 ~/fleet/herdr-engineering/deploy/ci-review/always-on-review.py review --repo OWNER/NAME --pr N --tier tier2 --config ~/.config/herdr-engineering/always-on-review.yaml --force`
+   (dry run, no `--post`) and read its `reviews.jsonl` row (`usage.node` names a compute node). The timer picks the
+   config up on its next run. To fall back, set `executor.kind: local` (the accounts keep working here).
+
 ### Prompt v2, passes and replay
 
 Both tiers now get the operator's project rules and a review checklist (`deploy/ci-review/review-checklist.yaml`). A blocking finding must quote evidence that exists in the diff or the pinned file, otherwise the script downgrades it to a note. Tier 2 can run several focused passes (general, tests, security, migrations in the example config), which multiplies cost and time; `passes: []` restores one review. `always-on-review.py replay` scores a tier against a corpus of PRs with known outcomes, posts nothing, is resumable and runs one case at a time; the intended corpus is thousands of PRs across the org's repos, built with `corpus build`. Details: `deploy/ci-review/README.md`.
