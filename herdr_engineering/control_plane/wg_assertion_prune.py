@@ -32,12 +32,12 @@ async def prune(conn, config: PruneConfig) -> int:
     cutoff = f"NOW() - INTERVAL '{config.ttl_days} days'"
     
     # Count rows to be deleted
-    count_sql = f"""
+    count_sql = """
         SELECT COUNT(*) FROM wg_assertion
-        WHERE created_at < {cutoff}
+        WHERE occurred_at < NOW() - make_interval(days => $1)
     """
     
-    total_to_delete = await conn.fetchval(count_sql)
+    total_to_delete = await conn.fetchval(count_sql, config.ttl_days)
     log.info("wg_assertion prune: %d rows older than %d days", total_to_delete, config.ttl_days)
     
     if config.dry_run:
@@ -47,16 +47,16 @@ async def prune(conn, config: PruneConfig) -> int:
     # Delete in batches
     deleted = 0
     while True:
-        delete_sql = f"""
+        delete_sql = """
             DELETE FROM wg_assertion
             WHERE ctid IN (
                 SELECT ctid FROM wg_assertion
-                WHERE created_at < {cutoff}
+                WHERE occurred_at < NOW() - make_interval(days => $2)
                 LIMIT $1
             )
         """
         
-        result = await conn.execute(delete_sql, config.batch_size)
+        result = await conn.execute(delete_sql, config.batch_size, config.ttl_days)
         batch_deleted = int(result.split()[-1])
         
         if batch_deleted == 0:

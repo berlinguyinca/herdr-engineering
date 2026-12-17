@@ -46,44 +46,30 @@ async def apply_event(conn, event: dict[str, Any]) -> bool:
     tokens_out = event.get("tokens_out", 0) or 0
     cost_usd = event.get("cost_usd", 0.0) or 0.0
     
-    # Insert into rollup_seen (ON CONFLICT DO NOTHING for concurrency)
-    await conn.execute(
-        """INSERT INTO rollup_seen (event_id, day, applied_at)
-           VALUES ($1, $2::date, now())
+    # Insert into rollup_seen first (dedup gate), in transaction
+    result = await conn.execute(
+        """INSERT INTO rollup_seen (event_id, applied_at)
+           VALUES ($1, now())
            ON CONFLICT (event_id) DO NOTHING""",
-        event_id, day
+        event_id
     )
     
-    # Upsert into rollup table
+    # Check if we actually inserted (not a duplicate)
+    if result == "INSERT 0 0":
+        return False  # already seen
+    
+    # Upsert into rollup table (schema matches migration 0057)
     await conn.execute(
         """INSERT INTO inspector_rollup
-           (day, session_id, agent_id, model, tool, kind,
-            events, tokens_in, tokens_out, cost_usd,
-            sum_latency_ms, sum_first_token_ms,
-            max_tokens_in, max_tokens_out, min_cost_usd,
-            updated_at)
+           (day, session_id, agent_id, model_id, tool_name, event_kind,
+            count, first_seen, last_seen)
            VALUES ($1, $2, $3, $4, $5, $6,
-                   1, $7, $8, $9,
-                   $10, $11,
-                   $12, $13, $14,
-                   now())
-           ON CONFLICT (day, session_id, agent_id, model, tool, kind)
+                   1, now(), now())
+           ON CONFLICT (day, session_id, agent_id, model_id, tool_name, event_kind)
            DO UPDATE SET
-             events = inspector_rollup.events + 1,
-             tokens_in = inspector_rollup.tokens_in + $7,
-             tokens_out = inspector_rollup.tokens_out + $8,
-             cost_usd = inspector_rollup.cost_usd + $9,
-             sum_latency_ms = inspector_rollup.sum_latency_ms + $10,
-             sum_first_token_ms = inspector_rollup.sum_first_token_ms + $11,
-             max_tokens_in = GREATEST(inspector_rollup.max_tokens_in, $12),
-             max_tokens_out = GREATEST(inspector_rollup.max_tokens_out, $13),
-             min_cost_usd = LEAST(inspector_rollup.min_cost_usd, $14),
-             updated_at = now()""",
-        day, session_id, agent_id, model, tool, kind,
-        tokens_in, tokens_out, cost_usd,
-        event.get("latency_ms", 0) or 0,
-        event.get("first_token_ms", 0) or 0,
-        tokens_in, tokens_out, cost_usd
+             count = inspector_rollup.count + 1,
+             last_seen = now()""",
+        day, session_id, agent_id, model, tool, kind
     )
     
     return True
