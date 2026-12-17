@@ -43,3 +43,42 @@ def test_deploy_requires_a_verified_compatible_checkpoint(pg_dsn):
             assert replay['rows'] == []
 
     asyncio.run(scenario())
+
+
+def test_checkpoint_cli_requires_explicit_replay_override(pg_dsn, tmp_path):
+    import json
+    import subprocess
+    import sys
+    from urllib.parse import urlencode
+
+    async def scenario():
+        async with database(pg_dsn) as (schema, conn):
+            joiner = '&' if '?' in pg_dsn else '?'
+            dsn = pg_dsn + joiner + urlencode({'search_path': schema})
+            config = tmp_path / 'fleet.json'
+            config.write_text(json.dumps({
+                'version': 1,
+                'hosts': {},
+                'sections': {'control_plane': {'roles': [], 'values': {'pg_dsn': dsn}}},
+            }))
+            config.chmod(0o600)
+            argv = [sys.executable, '-m', 'herdr_engineering.cli', 'control-plane', 'checkpoint',
+                    '--fleet-config', str(config)]
+
+            refused = subprocess.run([*argv, '--require-checkpoint'], capture_output=True,
+                                     text=True, timeout=60)
+            assert refused.returncode == 1
+            assert json.loads(refused.stdout)['reason'] == 'schema_rebuild_required'
+            assert await conn.fetchval('SELECT count(*) FROM projection_checkpoints') == 0
+
+            rebuilt = subprocess.run(argv, capture_output=True, text=True, timeout=60)
+            assert rebuilt.returncode == 0, rebuilt.stderr
+            assert json.loads(rebuilt.stdout)['recovery_info']['mode'] == 'full_replay'
+            assert await conn.fetchval('SELECT count(*) FROM projection_checkpoints') == 1
+
+            accepted = subprocess.run([*argv, '--require-checkpoint'], capture_output=True,
+                                      text=True, timeout=60)
+            assert accepted.returncode == 0, accepted.stderr
+            assert json.loads(accepted.stdout)['recovery_info']['mode'] == 'checkpoint'
+
+    asyncio.run(scenario())
