@@ -368,7 +368,7 @@ def test_outage_status_alert_and_recovery(env):
     assert jsonl(env, "poll.jsonl")[-1]["out_of_usage_since"] == ""
 
 
-def test_marked_out_accounts_start_no_reviewer_but_the_local_gate_still_decides(env, pipeline_helpers):
+def test_marked_out_accounts_start_no_reviewer_but_the_local_gate_and_codex_still_decide(env, pipeline_helpers):
     P = pipeline_helpers
     set_secret(env, "REVIEW_TOKEN_A", TOKEN_A)
     h7 = add_pr(env, 7)
@@ -394,7 +394,8 @@ def test_marked_out_accounts_start_no_reviewer_but_the_local_gate_still_decides(
     assert env.run("poll", "--repo", REPO, post=True) == env.mod.OK
     assert calls(env) == []                                                 # no reviewer while every account is out
     assert agent(env, h7)[0]["state"] == "success"                          # non-risky: the local result merges it
-    assert agent(env, h8)[0]["description"].startswith("Reviewer out of usage since")
+    # risky at mode on: Codex stands in for Opus exactly as it did before accounts existed (no claude run started)
+    assert agent(env, h8)[0]["description"].startswith("Approved by Codex fallback: Opus out of usage")
     assert jsonl(env, "poll.jsonl")[-1]["accounts"]["a"].startswith("out of usage until")
 
 

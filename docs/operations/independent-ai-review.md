@@ -196,7 +196,7 @@ kind is listed and enabled.
   `Opus agent review` status "Reviewer out of usage since YYYY-MM-DD HH:MMZ, retrying" (once per head and outage) and
   is remembered, so the first poll with quota reviews it whatever pending status it carries;
 - heads that need no reviewer are still decided: at pipeline mode `on` a non-risky head with a clean local result is
-  approved and merged as usual;
+  approved and merged as usual, and a risky one gets Codex in place of Opus as before;
 - an alert is raised once per outage and once on recovery: a row in `state_dir/alerts.jsonl` and the log always, a
   herdr toast (`alerts.herdr_toast`, the supervisor's `herdr notification show` sink) and `alerts.command` (gets the
   row as JSON on stdin) when configured.

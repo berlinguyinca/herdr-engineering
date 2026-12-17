@@ -2640,7 +2640,10 @@ def _review_tier(cfg: dict, repo: str, n: int, tier_name: str, post_flag: bool, 
             ai.say(f"{key} @ {sha[:12]}: {tier_name} daily budget exhausted (${spent:.2f} of ${budget:.2f} spent today, "
                    "UTC); review skipped, status unchanged")
             return SKIPPED
-        if quota_out and tier_name == "tier2" and not ensemble:
+        if quota_out and tier_name == "tier2" and not ensemble and not (pipeline is not None
+                                                                     and pipeline.mode is Mode.ON):
+            # at pipeline mode on a head goes on into _run: its account loop raises UsageLimit at once (no reviewer
+            # starts), so a risky head still gets Codex in place of Opus and any other one the out-of-usage status
             return out_of_usage_wait(cfg, gh, repo, n, sha, tier, state, key, post_on)
         clean_stale_once(cfg, getattr(slot, "slot", 0))  # only a run that will review; no-op runs leave things alone
         backend = None if ensemble else make_backend(cfg, tier)
@@ -3632,7 +3635,8 @@ def _poll_heads(cfg: dict, ordered: list[tuple[str, dict]], post_flag: bool, out
     skip frees its place at once); in flight counts too, so no more than max_per_run reviews start."""
     lock, cap, workers = threading.Lock(), cfg["poll"]["max_per_run"], cfg["executor"]["workers"]
 
-    def one_head(repo: str, p: dict) -> None:
+    def one_head(repo: str, p: dict, serial: bool = False) -> bool:
+        """False when, serially, max_per_run was reached before one of this head's tiers (the old per-tier check)."""
         with lock:
             run["busy"] += 1
             run["busy_max"] = max(run["busy_max"], run["busy"])
@@ -3641,6 +3645,8 @@ def _poll_heads(cfg: dict, ordered: list[tuple[str, dict]], post_flag: bool, out
                 quota_out = tier_name in out_of_quota
                 if quota_out and tier_name != "tier2":
                     continue
+                if serial and run["done"] >= cap:
+                    return False
                 rc = _poll_one(cfg, repo, int(p["number"]), tier_name, post_flag, out_of_quota, quota_out=quota_out)
                 with lock:
                     run["done"] += rc not in (SKIPPED,)
@@ -3648,6 +3654,7 @@ def _poll_heads(cfg: dict, ordered: list[tuple[str, dict]], post_flag: bool, out
         finally:
             with lock:
                 run["busy"] -= 1
+        return True
 
     def stop_at(i: int) -> None:
         rest = ordered[i:]
@@ -3657,9 +3664,8 @@ def _poll_heads(cfg: dict, ordered: list[tuple[str, dict]], post_flag: bool, out
 
     if workers == 1:                                    # in this thread, exactly as before
         for i, (repo, p) in enumerate(ordered):
-            if run["done"] >= cap:
+            if run["done"] >= cap or not one_head(repo, p, serial=True):
                 return stop_at(i)
-            one_head(repo, p)
         return None
     inflight: set = set()
     with concurrent.futures.ThreadPoolExecutor(workers, thread_name_prefix="review") as ex:
