@@ -156,3 +156,17 @@ def test_pull_request_never_touches_the_shared_cache(tmp_path: Path) -> None:
 def test_trusted_event_uses_the_shared_cache(tmp_path: Path) -> None:
     got = cache_setup(tmp_path, CI_PIPELINE_EVENT="push", CI_COMMIT_BRANCH="main", CI_REPO="o/r")
     assert got["private"] == "" and got["pw"] == got["shared"] + "/playwright"
+
+
+def test_pull_request_seeds_a_private_cache_from_the_shared_store_without_writing_it(tmp_path: Path) -> None:
+    shared = tmp_path / "shared"
+    (shared / "playwright" / "chromium-1").mkdir(parents=True)
+    (shared / "playwright" / "chromium-1" / "chrome").write_text("browser")
+    (shared / "pip").mkdir()
+    (shared / "pip" / "wheel").write_text("w")
+    before = sorted(str(p.relative_to(shared)) for p in shared.rglob("*"))
+    got = cache_setup(tmp_path, CI_PIPELINE_EVENT="pull_request", CI_COMMIT_BRANCH="feat/x", CI_REPO="o/r")
+    assert (Path(got["pw"]) / "chromium-1" / "chrome").read_text() == "browser"
+    assert (Path(got["pip"]) / "wheel").read_text() == "w"
+    assert got["pw"].startswith(got["private"]) and got["private"].startswith(str(tmp_path))
+    assert sorted(str(p.relative_to(shared)) for p in shared.rglob("*")) == before   # nothing written into the shared store

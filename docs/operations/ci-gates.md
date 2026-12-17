@@ -129,4 +129,4 @@ Each shard is its own Woodpecker workflow: own workspace, own `$TMPDIR`-based ve
 (`<pipeline>-unit-gates-shard<N>.log`). Test PostgreSQL servers listen on a unix socket only, inside a per-test temp dir (no TCP port);
 the HTTP/socket tests bind port 0; `run-watched.py` kills only processes carrying its own per-run token. Shared and safe: the pip/npm caches
 on pushes to main (content-addressed, concurrent writers safe), the Playwright download (`flock`), and the retry-history file (read-modify-write
-under `flock`, row id = pipeline number plus workflow name, temp file named by host, pid and time). Pull requests use a private cold cache.
+under `flock`, row id = pipeline number plus workflow name, temp file named by host, pid and time). Pull requests use a private per-job cache seeded by copying (read-only) from the shared store that main builds; a missing store means a cold cache. `run-watched.py` ends each pass with a `[run-watched] resources:` line (peak summed RSS of the process tree, peak process count, peak runnable processes): size the workflow `mem` label from that (peak x 1.5) and `cpus` from the runnable peak.
