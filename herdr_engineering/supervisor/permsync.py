@@ -135,7 +135,7 @@ class SshSource:
 
     def read(self, relpath: str) -> str | None:
         try:
-            done = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", self.machine,
+            done = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "--", self.machine,
                                    "cat", "--", f"$HOME/{relpath}"],
                                   capture_output=True, text=True, timeout=self.timeout_s, check=False)
         except (OSError, subprocess.TimeoutExpired):

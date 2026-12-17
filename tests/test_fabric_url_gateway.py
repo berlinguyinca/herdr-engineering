@@ -92,3 +92,20 @@ def test_dev_register_reports_a_gateway_route_rejection_without_falling_back(tmp
         assert not (state / "leases.json").exists() or not json.loads((state / "leases.json").read_text()).get("leases")
     finally:
         gw.stop()
+
+
+def test_register_accepts_a_null_preferred_port(tmp_path):
+    server, target_port = _http_target(tmp_path)
+    gateway, registry, router = _gateway(tmp_path)
+    try:
+        lease = _client(gateway).register(
+            target_machine_id="beast", target_host="127.0.0.1",
+            target_port=target_port, preferred_port=None,
+        )["lease"]
+        assert lease["target"]["port"] == target_port
+        assert registry.get(lease["id"]) is not None
+        assert lease["external_port"] in router.bound_ports()
+    finally:
+        gateway.stop()
+        server.shutdown()
+        server.server_close()

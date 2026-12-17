@@ -55,6 +55,12 @@ def _build_parser() -> argparse.ArgumentParser:
     from .agent_ops_tui import register as register_agent_ops_tui
     register_agent_ops_tui(sub)
 
+    from .pane_finder import register as register_pane_finder
+    register_pane_finder(sub)
+
+    from .fabric_update import register as register_fabric_update
+    register_fabric_update(sub)
+
     from .side_pane.cli import register as register_side_pane
     register_side_pane(sub)
 
@@ -205,6 +211,10 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="env file to write (default ~/.config/herdr-engineering/llm-<project>.env)")
     p.set_defaults(func=_cmd_llm_env)
 
+    # secret ---------------------------------------------------------------
+    from .secrets_cli import register as _register_secret
+    _register_secret(sub)
+
     # session run ----------------------------------------------------------
     p = sub.add_parser("session", help="run a command as a project session with the fabric "
                                        "LLM env injected (per-project token tracking)")
@@ -294,6 +304,8 @@ def _build_parser() -> argparse.ArgumentParser:
     _register_google(sub)
     from .fleet_watch.cli import register as _register_fleet_watch
     _register_fleet_watch(sub)
+    from .pi_rollout_cli import register as _register_pi_rollout
+    _register_pi_rollout(sub)
     from .supervisor.cli import register as _register_supervisor
     _register_supervisor(sub)
     from .settings_cli import register as _register_settings
@@ -601,6 +613,17 @@ def _build_parser() -> argparse.ArgumentParser:
     p2.add_argument("--editable", action="store_true", help="link: say that this is a checkout (editable) install")
     p2.add_argument("--herdr-bin", default=None, help="link: the herdr binary (default: $HERDR_BIN, else herdr)")
     p2.set_defaults(func=_cmd_handoff_controller)
+    p2 = hsub.add_parser("ask", help="ask a handed-off (kept) source session a follow-up question; prints its answer")
+    p2.add_argument("target", help="the handoff id, or the source pane id")
+    p2.add_argument("question")
+    p2.add_argument("--timeout", type=_wait_seconds, default=600.0, metavar="S", help="give up after this many seconds (default 600)")
+    p2.add_argument("--json", action="store_true")
+    p2.set_defaults(func=_cmd_handoff_ask)
+    p2 = hsub.add_parser("release", help="release a handed-off source: ask its harness to exit and close its pane, once its worktree is durable")
+    p2.add_argument("handoff_id")
+    p2.add_argument("--force", action="store_true", help="close even with uncommitted or unpushed work in the source worktree")
+    p2.add_argument("--json", action="store_true")
+    p2.set_defaults(func=_cmd_handoff_release)
 
     # handoff autopilot ----------------------------------------------------
     p2 = hsub.add_parser(
@@ -690,7 +713,7 @@ def _build_parser() -> argparse.ArgumentParser:
         if name == "install":
             p2.add_argument("--check", action="store_true",
                             help="read-only: verify skills, OpenCode command, fabric listener and hook state; exit 1 on a failure")
-        p2.add_argument("--skill", choices=("summary", "handoff", "herdr-join", "all"), default="all",
+        p2.add_argument("--skill", choices=("summary", "handoff", "herdr-join", "herdr-update", "all"), default="all",
                         help="which skill to manage (default: /summary, /handoff and /herdr::join)")
         p2.add_argument("--json", action="store_true")
         p2.set_defaults(func=_cmd_summary_manage)
@@ -781,10 +804,11 @@ def _build_parser() -> argparse.ArgumentParser:
     # ship -----------------------------------------------------------------
     p = sub.add_parser(
         "ship",
-        help="review the current commit locally with Opus, then push it and open or update the pull request",
+        help="review the current commit locally, then push it and open or update the pull request",
     )
     p.add_argument("--wip", action="store_true", help="push the branch WITHOUT review (work in progress): no pull request, nothing posted")
     p.add_argument("--base", default=None, help="base ref to diff against (default: origin/HEAD)")
+    p.add_argument("--reviewer", choices=("auto", "codex"), default="auto", help="review with Opus and Codex fallback (auto), or use Codex directly")
     p.add_argument("--claude-cmd", default="claude", help=argparse.SUPPRESS)
     p.add_argument("--codex-cmd", default="codex", help=argparse.SUPPRESS)
     p.add_argument("--gh-cmd", default="gh", help=argparse.SUPPRESS)
@@ -1637,8 +1661,11 @@ def _cmd_handoff_auto(args) -> int:
         items = [*ha.check(home), *check_items()]
     elif args.auto_action == "install" and args.subagents_only:
         items = ha.install_subagent_hooks(home, dry_run=args.dry_run)
+    elif args.auto_action == "install":  # the hooks, then Herdr's agent-state integrations (without them no session is visible)
+        from . import handoff_integrations as hi
+        items = [*ha.install(home, dry_run=args.dry_run), *hi.install(home, dry_run=args.dry_run)]
     else:
-        items = (ha.install if args.auto_action == "install" else ha.uninstall)(home, dry_run=args.dry_run)
+        items = ha.uninstall(home, dry_run=args.dry_run)
     ok = all(i.action not in ha.FAIL_ACTIONS for i in items)
     if args.json:
         _print_json({"ok": ok, "results": [i.to_dict() for i in items]})
@@ -1666,8 +1693,22 @@ def _cmd_handoff_controller(args) -> int:
     if args.controller_action == "status":
         ctl = controller.build_controller(os.environ, require_binaries=False)
         print("\n".join(controller.status_lines(ctl.state_dir, ctl.log)))
-        return 0
+        from .handoff_controller_state import integration_items
+        warnings = [i for i in integration_items(os.environ) if i.action == "missing"]
+        for item in warnings:
+            print(f"WARN {item.target}: {item.detail}")
+        return 1 if warnings else 0
     return controller.serve(interval_s=args.interval, once=args.once)
+
+
+def _cmd_handoff_ask(args) -> int:
+    from .handoff_controller.qa import ask_for_cli
+    return ask_for_cli(os.environ, args.target, args.question, args.timeout, args.json)
+
+
+def _cmd_handoff_release(args) -> int:
+    from .handoff_controller.qa import release_for_cli
+    return release_for_cli(os.environ, args.handoff_id, args.force, args.json)
 
 
 def _cmd_handoff_controller_link(args) -> int:
@@ -1996,6 +2037,7 @@ def _cmd_ship(args) -> int:
     return int(run_ship(
         Path.cwd(), wip=args.wip, base=args.base, claude=shlex.split(args.claude_cmd),
         codex=shlex.split(args.codex_cmd) or None, gh=shlex.split(args.gh_cmd), out=sys.stdout,
+        review_engine=args.reviewer,
     ))
 
 

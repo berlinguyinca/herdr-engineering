@@ -353,3 +353,28 @@ def test_mark_pending_cli(tmp_path):
                          capture_output=True, text=True, check=True, timeout=10)
     assert json.loads(res.stdout)["restart_pending"] is True
     assert json.loads(state.read_text())["beast"]["restart_pending"] is True
+
+
+# herdr's own working-agent count (live mode): it can only add busy, never remove it.
+@pytest.mark.parametrize("probe,active,want", [
+    ({"agents_running": None, "herdr_working": 0}, None, "no"),        # nothing from the control plane, herdr: idle
+    ({"agents_running": None, "herdr_working": 3}, None, "yes"),       # herdr: agents working
+    ({"agents_running": 0, "herdr_working": 2}, None, "yes"),          # stale record says 0, sessions unreadable
+    ({"agents_running": 0, "herdr_working": 2}, [], "yes"),            # control plane says idle, herdr sees work
+    ({"agents_running": 4, "herdr_working": 0}, None, "yes"),          # control plane says busy: herdr 0 never clears it
+    ({"agents_running": 0, "herdr_working": 0}, ["h1"], "yes"),        # an active session for this host stays busy
+    ({"agents_running": 0, "herdr_working": 0}, [], "no"),
+    ({"agents_running": None}, None, "unknown"),                       # no herdr count: unchanged behaviour
+    ({"agents_running": None, "herdr_working": "3"}, None, "unknown"), # a malformed count is ignored
+])
+def test_herdr_count_only_adds_busy(probe, active, want):
+    assert fus.busy_state("h1", {**probe, "names": ["h1"]}, active_hosts=active) == want
+
+
+def test_the_busy_subcommand_uses_the_herdr_count_end_to_end():
+    for herdr, want in ((0, "no"), (1, "yes")):
+        done = subprocess.run([sys.executable, str(HELPER), "busy"], capture_output=True, text=True, timeout=30,
+                              input=json.dumps({"host_id": "h1", "active_hosts": None,
+                                                "host": {"agents_running": None, "names": ["h1"],
+                                                         "herdr_working": herdr}}))
+        assert json.loads(done.stdout)["busy"] == want, done.stderr

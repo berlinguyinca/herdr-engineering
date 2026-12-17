@@ -63,3 +63,9 @@ classified: `ok`, `host_key_unknown`, `host_key_changed`, `auth_failed`, `unreso
 `refused`, `unreachable` and `error`. The table lists the fix per failing host (`--json` for machines).
 It never reads or prints a private key, never passes `-i`, and removes host-key fingerprints from
 the detail. Exit 0 only when every host is `ok`.
+
+Coordinate: the block points at `skills/coordinate/SKILL.md`, which tells agents to check other herdr
+panes, open and merged PRs, `origin/main` and area owners before starting, before every push and when
+CI fails in code they did not change. Evidence: duplicate CI fixes (#1079, herdr-handoff #18, #1084),
+the uv.lock fix written twice (woodpecker-slurm #59, #1099), pi-engineering #782 duplicating main's
+#787/#790, and parallel pi release staging, all 2026-12-09 to 12-11.

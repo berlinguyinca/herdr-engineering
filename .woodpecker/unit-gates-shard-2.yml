@@ -40,6 +40,8 @@ concurrency:
 # 4-CPU/16-GiB overflow workers, where the full suite exhausts memory.
 labels:
   cluster: hive-heavy
+  cpus: "7"
+  mem: "31G"
 
 skip_clone: true
 

@@ -471,6 +471,16 @@ def test_only_github_com_gets_the_app_token(args, env, ok, monkeypatch, tmp_path
     ("  corp.ghe.com:\n      user: a\n", False),
     ("  github.com:\n      user: a\n", True),
     ("{github.com: {user: a}, corp.ghe.com: {user: b}}\n", False),
+    # gh writes a one-line flow map for a user: no host in it, the App stays on
+    ("github.com:\n    users:\n        someone: {oauth_token: gho_x}\n    user: someone\n", True),
+    ("github.com:\n    users:\n        someone: {oauth_token: gho_x}\ncorp.ghe.com:\n    user: b\n", False),
+    ("github.com: {user: a}\ncorp.ghe.com: {user: b}\n", False),
+    # each of these is caught only by its own fail-closed branch (no other foreign host key in the file):
+    ("github.com:\n    users: {\n        someone: x}\n", False),  # a flow map spanning lines
+    ("github.com:\n    x: {corp.ghe.com: 1}\n", False),  # a host-like key inside a flow map
+    ("github.com:\n    <<: *h\n", False),  # an alias / merge key
+    ('github.com:\n    x: {"}": 1,\n    y: 2, "{": z}\n', False),  # quoted braces cannot balance a split map
+    ('github.com:\n    users:\n        someone: {oauth_token: "a{b"}\n', True),  # quoted brace in a value
     (None, True),
 ])
 def test_saved_default_host_is_respected(hosts, ok, monkeypatch, tmp_path):
@@ -603,3 +613,31 @@ def test_writes_keep_the_user_login_unless_opted_in(monkeypatch, tmp_path):
     monkeypatch.setenv("HERDR_GH_APP_WRITES", "on")
     shim.main(write)
     assert seen["env"].get("GH_TOKEN") == "app-token"
+
+
+def test_a_caller_token_keeps_the_app_out_unless_the_caller_opts_in(monkeypatch, tmp_path):
+    """Fleet automerge sets GH_TOKEN for its own login; HERDR_GH_APP_OVER_CALLER_TOKEN=on moves only its
+    allowlisted reads to the App. Its writes, and every call without the opt-in, keep the caller's token."""
+    seen = {}
+    monkeypatch.setattr(shim, "real_gh", lambda: "/usr/bin/true")
+    monkeypatch.setattr(shim, "owner_of", lambda args: "berlinguyinca")
+    monkeypatch.setattr(shim, "targets_github_com", lambda args: True)
+    monkeypatch.setattr(shim, "token_for", lambda owner: ("app-token", {"pull_requests": "write", "contents": "write",
+                                                                      "checks": "read", "statuses": "write",
+                                                                      "issues": "write"}))
+    monkeypatch.setattr(shim.os, "execve", lambda path, argv, env: seen.update(env=env))
+    for var in ("GITHUB_TOKEN", "HERDR_GH_APP", "HERDR_GH_APP_OVER_CALLER_TOKEN"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("GH_TOKEN", "service-token")
+    monkeypatch.setenv("HERDR_GH_APP_WRITES", "on")
+    read = ["gh", "api", "repos/berlinguyinca/x/commits/abc/check-runs"]
+    write = ["gh", "issue", "comment", "3", "-R", "berlinguyinca/x", "-b", "hi"]
+    shim.main(read)
+    assert seen["env"]["GH_TOKEN"] == "service-token"
+    monkeypatch.setenv("HERDR_GH_APP_OVER_CALLER_TOKEN", "on")
+    shim.main(read)
+    assert seen["env"]["GH_TOKEN"] == "app-token"
+    shim.main(write)  # even with HERDR_GH_APP_WRITES=on: a caller's token is never replaced for a write
+    assert seen["env"]["GH_TOKEN"] == "service-token"
+    shim.main(["gh", "api", "user"])
+    assert seen["env"]["GH_TOKEN"] == "service-token"

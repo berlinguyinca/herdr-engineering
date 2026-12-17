@@ -1,0 +1,48 @@
+---
+# Agent and service `gh` reads run on the herdr-engineering GitHub App's own rate limit, not the
+# operator's personal 5000/h, which Woodpecker also needs for commit statuses and config fetches
+# (docs/operations/gh-app-shim.md). Every fleet host gets the shim from the selected, pinned
+# herdr-engineering release already on the host (herdr_engineering_checkout, set by
+# fabric-agent.yml, which must run first), never from the controller's working checkout; a host
+# without the App key still works (the shim fails open to the operator's login), and
+# `herdr-eng doctor` reports a host where `gh` on PATH is not the shim or the key is missing.
+- name: "gh-app-shim: release directory"
+  become: false
+  ansible.builtin.file:
+    path: "{{ fleet_home }}/.local/share/herdr-gh-app"
+    state: directory
+    mode: "0755"
+
+- name: "gh-app-shim: stage the shim and its installer from the selected release"
+  become: false
+  ansible.builtin.copy:
+    src: "{{ herdr_engineering_checkout }}/scripts/{{ item }}"
+    remote_src: true
+    dest: "{{ fleet_home }}/.local/share/herdr-gh-app/{{ item }}.staged"
+    mode: "0755"
+  loop:
+    - gh-app-shim
+    - install-gh-app-shim.sh
+  # --check never stages the release this copies from (fabric-agent.yml runs in check mode too), so the source does
+  # not exist yet; the install below is check-mode-skipped for the same reason.
+  when: not ansible_check_mode
+
+- name: "gh-app-shim: install as gh ahead of the real binary"
+  become: false
+  ansible.builtin.command:
+    argv:
+      - /bin/sh
+      - "{{ fleet_home }}/.local/share/herdr-gh-app/install-gh-app-shim.sh.staged"
+      - "{{ fleet_home }}/.local/share/herdr-gh-app/gh-app-shim.staged"
+  environment:
+    HOME: "{{ fleet_home }}"
+  register: gh_app_shim_install
+  changed_when: gh_app_shim_install.stdout is match('changed:')
+  when: not ansible_check_mode
+
+- name: "gh-app-shim: report a host whose ~/.local/bin/gh is a real binary"
+  ansible.builtin.debug:
+    msg: "{{ gh_app_shim_install.stdout }}"
+  when:
+    - not ansible_check_mode
+    - gh_app_shim_install.stdout is match('kept:')

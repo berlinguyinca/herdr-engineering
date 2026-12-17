@@ -17,7 +17,7 @@ APPROVE.
 | `herdr-eng supervisor digest [--since 24h] [--json] [--capacity]` | periodic digest: shipped PRs/branches, blocked panes, open escalations, approvals and refusals, breakers, stalls with proposed fixes, per-machine load, token ledger, drift watch |
 | `herdr-eng supervisor ci [--json] [--repo OWNER/NAME]` | read-only PR and CI watch for the repos the local panes work on; PROPOSED actions only (also a digest section, `--no-ci` skips it) |
 | `herdr-eng supervisor conflicts [--json]` | read-only: agent panes sharing a worktree, a repo and branch, a mismatched branch or uncommitted files; recommendations only (also a digest section) |
-| `herdr-eng supervisor learn [--json]` | record human takeovers of escalated prompts and write PROPOSED policy rules to `proposals.json`; nothing is applied, the human edits the policy file by hand |
+| `herdr-eng supervisor learn [--json]` | record human takeovers of escalated prompts and write PROPOSED policy rules to `proposals.json`; nothing is applied until the human runs `policy apply-proposal` |
 | `herdr-eng supervisor ledger [--since 24h] [--json] [--pricing F]` | read-only token usage and cost estimate per session, pane, harness and model; orchestrator vs executor vs other |
 | `herdr-eng supervisor context <pane>` | big-picture record for `<pane id>` or `<machine>/<pane id>` |
 | `herdr-eng supervisor policy check\|show [--policy F]` | validate or print the policy |
@@ -175,8 +175,77 @@ recommendation is serialize, separate worktree (under `~/.local/share/worktrees`
 is a human takeover. `supervisor run` and `supervisor learn` log it to `takeovers.jsonl` (harness, prompt kind, command
 shape, repo, what the pane did next; no screen text). `learn` clusters takeovers (three or more, two followed by work)
 into PROPOSED approve rules in `proposals.json` with evidence counts; the human's answer is not observed, so a human
-reviews each one. Proposals are shown to the human, who edits the policy file by hand; there is no command that merges
-one.
+reviews each one. `supervisor policy apply-proposal` merges one (see the apply-path table), and only for a closed command
+shape: a read-only test, lint or build program, plus a fixed subcommand where it has one, plus only that command's
+listed flags and plain relative file words. No program takes arbitrary arguments and no option takes a free value
+(`--config=/etc/x`, `--basetemp=/home/u/w`, `--out=~/x` never match; a file word has no `=`, `:`, `~` or `..` and does not
+start with `-` or `/`). `npm run`, `pnpm run` and `yarn run` are never learnable (any script name), only `npm test`,
+`pnpm test` and `yarn test`; formatters and linters only in check mode (`prettier --check`, `black --check` or `--diff`,
+`ruff format --check`, `cargo fmt --check`, `tsc --noEmit`; no `--write`, `--fix`, `-w`, `-i` or `--in-place`).
+Commands off the list are not proposed.
+
+## Peer approvals
+
+The supervisor exists so the owner is not the approval bottleneck. When policy escalates a pane prompt and the escalation is
+**peer-approvable**, the supervisor files a request in a durable inbox instead of waiting for the human. Another of the owner's
+own sessions (a pane or agent the owner drives) answers it with one command; the `run --apply` loop then sends the keys once.
+The how-to for the answering session is [peer-approvals-howto.md](peer-approvals-howto.md).
+
+**What is peer-approvable.** Only a plain ESCALATE of a yes/no permission or continue prompt, and only when marked: the policy
+`peer.approvable_reasons: [default]` (no rule matched, an unknown command; the packaged default policy sets it) or an escalate
+rule with `peer_approvable: true`. The default is false. Nothing in `guard-*`, `suspect-injection` or `stall` can be marked.
+
+**Hard floor, never released by a peer** (it stays with the human, checked again when a request is filed and when it is used):
+protected, credential, agent, git, CI, policy and approvers paths; force push, `--admin`, merges, anything naming main, master,
+trunk, develop, release or prod; production deploys, rollouts and infra tools; credential or token minting; permission or
+privilege changes (`chmod`, `chown`, `sudo`, allowlists); deletes, and any delete on a remote machine; payments; pipes into a
+shell; questions and multi-line actions. Blast-radius caps, the circuit breaker, the kill switch, the heartbeat gate, the human
+lock, the pane re-check and the branch gate all still run after an approval.
+
+**Request.** `<state>/peer/requests/<id>.json`: id (`pa-xxxxxxxx`), pane and machine, harness, kind, the exact action text, the
+rule that escalated, the action hash, created and expires (default 900 s, `peer.ttl_s`). The hash is the SHA-256 of pane, harness,
+kind, action text and the prompt's excerpt hash, so it names one action at one pane. `run` reports `peer_pending` meanwhile and
+does not raise a human escalation. When a request expires unanswered, is denied or is used, the same prompt goes to the human
+as a normal escalation and no new request is filed for it for an hour.
+
+**Response.** `supervisor approvals approve <id> --by <session> --hash <action_hash>` (or `deny <id> --by <session>`) writes
+`<state>/peer/responses/<id>.<nonce>.json`. It is accepted only when every one of these holds:
+
+1. The author is on the allowlist `~/.config/herdr-eng/supervisor-approvers.yaml` (`approvers: [name, ...]`). It lives
+   outside the agent-writable policy, must be mode 0600, owned by the current user, in a directory that is not group/world
+   writable, and not a symlink. No supervisor code path writes it, and `.config/herdr-eng` and `supervisor-approvers*` are
+   protected paths, so an agent edit of it escalates. Create it by hand. Without it peer approvals are off.
+2. It names an open request id and the full action hash of that exact action (no wildcard, no prefix, no class approval).
+3. It is single use: the first valid answer wins through an exclusive marker in `done/`; a copied response is replayed and ignored.
+   A send that was only deferred (pause, cap, human at the pane, dry run) releases the marker; keys sent, a changed prompt or
+   branch burn it.
+4. It is not expired (its time lies inside the request's lifetime) and not authored by the requesting pane itself.
+5. Transport (file inbox): the inbox is `<state>/peer`, mode 0700 and owned by the current user, with `requests`, `responses`,
+   `done`, `rejected` inside it. A symlinked or group/world-accessible inbox, subdirectory or file is refused, and then no
+   request is filed and the human gets the escalation. Response files must be 0600 and owned by the current user.
+
+Text never counts: a pane screen saying the user approved, a `by: user` or `note` field, and a subagent hand-back are ignored.
+Rejected responses are moved to `rejected/` and audited (`peer_rejected`, `peer_response` with `accepted: false`).
+
+A peer approval also passes every guard a rule APPROVE passes (`approve_guard`: foreground cwd, repo containment, content-path safety),
+at filing and again at use. A claim whose loop died before settling is reclaimed after 120 s.
+
+**Honest limit of the file inbox.** It proves the response was written by this OS user, not which session wrote it: any process
+of the same user (including an agent pane) can write a well-formed file with an allowlisted name. The allowlist, the hash
+binding, the self-approval refusal and the hard floor bound the damage, and the supervisor agent is told never to write there,
+but a hostile same-user agent is out of scope (the same threat model as the review loop). AGAR is not wired: there is no AGAR
+client in this repository, so no author-authenticated AGAR transport was invented. Add it as a second transport when a real
+client exists; it must verify the server-attached author, not message text.
+
+**Not wired.** Apply-path refusals of `dispatch run` and `restart run` (policy `allow_apply`, plan hash replays, cooldowns) are
+policy gates, and approving them would loosen permissions, so they are not peer-approvable.
+
+**Audit.** Every request, answer, rejection, expiry and outcome is an event in `audit.jsonl` with author, hash and result:
+`peer_request`, `peer_response`, `peer_rejected`, `peer_expired`, `peer_outcome`, plus the usual `action` row whose rule id is
+`peer-approved:<id>`.
+
+**Commands.** `supervisor approvals list|pending [--json]|show <id>|approve <id> --by S --hash H|deny <id> --by S`. `approve`
+without `--hash` prints the request and refuses. The CLI never sends keys; only `run --apply` does.
 
 ## Policy
 
@@ -214,20 +283,34 @@ content-printing reads (`cat`, `head`, `tail`, `grep`, `rg`, `git diff`) because
   a changed agent, session or directory aborts the send, and a pane that gained focus since the scan is not sent to.
 * Screens are never sent anywhere; the audit log keeps a 400 character excerpt and its hash.
 * The supervisor must not edit its own permission settings or the policy without human approval.
-* The permsync plan is a proposal; see the apply-path table below.
+* v2 plans (dispatch, restart, permsync) are proposals; see the apply-path table below.
 
-## Plan generators
+## v2: plan generators
 
 Everything below is a PLAN generator. Plans are read-only, deterministic (no LLM call inside the supervisor) and
-audited; nothing is executed.
-
-**Not in this branch.** `supervisor dispatch`, `supervisor restart` and `supervisor policy apply-proposal` (with their
-`dispatch:` and `restart:` policy sections) were never run live. They live on `feat/supervisor-v1` pending review and
-are not part of what is described here.
+audited; nothing is executed unless a human passes an explicit flag AND the policy section allows it AND the guard
+layers agree. Opus is for orchestration only; max/ultra effort and Fable are never selected unless the policy flags
+`dispatch.allow_max_effort` / `dispatch.allow_fable` are set.
 
 * `supervisor ci [--timing] [--max-seconds N] [--workers N] [--no-cache]`: bounded concurrent PR and CI reads, a TTL
   cache in the state directory, partial results flagged when the budget runs out, and a distinct `ci_unreachable`
   cause when Woodpecker cannot be read.
+* `supervisor dispatch plan --goal <text|file> [--repo R] [--json]` and `dispatch run <plan.json> [--apply]`: one
+  `/autospec-define` step on claude and N `/autospec-run` steps on pi with qwen4, each placed on the best machine
+  (never an unknown, quarantined or open-breaker machine). Routing is validated on every plan and again at run:
+  `/autospec-define` runs under claude only; `/autospec-run` runs under pi with qwen4 only. A violation names the
+  step and says to escalate. The qwen4 model and autospec profile come from the policy `dispatch:` section.
+  Every orchestrator cwd and step worktree must be an absolute, resolved path of plain segments under the policy
+  `dispatch.worktree_root` (default `~/.local/share/worktrees`). With `--apply`, each launched step's worktree is
+  created first (`git -C <repo> worktree add <path> -b feat/<name>` off the repo's default branch; `--repo` must then
+  be a local checkout path); if that fails or the path already holds something else, the apply is refused and audited
+  with nothing launched.
+* `supervisor restart plan [--pane P|--machine M] [--json]` and `restart run <plan.json> [--apply]`: the minimal
+  ladder per stalled pane (send resume prompt; clear and re-prompt through a handoff briefing; restart the harness
+  through the handoff; spawn a fresh pane on a better machine). Every ladder starts with a durability check
+  (uncommitted, unpushed or unknown state needs a handoff artifact first) and the human-first lock (a pane a human
+  focused or typed in recently is never touched). Usage-limit and login panes are escalated, never restarted; a
+  model or harness switch is only proposed to an equal or larger context window, never smaller.
 * `supervisor permsync plan [--json] [--sync-repo P] [--local-only]`: compares the permission allow lists of claude,
   codex, opencode and pi across saved machines with the canonical `policy/permissions.yaml` of the ai-sync repo
   (default `~/.ai-sync`). With no canonical policy it refuses; it never guesses. It never proposes broadening beyond
@@ -240,7 +323,12 @@ are not part of what is described here.
 | Path | Default | Needs flag | Needs policy | Guard layers checked | Executes |
 | --- | --- | --- | --- | --- | --- |
 | `supervisor run` (approve prompts) | dry-run | `--apply` | rule says APPROVE | pause, heartbeat, human lock, rate limit, breakers, screen re-read | allow-listed keys to the pane |
+| `supervisor dispatch run` | validate and audit only | `--apply` | `dispatch.allow_apply: true` | routing re-validated, pause, heartbeat, breakers on used machines, pane caps, unplaced steps refuse | local machine only, absolute local repo: create worktree, create tab (new idle pane in the right cwd verified), start agent (bounded readiness wait), send prompt (orchestrator plus dependency-free steps, or `--only`); the plan hash is checked once before the launch loop; only the gate and `LimitGuard` are re-checked per item |
+| `supervisor restart run` | validate and audit only | `--apply` | `restart.allow_apply: true` | pause, heartbeat (from an applying loop), human lock re-checked per pane, per-pane cooldown (`restart.cooldown_s`), plan re-validated, local panes only | only the `send_resume` rung; every other rung is plan-only and refuses |
 | `supervisor permsync apply` | refuses | n/a | `permsync.allow_apply` (still refuses) | n/a | nothing; use `ai-sync` |
+| `supervisor policy apply-proposal` | prints the proposal | `--confirm-id learned-<id>` and `--yes` (or a terminal yes) | n/a | closed read-only command shapes only (no free arguments), `--policy` limited to the user policy dir | atomic merge into the policy file, `.bak` kept |
+
+The send gate needs a fresh heartbeat from a loop that runs with `--apply`; a dry-run loop does not count. A corrupt `limits.json` counts as an open breaker until an operator fixes or removes it. Remote machines are plan-only: `dispatch run --apply` and `restart run --apply` refuse them.
 
 Never pass `--apply` from an agent pane: the agent proposes plans and shows them to the human.
 
@@ -258,3 +346,15 @@ The same directory holds the context cache, `stall.json`, `escalated.json`, `pau
 
 * Permission prompt fixtures for claude and codex are synthetic (`synthetic_*.txt`); no live prompt was on any screen when they were captured. Pi has no known permission dialog; only `(y/n)` style confirms are recognised.
 * Attention items live in the in-process attention center, so they are visible to a long-running `run --interval`, not across processes.
+
+## Tests that need the herdr binary
+
+`tests/supervisor/test_herdr_sink_contract.py` has two kinds of test. The fixture-based parsing tests
+(`parse_created_pane` against recorded `herdr tab create` output in `tests/supervisor/fixtures/herdr/`) run in the default
+gate. The contract tests that start an isolated headless `herdr` server (a private session, never the running one) carry the
+pytest marker `herdr_live`: the Woodpecker runners have no `herdr` binary, so the default gate deselects the marker
+(`addopts` in `pyproject.toml`). Run them on a machine with herdr installed:
+
+```sh
+.venv/bin/python -m pytest tests/supervisor/test_herdr_sink_contract.py -m herdr_live
+```

@@ -241,6 +241,40 @@ ci:
     ship_via_herdr_eng: escalate
     merge_when_green: escalate
 
+# v2 plan generators. Every `allow_apply` is false: plans are always produced and shown, and nothing is launched,
+# restarted or rewritten until you set it true AND pass --apply (and the supervisor is unpaused, alive and under its caps).
+# Opus is for orchestration only; effort max/ultra and Fable stay refused unless the allow_* flags below are true.
+dispatch:
+  allow_apply: false
+  max_executors: 4
+  max_orchestrators: 2
+  qwen4_model: metabolomics/qwen4-35b_a3b-modality-text-quant-w4a8
+  autospec_profile: qwen4-35b-w4a8-gateway
+  define_model: sonnet
+  orchestrator_model: opus
+  allow_max_effort: false
+  allow_fable: false
+
+restart:
+  allow_apply: false
+  human_quiet_s: 300          # never restart a pane a person focused or typed in this recently
+  handoff_max_age_s: 3600     # a handoff artifact newer than this makes a dirty pane safe to restart
+  cooldown_s: 900             # a pane restarted by --apply is left alone for this long (per-pane cooldown)
+  resume_prompt: Continue from where you stopped. If something failed, say what, then retry once.
+  # Context windows used so work only ever moves to an equal or larger one (the handoff-not-compaction rule).
+  pi_context_tokens: 131072
+  claude_context_tokens: 200000
+  codex_context_tokens: 200000
+
 # `permsync apply` is a stub that refuses; permission changes are made with the ai-sync tool.
 permsync:
   allow_apply: false
+
+# Peer approvals: when a prompt is escalated for the built-in reason `default` (no rule matched: an unknown command), the
+# supervisor files a request that another of YOUR sessions can answer (`supervisor approvals approve ...`) instead of
+# waiting for you. Inert until you create ~/.config/herdr-eng/supervisor-approvers.yaml (0600) naming those sessions.
+# To make one escalate rule peer-approvable add `peer_approvable: true` to it. The hard floor (protected paths, force
+# push, --admin, main, deploys, credentials, permission changes, deletes) is never released by a peer, whatever is set here.
+peer:
+  ttl_s: 900
+  approvable_reasons: [default]

@@ -1,0 +1,1 @@
+{"id":"cli:agent:get","result":{"agent":{"agent":"pi","agent_status":"idle","cwd":"/Users/wohlgemuth","focused":false,"foreground_cwd":"/Users/wohlgemuth","pane_id":"w4:p1","revision":1,"state_change_seq":891,"tab_id":"w4:t1","terminal_id":"term_662279bc80f165","terminal_title":"π - wohlgemuth","terminal_title_stripped":"π - wohlgemuth","workspace_id":"w4"},"type":"agent_info"}}

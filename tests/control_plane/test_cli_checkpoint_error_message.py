@@ -2,7 +2,6 @@
 import asyncio
 import json
 import logging
-import zlib
 from pathlib import Path
 
 import asyncpg
@@ -13,7 +12,10 @@ from herdr_engineering import cli
 from herdr_engineering import fleet_config_cli as fcc
 from herdr_engineering.control_plane.db import Migrator
 from herdr_engineering.control_plane.projection_refresh import _safe_message
-from herdr_engineering.control_plane.projection_store import encode_checkpoint
+from herdr_engineering.control_plane.projection_store import (
+    decode_checkpoint,
+    encode_capsule_sections,
+)
 
 from ._private_pg import private_postgres
 
@@ -96,9 +98,12 @@ def test_restore_rejection_warning_carries_safe_message(caplog):
 
         async def corrupt():
             conn = await asyncpg.connect(dsn)
-            state = json.loads(zlib.decompress(await conn.fetchval("SELECT state FROM projection_checkpoints")))
+            # The stored checkpoint is a sectioned stream (one checksummed section per top-level
+            # key); decode it, make the body schema-invalid, and re-encode in the same format.
+            state = decode_checkpoint(await conn.fetchval("SELECT state FROM projection_checkpoints"),
+                                      await conn.fetchval("SELECT checksum FROM projection_checkpoints"))
             state["repo"]["source_ledger"] = {"version": 99}
-            packed, checksum = encode_checkpoint(state)
+            packed, checksum = encode_capsule_sections(state)
             await conn.execute("UPDATE projection_checkpoints SET state=$1, checksum=$2", packed, checksum)
             await conn.close()
 

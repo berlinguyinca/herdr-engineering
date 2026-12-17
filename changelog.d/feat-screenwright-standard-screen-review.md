@@ -1,0 +1,6 @@
+### Change: Screenwright is the standard tool for every screen/UI review
+
+- Why: the owner decided on 2026-12-11 that screenshots, visual checks after a web/UI change, before/after reviews, viewport checks, iOS simulator and native macOS UI checks all go through Screenwright. It was installed (step 7d), but no skill or default sent work to it.
+- `verify-web` now captures pages with `sw test --viewport mobile,tablet,desktop`, seals and checks them with `sw verify --strict`, and compares against a reference or the previous version with `sw review` / `sw review open`. `crawl.py` keeps link discovery, HTTP status, console errors and failed sub-requests, and no longer takes screenshots. If `sw` is missing, the skill runs `scripts/install-screenwright.sh`.
+- The managed CLAUDE.md/AGENTS.md block and the SessionStart reminder route any screen/UI review to Screenwright. `evidence-report`, `spec-contract`, `verify-deploy` and `herdr-open` point to the Screenwright run bundle (`run.json` + screenshots, `sw verify`).
+- `install-screenwright.sh` runs `npm ci` instead of `npm install`. `npm install` rewrote the checkout's `package-lock.json`, so every later run treated the checkout as dirty and skipped the update. On macOS with swift it also builds the `swright-ax` helper, so the macOS adapter is not left at `blocked` (`HERDR_SCREENWRIGHT_SWIFT=0` skips it).

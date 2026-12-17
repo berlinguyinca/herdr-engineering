@@ -11,6 +11,26 @@ else `MODEL_WINDOWS` (`'model_table'`; a `-YYYYMMDD` dated id falls back to its 
 (`'fallback'`). `read_context` returns `None` only when no usage has been recorded yet, never because a window is
 missing. The fallback errs towards handing off early only for a model whose real window is at least 128,000; a model with a smaller real window and no recorded limit would be read too low, and a handoff would come late.
 
+## Where each harness compacts, and where the controller hands off
+
+A context window is not the compaction point, and the controller must hand off before the harness compacts the session
+(a Herdr-pane session is never compacted in place). Measured and derived on 2026-12-09:
+
+| Harness | Window the adapter reads | Compacts at | Controller trigger |
+|---|---|---|---|
+| Claude Code | `runtime.max_input_tokens` of `~/.claude/cache/model-catalog` (1,000,000) | not the window: auto-compacted at 374k and 238k tokens | `claude_handoff_tokens`, 180000, absolute |
+| pi | `contextWindow` of `~/.pi/agent/models.json` | `window - reserve`; pi-engineering's autoTune reserve is `clamp(max(min(maxTokens, 32768), round(window x 0.125)), 16384, 65536)` (131072 window: 98304, 75 percent) | the control socket's `status.data.context.handoffAtTokens` / `handoffDue`; else `window - reserve - 8192` (90112) |
+| Codex, OpenCode | recorded or table | not measured | 80 percent of the window |
+
+pi's per-session control socket (newline-delimited JSON, descriptors in `$PI_ENGINEERING_CONTROL_DIR`, default
+`/tmp/pi-engineering-<uid>`) carries the contract the controller uses: `status` reports `data.context = {tokens, window,
+handoffAtTokens, handoffDue, inHerdrPane, compactionSuppressed}` and `data.handoff = {state, successor, since}`; op `handoff`
+(`state` `handed_off` or `active`, optional `successor`) puts the source in answer-only mode; op `ask` (`text` up to 8192 bytes,
+`timeoutMs` up to 1800000) answers a question, `error: "busy"` meaning retry later. A pi build without `data.context` is an
+older pi: the controller falls back to the `models.json` formula and to the pane for asking. pi suppresses in-place compaction
+itself when `HERDR_PANE_ID` is set (`PI_HERDR_HANDOFF=0` opts out). Herdr reports an agent's `agent_session` only with its
+agent-state integration installed (`herdr integration status`); without it `locate` finds no session.
+
 ## Claude Code
 
 | Item | Measured |

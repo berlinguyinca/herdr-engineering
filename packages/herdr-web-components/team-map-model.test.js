@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { cpuMs } from '../test-cpu-time.js';
 import assert from 'node:assert/strict';
 import { buildTeamMap, describeTeamMap, edgeMeaning, layoutNodes, effectiveLayout, progressOf } from '../team-map-model.js';
 
@@ -70,18 +71,21 @@ test('a personal position beats a shared one, which beats the automatic one, nod
   assert.deepEqual(out, { a: { x: 0, y: 0 }, b: { x: 9, y: 9 }, c: { x: 7, y: 7 } });
 });
 
-test('a large graph is grouped, described and laid out quickly', () => {
+function largeGraph(issues) {
   const nodes = [node('project:p', 'project')]; const edges = [];
-  for (let i = 0; i < 400; i += 1) {
+  for (let i = 0; i < issues; i += 1) {
     nodes.push(node(`issue:i${i}`, 'issue')); edges.push(edge(`ei${i}`, 'contains', 'project:p', `issue:i${i}`));
     for (let j = 0; j < 9; j += 1) { nodes.push(node(`task:t${i}-${j}`, 'task')); edges.push(edge(`et${i}-${j}`, 'contains', `issue:i${i}`, `task:t${i}-${j}`)); }
   }
-  const started = performance.now();
-  const map = buildTeamMap({ nodes, edges });
-  const text = describeTeamMap(map);
-  const placed = layoutNodes(nodes);
-  const ms = performance.now() - started;
+  return { nodes, edges };
+}
+const runLargeGraph = ({ nodes, edges }) => ({ text: describeTeamMap(buildTeamMap({ nodes, edges })), placed: layoutNodes(nodes) });
+
+// Load-robust: the 1500 ms budget is process CPU time, not wall clock. (layoutNodes is quadratic in rows per column, so a 4x scaling ratio is not an option here.)
+test('a large graph is grouped, described and laid out quickly', () => {
+  const big = largeGraph(400);
+  const { ms, value: { text, placed } } = cpuMs(() => runLargeGraph(big));
   assert.equal(text.lines.length, 4001);
   assert.equal(Object.keys(placed).length, 4001);
-  assert.ok(ms < 1500, `4,001 nodes took ${Math.round(ms)} ms`);
+  assert.ok(ms < 1500, `4,001 nodes took ${Math.round(ms)} ms of CPU`);
 });

@@ -7,7 +7,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 INSTALL = ROOT / "scripts" / "install-verify-skills.py"
-SKILLS = ("spec-contract", "verify-web", "verify-functional", "verify-deploy", "evidence-report")
+SKILLS = ("spec-contract", "verify-web", "verify-functional", "verify-deploy", "evidence-report", "coordinate")
 STUB_SCAN = ROOT / "skills" / "verify-functional" / "scripts" / "stub_scan.sh"
 
 
@@ -295,18 +295,7 @@ def _load_crawl():
 
 
 # Playwright and Chromium are not in the test venv, so crawl.py's browser loop is not run here; the pure
-# helpers that decide filenames, the required-route queue and the page cap are tested directly.
-def test_crawl_screenshot_names_are_unique_per_full_url():
-    crawl = _load_crawl()
-    urls = [
-        "http://h/a/b", "http://h/a_b", "http://h/a?x=1/2", "http://h/a?x=1_2", "http://h/", "http://h/index",
-        "http://other/a/b", "http://h/" + "long/" * 40 + "1", "http://h/" + "long/" * 40 + "2",
-    ]
-    names = [crawl.slug(u) for u in urls]
-    assert len(set(names)) == len(urls), names
-    assert all("/" not in n and len(n) < 90 for n in names)
-
-
+# helpers that decide the required-route queue, the page cap and the defects are tested directly.
 def test_crawl_required_routes_are_always_visited_and_the_cap_only_limits_discovery():
     crawl = _load_crawl()
     required = crawl.required_urls("http://h/", ["/compare", "/batch", "/compare#x"])
@@ -709,3 +698,122 @@ def test_stale_block_in_a_shared_file_is_replaced_in_place_not_appended(tmp_path
     text = shared.read_text()
     assert text.startswith("top\n\n") and text.endswith("\n\nbottom\n")
     assert text.count("HERDR:VERIFY:START") == 1 and text.count("- Waiting:") == 1 and "old block" not in text
+
+
+def test_crawl_discovered_link_redirecting_elsewhere_is_a_defect_but_trailing_slash_is_not():
+    crawl = _load_crawl()
+    base = dict(status=200, phone_status=200, console_errors=[], failed_requests=[], errors=[], text_chars=500,
+                phone_text_chars=500)
+    a, b = "http://h/a", "http://h/b"
+    bad = dict(base, url=a, final_url="http://h/login", redirects=[
+        dict(viewport="desktop", url=a, final_url="http://h/login", mismatch=crawl.landing_mismatch(a, "http://h/login"))])
+    ok = dict(base, url=b, final_url="http://h/b/", redirects=[
+        dict(viewport="desktop", url=b, final_url="http://h/b/", mismatch=crawl.landing_mismatch(b, "http://h/b/"))])
+    assert any("redirected to a different page" in d and "/login" in d for d in crawl.defects([bad]))
+    assert crawl.defects([ok]) == []
+
+
+def test_redirect_defect_exempts_the_start_page_and_leaves_other_origins_to_the_origin_check():
+    crawl = _load_crawl()
+    start = "http://h/"
+    assert crawl.redirect_defect("http://h/a", "http://h/login", start)  # discovered link lands elsewhere
+    assert not crawl.redirect_defect("http://h/b", "http://h/b/", start)  # canonical slash is fine
+    assert not crawl.redirect_defect(start, "http://h/login", start)  # the start page may redirect
+    for typed in ("http://h", "http://H/#/home", "http://h/#top"):  # START as typed vs the browser's href
+        assert not crawl.redirect_defect("http://h/", "http://h/login", typed), typed
+    assert not crawl.redirect_defect("http://h/c", "http://sso.other/login", start)  # origin check reports it once
+    page = dict(url="http://h/c", final_url="http://sso.other/login", status=200, phone_status=200, console_errors=[],
+                errors=[], failed_requests=[], text_chars=500, phone_text_chars=500,
+                redirects=[dict(viewport="desktop", url="http://h/c", final_url="http://sso.other/login",
+                                mismatch=crawl.redirect_defect("http://h/c", "http://sso.other/login", start))])
+    assert len(crawl.defects([page])) == 1
+
+
+# Screenwright is the standard tool for every screen/UI review (owner decision 2026-12-11). The routing is
+# text in skills and managed defaults, so these tests pin it. Every `sw` command a skill documents was run
+# against the Screenwright CLI source (packages/cli/src); add a command here only after doing the same.
+SW_COMMANDS = {"doctor", "test", "verify", "report", "review", "review open", "review wait", "review stop",
+               "review init", "review capture", "review auto", "web before-after"}
+SW_GROUPS = {"review", "web"}  # commands with subcommands: a following word is always checked as a subcommand
+
+
+def _documented_sw_commands(text):
+    import re
+    found = set()
+    for m in re.finditer(r'(?:"\$SW"|`sw) ([a-z][a-z-]*)(?: ([a-z][a-z-]*))?', text):
+        cmd, sub = m.group(1), m.group(2)
+        found.add(f"{cmd} {sub}" if sub and cmd in SW_GROUPS else cmd)
+    return found
+
+
+def test_verify_web_routes_screen_review_to_screenwright():
+    text = (ROOT / "skills" / "verify-web" / "SKILL.md").read_text()
+    for needle in ("Screenwright is the standard tool for every screen/UI review", "screenwright-review",
+                   '"$SW" doctor', '"$SW" test --app site.app.yaml --viewport mobile,tablet,desktop',
+                   '"$SW" verify --run', '"$SW" review --before', '"$SW" review open --mode compare',
+                   "scripts/install-screenwright.sh", "curl -s URL | head` is not verification",
+                   "Look at the screenshots yourself", "`not_verified`"):
+        assert needle in text, needle
+    assert "3 `blocked`" in text and "4 `not_verified`" in text  # exit codes reported honestly
+    for platform in ("Android", "Linux Qt/GTK", "watchOS"):  # never claimed as verified
+        row = next(line for line in text.splitlines() if line.startswith(f"| {platform}"))
+        assert "| verified" not in row, row
+
+
+def test_every_documented_sw_command_is_a_real_screenwright_command():
+    for name in ("verify-web", "evidence-report", "spec-contract", "verify-deploy", "herdr-open"):
+        text = (ROOT / "skills" / name / "SKILL.md").read_text()
+        unknown = _documented_sw_commands(text) - SW_COMMANDS
+        assert not unknown, (name, unknown)
+    assert _documented_sw_commands((ROOT / "skills" / "verify-web" / "SKILL.md").read_text()) >= {"doctor", "test", "verify", "review open"}
+    assert _documented_sw_commands('`sw review bogus` and "$SW" web capture-all') == {"review bogus", "web capture-all"}
+
+
+def test_missing_screenwright_is_installed_by_the_repo_script_not_skipped():
+    text = (ROOT / "skills" / "verify-web" / "SKILL.md").read_text()
+    assert '[ -x "$SW" ] || bash "$SK/../../scripts/install-screenwright.sh"' in text
+    assert (ROOT / "scripts" / "install-screenwright.sh").is_file()  # the path the skill resolves to
+
+
+def test_crawl_takes_no_screenshots_screenwright_does():
+    src = CRAWL.read_text()
+    assert ".screenshot(" not in src and ".png" not in src
+    assert "Screenwright" in src
+
+
+def test_evidence_skills_name_the_screenwright_bundle():
+    for name in ("evidence-report", "spec-contract"):
+        text = (ROOT / "skills" / name / "SKILL.md").read_text()
+        assert "Screenwright" in text and ("sw verify" in text or "sw review" in text), name
+    report = (ROOT / "skills" / "evidence-report" / "SKILL.md").read_text()
+    assert "`run.json` status" in report and "`sw verify --run <run-dir>`" in report
+
+
+def test_managed_defaults_route_screen_review_to_screenwright(tmp_path):
+    assert run("--home", str(tmp_path), "--harness", "claude", "--activate").returncode == 0
+    block = (tmp_path / ".claude" / "CLAUDE.md").read_text()
+    assert block.count("Screenwright") == 1 and "`screenwright-review`" in block and "`sw` CLI" in block
+    assert "Crawl it, screenshot it" not in block and "`curl | head` is not a check" in block
+    from herdr_engineering import workflow_hooks
+    reminder = workflow_hooks.REMINDER
+    assert reminder.count("Screenwright") == 1 and "`screenwright-review` skill" in reminder
+    assert "scripts/install-screenwright.sh" in reminder
+
+
+def test_block_points_every_harness_at_the_coordinate_skill(tmp_path):
+    assert run("--home", str(tmp_path), "--harness", "claude", "--activate").returncode == 0
+    block = (tmp_path / ".claude" / "CLAUDE.md").read_text()
+    assert "- Coordinate: before starting work, before every push" in block
+    assert '"~/.claude/skills/coordinate/SKILL.md"' in block
+    assert "`herdr agent list`" in block and "merge main before pushing" in block
+
+
+def test_coordinate_skill_names_the_documented_checks():
+    text = (ROOT / "skills" / "coordinate" / "SKILL.md").read_text()
+    for needle in ("herdr agent list", "herdr agent read <pane_id> --source recent --lines 80",
+                   'herdr agent rename "$HERDR_PANE_ID"', "gh pr list -R <owner>/<repo> --state open --search",
+                   "git log --oneline origin/main -30 -- ", "git worktree list", "git merge origin/main",
+                   "gh pr checks <n> --watch --fail-fast", "gh pr merge <n> --auto --squash", "mode: on",
+                   "herdr-eng ship --wip"):
+        assert needle in text, needle
+    assert "rebase" in text and "never rebase a pushed branch" in text
