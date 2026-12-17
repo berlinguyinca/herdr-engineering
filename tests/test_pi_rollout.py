@@ -394,3 +394,32 @@ def test_unusable_session_paths_give_no_id(value):
                                      "agent_session": {"kind": "path", "value": value}}]}}
     (pane,) = pr.parse_pi_panes(agents)
     assert pane.session_id is None
+
+
+PLANNED = "01a1a796-bdf0-7080-a699-18503e9d4f21"      # uuid in the session file NAME
+HEADER = "01a1ae51-6a05-719f-85e1-a59e62a8f99a"       # id in the file's header line: what `pi --session` resolves
+HINT = f"\nTo resume this session:\n  pi --session {HEADER}\n$ "
+
+
+def test_resume_hint_beats_planned_session_id_when_they_differ():
+    # Production 2026-12-16: the file name carried PLANNED but pi only resumes by the header id it prints on /quit.
+    pane = pr.PiPane("p", "idle", session_id=PLANNED, session_source="agent_session")
+    assert pr.resolve_post_quit_session(pane, HINT, hints_before=0) == (HEADER, "resume_hint", PLANNED)
+
+
+def test_planned_session_id_is_kept_when_hint_agrees_or_is_absent_or_stale():
+    pane = pr.PiPane("p", "idle", session_id=PLANNED, session_source="agent_session")
+    same = f"To resume this session:\n  pi --session {PLANNED}\n"
+    assert pr.resolve_post_quit_session(pane, same, 0) == (PLANNED, "agent_session", None)
+    assert pr.resolve_post_quit_session(pane, "$ ", 0) == (PLANNED, "agent_session", None)
+    assert pr.resolve_post_quit_session(pane, HINT, hints_before=1) == (PLANNED, "agent_session", None)   # earlier session's hint
+    assert pr.resolve_post_quit_session(pane, "To resume this session:\n  pi --session $(x)\n", 0) == (PLANNED, "agent_session", None)
+
+
+def test_verify_accepts_planned_id_reported_by_a_path_session_after_hint_resume():
+    ok, _ = pr.verify_new_build(T, T, None, 0.0, 1, 2, reported_session=PLANNED, expected_session=HEADER,
+                                alt_session=PLANNED)
+    assert ok
+    ok, why = pr.verify_new_build(T, T, None, 0.0, 1, 2, reported_session="other", expected_session=HEADER,
+                                  alt_session=PLANNED)
+    assert not ok and "other" in why
