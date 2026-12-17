@@ -946,6 +946,22 @@ def _update_lock_busy(receipt):
     return receipt["status"] == "failed" and "runtime update already in progress" in text
 
 
+def _safe_point_timeout(receipt):
+    """A failed reload whose candidate was discarded because the agent stayed mid-turn.
+
+    The Host waits a bounded time for a safe handover point (host.ts waitForSafePoint);
+    a working agent simply has not ended its turn yet. That is time, not attention: the
+    next pass retries and the safe point arrives when the agent goes idle (#844).
+    """
+    result = receipt.get("result") or {}
+    text = str(receipt.get("error") or result.get("error") or result.get("failure") or "")
+    if receipt["status"] != "failed":
+        return False
+    return "timed out waiting for a safe point" in text or (
+        result.get("failedStage") == "waiting_safe_point"
+    )
+
+
 def _archive_operation(state, key):
     state.setdefault("retryReceipts", []).append(state["operations"].pop(key))
 
@@ -1001,8 +1017,12 @@ def _session(plan, state, transport, target, root, save):
             save,
         )
         if receipt["status"] != "succeeded":
-            if _retryable_skip(receipt) or _update_lock_busy(receipt):
-                # The install-root update lock is transient; retry with a new operation.
+            if (
+                _retryable_skip(receipt)
+                or _update_lock_busy(receipt)
+                or _safe_point_timeout(receipt)
+            ):
+                # The install-root update lock and a mid-turn agent are transient; retry.
                 _archive_operation(state, "reload")
                 state["status"] = "pending"
             else:

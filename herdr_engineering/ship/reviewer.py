@@ -433,15 +433,17 @@ def run_reviewer(
     time_cap_s: float,
     redact: Callable[[str], str],
     json_events: bool = False,
+    env_extra: dict[str, str] | None = None,
 ) -> tuple[str, float]:
     """The one subprocess boundary: scrubbed env, own process group (killed whole on the time cap), bounded output.
-    `redact` scrubs secrets out of the failure text taken from the reviewer's output."""
+    `redact` scrubs secrets out of the failure text taken from the reviewer's output. `env_extra` adds exactly these
+    variables to the reviewer's environment (a reviewer account's credential, read by name by the caller)."""
     t = time.monotonic()
     try:
         p = subprocess.Popen(
             argv,
             cwd=cwd,
-            env=child_env(),
+            env={**child_env(), **(env_extra or {})},
             stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,

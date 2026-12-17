@@ -1,0 +1,1 @@
+{"id":"cli:pane:process_info","result":{"process_info":{"foreground_process_group_id":1241910,"foreground_processes":[{"argv":["pi"],"cmdline":"pi","cwd":"/home/wohlgemuth/IdeaProjects","name":"pi","pid":1241910}],"pane_id":"w1G:p2A","shell_pid":13870},"type":"pane_process_info"}}
