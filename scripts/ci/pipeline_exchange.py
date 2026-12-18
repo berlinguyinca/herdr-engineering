@@ -70,10 +70,21 @@ def decision_id(record: dict) -> str:
     return hashlib.sha256(canon.encode()).hexdigest()[:16]
 
 
+def _mkstemp(path: Path) -> tuple[int, str]:
+    """A concurrent cleanup may remove the (empty) pipeline directory between mkdir and mkstemp: retry the pair."""
+    for attempt in range(5):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            return tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+        except FileNotFoundError:
+            if attempt == 4:
+                raise
+    raise AssertionError("unreachable")
+
+
 def _write_first(path: Path, record: dict) -> None:
     """Atomic, exclusive create: temp file then hard link. An existing file always wins."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    fd, tmp = _mkstemp(path)
     try:
         with os.fdopen(fd, "w") as fh:
             json.dump(record, fh, sort_keys=True)
@@ -87,8 +98,7 @@ def _write_first(path: Path, record: dict) -> None:
 
 
 def _write_replace(path: Path, record: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    fd, tmp = _mkstemp(path)
     try:
         with os.fdopen(fd, "w") as fh:
             json.dump(record, fh, sort_keys=True)
@@ -183,7 +193,9 @@ def verify(group: str, workflows: list[str], env: dict[str, str] | None = None) 
             problems.append(f"{wf}: ran under decision {decision!r}, the pipeline's decision is {want!r}")
         if record is not None and status in {"ok", "exempt"}:
             if record["verdict"] == "exempt" and status != "exempt":
-                problems.append(f"{wf}: ran although the decision {want} exempts the suite")
+                # A shard that fell back to running (it failed open on an exchange error) ran MORE than the decision required and its
+                # suite passed; that is never a reason to go red. Say so instead.
+                print(f"verify: note: {wf} ran the suite although decision {want} exempts it (fail-open fallback); it passed")
             if record["verdict"] == "run" and status == "exempt":
                 problems.append(f"{wf}: exempted although the decision {want} says run")
         if record is None and status == "exempt":
