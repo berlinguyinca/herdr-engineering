@@ -71,3 +71,4 @@ pytest-retried.jsonl
 # Claude Code subagent worktrees: they live inside the checkout and would block
 # `herdr-eng fleet update`, which refuses a checkout with any `git status --porcelain` output.
 .claude/worktrees/
+.npm-test-output.txt
