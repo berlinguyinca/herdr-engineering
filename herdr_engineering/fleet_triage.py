@@ -70,6 +70,8 @@ class Reason(StrEnum):
     QUESTION_PENDING = "question_pending"
     STUCK_COMMAND = "stuck_command"
     SECURITY_SIGNAL = "security_signal"
+    SECRET_EXPOSED = "secret_exposed"          # `sweep scan` found a token-shaped string in the pane
+    HYGIENE_HINT = "hygiene_hint"              # `sweep scan` found a temporary rule, tmp work or similar in the pane
     BLOCKED_STATUS = "blocked_status"
     # idle with work
     OPEN_PR = "open_pr"

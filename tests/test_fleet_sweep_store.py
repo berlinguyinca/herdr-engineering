@@ -209,3 +209,45 @@ def test_a_duplicate_pane_set_keeps_one_item_when_a_pane_has_no_history_yet(stor
     items = store.items()
     assert len(items) == 1 and items[0].id == first.id and items[0].live_panes == ("w1:p1", "w1:p2", "w1:p3")
     assert K.PANE_DIED not in {c.kind for c in store.changes_since(0)}
+
+
+def test_migration_2_adds_the_scan_conflict_and_audit_tables_to_a_version_1_database(tmp_path):
+    path = tmp_path / "old.sqlite"
+    with st.Store(path):
+        pass
+    db = sqlite3.connect(path)
+    for t in ("scan_findings", "scan_ignores", "conflicts", "close_audit", "sweeps"):
+        db.execute(f"DROP TABLE IF EXISTS {t}")
+    db.execute("PRAGMA user_version=1")
+    db.commit()
+    db.close()
+    with st.Store(path) as s:
+        assert s.db.execute("PRAGMA user_version").fetchone()[0] == st.SCHEMA_VERSION
+        assert s.active_findings() == [] and s.active_conflicts() == [] and s.close_audit() == []
+
+
+def test_conflicts_are_stored_resolve_when_gone_and_keep_their_first_seen(tmp_path):
+    from herdr_engineering import fleet_conflicts as cf
+    a = dict(host="local", branch="feat/a", toplevel="/w/a", default_branch="main", files_changed=["x.py"], added_files=[], origin_url="u/r")
+    doc = {"panes": [{"host": "local", "pane_id": "w1:p1", "repo": "/w/a"}, {"host": "local", "pane_id": "w1:p2", "repo": "/w/b"}],
+           "repos": [a, dict(a, branch="feat/b", toplevel="/w/b")]}
+    found = cf.find_conflicts(doc)
+    with st.Store(tmp_path / "s.sqlite") as s:
+        s.record_conflicts(100.0, found, {"local"})
+        s.record_conflicts(200.0, found, {"local"})
+        ((c, since),) = s.active_conflicts()
+        assert c == found[0] and since == 100.0
+        s.record_conflicts(300.0, [], {"bender"})
+        assert len(s.active_conflicts()) == 1
+        s.record_conflicts(400.0, [], {"local"})
+        assert s.active_conflicts() == []
+
+
+def test_the_close_audit_is_append_only(tmp_path):
+    with st.Store(tmp_path / "s.sqlite") as s:
+        s.audit_close(1.0, "me", "local", "w1:p1", None, "closed", "why", {"k": 1})
+        assert s.close_audit()[0]["evidence"] == {"k": 1}
+        with pytest.raises(sqlite3.DatabaseError):
+            s.db.execute("UPDATE close_audit SET why='x'")
+        with pytest.raises(sqlite3.DatabaseError):
+            s.db.execute("DELETE FROM close_audit")

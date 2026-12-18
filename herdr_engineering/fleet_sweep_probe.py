@@ -13,15 +13,17 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-PROBE_VERSION = 2
+PROBE_VERSION = 3
 DEFAULT_EXTRA_PATH = ["/opt/homebrew/bin", "/usr/local/bin", "~/.local/bin"]   # non-interactive ssh has a bare PATH on macOS
 FAILURE = {"FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE", "STALE"}
+MAX_FILES = 400
 PENDING = {"PENDING", "EXPECTED", "QUEUED", "IN_PROGRESS", "WAITING", "REQUESTED"}
 
 
@@ -55,7 +57,13 @@ def parse_pr_list(text):
     pick = max(open_ones or items, key=lambda p: p.get("number") or 0)
     return {"number": pick.get("number"), "state": str(pick.get("state") or "").upper(),
             "is_draft": bool(pick.get("isDraft")), "merge_state": str(pick.get("mergeStateStatus") or "").upper(),
-            "checks": summarize_checks(pick.get("statusCheckRollup"))}
+            "checks": summarize_checks(pick.get("statusCheckRollup")), "base": pick.get("baseRefName") or None,
+            "head_sha": pick.get("headRefOid") or None}
+
+
+def strip_url_credentials(url):
+    """A remote URL without any ``user:token@`` part, so a credential in a remote never leaves the host."""
+    return re.sub(r"^([a-z][a-z0-9+.-]*://)[^/@]*@", r"\1", url or "", flags=re.IGNORECASE)
 
 
 def classify_gh_error(stderr):
@@ -102,7 +110,7 @@ def _pr(top, env, branch, gh_timeout):
     if shutil.which("gh", path=env.get("PATH")) is None:
         return "missing", None
     rc, out, err = _run(["gh", "pr", "list", "--head", branch, "--state", "all", "--limit", "10", "--json",
-                         "number,state,isDraft,mergeStateStatus,statusCheckRollup"], top, gh_timeout, env)
+                         "number,state,isDraft,mergeStateStatus,statusCheckRollup,baseRefName,headRefOid"], top, gh_timeout, env)
     if rc is None:
         return ("timeout" if err == "timeout" else "error"), None
     if rc != 0:
@@ -141,11 +149,26 @@ def inspect_repo(top, params, env):
     gh_state, pr = "skipped", None
     if params.get("gh", True) and branch and branch != default:
         gh_state, pr = _pr(top, env, branch, params.get("gh_timeout", 20))
+        if pr and pr.get("base") and pr["base"] != default:
+            # a stacked PR whose base branch has left the remote: the earlier PR of the stack was merged and its branch deleted
+            pr["base_gone"] = not _git(top, env, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/" + pr["base"])
+    on_feature = bool(default and branch and branch != default)
+    files = _git(top, env, "diff", "--name-only", "refs/remotes/origin/" + default + "...HEAD") if on_feature else None
+    added = _git(top, env, "diff", "--name-only", "--diff-filter=A", "refs/remotes/origin/" + default + "...HEAD") if on_feature else None
+    stamps = [int(x) for x in (_git(top, env, "log", "HEAD", "--not", "--remotes", "--format=%ct") or "").split() if x.isdigit()]
+    patch_merged = None
+    if on_feature and (ahead_d or 0) > 0:
+        cherry = _git(top, env, "cherry", "refs/remotes/origin/" + default, "HEAD")
+        patch_merged = None if cherry is None else not any(ln.startswith("+") for ln in cherry.splitlines())
     return {"toplevel": top, "branch": branch, "upstream": upstream, "ahead_upstream": ahead_u, "behind_upstream": behind_u,
             "common_dir": os.path.realpath(common) if common else None, "head_in_default": head_in_default, "upstream_gone": upstream_gone,
             "default_branch": default, "ahead_default": ahead_d, "behind_default": behind_d,
             "dirty": len([ln for ln in (status or "").splitlines() if ln.strip()]), "last_commit": last_commit,
-            "fetch": fetch, "gh_state": gh_state, "pr": pr}
+            "fetch": fetch, "gh_state": gh_state, "pr": pr, "head_sha": _git(top, env, "rev-parse", "HEAD"),
+            "origin_url": strip_url_credentials(_git(top, env, "config", "--get", "remote.origin.url")),
+            "files_changed": (files or "").splitlines()[:MAX_FILES], "added_files": (added or "").splitlines()[:MAX_FILES],
+            "unpushed_count": len(stamps), "unpushed_oldest_age_s": max(0, int(time.time()) - min(stamps)) if stamps else None,
+            "patch_merged": patch_merged}
 
 
 def classify_dir(raw, env):

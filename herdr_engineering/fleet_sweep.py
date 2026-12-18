@@ -14,6 +14,9 @@ probe is tested against real git repositories; the I/O layer here is deliberatel
 """
 from __future__ import annotations
 
+import contextlib
+import hashlib
+import io
 import json
 import os
 import re
@@ -28,6 +31,8 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 
+from . import fleet_conflicts as conflicts_mod
+from . import fleet_scan as scan_mod
 from . import fleet_sweep_probe as probe_mod
 from . import fleet_sweep_store as store_mod
 from . import fleet_triage as triage_mod
@@ -109,6 +114,7 @@ class PaneRow:
     pane_id: str
     session_id: str | None
     handoff_id: str | None
+    focused: bool | None = None          # None: herdr did not say
     repo_state: RepoState = RepoState.NOT_GIT
     repo: str | None = None
     flags: list[Flag] = field(default_factory=list)
@@ -118,7 +124,7 @@ class PaneRow:
 
     def to_dict(self) -> dict:
         return {"host": self.host, "agent": self.agent, "status": str(self.status), "cwd": self.cwd, "title": self.title,
-                "label": self.label, "pane_id": self.pane_id, "session_id": self.session_id, "handoff_id": self.handoff_id,
+                "label": self.label, "pane_id": self.pane_id, "session_id": self.session_id, "handoff_id": self.handoff_id, "focused": self.focused,
                 "repo_state": str(self.repo_state), "repo": self.repo, "flags": [str(f) for f in self.flags],
                 "hint": self.hint, "tail_file": self.tail_file, "tail_lines": self.tail_lines}
 
@@ -162,7 +168,8 @@ def normalise_panes(host: str, raw: str | dict) -> list[PaneRow]:
         rows.append(PaneRow(
             host=host, agent=str(agent), status=status, cwd=str(p.get("foreground_cwd") or p.get("cwd") or ""),
             title=str(p.get("title") or p.get("terminal_title_stripped") or ""), label=str(p.get("label") or ""),
-            pane_id=p["pane_id"], session_id=session.get("value"), handoff_id=tokens.get("handoff_id")))
+            pane_id=p["pane_id"], session_id=session.get("value"), handoff_id=tokens.get("handoff_id"),
+            focused=p["focused"] if isinstance(p.get("focused"), bool) else None))
     return rows
 
 
@@ -337,12 +344,12 @@ def list_machines() -> list[dict]:
         return []
 
 
-def read_tail(host: Host, pane_id: str, lines: int) -> str:
-    """The last ``lines`` lines of a pane (read-only), ANSI stripped; empty when it cannot be read."""
+def read_tail(host: Host, pane_id: str, lines: int) -> str | None:
+    """The last ``lines`` lines of a pane (read-only), ANSI stripped; ``None`` when it cannot be read."""
     try:
         text = _herdr(host, ["pane", "read", _pane(pane_id), "--lines", str(lines)], RETRY_TIMEOUT_S)
     except (SweepError, ValueError):
-        return ""
+        return None
     return _ANSI.sub("", text).replace("\r", "")
 
 
@@ -364,7 +371,8 @@ def collect_host(host: Host, options: Options) -> tuple[HostResult, dict[str, st
             rows = []
         with ThreadPoolExecutor(max_workers=6) as pool:
             for row, text in zip(rows, pool.map(lambda r: read_tail(host, r.pane_id, options.tails), rows)):
-                tails[row.pane_id] = text
+                if text is not None:
+                    tails[row.pane_id] = text
     return sweep_host(host, raw, tails=tails, options=options, attempts=attempts), tails
 
 
@@ -396,7 +404,10 @@ _SLUG_BAD = re.compile(r"[^A-Za-z0-9_.:-]")
 def slug(value: str) -> str:
     """A filename-safe form of a remote-supplied id: only ``[A-Za-z0-9_.:-]``, never empty, never ``.``/``..``."""
     cleaned = _SLUG_BAD.sub("_", value).lstrip(".") or "_"
-    return cleaned[:96]
+    if (cleaned == value and len(cleaned) <= 96) or value in {".", ".."}:
+        return cleaned
+    # truncated or rewritten: two different ids must not share a file, so a short stable hash of the original is appended
+    return f"{cleaned[:87]}-{hashlib.sha256(value.encode()).hexdigest()[:8]}"
 
 
 def tail_path(out: Path, host: str, pane_id: str) -> Path:
@@ -458,6 +469,7 @@ class Mode:
     since: str | None = None             # print changes since a duration or ISO time (implies changes)
     explain: str | None = None           # print why one pane got its verdict
     config: triage_mod.TriageConfig = triage_mod.TriageConfig()
+    unpushed_days: float = scan_mod.DEFAULT_UNPUSHED_DAYS   # unpushed commits older than this are a scan finding
 
 
 def _open_store(mode: Mode) -> store_mod.Store | None:
@@ -491,13 +503,43 @@ def run(hosts_only: list[str] | None, options: Options, out: Path | None, cwd: P
     return report(results, tails, out, cwd, as_json, mode, now, since)
 
 
+def failures_of(results: list[HostResult]) -> list[str]:
+    """One line per host that did not answer or whose repo probe failed."""
+    return [f"{r.host.label}: {r.error or r.probe_error or r.status.value}" for r in results
+            if r.status is not HostStatus.OK or r.probe_error]
+
+
+def refresh(store_path: Path | None, now: float | None = None, hosts_only: list[str] | None = None) -> list[str]:
+    """A quiet sweep that updates the store. Returns what failed (empty list: the store is fresh), never raises on a host."""
+    now = time.time() if now is None else now
+    try:
+        hosts = build_hosts(list_machines(), hosts_only)
+    except SweepError as exc:
+        return [str(exc)]
+    results, tails = sweep(hosts, Options(tails=40))
+    failures = failures_of(results)
+    with contextlib.redirect_stdout(io.StringIO()):
+        code = report(results, tails, None, Path.cwd(), False, Mode(store_path=store_path), now)
+    if code:
+        failures.append(f"the sweep report exited {code}")
+    return failures
+
+
 def report(results: list[HostResult], tails: dict[tuple[str, str], str], out: Path | None, cwd: Path, as_json: bool, mode: Mode,
            now: float, since: float | None = None) -> int:
     """Everything after collection: triage, outputs, store, deltas, printing. Real git/sqlite, no herdr needed."""
     doc = build_document(results, generated_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)))
     store = _open_store(mode)
-    verdicts = triage_mod.triage(doc, tails, store.histories() if store else {}, mode.config, now)
+    # scan the raw tails, then redact: nothing after this point (triage, tail files, store, JSON) can hold a secret
+    findings = scan_mod.scan_document(doc, tails, unpushed_days=mode.unpushed_days)
+    tails = {k: scan_mod.redact_text(v) for k, v in tails.items()}
+    for p in doc["panes"]:
+        p["title"], p["label"] = scan_mod.redact_line(p["title"]), scan_mod.redact_line(p["label"])
+    verdicts = scan_mod.annotate(triage_mod.triage(doc, tails, store.histories() if store else {}, mode.config, now), findings)
+    conflicts = conflicts_mod.find_conflicts(doc)
     doc["verdicts"] = [v.to_dict() for v in verdicts]
+    doc["findings"] = [f.to_dict() for f in findings]
+    doc["conflicts"] = [c.to_dict() for c in conflicts]
     out_dir = write_outputs(doc, results, out or default_out_dir(cwd), tails=tails)
     doc["out_dir"] = str(out_dir.resolve())
     changes: list[store_mod.Change] = []
@@ -506,6 +548,8 @@ def report(results: list[HostResult], tails: dict[tuple[str, str], str], out: Pa
         ok = {r.host.label for r in results if r.status is HostStatus.OK and not r.probe_error}
         try:
             changes = store.record(now, [v for v in verdicts if v.host in ok], doc, ok)
+            store.record_findings(now, [f for f in findings if f.host in ok], ok)
+            store.record_conflicts(now, [c for c in conflicts if c.hosts <= ok], ok)
             if since is not None:
                 changes = store.changes_since(since)
         except sqlite3.Error as exc:
