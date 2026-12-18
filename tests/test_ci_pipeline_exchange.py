@@ -485,3 +485,28 @@ def test_a_verdict_stamped_for_another_commit_is_not_believed(env: Env) -> None:
     path.write_text(json.dumps(v))
     r = verify(env, sha)
     assert r.returncode == 1 and "published for commit" in r.stderr
+
+
+def test_json_that_is_not_an_object_is_unusable_not_a_traceback(env: Env) -> None:
+    sha = env.pr("a.py")
+    applicability(env, sha)
+    (env.pdir() / "unit-scope.json").write_text("[]")
+    r = applicability(env, sha)
+    assert r.returncode == 0 and "fail open" in r.stderr and "Traceback" not in r.stderr
+    publish_all(env, sha, "ok")
+    for wf in SHARDS:
+        (env.pdir() / wf / "verdict.json").write_text("[]")
+    r = verify(env, sha)
+    assert r.returncode == 1 and "Traceback" not in r.stderr
+
+
+def test_main_moved_check_asks_its_own_question_and_never_reads_the_pipeline_record(env: Env) -> None:
+    sha = env.pr("docs/new.md")
+    assert applicability(env, sha).returncode == 3           # the pipeline's record says exempt
+    ws = env.checkout(sha)
+    e = env.env(sha, CI_COMMIT_SOURCE_BRANCH="feat", CI_COMMIT_BRANCH="main")
+    assert sh(INTEGRATE, ws, e).returncode == 0
+    env.main_moves("docs/later.md")                          # main gains an uncovered file after the merge
+    r = subprocess.run(["bash", str(ROOT / "scripts/ci/main-moved-check.sh")], cwd=ws, env=e, capture_output=True, text=True)
+    out = r.stdout + r.stderr
+    assert r.returncode == 0 and "no covered path changed" in out, "the check must diff old main..new main itself, not read the PR record: " + out

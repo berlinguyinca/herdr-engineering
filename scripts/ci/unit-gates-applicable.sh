@@ -63,7 +63,9 @@ package-lock.json
 scripts/ci/unit-gates-applicable.sh
 pyproject.toml
 scripts/ci/journal.sh
-scripts/ci/cache-trust.sh'
+scripts/ci/cache-trust.sh
+scripts/ci/pipeline_exchange.py
+scripts/ci/integrate-main.sh'
     ;;
   *) echo "applicability: unknown gate '${gate}' (expected unit or ui)" >&2; exit 2 ;;
 esac

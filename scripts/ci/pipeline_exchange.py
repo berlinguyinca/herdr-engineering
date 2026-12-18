@@ -82,6 +82,14 @@ def _mkstemp(path: Path) -> tuple[int, str]:
     raise AssertionError("unreachable")
 
 
+def _load(path: Path) -> dict:
+    """A JSON object, or ExchangeError: valid JSON that is not an object (a planted `[]`) is as unusable as garbage."""
+    data = json.loads(path.read_text())
+    if not isinstance(data, dict):
+        raise ExchangeError(f"{path} is not a JSON object")
+    return data
+
+
 def _write_first(path: Path, record: dict) -> None:
     """Atomic, exclusive create: temp file then hard link. An existing file always wins."""
     fd, tmp = _mkstemp(path)
@@ -113,7 +121,7 @@ def read_scope(group: str, env: dict[str, str] | None = None) -> dict | None:
     path = pipeline_dir(env) / f"{_name(group, 'group')}-scope.json"
     if not path.exists():
         return None
-    record = json.loads(path.read_text())
+    record = _load(path)
     if (record.get("verdict") not in RUNS or not isinstance(record.get("files"), list)
             or record.get("gate") != group or record.get("id") != decision_id(record)):
         raise ExchangeError(f"scope record {path} is malformed or its id does not match its content")
@@ -142,7 +150,7 @@ def pin_main(group: str, target: str, sha: str, env: dict[str, str] | None = Non
     path = pipeline_dir(env) / f"{_name(group, 'group')}-main-pin.json"
     commit = (os.environ if env is None else env).get("CI_COMMIT_SHA", "")
     _write_first(path, {"targetBranch": target, "sha": sha, "headSha": commit})
-    pin = json.loads(path.read_text())
+    pin = _load(path)
     if pin.get("targetBranch") != target or not re.fullmatch(r"[0-9a-f]{40,64}", str(pin.get("sha"))):
         raise ExchangeError(f"main pin {path} is malformed")
     if commit and pin.get("headSha") != commit:   # same rule as the scope record: believed only for this pipeline's own commit
@@ -189,12 +197,12 @@ def verify(group: str, workflows: list[str], env: dict[str, str] | None = None) 
         print(f"verify: note: no readable decision ({exc}); every shard must have run the suite")
         for wf in workflows:
             try:
-                v = json.loads((base / _name(wf, "workflow") / "verdict.json").read_text())
+                v = _load(base / _name(wf, "workflow") / "verdict.json")
                 status = v.get("status")
                 commit = (os.environ if env is None else env).get("CI_COMMIT_SHA", "")
                 if commit and v.get("headSha") != commit:
                     status = f"verdict for another commit {v.get('headSha')}"
-            except (OSError, ValueError):
+            except (OSError, ValueError, ExchangeError):
                 problems.append(f"{wf}: published no verdict (missing: the shard never reported)")
                 continue
             print(f"verify: {wf}: status={status}")
@@ -204,8 +212,8 @@ def verify(group: str, workflows: list[str], env: dict[str, str] | None = None) 
     for wf in workflows:
         file = base / _name(wf, "workflow") / "verdict.json"
         try:
-            v = json.loads(file.read_text())
-        except (OSError, ValueError):
+            v = _load(file)
+        except (OSError, ValueError, ExchangeError):
             problems.append(f"{wf}: published no verdict (missing: the shard never reported)")
             continue
         status, decision = v.get("status"), v.get("decision")
