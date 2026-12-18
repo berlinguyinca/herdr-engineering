@@ -19,6 +19,12 @@ class PruneConfig:
     ttl_days: int = 90
     batch_size: int = 1000
 
+    def __post_init__(self):
+        if self.ttl_days < 0:
+            raise ValueError(f"ttl_days must not be negative, got {self.ttl_days}")
+        if self.batch_size <= 0:
+            raise ValueError(f"batch_size must be positive, got {self.batch_size}")
+
 
 async def prune(conn, config: PruneConfig) -> int:
     """Prune wg_assertion rows older than ttl_days.
