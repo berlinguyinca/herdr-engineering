@@ -16,6 +16,8 @@ Tables (schema version in ``PRAGMA user_version``, migrations in ``MIGRATIONS``)
                     ``scan_ignores`` the fingerprints a person silenced.
 - ``conflicts``     cross-session conflicts the last sweeps found.
 - ``close_audit``   append-only (sqlite triggers refuse UPDATE and DELETE): every pane ``close-stale`` closed or refused.
+- ``watch_alerts``  ``sweep watch``: the alerts already sent (dedupe key, signature, last time sent, still active or cleared);
+                    ``watch_hosts`` consecutive failed contacts per host; ``watch_runs`` one row per watch run.
 
 Everything stored is derived from sweep facts and bounded evidence excerpts; no pane text beyond those is kept.
 """
@@ -199,6 +201,15 @@ MIGRATIONS: tuple[str, ...] = (
         item_id TEXT, outcome TEXT NOT NULL, why TEXT NOT NULL, evidence TEXT NOT NULL);
     CREATE TRIGGER close_audit_no_update BEFORE UPDATE ON close_audit BEGIN SELECT RAISE(ABORT, 'close_audit is append-only'); END;
     CREATE TRIGGER close_audit_no_delete BEFORE DELETE ON close_audit BEGIN SELECT RAISE(ABORT, 'close_audit is append-only'); END;
+    """,
+    """
+    CREATE INDEX observations_pane ON observations (host, pane_id, id);
+    CREATE TABLE watch_alerts (
+        key TEXT PRIMARY KEY, kind TEXT NOT NULL, host TEXT NOT NULL, subject TEXT NOT NULL, signature TEXT NOT NULL,
+        first_seen REAL NOT NULL, last_alerted REAL NOT NULL, last_seen REAL NOT NULL, times INTEGER NOT NULL DEFAULT 1,
+        active INTEGER NOT NULL DEFAULT 1);
+    CREATE TABLE watch_hosts (host TEXT PRIMARY KEY, failures INTEGER NOT NULL, status TEXT NOT NULL, ts REAL NOT NULL);
+    CREATE TABLE watch_runs (ts REAL NOT NULL, mode TEXT NOT NULL, alerts INTEGER NOT NULL, suppressed INTEGER NOT NULL);
     """,
 )
 SCHEMA_VERSION = len(MIGRATIONS)

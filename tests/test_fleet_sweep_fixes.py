@@ -70,3 +70,31 @@ def test_slug_truncation_gets_a_stable_hash_so_long_ids_do_not_collide():
     assert fs.slug(a) == fs.slug(a)                                        # stable
     assert fs.slug("w1:p2") == "w1:p2" and fs.slug("ok-name") == "ok-name"   # short ids are untouched
     assert fs.slug("a/b") != fs.slug("a_b")                                # a rewrite that would merge two ids gets a hash too
+
+
+# ---- sweep follow-ups ------------------------------------------------------------------------------------------
+def test_tail_paths_never_collide_even_on_a_case_insensitive_filesystem(tmp_path):
+    ids = ["w1:p1", "W1:P1", "..", "_", ".", "a/b", "a_b"]
+    paths = [str(fs.tail_path(tmp_path, "h", i)).lower() for i in ids]
+    assert len(set(paths)) == len(ids)
+    hosts = [str(fs.tail_path(tmp_path, h, "p")).lower() for h in ("Beast", "beast", "..", "_")]
+    assert len(set(hosts)) == 4
+
+
+def test_close_stale_host_is_not_clobbered_by_the_sweep_host_option():
+    from herdr_engineering.cli import _build_parser
+    parser = _build_parser()
+    args = parser.parse_args(["sweep", "--host", "beast", "close-stale"])
+    assert args.host == ["beast"]                                          # the parent's --host survives the subcommand's defaults
+    args = parser.parse_args(["sweep", "close-stale", "--host", "bender"])
+    assert args.sub_host == ["bender"] and args.host is None
+
+
+def test_refresh_never_writes_into_the_current_directory(tmp_path, monkeypatch):
+    cwd, state = tmp_path / "cwd", tmp_path / "state"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    monkeypatch.setenv("XDG_STATE_HOME", str(state))
+    monkeypatch.setenv("HERDR_BIN_PATH", "/nonexistent/herdr")
+    fs.refresh(tmp_path / "s.sqlite")
+    assert list(cwd.iterdir()) == []

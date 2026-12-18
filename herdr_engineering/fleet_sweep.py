@@ -404,16 +404,23 @@ _SLUG_BAD = re.compile(r"[^A-Za-z0-9_.:-]")
 def slug(value: str) -> str:
     """A filename-safe form of a remote-supplied id: only ``[A-Za-z0-9_.:-]``, never empty, never ``.``/``..``."""
     cleaned = _SLUG_BAD.sub("_", value).lstrip(".") or "_"
-    if (cleaned == value and len(cleaned) <= 96) or value in {".", ".."}:
+    if cleaned == value and len(cleaned) <= 96:
         return cleaned
     # truncated or rewritten: two different ids must not share a file, so a short stable hash of the original is appended
     return f"{cleaned[:87]}-{hashlib.sha256(value.encode()).hexdigest()[:8]}"
 
 
+def _fold_safe(name: str, original: str) -> str:
+    """Names that differ only in case must not share a file on a case-insensitive filesystem (macOS): hash any with capitals."""
+    if name == name.lower():
+        return name
+    return f"{name[:87]}-{hashlib.sha256(original.encode()).hexdigest()[:8]}"
+
+
 def tail_path(out: Path, host: str, pane_id: str) -> Path:
     """``<out>/tails/<host>/<pane>.txt`` built from sanitised parts and proven to stay inside ``out``."""
     base = (out / "tails").resolve()
-    path = (base / slug(host) / (slug(pane_id) + ".txt")).resolve()
+    path = (base / _fold_safe(slug(host), host) / (_fold_safe(slug(pane_id), pane_id) + ".txt")).resolve()
     if not path.is_relative_to(base):
         raise SweepError(f"refusing tail path outside the run directory: {pane_id!r}")
     return path
@@ -512,6 +519,7 @@ def failures_of(results: list[HostResult]) -> list[str]:
 def refresh(store_path: Path | None, now: float | None = None, hosts_only: list[str] | None = None) -> list[str]:
     """A quiet sweep that updates the store. Returns what failed (empty list: the store is fresh), never raises on a host."""
     now = time.time() if now is None else now
+    out = (store_path.parent if store_path else store_mod.default_path().parent) / "refresh"    # never the caller's cwd
     try:
         hosts = build_hosts(list_machines(), hosts_only)
     except SweepError as exc:
@@ -519,7 +527,7 @@ def refresh(store_path: Path | None, now: float | None = None, hosts_only: list[
     results, tails = sweep(hosts, Options(tails=40))
     failures = failures_of(results)
     with contextlib.redirect_stdout(io.StringIO()):
-        code = report(results, tails, None, Path.cwd(), False, Mode(store_path=store_path), now)
+        code = report(results, tails, out, Path.cwd(), False, Mode(store_path=store_path), now)
     if code:
         failures.append(f"the sweep report exited {code}")
     return failures

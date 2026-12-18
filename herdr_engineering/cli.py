@@ -728,7 +728,7 @@ def _build_parser() -> argparse.ArgumentParser:
     ib.add_argument("--store", default=None, dest="inbox_store", metavar="FILE", help="work-item store file")
     ib.set_defaults(func=_cmd_sweep_inbox, inbox_action=None)
     cs = ssub.add_parser("close-stale", help="close the panes whose work is demonstrably finished (dry run unless --apply)")
-    cs.add_argument("--host", action="append", default=None, metavar="LABEL", help="only this host (repeatable); --apply needs --host or --all-hosts")
+    cs.add_argument("--host", action="append", default=None, dest="sub_host", metavar="LABEL", help="only this host (repeatable); --apply needs --host or --all-hosts")
     cs.add_argument("--all-hosts", action="store_true", help="every host (required with --apply unless --host is given)")
     cs.add_argument("--apply", action="store_true", help="actually close the eligible panes (default: print what would be closed and why)")
     cs.add_argument("--limit", type=int, default=10, metavar="N", help="close at most N panes per run (default 10)")
@@ -748,6 +748,30 @@ def _build_parser() -> argparse.ArgumentParser:
     cf.add_argument("--refresh", action="store_true", help="run a sweep first")
     cf.add_argument("--store", default=None, dest="sub_store", metavar="FILE", help="work-item store file")
     cf.set_defaults(func=_cmd_sweep_conflicts)
+    wt = ssub.add_parser("watch", help="one-shot check for cron or a timer: threshold alerts since the last run (never acts; installs nothing)")
+    wt.add_argument("--full", action="store_true", help="full sweep including `git fetch` (default: light check, no fetch)")
+    wt.add_argument("--host", action="append", default=None, dest="sub_host", metavar="LABEL", help="only this host (repeatable)")
+    wt.add_argument("--waiting-minutes", type=float, default=30.0, metavar="N", help="alert when a pane has waited on you this long (default 30)")
+    wt.add_argument("--idle-hours", type=float, default=4.0, metavar="N", help="alert when an idle pane has dirty or unpushed work this long (default 4)")
+    wt.add_argument("--max-panes", type=int, default=40, metavar="N", help="alert when there are more agent panes than this (default 40)")
+    wt.add_argument("--cooldown", default="6h", metavar="DURATION", help="re-send an unchanged alert only after this long (default 6h)")
+    wt.add_argument("--notify", action="store_true", help="also hand a summary to a local notifier if one exists (herdr, osascript); fails quietly")
+    wt.add_argument("--json", action="store_true", dest="sub_json", help="print the alerts as JSON")
+    wt.add_argument("--store", default=None, dest="sub_store", metavar="FILE", help="work-item store file")
+    wt.set_defaults(func=_cmd_sweep_watch)
+    sch = ssub.add_parser("schedule", help="print example cron, systemd and launchd snippets (installs nothing)")
+    schsub = sch.add_subparsers(dest="schedule_action", required=True)
+    sp = schsub.add_parser("print", help="print the snippets to stdout; nothing is installed or enabled")
+    sp.add_argument("--light", default="10m", metavar="INTERVAL", help="light check interval (default 10m)")
+    sp.add_argument("--full", default="6h", metavar="INTERVAL", help="full sweep interval (default 6h)")
+    sp.add_argument("--no-notify", action="store_true", help="leave --notify out of the example commands")
+    sp.set_defaults(func=_cmd_sweep_schedule_print)
+    cap = ssub.add_parser("capacity", help="panes per host, harness, model and context use per pane; handoff candidates (advice only)")
+    cap.add_argument("--host", action="append", default=None, dest="sub_host", metavar="LABEL", help="only this host (repeatable)")
+    cap.add_argument("--handoff-at", type=float, default=50.0, metavar="PCT", help="context used above this is a handoff candidate (default 50)")
+    cap.add_argument("--idle-context", type=float, default=30.0, metavar="PCT", help="an idle pane holding at least this much is flagged (default 30)")
+    cap.add_argument("--json", action="store_true", dest="sub_json", help="print the capacity view as JSON")
+    cap.set_defaults(func=_cmd_sweep_capacity)
     isub = ib.add_subparsers(dest="inbox_action")
     ack = isub.add_parser("ack", help="acknowledge an item: hide it until its verdict or reasons change (or --snooze)")
     ack.add_argument("item_id")
@@ -2128,6 +2152,34 @@ def _cmd_sweep_conflicts(args) -> int:
     return 1 if failures else 0
 
 
+def _cmd_sweep_watch(args) -> int:
+    from . import fleet_sweep_store as store_mod
+    from . import fleet_sweep_watch as watch
+    try:
+        cooldown = store_mod.parse_duration(args.cooldown)
+    except store_mod.StoreError as exc:
+        print(f"sweep watch: {exc}", file=sys.stderr)
+        return 2
+    cfg = watch.WatchConfig(waiting_s=args.waiting_minutes * 60, idle_s=args.idle_hours * 3600, max_panes=args.max_panes, cooldown_s=cooldown)
+    return watch.run(args.sub_host, cfg, full=args.full, store_path=_sweep_store_path(args), as_json=args.sub_json, do_notify=args.notify)
+
+
+def _cmd_sweep_schedule_print(args) -> int:
+    from . import fleet_schedule as schedule
+    from . import fleet_sweep_store as store_mod
+    try:
+        print(schedule.render(args.light, args.full, notify=not args.no_notify))
+    except store_mod.StoreError as exc:
+        print(f"sweep schedule: {exc}", file=sys.stderr)
+        return 2
+    return 0
+
+
+def _cmd_sweep_capacity(args) -> int:
+    from . import fleet_capacity as capacity
+    return capacity.run(args.sub_host, capacity.CapacityConfig(handoff_at=args.handoff_at, idle_context_at=args.idle_context), args.sub_json)
+
+
 def _cmd_sweep_close_stale(args) -> int:
     from . import fleet_close as close
     from . import fleet_sweep_store as store_mod
@@ -2136,7 +2188,7 @@ def _cmd_sweep_close_stale(args) -> int:
     except store_mod.StoreError as exc:
         print(f"sweep close-stale: {exc}", file=sys.stderr)
         return 2
-    return close.run_close_stale(args.host, all_hosts=args.all_hosts, apply=args.apply, limit=args.limit, min_quiet_s=quiet,
+    return close.run_close_stale(args.sub_host, all_hosts=args.all_hosts, apply=args.apply, limit=args.limit, min_quiet_s=quiet,
                                  also_worktrees=args.also_worktrees, store_path=_sweep_store_path(args), as_json=args.sub_json)
 
 
