@@ -121,10 +121,10 @@ def fake_herdr(tmp_path: Path, panes: list[dict], tails: dict[str, str]) -> Path
     script = tmp_path / "herdr"
     script.write_text(f"""#!/bin/sh
 case "$1 $2" in
-  "pane list") cat {tmp_path}/panes.json ;;
-  "pane read") cat {tmp_path}/tails/"$3" 2>/dev/null ;;
-  "machine list") echo '[]' ;;
-  *) exit 1 ;;
+  "pane list") echo "$1 $2" >> {tmp_path}/verbs.log; cat {tmp_path}/panes.json ;;
+  "pane read") echo "$1 $2" >> {tmp_path}/verbs.log; cat {tmp_path}/tails/"$3" 2>/dev/null ;;
+  "machine list") echo "$1 $2" >> {tmp_path}/verbs.log; echo '[]' ;;
+  *) echo "$1 $2" >> {tmp_path}/verbs.log; exit 1 ;;
 esac
 """)
     script.chmod(script.stat().st_mode | stat.S_IEXEC)
@@ -165,7 +165,8 @@ def test_capacity_never_writes_into_a_pane(tmp_path):
     """The fake herdr rejects every verb except `pane list`, `pane read` and `machine list`: a write would exit 1 and show up."""
     herdr = fake_herdr(tmp_path, PANES, {})
     assert cli("sweep", "capacity", herdr=herdr).returncode == 0
-    assert SAMPLES.exists()
+    called = set((tmp_path / "verbs.log").read_text().splitlines())
+    assert called and called <= {"pane list", "pane read", "machine list"}
 
 
 @pytest.mark.parametrize("reason,fragment", [
