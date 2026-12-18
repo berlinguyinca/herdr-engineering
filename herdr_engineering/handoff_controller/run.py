@@ -496,8 +496,8 @@ def _finish(ctl: Controller, ref: SessionRef, chain: Chain, rt: PaneRuntime, pct
             # still working is never acted on, so nothing is typed into it (the exit text included) and no checkpoint
             # is taken under its own files. The chain ends stuck here instead of hanging: the operator is notified and
             # decides. When a takeover was already started (`chain.takeover_started`), the guard is skipped: the
-            # `ready()` function inside `run_takeover` re-reads the pane before every call to herdr-handoff, so a pane
-            # that became busy again leaves the chain open for the next tick rather than ending it stuck.
+            # `ready()` function inside `run_takeover` re-reads the pane before every call to herdr-handoff and ends
+            # the chain stuck when `last_resort` is set and the pane is still busy (after the record inspection).
             _stuck(ctl, ref, chain.chain_id, StuckReason.SOURCE_STILL_WORKING.value, pct)
             return
         wip = _checkpoint(ctl, ref, chain.chain_id, worktree, allowed, pct)
@@ -508,7 +508,7 @@ def _finish(ctl: Controller, ref: SessionRef, chain: Chain, rt: PaneRuntime, pct
     def ready() -> bool:  # a fresh read before every call to herdr-handoff; the user may have started typing since the last one
         # An honest read on every path, the last resort included: herdr-handoff types the exit into the source pane,
         # so a pane that is working again between the check above and this read must not be handed over. When the
-        # last resort has set `last_resort` and the pane is still not ready, the chain ends stuck here: this runs
+        # deadline has passed (`last_resort`) and the pane is still not ready, the chain ends stuck here: this runs
         # after `run_takeover` has looked at the record, so DONE, SUCCESSOR_LIVE and closed phases are handled first.
         why = _not_ready(ctl, ref)
         if why is not None:
