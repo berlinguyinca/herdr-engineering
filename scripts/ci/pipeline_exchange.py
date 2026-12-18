@@ -226,7 +226,11 @@ def verify(group: str, workflows: list[str], env: dict[str, str] | None = None) 
             problems.append(f"{wf}: failed")
         elif status not in {"ok", "exempt"}:
             problems.append(f"{wf}: unknown status {status!r}")
-        if decision != want:
+        if decision == "none" and status == "ok":
+            # The shard could not read the decision when it published, so it failed open and ran the whole suite, which passed: more
+            # than the decision required, never a reason to go red.
+            print(f"verify: note: {wf} published without a decision id (fail-open fallback) and ran the suite; it passed")
+        elif decision != want:
             problems.append(f"{wf}: ran under decision {decision!r}, the pipeline's decision is {want!r}")
         if record is not None and status in {"ok", "exempt"}:
             if record["verdict"] == "exempt" and status != "exempt":

@@ -313,7 +313,7 @@ def test_the_aggregate_fails_a_shard_that_ran_when_the_decision_exempts_or_the_r
     assert r.returncode == 1 and "exempted although" in r.stderr
 
 
-def test_a_shard_that_could_not_read_the_decision_publishes_none_and_fails_the_aggregate(env: Env) -> None:
+def test_a_shard_that_could_not_read_the_decision_ran_everything_so_it_never_turns_the_aggregate_red(env: Env) -> None:
     sha = env.pr("a.py")
     applicability(env, sha)
     publish_all(env, sha, "ok", SHARDS[:2])
@@ -323,7 +323,12 @@ def test_a_shard_that_could_not_read_the_decision_publishes_none_and_fails_the_a
     publish_all(env, sha, "ok", SHARDS[2:])
     broken.write_text(saved)
     r = verify(env, sha)
-    assert r.returncode == 1 and "'none'" in r.stderr
+    assert r.returncode == 0 and "fail-open fallback" in r.stdout
+    # but a shard that FAILED without a decision id is still red, and a shard under another real id still is
+    broken.write_text("garbage")
+    publish_all(env, sha, "failed", SHARDS[2:])
+    broken.write_text(saved)
+    assert verify(env, sha).returncode == 1
 
 
 def test_push_pipelines_need_no_record_and_pass_when_every_shard_ran(env: Env) -> None:
