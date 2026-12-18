@@ -140,10 +140,13 @@ def pin_main(group: str, target: str, sha: str, env: dict[str, str] | None = Non
     if not re.fullmatch(r"[0-9a-f]{40,64}", sha):
         raise ExchangeError(f"{sha!r} is not a commit SHA")
     path = pipeline_dir(env) / f"{_name(group, 'group')}-main-pin.json"
-    _write_first(path, {"targetBranch": target, "sha": sha})
+    commit = (os.environ if env is None else env).get("CI_COMMIT_SHA", "")
+    _write_first(path, {"targetBranch": target, "sha": sha, "headSha": commit})
     pin = json.loads(path.read_text())
     if pin.get("targetBranch") != target or not re.fullmatch(r"[0-9a-f]{40,64}", str(pin.get("sha"))):
         raise ExchangeError(f"main pin {path} is malformed")
+    if commit and pin.get("headSha") != commit:   # same rule as the scope record: believed only for this pipeline's own commit
+        raise ExchangeError(f"main pin {path} was recorded for commit {pin.get('headSha')}, this pipeline runs {commit}")
     return pin["sha"]
 
 

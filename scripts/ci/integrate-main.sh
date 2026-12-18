@@ -41,7 +41,9 @@ fi
 if [ -n "${HERDR_PIN_GROUP:-}" ] && [ -n "${CI_PIPELINE_NUMBER:-}" ]; then
   tip="$(git rev-parse "$ref")"
   if pinned="$(python3 "$(dirname "$0")/pipeline_exchange.py" pin-main "$HERDR_PIN_GROUP" "$target" "$tip" 2>/dev/null)" && [ -n "$pinned" ]; then
-    if [ "$pinned" != "$tip" ]; then
+    if [ "$pinned" != "$tip" ] && ! { git cat-file -e "${pinned}^{commit}" 2>/dev/null && git merge-base --is-ancestor "$pinned" "$tip"; }; then
+      echo "integrate-main: pinned ${pinned} is not an ancestor of origin/${target} (${tip}); merging the tip (fail open)" >&2
+    elif [ "$pinned" != "$tip" ]; then
       if git cat-file -e "${pinned}^{commit}" 2>/dev/null || git fetch -q --no-tags origin "$pinned" 2>/dev/null; then
         echo "integrate-main: main moved since this pipeline pinned it; using the pinned ${pinned} instead of the tip ${tip}"
         ref="$pinned"

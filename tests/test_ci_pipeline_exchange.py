@@ -454,3 +454,22 @@ def test_cleanup_racing_writers_never_makes_a_write_fail(env: Env) -> None:
         stop.set()
         t.join()
     assert failures == []
+
+
+def test_a_planted_main_pin_is_ignored_unless_it_is_ancestry_of_real_main_for_this_commit(env: Env) -> None:
+    sha = env.pr("a.py")
+    foreign = git(env.seed, "commit-tree", "-m", "foreign", git(env.seed, "rev-parse", "main^{tree}"))
+    git(env.seed, "push", "-q", "origin", f"{foreign}:refs/heads/foreign")
+    tip = env.main_moves()
+    # pin planted for ANOTHER commit: ignored, the tip is merged
+    planted = env.env("p" * 40, HERDR_PIN_GROUP="unit")
+    assert ex(planted, "pin-main", "unit", "main", foreign).returncode == 0
+    ws = env.checkout(sha)
+    r = sh(INTEGRATE, ws, env.env(sha, HERDR_PIN_GROUP="unit", CI_COMMIT_SOURCE_BRANCH="feat"))
+    assert r.returncode == 0 and "fail open" in r.stderr and git(ws, "rev-parse", "origin/main") == tip
+    # pin for the right commit but not part of main's history: also ignored
+    ex(env.env(sha), "cleanup", "unit")
+    assert ex(env.env(sha), "pin-main", "unit", "main", foreign).returncode == 0
+    ws = env.checkout(sha)
+    r = sh(INTEGRATE, ws, env.env(sha, HERDR_PIN_GROUP="unit", CI_COMMIT_SOURCE_BRANCH="feat"))
+    assert r.returncode == 0 and "not an ancestor" in r.stderr and git(ws, "rev-parse", "origin/main") == tip
