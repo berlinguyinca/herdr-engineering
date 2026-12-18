@@ -40,14 +40,19 @@ def report(repos, tmp_path, store, now=NOW, tails=None, **mode):
 
 def test_report_prints_verdicts_writes_the_store_and_a_self_ignoring_out_dir(repos, tmp_path, capsys):
     store = tmp_path / "state" / "s.sqlite"
-    assert report(repos, tmp_path, store, tails={("local", "w14:p7"): USAGE}) == 0
+    tail = "SECRET_LEADING_LINE alpha\n" + USAGE + "SECRET_TRAILING_LINE omega\n"
+    assert report(repos, tmp_path, store, tails={("local", "w14:p7"): tail}) == 0
     out = capsys.readouterr().out
     assert "VERDICT" in out and "needs_help" in out and "verdicts:" in out and "full result:" in out
     assert (tmp_path / "out" / ".gitignore").read_text() == "*\n"
     doc = json.loads((tmp_path / "out" / "run" / "sweep.json").read_text())
     assert doc["schema_version"] == 2 and {v["verdict"] for v in doc["verdicts"]} >= {"needs_help"}
     assert all(len(e["text"]) <= 160 for v in doc["verdicts"] for e in v["evidence"])
-    assert "tail_file" not in json.dumps(doc["verdicts"]) and "Try again later" not in json.dumps(doc["verdicts"])
+    dumped = json.dumps(doc["verdicts"])
+    assert "tail_file" not in dumped
+    # only the matched line is kept as (bounded) evidence; surrounding tail lines never leak
+    assert "SECRET_LEADING_LINE" not in dumped and "SECRET_TRAILING_LINE" not in dumped
+    assert any("Try again later" in e["text"] for v in doc["verdicts"] for e in v["evidence"])
     with st.Store(store) as s:
         assert s.items()
 
