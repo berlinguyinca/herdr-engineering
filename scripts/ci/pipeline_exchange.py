@@ -1,0 +1,247 @@
+#!/usr/bin/env python3
+"""Per-pipeline decisions and verdicts shared between Woodpecker workflows of ONE pipeline.
+
+Woodpecker workflows share no workspace, so the sharded unit gates and their aggregate meet in an exchange directory on the shared CI
+store (the rw mount the dependency cache and the flaky-test state already use):
+
+    <root>/<owner>/<repo>/<CI_PIPELINE_NUMBER>/
+
+    pin-main <group> <target> <sha>                 first writer wins: the main SHA every workflow of this pipeline merges
+    scope-decide <group> <target> <target-sha> <base> <head> run|exempt <reason>   (changed files on stdin) first writer wins
+    scope-get <group>                               print "verdict\\nid\\nreason"; exit 4 when no record exists yet
+    publish <group> <workflow> ok|failed|exempt     a shard's verdict, stamped with the decision id it ran under
+    verify <group> <workflow>...                    the aggregate: all published, none failed, one id, status matches the record
+    cleanup <group> <workflow>...                   remove this pipeline's files for the group, by exact path
+
+Why: scripts/ci/unit-gates-applicable.sh used to diff against the target branch in every shard. If main moved between two shards, one
+could run while another exempted, and the aggregate went red spuriously or green with a shard that never ran.
+
+Rules. A record is written to a private temp file and hard-linked into place (os.link fails if the target exists), so exactly one
+writer wins and no reader sees a partial file. The id is a content hash, verified on every read. Any error means RUN: callers treat a
+non-zero exit other than 4 as "run the suite", never as "exempt". The pipeline number is mandatory and there is no shared fallback
+path, so two pipelines never touch each other's files.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import sys
+import tempfile
+from pathlib import Path
+
+DEFAULT_ROOT = "/home/wohlgemuth/woodpecker/ci/state/herdr/pipeline-exchange"
+NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+ALWAYS_RUN = "always-run"  # the decision id of a pipeline whose event never exempts (push to main, manual)
+RUNS = {"run", "exempt"}
+
+
+class ExchangeError(Exception):
+    pass
+
+
+def _name(value: str, what: str) -> str:
+    if not NAME.match(value or "") or value in {".", ".."}:
+        raise ExchangeError(f"{what} {value!r} is not a plain name")
+    return value
+
+
+def pipeline_dir(env: dict[str, str] | None = None) -> Path:
+    env = os.environ if env is None else env
+    number = env.get("CI_PIPELINE_NUMBER", "")
+    if not re.fullmatch(r"[0-9]+", number):
+        raise ExchangeError("CI_PIPELINE_NUMBER is required: the exchange is per pipeline, never shared")
+    owner, name = env.get("CI_REPO_OWNER", ""), env.get("CI_REPO_NAME", "")
+    if not (owner and name) and "/" in env.get("CI_REPO", ""):
+        owner, name = env["CI_REPO"].split("/", 1)
+    root = Path(env.get("HERDR_CI_EXCHANGE") or DEFAULT_ROOT)
+    return root / _name(owner, "CI_REPO_OWNER") / _name(name, "CI_REPO_NAME") / number
+
+
+def event(env: dict[str, str] | None = None) -> str:
+    env = os.environ if env is None else env
+    return env.get("CI_PIPELINE_EVENT") or env.get("CI_EVENT") or ""
+
+
+def decision_id(record: dict) -> str:
+    keys = ("gate", "targetBranch", "targetSha", "baseSha", "headSha", "verdict", "reason", "files")
+    canon = json.dumps([record.get(k) for k in keys], separators=(",", ":"))
+    return hashlib.sha256(canon.encode()).hexdigest()[:16]
+
+
+def _write_first(path: Path, record: dict) -> None:
+    """Atomic, exclusive create: temp file then hard link. An existing file always wins."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w") as fh:
+            json.dump(record, fh, sort_keys=True)
+            fh.write("\n")
+        try:
+            os.link(tmp, path)
+        except FileExistsError:
+            pass
+    finally:
+        os.unlink(tmp)
+
+
+def _write_replace(path: Path, record: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w") as fh:
+            json.dump(record, fh, sort_keys=True)
+            fh.write("\n")
+        os.replace(tmp, path)
+    except BaseException:
+        os.unlink(tmp)
+        raise
+
+
+def read_scope(group: str, env: dict[str, str] | None = None) -> dict | None:
+    path = pipeline_dir(env) / f"{_name(group, 'group')}-scope.json"
+    if not path.exists():
+        return None
+    record = json.loads(path.read_text())
+    if (record.get("verdict") not in RUNS or not isinstance(record.get("files"), list)
+            or record.get("gate") != group or record.get("id") != decision_id(record)):
+        raise ExchangeError(f"scope record {path} is malformed or its id does not match its content")
+    return record
+
+
+def decide_scope(group: str, target: str, target_sha: str, base: str, head: str, verdict: str, reason: str,
+                 files: list[str], env: dict[str, str] | None = None) -> dict:
+    if verdict not in RUNS:
+        raise ExchangeError("verdict must be run or exempt")
+    record = {"gate": group, "targetBranch": target, "targetSha": target_sha, "baseSha": base, "headSha": head,
+              "verdict": verdict, "reason": reason, "files": files}
+    record["id"] = decision_id(record)
+    _write_first(pipeline_dir(env) / f"{_name(group, 'group')}-scope.json", record)
+    return read_scope(group, env)  # what is on disk, ours or the winner's
+
+
+def pin_main(group: str, target: str, sha: str, env: dict[str, str] | None = None) -> str:
+    if not re.fullmatch(r"[0-9a-f]{40,64}", sha):
+        raise ExchangeError(f"{sha!r} is not a commit SHA")
+    path = pipeline_dir(env) / f"{_name(group, 'group')}-main-pin.json"
+    _write_first(path, {"targetBranch": target, "sha": sha})
+    pin = json.loads(path.read_text())
+    if pin.get("targetBranch") != target or not re.fullmatch(r"[0-9a-f]{40,64}", str(pin.get("sha"))):
+        raise ExchangeError(f"main pin {path} is malformed")
+    return pin["sha"]
+
+
+def _decision_for(group: str, env: dict[str, str] | None) -> tuple[str, dict | None]:
+    if event(env) != "pull_request":
+        return ALWAYS_RUN, None
+    record = read_scope(group, env)
+    if record is None:
+        raise ExchangeError(f"no scope record for {group}: this pipeline never recorded a decision")
+    return record["id"], record
+
+
+def publish(group: str, workflow: str, status: str, env: dict[str, str] | None = None) -> Path:
+    if status not in {"ok", "failed", "exempt"}:
+        raise ExchangeError("status must be ok, failed or exempt")
+    _name(workflow, "workflow")
+    try:
+        decision, record = _decision_for(group, env)
+    except (ExchangeError, ValueError, OSError):
+        if status == "exempt":
+            raise  # an exemption is only ever valid against a readable record
+        decision, record = "none", None  # a verdict must not be lost; the aggregate will see the missing id and fail
+    if status == "exempt" and (record is None or record["verdict"] != "exempt"):
+        raise ExchangeError(f"{workflow} cannot publish exempt: the pipeline's decision is not an exemption")
+    path = pipeline_dir(env) / workflow / "verdict.json"
+    _write_replace(path, {"group": group, "workflow": workflow, "status": status, "decision": decision})
+    return path
+
+
+def verify(group: str, workflows: list[str], env: dict[str, str] | None = None) -> list[str]:
+    """Returns the list of problems; empty means every shard published, none failed, all under one matching decision."""
+    problems: list[str] = []
+    try:
+        want, record = _decision_for(group, env)
+    except (ExchangeError, ValueError, OSError) as exc:
+        return [f"cannot read the pipeline's decision: {exc}"]
+    base = pipeline_dir(env)
+    for wf in workflows:
+        file = base / _name(wf, "workflow") / "verdict.json"
+        try:
+            v = json.loads(file.read_text())
+        except (OSError, ValueError):
+            problems.append(f"{wf}: published no verdict (missing: the shard never reported)")
+            continue
+        status, decision = v.get("status"), v.get("decision")
+        print(f"verify: {wf}: status={status} decision={decision}")
+        if status == "failed":
+            problems.append(f"{wf}: failed")
+        elif status not in {"ok", "exempt"}:
+            problems.append(f"{wf}: unknown status {status!r}")
+        if decision != want:
+            problems.append(f"{wf}: ran under decision {decision!r}, the pipeline's decision is {want!r}")
+        if record is not None and status in {"ok", "exempt"}:
+            if record["verdict"] == "exempt" and status != "exempt":
+                problems.append(f"{wf}: ran although the decision {want} exempts the suite")
+            if record["verdict"] == "run" and status == "exempt":
+                problems.append(f"{wf}: exempted although the decision {want} says run")
+        if record is None and status == "exempt":
+            problems.append(f"{wf}: exempted on an event that never exempts")
+    print(f"verify: decision {want}" + (f" ({record['verdict']}: {record['reason']})" if record else " (event always runs)"))
+    return problems
+
+
+def cleanup(group: str, workflows: list[str], env: dict[str, str] | None = None) -> None:
+    """Remove exactly this pipeline's files for the group (by exact path), then the directory if it is now empty."""
+    base = pipeline_dir(env)
+    _name(group, "group")
+    for name in (f"{group}-scope.json", f"{group}-main-pin.json"):
+        (base / name).unlink(missing_ok=True)
+    for wf in workflows:
+        d = base / _name(wf, "workflow")
+        (d / "verdict.json").unlink(missing_ok=True)
+        try:
+            d.rmdir()
+        except OSError:
+            pass
+    try:
+        base.rmdir()  # never recursive: another group's files keep the directory alive
+    except OSError:
+        pass
+
+
+def main(argv: list[str]) -> int:
+    cmd, args = (argv[0] if argv else ""), argv[1:]
+    try:
+        if cmd == "pin-main" and len(args) == 3:
+            print(pin_main(*args))
+        elif cmd == "scope-get" and len(args) == 1:
+            r = read_scope(args[0])
+            if r is None:
+                return 4
+            print(f"{r['verdict']}\n{r['id']}\n{r['reason']}")
+        elif cmd == "scope-decide" and len(args) == 7:
+            files = [line for line in sys.stdin.read().split("\n") if line]
+            r = decide_scope(*args, files)
+            print(f"{r['verdict']}\n{r['id']}\n{r['reason']}")
+        elif cmd == "publish" and len(args) == 3:
+            print(f"published {args[1]}={args[2]} to {publish(*args)}")
+        elif cmd == "verify" and len(args) >= 2:
+            problems = verify(args[0], args[1:])
+            for p in problems:
+                print(f"verify: FAILED: {p}", file=sys.stderr)
+            return 1 if problems else 0
+        elif cmd == "cleanup" and len(args) >= 1:
+            cleanup(args[0], args[1:])
+        else:
+            print(__doc__, file=sys.stderr)
+            return 2
+    except (ExchangeError, ValueError, OSError) as exc:
+        print(f"pipeline_exchange: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

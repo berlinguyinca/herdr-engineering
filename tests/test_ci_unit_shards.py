@@ -194,7 +194,9 @@ def test_each_shard_workflow_has_the_full_pr_pipeline_for_its_slice(i: int) -> N
     assert d["concurrency"]["group"] == "${CI_WORKFLOW_NAME}-${CI_COMMIT_SOURCE_BRANCH}"
     names = [s["name"] for s in d["steps"]]
     assert names[:5] == ["checkout", "freshness", "integrate-main", "applicability", "unit-gates"]
-    assert names[-1] == "main-moved-check"
+    assert names[5:] == ["main-moved-check", "publish-verdict", "publish-failed"]
+    assert next(s for s in d["steps"] if s["name"] == "integrate-main")["environment"]["HERDR_PIN_GROUP"] == "unit"
+    assert next(s for s in d["steps"] if s["name"] == "publish-failed")["when"] == [{"status": "failure"}]
     gate_step = next(s for s in d["steps"] if s["name"] == "unit-gates")
     assert gate_step["environment"]["HERDR_UNIT_SHARD"] == f"{i}/{SHARDS}"
     assert "bash scripts/ci/unit-gates.sh" in "\n".join(gate_step["commands"])
@@ -212,7 +214,7 @@ def test_the_aggregate_keeps_the_one_required_context_name_and_waits_for_every_s
     assert {"event": "pull_request"} in d["when"]
     assert not [t for t in d["when"] if "path" in t or "include" in t], "a path filter would make the required context never report"
     assert d["runs_on"] == ["success", "failure"], "must run after a red shard too, or the required context stays pending forever"
-    assert len(d["steps"]) == 1
+    assert [s["name"] for s in d["steps"]] == ["checkout", "unit-gates", "verify-shards"]
 
 
 def run_aggregate(states: dict[str, str] | None, tmp_path: Path, *updates: dict[str, str], malformed_response: bool = False, slow_response: bool = False) -> subprocess.CompletedProcess[str]:
@@ -222,7 +224,7 @@ def run_aggregate(states: dict[str, str] | None, tmp_path: Path, *updates: dict[
     import threading
     import time
 
-    script = doc("unit-gates.yml")["steps"][0]["commands"][0]
+    script = next(s for s in doc("unit-gates.yml")["steps"] if s["name"] == "unit-gates")["commands"][0]
     port = 1
     server = None
     if states is not None:

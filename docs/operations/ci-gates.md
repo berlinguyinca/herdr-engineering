@@ -30,6 +30,17 @@ contexts (informational, not required). To change the shard count, add or remove
 the `/N` in each shard's `HERDR_UNIT_SHARD`, and `SHARDS` in the test. Coverage is not enforced in this gate (no `--cov` anywhere), so
 there is nothing to combine. Pushes to main run the same shards (no separate main job).
 
+**One applicability decision per pipeline.** Each shard has its own checkout and runs at its own moment, so if `main` moved in between,
+independent diffs could make one shard run and another exempt (red or falsely green aggregate). `scripts/ci/pipeline_exchange.py`
+keeps a per-pipeline record on the shared CI store, `/home/wohlgemuth/woodpecker/ci/state/herdr/pipeline-exchange/<owner>/<repo>/<pipeline>/`
+(override: `HERDR_CI_EXCHANGE`; never HOME, never a path shared between pipelines): `unit-scope.json` (target branch, target SHA, merge base,
+head SHA, changed files, verdict `run|exempt`, reason, content-hash id; first writer wins via temp file + hard link) and `unit-main-pin.json`
+(the main SHA `integrate-main.sh` merges, so every shard tests the same tree). Later shards read the record and never diff again; any error
+reading or writing it means run, never exempt. Each shard's last step publishes `ok`, `failed` or `exempt` with the decision id, and the
+aggregate's `verify-shards` step fails a missing verdict, a failed shard, a different id, or a status that contradicts the record, then removes
+this pipeline's files by exact path. ui-gates uses the same record (`ui-scope.json`) and removes it itself. Pushes to main always run everything.
+Pushes to main run the same shards (no separate main job).
+
 `main-moved-check` (last step of each shard) re-fetches `origin/main` after the tests: unchanged is one fetch; moved in uncovered paths
 passes; moved in covered paths with a clean merge passes with a loud WARNING (the push-to-main run proves the combination; set
 `HERDR_MAIN_MOVED_POLICY=fail` to fail instead); a merge that no longer conflicts-free fails naming the files.

@@ -1,0 +1,407 @@
+"""The sharded unit gates decide PR applicability ONCE per pipeline (scripts/ci/pipeline_exchange.py).
+
+Real git repositories, real shell scripts, real concurrent processes; nothing is mocked. The thing being guaranteed is agreement between
+workflows that run at different moments in separate checkouts, so each "shard" here is its own checkout of a shared bare origin.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+EXCHANGE = ROOT / "scripts" / "ci" / "pipeline_exchange.py"
+APPLICABLE = ROOT / "scripts" / "ci" / "unit-gates-applicable.sh"
+INTEGRATE = ROOT / "scripts" / "ci" / "integrate-main.sh"
+WOODPECKER = ROOT / ".woodpecker"
+SHARDS = ["unit-gates-shard-1", "unit-gates-shard-2", "unit-gates-shard-3"]
+GIT_ENV = {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null", "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@e",
+           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@e"}
+
+
+def git(cwd: Path, *args: str) -> str:
+    out = subprocess.run(["git", *args], cwd=cwd, env={**os.environ, **GIT_ENV}, capture_output=True, text=True)
+    assert out.returncode == 0, f"git {' '.join(args)}: {out.stderr}"
+    return out.stdout.strip()
+
+
+def commit(work: Path, path: str, text: str) -> str:
+    (work / path).parent.mkdir(parents=True, exist_ok=True)
+    (work / path).write_text(text)
+    git(work, "add", "-A")
+    git(work, "commit", "-qm", f"touch {path}")
+    return git(work, "rev-parse", "HEAD")
+
+
+class Env:
+    """A bare origin with main (a.py, docs/r.md) plus helpers to build PR branches and per-workflow checkouts."""
+
+    def __init__(self, tmp: Path) -> None:
+        self.tmp, self.bare, self.seed = tmp, tmp / "origin.git", tmp / "seed"
+        self.exchange = tmp / "exchange"
+        self.exchange.mkdir()
+        git(tmp, "init", "-q", "--bare", "-b", "main", str(self.bare))
+        git(tmp, "clone", "-q", str(self.bare), str(self.seed))
+        git(self.seed, "checkout", "-q", "-b", "main")
+        commit(self.seed, "a.py", "a = 1\n")
+        commit(self.seed, "docs/r.md", "r\n")
+        git(self.seed, "push", "-q", "origin", "main")
+        self.main_base = git(self.seed, "rev-parse", "HEAD")
+        self.n = 0
+
+    def pr(self, path: str, branch: str = "feat") -> str:
+        git(self.seed, "checkout", "-q", "-b", branch, self.main_base)
+        sha = commit(self.seed, path, "changed\n")
+        git(self.seed, "push", "-q", "origin", branch)
+        git(self.seed, "checkout", "-q", "main")
+        return sha
+
+    def main_moves(self, path: str = "later.py") -> str:
+        git(self.seed, "checkout", "-q", "main")
+        sha = commit(self.seed, path, "later\n")
+        git(self.seed, "push", "-q", "origin", "main")
+        return sha
+
+    def checkout(self, sha: str) -> Path:
+        self.n += 1
+        ws = self.tmp / f"ws{self.n}"
+        ws.mkdir()
+        git(ws, "init", "-q", "-b", "feat")
+        git(ws, "remote", "add", "origin", f"file://{self.bare}")
+        git(ws, "fetch", "-q", "--no-tags", "origin", sha)
+        git(ws, "checkout", "-q", "FETCH_HEAD")
+        return ws
+
+    def env(self, sha: str, pipeline: str = "7", **extra: str) -> dict[str, str]:
+        base = {k: v for k, v in os.environ.items() if not k.startswith(("CI_", "HERDR_"))}
+        return {**base, **GIT_ENV, "CI_PIPELINE_EVENT": "pull_request", "CI_COMMIT_SHA": sha, "CI_TARGET_BRANCH": "main",
+                "CI_PIPELINE_NUMBER": pipeline, "CI_REPO": "acme/widgets", "HERDR_CI_EXCHANGE": str(self.exchange), **extra}
+
+    def pdir(self, pipeline: str = "7") -> Path:
+        return self.exchange / "acme" / "widgets" / pipeline
+
+
+@pytest.fixture
+def env(tmp_path: Path) -> Env:
+    return Env(tmp_path)
+
+
+def sh(script: Path, ws: Path, e: dict[str, str], *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(["bash", str(script), *args], cwd=ws, env=e, capture_output=True, text=True)
+
+
+def ex(e: dict[str, str], *args: str, stdin: str = "") -> subprocess.CompletedProcess[str]:
+    return subprocess.run([sys.executable, str(EXCHANGE), *args], env=e, capture_output=True, text=True, input=stdin)
+
+
+def applicability(env: Env, sha: str, ws: Path | None = None, gate: str = "unit", pipeline: str = "7", **extra: str):
+    ws = ws or env.checkout(sha)
+    return sh(APPLICABLE, ws, env.env(sha, pipeline, **extra), gate)
+
+
+def record(env: Env, gate: str = "unit", pipeline: str = "7") -> dict:
+    return json.loads((env.pdir(pipeline) / f"{gate}-scope.json").read_text())
+
+
+# --------------------------------------------------------------------------- one decision, many consumers
+
+def test_docs_only_pr_is_exempt_for_every_shard_with_one_id(env: Env) -> None:
+    sha = env.pr("docs/new.md")
+    results = [applicability(env, sha) for _ in SHARDS]
+    assert [r.returncode for r in results] == [3, 3, 3], [r.stdout + r.stderr for r in results]
+    ids = {r.stdout.rsplit("[decision ", 1)[1].split("]")[0] for r in results}
+    assert ids == {record(env)["id"]}
+    rec = record(env)
+    assert rec["verdict"] == "exempt" and rec["files"] == ["docs/new.md"] and rec["headSha"] == sha
+    assert rec["baseSha"] == env.main_base and rec["targetSha"] == env.main_base and rec["targetBranch"] == "main"
+
+
+def test_code_pr_runs_for_every_shard_with_one_id(env: Env) -> None:
+    sha = env.pr("a.py")
+    assert [applicability(env, sha).returncode for _ in SHARDS] == [0, 0, 0]
+    assert record(env)["verdict"] == "run" and record(env)["files"] == ["a.py"]
+
+
+def test_the_target_moving_between_consumers_cannot_change_the_decision(env: Env) -> None:
+    sha = env.pr("docs/new.md")
+    assert applicability(env, sha).returncode == 3          # shard 1 decides: docs only
+    # main is rewritten under the pipeline (force push / a different merge base): a fresh diff would now see the whole history.
+    git(env.seed, "checkout", "-q", "--orphan", "rewritten")
+    git(env.seed, "rm", "-rfq", ".")
+    commit(env.seed, "other.py", "x\n")
+    git(env.seed, "push", "-fq", "origin", "rewritten:main")
+    late = env.checkout(sha)
+    fresh = sh(APPLICABLE, late, env.env(sha, "99"))         # a different pipeline, i.e. no record: it has to compute for itself
+    assert fresh.returncode == 0 and "no merge base" in fresh.stderr, "control: recomputing against the moved target gives a different answer"
+    again = sh(APPLICABLE, late, env.env(sha))
+    assert again.returncode == 3, again.stdout + again.stderr
+    assert "decision" in again.stdout
+
+
+def test_a_run_decision_is_not_turned_into_an_exemption_by_a_later_consumer(env: Env) -> None:
+    sha = env.pr("a.py")
+    assert applicability(env, sha).returncode == 0
+    # even if a later consumer's own base would say docs only (here: a base that is the PR head itself), the record wins
+    late = applicability(env, sha, HERDR_APPLICABILITY_BASE=sha)
+    assert late.returncode == 0 and "decision" in late.stdout
+
+
+def test_a_record_is_per_pipeline_and_per_gate(env: Env) -> None:
+    sha = env.pr("docs/new.md")
+    assert applicability(env, sha, pipeline="7").returncode == 3
+    code = env.pr("a.py", branch="feat2")
+    assert applicability(env, code, pipeline="8").returncode == 0
+    assert record(env, pipeline="7")["verdict"] == "exempt" and record(env, pipeline="8")["verdict"] == "run"
+    assert applicability(env, sha, gate="ui").returncode == 3          # the ui gate has its own list and its own record
+    assert (env.pdir() / "ui-scope.json").exists() and (env.pdir() / "unit-scope.json").exists()
+
+
+def test_a_broken_or_tampered_record_runs_the_suite_never_exempts(env: Env) -> None:
+    sha = env.pr("docs/new.md")
+    assert applicability(env, sha).returncode == 3
+    path = env.pdir() / "unit-scope.json"
+    rec = json.loads(path.read_text())
+    rec["files"] = ["docs/other.md"]                     # content no longer matches its id
+    path.write_text(json.dumps(rec))
+    r = applicability(env, sha)
+    assert r.returncode == 0 and "fail open" in r.stderr
+    path.write_text("not json")
+    assert applicability(env, sha).returncode == 0
+
+
+def test_an_unusable_exchange_runs_the_suite(env: Env) -> None:
+    sha = env.pr("docs/new.md")
+    blocker = env.tmp / "blocker"
+    blocker.write_text("a file, so nothing can be created below it")
+    r = applicability(env, sha, HERDR_CI_EXCHANGE=str(blocker / "x"))
+    assert r.returncode == 0 and "fail open" in r.stderr
+
+
+def test_pushes_and_manual_runs_always_run_and_record_nothing(env: Env) -> None:
+    sha = env.pr("docs/new.md")
+    for event in ("push", "manual"):
+        r = sh(APPLICABLE, env.checkout(sha), env.env(sha, CI_PIPELINE_EVENT=event))
+        assert r.returncode == 0 and "always runs" in r.stdout
+    assert not env.pdir().exists()
+
+
+def test_no_pipeline_number_decides_locally_and_records_nothing(env: Env) -> None:
+    sha = env.pr("docs/new.md")
+    e = env.env(sha)
+    del e["CI_PIPELINE_NUMBER"]
+    assert sh(APPLICABLE, env.checkout(sha), e).returncode == 3
+    assert not env.pdir().exists()
+
+
+# --------------------------------------------------------------------------- the atomic record
+
+def test_concurrent_writers_leave_exactly_one_record_and_everyone_reads_it(env: Env) -> None:
+    e = env.env("0" * 40)
+    procs = [subprocess.Popen([sys.executable, str(EXCHANGE), "scope-decide", "unit", "main", "t" * 40, "b" * 40, "h" * 40,
+                               "run" if i % 2 else "exempt", f"writer {i}"], env=e, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+             for i in range(12)]
+    outs = [p.communicate(f"file{i}\n")[0] for i, p in enumerate(procs)]
+    assert all(p.returncode == 0 for p in procs)
+    assert len(set(outs)) == 1, "every writer must be handed the winner's record"
+    assert [p.name for p in env.pdir().iterdir()] == ["unit-scope.json"], "no temp files left behind"
+    assert outs[0].split("\n")[1] == record(env)["id"]
+
+
+def test_the_id_is_a_content_hash(env: Env) -> None:
+    e = env.env("0" * 40)
+    a = ex(e, "scope-decide", "unit", "main", "t" * 40, "b" * 40, "h" * 40, "run", "r", stdin="x\n").stdout
+    ex(e, "cleanup", "unit")
+    b = ex(e, "scope-decide", "unit", "main", "t" * 40, "b" * 40, "h" * 40, "run", "r", stdin="x\n").stdout
+    ex(e, "cleanup", "unit")
+    c = ex(e, "scope-decide", "unit", "main", "t" * 40, "b" * 40, "h" * 40, "run", "r", stdin="y\n").stdout
+    assert a == b and a.split("\n")[1] != c.split("\n")[1]
+
+
+def test_scope_get_exits_4_when_there_is_no_record(env: Env) -> None:
+    assert ex(env.env("0" * 40), "scope-get", "unit").returncode == 4
+
+
+def test_the_exchange_refuses_to_work_without_a_pipeline_number_or_with_path_tricks(env: Env) -> None:
+    e = env.env("0" * 40)
+    no_number = {k: v for k, v in e.items() if k != "CI_PIPELINE_NUMBER"}
+    assert ex(no_number, "scope-get", "unit").returncode == 1
+    assert ex({**e, "CI_PIPELINE_NUMBER": "../x"}, "scope-get", "unit").returncode == 1
+    assert ex({**e, "CI_REPO": "../evil/x"}, "scope-get", "unit").returncode == 1
+    assert ex(e, "scope-get", "../unit").returncode == 1
+
+
+# --------------------------------------------------------------------------- shard verdicts and the aggregate
+
+def publish_all(env: Env, sha: str, status: str, workflows: list[str] = SHARDS) -> None:
+    for wf in workflows:
+        r = ex(env.env(sha, CI_WORKFLOW_NAME=wf), "publish", "unit", wf, status)
+        assert r.returncode == 0, r.stderr
+
+
+def verify(env: Env, sha: str, workflows: list[str] = SHARDS, **extra: str) -> subprocess.CompletedProcess[str]:
+    return ex(env.env(sha, **extra), "verify", "unit", *workflows)
+
+
+def test_docs_only_pipeline_all_shards_exempt_same_id_and_the_aggregate_passes(env: Env) -> None:
+    sha = env.pr("docs/new.md")
+    for _ in SHARDS:
+        assert applicability(env, sha).returncode == 3
+    publish_all(env, sha, "exempt")
+    r = verify(env, sha)
+    assert r.returncode == 0, r.stderr
+    assert f"decision {record(env)['id']}" in r.stdout
+
+
+def test_code_pipeline_all_shards_ran_same_id_and_the_aggregate_passes(env: Env) -> None:
+    sha = env.pr("a.py")
+    for _ in SHARDS:
+        assert applicability(env, sha).returncode == 0
+    publish_all(env, sha, "ok")
+    assert verify(env, sha).returncode == 0
+
+
+def test_the_aggregate_fails_when_a_shard_never_published(env: Env) -> None:
+    sha = env.pr("a.py")
+    applicability(env, sha)
+    publish_all(env, sha, "ok", SHARDS[:2])
+    r = verify(env, sha)
+    assert r.returncode == 1 and "unit-gates-shard-3: published no verdict" in r.stderr
+
+
+def test_the_aggregate_fails_when_a_shard_failed(env: Env) -> None:
+    sha = env.pr("a.py")
+    applicability(env, sha)
+    publish_all(env, sha, "ok", SHARDS[:2])
+    publish_all(env, sha, "failed", SHARDS[2:])
+    r = verify(env, sha)
+    assert r.returncode == 1 and "unit-gates-shard-3: failed" in r.stderr
+
+
+def test_the_aggregate_fails_when_a_shard_ran_under_a_different_decision_id(env: Env) -> None:
+    sha = env.pr("a.py")
+    applicability(env, sha)
+    publish_all(env, sha, "ok", SHARDS[:2])
+    # shard 3 saw another record (e.g. it decided for itself against a moved main)
+    ex(env.env(sha), "cleanup", "unit")
+    ex(env.env(sha), "scope-decide", "unit", "main", "f" * 40, "e" * 40, sha, "run", "a different decision", stdin="a.py\nb.py\n")
+    publish_all(env, sha, "ok", SHARDS[2:])
+    r = verify(env, sha)
+    assert r.returncode == 1 and "ran under decision" in r.stderr
+
+
+def test_the_aggregate_fails_a_shard_that_ran_when_the_decision_exempts_or_the_reverse(env: Env) -> None:
+    docs = env.pr("docs/new.md")
+    applicability(env, docs)
+    publish_all(env, docs, "ok")
+    r = verify(env, docs)
+    assert r.returncode == 1 and "ran although the decision" in r.stderr
+    code = env.pr("a.py", branch="feat2")
+    applicability(env, code, pipeline="8")
+    refused = ex(env.env(code, "8"), "publish", "unit", SHARDS[0], "exempt")
+    assert refused.returncode == 1, "an exemption can only be published against an exempt decision"
+    forged = env.pdir("8") / SHARDS[0]
+    forged.mkdir()
+    (forged / "verdict.json").write_text(json.dumps({"status": "exempt", "decision": record(env, pipeline="8")["id"]}))
+    publish_all(env, code, "ok", SHARDS[1:])
+    r = verify(env, code, pipeline="8")
+    assert r.returncode == 1 and "exempted although" in r.stderr
+
+
+def test_a_shard_that_could_not_read_the_decision_publishes_none_and_fails_the_aggregate(env: Env) -> None:
+    sha = env.pr("a.py")
+    applicability(env, sha)
+    publish_all(env, sha, "ok", SHARDS[:2])
+    broken = (env.pdir() / "unit-scope.json")
+    saved = broken.read_text()
+    broken.write_text("garbage")
+    publish_all(env, sha, "ok", SHARDS[2:])
+    broken.write_text(saved)
+    r = verify(env, sha)
+    assert r.returncode == 1 and "'none'" in r.stderr
+
+
+def test_push_pipelines_need_no_record_and_pass_when_every_shard_ran(env: Env) -> None:
+    sha = env.pr("a.py")
+    push = {"CI_PIPELINE_EVENT": "push", "CI_COMMIT_BRANCH": "main"}
+    for wf in SHARDS:
+        assert ex(env.env(sha, **push), "publish", "unit", wf, "ok").returncode == 0
+    assert ex(env.env(sha, **push), "verify", "unit", *SHARDS).returncode == 0
+    assert ex(env.env(sha, **push), "publish", "unit", SHARDS[0], "exempt").returncode == 1
+    ex(env.env(sha, **push), "publish", "unit", SHARDS[0], "failed")
+    assert ex(env.env(sha, **push), "verify", "unit", *SHARDS).returncode == 1
+
+
+def test_cleanup_removes_only_this_pipelines_own_files_by_exact_path(env: Env) -> None:
+    sha = env.pr("a.py")
+    applicability(env, sha, pipeline="7")
+    applicability(env, sha, pipeline="8")
+    applicability(env, sha, pipeline="7", gate="ui")
+    publish_all(env, sha, "ok")
+    (env.pdir() / "unrelated.txt").write_text("keep")
+    assert ex(env.env(sha), "cleanup", "unit", *SHARDS).returncode == 0
+    assert sorted(p.name for p in env.pdir().iterdir()) == ["ui-scope.json", "unrelated.txt"]
+    assert (env.pdir("8") / "unit-scope.json").exists(), "another pipeline's record is never touched"
+    (env.pdir() / "unrelated.txt").unlink()
+    ex(env.env(sha), "cleanup", "ui")
+    assert not env.pdir().exists(), "an emptied pipeline directory is removed (never recursively)"
+
+
+# --------------------------------------------------------------------------- integrate-main pins main for the pipeline
+
+def test_every_workflow_of_a_pipeline_merges_the_same_pinned_main(env: Env) -> None:
+    sha = env.pr("a.py")
+    pinned = git(env.seed, "rev-parse", "origin/main")
+    first = env.checkout(sha)
+    e = env.env(sha, HERDR_PIN_GROUP="unit", CI_COMMIT_SOURCE_BRANCH="feat")
+    r1 = sh(INTEGRATE, first, e)
+    assert r1.returncode == 0 and "pinned" in r1.stdout, r1.stdout + r1.stderr
+    moved = env.main_moves()
+    second = env.checkout(sha)
+    r2 = sh(INTEGRATE, second, e)
+    assert r2.returncode == 0, r2.stdout + r2.stderr
+    assert git(second, "rev-parse", "origin/main") == pinned != moved
+    assert git(second, "merge-base", "--is-ancestor", pinned, "HEAD") == ""
+    assert subprocess.run(["git", "merge-base", "--is-ancestor", moved, "HEAD"], cwd=second).returncode == 1, "the moved main is not merged"
+    # without a pin group (or outside CI) nothing changes: the tip is merged
+    third = env.checkout(sha)
+    r3 = sh(INTEGRATE, third, env.env(sha, CI_COMMIT_SOURCE_BRANCH="feat"))
+    assert r3.returncode == 0 and subprocess.run(["git", "merge-base", "--is-ancestor", moved, "HEAD"], cwd=third).returncode == 0
+
+
+# --------------------------------------------------------------------------- workflow wiring
+
+def load(name: str) -> dict:
+    return yaml.safe_load((WOODPECKER / name).read_text())
+
+
+@pytest.mark.parametrize("i", [1, 2, 3])
+def test_each_shard_publishes_ok_exempt_or_failed_under_its_own_name(i: int) -> None:
+    steps = {s["name"]: s for s in load(f"unit-gates-shard-{i}.yml")["steps"]}
+    ok = "\n".join(steps["publish-verdict"]["commands"])
+    assert 'publish unit "${CI_WORKFLOW_NAME}" "$st"' in ok and "st=exempt" in ok and "st=ok" in ok
+    assert "publish unit \"${CI_WORKFLOW_NAME}\" failed" in "\n".join(steps["publish-failed"]["commands"])
+    assert steps["publish-failed"]["when"] == [{"status": "failure"}]
+    assert steps["integrate-main"]["environment"] == {"HERDR_PIN_GROUP": "unit"}
+
+
+def test_the_aggregate_verifies_all_three_shards_after_the_api_says_green_and_keeps_its_name() -> None:
+    d = load("unit-gates.yml")
+    steps = {s["name"]: s for s in d["steps"]}
+    assert list(steps) == ["checkout", "unit-gates", "verify-shards"]
+    cmds = "\n".join(steps["verify-shards"]["commands"])
+    assert "pipeline_exchange.py verify unit unit-gates-shard-1 unit-gates-shard-2 unit-gates-shard-3" in cmds
+    assert "pipeline_exchange.py cleanup unit unit-gates-shard-1 unit-gates-shard-2 unit-gates-shard-3" in cmds
+    assert d["depends_on"] == SHARDS and d["runs_on"] == ["success", "failure"]
+
+
+def test_ui_gates_records_its_decision_and_cleans_up_after_itself() -> None:
+    steps = {s["name"]: s for s in load("ui-gates.yml")["steps"]}
+    assert steps["integrate-main"]["environment"] == {"HERDR_PIN_GROUP": "ui"}
+    assert steps["scope-cleanup"]["when"] == [{"status": ["success", "failure"]}]
+    assert "pipeline_exchange.py cleanup ui" in "\n".join(steps["scope-cleanup"]["commands"])
