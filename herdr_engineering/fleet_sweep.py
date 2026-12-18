@@ -5,6 +5,9 @@ list``), keeps those that run an agent, probes each distinct git toplevel once (
 ahead/behind, dirty files, last commit, PR and CI state; see ``fleet_sweep_probe``) and derives closed-enum flags.
 Optionally it reads the tail of each pane so an agent can read intent.
 
+Every pane then gets a deterministic verdict (``fleet_triage``) and the sweep is recorded in the work-item store
+(``fleet_sweep_store``) so ``--changes`` / ``--since`` can print deltas and ``sweep inbox`` can rank what needs a person.
+
 It never writes to a pane and never changes a repository (the probe's only write is ``git fetch`` of remote refs).
 The pure functions (pane normalising, flags, rendering) are tested against a captured real pane-list shape; the
 probe is tested against real git repositories; the I/O layer here is deliberately thin.
@@ -15,6 +18,7 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import time
@@ -25,9 +29,11 @@ from enum import StrEnum
 from pathlib import Path
 
 from . import fleet_sweep_probe as probe_mod
+from . import fleet_sweep_store as store_mod
+from . import fleet_triage as triage_mod
 from .herdr_pane_client import _pane
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 LOCAL = "local"
 _LABEL = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$")
 _TARGET = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._@:-]{0,127}$")
@@ -65,6 +71,7 @@ class RepoState(StrEnum):
     HOME = "home"
     NOT_GIT = "not_git"
     MISSING = "missing"
+    UNKNOWN = "unknown"            # the repo probe itself failed: nothing is known about the directory
 
 
 class Flag(StrEnum):
@@ -261,6 +268,8 @@ def run_probe(target: str | None, dirs: list[str], *, timeout: float = 300.0, **
 def _hint(state: RepoState, cwd: str) -> str:
     if state is RepoState.MISSING:
         return f"{cwd} is gone: look in the parent repo with `git worktree list`, or `gh pr list --state all` for its branch"
+    if state is RepoState.UNKNOWN:
+        return "the repo probe failed on this host: repository state is unknown, not 'not a repository'"
     if state is RepoState.HOME:
         return "pane sits in the home directory: no repository to inspect"
     if state is RepoState.NOT_GIT:
@@ -288,11 +297,14 @@ def sweep_host(host: Host, raw_panes: str | None, *, error: str = "", tails: dic
     kinds = {d["dir"]: d for d in facts["dirs"]}
     for p in panes:
         d = kinds.get(p.cwd)
-        p.repo_state = RepoState(d["kind"]) if d else RepoState.NOT_GIT
+        if d:
+            p.repo_state = RepoState(d["kind"])
+        else:
+            p.repo_state = RepoState.UNKNOWN if (result.probe_error and p.cwd) else RepoState.NOT_GIT
         p.repo = d["toplevel"] if d else None
         rp = facts["repos"].get(p.repo) if p.repo else None
         p.flags = compute_flags(p.repo_state, rp, (tails or {}).get(p.pane_id), rebase_threshold=options.rebase_threshold)
-        p.hint = _hint(p.repo_state, p.cwd) if d else ""
+        p.hint = _hint(p.repo_state, p.cwd) if (d or p.repo_state is RepoState.UNKNOWN) else ""
     for top, rp in sorted(facts["repos"].items()):
         rp = dict(rp, host=host.label, squash_merge_artifact=squash_artifact(rp, options.rebase_threshold))
         result.repos.append(rp)
@@ -378,6 +390,24 @@ def default_out_dir(cwd: Path, now: str | None = None) -> Path:
     return cwd / ".herdr-sweep" / (now or time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()))
 
 
+_SLUG_BAD = re.compile(r"[^A-Za-z0-9_.:-]")
+
+
+def slug(value: str) -> str:
+    """A filename-safe form of a remote-supplied id: only ``[A-Za-z0-9_.:-]``, never empty, never ``.``/``..``."""
+    cleaned = _SLUG_BAD.sub("_", value).lstrip(".") or "_"
+    return cleaned[:96]
+
+
+def tail_path(out: Path, host: str, pane_id: str) -> Path:
+    """``<out>/tails/<host>/<pane>.txt`` built from sanitised parts and proven to stay inside ``out``."""
+    base = (out / "tails").resolve()
+    path = (base / slug(host) / (slug(pane_id) + ".txt")).resolve()
+    if not path.is_relative_to(base):
+        raise SweepError(f"refusing tail path outside the run directory: {pane_id!r}")
+    return path
+
+
 def write_outputs(doc: dict, results: list[HostResult], out: Path, *, tails: dict[tuple[str, str], str]) -> Path:
     """Write tails to ``tails/<host>/<pane>.txt`` and the document to ``sweep.json``; tail text never enters the JSON."""
     out.mkdir(parents=True, exist_ok=True)
@@ -386,7 +416,7 @@ def write_outputs(doc: dict, results: list[HostResult], out: Path, *, tails: dic
     for (host, pane_id), text in tails.items():
         if (host, pane_id) not in by_key:
             continue
-        path = out / "tails" / host / (pane_id.replace(":", "_") + ".txt")
+        path = tail_path(out, host, pane_id)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
         by_key[(host, pane_id)].update(tail_file=str(path.resolve()), tail_lines=len(text.splitlines()))
@@ -396,8 +426,11 @@ def write_outputs(doc: dict, results: list[HostResult], out: Path, *, tails: dic
 
 def render_table(doc: dict) -> str:
     repos = {(r["host"], r["toplevel"]): r for r in doc["repos"]}
-    rows = [("HOST", "AGENT", "STATUS", "REPO / BRANCH", "PR", "FLAGS", "TITLE")]
+    verdicts = {(v["host"], v["pane_id"]): v for v in doc.get("verdicts", [])}
+    rows = [("HOST", "AGENT", "STATUS", "VERDICT", "REPO / BRANCH", "PR", "FLAGS", "TITLE")]
     for p in doc["panes"]:
+        v = verdicts.get((p["host"], p["pane_id"]))
+        verdict = (v["verdict"] + ("?" if v["low_confidence"] else "")) if v else "-"
         rp = repos.get((p["host"], p["repo"])) if p["repo"] else None
         if rp:
             pr = rp.get("pr")
@@ -405,7 +438,7 @@ def render_table(doc: dict) -> str:
             prs = f"#{pr['number']} {pr['state'].lower()}" if pr else "-"
         else:
             where, prs = f"({p['repo_state']}) {p['cwd']}", "-"
-        rows.append((p["host"], p["agent"], p["status"], where, prs, ",".join(p["flags"]) or "-", (p["label"] or p["title"])[:50]))
+        rows.append((p["host"], p["agent"], p["status"], verdict, where, prs, ",".join(p["flags"]) or "-", (p["label"] or p["title"])[:50]))
     widths = [max(len(r[i]) for r in rows) for i in range(len(rows[0]))]
     lines = ["  ".join(c.ljust(w) for c, w in zip(r, widths)).rstrip() for r in rows]
     for h in doc["hosts"]:
@@ -416,19 +449,84 @@ def render_table(doc: dict) -> str:
     return "\n".join(lines)
 
 
-def run(hosts_only: list[str] | None, options: Options, out: Path | None, cwd: Path, as_json: bool) -> int:
+@dataclass(frozen=True)
+class Mode:
+    """What to do with the sweep besides collecting it: store, deltas, explanation."""
+    use_store: bool = True
+    store_path: Path | None = None       # None: the XDG state default
+    changes: bool = False                # print only what changed since the previous sweep
+    since: str | None = None             # print changes since a duration or ISO time (implies changes)
+    explain: str | None = None           # print why one pane got its verdict
+    config: triage_mod.TriageConfig = triage_mod.TriageConfig()
+
+
+def _open_store(mode: Mode) -> store_mod.Store | None:
+    if not mode.use_store:
+        return None
     try:
+        return store_mod.Store(mode.store_path or store_mod.default_path())
+    except (OSError, sqlite3.Error, store_mod.StoreError) as exc:
+        print(f"sweep: work-item store unavailable ({exc.__class__.__name__}: {exc}); verdicts have no history", file=sys.stderr)
+        return None
+
+
+def _match_panes(verdicts: list[triage_mod.Verdict], ref: str) -> list[triage_mod.Verdict]:
+    """Panes named by ``PANE`` or ``HOST/PANE``."""
+    host, _, pane = ref.partition("/") if "/" in ref else ("", "", ref)
+    return [v for v in verdicts if v.pane_id == pane and (not host or v.host == host)]
+
+
+def run(hosts_only: list[str] | None, options: Options, out: Path | None, cwd: Path, as_json: bool, mode: Mode = Mode(),
+        now: float | None = None) -> int:
+    now = time.time() if now is None else now
+    try:
+        if (mode.since or mode.changes) and not mode.use_store:
+            raise SweepError("--changes and --since need the work-item store (drop --no-store)")
+        since = store_mod.parse_since(mode.since, now) if mode.since else None
         hosts = build_hosts(list_machines(), hosts_only)
-    except SweepError as exc:
+    except (SweepError, store_mod.StoreError) as exc:
         print(f"sweep: {exc}", file=sys.stderr)
         return 2
     results, tails = sweep(hosts, options)
-    doc = build_document(results, generated_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+    return report(results, tails, out, cwd, as_json, mode, now, since)
+
+
+def report(results: list[HostResult], tails: dict[tuple[str, str], str], out: Path | None, cwd: Path, as_json: bool, mode: Mode,
+           now: float, since: float | None = None) -> int:
+    """Everything after collection: triage, outputs, store, deltas, printing. Real git/sqlite, no herdr needed."""
+    doc = build_document(results, generated_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)))
+    store = _open_store(mode)
+    verdicts = triage_mod.triage(doc, tails, store.histories() if store else {}, mode.config, now)
+    doc["verdicts"] = [v.to_dict() for v in verdicts]
     out_dir = write_outputs(doc, results, out or default_out_dir(cwd), tails=tails)
     doc["out_dir"] = str(out_dir.resolve())
+    changes: list[store_mod.Change] = []
+    if store is not None:
+        # a host whose repo probe failed would turn every pane of it into a new item: leave it out of the store this time
+        ok = {r.host.label for r in results if r.status is HostStatus.OK and not r.probe_error}
+        try:
+            changes = store.record(now, [v for v in verdicts if v.host in ok], doc, ok)
+            if since is not None:
+                changes = store.changes_since(since)
+        except sqlite3.Error as exc:
+            print(f"sweep: could not record the sweep ({exc.__class__.__name__}: {exc})", file=sys.stderr)
+        finally:
+            store.close()
+        doc["changes"] = [c.to_dict() for c in changes]
+    if mode.explain:
+        found = _match_panes(verdicts, mode.explain)
+        if not found:
+            print(f"sweep: no agent pane {mode.explain!r} in this sweep", file=sys.stderr)
+            return 1
+        print("\n\n".join(triage_mod.explain(v) for v in found))
+        return 0
     if as_json:
         print(json.dumps(doc, indent=2, sort_keys=True))
+    elif mode.changes or mode.since:
+        print("\n".join(c.render() for c in changes) or "no changes")
     else:
         print(render_table(doc))
-        print(f"\nfull result: {out_dir.resolve()}/sweep.json")
+        counts = {k: n for k in triage_mod.PaneVerdict if (n := sum(1 for v in verdicts if v.verdict is k))}
+        print("\nverdicts: " + (", ".join(f"{n} {k.value}" for k, n in counts.items()) or "no agent panes"))
+        print(f"full result: {out_dir.resolve()}/sweep.json")
     return 0

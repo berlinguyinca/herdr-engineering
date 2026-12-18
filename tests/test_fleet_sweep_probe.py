@@ -232,3 +232,36 @@ def test_default_branch_falls_back_to_a_remote_main_without_origin_head(world):
 def test_real_gh_against_a_non_github_remote_is_tolerated(world):
     r = repo_of(run([world["clone"]], fetch=False), world["clone"])
     assert r["gh_state"] in {"error", "unauthenticated", "timeout"} and r["pr"] is None
+
+
+def test_merged_and_deleted_branch_reports_head_in_default_and_upstream_gone(world):
+    seed, clone = world["seed"], world["clone"]
+    git(seed, "fetch", "-q", "origin")
+    git(seed, "merge", "-q", "--no-ff", "-m", "merge feature", "origin/feature")        # origin/feature (f1 only) lands on main
+    git(seed, "push", "-q", "origin", "main")
+    git(seed, "push", "-q", "origin", ":feature")                                        # branch deleted on the remote
+    git(clone, "reset", "-q", "--hard", "HEAD~1")                                        # clone = exactly what was merged
+    r = repo_of(run([clone]), clone)
+    assert r["head_in_default"] is True and r["upstream_gone"] is True and r["ahead_default"] == 0
+
+
+def test_fresh_branch_is_in_default_but_its_upstream_is_not_gone(world):
+    clone = world["clone"]
+    git(clone, "checkout", "-q", "-b", "fresh", "origin/main")
+    r = repo_of(run([clone], fetch=False), clone)
+    assert r["head_in_default"] is True and r["upstream_gone"] is False
+
+
+def test_unmerged_branch_and_default_branch_head_in_default(world):
+    clone = world["clone"]
+    assert repo_of(run([clone], fetch=False), clone)["head_in_default"] is False
+    git(clone, "checkout", "-q", "main")
+    assert repo_of(run([clone], fetch=False), clone)["head_in_default"] is None         # not meaningful on the default branch
+
+
+def test_worktrees_of_one_repository_share_a_common_dir(world, tmp_path):
+    clone = world["clone"]
+    wt = tmp_path / "wt"
+    git(clone, "worktree", "add", "-q", "-b", "other", str(wt), "origin/main")
+    a, b = repo_of(run([clone, wt], fetch=False), clone), repo_of(run([clone, wt], fetch=False), wt)
+    assert a["toplevel"] != b["toplevel"] and a["common_dir"] == b["common_dir"] and a["common_dir"]

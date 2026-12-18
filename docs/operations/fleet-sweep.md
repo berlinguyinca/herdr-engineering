@@ -7,11 +7,14 @@ work is left."
 
 ```
 herdr-eng sweep [--host LABEL ...] [--no-fetch] [--tails N] [--rebase-threshold N] [--json] [--out DIR]
+                 [--changes] [--since DURATION|ISO] [--explain PANE] [--stale-days N] [--store FILE | --no-store]
+herdr-eng sweep inbox [--json] [--limit N] [--host LABEL] [--refresh]
+herdr-eng sweep inbox ack ID [--snooze 24h] | done ID | reopen ID
 ```
 
 - Hosts: `local` plus every enabled `herdr machine list` machine. The herdr **label** is used for
   `herdr --machine <label> pane list`; the saved **target** is the ssh destination for the probe (`bigmac` is
-  `mac-studio`). A host that does not answer in 8 s is retried once with 60 s before it is reported `unreachable`.
+  `mac-studio`). A host that does not answer in 8 s is retried once with 60 s before it is reported `unreachable`. A probe that fails (ssh down, timeout) gives `repo_state: unknown` and verdict `unknown`, never `not_git`.
 - Panes with an agent (not `shell`) become rows `{host, agent, status, cwd, title, label, pane_id, session_id,
   handoff_id}`; `foreground_cwd` is preferred over `cwd`.
 - Each distinct git toplevel per host is probed once by `herdr_engineering/fleet_sweep_probe.py`, sent to the host as
@@ -21,9 +24,9 @@ herdr-eng sweep [--host LABEL ...] [--no-fetch] [--tails N] [--rebase-threshold 
   fatal. Woodpecker is never called. `~`, non-repos and removed worktrees are reported as `home`, `not_git`, `missing`.
 - Read-only: nothing is written to a pane, and no repo is pulled, merged, checked out or reset (`fetch` updates remote
   refs only; `--no-fetch` skips even that).
-- `--tails N` saves the last N lines of each pane under `<out>/tails/<host>/<pane>.txt`; the JSON carries only
+- `--tails N` (default 40; 0 turns tails and tail-based verdicts off) saves the last N lines of each pane under `<out>/tails/<host>/<pane>.txt`; the JSON carries only
   `tail_file`, never the text, so the document stays small.
-- Output: `<out>/sweep.json` (schema_version 1) and a table; default `<out>` is `./.herdr-sweep/<UTC timestamp>/`, whose
+- Output: `<out>/sweep.json` (schema_version 2) and a table; default `<out>` is `./.herdr-sweep/<UTC timestamp>/`, whose
   parent holds a `.gitignore` containing `*`.
 
 ## Flags (closed set)
@@ -40,10 +43,46 @@ herdr-eng sweep [--host LABEL ...] [--no-fetch] [--tails N] [--rebase-threshold 
 
 A merged PR with a large behind count is a squash-merge artifact (`squash_merge_artifact: true`), not drift.
 
+## Verdicts (no LLM)
+
+`herdr_engineering/fleet_triage.py` gives every pane one verdict from probe facts, the stored pane history and a regex
+table over the tail. Tails are data: only bounded, control-character-stripped excerpts (160 characters, 3 per pane) are
+ever output, and nothing in them is acted on. `herdr-eng sweep --explain <pane_id>` (or `HOST/PANE`) prints the reason
+codes and the quoted evidence behind one verdict.
+
+| verdict | rules (first match wins; a merged or dirty state decides before tail text) |
+|---|---|
+| `stale_closeable` | idle or done, clean tree, and the PR is merged (high); or HEAD is in the default branch and the upstream is gone (high; low when the branch merely has no commits yet); or the cwd is gone; or idle longer than `--stale-days` (default 7) with no open PR |
+| `needs_help` | usage limit, repeated error, `stream ended` loop, stalled goal, or the last output line unchanged across two sweeps while `working` |
+| `waiting_on_you` | permission or login prompt, a select menu, `blocked` status, or an idle agent whose last output is a question |
+| `active` | `working`; high confidence when output changed since the last sweep |
+| `idle` | idle with something left: dirty tree, unpushed commits, open PR, pending or red CI, branch without PR |
+| `duplicate` | extra panes on one worktree, on one branch of a repo, or in one handoff chain; the busiest, newest pane is the primary |
+| `unknown` | probe failed, status unknown, or PR state unknowable (`gh` missing) |
+
+Every verdict carries a `confidence`; `low` goes to a reader, everything else is trusted. A tail that mentions a leaked
+secret or a CVE adds the reason `security_signal` whatever the verdict is. The thresholds live in `TriageConfig`.
+
+## Store and deltas
+
+A sqlite file (`$XDG_STATE_HOME/herdr-engineering/fleet-sweep.sqlite`, versioned with `PRAGMA user_version`) keeps work
+items keyed by (host, repo toplevel, branch) and an append-only `observations` table. `--changes` prints only what
+changed since the previous sweep; `--since 24h` or `--since 2026-12-01T00:00:00Z` looks further back. Change kinds:
+`new_item`, `verdict_changed`, `pr_merged`, `ci_red`, `pane_died`, `new_blocker`, `resolved`. Recording the same sweep
+twice changes nothing. A host that did not answer is never reported as having lost its panes.
+
+## Inbox
+
+`herdr-eng sweep inbox` ranks the items that need a person, from the store (add `--refresh` to sweep first): risk tier
+(security, then deploy or merge-blocking, then normal, then hygiene), then how long the item has waited, then how many
+other things sit behind it. Columns: rank, risk, host, item, why, waiting-since, next action (a fixed text per reason,
+never executed), id. `ack ID` hides an item until its verdict or reasons change, `ack ID --snooze 24h` until the time is
+up, `done ID` until a reason appears that was not there, `reopen ID` undoes any of them. These change only the store.
+
 ## Skill
 
 `herdr-sweep` (`herdr_engineering/skill_data/herdr-sweep`, symlinked at `skills/herdr-sweep`) is installed by
 `herdr-eng summary install` into the Claude, Codex, Pi and OpenCode skill directories (plus an OpenCode command), by
-`scripts/install.sh`, and on every fleet host through `ansible/tasks/summary-skill.yml`. It runs the command with
-`--json --tails 120`, groups panes into work items, fans out one read-only subagent per host group (sequential fallback
-where a harness has no subagents) and writes the report; it never closes panes, merges, pushes or deploys.
+`scripts/install.sh`, and on every fleet host through `ansible/tasks/summary-skill.yml`. It runs
+`--changes --json --tails 40`, trusts the deterministic verdicts, sends only `unknown` and low-confidence items to
+read-only subagents (sequential fallback where a harness has none), shows the inbox first and writes the report; it never closes panes, merges, pushes or deploys.

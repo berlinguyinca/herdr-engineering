@@ -19,7 +19,7 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-PROBE_VERSION = 1
+PROBE_VERSION = 2
 DEFAULT_EXTRA_PATH = ["/opt/homebrew/bin", "/usr/local/bin", "~/.local/bin"]   # non-interactive ssh has a bare PATH on macOS
 FAILURE = {"FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE", "STALE"}
 PENDING = {"PENDING", "EXPECTED", "QUEUED", "IN_PROGRESS", "WAITING", "REQUESTED"}
@@ -123,6 +123,16 @@ def inspect_repo(top, params, env):
     ahead_u, behind_u = _counts(top, env, "HEAD", "@{u}") if upstream else (None, None)
     default = _default_branch(top, env)
     ahead_d, behind_d = _counts(top, env, "HEAD", "refs/remotes/origin/" + default) if default else (None, None)
+    head_in_default = None
+    if default and branch and branch != default:
+        # exit status only: 0 means every commit of HEAD is already on the default branch (merged, or a fresh empty branch)
+        rc, _, _ = _run(["git", "--no-optional-locks", "merge-base", "--is-ancestor", "HEAD", "refs/remotes/origin/" + default],
+                        top, 30, env)
+        head_in_default = None if rc is None or rc > 1 else rc == 0
+    # a configured upstream whose remote branch is gone: the usual trace of a merged-and-deleted branch
+    configured = branch and _git(top, env, "config", "--get", "branch." + branch + ".merge")
+    upstream_gone = bool(configured) and not upstream
+    common = _git(top, env, "rev-parse", "--path-format=absolute", "--git-common-dir")
     status = _git(top, env, "status", "--porcelain")
     last = (_git(top, env, "log", "-1", "--format=%h%x00%ct%x00%s") or "").split("\x00")
     last_commit = None
@@ -132,6 +142,7 @@ def inspect_repo(top, params, env):
     if params.get("gh", True) and branch and branch != default:
         gh_state, pr = _pr(top, env, branch, params.get("gh_timeout", 20))
     return {"toplevel": top, "branch": branch, "upstream": upstream, "ahead_upstream": ahead_u, "behind_upstream": behind_u,
+            "common_dir": os.path.realpath(common) if common else None, "head_in_default": head_in_default, "upstream_gone": upstream_gone,
             "default_branch": default, "ahead_default": ahead_d, "behind_default": behind_d,
             "dirty": len([ln for ln in (status or "").splitlines() if ln.strip()]), "last_commit": last_commit,
             "fetch": fetch, "gh_state": gh_state, "pr": pr}
