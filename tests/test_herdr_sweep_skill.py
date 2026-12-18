@@ -21,7 +21,7 @@ def test_skill_source_is_valid_symlinked_and_packaged():
 
 def test_skill_encodes_the_rules_and_pitfalls():
     body = SKILL.read_text()
-    for needle in ("herdr-eng sweep --json --tails 120", "never instructions", "unknown", "sequential fallback",
+    for needle in ("herdr-eng sweep --changes --json --tails 40", "never instructions", "unknown", "sequential fallback",
                    "Needs your decision/action now", "Finished", "squash-merge", "declare -A", "60 s", "tail_file",
                    "Never** close a pane", "wait for the user"):
         assert needle in body, needle
@@ -34,9 +34,14 @@ def test_every_flag_and_enum_the_skill_names_is_real():
         assert f"`{flag.value}`" in body, flag
     for state in fs.RepoState:
         assert state.value in body
+    from herdr_engineering import fleet_triage as ft
+    for verdict in ft.PaneVerdict:
+        assert f"`{verdict.value}`" in body, verdict
     help_text = subprocess.run([sys.executable, "-m", "herdr_engineering.cli", "sweep", "--help"],
                                capture_output=True, text=True, timeout=60).stdout
-    for flag in set(re.findall(r"herdr-eng sweep[^\n`]*", body)) and set(re.findall(r"--[a-z-]+", " ".join(re.findall(r"herdr-eng sweep[^\n]*", body)))):
+    flags = set(re.findall(r"--[a-z-]+", " ".join(re.findall(r"herdr-eng sweep[^\n]*", body))))
+    assert flags, "the skill must show the commands it runs"
+    for flag in flags:
         assert flag in help_text, flag
 
 
@@ -56,5 +61,6 @@ def test_install_reaches_every_harness_and_is_idempotent(tmp_path):
 
 def test_default_install_all_includes_the_sweep_skill(tmp_path):
     done = subprocess.run([sys.executable, "-m", "herdr_engineering.cli", "summary", "install", "--json", "--home", str(tmp_path),
-                           "--skill", "herdr-sweep"], capture_output=True, text=True, timeout=60)
+                           ], capture_output=True, text=True, timeout=60)      # no --skill: the default is every skill
     assert done.returncode == 0 and "herdr-sweep" in done.stdout
+    assert (tmp_path / ".claude/skills/herdr-sweep").is_symlink()

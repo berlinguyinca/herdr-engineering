@@ -290,7 +290,7 @@ def test_an_unreachable_ssh_target_is_a_probe_error_not_a_crash(repos):
     host = fs.Host("ghost", "nonexistent-host.invalid")
     res = fs.sweep_host(host, fixture_for(repos), options=fs.Options(fetch=False, probe_timeout_s=120))
     assert res.status is fs.HostStatus.OK and "probe failed" in res.probe_error
-    assert all(p.repo_state is fs.RepoState.NOT_GIT for p in res.panes)
+    assert all(p.repo_state is fs.RepoState.UNKNOWN for p in res.panes)   # a failed probe is unknown, never not_git
 
 
 def test_probe_timeout_is_a_sweep_error(tmp_path):

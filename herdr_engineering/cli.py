@@ -708,11 +708,33 @@ def _build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("sweep", help="read-only census of every agent pane on every host: repo, PR, CI and what is left")
     p.add_argument("--host", action="append", default=None, metavar="LABEL", help="only this host (repeatable; `local` = this machine)")
     p.add_argument("--no-fetch", action="store_true", help="do not `git fetch` before measuring ahead/behind")
-    p.add_argument("--tails", type=int, default=0, metavar="N", help="also save the last N lines of every pane to files (default: off)")
+    p.add_argument("--tails", type=int, default=40, metavar="N", help="save the last N lines of every pane to files; triage reads them (default 40, 0 = off)")
     p.add_argument("--rebase-threshold", type=int, default=10, metavar="N", help="behind-default commits above which needs_rebase is set")
     p.add_argument("--json", action="store_true", help="print the result as JSON (tail text stays in files named by tail_file)")
     p.add_argument("--out", default=None, metavar="DIR", help="result directory (default: ./.herdr-sweep/<timestamp>/)")
+    p.add_argument("--changes", action="store_true", help="print only what changed since the previous sweep (with --json: the whole document plus `changes`)")
+    p.add_argument("--since", default=None, metavar="WHEN", help="print changes since a duration (30m, 24h, 7d) or an ISO time; implies --changes")
+    p.add_argument("--explain", default=None, metavar="PANE", help="print the reasons and evidence behind one pane's verdict (PANE or HOST/PANE)")
+    p.add_argument("--stale-days", type=float, default=None, metavar="N", help="idle days after which a clean pane is stale_closeable (default 7)")
+    p.add_argument("--no-store", action="store_true", help="do not read or write the work-item store (no history, no deltas)")
+    p.add_argument("--store", default=None, metavar="FILE", help="work-item store (default: $XDG_STATE_HOME/herdr-engineering/fleet-sweep.sqlite)")
     p.set_defaults(func=_cmd_sweep)
+    ssub = p.add_subparsers(dest="sweep_command")
+    ib = ssub.add_parser("inbox", help="ranked list of work items that need a person (from the last sweeps; never acts)")
+    ib.add_argument("--json", action="store_true", dest="inbox_json", help="print the inbox as JSON")
+    ib.add_argument("--limit", type=int, default=None, metavar="N", help="show at most N items")
+    ib.add_argument("--host", default=None, dest="inbox_host", metavar="LABEL", help="only this host")
+    ib.add_argument("--refresh", action="store_true", help="run a sweep first so the inbox is current")
+    ib.add_argument("--store", default=None, dest="inbox_store", metavar="FILE", help="work-item store file")
+    ib.set_defaults(func=_cmd_sweep_inbox, inbox_action=None)
+    isub = ib.add_subparsers(dest="inbox_action")
+    ack = isub.add_parser("ack", help="acknowledge an item: hide it until its verdict or reasons change (or --snooze)")
+    ack.add_argument("item_id")
+    ack.add_argument("--snooze", default=None, metavar="DURATION", help="hide it for this long instead (e.g. 24h)")
+    done = isub.add_parser("done", help="decided: hide the item until a new blocker appears")
+    done.add_argument("item_id")
+    reopen = isub.add_parser("reopen", help="undo ack/done/snooze")
+    reopen.add_argument("item_id")
 
     # summary --------------------------------------------------------------
     p = sub.add_parser("summary", help="/summary skill: install, verify, remove, read session history")
@@ -1965,8 +1987,48 @@ def _cmd_handoff_autopilot_hook(args) -> int:
 
 def _cmd_sweep(args) -> int:
     from . import fleet_sweep as fsw
+    from . import fleet_triage as ft
     opts = fsw.Options(fetch=not args.no_fetch, rebase_threshold=args.rebase_threshold, tails=max(0, args.tails))
-    return fsw.run(args.host, opts, Path(args.out) if args.out else None, Path.cwd(), args.json)
+    cfg = ft.TriageConfig() if args.stale_days is None else ft.TriageConfig(stale_days=args.stale_days)
+    mode = fsw.Mode(use_store=not args.no_store, store_path=Path(args.store) if args.store else None, changes=args.changes,
+                    since=args.since, explain=args.explain, config=cfg)
+    return fsw.run(args.host, opts, Path(args.out) if args.out else None, Path.cwd(), args.json, mode)
+
+
+def _cmd_sweep_inbox(args) -> int:
+    import time
+
+    from . import fleet_inbox as inbox
+    from . import fleet_sweep as fsw
+    from . import fleet_sweep_store as store_mod
+    path = Path(args.inbox_store or args.store) if (args.inbox_store or args.store) else None
+    now = time.time()
+    if args.refresh:
+        mode = fsw.Mode(store_path=path)
+        with contextlib.redirect_stdout(io.StringIO()):
+            fsw.run(None, fsw.Options(tails=40), None, Path.cwd(), False, mode, now)
+    try:
+        with store_mod.Store(path or store_mod.default_path()) as store:
+            action = args.inbox_action
+            if action == "ack":
+                item = store.acknowledge(args.item_id, now, snooze_s=store_mod.parse_duration(args.snooze) if args.snooze else None)
+                print(f"{item.id}: {item.ack_state.value}" + (f" until {store_mod.iso(item.ack_until)}" if item.ack_until else ""))
+            elif action == "done":
+                item = store.mark_done(args.item_id, now)
+                print(f"{item.id}: done (it returns only if a new blocker appears)")
+            elif action == "reopen":
+                print(f"{store.reopen(args.item_id).id}: reopened")
+            else:
+                entries = inbox.build_inbox(store, now, host=args.inbox_host, limit=args.limit)
+                if args.inbox_json:
+                    print(json.dumps({"generated_at": store_mod.iso(now), "count": len(entries), "items": [e.to_dict() for e in entries]},
+                                     indent=2, sort_keys=True))
+                else:
+                    print(inbox.render_inbox(entries))
+    except store_mod.StoreError as exc:
+        print(f"sweep inbox: {exc}", file=sys.stderr)
+        return 2
+    return 0
 
 
 def _cmd_summary_manage(args) -> int:
