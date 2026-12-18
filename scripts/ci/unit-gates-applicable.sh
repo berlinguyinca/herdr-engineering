@@ -139,7 +139,9 @@ if [ -n "$use_exchange" ]; then
 fi
 
 # Compute from git. Sets verdict/reason (and base/head/target_sha/files for the record).
-target="${CI_TARGET_BRANCH:-main}"
+# CI_COMMIT_TARGET_BRANCH is what Woodpecker sets for a pull request (integrate-main.sh and main-moved-check.sh read it first); a stacked PR
+# targets its parent branch, and diffing against main there would attribute the parent PR's files to this one.
+target="${CI_COMMIT_TARGET_BRANCH:-${CI_TARGET_BRANCH:-main}}"
 base_ref="${HERDR_APPLICABILITY_BASE:-origin/${target}}"
 head_ref="${CI_COMMIT_SHA:-HEAD}"
 

@@ -313,7 +313,7 @@ def test_the_aggregate_fails_a_shard_that_ran_when_the_decision_exempts_or_the_r
     assert r.returncode == 1 and "exempted although" in r.stderr
 
 
-def test_a_shard_that_could_not_read_the_decision_publishes_none_and_fails_the_aggregate(env: Env) -> None:
+def test_a_shard_that_could_not_read_the_decision_ran_everything_so_it_never_turns_the_aggregate_red(env: Env) -> None:
     sha = env.pr("a.py")
     applicability(env, sha)
     publish_all(env, sha, "ok", SHARDS[:2])
@@ -323,7 +323,12 @@ def test_a_shard_that_could_not_read_the_decision_publishes_none_and_fails_the_a
     publish_all(env, sha, "ok", SHARDS[2:])
     broken.write_text(saved)
     r = verify(env, sha)
-    assert r.returncode == 1 and "'none'" in r.stderr
+    assert r.returncode == 0 and "fail-open fallback" in r.stdout
+    # but a shard that FAILED without a decision id is still red, and a shard under another real id still is
+    broken.write_text("garbage")
+    publish_all(env, sha, "failed", SHARDS[2:])
+    broken.write_text(saved)
+    assert verify(env, sha).returncode == 1
 
 
 def test_push_pipelines_need_no_record_and_pass_when_every_shard_ran(env: Env) -> None:
@@ -510,3 +515,18 @@ def test_main_moved_check_asks_its_own_question_and_never_reads_the_pipeline_rec
     r = subprocess.run(["bash", str(ROOT / "scripts/ci/main-moved-check.sh")], cwd=ws, env=e, capture_output=True, text=True)
     out = r.stdout + r.stderr
     assert r.returncode == 0 and "no covered path changed" in out, "the check must diff old main..new main itself, not read the PR record: " + out
+
+
+def test_a_stacked_pr_is_diffed_against_its_own_target_branch_not_main(env: Env) -> None:
+    """Woodpecker exports CI_COMMIT_TARGET_BRANCH for a PR; a PR stacked on another branch must not inherit the parent's files."""
+    parent = env.pr("a.py", branch="parent")
+    git(env.seed, "checkout", "-q", "-b", "child", parent)
+    child = commit(env.seed, "docs/child.md", "x\n")
+    git(env.seed, "push", "-q", "origin", "child")
+    ws = env.checkout(child)
+    e = env.env(child, CI_COMMIT_TARGET_BRANCH="parent")
+    e.pop("CI_TARGET_BRANCH")
+    e.pop("HERDR_APPLICABILITY_BASE", None)
+    r = sh(APPLICABLE, ws, e)
+    assert r.returncode == 3, r.stdout + r.stderr
+    assert record(env)["files"] == ["docs/child.md"] and record(env)["targetBranch"] == "parent"
