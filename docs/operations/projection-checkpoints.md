@@ -44,7 +44,7 @@ and in every exported capsule, whatever the journal holds:
   sweep. Per stream, the newest 500 events (`agent_ops._ENVELOPE_TAIL`, counted by position whatever their kind) are
   never touched, because the Agent Operations projection reads them in full. Older than that, an expired event of these
   kinds is dropped unless `carry_forward` picks it as the newest context or state of its key, so agents, tasks,
-  context and drift signals are identical. What shrinks is `/events` and replay history and `counts.events`: past the
+  context and drift signals are identical (one exception: in a stream longer than about 5,500 events, dropping history can bring an older kept `session.*`, `model.*` or `room.*` event into `carry_forward`'s 5,000-event scan, which then shows that key's real last-known value). What shrinks is `/events` and replay history and `counts.events`: past the
   window a stream keeps at most 500 + the carried events of these kinds. `session.*` and every other kind are kept.
   The durable rows are not pruned (they share entity types with kinds kept forever), so a restart reloads and re-trims them.
 
