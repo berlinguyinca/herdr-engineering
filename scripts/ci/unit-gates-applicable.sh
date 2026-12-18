@@ -63,7 +63,9 @@ package-lock.json
 scripts/ci/unit-gates-applicable.sh
 pyproject.toml
 scripts/ci/journal.sh
-scripts/ci/cache-trust.sh'
+scripts/ci/cache-trust.sh
+scripts/ci/pipeline_exchange.py
+scripts/ci/integrate-main.sh'
     ;;
   *) echo "applicability: unknown gate '${gate}' (expected unit or ui)" >&2; exit 2 ;;
 esac
@@ -102,35 +104,81 @@ case "$event" in
   *) echo "${label} applicability: event '${event}' always runs the suite"; exit 0 ;;
 esac
 
-base_ref="${HERDR_APPLICABILITY_BASE:-origin/${CI_TARGET_BRANCH:-main}}"
+# DECIDED ONCE PER PIPELINE. The sharded unit gates (three shard workflows) and ui-gates each run this script in their own checkout, at
+# different moments; if main moved in between, each would diff against a different main and one shard could run while another exempted,
+# so the aggregate `unit-gates` check could go red spuriously or go green with a shard that never ran. In CI (CI_PIPELINE_NUMBER set) the
+# first caller computes the verdict, pins the target SHA and records it in the pipeline's exchange (scripts/ci/pipeline_exchange.py,
+# first writer wins, atomic); every later caller reads that record and never diffs again. Any error reading or writing the record means
+# RUN, never exempt. Outside CI (no pipeline number) the decision is local and unrecorded.
+exchange() { python3 "$(dirname "${BASH_SOURCE[0]}")/pipeline_exchange.py" "$@"; }
+# verdict: run|exempt; sets $verdict $reason $recorded_id from the exchange record on stdout "verdict\nid\nreason".
+parse_record() {
+  local v id r
+  { read -r v; read -r id; read -r r; } <<<"$1"
+  case "$v" in run|exempt) ;; *) return 1 ;; esac
+  verdict="$v"; recorded_id="$id"; reason="$r"
+}
+finish() {
+  if [ "$verdict" = exempt ]; then echo "${label} applicability: ${reason}${recorded_id:+ [decision ${recorded_id}]}"; exit 3; fi
+  case "$reason" in
+    *"fail open"*) echo "${label} applicability: ${reason}" >&2 ;;   # a confused guard is loud: stderr, like before
+    *) echo "${label} applicability: ${reason}${recorded_id:+ [decision ${recorded_id}]}" ;;
+  esac
+  exit 0
+}
+
+verdict=run; reason=""; recorded_id=""; files=""; base=""; head=""; target_sha=""
+use_exchange=""; [ -n "${CI_PIPELINE_NUMBER:-}" ] && use_exchange=1
+
+if [ -n "$use_exchange" ]; then
+  rc=0; out="$(exchange scope-get "$gate" 2>/dev/null)" || rc=$?
+  if [ "$rc" = 0 ] && parse_record "$out"; then finish; fi
+  if [ "$rc" != 0 ] && [ "$rc" != 4 ]; then
+    verdict=run; reason="scope record unreadable (exchange exit ${rc}); running the suite (fail open)"; recorded_id=""; finish
+  fi
+fi
+
+# Compute from git. Sets verdict/reason (and base/head/target_sha/files for the record).
+# CI_COMMIT_TARGET_BRANCH is what Woodpecker sets for a pull request (integrate-main.sh and main-moved-check.sh read it first); a stacked PR
+# targets its parent branch, and diffing against main there would attribute the parent PR's files to this one.
+target="${CI_COMMIT_TARGET_BRANCH:-${CI_TARGET_BRANCH:-main}}"
+base_ref="${HERDR_APPLICABILITY_BASE:-origin/${target}}"
 head_ref="${CI_COMMIT_SHA:-HEAD}"
 
 # The checkout step fetches only the pipeline commit, so the base has to be fetched before a merge base exists.
 git rev-parse --verify -q "$base_ref" >/dev/null || git fetch -q --no-tags origin \
-  "+refs/heads/${CI_TARGET_BRANCH:-main}:${base_ref}" 2>/dev/null || true
-merge_base="$(git merge-base "$base_ref" "$head_ref" 2>/dev/null || true)"
-if [ -z "$merge_base" ]; then
-  echo "${label} applicability: no merge base against ${base_ref}; running the suite (fail open)" >&2
-  exit 0
-fi
-
-changed="$(git diff --name-only "$merge_base" "$head_ref" 2>/dev/null)" || {
-  echo "${label} applicability: could not diff ${merge_base}..${head_ref}; running the suite (fail open)" >&2
-  exit 0
-}
-
-if [ -z "$changed" ]; then
-  echo "${label} applicability: ${head_ref} is identical to the merge base; nothing to prove"
-  exit 3
-fi
-
-while IFS= read -r path; do
-  [ -n "$path" ] || continue
-  if herdr_covered_path "$path"; then
-    echo "${label} applicability: '${path}' is covered; running the suite"
-    exit 0
+  "+refs/heads/${target}:${base_ref}" 2>/dev/null || true
+target_sha="$(git rev-parse --verify -q "${base_ref}^{commit}" 2>/dev/null || true)"
+head="$(git rev-parse --verify -q "${head_ref}^{commit}" 2>/dev/null || true)"
+base="$(git merge-base "$base_ref" "$head_ref" 2>/dev/null || true)"
+compute() {
+  if [ -z "$base" ]; then
+    reason="no merge base against ${base_ref}; running the suite (fail open)"; return
   fi
-done <<< "$changed"
+  # The pinned merge base, not the moving branch name, is what is diffed.
+  if ! files="$(git diff --name-only "$base" "$head_ref" 2>/dev/null)"; then
+    files=""; reason="could not diff ${base}..${head_ref}; running the suite (fail open)"; return
+  fi
+  if [ -z "$files" ]; then
+    verdict=exempt; reason="${head_ref} is identical to the merge base; nothing to prove"; return
+  fi
+  local path
+  while IFS= read -r path; do
+    [ -n "$path" ] || continue
+    if herdr_covered_path "$path"; then reason="'${path}' is covered; running the suite"; return; fi
+  done <<< "$files"
+  verdict=exempt; reason="no covered path in $(echo "$files" | grep -c .) changed file(s); skipping the suite"
+}
+compute
 
-echo "${label} applicability: no covered path in $(echo "$changed" | grep -c .) changed file(s); skipping the suite"
-exit 3
+if [ -n "$use_exchange" ] && [ -n "$base" ] && [ -n "$head" ] && [ -n "$target_sha" ]; then
+  # The record on disk wins over what this process computed, so a racing caller cannot disagree with the first writer.
+  if out="$(printf '%s\n' "$files" | exchange scope-decide "$gate" "$target" "$target_sha" "$base" "$head" "$verdict" "$reason" 2>/dev/null)" \
+      && parse_record "$out"; then
+    finish
+  fi
+  verdict=run; reason="scope record could not be written; running the suite (fail open)"; recorded_id=""
+elif [ -n "$use_exchange" ] && [ "$verdict" = exempt ]; then
+  verdict=run; reason="cannot record an exempt decision without base, head and target SHAs; running the suite (fail open)"
+fi
+finish

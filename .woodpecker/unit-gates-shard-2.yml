@@ -70,6 +70,8 @@ steps:
 
   - name: integrate-main
     image: bash
+    environment:
+      HERDR_PIN_GROUP: unit
     commands:
       - 'set -eu'
       - 'bash scripts/ci/integrate-main.sh'
@@ -102,3 +104,20 @@ steps:
       - 'set -eu'
       - 'if [ -f .ci-unit-gates-not-applicable ] || { [ "${CI_PIPELINE_EVENT:-}" = push ] && [ "${CI_COMMIT_BRANCH:-}" = main ] && [ -f .ci-main-superseded ]; }; then echo "main-moved-check: nothing ran; nothing to re-check"; exit 0; fi'
       - 'bash scripts/ci/main-moved-check.sh'
+
+  # Publish this shard's verdict (ok / exempt) with the id of the ONE decision it ran under (scripts/ci/pipeline_exchange.py); the
+  # aggregate unit-gates workflow verifies all three published, none failed and all carry the same id. Reached only when every step
+  # above succeeded; publish-failed below covers the other case. A missing verdict fails the aggregate.
+  - name: publish-verdict
+    image: bash
+    commands:
+      - 'set -eu'
+      - 'if [ -f .ci-unit-gates-not-applicable ]; then st=exempt; else st=ok; fi'
+      - 'python3 scripts/ci/pipeline_exchange.py publish unit "${CI_WORKFLOW_NAME}" "$st"'
+
+  - name: publish-failed
+    image: bash
+    when:
+      - status: failure
+    commands:
+      - 'python3 scripts/ci/pipeline_exchange.py publish unit "${CI_WORKFLOW_NAME}" failed || true'

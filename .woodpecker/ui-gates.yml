@@ -59,6 +59,8 @@ steps:
 
   - name: integrate-main
     image: bash
+    environment:
+      HERDR_PIN_GROUP: ui
     commands:
       - 'set -eu'
       - 'bash scripts/ci/integrate-main.sh'
@@ -78,3 +80,12 @@ steps:
       - 'set -eu'
       - 'if [ -f .ci-ui-gates-not-applicable ]; then echo "ui-gates: no UI path changed; nothing to run"; exit 0; fi'
       - 'bash scripts/ci/ui-gates.sh'
+
+  # The ui decision is recorded once per pipeline like the unit gates' (scripts/ci/pipeline_exchange.py); this workflow is its only
+  # consumer, so it removes its own files for this pipeline, by exact path, when it is done, whatever the result.
+  - name: scope-cleanup
+    image: bash
+    when:
+      - status: [success, failure]
+    commands:
+      - 'python3 scripts/ci/pipeline_exchange.py cleanup ui || true'
