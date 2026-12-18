@@ -26,6 +26,20 @@ returns nonzero when preparation or publication fails. JSON output contains only
 sanitized errors, counts and recovery timings. A successful ordinary legacy
 replay does not count as a published projection checkpoint.
 
+### Bounded streams
+
+The capsule holds `repo.events`, and two streams once grew past the 1 GiB decoded section limit
+(`projection checkpoint section exceeds the decoded byte limit`, 2026-12-05 on). Both are bounded now, in memory
+and in every exported capsule, whatever the journal holds:
+
+- `scheduler_observation`: the newest 500 events per host. Readers use only the latest observation, and telemetry
+  keeps 500 samples per host, so derived state is identical. The web sweep also deletes the older durable rows
+  (`DurableEventSink.prune_scheduler_observations`); the type is in `RETENTION_TYPES`, so that does not force a full replay.
+- `token_usage`: events older than `control_plane.llm_proxy.raw_retention_days` are left out, even when the journal rows
+  are not swept yet. The prewarm, the worker refresh and the web host all read the key from the central
+  `fleet-config.yaml` (`deploy.sh` mounts it at `/etc/herdr/fleet`), not from `deploy/control-plane/config.yaml`, which is
+  only the sample. Production sets 4 days: hourly rollups do not exist yet, and 14 days at ~62k requests a day is ~1 GB.
+
 ### Prewarm versus the worker's refresh
 
 The running `herdr-cp-worker` refreshes the checkpoint every ~5 minutes and holds
