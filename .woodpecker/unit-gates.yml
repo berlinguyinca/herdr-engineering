@@ -32,6 +32,17 @@ labels:
   mem: "2G"
 
 steps:
+  # The checkout is only for scripts/ci/pipeline_exchange.py (the verification below); this workflow runs no tests.
+  - name: checkout
+    image: bash
+    commands:
+      - 'set -eu'
+      - 'test -r /etc/woodpecker-git-credentials || { echo "the job staged no forge credential" >&2; exit 1; }'
+      - 'git init -q -b "${CI_COMMIT_BRANCH:-main}" .'
+      - 'git remote add origin "https://github.com/${CI_REPO}.git"'
+      - 'git fetch --no-tags --depth 1 origin "$CI_COMMIT_SHA"'
+      - 'git checkout -q FETCH_HEAD'
+
   - name: unit-gates
     image: bash
     commands:
@@ -83,3 +94,20 @@ steps:
                 delay = interval
             time.sleep(min(delay, max(0, deadline - time.monotonic())))
         PY
+
+  # The shards being green is not enough: each published the id of the decision it ran under, and they must be one and the same. This
+  # fails a missing verdict (a shard that never reported), a failed one, a mismatched id, and a shard that ran or exempted against the
+  # pipeline's recorded verdict.
+  - name: verify-shards
+    image: bash
+    commands:
+      - 'set -eu'
+      - 'python3 scripts/ci/pipeline_exchange.py verify unit unit-gates-shard-1 unit-gates-shard-2 unit-gates-shard-3'
+
+  # Remove this pipeline's exchange files, by exact path, whatever the result (a restart is a new pipeline number and never reads them).
+  - name: exchange-cleanup
+    image: bash
+    when:
+      - status: [success, failure]
+    commands:
+      - 'python3 scripts/ci/pipeline_exchange.py cleanup unit unit-gates-shard-1 unit-gates-shard-2 unit-gates-shard-3 || true'
