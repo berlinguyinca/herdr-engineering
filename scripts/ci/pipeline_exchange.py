@@ -172,7 +172,8 @@ def publish(group: str, workflow: str, status: str, env: dict[str, str] | None =
     if status == "exempt" and (record is None or record["verdict"] != "exempt"):
         raise ExchangeError(f"{workflow} cannot publish exempt: the pipeline's decision is not an exemption")
     path = pipeline_dir(env) / workflow / "verdict.json"
-    _write_replace(path, {"group": group, "workflow": workflow, "status": status, "decision": decision})
+    _write_replace(path, {"group": group, "workflow": workflow, "status": status, "decision": decision,
+                          "headSha": (os.environ if env is None else env).get("CI_COMMIT_SHA", "")})
     return path
 
 
@@ -188,7 +189,11 @@ def verify(group: str, workflows: list[str], env: dict[str, str] | None = None) 
         print(f"verify: note: no readable decision ({exc}); every shard must have run the suite")
         for wf in workflows:
             try:
-                status = json.loads((base / _name(wf, "workflow") / "verdict.json").read_text()).get("status")
+                v = json.loads((base / _name(wf, "workflow") / "verdict.json").read_text())
+                status = v.get("status")
+                commit = (os.environ if env is None else env).get("CI_COMMIT_SHA", "")
+                if commit and v.get("headSha") != commit:
+                    status = f"verdict for another commit {v.get('headSha')}"
             except (OSError, ValueError):
                 problems.append(f"{wf}: published no verdict (missing: the shard never reported)")
                 continue
@@ -204,6 +209,10 @@ def verify(group: str, workflows: list[str], env: dict[str, str] | None = None) 
             problems.append(f"{wf}: published no verdict (missing: the shard never reported)")
             continue
         status, decision = v.get("status"), v.get("decision")
+        commit = (os.environ if env is None else env).get("CI_COMMIT_SHA", "")
+        if commit and v.get("headSha") != commit:
+            problems.append(f"{wf}: verdict was published for commit {v.get('headSha')}, this pipeline runs {commit}")
+            continue
         print(f"verify: {wf}: status={status} decision={decision}")
         if status == "failed":
             problems.append(f"{wf}: failed")

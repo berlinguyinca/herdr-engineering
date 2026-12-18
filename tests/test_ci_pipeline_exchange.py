@@ -307,7 +307,7 @@ def test_the_aggregate_fails_a_shard_that_ran_when_the_decision_exempts_or_the_r
     assert refused.returncode == 1, "an exemption can only be published against an exempt decision"
     forged = env.pdir("8") / SHARDS[0]
     forged.mkdir()
-    (forged / "verdict.json").write_text(json.dumps({"status": "exempt", "decision": record(env, pipeline="8")["id"]}))
+    (forged / "verdict.json").write_text(json.dumps({"status": "exempt", "decision": record(env, pipeline="8")["id"], "headSha": code}))
     publish_all(env, code, "ok", SHARDS[1:])
     r = verify(env, code, pipeline="8")
     assert r.returncode == 1 and "exempted although" in r.stderr
@@ -473,3 +473,15 @@ def test_a_planted_main_pin_is_ignored_unless_it_is_ancestry_of_real_main_for_th
     ws = env.checkout(sha)
     r = sh(INTEGRATE, ws, env.env(sha, HERDR_PIN_GROUP="unit", CI_COMMIT_SOURCE_BRANCH="feat"))
     assert r.returncode == 0 and "not an ancestor" in r.stderr and git(ws, "rev-parse", "origin/main") == tip
+
+
+def test_a_verdict_stamped_for_another_commit_is_not_believed(env: Env) -> None:
+    sha = env.pr("a.py")
+    applicability(env, sha)
+    publish_all(env, sha, "ok")
+    path = env.pdir() / SHARDS[0] / "verdict.json"
+    v = json.loads(path.read_text())
+    v["headSha"] = "f" * 40
+    path.write_text(json.dumps(v))
+    r = verify(env, sha)
+    assert r.returncode == 1 and "published for commit" in r.stderr
