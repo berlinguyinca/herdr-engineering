@@ -704,3 +704,25 @@ def test_guarded_hook_command_runs_under_bin_sh(tmp_path, with_binary):
     out = subprocess.run(["/bin/sh", "-c", cmd], capture_output=True, text=True)
     assert out.returncode == 0
     assert out.stdout == ("RAN memory hook claude SessionStart\n" if with_binary else "")
+
+
+def test_managed_hooks_use_the_hook_timeout_constant(home):
+    inst(home).install()
+    s = json.loads((home / ".claude/settings.json").read_text())
+    timeouts = [h["timeout"] for ev in GUARDED for e in s["hooks"][ev] for h in e["hooks"]
+                if mi.MARKER in h["command"]]
+    assert timeouts == [mi.HOOK_TIMEOUT_S] * len(GUARDED)
+    assert mi.HOOK_TIMEOUT_S >= 10
+
+
+def test_repair_upgrades_old_timeout_3_entries_in_place(home):
+    (home / ".claude").mkdir(exist_ok=True)
+    old = {ev: [{"hooks": [{"type": "command", "command": c, "timeout": 3}]}] for ev, c in GUARDED.items()}
+    path = home / ".claude/settings.json"
+    path.write_text(json.dumps({"hooks": old}, indent=2) + "\n")
+    assert inst(home).verify(["claude"]).ok is False
+    assert inst(home).repair(["claude"]).ok
+    s = json.loads(path.read_text())
+    for ev in GUARDED:
+        assert [e["hooks"][0]["timeout"] for e in s["hooks"][ev]] == [mi.HOOK_TIMEOUT_S]
+        assert len(s["hooks"][ev]) == 1

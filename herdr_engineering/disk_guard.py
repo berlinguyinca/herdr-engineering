@@ -111,6 +111,10 @@ def _wait_for_other_sweep(state_dir: Path, seconds: float) -> None:
         os.close(fd)
 
 
+#: The lowest usage line a relief sweep is run at: above 0 so ``low_water < high_water`` holds.
+_MIN_WATER = 1e-6
+
+
 def relieve(cleanup_cfg: Mapping, state_dir: Path, at_percent: float,
             busy_wait: float = BUSY_WAIT_SECONDS, *, probe: Path | None = None,
             pressure: bool = True) -> bool | None:
@@ -133,8 +137,11 @@ def relieve(cleanup_cfg: Mapping, state_dir: Path, at_percent: float,
     if not roots or _recently_triggered(state_dir, now):
         return None
     kwargs = policy_kwargs(dict(cleanup_cfg))
-    kwargs["high_water"] = max(min(kwargs["high_water"], at_percent), 1)
-    kwargs["low_water"] = min(kwargs["low_water"], kwargs["high_water"] - 1)
+    # The sweep must judge the disk under pressure from ``at_percent``, even below 1%: a reserve above 99%
+    # free or a refusal line under 1% on a large, nearly empty disk (0.7% used) is still a line the build
+    # was refused at. A floor of 1% made that sweep see no pressure and free nothing.
+    kwargs["high_water"] = max(min(kwargs["high_water"], at_percent), _MIN_WATER)
+    kwargs["low_water"] = min(kwargs["low_water"], max(kwargs["high_water"] - 1, 0.0))
     if pressure:
         kwargs["pressure_water"] = min(kwargs["pressure_water"], at_percent)
     try:

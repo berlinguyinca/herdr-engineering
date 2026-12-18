@@ -335,10 +335,23 @@ def process_snapshot(ignore_arguments_of: frozenset[int] = frozenset()) -> Snaps
         raise InspectionUnavailable("process visibility is unavailable; cleanup blocked") from error
 
 
+def utf8_env() -> dict[str, str]:
+    """The caller's environment with a UTF-8 locale every supported host has (glibc and macOS ship C.UTF-8).
+
+    ``ps`` and ``lsof`` print names in the caller's locale. Under one the host does not have (a CI agent that
+    leaks ``LANG=en_US.UTF-8`` into an image with only C/C.UTF-8/POSIX), they fall back to C and print every
+    non-ASCII byte as ``?``: a live process whose argument is ``.../dd-café`` no longer names that directory,
+    and the reaper would judge it unused. Pin the locale, decode as UTF-8, keep undecodable bytes."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("LC_")}
+    env["LC_ALL"] = env["LANG"] = "C.UTF-8"
+    return env
+
+
 def process_listing() -> list[tuple[int, str]]:
     """``(pid, command line)`` of every other process; raises ``OSError`` when ``ps`` is unusable."""
     listing = subprocess.run(
-        ["ps", "-ww", "-axo", "pid=,args="], capture_output=True, text=True, timeout=15
+        ["ps", "-ww", "-axo", "pid=,args="], capture_output=True, text=True, timeout=15,
+        env=utf8_env(), encoding="utf-8", errors="surrogateescape",
     )
     if listing.returncode or len(listing.stdout) > 32 * 2**20:
         raise OSError("process argument inspection failed")
@@ -366,6 +379,7 @@ def _process_snapshot(ignore_arguments_of: frozenset[int] = frozenset()) -> Snap
         ["lsof", "-nP", "-w", "-a", "-u", str(os.getuid()), "-F0pcnft"],
         capture_output=True,
         timeout=30,
+        env=utf8_env(),
     )
     if result.returncode != 0 or not result.stdout or len(result.stdout) > 64 * 2**20:
         raise OSError("open-file inspection failed")

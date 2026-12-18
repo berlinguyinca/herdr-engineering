@@ -270,7 +270,7 @@ def test_ship_never_overwrites_a_foreign_file(tmp_path):
 
 def test_ship_skill_text():
     body = (SHIP_DIR / "SKILL.md").read_text()
-    for needle in ("herdr-eng ship", "exit 1", "exit 2", "exit 3", "exit 4", "exit 5", "5 rounds", "Codex fallback"):
+    for needle in ("herdr-eng ship", "exit 1", "exit 2", "exit 3", "exit 4", "exit 5", "50 rounds", "Codex fallback"):
         assert needle in body
     assert "--skip-review" not in body
     assert len(body) < 4000

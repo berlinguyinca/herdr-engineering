@@ -28,3 +28,5 @@
         dest: "{{ fleet_home }}/.pi/agent/extensions/build-gate.ts"
         mode: "0644"
         owner: "{{ fleet_user }}"
+      # --check never stages the release this copies from (see gh-app-shim.yml).
+      when: not ansible_check_mode

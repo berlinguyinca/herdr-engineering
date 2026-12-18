@@ -439,6 +439,9 @@ herdr-eng fleet config init
 # time - no config values) to ~/.local/state/herdr-engineering/deploys/<sha>.json
 deploy/control-plane/deploy.sh --dry-run            # validate and show the plan
 deploy/control-plane/deploy.sh --ref origin/main    # --fleet-config PATH to override
+# Production deploys use the pinned, tested tool ~/.local/bin/herdr-deploy (same flags). Run from a checkout,
+# deploy.sh refuses when its deploy/control-plane differs from the target's: git pull first, or pass
+# --allow-script-mismatch to deploy anyway (the pinned tool only warns; HERDR_DEPLOY_TOOL names another tool path).
 
 # per-host plugin + ownership feed (hosts listed in
 # ~/.config/herdr-engineering/fleet-hosts.txt, see deploy/fleet-hosts.example.txt).
@@ -732,6 +735,9 @@ A revoked key stops working within 10 s (the proxy reloads its key table every 1
 Mint a key and an env file for a project (the key is never printed):
 `herdr-eng llm-env --project my-project` writes `~/.config/herdr-engineering/llm-my-project.env`
 (0600, `OPENAI_BASE_URL`, `OPENAI_API_KEY`); `source` it before starting an agent.
+
+Secrets in general live at one fixed path, `~/.config/herdr-engineering/secrets/<NAME>` (0700/0600), managed with
+`herdr-eng secret`; see [`docs/operations/secrets.md`](docs/operations/secrets.md).
 
 ### Sessions get the LLM env automatically
 

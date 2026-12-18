@@ -1,0 +1,74 @@
+{
+ "agent": "pi",
+ "session_id": "sess-drift",
+ "record": "[redacted]",
+ "method": "explicit",
+ "cwd": "/work/proj",
+ "prompts": [
+  {
+   "n": 1,
+   "ts": "2026-12-09T08:07:00Z",
+   "text": "Fix the flaky retry logic in the Kafka consumer so offset commits are not lost after a rebalance"
+  },
+  {
+   "n": 2,
+   "ts": "2026-12-09T08:14:00Z",
+   "text": "Add a test that reproduces the offset commit loss when the consumer rebalances during retry"
+  },
+  {
+   "n": 3,
+   "ts": "2026-12-09T08:21:00Z",
+   "text": "The retry backoff in the consumer still commits offsets too early, check the commit ordering"
+  },
+  {
+   "n": 4,
+   "ts": "2026-12-09T08:28:00Z",
+   "text": "Log every offset commit with the partition and retry count so we can see the rebalance"
+  },
+  {
+   "n": 5,
+   "ts": "2026-12-09T08:35:00Z",
+   "text": "Run the consumer tests again and show the failing retry case"
+  },
+  {
+   "n": 6,
+   "ts": "2026-12-09T09:42:00Z",
+   "text": "Make the commit retry idempotent so a rebalance does not replay offsets"
+  },
+  {
+   "n": 7,
+   "ts": "2026-12-09T09:49:00Z",
+   "text": "Pause that. Redesign the landing page hero banner with a bolder typography scale"
+  },
+  {
+   "n": 8,
+   "ts": "2026-12-09T09:56:00Z"
+  },
+  {
+   "n": 9,
+   "ts": "2026-12-09T09:03:00Z"
+  },
+  {
+   "n": 10,
+   "ts": "2026-12-09T09:10:00Z",
+   "text": "Make the footer links collapse into an accordion on mobile screens"
+  },
+  {
+   "n": 11,
+   "ts": "2026-12-09T09:17:00Z",
+   "text": "Add a gradient to the call to action button on the landing page"
+  },
+  {
+   "n": 12,
+   "ts": "2026-12-09T10:24:00Z",
+   "text": "Swap the hero illustration for a photo and adjust the banner crop"
+  }
+ ],
+ "prompts_total": 12,
+ "usage": [],
+ "coverage": {
+  "verdict": "complete",
+  "gaps": []
+ },
+ "read_only": true
+}

@@ -1,0 +1,59 @@
+##uname
+Darwin
+##df
+Filesystem   1024-blocks      Used Available Capacity  Mounted on
+/dev/disk3s5   971298980 735902168 208829636    78%    /System/Volumes/Data
+##mem
+The system has 103079215104 (6291456 pages with a page size of 16384).
+System-wide memory free percentage: 92%
+##builds
+{
+  "builds": {
+    "builds": 0,
+    "by_cmd_kind": {},
+    "failed": 0,
+    "total_host_disk_write_bytes_delta": 0,
+    "total_proc_io_write_bytes": 0,
+    "unavailable_seen": []
+  },
+  "occupancy": [
+    {
+      "held": false,
+      "holder": {},
+      "slot": 0
+    },
+    {
+      "held": false,
+      "holder": {},
+      "slot": 1
+    },
+    {
+      "held": false,
+      "holder": {},
+      "slot": 2
+    },
+    {
+      "held": false,
+      "holder": {},
+      "slot": 3
+    }
+  ],
+  "slot_suggestion": {
+    "adaptive_enabled": false,
+    "advisory": true,
+    "inputs": {
+      "builds_considered": 0,
+      "cores": 30,
+      "load1": 4.740234375,
+      "max_slots": 4,
+      "mem_available_kb": null,
+      "min_slots": 1
+    },
+    "reasons": [
+      "no_history"
+    ],
+    "recommended": 4
+  },
+  "slots": 4
+}
+##end

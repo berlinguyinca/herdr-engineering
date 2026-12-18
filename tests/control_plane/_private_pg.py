@@ -8,6 +8,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from tests.pg_initdb import run_initdb
+
 
 def _bin(name):
     for d in sorted(Path("/usr/lib/postgresql").glob("*/bin"), reverse=True):
@@ -25,7 +27,7 @@ def private_postgres(*sql_files):
     with tempfile.TemporaryDirectory(prefix="pi-pg-") as tmp:
         data, sock = Path(tmp, "data"), Path(tmp, "sock")
         sock.mkdir()
-        subprocess.run([initdb, "-D", str(data), "-A", "trust", "-U", "t"], check=True, capture_output=True)
+        run_initdb(initdb, data, "-A", "trust", "-U", "t")
         opts = f"-c listen_addresses= -c unix_socket_directories={sock} -c fsync=off -c dynamic_shared_memory_type=mmap"
         subprocess.run([pg_ctl, "-D", str(data), "-o", opts, "-w", "start", "-l", str(Path(tmp, "log"))], check=True, capture_output=True)
         try:

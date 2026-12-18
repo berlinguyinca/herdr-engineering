@@ -1,0 +1,14 @@
+  Cleanup: delete the exploratory branches fix/baseline-compliance-only, fix/baseline-compliance-secretscan and chore/review-archives-to-lfs, plus the gate4-spec and watch-one-tap worktrees once their PRs are resolved.
+
+  One process change: your global rules now say to review and merge with herdr-eng ship, which reviews with Opus, pushes, and lets CI merge. I merged #125 by hand before that change. I'll use herdr-eng ship from here on.
+
+  Context: this session is long. I'd start a fresh one for any new feature and carry over only this status.
+
+  I'd start with the Watch hardware test, since the rest depends on it. In the meantime I can do the simulator screenshots, or the Gate 4 wrap-up, if you tell me which.
+
+✻ Churned for 15s · done 10:23 PM
+                                                                                                                                                                                                                    new task? /clear to save 168.3k tokens
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ auto mode on (shift+tab to cycle) · ← 4 agents

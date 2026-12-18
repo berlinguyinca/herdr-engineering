@@ -1,0 +1,3 @@
+ Continue with the remaining 3 steps? (y/n)
+
+~/IdeaProjects/demo │ feat/demo │ metabolomics/qwen4

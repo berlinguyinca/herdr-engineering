@@ -43,6 +43,9 @@
     - name: "Converge herdr-eng + fabric auto-registration agent"
       ansible.builtin.include_tasks: ../tasks/fabric-agent.yml
 
+    - name: "Install gh-app-shim as gh (agent gh reads on the GitHub App's rate limit)"
+      ansible.builtin.include_tasks: ../tasks/gh-app-shim.yml
+
     - name: "Converge the host cleanup companion and preserve its policy"
       ansible.builtin.include_tasks: ../tasks/build-cleanup.yml
 

@@ -1,0 +1,11 @@
+  API Error: 429 · You've hit your usage limit · resets Dec 2 at 9am. Purchase more credits to continue.
+
+   Login
+
+   Browser didn't open? Use the url below to sign in (c to copy)
+
+https://claude.com/cai/oauth/authorize?REDACTED
+
+   Paste code here if prompted >
+
+   Esc to cancel

@@ -11,7 +11,6 @@ import yaml
 
 REPO = Path(__file__).resolve().parent.parent
 PLAY = REPO / "ansible" / "playbooks" / "ci-runner-env.yml"
-CRON = (REPO / ".woodpecker" / "main-cron.yml").read_text()
 needs_ansible = pytest.mark.skipif(shutil.which("ansible-playbook") is None, reason="ansible not installed")
 
 
@@ -26,7 +25,6 @@ def test_play_targets_ci_runners_and_carries_no_private_values():
 
 
 def test_the_variable_the_pipeline_requires_is_the_one_provisioned():
-    assert "WPCI_CI_DIR" in CRON
     dropin = next(t for t in _play()["tasks"] if "Install the WPCI" in t["name"])
     assert "WOODPECKER_ENVIRONMENT=WPCI_CI_DIR:" in dropin["ansible.builtin.copy"]["content"]
 

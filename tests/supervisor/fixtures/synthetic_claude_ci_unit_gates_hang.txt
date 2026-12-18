@@ -1,0 +1,11 @@
+⏺ Bash(gh pr checks 1104)
+  ⎿  ci/woodpecker/pr/lint	pass	3m
+     ci/woodpecker/pr/unit-gates	pending	1h12m
+     ci/woodpecker/pr/ui-gates	pass	9m
+
+⏺ unit-gates has not reported yet; waiting.
+
+────────────────────────────────────────────────────────────────────────────────
+❯ 
+────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ auto mode on (shift+tab to cycle)

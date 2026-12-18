@@ -7,6 +7,7 @@ import tempfile
 from pathlib import Path
 
 import pytest
+from tests.pg_initdb import run_initdb
 
 SQL = Path(__file__).parents[2] / "deploy/control-plane/migrations/0020_project_intelligence.sql"
 TABLES = ("pi_record", "pi_source_state", "pi_event", "pi_outbox", "pi_relationship", "pi_finding", "pi_audit")
@@ -43,7 +44,7 @@ def test_up_rerun_down_on_private_postgres():
     with tempfile.TemporaryDirectory(prefix="pi-mig-") as tmp:
         data, sock = Path(tmp, "data"), Path(tmp, "sock")
         sock.mkdir()
-        subprocess.run([initdb, "-D", str(data), "-A", "trust", "-U", "t"], check=True, capture_output=True)
+        run_initdb(initdb, data, "-A", "trust", "-U", "t")
         opts = f"-c listen_addresses= -c unix_socket_directories={sock} -c fsync=off -c dynamic_shared_memory_type=mmap"
         subprocess.run([pg_ctl, "-D", str(data), "-o", opts, "-w", "start", "-l", str(Path(tmp, "log"))],
                        check=True, capture_output=True)

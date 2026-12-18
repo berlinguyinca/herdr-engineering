@@ -153,6 +153,21 @@ def git(*args, cwd):
                         "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"})
 
 
+def _pressure_line(path: Path) -> float:
+    """A usage line the filesystem under ``path`` is above. A fixed 1% assumes at least 1% used, which a large,
+    nearly empty disk (a CI node's /tmp: 0.7%) never reaches, so the sweep saw no pressure and removed nothing."""
+    usage = cleanup._usage(path)
+    if usage <= 0:
+        pytest.skip("the filesystem reports no usage at all")
+    return usage / 2
+
+
+def _unkeepable_reserve(path: Path) -> float:
+    """A free-space reserve (percent) the filesystem under ``path`` cannot keep: the 99% a test used is kept by a
+    disk under 1% used."""
+    return 100 - _pressure_line(path)
+
+
 # --- D. disk-budget guard ------------------------------------------------------------------
 
 def guard_policy(root: Path, refuse: float) -> dict:
@@ -642,7 +657,7 @@ def test_a_reserve_refusal_cleans_up_then_exits_75_never_a_crash(tmp_path):
     projects = tmp_path / "projects"
     projects.mkdir()
     make_target(projects, age_hours=48)
-    set_reserve(env, 99, roots=[str(projects)])  # no tier can ever keep 99% free
+    set_reserve(env, _unkeepable_reserve(tmp_path), roots=[str(projects)])  # no tier can keep that much free
     repo, _ = crate_with_worktree(tmp_path)
     refused = build(repo, home, env)
     assert refused.returncode == disk_guard.EXIT_REFUSED, refused.stderr
@@ -652,7 +667,7 @@ def test_a_reserve_refusal_cleans_up_then_exits_75_never_a_crash(tmp_path):
 @pytest.mark.integration
 def test_an_operator_owned_target_is_decided_before_and_without_the_managed_tier(tmp_path):
     home, env = cargo_env(tmp_path)
-    set_reserve(env, 99)  # the managed tier could never be used, but this build never writes there
+    set_reserve(env, _unkeepable_reserve(tmp_path))  # the managed tier could never be used, but this build never writes there
     repo, _ = crate_with_worktree(tmp_path)
     (repo / "target").mkdir()
     built = build(repo, home, env)
@@ -678,36 +693,36 @@ def test_the_reserve_check_and_the_sweep_use_the_one_df_figure(root):
 
 
 def test_a_reserve_cleanup_is_not_pressure_mode(root, state_env):
-    """The reserve line (here 1%) must not make the short idle floor apply: only ``pressure_percent`` does."""
+    """The reserve line (here half the disk's real usage) must not make the short idle floor apply: only ``pressure_percent`` does."""
     recent = make_target(root, "recent", age_hours=3)
     old = make_target(root, "old", age_hours=48)
-    ran = disk_guard.relieve(_policy(root), state_env, 1, pressure=False)
+    ran = disk_guard.relieve(_policy(root), state_env, _pressure_line(root), pressure=False)
     assert ran is True and recent.exists() and not old.exists()
     shutil.rmtree(state_env)
-    ran = disk_guard.relieve(_policy(root), state_env, 1, pressure=True)  # the guard's refusal line
+    ran = disk_guard.relieve(_policy(root), state_env, _pressure_line(root), pressure=True)  # the guard's refusal line
     assert ran is True and not recent.exists()
 
 
 def test_a_cleanup_only_touches_roots_on_the_filesystem_under_pressure(root, state_env):
     old = make_target(root, "old", age_hours=48)
     elsewhere = os.stat(root).st_dev + 1  # a different filesystem than the root's
-    result = cleanup.run_once([root], state_env, high_water=1, low_water=0, only_device=elsewhere)
+    result = cleanup.run_once([root], state_env, high_water=_pressure_line(root), low_water=0, only_device=elsewhere)
     assert result["roots"] == [] and old.exists()
-    result = cleanup.run_once([root], state_env, high_water=1, low_water=0, only_device=os.stat(root).st_dev)
+    result = cleanup.run_once([root], state_env, high_water=_pressure_line(root), low_water=0, only_device=os.stat(root).st_dev)
     assert result["removed"] == [str(old)]
 
 
 def test_a_failed_cleanup_does_not_start_the_cooldown(tmp_path, root):
     blocker = tmp_path / "not-a-directory"
     blocker.write_text("x")
-    assert disk_guard.relieve(_policy(root), blocker / "state", 1) is None  # the sweep itself cannot start
+    assert disk_guard.relieve(_policy(root), blocker / "state", _pressure_line(root)) is None  # the sweep itself cannot start
     good = tmp_path / "state"
-    assert disk_guard.relieve(_policy(root), good, 1) is not None  # not suppressed by the failure
+    assert disk_guard.relieve(_policy(root), good, _pressure_line(root)) is not None  # not suppressed by the failure
 
 
 def test_a_reserve_miss_with_an_empty_build_cleanup_key_exits_75_not_a_crash(tmp_path):
     home, env = cargo_env(tmp_path)
-    set_reserve(env, 99)
+    set_reserve(env, _unkeepable_reserve(tmp_path))
     path = Path(env["HERDR_ENGINEERING_CONFIG"])
     path.write_text(path.read_text() + "build_cleanup:\n")  # YAML null: no value
     repo, _ = crate_with_worktree(tmp_path)
@@ -719,7 +734,7 @@ def test_a_reserve_miss_with_an_empty_build_cleanup_key_exits_75_not_a_crash(tmp
 @pytest.mark.integration
 def test_a_reserve_refusal_with_cleanup_disabled_does_not_claim_a_cleanup(tmp_path):
     home, env = cargo_env(tmp_path)
-    set_reserve(env, 99, enabled=False)
+    set_reserve(env, _unkeepable_reserve(tmp_path), enabled=False)
     repo, _ = crate_with_worktree(tmp_path)
     refused = build(repo, home, env)
     assert refused.returncode == disk_guard.EXIT_REFUSED, refused.stderr
@@ -827,14 +842,14 @@ def test_a_failed_sweep_backs_off_briefly_and_says_why(root, state_env):
     the reason, so a permanent cause is not retried by every build start; it retries after two minutes."""
     cache = make_target(root, age_hours=48)
     state = cache / "state"
-    assert disk_guard.relieve(_policy(root), state, 1) is False
+    assert disk_guard.relieve(_policy(root), state, _pressure_line(root)) is False
     stamp = json.loads((state / "disk-guard.json").read_text())
     assert "Maintenance state is inside cleanup target" in stamp["aborted"]
     assert disk_guard.last_abort(state) == stamp["aborted"]
-    assert disk_guard.relieve(_policy(root), state, 1) is None  # backing off
+    assert disk_guard.relieve(_policy(root), state, _pressure_line(root)) is None  # backing off
     stamp["triggered_at"] -= 130  # past the two minutes, well inside the ten of a normal sweep
     (state / "disk-guard.json").write_text(json.dumps(stamp))
-    assert disk_guard.relieve(_policy(root), state, 1) is False  # tried again
+    assert disk_guard.relieve(_policy(root), state, _pressure_line(root)) is False  # tried again
     assert cache.exists()
 
 
@@ -855,10 +870,10 @@ def test_a_target_that_always_errors_does_not_disable_the_cooldown(root, state_e
     (bad / "debug/link").symlink_to(bad / "debug/artifact")
     _age(bad)
     good = make_managed(root, "good")
-    assert disk_guard.relieve(_policy(root), state_env, 1) is True  # the good target went
+    assert disk_guard.relieve(_policy(root), state_env, _pressure_line(root)) is True  # the good target went
     assert not good.exists() or sorted(os.listdir(good)) == sorted([".herdr-cargo-target.json", "CACHEDIR.TAG"])
     assert (state_env / "disk-guard.json").exists()
-    assert disk_guard.relieve(_policy(root), state_env, 1) is None  # inside the cooldown
+    assert disk_guard.relieve(_policy(root), state_env, _pressure_line(root)) is None  # inside the cooldown
 
 
 def test_a_boolean_build_cleanup_keeps_what_an_earlier_source_set(tmp_path):
@@ -887,7 +902,7 @@ def test_build_cleanup_false_means_disabled_everywhere(tmp_path):
 @pytest.mark.integration
 def test_a_boolean_build_cleanup_never_crashes_the_wrapper(tmp_path):
     home, env = cargo_env(tmp_path)
-    set_reserve(env, 99)
+    set_reserve(env, _unkeepable_reserve(tmp_path))
     path = Path(env["HERDR_ENGINEERING_CONFIG"])
     settings = yaml.safe_load(path.read_text())
     settings["build_cleanup"] = False
@@ -902,7 +917,7 @@ def test_an_explicit_root_is_swept_even_when_the_background_job_is_disabled(tmp_
     projects = tmp_path / "projects"
     projects.mkdir()
     stale = make_target(Path(os.path.realpath(projects)), age_hours=48)
-    settings = {"build_cleanup": {"enabled": False, "high_water_percent": 1, "low_water_percent": 0}}
+    settings = {"build_cleanup": {"enabled": False, "high_water_percent": _pressure_line(projects), "low_water_percent": 0}}
     plain = run_cli(tmp_path, "build-cleanup", "run", settings=settings)
     assert json.loads(plain.stdout)["status"] == "disabled", plain.stdout + plain.stderr  # the job stays off
     swept = run_cli(tmp_path, "build-cleanup", "run", "--root", str(projects), settings=settings)
@@ -918,7 +933,7 @@ def test_a_refusal_inside_the_cooldown_does_not_claim_a_cleanup(tmp_path):
     projects = tmp_path / "projects"
     projects.mkdir()
     stale = make_target(projects, age_hours=48)
-    set_reserve(env, 99, roots=[str(projects)])
+    set_reserve(env, _unkeepable_reserve(tmp_path), roots=[str(projects)])
     stamp_dir = tmp_path / "state/build-gates"
     stamp_dir.mkdir(parents=True)
     (stamp_dir / "disk-guard.json").write_text(json.dumps({"triggered_at": time.time()}))  # swept moments ago
@@ -930,6 +945,6 @@ def test_a_refusal_inside_the_cooldown_does_not_claim_a_cleanup(tmp_path):
 
 def test_the_reserve_refusal_does_not_claim_a_cleanup_that_removed_nothing(root, state_env):
     make_target(root, "fresh", age_hours=1)  # too young to remove
-    ran = disk_guard.relieve(_policy(root), state_env, 1)
+    ran = disk_guard.relieve(_policy(root), state_env, _pressure_line(root))
     assert ran is False  # a sweep ran, nothing was removed: nothing to claim
 

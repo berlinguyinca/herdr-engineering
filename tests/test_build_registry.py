@@ -488,15 +488,23 @@ def test_request_cancel_makes_owner_terminate_its_own_child(tmp_path):
 
 
 def test_heartbeat_thread_extends_lease_while_child_runs(tmp_path):
-    proc = _wrapper(tmp_path, ["sleep", "30"], preamble="br.DEFAULT_LEASE_TTL_S = 0.6; ")
+    ttl = 0.6
+    proc = _wrapper(tmp_path, ["sleep", "30"], preamble=f"br.DEFAULT_LEASE_TTL_S = {ttl}; ")
     try:
         att = _wait_running(tmp_path)
         r = br.Registry(tmp_path)
         first = r.get_lease(tmp_path)["heartbeat_ts"]
-        time.sleep(1.5)  # > ttl: only heartbeats keep it valid
+        # Wait (generous deadline, load-robust) until a heartbeat lands past the
+        # original TTL window: only the heartbeat thread can have written it.
+        deadline = time.monotonic() + 60
         later = r.get_lease(tmp_path)
-        assert later["heartbeat_ts"] > first
-        assert br.active_scopes(tmp_path) == [os.path.realpath(tmp_path)]
+        while later["heartbeat_ts"] < first + ttl + 0.05 and time.monotonic() < deadline:
+            time.sleep(0.05)
+            later = r.get_lease(tmp_path)
+        assert later["heartbeat_ts"] >= first + ttl + 0.05
+        # Evaluated at a fixed instant just past the original expiry, so scheduler
+        # starvation between heartbeats cannot make the lease look expired.
+        assert br.active_scopes(tmp_path, now=first + ttl + 0.05) == [os.path.realpath(tmp_path)]
         assert later["owner_attempt_id"] == att["attempt_id"]
     finally:
         proc.kill()

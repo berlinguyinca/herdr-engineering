@@ -1,0 +1,65 @@
+{
+ "agent": "claude",
+ "session_id": "sess-handoff_first_drifted",
+ "record": "[redacted]",
+ "method": "explicit",
+ "cwd": "/work/proj",
+ "prompts": [
+  {
+   "n": 1,
+   "ts": "2026-12-09T08:00:00Z",
+   "text": "Resume HerdR handoff handoff_0123456789abcdef0123456789abcdef. First read /home/u/.local/share/herdr-handoff/store/outbox/handoff_0123.json in full"
+  },
+  {
+   "n": 2,
+   "ts": "2026-12-09T08:01:00Z",
+   "text": "Add a test that reproduces the offset commit loss when the consumer rebalances during retry"
+  },
+  {
+   "n": 3,
+   "ts": "2026-12-09T08:02:00Z",
+   "text": "The retry backoff in the consumer still commits offsets too early, check the commit ordering"
+  },
+  {
+   "n": 4,
+   "ts": "2026-12-09T08:03:00Z",
+   "text": "Log every offset commit with the partition and retry count so we can see the rebalance"
+  },
+  {
+   "n": 5,
+   "ts": "2026-12-09T08:04:00Z",
+   "text": "Run the consumer tests again and show the failing offset commit assertion"
+  },
+  {
+   "n": 6,
+   "ts": "2026-12-09T08:05:00Z",
+   "text": "Make the commit retry idempotent so a rebalance does not duplicate offset commits"
+  },
+  {
+   "n": 7,
+   "ts": "2026-12-09T08:06:00Z",
+   "text": "Pause that. Redesign the landing page hero banner typography and spacing"
+  },
+  {
+   "n": 8,
+   "ts": "2026-12-09T08:07:00Z",
+   "text": "Make the footer links collapse into an accordion on small screens"
+  },
+  {
+   "n": 9,
+   "ts": "2026-12-09T08:08:00Z",
+   "text": "Add a gradient to the call to action button on the landing page"
+  },
+  {
+   "n": 10,
+   "ts": "2026-12-09T08:09:00Z",
+   "text": "Swap the hero illustration for a photo and adjust the banner crop"
+  },
+  {
+   "n": 11,
+   "ts": "2026-12-09T08:10:00Z",
+   "text": "Tighten the pricing table spacing and typography on the landing page"
+  }
+ ],
+ "prompts_total": 11
+}

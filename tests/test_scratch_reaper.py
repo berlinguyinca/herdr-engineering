@@ -1614,3 +1614,31 @@ def test_records_that_keep_vanishing_fail_closed(tmp_path: Path) -> None:
         stop.set()
         thread.join()
     assert errors and "vanished" in str(errors[0])
+
+
+def test_a_non_ascii_argument_is_seen_under_a_locale_the_host_does_not_have(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A CI agent leaks LANG=en_US.UTF-8 into an image that lacks it; ps then printed "café" as "caf?", so a
+    # live process using .../dd-café no longer named it and the reaper judged it unused.
+    from herdr_engineering.scratch_safety import process_listing
+
+    monkeypatch.setenv("LANG", "xx_XX.UTF-8")
+    monkeypatch.setenv("LC_ALL", "xx_XX.UTF-8")
+    anchor = tmp_path / "dd-café"
+    anchor.mkdir()
+    child = subprocess.Popen(
+        [sys.executable, "-c", 'import time; print("ready",flush=True); time.sleep(300)', str(anchor)],
+        stdout=subprocess.PIPE,
+        text=True,
+        env={**os.environ, "LC_ALL": "C.UTF-8", "LANG": "C.UTF-8"},
+    )
+    try:
+        assert child.stdout is not None and child.stdout.readline().strip() == "ready"
+        commands = [command for pid, command in process_listing() if pid == child.pid]
+        assert commands and str(anchor) in commands[0], commands
+    finally:
+        child.terminate()
+        child.wait(timeout=5)
+        if child.stdout is not None:
+            child.stdout.close()

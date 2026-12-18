@@ -65,13 +65,13 @@ services:
     command:
       - postgres
       - -c
-      - shared_buffers=8GB
+      - shared_buffers=1GB
       - -c
       - effective_cache_size=96GB
       - -c
       - work_mem=32MB
       - -c
-      - maintenance_work_mem=1GB
+      - maintenance_work_mem=256MB
       - -c
       - random_page_cost=1.1
       - -c
@@ -107,6 +107,9 @@ services:
     # for on-host `herdr-eng control-plane migrate` convenience.
     ports:
       - "127.0.0.1:${HERDR_CP_PG_PORT:-5432}:5432"
+    # W4a safety cap: stays unlimited (0) until the operator sets it from measured peak + 30%
+    # (docs/specs/2026-12-05-control-plane-memory-design.md, section 3 Budget).
+    mem_limit: ${FABRIC_MEM_LIMIT_POSTGRES:-0}
 
   rustfs:
     # Pinned: minio/minio:latest is not always pullable; this RELEASE tag is
@@ -212,6 +215,9 @@ services:
       - "control-plane-web"
       - "--fleet-config"
       - "/etc/herdr/fleet/fleet-config.yaml"
+    # W4a safety cap: stays unlimited (0) until the operator sets it from measured peak + 30%
+    # (docs/specs/2026-12-05-control-plane-memory-design.md, section 3 Budget).
+    mem_limit: ${FABRIC_MEM_LIMIT_WEB:-0}
 
   # ---- OPTIONAL: same-origin key-injecting proxy for the browser dashboard (keyed mode) ---
   # Opt-in: `docker compose --profile dashboard-proxy up -d dashboard-proxy`. Needs
@@ -306,6 +312,9 @@ services:
       - "/app/control-plane/migrations"
       - "--fleet-config"
       - "/etc/herdr/fleet/fleet-config.yaml"
+    # W4a safety cap: stays unlimited (0) until the operator sets it from measured peak + 30%
+    # (docs/specs/2026-12-05-control-plane-memory-design.md, section 3 Budget).
+    mem_limit: ${FABRIC_MEM_LIMIT_WORKER:-0}
 
   # ---- fabric LLM gateway (project keys + token accounting) --------------------
   # OpenAI-compatible forwarder: agents use a per-project key minted via

@@ -1,0 +1,11 @@
+##uname
+Linux
+##df
+Filesystem          1024-blocks    Used Available Capacity Mounted on
+/dev/mapper/rl-home    31391744 3986140  1048576      13% /home
+##mem
+               total        used        free      shared  buff/cache   available
+Mem:     66855297024  2427760640 45784563712   172060672 19561029632 64427536384
+Swap:     8589930496           0  8589930496
+##builds
+##end

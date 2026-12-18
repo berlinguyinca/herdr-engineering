@@ -43,7 +43,14 @@ def test_a_zombie_under_a_herdr_named_parent_does_not_fail_the_scan(tmp_path: Pa
                 break
             time.sleep(0.05)
         assert state == "Z"
-        _process_paths()  # must skip the zombie, not raise
+        # Scan this test's own two processes through a view of /proc, not the whole host: a shared CI node can hold an unrelated
+        # process named herdr whose exe this user may not read, which the scan rightly refuses (fail closed) and which says
+        # nothing about the zombie. The view's entries are the real /proc/<pid> directories.
+        view = tmp_path / "proc"
+        view.mkdir()
+        for pid in (parent.pid, child):
+            (view / str(pid)).symlink_to(f"/proc/{pid}", target_is_directory=True)
+        _process_paths(view)  # must skip the zombie, not raise
     finally:
         parent.kill()
         parent.wait()

@@ -234,6 +234,16 @@ def run_doctor(config: dict[str, Any] | None = None,
         report.add(name, "ok" if ok else ("fail" if strict and finding.blocking else "warn"),
                    finding.detail + (f"; fix: {finding.fix}" if finding.fix else ""), {"state": finding.state.value})
 
+    # sessions the controller can see: Herdr's agent-state integrations must be installed for every harness that runs
+    try:
+        from .handoff_controller_state import integration_items
+        rows = integration_items(os.environ)
+        bad = [r for r in rows if r.action == "missing"]
+        report.add("handoff_sessions", ("fail" if strict else "warn") if bad else ("ok" if rows[0].action == "ok" else "unknown"),
+                   "; ".join(r.detail for r in (bad or rows)), {"missing": [r.target for r in bad]})
+    except Exception as exc:  # doctor must never crash on an optional section
+        report.add("handoff_sessions", "warn", f"integration check failed: {type(exc).__name__}")
+
     # herdr-memory managed adapters (only when opted in; never fake healthy)
     try:
         from .memory_install import MemoryInstaller
@@ -265,6 +275,8 @@ def run_doctor(config: dict[str, Any] | None = None,
 
     _add_build_cache_toolchain(report)
     _add_build_hygiene(report, config or {})
+    _add_secrets(report)
+    _add_gh_app_shim(report)
 
     # external providers
     ci_offline = not (config or {}).get("ci", {}).get("provider")
@@ -272,6 +284,45 @@ def run_doctor(config: dict[str, Any] | None = None,
                "no CI provider configured (offline-safe)" if ci_offline
                else "CI provider configured")
     return report
+
+
+def _add_secrets(report: DoctorReport) -> None:
+    """Perms of the local secret store and registry names missing on this host. Names only, never values."""
+    try:
+        from . import secrets as store
+        problems: list[str] = []
+        fixes: list[str] = []
+        dir_problem = store.dir_problem()
+        if dir_problem:
+            problems.append(dir_problem)
+            d = store.secrets_dir()
+            if d.is_symlink() or (d.exists() and not d.is_dir()):
+                fixes.append(f"move {d} aside (mv {d} {d}.old), then herdr-eng secret set <NAME>; nothing is deleted automatically")
+            else:
+                fixes.append(store.FIX_PERMS)
+        entries = store.list_entries()
+        bad = [e.name for e in entries if e.status == "bad-mode"]
+        if bad:
+            problems.append("files with mode != 0600: " + ", ".join(bad))
+            if store.FIX_PERMS not in fixes:
+                fixes.append(store.FIX_PERMS)
+        unsafe = [e for e in entries if e.status == "unsafe"]
+        for e in unsafe:       # not a permission problem: the reader refuses it; fix-perms would not help
+            problems.append(f"{e.name} refused by the reader: {e.fix}")
+            fixes.append(f"repair or replace {e.name} (herdr-eng secret set {e.name})")
+        missing = [e.name for e in entries if e.status == "missing"]
+        if missing:
+            problems.append("missing on this host: " + ", ".join(missing))
+            fixes.extend(f"herdr-eng secret set {n}" for n in missing)
+        data = {"dir": str(store.secrets_dir()), "missing": missing, "bad_mode": bad, "unsafe": [e.name for e in unsafe]}
+        if problems:
+            report.add("secrets", "warn", "; ".join(problems) + " | fix: " + "; ".join(fixes or [store.FIX_PERMS]), data)
+        else:
+            report.add("secrets", "ok", f"secret store ok ({store.secrets_dir()})", data)
+    except Exception as exc:  # doctor must never crash on an optional section
+        from .secrets import SecretError
+        detail = str(exc) if isinstance(exc, SecretError) else type(exc).__name__
+        report.add("secrets", "warn", f"secret store check failed: {detail}")
 
 
 _SCCACHE_FIX = "scripts/install.sh --build-cache-tools-only"
@@ -309,6 +360,48 @@ def _add_build_cache_toolchain(report: DoctorReport) -> None:
     report.add("build_cache_python_deps", "warn" if absent else "ok",
                f"missing python modules: {', '.join(absent)}; fix: pip install -e ." if absent
                else "python deps import (PyYAML)")
+
+
+_GH_SHIM_MARKS = (b"herdr-gh-app-shim", b"gh wrapper: run agent `gh` calls on the herdr-engineering")
+_GH_SHIM_FIX = "ansible-playbook -i inventory/hosts.yml playbooks/fleet-sync.yml -l <host> (or scripts/install-gh-app-shim.sh scripts/gh-app-shim)"
+
+
+def gh_app_shim_status(path_env: str, home: Path) -> tuple[str, str, dict[str, Any]]:
+    """(status, detail, data) for the gh-app-shim: is the first `gh` on PATH the shim, and is the App key usable.
+
+    Without the shim, agent and service `gh` reads use the operator's personal 5000/h, which Woodpecker
+    shares for commit statuses and config fetches (docs/operations/gh-app-shim.md).
+    """
+    import shutil
+
+    gh = shutil.which("gh", path=path_env)
+    key = home / ".config" / "herdr-engineering" / "github-app" / "github-app.pem"
+    data: dict[str, Any] = {"gh": gh, "key": str(key), "fix": _GH_SHIM_FIX}
+    if gh is None:
+        return "warn", "no gh on PATH", data
+    try:
+        with open(gh, "rb") as fh:
+            head = fh.read(4096)
+    except OSError:
+        head = b""
+    if not any(mark in head for mark in _GH_SHIM_MARKS):
+        return "warn", f"gh on PATH is {gh}, not the gh-app-shim: agent gh calls use the operator's login; fix: {_GH_SHIM_FIX}", data
+    try:
+        mode = key.stat().st_mode & 0o777
+    except OSError:
+        return "warn", f"gh-app-shim at {gh}, but the App key {key} is missing: every call falls back to the operator's login", data
+    if mode & 0o077:
+        return "warn", f"gh-app-shim at {gh}, but the App key {key} has mode {mode:o} (the shim needs 0600): it falls back", data
+    return "ok", f"gh-app-shim at {gh}, App key present", data
+
+
+def _add_gh_app_shim(report: DoctorReport) -> None:
+    try:
+        status, detail, data = gh_app_shim_status(os.environ.get("PATH", ""), Path.home())
+    except Exception as exc:  # doctor must never crash on an optional section
+        report.add("gh_app_shim", "warn", f"gh-app-shim check failed: {type(exc).__name__}")
+        return
+    report.add("gh_app_shim", status, detail, data)
 
 
 def _add_build_hygiene(report: DoctorReport, config: dict[str, Any]) -> None:

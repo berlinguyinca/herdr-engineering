@@ -1,0 +1,13 @@
+⏺ Running the test suite to confirm the fix.
+
+╭──────────────────────────────────────────────────────────────────────────────╮
+│ Bash command                                                                 │
+│                                                                              │
+│   python -m pytest tests/test_widget.py -q                                   │
+│   Run the widget tests                                                       │
+│                                                                              │
+│ Do you want to proceed?                                                      │
+│ ❯ 1. Yes                                                                     │
+│   2. Yes, and don't ask again for python -m pytest commands in /Users/user/w │
+│   3. No, and tell Claude what to do differently (esc)                        │
+╰──────────────────────────────────────────────────────────────────────────────╯

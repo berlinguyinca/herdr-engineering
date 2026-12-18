@@ -1,0 +1,144 @@
+##uname
+Darwin
+##df
+Filesystem   1024-blocks      Used Available Capacity  Mounted on
+/dev/disk3s5   971350180 891419140  34405712    97%    /System/Volumes/Data
+##mem
+The system has 51539607552 (3145728 pages with a page size of 16384).
+System-wide memory free percentage: 66%
+##builds
+{
+  "builds": {
+    "builds": 856,
+    "by_cmd_kind": {
+      "cargo build": {
+        "count": 241,
+        "p50_elapsed_s": 0.2812,
+        "p95_elapsed_s": 31.05
+      },
+      "cargo check": {
+        "count": 19,
+        "p50_elapsed_s": 14.7924,
+        "p95_elapsed_s": 136.2232
+      },
+      "cargo clippy": {
+        "count": 34,
+        "p50_elapsed_s": 43.2082,
+        "p95_elapsed_s": 157.0831
+      },
+      "cargo test": {
+        "count": 535,
+        "p50_elapsed_s": 47.7411,
+        "p95_elapsed_s": 280.1387
+      },
+      "other": {
+        "count": 27,
+        "p50_elapsed_s": 87.7578,
+        "p95_elapsed_s": 161.2084
+      }
+    },
+    "failed": 334,
+    "total_host_disk_write_bytes_delta": 0,
+    "total_proc_io_write_bytes": 0,
+    "unavailable_seen": [
+      "host_disk_scope",
+      "host_disk_write_bytes_delta",
+      "proc_io_write_bytes",
+      "sccache_stats"
+    ]
+  },
+  "occupancy": [
+    {
+      "held": false,
+      "holder": {
+        "cmd": [
+          "/opt/homebrew/bin/cargo",
+          "test",
+          "-p",
+          "autospec-core",
+          "--lib",
+          "review_checklist"
+        ],
+        "host": "mac.lan",
+        "pid": 78366,
+        "slot": 0,
+        "start": "2026-12-10T05:39:55.766+00:00"
+      },
+      "slot": 0
+    },
+    {
+      "held": false,
+      "holder": {
+        "cmd": [
+          "/opt/homebrew/bin/cargo",
+          "test",
+          "-p",
+          "autospec-core",
+          "--test",
+          "review_checklist_file_type"
+        ],
+        "host": "mac.lan",
+        "pid": 30575,
+        "slot": 1,
+        "start": "2026-12-10T05:19:59.322+00:00"
+      },
+      "slot": 1
+    },
+    {
+      "held": false,
+      "holder": {
+        "cmd": [
+          "cargo",
+          "test",
+          "-p",
+          "iw-cli",
+          "--test",
+          "manual_safe_drain",
+          "--",
+          "--ignored"
+        ],
+        "host": "mac.lan",
+        "pid": 82428,
+        "slot": 2,
+        "start": "2026-12-08T02:43:31.878+00:00"
+      },
+      "slot": 2
+    },
+    {
+      "held": false,
+      "holder": {
+        "cmd": [
+          "cargo",
+          "test",
+          "-p",
+          "iw-node",
+          "--test",
+          "manual_lifecycle"
+        ],
+        "host": "mac.lan",
+        "pid": 97749,
+        "slot": 3,
+        "start": "2026-12-08T02:44:16.804+00:00"
+      },
+      "slot": 3
+    }
+  ],
+  "slot_suggestion": {
+    "adaptive_enabled": false,
+    "advisory": true,
+    "inputs": {
+      "builds_considered": 200,
+      "cores": 14,
+      "load1": 41.70703125,
+      "max_slots": 4,
+      "mem_available_kb": null,
+      "min_slots": 1
+    },
+    "reasons": [
+      "high_load"
+    ],
+    "recommended": 1
+  },
+  "slots": 4
+}
+##end

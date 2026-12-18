@@ -1,0 +1,18 @@
+# Pricing table for `herdr-eng supervisor ledger`. Copy to ~/.config/herdr-eng/supervisor-pricing.yaml to customise
+# (`supervisor ledger --pricing FILE` picks another file). Unknown keys are an error.
+#
+# Each rule: match (list of fnmatch patterns tested against the model id and `provider/model`, first rule wins),
+# class (orchestrator | executor | other: the split the ledger reports), then either
+#   local: true      zero marginal cost; tokens are tracked, cost is 0
+# or prices in USD per million tokens: input, cache_write, cache_read, output (a number, or null/absent when unknown).
+# A cost is reported only when every token kind that was used has a price; otherwise it is `unknown`. Prices are
+# never guessed: the claude rules below carry none, so fill them in from your own plan before trusting a total.
+# A model no rule matches is class `other` with unknown cost.
+version: 1
+currency: USD
+models:
+  - match: ["claude-opus*"]
+    class: orchestrator
+  - match: ["qwen4*", "*/qwen4*"]
+    class: executor
+    local: true

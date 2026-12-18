@@ -17,7 +17,6 @@ ROOT = Path(__file__).resolve().parents[1]
 INTEGRATE = ROOT / "scripts" / "ci" / "integrate-main.sh"
 FRESHNESS = ROOT / "scripts" / "ci-pipeline-freshness.sh"
 APPLICABLE = ROOT / "scripts" / "ci" / "unit-gates-applicable.sh"
-CRON = ROOT / "scripts" / "ci" / "main-cron-gates.sh"
 WOODPECKER = ROOT / ".woodpecker"
 
 # No identity at all in the environment: the script must supply its own throwaway one, and never write global config.
@@ -258,16 +257,16 @@ def test_artifact_handoff_and_ui_gates_fetch_full_history_for_the_merge():
         assert "--depth" not in checkout, f"{name}: a shallow checkout has no merge base with main"
 
 
-def test_main_push_pipeline_runs_the_full_suite():
-    doc = yaml.safe_load((WOODPECKER / "unit-gates-main.yml").read_text())
-    assert doc["when"] == [{"event": "push", "branch": "main"}]
-    assert doc["labels"] == {"cluster": "hive-heavy"}
-    assert doc["concurrency"]["limit"] == 1 and doc["concurrency"]["group"] == "unit-gates-main"
-    text = "\n".join(c for s in doc["steps"] for c in s["commands"])
-    assert "scripts/ci-pipeline-freshness.sh" in text and "scripts/ci/unit-gates.sh" in text
-    assert "integrate-main" not in text and "applicability" not in text, "main is tested as pushed, never skipped"
-    names = [s["name"] for s in doc["steps"]]
-    assert names.index("freshness") < names.index("unit-gates")
+def test_main_push_pipeline_runs_the_full_suite_in_shards():
+    for i in (1, 2, 3):
+        doc = yaml.safe_load((WOODPECKER / f"unit-gates-shard-{i}.yml").read_text())
+        assert {"event": "push", "branch": "main"} in doc["when"]
+        assert doc["labels"]["cluster"] == "hive-heavy"
+        assert doc["concurrency"]["limit"] == 1
+        names = [s["name"] for s in doc["steps"]]
+        assert names.index("freshness") < names.index("unit-gates")
+        text = "\n".join(c for s in doc["steps"] for c in s["commands"])
+        assert "scripts/ci-pipeline-freshness.sh" in text and "scripts/ci/unit-gates.sh" in text
 
 
 # ------------------------------------------------------------------ superseded main push --------------------------------------------
@@ -305,38 +304,30 @@ def test_superseded_pull_request_still_exits_1_without_a_marker(origin):
     assert not (ws / SUPERSEDED_MARKER).exists()
 
 
-def test_unit_gates_main_skips_and_never_records_green_on_the_marker(tmp_path):
-    steps_by_name = {s["name"]: s for s in steps("unit-gates-main.yml")}
-    for marked, expect_run in ((True, False), (False, True)):
-        root = tmp_path / f"ws{marked}"
+def test_unit_gates_main_skips_on_the_marker(tmp_path):
+    steps_by_name = {s["name"]: s for s in steps("unit-gates-shard-1.yml")}
+    cases = (
+        ("push", "main", True, False), ("push", "main", False, True),
+        ("pull_request", "main", True, True), ("manual", "main", True, True),
+        ("push", "release", True, True),
+    )
+    for index, (event, branch, marked, expect_run) in enumerate(cases):
+        root = tmp_path / f"ws{index}"
         (root / "scripts" / "ci").mkdir(parents=True)
-        log = tmp_path / f"log{marked}"
-        for name in ("unit-gates.sh", "main-cron-gates.sh"):
+        log = tmp_path / f"log{index}"
+        for name in ("unit-gates.sh",):
             (root / "scripts" / "ci" / name).write_text(f'#!/bin/bash\necho "{name} $* state=${{HERDR_CI_STATE:-}}" >> "{log}"\n')
         if marked:
             (root / SUPERSEDED_MARKER).write_text("x")
         # Woodpecker turns $$ into $ before the shell sees the command.
         script = "\n".join(steps_by_name["unit-gates"]["commands"]).replace("$$", "$")
         env = {k: v for k, v in os.environ.items() if k != "HERDR_CI_STATE"}
+        env.update(CI_PIPELINE_EVENT=event, CI_COMMIT_BRANCH=branch)
         env["WPCI_CI_DIR"] = str(tmp_path / "ci")
         r = subprocess.run(["bash", "-c", script], cwd=root, env=env, capture_output=True, text=True)
         assert r.returncode == 0, r.stdout + r.stderr
         ran = log.read_text() if log.exists() else ""
         assert ("unit-gates.sh" in ran) is expect_run
-        assert ("--record-green" in ran) is expect_run, "a superseded run must never record green"
-        if expect_run:
-            assert f"--record-green state={tmp_path / 'ci'}/state/herdr" in ran, "record-green needs the runner's shared CI store"
-
-
-def test_every_pipeline_step_running_the_cron_gate_names_its_state_dir():
-    for path in sorted(WOODPECKER.glob("*.y*ml")):
-        for step in yaml.safe_load(path.read_text()).get("steps", []):
-            cmds = step.get("commands", [])
-            calls = [i for i, c in enumerate(cmds) if "main-cron-gates.sh" in c]
-            if not calls:
-                continue
-            export = [i for i, c in enumerate(cmds) if 'export HERDR_CI_STATE="$${WPCI_CI_DIR' in c]
-            assert export and export[0] < calls[0], f"{path.name}:{step['name']} runs main-cron-gates.sh without HERDR_CI_STATE"
 
 
 def test_current_main_push_pipeline_runs(origin):
@@ -358,34 +349,6 @@ def test_main_push_guard_fails_open_without_a_remote(origin):
     git(ws, "remote", "set-url", "origin", "/nonexistent/origin.git")
     r = run(FRESHNESS, ws, CI_PIPELINE_EVENT="push", CI_COMMIT_SHA=old, CI_COMMIT_BRANCH="main")
     assert r.returncode == 0 and "running the pipeline" in r.stderr
-
-
-# ------------------------------------------------------------------ cron memo interplay ---------------------------------------------
-
-def test_a_green_main_push_run_is_recorded_so_the_cron_skips_it(tmp_path):
-    root = tmp_path / "tree"
-    (root / "scripts" / "ci").mkdir(parents=True)
-    shutil.copy(CRON, root / "scripts" / "ci" / "main-cron-gates.sh")
-    stub = root / "scripts" / "ci" / "unit-gates.sh"
-    stub.write_text('#!/bin/bash\necho ran >> "$RUN_LOG"\n')
-    (root / "README.md").write_text("x\n")
-    git(root, "init", "-q", "-b", "main")
-    git(root, "add", "-A")
-    git(root, "commit", "-qm", "base")
-    state, ran = tmp_path / "state", tmp_path / "ran"
-    env = {**os.environ, **GIT_ENV, "HERDR_CI_STATE": str(state), "RUN_LOG": str(ran)}
-    rec = subprocess.run(["bash", str(root / "scripts/ci/main-cron-gates.sh"), "--record-green"], cwd=root, env=env, capture_output=True, text=True)
-    assert rec.returncode == 0, rec.stderr
-    assert not ran.exists(), "recording must never run the suite"
-    cron = subprocess.run(["bash", str(root / "scripts/ci/main-cron-gates.sh")], cwd=root, env=env, capture_output=True, text=True)
-    assert cron.returncode == 0 and "already proven green" in cron.stdout and not ran.exists()
-
-
-def test_main_push_pipeline_records_green_only_after_the_suite():
-    cmds = [c for s in steps("unit-gates-main.yml") for c in s["commands"]]
-    gate = next(i for i, c in enumerate(cmds) if "scripts/ci/unit-gates.sh" in c)
-    rec = next(i for i, c in enumerate(cmds) if "--record-green" in c)
-    assert rec > gate
 
 
 # ------------------------------------------------------------------ CHANGELOG union driver ------------------------------------------

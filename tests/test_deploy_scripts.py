@@ -88,6 +88,12 @@ if [ "$1 $2" = "exec herdr-cp-postgres" ] || [ "$1 $2 $3" = "exec -i herdr-cp-po
   esac
   exit 0
 fi
+# the CI report relay's reachability probe from inside herdr-jobs: the HTTP status, $STUB_JOBS_CP_CODE (default 401, unkeyed)
+if [ "$1 $2 $3" = "exec herdr-jobs curl" ]; then printf '%s' "${{STUB_JOBS_CP_CODE:-401}}"; exit 0; fi
+# ...and its ssh probe of the Hive report directory: exit $STUB_JOBS_HIVE_RC (default 0, readable)
+if [ "$1 $2 $3" = "exec herdr-jobs sh" ]; then exit "${{STUB_JOBS_HIVE_RC:-0}}"; fi
+# ...and its check of the mounted key file with the relay's own reader: exit $STUB_JOBS_KEY_RC (default 0, usable)
+if [ "$1 $2 $3" = "exec herdr-jobs python3" ]; then exit "${{STUB_JOBS_KEY_RC:-0}}"; fi
 # deploy-state.py asks for `inspect --type container NAME`: answer it like `inspect NAME`
 if [ "$1 ${{2:-}} ${{3:-}}" = "inspect --type container" ] && [ "$#" = 4 ]; then set -- inspect "$4"; fi
 is_missing() {{ case " $(cat {missing} 2>/dev/null) " in *" $1 "*) return 0 ;; esac; return 1; }}
@@ -270,6 +276,11 @@ esac
     for k in list(e):
         if k.startswith(("HERDR_CP_", "FABRIC_")):
             del e[k]
+    for k in ("HERDR_JOBS_CI_RELAY_KEY_FILE", "HERDR_JOBS_SSH_KEY"):   # a developer shell must not change what deploy.sh mounts
+        e.pop(k, None)
+    # The script under test is the working tree's: make it the canonical tool (it warns, never refuses, on a target whose
+    # deploy.sh differs), which also keeps uncommitted hardening under test and overrides a developer's exported value.
+    e["HERDR_DEPLOY_TOOL"] = str(DEPLOY)
     e.update(HERDR_CP_HEALTH_URL="http://stub.invalid/api/v1/health", HERDR_CP_HEALTH_TRIES="2",
              HERDR_CP_HEALTH_INTERVAL="0", STUB_FLEET_DIR=str(central.parent))
     # deploy.sh reads the herdr-jobs docker gid from the docker socket's group and refuses a host with no socket (CI hosts may
@@ -926,6 +937,9 @@ def test_failed_rollback_is_non_zero_and_honest(env):
     assert r.returncode == 3
     assert "FAILED TO ROLL BACK" in r.stderr and "and healthy" not in r.stderr
     assert f"--ref {prev_full}" in r.stderr         # the manual command
+    # it runs THIS script against the previous commit, which the script-mismatch guard would otherwise refuse
+    manual = next(l for l in r.stderr.splitlines() if f"--ref {prev_full}" in l and "deploy.sh" in l)
+    assert "--allow-script-mismatch" in manual and "--allow-divergent" in manual
     _assert_deploy_worktrees_removed(env)
     for secret in env["secrets"]:
         assert secret not in r.stdout + r.stderr
@@ -1770,9 +1784,10 @@ def test_deploy_holds_the_collab_lock_across_compose_and_rollback_and_releases_i
     assert (env["home"] / ".local/share/herdr-engineering/collab-sync/jwks.json").is_file()
     unit = (env["home"] / ".config/systemd/user/herdr-collab-sync.service")
     assert path != "succeeded" or "--lock-held" not in unit.read_text()
-    # (deploy.sh retires only the seven superseded herdr-jobs timers, and only after a healthy forward deploy; nothing else)
+    # (deploy.sh retires only the eight superseded herdr-jobs timers, and only after a healthy forward deploy; nothing else)
     superseded = ("herdr-gateway-monitor.timer", "herdr-hindsight-backup.timer", "herdr-controlplane-backup.timer",
-                  "herdr-fabric-certs.timer", "herdr-collab-cert-renew.timer", "herdr-collab-sync.timer", "herdr-pipelines-sync.timer")
+                  "herdr-fabric-certs.timer", "herdr-collab-cert-renew.timer", "herdr-collab-sync.timer", "herdr-pipelines-sync.timer",
+                  "herdr-ci-report-relay.timer")
     assert not any((" stop " in ln or " disable " in ln) and not ln.endswith(superseded)
                    for ln in log if ln.startswith("systemctl"))
     assert _lock_is_free(env)
@@ -2009,10 +2024,35 @@ def test_web_absent_at_capture_aborts_preparation(env):
     assert "docker inspect --type container herdr-cp-web" in env["log"].read_text()
 
 
+def _candidate_with_old_file(e, old_commit, path):
+    """A commit of the candidate ref's tree with `path` taken from `old_commit`.
+
+    deploy.sh resolves the candidate commit only in the repository it runs in, so the commit, tree and blob objects
+    are written to this repository's object store. They are unreferenced (no ref, branch or tag is created) and
+    `git gc` collects them."""
+    blob = _git("rev-parse", f"{old_commit}:{path}")
+    index = e["tmp"] / "candidate-index"
+    index_env = dict(os.environ, GIT_INDEX_FILE=str(index))
+    try:
+        def git_idx(*args):
+            return subprocess.run(["git", *args], cwd=ROOT, env=index_env, capture_output=True,
+                                  text=True, check=True).stdout.strip()
+        git_idx("read-tree", e["ref"])
+        git_idx("update-index", "--cacheinfo", f"100755,{blob},{path}")
+        tree = git_idx("write-tree")
+        return git_idx("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit-tree", tree,
+                       "-p", e["ref"], "-m", "candidate with an old file")
+    finally:
+        index.unlink(missing_ok=True)
+
+
 def test_candidate_without_lock_held_support_warns_and_leaves_refresh_to_the_timer(env):
     added = _git("log", env["ref"], "--format=%H", "-S", "--lock-held", "--",
                  "deploy/control-plane/collab-sync.sh").splitlines()[-1]
     old = _git("rev-parse", f"{added}^")
+    # The candidate differs from HEAD only by the old collab-sync.sh, which lacks --lock-held. (This suite runs deploy.sh as
+    # the pinned tool, HERDR_DEPLOY_TOOL, so a differing deploy/control-plane only warns; see test_deploy_script_mismatch.py.)
+    old = _candidate_with_old_file(env, old, "deploy/control-plane/collab-sync.sh")
     _with_collab(env)
     r = run(DEPLOY, env, "--no-fetch", "--ref", old, "--fleet-config", str(env["central"]))
     assert r.returncode == 0, r.stdout + r.stderr

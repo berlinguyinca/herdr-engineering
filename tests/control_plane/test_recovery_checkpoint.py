@@ -18,6 +18,7 @@ from tests.control_plane.test_postgres_recovery import (
     _snapshot,
 )
 from tests.e2e.pg import ThrowawayPostgres, find_bins
+from tests.pg_initdb import run_initdb
 
 asyncpg = pytest.importorskip("asyncpg")
 
@@ -31,8 +32,7 @@ def pg(tmp_path_factory):
     try:
         # Only this disposable fixture skips initdb's filesystem sync. The
         # existing harness already runs throwaway servers with fsync=off.
-        subprocess.run([str(bins / "initdb"), "-D", str(database.data), "-U", "postgres",
-                        "--auth=trust", "-E", "UTF8", "--no-sync"], check=True, capture_output=True)
+        run_initdb(bins / "initdb", database.data, "-U", "postgres", "--auth=trust", "--no-sync")
         database.start_existing()
         subprocess.run([str(bins / "createdb"), "-h", str(database.sock), "-U", "postgres", database.db],
                        check=True, capture_output=True)

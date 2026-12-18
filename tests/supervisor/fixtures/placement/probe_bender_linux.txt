@@ -1,0 +1,143 @@
+##uname
+Linux
+##df
+Filesystem                       1024-blocks       Used Available Capacity Mounted on
+rpool/USERDATA/wohlgemuth_9lngug  3183149952 3108868352  74281600      98% /home/wohlgemuth
+##mem
+               total        used        free      shared  buff/cache   available
+Mem:     540687351808 211102191616 91007647744  9337200640 252477554688 329585160192
+Swap:     2147479552           0  2147479552
+##builds
+{
+  "builds": {
+    "builds": 224,
+    "by_cmd_kind": {
+      "cargo build": {
+        "count": 30,
+        "p50_elapsed_s": 1.0354,
+        "p95_elapsed_s": 162.9878
+      },
+      "cargo check": {
+        "count": 4,
+        "p50_elapsed_s": 2.7071,
+        "p95_elapsed_s": 71.099
+      },
+      "cargo clippy": {
+        "count": 32,
+        "p50_elapsed_s": 57.4927,
+        "p95_elapsed_s": 123.4711
+      },
+      "cargo test": {
+        "count": 148,
+        "p50_elapsed_s": 30.1781,
+        "p95_elapsed_s": 193.0133
+      },
+      "other": {
+        "count": 10,
+        "p50_elapsed_s": 0.2541,
+        "p95_elapsed_s": 56.8305
+      }
+    },
+    "failed": 65,
+    "total_host_disk_write_bytes_delta": 256242966528,
+    "total_proc_io_write_bytes": 151048107067,
+    "unavailable_seen": [
+      "proc_io_write_bytes",
+      "registry_unavailable"
+    ]
+  },
+  "occupancy": [
+    {
+      "held": false,
+      "holder": {
+        "cmd": [
+          "/home/wohlgemuth/.cargo/bin/cargo",
+          "build",
+          "--release",
+          "-p",
+          "autospec-cli"
+        ],
+        "host": "bender",
+        "pid": 2558308,
+        "slot": 0,
+        "start": "2026-12-04T18:42:58.139+00:00"
+      },
+      "slot": 0
+    },
+    {
+      "held": false,
+      "holder": {
+        "cmd": [
+          "/home/wohlgemuth/.cargo/bin/cargo",
+          "test",
+          "-p",
+          "iw-gateway",
+          "--test",
+          "recording_shutdown",
+          "--no-run"
+        ],
+        "host": "bender",
+        "pid": 1333652,
+        "slot": 1,
+        "start": "2026-12-03T01:42:15.063+00:00"
+      },
+      "slot": 1
+    },
+    {
+      "held": false,
+      "holder": {
+        "cmd": [
+          "/home/wohlgemuth/.cargo/bin/cargo",
+          "test",
+          "--offline",
+          "--locked",
+          "-p",
+          "iw-cli",
+          "--no-default-features",
+          "--features"
+        ],
+        "host": "bender",
+        "pid": 954688,
+        "slot": 2,
+        "start": "2026-11-24T04:01:00.468+00:00"
+      },
+      "slot": 2
+    },
+    {
+      "held": false,
+      "holder": {
+        "cmd": [
+          "/home/wohlgemuth/.cargo/bin/cargo",
+          "test",
+          "-p",
+          "iw-bench",
+          "--test",
+          "speed_manifest",
+          "--test",
+          "suite_manifest"
+        ],
+        "host": "bender",
+        "pid": 3338864,
+        "slot": 3,
+        "start": "2026-11-23T19:50:37.868+00:00"
+      },
+      "slot": 3
+    }
+  ],
+  "slot_suggestion": {
+    "adaptive_enabled": false,
+    "advisory": true,
+    "inputs": {
+      "builds_considered": 200,
+      "cores": 24,
+      "load1": 9.85546875,
+      "max_slots": 4,
+      "mem_available_kb": 322105116,
+      "min_slots": 1
+    },
+    "reasons": [],
+    "recommended": 4
+  },
+  "slots": 4
+}
+##end

@@ -55,8 +55,20 @@ def _build_parser() -> argparse.ArgumentParser:
     from .agent_ops_tui import register as register_agent_ops_tui
     register_agent_ops_tui(sub)
 
+    from .pane_finder import register as register_pane_finder
+    register_pane_finder(sub)
+
+    from .fabric_update import register as register_fabric_update
+    register_fabric_update(sub)
+
     from .side_pane.cli import register as register_side_pane
     register_side_pane(sub)
+
+    from .agar_badge import register as register_agar_badge
+    register_agar_badge(sub)
+
+    from .agar_session import register as register_agar_session
+    register_agar_session(sub)
 
     p = sub.add_parser("build-cleanup", help="reclaim stale Rust build caches")
     cleanup_sub = p.add_subparsers(dest="cleanup_command", required=True)
@@ -166,6 +178,15 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--json", action="store_true", help="stable machine-readable output")
     p.add_argument("--strict", action="store_true", help="fail when required integrations are missing")
     p.set_defaults(func=_cmd_doctor)
+    dsub = p.add_subparsers(dest="doctor_command")
+    p2 = dsub.add_parser("ssh", help="probe fleet ssh (BatchMode) and classify each failure with its fix; "
+                                     "hosts default to the fleet inventory")
+    p2.add_argument("hosts", nargs="*", help="hosts to probe (default: every host in the fleet inventory)")
+    p2.add_argument("--json", dest="ssh_json", action="store_true", help="machine-readable output")
+    p2.add_argument("--connect-timeout", type=int, default=8)
+    p2.add_argument("--ssh-config", default=None, help="ssh -F file (isolated testing)")
+    p2.add_argument("-o", "--ssh-option", action="append", help="extra ssh -o option (repeatable)")
+    p2.set_defaults(func=_cmd_doctor_ssh)
 
     # agent-mine -----------------------------------------------------------
     p = sub.add_parser("agent-mine", help="mine this host's agent transcripts into a redacted "
@@ -195,6 +216,10 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--out", default=None,
                    help="env file to write (default ~/.config/herdr-engineering/llm-<project>.env)")
     p.set_defaults(func=_cmd_llm_env)
+
+    # secret ---------------------------------------------------------------
+    from .secrets_cli import register as _register_secret
+    _register_secret(sub)
 
     # session run ----------------------------------------------------------
     p = sub.add_parser("session", help="run a command as a project session with the fabric "
@@ -285,6 +310,10 @@ def _build_parser() -> argparse.ArgumentParser:
     _register_google(sub)
     from .fleet_watch.cli import register as _register_fleet_watch
     _register_fleet_watch(sub)
+    from .pi_rollout_cli import register as _register_pi_rollout
+    _register_pi_rollout(sub)
+    from .supervisor.cli import register as _register_supervisor
+    _register_supervisor(sub)
     from .settings_cli import register as _register_settings
     _register_settings(sub)
 
@@ -590,6 +619,17 @@ def _build_parser() -> argparse.ArgumentParser:
     p2.add_argument("--editable", action="store_true", help="link: say that this is a checkout (editable) install")
     p2.add_argument("--herdr-bin", default=None, help="link: the herdr binary (default: $HERDR_BIN, else herdr)")
     p2.set_defaults(func=_cmd_handoff_controller)
+    p2 = hsub.add_parser("ask", help="ask a handed-off (kept) source session a follow-up question; prints its answer")
+    p2.add_argument("target", help="the handoff id, or the source pane id")
+    p2.add_argument("question")
+    p2.add_argument("--timeout", type=_wait_seconds, default=600.0, metavar="S", help="give up after this many seconds (default 600)")
+    p2.add_argument("--json", action="store_true")
+    p2.set_defaults(func=_cmd_handoff_ask)
+    p2 = hsub.add_parser("release", help="release a handed-off source: ask its harness to exit and close its pane, once its worktree is durable")
+    p2.add_argument("handoff_id")
+    p2.add_argument("--force", action="store_true", help="close even with uncommitted or unpushed work in the source worktree")
+    p2.add_argument("--json", action="store_true")
+    p2.set_defaults(func=_cmd_handoff_release)
 
     # handoff autopilot ----------------------------------------------------
     p2 = hsub.add_parser(
@@ -679,7 +719,7 @@ def _build_parser() -> argparse.ArgumentParser:
         if name == "install":
             p2.add_argument("--check", action="store_true",
                             help="read-only: verify skills, OpenCode command, fabric listener and hook state; exit 1 on a failure")
-        p2.add_argument("--skill", choices=("summary", "handoff", "herdr-join", "all"), default="all",
+        p2.add_argument("--skill", choices=("summary", "handoff", "herdr-join", "herdr-update", "all"), default="all",
                         help="which skill to manage (default: /summary, /handoff and /herdr::join)")
         p2.add_argument("--json", action="store_true")
         p2.set_defaults(func=_cmd_summary_manage)
@@ -752,7 +792,7 @@ def _build_parser() -> argparse.ArgumentParser:
                                         "plan/install/status/doctor/repair/uninstall")
     wsub = p.add_subparsers(dest="workflow_command", required=True)
     for name, helptext in (("plan", "show what install would change (read-only)"),
-                           ("install", "register the managed SessionStart/PreToolUse hooks in ~/.claude/settings.json"),
+                           ("install", "register the managed SessionStart/PreToolUse/PostToolUse/PostToolUseFailure hooks in ~/.claude/settings.json"),
                            ("status", "managed-hook state (read-only)"),
                            ("doctor", "drift check"),
                            ("repair", "re-apply missing or drifted managed hooks"),
@@ -770,10 +810,11 @@ def _build_parser() -> argparse.ArgumentParser:
     # ship -----------------------------------------------------------------
     p = sub.add_parser(
         "ship",
-        help="review the current commit locally with Opus, then push it and open or update the pull request",
+        help="review the current commit locally, then push it and open or update the pull request",
     )
     p.add_argument("--wip", action="store_true", help="push the branch WITHOUT review (work in progress): no pull request, nothing posted")
     p.add_argument("--base", default=None, help="base ref to diff against (default: origin/HEAD)")
+    p.add_argument("--reviewer", choices=("auto", "codex"), default="auto", help="review with Opus and Codex fallback (auto), or use Codex directly")
     p.add_argument("--claude-cmd", default="claude", help=argparse.SUPPRESS)
     p.add_argument("--codex-cmd", default="codex", help=argparse.SUPPRESS)
     p.add_argument("--gh-cmd", default="gh", help=argparse.SUPPRESS)
@@ -1074,6 +1115,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p2.add_argument("--lock-wait", type=float, default=0.0, metavar="SECONDS",
                     help="keep retrying for up to SECONDS when another materializer (the worker's "
                          "periodic refresh) holds the checkpoint lock; default 0 fails at once")
+    p2.add_argument("--require-checkpoint", action="store_true",
+                    help="refuse full replay and check for a usable prefix before applying migrations")
     p2.set_defaults(func=_cmd_cp_checkpoint)
     p2 = csub.add_parser("fabric-partition", help="explicit steps to move fabric_events onto a partitioned table "
                          "(off unless control_plane.fabric_partitioning.enabled; nothing runs automatically)")
@@ -1549,6 +1592,11 @@ def _cmd_session_run(args) -> int:
                        require=args.require_llm_env, key_mode=args.key_mode)
 
 
+def _cmd_doctor_ssh(args) -> int:
+    from .doctor_ssh import doctor_ssh_main
+    return doctor_ssh_main(args)
+
+
 def _cmd_doctor(args) -> int:
     from .doctor import doctor_main
     return doctor_main(args)
@@ -1621,8 +1669,11 @@ def _cmd_handoff_auto(args) -> int:
         items = [*ha.check(home), *check_items()]
     elif args.auto_action == "install" and args.subagents_only:
         items = ha.install_subagent_hooks(home, dry_run=args.dry_run)
+    elif args.auto_action == "install":  # the hooks, then Herdr's agent-state integrations (without them no session is visible)
+        from . import handoff_integrations as hi
+        items = [*ha.install(home, dry_run=args.dry_run), *hi.install(home, dry_run=args.dry_run)]
     else:
-        items = (ha.install if args.auto_action == "install" else ha.uninstall)(home, dry_run=args.dry_run)
+        items = ha.uninstall(home, dry_run=args.dry_run)
     ok = all(i.action not in ha.FAIL_ACTIONS for i in items)
     if args.json:
         _print_json({"ok": ok, "results": [i.to_dict() for i in items]})
@@ -1650,8 +1701,22 @@ def _cmd_handoff_controller(args) -> int:
     if args.controller_action == "status":
         ctl = controller.build_controller(os.environ, require_binaries=False)
         print("\n".join(controller.status_lines(ctl.state_dir, ctl.log)))
-        return 0
+        from .handoff_controller_state import integration_items
+        warnings = [i for i in integration_items(os.environ) if i.action == "missing"]
+        for item in warnings:
+            print(f"WARN {item.target}: {item.detail}")
+        return 1 if warnings else 0
     return controller.serve(interval_s=args.interval, once=args.once)
+
+
+def _cmd_handoff_ask(args) -> int:
+    from .handoff_controller.qa import ask_for_cli
+    return ask_for_cli(os.environ, args.target, args.question, args.timeout, args.json)
+
+
+def _cmd_handoff_release(args) -> int:
+    from .handoff_controller.qa import release_for_cli
+    return release_for_cli(os.environ, args.handoff_id, args.force, args.json)
 
 
 def _cmd_handoff_controller_link(args) -> int:
@@ -1980,6 +2045,7 @@ def _cmd_ship(args) -> int:
     return int(run_ship(
         Path.cwd(), wip=args.wip, base=args.base, claude=shlex.split(args.claude_cmd),
         codex=shlex.split(args.codex_cmd) or None, gh=shlex.split(args.gh_cmd), out=sys.stdout,
+        review_engine=args.reviewer,
     ))
 
 
@@ -4050,7 +4116,7 @@ def _cmd_dev_serve(args) -> int:
     import signal
     import time
 
-    from .devfabric import DevServiceRegistry, _normalize_routes, forwarder_for
+    from .devfabric import DevServiceRegistry, forwarder_for
     from .errors import ConflictError
     lease = DevServiceRegistry().get(args.lease_id)
     if lease is None:
@@ -4550,7 +4616,11 @@ def _cmd_cp_checkpoint(args) -> int:
     import asyncio
 
     from .control_plane.db import Migrator
-    from .control_plane.projection_refresh import _safe_message, refresh_checkpoint
+    from .control_plane.projection_refresh import (
+        _safe_message,
+        refresh_checkpoint,
+        require_compatible_checkpoint,
+    )
     from .control_plane.projection_store import CheckpointInvalid, ProjectionStore
 
     # deploy.sh captures stderr into the prewarm log; without a handler the replay's progress lines (INFO) are dropped.
@@ -4564,11 +4634,19 @@ def _cmd_cp_checkpoint(args) -> int:
             _print_json({"ok": False, "error": "checkpoint requires control_plane.pg_dsn"})
             return 1
 
+        require_checkpoint = getattr(args, "require_checkpoint", False)
+        policy = dict(host_aliases=_host_aliases_from(cp),
+                      inspector_limits=cp.get("inspector_limits") or {},
+                      checkpoint_budgets=_checkpoint_budgets_from(cp))
+
         async def migrate():
             nonlocal stage
             stage = 'database_connection'
             conn = await _cp_connect(dsn)
             try:
+                if require_checkpoint:
+                    stage = 'checkpoint_compatibility'
+                    await require_compatible_checkpoint(conn, dsn, **policy)
                 stage = 'migration'
                 await Migrator(conn).apply(args.migrations or _cp_migrations_dir())
                 # Migrator has committed: concurrent indexes must run outside its transaction.
@@ -4579,10 +4657,10 @@ def _cmd_cp_checkpoint(args) -> int:
 
         asyncio.run(migrate())
         stage = 'materialization'
-        result = refresh_checkpoint(dsn, host_aliases=_host_aliases_from(cp),
-                                    inspector_limits=cp.get("inspector_limits") or {},
-                                    checkpoint_budgets=_checkpoint_budgets_from(cp),
+        result = refresh_checkpoint(dsn, **policy,
+                                    **({"require_checkpoint": True} if require_checkpoint else {}),
                                     inspector_snapshots=_inspector_snapshot_settings(cp)[0],
+                                    usage_raw_retention_days=_usage_raw_retention_from(cp),
                                     lock_wait=max(0.0, getattr(args, "lock_wait", 0.0) or 0.0))
     except (Exception, SystemExit) as exc:
         error = {"ok": False, "error": type(exc).__name__, "stage": stage}
@@ -4915,7 +4993,8 @@ def _cmd_cp_web(args) -> int:
     repo = ControlPlaneRepo(sink=sink, host_aliases=_host_aliases_from(cp),
                             inspector_limits=inspector_limits, journal_suppression=_journal_suppression(cp),
                             mission_activity_mirror=isinstance(cp.get("work_center"), dict)
-                            and cp["work_center"].get("enabled") is True)
+                            and cp["work_center"].get("enabled") is True,
+                            usage_raw_retention_days=usage_retention["raw_retention_days"])
     if args.seed_demo:
         _seed_demo(repo)
     rustfs = _maybe_rustfs_client(cp)
@@ -5840,10 +5919,12 @@ def _worker_fabric_compactor(fleet_config_path):
         dsn, aliases, limits = cp["pg_dsn"], _host_aliases_from(cp), cp.get("inspector_limits") or {}
         budgets = _checkpoint_budgets_from(cp)
         snapshots = _inspector_snapshot_settings(cp)[0]
+        retention_days = _usage_raw_retention_from(cp)
 
         def publisher(lock_wait):
             return refresh_checkpoint(dsn, host_aliases=aliases, inspector_limits=limits, lock_wait=lock_wait,
-                                      checkpoint_budgets=budgets, inspector_snapshots=snapshots)
+                                      checkpoint_budgets=budgets, inspector_snapshots=snapshots,
+                                      usage_raw_retention_days=retention_days)
     return FabricCompactor(settings, projection_publisher=publisher)
 
 
@@ -5870,10 +5951,12 @@ def _worker_inspector_archiver(fleet_config_path):
         dsn, aliases, limits = cp["pg_dsn"], _host_aliases_from(cp), cp.get("inspector_limits") or {}
         budgets = _checkpoint_budgets_from(cp)
         snapshots = _inspector_snapshot_settings(cp)[0]
+        retention_days = _usage_raw_retention_from(cp)
 
         def publisher(lock_wait):
             return refresh_checkpoint(dsn, host_aliases=aliases, inspector_limits=limits, lock_wait=lock_wait,
-                                      checkpoint_budgets=budgets, inspector_snapshots=snapshots)
+                                      checkpoint_budgets=budgets, inspector_snapshots=snapshots,
+                                      usage_raw_retention_days=retention_days)
     return InspectorArchiver(settings, projection_publisher=publisher)
 
 
@@ -5910,6 +5993,15 @@ def _worker_artifact_reconciler(fleet_config_path, rustfs):
     if settings is None:
         return None
     return ArtifactReconciler(lambda conn: ArtifactStore(conn, rustfs), **settings)
+
+
+def _usage_raw_retention_from(cp):
+    """control_plane.llm_proxy.raw_retention_days (the default when absent), for the projection capsule."""
+    from .control_plane.retention import usage_retention_config
+    try:
+        return usage_retention_config(cp.get("llm_proxy"))["raw_retention_days"]
+    except ValueError as exc:
+        raise SystemExit(f"fleet config {exc}") from None
 
 
 def _checkpoint_budgets_from(cp):
@@ -6130,8 +6222,13 @@ def _cmd_cp_worker(args) -> int:
     from .control_plane.artifact_renderers import RendererRegistry
     from .control_plane.artifacts import ArtifactStore
     from .control_plane.db import Migrator
-    from .control_plane.worker import (BRIDGE_TEARDOWN_SECONDS, CONNECTION_CLOSE_SECONDS, WorkerGaveUp,
-                                       run_one_pass, run_worker)
+    from .control_plane.worker import (
+        BRIDGE_TEARDOWN_SECONDS,
+        CONNECTION_CLOSE_SECONDS,
+        WorkerGaveUp,
+        run_one_pass,
+        run_worker,
+    )
     logging.basicConfig(level=logging.INFO,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     # validated before anything connects: an invalid collab_artifacts section refuses the start (also with --once)
@@ -6226,6 +6323,7 @@ def _cmd_cp_worker(args) -> int:
                         fleet_cp["pg_dsn"], host_aliases=_host_aliases_from(fleet_cp),
                         inspector_limits=fleet_cp.get("inspector_limits") or {},
                         checkpoint_budgets=_checkpoint_budgets_from(fleet_cp),
+                        usage_raw_retention_days=_usage_raw_retention_from(fleet_cp),
                         heap_release=_heap_release_enabled(fleet_cp),
                         inspector_snapshots=_inspector_snapshot_settings(fleet_cp)[0])
                     refresh.start()

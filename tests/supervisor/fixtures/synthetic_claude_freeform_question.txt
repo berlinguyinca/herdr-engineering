@@ -1,0 +1,7 @@
+⏺ Before I continue: what name should the new CLI group have, and should it
+  be read-only by default?
+
+╭──────────────────────────────────────────────────────────────────────────────╮
+│ >                                                                            │
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ? for shortcuts

@@ -6,6 +6,8 @@ Real pytest runs in throwaway projects and real git repositories; nothing is moc
 
 from __future__ import annotations
 
+import importlib.util
+import json
 import os
 import re
 import subprocess
@@ -22,6 +24,7 @@ RERUN = ROOT / "scripts" / "ci" / "pytest-rerun.sh"
 GATE = (ROOT / "scripts" / "ci" / "unit-gates.sh").read_text()
 RECHECK = ROOT / "scripts" / "ci" / "main-moved-check.sh"
 WOODPECKER = ROOT / ".woodpecker"
+MANIFEST = ROOT / "scripts" / "ci" / "unit-shard-weights.json"
 SHARDS = 3  # keep in step with the number of .woodpecker/unit-gates-shard-N.yml files
 
 GIT_ENV = {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null", "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@e",
@@ -48,8 +51,12 @@ def test_the_shards_partition_every_test_file_of_the_real_suite() -> None:
         files = listed(ROOT, "files", f"{i}/{SHARDS}")
         assert files, f"shard {i} is empty"
         seen += files
-    assert sorted(seen) == sorted(set(every)), "a test file is in no shard or in two shards"
-    assert len(seen) == len(set(seen))
+    split = set(json.loads(MANIFEST.read_text())["split"])
+    whole = [f for f in seen if f not in split]
+    assert sorted(whole) == sorted(set(every) - split), "a test file is in no shard or in two shards"
+    assert len(whole) == len(set(whole))
+    for f in split:   # a split file goes to every shard; which tests each runs is proven by the node-id test below
+        assert seen.count(f) == SHARDS, f
 
 
 def test_the_check_command_proves_the_partition_and_a_slow_file_exists() -> None:
@@ -182,7 +189,7 @@ def doc(name: str) -> dict:
 @pytest.mark.parametrize("i", range(1, SHARDS + 1))
 def test_each_shard_workflow_has_the_full_pr_pipeline_for_its_slice(i: int) -> None:
     d = doc(f"unit-gates-shard-{i}.yml")
-    assert d["labels"] == {"cluster": "hive-heavy"}
+    assert d["labels"] == {"cluster": "hive-heavy", "cpus": "7", "mem": "31G"}
     assert {"event": "pull_request"} in d["when"] and {"event": "manual"} in d["when"]
     assert d["concurrency"]["group"] == "${CI_WORKFLOW_NAME}-${CI_COMMIT_SOURCE_BRANCH}"
     names = [s["name"] for s in d["steps"]]
@@ -208,24 +215,40 @@ def test_the_aggregate_keeps_the_one_required_context_name_and_waits_for_every_s
     assert len(d["steps"]) == 1
 
 
-def run_aggregate(states: dict[str, str] | None, tmp_path: Path) -> subprocess.CompletedProcess[str]:
+def run_aggregate(states: dict[str, str] | None, tmp_path: Path, *updates: dict[str, str], malformed_response: bool = False, slow_response: bool = False) -> subprocess.CompletedProcess[str]:
     """Run the aggregate's real step against a real local HTTP server serving the Woodpecker pipeline JSON (None = nothing listening)."""
     import http.server
     import json
     import threading
+    import time
 
     script = doc("unit-gates.yml")["steps"][0]["commands"][0]
     port = 1
     server = None
     if states is not None:
-        body = json.dumps({"workflows": [{"name": n, "state": st} for n, st in states.items()]}).encode()
+        snapshots = iter((states, *updates))
+        current = states
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self) -> None:  # noqa: N802
                 assert self.path == "/api/repos/120/pipelines/7"
+                nonlocal current, malformed_response
+                if malformed_response:
+                    malformed_response = False
+                    self.wfile.write(b"invalid HTTP status line\r\n")
+                    self.close_connection = True
+                    return
+                current = next(snapshots, current)
+                body = json.dumps({"workflows": [{"name": n, "state": st} for n, st in current.items()]}).encode()
                 self.send_response(200)
                 self.end_headers()
-                self.wfile.write(body)
+                if slow_response:
+                    for offset in range(0, len(body), 65):
+                        self.wfile.write(body[offset:offset + 65])
+                        self.wfile.flush()
+                        time.sleep(0.6)
+                else:
+                    self.wfile.write(body)
 
             def log_message(self, *a: object) -> None:
                 pass
@@ -234,11 +257,13 @@ def run_aggregate(states: dict[str, str] | None, tmp_path: Path) -> subprocess.C
         port = server.server_address[1]
         threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
-        env = {**os.environ, "CI_SYSTEM_URL": f"http://127.0.0.1:{port}", "CI_REPO_ID": "120", "CI_PIPELINE_NUMBER": "7"}
-        return subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, cwd=tmp_path)
+        env = {**os.environ, "CI_SYSTEM_URL": f"http://127.0.0.1:{port}", "CI_REPO_ID": "120", "CI_PIPELINE_NUMBER": "7",
+               "HERDR_SHARD_WAIT_SECONDS": "1", "HERDR_SHARD_POLL_SECONDS": "0.05"}
+        return subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, cwd=tmp_path, timeout=20)
     finally:
         if server:
             server.shutdown()
+            server.server_close()
 
 
 GREEN = {f"unit-gates-shard-{i}": "success" for i in range(1, SHARDS + 1)}
@@ -249,10 +274,31 @@ def test_the_aggregate_passes_only_when_every_shard_succeeded(tmp_path: Path) ->
     assert out.returncode == 0, out.stderr
 
 
-@pytest.mark.parametrize("state", ["failure", "killed", "error", "skipped", "running", "pending"])
+@pytest.mark.parametrize("state", ["failure", "killed", "error", "skipped"])
 def test_the_aggregate_fails_when_any_shard_is_not_green(state: str, tmp_path: Path) -> None:
     out = run_aggregate({**GREEN, "unit-gates-shard-2": state}, tmp_path)
     assert out.returncode != 0 and "unit-gates-shard-2" in out.stderr
+
+
+@pytest.mark.parametrize("state", ["pending", "running"])
+def test_the_aggregate_waits_for_a_shard_to_succeed(state: str, tmp_path: Path) -> None:
+    out = run_aggregate({**GREEN, "unit-gates-shard-2": state}, tmp_path, GREEN)
+    assert out.returncode == 0, out.stderr
+
+
+def test_the_aggregate_reports_a_failure_after_waiting(tmp_path: Path) -> None:
+    out = run_aggregate(
+        {**GREEN, "unit-gates-shard-2": "running"}, tmp_path,
+        {**GREEN, "unit-gates-shard-2": "failure"},
+    )
+    assert out.returncode != 0 and "shards not green" in out.stderr
+    assert "'unit-gates-shard-2': 'failure'" in out.stderr
+
+
+def test_the_aggregate_times_out_if_a_shard_stays_running(tmp_path: Path) -> None:
+    out = run_aggregate({**GREEN, "unit-gates-shard-2": "running"}, tmp_path)
+    assert out.returncode != 0 and "timed out" in out.stderr
+    assert "'unit-gates-shard-2': 'running'" in out.stderr
 
 
 def test_the_aggregate_fails_when_a_shard_is_missing(tmp_path: Path) -> None:
@@ -260,9 +306,21 @@ def test_the_aggregate_fails_when_a_shard_is_missing(tmp_path: Path) -> None:
     assert out.returncode != 0 and "missing" in out.stderr
 
 
+def test_the_aggregate_rejects_a_green_response_after_the_deadline(tmp_path: Path) -> None:
+    out = run_aggregate(GREEN, tmp_path, slow_response=True)
+    assert out.returncode != 0 and "timed out" in out.stderr
+
+
+def test_the_aggregate_retries_a_malformed_http_response(tmp_path: Path) -> None:
+    out = run_aggregate(GREEN, tmp_path, malformed_response=True)
+    assert out.returncode == 0, out.stderr
+    assert "cannot read" in out.stdout
+
+
 def test_the_aggregate_fails_closed_when_the_api_is_unreachable(tmp_path: Path) -> None:
     out = run_aggregate(None, tmp_path)
     assert out.returncode != 0 and "failing closed" in out.stderr
+    assert out.stdout.count("cannot read") == 5
 
 
 # ------------------------------------------------------------------ the mid-run freshness re-check -----------------------------------
@@ -332,7 +390,7 @@ def test_recheck_warns_loudly_when_covered_paths_moved_but_the_merge_is_clean(pr
     git(pr["seed"], "push", "-q", "origin", "main")
     done = recheck(pr["ws"], pr["head"])
     assert done.returncode == 0
-    assert "WARNING" in done.stdout and "unit-gates-main" in done.stdout
+    assert "WARNING" in done.stdout and "push-to-main run" in done.stdout
 
 
 def test_recheck_fails_on_covered_movement_when_the_policy_says_fail(pr) -> None:
@@ -359,3 +417,121 @@ def test_recheck_fails_when_origin_main_cannot_be_fetched(pr) -> None:
 def test_recheck_rejects_an_unknown_policy(pr) -> None:
     done = recheck(pr["ws"], pr["head"], HERDR_MAIN_MOVED_POLICY="maybe")
     assert done.returncode == 2
+
+
+# ------------------------------------------------------------------ balance by measured duration, split files, main ------------------
+
+def test_the_manifest_balances_shards_by_measured_seconds() -> None:
+    """The committed pins are the longest-processing-time packing of the measured weights: re-planning changes nothing, and the planned
+    load of the heaviest shard is within 5% of the lightest (the handicaps model the client tests and the slow tail)."""
+    manifest = json.loads(MANIFEST.read_text())
+    assert manifest["total"] == SHARDS
+    done = shard_cli(ROOT, "plan", str(SHARDS))
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout) == manifest["pins"], "pins are stale: run `python3 scripts/ci/unit-shard.py plan 3` and paste them in"
+    spec = importlib.util.spec_from_file_location("unit_shard_under_test", SHARD)
+    tool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tool)
+    load = dict(tool.HANDICAP)
+    load.setdefault(3, 0.0)
+    for path, seconds in manifest["weights"].items():
+        if path in manifest["split"]:
+            for i in load:
+                load[i] += seconds / SHARDS
+        elif path in manifest["pins"]:
+            load[manifest["pins"][path]] += seconds
+    assert max(load.values()) <= 1.05 * min(load.values()), load
+
+
+def test_no_single_unsplit_file_is_longer_than_a_worker_can_afford() -> None:
+    """--dist=loadfile pins a file to one worker, so one 30-minute file sets the shard's wall time however many CPUs it has."""
+    manifest = json.loads(MANIFEST.read_text())
+    unsplit = {f: s for f, s in manifest["weights"].items() if f not in manifest["split"]}
+    assert max(unsplit.values()) <= 400, max(unsplit.items(), key=lambda kv: kv[1])
+    for f in manifest["split"]:
+        assert manifest["weights"][f] / SHARDS <= 700, f
+
+
+def test_every_test_of_a_split_file_runs_in_exactly_one_shard() -> None:
+    """Real collection of the split files under each shard's own environment: the union is the unsharded collection and no test repeats."""
+    manifest = json.loads(MANIFEST.read_text())
+
+    def collect(shard: str | None) -> list[str]:
+        env = {k: v for k, v in os.environ.items() if k != "HERDR_UNIT_SHARD"}
+        if shard:
+            env["HERDR_UNIT_SHARD"] = shard
+        done = subprocess.run([sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider", *manifest["split"]],
+                              cwd=ROOT, capture_output=True, text=True, env=env, timeout=600)
+        assert done.returncode == 0, done.stdout[-2000:] + done.stderr[-2000:]
+        return [line for line in done.stdout.splitlines() if "::" in line]
+
+    baseline = collect(None)
+    assert len(baseline) > 100
+    parts = [collect(f"{i}/{SHARDS}") for i in range(1, SHARDS + 1)]
+    flat = [n for part in parts for n in part]
+    assert len(flat) == len(set(flat)), "a test would run in two shards"
+    assert sorted(flat) == sorted(baseline), "a test belongs to no shard"
+    assert all(parts), "a shard got none of the split tests"
+
+
+def test_a_file_outside_the_split_list_is_never_divided_by_node_id() -> None:
+    spec = importlib.util.spec_from_file_location("unit_shard_under_test2", SHARD)
+    tool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tool)
+    manifest = {"total": 3, "pins": {}, "split": ["tests/big.py"], "weights": {}}
+    assert all(tool.owns_node("tests/small.py::test_x[%d]" % n, "2/3", manifest) for n in range(20))
+    owners = [sum(tool.owns_node("tests/big.py::test_x[%d]" % n, f"{i}/3", manifest) for i in (1, 2, 3)) for n in range(50)]
+    assert owners == [1] * 50
+
+
+def test_pins_are_ignored_for_another_shard_count() -> None:
+    tool_spec = importlib.util.spec_from_file_location("unit_shard_under_test3", SHARD)
+    tool = importlib.util.module_from_spec(tool_spec)
+    tool_spec.loader.exec_module(tool)
+    manifest = {"total": 3, "pins": {"tests/a.py": 3}, "split": [], "weights": {}}
+    assert tool.shard_of("tests/a.py", 3, manifest) == 3
+    assert tool.shard_of("tests/a.py", 4, manifest) == tool._hash_shard("tests/a.py", 4)
+
+
+def test_pushes_to_main_use_the_same_three_shards_not_an_unsharded_job() -> None:
+    assert not (WOODPECKER / "unit-gates-main.yml").exists(), "the unsharded 43-minute main job must be gone"
+    for name in ["unit-gates.yml", *(f"unit-gates-shard-{i}.yml" for i in range(1, SHARDS + 1))]:
+        doc = yaml.safe_load((WOODPECKER / name).read_text())
+        assert {"event": "push", "branch": "main"} in doc["when"], name
+    for i in range(1, SHARDS + 1):
+        text = "\n".join(c for s in yaml.safe_load((WOODPECKER / f"unit-gates-shard-{i}.yml").read_text())["steps"] for c in s["commands"])
+        assert ".ci-main-superseded" in text and "scripts/ci-pipeline-freshness.sh" in text
+        supersession = [line for line in text.splitlines()
+                        if "exit 0" in line and "[ -f .ci-main-superseded ]" in line]
+        assert len(supersession) == 2
+        assert all('"${CI_PIPELINE_EVENT:-}" = push' in line and
+                   '"${CI_COMMIT_BRANCH:-}" = main' in line for line in supersession)
+
+
+
+def test_each_shard_writes_its_own_journal_and_the_retry_history_names_the_workflow() -> None:
+    assert 'ci_journal "unit-gates${HERDR_UNIT_SHARD:+-shard${HERDR_UNIT_SHARD%%/*}}"' in GATE
+    plugin = (ROOT / "scripts" / "ci" / "herdr_flaky_plugin.py").read_text()
+    assert "CI_WORKFLOW_NAME" in plugin
+
+
+def test_two_shards_of_one_pipeline_keep_each_others_retry_history(tmp_path: Path) -> None:
+    spec = importlib.util.spec_from_file_location("flaky_under_test", ROOT / "scripts" / "ci" / "herdr_flaky_plugin.py")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["flaky_under_test"] = mod
+    spec.loader.exec_module(mod)
+    history = tmp_path / "history.jsonl"
+    saved = {k: os.environ.get(k) for k in ("CI_PIPELINE_NUMBER", "CI_WORKFLOW_NAME")}
+    try:
+        os.environ["CI_PIPELINE_NUMBER"] = "77"
+        for shard, nodeid in (("unit-gates-shard-1", "tests/a.py::t1"), ("unit-gates-shard-2", "tests/b.py::t2")):
+            os.environ["CI_WORKFLOW_NAME"] = shard
+            first, again, out = tmp_path / f"f-{shard}", tmp_path / f"a-{shard}", tmp_path / f"o-{shard}"
+            first.write_text(json.dumps({"failed": [{"nodeid": nodeid, "summary": "boom"}], "passed": []}))
+            again.write_text(json.dumps({"failed": [], "passed": [nodeid]}))
+            mod.settle(str(first), str(again), str(out), history=str(history))
+    finally:
+        for k, v in saved.items():
+            os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+    rows = [json.loads(line) for line in history.read_text().splitlines()]
+    assert {r["nodeid"] for r in rows} == {"tests/a.py::t1", "tests/b.py::t2"}, rows

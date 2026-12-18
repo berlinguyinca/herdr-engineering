@@ -108,3 +108,14 @@ def test_script_and_ship_share_the_same_exception_and_prompt_objects():
     assert script.instructions is shared.instructions and script.untrusted is shared.untrusted
     assert script.ReviewRequest is shared.ReviewRequest
     assert script.OUTPUT_MAX == shared.OUTPUT_MAX
+
+
+def test_child_env_keeps_the_user_name_and_drops_secrets(monkeypatch):
+    """Claude Code on macOS looks up the logged-in account's keychain credential by USER; secrets never pass."""
+    monkeypatch.setenv("USER", "someone")
+    monkeypatch.setenv("LOGNAME", "someone")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-should-not-pass")
+    monkeypatch.setenv("GITHUB_TOKEN", "ghp-should-not-pass")
+    env = reviewer.child_env()
+    assert env["USER"] == "someone" and env["LOGNAME"] == "someone"
+    assert "ANTHROPIC_API_KEY" not in env and "GITHUB_TOKEN" not in env

@@ -16,6 +16,7 @@ from herdr_engineering.control_plane import fabric_partitioning as fp
 from herdr_engineering.control_plane.projection_store import FENCE_NAMESPACE, ProjectionStore
 from herdr_engineering.fleet_config import FleetConfigError, FleetConfigStore
 from tests.e2e.pg import ThrowawayPostgres, find_bins
+from tests.pg_initdb import run_initdb
 
 asyncpg = pytest.importorskip("asyncpg")
 
@@ -72,8 +73,7 @@ def cluster(tmp_path_factory):
         pytest.skip("PostgreSQL server binaries are required")
     database = ThrowawayPostgres(bins, tmp_path_factory.mktemp("partition-pg"), db="template_fe")
     try:
-        subprocess.run([str(bins / "initdb"), "-D", str(database.data), "-U", "postgres", "--auth=trust", "-E", "UTF8",
-                        "--no-sync"], check=True, capture_output=True)
+        run_initdb(bins / "initdb", database.data, "-U", "postgres", "--auth=trust", "--no-sync")
         database.start_existing()
         subprocess.run([str(bins / "createdb"), "-h", str(database.sock), "-U", "postgres", database.db],
                        check=True, capture_output=True)

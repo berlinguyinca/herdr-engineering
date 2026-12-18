@@ -1,0 +1,14 @@
+  - On round 2 I committed and shipped while one of my own tests was failing, because a grep in the command chain hid the failure. Later rounds gated the commit on the test result, and the final head passes all 66 tests and biome.
+
+  Rollout
+  - The pi session in w32:pA runs from the local runtime checkout at ~/IdeaProjects/pi-engineering-runtime, which is 317 commits behind origin. It won't get this until that checkout updates (/pie update) after the merge.
+  - I left the worktree at ~/.local/share/worktrees/pi-eng-repeated-text. I'll remove it once the PR merges.
+
+✻ Sautéed for 10m 18s · done 10:28 AM
+
+※ recap: The goal was to fix the garbled output in the other pi session, and I've shipped a guard fix as PR #790 with auto-merge armed. Next I'll check that Woodpecker CI goes green and the PR merges. (disable recaps in /config)
+
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ auto mode on (shift+tab to cycle) · ← 5 agents

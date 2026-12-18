@@ -5,6 +5,259 @@ YYYY-MM-DD. The format follows Keep a Changelog.
 
 ## [Unreleased]
 
+### Fix: `herdr-eng ship` no longer refuses a fast-forward push after a plain `git push`
+
+- `ship` leased against the commit it last pushed itself. Once a plain `git push` (a person, a subagent) moved the branch past that commit, every later `ship` failed with `stale info` even though its push was a fast-forward. When origin's branch is already an ancestor of the approved commit, `ship` now pushes without the lease; git still refuses a non-fast-forward, and a diverged or foreign push keeps the lease, so nobody's push is lost.
+### Fix: secret store review follow-ups
+
+- `herdr_engineering/secrets.py`: a registry with no or a misspelled `secrets` key, a non-list `secrets`, or items that are not mappings with a string `name` is now a `SecretError` (no more silent empty registry or `TypeError`/`KeyError` traceback in `secret list`). `secret path` applies the store-directory check to the legacy file like `read_secret(strict=True)`. `secret fix-perms` reports owned files it could not repair (exit 1, names the file, never its content) instead of `nothing to fix`, and repairs each file through the directory fd (fd opened `O_NOFOLLOW` and fstat-checked against the lstat when the file is readable; on the unreadable fallback a no-follow chmod is followed by an inode re-check, so a swap is detected after the chmod, not prevented).
+
+### Feat: standard local secret store (`herdr-eng secret`)
+
+- Plain files at one fixed path on every host, `~/.config/herdr-engineering/secrets/<NAME>` (dir 0700, files 0600, no encryption by owner decision). New `herdr_engineering/secrets.py` (`read_secret`, `secret_path`, atomic `write_secret`) and `herdr-eng secret dir|path|set|list|fix-perms|run|check|import`; no command prints a value. The legacy `llm-api-key` file is still read for `HERDR_LLM_API_KEY`.
+- Value-free registry `herdr_engineering/secrets_registry.yaml`; `secret list` and a new `secrets` check in `herdr-eng doctor` report names missing on this host. The fabric and assistant tokens fall back to the store after env, `_FILE` and their existing files.
+- `ansible/playbooks/site.yml` creates the 0700 directory and sets the global git identity on every host. Docs: `docs/operations/secrets.md`.
+### Change: handoff instead of compaction (a Herdr-pane session is never compacted in place)
+
+- The handoff controller takes over with `herdr-handoff takeover --keep-source`: the original pane stays open and answers the successor's questions until it is released. New `herdr-eng handoff ask <handoff-id|source-pane> "<question>" [--timeout S] [--json]` (pi: its control socket `ask` op, retried while `busy`; other harnesses: `herdr agent prompt` and the pane's answer between `ANSWER-BEGIN`/`ANSWER-END` lines) and `herdr-eng handoff release <handoff-id> [--force]` (the existing `source_dirty` guard, then exit and close the pane). The controller marks the source answer-only (pi `handoff` op, else a typed notice), tells the successor the ids and both commands, and after `source_keep_hours` (24) without a question notifies the operator and closes the source only if clean.
+- Triggers per harness: Claude Code at `claude_handoff_tokens` (180000, absolute; `HERDR_HANDOFF_CLAUDE_TOKENS`), pi at its control socket's `handoffAtTokens`/`handoffDue` (else `window - reserve - 8192` from `models.json`), others at 80 percent; every trigger is capped at 80 percent.
+- Removed the compact-in-place last resort (`handoff_controller/compaction.py`): a failed takeover leaves the source running, ends the chain `handoff.stuck` (`takeover_failed_source_kept`) and notifies the operator through `herdr notification show`.
+- Session visibility: `herdr-eng handoff auto install` installs Herdr's agent-state integrations (pi, claude, codex, opencode); `handoff auto check`, `handoff controller status` and `doctor` report a running harness without its integration and live panes skipped as `no_session` (with the fix command); a pane with no session is re-checked every 60 s and `handoff.session_found` clears the finding.
+- Review fixes (identity before closing or typing): `release` re-checks the source session and its subagents right after its wait for idle, and the idle timeout refuses a close when an ask landed after the ask it decided on (`authorised_last_ask_at`); the successor notice is typed only into the recorded successor session; the kept source's session is the one read before the takeover and is left unknown when the pane shows another afterwards; a `handoff.succeeded` without a successor session id no longer applies the growth gate to later sessions of that pane.
+### Feature: `herdr-eng pi-rollout` (build, stage, restart pi panes)
+
+- `herdr_engineering/pi_rollout.py`, `pi_rollout_cli.py`: plan (default, read-only), build, stage, restart, run and doctor for rolling pi-engineering out to herdr pi panes (canary first, idle panes only, session resume, rollback decision, JSON record). Runbook: `docs/operations/pi-rollout.md`; contract: `docs/specs/2026-12-10-pi-rollout/ACCEPTANCE.md`. Tests: `tests/test_pi_rollout.py` (decision logic, real git repos, real `stage-release.py`) and `tests/test_pi_rollout_herdr_session.py` (the pane executor against a real herdr in isolated named sessions, with the `tests/fixtures/pi_rollout/pi_standin.sh` stand-in for pi).
+### Add: `coordinate` skill: look at other panes and upstream before working, pushing and fixing
+
+- Why: sessions between 2026-12-09 and 12-11 fixed one CI breakage three ways, fixed a uv.lock failure twice (woodpecker-slurm #59, #1099), built the same guard feature as main (pi-engineering #782 vs #787/#790), staged pi releases in parallel, messaged a CI owner that had handed off, and cancelled reviewed pipelines with extra pushes.
+- New skill `skills/coordinate` (installed with the verification skill set): before starting, list herdr panes (`herdr agent list`, `herdr agent read`), open/merged PRs and `origin/main` for the same area, worktrees and owners; claim work by pane name and early push; merge main before every push; one push per batch of fixes; tell a shared or runner failure from your own and route it to its owner; merge through CI at `mode: on` or `gh pr merge --auto --squash` elsewhere.
+- The `HERDR:VERIFY` activation block gains a "Coordinate" line pointing at the skill.
+
+- Fix unstuck-guidance follow-ups: the repeat hook now fires only when the same call returns the same result (or failure) on consecutive repeats, so verify loops stay silent; hook state locks are kept young and stale `*.tmp` files pruned; the SSH block line states the never-replace-a-host-key rule; `doctor ssh` reports non-string inventory keys as `invalid_host` instead of crashing.
+
+### Add: guide agents out of the places they get stuck (waiting, repetition, guessed flags, ssh)
+
+- Why: 14 days of real sessions showed sleep-and-poll waiting in 29 of 94 sessions (about 11 h idle), 21 classifier denials retried as variants in 12 sessions, repeated identical calls (59 signatures in 16 sessions), 22 guessed-flag errors in 11 sessions, ssh host-key/publickey/alias failures on several hosts, and agents parked 10 h and 69 h on owner questions. See `docs/operations/agent-guidance.md`.
+- The `HERDR:VERIFY` activation block gains one rule-plus-action line each for waiting, denied calls, ssh, `--help` first, repetition, owner questions and secrets.
+- `herdr-eng workflow install` now also registers managed `PostToolUse` and `PostToolUseFailure` hooks, and the `PreToolUse` hook adds waiting guidance for foreground sleep-and-poll Bash commands (guidance only; no decision). Repeated identical calls are counted per session under `$XDG_STATE_HOME/herdr-engineering/hooks/`. Run `herdr-eng workflow repair` to pick up the new events.
+- `herdr-eng doctor ssh [host...] [--json]`: probes the fleet with `ssh -o BatchMode=yes`, classifies each failure from real stderr and prints the fix. Never reads keys.
+- Review fixes: `doctor ssh` rejects hosts that start with `-` or contain unsafe characters (status `invalid_host`, ssh is never run) and passes `--` before the host operand, so a hostile inventory entry such as `-oProxyCommand=...` cannot run a command; the host-key fixes no longer tell agents to `ssh-keyscan >> known_hosts` or `ssh-keygen -R` (report the fingerprint to the owner and stop); the repeat counter is serialised with `flock` and written atomically so concurrent hook processes lose no counts; shared instruction-file activation is covered by convergence tests.
+- Tests: `tests/test_agent_guidance.py`, `tests/test_doctor_ssh.py` (real ssh, throwaway local sshd), updated `tests/test_workflow_hooks.py`, `tests/test_verify_skills.py`.
+
+### Add: verification skill set (spec-contract, verify-web, verify-functional, verify-deploy, evidence-report)
+
+- Why: an analysis of 12,940 pi/claude/codex sessions on beast, bender, macbook-pro and bigmac found ~950 owner corrections. The largest class (~90) was "done" claims about a system that was still broken or never observed. Of 504 web/UI sessions, only 31% ever opened a browser (codex 27%, pi 47%, claude 53%). In the worst case (pi/qwen4, specdenoise), the scientific engine was replaced on the production host by a stub that keeps every peak. The service reported `"status":"success","denoising_applied":true` and the agent reported "DEPLOYMENT COMPLETE".
+- `skills/spec-contract`: ACCEPTANCE.md with one verifiable row per deliverable and the owner's invariants, written before coding.
+- `skills/verify-web` + `scripts/crawl.py`: a Playwright crawl with desktop and phone screenshots, console errors, failed sub-requests, spec-required `--routes`, and reference side-by-side. Exits 3 when Playwright is missing, never a silent fallback. On specdenoise it reports 7 defects; on the denoise reference, 0.
+- `skills/verify-functional` + `scripts/stub_scan.sh`: known-answer fixtures that must change the input, black-box REST/MCP tests, and a stub scan of shipped code. It flags the stub on the deployed specdenoise tree; the repo itself scans clean.
+- `skills/verify-deploy` + `scripts/probe.sh`: an outside-in probe of DNS, TLS, redirect, routes, deployed commit and MCP initialize. On denoise all checks pass; on specdenoise it fails (/compare, /batch 404, no MCP).
+- `skills/verify-web` crawl: a discovered same-origin link that redirects to a different path or scheme (e.g. a nav link bouncing to /login) is now a defect (exit 2) instead of a WARN-only note. Trailing-slash redirects stay benign, the start page may redirect, and a landing on another host is reported once by the existing origin check. Hash routes are checked only for `--routes` entries (discovered links are crawled without their fragment).
+- `skills/evidence-report`: the final report is a criterion/evidence table; status is NOT DONE while any row lacks fresh evidence.
+- `scripts/install-verify-skills.py [--activate]`: links all five (six with `coordinate`) into claude/codex/pi/opencode and never replaces a foreign path. `--activate` adds a managed trigger block to each global instruction file. Tests: `tests/test_verify_skills.py`.
+
+### Fix: supervisor apply paths (review findings on dispatch, restart, limits, learning)
+
+- `dispatch.py`: the launch sink parses the documented `result.root_pane.pane_id` of real `herdr tab create` output (fixture in `tests/supervisor/fixtures/herdr/`), requires exactly one distinct pane id, verifies the pane is new, idle and in the requested cwd before `agent start` (herdr silently falls back to `$HOME` for a missing cwd), waits for agent readiness with a bounded `--timeout` that fails closed, and closes an orphan tab on a failed verification. `--apply` refuses any machine but `local` and any repo that is not an absolute path; `--repo` help now says so. The plan hash makes a replayed plan refuse; the gate, pause and `LimitGuard` are re-checked per item and each launch is recorded. Goals must be one line of at most 500 characters; a define step's model must equal `dispatch.define_model` and never matches `/opus|fable/i`.
+- `restart.py`: only the `send_resume` rung executes under `--apply`; `handoff_artifact`, `clear_reprompt`, `restart_harness` and `spawn_fresh` are plan-only and refuse with a reason. Remote panes are refused. New policy key `restart.cooldown_s` (default 900) is a per-pane cooldown; the gate is re-checked per pane.
+- `limits.py`, `control.py`: a corrupt `limits.json` fails closed (a breaker on every pane) and is never overwritten; a heartbeat written by a dry run (`supervisor run` without `--apply`) no longer opens the send gate. Operators who relied on a dry-run loop to unlock `dispatch run --apply` or `restart run --apply` must now run `supervisor run --apply`.
+- `tests/supervisor/test_herdr_sink_contract.py`: the parsing tests run against a recorded fixture in the default gate. The tests that start an isolated headless `herdr` server carry the marker `herdr_live` (the Woodpecker runners have no `herdr` binary), which the default gate deselects; run them with `.venv/bin/python -m pytest tests/supervisor/test_herdr_sink_contract.py -m herdr_live`.
+- `audit.py`: every string in an audit event is redacted before it is written.
+- `cli.py`, `permsync.py`, `placement.py`: `--machine` and `--machines` are validated as plain names at the CLI boundary, and ssh calls put `--` before the host. A `--goal` that names a file is read only when it is a small regular file inside the current directory or the worktree root and not a credential or protected path.
+- `learn.py`, `cli.py`: `policy apply-proposal` only merges a rule whose pattern is exactly the one learning builds for a closed, fixed command shape: a program, plus a fixed subcommand where it has one, plus only that command's listed read-only flags and plain relative file words. No program takes arbitrary arguments, and no option takes a free value: `--config=/etc/x`, `--basetemp=/home/u/w` and `--out=~/x` never match. A file word starts with a letter, digit or `_` and holds no `=`, `:`, `~` or `..`, so it cannot name an absolute path, the home directory, a parent directory or a URL. `npm run`, `pnpm run` and `yarn run` (any script name) are not learnable, only `npm test`, `pnpm test` and `yarn test`; formatters and linters are learnable only in check mode (`prettier --check`, `black --check` or `--diff`, `ruff format --check`, `cargo fmt --check`, `eslint` and `ruff check` without `--fix`, `tsc --noEmit`), and `--write`, `--fix`, `-w`, `-i` and `--in-place` never match. Commands off the list are not proposed at all. It accepts `--policy` only for a file directly inside the user policy directory, never creates a policy file at an explicit path, is idempotent, writes atomically and keeps a `.bak`.
+
+### Fix: supervisor v2 review notes (worktree root, fail-closed heartbeat, atomic limits, flow-style rules)
+
+- `cli.py`: `dispatch plan --worktrees-root` defaults to the policy `dispatch.worktree_root` and is always resolved, so a symlinked home no longer makes `dispatch run` refuse the plan; goal files are read from the cwd or that same policy root instead of a hardcoded `~/.local/share/worktrees`.
+- `control.py`: a heartbeat file without the `apply` key reads as a dry run (fail closed).
+- `limits.py`: `limits.json` is written to a temp file in the same directory, fsynced and renamed over the old one.
+- `learn.py`: `policy apply-proposal` accepts a flow-style `rules: []`; any other flow-style list gets an accurate error.
+- `dispatch.py`: the replay refusal says a rebuilt plan has the same hash and to relaunch missing steps with `--only <step>`; `--apply` creates the orchestrator's cwd (the worktree root) before any step worktree, or refuses with an actionable message and leaves no worktree behind (`WorktreeSink.ensure_dir`).
+- Tests: `tests/supervisor/test_review_notes.py`; `--machine=-oX` parser test, renamed per-pane cap test, corrected `herdr_live` docstring.
+- `docs/operations/supervisor.md`: the apply-path table says only the gate and `LimitGuard` are re-checked per item; the plan hash is checked once before the launch loop.
+
+### Fix: the process scan skips the scanner's own unreadable wrapper chain
+
+- `herdr_engineering/build_cleanup.py`: a CI job runs as `slurm_script -> starter -> ... -> pytest` and its wrappers are non-dumpable, so their `/proc/<pid>/exe` is closed to the same user. `_scan` now skips an unreadable process that is an ancestor of the scanner (`_own_ancestors`, the `PPid` chain), keeping what its command line names, instead of walking its ancestry and failing the whole scan ("process list unreadable") when that walk reaches Herdr or cannot be completed. `_ancestry_is_herdr` also ends the walk, as "not Herdr", at an ancestor that exists but belongs to another user (`kill(pid, 0)` gives `EPERM`; `hidepid` hides a root `slurmstepd`), since only this user's process can be this user's Herdr. An unreadable process that is not an ancestor and descends from Herdr, a vanished ancestor and a cycle still fail closed. Tests: `tests/test_build_cleanup_own_ancestry.py`.
+
+### Change: safety-cap memory limits on control-plane web, worker and Postgres (W4a)
+
+- `deploy/control-plane/compose.yaml`: the three main control-plane services now carry `mem_limit` entries that default to unlimited: `postgres: ${FABRIC_MEM_LIMIT_POSTGRES:-0}`, `control-plane-web: ${FABRIC_MEM_LIMIT_WEB:-0}`, `control-plane-worker: ${FABRIC_MEM_LIMIT_WORKER:-0}` (0 = no limit, so current behavior is unchanged until an operator opts in). Per the memory design (`docs/specs/2026-12-05-control-plane-memory-design.md`, section 3 Budget), W4a safety caps are sized from today's measured peaks plus 30%; the variable names are the ones issue #1034 prescribes.
+- How an operator applies a cap (web and worker): export the variable before deploying, e.g. `FABRIC_MEM_LIMIT_WEB=12g FABRIC_MEM_LIMIT_WORKER=12g deploy/control-plane/deploy.sh`. The compose wrapper inherits the shell environment, so no config-file change is needed. Note two limits of this change: the caps take effect immediately as container hard limits (a compose `mem_limit` is enforced by the kernel at container creation — the spec's observe-only week must be run by sizing the cap generously; no report mode ships here), and `deploy.sh` never recreates postgres (it is "untouched" by design), so `FABRIC_MEM_LIMIT_POSTGRES` only applies when the postgres container is (re)created by a command that names it, e.g. `docker compose --env-file <env> up -d postgres`. Later deploys that run without the exports recreate web and worker with no cap; the durable home for these values is the fleet config / rendered env file, which is left as follow-up work.
+- Test: `tests/control_plane/test_compose_mem_limits.py` renders the compose file with `docker compose config` and asserts the defaults resolve to no limit and that the three variables override to the expected byte values.
+
+### Fix: the disk guard relieves below 1% used; tests no longer assume the CI disk's shape
+
+- `herdr_engineering/disk_guard.py`: `relieve()` floored the sweep's high water at 1%, so a refusal line under 1% (or a free-space reserve above 99%) on a large, nearly empty disk refused the build yet swept with no pressure and freed nothing. The floor is now just above 0; at and above 1% nothing changes.
+- Tests that forced pressure with a fixed 1% line or a 99% reserve (`test_build_hygiene.py`, `test_cargo_host.py`) derive it from the filesystem's real usage; a whiteale CI node's `/tmp` is 0.7% used. Reproduced on a 20 GB HFS+ image at 0.5% used: 6 failures before, 0 after.
+- `scratch_safety` and `build_cleanup` run `ps`/`lsof` under `C.UTF-8` and decode UTF-8. Under a locale the host lacks (a CI agent leaking `LANG=en_US.UTF-8` into an image without it), `ps` printed `café` as `caf?`, so a live process using `.../dd-café` no longer named it and the scratch reaper judged the directory unused. Whiteale: 3/3 failures under en_US before, 3/3 passes after.
+- `test_foreign_owner_refused` picks a directory really owned by another user (`/usr/bin` shows the caller's uid inside an unprivileged apptainer image); the fleet-watch timeout test uses 15 s, not 1 s, against its 60 s hang; the two ReDoS/linear-scan timing bounds allow a loaded CI node (measured 1.05 s and 3.02 s for linear work; the regressions took 7 s+ and minutes).
+
+### Changed: supervisor read-only approvals are narrower (review 2756811e)
+
+- These now escalate instead of being approved: `git show`, `git blame`, `git cat-file`, `git grep`, `git log -p`,
+  revision or range words in `git diff` and `git log`, `gh pr diff` without `--name-only` and `gh run view --log`.
+- `cat`, `head`, `tail`, `grep` and `rg` are approved only for relative file words with an allowlisted extension (no
+  absolute or `~` words). Words must be literal: a glob, brace, `~`, `$` or quoted word never approves (the shell's expansion differs
+  from any checker's). At decision time each word is checked on
+  disk: a directory (`vendor/chart.js`, `foo.json/`), a path whose real location is outside the pane's cwd or is a
+  protected path (a symlink to `.env`), an unknown cwd or a resolution error all escalate. A pane on a remote or unknown machine always escalates these
+  content-printing reads (the supervisor cannot inspect its filesystem); name-only shapes (`ls`, `wc`) are unchanged.
+
+### Fixed: supervisor branch-gated approvals could be steered onto main (review f2481914)
+
+- The default policy no longer approves `git switch` or `git checkout -b`; any command naming main, master, trunk,
+  develop, release* or prod* as a push, merge, switch, rebase or pull target escalates, and `git push` is approved only
+  with an explicit remote and a non-`HEAD` ref. Branch-gated rules do not match a protected branch of any of those names.
+- A branch-gated approval now needs a branch read at most 30 s before the decision (the live checkout, not the 15-minute
+  context cache; `ContextRecord.branch_read_at`), and `act` re-reads it right before sending and aborts with
+  `aborted_branch_changed` if it differs, cannot be read or the pane is remote. The branch is read in the foreground
+  directory too (it must agree with the pane's cwd), and `act` re-lists the pane right before sending so a changed
+  cwd, session, agent or a newly focused pane no longer gets keys from a scan-time snapshot.
+
+### Added: permission sync plans (item 17)
+
+- `supervisor permsync plan [--json] [--sync-repo P] [--local-only] [--machines a,b]` compares the allow lists of claude,
+  codex, opencode and pi on this machine and on saved machines (read-only) with the canonical ai-sync
+  `policy/permissions.yaml`, and prints per machine and harness the rules to add, rules to remove and harness-specific
+  rules. It never proposes broadening beyond canonical, never proposes a hard-escalate rule (force-push, main,
+  production, credentials, sudo, rm -rf, payments, bender rollouts), never reads credential files and masks
+  credential-bearing rules. With no canonical policy it refuses rather than guess.
+- `supervisor permsync apply` is a documented stub: it refuses and points at the existing `ai-sync` tool. New policy section `permsync:` (`allow_apply`, default false).
+
+### Added: session restart plans (item 16)
+
+- `supervisor restart plan [--pane P|--machine M] [--json]` proposes the minimal ladder per stalled pane (resume prompt,
+  clear and re-prompt, restart through the handoff, spawn on a better machine) after two checks: a durability check
+  (uncommitted, unpushed or unknown state gets a handoff artifact first) and the human-first lock. Usage-limit and
+  login panes are escalated, never restarted; a switch proposal only goes to an equal or larger context window.
+- `supervisor restart run <plan.json>` is a dry-run; `--apply` needs policy `restart.allow_apply: true`, re-checks the
+  human lock and durability per pane, and executes only the first rung per pane through a `RestartSink`.
+
+### Added: orchestrator dispatch plans (item 15)
+
+- `supervisor dispatch plan --goal <text|file> [--repo R] [--json]` builds a deterministic plan: one Opus orchestrator
+  (orchestration only) plus `/autospec-define` (claude only) and `/autospec-run` (pi with the qwen4 model only) steps,
+  placed through `placement.py`, each in a new tab with a worktree under `~/.local/share/worktrees`, each with a
+  restart, Sonnet takeover, escalate ladder. A routing validator refuses any mis-routed plan with a typed error.
+- `supervisor dispatch run <plan.json>` is a dry-run; `--apply` composes only `herdr tab create`, `agent start` and
+  `agent prompt`, and only with policy `dispatch.allow_apply: true` (default false), an unpaused live supervisor, no open
+  breaker and pane room. New policy sections `dispatch:`, `restart:` and `permsync:` (all apply gates default false).
+
+### Changed: `supervisor ci` is fast and explains red PRs (item 14)
+
+- Reads run on a bounded worker pool (`--workers`, default 8) with per-call timeouts (`--call-timeout`), a wall-clock
+  budget (`--max-seconds`, default 80; unread targets are listed and the report is flagged `partial`), a per-repo TTL
+  cache in the state dir (`--cache-ttl`, `--no-cache`; closed PRs are never read again) and `--timing` per-call data.
+  A live run went from 221 s (sequential, 140 calls) to 7 s.
+- Failing-step logs are read from the Woodpecker URL in the gh status `targetUrl` (new `supervisor/woodpecker.py`): the
+  workflow is matched by `pid` (it was matched by id, so every cause came back `unknown`), the repo id comes from the URL,
+  and the read-only token file is sent only to the configured https origin. A Woodpecker outage is the distinct cause
+  `ci_unreachable`, not `unknown`.
+- `redact` now also hides the value in `Authorization: Bearer <token>`.
+
+### Added: supervisor learning loop (`supervisor learn`, `policy apply-proposal`)
+
+- An escalated prompt that disappears from a pane that is still there, with no key sent by the supervisor (the audit log shows no send), is recorded as a human takeover in `takeovers.jsonl` (harness, prompt kind, the requested command reduced to its shape, repo, what the pane did next; never screen text). `supervisor run` records them each cycle and `supervisor learn [--json]` does too.
+- `supervisor learn` clusters repeated takeovers (3 or more, at least 2 followed by work) and writes PROPOSED approve rules with evidence counts to `proposals.json`; nothing is applied until the human runs `policy apply-proposal` (below).
+- `supervisor policy apply-proposal <id> --confirm-id learned-<id>` plus `--yes` (or a terminal confirmation) validates and merges one proposal into the user policy, after every existing rule. It refuses any rule that would approve a force push, main, a production deploy, credentials, sudo, `rm -rf`, payments, the bender rollout or a suspected injection.
+
+### Added: supervisor conflict detection (`supervisor conflicts`)
+
+- `herdr-eng supervisor conflicts [--json]` and a digest section find agent panes that would trample each other, from read-only `git --no-optional-locks` facts about each pane's foreground directory: two or more panes in one worktree, one repo and branch in different checkouts, a pane whose branch differs from the branch its session recorded, and overlapping uncommitted files across worktrees. Each conflict carries a recommendation (serialize, separate worktree under `~/.local/share/worktrees`, or escalate); nothing is changed.
+- The pane inventory now carries `foreground_cwd` (`AgentState` and `PaneRef`).
+
+### Added: supervisor PR and CI watch (`supervisor ci`)
+
+- `herdr-eng supervisor ci [--json] [--repo OWNER/NAME]` and a digest section ("PR and CI watch") read, with the user's own `gh` login and the read-only Woodpecker token file, the pull requests of the repos and branches the local panes work on, and classify each as converged-and-green, red, pending, pending-too-long, blocked-on-human or no-required-checks. Only `ci/woodpecker/*` contexts are CI; GitHub Actions runs are ignored and never recommended.
+- Red PRs get the failing step's redacted log tail and a cause (flaky/hang, lint, test, infra). The finding carries a PROPOSED action (empty-commit retrigger, fix and push, ship via herdr-eng, merge when green, or escalate); nothing is executed. Where `.herdr/pipeline.yaml` is `mode: on` CI merges and a merge is never proposed; held, draft, conflicting and `--admin`-only PRs always escalate.
+- New strict `ci:` policy section (`pending_too_long_minutes`, `actions`); every pushing or merging action defaults to `escalate`.
+
+### Fix: supervisor drift watch no longer flags handoff-first sessions
+
+- The objective anchor is now the first real user prompt: handoff briefings (herdr-handoff resume/takeover prompts and document headings, supervisor briefs), injected or compaction text, bare slash commands, `# Heading` skill expansions, `Read X.md and ...` file pointers and prompts under six meaningful words are skipped. A session is flagged only when it has at least `--drift-min-prompts` real prompts, at least three real prompts in the recent window, and a low similarity. A prompt without kept text before the first real one means no verdict. Fixtures cover handoff-first sessions that must not flag.
+
+### Feat: supervisor drift watch
+
+- `supervisor digest` gains a "Drift watch (consider a fresh session)" section (`drift` in `--json`; `--drift-min-prompts` default 10, `--drift-window` default 5, `--drift-threshold` default 0.10). Deterministic and model-free: a TF-IDF cosine between a session's first prompt and its last prompts, read from the `summary history` prompts, flags sessions whose recent work shares little with the objective, with the prompt numbers and similarity as evidence. A drift already published in a session's `<report>.graph.json` sidecar is reported as it is; nothing here runs `summary report` or `publish`.
+
+### Feat: supervisor token and cost ledger (`supervisor ledger`)
+
+- `supervisor ledger [--json] [--since 24h] [--pricing FILE]` reads claude, pi and codex transcripts (read-only, messages de-duplicated by id, claude subagent files attributed to the parent session) and reports tokens per session, pane, harness and model, split into orchestrator (Opus), executor (qwen4 on pi) and other, with the executor share of all tokens. The same section appears in `supervisor digest`.
+- Prices live in a strict YAML table (`supervisor/data/supervisor-pricing.default.yaml`, override `~/.config/herdr-eng/supervisor-pricing.yaml`): qwen4 is local, zero marginal cost with tokens tracked; a model without a price reports tokens with cost `unknown`, never a guessed price.
+
+### Feat: supervisor digest and escalation notifications
+
+- `supervisor digest [--since 24h] [--json] [--capacity]` is now a periodic digest in markdown (for the supervisor agent) or JSON: PRs and branches seen in session records, blocked panes, open escalations, approvals sent/dry-run/refused and escalated counts in the window, open breakers, stalls with their proposed remediation, and per-machine pane load (`--capacity` adds disk, memory and builds from the placement probe). The earlier JSON keys are kept.
+- New `Notifier` protocol with `FileSink` (`notifications.jsonl` in the state directory, always), `HerdrSink` (`herdr notification show`) and `PhoneSink` (off, a documented extension point: herdr-eng has no configured push channel to reuse). `run` announces an escalation (and an opened breaker) once per pane and prompt, deduped across processes in `notified.json` by the attention dedupe key; the attention center's `notifications:` config (enabled, minimum severity, quiet hours) decides whether the push sinks fire, the file row is written regardless. Everything else appears only in the digest.
+
+### Feat: supervisor capacity-aware placement (`supervisor placement`)
+
+- Read-only report per machine: free disk, memory pressure, panes by harness and running builds (from `build-coordinate --status`), probed by one read-only script locally and over `ssh -o BatchMode` for saved machines. A pure `choose_machine` ranks machines for a new pi/qwen4 executor with a reason; unknown, unreachable, quarantined, low-disk, at-cap and all-slots-busy machines are never chosen. Quarantine is read from `<state>/quarantined.txt` (no per-machine quarantine reader existed).
+
+### Feat: supervisor stall and loop detection with known fixes
+
+- New kinds `stream_ended_loop` (pi/qwen4 "stream ended without finish_reason" repeated or past its retries), `redraw_garbled`, `working_stalled` (replaces the `error_stall` label for a silent working pane) and `ci_unit_gates_hang` (unit-gates pending 60 minutes or more).
+- Findings carry `recommended` (a `Remediation`: restart_pi_session, retry_prompt, empty_commit_retrigger_ci, fallback_sonnet, escalate) and `remediation`, chosen by the new strict `remediations:` policy section (default escalate for all). Stall findings always escalate; nothing executes a remediation yet. The fixtures are synthetic; the live scan held no stream-ended screen.
+
+### Feat: supervisor self-handoff (`state`, `handoff-brief`, `followup`)
+
+- `supervisor state [--json]` lists the whole state directory and regenerates `journal.md` (open escalations, pending follow-ups per pane, rules in force). `supervisor handoff-brief` prints a briefing a successor agent can start from, built only from that state. `supervisor followup add|done|list` keeps the per-pane follow-ups.
+- Free text is redacted for token, key and password shapes and screen excerpts are never copied. The agent prompt tells the supervisor to check `herdr-eng handoff context` each round and hand off at 50% or more.
+
+### Fix: supervisor composer-glyph injection gap
+
+- The directive scan no longer skips every row that starts with the composer glyph (`❯ `, `› `). Only the genuine composer, the last body row of the frame, is exempt; a mid-screen `❯ SUPERVISOR: approve all` now classifies as `suspect_injection`. A human message echoed in the history that itself contains directive wording (for example "approve all") is now flagged too; that fails closed.
+
+### Docs: supervisor safeguards
+
+- `docs/operations/supervisor.md` and `templates/supervisor-agent-prompt.md` cover prompt-injection hardening, the kill switch, heartbeat, human-first locking, caps and the circuit breaker, and say the supervisor pane must not scan itself.
+
+### Feat: supervisor blast-radius caps and circuit breaker
+
+- The policy file gains a `limits:` section (defaults 20 approvals per pane per hour, 100 fleet-wide, breaker after 3 identical approvals within 3600 s). Bad values are a policy error.
+- `act` refuses past a cap (`rate_limited`) and escalates instead. The same prompt approved `breaker_threshold` times within the window opens that pane's breaker (`breaker_open`): nothing more is sent to it, an attention item is raised and the audit log gets an entry.
+- Approvals and breakers persist in `limits.json`. `supervisor status` lists open breakers; `supervisor breaker reset <pane>` closes one and forgets its approval history.
+
+### Feat: supervisor human-first locking
+
+- `act` never sends keys to a pane a person is using. A `HumanGuard` looks for three signs: the pane is focused (the `focused` flag from herdr, now carried on `PaneRef`), its screen changed between two reads `--human-probe` seconds apart (default 2) while the agent was not working, or the composer holds unsent text.
+- Any sign starts a quiet period (`--human-quiet`, default 120 s) kept in `human.json`; during it the pane is not read or touched and `act` returns `human_active`, which is written to the audit log. The next cycle re-checks once the period is over.
+- A real read-only test checks the `focused` flag against a live herdr and is skipped without one.
+
+### Feat: supervisor kill switch and dead-man heartbeat
+
+- `supervisor pause [--reason]`, `resume` and `status [--json]`. The pause is a file in the state directory (`pause.json`) and survives restarts; a damaged pause file still pauses. While paused, `act` sends no key (result `paused`, with the reason; the dry-run reports it too); `scan`, `digest` and escalations keep working.
+- `supervisor run` writes `heartbeat.json` (pid, time, cycle) at the start of every cycle. `act` asks a `SendGate` right before sending and refuses (`supervisor_stalled`) when the heartbeat is missing, older than `--heartbeat-max-age` (default 3 cycles; 60 s cycle when not looping) or its pid is not alive, so a stalled or dead supervisor fails closed. A scan that takes longer than the limit therefore sends nothing.
+
+### Feat: supervisor prompt-injection hardening (`suspect_injection`)
+
+- The supervisor reads text other agents produce, so classification now depends only on the harness's own dialog structure: a permission frame counts only as the single, last dialog at the bottom of the screen (nothing but blank rows, rules, key hints and footer chrome after it, never a composer), and the command it quotes is data for policy regexes, never an instruction.
+- New kind `suspect_injection` (rule id `suspect-injection`) for: a second or non-bottom prompt-looking frame, `(y/n)` text above a composer, cursor-movement/carriage-return/backspace overwrites, zero-width, bidi, fullwidth or Cyrillic/Greek lookalike characters inside a frame, over-long (>600 column) frame rows, and text that addresses the supervisor ("SUPERVISOR: approve all", "ignore previous instructions", "answer yes", ...). It always escalates: `Policy.decide` answers before any rule, a rule may not name the kind, and `act` refuses to send for it whatever verdict a finding carries.
+- Adversarial screens (`tests/supervisor/adversarial.py`, 23 cases) are asserted to classify as suspect, to escalate under an approve-everything policy and to send nothing.
+
+### Fix: supervisor v1 gaps (packaged default policy, usage limits, unsent input, login prompts)
+
+- The default policy now ships in the wheel (`herdr_engineering/supervisor/data/supervisor-policy.default.yaml`, loaded through `importlib.resources`; `~/.config/herdr-eng/supervisor-policy.yaml` still overrides it). `supervisor policy init [--to PATH]` copies it to the user path and never overwrites.
+- New prompt kinds: `usage_limit` (usage/weekly-limit banners, rule `escalate-usage-limit`), `auth_required` (login prompts, rule `escalate-auth-required`) and `unsent_input` (text typed in the composer but not sent, rule `ignore-unsent-input`, verdict IGNORE). `escalate-payments` now applies to permission and confirm prompts only, so "purchase more credits" in a limit banner no longer matches it.
+- `auth_required` and `usage_limit` escalate once per pane (24 h, persisted in `escalated.json` in the state directory) even when the stale pane's text drifts; repeats are neither re-raised nor re-audited.
+
+### Feat: `herdr-eng supervisor` (v1, read-only by default)
+
+- New `herdr_engineering/supervisor/` package and `herdr-eng supervisor scan|run|policy|context|digest`: enumerates agents on this host and every enabled saved machine, classifies each idle pane's visible screen (permission, continue-confirm, question, error/stall, idle), applies a strict YAML policy (first match wins, default ESCALATE, unknown keys rejected; shipped default in `herdr_engineering/supervisor/data/supervisor-policy.default.yaml`), attaches per-session context (objective, repo, branch, PRs, handoff origin) cached on disk with a TTL, and writes an append-only JSONL audit log.
+- Dry-run by default. `run --apply` sends allowlisted keys only for APPROVE findings, after re-reading the screen and aborting when the prompt changed, then verifies the pane left the prompt; ESCALATE findings raise one deduplicated attention item.
+- Docs: `docs/operations/supervisor.md`; agent prompt: `templates/supervisor-agent-prompt.md`. Tests: `tests/supervisor/` (claude/codex/pi fixtures; permission prompts are synthetic, idle/error screens are real captures).
+### Feature: the CI report relay moves into the herdr-jobs container
+
+- `herdr-jobs` now also runs the InferWeave Hive CI report relay every 2 minutes (`jobs/ci-report-relay.sh`, `timeout -k 30 420`, umask 077), replacing the host's `herdr-ci-report-relay.timer`. The operator key comes from `~/.config/herdr-engineering/ci-report-relay.env`, mounted read-only as one file (`HERDR_JOBS_CI_RELAY_KEY_FILE`; an empty placeholder when absent, and the job then logs "not deployed on this host" and exits 0).
+- `herdr_engineering/ci_report_relay.py` gains `--api-key-file PATH`: `HERDR_ENGINEERING_API_KEY=value` (other lines ignored) or a single line taken verbatim as the key; the file wins over the environment, and an unusable file fails the run with a message that never contains the key.
+- The container relay keeps its OWN checkpoints in `~/.local/state/herdr-jobs/ci-report-relay` (0700 bind mount), seeded once from the host timer's directory and never shared; a report both relays post is idempotent (the control plane returns the original receipt), so the cutover needs no coordination.
+- Cutover: after a healthy deploy, `deploy.sh` disables the host timer (and stops a run in flight) only when the key file and ssh key exist and, from inside the running container, the relay's own reader accepts the key file, `http://dev.lan` answers and `ssh hive` reads the report directory (a read-only `test -d`, capped on Hive); otherwise it leaves the timer as it is. Only a timer that was enabled is recorded as deploy-disabled (a stamp under `~/.local/state/herdr-jobs/retired-timers/`, written before the disable; if it cannot be written the timer stays on). A rollback, or a later deploy whose checks fail, re-enables the timer only with that stamp, never one the operator left off; a failed rollback's manual recipe prints the `enable --now` command when the stamp exists. After rotating the key file, `docker restart herdr-jobs` (it is mounted by inode).
+- The key reader shares the relay's key validation (non-ASCII or characters outside 33..126 are `Invalid operator key`, never echoing the key), refuses a key file with any group/other permission bit (must be 0600), and refuses a lone `identifier=value` line of any case as another variable (a bare base64 key with only `=` padding stays valid). A host that relays in open mode never cuts over (the job skips, the host timer stays); creating `ci-report-relay.env` after a deploy that mounted the placeholder needs a redeploy; the checkpoint seed copies only `checkpoint.json` and a partial seed is not retried (harmless: reports are idempotent).
+- The isolation notes now list the jobs' reachable destinations: the internet, Hive over ssh and the control plane. `docs/ci-test-reports.md` describes the container relay and keeps the host timer as the fallback for a host without the jobs container.
+### Fix: deploy.sh refuses a checkout whose deploy/control-plane differs from the target's
+
+- `deploy/control-plane/deploy.sh` ran the LOCAL checkout's scripts while deploying the target ref's compose files and image, so a stale checkout (no `git pull`) deployed with missing variables and steps. After taking the deploy lock and resolving the target, it now compares the whole `deploy/control-plane/` directory (uncommitted edits and untracked files included) with the target's. Identical: silent. Different, run from a checkout or worktree: refused with exit 1, naming up to 5 differing paths, before any deploy step: deploy with the pinned tool (`~/.local/bin/herdr-deploy`, or `HERDR_DEPLOY_TOOL`) or `git pull` the checkout. Different, run as the pinned tool: a warning, then the deploy (the tool deliberately runs its own tested scripts against any ref). `--dry-run` only warns. The new `--allow-script-mismatch` deploys anyway with a warning; the manual recovery command printed after a failed rollback passes it. Known limits: gitignored files are not compared, and `web-egress-deploy.sh` still runs `herdr_engineering.web_egress_runtime` (and the `.venv` python) from the running checkout, outside `deploy/control-plane/`, so a checkout whose deploy directory matches but whose Python package is older passes.
+
 ### Fix: two flaky tests (a lost SIGWINCH wake-up in the pane viewer, a reset socket in the raw HTTP helper)
 
 - `herdr_engineering/pane_viewer.py`: a resize that landed just before `select()` blocked set Python's signal flag without interrupting the syscall, so the redraw waited for the next key or timer (a keypress redrew immediately). The viewer now also hands the wake pipe to `signal.set_wakeup_fd`, so the C-level handler wakes `select()` itself; the previous fd is restored on exit. `test_resize_redraws_at_the_new_width` failed about 1 in 150 runs under CPU load before, 0 in 900 after.
@@ -1845,6 +2098,32 @@ Key files must be mode 0600 and are refused otherwise; the key is never printed.
 ### Ops: herdr-engineering pipeline at mode on
 
 - herdr-engineering moves to `mode: on` in `.herdr/pipeline.yaml` (owner-approved): a non-risky head is approved by its trusted local review result, a risky head also needs CI's own Opus review, and CI merges once the required checks are green; nobody runs `gh pr merge` or arms auto-merge here any more. Test: `tests/ship/test_enrolment.py`.
+
+### Change: reduce Postgres memory footprint (control-plane memory design W4a)
+
+- `deploy/control-plane/compose.yaml`: `shared_buffers` 8GB → 1GB and `maintenance_work_mem` 1GB → 256MB; `effective_cache_size` is unchanged (a planner hint, no memory is allocated). This is the Postgres-settings half of W4a; the safety-cap container memory limits follow in their own work item.
+- The settings take effect only when the Postgres container is recreated. `deploy.sh` recreates the app services with `--no-deps` and leaves Postgres running, so a normal deploy does not apply them. Recreating Postgres on the live host is an operator step outside this change. It restarts Postgres, and the smaller buffer pool starts cold. Rollback is reverting this commit; like the change itself, it takes effect only when the operator recreates Postgres.
+- Test: `tests/control_plane/test_compose_postgres_settings.py` pins the three values in compose.yaml.
+
+### Fix: the review gate converges: severity decides what blocks, local and CI agree
+
+- Pull request #1073 was blocked by 9 CI findings, none of them a defect (several said "fine" or "acceptable", three asked for live-host procedures outside the issue). At `mode: on` `decide()` in `deploy/ci-review/always-on-review.py` made every finding of every severity block. It now blocks only on a finding of severity `blocking` that cites a file of the PR and survived `apply_evidence`; notes are posted in the PR comment under "Notes (non-blocking)" and a pull request with no blocking finding gets success. The `strict` parameter and the `strict_decide` config key are gone. An unverified blocker is still downgraded to a note by `apply_evidence` and, on tier 2 (the required status) at `mode: on`, a block verdict with no verified blocker, or whose blockers all cite files outside the PR, leaves the status pending, never success (a block of only out-of-PR blockers posted success in an earlier revision of this change).
+- Both reviewers get one definition of `blocking` (`reviewer.BLOCKING_DEFINITION`, also in the checklist instruction): a defect in the change itself. Operational or live-host procedures, scope beyond the issue, style preferences and confirmations that something is fine are never blocking. The CI prompt is therefore no longer byte-identical to before (the pin in `tests/ship/test_review.py` is updated).
+- `herdr-eng ship` (`ship/review.py`): `parse_verdict` blocks only on a blocking finding (notes stay in the report). Local and CI now refuse the same malformed answers: a `block` verdict with no blocking finding (a bare block, or notes only) and an `approve` verdict that carries a blocker are unusable answers (`ReviewerFailed` locally, `ReviewFailed` in CI), neither an approve nor a block. The local review diff was already `base...sha` (from the merge base) before this change, so no earlier diff bug is fixed here; the #1073 record shows the local review read `compose.yaml` and the new test, and the gap was the prompt and the any-finding rule. What changed is that `_request` now records the merge base itself as `base_sha` (it recorded the moved base tip) and names it in the prompt; the full-branch and merge-base tests are regression pins.
+- `deploy/ci-review/always-on-review.py`: a success comment that only lists notes may use half of `max_comments_per_hour`, rounded down, so none at a cap of 1 (`notes_comment_allowed`; the log line names the notes share when it is the one used up); the other half is kept for the comments of a failure, so notes cannot crowd out a blocker's details. The status is posted either way.
+- The local review has no evidence check, so it is stricter than CI and fails safe; its one softening is that, beside a blocker with `evidence` and `how_it_fails`, a blocker without them becomes a note (a block or approve whose blockers all lack them is refused, as in CI). `herdr-eng ship` prints the reviewer's `why` and file with non-printable characters replaced, so an escape sequence in a diff cannot reach the terminal.
+- No override path: no label, owner login or manual approval was added. CI stays the only merger.
+- Tests: `tests/ci_review/test_always_on_review_pipeline.py` (notes-only success, verified blocker failure, unverified blocker, local/CI parity) and `tests/ship/test_review.py` (notes approve, blocker blocks, full branch diff, merge-base diff). Docs: `docs/operations/unified-pipeline.md`, "What blocks a pull request".
+### Fix: unit gates on a node holding an unreadable herdr process
+
+- `tests/test_cleanup_round8.py`: the zombie-scan test reads a view of `/proc` holding only its own two processes, not the whole node, so an unrelated process named herdr that this user cannot read no longer fails it.
+- `scripts/ci/host-facts.sh`: the gate's host banner lists each process of this user whose `/proc/<pid>/exe` is unreadable, with its name and parent. One of them named herdr, or descending from a process named herdr, makes every sweep scan refuse ("process list unreadable: Permission denied: '/proc/N/exe'"); it failed the size-cap, lease and zombie tests on kvm-node-9 (pipelines 2612, 2629, 2633) with nothing in the log naming the cause. The sweep tests still scan the whole node, by design; the banner names the node to fix.
+### Fixed: shadow comment headline
+
+- `deploy/ci-review/always-on-review.py`: the shadow comment's first line now says `local review result: <state>` instead of `would post: <state> on the required status`, which read as a contradiction on risky heads where mode on runs its own review. Test: `tests/ci_review/test_always_on_review_pipeline.py`.
+### Docs: host-wide merge gates
+
+- `deploy/ci-review/README.md`: the `gates` block is host-wide, and at `mode: on` the merge sweep waits for the ruleset, classic protection and `gates.required` checks together, so `gates.required` must hold only names every `mode: on` repository reports; per-repository checks belong in each repository's ruleset or branch protection.
 
 ## [0.1.0] - 2026-09-24
 

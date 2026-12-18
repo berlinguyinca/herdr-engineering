@@ -17,6 +17,7 @@ from herdr_engineering.control_plane.repo import ControlPlaneRepo
 from herdr_engineering.fleet_config import FleetConfigError, FleetConfigStore
 from tests.control_plane.test_inspector_snapshot import LIMITS, T0, canon, stream
 from tests.e2e.pg import ThrowawayPostgres, find_bins
+from tests.pg_initdb import run_initdb
 
 INSERT = ("INSERT INTO fabric_events (event_id, sequence, event_type, entity_type, entity_id, session_id, payload,"
           " source_timestamp, ingest_timestamp) VALUES ($1,$2,$3,'inspector',$4,$4,$5::jsonb,$6,$6)")
@@ -90,8 +91,7 @@ def _database(tmp_path_factory):
         pytest.skip("PostgreSQL server binaries are required")
     database = ThrowawayPostgres(bins, tmp_path_factory.mktemp("snapshot-boot-pg"))
     try:
-        subprocess.run([str(bins / "initdb"), "-D", str(database.data), "-U", "postgres", "--auth=trust", "-E", "UTF8",
-                        "--no-sync"], check=True, capture_output=True)
+        run_initdb(bins / "initdb", database.data, "-U", "postgres", "--auth=trust", "--no-sync")
         database.start_existing()
         subprocess.run([str(bins / "createdb"), "-h", str(database.sock), "-U", "postgres", database.db],
                        check=True, capture_output=True)
