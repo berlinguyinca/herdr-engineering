@@ -136,7 +136,7 @@ def test_a_pane_asking_for_help_or_holding_a_secret_is_never_closed(world):
     w = landed(world)
     limit = "You've hit your usage limit. Try again later.\n"
     d = decide(w, tail=limit, hist=hist_for(limit))
-    assert not d.eligible and R.NOT_STALE in rules(d) | {R.NOT_STALE} and R.BLOCKING_SIGNAL in rules(d)
+    assert not d.eligible and R.BLOCKING_SIGNAL in rules(d)
     p, repo = pane_for(w), probe(w)
     v = ft.judge(p, repo, DONE, hist_for(), CFG.triage, NOW)
     from dataclasses import replace

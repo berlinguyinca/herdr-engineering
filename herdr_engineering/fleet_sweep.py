@@ -344,12 +344,12 @@ def list_machines() -> list[dict]:
         return []
 
 
-def read_tail(host: Host, pane_id: str, lines: int) -> str:
-    """The last ``lines`` lines of a pane (read-only), ANSI stripped; empty when it cannot be read."""
+def read_tail(host: Host, pane_id: str, lines: int) -> str | None:
+    """The last ``lines`` lines of a pane (read-only), ANSI stripped; ``None`` when it cannot be read."""
     try:
         text = _herdr(host, ["pane", "read", _pane(pane_id), "--lines", str(lines)], RETRY_TIMEOUT_S)
     except (SweepError, ValueError):
-        return ""
+        return None
     return _ANSI.sub("", text).replace("\r", "")
 
 
@@ -371,7 +371,8 @@ def collect_host(host: Host, options: Options) -> tuple[HostResult, dict[str, st
             rows = []
         with ThreadPoolExecutor(max_workers=6) as pool:
             for row, text in zip(rows, pool.map(lambda r: read_tail(host, r.pane_id, options.tails), rows)):
-                tails[row.pane_id] = text
+                if text is not None:
+                    tails[row.pane_id] = text
     return sweep_host(host, raw, tails=tails, options=options, attempts=attempts), tails
 
 
