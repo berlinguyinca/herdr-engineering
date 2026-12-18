@@ -190,7 +190,7 @@
     # running agent: the same task files, unchanged. ai-sync enforcement (a forced pull over local config) is NOT here:
     # it reads ai_sync_enforce / ai_sync_publisher from the private inventory, which this run does not load, and would
     # otherwise remove the publisher's marker; fleet-sync.yml with the private inventory keeps owning it.
-    - name: "Fleet update: skills from the selected release (summary, handoff, herdr-join, ship, herdr-update)"
+    - name: "Fleet update: skills from the selected release (summary, handoff, herdr-join, ship, herdr-update, herdr-sweep)"
       ansible.builtin.include_tasks: "{{ playbook_dir }}/../tasks/summary-skill.yml"
       when: [herdr_engineering_revision is defined, fleet_update_live | bool]
 

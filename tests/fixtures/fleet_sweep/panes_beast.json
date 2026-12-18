@@ -1,0 +1,122 @@
+{
+ "id": "cli:pane:list",
+ "result": {
+  "panes": [
+   {
+    "agent_status": "working",
+    "pane_id": "w14:p7",
+    "workspace_id": "w14",
+    "tab_id": "w14:t1",
+    "cwd": "/home/user/IdeaProjects/inferweave-wt-507",
+    "focused": false,
+    "revision": 7,
+    "terminal_title_stripped": "Example title 0",
+    "title": "example-repo: task 0",
+    "agent": "claude",
+    "foreground_cwd": "/home/user/IdeaProjects/inferweave-wt-507",
+    "label": "example label 0",
+    "agent_session": {
+     "agent": "claude",
+     "kind": "id",
+     "source": "herdr:claude",
+     "value": "00000000-0000-4000-8000-000000000000"
+    },
+    "tokens": {
+     "handoff_id": "handoff_00000000000000000000000000000000"
+    }
+   },
+   {
+    "agent_status": "idle",
+    "pane_id": "w17:p1",
+    "workspace_id": "w17",
+    "tab_id": "w17:t1",
+    "cwd": "/home/user",
+    "focused": false,
+    "revision": 4292,
+    "terminal_title_stripped": "Example title 1",
+    "title": "example-repo: task 1",
+    "agent": "codex",
+    "foreground_cwd": "/home/user",
+    "agent_session": {
+     "agent": "codex",
+     "kind": "id",
+     "source": "herdr:codex",
+     "value": "00000000-0000-4000-8000-000000000001"
+    }
+   },
+   {
+    "agent_status": "unknown",
+    "pane_id": "w17:p2",
+    "workspace_id": "w17",
+    "tab_id": "w17:t1",
+    "cwd": "/home/user",
+    "focused": false,
+    "revision": 1,
+    "terminal_title_stripped": "Example title 2",
+    "title": "example-repo: task 2",
+    "foreground_cwd": "/home/user"
+   },
+   {
+    "agent_status": "idle",
+    "pane_id": "w18:p1",
+    "workspace_id": "w18",
+    "tab_id": "w18:t1",
+    "cwd": "/home/user",
+    "focused": false,
+    "revision": 3,
+    "terminal_title_stripped": "Example title 3",
+    "title": "example-repo: task 3",
+    "agent": "claude",
+    "foreground_cwd": "/home/user",
+    "agent_session": {
+     "agent": "claude",
+     "kind": "id",
+     "source": "herdr:claude",
+     "value": "00000000-0000-4000-8000-000000000003"
+    }
+   },
+   {
+    "agent_status": "idle",
+    "pane_id": "w18:p3",
+    "workspace_id": "w18",
+    "tab_id": "w18:t1",
+    "cwd": "/home/user",
+    "focused": false,
+    "revision": 3,
+    "terminal_title_stripped": "Example title 4",
+    "title": "example-repo: task 4",
+    "agent": "claude",
+    "foreground_cwd": "/home/user",
+    "agent_session": {
+     "agent": "claude",
+     "kind": "id",
+     "source": "herdr:claude",
+     "value": "00000000-0000-4000-8000-000000000004"
+    }
+   },
+   {
+    "agent_status": "working",
+    "pane_id": "w18:p4",
+    "workspace_id": "w18",
+    "tab_id": "w18:t1",
+    "cwd": "/home/user",
+    "focused": false,
+    "revision": 4,
+    "terminal_title_stripped": "Example title 5",
+    "title": "example-repo: task 5",
+    "agent": "claude",
+    "foreground_cwd": "/home/user",
+    "label": "example label 5",
+    "agent_session": {
+     "agent": "claude",
+     "kind": "id",
+     "source": "herdr:claude",
+     "value": "00000000-0000-4000-8000-000000000005"
+    },
+    "tokens": {
+     "handoff_id": "handoff_00000000000000000000000000000005"
+    }
+   }
+  ]
+ }
+}

@@ -704,6 +704,16 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p3.set_defaults(func=_cmd_handoff_autopilot_hook)
 
+    # sweep ----------------------------------------------------------------
+    p = sub.add_parser("sweep", help="read-only census of every agent pane on every host: repo, PR, CI and what is left")
+    p.add_argument("--host", action="append", default=None, metavar="LABEL", help="only this host (repeatable; `local` = this machine)")
+    p.add_argument("--no-fetch", action="store_true", help="do not `git fetch` before measuring ahead/behind")
+    p.add_argument("--tails", type=int, default=0, metavar="N", help="also save the last N lines of every pane to files (default: off)")
+    p.add_argument("--rebase-threshold", type=int, default=10, metavar="N", help="behind-default commits above which needs_rebase is set")
+    p.add_argument("--json", action="store_true", help="print the result as JSON (tail text stays in files named by tail_file)")
+    p.add_argument("--out", default=None, metavar="DIR", help="result directory (default: ./.herdr-sweep/<timestamp>/)")
+    p.set_defaults(func=_cmd_sweep)
+
     # summary --------------------------------------------------------------
     p = sub.add_parser("summary", help="/summary skill: install, verify, remove, read session history")
     smsub = p.add_subparsers(dest="summary_command", required=True)
@@ -719,7 +729,7 @@ def _build_parser() -> argparse.ArgumentParser:
         if name == "install":
             p2.add_argument("--check", action="store_true",
                             help="read-only: verify skills, OpenCode command, fabric listener and hook state; exit 1 on a failure")
-        p2.add_argument("--skill", choices=("summary", "handoff", "herdr-join", "herdr-update", "all"), default="all",
+        p2.add_argument("--skill", choices=("summary", "handoff", "herdr-join", "herdr-update", "herdr-sweep", "all"), default="all",
                         help="which skill to manage (default: /summary, /handoff and /herdr::join)")
         p2.add_argument("--json", action="store_true")
         p2.set_defaults(func=_cmd_summary_manage)
@@ -1951,6 +1961,12 @@ def _cmd_handoff_autopilot_hook(args) -> int:
     if payload:
         _print_json(payload)
     return 0
+
+
+def _cmd_sweep(args) -> int:
+    from . import fleet_sweep as fsw
+    opts = fsw.Options(fetch=not args.no_fetch, rebase_threshold=args.rebase_threshold, tails=max(0, args.tails))
+    return fsw.run(args.host, opts, Path(args.out) if args.out else None, Path.cwd(), args.json)
 
 
 def _cmd_summary_manage(args) -> int:
