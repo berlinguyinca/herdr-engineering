@@ -490,13 +490,16 @@ def _finish(ctl: Controller, ref: SessionRef, chain: Chain, rt: PaneRuntime, pct
     worktree = ref.cwd
     allowed = push_allowed(ctl.cfg, worktree, _common_dir(worktree) if ctl.cfg.push_allowed_repos else None)
     wip: WipResult | None = None
-    if last_resort and _not_ready(ctl, ref) is not None:
-        # The deadline passed with the session still working: a session that is still working is never acted on, so
-        # nothing is typed into it (the exit text included) and no checkpoint is taken under its own files. The chain
-        # ends stuck here instead of hanging: the operator is notified and decides.
-        _stuck(ctl, ref, chain.chain_id, StuckReason.SOURCE_STILL_WORKING.value, pct)
-        return
     if not chain.takeover_started:
+        if last_resort and _not_ready(ctl, ref) is not None:
+            # The deadline passed with the session still working and no takeover was started yet: a session that is
+            # still working is never acted on, so nothing is typed into it (the exit text included) and no checkpoint
+            # is taken under its own files. The chain ends stuck here instead of hanging: the operator is notified and
+            # decides. When a takeover was already started (`chain.takeover_started`), the guard is skipped: the
+            # `ready()` function inside `run_takeover` re-reads the pane before every call to herdr-handoff, so a pane
+            # that became busy again leaves the chain open for the next tick rather than ending it stuck.
+            _stuck(ctl, ref, chain.chain_id, StuckReason.SOURCE_STILL_WORKING.value, pct)
+            return
         wip = _checkpoint(ctl, ref, chain.chain_id, worktree, allowed, pct)
         if wip is None:
             return
@@ -631,11 +634,15 @@ def _try_drain(ctl: Controller, pane: AgentPane, ref: SessionRef, chain_id: str,
 
 
 def _last_resort(ctl: Controller, ref: SessionRef, chain: Chain, rt: PaneRuntime, pct: float | None) -> None:
-    """Over the ceiling with no order typed: a fallback briefing, then `_finish` with `last_resort` (which never
-    acts on a pane that is still working: the chain ends stuck for the operator)."""
+    """Over the ceiling with no order typed: a fallback briefing, then `_finish_when_ready`. The fallback writer can
+    block the tick for `fallback_timeout_s`; after it returns, `_finish_when_ready` gives the pane
+    `briefing_timeout_s` of grace before ending the chain stuck (`source_still_working`), so a pane that is busy for
+    only a moment is not ended red immediately. `last_resort` is not set on the chain here: `_finish_when_ready`
+    sets it when the grace period expires, and `_finish` reads it from the chain."""
     found = _write_fallback(ctl, ref, chain.chain_id, pct, last_resort=True)
     if found is not None:
-        _finish_guarded(ctl, ref, replace(chain, handoff_id=found, last_resort=True), rt, pct)
+        now = ctl.now()
+        _finish_when_ready(ctl, ref, replace(chain, handoff_id=found, briefing_at=now), rt, pct, now)
 
 
 def _check_briefing(ctl: Controller, ref: SessionRef, chain: Chain, rt: PaneRuntime, pct: float | None) -> str | None:

@@ -409,25 +409,27 @@ and nothing is created. `herdr-eng side-pane ensure --tab` is documented with pl
 5. A checkpoint commit of tracked changes on the feature branch (`wip: auto-handoff checkpoint`), `handoff.wip_committed`.
    The controller never commits on main or master, and never on a detached head, and an unknown git state ends the chain red
    rather than guessing. If the status shows tracked changes but `git add -u` stages none (a dirty submodule), nothing is
-   committed (`NOTHING_STAGEABLE`) and the takeover goes on with `--allow-dirty-source`. So does a refused push (`push_failed`): the local checkpoint commit stays, and the event's `error` says why. The last resort (below) makes no
-   checkpoint commit while the session is still working: that event has reason `session_working` and no commit.
-6. `handoff.takeover_started`: `herdr-handoff takeover --keep-source` launches the same harness in a pane below the source and
-   waits for proof that it is live. It never asks the source to exit and never closes it. It is tried up to 3 times per chain (each call is counted in the log as a `handoff.takeover_started` with reason `attempt`, so
-   a restart or a pane that keeps going busy never raises the number); a rerun for the
-   same handoff reuses the recorded child pane and never launches a second one. Before every call to `herdr-handoff takeover` (the first,
-   each retry, and one resumed after a restart) the controller reads the session afresh: idle or done, an empty input, the
-   right agent and no live subagents. If it is not ready, no call is made and the chain keeps waiting (`handoff.waiting`) for
-   up to 5 minutes after the briefing; after that it takes the last resort.
-7. One terminal event ends the chain: `handoff.succeeded` (reason `source_kept`: the successor is confirmed and the source
-   stays open) or `handoff.stuck`. `handoff.skipped` is not a step: it records why a session was left alone. The kept source
-   is then looked after as described in "The kept source".
+   committed (`NOTHING_STAGEABLE`) and the takeover goes on with `--allow-dirty-source`. So does a refused push (`push_failed`): the local checkpoint commit stays, and the event's `error` says why.
+6. `handoff.takeover_started`: `herdr-handoff takeover` (without `--keep-source`) launches the same harness in a pane below
+   the source and waits for proof that it is live. It then asks the source to exit and closes it: the source pane is gone at
+   the end of a successful handoff. It is tried up to 3 times per chain (each call is counted in the log as a
+   `handoff.takeover_started` with reason `attempt`, so a restart or a pane that keeps going busy never raises the number);
+   a rerun for the same handoff reuses the recorded child pane and never launches a second one. Before every call to
+   `herdr-handoff takeover` (the first, each retry, and one resumed after a restart) the controller reads the session
+   afresh: idle or done, an empty input, the right agent and no live subagents. If it is not ready, no call is made and the
+   chain keeps waiting (`handoff.waiting`) for up to 5 minutes after the briefing. Past that, the chain is handed to the
+   last resort (below), which never acts on a pane that is still working: the chain ends red (`source_still_working`) and the
+   operator is notified.
+7. One terminal event ends the chain: `handoff.succeeded` (the successor is confirmed and the source pane has exited) or
+   `handoff.stuck`. `handoff.skipped` is not a step: it records why a session was left alone.
 
 ### What is typed, and when nothing is
 
 The controller types into a session in three cases only: the drain order (once per chain), the short "handed off, answer
 questions only" notice into a kept source that has no control socket, and the ask/release notice into the successor (both
-below). It never types a compact command. The source harness's exit command is typed by `herdr-handoff takeover` when the
-successor releases the source, and only when Herdr reports an agent in the pane. The drain order is:
+below). It never types a compact command. The source harness's exit command is typed by `herdr-handoff takeover` at the time
+of the takeover (the controller runs it with `keep_source=False`, so the source is asked to exit there, not later), and only
+when Herdr reports an agent in the pane. The drain order is:
 
 > Context is nearly full; hand off now. 1) Start no new work. 2) Wait for your subagents to finish. 3) If you changed files,
 > commit and push them to the feature branch, never main. 4) Always, even with nothing to commit, write the briefing:
@@ -479,16 +481,16 @@ Every step is one JSON line in `events.jsonl` in the shared handoff store (below
 time, the chain id, the pane and session, the harness, the handoff id and the predecessor and successor ids, a colour on
 terminal events, a reason, the context percent, and (on events that name a successor) `successor_pane_id` and
 `successor_session_id`. `handoff.wip_committed` also carries the checkpoint `commit` (its `reason` is `committed`, or
-`push_not_allowed` or `push_failed` when the commit was not pushed; on `push_failed` the `error` key holds the line of git's output that gives the reason; `nothing_stageable` and `session_working` carry no commit). The events are `handoff.triggered`, `handoff.drain_started`, `handoff.drained`,
+`push_not_allowed` or `push_failed` when the commit was not pushed; on `push_failed` the `error` key holds the line of git's output that gives the reason; `nothing_stageable` carries no commit). The events are `handoff.triggered`, `handoff.drain_started`, `handoff.drained`,
 `handoff.briefing_written`, `handoff.briefing_fallback`, `handoff.wip_committed`, `handoff.takeover_started`,
-`handoff.succeeded`, `handoff.failed_compacted` (retired), `handoff.stuck`, `handoff.skipped` and `handoff.waiting`; the kept
-source adds `handoff.source_kept`, `handoff.asked`, `handoff.released`, `handoff.notified` and `handoff.session_found`
-(non-terminal). The last terminal event of a chain
-decides its colour:
+`handoff.succeeded`, `handoff.failed_compacted` (retired), `handoff.stuck`, `handoff.skipped` and `handoff.waiting`; a
+manually kept source (a takeover run with `--keep-source` outside the controller) adds `handoff.source_kept`,
+`handoff.asked`, `handoff.released`, `handoff.notified` and `handoff.session_found` (non-terminal). The last terminal event
+of a chain decides its colour:
 
 | Colour | Event | Meaning |
 |---|---|---|
-| green | `handoff.succeeded` | handed off: the successor is live and the source pane is kept open for questions (`reason` `source_kept`; older logs: closed) |
+| green | `handoff.succeeded` | handed off: the successor is confirmed and the source pane has exited (no reason; older logs: `source_kept` when the source was kept open) |
 | orange | `handoff.failed_compacted` | retired: an earlier controller compacted the source in place after a failed takeover; no longer written |
 | red | `handoff.stuck` | the controller stopped and left the session as it was; `reason` is one of the values below |
 
@@ -497,8 +499,8 @@ that has not ended.
 
 ### Terminal outcomes and what to do
 
-The controller never closes a pane itself except through `herdr-handoff takeover` when the successor releases the source (or
-the idle timeout finds it clean). On every red outcome the source session keeps running, untouched, and the operator is notified.
+The controller closes the source pane through `herdr-handoff takeover` (which sends the exit text and closes it) at the end
+of every successful handoff. On every red outcome the source session keeps running, untouched, and the operator is notified.
 
 | `reason` of `handoff.stuck` | Meaning | What to do |
 |---|---|---|
@@ -518,10 +520,15 @@ the idle timeout finds it clean). On every red outcome the source session keeps 
 | `on_main_with_changes` | the session is on main, master or a detached head with uncommitted or unpushed work (a repository with no remote has nothing it could push, so only uncommitted changes count there) | move the work to a feature branch; the controller will not commit on main |
 | `launch_state_unknown` | a takeover died while placing the successor, a child may or may not exist | look for a pane below the source before doing anything; the controller will not retry |
 | `successor_without_takeover` | the record names a successor but no launched child | inspect the record with `herdr-handoff inspect`; do not launch another |
-| `source_not_closed_successor_live` | retired: the successor was live and closing the source failed (the source is now kept, never closed by the takeover) | none |
+| `source_still_working` | the briefing timeout passed with the session still working: it is never acted on, so the chain ends here for the operator | finish or interrupt the session's work, then run `/handoff` yourself |
+| `source_not_closed_successor_live` | the successor was confirmed live but the record never reached a closed phase: only the close failed, and the source pane was left open | look at the source pane; the successor is running, so the handoff happened. Close the source by hand if it is still open |
 | `takeover_failed_source_kept` | no successor could be confirmed (takeover refused three times, launch unconfirmed); the source is untouched and was never compacted | the `reason` text carries herdr-handoff's last refusal; fix it and run `/handoff`; the briefing is in the store |
 | `no_compact_command`, `compaction_not_ready`, `compaction_not_started`, `compaction_timeout`, `pointer_too_long`, `takeover_refused_and_compaction_failed` | retired: written only by earlier controllers that compacted in place | none |
 | `internal_error:<Type>` | finishing the chain raised three times in a row | the controller has a bug; the session is untouched |
+
+Older logs may also carry `source_not_closed_successor_live` as a green outcome; it is now red. The reason
+`takeover_failed_source_kept` still names the source as "kept" in its code, but the controller's takeover runs with
+`keep_source=False`: the source is not kept open by the controller, only by a manual `herdr-handoff takeover --keep-source`.
 
 `handoff.skipped` carries `switch_off`, `no_session` (the record could not be found: usually Herdr's agent-state integration is
 not installed, see "Sessions the controller can see"), `no_record` (no usage yet) or
@@ -549,19 +556,22 @@ The controller never compacts a session. When no successor can be confirmed (tak
 was never confirmed, an unreadable record), the source keeps running untouched, the chain ends red with the reason
 (`takeover_failed_source_kept` plus herdr-handoff's last refusal) and the operator gets a Herdr notification (`herdr
 notification show`) carrying the same reason; every other red end (`drain_timeout`, `no_briefing`, ...) is notified the
-same way. Over the ceiling, when the order could not be typed, the controller writes a fallback briefing and takes the same
-`--keep-source` takeover without waiting for the pane to be ready (nothing is typed into the source, so there is nothing to
-protect). The controller makes no checkpoint commit while the session is still working (`handoff.wip_committed` reason
-`session_working`, no `commit`): then the uncommitted and unpushed state is recorded only when the briefing is a fallback one
-(it was given `git status --short` and `git log -n 20`). If the successor is confirmed but the call that said so did not get
-through, the record decides and the chain is green. Old logs may still carry `handoff.failed_compacted` (orange) and the
-reasons `compaction_*`, `pointer_too_long`, `no_compact_command` and `takeover_refused_and_compaction_failed`, written by an
-earlier controller.
+same way. Over the ceiling, when the order could not be typed, the controller writes a fallback briefing and then calls
+`_finish` with `last_resort`, which never acts on a pane that is still working: the chain ends red (`source_still_working`)
+and the operator is notified. No checkpoint commit is taken under a working session's own files. The fallback briefing
+records the uncommitted and unpushed state (it was given `git status --short` and `git log -n 20`). If the successor is
+confirmed but the call that said so did not get through, the record decides: the chain ends red
+(`source_not_closed_successor_live`) because the source pane was left open. Old logs may still carry
+`handoff.failed_compacted` (orange) and the reasons `compaction_*`, `pointer_too_long`, `no_compact_command` and
+`takeover_refused_and_compaction_failed`, written by an earlier controller.
 
 ### The kept source: ask and release
 
-After the successor is confirmed the controller writes `<store>/kept/<handoff-id>.json` (the source pane, session, harness,
-successor pane, worktree, when it was last asked) and then, once per tick, for each kept source:
+The controller's takeover runs with `keep_source=False`: the source pane exits at the end of the turn that requested the
+handoff, and no kept source is produced. A kept source exists only when an operator runs `herdr-handoff takeover
+--keep-source` by hand (or through the `/herdr::to*` commands when the user says to keep both sessions running). For such
+a source, after the successor is confirmed the controller writes `<store>/kept/<handoff-id>.json` (the source pane, session,
+harness, successor pane, worktree, when it was last asked) and then, once per tick, for each kept source:
 
 1. Puts the source in answer-only mode: for pi, the control socket's `handoff` op with state `handed_off` and the successor;
    for every other harness (and a pi without the op) a typed notice, only into an idle source: "HANDOFF DONE ... do not edit
@@ -578,8 +588,8 @@ prompt`, only into an idle source) and the answer is read from the pane between 
 `ANSWER-END <id>`, or, when the source is idle again without them, from what follows the echoed question. Every ask is a
 `handoff.asked` event and restarts the idle timeout.
 
-`herdr-eng handoff release <handoff-id> [--force]` closes the source: it
-runs `herdr-handoff takeover` again without `--keep-source`, and the existing
+`herdr-eng handoff release <handoff-id> [--force]` closes the source: it runs `herdr-handoff takeover` (without
+`--keep-source`) to ask the source to exit and close it, and the existing
 guard refuses (`source_dirty`, exit 1) while the source worktree holds uncommitted tracked changes or commits no remote has,
 unless `--force`; where the controller could not push (`push_allowed_repos`), the unpushed commits are in the briefing and do
 not block a release. Otherwise it waits for the source to be idle, asks its harness to exit (`/exit`, `/quit`), and closes
