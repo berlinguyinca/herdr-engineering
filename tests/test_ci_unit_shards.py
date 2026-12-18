@@ -214,7 +214,7 @@ def test_the_aggregate_keeps_the_one_required_context_name_and_waits_for_every_s
     assert {"event": "pull_request"} in d["when"]
     assert not [t for t in d["when"] if "path" in t or "include" in t], "a path filter would make the required context never report"
     assert d["runs_on"] == ["success", "failure"], "must run after a red shard too, or the required context stays pending forever"
-    assert [s["name"] for s in d["steps"]] == ["checkout", "unit-gates", "verify-shards"]
+    assert [s["name"] for s in d["steps"]] == ["checkout", "unit-gates", "verify-shards", "exchange-cleanup"]
 
 
 def run_aggregate(states: dict[str, str] | None, tmp_path: Path, *updates: dict[str, str], malformed_response: bool = False, slow_response: bool = False) -> subprocess.CompletedProcess[str]:
