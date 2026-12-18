@@ -571,12 +571,12 @@ If the successor is confirmed but the call that said so did not get through, the
 
 The controller's takeover runs with `keep_source=False`: the source pane exits at the end of the turn that requested the
 handoff, and no kept source is produced. The kept-source lifecycle (`qa.service_kept`, the answer-only notice, the idle
-timeout, `herdr-eng handoff ask` and `release`) remains in the codebase for a manual `herdr-handoff takeover --keep-source`
-path, but nothing currently writes the `<store>/kept/<handoff-id>.json` records that would drive it. The only call to
+timeout, `herdr-eng handoff ask` and `release`) remains in the codebase for a possible future manual-keep path, but nothing
+currently writes the `<store>/kept/<handoff-id>.json` records that would drive it. The only call to
 `kept_store.write` is inside `run_takeover`'s `succeeded(kept=True)` branch, and every call site now passes `kept=False`.
 
-The lifecycle code and the CLI commands (`ask`, `release`) remain for a future manual-keep path or for reading old logs,
-but they are not exercised by any current workflow. If an operator needs to keep a source for questions, the current
+The lifecycle code and the CLI commands (`ask`, `release`) remain for a possible future manual-keep path or for reading old
+logs, but they are not exercised by any current workflow. If an operator needs to keep a source for questions, the current
 recommendation is to leave both panes open and coordinate the handoff manually.
 
 `herdr-eng handoff ask <handoff-id|source-pane> "<question>" [--timeout S] [--json]` asks the source and prints its answer

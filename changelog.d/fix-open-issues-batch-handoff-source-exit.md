@@ -12,5 +12,5 @@
   working past the briefing timeout is never typed into and never checkpointed under its own files: it ends red
   with `handoff.stuck` reason `source_still_working` and the operator is notified. The pane is re-read as ready
   before every takeover call, the last resort included. The kept-source Q&A lifecycle (`herdr-eng handoff ask`,
-  `release`, the idle timeout) now serves only sources an operator keeps open with a manual
-  `herdr-handoff takeover --keep-source`.
+  `release`, the idle timeout) remains in the codebase for a possible future manual-keep path, but nothing
+  currently writes the kept records that would drive it.
