@@ -37,7 +37,7 @@ keeps a per-pipeline record on the shared CI store, `/home/wohlgemuth/woodpecker
 head SHA, changed files, verdict `run|exempt`, reason, content-hash id; first writer wins via temp file + hard link) and `unit-main-pin.json`
 (the main SHA `integrate-main.sh` merges, so every shard tests the same tree). Later shards read the record and never diff again; any error
 reading or writing it means run, never exempt. Each shard's last step publishes `ok`, `failed` or `exempt` with the decision id, and the
-aggregate's `verify-shards` step fails a missing verdict, a failed shard, a different id, or a status that contradicts the record (when no decision is readable at all every shard has failed open and run, so the aggregate passes only if all three published ok; a shard that ran although the record exempts is accepted with a note: it only proved more), then removes
+aggregate's `verify-shards` step fails a missing verdict, a failed shard, a different id, or a status that contradicts the record (when no decision is readable at all every shard has failed open and run, so the aggregate passes only if all three published ok; a shard that ran although the record exempts, or ran with no readable decision id, is accepted with a note: it only proved more), then removes
 this pipeline's files by exact path (in a step that runs whatever the result; a restart is a new pipeline number). ui-gates uses the same record (`ui-scope.json`) and removes it itself. Pushes to main always run everything.
 
 `main-moved-check` (the last test step of each shard, before the verdict is published) re-fetches `origin/main` after the tests: unchanged is one fetch; moved in uncovered paths
