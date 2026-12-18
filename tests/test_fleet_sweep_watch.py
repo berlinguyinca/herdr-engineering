@@ -193,9 +193,10 @@ def test_light_and_full_both_record_but_only_full_records_findings(store, repo_p
     leaky = tails(**{"w1:p1": "export GITHUB_TOKEN=ghp_" + "A1b2C3d4E5" * 4 + "\n"})
     assert w.check(res, leaky, store, CFG, NOW, full=False).mode == "light"
     assert store.db.execute("SELECT COUNT(*) FROM observations").fetchone()[0] == 1
-    before = store.db.execute("SELECT COUNT(*) FROM events").fetchone()[0]
+    found = lambda: store.db.execute("SELECT COUNT(*) FROM scan_findings").fetchone()[0]
+    assert found() == 0
     assert w.check(res, leaky, store, CFG, NOW + MIN, full=True).mode == "full"
-    assert store.db.execute("SELECT COUNT(*) FROM events").fetchone()[0] >= before
+    assert found() >= 1
     modes = [r["mode"] for r in store.db.execute("SELECT mode FROM watch_runs ORDER BY ts")]
     assert modes == ["light", "full"]
 
