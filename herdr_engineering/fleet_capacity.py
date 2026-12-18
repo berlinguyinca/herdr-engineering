@@ -187,7 +187,7 @@ def collect_host(host: fsw.Host, tail_lines: int = TAIL_LINES) -> tuple[fsw.Host
         return fsw.HostResult(host, status, error=str(exc), attempts=2 if timed_out else 1), {}
     with ThreadPoolExecutor(max_workers=6) as pool:
         texts = list(pool.map(lambda p: fsw.read_tail(host, p.pane_id, tail_lines), panes))
-    return fsw.HostResult(host, fsw.HostStatus.OK, panes=panes, attempts=attempts), {p.pane_id: t for p, t in zip(panes, texts)}
+    return fsw.HostResult(host, fsw.HostStatus.OK, panes=panes, attempts=attempts), {p.pane_id: t for p, t in zip(panes, texts) if t is not None}
 
 
 def collect(hosts: list[fsw.Host], tail_lines: int = TAIL_LINES) -> tuple[list[fsw.HostResult], dict[tuple[str, str], str]]:

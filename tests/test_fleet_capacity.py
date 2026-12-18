@@ -158,7 +158,7 @@ def test_cli_capacity_unknown_host_and_unreachable_herdr(tmp_path):
     herdr = fake_herdr(tmp_path, PANES, {})
     assert cli("sweep", "capacity", "--host", "nope", herdr=herdr).returncode == 2
     done = cli("sweep", "capacity", herdr=tmp_path / "does-not-exist")
-    assert done.returncode == 0 and "ERROR" in done.stdout or "UNREACHABLE" in done.stdout
+    assert done.returncode == 0 and ("ERROR" in done.stdout or "UNREACHABLE" in done.stdout)
 
 
 def test_capacity_never_writes_into_a_pane(tmp_path):

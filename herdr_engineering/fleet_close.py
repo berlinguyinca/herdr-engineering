@@ -300,6 +300,7 @@ def render_plan(decisions: list[Decision], limit: int, *, apply: bool) -> str:
 def run_close_stale(hosts_only: list[str] | None, *, all_hosts: bool, apply: bool, limit: int, min_quiet_s: float, also_worktrees: bool,
                     store_path: Path | None, actor: str | None = None, as_json: bool = False, cfg: CloseConfig | None = None,
                     now: float | None = None, options: fsw.Options | None = None) -> int:
+    clock_given = now is not None
     now = time.time() if now is None else now
     cfg = cfg or CloseConfig(min_quiet_s=min_quiet_s)
     options = options or fsw.Options(tails=40)
@@ -327,7 +328,7 @@ def run_close_stale(hosts_only: list[str] | None, *, all_hosts: bool, apply: boo
         failed: list[str] = []
         refused_late: list[tuple[Decision, list[tuple[Refusal, str]]]] = []
         if apply and chosen:
-            _results2, doc2, fresh = _plan_hosts(hosts, options, store.histories(), cfg, time.time() if now is None else now)
+            _results2, doc2, fresh = _plan_hosts(hosts, options, store.histories(), cfg, now if clock_given else time.time())
             fresh_by = {(d.host, d.pane_id): d for d in fresh}
             by_label = {h.label: h for h in hosts}
             who = actor or getpass.getuser()
