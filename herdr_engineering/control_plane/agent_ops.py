@@ -259,6 +259,51 @@ def carry_forward(dropped: list[dict]) -> list[dict]:
     return sorted(latest.values(), key=cursor_of)[-_CARRY_MAX:]
 
 
+# High-volume kinds that retention may drop once older than the raw window. session.*, model.*, room.* and every other
+# kind are never dropped.
+RETAINED_WINDOW_KINDS = frozenset({"context.metric", "tool.started", "tool.ended", "tool.failed"})
+_CARRY_KINDS = frozenset(_STATES) | {"context.metric", "model.selected", "model.switched", "room.joined",
+                                     "room.left", DISMISSED}      # the kinds ``_category`` maps
+
+
+def lifecycle_events_to_drop(events: dict, when: Any, cutoff: Any) -> dict[tuple, set[int]]:
+    """Per stream key, ``id()`` of the stored events a retention cut at ``cutoff`` may drop, so that the Agent
+    Operations projection is unchanged.
+
+    ``envelope_events`` reads a stream as ``stream[-_ENVELOPE_TAIL:]`` (the newest events counted by position, whatever
+    their kind, in full) plus ``carry_forward`` over ``stream[:-_ENVELOPE_TAIL][-_CARRY_SCAN:]`` (only the newest event
+    of each carry key). So:
+    - nothing in the newest ``_ENVELOPE_TAIL`` events is ever dropped, and a stream that short is not examined;
+    - in the older part, an event of ``RETAINED_WINDOW_KINDS`` older than ``cutoff`` (``when`` reads its time, None
+      when unreadable and then kept) is dropped unless ``carry_forward`` itself picks it, which is computed by calling
+      ``carry_forward`` on that part rather than re-implementing its key.
+    Why it stays invariant as the tail slides later: events only ever move from the tail into the older part, and
+    ``carry_forward`` keeps the newest per key, so a kept winner is superseded only by a newer event that is itself
+    still stored; dropped events are never the newest of their key at any later time.
+    One residual: an old event beyond the ``_CARRY_SCAN`` window is invisible today; once enough older events are
+    dropped, a kept ``session.*``/``model.*``/``room.*`` event can move into that window and become visible."""
+    out: dict[tuple, set[int]] = {}
+    for key, stream in events.items():
+        if len(stream) <= _ENVELOPE_TAIL:
+            continue
+        older = stream[:-_ENVELOPE_TAIL]
+        expired = []
+        for ev in older:
+            if ev.get("event_type") in RETAINED_WINDOW_KINDS:
+                stamp = when(ev)
+                if stamp is not None and stamp < cutoff:
+                    expired.append(ev)
+        if not expired:
+            continue
+        scanned = [ev for ev in older[-_CARRY_SCAN:] if ev.get("event_type") in _CARRY_KINDS]
+        picked = {n["event_id"] for n in carry_forward([n for n in map(_norm_envelope, scanned) if n is not None])}
+        picked_raw = {id(ev) for ev in scanned if ev.get("event_id") in picked}
+        dropped = {id(ev) for ev in expired if id(ev) not in picked_raw}
+        if dropped:
+            out[key] = dropped
+    return out
+
+
 def envelope_events(repo: Any) -> list[dict]:
     """Stored envelope events that carry the Agent Operations block, as normalized events. Each stream keeps its newest
     ``_ENVELOPE_TAIL`` plus the last-known model/context/state of what slid out."""

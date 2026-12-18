@@ -9,6 +9,7 @@ import asyncio
 import hashlib
 import io
 import json
+import logging
 import struct
 import tempfile
 import time
@@ -17,6 +18,8 @@ import zlib
 from collections.abc import Mapping
 from contextlib import asynccontextmanager
 from typing import Any, BinaryIO, NamedTuple
+
+log = logging.getLogger(__name__)
 
 FORMAT_VERSION = 1
 FENCE_NAMESPACE = 1213355076
@@ -50,7 +53,8 @@ class SnapshotChanged(CheckpointInvalid):
 def encode_checkpoint(value):
     raw = json.dumps(value, ensure_ascii=False, separators=(',', ':'), allow_nan=False).encode()
     if len(raw) > MAX_CHECKPOINT_BYTES:
-        raise CheckpointInvalid('projection checkpoint exceeds the decoded byte limit')
+        raise CheckpointInvalid(
+            f'projection checkpoint exceeds the decoded byte limit ({len(raw)} > {MAX_CHECKPOINT_BYTES} bytes)')
     return zlib.compress(raw, level=3), hashlib.sha256(raw).hexdigest()
 
 
@@ -60,13 +64,15 @@ def section_checksum(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def _dump_section(value):
+def _dump_section(value, name='?'):
     try:
         raw = json.dumps(value, ensure_ascii=False, separators=(',', ':'), allow_nan=False).encode()
     except (ValueError, TypeError) as exc:
         raise CheckpointInvalid('projection checkpoint section is not JSON serializable') from exc
     if len(raw) > MAX_CHECKPOINT_BYTES:
-        raise CheckpointInvalid('projection checkpoint section exceeds the decoded byte limit')
+        raise CheckpointInvalid(
+            f'projection checkpoint section {name!r} exceeds the decoded byte limit '
+            f'({len(raw)} > {MAX_CHECKPOINT_BYTES} bytes)')
     return raw
 
 
@@ -124,12 +130,15 @@ def encode_capsule_sections(capsule):
     # materializing the whole-capsule blob.
     total_raw = 2  # the outer { and }
     for index, name in enumerate(names):
-        raw = _dump_section(capsule[name])
+        raw = _dump_section(capsule[name], name)
+        log.info('projection checkpoint section %r decoded_bytes=%d', name, len(raw))
         total_raw += _serialized_section_len(name, raw)
         if index < len(names) - 1:
             total_raw += 1  # the comma between members
         if total_raw > MAX_CHECKPOINT_BYTES:
-            raise CheckpointInvalid('projection checkpoint exceeds the decoded byte limit')
+            raise CheckpointInvalid(
+                f'projection checkpoint exceeds the decoded byte limit '
+                f'({total_raw} > {MAX_CHECKPOINT_BYTES} bytes, at section {name!r})')
         packed = zlib.compress(raw, level=3)
         del raw
         checksum = section_checksum(packed).encode('ascii')
@@ -332,7 +341,9 @@ def _iter_sections(stream, checksum=None, *, frames=None):
             if index < count - 1:
                 total_raw += 1
             if total_raw > MAX_CHECKPOINT_BYTES:
-                raise CheckpointInvalid('projection checkpoint exceeds the decoded byte limit')
+                raise CheckpointInvalid(
+                    f'projection checkpoint exceeds the decoded byte limit '
+                    f'({total_raw} > {MAX_CHECKPOINT_BYTES} bytes, at section {name_str!r})')
             # Deserialize immediately and drop the raw bytes: the section's compressed form is no
             # longer needed once it is a Python object, and the inflated copy is dropped as soon as
             # it is an object, so peak memory does not accumulate one inflated copy per section.

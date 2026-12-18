@@ -21,6 +21,7 @@ import math
 import re
 import threading
 import time
+from collections import deque
 from contextlib import contextmanager
 from uuid import uuid4
 
@@ -2890,6 +2891,48 @@ class ControlPlaneRepo:
             self._event_order = order
             return removed
 
+    def trim_lifecycle_events(self, cutoff):
+        """Drop high-volume agent lifecycle events (``context.metric``, ``tool.started/ended/failed``) older than
+        ``cutoff`` from memory. They sit in streams of any entity type, mixed with kinds that are kept forever
+        (``session.started/ended`` and the rest), so the cut is by event type, not by stream. An event whose time
+        cannot be read is kept.
+
+        Derived Agent Operations state is unchanged: the newest ``_ENVELOPE_TAIL`` events of a stream are never
+        touched, and from the older part only what ``agent_ops.carry_forward`` would not pick is dropped (see
+        ``agent_ops.lifecycle_events_to_drop``). Per stream, at most ``_ENVELOPE_TAIL`` events plus the carried
+        newest-per-key ones of these kinds survive past the window.
+        Returns the events removed."""
+        from .agent_ops import lifecycle_events_to_drop
+        from .retention import _when
+        with self._event_lock:
+            drop = lifecycle_events_to_drop(self._events, lambda ev: _when(ev.get("source_timestamp")), cutoff)
+            if not drop:
+                return 0
+            survivors, removed = {}, 0
+            for key, ids in drop.items():
+                stream = self._events[key]
+                kept = []
+                for ev in stream:
+                    keep = id(ev) not in ids
+                    # Occurrences, not offsets: two durable events may share a sequence and only one expire.
+                    survivors.setdefault((*key, ev["sequence"]), deque()).append(keep)
+                    if keep:
+                        kept.append(ev)
+                removed += len(stream) - len(kept)
+                if kept:
+                    self._events[key] = kept
+                else:
+                    self._events.pop(key, None)
+            order = []
+            for reference in self._event_order:
+                reference = tuple(reference)
+                occurrences = survivors.get(reference)
+                if occurrences and not occurrences.popleft():
+                    continue
+                order.append(reference)
+            self._event_order = order
+            return removed
+
     def bound_projection_streams(self):
         """Cut the streams a projection capsule must not carry whole: scheduler observations to the newest N per
         host, and token_usage events to the configured raw retention window."""
@@ -2897,7 +2940,9 @@ class ControlPlaneRepo:
         days = self.usage_raw_retention_days
         if days is not None:
             from .retention import trim_token_usage
-            trim_token_usage(self, _dt.datetime.fromtimestamp(self._now(), _dt.UTC) - _dt.timedelta(days=days))
+            cutoff = _dt.datetime.fromtimestamp(self._now(), _dt.UTC) - _dt.timedelta(days=days)
+            trim_token_usage(self, cutoff)
+            self.trim_lifecycle_events(cutoff)
 
     def scheduler_observation(self, host_id):
         return _deep_copy(self._scheduler_observations.get(host_id))
