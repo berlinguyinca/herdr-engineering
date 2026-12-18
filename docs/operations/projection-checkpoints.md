@@ -28,8 +28,8 @@ replay does not count as a published projection checkpoint.
 
 ### Bounded streams
 
-The capsule holds `repo.events`, and two streams once grew past the 1 GiB decoded section limit
-(`projection checkpoint section exceeds the decoded byte limit`, 2026-12-05 on). Both are bounded now, in memory
+The capsule holds `repo.events`, and three streams once grew past the 1 GiB decoded section limit
+(`projection checkpoint section exceeds the decoded byte limit`, 2026-12-05 on). All are bounded now, in memory
 and in every exported capsule, whatever the journal holds:
 
 - `scheduler_observation`: the newest 500 events per host. Readers use only the latest observation, and telemetry
@@ -39,6 +39,14 @@ and in every exported capsule, whatever the journal holds:
   are not swept yet. The prewarm, the worker refresh and the web host all read the key from the central
   `fleet-config.yaml` (`deploy.sh` mounts it at `/etc/herdr/fleet`), not from `deploy/control-plane/config.yaml`, which is
   only the sample. Production sets 4 days: hourly rollups do not exist yet, and 14 days at ~62k requests a day is ~1 GB.
+- Agent lifecycle kinds `context.metric`, `tool.started`, `tool.ended` and `tool.failed` (about 770k events in the
+  journal, in streams of any entity type): the same `raw_retention_days` window, in memory, in the capsule and in the web
+  sweep. Per stream, the newest 500 events (`agent_ops._ENVELOPE_TAIL`, counted by position whatever their kind) are
+  never touched, because the Agent Operations projection reads them in full. Older than that, an expired event of these
+  kinds is dropped unless `carry_forward` picks it as the newest context or state of its key, so agents, tasks,
+  context and drift signals are identical (one exception: in a stream longer than about 5,500 events, dropping history can bring an older kept `session.*`, `model.*` or `room.*` event into `carry_forward`'s 5,000-event scan, which then shows that key's real last-known value). What shrinks is `/events` and replay history and `counts.events`: past the
+  window a stream keeps at most 500 + the carried events of these kinds. `session.*` and every other kind are kept.
+  The durable rows are not pruned (they share entity types with kinds kept forever), so a restart reloads and re-trims them.
 
 ### Prewarm versus the worker's refresh
 

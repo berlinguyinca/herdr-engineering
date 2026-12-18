@@ -392,3 +392,50 @@ def test_a_corrupted_stored_section_is_rejected_on_read(pg_dsn):
             with pytest.raises(CheckpointInvalid):
                 decode_checkpoint(bytes(state), row['checksum'])
     asyncio.run(scenario())
+
+
+def test_oversized_section_error_names_section_and_sizes(monkeypatch):
+    from herdr_engineering.control_plane import projection_store
+
+    monkeypatch.setattr(projection_store, 'MAX_CHECKPOINT_BYTES', 64)
+    capsule = {'schema': 1, 'repo': 'r' * 100}
+    with pytest.raises(CheckpointInvalid) as info:
+        encode_capsule_sections(capsule)
+    message = str(info.value)
+    assert message.startswith('projection checkpoint section')
+    assert "'repo'" in message
+    assert 'exceeds the decoded byte limit (102 > 64 bytes)' in message
+
+
+def test_whole_capsule_error_includes_total_size(monkeypatch):
+    from herdr_engineering.control_plane import projection_store
+
+    monkeypatch.setattr(projection_store, 'MAX_CHECKPOINT_BYTES', 64)
+    capsule = {'schema': 1, 'a': 'z' * 30, 'b': 'z' * 30}
+    with pytest.raises(CheckpointInvalid) as info:
+        encode_capsule_sections(capsule)
+    message = str(info.value)
+    assert message.startswith('projection checkpoint exceeds the decoded byte limit (')
+    assert '(76 > 64 bytes, at section' in message
+
+
+def test_encode_logs_one_info_line_per_section(caplog):
+    import logging
+
+    capsule = {'schema': 1, 'repo': {'k': 'v'}, 'inspector': []}
+    with caplog.at_level(logging.INFO, logger='herdr_engineering.control_plane.projection_store'):
+        encode_capsule_sections(capsule)
+    lines = [r.getMessage() for r in caplog.records if r.levelno == logging.INFO]
+    assert "projection checkpoint section 'repo' decoded_bytes=9" in lines
+    assert "projection checkpoint section 'inspector' decoded_bytes=2" in lines
+    assert "projection checkpoint section 'schema' decoded_bytes=1" in lines
+
+
+def test_prewarm_reason_carries_section_name_and_size(monkeypatch):
+    from herdr_engineering.control_plane import projection_recovery, projection_store
+
+    monkeypatch.setattr(projection_store, 'MAX_CHECKPOINT_BYTES', 64)
+    with pytest.raises(CheckpointInvalid) as info:
+        encode_capsule_sections({'schema': 1, 'coverage': 'c' * 100})
+    detail = projection_recovery._rejection_detail(info.value)
+    assert "section 'coverage' exceeds the decoded byte limit" in detail

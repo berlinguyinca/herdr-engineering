@@ -224,3 +224,15 @@ def sweep_scheduler_observations(repo) -> int:
         except Exception as exc:  # retried on the next sweep; never breaks serving
             log.warning("durable scheduler_observation prune failed: %s", type(exc).__name__)
     return removed
+
+
+def sweep_lifecycle_events(repo, *, raw_retention_days, now=None) -> int:
+    """Apply the raw retention window to the high-volume agent lifecycle kinds (context.metric, tool.*), in memory
+    only, and only beyond each stream's newest ``_ENVELOPE_TAIL`` events (see ``agent_ops.lifecycle_events_to_drop``). Unlike token_usage there is no durable prune: those events share entity types (session, lifecycle, host, ...)
+    with session.started/ended and other kinds that are kept forever, and ``prune_events_before`` deletes a whole
+    entity type. A restart re-hydrates them and the next sweep (or capsule capture) trims them again.
+    Returns events removed."""
+    if isinstance(raw_retention_days, bool) or not isinstance(raw_retention_days, int) or raw_retention_days < 1:
+        raise ValueError("raw_retention_days must be a whole number of days >= 1")
+    now_dt = _parse(now) if now else _dt.datetime.fromtimestamp(repo._now(), _dt.UTC)
+    return repo.trim_lifecycle_events(now_dt - _dt.timedelta(days=raw_retention_days))
