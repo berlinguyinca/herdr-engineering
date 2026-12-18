@@ -259,6 +259,50 @@ def carry_forward(dropped: list[dict]) -> list[dict]:
     return sorted(latest.values(), key=cursor_of)[-_CARRY_MAX:]
 
 
+# High-volume kinds that retention may drop once older than the raw window. session.*, model.*, room.* and every other
+# kind are never dropped.
+RETAINED_WINDOW_KINDS = frozenset({"context.metric", "tool.started", "tool.ended", "tool.failed"})
+
+
+def lifecycle_events_to_drop(events: dict, when: Any, cutoff: Any) -> dict[tuple, set[int]]:
+    """Per stream key, ``id()`` of the stored events a retention cut at ``cutoff`` may drop: kinds in
+    ``RETAINED_WINDOW_KINDS`` older than ``cutoff`` (``when`` reads an event's time, None when unreadable and then
+    kept) that are not the newest of their carry-forward key. The newest per key stays, whatever its age, because
+    ``carry_forward`` turns it into a quiet session's current context and state."""
+    candidates: dict[tuple, list[dict]] = {}
+    for key, stream in events.items():
+        for ev in stream:
+            if ev.get("event_type") in RETAINED_WINDOW_KINDS:
+                stamp = when(ev)
+                if stamp is not None and stamp < cutoff:
+                    candidates.setdefault(key, []).append(ev)
+    if not candidates:
+        return {}
+    keep: set[int] = set()
+    overall: dict[tuple, tuple[str, int]] = {}           # carry key -> (cursor, id) of the newest across all streams
+    for stream in events.values():
+        last: dict[tuple, int] = {}                      # carry_forward works per stream: its last one in order wins
+        for ev in stream:
+            norm = _norm_envelope(ev)
+            category = _category(norm) if norm is not None else None
+            if category is None:
+                continue
+            ident = (category, norm["source"], norm["actor_ref"], norm["agent_id"], norm["session_id"],
+                     norm["host_id"], norm["room_id"])
+            last[ident] = id(ev)
+            cursor = cursor_of(norm)
+            if ident not in overall or cursor >= overall[ident][0]:
+                overall[ident] = (cursor, id(ev))
+        keep.update(last.values())
+    keep.update(entry[1] for entry in overall.values())
+    out = {}
+    for key, evs in candidates.items():
+        ids = {id(ev) for ev in evs if id(ev) not in keep}
+        if ids:
+            out[key] = ids
+    return out
+
+
 def envelope_events(repo: Any) -> list[dict]:
     """Stored envelope events that carry the Agent Operations block, as normalized events. Each stream keeps its newest
     ``_ENVELOPE_TAIL`` plus the last-known model/context/state of what slid out."""

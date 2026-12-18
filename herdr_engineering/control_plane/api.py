@@ -1915,7 +1915,11 @@ class ControlPlaneServer:
     def sweep_once(self):
         """Inspector age retention for idle sessions too (ingest only prunes the active
         one) and token_usage raw retention (control_plane.llm_proxy.raw_retention_days)."""
-        from .retention import sweep_scheduler_observations, sweep_token_usage
+        from .retention import (
+            sweep_lifecycle_events,
+            sweep_scheduler_observations,
+            sweep_token_usage,
+        )
         try:
             self.repo.inspector.sweep()
         except Exception:
@@ -1930,6 +1934,12 @@ class ControlPlaneServer:
             sweep_token_usage(self.repo, raw_retention_days=self.usage_retention["raw_retention_days"])
         except Exception as exc:
             log.warning("token_usage retention sweep failed: %s", type(exc).__name__)
+        try:
+            days = self.usage_retention["raw_retention_days"]
+            if days is not None:
+                sweep_lifecycle_events(self.repo, raw_retention_days=days)
+        except Exception as exc:
+            log.warning("lifecycle event retention sweep failed: %s", type(exc).__name__)
         try:
             sweep_scheduler_observations(self.repo)
         except Exception as exc:
