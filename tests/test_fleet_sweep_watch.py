@@ -111,6 +111,20 @@ def test_waiting_on_you_only_after_the_threshold(store, repo_path):
     assert any(a.kind is K.WAITING_TOO_LONG for a in w.check(res, q, store, tight, NOW + 41 * MIN, full=False).alerts)
 
 
+def test_the_cooldown_survives_a_probe_error_of_the_host(store, repo_path):
+    q = tails(**{"w1:p1": sample("synthetic_claude_question_choice.txt")})
+    res = [host_result(repo_path, panes=(("w1:p1", "blocked"),))]
+    w.check(res, q, store, CFG, NOW, full=False)
+    late = w.check(res, q, store, CFG, NOW + 31 * MIN, full=False)
+    assert K.WAITING_TOO_LONG in kinds(late)
+    broken = host_result(repo_path, panes=(("w1:p1", "blocked"),))
+    broken.probe_error = "git: timed out"
+    assert K.WAITING_TOO_LONG not in kinds(w.check([broken], q, store, CFG, NOW + 32 * MIN, full=False))
+    back = w.check(res, q, store, CFG, NOW + 33 * MIN, full=False)
+    assert K.WAITING_TOO_LONG not in kinds(back)                                     # still inside the cool-down: no re-alert
+    assert K.WAITING_TOO_LONG in [a.kind for a in back.suppressed]
+
+
 # ---- idle with work ------------------------------------------------------------------------------------------
 def test_idle_pane_with_unpushed_work_alerts_after_the_idle_window(store, repo_path):
     res = [host_result(repo_path)]

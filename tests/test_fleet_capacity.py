@@ -35,7 +35,7 @@ def test_real_footers_give_context_and_model(name, used, source, model):
 @pytest.mark.parametrize("name", ["claude_idle.txt", "claude_done.txt", "claude_login_prompt.txt", "pi_idle.txt"])
 def test_a_footer_without_a_figure_stays_unknown_not_zero(name):
     got = cap.parse_footer(sample(name))
-    assert got.context_used_pct is None or got.source is not None
+    assert got.context_used_pct is None and got.source is None
     if name.startswith("claude"):
         assert got.context_used_pct is None and got.model is None        # "Context: this session is long" is prose, not a figure
 

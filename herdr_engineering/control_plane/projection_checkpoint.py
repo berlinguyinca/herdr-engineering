@@ -33,6 +33,7 @@ PROJECTION_SCHEMA_VERSION = 2
 # NO_STATE_CHANGE: cli.py only registers the agar-session subcommand; no restored state changes.
 # NO_STATE_CHANGE: cli.py only registers the sweep subcommand; no restored state changes.
 # NO_STATE_CHANGE: cli.py only adds the sweep inbox/ack/done/reopen subcommands and store options; the sweep store is separate from projection state, so no restored state changes.
+# NO_STATE_CHANGE: cli.py only renames the sweep close-stale --host dest; no restored state changes.
 
 # NO_STATE_CHANGE: the projection checkpoint is now written as a sectioned stream
 # (one checksummed section per top-level key, SECTION_MAGIC-prefixed) instead of a

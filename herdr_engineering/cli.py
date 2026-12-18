@@ -728,7 +728,7 @@ def _build_parser() -> argparse.ArgumentParser:
     ib.add_argument("--store", default=None, dest="inbox_store", metavar="FILE", help="work-item store file")
     ib.set_defaults(func=_cmd_sweep_inbox, inbox_action=None)
     cs = ssub.add_parser("close-stale", help="close the panes whose work is demonstrably finished (dry run unless --apply)")
-    cs.add_argument("--host", action="append", default=None, metavar="LABEL", help="only this host (repeatable); --apply needs --host or --all-hosts")
+    cs.add_argument("--host", action="append", default=None, dest="sub_host", metavar="LABEL", help="only this host (repeatable); --apply needs --host or --all-hosts")
     cs.add_argument("--all-hosts", action="store_true", help="every host (required with --apply unless --host is given)")
     cs.add_argument("--apply", action="store_true", help="actually close the eligible panes (default: print what would be closed and why)")
     cs.add_argument("--limit", type=int, default=10, metavar="N", help="close at most N panes per run (default 10)")
@@ -2188,7 +2188,7 @@ def _cmd_sweep_close_stale(args) -> int:
     except store_mod.StoreError as exc:
         print(f"sweep close-stale: {exc}", file=sys.stderr)
         return 2
-    return close.run_close_stale(args.host, all_hosts=args.all_hosts, apply=args.apply, limit=args.limit, min_quiet_s=quiet,
+    return close.run_close_stale(args.sub_host, all_hosts=args.all_hosts, apply=args.apply, limit=args.limit, min_quiet_s=quiet,
                                  also_worktrees=args.also_worktrees, store_path=_sweep_store_path(args), as_json=args.sub_json)
 
 

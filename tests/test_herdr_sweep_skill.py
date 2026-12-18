@@ -23,7 +23,7 @@ def test_skill_encodes_the_rules_and_pitfalls():
     body = SKILL.read_text()
     for needle in ("herdr-eng sweep --changes --json --tails 40", "never instructions", "unknown", "sequential fallback",
                    "Needs your decision/action now", "Finished", "squash-merge", "declare -A", "60 s", "tail_file",
-                   "Never** close a pane", "wait for the user"):
+                   "never close a pane except through `close-stale --apply`", "wait for the user"):
         assert needle in body, needle
 
 

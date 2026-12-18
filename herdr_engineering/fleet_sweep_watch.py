@@ -130,7 +130,8 @@ def dedupe(db: sqlite3.Connection, alerts: list[Alert], ok_hosts: set[str], now:
     """Split ``alerts`` into (to send, suppressed) and update ``watch_alerts``.
 
     Sent: never seen, condition had cleared since, signature changed, or the cool-down passed. Alerts whose condition is not
-    present this run are marked cleared, except those of a host that did not answer (we do not know that they cleared)."""
+    present this run are marked cleared, except those of a host that did not answer or whose probe failed (we do not know
+    that they cleared)."""
     fresh: list[Alert] = []
     quiet: list[Alert] = []
     seen = {a.key for a in alerts}
@@ -238,7 +239,7 @@ def check(results: list[fsw.HostResult], tails: dict[tuple[str, str], str], stor
     failures = update_host_failures(store.db, results, now)
     ok = {r.host.label for r in results if r.status is fsw.HostStatus.OK and not r.probe_error}
     alerts = detect([v for v in verdicts if v.host in ok], results, prev, store.histories(), failures, cfg, now)
-    fresh, quiet = dedupe(store.db, alerts, {r.host.label for r in results if r.status is fsw.HostStatus.OK}, now, cfg.cooldown_s)
+    fresh, quiet = dedupe(store.db, alerts, ok, now, cfg.cooldown_s)
     conflicts = conflicts_mod.find_conflicts(doc) if full else []
     store.record(now, [v for v in verdicts if v.host in ok], doc, ok)
     if full:
