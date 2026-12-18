@@ -557,10 +557,11 @@ was never confirmed, an unreadable record), the source keeps running untouched, 
 (`takeover_failed_source_kept` plus herdr-handoff's last refusal) and the operator gets a Herdr notification (`herdr
 notification show`) carrying the same reason; every other red end (`drain_timeout`, `no_briefing`, ...) is notified the
 same way. Over the ceiling, when the order could not be typed, the controller writes a fallback briefing and then calls
-`_finish` with `last_resort`, which never acts on a pane that is still working: the chain ends red (`source_still_working`)
-and the operator is notified. No checkpoint commit is taken under a working session's own files. The fallback briefing
-records the uncommitted and unpushed state (it was given `git status --short` and `git log -n 20`). If the successor is
-confirmed but the call that said so did not get through, the record decides: the chain ends red
+`_finish_when_ready` with `briefing_at=now`, which gives the pane `briefing_timeout_s` of grace. A pane that turns ready
+within that time is still taken over. After the grace period, if the pane is still working, the chain ends red
+(`source_still_working`) and the operator is notified. No checkpoint commit is taken under a working session's own files.
+The fallback briefing records the uncommitted and unpushed state (it was given `git status --short` and `git log -n 20`).
+If the successor is confirmed but the call that said so did not get through, the record decides: the chain ends red
 (`source_not_closed_successor_live`) because the source pane was left open. Old logs may still carry
 `handoff.failed_compacted` (orange) and the reasons `compaction_*`, `pointer_too_long`, `no_compact_command` and
 `takeover_refused_and_compaction_failed`, written by an earlier controller.
@@ -568,17 +569,21 @@ confirmed but the call that said so did not get through, the record decides: the
 ### The kept source: ask and release (manual operation)
 
 The controller's takeover runs with `keep_source=False`: the source pane exits at the end of the turn that requested the
-handoff, and no kept source is produced. A kept source exists only when an operator runs `herdr-handoff takeover
---keep-source` by hand (or through the `/herdr::to*` commands when the user says to keep both sessions running).
+handoff, and no kept source is produced by the controller. A kept source exists only when an operator runs `herdr-handoff
+takeover --keep-source` by hand (or through the `/herdr::to*` commands when the user says to keep both sessions running).
 
-The kept-source lifecycle (answer-only notice, idle timeout, release) does not run for such sources in the controller:
-the controller's `run_takeover` never passes `kept=True`, so no kept record is written and the controller's tick loop
-does not exercise `qa.release_source`, `service_kept`, or the idle timeout. The lifecycle code remains for manual
-operation outside the controller.
+When a kept source is created by hand, the successor confirmation writes a kept record (`<store>/kept/<handoff-id>.json`
+with the source pane, session, harness, successor pane, worktree, and timestamp). The controller's tick loop calls
+`qa.service_kept` on every tick, which walks every record in `<store>/kept/` and services each one:
 
-The commands `herdr-eng handoff ask` and `release` still work for a kept source that was created by hand, but they
-require a manually-written kept record (`<store>/kept/<handoff-id>.json` with the source pane, session, harness,
-successor pane, worktree, and timestamp).
+1. Puts the source in answer-only mode: for pi, the control socket's `handoff` op with state `handed_off` and the successor;
+   for every other harness (and a pi without the op) a typed notice, only into an idle source: "HANDOFF DONE ... do not edit
+   files, run commands or start new work; answer only messages that start with HANDOFF QUESTION" (`handoff.source_kept`).
+2. Tells the successor, once it is idle, the handoff id, the source pane and session id, and the exact commands, and to read
+   the briefing, ask the source anything unclear (as many questions as needed) and then release it.
+3. Applies the idle timeout (below).
+
+The commands `herdr-eng handoff ask` and `release` work for such a kept source.
 
 `herdr-eng handoff ask <handoff-id|source-pane> "<question>" [--timeout S] [--json]` asks the source and prints its answer
 (exit 0 answered, 1 no answer, 2 unknown source). pi answers over its control socket (`ask`, a question of at most 8192

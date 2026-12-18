@@ -241,7 +241,7 @@ def run_takeover(ref: SessionRef, adapter: HarnessAdapter, handoff_id: str, cfg:
                                            confirm_timeout_s=confirm_timeout_s, keep_source=False, timeout_s=timeout_s,
                                            successor_note=note))
         if note is not None and result.outcome is not Outcome.CLOSED and "--successor-note" in (result.reason or ""):
-            note = None  # the note made the typed command too long: the next attempt goes without it (typed later)
+            note = None  # the note made the typed command too long: the next attempt goes without it
         if result.outcome is Outcome.CLOSED:
             return succeeded(record_view(handoff.inspect(store_root, handoff_id)), result.child_pane, kept=False)
         if result.outcome is Outcome.KEPT:

@@ -1,6 +1,7 @@
 """A handed-off session stays open for questions: telling it and its successor so, asking it, releasing it, timing it out.
 
-After `herdr-handoff takeover --keep-source` confirms the successor, the controller (`service_kept`, once per tick)
+After a manual `herdr-handoff takeover --keep-source` confirms the successor and writes a kept record
+(`<store>/kept/<handoff-id>.json`), the controller (`service_kept`, once per tick) services each kept record:
 
 1. puts the source in answer-only mode (pi: the control socket's `handoff` op; any harness without it: a typed notice),
 2. tells the successor the exact commands to ask the source follow-up questions and to release it,
@@ -8,6 +9,9 @@ After `herdr-handoff takeover --keep-source` confirms the successor, the control
    `herdr-handoff takeover` without `--keep-source`: the same dirty-worktree guard and exit-then-close path as a plain
    takeover), or after `source_keep_hours` without a question or a release the operator is notified and the source is
    closed only when its worktree is clean.
+
+The controller's own `run_takeover` never passes `kept=True`, so it never writes a kept record and the lifecycle does not
+run for controller-initiated takeovers. This code exists for sources kept by hand.
 
 `ask_source` is the other half: pi answers over its control socket (`ask`, retried while it is `busy`); every other harness,
 and a pi without the op, is prompted through Herdr and its answer is read from the pane between two marker lines.
