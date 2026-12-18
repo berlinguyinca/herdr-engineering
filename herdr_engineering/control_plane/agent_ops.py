@@ -266,88 +266,39 @@ _CARRY_KINDS = frozenset(_STATES) | {"context.metric", "model.selected", "model.
                                      "room.left", DISMISSED}      # the kinds ``_category`` maps
 
 
-def _carry_ident(ev: dict, memo: dict | None = None) -> tuple | None:
-    """The carry-forward key of a stored event (what ``carry_forward`` groups by), None for a kind it ignores.
-    ``memo`` caches by the raw fields the key is built from, so a stream of one session normalizes once."""
-    if memo is None:
-        return _carry_ident_of(ev)
-    payload = ev.get("payload")
-    meta = payload.get("_envelope") if isinstance(payload, dict) else None
-    ops = meta.get("agent_ops") if isinstance(meta, dict) else None
-    if not isinstance(ops, dict):
-        return None
-    actor = ev.get("actor")
-    raw = (ev.get("schema_version"), ev.get("event_type"), ev.get("source"),
-           actor if isinstance(actor, str) else repr(actor), ev.get("agent_id"), ev.get("visibility_scope"),
-           ev.get("room_id"), ops.get("session_id"), ops.get("host_id"), ops.get("operator_action"))
-    try:
-        return memo[raw]
-    except KeyError:
-        memo[raw] = ident = _carry_ident_of(ev)
-        return ident
-    except TypeError:                                    # an unhashable field: no caching
-        return _carry_ident_of(ev)
-
-
-def _carry_ident_of(ev: dict) -> tuple | None:
-    norm = _norm_envelope(ev)
-    category = _category(norm) if norm is not None else None
-    if category is None:
-        return None
-    return (category, norm["source"], norm["actor_ref"], norm["agent_id"], norm["session_id"], norm["host_id"],
-            norm["room_id"])
-
-
 def lifecycle_events_to_drop(events: dict, when: Any, cutoff: Any) -> dict[tuple, set[int]]:
-    """Per stream key, ``id()`` of the stored events a retention cut at ``cutoff`` may drop: kinds in
-    ``RETAINED_WINDOW_KINDS`` older than ``cutoff`` (``when`` reads an event's time, None when unreadable and then
-    kept). What the projection reads of a stream is its newest ``_ENVELOPE_TAIL`` events plus ``carry_forward`` of the
-    rest, so these stay even when old, per stream and carry key:
-    - the newest context.metric / state event (``carry_forward`` turns it into a quiet session's current context and
-      state);
-    - the trailing run of ``tool.failed`` (no ``tool.ended`` after it), up to ``MAX_EVIDENCE``, when it lies in the
-      stream's newest ``_ENVELOPE_TAIL`` events: the ``repeated_tool_failures`` drift signal counts it. A run the tail
-      does not reach is already seen as one carried event, and stays one.
-    Only streams that hold an expired candidate are examined, and each from its newest event backwards, stopping once
-    every candidate key is settled."""
+    """Per stream key, ``id()`` of the stored events a retention cut at ``cutoff`` may drop, so that the Agent
+    Operations projection is unchanged.
+
+    ``envelope_events`` reads a stream as ``stream[-_ENVELOPE_TAIL:]`` (the newest events counted by position, whatever
+    their kind, in full) plus ``carry_forward`` over ``stream[:-_ENVELOPE_TAIL][-_CARRY_SCAN:]`` (only the newest event
+    of each carry key). So:
+    - nothing in the newest ``_ENVELOPE_TAIL`` events is ever dropped, and a stream that short is not examined;
+    - in the older part, an event of ``RETAINED_WINDOW_KINDS`` older than ``cutoff`` (``when`` reads its time, None
+      when unreadable and then kept) is dropped unless ``carry_forward`` itself picks it, which is computed by calling
+      ``carry_forward`` on that part rather than re-implementing its key.
+    Why it stays invariant as the tail slides later: events only ever move from the tail into the older part, and
+    ``carry_forward`` keeps the newest per key, so a kept winner is superseded only by a newer event that is itself
+    still stored; dropped events are never the newest of their key at any later time.
+    One residual: an old event beyond the ``_CARRY_SCAN`` window is invisible today; once enough older events are
+    dropped, a kept ``session.*``/``model.*``/``room.*`` event can move into that window and become visible."""
     out: dict[tuple, set[int]] = {}
-    memo: dict = {}
     for key, stream in events.items():
-        candidates = []
-        for index, ev in enumerate(stream):
+        if len(stream) <= _ENVELOPE_TAIL:
+            continue
+        older = stream[:-_ENVELOPE_TAIL]
+        expired = []
+        for ev in older:
             if ev.get("event_type") in RETAINED_WINDOW_KINDS:
                 stamp = when(ev)
                 if stamp is not None and stamp < cutoff:
-                    candidates.append(index)
-        if not candidates:
+                    expired.append(ev)
+        if not expired:
             continue
-        keep: set[int] = set()
-        tail_start = len(stream) - _ENVELOPE_TAIL
-        open_idents = {ident for ident in (_carry_ident(stream[i], memo) for i in candidates) if ident is not None}
-        unsettled = {ident: {"newest": True, "run": True, "failed": 0} for ident in open_idents}
-        for index in range(len(stream) - 1, -1, -1):
-            if not unsettled:
-                break
-            ev = stream[index]
-            kind = ev.get("event_type")
-            if kind not in _CARRY_KINDS:
-                continue
-            ident = _carry_ident(ev, memo)
-            state = unsettled.get(ident)
-            if state is None:
-                continue
-            if state["newest"]:
-                keep.add(id(ev))
-                state["newest"] = False
-            if state["run"]:
-                if kind == "tool.ended" or index < tail_start or state["failed"] >= MAX_EVIDENCE:
-                    state["run"] = False
-                elif kind == "tool.failed":
-                    keep.add(id(ev))
-                    state["failed"] += 1
-            if not state["newest"] and not state["run"]:
-                del unsettled[ident]
-        dropped = {id(stream[i]) for i in candidates} - keep
+        scanned = [ev for ev in older[-_CARRY_SCAN:] if ev.get("event_type") in _CARRY_KINDS]
+        picked = {n["event_id"] for n in carry_forward([n for n in map(_norm_envelope, scanned) if n is not None])}
+        picked_raw = {id(ev) for ev in scanned if ev.get("event_id") in picked}
+        dropped = {id(ev) for ev in expired if id(ev) not in picked_raw}
         if dropped:
             out[key] = dropped
     return out

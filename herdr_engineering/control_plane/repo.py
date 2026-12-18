@@ -2897,10 +2897,10 @@ class ControlPlaneRepo:
         (``session.started/ended`` and the rest), so the cut is by event type, not by stream. An event whose time
         cannot be read is kept.
 
-        The newest event of each (category, source, actor, agent, session, host, room) is kept even when old: the
-        Agent Operations projection reads the last-known context and state of a quiet session from it (see
-        ``agent_ops.carry_forward``). The trailing ``tool.failed`` run of each key is kept too
-        (see ``agent_ops.lifecycle_events_to_drop``), so derived state, drift signals included, does not change.
+        Derived Agent Operations state is unchanged: the newest ``_ENVELOPE_TAIL`` events of a stream are never
+        touched, and from the older part only what ``agent_ops.carry_forward`` would not pick is dropped (see
+        ``agent_ops.lifecycle_events_to_drop``). Per stream, at most ``_ENVELOPE_TAIL`` events plus the carried
+        newest-per-key ones of these kinds survive past the window.
         Returns the events removed."""
         from .agent_ops import lifecycle_events_to_drop
         from .retention import _when
