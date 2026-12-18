@@ -218,6 +218,9 @@ def test_migration_2_adds_the_scan_conflict_and_audit_tables_to_a_version_1_data
     db = sqlite3.connect(path)
     for t in ("scan_findings", "scan_ignores", "conflicts", "close_audit", "sweeps"):
         db.execute(f"DROP TABLE IF EXISTS {t}")
+    for t in ("watch_alerts", "watch_hosts", "watch_runs"):
+        db.execute(f"DROP TABLE IF EXISTS {t}")
+    db.execute("DROP INDEX IF EXISTS observations_pane")
     db.execute("PRAGMA user_version=1")
     db.commit()
     db.close()

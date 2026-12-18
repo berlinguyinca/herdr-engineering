@@ -689,6 +689,10 @@ PR and CI state, plus closed-enum flags (`pr_merged`, `needs_rebase`, `dirty`, `
 with the other skills) fans out read-only readers over the result and writes the "what is left" report. See
 `docs/operations/fleet-sweep.md`.
 
+`herdr-eng sweep watch` (one-shot threshold alerts for cron or a timer), `sweep schedule print` (example cron, systemd and
+launchd snippets) and `sweep capacity` (panes, models and context per host, handoff candidates) are advice only. Nothing is
+installed or autostarted: `schedule print` writes no file, and any timer is one you add yourself.
+
 ## Contributing
 
 See `CONTRIBUTING.md`. In short: run `scripts/validate.sh` (lint + tests +
