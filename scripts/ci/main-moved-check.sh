@@ -54,8 +54,10 @@ if ! out="$(git merge-tree --write-tree --name-only HEAD "$new" 2>&1)"; then
 fi
 
 # Did the commits main gained touch anything the suite covers? Reuse the applicability decision: base = the old main, head = the new one.
+# This is a different question from the pipeline's PR decision (old main..new main, not PR vs main), so it must not read or write the
+# pipeline's exchange record: CI_PIPELINE_NUMBER is unset for the call, which makes the answer local and unrecorded.
 rc=0
-HERDR_APPLICABILITY_BASE="$old" CI_COMMIT_SHA="$new" bash "$here/unit-gates-applicable.sh" unit || rc=$?
+env -u CI_PIPELINE_NUMBER HERDR_APPLICABILITY_BASE="$old" CI_COMMIT_SHA="$new" bash "$here/unit-gates-applicable.sh" unit || rc=$?
 case "$rc" in
   3) echo "main-moved-check: no covered path changed on ${target}; the verdict stands"; exit 0 ;;
   0) ;;

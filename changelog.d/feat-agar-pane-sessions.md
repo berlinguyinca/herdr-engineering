@@ -1,0 +1,5 @@
+### Add: `herdr-eng agar-session` gives every agent pane its own AGAR session
+
+- Why: pi, Claude Code and Codex send one static AGAR token, so every pane of an agent was one principal (`whoami` `agent_session_id: null`) and the pane badge could only say `(no session)`.
+- `herdr-eng agar-session run -- <harness> ...` attaches a session (`POST /mcp/attach`, label `herdr-<pane id>`), starts the harness with `AGAR_SESSION_TOKEN`, `AGAR_AUTHORIZATION` and `AGAR_URL` set, renews the lease every 15 minutes and revokes it when the harness exits. Inside a herdr pane only; `AGAR_SESSIONS=0` turns it off; a failed attach starts the harness on its configured token.
+- `agar-session shims DIR` writes `claude`, `pi` and `codex` shims; with DIR first on PATH, typing the harness in a pane goes through `run`. `agar-session enable [--write]` makes the pi and claude AGAR entries read the per-pane token with the old token as the fallback (a `.bak-agar-sessions` copy is kept). Codex needs no config edit: the wrapper adds a `-c` env-header override.

@@ -150,3 +150,5 @@ def _no_real_herdr(request, tmp_path_factory, monkeypatch):
     yield
     if hits.exists():
         pytest.fail(f"this test ran the real `herdr`: {hits.read_text().strip()!r}", pytrace=False)
+
+from tests.fleet_world import world  # noqa: E402,F401  (real-git fixture for the fleet sweep action tests)

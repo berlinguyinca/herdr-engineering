@@ -1,5 +1,5 @@
 # herdr-jobs: the headnode's periodic jobs (gateway monitor, Hindsight and control-plane backups, fabric and collab
-# certificates, collab membership sync, pipelines sync) in ONE container, scheduled by supercronic from one crontab. Built by deploy.sh from the same commit as the rest of the stack, on top of the
+# certificates, collab membership sync, pipelines sync, CI report relay) in ONE container, scheduled by supercronic from one crontab. Built by deploy.sh from the same commit as the rest of the stack, on top of the
 # herdr-engineering image it just built (curl, python3, bash and coreutils come from there), so every deploy updates it:
 #   docker build -f deploy/control-plane/jobs/Dockerfile --build-arg BASE_IMAGE=herdr-engineering:<tag> -t herdr-jobs:<tag> .
 # Build context = repository root.
@@ -9,7 +9,7 @@
 #
 # The network jobs add: AWS CLI v2 (collab-sync: Cognito), certbot + certbot-dns-route53 (fabric and collab certificates,
 # installed under jobs/constraints.txt, exported from uv.lock like the base image's pins), the tailscale CLI (`tailscale cert`
-# and `status` over the host's tailscaled socket), git + openssh-client (pipelines sync over ssh) and openssl (certificate checks).
+# and `status` over the host's tailscaled socket), git + openssh-client (pipelines sync and the CI report relay, which reads Hive, over ssh) and openssl (certificate checks).
 #
 # Every downloaded binary is pinned by version AND sha256 (checked with sha256sum -c; a mismatch fails the build), for amd64 and arm64:
 #   supercronic  https://github.com/aptible/supercronic/releases/tag/v0.2.51  (digests shown on the release page, 2026-10-21)
@@ -91,11 +91,12 @@ COPY deploy/fabric-stack/certs-sync.sh /opt/herdr-jobs/certs-sync.sh
 COPY deploy/control-plane/jobs/fabric-certs.sh /opt/herdr-jobs/fabric-certs.sh
 COPY deploy/control-plane/jobs/collab-cert-renew.sh /opt/herdr-jobs/collab-cert-renew.sh
 COPY deploy/control-plane/jobs/collab-sync-job.sh /opt/herdr-jobs/collab-sync-job.sh
+COPY deploy/control-plane/jobs/ci-report-relay.sh /opt/herdr-jobs/ci-report-relay.sh
 COPY deploy/control-plane/jobs/entrypoint.sh /opt/herdr-jobs/entrypoint.sh
 COPY deploy/control-plane/jobs/crontab /opt/herdr-jobs/crontab
 RUN chmod 0755 /opt/herdr-jobs/monitor-fabric-gateway.sh /opt/herdr-jobs/memory-backup.sh /opt/herdr-jobs/collab-sync.sh \
       /opt/herdr-jobs/pipelines-sync.sh /opt/herdr-jobs/certs-sync.sh /opt/herdr-jobs/fabric-certs.sh \
-      /opt/herdr-jobs/collab-cert-renew.sh /opt/herdr-jobs/collab-sync-job.sh /opt/herdr-jobs/entrypoint.sh \
+      /opt/herdr-jobs/collab-cert-renew.sh /opt/herdr-jobs/collab-sync-job.sh /opt/herdr-jobs/ci-report-relay.sh /opt/herdr-jobs/entrypoint.sh \
  && chmod 0644 /opt/herdr-jobs/crontab /opt/herdr-jobs/collab-provision.py /opt/herdr-jobs/deployment_definitions.py
 
 # Log timestamps and the crontab's schedule are local time; supercronic reads TZ (tzdata comes with the base image).

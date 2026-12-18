@@ -298,12 +298,18 @@ def _write_private(path, raw):
             os.unlink(temporary)
 
 
+def check_operator_key(key):
+    """Refuse a key that is not printable ASCII (33..126); the message never carries the key."""
+    if not key.isascii() or any(ord(char) < 33 or ord(char) > 126 for char in key):
+        raise ValueError('Invalid operator key')
+
+
 class Relay:
     def __init__(self, control_plane, state_dir, *, key='', allow_open=False):
         if not key and not allow_open:
             raise ValueError('Set an operator key or explicitly allow the open trusted-network server')
-        if key and (not key.isascii() or any(ord(char) < 33 or ord(char) > 126 for char in key)):
-            raise ValueError('Invalid operator key')
+        if key:
+            check_operator_key(key)
         self.endpoint = _endpoint(control_plane)
         self.key = key
         self.opener = urllib.request.build_opener(_NoRedirect)
@@ -453,20 +459,70 @@ class Relay:
         return True
 
 
+API_KEY_VARIABLE = 'HERDR_ENGINEERING_API_KEY'
+_ASSIGNMENT = re.compile(r'^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$')
+_ANY_VARIABLE = re.compile(r'^(?:export\s+)?[A-Za-z_][A-Za-z0-9_]*\s*=(.*)$')   # IDENT=REST; REST of only '=' is base64 padding
+
+
+def read_api_key_file(path):
+    """Operator key from a file: the env-file format ``HERDR_ENGINEERING_API_KEY=value`` (other lines ignored), or else a
+    single line that IS the key, taken verbatim (a bare key may contain ``=``, e.g. base64 padding).
+
+    Blank lines and ``#`` comments are ignored. Failures raise ValueError with a fixed message: neither the path's contents
+    nor the key ever appear in it.
+    """
+    try:
+        with open(path, 'rb') as stream:
+            if os.fstat(stream.fileno()).st_mode & 0o077:
+                raise ValueError('API key file must not be accessible to group or others (chmod 600)')
+            text = stream.read().decode('utf-8')
+    except (OSError, UnicodeDecodeError) as exc:
+        reason = type(exc).__name__ + (f' ({errno.errorcode.get(exc.errno, exc.errno)})' if isinstance(exc, OSError) else '')
+        raise ValueError(f'API key file cannot be read: {reason}') from None
+    lines = [raw.strip() for raw in text.splitlines()]
+    lines = [line for line in lines if line and not line.startswith('#')]
+    named = []
+    for line in lines:
+        match = _ASSIGNMENT.match(line)
+        if match is not None and match.group(1) == API_KEY_VARIABLE:
+            value = match.group(2).strip()
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in '"\'':
+                value = value[1:-1].strip()
+            named.append(value)
+    candidates = named or lines
+    if not named and len(lines) == 1:
+        other = _ANY_VARIABLE.match(lines[0])
+        if other is not None and other.group(1).strip('='):
+            # one env-file line that names another variable: not a key, and sending it would only fail authentication
+            raise ValueError('API key file sets another variable, not HERDR_ENGINEERING_API_KEY')
+    if len(candidates) != 1 or not candidates[0]:
+        raise ValueError('API key file must hold exactly one non-empty key (bare, or HERDR_ENGINEERING_API_KEY=value)')
+    check_operator_key(candidates[0])
+    return candidates[0]
+
+
+def select_api_key(api_key_file, environ):
+    """The operator key for this run: the key file when one is given (it wins), else the env var, else empty."""
+    if api_key_file:
+        return read_api_key_file(api_key_file)
+    return environ.get(API_KEY_VARIABLE, '')
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--source-host', required=True)
     parser.add_argument('--source-dir', required=True)
     parser.add_argument('--control-plane', required=True)
     parser.add_argument('--state-dir', required=True)
+    parser.add_argument('--api-key-file', help='read-only file holding the operator key (bare, or HERDR_ENGINEERING_API_KEY=value); wins over the env var')
     parser.add_argument('--allow-open', action='store_true')
     parser.add_argument('--once', action='store_true')
     args = parser.parse_args(argv)
     while True:
         outcomes = Outcomes(0, 0, 0)
         try:
-            relay = Relay(args.control_plane, args.state_dir,
-                          key=os.environ.get('HERDR_ENGINEERING_API_KEY', ''), allow_open=args.allow_open)
+            key = select_api_key(args.api_key_file, os.environ)
+            relay = Relay(args.control_plane, args.state_dir, key=key, allow_open=args.allow_open)
             outcomes = relay.process_source(args.source_dir, host=args.source_host)
         except (ValueError, OSError) as exc:
             outcomes = Outcomes(outcomes.published, outcomes.failed + 1, outcomes.skipped)

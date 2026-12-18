@@ -1,0 +1,5 @@
+### Fix: the projection checkpoint capsule stays under its size limit
+
+- Why: the capsule has not been publishable since 2026-12-05 (`projection checkpoint section exceeds the decoded byte limit`). `scheduler_observation` had no retention (321k journal rows, 335 MB in the capsule) and the complete replay and the prewarm applied no token_usage retention (14 days at ~62k events a day is about 1 GB).
+- Scheduler observations are cut to the newest 500 per host in memory, on restore and in every exported capsule; the web sweep prunes older durable rows. Derived host, telemetry and scheduler state are unchanged. `scheduler_observation` joins `RETENTION_TYPES`, so those deletes do not force a full replay.
+- Every capsule applies `control_plane.llm_proxy.raw_retention_days`, including the deploy prewarm and the worker refresh, even before the journal rows are swept. `deploy/control-plane/config.yaml` sets it to 4; production reads the central `fleet-config.yaml`, which needs the same key. `PROJECTION_SCHEMA_VERSION` is 2, so the first deploy does one full replay.

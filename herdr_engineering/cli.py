@@ -64,6 +64,12 @@ def _build_parser() -> argparse.ArgumentParser:
     from .side_pane.cli import register as register_side_pane
     register_side_pane(sub)
 
+    from .agar_badge import register as register_agar_badge
+    register_agar_badge(sub)
+
+    from .agar_session import register as register_agar_session
+    register_agar_session(sub)
+
     p = sub.add_parser("build-cleanup", help="reclaim stale Rust build caches")
     cleanup_sub = p.add_subparsers(dest="cleanup_command", required=True)
     for action in ("run", "watch", "status"):
@@ -698,6 +704,59 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p3.set_defaults(func=_cmd_handoff_autopilot_hook)
 
+    # sweep ----------------------------------------------------------------
+    p = sub.add_parser("sweep", help="read-only census of every agent pane on every host: repo, PR, CI and what is left")
+    p.add_argument("--host", action="append", default=None, metavar="LABEL", help="only this host (repeatable; `local` = this machine)")
+    p.add_argument("--no-fetch", action="store_true", help="do not `git fetch` before measuring ahead/behind")
+    p.add_argument("--tails", type=int, default=40, metavar="N", help="save the last N lines of every pane to files; triage reads them (default 40, 0 = off)")
+    p.add_argument("--rebase-threshold", type=int, default=10, metavar="N", help="behind-default commits above which needs_rebase is set")
+    p.add_argument("--json", action="store_true", help="print the result as JSON (tail text stays in files named by tail_file)")
+    p.add_argument("--out", default=None, metavar="DIR", help="result directory (default: ./.herdr-sweep/<timestamp>/)")
+    p.add_argument("--changes", action="store_true", help="print only what changed since the previous sweep (with --json: the whole document plus `changes`)")
+    p.add_argument("--since", default=None, metavar="WHEN", help="print changes since a duration (30m, 24h, 7d) or an ISO time; implies --changes")
+    p.add_argument("--explain", default=None, metavar="PANE", help="print the reasons and evidence behind one pane's verdict (PANE or HOST/PANE)")
+    p.add_argument("--stale-days", type=float, default=None, metavar="N", help="idle days after which a clean pane is stale_closeable (default 7)")
+    p.add_argument("--no-store", action="store_true", help="do not read or write the work-item store (no history, no deltas)")
+    p.add_argument("--store", default=None, metavar="FILE", help="work-item store (default: $XDG_STATE_HOME/herdr-engineering/fleet-sweep.sqlite)")
+    p.set_defaults(func=_cmd_sweep)
+    ssub = p.add_subparsers(dest="sweep_command")
+    ib = ssub.add_parser("inbox", help="ranked list of work items that need a person (from the last sweeps; never acts)")
+    ib.add_argument("--json", action="store_true", dest="inbox_json", help="print the inbox as JSON")
+    ib.add_argument("--limit", type=int, default=None, metavar="N", help="show at most N items")
+    ib.add_argument("--host", default=None, dest="inbox_host", metavar="LABEL", help="only this host")
+    ib.add_argument("--refresh", action="store_true", help="run a sweep first so the inbox is current (a failed refresh exits 1 and marks the data STALE)")
+    ib.add_argument("--store", default=None, dest="inbox_store", metavar="FILE", help="work-item store file")
+    ib.set_defaults(func=_cmd_sweep_inbox, inbox_action=None)
+    cs = ssub.add_parser("close-stale", help="close the panes whose work is demonstrably finished (dry run unless --apply)")
+    cs.add_argument("--host", action="append", default=None, metavar="LABEL", help="only this host (repeatable); --apply needs --host or --all-hosts")
+    cs.add_argument("--all-hosts", action="store_true", help="every host (required with --apply unless --host is given)")
+    cs.add_argument("--apply", action="store_true", help="actually close the eligible panes (default: print what would be closed and why)")
+    cs.add_argument("--limit", type=int, default=10, metavar="N", help="close at most N panes per run (default 10)")
+    cs.add_argument("--min-quiet", default="6h", metavar="DURATION", help="a pane's last output must be older than this (default 6h)")
+    cs.add_argument("--also-worktrees", action="store_true", help="also print `herdr-eng cleanup --scope worktree` commands (never run)")
+    cs.add_argument("--json", action="store_true", dest="sub_json", help="print the plan or result as JSON")
+    cs.add_argument("--store", default=None, dest="sub_store", metavar="FILE", help="work-item store file")
+    cs.set_defaults(func=_cmd_sweep_close_stale)
+    sc = ssub.add_parser("scan", help="read-only scan of pane tails and probe data for secrets and hygiene problems (redacted previews only)")
+    sc.add_argument("--ignore", action="append", default=None, metavar="FINGERPRINT", help="silence a finding (stored; repeatable)")
+    sc.add_argument("--json", action="store_true", dest="sub_json", help="print the findings as JSON")
+    sc.add_argument("--refresh", action="store_true", help="run a sweep first")
+    sc.add_argument("--store", default=None, dest="sub_store", metavar="FILE", help="work-item store file")
+    sc.set_defaults(func=_cmd_sweep_scan)
+    cf = ssub.add_parser("conflicts", help="where live agent sessions are about to step on each other (advice only)")
+    cf.add_argument("--json", action="store_true", dest="sub_json", help="print the conflicts as JSON")
+    cf.add_argument("--refresh", action="store_true", help="run a sweep first")
+    cf.add_argument("--store", default=None, dest="sub_store", metavar="FILE", help="work-item store file")
+    cf.set_defaults(func=_cmd_sweep_conflicts)
+    isub = ib.add_subparsers(dest="inbox_action")
+    ack = isub.add_parser("ack", help="acknowledge an item: hide it until its verdict or reasons change (or --snooze)")
+    ack.add_argument("item_id")
+    ack.add_argument("--snooze", default=None, metavar="DURATION", help="hide it for this long instead (e.g. 24h)")
+    done = isub.add_parser("done", help="decided: hide the item until a new blocker appears")
+    done.add_argument("item_id")
+    reopen = isub.add_parser("reopen", help="undo ack/done/snooze")
+    reopen.add_argument("item_id")
+
     # summary --------------------------------------------------------------
     p = sub.add_parser("summary", help="/summary skill: install, verify, remove, read session history")
     smsub = p.add_subparsers(dest="summary_command", required=True)
@@ -713,7 +772,7 @@ def _build_parser() -> argparse.ArgumentParser:
         if name == "install":
             p2.add_argument("--check", action="store_true",
                             help="read-only: verify skills, OpenCode command, fabric listener and hook state; exit 1 on a failure")
-        p2.add_argument("--skill", choices=("summary", "handoff", "herdr-join", "herdr-update", "all"), default="all",
+        p2.add_argument("--skill", choices=("summary", "handoff", "herdr-join", "herdr-update", "herdr-sweep", "all"), default="all",
                         help="which skill to manage (default: /summary, /handoff and /herdr::join)")
         p2.add_argument("--json", action="store_true")
         p2.set_defaults(func=_cmd_summary_manage)
@@ -1945,6 +2004,140 @@ def _cmd_handoff_autopilot_hook(args) -> int:
     if payload:
         _print_json(payload)
     return 0
+
+
+def _cmd_sweep(args) -> int:
+    from . import fleet_sweep as fsw
+    from . import fleet_triage as ft
+    opts = fsw.Options(fetch=not args.no_fetch, rebase_threshold=args.rebase_threshold, tails=max(0, args.tails))
+    cfg = ft.TriageConfig() if args.stale_days is None else ft.TriageConfig(stale_days=args.stale_days)
+    mode = fsw.Mode(use_store=not args.no_store, store_path=Path(args.store) if args.store else None, changes=args.changes,
+                    since=args.since, explain=args.explain, config=cfg)
+    return fsw.run(args.host, opts, Path(args.out) if args.out else None, Path.cwd(), args.json, mode)
+
+
+def _sweep_store_path(args) -> Path | None:
+    chosen = getattr(args, "inbox_store", None) or getattr(args, "sub_store", None) or args.store
+    return Path(chosen) if chosen else None
+
+
+def _data_age_line(age: float | None, failures: list[str]) -> str:
+    from . import fleet_inbox as inbox
+    when = "no sweep recorded yet" if age is None else f"data from the last sweep, {inbox.format_age(age)} ago"
+    return f"STALE: refresh failed, {when}" if failures else when
+
+
+def _refresh_or_report(args, path: Path | None, now: float) -> list[str]:
+    """Run the quiet refresh when asked; each failure is printed on stderr and returned."""
+    from . import fleet_sweep as fsw
+    if not getattr(args, "refresh", False):
+        return []
+    failures = fsw.refresh(path, now)
+    for line in failures:
+        print(f"sweep: refresh failed: {line}", file=sys.stderr)
+    return failures
+
+
+def _cmd_sweep_inbox(args) -> int:
+    import time
+
+    from . import fleet_inbox as inbox
+    from . import fleet_sweep_store as store_mod
+    path = _sweep_store_path(args)
+    now = time.time()
+    failures = _refresh_or_report(args, path, now)
+    try:
+        with store_mod.Store(path or store_mod.default_path()) as store:
+            action = args.inbox_action
+            if action == "ack":
+                item = store.acknowledge(args.item_id, now, snooze_s=store_mod.parse_duration(args.snooze) if args.snooze else None)
+                print(f"{item.id}: {item.ack_state.value}" + (f" until {store_mod.iso(item.ack_until)}" if item.ack_until else ""))
+            elif action == "done":
+                item = store.mark_done(args.item_id, now)
+                print(f"{item.id}: done (it returns only if a new blocker appears)")
+            elif action == "reopen":
+                print(f"{store.reopen(args.item_id).id}: reopened")
+            else:
+                entries = inbox.build_inbox(store, now, host=args.inbox_host, limit=args.limit)
+                last = store.last_sweep_ts()
+                age = None if last is None else max(0.0, now - last)
+                if args.inbox_json:
+                    print(json.dumps({"generated_at": store_mod.iso(now), "count": len(entries), "stale": bool(failures),
+                                      "data_age_s": None if age is None else int(age), "refresh_failures": failures,
+                                      "items": [e.to_dict() for e in entries]}, indent=2, sort_keys=True))
+                else:
+                    print(_data_age_line(age, failures))
+                    print(inbox.render_inbox(entries))
+    except store_mod.StoreError as exc:
+        print(f"sweep inbox: {exc}", file=sys.stderr)
+        return 2
+    return 1 if failures else 0
+
+
+def _cmd_sweep_scan(args) -> int:
+    import time
+
+    from . import fleet_scan as scan
+    from . import fleet_sweep_store as store_mod
+    path = _sweep_store_path(args)
+    now = time.time()
+    failures = _refresh_or_report(args, path, now)
+    try:
+        with store_mod.Store(path or store_mod.default_path()) as store:
+            for fp in args.ignore or []:
+                store.ignore(fp, now)
+                print(f"ignoring finding {fp}")
+            findings = store.active_findings()
+            ignored = len(store.active_findings(include_ignored=True)) - len(findings)
+            last = store.last_sweep_ts()
+    except store_mod.StoreError as exc:
+        print(f"sweep scan: {exc}", file=sys.stderr)
+        return 2
+    age = None if last is None else max(0.0, now - last)
+    if args.sub_json:
+        print(json.dumps({"stale": bool(failures), "data_age_s": None if age is None else int(age), "refresh_failures": failures,
+                          "ignored": ignored, "findings": [f.to_dict() for f in findings]}, indent=2, sort_keys=True))
+    else:
+        print(_data_age_line(age, failures))
+        print(scan.render_findings(findings, ignored=ignored))
+    return 1 if failures else 0
+
+
+def _cmd_sweep_conflicts(args) -> int:
+    import time
+
+    from . import fleet_conflicts as conflicts
+    from . import fleet_sweep_store as store_mod
+    path = _sweep_store_path(args)
+    now = time.time()
+    failures = _refresh_or_report(args, path, now)
+    try:
+        with store_mod.Store(path or store_mod.default_path()) as store:
+            found = [c for c, _ in store.active_conflicts()]
+            last = store.last_sweep_ts()
+    except store_mod.StoreError as exc:
+        print(f"sweep conflicts: {exc}", file=sys.stderr)
+        return 2
+    age = None if last is None else max(0.0, now - last)
+    if args.sub_json:
+        print(json.dumps({"stale": bool(failures), "data_age_s": None if age is None else int(age), "refresh_failures": failures,
+                          "conflicts": [c.to_dict() for c in found]}, indent=2, sort_keys=True))
+    else:
+        print(_data_age_line(age, failures))
+        print(conflicts.render_conflicts(found))
+    return 1 if failures else 0
+
+
+def _cmd_sweep_close_stale(args) -> int:
+    from . import fleet_close as close
+    from . import fleet_sweep_store as store_mod
+    try:
+        quiet = store_mod.parse_duration(args.min_quiet)
+    except store_mod.StoreError as exc:
+        print(f"sweep close-stale: {exc}", file=sys.stderr)
+        return 2
+    return close.run_close_stale(args.host, all_hosts=args.all_hosts, apply=args.apply, limit=args.limit, min_quiet_s=quiet,
+                                 also_worktrees=args.also_worktrees, store_path=_sweep_store_path(args), as_json=args.sub_json)
 
 
 def _cmd_summary_manage(args) -> int:
@@ -4654,6 +4847,7 @@ def _cmd_cp_checkpoint(args) -> int:
         result = refresh_checkpoint(dsn, **policy,
                                     **({"require_checkpoint": True} if require_checkpoint else {}),
                                     inspector_snapshots=_inspector_snapshot_settings(cp)[0],
+                                    usage_raw_retention_days=_usage_raw_retention_from(cp),
                                     lock_wait=max(0.0, getattr(args, "lock_wait", 0.0) or 0.0))
     except (Exception, SystemExit) as exc:
         error = {"ok": False, "error": type(exc).__name__, "stage": stage}
@@ -4986,7 +5180,8 @@ def _cmd_cp_web(args) -> int:
     repo = ControlPlaneRepo(sink=sink, host_aliases=_host_aliases_from(cp),
                             inspector_limits=inspector_limits, journal_suppression=_journal_suppression(cp),
                             mission_activity_mirror=isinstance(cp.get("work_center"), dict)
-                            and cp["work_center"].get("enabled") is True)
+                            and cp["work_center"].get("enabled") is True,
+                            usage_raw_retention_days=usage_retention["raw_retention_days"])
     if args.seed_demo:
         _seed_demo(repo)
     rustfs = _maybe_rustfs_client(cp)
@@ -5911,10 +6106,12 @@ def _worker_fabric_compactor(fleet_config_path):
         dsn, aliases, limits = cp["pg_dsn"], _host_aliases_from(cp), cp.get("inspector_limits") or {}
         budgets = _checkpoint_budgets_from(cp)
         snapshots = _inspector_snapshot_settings(cp)[0]
+        retention_days = _usage_raw_retention_from(cp)
 
         def publisher(lock_wait):
             return refresh_checkpoint(dsn, host_aliases=aliases, inspector_limits=limits, lock_wait=lock_wait,
-                                      checkpoint_budgets=budgets, inspector_snapshots=snapshots)
+                                      checkpoint_budgets=budgets, inspector_snapshots=snapshots,
+                                      usage_raw_retention_days=retention_days)
     return FabricCompactor(settings, projection_publisher=publisher)
 
 
@@ -5941,10 +6138,12 @@ def _worker_inspector_archiver(fleet_config_path):
         dsn, aliases, limits = cp["pg_dsn"], _host_aliases_from(cp), cp.get("inspector_limits") or {}
         budgets = _checkpoint_budgets_from(cp)
         snapshots = _inspector_snapshot_settings(cp)[0]
+        retention_days = _usage_raw_retention_from(cp)
 
         def publisher(lock_wait):
             return refresh_checkpoint(dsn, host_aliases=aliases, inspector_limits=limits, lock_wait=lock_wait,
-                                      checkpoint_budgets=budgets, inspector_snapshots=snapshots)
+                                      checkpoint_budgets=budgets, inspector_snapshots=snapshots,
+                                      usage_raw_retention_days=retention_days)
     return InspectorArchiver(settings, projection_publisher=publisher)
 
 
@@ -5981,6 +6180,15 @@ def _worker_artifact_reconciler(fleet_config_path, rustfs):
     if settings is None:
         return None
     return ArtifactReconciler(lambda conn: ArtifactStore(conn, rustfs), **settings)
+
+
+def _usage_raw_retention_from(cp):
+    """control_plane.llm_proxy.raw_retention_days (the default when absent), for the projection capsule."""
+    from .control_plane.retention import usage_retention_config
+    try:
+        return usage_retention_config(cp.get("llm_proxy"))["raw_retention_days"]
+    except ValueError as exc:
+        raise SystemExit(f"fleet config {exc}") from None
 
 
 def _checkpoint_budgets_from(cp):
@@ -6302,6 +6510,7 @@ def _cmd_cp_worker(args) -> int:
                         fleet_cp["pg_dsn"], host_aliases=_host_aliases_from(fleet_cp),
                         inspector_limits=fleet_cp.get("inspector_limits") or {},
                         checkpoint_budgets=_checkpoint_budgets_from(fleet_cp),
+                        usage_raw_retention_days=_usage_raw_retention_from(fleet_cp),
                         heap_release=_heap_release_enabled(fleet_cp),
                         inspector_snapshots=_inspector_snapshot_settings(fleet_cp)[0])
                     refresh.start()

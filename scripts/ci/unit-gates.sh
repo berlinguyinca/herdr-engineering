@@ -19,6 +19,13 @@
 #
 # If the xdist machinery itself breaks (workers die, pytest exit 3) the parallel pass is rerun once on HERDR_PYTEST_RERUN_WORKERS workers
 # (default 2, 0 = serial); a real test failure or a hang is never rerun. `auto` also shrinks on a loaded host (HERDR_LOADAVG_FILE).
+#
+# Progress (issue #937): pytest_ci_progress prints, every HERDR_PYTEST_PROGRESS_EVERY_SECONDS (60; 0 = no interval ticker) /
+# HERDR_PYTEST_PROGRESS_EVERY_TESTS (200), one line naming what each worker is inside - to the step log and to
+# $HERDR_PYTEST_PROGRESS_DIR/progress.jsonl - and once past HERDR_PYTEST_PROGRESS_BUDGET_SECONDS (900 for a shard, 1800 unsharded; see
+# scripts/ci/pytest-parallel.sh) prints a `[ci-budget]` dump of the same view (once per stall, again only after a test finishes).
+# It stops nothing: the budgets exist so a step the platform stops still says what it was inside. Pipeline 1978's shard 3 was killed at
+# 1950 s with no such line, and pipeline 1754's single-pass gate ran 6829 s; both logs are silent about the cause.
 # Sharding: HERDR_UNIT_SHARD=<i>/<n> runs only shard i's test files (scripts/ci/unit-shard.py; one workflow per shard, see
 # .woodpecker/unit-gates-shard-N.yml); the client tests run in shard 1.
 # Tests marked `slow` are deselected from the parallel pass and run serially in a tail pass, concurrently with it (see pytest-parallel.sh).
@@ -41,6 +48,7 @@ need python3; need node; need git; need flock
 . scripts/ci/pytest-parallel.sh
 . scripts/ci/pytest-rerun.sh
 herdr_pytest_report_load                 # --durations=40 and the per-file/per-worker time summary on both passes
+herdr_pytest_progress_defaults || exit 1 # live per-worker progress + the pass's wall budget (#937); a bad override fails loudly
 herdr_pytest_parallel_load || exit 1     # a bad override fails loudly instead of silently running serial
 herdr_pytest_shard_load || exit 1        # HERDR_UNIT_SHARD=<i>/<n>: only this shard's test files (empty = the whole suite)
 
@@ -85,7 +93,9 @@ if [ -z "${HERDR_UNIT_SHARD:-}" ] || [ "${HERDR_UNIT_SHARD%%/*}" = 1 ]; then
   # cache so two pipelines never race the same download (a private cache has no contention). A no-op once the build is
   # present. Quobyte flock is advisory and its scope across clients is not guaranteed, so this narrows the race rather than
   # proving exclusion; the install is idempotent (content-addressed, GC disabled), so a lost race costs time, not correctness.
+  HERDR_CI_PW_BEFORE="$(ls -1 "$cache_root/playwright" 2>/dev/null | sort)"   # attribution snapshot: only what THIS install adds is recorded (prune reads it)
   flock "$cache_root/playwright-install.lock" npx playwright install chromium
+  ( flock 9; herdr_ci_cache_prune ) 9>"$cache_root/playwright-install.lock" || echo "cache-prune: skipped (non-fatal)" >&2   # trusted runs only: bounds the store
   node --test --test-timeout=300000 packages/herdr-web-client/*.test.js packages/herdr-web-components/*.test.js packages/*.test.js
   # Per-module coverage gates (ported from the retired GitHub Actions workflows); also shard 1 only. scripts/ci/module-gates.sh.
   echo "== module gates =="

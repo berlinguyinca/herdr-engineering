@@ -1,6 +1,6 @@
 # herdr-jobs: every periodic herdr job on the headnode, scheduled by supercronic (the container's entrypoint).
 # Replaces the user timers herdr-gateway-monitor, herdr-hindsight-backup, herdr-controlplane-backup, herdr-fabric-certs,
-# herdr-collab-cert-renew, herdr-collab-sync and herdr-pipelines-sync (herdr-collab-spawn stays native); see
+# herdr-collab-cert-renew, herdr-collab-sync, herdr-pipelines-sync and herdr-ci-report-relay (herdr-collab-spawn stays native); see
 # deploy/control-plane/README.md ("The herdr-jobs container"). Times are local to the container's TZ (America/Los_Angeles,
 # set in the image and in compose.jobs.yaml). Supercronic starts a job again only when its previous run has finished
 # (its default; the -overlapping flag would change that and is not used), so a slow backup never doubles up.
@@ -35,3 +35,8 @@
 
 # InferWeave pipeline definitions over ssh: every 5 minutes, 10 minute cap as the unit had
 */5 * * * * timeout -k 30 600 /opt/herdr-jobs/pipelines-sync.sh once --dir "$HOME/.local/share/herdr-engineering/pipelines" --clone "$HOME/.local/share/herdr-engineering/inferweave-pipelines.git" --work-dir "$HOME/.local/share/herdr-engineering/pipelines-work" --validator /opt/herdr-jobs/deployment_definitions.py
+
+# native InferWeave Hive CI test reports -> control plane, every 2 minutes as the unit had (TimeoutStartSec 7 min, UMask 0077).
+# The wrapper reads Hive over ssh and the operator key from the read-only mounted key file; the checkpoint lives in
+# ~/.local/state/herdr-jobs/ci-report-relay (its own, never the host timer's).
+*/2 * * * * umask 077 && timeout -k 30 420 /opt/herdr-jobs/ci-report-relay.sh

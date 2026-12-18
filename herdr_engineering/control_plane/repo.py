@@ -21,6 +21,7 @@ import math
 import re
 import threading
 import time
+from collections import deque
 from contextlib import contextmanager
 from uuid import uuid4
 
@@ -196,16 +197,27 @@ class _BootPhases:
 
 _CONTAINER_ID = re.compile(r"[0-9a-f]{12}|[0-9a-f]{64}")
 
+# Readers of scheduler observations only need the newest one per host, and record_telemetry keeps 500 samples per
+# host, so a host's observation stream is cut to its newest 500 events. A save trims only once a stream is
+# SLACK past the limit (the trim rewrites the global event order), and exports and restores trim to exactly N.
+SCHEDULER_OBSERVATIONS_PER_HOST = 500
+SCHEDULER_TRIM_SLACK = 100
+
+
 class ControlPlaneRepo:
     """In-memory structured control-plane state with event sequencing."""
 
     def __init__(self, *, now=None, sink=None, service_archive_days=7, host_aliases=None,
-                 inspector_limits=None, journal_suppression=None, mission_activity_mirror=False):
+                 inspector_limits=None, journal_suppression=None, mission_activity_mirror=False,
+                 usage_raw_retention_days=None):
         """``journal_suppression`` (:class:`.journal_suppression.JournalSuppression`, default all on) keeps no-op writes
         out of a durable sink; it never changes the in-memory state or what listeners see.
 
         ``mission_activity_mirror`` turns the G8-C durable Pi activity mirror on (write, hydrate and prune); the server
         wiring passes ``work_center_v1``, so with the flag off nothing new is persisted.
+
+        ``usage_raw_retention_days`` (``control_plane.llm_proxy.raw_retention_days``) keeps token_usage events older
+        than the window out of a restored repository and out of every exported projection capsule; None keeps all.
 
         ``sink`` is an optional durable writer (e.g. DurableEventSink) called
         with each recorded event so ingestion survives a restart.
@@ -213,6 +225,7 @@ class ControlPlaneRepo:
         ``host_aliases`` maps an alternate host name to the canonical one (one
         machine that reports under two names). Stored records keep what was
         reported; every read presents the canonical name."""
+        self.usage_raw_retention_days = usage_raw_retention_days
         self._host_aliases = {str(k): str(v) for k, v in (host_aliases or {}).items() if k and v and k != v}
         self._command_lock = threading.RLock()
         self._communication_lock = threading.RLock()
@@ -2824,6 +2837,9 @@ class ControlPlaneRepo:
                         self._ci_sequence = max(self._ci_sequence, event["sequence"] + 1)
                     if feed:
                         self._event_order.append((*key, event["sequence"]))
+                for host_id in {event["entity_id"] for event, _, _ in pending_events
+                                if event["entity_type"] == "scheduler_observation"}:
+                    self.trim_scheduler_observations(host_id, slack=SCHEDULER_TRIM_SLACK)
                 for event, _, publish in pending_events:
                     if publish:
                         for listener in self._listeners:
@@ -2842,6 +2858,91 @@ class ControlPlaneRepo:
             self._pending_scheduler_observations.append((host_id, record, event))
         else:
             self._apply_scheduler_observation(host_id, record)
+            self.trim_scheduler_observations(host_id, slack=SCHEDULER_TRIM_SLACK)
+
+    def trim_scheduler_observations(self, host_id=None, *, slack=0):
+        """Keep each host's newest ``SCHEDULER_OBSERVATIONS_PER_HOST`` observation events (one host, or all).
+
+        A stream is only cut once it is more than ``slack`` past the limit. Derived state (latest observation,
+        host record, telemetry) never reads the dropped events. Returns the events removed."""
+        limit = SCHEDULER_OBSERVATIONS_PER_HOST
+        with self._event_lock:
+            keys = ([("scheduler_observation", host_id)] if host_id is not None
+                    else [key for key in self._events if key[0] == "scheduler_observation"])
+            dropped, removed = {}, 0
+            for key in keys:
+                stream = self._events.get(key)
+                if stream is None or len(stream) <= limit + slack:
+                    continue
+                for event in stream[:-limit]:
+                    reference = (*key, event["sequence"])
+                    dropped[reference] = dropped.get(reference, 0) + 1
+                removed += len(stream) - limit
+                self._events[key] = stream[-limit:]
+            if not dropped:
+                return 0
+            order = []
+            for reference in self._event_order:
+                reference = tuple(reference)
+                if dropped.get(reference):
+                    dropped[reference] -= 1
+                    continue
+                order.append(reference)
+            self._event_order = order
+            return removed
+
+    def trim_lifecycle_events(self, cutoff):
+        """Drop high-volume agent lifecycle events (``context.metric``, ``tool.started/ended/failed``) older than
+        ``cutoff`` from memory. They sit in streams of any entity type, mixed with kinds that are kept forever
+        (``session.started/ended`` and the rest), so the cut is by event type, not by stream. An event whose time
+        cannot be read is kept.
+
+        Derived Agent Operations state is unchanged: the newest ``_ENVELOPE_TAIL`` events of a stream are never
+        touched, and from the older part only what ``agent_ops.carry_forward`` would not pick is dropped (see
+        ``agent_ops.lifecycle_events_to_drop``). Per stream, at most ``_ENVELOPE_TAIL`` events plus the carried
+        newest-per-key ones of these kinds survive past the window.
+        Returns the events removed."""
+        from .agent_ops import lifecycle_events_to_drop
+        from .retention import _when
+        with self._event_lock:
+            drop = lifecycle_events_to_drop(self._events, lambda ev: _when(ev.get("source_timestamp")), cutoff)
+            if not drop:
+                return 0
+            survivors, removed = {}, 0
+            for key, ids in drop.items():
+                stream = self._events[key]
+                kept = []
+                for ev in stream:
+                    keep = id(ev) not in ids
+                    # Occurrences, not offsets: two durable events may share a sequence and only one expire.
+                    survivors.setdefault((*key, ev["sequence"]), deque()).append(keep)
+                    if keep:
+                        kept.append(ev)
+                removed += len(stream) - len(kept)
+                if kept:
+                    self._events[key] = kept
+                else:
+                    self._events.pop(key, None)
+            order = []
+            for reference in self._event_order:
+                reference = tuple(reference)
+                occurrences = survivors.get(reference)
+                if occurrences and not occurrences.popleft():
+                    continue
+                order.append(reference)
+            self._event_order = order
+            return removed
+
+    def bound_projection_streams(self):
+        """Cut the streams a projection capsule must not carry whole: scheduler observations to the newest N per
+        host, and token_usage events to the configured raw retention window."""
+        self.trim_scheduler_observations()
+        days = self.usage_raw_retention_days
+        if days is not None:
+            from .retention import trim_token_usage
+            cutoff = _dt.datetime.fromtimestamp(self._now(), _dt.UTC) - _dt.timedelta(days=days)
+            trim_token_usage(self, cutoff)
+            self.trim_lifecycle_events(cutoff)
 
     def scheduler_observation(self, host_id):
         return _deep_copy(self._scheduler_observations.get(host_id))
@@ -3760,6 +3861,9 @@ class ControlPlaneRepo:
             self._events[(t, i)] = [dict(e) for e in stream]
         self._event_order = [tuple(x) for x in state.get("event_order", [])]
         phase("copy event streams")
+        # A journal replay can hand over every row ever written: keep what the derived state and capsule can use.
+        self.bound_projection_streams()
+        phase("bound streams")
         # Scheduler reservations are event-sourced, so a restart can recover
         # even when the structured export contains only the event streams.
         self._scheduler_observations = {}
@@ -3799,6 +3903,7 @@ class ControlPlaneRepo:
             # delivery snapshot; rebuild the projections from those streams so
             # tests/builds/reviews/PRs survive a restart instead of going silent.
             self._rebuild_delivery_from_events()
+        self.bound_projection_streams()  # a delivery snapshot can carry usage records the window has expired
         self._ci_sequence = max(int(state.get("ci_sequence", 0)),
                                 max((event.get("sequence", -1) + 1
                                      for key, stream in self._events.items()
