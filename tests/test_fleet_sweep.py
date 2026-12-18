@@ -261,9 +261,20 @@ def test_list_machines_is_empty_when_herdr_is_unusable(monkeypatch):
 def test_read_tail_passes_the_requested_lines_and_rejects_bad_pane_ids(monkeypatch):
     monkeypatch.setenv("HERDR_BIN_PATH", shutil.which("echo"))
     assert fs.read_tail(fs.Host("local", None), "w1:p2", 7).strip() == "pane read w1:p2 --lines 7"
-    assert fs.read_tail(fs.Host("local", None), "w1:p2; rm -rf /", 7) == ""
+    assert fs.read_tail(fs.Host("local", None), "w1:p2; rm -rf /", 7) is None
     monkeypatch.setenv("HERDR_BIN_PATH", shutil.which("false"))
-    assert fs.read_tail(fs.Host("local", None), "w1:p2", 7) == ""
+    assert fs.read_tail(fs.Host("local", None), "w1:p2", 7) is None
+
+
+def test_a_pane_whose_tail_cannot_be_read_is_left_out_of_the_tails(monkeypatch, tmp_path):
+    panes = tmp_path / "panes.json"
+    panes.write_text(raw("beast"))
+    herdr = tmp_path / "herdr"
+    herdr.write_text(f'#!/bin/sh\nif [ "$1 $2" = "pane read" ]; then echo boom >&2; exit 1; fi\ncat {panes}\n')
+    herdr.chmod(0o755)
+    monkeypatch.setenv("HERDR_BIN_PATH", str(herdr))
+    res, tails = fs.collect_host(fs.Host("local", None), fs.Options(fetch=False, tails=5))
+    assert res.panes and tails == {}
 
 
 def test_collect_host_reports_garbage_from_herdr_as_a_host_error(monkeypatch):
