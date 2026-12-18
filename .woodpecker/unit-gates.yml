@@ -111,3 +111,6 @@ steps:
       - status: [success, failure]
     commands:
       - 'python3 scripts/ci/pipeline_exchange.py cleanup unit unit-gates-shard-1 unit-gates-shard-2 unit-gates-shard-3 || true'
+      # Bounded retention: also drop THIS repo's stale pipeline directories (older than 7 days; the ui group's records live in them
+      # too). Best effort: a problem only warns and never changes the verdict.
+      - 'python3 scripts/ci/pipeline_exchange.py prune || true'

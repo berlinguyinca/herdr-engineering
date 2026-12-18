@@ -12,6 +12,7 @@ store (the rw mount the dependency cache and the flaky-test state already use):
     publish <group> <workflow> ok|failed|exempt     a shard's verdict, stamped with the decision id it ran under
     verify <group> <workflow>...                    the aggregate: all published, none failed, one id, status matches the record
     cleanup <group> <workflow>...                   remove this pipeline's files for the group, by exact path
+    prune                                           remove THIS repo's stale pipeline directories (best effort, always exit 0)
 
 Why: scripts/ci/unit-gates-applicable.sh used to diff against the target branch in every shard. If main moved between two shards, one
 could run while another exempted, and the aggregate went red spuriously or green with a shard that never ran.
@@ -20,6 +21,13 @@ Rules. A record is written to a private temp file and hard-linked into place (os
 writer wins and no reader sees a partial file. The id is a content hash, verified on every read. Any error means RUN: callers treat a
 non-zero exit other than 4 as "run the suite", never as "exempt". The pipeline number is mandatory and there is no shared fallback
 path, so two pipelines never touch each other's files.
+
+Retention. A pipeline that never reached its aggregate (cancelled, superseded, a workflow that died) leaves its directory behind, and the
+ui group's records live in the same directory. `prune`, run by the unit-gates aggregate after its own verification, removes
+<root>/<owner>/<repo>/<N> only when N is all digits, N is not this pipeline, the entry is a real directory (never a symlink) directly
+under this repo's directory, and the directory AND everything in it is older than HERDR_EXCHANGE_RETENTION_DAYS (default 7, an integer
+>= 1; anything else refuses to prune). The newest mtime inside counts, so a running pipeline is never touched. At most
+HERDR_EXCHANGE_PRUNE_MAX (default 200) directories are removed per run. Any problem only logs a warning: pruning never changes a verdict.
 """
 from __future__ import annotations
 
@@ -27,6 +35,8 @@ import hashlib
 import json
 import os
 import re
+import shutil
+import stat
 import sys
 import time
 import tempfile
@@ -265,6 +275,99 @@ def cleanup(group: str, workflows: list[str], env: dict[str, str] | None = None)
         pass
 
 
+def _newest_mtime(directory: Path) -> float:
+    """Newest mtime of the directory and everything under it. Symlinks are never followed (lstat). Raises OSError on any error."""
+    def fail(exc: OSError) -> None:
+        raise exc
+    newest = os.lstat(directory).st_mtime
+    for top, dirs, files in os.walk(directory, followlinks=False, onerror=fail):
+        for name in [*dirs, *files]:
+            newest = max(newest, os.lstat(os.path.join(top, name)).st_mtime)
+    return newest
+
+
+def _is_real_dir(path: Path | str) -> bool:
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISDIR(st.st_mode)
+
+
+def prune(env: dict[str, str] | None = None, now: float | None = None) -> dict:
+    """Remove this repo's stale pipeline directories. Never raises: returns {removed, kept, failed, capped, refused, warnings}."""
+    env = os.environ if env is None else env
+    result: dict = {"removed": [], "kept": 0, "failed": 0, "capped": False, "refused": None, "warnings": []}
+    days_text = env.get("HERDR_EXCHANGE_RETENTION_DAYS") or "7"
+    max_text = env.get("HERDR_EXCHANGE_PRUNE_MAX") or "200"
+    if not re.fullmatch(r"[1-9][0-9]{0,4}", days_text):
+        result["refused"] = f"HERDR_EXCHANGE_RETENTION_DAYS={days_text!r} is not an integer >= 1"
+        return result
+    if not re.fullmatch(r"[0-9]{1,6}", max_text):
+        result["refused"] = f"HERDR_EXCHANGE_PRUNE_MAX={max_text!r} is not an integer"
+        return result
+    try:
+        current = pipeline_dir(env)
+    except ExchangeError as exc:
+        result["refused"] = str(exc)
+        return result
+    repo_dir = current.parent
+    cutoff = (time.time() if now is None else now) - int(days_text) * 86400
+    # Never walk through a symlinked owner or repo directory.
+    if not (_is_real_dir(repo_dir.parent) and _is_real_dir(repo_dir)):
+        return result
+    try:
+        names = sorted((n for n in os.listdir(repo_dir) if re.fullmatch(r"[0-9]{1,12}", n) and int(n) != int(current.name)), key=int)
+    except OSError as exc:
+        result["warnings"].append(f"cannot list {repo_dir}: {exc}")
+        return result
+    for name in names:
+        path = repo_dir / name
+        if not _is_real_dir(path):
+            continue
+        try:
+            newest = _newest_mtime(path)
+        except OSError as exc:
+            result["warnings"].append(f"kept {path}: cannot read its mtimes ({exc})")  # a failed probe proves nothing about age
+            result["kept"] += 1
+            continue
+        if newest >= cutoff:
+            result["kept"] += 1
+            continue
+        if len(result["removed"]) >= int(max_text):
+            result["capped"] = True
+            break
+        try:
+            shutil.rmtree(path)
+        except OSError as exc:
+            result["failed"] += 1
+            result["warnings"].append(f"could not remove {path}: {exc}")
+            continue
+        if os.path.lexists(path):
+            result["failed"] += 1
+            result["warnings"].append(f"could not remove {path}")
+        else:
+            result["removed"].append(name)
+    return result
+
+
+def prune_and_log(env: dict[str, str] | None = None) -> None:
+    """Runs prune and reports; never raises and never changes an exit code."""
+    env = os.environ if env is None else env
+    try:
+        r = prune(env)
+        if r["refused"]:
+            print(f"pipeline_exchange: warning: prune: {r['refused']}; not pruning", file=sys.stderr)
+            return
+        for w in r["warnings"]:
+            print(f"pipeline_exchange: warning: prune: {w}", file=sys.stderr)
+        cap = f", stopped at the per-run cap of {env.get('HERDR_EXCHANGE_PRUNE_MAX') or '200'}" if r["capped"] else ""
+        print(f"pruned {len(r['removed'])} stale pipeline dir(s) older than {env.get('HERDR_EXCHANGE_RETENTION_DAYS') or '7'} day(s) "
+              f"(kept {r['kept']} recent, {r['failed']} failed{cap})")
+    except Exception as exc:  # noqa: BLE001 - pruning is best effort by contract
+        print(f"pipeline_exchange: warning: prune failed: {exc}", file=sys.stderr)
+
+
 def main(argv: list[str]) -> int:
     cmd, args = (argv[0] if argv else ""), argv[1:]
     try:
@@ -301,6 +404,8 @@ def main(argv: list[str]) -> int:
             return 1 if problems else 0
         elif cmd == "cleanup" and len(args) >= 1:
             cleanup(args[0], args[1:])
+        elif cmd == "prune" and not args:
+            prune_and_log()
         else:
             print(__doc__, file=sys.stderr)
             return 2

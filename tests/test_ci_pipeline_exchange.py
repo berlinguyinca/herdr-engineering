@@ -10,6 +10,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -553,3 +554,130 @@ def test_verify_waits_for_a_verdict_that_another_host_writes_late(env: Env) -> N
     (env.pdir() / SHARDS[2] / "verdict.json").unlink()
     r = ex(env.env(sha, HERDR_EXCHANGE_WAIT_SECONDS="2", HERDR_EXCHANGE_POLL_SECONDS="1"), "verify", "unit", *SHARDS)
     assert r.returncode == 1 and "published no verdict" in r.stderr and "unit-scope.json" in r.stderr
+
+
+# --------------------------------------------------------------------------- bounded retention (prune)
+
+DAY = 86400
+
+
+def _age(path: Path, days: float) -> None:
+    """Backdate a path (without following a symlink) and, for a directory, everything under it."""
+    t = time.time() - days * DAY
+    targets = [path] + (sorted(path.rglob("*")) if path.is_dir() and not path.is_symlink() else [])
+    for p in reversed(targets):
+        os.utime(p, (t, t), follow_symlinks=False)
+
+
+def _pdir(env: Env, owner: str, repo: str, name: str, age: float = 9, files: tuple[str, ...] = ("unit-scope.json", "shard/verdict.json")) -> Path:
+    d = env.exchange / owner / repo / name
+    for f in files:
+        (d / f).parent.mkdir(parents=True, exist_ok=True)
+        (d / f).write_text("x\n")
+    _age(d, age)
+    return d
+
+
+def _prune(env: Env, **extra: str) -> subprocess.CompletedProcess[str]:
+    return ex(env.env("a" * 40, "900", **extra), "prune")
+
+
+def test_prune_removes_only_this_repos_old_numeric_pipeline_dirs(env: Env) -> None:
+    old = _pdir(env, "acme", "widgets", "10", age=9)
+    young = _pdir(env, "acme", "widgets", "11", age=2)
+    one_fresh = _pdir(env, "acme", "widgets", "12", age=9)
+    (one_fresh / "shard" / "verdict.json").touch()                       # one fresh file keeps the whole directory
+    current = _pdir(env, "acme", "widgets", "900", age=30)
+    odd = [_pdir(env, "acme", "widgets", n, age=30) for n in ("notanumber", "13x", "-5", "1.5", "0x10")]
+    other_repo = _pdir(env, "acme", "gadgets", "10", age=30)
+    other_owner = _pdir(env, "evil", "widgets", "10", age=30)
+    outside = _pdir(env, "acme", "elsewhere", "target-outside", age=30)
+    (env.exchange / "acme" / "widgets" / "14").symlink_to(outside)        # a symlink to a stale directory
+    plain = env.exchange / "acme" / "widgets" / "15"
+    plain.write_text("f")
+    _age(plain, 30)
+
+    r = _prune(env)
+    assert r.returncode == 0, r.stderr
+    assert "pruned 1 stale pipeline dir(s) older than 7 day(s)" in r.stdout, r.stdout
+    assert not old.exists()
+    for keep in (young, one_fresh, current, *odd, other_repo, other_owner, outside, plain):
+        assert keep.exists(), f"{keep} must survive"
+    assert (env.exchange / "acme" / "widgets" / "14").is_symlink()
+    assert (outside / "unit-scope.json").exists(), "a symlink was followed"
+
+
+def test_prune_never_follows_a_symlink_inside_a_stale_dir(env: Env) -> None:
+    target = _pdir(env, "acme", "elsewhere", "1", age=30)
+    stale = _pdir(env, "acme", "widgets", "20", age=9)
+    (stale / "link").symlink_to(target)
+    _age(stale / "link", 9)
+    _age(stale, 9)
+    assert _prune(env).returncode == 0
+    assert not stale.exists()
+    assert (target / "unit-scope.json").exists()
+
+
+def test_prune_does_not_walk_through_a_symlinked_repo_or_owner_dir(env: Env) -> None:
+    real = _pdir(env, "real", "widgets", "30", age=30)
+    (env.exchange / "acme").mkdir()
+    (env.exchange / "acme" / "widgets").symlink_to(real.parent)
+    assert _prune(env).returncode == 0
+    assert real.exists()
+
+
+def test_prune_retention_is_configurable_and_bad_values_refuse(env: Env) -> None:
+    two_days = _pdir(env, "acme", "widgets", "40", age=2)
+    ancient = _pdir(env, "acme", "widgets", "41", age=400)
+    for bad in ("0", "-1", "abc", "1.5", "07", "99999999999999999999"):
+        r = _prune(env, HERDR_EXCHANGE_RETENTION_DAYS=bad)
+        assert r.returncode == 0, bad
+        assert "not pruning" in r.stderr, (bad, r.stderr)
+        assert ancient.exists(), f"bad value {bad!r} deleted something"
+    assert _prune(env, HERDR_EXCHANGE_PRUNE_MAX="many").returncode == 0 and ancient.exists()
+    assert _prune(env, HERDR_EXCHANGE_RETENTION_DAYS="1").returncode == 0
+    assert not two_days.exists() and not ancient.exists()
+
+
+def test_prune_is_bounded_per_run(env: Env) -> None:
+    for n in range(50, 55):
+        _pdir(env, "acme", "widgets", str(n), age=40)
+    r = _prune(env, HERDR_EXCHANGE_PRUNE_MAX="2")
+    assert r.returncode == 0 and "pruned 2 stale pipeline dir(s)" in r.stdout and "per-run cap of 2" in r.stdout, r.stdout
+    assert len([p for p in (env.exchange / "acme" / "widgets").iterdir()]) == 3
+
+
+def test_prune_without_a_pipeline_context_refuses_and_exits_zero(env: Env) -> None:
+    old = _pdir(env, "acme", "widgets", "60", age=40)
+    e = env.env("a" * 40)
+    e.pop("CI_PIPELINE_NUMBER")
+    r = ex(e, "prune")
+    assert r.returncode == 0 and "not pruning" in r.stderr
+    assert old.exists()
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
+def test_prune_errors_only_warn_and_never_fail_the_run(env: Env) -> None:
+    stuck = _pdir(env, "acme", "widgets", "70", age=40)
+    hidden = _pdir(env, "acme", "widgets", "71", age=40)
+    os.chmod(stuck / "shard", 0o500)        # its entries cannot be unlinked
+    os.chmod(hidden / "shard", 0o000)       # its mtimes cannot be read: age unknown, so it is kept
+    try:
+        r = _prune(env)
+        assert r.returncode == 0, r.stderr
+        assert f"could not remove {stuck}" in r.stderr
+        assert f"kept {hidden}" in r.stderr
+        assert hidden.exists()
+    finally:
+        os.chmod(stuck / "shard", 0o700)
+        os.chmod(hidden / "shard", 0o700)
+
+
+def test_the_unit_gates_aggregate_prunes_after_verifying_and_only_best_effort() -> None:
+    wf = yaml.safe_load((WOODPECKER / "unit-gates.yml").read_text())
+    steps = [s["name"] for s in wf["steps"]]
+    assert steps.index("verify-shards") < steps.index("exchange-cleanup")
+    cleanup = next(s for s in wf["steps"] if s["name"] == "exchange-cleanup")
+    prune_lines = [c for c in cleanup["commands"] if "pipeline_exchange.py prune" in c]
+    assert prune_lines and all(c.rstrip().endswith("|| true") for c in prune_lines)
+    assert cleanup["when"] == [{"status": ["success", "failure"]}]
