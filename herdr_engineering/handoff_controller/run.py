@@ -507,10 +507,14 @@ def _finish(ctl: Controller, ref: SessionRef, chain: Chain, rt: PaneRuntime, pct
                                         and wip.reason in (WipReason.NOTHING_STAGEABLE, WipReason.PUSH_FAILED))  # the log remembers it across a restart
     def ready() -> bool:  # a fresh read before every call to herdr-handoff; the user may have started typing since the last one
         # An honest read on every path, the last resort included: herdr-handoff types the exit into the source pane,
-        # so a pane that is working again between the check above and this read must not be handed over. Returning
-        # False here leaves the chain open; the next tick re-reads the pane and ends it stuck if it is still working.
+        # so a pane that is working again between the check above and this read must not be handed over. When the
+        # last resort has set `last_resort` and the pane is still not ready, the chain ends stuck here: this runs
+        # after `run_takeover` has looked at the record, so DONE, SUCCESSOR_LIVE and closed phases are handled first.
         why = _not_ready(ctl, ref)
         if why is not None:
+            if last_resort:
+                _stuck(ctl, ref, chain.chain_id, StuckReason.SOURCE_STILL_WORKING.value, pct)
+                return False
             _wait(ctl, ref, chain, rt, why[0], why[1], pct)
         return why is None
 
