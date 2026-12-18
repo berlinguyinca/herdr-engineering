@@ -510,3 +510,18 @@ def test_main_moved_check_asks_its_own_question_and_never_reads_the_pipeline_rec
     r = subprocess.run(["bash", str(ROOT / "scripts/ci/main-moved-check.sh")], cwd=ws, env=e, capture_output=True, text=True)
     out = r.stdout + r.stderr
     assert r.returncode == 0 and "no covered path changed" in out, "the check must diff old main..new main itself, not read the PR record: " + out
+
+
+def test_a_stacked_pr_is_diffed_against_its_own_target_branch_not_main(env: Env) -> None:
+    """Woodpecker exports CI_COMMIT_TARGET_BRANCH for a PR; a PR stacked on another branch must not inherit the parent's files."""
+    parent = env.pr("a.py", branch="parent")
+    git(env.seed, "checkout", "-q", "-b", "child", parent)
+    child = commit(env.seed, "docs/child.md", "x\n")
+    git(env.seed, "push", "-q", "origin", "child")
+    ws = env.checkout(child)
+    e = env.env(child, CI_COMMIT_TARGET_BRANCH="parent")
+    e.pop("CI_TARGET_BRANCH")
+    e.pop("HERDR_APPLICABILITY_BASE", None)
+    r = sh(APPLICABLE, ws, e)
+    assert r.returncode == 3, r.stdout + r.stderr
+    assert record(env)["files"] == ["docs/child.md"] and record(env)["targetBranch"] == "parent"
