@@ -425,11 +425,12 @@ and nothing is created. `herdr-eng side-pane ensure --tab` is documented with pl
 
 ### What is typed, and when nothing is
 
-The controller types into a session in three cases only: the drain order (once per chain), the short "handed off, answer
-questions only" notice into a kept source that has no control socket, and the ask/release notice into the successor (both
-below). It never types a compact command. The source harness's exit command is typed by `herdr-handoff takeover` at the time
-of the takeover (the controller runs it with `keep_source=False`, so the source is asked to exit there, not later), and only
-when Herdr reports an agent in the pane. The drain order is:
+The controller types into a session in one case only: the drain order (once per chain). It never types a compact command.
+The source harness's exit command is typed by `herdr-handoff takeover` at the time of the takeover (the controller runs it
+with `keep_source=False`, so the source is asked to exit there, not later), and only when Herdr reports an agent in the pane.
+Old logs may show the "handed off, answer questions only" notice into a kept source and the ask/release notice into the
+successor from the kept-source lifecycle, but the current code never writes kept records (see the kept-source section below).
+The drain order is:
 
 > Context is nearly full; hand off now. 1) Start no new work. 2) Wait for your subagents to finish. 3) If you changed files,
 > commit and push them to the feature branch, never main. 4) Always, even with nothing to commit, write the briefing:
@@ -483,10 +484,10 @@ terminal events, a reason, the context percent, and (on events that name a succe
 `successor_session_id`. `handoff.wip_committed` also carries the checkpoint `commit` (its `reason` is `committed`, or
 `push_not_allowed` or `push_failed` when the commit was not pushed; on `push_failed` the `error` key holds the line of git's output that gives the reason; `nothing_stageable` carries no commit). The events are `handoff.triggered`, `handoff.drain_started`, `handoff.drained`,
 `handoff.briefing_written`, `handoff.briefing_fallback`, `handoff.wip_committed`, `handoff.takeover_started`,
-`handoff.succeeded`, `handoff.failed_compacted` (retired), `handoff.stuck`, `handoff.skipped` and `handoff.waiting`; a
-manually kept source (a takeover run with `--keep-source` outside the controller) adds `handoff.source_kept`,
-`handoff.asked`, `handoff.released`, `handoff.notified` and `handoff.session_found` (non-terminal). The last terminal event
-of a chain decides its colour:
+`handoff.succeeded`, `handoff.failed_compacted` (retired), `handoff.stuck`, `handoff.skipped` and `handoff.waiting`.
+Old logs may carry `handoff.source_kept`, `handoff.asked`, `handoff.released`, `handoff.notified` and
+`handoff.session_found` from the kept-source lifecycle, but the current code never writes kept records (see the
+kept-source section below). The last terminal event of a chain decides its colour:
 
 | Colour | Event | Meaning |
 |---|---|---|
