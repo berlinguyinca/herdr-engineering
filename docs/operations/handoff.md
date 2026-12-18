@@ -587,8 +587,8 @@ prompt`, only into an idle source) and the answer is read from the pane between 
 `ANSWER-END <id>`, or, when the source is idle again without them, from what follows the echoed question. Every ask is a
 `handoff.asked` event and restarts the idle timeout.
 
-`herdr-eng handoff release <handoff-id> [--force]` closes the source: it runs `herdr-handoff takeover` (without
-`--keep-source`) to ask the source to exit and close it, and the existing
+`herdr-eng handoff release <handoff-id> [--force]` closes the source. It runs
+`herdr-handoff takeover` (without `--keep-source`) to ask the source to exit and close it, and the existing
 guard refuses (`source_dirty`, exit 1) while the source worktree holds uncommitted tracked changes or commits no remote has,
 unless `--force`; where the controller could not push (`push_allowed_repos`), the unpushed commits are in the briefing and do
 not block a release. Otherwise it waits for the source to be idle, asks its harness to exit (`/exit`, `/quit`), and closes
