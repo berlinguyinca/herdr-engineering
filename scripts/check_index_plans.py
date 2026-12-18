@@ -130,8 +130,8 @@ def _text(report: dict) -> str:
     if not redundant:
         lines.append("No redundant indexes found.")
     else:
-        lines.append("Redundant (a unique index covers the same columns). Uncomment the matching DROP in")
-        lines.append("deploy/control-plane/migrations/0059_drop_duplicate_actor_event_indexes.sql:")
+        lines.append("Redundant (a unique index covers the same columns). Create a new migration with the DROP")
+        lines.append("statements (do NOT edit an already-applied migration — the Migrator never re-runs it):")
         for i in redundant:
             lines.append(f"  {i['name']} ({', '.join(i['key_columns'])})")
     lines.append("")

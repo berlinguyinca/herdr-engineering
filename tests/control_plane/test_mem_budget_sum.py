@@ -150,7 +150,7 @@ def test_an_unbounded_core_service_is_reported():
     """
     unbounded = [
         name for name, expr in _substituted_limits().items()
-        if re.search(r" :-?0\}$|^\$\{[A-Z_]+\}$", expr)
+        if re.search(r":-?0\}$|^\$\{[A-Z_]+\}$", expr)
     ]
     # Not an assertion about a number: an assertion that the situation is known and named.
     assert isinstance(unbounded, list)
