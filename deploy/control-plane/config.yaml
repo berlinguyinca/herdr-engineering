@@ -3,3 +3,7 @@ control_plane:
   rustfs_endpoint: http://rustfs:9000
   rustfs_bucket: herdr-artifacts
   rustfs_region: us-east-1
+  # Hourly rollups are not implemented yet, so history beyond 4 days is not kept. 14 days at ~62k requests/day exceeded
+  # the 1 GiB projection checkpoint limit. Production reads the central fleet-config.yaml: keep this key in step there.
+  llm_proxy:
+    raw_retention_days: 4

@@ -4660,6 +4660,7 @@ def _cmd_cp_checkpoint(args) -> int:
         result = refresh_checkpoint(dsn, **policy,
                                     **({"require_checkpoint": True} if require_checkpoint else {}),
                                     inspector_snapshots=_inspector_snapshot_settings(cp)[0],
+                                    usage_raw_retention_days=_usage_raw_retention_from(cp),
                                     lock_wait=max(0.0, getattr(args, "lock_wait", 0.0) or 0.0))
     except (Exception, SystemExit) as exc:
         error = {"ok": False, "error": type(exc).__name__, "stage": stage}
@@ -4992,7 +4993,8 @@ def _cmd_cp_web(args) -> int:
     repo = ControlPlaneRepo(sink=sink, host_aliases=_host_aliases_from(cp),
                             inspector_limits=inspector_limits, journal_suppression=_journal_suppression(cp),
                             mission_activity_mirror=isinstance(cp.get("work_center"), dict)
-                            and cp["work_center"].get("enabled") is True)
+                            and cp["work_center"].get("enabled") is True,
+                            usage_raw_retention_days=usage_retention["raw_retention_days"])
     if args.seed_demo:
         _seed_demo(repo)
     rustfs = _maybe_rustfs_client(cp)
@@ -5917,10 +5919,12 @@ def _worker_fabric_compactor(fleet_config_path):
         dsn, aliases, limits = cp["pg_dsn"], _host_aliases_from(cp), cp.get("inspector_limits") or {}
         budgets = _checkpoint_budgets_from(cp)
         snapshots = _inspector_snapshot_settings(cp)[0]
+        retention_days = _usage_raw_retention_from(cp)
 
         def publisher(lock_wait):
             return refresh_checkpoint(dsn, host_aliases=aliases, inspector_limits=limits, lock_wait=lock_wait,
-                                      checkpoint_budgets=budgets, inspector_snapshots=snapshots)
+                                      checkpoint_budgets=budgets, inspector_snapshots=snapshots,
+                                      usage_raw_retention_days=retention_days)
     return FabricCompactor(settings, projection_publisher=publisher)
 
 
@@ -5947,10 +5951,12 @@ def _worker_inspector_archiver(fleet_config_path):
         dsn, aliases, limits = cp["pg_dsn"], _host_aliases_from(cp), cp.get("inspector_limits") or {}
         budgets = _checkpoint_budgets_from(cp)
         snapshots = _inspector_snapshot_settings(cp)[0]
+        retention_days = _usage_raw_retention_from(cp)
 
         def publisher(lock_wait):
             return refresh_checkpoint(dsn, host_aliases=aliases, inspector_limits=limits, lock_wait=lock_wait,
-                                      checkpoint_budgets=budgets, inspector_snapshots=snapshots)
+                                      checkpoint_budgets=budgets, inspector_snapshots=snapshots,
+                                      usage_raw_retention_days=retention_days)
     return InspectorArchiver(settings, projection_publisher=publisher)
 
 
@@ -5987,6 +5993,15 @@ def _worker_artifact_reconciler(fleet_config_path, rustfs):
     if settings is None:
         return None
     return ArtifactReconciler(lambda conn: ArtifactStore(conn, rustfs), **settings)
+
+
+def _usage_raw_retention_from(cp):
+    """control_plane.llm_proxy.raw_retention_days (the default when absent), for the projection capsule."""
+    from .control_plane.retention import usage_retention_config
+    try:
+        return usage_retention_config(cp.get("llm_proxy"))["raw_retention_days"]
+    except ValueError as exc:
+        raise SystemExit(f"fleet config {exc}") from None
 
 
 def _checkpoint_budgets_from(cp):
@@ -6308,6 +6323,7 @@ def _cmd_cp_worker(args) -> int:
                         fleet_cp["pg_dsn"], host_aliases=_host_aliases_from(fleet_cp),
                         inspector_limits=fleet_cp.get("inspector_limits") or {},
                         checkpoint_budgets=_checkpoint_budgets_from(fleet_cp),
+                        usage_raw_retention_days=_usage_raw_retention_from(fleet_cp),
                         heap_release=_heap_release_enabled(fleet_cp),
                         inspector_snapshots=_inspector_snapshot_settings(fleet_cp)[0])
                     refresh.start()

@@ -25,7 +25,7 @@ COMPACT_TYPES = frozenset({'service', 'session'})
 # way that alters restored state. See
 # docs/operations/projection-schema-version.md. A reducer-file change without a
 # bump or an explicit NO_STATE_CHANGE marker fails the guard test.
-PROJECTION_SCHEMA_VERSION = 1
+PROJECTION_SCHEMA_VERSION = 2
 # NO_STATE_CHANGE: Gate deployment replay without changing checkpoint contents.
 # NO_STATE_CHANGE: Read the same verified checkpoint values one section at a time.
 # NO_STATE_CHANGE: Transfer decoded checkpoint ownership while preserving restored state.
@@ -120,6 +120,9 @@ def policy_fingerprint(repo):
 
 def capture_projection(repo, event_core, *, coverage):
     """Capture only explicit data; no subscribers, locks, transports or commands."""
+    # Whatever the journal held, the capsule carries at most the newest N scheduler observations per host and the
+    # token_usage events inside the configured raw retention (the 1 GiB section limit is a failure, not a policy).
+    repo.bound_projection_streams()
     state = repo.export_state(include_history=False)
     for name in CORE_FIELDS:
         state[name] = copy.deepcopy(event_core[name])

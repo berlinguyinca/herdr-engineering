@@ -62,6 +62,14 @@ def prune_events_sql(table: str) -> str:
     return f"DELETE FROM {table} WHERE entity_type=$1 AND source_timestamp < $2"
 
 
+def prune_scheduler_observations_sql(table: str) -> str:
+    """Delete every row of the entity type ($1) that is not among its entity's newest $2 by sequence."""
+    return (f"DELETE FROM {table} t USING (SELECT entity_id, sequence FROM ("
+            f"SELECT entity_id, sequence, row_number() OVER (PARTITION BY entity_id ORDER BY sequence DESC) AS rank "
+            f"FROM {table} WHERE entity_type=$1) ranked WHERE rank > $2) old "
+            f"WHERE t.entity_type=$1 AND t.entity_id=old.entity_id AND t.sequence=old.sequence")
+
+
 def _dict_to_event(ev: dict) -> Event:
     return Event(
         event_id=ev.get("event_id") or f"ev_{secrets.token_hex(16)}",
@@ -382,6 +390,17 @@ class DurableEventSink:
         except Exception as exc:
             self._note_failure(exc, f"source state {state.get('source')}")
 
+
+    def prune_scheduler_observations(self, keep: int) -> None:
+        """Delete all but each host's newest ``keep`` scheduler observation rows (readers want only the latest)."""
+        try:
+            with self._write_lock:
+                self._ensure_store()
+                self._call(self._store._conn.execute(
+                    prune_scheduler_observations_sql(self._events_table), "scheduler_observation", keep))
+        except Exception as exc:
+            self._note_failure(exc, "retention prune of scheduler_observation")
+            raise
 
     def prune_events_before(self, entity_type: str, cutoff: datetime) -> None:
         """Delete one entity type's durable events older than ``cutoff`` (retention)."""

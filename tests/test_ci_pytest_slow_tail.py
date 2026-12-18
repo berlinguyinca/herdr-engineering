@@ -40,11 +40,20 @@ def project(tmp_path: Path, fast_body: str = "stamp('fast', 3)", slow_body: str 
     return proj
 
 
+def _ambient() -> dict[str, str]:
+    """The ambient environment minus the real gate's progress settings.
+
+    `unit-gates.sh` exports `HERDR_PYTEST_PROGRESS_*`; a nested gate run here loads the same plugin, and inheriting them would file these
+    throwaway passes into the real gate's `.tmp/ci-progress` evidence.
+    """
+    return {k: v for k, v in os.environ.items() if not k.startswith("HERDR_PYTEST_PROGRESS_")}
+
+
 def sh(script: str, cwd: Path, **env: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["bash", "-c", f'. "{PARALLEL}"; . "{RERUN}"; {script}'],
         capture_output=True, text=True, cwd=cwd, timeout=300,
-        env={**os.environ, "PATH": f"{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}", **env},
+        env={**_ambient(), "PATH": f"{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}", **env},
     )
 
 
@@ -173,3 +182,15 @@ def test_the_slow_tests_own_database_and_tmp_dirs_cannot_collide_with_the_worker
     assert "mkdtemp(prefix=f\"t16pg-{os.getpid()}-\")" in source
     options = ThrowawayPostgres(Path("/nonexistent"), tmp_path)._options()
     assert "unix_socket_directories=" in options, options   # socket-only: no TCP port to collide with the workers' clusters
+
+
+def test_nested_gate_runs_do_not_write_into_the_real_gates_progress_dir(tmp_path: Path, monkeypatch) -> None:
+    """A fixture pass must not leave records in the progress directory the real gate exported."""
+    real = tmp_path / "real-gate-progress"
+    real.mkdir()
+    monkeypatch.setenv("HERDR_PYTEST_PROGRESS_DIR", str(real))
+    monkeypatch.setenv("HERDR_PYTEST_PROGRESS_EVERY_TESTS", "1")
+    monkeypatch.setenv("HERDR_PYTEST_PROGRESS_BUDGET_SECONDS", "1")
+    done = gate(project(tmp_path, "pass", "pass"))
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert list(real.iterdir()) == [], "a nested pass wrote into the real gate's progress evidence"

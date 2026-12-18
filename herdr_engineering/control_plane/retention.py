@@ -25,6 +25,15 @@ def _parse(iso: str) -> _dt.datetime:
     return _dt.datetime.fromisoformat(iso)
 
 
+def _when(value):
+    """An ISO timestamp as an aware datetime, or None when it is missing or unreadable."""
+    try:
+        stamp = _parse(value)
+    except (TypeError, ValueError):
+        return None
+    return stamp if stamp.tzinfo else stamp.replace(tzinfo=_dt.UTC)
+
+
 def _prune_usage_projection(repo, cutoff, entity_type):
     """Drop mission-scoped usage projection records whose occurred_at predates the
     retention cutoff, so usage_analytics() never reports swept totals."""
@@ -33,7 +42,7 @@ def _prune_usage_projection(repo, cutoff, entity_type):
         if projection is None:
             return
         stale = [rid for rid, rec in projection.items()
-                 if _parse(rec.get("occurred_at") or "") < cutoff]
+                 if (_when(rec.get("occurred_at")) or cutoff) < cutoff]
         for rid in stale:
             projection.pop(rid, None)
         return
@@ -43,7 +52,7 @@ def _prune_usage_projection(repo, cutoff, entity_type):
             return
         for (mission_id, kind), records in list(projection.items()):
             kept = [r for r in records
-                    if not _parse(r.get("occurred_at") or "") < cutoff]
+                    if not (_when(r.get("occurred_at")) or cutoff) < cutoff]
             if kept:
                 projection[(mission_id, kind)] = kept
             else:
@@ -136,14 +145,20 @@ def usage_retention_config(mapping) -> dict:
     return out
 
 
-def sweep_token_usage(repo, *, raw_retention_days, now=None) -> int:
-    """Drop token_usage records older than ``raw_retention_days``, in memory and in
-    the durable event log; no other entity type is touched. Returns records removed."""
-    if isinstance(raw_retention_days, bool) or not isinstance(raw_retention_days, int) \
-            or raw_retention_days < 1:
-        raise ValueError("raw_retention_days must be a whole number of days >= 1")
-    now_dt = _parse(now) if now else _dt.datetime.fromtimestamp(repo._now(), _dt.UTC)
-    cutoff = now_dt - _dt.timedelta(days=raw_retention_days)
+def _event_time(event):
+    """The event's source time as an aware datetime, or None when it is missing or unreadable."""
+    try:
+        return _when(event["source_timestamp"])
+    except KeyError:
+        return None
+
+
+def trim_token_usage(repo, cutoff) -> int:
+    """Drop token_usage events and projection records older than ``cutoff`` from memory only.
+
+    The in-memory half of :func:`sweep_token_usage`, also used so a projection capsule never carries events the
+    retention window has already expired, whether or not the durable rows have been swept yet. An event whose time
+    cannot be read is kept. Returns the events removed."""
     removed = 0
     with repo._event_lock:
         survivors = {}
@@ -151,7 +166,8 @@ def sweep_token_usage(repo, *, raw_retention_days, now=None) -> int:
             stream = repo._events[key]
             kept = []
             for event in stream:
-                keep = _parse(event["source_timestamp"]) >= cutoff
+                stamp = _event_time(event)
+                keep = stamp is None or stamp >= cutoff
                 survivors.setdefault((*key, event["sequence"]), deque()).append(keep)
                 if keep:
                     kept.append(event)
@@ -174,6 +190,18 @@ def sweep_token_usage(repo, *, raw_retention_days, now=None) -> int:
     # its records are not the same rows just swept; prune them by occurred_at so
     # usage_analytics() never reports totals the retention window already dropped.
     _prune_usage_projection(repo, cutoff, USAGE_ENTITY_TYPE)
+    return removed
+
+
+def sweep_token_usage(repo, *, raw_retention_days, now=None) -> int:
+    """Drop token_usage records older than ``raw_retention_days``, in memory and in
+    the durable event log; no other entity type is touched. Returns records removed."""
+    if isinstance(raw_retention_days, bool) or not isinstance(raw_retention_days, int) \
+            or raw_retention_days < 1:
+        raise ValueError("raw_retention_days must be a whole number of days >= 1")
+    now_dt = _parse(now) if now else _dt.datetime.fromtimestamp(repo._now(), _dt.UTC)
+    cutoff = now_dt - _dt.timedelta(days=raw_retention_days)
+    removed = trim_token_usage(repo, cutoff)
     # Durable I/O outside the event lock; without it a restart would re-hydrate them.
     prune = getattr(getattr(repo, "_sink", None), "prune_events_before", None)
     if callable(prune):
@@ -181,4 +209,18 @@ def sweep_token_usage(repo, *, raw_retention_days, now=None) -> int:
             prune(USAGE_ENTITY_TYPE, cutoff)
         except Exception as exc:  # retried on the next sweep; never breaks serving
             log.warning("durable token_usage prune failed: %s", type(exc).__name__)
+    return removed
+
+
+def sweep_scheduler_observations(repo) -> int:
+    """Keep the newest ``SCHEDULER_OBSERVATIONS_PER_HOST`` scheduler observations per host, in memory and in the
+    durable log. Readers only need the latest per host; the rest is history nothing reads. Returns events removed."""
+    from .repo import SCHEDULER_OBSERVATIONS_PER_HOST
+    removed = repo.trim_scheduler_observations()
+    prune = getattr(getattr(repo, "_sink", None), "prune_scheduler_observations", None)
+    if callable(prune):
+        try:
+            prune(SCHEDULER_OBSERVATIONS_PER_HOST)
+        except Exception as exc:  # retried on the next sweep; never breaks serving
+            log.warning("durable scheduler_observation prune failed: %s", type(exc).__name__)
     return removed
