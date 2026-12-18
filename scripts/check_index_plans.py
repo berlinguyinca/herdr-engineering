@@ -6,9 +6,10 @@ for no read benefit -- a B-tree on the same leading columns answers the same que
 
 This script only REPORTS. It never drops anything: after reading this report, create a new migration
 (e.g. ``0060_drop_duplicate_actor_event_indexes.sql``) with the DROP statements. Migration 0059 is a
-hold-back template; the Migrator records it on first apply and never re-runs it, so uncommenting a
-commented-out migration does nothing. An index-dropping tool that ran itself against a live database
-would be the wrong shape for a change whose whole risk is "did any plan depend on this index".
+hold-back template: the Migrator skips comment-only files without recording a version, so the DROPs
+only run once an operator puts them in a migration file (a new 0060, or uncommented in 0059 itself).
+An index-dropping tool that ran itself against a live database would be the wrong shape for a change
+whose whole risk is "did any plan depend on this index".
 
 Detection is by column signature, not by name matching: an index is redundant when a unique index exists whose
 columns are a prefix of this index's columns. Name-based matching ("any index with actor and event in the
@@ -104,7 +105,7 @@ async def index_report(conn, *, table: str = _TABLE) -> dict:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Report redundant indexes (never drops any; the DROPs live in migration 0059)")
+        description="Report redundant indexes (never drops any; the DROPs ship as a new migration after this report)")
     parser.add_argument("--dsn", required=True, help="Postgres DSN")
     parser.add_argument("--table", default=_TABLE, help="Table to inspect (default: fabric_events)")
     parser.add_argument("--json", action="store_true", help="Print the full report as JSON")

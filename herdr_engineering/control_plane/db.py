@@ -1,6 +1,7 @@
 """Control-plane configuration normalization."""
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -29,15 +30,14 @@ def _has_executable_sql(sql: str) -> bool:
 
     A held-back migration file (0059 ships as a comment-only template) must never reach the driver:
     asyncpg raises AttributeError on a statement that returns no rows, which would fail every
-    fixture that applies the whole migration directory.
+    fixture that applies the whole migration directory. Line (``--``) and block (``/* */``)
+    comments are stripped and the remainder split on ``;``; lone semicolons do not count either.
     """
-    without_comments = []
-    for line in sql.splitlines():
-        stripped = line.strip()
-        if stripped.startswith("--"):
-            continue
-        without_comments.append(stripped)
-    return any(line for line in without_comments)
+    without_line_comments = "\n".join(
+        line for line in sql.splitlines() if not line.strip().startswith("--")
+    )
+    without_block_comments = re.sub(r"/\*.*?\*/", " ", without_line_comments, flags=re.DOTALL)
+    return any(statement.strip() for statement in without_block_comments.split(";"))
 
 
 # One migrator at a time per database: the session-level advisory lock key (any fixed bigint nothing else in the

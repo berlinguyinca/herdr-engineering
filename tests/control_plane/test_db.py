@@ -124,6 +124,19 @@ def test_migrator_skips_comment_only_migrations(tmp_path):
     assert inserted == ["0060_real.sql"]
 
 
+def test_migrator_skips_block_comment_and_semicolon_only_migrations(tmp_path):
+    """Block comments and lone semicolons are not executable SQL either."""
+    mdir = tmp_path / "m"
+    mdir.mkdir()
+    (mdir / "0001_block.sql").write_text("/* held back\n   still held back */\n")
+    (mdir / "0002_semicolon.sql").write_text(";  ;\n")
+    (mdir / "0003_real.sql").write_text("CREATE TABLE a (id int);\n")
+    conn = _FakeConn()
+    assert _run(db.Migrator(conn).apply(str(mdir))) == ["0003_real.sql"]
+    executed = [s for k, s, _ in conn.log if k == "exec"]
+    assert not any("held back" in s or s.strip() == ";" for s in executed)
+
+
 def test_real_held_back_migration_file_is_skippable(tmp_path):
     """The shipped 0059 hold-back file must apply cleanly through the real Migrator path."""
     shipped = (

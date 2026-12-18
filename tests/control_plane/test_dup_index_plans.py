@@ -134,7 +134,7 @@ def test_the_report_names_the_columns_so_the_operator_can_judge(pg):
 
 
 def test_the_migration_exists_and_drops_nothing_on_its_own():
-    """0059 ships commented-out DROPs: the operator uncomments after reading this report."""
+    """0059 ships commented-out DROPs: the operator acts on them after reading this report."""
     assert MIGRATION_PATH.exists(), f"Missing {MIGRATION_PATH}"
     sql = MIGRATION_PATH.read_text()
     drops = [line for line in sql.splitlines()
