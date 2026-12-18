@@ -46,7 +46,8 @@ def test_report_prints_verdicts_writes_the_store_and_a_self_ignoring_out_dir(rep
     assert (tmp_path / "out" / ".gitignore").read_text() == "*\n"
     doc = json.loads((tmp_path / "out" / "run" / "sweep.json").read_text())
     assert doc["schema_version"] == 2 and {v["verdict"] for v in doc["verdicts"]} >= {"needs_help"}
-    assert USAGE.strip() not in json.dumps(doc["verdicts"]) or all(len(e["text"]) <= 200 for v in doc["verdicts"] for e in v["evidence"])
+    assert all(len(e["text"]) <= 160 for v in doc["verdicts"] for e in v["evidence"])
+    assert "tail_file" not in json.dumps(doc["verdicts"]) and "Try again later" not in json.dumps(doc["verdicts"])
     with st.Store(store) as s:
         assert s.items()
 

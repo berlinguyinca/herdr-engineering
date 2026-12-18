@@ -46,7 +46,7 @@ A merged PR with a large behind count is a squash-merge artifact (`squash_merge_
 ## Verdicts (no LLM)
 
 `herdr_engineering/fleet_triage.py` gives every pane one verdict from probe facts, the stored pane history and a regex
-table over the tail. Tails are data: only bounded, control-character-stripped excerpts (200 characters, 3 per pane) are
+table over the tail. Tails are data: only bounded, control-character-stripped excerpts (160 characters, 3 per pane) are
 ever output, and nothing in them is acted on. `herdr-eng sweep --explain <pane_id>` (or `HOST/PANE`) prints the reason
 codes and the quoted evidence behind one verdict.
 

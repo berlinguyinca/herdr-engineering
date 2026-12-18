@@ -113,7 +113,7 @@ def _rx(text: str) -> re.Pattern[str]:
     return re.compile(text, re.IGNORECASE)
 
 
-#: The one table of tail heuristics. Add a row here (and a sample in tests/fixtures/fleet_triage) to teach the sweep a
+#: The one table of tail heuristics. Add a row here (and a sample in tests/supervisor/fixtures) to teach the sweep a
 #: new situation; nothing else needs to change. Order is the priority when several rows match.
 TAIL_RULES: tuple[TailRule, ...] = (
     TailRule(Reason.USAGE_LIMIT, SignalKind.NEEDS_HELP, _rx(
@@ -477,7 +477,7 @@ def mark_duplicates(verdicts: list[Verdict], panes: list[dict], repos: dict[tupl
     for members, why in _clusters(panes, repos):
         def newest(i: int) -> tuple:
             h = histories.get((panes[i]["host"], panes[i]["pane_id"]))
-            return (verdicts[i].verdict is PaneVerdict.ACTIVE, h.first_seen if h else 0.0, i)
+            return (verdicts[i].verdict is PaneVerdict.ACTIVE, h.first_seen if h else float("inf"), i)   # unseen = newest
 
         primary = max(members, key=newest)
         for i in members:

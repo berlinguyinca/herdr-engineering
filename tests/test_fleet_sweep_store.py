@@ -198,3 +198,14 @@ def test_item_ids_resolve_by_unique_prefix_and_unknowns_are_errors(store):
         store.get_item("zzzzzz")
     with pytest.raises(st.StoreError):
         store.get_item(it.id[:2])                                          # too short to be a prefix
+
+
+def test_a_duplicate_pane_set_keeps_one_item_when_a_pane_has_no_history_yet(store):
+    two = [pane(pane_id="w1:p1"), pane(pane_id="w1:p2")]
+    sweep(store, NOW, two, [repo(dirty=1)])
+    (first,) = store.items()
+    sweep(store, NOW + 60, two + [pane(pane_id="w1:p3")], [repo(dirty=1)])        # a newcomer appears: the newest pane is primary
+    sweep(store, NOW + 120, two + [pane(pane_id="w1:p3")], [repo(dirty=1)])
+    items = store.items()
+    assert len(items) == 1 and items[0].id == first.id and items[0].live_panes == ("w1:p1", "w1:p2", "w1:p3")
+    assert K.PANE_DIED not in {c.kind for c in store.changes_since(0)}
