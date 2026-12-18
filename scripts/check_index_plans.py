@@ -4,10 +4,11 @@ Migration 0005 creates a UNIQUE index on ``fabric_events((COALESCE(actor ->> 'id
 non-unique index that duplicates that key costs a write amplification on the hottest table in the control plane
 for no read benefit -- a B-tree on the same leading columns answers the same queries.
 
-This script only REPORTS. It never drops anything: the DDL lives in
-``deploy/control-plane/migrations/0059_drop_duplicate_actor_event_indexes.sql``, where the operator uncomments
-the DROPs after reading this report. An index-dropping tool that ran itself against a live database would be
-the wrong shape for a change whose whole risk is "did any plan depend on this index".
+This script only REPORTS. It never drops anything: after reading this report, create a new migration
+(e.g. ``0060_drop_duplicate_actor_event_indexes.sql``) with the DROP statements. Migration 0059 is a
+hold-back template; the Migrator records it on first apply and never re-runs it, so uncommenting a
+commented-out migration does nothing. An index-dropping tool that ran itself against a live database
+would be the wrong shape for a change whose whole risk is "did any plan depend on this index".
 
 Detection is by column signature, not by name matching: an index is redundant when a unique index exists whose
 columns are a prefix of this index's columns. Name-based matching ("any index with actor and event in the

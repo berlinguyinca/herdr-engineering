@@ -133,7 +133,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dsn", required=True, help="PostgreSQL DSN")
     parser.add_argument("--ttl-days", type=int, default=30)
     parser.add_argument("--enabled", action="store_true",
-                        help="let the job act; without it nothing is dropped even with --no-dry-run")
+                        help="let the job act; requires --dry-run to be absent")
     parser.add_argument("--dry-run", action="store_true", help="report only (the default)")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)

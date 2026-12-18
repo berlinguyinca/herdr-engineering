@@ -266,8 +266,8 @@ def run_takeover(ref: SessionRef, adapter: HarnessAdapter, handoff_id: str, cfg:
         case Action.SUCCESSOR_LIVE:
             # The child is proven live but the record never reached a closed phase, so the source pane is still
             # open. Report it as stuck with SOURCE_NOT_CLOSED_SUCCESSOR_LIVE: the successor is running, only the
-            # close failed, and events.is_successor_live_close_failure() already treats that as a handoff that
-            # happened. `detail` is the descriptive message and `last` is the previous refusal, in that order.
+            # close failed, and events.source_is_handed_off treats that as a handoff that happened. `detail` is the
+            # descriptive message and `last` is the previous refusal, in that order.
             return stuck(stuck_reason(StuckReason.SOURCE_NOT_CLOSED_SUCCESSOR_LIVE,
                                       f"successor {view.successor_id or 'unknown'} is live in {pane or 'an unknown pane'}, "
                                       f"but the record reached phase {view.phase or 'none'} instead of a closed one; "
