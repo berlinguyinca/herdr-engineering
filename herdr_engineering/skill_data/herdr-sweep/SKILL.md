@@ -86,8 +86,14 @@ If nothing is left anywhere, say so plainly in one line and stop. Otherwise:
 
 For each item with work left give a detailed listing: what we started, what we are trying to do, what is left.
 
-Then offer follow-ups and **wait for the user**: close the stale panes (only when told, one by one, never the caller's own
-pane), write the report up as a page, or dig into one item. Do not do any of them unasked.
+Then offer follow-ups and **wait for the user**: write the report up as a page, or dig into one item. Do not do any of them
+unasked. Security findings (`herdr-eng sweep scan`) and live-pane conflicts (`herdr-eng sweep conflicts`) are already in
+the inbox; previews are redacted, never print or ask for a full secret.
+
+**Last line of the report, always: offer: close-stale dry-run.** Run `herdr-eng sweep close-stale` (no `--apply`) freely:
+it is read-only and lists which stale panes pass every live check and why. Never run `--apply` (it needs `--host <name>`
+or `--all-hosts`) without asking the user first and showing them the dry-run list. It closes only through `herdr pane
+close` and records an audit row per pane; `--also-worktrees` only prints cleanup commands, run them only when told.
 
 ## Known pitfalls (already handled by the command, so do not work around them)
 

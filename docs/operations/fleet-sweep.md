@@ -78,6 +78,32 @@ twice changes nothing. A host that did not answer is never reported as having lo
 other things sit behind it. Columns: rank, risk, host, item, why, waiting-since, next action (a fixed text per reason,
 never executed), id. `ack ID` hides an item until its verdict or reasons change, `ack ID --snooze 24h` until the time is
 up, `done ID` until a reason appears that was not there, `reopen ID` undoes any of them. These change only the store.
+`--refresh` fails loudly (non-zero exit, the failing hosts named) when the sweep cannot refresh, and then marks the stored
+data with its age instead of presenting it as fresh. Scan findings (security first) and live-pane conflicts are inbox entries too.
+
+## Close stale panes
+
+`herdr-eng sweep close-stale [--min-quiet 6h] [--limit 10] [--host H | --all-hosts] [--apply] [--also-worktrees] [--json]`.
+Without `--apply` it only prints what would close and which stale-looking panes a rule stops. `--apply` needs `--host` or
+`--all-hosts`; it takes a fresh sweep, re-verifies each chosen pane (same identity, same rules) right before closing, and
+closes through `herdr pane close <id>` only. A pane is eligible only when all hold: verdict `stale_closeable` with high
+confidence; agent idle; PR merged, HEAD contained in the default branch, or cwd gone; clean tree; no unpushed commits outside
+a merged PR; not the only pane of a handoff chain without a confirmed live successor (the newest of an all-closable chain
+stays); not focused (unknown focus counts as focused); last output older than `--min-quiet` and unchanged since the last
+recorded sweep (a pane the store has never seen is never closed); no blocker, `needs_help`, `waiting_on_you` or secret
+signal. Every outcome (`closed`, `refused_at_apply`, `close_failed`) is an append-only `close_audit` row (what, why, who,
+when, evidence). `--also-worktrees` prints `herdr-eng cleanup --scope worktree --path ...` for linked worktrees no other pane
+uses; nothing is deleted.
+
+## Scan and conflicts
+
+`herdr-eng sweep scan [--json] [--ignore FINGERPRINT]` is read-only. Kinds are a closed enum (secrets: private key, GitHub,
+AWS, Slack, API key, JWT, generic assignment; hygiene: temp firewall rule, admin merge, chmod 777, disabled verification,
+work under tmp, unpublished branch, old unpushed commits, disk pressure). Tails are scanned raw, then redacted (first 4 and
+last 2 characters kept) before triage, the store or any file; the full value never leaves memory. Each finding has a
+fingerprint, an evidence pointer (pane and line), a severity and an advice-only action. `--ignore` is stored.
+`herdr-eng sweep conflicts [--json]` ranks file overlap, shared branches, migration-number and lockfile collisions and stacked
+PRs to retarget by size, with a coordination suggestion. Neither command acts.
 
 ## Skill
 
@@ -85,4 +111,4 @@ up, `done ID` until a reason appears that was not there, `reopen ID` undoes any 
 `herdr-eng summary install` into the Claude, Codex, Pi and OpenCode skill directories (plus an OpenCode command), by
 `scripts/install.sh`, and on every fleet host through `ansible/tasks/summary-skill.yml`. It runs
 `--changes --json --tails 40`, trusts the deterministic verdicts, sends only `unknown` and low-confidence items to
-read-only subagents (sequential fallback where a harness has none), shows the inbox first and writes the report; it never closes panes, merges, pushes or deploys.
+read-only subagents (sequential fallback where a harness has none), shows the inbox first and writes the report; it never merges, pushes or deploys, and it asks before `close-stale --apply` (the dry run is free); its report ends with `offer: close-stale dry-run`.

@@ -9,10 +9,12 @@ Ranking: risk tier (security > deploy/merge-blocking > normal > hygiene), then h
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import IntEnum
 from pathlib import Path
 
+from .fleet_conflicts import Conflict
+from .fleet_scan import Finding
 from .fleet_sweep_store import Item, Store, is_hidden, iso
 from .fleet_triage import PaneVerdict, Reason
 
@@ -39,6 +41,8 @@ class Risk(IntEnum):
 #: Why -> what a person might do. Fixed text; reasons are the closed ``Reason`` enum, so every row is reachable.
 NEXT_ACTIONS: dict[Reason, str] = {
     Reason.SECURITY_SIGNAL: "read the pane now: rotate or revoke anything it says leaked",
+    Reason.SECRET_EXPOSED: "rotate the exposed secret, then clear it from the pane (`herdr-eng sweep scan` shows where)",
+    Reason.HYGIENE_HINT: "see `herdr-eng sweep scan` for the temporary rule or scratch work this pane left behind",
     Reason.USAGE_LIMIT: "wait for the limit reset or move the work to another agent (handoff)",
     Reason.PERMISSION_PROMPT: "open the pane and approve or deny the pending prompt",
     Reason.LOGIN_PROMPT: "open the pane and log in again",
@@ -65,12 +69,12 @@ NEXT_ACTIONS: dict[Reason, str] = {
 }
 _FALLBACK_ACTION = "open the pane and read its tail"
 #: Which reason names the item when several apply: the first match in this order.
-_REASON_ORDER = [Reason.SECURITY_SIGNAL, Reason.USAGE_LIMIT, Reason.PERMISSION_PROMPT, Reason.LOGIN_PROMPT, Reason.WAITING_FOR_YOU,
+_REASON_ORDER = [Reason.SECURITY_SIGNAL, Reason.SECRET_EXPOSED, Reason.USAGE_LIMIT, Reason.PERMISSION_PROMPT, Reason.LOGIN_PROMPT, Reason.WAITING_FOR_YOU,
                  Reason.GOAL_STALLED, Reason.STREAM_ENDED, Reason.REPEATED_ERROR, Reason.STUCK_COMMAND, Reason.QUESTION_PENDING,
                  Reason.BLOCKED_STATUS, Reason.CI_FAILED, Reason.OPEN_PR, Reason.CI_PENDING, Reason.DIRTY_TREE,
                  Reason.UNPUSHED_COMMITS, Reason.BRANCH_WITHOUT_PR, Reason.PR_MERGED, Reason.HEAD_IN_DEFAULT,
                  Reason.CWD_MISSING_IDLE, Reason.IDLE_OVER_THRESHOLD, Reason.DUPLICATE_WORKTREE, Reason.DUPLICATE_BRANCH,
-                 Reason.HANDOFF_CHAIN]
+                 Reason.HANDOFF_CHAIN, Reason.HYGIENE_HINT]
 
 
 def primary_reason(it: Item) -> Reason | None:
@@ -80,7 +84,7 @@ def primary_reason(it: Item) -> Reason | None:
 def classify_risk(it: Item) -> Risk:
     """SECURITY: leaked-secret/CVE text in the tail or a security-named branch. BLOCKING: failing CI, a merge conflict, or a
     deploy/release branch that is stuck. HYGIENE: stale and duplicate panes. Everything else is NORMAL."""
-    if Reason.SECURITY_SIGNAL in it.reasons or _SECURITY_BRANCH.search(it.branch):
+    if Reason.SECURITY_SIGNAL in it.reasons or Reason.SECRET_EXPOSED in it.reasons or _SECURITY_BRANCH.search(it.branch):
         return Risk.SECURITY
     if it.verdict in (PaneVerdict.STALE_CLOSEABLE, PaneVerdict.DUPLICATE):
         return Risk.HYGIENE
@@ -97,7 +101,7 @@ class Entry:
     host: str
     repo: str
     branch: str
-    verdict: PaneVerdict
+    verdict: PaneVerdict | None
     reason: Reason | None
     waiting_since: float
     age_s: float
@@ -105,10 +109,17 @@ class Entry:
     next_action: str
     live_panes: tuple[str, ...]
     ack_state: str
+    source: str = "pane"             # "pane" (a work item), "finding" (a scan finding) or "conflict"
+    detail: str = ""                 # for a finding or conflict: its kind and one line of evidence (a redacted preview, never a secret)
+
+    @property
+    def why(self) -> str:
+        return self.reason.value if self.reason else (self.detail.split(" ", 1)[0] if self.detail else "-")
 
     def to_dict(self) -> dict:
         return {"rank": self.rank, "item_id": self.item_id, "risk": self.risk.label, "host": self.host, "repo": self.repo,
-                "branch": self.branch, "verdict": str(self.verdict), "reason": str(self.reason) if self.reason else None,
+                "branch": self.branch, "verdict": str(self.verdict) if self.verdict else None,
+                "reason": str(self.reason) if self.reason else None, "source": self.source, "detail": self.detail,
                 "waiting_since": iso(self.waiting_since), "waiting_s": int(self.age_s), "blocking_count": self.blocking_count,
                 "next_action": self.next_action, "panes": list(self.live_panes), "ack_state": self.ack_state}
 
@@ -136,13 +147,38 @@ def format_age(seconds: float) -> str:
     return f"{max(s // 60, 0)}m"
 
 
+_CRITICAL_SEVERITIES = ("critical", "high")
+
+
+def _finding_entry(f: Finding, since: float, now: float) -> tuple[Risk, float, int, str, Entry]:
+    risk = Risk.SECURITY if f.kind.is_secret else (Risk.NORMAL if str(f.severity) in _CRITICAL_SEVERITIES else Risk.HYGIENE)
+    pane = (f"{f.host}/{f.pane_id}",) if f.pane_id else ()
+    e = Entry(0, f.fingerprint, risk, f.host, f.repo or "", "", None, None, since, now - since, 0, f.action, pane, "new",
+              "finding", f"{f.kind.value} {f.evidence}: {f.preview}")
+    return risk, -(now - since), 0, f.fingerprint, e
+
+
+def _conflict_entry(c: Conflict, since: float, now: float) -> tuple[Risk, float, int, str, Entry]:
+    e = Entry(0, c.fingerprint, Risk.BLOCKING, ",".join(sorted(c.hosts)), c.family, ", ".join(c.branches), None, None, since, now - since,
+              c.size, c.suggestion, c.panes, "new", "conflict", f"{c.kind.value} {c.detail}")
+    return Risk.BLOCKING, -(now - since), -c.size, c.fingerprint, e
+
+
 def build_inbox(store: Store, now: float, *, host: str | None = None, limit: int | None = None) -> list[Entry]:
+    """Work items that want a person, plus active scan findings (secrets rank in the security tier) and live conflicts."""
     items = store.items()
     shown = [it for it in items if wants_a_person(it) and not is_hidden(it, now) and (host is None or it.host == host)]
-    scored = [(classify_risk(it), -(now - it.since), -blocking_count(it, items), it.id, it) for it in shown]
+    scored: list[tuple[Risk, float, int, str, Item | Entry]] = [
+        (classify_risk(it), -(now - it.since), -blocking_count(it, items), it.id, it) for it in shown]
+    seen = store.finding_first_seen()
+    scored += [_finding_entry(f, seen.get(f.fingerprint, now), now) for f in store.active_findings() if host is None or f.host == host]
+    scored += [_conflict_entry(c, since, now) for c, since in store.active_conflicts() if host is None or host in c.hosts]
     scored.sort(key=lambda t: t[:4])
     entries = []
     for rank, (risk, _, neg_block, _id, it) in enumerate(scored, 1):
+        if isinstance(it, Entry):
+            entries.append(replace(it, rank=rank))
+            continue
         assert it.verdict is not None
         reason = primary_reason(it)
         entries.append(Entry(rank, it.id, risk, it.host, it.repo, it.branch, it.verdict, reason, it.since, now - it.since, -neg_block,
@@ -155,7 +191,8 @@ def render_inbox(entries: list[Entry]) -> str:
         return "inbox empty: nothing needs you."
     rows = [("#", "RISK", "HOST", "ITEM", "WHY", "WAITING", "NEXT ACTION (advice, never run)", "ID")]
     for e in entries:
-        rows.append((str(e.rank), e.risk.label, e.host, f"{Path(e.repo).name}@{e.branch}", e.reason.value if e.reason else "-",
+        item = f"{Path(e.repo).name}@{e.branch}" if e.branch else (Path(e.repo).name or e.source)
+        rows.append((str(e.rank), e.risk.label, e.host, item, e.why,
                      format_age(e.age_s), e.next_action, e.item_id))
     widths = [max(len(r[i]) for r in rows) for i in range(len(rows[0]))]
     return "\n".join("  ".join(c.ljust(w) for c, w in zip(r, widths)).rstrip() for r in rows)

@@ -11,6 +11,11 @@ Tables (schema version in ``PRAGMA user_version``, migrations in ``MIGRATIONS``)
 - ``events``        append-only: the deltas a sweep produced (new item, verdict change, PR merged, CI red, pane died, new
                     blocker, resolved). ``--changes`` and ``--since`` read this table.
 - ``pane_state``    per live pane: when its status and last output line last changed, for stuck/idle-age detection.
+- ``sweeps``        one row per sweep that reached at least one host: how old the stored data is.
+- ``scan_findings`` the secrets/hygiene scan's deduplicated findings (redacted previews only, never a secret value);
+                    ``scan_ignores`` the fingerprints a person silenced.
+- ``conflicts``     cross-session conflicts the last sweeps found.
+- ``close_audit``   append-only (sqlite triggers refuse UPDATE and DELETE): every pane ``close-stale`` closed or refused.
 
 Everything stored is derived from sweep facts and bounded evidence excerpts; no pane text beyond those is kept.
 """
@@ -26,6 +31,8 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
 
+from .fleet_conflicts import Conflict
+from .fleet_scan import Finding
 from .fleet_triage import PaneHistory, PaneVerdict, Reason, Verdict
 
 DB_NAME = "fleet-sweep.sqlite"
@@ -177,6 +184,22 @@ MIGRATIONS: tuple[str, ...] = (
         status_since REAL NOT NULL, last_line TEXT NOT NULL DEFAULT '', unchanged_sweeps INTEGER NOT NULL DEFAULT 0,
         tail_changed_at REAL NOT NULL, PRIMARY KEY (host, pane_id));
     """,
+    """
+    CREATE TABLE sweeps (ts REAL PRIMARY KEY);
+    CREATE TABLE scan_findings (
+        fingerprint TEXT PRIMARY KEY, host TEXT NOT NULL, kind TEXT NOT NULL, severity TEXT NOT NULL, evidence TEXT NOT NULL,
+        preview TEXT NOT NULL, action TEXT NOT NULL, pane_id TEXT, repo TEXT, occurrences INTEGER NOT NULL DEFAULT 1,
+        first_seen REAL NOT NULL, last_seen REAL NOT NULL, active INTEGER NOT NULL DEFAULT 1);
+    CREATE TABLE scan_ignores (fingerprint TEXT PRIMARY KEY, ts REAL NOT NULL, note TEXT NOT NULL DEFAULT '');
+    CREATE TABLE conflicts (
+        fingerprint TEXT PRIMARY KEY, kind TEXT NOT NULL, size INTEGER NOT NULL, hosts TEXT NOT NULL, payload TEXT NOT NULL,
+        first_seen REAL NOT NULL, last_seen REAL NOT NULL, active INTEGER NOT NULL DEFAULT 1);
+    CREATE TABLE close_audit (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, actor TEXT NOT NULL, host TEXT NOT NULL, pane_id TEXT NOT NULL,
+        item_id TEXT, outcome TEXT NOT NULL, why TEXT NOT NULL, evidence TEXT NOT NULL);
+    CREATE TRIGGER close_audit_no_update BEFORE UPDATE ON close_audit BEGIN SELECT RAISE(ABORT, 'close_audit is append-only'); END;
+    CREATE TRIGGER close_audit_no_delete BEFORE DELETE ON close_audit BEGIN SELECT RAISE(ABORT, 'close_audit is append-only'); END;
+    """,
 )
 SCHEMA_VERSION = len(MIGRATIONS)
 
@@ -184,6 +207,19 @@ SCHEMA_VERSION = len(MIGRATIONS)
 def default_path() -> Path:
     state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state")
     return state / "herdr-engineering" / DB_NAME
+
+
+def _statements(script: str) -> list[str]:
+    """Split a migration script into complete statements (a trigger body contains semicolons)."""
+    out, buf = [], ""
+    for line in script.splitlines(keepends=True):
+        buf += line
+        if sqlite3.complete_statement(buf):
+            out.append(buf.strip())
+            buf = ""
+    if buf.strip():
+        out.append(buf.strip())
+    return out
 
 
 def _j(value: object) -> str:
@@ -234,9 +270,8 @@ class Store:
             raise StoreError(f"{self.path} has schema {have}, this herdr-eng knows {SCHEMA_VERSION}: upgrade herdr-eng")
         for target in range(have + 1, SCHEMA_VERSION + 1):
             with self.db:
-                for stmt in MIGRATIONS[target - 1].split(";"):
-                    if stmt.strip():
-                        self.db.execute(stmt)
+                for stmt in _statements(MIGRATIONS[target - 1]):
+                    self.db.execute(stmt)
                 self.db.execute(f"PRAGMA user_version = {target}")
 
     # -- reads for triage
@@ -256,6 +291,8 @@ class Store:
             by_item[v.item_id].append(v)
         changes: list[Change] = []
         with self.db:
+            if hosts_ok:
+                self.db.execute("INSERT OR IGNORE INTO sweeps (ts) VALUES (?)", (ts,))
             for item_id, group in by_item.items():
                 changes += self._record_item(ts, item_id, group, repos, panes)
             changes += self._record_absent(ts, set(by_item), hosts_ok, {(v.host, v.pane_id) for v in verdicts})
@@ -286,6 +323,7 @@ class Store:
                 + ", ".join(values) + ") VALUES (?,?,?,?,?,?,?,?," + ",".join("?" * len(values)) + ")",
                 (item_id, key.host, key.repo, repo.get("common_dir") or key.repo, key.branch, ts, _j(live), _j(handoffs), *values.values()))
         else:
+            values["repo_family"] = repo.get("common_dir") or key.repo
             values["pane_ids"] = _j(_merge_list(prev_row["pane_ids"], live))
             values["handoff_ids"] = _j(_merge_list(prev_row["handoff_ids"], handoffs))
             self.db.execute("UPDATE items SET " + ", ".join(f"{k}=?" for k in values) + " WHERE id=?", (*values.values(), item_id))
@@ -381,6 +419,77 @@ class Store:
 
     def observations(self, item_id: str) -> list[sqlite3.Row]:
         return self.db.execute("SELECT * FROM observations WHERE item_id=? ORDER BY id", (item_id,)).fetchall()
+
+    def last_sweep_ts(self) -> float | None:
+        """When the stored data was last refreshed by a sweep that reached a host (None: nothing recorded yet)."""
+        row = self.db.execute("SELECT MAX(ts) FROM sweeps").fetchone()
+        if row[0] is not None:
+            return row[0]
+        return self.db.execute("SELECT MAX(last_seen) FROM items").fetchone()[0]
+
+    # -- scan findings (redacted previews only: ``Finding`` has no field that could hold a secret)
+    def record_findings(self, ts: float, findings: list[Finding], hosts_ok: set[str]) -> None:
+        """Upsert this sweep's findings; findings of an answering host that are not seen any more become inactive."""
+        seen = {f.fingerprint for f in findings}
+        with self.db:
+            for f in findings:
+                self.db.execute(
+                    "INSERT INTO scan_findings (fingerprint, host, kind, severity, evidence, preview, action, pane_id, repo, occurrences,"
+                    " first_seen, last_seen, active) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,1) ON CONFLICT(fingerprint) DO UPDATE SET "
+                    "evidence=excluded.evidence, preview=excluded.preview, action=excluded.action, pane_id=excluded.pane_id, "
+                    "repo=excluded.repo, occurrences=excluded.occurrences, last_seen=excluded.last_seen, active=1",
+                    (f.fingerprint, f.host, str(f.kind), str(f.severity), f.evidence, f.preview, f.action, f.pane_id, f.repo,
+                     f.occurrences, ts, ts))
+            for r in self.db.execute("SELECT fingerprint, host FROM scan_findings WHERE active=1").fetchall():
+                if r["fingerprint"] not in seen and r["host"] in hosts_ok:
+                    self.db.execute("UPDATE scan_findings SET active=0 WHERE fingerprint=?", (r["fingerprint"],))
+
+    def active_findings(self, *, include_ignored: bool = False) -> list[Finding]:
+        rows = self.db.execute("SELECT * FROM scan_findings WHERE active=1 ORDER BY first_seen, fingerprint").fetchall()
+        ignored = self.ignored_fingerprints()
+        return [Finding.from_dict({k: r[k] for k in r.keys() if k not in ("first_seen", "last_seen", "active")})
+                for r in rows if include_ignored or r["fingerprint"] not in ignored]
+
+    def finding_first_seen(self) -> dict[str, float]:
+        return {r[0]: r[1] for r in self.db.execute("SELECT fingerprint, first_seen FROM scan_findings WHERE active=1")}
+
+    def ignore(self, fingerprint: str, now: float, note: str = "") -> None:
+        if not re.fullmatch(r"[0-9a-f]{12}", fingerprint):
+            raise StoreError(f"not a finding fingerprint: {fingerprint!r} (12 hex characters, shown by `sweep scan`)")
+        with self.db:
+            self.db.execute("INSERT OR REPLACE INTO scan_ignores (fingerprint, ts, note) VALUES (?,?,?)", (fingerprint, now, note[:200]))
+
+    def ignored_fingerprints(self) -> set[str]:
+        return {r[0] for r in self.db.execute("SELECT fingerprint FROM scan_ignores")}
+
+    # -- conflicts
+    def record_conflicts(self, ts: float, conflicts: list[Conflict], hosts_ok: set[str]) -> None:
+        seen = {c.fingerprint for c in conflicts}
+        with self.db:
+            for c in conflicts:
+                self.db.execute(
+                    "INSERT INTO conflicts (fingerprint, kind, size, hosts, payload, first_seen, last_seen, active) VALUES (?,?,?,?,?,?,?,1)"
+                    " ON CONFLICT(fingerprint) DO UPDATE SET size=excluded.size, hosts=excluded.hosts, payload=excluded.payload, "
+                    "last_seen=excluded.last_seen, active=1",
+                    (c.fingerprint, str(c.kind), c.size, _j(sorted(c.hosts)), _j(c.to_dict()), ts, ts))
+            for r in self.db.execute("SELECT fingerprint, hosts FROM conflicts WHERE active=1").fetchall():
+                if r["fingerprint"] not in seen and set(json.loads(r["hosts"])) <= hosts_ok:
+                    self.db.execute("UPDATE conflicts SET active=0 WHERE fingerprint=?", (r["fingerprint"],))
+
+    def active_conflicts(self) -> list[tuple[Conflict, float]]:
+        """Active conflicts with the time they were first seen."""
+        rows = self.db.execute("SELECT payload, first_seen FROM conflicts WHERE active=1 ORDER BY size DESC, fingerprint").fetchall()
+        return [(Conflict.from_dict(json.loads(r["payload"])), r["first_seen"]) for r in rows]
+
+    # -- close audit (append-only)
+    def audit_close(self, ts: float, actor: str, host: str, pane_id: str, item_id: str | None, outcome: str, why: str,
+                    evidence: dict) -> None:
+        with self.db:
+            self.db.execute("INSERT INTO close_audit (ts, actor, host, pane_id, item_id, outcome, why, evidence) VALUES (?,?,?,?,?,?,?,?)",
+                            (ts, actor, host, pane_id, item_id, outcome, why, _j(evidence)))
+
+    def close_audit(self) -> list[dict]:
+        return [dict(r) | {"evidence": json.loads(r["evidence"])} for r in self.db.execute("SELECT * FROM close_audit ORDER BY id")]
 
     # -- inbox state transitions
     def acknowledge(self, ref: str, now: float, *, snooze_s: float | None = None) -> Item:

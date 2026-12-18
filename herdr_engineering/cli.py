@@ -724,9 +724,30 @@ def _build_parser() -> argparse.ArgumentParser:
     ib.add_argument("--json", action="store_true", dest="inbox_json", help="print the inbox as JSON")
     ib.add_argument("--limit", type=int, default=None, metavar="N", help="show at most N items")
     ib.add_argument("--host", default=None, dest="inbox_host", metavar="LABEL", help="only this host")
-    ib.add_argument("--refresh", action="store_true", help="run a sweep first so the inbox is current")
+    ib.add_argument("--refresh", action="store_true", help="run a sweep first so the inbox is current (a failed refresh exits 1 and marks the data STALE)")
     ib.add_argument("--store", default=None, dest="inbox_store", metavar="FILE", help="work-item store file")
     ib.set_defaults(func=_cmd_sweep_inbox, inbox_action=None)
+    cs = ssub.add_parser("close-stale", help="close the panes whose work is demonstrably finished (dry run unless --apply)")
+    cs.add_argument("--host", action="append", default=None, metavar="LABEL", help="only this host (repeatable); --apply needs --host or --all-hosts")
+    cs.add_argument("--all-hosts", action="store_true", help="every host (required with --apply unless --host is given)")
+    cs.add_argument("--apply", action="store_true", help="actually close the eligible panes (default: print what would be closed and why)")
+    cs.add_argument("--limit", type=int, default=10, metavar="N", help="close at most N panes per run (default 10)")
+    cs.add_argument("--min-quiet", default="6h", metavar="DURATION", help="a pane's last output must be older than this (default 6h)")
+    cs.add_argument("--also-worktrees", action="store_true", help="also print `herdr-eng cleanup --scope worktree` commands (never run)")
+    cs.add_argument("--json", action="store_true", dest="sub_json", help="print the plan or result as JSON")
+    cs.add_argument("--store", default=None, dest="sub_store", metavar="FILE", help="work-item store file")
+    cs.set_defaults(func=_cmd_sweep_close_stale)
+    sc = ssub.add_parser("scan", help="read-only scan of pane tails and probe data for secrets and hygiene problems (redacted previews only)")
+    sc.add_argument("--ignore", action="append", default=None, metavar="FINGERPRINT", help="silence a finding (stored; repeatable)")
+    sc.add_argument("--json", action="store_true", dest="sub_json", help="print the findings as JSON")
+    sc.add_argument("--refresh", action="store_true", help="run a sweep first")
+    sc.add_argument("--store", default=None, dest="sub_store", metavar="FILE", help="work-item store file")
+    sc.set_defaults(func=_cmd_sweep_scan)
+    cf = ssub.add_parser("conflicts", help="where live agent sessions are about to step on each other (advice only)")
+    cf.add_argument("--json", action="store_true", dest="sub_json", help="print the conflicts as JSON")
+    cf.add_argument("--refresh", action="store_true", help="run a sweep first")
+    cf.add_argument("--store", default=None, dest="sub_store", metavar="FILE", help="work-item store file")
+    cf.set_defaults(func=_cmd_sweep_conflicts)
     isub = ib.add_subparsers(dest="inbox_action")
     ack = isub.add_parser("ack", help="acknowledge an item: hide it until its verdict or reasons change (or --snooze)")
     ack.add_argument("item_id")
@@ -1995,18 +2016,36 @@ def _cmd_sweep(args) -> int:
     return fsw.run(args.host, opts, Path(args.out) if args.out else None, Path.cwd(), args.json, mode)
 
 
+def _sweep_store_path(args) -> Path | None:
+    chosen = getattr(args, "inbox_store", None) or getattr(args, "sub_store", None) or args.store
+    return Path(chosen) if chosen else None
+
+
+def _data_age_line(age: float | None, failures: list[str]) -> str:
+    from . import fleet_inbox as inbox
+    when = "no sweep recorded yet" if age is None else f"data from the last sweep, {inbox.format_age(age)} ago"
+    return f"STALE: refresh failed, {when}" if failures else when
+
+
+def _refresh_or_report(args, path: Path | None, now: float) -> list[str]:
+    """Run the quiet refresh when asked; each failure is printed on stderr and returned."""
+    from . import fleet_sweep as fsw
+    if not getattr(args, "refresh", False):
+        return []
+    failures = fsw.refresh(path, now)
+    for line in failures:
+        print(f"sweep: refresh failed: {line}", file=sys.stderr)
+    return failures
+
+
 def _cmd_sweep_inbox(args) -> int:
     import time
 
     from . import fleet_inbox as inbox
-    from . import fleet_sweep as fsw
     from . import fleet_sweep_store as store_mod
-    path = Path(args.inbox_store or args.store) if (args.inbox_store or args.store) else None
+    path = _sweep_store_path(args)
     now = time.time()
-    if args.refresh:
-        mode = fsw.Mode(store_path=path)
-        with contextlib.redirect_stdout(io.StringIO()):
-            fsw.run(None, fsw.Options(tails=40), None, Path.cwd(), False, mode, now)
+    failures = _refresh_or_report(args, path, now)
     try:
         with store_mod.Store(path or store_mod.default_path()) as store:
             action = args.inbox_action
@@ -2020,15 +2059,85 @@ def _cmd_sweep_inbox(args) -> int:
                 print(f"{store.reopen(args.item_id).id}: reopened")
             else:
                 entries = inbox.build_inbox(store, now, host=args.inbox_host, limit=args.limit)
+                last = store.last_sweep_ts()
+                age = None if last is None else max(0.0, now - last)
                 if args.inbox_json:
-                    print(json.dumps({"generated_at": store_mod.iso(now), "count": len(entries), "items": [e.to_dict() for e in entries]},
-                                     indent=2, sort_keys=True))
+                    print(json.dumps({"generated_at": store_mod.iso(now), "count": len(entries), "stale": bool(failures),
+                                      "data_age_s": None if age is None else int(age), "refresh_failures": failures,
+                                      "items": [e.to_dict() for e in entries]}, indent=2, sort_keys=True))
                 else:
+                    print(_data_age_line(age, failures))
                     print(inbox.render_inbox(entries))
     except store_mod.StoreError as exc:
         print(f"sweep inbox: {exc}", file=sys.stderr)
         return 2
-    return 0
+    return 1 if failures else 0
+
+
+def _cmd_sweep_scan(args) -> int:
+    import time
+
+    from . import fleet_scan as scan
+    from . import fleet_sweep_store as store_mod
+    path = _sweep_store_path(args)
+    now = time.time()
+    failures = _refresh_or_report(args, path, now)
+    try:
+        with store_mod.Store(path or store_mod.default_path()) as store:
+            for fp in args.ignore or []:
+                store.ignore(fp, now)
+                print(f"ignoring finding {fp}")
+            findings = store.active_findings()
+            ignored = len(store.active_findings(include_ignored=True)) - len(findings)
+            last = store.last_sweep_ts()
+    except store_mod.StoreError as exc:
+        print(f"sweep scan: {exc}", file=sys.stderr)
+        return 2
+    age = None if last is None else max(0.0, now - last)
+    if args.sub_json:
+        print(json.dumps({"stale": bool(failures), "data_age_s": None if age is None else int(age), "refresh_failures": failures,
+                          "ignored": ignored, "findings": [f.to_dict() for f in findings]}, indent=2, sort_keys=True))
+    else:
+        print(_data_age_line(age, failures))
+        print(scan.render_findings(findings, ignored=ignored))
+    return 1 if failures else 0
+
+
+def _cmd_sweep_conflicts(args) -> int:
+    import time
+
+    from . import fleet_conflicts as conflicts
+    from . import fleet_sweep_store as store_mod
+    path = _sweep_store_path(args)
+    now = time.time()
+    failures = _refresh_or_report(args, path, now)
+    try:
+        with store_mod.Store(path or store_mod.default_path()) as store:
+            found = [c for c, _ in store.active_conflicts()]
+            last = store.last_sweep_ts()
+    except store_mod.StoreError as exc:
+        print(f"sweep conflicts: {exc}", file=sys.stderr)
+        return 2
+    age = None if last is None else max(0.0, now - last)
+    if args.sub_json:
+        print(json.dumps({"stale": bool(failures), "data_age_s": None if age is None else int(age), "refresh_failures": failures,
+                          "conflicts": [c.to_dict() for c in found]}, indent=2, sort_keys=True))
+    else:
+        print(_data_age_line(age, failures))
+        print(conflicts.render_conflicts(found))
+    return 1 if failures else 0
+
+
+def _cmd_sweep_close_stale(args) -> int:
+    from . import fleet_close as close
+    from . import fleet_sweep_store as store_mod
+    try:
+        quiet = store_mod.parse_duration(args.min_quiet)
+    except store_mod.StoreError as exc:
+        print(f"sweep close-stale: {exc}", file=sys.stderr)
+        return 2
+    return close.run_close_stale(args.host, all_hosts=args.all_hosts, apply=args.apply, limit=args.limit, min_quiet_s=quiet,
+                                 also_worktrees=args.also_worktrees, store_path=_sweep_store_path(args), as_json=args.sub_json)
 
 
 def _cmd_summary_manage(args) -> int:
