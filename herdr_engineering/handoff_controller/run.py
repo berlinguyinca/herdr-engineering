@@ -490,16 +490,16 @@ def _finish(ctl: Controller, ref: SessionRef, chain: Chain, rt: PaneRuntime, pct
     worktree = ref.cwd
     allowed = push_allowed(ctl.cfg, worktree, _common_dir(worktree) if ctl.cfg.push_allowed_repos else None)
     wip: WipResult | None = None
+    if last_resort and _not_ready(ctl, ref) is not None:
+        # The deadline passed with the session still working: a session that is still working is never acted on, so
+        # nothing is typed into it (the exit text included) and no checkpoint is taken under its own files. The chain
+        # ends stuck here instead of hanging: the operator is notified and decides. This runs on every path, including
+        # when a takeover was already started (`chain.takeover_started`): the `ready()` function inside `run_takeover`
+        # re-reads the pane before every call to herdr-handoff, but without this guard a chain past the deadline would
+        # wait forever when `ready()` keeps returning False.
+        _stuck(ctl, ref, chain.chain_id, StuckReason.SOURCE_STILL_WORKING.value, pct)
+        return
     if not chain.takeover_started:
-        if last_resort and _not_ready(ctl, ref) is not None:
-            # The deadline passed with the session still working and no takeover was started yet: a session that is
-            # still working is never acted on, so nothing is typed into it (the exit text included) and no checkpoint
-            # is taken under its own files. The chain ends stuck here instead of hanging: the operator is notified and
-            # decides. When a takeover was already started (`chain.takeover_started`), the guard is skipped: the
-            # `ready()` function inside `run_takeover` re-reads the pane before every call to herdr-handoff, so a pane
-            # that became busy again leaves the chain open for the next tick rather than ending it stuck.
-            _stuck(ctl, ref, chain.chain_id, StuckReason.SOURCE_STILL_WORKING.value, pct)
-            return
         wip = _checkpoint(ctl, ref, chain.chain_id, worktree, allowed, pct)
         if wip is None:
             return
