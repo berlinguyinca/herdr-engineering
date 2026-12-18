@@ -433,9 +433,12 @@ async def ensure_partitions(conn, days_ahead: int) -> PartitionOutcome:
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 - one day's failure must not stop the days after it
+            import asyncpg
             # The DEFAULT partition already holds a row for this day, so its implicit constraint forbids the
-            # new partition. Skip it and carry on: the next day is unrelated and still worth creating.
-            if "constraint" in str(exc).lower() or "would be violated" in str(exc).lower():
+            # new partition: a CheckViolationError (SQLSTATE 23514). Skip it and carry on: the next day is
+            # unrelated and still worth creating. Any other failure is raised: matching on message text would
+            # report unrelated DDL errors as "blocked" and hide them.
+            if isinstance(exc, asyncpg.exceptions.CheckViolationError):
                 blocked.append(part_name)
                 continue
             raise

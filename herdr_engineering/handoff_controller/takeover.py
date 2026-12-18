@@ -29,7 +29,8 @@ from .handoff_cli import HandoffCli, HandoffCliResult
 from .herdr_cli import AgentPane, HerdrCli, harness_for_agent_name
 from .proc import detail_line, log_output
 
-SOURCE_KEPT = "source_kept"  # the `reason` of a `handoff.succeeded` whose source pane stays open for questions
+SOURCE_KEPT = "source_kept"  # the `reason` of a `handoff.succeeded` whose source pane stays open; only a takeover
+# run with `--keep-source` produces one, and `run_takeover` never does (keep_source=False), so this module never emits it
 _CLOSED_PHASES = frozenset({"source_closed", "already_closed"})
 _CONFIRMED_PHASES = frozenset({"confirmed", "source_exit_failed"})  # the child is proven live; the source stays open
 
@@ -39,7 +40,8 @@ class Action(Enum):
     DONE = auto()  # the record says the source pane is closed
     STUCK = auto()  # a successor is recorded without a launched child: launching again could make a second one
     LAUNCH_UNKNOWN = auto()  # a takeover died between placing the pane and recording it: a child may exist
-    SUCCESSOR_LIVE = auto()  # after the attempts: the child is confirmed live (the source is kept either way)
+    SUCCESSOR_LIVE = auto()  # after the attempts: the child is confirmed live, but the record never reached a
+    # closed phase: only the close failed, and the chain ends stuck (SOURCE_NOT_CLOSED_SUCCESSOR_LIVE)
     FAILED = auto()  # after the attempts: no confirmed child; the source keeps running untouched
 
 
