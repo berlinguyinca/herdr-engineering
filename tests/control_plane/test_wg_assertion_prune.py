@@ -152,3 +152,17 @@ def test_prune_sql_targets_occurred_at_not_created_at():
               / "herdr_engineering" / "control_plane" / "wg_assertion_prune.py").read_text()
     assert "occurred_at" in source
     assert "created_at" not in source, "wg_assertion has no created_at column (migration 0034)"
+
+
+def test_a_negative_ttl_is_refused():
+    """A negative ttl_days moves the cutoff into the future; the config must reject it."""
+    with pytest.raises(ValueError, match="ttl_days must not be negative"):
+        PruneConfig(ttl_days=-1)
+
+
+def test_a_non_positive_batch_size_is_refused():
+    """A batch_size of 0 or less would loop forever or raise; the config must reject it."""
+    with pytest.raises(ValueError, match="batch_size must be positive"):
+        PruneConfig(batch_size=0)
+    with pytest.raises(ValueError, match="batch_size must be positive"):
+        PruneConfig(batch_size=-10)
