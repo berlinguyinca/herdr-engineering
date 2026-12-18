@@ -47,6 +47,7 @@ PROJECTION_SCHEMA_VERSION = 2
 # is unchanged because restored state is not.
 
 # NO_STATE_CHANGE: this PR replaces the all-files code_fingerprint() hash with
+# NO_STATE_CHANGE: cli.py only adds the sweep close-stale, scan and conflicts subcommands; they read pane state and write the sweep store, never projection state, so no restored state changes.
 # the explicit PROJECTION_SCHEMA_VERSION constant and drops the hand-edited
 # compatibility aliases; the reducers themselves and the capsule format are
 # unchanged, so restored state is identical across the switch.
