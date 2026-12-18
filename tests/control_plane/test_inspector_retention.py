@@ -159,8 +159,8 @@ def test_dry_run_reports_without_dropping(pg):
     assert exists is True, "dry_run dropped a partition"
 
 
-def test_a_disabled_job_does_no_work_at_all(pg):
-    """enabled=False returns empty without even reading the catalog, so an unconfigured deployment is idle."""
+def test_a_disabled_job_does_not_drop_but_reports(pg):
+    """enabled=False, dry_run=False: the job reports what it would drop but does not drop."""
     loop, asyncpg, dsn, conn = pg
 
     async def go(conn):
@@ -170,7 +170,7 @@ def test_a_disabled_job_does_no_work_at_all(pg):
         return result, exists
 
     result, exists = loop.run_until_complete(go(conn))
-    assert result == []
+    assert len(result) > 0, "a disabled job should report what it would drop"
     assert exists is True, "a disabled job dropped a partition"
 
 

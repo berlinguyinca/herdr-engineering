@@ -96,14 +96,10 @@ async def plan(conn, cfg: RetentionConfig) -> list[str]:
 async def run(conn, cfg: RetentionConfig) -> list[str]:
     """Drop the expired partitions, or report them. Returns the partitions it acted on.
 
-    A disabled job returns ``[]`` without even looking, so an unconfigured deployment does no work at all. An
-    enabled dry run returns the partitions it *would* drop, which is what an operator wants to see before
-    flipping ``dry_run`` off.
+    When ``dry_run`` is True, the job reports what it *would* drop without dropping anything. This works whether
+    ``enabled`` is True or False, so an operator can see the state before flipping ``enabled`` on. Only an enabled,
+    non-dry-run call actually drops.
     """
-    if not cfg.enabled:
-        log.info("inspector partition retention is disabled (enabled=False); nothing to do")
-        return []
-
     expired = await plan(conn, cfg)
     if not expired:
         log.info("no inspector partitions older than %d days", cfg.ttl_days)
@@ -111,6 +107,10 @@ async def run(conn, cfg: RetentionConfig) -> list[str]:
 
     if cfg.dry_run:
         log.info("dry run: would drop %d partition(s): %s", len(expired), ", ".join(expired))
+        return expired
+
+    if not cfg.enabled:
+        log.info("inspector partition retention is disabled (enabled=False); not dropping")
         return expired
 
     dropped: list[str] = []
@@ -141,6 +141,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.ttl_days < 0:
         parser.error("--ttl-days must not be negative")
 
+    # When enabled is absent, force dry_run on so plan() still reads the catalog and reports.
     cfg = RetentionConfig(ttl_days=args.ttl_days, enabled=args.enabled,
                           dry_run=args.dry_run or not args.enabled)
 
