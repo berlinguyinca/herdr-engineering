@@ -74,6 +74,7 @@ herdr_engineering = ["*.mjs", "secrets_registry.yaml", "extension_data/*.ts", "s
                      "skill_data/herdr-join/*.md", "skill_data/herdr-join/adapters/*.md",
                      "skill_data/ship/*.md", "skill_data/ship/adapters/*.md",
                      "skill_data/herdr-update/*.md", "skill_data/herdr-update/adapters/*.md",
+                     "skill_data/herdr-sweep/*.md", "skill_data/herdr-sweep/adapters/*.md",
                      "control_plane/share_static/*.html", "control_plane/share_static/*.js",
                      "control_plane/share_static/*.css", "control_plane/share_static/fonts/*.woff2",
                      "control_plane/share_static/fonts/OFL.txt", "control_plane/share_static/vendor/pdfjs/*",

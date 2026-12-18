@@ -680,6 +680,15 @@ handoff, rollback, flags and grants), [release checklist](docs/operations/lineag
 off or additive by default; configuration is YAML only. Install and test: `pip install -e '.[dev,collab,review-gate,federation]'`, then
 `python3 -m pytest tests/control_plane/test_artifact_scope.py tests/control_plane/test_lineage_metrics.py -q`.
 
+## Fleet sweep (`herdr-eng sweep`, `/herdr-sweep`)
+
+`herdr-eng sweep [--host H] [--no-fetch] [--tails N] [--json] [--out DIR]` is a read-only census of every agent pane on
+every host: per distinct git toplevel it fetches, then reports branch, upstream, ahead/behind, dirty files, last commit,
+PR and CI state, plus closed-enum flags (`pr_merged`, `needs_rebase`, `dirty`, `no_upstream`, `no_pr`, `cwd_missing`,
+`usage_limit_hint`). The `herdr-sweep` skill (`/herdr-sweep`, `/herdr::sweep`; installed on every harness and fleet host
+with the other skills) fans out read-only readers over the result and writes the "what is left" report. See
+`docs/operations/fleet-sweep.md`.
+
 ## Contributing
 
 See `CONTRIBUTING.md`. In short: run `scripts/validate.sh` (lint + tests +

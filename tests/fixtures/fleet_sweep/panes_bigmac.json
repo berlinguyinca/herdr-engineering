@@ -1,0 +1,141 @@
+{
+ "id": "cli:pane:list",
+ "result": {
+  "panes": [
+   {
+    "agent_status": "idle",
+    "pane_id": "w8:p7",
+    "workspace_id": "w8",
+    "tab_id": "w8:t1",
+    "cwd": "/Users/user/.local/share/worktrees/iw-deploy-event-timing",
+    "focused": false,
+    "revision": 2,
+    "terminal_title_stripped": "Example title 0",
+    "title": "example-repo: task 0",
+    "agent": "pi",
+    "foreground_cwd": "/Users/user/.local/share/worktrees/iw-deploy-event-timing",
+    "label": "example label 0",
+    "agent_session": {
+     "agent": "pi",
+     "kind": "id",
+     "source": "herdr:pi",
+     "value": "00000000-0000-4000-8000-000000000000"
+    },
+    "tokens": {
+     "handoff_id": "handoff_00000000000000000000000000000000"
+    }
+   },
+   {
+    "agent_status": "unknown",
+    "pane_id": "w8:p2",
+    "workspace_id": "w8",
+    "tab_id": "w8:t1",
+    "cwd": "/Users/user",
+    "focused": false,
+    "revision": 0,
+    "terminal_title_stripped": "Example title 1",
+    "title": "example-repo: task 1",
+    "foreground_cwd": "/Users/user"
+   },
+   {
+    "agent_status": "working",
+    "pane_id": "w9:p3",
+    "workspace_id": "w9",
+    "tab_id": "w9:t1",
+    "cwd": "/Users/user/.local/share/worktrees/herdr-engineering-secrets-notes",
+    "focused": false,
+    "revision": 2,
+    "terminal_title_stripped": "Example title 2",
+    "title": "example-repo: task 2",
+    "agent": "pi",
+    "foreground_cwd": "/Users/user/.local/share/worktrees/herdr-engineering-secrets-notes",
+    "label": "example label 2",
+    "agent_session": {
+     "agent": "pi",
+     "kind": "id",
+     "source": "herdr:pi",
+     "value": "00000000-0000-4000-8000-000000000002"
+    },
+    "tokens": {
+     "handoff_id": "handoff_00000000000000000000000000000002"
+    }
+   },
+   {
+    "agent_status": "unknown",
+    "pane_id": "w9:p2",
+    "workspace_id": "w9",
+    "tab_id": "w9:t1",
+    "cwd": "/Users/user",
+    "focused": false,
+    "revision": 0,
+    "terminal_title_stripped": "Example title 3",
+    "title": "example-repo: task 3",
+    "foreground_cwd": "/Users/user"
+   },
+   {
+    "agent_status": "working",
+    "pane_id": "wG:p1",
+    "workspace_id": "wG",
+    "tab_id": "wG:t1",
+    "cwd": "/Users/user",
+    "focused": false,
+    "revision": 533,
+    "terminal_title_stripped": "Example title 4",
+    "title": "example-repo: task 4",
+    "agent": "codex",
+    "foreground_cwd": "/Users/user"
+   },
+   {
+    "agent_status": "idle",
+    "pane_id": "wH:p1",
+    "workspace_id": "wH",
+    "tab_id": "wH:t1",
+    "cwd": "/Users/user",
+    "focused": false,
+    "revision": 3666,
+    "terminal_title_stripped": "Example title 5",
+    "title": "example-repo: task 5",
+    "agent": "codex",
+    "foreground_cwd": "/Users/user",
+    "label": "example label 5"
+   },
+   {
+    "agent_status": "idle",
+    "pane_id": "wH:p8",
+    "workspace_id": "wH",
+    "tab_id": "wH:t1",
+    "cwd": "/Users/user",
+    "focused": false,
+    "revision": 1099,
+    "terminal_title_stripped": "Example title 6",
+    "title": "example-repo: task 6",
+    "agent": "codex",
+    "foreground_cwd": "/Users/user",
+    "label": "example label 6"
+   },
+   {
+    "agent_status": "idle",
+    "pane_id": "w1J:p5",
+    "workspace_id": "w1J",
+    "tab_id": "w1J:t1",
+    "cwd": "/Users/user",
+    "focused": false,
+    "revision": 3,
+    "terminal_title_stripped": "Example title 7",
+    "title": "example-repo: task 7",
+    "agent": "claude",
+    "foreground_cwd": "/Users/user",
+    "label": "example label 7",
+    "agent_session": {
+     "agent": "claude",
+     "kind": "id",
+     "source": "herdr:claude",
+     "value": "00000000-0000-4000-8000-000000000007"
+    },
+    "tokens": {
+     "handoff_id": "handoff_00000000000000000000000000000007"
+    }
+   }
+  ]
+ }
+}
