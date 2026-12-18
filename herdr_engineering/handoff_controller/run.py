@@ -553,9 +553,10 @@ def _finish_when_ready(ctl: Controller, ref: SessionRef, chain: Chain, rt: PaneR
     herdr-handoff. Until `briefing_timeout_s` after the briefing the chain waits; after that the chain is handed to
     `_finish` with `last_resort`, which never acts on a pane that is still working: it ends the chain stuck
     (`source_still_working`) and the operator is notified. A chain in a compaction an older controller began is not
-    held."""
+    held. The readiness check runs on every path, including a last-resort chain: the grace period applies there too,
+    so a pane that is briefly busy after the fallback write is not ended red immediately."""
     why = None
-    if not chain.compacting and not chain.last_resort:
+    if not chain.compacting:
         try:
             why = _not_ready(ctl, ref)
         except Exception as exc:  # a read that keeps failing ends the chain like any other failure to finish it
@@ -637,8 +638,8 @@ def _last_resort(ctl: Controller, ref: SessionRef, chain: Chain, rt: PaneRuntime
     """Over the ceiling with no order typed: a fallback briefing, then `_finish_when_ready`. The fallback writer can
     block the tick for `fallback_timeout_s`; after it returns, `_finish_when_ready` gives the pane
     `briefing_timeout_s` of grace before ending the chain stuck (`source_still_working`), so a pane that is busy for
-    only a moment is not ended red immediately. `last_resort` is not set on the chain here: `_finish_when_ready`
-    sets it when the grace period expires, and `_finish` reads it from the chain."""
+    only a moment is not ended red immediately. The grace period survives a restart because `_finish_when_ready`
+    reads `briefing_at` from the chain (rebuilt from the event log) and checks the deadline on every tick."""
     found = _write_fallback(ctl, ref, chain.chain_id, pct, last_resort=True)
     if found is not None:
         now = ctl.now()

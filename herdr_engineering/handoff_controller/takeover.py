@@ -249,6 +249,7 @@ def run_takeover(ref: SessionRef, adapter: HarnessAdapter, handoff_id: str, cfg:
             # (herdr-handoff could not send the exit text). Retrying cannot help: a second takeover reuses the
             # recorded child and would not close the source either. Leave the chain for post-loop resolution, which
             # reports the successor as live and names the source as still open.
+            last = result.reason or last  # keep herdr-handoff's refusal text for the SOURCE_NOT_CLOSED_SUCCESSOR_LIVE detail
             last_pane = result.child_pane or last_pane
             break
         last, last_pane = result.reason, result.child_pane or last_pane

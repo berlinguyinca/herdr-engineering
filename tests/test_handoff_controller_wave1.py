@@ -301,7 +301,7 @@ def test_the_over_the_ceiling_last_resort_still_needs_no_ready_pane_to_write_the
     assert w.names() == ["handoff.triggered", "handoff.waiting"]
     w.clock[0] += D + 1  # the drain timeout passed without the order typed: the last resort writes the briefing
     w.tick(w.pane("p1", "working"))
-    assert w.names()[-1] == "handoff.stuck" and w.events()[-1].colour is Colour.RED
+    assert w.names()[-1] == "handoff.stuck" and w.events()[-1].colour is Colour.RED  # no briefing: the chain ends red
 
 
 @pytest.mark.parametrize("status", ["working", "idle"])
@@ -317,6 +317,7 @@ def test_the_last_resort_makes_no_checkpoint_commit_under_a_working_session(tmp_
     w.ctl.log.append(_event("handoff.triggered", start, chain="c1", session="s-p1", reason="over_ceiling"))
     w.ctl.log.append(_event("handoff.briefing_fallback", start + 2, chain="c1", session="s-p1",
                             handoff_id="handoff_" + "b" * 32, reason="over_ceiling"))
+    w.clock[0] += B + 1  # the grace period after the fallback write expired: a session still working is never acted on
     w.tick(w.pane("p1", status))
     after = subprocess.run(["git", "-C", str(w.repo), "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout
     dirty = subprocess.run(["git", "-C", str(w.repo), "status", "--porcelain", "--untracked-files=no"], check=True,
