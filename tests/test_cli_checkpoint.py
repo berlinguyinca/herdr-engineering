@@ -38,7 +38,7 @@ def test_explicit_checkpoint_order_cleanup_and_sanitization(monkeypatch, capsys,
     def load(dsn, **policy):
         calls.append('load')
         assert policy == {'host_aliases': {'a': 'b'}, 'inspector_limits': cp['inspector_limits'],
-                          'checkpoint_budgets': CheckpointBudgets(100_000, 600_000, 2_000_000, 500_000), 'inspector_snapshots': False, 'lock_wait': 0.0}
+                          'checkpoint_budgets': CheckpointBudgets(100_000, 600_000, 2_000_000, 500_000), 'inspector_snapshots': False, 'usage_raw_retention_days': 14, 'lock_wait': 0.0}
         if failure == 'load':
             raise RuntimeError('postgres://secret')
         return {'counts': {'events': 2}, 'recovery_info': {'mode': 'checkpoint'}}
@@ -106,7 +106,7 @@ def test_worker_refresh_lifecycle_preserves_upstream_flows(
             assert dsn == cp['pg_dsn']
             assert kwargs == {'host_aliases': {'a': 'b'}, 'inspector_limits': {},
                               'checkpoint_budgets': CheckpointBudgets(100_000, 600_000, 2_000_000, 500_000),
-                              'heap_release': True, 'inspector_snapshots': False}
+                              'heap_release': True, 'inspector_snapshots': False, 'usage_raw_retention_days': 14}
             events.append('refresh-init')
 
         def start(self):

@@ -1,7 +1,8 @@
 """pi-rollout: decision logic on recorded live herdr JSON, real git repos, real stage-release.py, real herdr (read-only).
 
 Fixtures in tests/fixtures/pi_rollout are verbatim `herdr 0.9.5` output (agent list/get, pane process-info,
-integration status). pane_read_resume.txt is the tail of a real `herdr pane read` captured on bigmac on
+integration status). process_info.json is macOS (`argv0` key); process_info_argv.json was captured on Linux
+(bender, 2026-12-16), where the same herdr reports `argv` (a list) and `name` instead. pane_read_resume.txt is the tail of a real `herdr pane read` captured on bigmac on
 2026-12-10, right after `/quit` in a pi pane during the manual rollout this command automates. The agent_session/tokens variants
 are the recorded agents with the schema's `AgentInfo.agent_session` and `tokens.pi_eng_rev` fields added.
 """
@@ -120,6 +121,25 @@ def test_plan_report_lists_target_and_actions():
 def test_process_info_fixture_matches_accessor_shape():
     info = load("process_info.json")["result"]["process_info"]
     assert isinstance(info["foreground_processes"][0]["pid"], int)
+
+
+@pytest.mark.parametrize("fixture", ["process_info.json", "process_info_argv.json"])
+def test_foreground_finds_pi_in_both_herdr_process_shapes(fixture):
+    # process_info.json: herdr 0.9.5 on macOS, `argv0` key (node process launched as pi).
+    # process_info_argv.json: herdr 0.9.5 on Linux, captured live 2026-12-16: `argv` list + `name`, no `argv0`.
+    # Reading only `argv0` skipped every live pi pane as "foreground process is not pi".
+    info = load(fixture)["result"]["process_info"]
+    fg = pr.foreground_process(info)
+    assert fg is not None and fg["argv0"] == "pi" and isinstance(fg["pid"], int)
+
+
+def test_foreground_falls_back_to_first_process_with_normalized_argv0():
+    info = {"foreground_processes": [{"argv": ["-bash"], "name": "bash", "pid": 7}]}
+    fg = pr.foreground_process(info)
+    assert fg["pid"] == 7 and pr.at_shell(fg)
+    assert pr.foreground_process({"foreground_processes": []}) is None
+    by_path = pr.foreground_process({"foreground_processes": [{"argv": ["/usr/local/bin/pi"], "pid": 9}]})
+    assert by_path["argv0"] == "pi"
 
 
 # ---- records ------------------------------------------------------------------------------------
@@ -357,3 +377,169 @@ def test_remote_restart_rejects_a_malformed_revision_before_touching_panes(bad, 
     assert rc == 1
     assert "40 lowercase hex" in capsys.readouterr().err
     assert not state.exists()                     # nothing ran, so nothing was recorded
+
+
+def test_session_id_from_a_path_agent_session():
+    # herdr's installed pi integration reports the session as the JSONL file (kind "path"), captured live
+    # 2026-12-16. The id pi prints in its resume hint is the uuid after the last `_` of the file name;
+    # ignoring path sessions left every restarted pane at a shell when the resume hint had scrolled.
+    (pane,) = pr.parse_pi_panes(load("agent_get_session_path.json"))
+    assert (pane.session_id, pane.session_source) == ("01a1bdc0-4d5e-7086-a4c2-6ff7896da9fd", "agent_session")
+    assert pr.resolve_session(pane, None) == ("01a1bdc0-4d5e-7086-a4c2-6ff7896da9fd", "agent_session")
+
+
+@pytest.mark.parametrize("value", ["/x/sessions/notes.txt", "/x/sessions/2026_bad;rm.jsonl", "", "/x/s/_.jsonl"])
+def test_unusable_session_paths_give_no_id(value):
+    agents = {"result": {"agents": [{"agent": "pi", "pane_id": "w1:p1", "agent_status": "idle",
+                                     "agent_session": {"kind": "path", "value": value}}]}}
+    (pane,) = pr.parse_pi_panes(agents)
+    assert pane.session_id is None
+
+
+PLANNED = "01a1a796-bdf0-7080-a699-18503e9d4f21"      # uuid in the session file NAME
+HEADER = "01a1ae51-6a05-719f-85e1-a59e62a8f99a"       # id in the file's header line: what `pi --session` resolves
+HINT = f"\nTo resume this session:\n  pi --session {HEADER}\n$ "
+
+
+def test_resume_hint_beats_planned_session_id_when_they_differ():
+    # Production 2026-12-16: the file name carried PLANNED but pi only resumes by the header id it prints on /quit.
+    pane = pr.PiPane("p", "idle", session_id=PLANNED, session_source="agent_session")
+    assert pr.resolve_post_quit_session(pane, HINT) == (HEADER, "resume_hint", PLANNED)
+
+
+FILLER = "".join(f"output line {i}\n" for i in range(60))
+OLD_HINT = "To resume this session:\n  pi --session 01a00000-0000-7000-8000-00000000000a\n"
+
+
+def test_planned_session_id_is_kept_when_hint_agrees_or_is_absent_or_invalid():
+    pane = pr.PiPane("p", "idle", session_id=PLANNED, session_source="agent_session")
+    same = f"To resume this session:\n  pi --session {PLANNED}\n"
+    assert pr.resolve_post_quit_session(pane, same) == (PLANNED, "agent_session", None)
+    assert pr.resolve_post_quit_session(pane, "$ ") == (PLANNED, "agent_session", None)
+    assert pr.resolve_post_quit_session(pane, None) == (PLANNED, "agent_session", None)
+    assert pr.resolve_post_quit_session(pane, "To resume this session:\n  pi --session $(x)\n") == (PLANNED, "agent_session", None)
+
+
+def test_old_hint_far_up_the_screen_does_not_hide_the_new_hint_at_the_tail():
+    # Counting markers broke when the older hint scrolled out of the pre-quit read while /quit printed the new one.
+    pane = pr.PiPane("p", "idle", session_id=PLANNED, session_source="agent_session")
+    screen = OLD_HINT + FILLER + HINT.rstrip("$ ") + "\n\n$ \n\n"
+    assert pr.resolve_post_quit_session(pane, screen) == (HEADER, "resume_hint", PLANNED)
+
+
+def test_old_hint_far_up_the_screen_is_not_a_hint_when_the_tail_has_none():
+    pane = pr.PiPane("p", "idle", session_id=PLANNED, session_source="agent_session")
+    screen = OLD_HINT + FILLER + "$ \n"
+    assert pr.resolve_post_quit_session(pane, screen) == (PLANNED, "agent_session", None)
+    bare = pr.PiPane("p", "idle")
+    assert pr.resolve_post_quit_session(bare, screen) == (None, "unknown", None)
+
+
+def test_verify_accepts_planned_id_reported_by_a_path_session_after_hint_resume():
+    ok, _ = pr.verify_new_build(T, T, None, 0.0, 1, 2, reported_session=PLANNED, expected_session=HEADER,
+                                alt_session=PLANNED)
+    assert ok
+    ok, why = pr.verify_new_build(T, T, None, 0.0, 1, 2, reported_session="other", expected_session=HEADER,
+                                  alt_session=PLANNED)
+    assert not ok and "other" in why
+
+
+def test_post_quit_without_agent_session_reads_the_tail_hint():
+    bare = pr.PiPane("p", "idle")
+    assert pr.resolve_post_quit_session(bare, HINT) == (HEADER, "pane_read", None)
+    evil = pr.PiPane("p", "idle", session_id="x; rm -rf ~", session_source="agent_session")
+    assert pr.resolve_post_quit_session(evil, HINT) == (None, "invalid", None)
+
+
+def test_rollback_identity_accepts_planned_file_name_id_after_hint_resume():
+    # After a hint-based resume herdr's path agent_session still reports the file-name uuid (PLANNED).
+    assert pr.rollback_identity_ok(PLANNED, HEADER, None, None, None, None, alt_session=PLANNED)
+    assert pr.rollback_identity_ok(HEADER, HEADER, None, None, None, None, alt_session=PLANNED)
+    assert not pr.rollback_identity_ok("01a00000-0000-7000-8000-000000000000", HEADER, None, None, None, None,
+                                       alt_session=PLANNED)
+    assert not pr.rollback_identity_ok(PLANNED, HEADER, None, None, None, None)   # no alt: only the planned id
+
+
+def test_stale_hint_inside_the_tail_before_the_current_pi_launch_is_not_read():
+    # pi exited without printing a new hint: the old hint sits just above the command that started this pi
+    pane = pr.PiPane("p", "idle", session_id=PLANNED, session_source="agent_session")
+    stale = f"To resume this session:\n  pi --session {HEADER}\nuser@host:~$ pi --session {HEADER}\nbye\nuser@host:~$ "
+    assert pr.tail_hint(stale) is None
+    assert pr.resolve_post_quit_session(pane, stale) == (PLANNED, "agent_session", None)
+    plain = f"To resume this session:\n  pi --session {HEADER}\nuser@host:~$ pi\nuser@host:~$ "
+    assert pr.tail_hint(plain) is None
+    fresh = f"user@host:~$ pi --session {PLANNED}\n... work ...\nTo resume this session:\n  pi --session {HEADER}\nuser@host:~$ "
+    assert pr.tail_hint(fresh) == HEADER
+
+
+def test_stale_hint_before_a_hand_started_pi_with_other_arguments_is_not_read():
+    for launch in ("pi -c", "pi --continue", f"pi --session {HEADER} --model y"):
+        stale = f"To resume this session:\n  pi --session {HEADER}\nuser@host:~$ {launch}\nuser@host:~$ "
+        assert pr.tail_hint(stale) is None, launch
+
+
+# ---- real pi hint format (pi-coding-agent 1.5.0 interactive-mode.js): ONE line, `<marker> <resumeCommand>` -------
+REAL = f"To resume this session: pi --session {HEADER}"
+
+
+def test_parse_real_one_line_hint_and_the_bender_screen():
+    assert pr.parse_resume_session(REAL + "\nwohlgemuth@bender:~/IdeaProjects$ ") == HEADER
+    assert pr.tail_hint(REAL + "\nwohlgemuth@bender:~/IdeaProjects$ ") == HEADER
+
+
+@pytest.mark.parametrize("cmd", [
+    f"pi --session-dir /var/tmp/sessions --session {HEADER}",
+    f"pi --session-dir '/var/tmp/my sessions' --session {HEADER}",
+    f'pi --session-dir "/var/tmp/my sessions" --session {HEADER}',
+])
+def test_parse_one_line_hint_with_session_dir(cmd):
+    assert pr.parse_resume_session(f"To resume this session: {cmd}\n$ ") == HEADER
+
+
+@pytest.mark.parametrize("text", [
+    f"To resume this session: pi --session\n{HEADER}\n$ ",                      # wrapped right after --session
+    f"To resume this session: pi --session {HEADER[:20]}\n{HEADER[20:]}\n$ ",   # wrapped inside the uuid
+    f"To resume this session: pi --session {HEADER[:8]}\n{HEADER[8:]}\n$ ",
+    f"To resume this session: pi --session-dir '/var/tmp/my sessions' --session {HEADER[:30]}\n{HEADER[30:]}\n$ ",
+])
+def test_parse_soft_wrapped_hint(text):
+    assert pr.parse_resume_session(text) == HEADER
+    assert pr.tail_hint(text) == HEADER
+
+
+def test_parse_ansi_dimmed_marker():
+    text = f"\x1b[2mTo resume this session:\x1b[22m pi --session {HEADER}\n\x1b[0m$ "
+    assert pr.parse_resume_session(text) == HEADER
+    assert pr.tail_hint(text) == HEADER
+
+
+def test_unsafe_one_line_hints_are_rejected():
+    for bad in ("rm -rf x", "pi --session $(x)", "pi --session x; rm -rf ~", "pi --session `x`"):
+        assert pr.parse_resume_session(f"To resume this session: {bad}\n$ ") is None, bad
+
+
+@pytest.mark.parametrize("prompt", ["host pi> ", "(pi) $ "])
+def test_prompts_mentioning_pi_after_a_fresh_hint_do_not_reject_it(prompt):
+    assert pr.tail_hint(f"{REAL}\n{prompt}") == HEADER
+
+
+def test_launch_guard_requires_a_prompt_terminator_before_pi():
+    for launch in ("user@host:~$ pi -c", "$ pi", "root# pi --continue", "~ % pi x", "❯ pi", "> pi -c"):
+        assert pr.PI_LAUNCH_RE.search(launch), launch
+    for text in ("Goodbye from pi", "host pi> ", "(pi) $ ", "pi --session x", "echo pi"):
+        assert not pr.PI_LAUNCH_RE.search(text), text
+    stale = f"{REAL}\nuser@host:~$ pi -c\nuser@host:~$ "
+    assert pr.tail_hint(stale) is None
+
+
+def test_hint_must_be_the_last_output_before_the_prompt():
+    assert pr.tail_hint(f"{REAL}\nuser@host:~$ ") == HEADER
+    assert pr.tail_hint(f"{REAL}\n") == HEADER
+    assert pr.tail_hint(f"{REAL}\nuser@host:~$ \n\n") == HEADER
+    # an old prompt line, then the new prompt: the launching command was not seen but the hint is not the last output
+    assert pr.tail_hint(f"{REAL}\nuser@host:~$ \nuser@host:~$ ") is None
+    # command output after the hint
+    assert pr.tail_hint(f"{REAL}\nsome command output\nuser@host:~$ ") is None
+    assert pr.tail_hint(f"{REAL}\nuser@host:~$ ls\nuser@host:~$ ") is None
+    # a last line with text after the prompt terminator is not an idle prompt
+    assert pr.tail_hint(f"{REAL}\nuser@host:~$ make") is None

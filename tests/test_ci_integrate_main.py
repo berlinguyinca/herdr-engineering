@@ -257,16 +257,16 @@ def test_artifact_handoff_and_ui_gates_fetch_full_history_for_the_merge():
         assert "--depth" not in checkout, f"{name}: a shallow checkout has no merge base with main"
 
 
-def test_main_push_pipeline_runs_the_full_suite():
-    doc = yaml.safe_load((WOODPECKER / "unit-gates-main.yml").read_text())
-    assert doc["when"] == [{"event": "push", "branch": "main"}]
-    assert doc["labels"] == {"cluster": "hive-heavy", "cpus": "8", "mem": "52G"}
-    assert doc["concurrency"]["limit"] == 1 and doc["concurrency"]["group"] == "unit-gates-main"
-    text = "\n".join(c for s in doc["steps"] for c in s["commands"])
-    assert "scripts/ci-pipeline-freshness.sh" in text and "scripts/ci/unit-gates.sh" in text
-    assert "integrate-main" not in text and "applicability" not in text, "main is tested as pushed, never skipped"
-    names = [s["name"] for s in doc["steps"]]
-    assert names.index("freshness") < names.index("unit-gates")
+def test_main_push_pipeline_runs_the_full_suite_in_shards():
+    for i in (1, 2, 3):
+        doc = yaml.safe_load((WOODPECKER / f"unit-gates-shard-{i}.yml").read_text())
+        assert {"event": "push", "branch": "main"} in doc["when"]
+        assert doc["labels"]["cluster"] == "hive-heavy"
+        assert doc["concurrency"]["limit"] == 1
+        names = [s["name"] for s in doc["steps"]]
+        assert names.index("freshness") < names.index("unit-gates")
+        text = "\n".join(c for s in doc["steps"] for c in s["commands"])
+        assert "scripts/ci-pipeline-freshness.sh" in text and "scripts/ci/unit-gates.sh" in text
 
 
 # ------------------------------------------------------------------ superseded main push --------------------------------------------
@@ -305,11 +305,16 @@ def test_superseded_pull_request_still_exits_1_without_a_marker(origin):
 
 
 def test_unit_gates_main_skips_on_the_marker(tmp_path):
-    steps_by_name = {s["name"]: s for s in steps("unit-gates-main.yml")}
-    for marked, expect_run in ((True, False), (False, True)):
-        root = tmp_path / f"ws{marked}"
+    steps_by_name = {s["name"]: s for s in steps("unit-gates-shard-1.yml")}
+    cases = (
+        ("push", "main", True, False), ("push", "main", False, True),
+        ("pull_request", "main", True, True), ("manual", "main", True, True),
+        ("push", "release", True, True),
+    )
+    for index, (event, branch, marked, expect_run) in enumerate(cases):
+        root = tmp_path / f"ws{index}"
         (root / "scripts" / "ci").mkdir(parents=True)
-        log = tmp_path / f"log{marked}"
+        log = tmp_path / f"log{index}"
         for name in ("unit-gates.sh",):
             (root / "scripts" / "ci" / name).write_text(f'#!/bin/bash\necho "{name} $* state=${{HERDR_CI_STATE:-}}" >> "{log}"\n')
         if marked:
@@ -317,6 +322,7 @@ def test_unit_gates_main_skips_on_the_marker(tmp_path):
         # Woodpecker turns $$ into $ before the shell sees the command.
         script = "\n".join(steps_by_name["unit-gates"]["commands"]).replace("$$", "$")
         env = {k: v for k, v in os.environ.items() if k != "HERDR_CI_STATE"}
+        env.update(CI_PIPELINE_EVENT=event, CI_COMMIT_BRANCH=branch)
         env["WPCI_CI_DIR"] = str(tmp_path / "ci")
         r = subprocess.run(["bash", "-c", script], cwd=root, env=env, capture_output=True, text=True)
         assert r.returncode == 0, r.stdout + r.stderr

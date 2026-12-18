@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import re
 import stat
 from pathlib import Path
 
@@ -125,18 +126,24 @@ UNITS = (
     "herdr-collab-cert-renew.timer",
     "herdr-collab-sync.timer",
     "herdr-pipelines-sync.timer",
+    "herdr-ci-report-relay.timer",
 )
 
 
-def _systemctl(env, present: tuple[str, ...], fail_disable: bool = False) -> None:
+def _systemctl(env, present: tuple[str, ...], fail_disable: bool = False, disabled: tuple[str, ...] = ()) -> None:
     """A systemctl shim (a stub executable, like the other deploy tests use): logs each call; `cat UNIT` succeeds for `present`."""
     log = env["log"]
     (env["home"] / ".ssh").mkdir(exist_ok=True)   # with a key the container can run the pipelines sync, so its host timer is retired
     (env["home"] / ".ssh/id_ed25519").write_text("k")
+    key = env["home"] / ".config/herdr-engineering/ci-report-relay.env"   # with a key file the container can run the CI report relay
+    key.parent.mkdir(parents=True, exist_ok=True)
+    key.write_text("HERDR_ENGINEERING_API_KEY=placeholder-for-test\n")
+    key.chmod(0o600)
     body = f"""echo "systemctl $*" >> {log}
 case "$*" in
   "--user cat "*) case " {' '.join(present)} " in *" $3 "*) exit 0 ;; *) echo "No files found for $3." >&2; exit 1 ;; esac ;;
   "--user disable --now "*) {'exit 1' if fail_disable else 'exit 0'} ;;
+  "--user is-enabled "*) case " {' '.join(disabled)} " in *" $3 "*) exit 1 ;; *) exit 0 ;; esac ;;
 esac
 exit 0"""
     _ds._shim(env, "systemctl", body)
@@ -156,6 +163,9 @@ def test_the_superseded_timers_are_disabled_after_the_container_is_up_and_health
     assert all(i > last_up for i, ln in enumerate(log) if ln.startswith("systemctl --user disable")), "not before the container is up"
     for u in UNITS:
         assert f"disabled superseded timer: {u}" in r.stdout
+    assert (env["home"] / ".local/state/herdr-jobs/retired-timers/herdr-ci-report-relay.timer").exists(), "a rollback may restore it"
+    stop = log.index("systemctl --user stop herdr-ci-report-relay.service")   # a host run in flight ends before the container's
+    assert stop > log.index("systemctl --user disable --now herdr-ci-report-relay.timer")
 
 
 def test_the_pipelines_timer_is_kept_when_the_container_has_no_ssh_key(env) -> None:
@@ -165,7 +175,147 @@ def test_the_pipelines_timer_is_kept_when_the_container_has_no_ssh_key(env) -> N
     assert r.returncode == 0, r.stdout + r.stderr
     assert "herdr-pipelines-sync.timer" not in _disables(env)
     assert "keeping herdr-pipelines-sync.timer enabled" in r.stderr
-    assert len(_disables(env)) == 6
+    assert len(_disables(env)) == 6   # the relay needs the ssh key too, so it stays as well
+
+
+def test_the_ci_report_relay_timer_is_kept_when_the_container_has_no_key_file(env) -> None:
+    _systemctl(env, UNITS)
+    (env["home"] / ".config/herdr-engineering/ci-report-relay.env").write_text("")
+    r = _ds.deploy(env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "herdr-ci-report-relay.timer" not in _disables(env)
+    assert "leaving herdr-ci-report-relay.timer as it is" in r.stderr
+    assert len(_disables(env)) == 7
+
+
+def test_the_ci_report_relay_timer_is_kept_when_the_container_has_no_ssh_key(env) -> None:
+    _systemctl(env, UNITS)
+    (env["home"] / ".ssh/id_ed25519").unlink()
+    r = _ds.deploy(env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "herdr-ci-report-relay.timer" not in _disables(env)
+    assert "leaving herdr-ci-report-relay.timer as it is" in r.stderr
+
+
+def test_the_ci_report_relay_timer_is_kept_when_the_container_cannot_reach_the_control_plane(env) -> None:
+    # the jobs container sits on its own bridge with Docker's DNS: if the relay's control-plane URL does not answer from INSIDE
+    # it (curl's 000: no name, no route), the host timer is the only relay that works, so it stays
+    _systemctl(env, UNITS)
+    env["env"]["STUB_JOBS_CP_CODE"] = "000"
+    r = _ds.deploy(env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "herdr-ci-report-relay.timer" not in _disables(env)
+    assert "cannot reach http://dev.lan" in r.stderr
+    assert "leaving herdr-ci-report-relay.timer as it is" in r.stderr
+    assert len(_disables(env)) == 7
+    assert any(ln.startswith("docker exec herdr-jobs curl") and "http://dev.lan/" in ln for ln in _log(env))
+
+
+def test_the_ci_report_relay_timer_is_kept_when_the_container_cannot_read_hive_over_ssh(env) -> None:
+    _systemctl(env, UNITS)
+    env["env"]["STUB_JOBS_HIVE_RC"] = "255"   # ssh's own failure status: no alias, key, known_hosts entry or route
+    r = _ds.deploy(env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "herdr-ci-report-relay.timer" not in _disables(env)
+    assert "over ssh hive" in r.stderr and "leaving herdr-ci-report-relay.timer as it is" in r.stderr
+    log = env["log"].read_text()   # the probe's script spans several lines of the docker log
+    assert "docker exec herdr-jobs sh -c" in log
+    assert 'hive "timeout 20 test -d $1"' in log, "read-only, and capped on Hive"
+
+
+def test_the_ci_report_relay_timer_is_kept_when_the_key_file_holds_no_usable_key(env) -> None:
+    _systemctl(env, UNITS)
+    env["env"]["STUB_JOBS_KEY_RC"] = "1"   # e.g. the file sets only HERDR_ENGINEERING_CONTROL_PLANE
+    r = _ds.deploy(env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "herdr-ci-report-relay.timer" not in _disables(env)
+    assert "holds no usable key" in r.stderr
+    assert "docker exec herdr-jobs python3 -c" in env["log"].read_text()
+
+
+def _stamp(env):
+    return env["home"] / ".local/state/herdr-jobs/retired-timers/herdr-ci-report-relay.timer"
+
+
+def test_a_relay_timer_the_operator_left_off_gets_no_stamp_even_when_every_check_passes(env) -> None:
+    _systemctl(env, UNITS, disabled=("herdr-ci-report-relay.timer",))
+    r = _ds.deploy(env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert not _stamp(env).exists(), "a later failed check or rollback must not switch on what the operator left off"
+    assert "herdr-ci-report-relay.timer" in _disables(env), "the already-disabled timer still gets `disable --now` (harmless, pinned)"
+    assert not any(ln.startswith("systemctl --user enable") and "herdr-ci-report-relay" in ln for ln in _log(env))
+
+
+def test_an_unwritable_stamp_keeps_the_relay_timer_and_the_deploy_succeeds(env) -> None:
+    _systemctl(env, UNITS)
+    _stamp(env).parent.parent.mkdir(parents=True, exist_ok=True)
+    _stamp(env).parent.write_text("not a directory")
+    r = _ds.deploy(env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "herdr-ci-report-relay.timer" not in _disables(env)
+    assert "could not record" in r.stderr
+
+
+def test_a_relay_timer_an_earlier_deploy_disabled_comes_back_when_the_container_cannot_relay(env) -> None:
+    _systemctl(env, UNITS, disabled=("herdr-ci-report-relay.timer",))
+    _stamp(env).parent.mkdir(parents=True)
+    _stamp(env).write_text("")
+    env["env"]["STUB_JOBS_HIVE_RC"] = "255"
+    r = _ds.deploy(env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "systemctl --user enable --now herdr-ci-report-relay.timer" in _log(env)
+    assert "re-enabled timer: herdr-ci-report-relay.timer" in r.stdout
+    assert not _stamp(env).exists()
+
+
+def test_a_relay_timer_the_operator_left_off_stays_off_when_the_container_cannot_relay(env) -> None:
+    _systemctl(env, UNITS, disabled=("herdr-ci-report-relay.timer",))
+    env["env"]["STUB_JOBS_HIVE_RC"] = "255"
+    r = _ds.deploy(env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert not any("herdr-ci-report-relay.timer" in ln and (" enable " in ln or " disable " in ln) for ln in _log(env))
+    assert "leaving herdr-ci-report-relay.timer as it is" in r.stderr
+
+
+def test_the_ci_report_relay_probe_uses_the_wrappers_control_plane_url() -> None:
+    root = Path(__file__).resolve().parents[1]
+    wrapper = (root / "deploy/control-plane/jobs/ci-report-relay.sh").read_text()
+    deploy = (root / "deploy/control-plane/deploy.sh").read_text()
+    assert "--control-plane http://dev.lan " in wrapper
+    assert "CI_RELAY_CONTROL_PLANE=http://dev.lan" in deploy
+    source = re.search(r"^CI_RELAY_SOURCE_DIR=(\S+)$", deploy, re.M).group(1)
+    assert f"--source-dir {source} " in wrapper
+
+
+def test_the_ci_report_relay_state_dir_is_private_and_an_absent_key_becomes_an_empty_placeholder(env) -> None:
+    assert _ds.deploy(env).returncode == 0
+    home = env["home"]
+    state = home / ".local/state/herdr-jobs/ci-report-relay"
+    assert stat.S_IMODE(state.stat().st_mode) == 0o700
+    placeholder = home / ".local/share/herdr-engineering/jobs-placeholder/ci-relay-key"
+    assert placeholder.is_file() and placeholder.stat().st_size == 0
+
+
+def test_the_first_deploy_seeds_only_the_relays_checkpoint_file_keeping_its_mode(env) -> None:
+    host = env["home"] / ".local/state/herdr-ci-report-relay"
+    host.mkdir(parents=True, mode=0o700)
+    (host / "checkpoint.json").write_text('{"version":1,"reports":{}}')
+    (host / "checkpoint.json").chmod(0o600)
+    (host / ".checkpoint.json.tmp123").write_text("partial")
+    assert _ds.deploy(env).returncode == 0
+    seeded = env["home"] / ".local/state/herdr-jobs/ci-report-relay"
+    assert sorted(p.name for p in seeded.iterdir()) == ["checkpoint.json"]
+    assert stat.S_IMODE((seeded / "checkpoint.json").stat().st_mode) == 0o600
+    assert (seeded / "checkpoint.json").read_text() == '{"version":1,"reports":{}}'
+
+
+def test_a_present_key_file_is_the_mount_source_and_no_placeholder_is_made(env) -> None:
+    key = env["home"] / ".config/herdr-engineering/ci-report-relay.env"
+    key.parent.mkdir(parents=True, exist_ok=True)
+    key.write_text("HERDR_ENGINEERING_API_KEY=placeholder-for-test\n")
+    key.chmod(0o600)
+    assert _ds.deploy(env).returncode == 0
+    assert not (env["home"] / ".local/share/herdr-engineering/jobs-placeholder/ci-relay-key").exists()
 
 
 def test_only_the_superseded_timers_that_exist_are_touched(env) -> None:
@@ -214,3 +364,18 @@ def test_rolling_back_to_a_release_without_the_overlay_removes_the_jobs_containe
     assert stop < rm, "stopped gracefully first, then removed"
     assert "removed the herdr-jobs container" in r.stdout
     assert _disables(env) == [], "a rolled-back deploy keeps the old release's timers"
+
+
+def test_the_container_relay_gets_a_one_time_copy_of_the_host_relays_checkpoints(env) -> None:
+    # its own directory, never the host timer's; seeded once so its first run does not re-post every report on Hive
+    host = env["home"] / ".local/state/herdr-ci-report-relay"
+    host.mkdir(parents=True, mode=0o700)
+    (host / "checkpoint.json").write_text('{"seen": 1}')
+    assert _ds.deploy(env).returncode == 0
+    own = env["home"] / ".local/state/herdr-jobs/ci-report-relay"
+    assert (own / "checkpoint.json").read_text() == '{"seen": 1}'
+    (host / "checkpoint.json").write_text('{"seen": 2}')   # a later deploy never overwrites the container's own progress
+    (own / "checkpoint.json").write_text('{"seen": 9}')
+    assert _ds.deploy(env).returncode == 0
+    assert (own / "checkpoint.json").read_text() == '{"seen": 9}'
+    assert (host / "checkpoint.json").read_text() == '{"seen": 2}', "the host relay's directory is never touched"

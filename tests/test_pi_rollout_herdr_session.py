@@ -135,6 +135,14 @@ def test_happy_restart_resumes_same_session_on_target(rig):
     assert [s[1] for s in rig.starts()] == ["sess-happy", "sess-happy"]       # same session resumed
 
 
+def test_wrapped_two_row_hint_is_read_too(rig):
+    """A narrow pane soft-wraps pi's one-line hint over two rows; the default stand-in prints the real one-line form."""
+    before = rig.launch("sess-wrap", [f"{OLD} - idle 0 0 - wrap", f"{T} - idle 0 0"])
+    res = pr.restart_pane(rig.h, before, T, time.time(), FAST)
+    assert res["result"] == "restarted", res
+    assert res["session_source"] == "pane_read" and res["session_id"] == "sess-wrap"
+
+
 def test_busy_pane_is_never_sent_quit(rig):
     before = rig.launch("sess-busy", [f"{OLD} - working 0 0"])
     res = pr.restart_pane(rig.h, before, T, time.time(), FAST)
@@ -203,3 +211,50 @@ def test_unexpected_error_keeps_the_pane_results_recorded_so_far(rig):
                        herdrs={None: rig.h}, log=lambda s: None, out=out)
     assert [p["pane"] for p in out["panes"]] == [rig.pane], out
     assert out["panes"][0]["result"] == "failed" and out["stopped"] and "canary" in out["stopped"]
+
+
+FILE_UUID = "01a1a796-bdf0-7080-a699-18503e9d4f21"      # uuid A: in the session file NAME (what herdr's path session yields)
+HEADER_ID = "01a1ae51-6a05-719f-85e1-a59e62a8f99a"      # id B: in the file header, printed by pi in the resume hint
+
+
+class PathSessionHerdr(pr.Herdr):
+    """Real herdr for everything (panes, process-info, read, type, tokens). Only `pane()` overlays the planned id A as
+    herdr's real pi integration reports it (agent_session kind "path"): herdr 0.9.5 never exposes a session reported
+    through `pane report-agent-session` / `--agent-session-path` in `agent get` (probed: both ids and paths, sources
+    `standin` and `herdr:pi`), so the stand-in cannot make a real herdr say it. The overlay is dropped once the stand-in releases the agent (real herdr pane() then returns None)."""
+
+    def pane(self, pane_id):
+        p = super().pane(pane_id)
+        return None if p is None else pr.PiPane(**{**p.__dict__, "session_id": FILE_UUID, "session_source": "agent_session"})
+
+
+def _path_rig(rig, lines):
+    rig.h = PathSessionHerdr(session=rig.name)
+    return rig.launch(FILE_UUID, lines)
+
+
+def test_hint_at_tail_beats_file_name_id_with_an_old_hint_far_up(rig):
+    """The pane's agent_session says A, pi prints B in its /quit hint, and an older hint sits far up the screen: the
+    restart types `pi --session B`, records resume_hint with planned A."""
+    ctl = f"{OLD} - idle 0 0 {HEADER_ID}"
+    rig.herdr("pane", "run", rig.pane,
+              "printf 'To resume this session:\\n  pi --session 01a00000-0000-7000-8000-00000000000a\\n'; seq 1 120")
+    before = _path_rig(rig, [ctl, f"{T} - idle 0 0 {HEADER_ID}"])
+    res = pr.restart_pane(rig.h, before, T, time.time(), FAST)
+    assert res["result"] == "restarted", res
+    assert res["session_source"] == "resume_hint" and res["session_id"] == HEADER_ID
+    assert res["planned_session_id"] == FILE_UUID
+    assert [s[1] for s in rig.starts()] == [FILE_UUID, HEADER_ID]            # what was typed: pi --session B
+    assert HEADER_ID in rig.herdr("pane", "read", rig.pane, "--lines", "60")
+
+
+def test_rollback_accepts_live_pane_reporting_file_name_id_after_hint_resume(rig):
+    _path_rig(rig, [f"{OLD} - idle 0 0 {HEADER_ID}", f"{BAD} - idle 0 0 {HEADER_ID}",
+                             f"{OLD} - idle 0 0 {HEADER_ID}"])
+    restaged = []
+    out = pr.run_restart([None], T, OLD, time.time(), FAST, canary=rig.pane, restage=restaged.append,
+                         herdrs={None: rig.h}, log=lambda s: None)
+    assert out["panes"][0]["session_source"] == "resume_hint" and out["panes"][0]["planned_session_id"] == FILE_UUID
+    assert restaged == [OLD]
+    assert out["rollback"]["result"] == "restarted", out                    # live pane reports A, session B accepted
+    assert [s[1] for s in rig.starts()] == [FILE_UUID, HEADER_ID, HEADER_ID]

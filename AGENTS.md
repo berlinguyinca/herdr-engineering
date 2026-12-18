@@ -12,7 +12,7 @@ Repo-specific rules. They add to the global rules in `~/.agent-rules/AGENTS.md` 
 - Never edit the `## [Unreleased]` section of `CHANGELOG.md` in a pull request: add one file `changelog.d/<branch-with-dashes>.md` starting with a `### <Kind>: <title>` heading (see `changelog.d/README.md`). Parallel PRs that all edit the top of CHANGELOG.md conflict on GitHub's merge, which CI uses, and each conflict costs a full CI run. `python3 scripts/changelog.py render` shows the result; `collect` folds the fragments in at release time.
 
 ## CI
-- CI is Woodpecker only, at ci.metabolomics.us (repo id 120); GitHub Actions is not used. `unit-gates` is slow and sometimes hangs at the one-hour limit with a truncated log; retrigger with an empty commit rather than assuming a code failure, and say so when you do.
+- CI is Woodpecker only, at ci.metabolomics.us (repo id 140 since December 2026, earlier 120; `/api/repos/lookup/berlinguyinca/herdr-engineering` gives the current id); GitHub Actions is not used. `unit-gates` is slow and sometimes hangs at the one-hour limit with a truncated log; retrigger with an empty commit rather than assuming a code failure, and say so when you do.
 - Never use or write Woodpecker tokens. Unauthenticated API reads work.
 
 ## Installed copy

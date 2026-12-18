@@ -26,6 +26,20 @@ returns nonzero when preparation or publication fails. JSON output contains only
 sanitized errors, counts and recovery timings. A successful ordinary legacy
 replay does not count as a published projection checkpoint.
 
+### Bounded streams
+
+The capsule holds `repo.events`, and two streams once grew past the 1 GiB decoded section limit
+(`projection checkpoint section exceeds the decoded byte limit`, 2026-12-05 on). Both are bounded now, in memory
+and in every exported capsule, whatever the journal holds:
+
+- `scheduler_observation`: the newest 500 events per host. Readers use only the latest observation, and telemetry
+  keeps 500 samples per host, so derived state is identical. The web sweep also deletes the older durable rows
+  (`DurableEventSink.prune_scheduler_observations`); the type is in `RETENTION_TYPES`, so that does not force a full replay.
+- `token_usage`: events older than `control_plane.llm_proxy.raw_retention_days` are left out, even when the journal rows
+  are not swept yet. The prewarm, the worker refresh and the web host all read the key from the central
+  `fleet-config.yaml` (`deploy.sh` mounts it at `/etc/herdr/fleet`), not from `deploy/control-plane/config.yaml`, which is
+  only the sample. Production sets 4 days: hourly rollups do not exist yet, and 14 days at ~62k requests a day is ~1 GB.
+
 ### Prewarm versus the worker's refresh
 
 The running `herdr-cp-worker` refreshes the checkpoint every ~5 minutes and holds
@@ -106,7 +120,17 @@ rss_mb=` every 500,000 rows or 30 s.
 ### Prewarm limits in deploy.sh
 
 The prewarm container runs with `--init`, `--memory` (and equal `--memory-swap`) and a wall-clock limit:
-`deploy.sh --checkpoint-memory LIMIT` (default `24g`) and `--checkpoint-timeout SECONDS` (default 21600, 6 h: the measured full replay of 24.4M rows is ~9,700 s after this change, 11,157 s before; 2x headroom for growth).
+`deploy.sh --checkpoint-memory LIMIT` (default `4g`) and `--checkpoint-timeout SECONDS` (default 21600, 6 h: the measured full replay of 24.4M rows is ~9,700 s after this change, 11,157 s before; 2x headroom for growth).
+
+Deploy prewarm requires a verified checkpoint for the candidate projection schema and policy. The candidate checks its
+recovery plan in PostgreSQL before applying migrations. If no candidate can be used, deploy reports
+`schema_rebuild_required`. Run `deploy.sh --ref REF --checkpoint-only --allow-full-replay` as a separate
+job to build the candidate checkpoint while the current release serves. The job stops after prewarm and records
+`checkpoint_ready` on success. Retry the regular deploy after that receipt. The deploy checks PostgreSQL again for the
+candidate's actual checkpoint. Pass `--allow-full-replay` on a regular deploy only to explicitly allow its prewarm to
+rebuild from the journal. Older targets without the compatibility check require this override. Increase
+`--checkpoint-memory` if a measured rebuild needs more than the default.
+
 The limit is enforced by polling the backgrounded `docker run` (bash defers signals while waiting on a
 foreground child, so `timeout` could not stop it), then `docker kill`. Exceeding either limit takes the
 normal `prewarm_failed` path: the worker is resumed and no host file or service changes. An interrupt

@@ -2,6 +2,22 @@
 # Package provisioning and the status reporter precede this include. Enforcement force-pulls the shared ai-sync standard over
 # local files, so it is OFF unless the inventory sets `ai_sync_enforce: true` for the host, and it is never enabled on the
 # publisher (`ai_sync_publisher: true`), which also gets the marker file the enforcer itself refuses on.
+- name: "Create the ai-sync host configuration directory"
+  become: false
+  ansible.builtin.file:
+    path: "{{ fleet_home }}/.config/herdr-engineering"
+    state: directory
+    mode: "0700"
+
+- name: "Mark the publisher host (the enforcer refuses to run where this file exists)"
+  become: false
+  ansible.builtin.file:
+    path: "{{ fleet_home }}/.config/herdr-engineering/ai-sync-publisher"
+    state: "{{ 'touch' if (ai_sync_publisher | default(false) | bool) else 'absent' }}"
+    mode: "0644"
+    modification_time: preserve
+    access_time: preserve
+
 - name: "Deploy ai-sync enforcement"
   become: false
   when: ansible_facts['system'] == 'Linux'
@@ -21,14 +37,11 @@
       changed_when: false
       check_mode: false
 
-    - name: "Create the user unit and host config directories"
+    - name: "Create the user unit directory"
       ansible.builtin.file:
-        path: "{{ item }}"
+        path: "{{ fleet_home }}/.config/systemd/user"
         state: directory
         mode: "0755"
-      loop:
-        - "{{ fleet_home }}/.config/systemd/user"
-        - "{{ fleet_home }}/.config/herdr-engineering"
 
     - name: "Install the ai-sync enforcement service and timer"
       ansible.builtin.copy:
@@ -38,14 +51,6 @@
       loop:
         - herdr-eng-ai-sync-enforce.service
         - herdr-eng-ai-sync-enforce.timer
-
-    - name: "Mark the publisher host (the enforcer refuses to run where this file exists)"
-      ansible.builtin.file:
-        path: "{{ fleet_home }}/.config/herdr-engineering/ai-sync-publisher"
-        state: "{{ 'touch' if (ai_sync_publisher | default(false) | bool) else 'absent' }}"
-        mode: "0644"
-        modification_time: preserve
-        access_time: preserve
 
     - name: "Enable the enforcement timer only where it is wanted and ai-sync exists"
       ansible.builtin.systemd_service:

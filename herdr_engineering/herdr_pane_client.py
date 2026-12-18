@@ -225,6 +225,48 @@ class HerdrPaneClient:
             raise ValueError("input is not valid UTF-8") from None
         self._call("pane.send_input", {"pane_id": pane_id, "text": text})
 
+    def foreground_pids(self, pane_id: str) -> list[int]:
+        """``pane.process_info``: pids of the pane's foreground process group (the agent, not its shell)."""
+        info = self._call("pane.process_info", {"pane_id": _pane(pane_id)}).get("process_info")
+        procs = info.get("foreground_processes") if isinstance(info, dict) else None
+        if not isinstance(procs, list):
+            raise HerdrError("bad_reply", "pane.process_info has no processes")
+        return [p["pid"] for p in procs if isinstance(p, dict) and isinstance(p.get("pid"), int)
+                and not isinstance(p["pid"], bool)]
+
+    def clear_metadata(self, pane_id: str, source: str, token_names: list[str]) -> None:
+        """Remove the title and the named tokens this source set (a pane that stopped being an AGAR agent)."""
+        pane_id = _pane(pane_id)
+        self._call("pane.report_metadata", {"pane_id": pane_id, "source": source, "clear_title": True,
+                                            "tokens": {k: None for k in token_names}})
+
+    def report_metadata(self, pane_id: str, source: str, *, title: str | None = None,
+                        tokens: dict[str, str] | None = None, ttl_ms: int | None = None) -> None:
+        """``pane.report_metadata``: display-only title and ``$name`` tokens; never touches agent state.
+
+        Params are the ones ``herdr api schema --json`` lists for PaneReportMetadataParams. herdr trims
+        control characters and caps ``title`` and each token value at 80 characters; ``ttl_ms`` (1..86400000)
+        makes the tokens expire when the reporter stops refreshing them."""
+        pane_id = _pane(pane_id)
+        if not isinstance(source, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,64}", source):
+            raise ValueError("invalid source")
+        params: dict = {"pane_id": pane_id, "source": source}
+        if title is not None:
+            if not isinstance(title, str):
+                raise ValueError("invalid title")
+            params["title"] = title
+        if tokens is not None:
+            if (not isinstance(tokens, dict) or len(tokens) > 16 or not all(
+                    isinstance(k, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,32}", k) and (v is None or isinstance(v, str))
+                    for k, v in tokens.items())):
+                raise ValueError("invalid tokens")
+            params["tokens"] = dict(tokens)
+        if ttl_ms is not None:
+            if isinstance(ttl_ms, bool) or not isinstance(ttl_ms, int) or not 1 <= ttl_ms <= 86_400_000:
+                raise ValueError("invalid ttl_ms")
+            params["ttl_ms"] = ttl_ms
+        self._call("pane.report_metadata", params)
+
     def zoom(self, pane_id: str, on: bool) -> None:
         pane_id = _pane(pane_id)
         if not isinstance(on, bool):
