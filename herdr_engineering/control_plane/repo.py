@@ -21,6 +21,7 @@ import math
 import re
 import threading
 import time
+from collections import deque
 from contextlib import contextmanager
 from uuid import uuid4
 
@@ -2898,21 +2899,25 @@ class ControlPlaneRepo:
 
         The newest event of each (category, source, actor, agent, session, host, room) is kept even when old: the
         Agent Operations projection reads the last-known context and state of a quiet session from it (see
-        ``agent_ops.carry_forward``), so derived state does not change. Returns the events removed."""
+        ``agent_ops.carry_forward``). The trailing ``tool.failed`` run of each key is kept too
+        (see ``agent_ops.lifecycle_events_to_drop``), so derived state, drift signals included, does not change.
+        Returns the events removed."""
         from .agent_ops import lifecycle_events_to_drop
         from .retention import _when
         with self._event_lock:
             drop = lifecycle_events_to_drop(self._events, lambda ev: _when(ev.get("source_timestamp")), cutoff)
             if not drop:
                 return 0
-            dropped, removed = {}, 0
+            survivors, removed = {}, 0
             for key, ids in drop.items():
                 stream = self._events[key]
-                kept = [ev for ev in stream if id(ev) not in ids]
+                kept = []
                 for ev in stream:
-                    if id(ev) in ids:
-                        reference = (*key, ev["sequence"])
-                        dropped[reference] = dropped.get(reference, 0) + 1
+                    keep = id(ev) not in ids
+                    # Occurrences, not offsets: two durable events may share a sequence and only one expire.
+                    survivors.setdefault((*key, ev["sequence"]), deque()).append(keep)
+                    if keep:
+                        kept.append(ev)
                 removed += len(stream) - len(kept)
                 if kept:
                     self._events[key] = kept
@@ -2921,8 +2926,8 @@ class ControlPlaneRepo:
             order = []
             for reference in self._event_order:
                 reference = tuple(reference)
-                if dropped.get(reference):
-                    dropped[reference] -= 1
+                occurrences = survivors.get(reference)
+                if occurrences and not occurrences.popleft():
                     continue
                 order.append(reference)
             self._event_order = order

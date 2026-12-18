@@ -157,3 +157,42 @@ def test_sweep_once_trims_lifecycle_events():
         assert len(repo._event_order) < before
     finally:
         svr.shutdown()
+
+
+def test_old_failure_streak_on_a_quiet_session_keeps_its_drift_signal():
+    repo = ControlPlaneRepo(now=lambda: NOW, usage_raw_retention_days=4)
+    feed = Feed(repo)
+    feed.add("session.started", 10, agent="a4", session="s4")
+    feed.add("tool.failed", 9, agent="a4", session="s4")        # interrupted by a success: not a streak
+    feed.add("tool.ended", 9, agent="a4", session="s4")
+    for age in (8, 7.9, 7.8, 7.7):                              # four consecutive failures, then quiet
+        feed.add("tool.started", age, agent="a4", session="s4")
+        feed.add("tool.failed", age, agent="a4", session="s4")
+    before = AgentOpsService(repo).snapshot(Viewer(operator=True))
+    (agent,) = before["agents"]
+    assert any(d["kind"] == "repeated_tool_failures" for d in agent["drift"])
+    removed = repo.trim_lifecycle_events(dt.datetime.fromtimestamp(NOW, dt.UTC) - dt.timedelta(days=4))
+    assert removed > 0                                          # the old success run and the starts are dropped
+    kinds_left = [e["event_type"] for s in repo._events.values() for e in s]
+    assert kinds_left.count("tool.failed") == 4 and "tool.ended" not in kinds_left
+    after = AgentOpsService(repo).snapshot(Viewer(operator=True))
+    assert after["counts"]["events"] < before["counts"]["events"]      # only the event tally shrinks
+    for snap in (before, after):
+        snap["counts"] = {k: v for k, v in snap["counts"].items() if k != "events"}
+    assert after == before
+
+
+def test_order_drops_the_right_occurrence_when_two_events_share_a_sequence():
+    repo = ControlPlaneRepo(now=lambda: NOW, usage_raw_retention_days=4)
+    populate(repo)
+    stream = repo._events[("lifecycle", "a1")]
+    twin = dict(stream[-1], event_id="twin", sequence=stream[3]["sequence"], event_type="tool.started",
+                source_timestamp=_iso(NOW - 0.5 * DAY))
+    stream.append(twin)                                         # a recent event sharing an old event's sequence
+    repo._event_order.append(("lifecycle", "a1", twin["sequence"]))
+    old_ref_index = [tuple(r) for r in repo._event_order].index(("lifecycle", "a1", twin["sequence"]))
+    repo.trim_lifecycle_events(dt.datetime.fromtimestamp(NOW, dt.UTC) - dt.timedelta(days=4))
+    # the old occurrence (earlier in the order) was removed, the later one stays at the end
+    assert tuple(repo._event_order[-1]) == ("lifecycle", "a1", twin["sequence"])
+    assert [tuple(r) for r in repo._event_order].count(("lifecycle", "a1", twin["sequence"])) == 1
+    assert old_ref_index >= 0
