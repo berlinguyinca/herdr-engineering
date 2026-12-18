@@ -33,6 +33,7 @@ PROJECTION_SCHEMA_VERSION = 2
 # NO_STATE_CHANGE: cli.py only registers the agar-session subcommand; no restored state changes.
 # NO_STATE_CHANGE: cli.py only registers the sweep subcommand; no restored state changes.
 # NO_STATE_CHANGE: cli.py only adds the sweep inbox/ack/done/reopen subcommands and store options; the sweep store is separate from projection state, so no restored state changes.
+# NO_STATE_CHANGE: cli.py only adds the sweep close-stale, scan and conflicts subcommands; they read pane state and write the sweep store, never projection state, so no restored state changes.
 
 # NO_STATE_CHANGE: the projection checkpoint is now written as a sectioned stream
 # (one checksummed section per top-level key, SECTION_MAGIC-prefixed) instead of a
@@ -47,7 +48,6 @@ PROJECTION_SCHEMA_VERSION = 2
 # is unchanged because restored state is not.
 
 # NO_STATE_CHANGE: this PR replaces the all-files code_fingerprint() hash with
-# NO_STATE_CHANGE: cli.py only adds the sweep close-stale, scan and conflicts subcommands; they read pane state and write the sweep store, never projection state, so no restored state changes.
 # the explicit PROJECTION_SCHEMA_VERSION constant and drops the hand-edited
 # compatibility aliases; the reducers themselves and the capsule format are
 # unchanged, so restored state is identical across the switch.
