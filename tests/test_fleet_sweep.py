@@ -300,6 +300,7 @@ def test_probe_timeout_is_a_sweep_error(tmp_path):
 
 def test_run_prints_json_and_writes_results(repos, tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("HERDR_BIN_PATH", shutil.which("echo"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     assert fs.run(["local"], fs.Options(fetch=False), tmp_path / ".herdr-sweep" / "r", tmp_path, as_json=True) == 0
     doc = json.loads(capsys.readouterr().out)
     assert doc["hosts"][0]["status"] == "error" and (tmp_path / ".herdr-sweep" / "r" / "sweep.json").is_file()
@@ -308,8 +309,10 @@ def test_run_prints_json_and_writes_results(repos, tmp_path, monkeypatch, capsys
 
 
 def test_cli_sweep_command_runs_end_to_end_into_the_given_directory(tmp_path):
-    done = subprocess.run([sys.executable, "-m", "herdr_engineering.cli", "sweep", "--host", "local", "--no-fetch", "--json",
+    done = subprocess.run([sys.executable, "-m", "herdr_engineering.cli", "sweep", "--host", "local", "--no-fetch", "--json", "--no-store",
                            "--out", str(tmp_path / ".herdr-sweep" / "x")], capture_output=True, text=True, cwd=tmp_path,
-                          timeout=180, check=False, env={**__import__("os").environ, "PYTHONPATH": str(ROOT)})
+                          timeout=180, check=False,
+                          env={**__import__("os").environ, "PYTHONPATH": str(ROOT), "XDG_STATE_HOME": str(tmp_path / "state")})
+    assert not (tmp_path / "state").exists()   # nothing was recorded outside the run directory
     assert done.returncode == 0, done.stderr
     assert json.loads(done.stdout)["schema_version"] == fs.SCHEMA_VERSION
