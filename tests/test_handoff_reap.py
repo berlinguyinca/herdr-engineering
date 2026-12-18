@@ -235,7 +235,25 @@ def test_macos_agent_carries_an_explicit_path() -> None:
     template must name one: without it reap dies with "needs a running herdr server (FileNotFoundError)"
     and the stacked source panes it exists to close are never closed. Measured on 2026-12-08."""
     plist = (SCRIPTS / "com.herdr-engineering.handoff-reap.plist").read_text()
-    assert "__PATH__" in plist, "the template must render a PATH from the installing host"
+    assert "__PATH__" in plist, "the template must carry a __PATH__ placeholder"
     # the installer has to be the one that supplies it, or the placeholder ships unresolved
     installer = (SCRIPTS / "install-handoff-reap.sh").read_text()
     assert "__PATH__" in installer, "install-handoff-reap.sh must substitute __PATH__"
+
+
+def test_macos_installer_renders_a_resolved_path(tmp_path: Path) -> None:
+    """Run the macOS branch for real (a uname shim, --dry-run) and read the rendered plist: no unresolved
+    placeholder, and the PATH names ~/.local/bin, where herdr-eng and herdr live."""
+    shim = tmp_path / "bin"
+    shim.mkdir()
+    (shim / "uname").write_text('#!/bin/sh\n[ "$1" = "-s" ] && echo Darwin || /usr/bin/uname "$@"\n')
+    (shim / "uname").chmod(0o755)
+    agents = tmp_path / "agents"
+    env = {**os.environ, "PATH": f"{shim}:{os.environ['PATH']}", "HOME": str(tmp_path),
+           "HERDR_LAUNCH_AGENT_DIR": str(agents), "HERDR_ENG": "/bin/true"}
+    proc = subprocess.run(["bash", str(SCRIPTS / "install-handoff-reap.sh"), "install", "--dry-run", "--no-load"],
+                          env=env, capture_output=True, text=True, timeout=60)
+    out = proc.stdout + (agents / "com.herdr-engineering.handoff-reap.plist").read_text() \
+        if (agents / "com.herdr-engineering.handoff-reap.plist").exists() else proc.stdout
+    assert "__PATH__" not in out and "__HOME__" not in out, out
+    assert f"{tmp_path}/.local/bin" in out, out

@@ -71,7 +71,7 @@ linux() {
 }
 
 # launchd hands an agent none, and the job shells out twice (herdr-eng -> herdr-handoff -> herdr), so the
-# agent PATH is captured from the installing host and baked into the plist. Without it reap exits 1 with
+# agent PATH is a fixed list (user-local, Homebrew, system) baked into the plist. Without it reap exits 1 with
 # "needs a running herdr server (FileNotFoundError)" and closes nothing. Mirrors install-disk-hygiene.sh.
 AGENT_PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
