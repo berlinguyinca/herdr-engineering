@@ -117,6 +117,11 @@ def read_scope(group: str, env: dict[str, str] | None = None) -> dict | None:
     if (record.get("verdict") not in RUNS or not isinstance(record.get("files"), list)
             or record.get("gate") != group or record.get("id") != decision_id(record)):
         raise ExchangeError(f"scope record {path} is malformed or its id does not match its content")
+    # The store is rw for pull_request jobs, so a record is only believed for the commit this pipeline is actually running: a record
+    # planted under a future pipeline number cannot carry that pipeline's head SHA.
+    commit = (os.environ if env is None else env).get("CI_COMMIT_SHA", "")
+    if commit and record.get("headSha") != commit:
+        raise ExchangeError(f"scope record {path} was recorded for commit {record.get('headSha')}, this pipeline runs {commit}")
     return record
 
 
@@ -171,11 +176,23 @@ def publish(group: str, workflow: str, status: str, env: dict[str, str] | None =
 def verify(group: str, workflows: list[str], env: dict[str, str] | None = None) -> list[str]:
     """Returns the list of problems; empty means every shard published, none failed, all under one matching decision."""
     problems: list[str] = []
+    base = pipeline_dir(env)
     try:
         want, record = _decision_for(group, env)
     except (ExchangeError, ValueError, OSError) as exc:
-        return [f"cannot read the pipeline's decision: {exc}"]
-    base = pipeline_dir(env)
+        # No readable decision means every shard failed open and RAN the suite (an exemption can only be published against a readable
+        # record). That is a pass only if every shard really published ok; a missing or failed shard is still red.
+        print(f"verify: note: no readable decision ({exc}); every shard must have run the suite")
+        for wf in workflows:
+            try:
+                status = json.loads((base / _name(wf, "workflow") / "verdict.json").read_text()).get("status")
+            except (OSError, ValueError):
+                problems.append(f"{wf}: published no verdict (missing: the shard never reported)")
+                continue
+            print(f"verify: {wf}: status={status}")
+            if status != "ok":
+                problems.append(f"{wf}: {status} without a readable decision")
+        return problems
     for wf in workflows:
         file = base / _name(wf, "workflow") / "verdict.json"
         try:

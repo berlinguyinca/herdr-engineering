@@ -202,7 +202,7 @@ def test_no_pipeline_number_decides_locally_and_records_nothing(env: Env) -> Non
 # --------------------------------------------------------------------------- the atomic record
 
 def test_concurrent_writers_leave_exactly_one_record_and_everyone_reads_it(env: Env) -> None:
-    e = env.env("0" * 40)
+    e = env.env("h" * 40)
     procs = [subprocess.Popen([sys.executable, str(EXCHANGE), "scope-decide", "unit", "main", "t" * 40, "b" * 40, "h" * 40,
                                "run" if i % 2 else "exempt", f"writer {i}"], env=e, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
              for i in range(12)]
@@ -214,7 +214,7 @@ def test_concurrent_writers_leave_exactly_one_record_and_everyone_reads_it(env: 
 
 
 def test_the_id_is_a_content_hash(env: Env) -> None:
-    e = env.env("0" * 40)
+    e = env.env("h" * 40)
     a = ex(e, "scope-decide", "unit", "main", "t" * 40, "b" * 40, "h" * 40, "run", "r", stdin="x\n").stdout
     ex(e, "cleanup", "unit")
     b = ex(e, "scope-decide", "unit", "main", "t" * 40, "b" * 40, "h" * 40, "run", "r", stdin="x\n").stdout
@@ -392,9 +392,11 @@ def test_each_shard_publishes_ok_exempt_or_failed_under_its_own_name(i: int) -> 
 def test_the_aggregate_verifies_all_three_shards_after_the_api_says_green_and_keeps_its_name() -> None:
     d = load("unit-gates.yml")
     steps = {s["name"]: s for s in d["steps"]}
-    assert list(steps) == ["checkout", "unit-gates", "verify-shards"]
+    assert list(steps) == ["checkout", "unit-gates", "verify-shards", "exchange-cleanup"]
     cmds = "\n".join(steps["verify-shards"]["commands"])
     assert "pipeline_exchange.py verify unit unit-gates-shard-1 unit-gates-shard-2 unit-gates-shard-3" in cmds
+    assert steps["exchange-cleanup"]["when"] == [{"status": ["success", "failure"]}]
+    cmds = "\n".join(steps["exchange-cleanup"]["commands"])
     assert "pipeline_exchange.py cleanup unit unit-gates-shard-1 unit-gates-shard-2 unit-gates-shard-3" in cmds
     assert d["depends_on"] == SHARDS and d["runs_on"] == ["success", "failure"]
 
@@ -404,3 +406,51 @@ def test_ui_gates_records_its_decision_and_cleans_up_after_itself() -> None:
     assert steps["integrate-main"]["environment"] == {"HERDR_PIN_GROUP": "ui"}
     assert steps["scope-cleanup"]["when"] == [{"status": ["success", "failure"]}]
     assert "pipeline_exchange.py cleanup ui" in "\n".join(steps["scope-cleanup"]["commands"])
+
+
+def test_a_record_planted_for_another_commit_is_not_believed(env: Env) -> None:
+    """The store is writable by PR jobs: an exempt record planted under a future pipeline number must not exempt that pipeline's commit."""
+    real = env.pr("a.py")
+    planted = env.env("p" * 40, pipeline="31")
+    assert ex(planted, "scope-decide", "unit", "main", "t" * 40, "b" * 40, "p" * 40, "exempt", "planted", stdin="docs/x.md\n").returncode == 0
+    r = applicability(env, real, pipeline="31")
+    assert r.returncode == 0 and "fail open" in r.stderr, r.stdout + r.stderr
+    assert ex(env.env(real, pipeline="31"), "publish", "unit", SHARDS[0], "exempt").returncode == 1
+
+
+def test_no_readable_decision_passes_only_when_every_shard_really_ran(env: Env) -> None:
+    sha = env.pr("a.py")
+    broken = env.pdir() / "unit-scope.json"
+    env.pdir().mkdir(parents=True)
+    broken.write_text("garbage")
+    publish_all(env, sha, "ok")
+    r = verify(env, sha)
+    assert r.returncode == 0 and "every shard must have run" in r.stdout
+    publish_all(env, sha, "failed", SHARDS[:1])
+    assert verify(env, sha).returncode == 1
+    (env.pdir() / SHARDS[1] / "verdict.json").unlink()
+    assert "published no verdict" in verify(env, sha).stderr
+
+
+def test_cleanup_racing_writers_never_makes_a_write_fail(env: Env) -> None:
+    import threading
+    e = env.env("h" * 40)
+    stop = threading.Event()
+    failures: list[str] = []
+
+    def cleaner() -> None:
+        while not stop.is_set():
+            ex(e, "cleanup", "ui")
+
+    t = threading.Thread(target=cleaner)
+    t.start()
+    try:
+        for i in range(25):
+            r = ex(e, "scope-decide", "unit", "main", "t" * 40, "b" * 40, "h" * 40, "run", f"r{i}", stdin="x\n")
+            if r.returncode != 0:
+                failures.append(r.stderr)
+            ex(e, "cleanup", "unit")
+    finally:
+        stop.set()
+        t.join()
+    assert failures == []
