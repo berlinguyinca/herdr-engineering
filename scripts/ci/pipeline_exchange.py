@@ -28,6 +28,7 @@ import json
 import os
 import re
 import sys
+import time
 import tempfile
 from pathlib import Path
 
@@ -281,7 +282,20 @@ def main(argv: list[str]) -> int:
         elif cmd == "publish" and len(args) == 3:
             print(f"published {args[1]}={args[2]} to {publish(*args)}")
         elif cmd == "verify" and len(args) >= 2:
-            problems = verify(args[0], args[1:])
+            # The shards ran on other hosts: a network filesystem may show a file another node just wrote a moment late. Re-read until
+            # everything is there or the grace period ends; a verdict that is really missing, failed or mismatched is still red.
+            deadline = time.monotonic() + float(os.environ.get("HERDR_EXCHANGE_WAIT_SECONDS", "120"))
+            while True:
+                problems = verify(args[0], args[1:])
+                if not problems or time.monotonic() >= deadline:
+                    break
+                print(f"verify: not yet consistent ({len(problems)} problem(s)); re-reading", file=sys.stderr)
+                time.sleep(float(os.environ.get("HERDR_EXCHANGE_POLL_SECONDS", "5")))
+            if problems:
+                base = pipeline_dir()
+                print(f"verify: contents of {base}:", file=sys.stderr)
+                for f in sorted(base.rglob("*")) if base.exists() else []:
+                    print(f"verify:   {f.relative_to(base)}", file=sys.stderr)
             for p in problems:
                 print(f"verify: FAILED: {p}", file=sys.stderr)
             return 1 if problems else 0

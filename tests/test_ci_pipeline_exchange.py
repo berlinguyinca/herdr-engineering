@@ -81,7 +81,8 @@ class Env:
     def env(self, sha: str, pipeline: str = "7", **extra: str) -> dict[str, str]:
         base = {k: v for k, v in os.environ.items() if not k.startswith(("CI_", "HERDR_"))}
         return {**base, **GIT_ENV, "CI_PIPELINE_EVENT": "pull_request", "CI_COMMIT_SHA": sha, "CI_TARGET_BRANCH": "main",
-                "CI_PIPELINE_NUMBER": pipeline, "CI_REPO": "acme/widgets", "HERDR_CI_EXCHANGE": str(self.exchange), **extra}
+                "CI_PIPELINE_NUMBER": pipeline, "CI_REPO": "acme/widgets", "HERDR_CI_EXCHANGE": str(self.exchange),
+                "HERDR_EXCHANGE_WAIT_SECONDS": "0", **extra}
 
     def pdir(self, pipeline: str = "7") -> Path:
         return self.exchange / "acme" / "widgets" / pipeline
@@ -530,3 +531,25 @@ def test_a_stacked_pr_is_diffed_against_its_own_target_branch_not_main(env: Env)
     r = sh(APPLICABLE, ws, e)
     assert r.returncode == 3, r.stdout + r.stderr
     assert record(env)["files"] == ["docs/child.md"] and record(env)["targetBranch"] == "parent"
+
+
+def test_verify_waits_for_a_verdict_that_another_host_writes_late(env: Env) -> None:
+    import threading
+    import time
+    sha = env.pr("a.py")
+    applicability(env, sha)
+    publish_all(env, sha, "ok", SHARDS[:2])
+
+    def late() -> None:
+        time.sleep(2)
+        publish_all(env, sha, "ok", SHARDS[2:])
+
+    t = threading.Thread(target=late)
+    t.start()
+    r = ex(env.env(sha, HERDR_EXCHANGE_WAIT_SECONDS="30", HERDR_EXCHANGE_POLL_SECONDS="1"), "verify", "unit", *SHARDS)
+    t.join()
+    assert r.returncode == 0 and "re-reading" in r.stderr, r.stderr
+    # a verdict that never arrives is still red once the grace period is over, and the directory is listed for diagnosis
+    (env.pdir() / SHARDS[2] / "verdict.json").unlink()
+    r = ex(env.env(sha, HERDR_EXCHANGE_WAIT_SECONDS="2", HERDR_EXCHANGE_POLL_SECONDS="1"), "verify", "unit", *SHARDS)
+    assert r.returncode == 1 and "published no verdict" in r.stderr and "unit-scope.json" in r.stderr
