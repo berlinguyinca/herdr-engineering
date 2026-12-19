@@ -98,8 +98,9 @@ def _mount_of(path: Path) -> str:
                 fields, tail = left.split(), right.split()
                 if len(fields) < 5 or len(tail) < 2:
                     continue
-                mnt = fields[4].replace("\\040", " ")
-                if (target == mnt or target.startswith(mnt.rstrip("/") + "/")) and len(mnt) > best:
+                mnt = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), fields[4])  # mountinfo octal escapes
+                # >=: of two mounts at one point (autofs with the real filesystem on top) the later, visible one wins.
+                if (target == mnt or target.startswith(mnt.rstrip("/") + "/")) and len(mnt) >= best:
                     best, found = len(mnt), f"{tail[0]} {tail[1]}"
         return found
     except OSError:
