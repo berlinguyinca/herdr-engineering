@@ -14,7 +14,8 @@ steps:
     image: bash
     commands:
       - |
-        set -u
+        trap 'rc=$$?; echo "probe: exit $$rc"; sleep 20' EXIT
+        set -x
         X="/home/wohlgemuth/woodpecker/ci/state/herdr/pipeline-exchange/$$CI_REPO_OWNER/$$CI_REPO_NAME/$$CI_PIPELINE_NUMBER/probe"
         echo "probe: workflow=$$CI_WORKFLOW_NAME host=$$(hostname -s) SLURM_CLUSTER_NAME=$${SLURM_CLUSTER_NAME:-unset} SLURM_JOB_ID=$${SLURM_JOB_ID:-unset} WPCI_CACHE_MODE=$${WPCI_CACHE_MODE:-unset}"
         for p in /home/wohlgemuth/woodpecker/artifacts /home/wohlgemuth/woodpecker/ci "$$X"; do
