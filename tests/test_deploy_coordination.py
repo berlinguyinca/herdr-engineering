@@ -746,6 +746,18 @@ def test_prewarm_limits_are_validated_and_shown_in_the_dry_run(env):
     assert "stopped after 90s or at 8g of memory" in dry.stdout
 
 
+@pytest.mark.parametrize(("flags", "limit"), [
+    ([], "4g"),
+    (["--allow-full-replay"], "4g"),
+    (["--checkpoint-only", "--allow-full-replay"], "48g"),
+    (["--checkpoint-memory", "24g", "--checkpoint-only", "--allow-full-replay"], "24g"),
+])
+def test_checkpoint_memory_default_depends_on_rebuild_mode(env, flags, limit):
+    dry = deploy(env, "--dry-run", *flags)
+    assert dry.returncode == 0
+    assert f"or at {limit} of memory" in dry.stdout
+
+
 @pytest.mark.parametrize("fail", [False, True])
 @pytest.mark.parametrize("pause", [False, True])
 def test_prewarm_waits_for_lock_and_optionally_pauses_worker(env, fail, pause):

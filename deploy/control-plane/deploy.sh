@@ -148,7 +148,7 @@ set -euo pipefail
 
 REF="origin/main"; DRY=0; FETCH=1; ALLOW_DIVERGENT=0; COLLAB_LOCK_WAIT=300; DEPLOY_LOCK_WAIT=600
 CHECKPOINT_LOCK_WAIT=420; PAUSE_WORKER=0; WORKER_PAUSED=0
-CHECKPOINT_TIMEOUT=21600; CHECKPOINT_MEMORY=4g; PREWARM_NAME=; PREWARM_PID=
+CHECKPOINT_TIMEOUT=21600; CHECKPOINT_MEMORY=""; PREWARM_NAME=; PREWARM_PID=
 ALLOW_FULL_REPLAY=0; CHECKPOINT_ONLY=0
 MEMORY_PRIVATE_EGRESS=auto; MEMORY_PRIVATE_EGRESS_RECOVER=""
 MEMORY_PRIVATE_EGRESS_CIDR="172.31.252.32/29"; MEMORY_PRIVATE_EGRESS_CIDR_SET=0
@@ -185,6 +185,14 @@ while [ $# -gt 0 ]; do
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
+# A full replay needs more headroom than normal checkpoint prewarm. Give the dedicated rebuild
+# job a separate budget while preserving an explicit operator override and the normal deploy cap.
+if [ -z "$CHECKPOINT_MEMORY" ]; then
+  CHECKPOINT_MEMORY=4g
+  if [ "$CHECKPOINT_ONLY" = 1 ] && [ "$ALLOW_FULL_REPLAY" = 1 ]; then
+    CHECKPOINT_MEMORY=48g
+  fi
+fi
 [[ "$COLLAB_LOCK_WAIT" =~ ^[0-9]+$ ]] || { echo "--collab-lock-wait needs a whole number of seconds" >&2; exit 2; }
 [[ "$CHECKPOINT_LOCK_WAIT" =~ ^[0-9]+$ ]] || { echo "--checkpoint-lock-wait needs a whole number of seconds" >&2; exit 2; }
 [[ "$CHECKPOINT_TIMEOUT" =~ ^[1-9][0-9]*$ ]] || { echo "--checkpoint-timeout needs a whole number of seconds" >&2; exit 2; }
