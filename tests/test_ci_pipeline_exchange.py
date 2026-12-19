@@ -724,7 +724,8 @@ def test_the_store_is_the_filesystem_type_and_source_under_the_path(tmp_path: Pa
     out = subprocess.run(["findmnt", "-n", "--nofsroot", "-o", "FSTYPE,SOURCE", "--target", str(tmp_path)], capture_output=True, text=True)
     if out.returncode != 0:
         pytest.skip("findmnt unavailable")
-    assert pe._mount_of(tmp_path).split() == out.stdout.split()
+    # Stacked mounts at one point (a container's /tmp bind over the host's) print one line each; the last is the visible one.
+    assert pe._mount_of(tmp_path).split() == out.stdout.strip().splitlines()[-1].split()
 
 
 def test_every_workflow_of_the_unit_exchange_runs_on_one_cluster() -> None:
