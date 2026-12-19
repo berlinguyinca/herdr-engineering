@@ -1,0 +1,18 @@
+-- Drop duplicate actor-event indexes (issue #1069)
+-- Numbered 0059 because 0058 is unused; the gap is deliberate, not a renumbering.
+--
+-- This migration is a held-back template: it holds no executable SQL, and the Migrator
+-- skips comment-only files WITHOUT recording a version. Nothing here runs until an operator
+-- acts on it.
+-- Run scripts/check_index_plans.py first. If it reports redundant indexes, create a
+-- new migration (e.g. 0060_drop_duplicate_actor_event_indexes.sql) with the DROP
+-- statements from this file's template below -- preferred, because it keeps a clear
+-- record of when the drop was authorised. Uncommenting the DROP lines in this file also
+-- works: the next start applies them, since no 0059 version was ever recorded.
+--
+-- Template for the new migration:
+--   DROP INDEX IF EXISTS fabric_events_actor_event_idx;
+--   DROP INDEX IF EXISTS fabric_events_actor_event_id_idx;
+--
+-- The unique index from 0005_event_id_per_actor.sql is preserved:
+-- uq_fabric_events_actor_event_id ON fabric_events(COALESCE(actor->>'id',''), event_id)

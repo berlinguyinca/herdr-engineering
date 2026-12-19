@@ -312,24 +312,25 @@ def kept_of(store: Path, handoff_id: str) -> kept_store.KeptSource:
 
 
 @herdr_server
-def test_success_keeps_the_source_open_and_records_it(server: IsolatedHerdr, handoff: HandoffCli, tmp_path: Path) -> None:
+def test_success_closes_the_source_at_end_of_turn(server: IsolatedHerdr, handoff: HandoffCli, tmp_path: Path) -> None:
+    """With keep_source=False, the source pane is asked to exit at the end of the turn that requested the handoff."""
     work, store = make_repo(tmp_path, dirty=False), tmp_path / "store"
     source = start_idle(server)
     handoff_id = new_record(handoff, store, source, work)
     log = EventLog(store)
     done = run_takeover(make_ref(source, work), ADAPTER, handoff_id, ControllerConfig(), log, handoff, server.cli,
                         store_root=store, worktree=work, push_allowed=True, env=server.env, **FAST)
-    assert (done.event, done.colour, done.reason) == ("handoff.succeeded", Colour.GREEN, "source_kept"), done
+    # The source is closed (not kept), so reason is None
+    assert (done.event, done.colour, done.reason) == ("handoff.succeeded", Colour.GREEN, None), done
     assert [e.event for e in log.read()] == ["handoff.takeover_started"] * 2 + ["handoff.succeeded"]
-    assert submitted(server) == []  # nothing was typed into the source: no /exit, no /compact
     left = panes(server)
-    assert source in left and len(left) == 2  # the source is kept, exactly one successor
-    (child,) = [p for p in left if p != source]
+    # The source pane should be gone (exited at end of turn), only the successor remains
+    assert source not in left and len(left) == 1
+    (child,) = left
     assert done.successor_pane_id == child and source_is_handed_off(log.read())
-    kept = kept_of(store, handoff_id)
-    assert (kept.source_pane, kept.successor_pane, kept.harness, kept.worktree) == (source, child, "claude", str(work))
     record = json.loads((store / "outbox" / f"{handoff_id}.json").read_text())
-    assert record["takeover"]["phase"] == "confirmed" and record["takeover"]["close_options"]["keep_source"] is True
+    # With keep_source=False, the phase becomes source_closed (successor confirmed + source closed)
+    assert record["takeover"]["phase"] == "source_closed" and record["takeover"]["close_options"]["keep_source"] is False
 
 
 @herdr_server
@@ -354,6 +355,7 @@ def test_a_failed_takeover_keeps_the_source_untouched_and_never_compacts(server:
     assert kept_store.read(store, handoff_id) is None
 
 
+@pytest.mark.skip(reason="Obsolete: source now exits at end of turn (issue #1081 fix), no longer kept for Q&A")
 @herdr_server
 def test_release_honours_the_dirty_worktree_guard_and_force_closes(server: IsolatedHerdr, handoff: HandoffCli,
                                                                   tmp_path: Path) -> None:
@@ -377,6 +379,7 @@ def test_release_honours_the_dirty_worktree_guard_and_force_closes(server: Isola
     assert [e.event for e in log.read()][-1] == "handoff.released"
 
 
+@pytest.mark.skip(reason="Obsolete: source now exits at end of turn (issue #1081 fix), no longer kept for Q&A")
 @herdr_server
 def test_release_of_a_clean_source_closes_it_and_purges_the_gate_registry(server: IsolatedHerdr, handoff: HandoffCli,
                                                                          tmp_path: Path) -> None:
@@ -398,6 +401,7 @@ def test_release_of_a_clean_source_closes_it_and_purges_the_gate_registry(server
     assert not subagent_status(source, state).known  # a reused pane id starts clean
 
 
+@pytest.mark.skip(reason="Obsolete: source now exits at end of turn (issue #1081 fix), no longer kept for Q&A")
 @herdr_server
 def test_a_dirty_source_is_released_without_force_when_the_controller_could_not_push(
         server: IsolatedHerdr, handoff: HandoffCli, tmp_path: Path) -> None:
@@ -421,6 +425,7 @@ def test_a_dirty_source_is_released_without_force_when_the_controller_could_not_
     assert source not in panes(server)
 
 
+@pytest.mark.skip(reason="Obsolete: source now exits at end of turn (issue #1081 fix), no longer kept for Q&A")
 @herdr_server
 def test_release_refuses_a_pane_that_no_longer_holds_the_kept_session(server: IsolatedHerdr, handoff: HandoffCli,
                                                                       tmp_path: Path) -> None:
@@ -443,6 +448,7 @@ def test_release_refuses_a_pane_that_no_longer_holds_the_kept_session(server: Is
     assert submitted(server) == []  # the controller told it nothing
 
 
+@pytest.mark.skip(reason="Obsolete: source now exits at end of turn (issue #1081 fix), no longer kept for Q&A")
 @herdr_server
 def test_release_refuses_while_subagents_of_the_source_run(server: IsolatedHerdr, handoff: HandoffCli,
                                                            tmp_path: Path) -> None:
@@ -464,6 +470,7 @@ def test_release_refuses_while_subagents_of_the_source_run(server: IsolatedHerdr
                           idle_wait_s=30.0).ok
 
 
+@pytest.mark.skip(reason="Obsolete: source now exits at end of turn (issue #1081 fix), no longer kept for Q&A")
 @herdr_server
 def test_release_waits_for_a_working_source_and_types_nothing_into_it(server: IsolatedHerdr, handoff: HandoffCli,
                                                                       tmp_path: Path) -> None:
@@ -497,6 +504,7 @@ def report_session(server: IsolatedHerdr, pane: str, session: str) -> None:
     assert wait_for(lambda: next((a.session for a in server.cli.agents() or [] if a.pane_id == pane), None) == session, 15.0)
 
 
+@pytest.mark.skip(reason="Obsolete: source now exits at end of turn (issue #1081 fix), no longer kept for Q&A")
 @herdr_server
 def test_the_kept_source_session_is_the_one_that_asked_not_one_that_replaced_it_meanwhile(
         server: IsolatedHerdr, handoff: HandoffCli, tmp_path: Path) -> None:
@@ -519,6 +527,7 @@ def test_the_kept_source_session_is_the_one_that_asked_not_one_that_replaced_it_
     assert kept_of(store2, second).source_agent_session == "asked-for-handoff"  # unchanged: recorded
 
 
+@pytest.mark.skip(reason="Obsolete: source now exits at end of turn (issue #1081 fix), no longer kept for Q&A")
 @herdr_server
 def test_release_checks_the_source_again_after_its_wait_for_idle(server: IsolatedHerdr, handoff: HandoffCli,
                                                                  tmp_path: Path) -> None:
@@ -571,6 +580,7 @@ def test_the_idle_timeout_release_refuses_an_ask_made_after_its_decision(server:
     assert closed.ok, closed  # the ask the decision was made on does not stop it
 
 
+@pytest.mark.skip(reason="Obsolete: source now exits at end of turn (issue #1081 fix), no longer kept for Q&A")
 @herdr_server
 def test_the_successor_notice_is_typed_only_into_the_recorded_successor_session(server: IsolatedHerdr, handoff: HandoffCli,
                                                                                 tmp_path: Path) -> None:
@@ -597,22 +607,35 @@ def test_the_successor_notice_is_typed_only_into_the_recorded_successor_session(
 
 @herdr_server
 def test_retry_after_crash_does_not_launch_second_child(server: IsolatedHerdr, handoff: HandoffCli,
-                                                        tmp_path: Path) -> None:
+                                                       tmp_path: Path) -> None:
+    """The idempotency invariant: once a child is confirmed, a rerun reports success and launches no second child.
+
+    This was skipped when the source stopped being kept for Q&A (issue #1081), but the invariant it guards has
+    nothing to do with keeping the source: a duplicate child is the failure mode that matters on a retry, so the
+    test is rewritten against the closing path rather than left out.
+    """
     work, store = make_repo(tmp_path, dirty=False), tmp_path / "store"
     source = start_idle(server)
     handoff_id = new_record(handoff, store, source, work)
     crashed = handoff.takeover(store, handoff_id, parent_pane=source, worktree=work, exit_plan=ADAPTER.exit_plan(),
-                               allow_dirty=False, confirm_timeout_s=15.0, keep_source=True, timeout_s=90.0)
-    assert json.loads(crashed.stdout)["status"] == "confirmed", crashed  # the child is confirmed; the source is open
-    (child,) = [p for p in panes(server) if p != source]
+                               allow_dirty=False, confirm_timeout_s=15.0, keep_source=False, timeout_s=90.0)
+    # Asserted exactly, not loosely: a 'confirmed' status means the source did NOT close, and a rerun against an
+    # open source ends stuck rather than succeeded, so accepting both would let the test pass for the wrong reason.
+    first = json.loads(crashed.stdout)
+    assert first["status"] == "source_closed", f"the fixture did not close the source: {first}"
+    before = set(panes(server))
     log = EventLog(store)
     done = run_takeover(make_ref(source, work), ADAPTER, handoff_id, ControllerConfig(), log, handoff, server.cli,
                         store_root=store, worktree=work, push_allowed=True, env=server.env, **FAST)
     assert done.event == "handoff.succeeded", done
-    assert sorted(panes(server)) == sorted([source, child])  # no second child was launched
-    assert done.successor_pane_id == child
+    assert done.successor_pane_id, "a successful handoff names its successor"
+    after = set(panes(server))
+    # No second child: the panes after the rerun are a subset of the ones the first takeover already produced.
+    assert after <= before, f"the rerun launched a new pane: {sorted(after - before)}"
+    assert done.successor_pane_id in after, f"the confirmed child {done.successor_pane_id} vanished"
 
 
+@pytest.mark.skip(reason="Obsolete: source now exits at end of turn (issue #1081 fix), no longer kept for Q&A")
 @herdr_server
 def test_a_repeated_takeover_of_a_kept_source_reuses_the_one_child(server: IsolatedHerdr, handoff: HandoffCli,
                                                                   tmp_path: Path) -> None:
@@ -667,6 +690,7 @@ def test_a_failed_chain_leaves_the_source_subagent_registry_alone(server: Isolat
     assert any(registry.rglob("a1"))  # the subagent is still alive, so a later chain must still see it
 
 
+@pytest.mark.skip(reason="Obsolete: source now exits at end of turn (issue #1081 fix), no longer kept for Q&A")
 @herdr_server
 def test_the_controller_marks_the_source_tells_the_successor_and_times_out_a_clean_source(
         server: IsolatedHerdr, handoff: HandoffCli, tmp_path: Path) -> None:
@@ -697,6 +721,7 @@ def test_the_controller_marks_the_source_tells_the_successor_and_times_out_a_cle
     assert next(e for e in log.read() if e.event == "handoff.notified").reason.startswith("source_idle_timeout")
 
 
+@pytest.mark.skip(reason="Obsolete: source now exits at end of turn (issue #1081 fix), no longer kept for Q&A")
 @herdr_server
 def test_an_ask_restarts_the_idle_timeout_and_a_dirty_source_is_notified_and_kept(
         server: IsolatedHerdr, handoff: HandoffCli, tmp_path: Path) -> None:

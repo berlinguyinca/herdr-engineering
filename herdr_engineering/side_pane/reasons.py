@@ -23,6 +23,7 @@ REASON_PHRASES: dict[StuckReason, str] = {
     StuckReason.SOURCE_NOT_CLOSED_SUCCESSOR_LIVE: "successor live, old pane not closed",
     StuckReason.LAUNCH_STATE_UNKNOWN: "successor launch state unknown",
     StuckReason.DRAIN_TIMEOUT: "session never idle to take the order",
+    StuckReason.SOURCE_STILL_WORKING: "session still working at the deadline",
     StuckReason.DRAIN_PROMPT_UNCERTAIN: "unsure the order was typed",
     StuckReason.DRAIN_ORDER_TOO_LONG: "handoff order too long to type",
     StuckReason.NO_RECORD: "session record unreadable",

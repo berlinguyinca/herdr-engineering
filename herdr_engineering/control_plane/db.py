@@ -1,6 +1,7 @@
 """Control-plane configuration normalization."""
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +23,21 @@ MIGRATION_ALIASES = {
     '0012_artifact_acl.sql': '0006_artifact_acl.sql',
     '0013_handoffs.sql': '0007_handoffs.sql',
 }
+
+
+def _has_executable_sql(sql: str) -> bool:
+    """True when ``sql`` holds at least one statement beyond comments and whitespace.
+
+    A held-back migration file (0059 ships as a comment-only template) must never reach the driver:
+    asyncpg raises AttributeError on a statement that returns no rows, which would fail every
+    fixture that applies the whole migration directory. Line (``--``) and block (``/* */``)
+    comments are stripped and the remainder split on ``;``; lone semicolons do not count either.
+    """
+    without_line_comments = "\n".join(
+        line for line in sql.splitlines() if not line.strip().startswith("--")
+    )
+    without_block_comments = re.sub(r"/\*.*?\*/", " ", without_line_comments, flags=re.DOTALL)
+    return any(statement.strip() for statement in without_block_comments.split(";"))
 
 
 # One migrator at a time per database: the session-level advisory lock key (any fixed bigint nothing else in the
@@ -104,6 +120,8 @@ class Migrator:
             if name in already:
                 continue
             sql = Path(migrations_dir, name).read_text(encoding="utf-8")
+            if not _has_executable_sql(sql):
+                continue    # held-back note (0059): no version recorded, so real statements can land later
             previous = MIGRATION_ALIASES.get(name)
             alias_applied = previous in already if previous else False
             if alias_applied:

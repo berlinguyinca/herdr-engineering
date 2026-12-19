@@ -7,14 +7,14 @@ chain needs to continue after a restart is in `events.jsonl` and the store; the 
 cannot be told from them (the order was typed in this process, a cool-down). What each tick does is decided by the pure
 functions `open_chain`, `may_start` and `next_step`.
 
-A session that is still working is never acted on, and that includes the checkpoint commit: the last resort makes none
-(`handoff.wip_committed` with reason `session_working`; the worktree stays as it is; only a fallback briefing, which is written
-from `git status`, describes it). A session is never compacted: the takeover keeps the source open for the successor's
-questions (qa.py) and a failed takeover leaves it running, with the operator notified. After the order is typed the briefing timeout counts only the time
-the session is idle (or done) with no live subagent; until then the chain waits (`handoff.waiting`, once per change),
-bounded by `drain_timeout_s` from the trigger. The takeover is entered only into a ready pane (`_finish_when_ready`);
-past `briefing_timeout_s` of waiting for that, the chain takes the last-resort path (the takeover goes ahead with the
-subagents live; the source is kept either way).
+A session that is still working is never acted on: no order is typed into it, no checkpoint is taken under its own
+files, and the exit text is never sent to it. Past `briefing_timeout_s` of a pane that never became ready, the chain
+ends stuck (`source_still_working`) and the operator is notified. A session is never compacted. The takeover does NOT
+keep the source open: it runs with keep_source=False, so the source pane exits at the end of the turn that requested
+the handoff, and a failed takeover leaves it running with the operator notified. After the order is typed the briefing
+timeout counts only the time the session is idle (or done) with no live subagent; until then the chain waits
+(`handoff.waiting`, once per change), bounded by `drain_timeout_s` from the trigger. The takeover is entered only into
+a ready pane (`_finish_when_ready`), and the pane is re-read before every call to herdr-handoff.
 """
 from __future__ import annotations
 
@@ -49,7 +49,6 @@ from .credit import TickClock
 from .drain import DrainResult, Look, drain, look
 from .events import (
     OVER_CEILING,
-    SESSION_WORKING,
     TERMINAL,
     Chain,
     Colour,
@@ -491,20 +490,32 @@ def _finish(ctl: Controller, ref: SessionRef, chain: Chain, rt: PaneRuntime, pct
     worktree = ref.cwd
     allowed = push_allowed(ctl.cfg, worktree, _common_dir(worktree) if ctl.cfg.push_allowed_repos else None)
     wip: WipResult | None = None
+    deadline_passed = last_resort and ctl.now() >= (chain.briefing_at if chain.briefing_at is not None else chain.last_at) + ctl.cfg.briefing_timeout_s
     if not chain.takeover_started:
-        if last_resort and _not_ready(ctl, ref) is not None:  # a session still working: no commit under its own files
-            _emit(ctl, ref, "handoff.wip_committed", chain.chain_id, reason=SESSION_WORKING, pct=pct)
-        else:
-            wip = _checkpoint(ctl, ref, chain.chain_id, worktree, allowed, pct)
-            if wip is None:
-                return
+        if deadline_passed and _not_ready(ctl, ref) is not None:
+            # The deadline passed with the session still working and no takeover was started yet: a session that is
+            # still working is never acted on, so nothing is typed into it (the exit text included) and no checkpoint
+            # is taken under its own files. The chain ends stuck here instead of hanging: the operator is notified and
+            # decides. When a takeover was already started (`chain.takeover_started`), the guard is skipped: the
+            # `ready()` function inside `run_takeover` re-reads the pane before every call to herdr-handoff and ends
+            # the chain stuck when the deadline has passed and the pane is still busy (after the record inspection).
+            _stuck(ctl, ref, chain.chain_id, StuckReason.SOURCE_STILL_WORKING.value, pct)
+            return
+        wip = _checkpoint(ctl, ref, chain.chain_id, worktree, allowed, pct)
+        if wip is None:
+            return
     unstageable = chain.unstageable or (not chain.takeover_started and wip is not None
                                         and wip.reason in (WipReason.NOTHING_STAGEABLE, WipReason.PUSH_FAILED))  # the log remembers it across a restart
     def ready() -> bool:  # a fresh read before every call to herdr-handoff; the user may have started typing since the last one
-        if last_resort:  # the source is kept, never typed into or closed by the takeover: nothing to protect by waiting
-            return True
+        # An honest read on every path, the last resort included: herdr-handoff types the exit into the source pane,
+        # so a pane that is working again between the check above and this read must not be handed over. When the
+        # deadline has passed and the pane is still not ready, the chain ends stuck here: this runs after `run_takeover`
+        # has looked at the record, so DONE, SUCCESSOR_LIVE and closed phases are handled first.
         why = _not_ready(ctl, ref)
         if why is not None:
+            if deadline_passed:
+                _stuck(ctl, ref, chain.chain_id, StuckReason.SOURCE_STILL_WORKING.value, pct)
+                return False
             _wait(ctl, ref, chain, rt, why[0], why[1], pct)
         return why is None
 
@@ -544,11 +555,13 @@ def _not_ready(ctl: Controller, ref: SessionRef) -> tuple[str, int] | None:
 def _finish_when_ready(ctl: Controller, ref: SessionRef, chain: Chain, rt: PaneRuntime, pct: float | None,
                        now: float) -> None:
     """Enter the takeover only into a ready pane (`_not_ready`); `run_takeover` looks again before every call to
-    herdr-handoff. Until `briefing_timeout_s` after the briefing the chain waits; after that it takes the last-resort
-    path, which goes ahead with subagents live (the source is kept open, so nothing is destroyed). A chain already in
-    that path, or in a compaction an older controller began, is not held."""
+    herdr-handoff. Until `briefing_timeout_s` after the briefing the chain waits; after that the chain is handed to
+    `_finish` with `last_resort`, which never acts on a pane that is still working: it ends the chain stuck
+    (`source_still_working`) and the operator is notified. A chain in a compaction an older controller began is not
+    held. The readiness check runs on every path, including a last-resort chain: the grace period applies there too,
+    so a pane that is briefly busy after the fallback write is not ended red immediately."""
     why = None
-    if not chain.compacting and not chain.last_resort:
+    if not chain.compacting:
         try:
             why = _not_ready(ctl, ref)
         except Exception as exc:  # a read that keeps failing ends the chain like any other failure to finish it
@@ -627,10 +640,15 @@ def _try_drain(ctl: Controller, pane: AgentPane, ref: SessionRef, chain_id: str,
 
 
 def _last_resort(ctl: Controller, ref: SessionRef, chain: Chain, rt: PaneRuntime, pct: float | None) -> None:
-    """Over the ceiling with no order typed: a fallback briefing, then the takeover."""
+    """Over the ceiling with no order typed: a fallback briefing, then `_finish_when_ready`. The fallback writer can
+    block the tick for `fallback_timeout_s`; after it returns, `_finish_when_ready` gives the pane
+    `briefing_timeout_s` of grace before ending the chain stuck (`source_still_working`), so a pane that is busy for
+    only a moment is not ended red immediately. The grace period survives a restart because `_finish_when_ready`
+    reads `briefing_at` from the chain (rebuilt from the event log) and checks the deadline on every tick."""
     found = _write_fallback(ctl, ref, chain.chain_id, pct, last_resort=True)
     if found is not None:
-        _finish_guarded(ctl, ref, replace(chain, handoff_id=found, last_resort=True), rt, pct)
+        now = ctl.now()
+        _finish_when_ready(ctl, ref, replace(chain, handoff_id=found, briefing_at=now), rt, pct, now)
 
 
 def _check_briefing(ctl: Controller, ref: SessionRef, chain: Chain, rt: PaneRuntime, pct: float | None) -> str | None:
