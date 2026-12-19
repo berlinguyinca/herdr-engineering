@@ -1,0 +1,37 @@
+# THROWAWAY CI probe (draft PR, closed after reading): cross-cluster store visibility + nested read-only bind.
+when:
+  - event: pull_request
+skip_clone: true
+
+labels:
+  cluster: hive
+  cpus: "1"
+  mem: "1G"
+  egress: whiteale
+steps:
+  - name: probe
+    image: bash
+    commands:
+      - |
+        set -u
+        X="/home/wohlgemuth/woodpecker/ci/state/herdr/pipeline-exchange/$$CI_REPO_OWNER/$$CI_REPO_NAME/$$CI_PIPELINE_NUMBER/probe"
+        echo "probe: workflow=$$CI_WORKFLOW_NAME host=$$(hostname -s) SLURM_CLUSTER_NAME=$${SLURM_CLUSTER_NAME:-unset} SLURM_JOB_ID=$${SLURM_JOB_ID:-unset} WPCI_CACHE_MODE=$${WPCI_CACHE_MODE:-unset}"
+        for p in /home/wohlgemuth/woodpecker/artifacts /home/wohlgemuth/woodpecker/ci "$$X"; do
+          echo "probe: fs of $$p: $$(findmnt -n -o FSTYPE,SOURCE --target "$$p" 2>&1 | head -1) / stat -f: $$(stat -f -c %T "$$p" 2>&1)"
+        done
+        awk '$$5 ~ /^\/home\/wohlgemuth\/woodpecker/ {print "probe: mountinfo " $$5 " opts=" $$6 " fstype=" $$(NF-2) " src=" $$(NF-1)}' /proc/self/mountinfo
+        if [ write = write ]; then
+          mkdir -p "$$X" && printf '%s %s\n' "$$(hostname -s)" "$${SLURM_CLUSTER_NAME:-unset}" > "$$X/.marker.$$$$" && sync "$$X/.marker.$$$$" && mv "$$X/.marker.$$$$" "$$X/marker" && echo "probe: wrote $$X/marker"
+        else
+          if [ -f "$$X/marker" ]; then echo "probe: SEES marker written by: $$(cat "$$X/marker")"; else echo "probe: does NOT see $$X/marker"; ls -la "$$X" 2>&1 | head -5; fi
+        fi
+        # Nested bind: a read-only bind on top of a read-write parent, as bin/wpci-agent now builds them.
+        SIF=/home/wohlgemuth/woodpecker/apptainer-cache/sif/nats-2.11-alpine.sif
+        T=$$(mktemp -d /tmp/probe-nested-XXXXXX); mkdir -p "$$T/parent/cache" "$$T/parent/exchange"
+        apptainer exec --no-home --bind "$$T/parent:/x:rw" --bind "$$T/parent/cache:/x/cache:ro" "$$SIF" sh -c '
+          touch /x/exchange/ok && echo "nested: write under rw parent: ok" || echo "nested: write under rw parent: FAILED"
+          if touch /x/cache/poison 2>/dev/null; then echo "nested: write into ro cache: SUCCEEDED (bad)"; else echo "nested: write into ro cache: refused (good)"; fi
+          if mkdir /x/cache/d 2>/dev/null; then echo "nested: mkdir in ro cache: SUCCEEDED (bad)"; else echo "nested: mkdir in ro cache: refused (good)"; fi
+          if mv /x/cache /x/moved 2>/dev/null; then echo "nested: rename ro mountpoint: SUCCEEDED (bad)"; else echo "nested: rename ro mountpoint away: refused (good)"; fi
+          grep " /x" /proc/self/mountinfo | awk "{print \"nested: mount \" \$$5 \" \" \$$6}"' 2>&1
+        ls "$$T/parent/cache" "$$T/parent/exchange"; rm -rf "$$T"
