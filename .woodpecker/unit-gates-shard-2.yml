@@ -46,6 +46,11 @@ labels:
   cluster: hive-heavy
   cpus: "7"
   mem: "31G"
+  # ONE CLUSTER per pipeline for the exchange (scripts/ci/pipeline_exchange.py): hive (Quobyte) and whiteale (BeeGFS) mount
+  # DIFFERENT filesystems at /home/wohlgemuth/woodpecker, so a shard on one cluster publishes where an aggregate on the other
+  # never looks (pipelines 164 and 205: shard(s) on whiteale, aggregate on hive). egress=whiteale is advertised only by the
+  # whiteale pools that also take cluster=hive/hive-heavy work, so every unit workflow lands on whiteale's BeeGFS store.
+  egress: whiteale
 
 skip_clone: true
 

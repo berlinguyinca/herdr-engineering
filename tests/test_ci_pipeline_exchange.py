@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import subprocess
 import sys
 import time
@@ -681,3 +682,53 @@ def test_the_unit_gates_aggregate_prunes_after_verifying_and_only_best_effort() 
     prune_lines = [c for c in cleanup["commands"] if "pipeline_exchange.py prune" in c]
     assert prune_lines and all(c.rstrip().endswith("|| true") for c in prune_lines)
     assert cleanup["when"] == [{"status": ["success", "failure"]}]
+
+
+# --------------------------------------------------------------------------- one cluster per pipeline, and saying where
+
+def test_a_missing_verdict_names_the_readers_host_cluster_store_and_exact_path(env: Env) -> None:
+    """Pipelines 164/205: a shard on whiteale published to BeeGFS, the aggregate on hive read Quobyte. The error must say so."""
+    sha = env.pr("a.py")
+    applicability(env, sha)
+    publish_all(env, sha, "ok", SHARDS[:2])
+    r = subprocess.run([sys.executable, str(EXCHANGE), "verify", "unit", *SHARDS], capture_output=True, text=True,
+                       env=env.env(sha, SLURM_CLUSTER_NAME="hive", SLURM_JOB_ID="26698248"))
+    assert r.returncode == 1
+    expected = env.pdir() / "unit-gates-shard-3" / "verdict.json"
+    line = next(l for l in r.stderr.splitlines() if "unit-gates-shard-3: published no verdict" in l)
+    assert str(expected) in line and "cluster=hive" in line and f"host={socket.gethostname().split('.')[0]}" in line
+    assert "store=" in line and "another cluster" in line
+    assert f"verify: reading {env.pdir()} from host=" in r.stdout
+
+
+def test_every_verdict_records_the_host_and_cluster_that_wrote_it(env: Env) -> None:
+    sha = env.pr("a.py")
+    applicability(env, sha)
+    r = ex(env.env(sha, SLURM_CLUSTER_NAME="whiteale", SLURM_JOB_ID="19847"), "publish", "unit", SHARDS[0], "ok")
+    assert r.returncode == 0 and "cluster=whiteale" in r.stdout
+    v = json.loads((env.pdir() / SHARDS[0] / "verdict.json").read_text())
+    assert v["writer"]["cluster"] == "whiteale" and v["writer"]["slurmJob"] == "19847"
+    assert v["writer"]["host"] == socket.gethostname().split(".")[0] and v["writer"]["store"]
+    publish_all(env, sha, "ok", SHARDS[1:])
+    r = verify(env, sha)
+    assert r.returncode == 0 and "written by host=" in r.stdout and "cluster=whiteale" in r.stdout
+
+
+@pytest.mark.skipif(not Path("/proc/self/mountinfo").exists(), reason="needs Linux /proc/self/mountinfo")
+def test_the_store_is_the_filesystem_type_and_source_under_the_path(tmp_path: Path) -> None:
+    sys.path.insert(0, str(EXCHANGE.parent))
+    try:
+        import pipeline_exchange as pe
+    finally:
+        sys.path.pop(0)
+    out = subprocess.run(["findmnt", "-n", "-o", "FSTYPE,SOURCE", "--target", str(tmp_path)], capture_output=True, text=True)
+    if out.returncode != 0:
+        pytest.skip("findmnt unavailable")
+    assert pe._mount_of(tmp_path).split() == out.stdout.split()
+
+
+def test_every_workflow_of_the_unit_exchange_runs_on_one_cluster() -> None:
+    """egress=whiteale is advertised only by whiteale pools: all four unit workflows land on one filesystem."""
+    for name in [*SHARDS, "unit-gates"]:
+        labels = load(f"{name}.yml")["labels"]
+        assert labels.get("egress") == "whiteale", name
