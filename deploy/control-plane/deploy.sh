@@ -1680,13 +1680,16 @@ except ValueError as exc:
 # ci_relay_reaches_hive: can the running herdr-jobs container read the report directory over `ssh hive` (alias, ProxyJump,
 # known_hosts and route from its bridge)? A read-only `test -d`, capped on Hive as well. `docker exec` bypasses the entrypoint,
 # so it loads the same nss_wrapper identity the entrypoint gave supercronic (ssh refuses a uid without a passwd entry).
+# Never multiplex: the mounted host ssh config has `Host * ControlMaster auto` with a ControlPath directory the container lacks
+# ("unix_listener: cannot bind", exit 255), so ssh runs with -o flags (they beat the config; `hive` has no ProxyJump, which a -o
+# would not reach - see pipelines-sync.sh for the -F approach if that ever changes).
 ci_relay_reaches_hive() {
   docker exec herdr-jobs sh -c '
     lib="$(ls /usr/lib/*/libnss_wrapper.so 2>/dev/null | head -n 1)"
     if [ -n "$lib" ] && [ -f /tmp/herdr-jobs.passwd ]; then
       export NSS_WRAPPER_PASSWD=/tmp/herdr-jobs.passwd NSS_WRAPPER_GROUP=/tmp/herdr-jobs.group LD_PRELOAD="$lib"
     fi
-    exec timeout 60 ssh -T -oBatchMode=yes -oConnectTimeout=15 -- hive "timeout 20 test -d $1"' sh "$(printf %q "$CI_RELAY_SOURCE_DIR")" >/dev/null 2>&1
+    exec timeout 60 ssh -T -oBatchMode=yes -oConnectTimeout=15 -oControlMaster=no -oControlPath=none -oControlPersist=no -- hive "timeout 20 test -d $1"' sh "$(printf %q "$CI_RELAY_SOURCE_DIR")" >/dev/null 2>&1
 }
 
 # ci_relay_reaches_control_plane: does the relay's control-plane URL answer HTTP from INSIDE the running herdr-jobs container?
