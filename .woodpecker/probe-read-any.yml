@@ -21,7 +21,7 @@ steps:
         for p in /home/wohlgemuth/woodpecker/artifacts /home/wohlgemuth/woodpecker/ci "$$X"; do
           echo "probe: fs of $$p: $$(findmnt -n -o FSTYPE,SOURCE --target "$$p" 2>&1 | head -1) / stat -f: $$(stat -f -c %T "$$p" 2>&1)"
         done
-        awk '$$5 ~ /^\/home\/wohlgemuth\/woodpecker/ {print "probe: mountinfo " $$5 " opts=" $$6 " fstype=" $$(NF-2) " src=" $$(NF-1)}' /proc/self/mountinfo
+        grep -F ' /home/wohlgemuth/woodpecker' /proc/self/mountinfo | cut -d' ' -f5,6,9- | sed 's/^/probe: mountinfo /' || true
         if [ read = write ]; then
           mkdir -p "$$X" && printf '%s %s\n' "$$(hostname -s)" "$${SLURM_CLUSTER_NAME:-unset}" > "$$X/.marker.$$$$" && sync "$$X/.marker.$$$$" && mv "$$X/.marker.$$$$" "$$X/marker" && echo "probe: wrote $$X/marker"
         else
@@ -35,5 +35,5 @@ steps:
           if touch /x/cache/poison 2>/dev/null; then echo "nested: write into ro cache: SUCCEEDED (bad)"; else echo "nested: write into ro cache: refused (good)"; fi
           if mkdir /x/cache/d 2>/dev/null; then echo "nested: mkdir in ro cache: SUCCEEDED (bad)"; else echo "nested: mkdir in ro cache: refused (good)"; fi
           if mv /x/cache /x/moved 2>/dev/null; then echo "nested: rename ro mountpoint: SUCCEEDED (bad)"; else echo "nested: rename ro mountpoint away: refused (good)"; fi
-          grep " /x" /proc/self/mountinfo | awk "{print \"nested: mount \" \$$5 \" \" \$$6}"' 2>&1
+          grep -F " /x" /proc/self/mountinfo | cut -d" " -f5,6 | sed "s/^/nested: mount /"' 2>&1
         ls "$$T/parent/cache" "$$T/parent/exchange"; rm -rf "$$T"
