@@ -712,3 +712,23 @@ def test_the_module_fails_the_run_with_a_clear_message_when_the_key_file_is_unus
     assert 'API key file' in run.stderr
     for secret in (KEY_FILE_SECRET, ENV_SECRET, 'second-line-key'):
         assert secret not in run.stdout + run.stderr
+
+
+def test_ssh_reader_command_never_multiplexes_inside_the_jobs_container():
+    from herdr_engineering.ci_report_relay import ssh_reader_command
+
+    command = ssh_reader_command('hive', 'python3 -c x 1')
+    assert command[0] == 'ssh' and command[-2:] == ['hive', 'python3 -c x 1']
+    for option in ('-oControlMaster=no', '-oControlPath=none', '-oControlPersist=no', '-oBatchMode=yes'):
+        assert option in command[:command.index('--')]
+
+
+def test_deploy_hive_probe_never_multiplexes():
+    import re
+    from pathlib import Path
+
+    deploy = (Path(__file__).resolve().parents[1] / 'deploy/control-plane/deploy.sh').read_text()
+    probe = re.search(r'^ci_relay_reaches_hive\(\) \{.*?^\}\n', deploy, re.M | re.S).group(0)
+    ssh_line = next(line for line in probe.splitlines() if ' ssh ' in line)
+    for option in ('-oControlMaster=no', '-oControlPath=none', '-oControlPersist=no'):
+        assert option in ssh_line

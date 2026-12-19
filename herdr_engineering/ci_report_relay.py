@@ -190,6 +190,17 @@ def _run_reader(command, payload):
             process.stdout.close()
 
 
+# Never multiplex: inside the herdr-jobs container the host's `Host * ControlMaster auto` config (bind-mounted read-only) names a
+# ControlPath directory the container lacks, so ssh authenticates and then dies with "unix_listener: cannot bind" (exit 255).
+# ssh keeps the FIRST value it obtains per keyword and -o beats the config file. A command-line -o does not reach a ProxyJump hop
+# (pipelines-sync.sh uses a generated -F config for that); the report host has no ProxyJump in the user config, so -o suffices.
+NO_MULTIPLEX_OPTIONS = ('-oControlMaster=no', '-oControlPath=none', '-oControlPersist=no')
+
+
+def ssh_reader_command(host, remote):
+    return ['ssh', '-T', '-oBatchMode=yes', '-oConnectTimeout=10', *NO_MULTIPLEX_OPTIONS, '--', host, remote]
+
+
 def read_source(source_dir, checkpoints, *, batch_size=MAX_BATCH, host=None, cursor=None, with_status=False):
     root = PurePosixPath(source_dir)
     if not root.is_absolute() or '..' in root.parts or '\x00' in source_dir or str(root) == '/':
@@ -208,7 +219,7 @@ def read_source(source_dir, checkpoints, *, batch_size=MAX_BATCH, host=None, cur
         if not HOST.fullmatch(host):
             raise ValueError('Invalid configured SSH host')
         remote = 'python3 -c ' + shlex.quote(BOOTSTRAP) + ' ' + str(len(script))
-        command = ['ssh', '-T', '-oBatchMode=yes', '-oConnectTimeout=10', '--', host, remote]
+        command = ssh_reader_command(host, remote)
     try:
         result = json.loads(_run_reader(command, script + config))
         files = result['files']
