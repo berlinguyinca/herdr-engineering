@@ -7,6 +7,7 @@ import asyncio
 import hashlib
 import json
 import os
+import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -32,6 +33,21 @@ FLD = "fld_" + "0" * 24
 
 def sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def _has_executable_sql(sql: str) -> bool:
+    """True when ``sql`` holds at least one statement beyond comments and whitespace.
+
+    A held-back migration file (0059 ships as a comment-only template) must never reach the driver:
+    asyncpg raises AttributeError on a statement that returns no rows, which would fail every
+    fixture that applies the whole migration directory. Mirrors the helper in the control plane's
+    ``db.py``; the artifact-host boundary forbids importing that package from its tests.
+    """
+    without_line_comments = "\n".join(
+        line for line in sql.splitlines() if not line.strip().startswith("--")
+    )
+    without_block_comments = re.sub(r"/\*.*?\*/", " ", without_line_comments, flags=re.DOTALL)
+    return any(statement.strip() for statement in without_block_comments.split(";"))
 
 
 def run[T](coro: Any) -> T:
@@ -159,7 +175,10 @@ def env(host_dsn_factory: Callable[[], str], migrated_dsn: str, tmp_path: Path) 
         try:
             for p in sorted(MIGRATIONS.glob("*.sql")):
                 if p.name not in ALIASES:
-                    await conn.execute(p.read_text(encoding="utf-8"))
+                    sql_text = p.read_text(encoding="utf-8")
+                    if not _has_executable_sql(sql_text):
+                        continue    # held-back note (0059): comment-only, must not reach asyncpg
+                    await conn.execute(sql_text)
         finally:
             await conn.close()
 
