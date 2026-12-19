@@ -8,6 +8,7 @@ import signal
 import stat
 import subprocess
 import time
+import uuid
 from contextlib import contextmanager
 
 import pytest
@@ -745,6 +746,18 @@ def test_prewarm_limits_are_validated_and_shown_in_the_dry_run(env):
     assert "stopped after 90s or at 8g of memory" in dry.stdout
 
 
+@pytest.mark.parametrize(("flags", "limit"), [
+    ([], "4g"),
+    (["--allow-full-replay"], "4g"),
+    (["--checkpoint-only", "--allow-full-replay"], "48g"),
+    (["--checkpoint-memory", "24g", "--checkpoint-only", "--allow-full-replay"], "24g"),
+])
+def test_checkpoint_memory_default_depends_on_rebuild_mode(env, flags, limit):
+    dry = deploy(env, "--dry-run", *flags)
+    assert dry.returncode == 0
+    assert f"or at {limit} of memory" in dry.stdout
+
+
 @pytest.mark.parametrize("fail", [False, True])
 @pytest.mark.parametrize("pause", [False, True])
 def test_prewarm_waits_for_lock_and_optionally_pauses_worker(env, fail, pause):
@@ -806,7 +819,10 @@ def _real_docker():
 def _route_prewarm_to_real_docker(env, real, body):
     """The prewarm `run` and every call naming its container go to the real docker (same name, --init, --memory and
     --memory-swap as deploy.sh passes, the candidate image swapped for a python one running `body`); the rest of the
-    deploy keeps using the stub."""
+    deploy keeps using the stub. The container carries a label unique to this test, and the helpers below only ever
+    look at containers with that label: these tests run on hosts whose real deploy names its prewarm the same way, and
+    a `docker rm -f` by name prefix once removed a live production prewarm mid-replay."""
+    env["prewarm_label"] = f"herdr.test-prewarm={uuid.uuid4().hex}"
     docker = env["tmp"] / "bin/docker"
     original = docker.with_suffix(".real-original")
     docker.rename(original)
@@ -818,7 +834,7 @@ case "$1" in
       shift
     done
     echo "prewarm-run --name $name --memory $memory" >> '{env["log"]}'
-    exec '{real}' run --init --name "$name" --label herdr.ephemeral=1 --memory "$memory" --memory-swap "$memory" \\
+    exec '{real}' run --init --name "$name" --label herdr.ephemeral=1 --label {env["prewarm_label"]} --memory "$memory" --memory-swap "$memory" \\
       {REAL_IMAGE} python -c '{body}' ;;
 esac
 for arg in "$@"; do
@@ -829,14 +845,16 @@ exec '{original}' "$@"
     docker.chmod(0o755)
 
 
-def _prewarm_containers(real):
-    out = subprocess.run([real, "ps", "-a", "--filter", "name=herdr-cp-prewarm-", "--format", "{{.Names}}"],
+def _prewarm_containers(real, env):
+    """This test's prewarm containers only (by its unique label), never another deploy's."""
+    out = subprocess.run([real, "ps", "-a", "--filter", "name=herdr-cp-prewarm-", "--filter",
+                          f"label={env['prewarm_label']}", "--format", "{{.Names}}"],
                          capture_output=True, text=True, timeout=60)
     return out.stdout.split()
 
 
-def _cleanup_prewarm_containers(real):
-    for name in _prewarm_containers(real):
+def _cleanup_prewarm_containers(real, env):
+    for name in _prewarm_containers(real, env):
         subprocess.run([real, "rm", "-f", name], capture_output=True, timeout=60)
 
 
@@ -849,9 +867,9 @@ def test_real_docker_a_runaway_prewarm_is_killed_and_removed_at_the_time_limit(e
                                 env=env["env"], capture_output=True, text=True, timeout=DEPLOY_TIMEOUT)
         assert result.returncode == 1, result.stdout + result.stderr
         assert "wall-clock limit" in result.stderr
-        assert _prewarm_containers(real) == []
+        assert _prewarm_containers(real, env) == []
     finally:
-        _cleanup_prewarm_containers(real)
+        _cleanup_prewarm_containers(real, env)
     metadata = json.loads(next(state(env).glob("attempt-*/metadata.json")).read_text())
     assert metadata["outcome"] == "prewarm_failed"
 
@@ -866,9 +884,9 @@ def test_real_docker_a_prewarm_over_its_memory_limit_is_oom_killed_and_named_in_
         assert result.returncode == 1, result.stdout + result.stderr
         assert "memory limit of 64m" in result.stderr and "--checkpoint-memory" in result.stderr
         assert "wall-clock limit" not in result.stderr
-        assert _prewarm_containers(real) == []
+        assert _prewarm_containers(real, env) == []
     finally:
-        _cleanup_prewarm_containers(real)
+        _cleanup_prewarm_containers(real, env)
 
 
 def test_real_docker_an_interrupted_deploy_leaves_no_prewarm_container(env):
@@ -880,7 +898,7 @@ def test_real_docker_an_interrupted_deploy_leaves_no_prewarm_container(env):
     try:
         deadline = time.monotonic() + DEPLOY_TIMEOUT
         while time.monotonic() < deadline:
-            if _prewarm_containers(real) and "prewarm-run" in env["log"].read_text():
+            if _prewarm_containers(real, env) and "prewarm-run" in env["log"].read_text():
                 break
             time.sleep(0.5)
         else:
@@ -888,8 +906,8 @@ def test_real_docker_an_interrupted_deploy_leaves_no_prewarm_container(env):
         proc.send_signal(signal.SIGTERM)
         proc.communicate(timeout=120)
         assert proc.returncode == 143
-        assert _prewarm_containers(real) == []
+        assert _prewarm_containers(real, env) == []
     finally:
         if proc.poll() is None:
             proc.kill()
-        _cleanup_prewarm_containers(real)
+        _cleanup_prewarm_containers(real, env)
