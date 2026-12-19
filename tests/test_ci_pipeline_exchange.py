@@ -721,7 +721,7 @@ def test_the_store_is_the_filesystem_type_and_source_under_the_path(tmp_path: Pa
         import pipeline_exchange as pe
     finally:
         sys.path.pop(0)
-    out = subprocess.run(["findmnt", "-n", "-o", "FSTYPE,SOURCE", "--target", str(tmp_path)], capture_output=True, text=True)
+    out = subprocess.run(["findmnt", "-n", "--nofsroot", "-o", "FSTYPE,SOURCE", "--target", str(tmp_path)], capture_output=True, text=True)
     if out.returncode != 0:
         pytest.skip("findmnt unavailable")
     assert pe._mount_of(tmp_path).split() == out.stdout.split()
@@ -732,3 +732,15 @@ def test_every_workflow_of_the_unit_exchange_runs_on_one_cluster() -> None:
     for name in [*SHARDS, "unit-gates"]:
         labels = load(f"{name}.yml")["labels"]
         assert labels.get("egress") == "whiteale", name
+
+
+def test_a_planted_writer_that_is_not_an_object_is_reported_not_a_traceback(env: Env) -> None:
+    sha = env.pr("a.py")
+    applicability(env, sha)
+    publish_all(env, sha, "ok")
+    f = env.pdir() / SHARDS[0] / "verdict.json"
+    v = json.loads(f.read_text())
+    v["writer"] = "planted"
+    f.write_text(json.dumps(v))
+    r = verify(env, sha)
+    assert r.returncode == 0 and "Traceback" not in r.stderr and "written by host=unknown" in r.stdout

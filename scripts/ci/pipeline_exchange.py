@@ -107,25 +107,30 @@ def _mount_of(path: Path) -> str:
 
 
 def where(path: Path | None = None, env: dict[str, str] | None = None) -> dict[str, str]:
-    """Who is looking: host, Slurm cluster and job, and the filesystem under the exchange root."""
+    """Who is looking: host, Slurm cluster and job, and the filesystem under the exchange root. Diagnostics only: never raises."""
     env = os.environ if env is None else env
-    if path is None:
-        path = Path(env.get("HERDR_CI_EXCHANGE") or DEFAULT_ROOT)
-    probe = path
-    while not probe.exists() and probe != probe.parent:
-        probe = probe.parent
+    store = "unknown"
+    try:
+        probe = path if path is not None else Path(env.get("HERDR_CI_EXCHANGE") or DEFAULT_ROOT)
+        while not probe.exists() and probe != probe.parent:
+            probe = probe.parent
+        store = _mount_of(probe)
+    except (OSError, ValueError):
+        pass
     return {"host": socket.gethostname().split(".")[0], "cluster": env.get("SLURM_CLUSTER_NAME") or "unknown",
-            "slurmJob": env.get("SLURM_JOB_ID") or "", "store": _mount_of(probe)}
+            "slurmJob": env.get("SLURM_JOB_ID") or "", "store": store}
 
 
-def describe(w: dict) -> str:
-    return f"host={w.get('host')} cluster={w.get('cluster')} store={w.get('store')}"
+def describe(w: object) -> str:
+    """A record's writer as text; anything that is not a dict (the store is writable by PR jobs) reads as unknown."""
+    w = w if isinstance(w, dict) else {}
+    return f"host={w.get('host', 'unknown')} cluster={w.get('cluster', 'unknown')} store={w.get('store', 'unknown')}"
 
 
 def missing(what: str, path: Path, env: dict[str, str] | None = None) -> str:
-    return (f"{what} missing: {path} does not exist as seen from {describe(where(path, env))}. A workflow of this pipeline that ran on "
-            f"another cluster wrote to that cluster's filesystem (hive Quobyte and whiteale BeeGFS differ at this path); compare the "
-            f"writer cluster= printed by the publishing workflow")
+    return (f"{what} missing: {path} does not exist as seen from {describe(where(path, env))}. Either the workflow never published "
+            f"(it failed or was cancelled first), or it ran on another cluster and wrote to that cluster's filesystem (hive Quobyte and "
+            f"whiteale BeeGFS differ at this path); compare the cluster= its publish line printed")
 
 
 def _mkstemp(path: Path) -> tuple[int, str]:
@@ -268,7 +273,7 @@ def verify(group: str, workflows: list[str], env: dict[str, str] | None = None) 
             except (OSError, ValueError, ExchangeError) as exc:
                 problems.append(f"{wf}: unreadable verdict {file}: {exc}")
                 continue
-            print(f"verify: {wf}: status={status} written by {describe(v.get('writer') or {})}")
+            print(f"verify: {wf}: status={status} written by {describe(v.get('writer'))}")
             if status != "ok":
                 problems.append(f"{wf}: {status} without a readable decision")
         return problems
@@ -287,7 +292,7 @@ def verify(group: str, workflows: list[str], env: dict[str, str] | None = None) 
         if commit and v.get("headSha") != commit:
             problems.append(f"{wf}: verdict was published for commit {v.get('headSha')}, this pipeline runs {commit}")
             continue
-        print(f"verify: {wf}: status={status} decision={decision} written by {describe(v.get('writer') or {})}")
+        print(f"verify: {wf}: status={status} decision={decision} written by {describe(v.get('writer'))}")
         if status == "failed":
             problems.append(f"{wf}: failed")
         elif status not in {"ok", "exempt"}:
