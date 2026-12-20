@@ -185,7 +185,7 @@ def test_retry_records_failure_names(tmp_path):
     output = tmp_path / 'failures.jsonl'
     result = sh('herdr_pytest_report_load; herdr_pytest_run_fast env "not slow"', cwd=tmp_path,
                 HERDR_PYTEST_PROGRESS_FAILURES=str(output), HERDR_PYTEST_PROGRESS_DIR=str(tmp_path / "progress"),
-                HERDR_PYTEST_RETRY_HISTORY=str(tmp_path / "history"), HERDR_PYTEST_RETRY_MAX="1",
+                HERDR_PYTEST_RETRY_HISTORY=str(tmp_path / "history"), HERDR_PYTEST_RETRY_MAX="1", HERDR_PYTEST_RETRY="1",
                 HERDR_PYTEST_RETRIED_FILE=str(tmp_path / "retried.jsonl"))
     assert result.returncode == 1
     assert output.read_text().count("test_fail.py::test_bad") == 2
