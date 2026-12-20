@@ -331,14 +331,14 @@ def _drain_pinned_rollout(root: Path, store, pin: str) -> dict:
         # deliberately retired (abandoned) - re-minting nightly would re-stage the
         # fleet forever and write a fresh record every night (#844).
         settled_for_pin = [p for p in fleet_rollout.list_rollouts(store)
-                           if p["revision"] == pin]
+                           if p["revision"] == pin and not inventory_conflict(p, root)]
         inventory = controller_inventory(root)
         targets = fleet_rollout.inventory_targets(inventory, None)
         if settled_for_pin:
             # A host no settled plan for the pin ever named (added to the inventory later) gets
             # a delta plan for just those hosts, whatever the newest plan's status: hosts of an
             # abandoned plan stay retired, hosts of a complete one are converged.
-            targets = fleet_rollout.delta_targets(store, pin, targets, abandoned_covers=True)
+            targets = fleet_rollout.delta_targets(store, pin, targets, abandoned_covers=True, inventory=inventory)
             if not targets:
                 newest = max(settled_for_pin, key=lambda p: (p.get("createdAt", ""), p["id"]))
                 return {

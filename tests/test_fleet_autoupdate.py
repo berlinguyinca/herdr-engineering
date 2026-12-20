@@ -555,6 +555,7 @@ def test_daily_unit_never_remints_a_settled_pinned_revision(checkout, monkeypatc
 
     monkeypatch.setenv("HERDR_PI_ROLLOUT_REVISION", PIN)
     settled = {"id": PLAN_ID, "revision": PIN, "status": settled_status,
+               "inventory": str(checkout / "ansible/inventory/hosts.yml"),
                "createdAt": "2026-11-01T00:00:00+00:00", "hosts": {"bender": {}}}
     with patch.object(fleet_rollout, "latest_unfinished", return_value=None), \
          patch.object(fleet_rollout, "list_rollouts", return_value=[settled]), \
@@ -602,7 +603,7 @@ def test_daily_unit_mints_a_delta_plan_for_a_host_added_after_the_plan_settled(
 
     store = fleet_rollout.RolloutStore(tmp_path / "rollouts")
     old = [{"host": "bender", "sshTarget": "bender", "port": 22, "local": False}]
-    settled = fleet_rollout.create_rollout(store, PIN, old, inventory=tmp_path / "hosts.yml")
+    settled = fleet_rollout.create_rollout(store, PIN, old, inventory=checkout / "ansible/inventory/hosts.yml")
     settled["status"] = "complete"
     store.write(settled)
     new = {"host": "newbox", "sshTarget": "newbox", "port": 22, "local": False}
@@ -632,12 +633,12 @@ def test_daily_unit_mints_a_delta_plan_even_when_the_newest_plan_was_abandoned(
 
     store = fleet_rollout.RolloutStore(tmp_path / "rollouts")
     full = fleet_rollout.create_rollout(store, PIN, _targets("bender", "beast"),
-                                        inventory=tmp_path / "hosts.yml")
+                                        inventory=checkout / "ansible/inventory/hosts.yml")
     full["status"] = "complete"
     full["createdAt"] = "2026-11-01T00:00:00+00:00"
     store.write(full)
     dropped = fleet_rollout.create_rollout(store, PIN, _targets("old"),
-                                           inventory=tmp_path / "hosts.yml")
+                                           inventory=checkout / "ansible/inventory/hosts.yml")
     dropped.update(status="abandoned", createdAt="2026-11-10T00:00:00+00:00")
     store.write(dropped)
     inventory = _targets("bender", "beast", "old", "newbox")
@@ -656,7 +657,7 @@ def test_pruning_cannot_cause_a_full_fleet_reroll(checkout, monkeypatch, tmp_pat
 
     store = fleet_rollout.RolloutStore(tmp_path / "rollouts")
     full = fleet_rollout.create_rollout(store, PIN, _targets("bender", "beast"),
-                                        inventory=tmp_path / "hosts.yml")
+                                        inventory=checkout / "ansible/inventory/hosts.yml")
     full.update(status="complete", createdAt="2020-01-01T00:00:00+00:00")
     store.write(full)
     inventory = _targets("bender", "beast", "newbox")
@@ -768,3 +769,16 @@ def test_changed_inventory_cannot_resume_prior_rollout(tmp_path, monkeypatch):
     assert fleet_autoupdate.inventory_conflict(plan, tmp_path)
     monkeypatch.setenv("FLEET_INVENTORY", str(tmp_path / "old.yml"))
     assert not fleet_autoupdate.inventory_conflict(plan, tmp_path)
+
+
+def test_settled_hosts_are_scoped_to_their_inventory(tmp_path):
+    from herdr_engineering import fleet_rollout
+
+    store = fleet_rollout.RolloutStore(tmp_path / "rollouts")
+    hosts = _targets("bender")
+    path = tmp_path / "old.yml"
+    old = fleet_rollout.create_rollout(store, PIN, hosts, inventory=path)
+    old["status"] = "complete"
+    store.write(old)
+    assert fleet_rollout.delta_targets(store, PIN, hosts, inventory=path) == []
+    assert fleet_rollout.delta_targets(store, PIN, hosts, inventory=tmp_path / "new.yml") == hosts
