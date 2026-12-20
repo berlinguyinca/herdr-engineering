@@ -85,6 +85,9 @@ class ArtifactStore(ArtifactContextMixin, ArtifactUploadMixin, ArtifactLifecycle
         self._conn = conn
         self._rf = rustfs
 
+    async def close(self) -> None:
+        await self._conn.close(timeout=5)
+
     @property
     def rustfs(self) -> RustFSClient:
         """The object store this registry reads and writes (the share bundle builder streams from it)."""
@@ -897,7 +900,7 @@ class ArtifactStore(ArtifactContextMixin, ArtifactUploadMixin, ArtifactLifecycle
                 item["reason"] = "oversize"
                 continue
             diffed += 1
-            data = [self._read_limited(side, MAX_DIFF_FILE_BYTES) for side in sides]
+            data = [await asyncio.to_thread(self._read_limited, side, MAX_DIFF_FILE_BYTES) for side in sides]
             read_total += sum(len(d) for d in data if d is not None)
             if any(d is None for d in data):
                 item["reason"] = "oversize"
@@ -945,7 +948,7 @@ class ArtifactStore(ArtifactContextMixin, ArtifactUploadMixin, ArtifactLifecycle
                 char in "0123456789abcdef" for char in reference):
             reference = f"sha256/{reference[:2]}/{reference[2:4]}/{reference}"
         head = getattr(self._rf, "head", None)
-        if head is None or not head(reference):
+        if head is None or not await asyncio.to_thread(head, reference):
             raise ArtifactError(f"artifact blob is not verified: {reference}")
 
     @staticmethod
@@ -1313,7 +1316,7 @@ class ArtifactStore(ArtifactContextMixin, ArtifactUploadMixin, ArtifactLifecycle
             # put UNDER the shared digest lock: a purge sweep that already decided to delete this object finishes first
             # (the put then restores it), and one that starts later waits for the row below and keeps the bytes
             await self._lock_digests_shared([key])
-            self._rf.put(data)
+            await asyncio.to_thread(self._rf.put, data)
             await self._conn.execute(
                 "INSERT INTO artifacts (artifact_id, original_filename, mime_type, "
                 " artifact_type, created_by, size_bytes, sha256, storage_backend, "
@@ -1334,7 +1337,7 @@ class ArtifactStore(ArtifactContextMixin, ArtifactUploadMixin, ArtifactLifecycle
         row = await self.get(artifact_id)
         if not row:
             raise ArtifactError(f"no artifact {artifact_id}")
-        return self._rf.get(row["storage_key"], row["sha256"])
+        return await asyncio.to_thread(self._rf.get, row["storage_key"], row["sha256"])
 
     async def attach(self, artifact_id: str, *, mission_id=None,
                      session_id=None, stage=None, created_by=None,

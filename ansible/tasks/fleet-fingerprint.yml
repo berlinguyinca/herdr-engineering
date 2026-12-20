@@ -150,3 +150,20 @@
 - name: "Combine the installed rules revision with any failure recorded by agent-rules.yml"
   ansible.builtin.set_fact:
     fp_rules_value: "{{ ('FAILED:' ~ agent_rules_failure) if agent_rules_failure is defined else (fp_rules.stdout | default('MISSING', true) | trim) }}"
+
+- name: "Probe handoff capabilities and all required harness skills"
+  become: false
+  ansible.builtin.command:
+    argv:
+      - "{{ fleet_home }}/.venvs/herdr-engineering/bin/python"
+      - -c
+      - |
+        from herdr_engineering.handoff_dependency import check_handoff_dependency
+        result = check_handoff_dependency()
+        print(result.status + (":" + ",".join(result.missing_harnesses) if result.missing_harnesses else ""))
+  environment:
+    PATH: "{{ fleet_home }}/.local/bin:{{ fleet_home }}/.venvs/herdr-engineering/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+  register: fp_handoff
+  changed_when: false
+  failed_when: false
+  check_mode: false
