@@ -65,6 +65,18 @@ async def _blocked_diff(dsn):
                 assert not diff.done()
         assert await diff is None
         await revoke
+        async with db.transaction():
+            await db.execute("SELECT 1 FROM artifacts FOR UPDATE")
+            retract = asyncio.create_task(asyncio.to_thread(adapter, "record_retraction", "a"))
+            async with asyncio.timeout(4):
+                while not await db.fetchval(
+                    "SELECT EXISTS(SELECT FROM pg_locks WHERE NOT granted)"
+                ):
+                    await asyncio.sleep(0.01)
+                read = asyncio.create_task(asyncio.to_thread(adapter, "lifecycle_of", "a"))
+                await asyncio.wait({read}, timeout=0.2)
+        await retract
+        assert await read == "retracted"
         assert await db.fetchval("SELECT count(*) FROM artifact_acl") == 0
     finally:
         adapter.close()

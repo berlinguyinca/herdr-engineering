@@ -46,6 +46,20 @@ _TRANSFER_REQUESTS = frozenset(
 )
 
 
+_LIFECYCLE = frozenset(
+    {
+        "archive_artifact",
+        "restore_artifact",
+        "tombstone_artifact",
+        "delete_many",
+        "restore_many",
+        "record_retraction",
+        "purge_now",
+        "purge_due",
+    }
+)
+
+
 class SyncArtifactAdapter:
     def __init__(
         self,
@@ -60,6 +74,8 @@ class SyncArtifactAdapter:
         self._metadata_only = _metadata_only
         self._owned = independent_metadata or _metadata_only
         self._guard = threading.Lock()
+        self._lifecycle_done = threading.Condition()
+        self._lifecycle_pending = 0
         self._ready = threading.Event()
         self._closed = False
         self._error: BaseException | None = None
@@ -104,7 +120,25 @@ class SyncArtifactAdapter:
         if not method or method.startswith("_"):
             raise ValueError("invalid artifact store method")
         if self._metadata is not None and method in _METADATA:
+            if method != "record_acl_event":
+                with self._lifecycle_done:
+                    if not self._lifecycle_done.wait_for(
+                        lambda: not self._lifecycle_pending, timeout=15
+                    ):
+                        raise TimeoutError("artifact lifecycle update still pending")
             return self._metadata(method, *args, **kwargs)
+        if self._metadata is not None and method in _LIFECYCLE:
+            with self._lifecycle_done:
+                self._lifecycle_pending += 1
+            try:
+                return self._invoke(method, *args, **kwargs)
+            finally:
+                with self._lifecycle_done:
+                    self._lifecycle_pending -= 1
+                    self._lifecycle_done.notify_all()
+        return self._invoke(method, *args, **kwargs)
+
+    def _invoke(self, method, *args, **kwargs):
         function = getattr(self._store, method, None)
         if function is None or not callable(function):
             raise AttributeError(f"artifact store method is unavailable: {method}")
