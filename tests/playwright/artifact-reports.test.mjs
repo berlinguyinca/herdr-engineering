@@ -47,14 +47,14 @@ test('report reader uses versioned metadata and fetches preview/evidence only on
     const preview = page.locator('[data-static-preview]');
     await preview.waitFor();
     // Locators pierce the open shadow root of the static copy.
-    await preview.getByRole('heading', { name: 'Findings' }).waitFor();
+    await preview.getByRole('heading', { name: /^Findings/ }).waitFor();
     assert.equal(await page.locator('iframe').count(), 0);
     assert.equal(page.frames().length, 1);
     // Permalinks are rewritten to full URLs by artifacts-view.js; allow those plus anchor links, but no asset or download links.
     const linkHrefs = await preview.locator('a').evaluateAll(els => els.map(el => el.getAttribute('href') || ''));
     assert.ok(linkHrefs.every(href => href.startsWith('#') || href.includes('/artifacts/report_1?version=')), `unexpected external links: ${linkHrefs.filter(h => !h.startsWith('#') && !h.includes('/artifacts/report_1?version=')).join(', ')}`);
     assert.match(await preview.getAttribute('style'), /contain:\s*paint/);
-    await preview.getByRole('heading', { name: 'Findings' }).click();
+    await preview.getByRole('heading', { name: /^Findings/ }).click();
     assert.equal(page.url(), `${base}/#/artifacts/report_1`);
     await page.getByText('Scripts, frames, audio and video are not shown in this static copy', { exact: true }).waitFor();
     assert.equal(requests.filter(r => r.url.endsWith('/versions/version_2/preview/render')).length, 1);

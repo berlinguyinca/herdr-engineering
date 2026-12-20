@@ -325,7 +325,7 @@
   .hd-table--stack, .hd-table--stack tbody { display: block; }
   .hd-table--stack thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
   .hd-table--stack tr { display: block; margin: 0 0 12px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); }
-  .hd-table--stack td { display: block; min-width: 0; padding: 8px 12px; overflow-wrap: anywhere; border-bottom: 1px solid var(--border-subtle); }
+  .hd-table--stack td { display: block; min-width: 0; padding: 8px 12px; overflow-wrap: anywhere; white-space: normal; border-bottom: 1px solid var(--border-subtle); }
   .hd-table--stack td:last-child { border-bottom: 0; }
   .hd-table--stack td::before { content: attr(data-label); display: block; margin-bottom: 2px; font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--text-secondary); }
 }
