@@ -27,10 +27,10 @@ async def _blocked_diff(dsn):
         return ArtifactStore(conn, None)
 
     await db.execute("""
-        CREATE TABLE artifacts(artifact_id text, lifecycle text);
-        INSERT INTO artifacts VALUES ('a','active');
-        CREATE TABLE artifact_acl(artifact_id text, principal_id text);
-        INSERT INTO artifact_acl VALUES ('a','member');
+        CREATE TABLE artifacts(artifact_id text, lifecycle text, created_by text);
+        INSERT INTO artifacts VALUES ('a','active','owner');
+        CREATE TABLE artifact_acl(artifact_id text, principal_id text, permissions jsonb, expires_at timestamptz);
+        INSERT INTO artifact_acl VALUES ('a','member','["read"]',NULL);
         CREATE TABLE artifact_versions(version_id text, artifact_id text);
     """)
     adapter = SyncArtifactAdapter(create, independent_metadata=True, queue_timeout=0.3)
@@ -46,6 +46,9 @@ async def _blocked_diff(dsn):
                 assert await asyncio.to_thread(adapter, "lifecycle_of", "a") == "active"
                 assert await asyncio.to_thread(adapter, "tombstoned_ids") == []
                 assert not diff.done()
+                assert await asyncio.to_thread(
+                    adapter, "report_permission", "a", "member", "read", operator_member=False
+                )
                 revoke = asyncio.create_task(
                     asyncio.to_thread(
                         adapter,
@@ -56,6 +59,9 @@ async def _blocked_diff(dsn):
                 )
                 with pytest.raises(TimeoutError):
                     await asyncio.to_thread(adapter, "version_text_diff", "a", "v")
+                assert not await asyncio.to_thread(
+                    adapter, "report_permission", "a", "member", "read", operator_member=False
+                )
                 assert not diff.done()
         assert await diff is None
         await revoke

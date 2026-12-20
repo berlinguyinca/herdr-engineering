@@ -11,11 +11,13 @@ import asyncio
 import threading
 from collections.abc import Callable
 
-# Only pure SQL reads belong here. Blob reads and mutations remain ordered
+# Serialize ACL changes with authorization checks. Blob operations remain ordered
 # together, including digest locks that prevent an upload racing a purge.
 _METADATA = frozenset(
     {
         "report_permission",
+        "record_acl_event",
+        "load_acl",
         "operator_member_access",
         "lifecycle_of",
         "tombstoned_ids",
@@ -124,7 +126,7 @@ class SyncArtifactAdapter:
             if self._closed:
                 raise RuntimeError("artifact store adapter is closed")
             future = asyncio.run_coroutine_threadsafe(serialized(), self._loop)
-        if self._metadata_only:
+        if self._metadata_only and method != "record_acl_event":
             try:
                 return future.result(timeout=15)
             except TimeoutError:
