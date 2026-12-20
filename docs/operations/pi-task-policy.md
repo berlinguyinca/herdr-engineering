@@ -25,3 +25,8 @@ The report travels on existing mission events and follows their retention. The l
 update replaces the displayed report. A later update without a report clears the display.
 Missing or truncated data cannot establish that an action was allowed. Use the trusted Pi logs
 for the complete decision history. No contract contents or permissions are synchronized.
+
+A JSON `null` result from Pi means it has no panel for that mission. Sending
+it clears the current display. Direct ingest drops invalid panel data while
+still processing the mission update. Use the CLI to validate reports before
+upload. An invalid report file stops polling with exit code 2.
