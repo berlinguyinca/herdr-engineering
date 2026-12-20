@@ -1,6 +1,6 @@
 """Age-based wg_assertion prune (issue #1066).
 
-Provides prune(conn, ttl_days, dry_run=True) to delete old assertions in batches.
+Reports old assertions without discarding the evidence for later refolds.
 Default disabled.
 """
 from __future__ import annotations
@@ -27,15 +27,17 @@ class PruneConfig:
 
 
 async def prune(conn, config: PruneConfig) -> int:
-    """Prune wg_assertion rows older than ttl_days.
+    """Count wg_assertion rows older than ttl_days.
 
-    Returns the number of rows deleted (or would be deleted if dry_run=True).
+    Applying a destructive prune is unsafe until a durable baseline preserves visibility.
     """
     if not config.enabled:
         log.debug("wg_assertion prune disabled, skipping")
         return 0
 
-    # Count rows to be deleted
+    if not config.dry_run:
+        raise ValueError("cannot prune assertions required for refold and visibility")
+
     count_sql = """
         SELECT COUNT(*) FROM wg_assertion
         WHERE occurred_at < NOW() - make_interval(days => $1)
@@ -44,29 +46,4 @@ async def prune(conn, config: PruneConfig) -> int:
     total_to_delete = await conn.fetchval(count_sql, config.ttl_days)
     log.info("wg_assertion prune: %d rows older than %d days", total_to_delete, config.ttl_days)
 
-    if config.dry_run:
-        log.info("dry_run=True, no rows deleted")
-        return total_to_delete
-
-    # Delete in batches
-    deleted = 0
-    while True:
-        delete_sql = """
-            DELETE FROM wg_assertion
-            WHERE ctid IN (
-                SELECT ctid FROM wg_assertion
-                WHERE occurred_at < NOW() - make_interval(days => $2)
-                LIMIT $1
-            )
-        """
-
-        result = await conn.execute(delete_sql, config.batch_size, config.ttl_days)
-        batch_deleted = int(result.split()[-1])
-
-        if batch_deleted == 0:
-            break
-
-        deleted += batch_deleted
-        log.info("wg_assertion prune: deleted batch of %d rows (%d total)", batch_deleted, deleted)
-
-    return deleted
+    return total_to_delete

@@ -140,8 +140,7 @@ def test_concurrent_apply_of_one_event_counts_once(pg):
         return results, row["count"] if row else None
 
     results, count = run(go(asyncpg, dsn, conn))
-    won = [r for r in results if r is True]
-    assert len(won) == 1, f"exactly one apply must win the race; got {results}"
+    assert results in ([True, False], [False, True]), results
     assert count == 1, f"the race double counted; got {count}"
 
 

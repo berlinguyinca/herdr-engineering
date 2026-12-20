@@ -409,6 +409,12 @@ async def ensure_partitions(conn, days_ahead: int) -> PartitionOutcome:
             WHERE c.relname = 'inspector_events_y' || TO_CHAR(d.day, 'YYYY')
                   || 'm' || TO_CHAR(d.day, 'MM') || 'd' || TO_CHAR(d.day, 'DD')
               AND ns.nspname = current_schema()
+              AND EXISTS (SELECT FROM pg_inherits i WHERE i.inhrelid=c.oid
+                          AND i.inhparent=to_regclass('inspector_events'))
+              AND substring(pg_get_expr(c.relpartbound, c.oid) FROM $$FROM [(]'([^']+)'[)]$$)::timestamptz
+                    = d.day::timestamptz
+              AND substring(pg_get_expr(c.relpartbound, c.oid) FROM $$ TO [(]'([^']+)'[)]$$)::timestamptz
+                    = (d.day + 1)::timestamptz
         )
         ORDER BY d.day
         """,
@@ -424,7 +430,7 @@ async def ensure_partitions(conn, days_ahead: int) -> PartitionOutcome:
         # quoted here and the day bounds go in as date literals. Both names come from the same query that
         # produced them, so a partition can never be created under a name that disagrees with its own bounds.
         sql = (
-            "CREATE TABLE IF NOT EXISTS " + _partition_ident(part_name)
+            "CREATE TABLE " + _partition_ident(part_name)
             + " PARTITION OF inspector_events FOR VALUES FROM ('" + day.isoformat()
             + "') TO ('" + (day + timedelta(days=INSPECTOR_PARTITION_DAY)).isoformat() + "')"
         )
@@ -439,7 +445,7 @@ async def ensure_partitions(conn, days_ahead: int) -> PartitionOutcome:
             # new partition: a CheckViolationError (SQLSTATE 23514). Skip it and carry on: the next day is
             # unrelated and still worth creating. Any other failure is raised: matching on message text would
             # report unrelated DDL errors as "blocked" and hide them.
-            if isinstance(exc, asyncpg.exceptions.CheckViolationError):
+            if isinstance(exc, (asyncpg.exceptions.CheckViolationError, asyncpg.exceptions.DuplicateTableError)):
                 blocked.append(part_name)
                 continue
             raise

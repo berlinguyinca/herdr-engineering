@@ -1,7 +1,6 @@
 """Control-plane configuration normalization."""
 from __future__ import annotations
 
-import re
 from pathlib import Path
 from typing import Any
 
@@ -33,11 +32,24 @@ def _has_executable_sql(sql: str) -> bool:
     fixture that applies the whole migration directory. Line (``--``) and block (``/* */``)
     comments are stripped and the remainder split on ``;``; lone semicolons do not count either.
     """
-    without_line_comments = "\n".join(
-        line for line in sql.splitlines() if not line.strip().startswith("--")
-    )
-    without_block_comments = re.sub(r"/\*.*?\*/", " ", without_line_comments, flags=re.DOTALL)
-    return any(statement.strip() for statement in without_block_comments.split(";"))
+    pos = depth = 0
+    while pos < len(sql):
+        if sql.startswith("/*", pos):
+            depth += 1
+            pos += 2
+        elif depth and sql.startswith("*/", pos):
+            depth -= 1
+            pos += 2
+        elif depth or sql[pos].isspace() or sql[pos] == ";":
+            pos += 1
+        elif sql.startswith("--", pos):
+            newline = sql.find("\n", pos)
+            if newline < 0:
+                return False
+            pos = newline + 1
+        else:
+            return True
+    return depth > 0  # hand malformed SQL to the driver
 
 
 # One migrator at a time per database: the session-level advisory lock key (any fixed bigint nothing else in the

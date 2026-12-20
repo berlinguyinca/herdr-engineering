@@ -234,3 +234,14 @@ def test_a_blocked_day_is_created_once_its_rows_are_moved_out(pg):
     assert first == (blocked_name,), f"the first call did not report the blocked day: {first}"
     assert while_blocked is False, "the day was created while DEFAULT still held its row"
     assert after_moved is True, f"the day was never created once DEFAULT was clear: {second}"
+
+
+def test_detached_partition_is_not_proof_of_coverage(pg):
+    loop, _, _, conn = pg
+    async def go():
+        name = await conn.fetchval("SELECT to_char(current_date, 'YYYY\"m\"MM\"d\"DD')")
+        part = "inspector_events_y" + name
+        await conn.execute(f'ALTER TABLE inspector_events DETACH PARTITION "{part}"')
+        result = await ensure_partitions(conn, days_ahead=1)
+        assert part in result.blocked
+    loop.run_until_complete(go())

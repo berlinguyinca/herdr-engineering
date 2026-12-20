@@ -168,3 +168,10 @@ def test_the_migration_and_ensure_partitions_agree_on_the_name_shape():
     sql = (MIGRATION_DIR / NAME).read_text()
     assert "inspector_events_y" in sql
     assert "TO_CHAR(part_start, 'YYYY')" in sql and "TO_CHAR(part_start, 'MM')" in sql
+
+
+def test_nested_and_trailing_comments_are_empty():
+    from herdr_engineering.control_plane.db import _has_executable_sql
+    assert not _has_executable_sql("/* a /* nested */ comment */; -- end")
+    assert _has_executable_sql("/* comment */ SELECT '/*';")
+    assert _has_executable_sql("/* malformed")

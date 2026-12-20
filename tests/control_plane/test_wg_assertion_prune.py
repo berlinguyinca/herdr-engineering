@@ -85,22 +85,17 @@ def test_dry_run_reports_the_old_rows_and_deletes_nothing(pg):
     _run(lambda: go(asyncpg, dsn))
 
 
-def test_real_prune_removes_only_the_expired_rows(pg):
-    """Not merely 'returns something >= 0': the old row is gone, the fresh one survives, by identity."""
-
+def test_prune_preserves_evidence_until_a_replay_safe_baseline_exists(pg):
     async def go(asyncpg, dsn):
         conn = await asyncpg.connect(dsn)
         try:
-            deleted = await prune(conn, PruneConfig(enabled=True, dry_run=False, ttl_days=90, batch_size=1))
-            remaining = sorted(await conn.fetch("SELECT aid FROM wg_assertion"))
+            with pytest.raises(ValueError, match="refold"):
+                await prune(conn, PruneConfig(enabled=True, dry_run=False))
+            assert await conn.fetchval("SELECT COUNT(*) FROM wg_assertion") == 2
         finally:
             await conn.close()
-        return deleted, [row["aid"] for row in remaining]
 
-    asyncpg, dsn = pg
-    deleted, remaining = _run(lambda: go(asyncpg, dsn))
-    assert deleted == 1, f"prune should delete exactly 1 row, got {deleted}"
-    assert remaining == ["fresh-key#0"], f"the fresh row must survive and only it; got {remaining}"
+    _run(lambda: go(*pg))
 
 
 def test_disabled_job_touches_nothing(pg):
@@ -122,8 +117,8 @@ def test_disabled_job_touches_nothing(pg):
     assert before == after == 2, "a disabled prune must not delete"
 
 
-def test_batches_all_rows_when_batch_size_is_smaller_than_the_set(pg):
-    """A batch_size below the row count must still drain the whole expired set, not stop after one batch."""
+def test_report_counts_all_expired_evidence(pg):
+    """Report the full candidate set without removing evidence."""
 
     async def go(asyncpg, dsn):
         conn = await asyncpg.connect(dsn)
@@ -134,7 +129,7 @@ def test_batches_all_rows_when_batch_size_is_smaller_than_the_set(pg):
                     " subject_id, mode, body) VALUES ($1, 'old-key', 'test', NOW() - INTERVAL '120 days',"
                     " $2, 'entity', 'urn:herdr:entity:x', 'assert', '{}'::jsonb)",
                     f"extra#{n}", f"r{n}")
-            deleted = await prune(conn, PruneConfig(enabled=True, dry_run=False, ttl_days=90, batch_size=2))
+            deleted = await prune(conn, PruneConfig(enabled=True, dry_run=True, ttl_days=90, batch_size=2))
             remaining = await conn.fetchval("SELECT COUNT(*) FROM wg_assertion")
         finally:
             await conn.close()
@@ -142,8 +137,8 @@ def test_batches_all_rows_when_batch_size_is_smaller_than_the_set(pg):
 
     asyncpg, dsn = pg
     deleted, remaining = _run(lambda: go(asyncpg, dsn))
-    assert deleted == 6, f"batched prune should drain all 6 expired rows, got {deleted}"
-    assert remaining == 1, f"only the fresh row should remain, got {remaining} rows"
+    assert deleted == 6, f"dry run should count all 6 expired rows, got {deleted}"
+    assert remaining == 7
 
 
 def test_prune_sql_targets_occurred_at_not_created_at():

@@ -329,3 +329,14 @@ def test_the_last_resort_makes_no_checkpoint_commit_under_a_working_session(tmp_
         assert not wip
     else:
         assert after != head and not dirty and wip[0].commit
+
+
+def test_missing_source_after_controller_restart_uses_durable_takeover_record():
+    last = _event("handoff.takeover_started", 100.0, handoff_id="handoff_" + "b" * 32)
+    closed = {"takeover": {"phase": "source_closed", "child_pane": "child"}, "target": {"session_id": "s2"}}
+    result = ctlrun.orphan_outcome(last, closed, last.at)
+    assert result.event == "handoff.succeeded" and result.successor_pane_id == "child"
+    assert result.successor_session_id == "s2" and result.colour is Colour.GREEN
+    assert ctlrun.orphan_outcome(last, None, last.at) is None
+    live = {"takeover": {"phase": "confirmed", "child_pane": "child"}}
+    assert ctlrun.orphan_outcome(last, live, last.at).reason.startswith("source_not_closed_successor_live")

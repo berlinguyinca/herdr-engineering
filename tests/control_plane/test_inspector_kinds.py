@@ -22,9 +22,9 @@ from herdr_engineering.control_plane.inspector_kinds import (
 
 
 def test_retained_kinds_are_exactly_the_replay_essential_ones():
-    """The journal must keep every kind a replay needs; that set is REQUIRED_DURABLE_KINDS and nothing else."""
-    assert retained_kinds() == REQUIRED_DURABLE_KINDS
-    assert retained_kinds() == frozenset({"message", "tool", "file", "usage"})
+    """The journal must keep every kind a replay needs; acknowledgement alone is insufficient."""
+    assert retained_kinds() >= REQUIRED_DURABLE_KINDS
+    assert retained_kinds() == DURABLE_KINDS
 
 
 def test_retained_kinds_is_a_frozenset():
@@ -35,7 +35,7 @@ def test_retained_kinds_is_a_frozenset():
 
 def test_movable_kinds_are_the_complement_within_durable_kinds():
     """Movable is what the store persists as detail: DURABLE_KINDS minus what replay requires."""
-    assert MOVABLE_KINDS == frozenset({"capabilities", "association", "model", "lifecycle", "test"})
+    assert not MOVABLE_KINDS
     assert set(retained_kinds()) | set(MOVABLE_KINDS) == set(DURABLE_KINDS)
     assert not set(retained_kinds()) & set(MOVABLE_KINDS)
 

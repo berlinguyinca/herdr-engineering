@@ -70,7 +70,14 @@ from .proc import run_group, use_tool
 from .qa import service_kept
 from .store import shared_store_root
 from .switch import is_enabled, toggled_at
-from .takeover import run_takeover, stuck_reason
+from .takeover import (
+    Action,
+    deadline_reason,
+    next_after_attempts,
+    record_view,
+    run_takeover,
+    stuck_reason,
+)
 from .trigger import Decision, decide
 from .wip import WipReason, WipResult, unpushed_commits, wip_commit
 
@@ -418,6 +425,20 @@ def _open(ctl: Controller, events: Sequence[HandoffEvent]) -> Chain | None:
                    briefing_at=None if chain.briefing_at is None else c(chain.briefing_at))
 
 
+def orphan_outcome(last: HandoffEvent, record: dict | None, at: str) -> HandoffEvent | None:
+    """Recover a takeover that finished between the last attempt and a controller crash."""
+    view = record_view(record)
+    action = next_after_attempts(view)
+    if action not in (Action.DONE, Action.SUCCESSOR_LIVE):
+        return None
+    closed = action is Action.DONE
+    return HandoffEvent("handoff.succeeded" if closed else "handoff.stuck", at, last.chain_id,
+                        last.pane_id, last.session_id, last.harness, last.handoff_id,
+                        last.predecessor_id, view.successor_id, Colour.GREEN if closed else Colour.RED,
+                        None if closed else deadline_reason(view), last.context_pct,
+                        successor_pane_id=view.child_pane, successor_session_id=view.child_session_id)
+
+
 def _close_orphans(ctl: Controller, events: Sequence[HandoffEvent], gone: Callable[[HandoffEvent], bool],
                    why: StuckReason = StuckReason.PANE_GONE) -> None:
     """A chain whose pane is gone, holds another session, or is no longer managed never finishes: it ends red once
@@ -425,6 +446,12 @@ def _close_orphans(ctl: Controller, events: Sequence[HandoffEvent], gone: Callab
     for mine in open_chain_events(events):
         last = mine[-1]
         if gone(last):
+            attempt = next((e for e in reversed(mine) if e.event == "handoff.takeover_started" and e.handoff_id), None)
+            if attempt and attempt.handoff_id:
+                outcome = orphan_outcome(attempt, ctl.handoff.inspect(ctl.store_root, attempt.handoff_id), iso(ctl.clock()))
+                if outcome is not None:
+                    ctl.log.append(outcome)
+                    continue
             ctl.log.append(HandoffEvent("handoff.stuck", iso(ctl.clock()), last.chain_id, last.pane_id, last.session_id,
                                         last.harness, last.handoff_id, None, None, Colour.RED, why.value,
                                         None))
