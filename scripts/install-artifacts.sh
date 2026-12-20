@@ -31,11 +31,17 @@ fi
 base="$HOME/.local/share/herdr-engineering/artifact-skills"
 mkdir -p "$base"
 target="$base/$sha"
-if [ ! -d "$target" ]; then
-  stage="$(mktemp -d "$base/stage.XXXXXXXX")"
-  trap 'rm -rf "$stage"' EXIT
-  git -C "$repo" archive "$sha" install/install.sh skill/herdr-artifact | tar -xf - -C "$stage"
-  mv "$stage" "$target"
+stage="$(mktemp -d "$base/stage.XXXXXXXX")"
+trap 'rm -rf "$stage"' EXIT
+git -C "$repo" archive "$sha" install/install.sh skill/herdr-artifact | tar -xf - -C "$stage"
+if [ ! -e "$target" ] && [ ! -L "$target" ]; then
+  python3 -c 'import os,sys; os.rename(*sys.argv[1:])' "$stage" "$target" || die "cannot publish extracted files"
+else
+  [ -d "$target" ] && [ ! -L "$target" ] || die "invalid extracted directory"
+  if [ -n "$(find "$target" ! -type d ! -type f -print -quit)" ]; then
+    die "unexpected file type in extracted directory"
+  fi
+  diff -qr "$stage" "$target" >/dev/null || die "extracted files do not match revision $sha"
 fi
 "$target/install/install.sh" || die "upstream installation failed"
 if [ -n "${HERDR_ARTIFACT_SKILL_ROOT:-}" ]; then
@@ -45,7 +51,10 @@ else
 fi
 custom=0
 for dir in "${dirs[@]}"; do
-  if ! cmp -s "$target/skill/herdr-artifact/SKILL.md" "$dir/herdr-artifact/SKILL.md"; then
+  if cmp -s "$target/skill/herdr-artifact/SKILL.md" "$dir/herdr-artifact/SKILL.md"; then
+    continue
+  else
+    [ "$?" = 1 ] || die "cannot compare $dir/herdr-artifact/SKILL.md"
     if [ -f "$dir/herdr-artifact/SKILL.md" ]; then
       printf 'customized artifact skill preserved: %s\n' "$dir/herdr-artifact" >&2
       custom=1
