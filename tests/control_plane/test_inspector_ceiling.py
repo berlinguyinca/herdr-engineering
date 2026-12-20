@@ -47,7 +47,7 @@ def test_an_override_past_the_hard_ceiling_is_clamped():
     assert get_inspector_store_ceiling({"max_total_bytes": 1_000_000_000}) == HARD_CEILINGS["max_total_bytes"]
 
 
-@pytest.mark.parametrize("value", [0, -1, "not-a-number", None, float("inf"), float("nan")])
+@pytest.mark.parametrize("value", [True, 1.5, "42", 0, -1, "not-a-number", None, float("inf"), float("nan")])
 def test_a_nonsensical_override_falls_back_to_the_default(value):
     """A zero or non-numeric override must not silently disable the store's only memory bound."""
     assert get_inspector_store_ceiling({"max_total_bytes": value}) == 128_000_000

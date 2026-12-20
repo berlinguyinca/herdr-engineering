@@ -34,11 +34,6 @@ def get_inspector_store_ceiling(prefs: Mapping[str, Any] | None = None) -> int:
     """
     if prefs:
         raw = prefs.get(_CEILING_KEY)
-        if raw is not None:
-            try:
-                value = int(raw)
-            except (TypeError, ValueError, OverflowError):  # inf and nan overflow int() rather than raising TypeError
-                return INSPECTOR_STORE_DEFAULT_CEILING
-            if value > 0:
-                return min(value, hard_ceiling())
+        if type(raw) is int and raw > 0:
+            return min(raw, hard_ceiling())
     return INSPECTOR_STORE_DEFAULT_CEILING

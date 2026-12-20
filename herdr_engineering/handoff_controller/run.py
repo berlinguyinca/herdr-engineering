@@ -303,6 +303,7 @@ class Controller:
     _generation: int = 0  # the log's `generation` `_events` was read at
     _absent: dict[str, float] = field(default_factory=dict)  # since when (credited) a pane with an open chain is not listed
     _events: list[HandoffEvent] = field(default_factory=list)
+    _live_children: set[tuple[str, str]] = field(default_factory=set)
     _successor_base: dict[tuple[str, str | None], int] = field(default_factory=dict)  # (pane, session) -> first tokens seen
     _kept_tried: dict[str, float] = field(default_factory=dict)  # throttle of the kept-source steps that could not be done yet
 
@@ -844,7 +845,7 @@ def _successor_not_grown(ctl: Controller, events: Sequence[HandoffEvent], pane: 
     would only start a chain of successors that each hand off at once. A succeeded event without a successor session id
     matches no session: the gate never applies to an arbitrary later session of the pane (the pane's successor is then
     handed off by the usual trigger, without waiting for growth)."""
-    if not any(source_is_handed_off((e,)) and e.successor_pane_id == pane.pane_id  # this pane's successor session,
+    if (pane.pane_id, ref.session_id) not in ctl._live_children and not any(source_is_handed_off((e,)) and e.successor_pane_id == pane.pane_id  # this pane's successor session,
                and e.successor_session_id is not None  # a succeeded event without a successor id matches no session
                and e.successor_session_id == ref.session_id for e in events):  # not a later one
         return False
@@ -900,6 +901,15 @@ def run_once(ctl: Controller, panes: Sequence[AgentPane] | None = None) -> None:
         ctl.ticks.tick(ctl.clock(), (ctl.mono or ctl.clock)(), _oldest_open(events))
     _absent_chains(ctl, events, present)
     events = ctl.sync_events()
+    # A restarted controller may see both panes before the source is
+    # ready to close. Protect the exact confirmed child on this first tick.
+    ctl._live_children.clear()
+    for mine in open_chain_events(events):
+        attempt = next((e for e in reversed(mine) if e.event == "handoff.takeover_started" and e.handoff_id), None)
+        if attempt and attempt.handoff_id and attempt.pane_id in present:
+            view = record_view(ctl.handoff.inspect(ctl.store_root, attempt.handoff_id))
+            if view.child_confirmed and view.child_pane and view.child_session_id:
+                ctl._live_children.add((view.child_pane, view.child_session_id))
     for pane in panes:
         try:
             _tick_pane(ctl, pane, events, ctl.now())
