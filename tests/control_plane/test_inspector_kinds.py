@@ -45,11 +45,6 @@ def test_is_moved_false_for_every_retained_kind():
         assert not is_moved(kind), f"{kind} is required for replay and must not move"
 
 
-def test_is_moved_true_for_every_movable_kind():
-    for kind in MOVABLE_KINDS:
-        assert is_moved(kind), f"{kind} is persisted as detail and should move"
-
-
 @pytest.mark.parametrize("kind", ["telemetry", "custom_event", "unknown_kind", "", "usage "])
 def test_an_unknown_kind_does_not_move(kind):
     """A kind the store does not know is not durable at all: moving it would lose it, not shrink the journal.

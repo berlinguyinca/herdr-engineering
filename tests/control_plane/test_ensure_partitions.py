@@ -124,15 +124,13 @@ def test_a_write_lands_in_a_partition_ensure_partitions_made(pg):
             " event_kind, payload) VALUES ($1, $2, 's', 'a', 'm', 't', 'tool', '{}'::jsonb)",
             str(uuid.uuid4()), far)
         routed = await conn.fetchval(
-            "SELECT c.relname FROM pg_class c JOIN pg_inherits i ON i.inhrelid = c.oid"
-            " WHERE i.inhparent = to_regclass('inspector_events') AND c.relname = $1",
-            "inspector_events_y" + far.strftime("%Y") + "m" + far.strftime("%m") + "d" + far.strftime("%d"))
+            "SELECT tableoid::regclass::text FROM inspector_events WHERE ingest_time::date = $1", far)
         count = await conn.fetchval(
             "SELECT count(*) FROM inspector_events WHERE ingest_time::date = $1", far)
         return routed, count
 
     routed, count = loop.run_until_complete(go(conn))
-    assert routed is not None, "the far-day partition was never created"
+    assert routed == far.strftime("inspector_events_y%Ym%md%d")
     assert count == 1, f"the row was not routed to the far-day partition; found {count}"
 
 

@@ -215,6 +215,17 @@ def default_locate(adapter: HarnessAdapter, pane: AgentPane) -> SessionRef | Non
     return adapter.locate(pane.pane_id, pane.cwd) if pane.cwd else None
 
 
+def look_for_takeover(ref: SessionRef, adapter: HarnessAdapter, herdr: HerdrCli) -> Look:
+    """Re-resolve the exact session before sending a source exit to its pane."""
+    pane = next((p for p in herdr.agents() or () if p.pane_id == ref.pane_id), None)
+    if pane is None or harness_for_agent_name(pane.name) is not ref.harness:
+        return Look(None, False, True)
+    current = default_locate(adapter, pane)
+    if not ref.session_id or current is None or current.session_id != ref.session_id:
+        return Look(pane.status, False, True)
+    return look(ref, adapter, herdr)
+
+
 class SidePaneUnavailable(RuntimeError):
     """The side pane could not be ensured now (Herdr did not answer, another process holds the tab's lock, or `herdr-eng` is
     not found). The tick's failure count applies: it is tried again, and said once after `_MAX_ENSURE_FAILURES` in a row."""
@@ -268,7 +279,7 @@ class Controller:
     handoff: HandoffCli
     log: EventLog
     locate: Locator = default_locate
-    look: Callable[[SessionRef, HarnessAdapter, HerdrCli], Look] = look  # one reading of a pane; the seam of tests without a Herdr
+    look: Callable[[SessionRef, HarnessAdapter, HerdrCli], Look] = look_for_takeover  # one reading of a pane; the seam of tests without a Herdr
     clock: Callable[[], float] = time.time
     sleep: Callable[[float], None] = time.sleep
     harness_runner: HarnessRunner = headless_runner
@@ -440,7 +451,7 @@ def orphan_outcome(last: HandoffEvent, record: dict | None, at: str) -> HandoffE
 
 
 def _close_orphans(ctl: Controller, events: Sequence[HandoffEvent], gone: Callable[[HandoffEvent], bool],
-                   why: StuckReason = StuckReason.PANE_GONE) -> None:
+                   why: StuckReason = StuckReason.PANE_GONE, *, recover_only: bool = False) -> None:
     """A chain whose pane is gone, holds another session, or is no longer managed never finishes: it ends red once
     (`pane_gone`, or `no_longer_managed`)."""
     for mine in open_chain_events(events):
@@ -454,6 +465,8 @@ def _close_orphans(ctl: Controller, events: Sequence[HandoffEvent], gone: Callab
                     if outcome.colour is Colour.RED:
                         ctl.herdr.notify("Handoff stuck", f"pane {last.pane_id}: {outcome.reason}"[:300])
                     continue
+            if recover_only:
+                continue
             ctl.log.append(HandoffEvent("handoff.stuck", iso(ctl.clock()), last.chain_id, last.pane_id, last.session_id,
                                         last.harness, last.handoff_id, None, None, Colour.RED, why.value,
                                         None))
@@ -864,6 +877,10 @@ def _absent_chains(ctl: Controller, events: Sequence[HandoffEvent], present: set
     now = ctl.now()
     pending = {mine[-1].pane_id for mine in open_chain_events(events)} - present
     ctl._absent = {pane_id: ctl._absent.get(pane_id, now) for pane_id in pending}
+    # A durable outcome needs no absence grace. Import it before inspecting a
+    # newly listed successor, even on the first tick after a restart.
+    _close_orphans(ctl, events, lambda e: e.pane_id in pending and now - ctl._absent[e.pane_id] < ctl.cfg.pane_gone_after_s,
+                   recover_only=True)
     _close_orphans(ctl, events, lambda e: now - ctl._absent.get(e.pane_id, now) >= ctl.cfg.pane_gone_after_s)
 
 
@@ -882,6 +899,7 @@ def run_once(ctl: Controller, panes: Sequence[AgentPane] | None = None) -> None:
     if ctl.ticks is not None:
         ctl.ticks.tick(ctl.clock(), (ctl.mono or ctl.clock)(), _oldest_open(events))
     _absent_chains(ctl, events, present)
+    events = ctl.sync_events()
     for pane in panes:
         try:
             _tick_pane(ctl, pane, events, ctl.now())
