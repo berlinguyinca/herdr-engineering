@@ -42,14 +42,15 @@ def command(kind: str, answer: Path) -> list[str]:
 def worker() -> None:
     """Run via exec in the new terminal. The controller owns and removes the directory."""
     root = Path(os.environ.pop("HERDR_JOB_DIR"))
-    config = json.loads((root / "request").read_text())
-    if os.environ.get("HERDR_PANE_ID") != config["pane_id"]:
-        raise RuntimeError("wrong pane")
-    answer = root / "answer"
-    kind = config["kind"]
     state = "failed"
     code = None
     try:
+        config = json.loads((root / "request").read_text())
+        if os.environ.get("HERDR_PANE_ID") != config["pane_id"]:
+            state = "wrong_pane"
+            return
+        answer = root / "answer"
+        kind = config["kind"]
         with (root / "prompt").open("rb") as prompt, (root / "stdout").open("wb") as out:
             proc = subprocess.run(
                 command(kind, answer),
@@ -66,11 +67,12 @@ def worker() -> None:
             state = "completed"
     except subprocess.TimeoutExpired:
         state = "timeout"
-    except OSError:
+    except (OSError, ValueError, KeyError, TypeError):
         state = "launch_failed"
-    pending = root / "pending"
-    pending.write_text(json.dumps({"state": state, "exit_code": code}))
-    pending.replace(root / "done")
+    finally:
+        pending = root / "pending"
+        pending.write_text(json.dumps({"state": state, "exit_code": code}))
+        pending.replace(root / "done")
 
 
 def register(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
@@ -79,7 +81,7 @@ def register(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     )
     parser.add_argument("kind", choices=["pi", "codex"])
     parser.add_argument("--parent", default=os.environ.get("HERDR_PANE_ID"))
-    parser.add_argument("--timeout", type=int, default=180)
+    parser.add_argument("--timeout", default="180")
     parser.set_defaults(func=run)
 
 
@@ -93,13 +95,19 @@ def run(args: argparse.Namespace) -> int:
         "closed": False,
     }
     try:
+        try:
+            args.timeout = int(args.timeout)
+        except ValueError:
+            args.timeout = 0
         prompt = sys.stdin.buffer.read(65537)
         if not prompt.strip() or len(prompt) > 65536:
             row["state"] = "invalid_prompt"
         elif not args.parent or not 1 <= args.timeout <= 3600:
             row["state"] = "invalid_request"
         else:
-            base = Path.home() / ".local/state/herdr-engineering/agent-pane"
+            from .handoff_subagent_registry import state_root
+
+            base = state_root(os.environ).resolve() / "agent-pane"
             base.mkdir(mode=0o700, parents=True, exist_ok=True)
             with tempfile.TemporaryDirectory(dir=base) as directory:
                 execute(args, row, Path(directory), prompt)
@@ -147,10 +155,19 @@ def execute(args: argparse.Namespace, row: dict[str, object], root: Path, prompt
             row["state"] = "launch_failed"
             return
         deadline = time.monotonic() + args.timeout + 10
+        next_probe = time.monotonic() + 5
         while not (root / "done").exists():
             if time.monotonic() >= deadline:
                 row["state"] = "timeout"
                 return
+            if time.monotonic() >= next_probe:
+                current = cli.pane(pane.pane_id)
+                if not current or current.terminal_id != pane.terminal_id:
+                    if (root / "done").exists():
+                        break
+                    row["state"] = "pane_lost"
+                    return
+                next_probe = time.monotonic() + 5
             time.sleep(0.25)
         row.update(json.loads((root / "done").read_text()))
         if row["state"] == "completed":

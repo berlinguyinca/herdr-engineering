@@ -64,7 +64,9 @@ def test_pi_uses_fabric_route(tmp_path):
     assert "--no-tools" in argv
 
 
-@pytest.mark.parametrize("parent,seconds", [("", "30"), ("w1:p1", "0"), ("w1:p1", "3601")])
+@pytest.mark.parametrize(
+    "parent,seconds", [("", "30"), ("w1:p1", "0"), ("w1:p1", "3601"), ("w1:p1", "1.5")]
+)
 def test_bad_request_never_splits(parent, seconds):
     result = subprocess.run(
         [
@@ -85,3 +87,42 @@ def test_bad_request_never_splits(parent, seconds):
     )
     assert result.returncode != 0
     assert json.loads(result.stdout)["state"] == "invalid_request"
+
+
+@pytest.mark.parametrize("parent,expected", [("w2:p2", "wrong_pane"), ("w1:p1", "launch_failed")])
+def test_worker_publishes_failure_before_start(tmp_path, parent, expected):
+    from herdr_engineering import agent_pane
+
+    (tmp_path / "request").write_text(
+        json.dumps(
+            {
+                "pane_id": "w1:p1",
+                "kind": "pi",
+                "timeout": 1,
+                "cwd": str(tmp_path),
+            }
+        )
+    )
+    (tmp_path / "prompt").write_text("hello")
+    subprocess.run(
+        [sys.executable, "-I", agent_pane.__file__],
+        env={"HERDR_JOB_DIR": str(tmp_path), "HERDR_PANE_ID": parent, "PATH": str(tmp_path)},
+        check=True,
+        timeout=5,
+    )
+    assert json.loads((tmp_path / "done").read_text()) == {"state": expected, "exit_code": None}
+    assert not (tmp_path / "pending").exists()
+
+
+def test_missing_local_server_fails_cleanly(tmp_path):
+    result = subprocess.run(
+        [sys.executable, "-m", "herdr_engineering.cli", "agent-pane", "codex", "--parent", "w2:p2"],
+        env={**os.environ, "PATH": str(tmp_path), "HERDR_ENGINEERING_STATE": str(tmp_path)},
+        input="hello",
+        text=True,
+        capture_output=True,
+        timeout=15,
+    )
+    assert result.returncode == 1
+    assert json.loads(result.stdout)["state"] == "split_failed"
+    assert list((tmp_path / "agent-pane").iterdir()) == []
