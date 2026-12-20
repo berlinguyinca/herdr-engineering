@@ -152,12 +152,8 @@ def test_an_unbounded_core_service_is_reported():
         name for name, expr in _substituted_limits().items()
         if re.search(r":-?0\}$|^\$\{[A-Z_]+\}$", expr)
     ]
-    # Not an assertion about a number: an assertion that the situation is known and named.
-    assert isinstance(unbounded, list)
-    if unbounded:
-        pytest.skip(
-            f"{len(unbounded)} core service(s) have no enforced limit yet (W4b budget limits are enforced "
-            f"after W2/W3 land): {sorted(unbounded)}")
+    known = {"compose.yaml:postgres", "compose.yaml:control-plane-web", "compose.yaml:control-plane-worker"}
+    assert not set(unbounded) - known, f"new unbounded core services: {sorted(set(unbounded) - known)}"
 
 
 def test_the_optional_hindsight_stack_is_excluded_deliberately():

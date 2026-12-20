@@ -60,8 +60,7 @@ async def plan(conn, cfg: RetentionConfig) -> list[str]:
     """Partitions whose day is entirely older than ``cfg.ttl_days``, oldest first.
 
     Reads the partition bounds from the catalog rather than parsing names alone, so a partition is only ever a
-    candidate when *every* row it could hold is past the cutoff. Name parsing is the fallback for a partition
-    attached outside the normal naming scheme, and even then it must parse.
+    candidate when *every* row it could hold is past the cutoff. Require a recognized name and a finite expired upper bound.
 
     Drops nothing, and is safe to call whatever ``enabled``/``dry_run`` say.
     """
@@ -74,8 +73,12 @@ async def plan(conn, cfg: RetentionConfig) -> list[str]:
         FROM pg_inherits i
         JOIN pg_class c ON c.oid = i.inhrelid
         JOIN pg_class parent ON parent.oid = i.inhparent
-        WHERE parent.relname = 'inspector_events'
-        """)
+        WHERE parent.oid = to_regclass('public.inspector_events')
+          AND c.relnamespace = parent.relnamespace
+          AND c.relispartition
+          AND substring(pg_get_expr(c.relpartbound, c.oid)
+                        FROM $$ TO [(]'([^']+)'[)]$$)::timestamptz <= CURRENT_DATE - $1::int
+        """, cfg.ttl_days)
 
     candidates: list[tuple[date, str]] = []
     for row in rows:
@@ -117,9 +120,15 @@ async def run(conn, cfg: RetentionConfig) -> list[str]:
     for part_name in expired:
         # Re-derive the identifier from the catalog name we just read, and quote it. It came from pg_class, so
         # it is a real relation, but quoting keeps a hostile name from becoming two statements.
-        quoted = '"{}"'.format(part_name.replace('"', '""'))
+        quoted = 'public."{}"'.format(part_name.replace('"', '""'))
         try:
-            await conn.execute(f"DROP TABLE {quoted}")
+            async with conn.transaction():
+                # Serialize partition maintenance and recheck catalog membership before removal.
+                await conn.execute("LOCK TABLE ONLY public.inspector_events IN ACCESS EXCLUSIVE MODE")
+                await conn.execute(f"LOCK TABLE {quoted} IN ACCESS EXCLUSIVE MODE")
+                if part_name not in await plan(conn, cfg):
+                    continue
+                await conn.execute(f"DROP TABLE {quoted}")
         except Exception as exc:  # one bad partition must not abandon the rest
             log.error("could not drop partition %s: %s", part_name, exc)
             continue

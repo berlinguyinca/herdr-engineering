@@ -65,11 +65,11 @@ async def apply_event(conn, event: dict[str, Any]) -> bool:
             " count = inspector_rollup.count + 1, last_seen = now()",
             day,
 
-            event.get("session_id", ""),
-            event.get("agent_id", ""),
-            event.get("model", ""),
-            event.get("tool", ""),
-            event.get("kind", ""),
+            event.get("session_id") or "",
+            event.get("agent_id") or "",
+            event.get("model") or "",
+            event.get("tool") or "",
+            event.get("kind") or "",
         )
 
     return True

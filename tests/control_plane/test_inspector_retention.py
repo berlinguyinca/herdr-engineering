@@ -227,3 +227,20 @@ def test_the_ttl_is_measured_on_the_partition_day_not_on_row_age(pg):
 
 def test_module_exists():
     assert MODULE_PATH.exists(), f"Missing {MODULE_PATH}"
+
+
+def test_plan_ignores_other_schemas_and_fresh_rows_with_old_names(pg):
+    loop, _, _, conn = pg
+
+    async def check():
+        await conn.execute("""
+            CREATE SCHEMA other;
+            CREATE TABLE other.inspector_events (day date) PARTITION BY RANGE(day);
+            CREATE TABLE other.inspector_events_y2000m01d01 PARTITION OF other.inspector_events
+                FOR VALUES FROM ('2000-01-01') TO ('2000-01-02');
+            CREATE TABLE inspector_events_y2000m01d02 PARTITION OF inspector_events
+                FOR VALUES FROM ('2099-01-01') TO ('2099-01-02');
+        """)
+        assert await plan(conn, RetentionConfig()) == []
+
+    loop.run_until_complete(check())

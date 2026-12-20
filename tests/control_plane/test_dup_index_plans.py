@@ -155,30 +155,20 @@ def test_the_script_has_no_drop_path():
     assert "conn.execute(" not in code, "the script only reads the catalogue"
 
 
-def test_an_index_extending_the_unique_key_is_reported():
-    """(actor, event_id, created_at) is redundant: the unique key already covers its first two columns."""
+def test_distinct_expressions_predicates_and_covering_indexes_are_protected(pg):
+    async def go(asyncpg, dsn):
+        conn = await asyncpg.connect(dsn)
+        try:
+            await conn.execute(_fabric_events_sql([
+                "CREATE INDEX different_expr ON fabric_events ((actor ->> 'name'), event_id)",
+                "CREATE UNIQUE INDEX limited ON fabric_events(event_id) WHERE actor IS NULL",
+                "CREATE INDEX full_idx ON fabric_events(event_id)",
+                "CREATE INDEX with_payload ON fabric_events(id) INCLUDE (created_at)",
+                "CREATE INDEX extended ON fabric_events(id, created_at)",
+                "CREATE INDEX duplicate ON fabric_events(id)",
+            ]))
+            return await redundant_indexes(conn)
+        finally:
+            await conn.close()
 
-    class Fake:
-        """Column signatures only -- the redundancy rule is pure set logic, so no database is needed here."""
-
-        def __init__(self, rows):
-            self._rows = rows
-
-        async def fetch(self, sql, *args):
-            class R(dict):
-                def __getitem__(self, k):
-                    return dict.__getitem__(self, k)
-            return [R(r) for r in self._rows]
-
-    rows = [
-        {"index_name": "uq", "is_unique": True, "is_valid": True, "key_cols": ["actor", "event_id"]},
-        {"index_name": "extending", "is_unique": False, "is_valid": True,
-         "key_cols": ["actor", "event_id", "created_at"]},
-        {"index_name": "different", "is_unique": False, "is_valid": True, "key_cols": ["actor", "created_at"]},
-        {"index_name": "subset-not-prefix", "is_unique": False, "is_valid": True, "key_cols": ["event_id"]},
-        {"index_name": "exact-duplicate", "is_unique": False, "is_valid": True,
-         "key_cols": ["actor", "event_id"]},
-        {"index_name": "expression-only", "is_unique": False, "is_valid": True, "key_cols": []},
-    ]
-    found = asyncio.run(redundant_indexes(Fake(rows)))
-    assert found == ["exact-duplicate", "extending"], found
+    assert asyncio.run(go(*pg)) == ["duplicate"]

@@ -501,7 +501,7 @@ that has not ended.
 ### Terminal outcomes and what to do
 
 The controller closes the source pane through `herdr-handoff takeover` (which sends the exit text and closes it) at the end
-of every successful handoff. On every red outcome the source session keeps running, untouched, and the operator is notified.
+of every successful handoff. A red outcome notifies the operator. If the exit request was already sent, check the source before retrying.
 
 | `reason` of `handoff.stuck` | Meaning | What to do |
 |---|---|---|

@@ -6,9 +6,7 @@
 -- acts on it.
 -- Run scripts/check_index_plans.py first. If it reports redundant indexes, create a
 -- new migration (e.g. 0060_drop_duplicate_actor_event_indexes.sql) with the DROP
--- statements from this file's template below -- preferred, because it keeps a clear
--- record of when the drop was authorised. Uncommenting the DROP lines in this file also
--- works: the next start applies them, since no 0059 version was ever recorded.
+-- statements from this template. Leave 0059 unchanged to avoid applying it out of order.
 --
 -- Template for the new migration:
 --   DROP INDEX IF EXISTS fabric_events_actor_event_idx;

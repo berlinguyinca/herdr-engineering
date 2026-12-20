@@ -207,3 +207,10 @@ def test_backfill_lands_in_the_events_own_day(pg):
     count, today = run(go(conn))
     assert count == 1, f"the backfilled event should land on its own day; got {count}"
     assert today == 0, f"the backfilled event also landed on today: {today} other rows"
+
+
+def test_nullable_dimensions_merge_with_missing(pg):
+    run, conn, _ = pg
+    event = _event("nullable", session_id=None, model=None, tool=None, agent_id=None)
+    assert run(apply_event(conn, event))
+    assert run(_counts(conn, day="2026-12-17", session_id=""))["count"] == 1
