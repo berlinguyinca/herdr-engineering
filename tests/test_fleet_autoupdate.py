@@ -742,3 +742,15 @@ def test_external_inventory_refresh(tmp_path, mac):
         else:
             unit = tmp_path / "systemd/user/herdr-eng-fleet-update.service"
             assert "FLEET_INVENTORY=" + str(path).replace("%", "%%") in unit.read_text()
+
+
+def test_missing_external_inventory_preserves_default(checkout, capsys, monkeypatch):
+    from herdr_engineering import fleet_autoupdate
+
+    external = checkout.parent / "missing.yml"
+    monkeypatch.setenv("FLEET_INVENTORY", str(external))
+    assert fleet_autoupdate.controller_inventory(checkout) == external
+    assert fleet_autoupdate.main() == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["skipped"] and "hosts.example.yml" not in result["reason"]
+    assert str(external) in result["reason"]

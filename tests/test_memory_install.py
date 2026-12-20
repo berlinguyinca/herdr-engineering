@@ -729,6 +729,7 @@ def test_repair_upgrades_old_timeout_3_entries_in_place(home):
 
 
 def test_updater_installed_without_record_warns(home, tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
     _state_env(tmp_path, monkeypatch)
     unit = home / ".config/systemd/user/herdr-eng-fleet-update.timer"
     unit.parent.mkdir(parents=True, exist_ok=True)

@@ -234,9 +234,13 @@ def run_update() -> dict:
         # service convergence and status verification, failing on any error.
         inventory = controller_inventory(root)
         if not inventory.is_file():
-            raise SkipUpdate(f"no inventory configured at {inventory}. Set FLEET_INVENTORY or run "
-                             "cp ansible/inventory/hosts.example.yml ansible/inventory/hosts.yml "
-                             "in the controller checkout and edit the hosts",
+            guidance = (
+                "Restore the external inventory or correct FLEET_INVENTORY in the updater configuration"
+                if os.environ.get("FLEET_INVENTORY") else
+                "Set FLEET_INVENTORY or create a new hosts.yml using ansible/inventory/hosts.example.yml "
+                "as a guide. Preserve any existing private inventory"
+            )
+            raise SkipUpdate(f"no inventory configured at {inventory}. {guidance}",
                              {"inventory": str(inventory)})
         result = fleet_update(inventory=inventory) if os.environ.get("FLEET_INVENTORY") else fleet_update()
         if result.get("ok"):
