@@ -170,6 +170,8 @@ def _trim_usage(repo, cutoff, entity_type):
             kept = []
             for event in stream:
                 stamp = _event_time(event)
+                if entity_type == "resource_usage" and isinstance(event.get("payload"), dict):
+                    stamp = _when(event["payload"].get("occurred_at")) or stamp
                 keep = stamp is None or stamp >= cutoff
                 survivors.setdefault((*key, event["sequence"]), deque()).append(keep)
                 if keep:

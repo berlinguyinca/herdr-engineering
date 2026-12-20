@@ -27,3 +27,52 @@ def test_history_retention_is_opt_in_and_keeps_operational_state():
         assert repo.get_artifact(artifact)
     repo.add_resource_usage({"kind": "cpu", "value": 3})
     assert len([k for k in repo._events if k[0] == "resource_usage"]) == 2
+
+
+def test_backdated_usage_expires_from_journal_and_projection():
+    from herdr_engineering.control_plane.retention import sweep_history
+
+    repo = ControlPlaneRepo()
+    repo.add_resource_usage({"kind": "cpu", "value": 1, "occurred_at": "2020-01-01T00:00:00Z"})
+    sweep_history(repo)
+    assert not repo._resource_usage
+    assert not repo._events
+
+
+def test_resource_history_prune_keeps_recent_and_operational_rows():
+    import asyncio
+
+    import asyncpg
+    import pytest
+
+    from herdr_engineering.control_plane.sink import DurableEventSink
+    from tests.control_plane._private_pg import private_postgres
+
+    with private_postgres() as dsn:
+        if not dsn:
+            pytest.skip("needs PostgreSQL")
+        with asyncio.Runner() as runner:
+            conn = runner.run(asyncpg.connect(dsn))
+            try:
+                runner.run(
+                    conn.execute("""
+                    CREATE TABLE fabric_events(entity_type text, source_timestamp timestamptz, payload jsonb);
+                    INSERT INTO fabric_events VALUES
+                      ('resource_usage', now(), '{"occurred_at":"2020-01-01T00:00:00Z"}'),
+                      ('resource_usage', now(), '{}'),
+                      ('mission', '2020-01-01', '{}');
+                """)
+                )
+                sink = DurableEventSink(conn=conn, run=runner.run)
+                sink.prune_events_before("resource_usage", dt.datetime(2021, 1, 1, tzinfo=dt.UTC))
+                assert runner.run(conn.fetchval("SELECT count(*) FROM fabric_events")) == 2
+                assert (
+                    runner.run(
+                        conn.fetchval(
+                            "SELECT count(*) FROM fabric_events WHERE entity_type='mission'"
+                        )
+                    )
+                    == 1
+                )
+            finally:
+                runner.run(conn.close())

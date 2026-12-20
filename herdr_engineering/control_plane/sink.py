@@ -407,8 +407,15 @@ class DurableEventSink:
         try:
             with self._write_lock:
                 self._ensure_store()
-                self._call(self._store._conn.execute(
-                    prune_events_sql(self._events_table), entity_type, cutoff))
+                sql = prune_events_sql(self._events_table)
+                if entity_type == "resource_usage":
+                    # Legacy resource rows can carry a backdated measurement in
+                    # the payload and ingestion time in source_timestamp.
+                    sql = f"""DELETE FROM {self._events_table} WHERE entity_type=$1 AND
+                        CASE WHEN pg_input_is_valid(payload->>'occurred_at', 'timestamptz')
+                            THEN (payload->>'occurred_at')::timestamptz
+                            ELSE source_timestamp END < $2"""
+                self._call(self._store._conn.execute(sql, entity_type, cutoff))
         except Exception as exc:
             self._note_failure(exc, f"retention prune of {entity_type}")
             raise
