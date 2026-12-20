@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Install the locked artifact skill for Codex, Claude, Pi and OpenCode.
 set -euo pipefail
+export GIT_NO_REPLACE_OBJECTS=1
 root="$(cd "$(dirname "$0")/.." && pwd)"
 offline=0
 case "${1:-}" in --offline) offline=1 ;; "") ;; *) echo "usage: install-artifacts.sh [--offline]" >&2; exit 2 ;; esac
@@ -37,7 +38,7 @@ git -C "$repo" archive "$sha" install/install.sh skill/herdr-artifact | tar -xf 
 if [ ! -e "$target" ] && [ ! -L "$target" ]; then
   python3 -c 'import os,sys; os.rename(*sys.argv[1:])' "$stage" "$target" || die "cannot publish extracted files"
 else
-  [ -d "$target" ] && [ ! -L "$target" ] || die "invalid extracted directory"
+  if [ ! -d "$target" ] || [ -L "$target" ]; then die "invalid extracted directory"; fi
   if [ -n "$(find "$target" ! -type d ! -type f -print -quit)" ]; then
     die "unexpected file type in extracted directory"
   fi

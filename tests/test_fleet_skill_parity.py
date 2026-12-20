@@ -54,7 +54,14 @@ def test_real_artifact_cache_all_harnesses(tmp_path):
         subprocess.run(["bash", str(INSTALL), "--offline"], env=env, check=True)
     for path in [".codex/skills", ".claude/skills", ".pi/agent/skills", ".config/opencode/skills"]:
         expected = subprocess.check_output(
-            ["git", "-C", str(cache), "show", f"{pin}:skill/herdr-artifact/SKILL.md"]
+            [
+                "git",
+                "--no-replace-objects",
+                "-C",
+                str(cache),
+                "show",
+                f"{pin}:skill/herdr-artifact/SKILL.md",
+            ]
         )
         assert (tmp_path / path / "herdr-artifact/SKILL.md").read_bytes() == expected
     extracted = tmp_path / ".local/share/herdr-engineering/artifact-skills" / pin
