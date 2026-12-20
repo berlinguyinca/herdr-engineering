@@ -28,6 +28,7 @@ COMPACT_TYPES = frozenset({'service', 'session'})
 PROJECTION_SCHEMA_VERSION = 3
 # NO_STATE_CHANGE: The Migrator skips comment-only held-back migration files (0059) before they
 # reach the driver. Migration bookkeeping only; no reducer, captured value or restored state changes.
+# NO_STATE_CHANGE: agent-pane registers a local CLI command only.
 # NO_STATE_CHANGE: Legacy chat gates new writes at startup. Stored messages and replay are unchanged.
 # NO_STATE_CHANGE: Gate deployment replay without changing checkpoint contents.
 # NO_STATE_CHANGE: Read the same verified checkpoint values one section at a time.

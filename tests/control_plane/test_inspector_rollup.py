@@ -2,8 +2,7 @@
 
 Real Postgres, no mocks, no pytest-asyncio. The schema is created by applying the SHIPPED migrations (0057 and
 its predecessors) through ``Migrator``, so these tests cannot drift from the table they claim to exercise:
-``inspector_rollup`` has a ``count`` column and no ``tokens_in``/``tokens_out``/``cost_usd``, ``rollup_seen`` is
-keyed on a ``uuid``, and ``inspector_events`` is day-partitioned on ``ingest_time`` with no ``day`` column.
+the rollup includes token totals and actor-scoped text event IDs. Detail is partitioned on ingest_time.
 """
 from __future__ import annotations
 

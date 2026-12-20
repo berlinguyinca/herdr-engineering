@@ -65,6 +65,8 @@ def _build_parser() -> argparse.ArgumentParser:
 
     from .side_pane.cli import register as register_side_pane
     register_side_pane(sub)
+    from .agent_pane import register as register_agent_pane
+    register_agent_pane(sub)
 
     from .agar_badge import register as register_agar_badge
     register_agar_badge(sub)
