@@ -392,6 +392,8 @@ def test_block_revokes_cached_and_published_success(tmp_path: Path, repo: Path, 
     assert approval.read_approval(repo, sha) is None
     assert gh.data()["statuses"][sha][0]["state"] == "failure"
     approval.write_approval(repo, original)
+    before = len(gh.calls())
     assert ship(repo, bad, gh).returncode != ShipExit.OK
+    assert all("-X" not in c["argv"] for c in gh.calls()[before:])
     assert gh.data()["statuses"][sha][0]["state"] == "failure"
     assert approval.read_approval(repo, sha) is None

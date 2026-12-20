@@ -340,6 +340,17 @@ def _publish_approved(
     *,
     cached: bool = False,
 ) -> ShipExit:
+    if cached:
+        try:
+            url = _git(repo, "config", "remote.origin.url").stdout.strip()
+            slug = REPO_SLUG.search(url)
+            if not slug:
+                raise GhError("cannot identify origin repository")
+            _already_posted(GhClient(slug.group(1), gh), sha, cached=True)
+        except (GhError, OSError, subprocess.SubprocessError) as exc:
+            approval.revoke_approval(repo, sha)
+            print(f"ship failed: cannot reuse cached approval: {exc}", file=err)
+            return ShipExit.PUBLISH_FAILED
     if not _push(repo, branch, sha, wip=False, err=err):
         return ShipExit.PUBLISH_FAILED
     if not _publish(repo, branch, base, gh, a, err, cached=cached):
@@ -442,12 +453,14 @@ def run_ship(
     blockers = [f for f in outcome.findings if f["severity"] == "blocking"]
     notes = [f for f in outcome.findings if f["severity"] != "blocking"]
     if outcome.verdict == "block":
+        try:
+            approval.revoke_approval(repo, sha)
+        finally:
+            _revoke_published(repo, sha, outcome.reviewer, gh, out, err)
         raised = {approval.fingerprint(str(f["file"]), str(f["why"])) for f in blockers}
         regression = approval.regression_of(ledger, raised, round_no)
     report = _write_report(repo, sha, _report(outcome, branch, round_no, regression))
     if outcome.verdict == "block":
-        approval.revoke_approval(repo, sha)
-        _revoke_published(repo, sha, outcome.reviewer, gh, out, err)
         approval.record_round(repo, branch)
         approval.record_findings(repo, branch, round_no, blockers)
         tail = f" (regression of round {regression}: not progress)" if regression else ""
