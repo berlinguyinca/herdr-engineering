@@ -30,9 +30,11 @@ def fake_run(argv, timeout=5.0):
 
 
 @pytest.fixture
-def home(tmp_path):
+def home(tmp_path, monkeypatch):
     h = tmp_path / "home"
     h.mkdir()
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(h / ".config"))
+    monkeypatch.setenv("HERDR_LAUNCH_AGENT_DIR", str(h / "Library/LaunchAgents"))
     return h
 
 

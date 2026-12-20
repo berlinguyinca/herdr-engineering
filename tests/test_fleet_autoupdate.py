@@ -372,7 +372,8 @@ def test_daily_unit_resumes_unfinished_rollout_for_pinned_revision(checkout, mon
 
     from herdr_engineering import fleet_autoupdate, fleet_rollout
 
-    plan = {"id": PLAN_ID, "revision": PIN, "status": "pending"}
+    plan = {"id": PLAN_ID, "revision": PIN, "inventory": str(checkout / "ansible/inventory/hosts.yml"),
+            "status": "pending"}
     monkeypatch.setenv("HERDR_PI_ROLLOUT_REVISION", PIN)
     started = []
     with ExitStack() as stack:
@@ -488,7 +489,8 @@ def test_daily_unit_skips_when_another_driver_holds_the_rollout_lock(checkout, m
     from herdr_engineering import fleet_autoupdate, fleet_rollout
 
     monkeypatch.setenv("HERDR_PI_ROLLOUT_REVISION", PIN)
-    plan = {"id": PLAN_ID, "revision": PIN, "status": "pending"}
+    plan = {"id": PLAN_ID, "revision": PIN, "inventory": str(checkout / "ansible/inventory/hosts.yml"),
+            "status": "pending"}
     with patch.object(fleet_rollout, "latest_unfinished", return_value=plan), \
          patch.object(fleet_rollout, "run_rollout",
                       side_effect=BlockingIOError(11, "Resource temporarily unavailable")), \
@@ -577,7 +579,8 @@ def test_daily_unit_keeps_drain_result_when_prune_is_locked(checkout, monkeypatc
     from herdr_engineering import fleet_autoupdate, fleet_rollout
 
     monkeypatch.setenv("HERDR_PI_ROLLOUT_REVISION", PIN)
-    plan = {"id": PLAN_ID, "revision": PIN, "status": "complete"}
+    plan = {"id": PLAN_ID, "revision": PIN, "inventory": str(checkout / "ansible/inventory/hosts.yml"),
+            "status": "complete"}
     with patch.object(fleet_rollout, "latest_unfinished", return_value=plan), \
          patch.object(fleet_rollout, "run_rollout",
                       return_value={"id": PLAN_ID, "status": "complete",
@@ -754,3 +757,14 @@ def test_missing_external_inventory_preserves_default(checkout, capsys, monkeypa
     result = json.loads(capsys.readouterr().out)
     assert result["skipped"] and "hosts.example.yml" not in result["reason"]
     assert str(external) in result["reason"]
+
+
+def test_changed_inventory_cannot_resume_prior_rollout(tmp_path, monkeypatch):
+    from herdr_engineering import fleet_autoupdate, fleet_rollout
+
+    store = fleet_rollout.RolloutStore(tmp_path / "rollouts")
+    plan = fleet_rollout.create_rollout(store, PIN, _targets("bender"), inventory=tmp_path / "old.yml")
+    monkeypatch.setenv("FLEET_INVENTORY", str(tmp_path / "new.yml"))
+    assert fleet_autoupdate.inventory_conflict(plan, tmp_path)
+    monkeypatch.setenv("FLEET_INVENTORY", str(tmp_path / "old.yml"))
+    assert not fleet_autoupdate.inventory_conflict(plan, tmp_path)

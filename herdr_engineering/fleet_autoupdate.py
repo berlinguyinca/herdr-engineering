@@ -302,6 +302,13 @@ def pi_rollout_step(root: Path, *, store=None) -> dict:
         return {"status": "error", "reason": str(exc)}
 
 
+def inventory_conflict(plan: dict, root: Path) -> bool:
+    saved = plan.get("inventory")
+    if not saved:
+        return True
+    return Path(saved).resolve() != controller_inventory(root).resolve()
+
+
 def _drain_pinned_rollout(root: Path, store, pin: str) -> dict:
     from . import fleet_rollout
 
@@ -315,6 +322,9 @@ def _drain_pinned_rollout(root: Path, store, pin: str) -> dict:
                 f"{pin[:12]} - abandon it or settle it before the pinned revision can drain"
             ),
         }
+    if plan is not None and inventory_conflict(plan, root):
+        return {"status": "skipped", "id": plan["id"],
+                "reason": "unfinished rollout has a different inventory. Settle it before switching inventory"}
     if plan is None:
         # Nothing unfinished anywhere. Minting is only correct when the pin has never
         # been rolled out: a settled plan for the pin means converged (complete) or
