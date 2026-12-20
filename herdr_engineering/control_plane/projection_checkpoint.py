@@ -27,6 +27,7 @@ COMPACT_TYPES = frozenset({'service', 'session'})
 # bump or an explicit NO_STATE_CHANGE marker fails the guard test.
 PROJECTION_SCHEMA_VERSION = 3
 # NO_STATE_CHANGE: agent-pane registers a local CLI command only.
+# NO_STATE_CHANGE: artifact SQL read connections in cli.py do not change projected state.
 # NO_STATE_CHANGE: Legacy chat gates new writes at startup. Stored messages and replay are unchanged.
 # NO_STATE_CHANGE: Gate deployment replay without changing checkpoint contents.
 # NO_STATE_CHANGE: Read the same verified checkpoint values one section at a time.

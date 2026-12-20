@@ -5212,7 +5212,7 @@ def _cmd_cp_web(args) -> int:
             conn = await asyncpg.connect(dsn)
             return ArtifactStore(conn, rustfs)
 
-        artifact_adapter = SyncArtifactAdapter(create_artifact_store)
+        artifact_adapter = SyncArtifactAdapter(create_artifact_store, independent_metadata=True)
     from .control_plane.artifact_acl import ArtifactAcl
     from .control_plane.artifact_jobs import ArtifactJobManager
     from .control_plane.artifact_reviews import ArtifactReviewManager
