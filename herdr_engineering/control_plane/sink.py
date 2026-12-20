@@ -418,9 +418,9 @@ class DurableEventSink:
             predicate = f" AND {key} <= ($1,$2)"
             if after:
                 predicate += f" AND {key} > ($3,$4)"
-            select = f"""SELECT tableoid, ctid::text, payload->>'occurred_at', source_timestamp,
+            select = f"""SELECT tableoid, ctid::text, payload->>'occurred_at', source_timestamp, schema_version,
                                 COALESCE(actor->>'id',''), event_id
-                         FROM {table} WHERE entity_type='resource_usage'{predicate}
+                         FROM {table} WHERE entity_type='resource_usage' AND (schema_version < 2 OR payload <> '{{}}'::jsonb){predicate}
                          ORDER BY COALESCE(actor->>'id',''), event_id LIMIT 1000"""
             delete = f"""DELETE FROM {table} WHERE entity_type='resource_usage'
                          AND tableoid=$1 AND ctid=ANY($2::text[]::tid[])"""
@@ -432,13 +432,20 @@ class DurableEventSink:
                     return 0
                 end = tuple(high)
             rows = await conn.fetch(select, *end, *(after or ()))
-            expired: dict[int, list[str]] = {}
-            for partition, tid, occurred, source, _, _ in rows:
+            # V2 envelopes enforce event-id and source-sequence admission even
+            # after replay. Expire only their measurement, retaining the identity.
+            redact = f"""UPDATE {table} SET payload='{{}}'::jsonb WHERE entity_type='resource_usage'
+                         AND tableoid=$1 AND ctid=ANY($2::text[]::tid[])"""
+            expired: dict[tuple[int, bool], list[str]] = {}
+            for partition, tid, occurred, source, version, _, _ in rows:
                 stamp = resource_time(occurred, source)
                 if stamp is not None and stamp < cutoff:
-                    expired.setdefault(partition, []).append(tid)
+                    expired.setdefault((partition, version >= 2), []).append(tid)
             removed = 0
-            for partition, tids in expired.items():
+            for (partition, keep_identity), tids in expired.items():
+                if keep_identity:
+                    await conn.execute(redact, partition, tids)
+                    continue
                 result = await conn.execute(delete, partition, tids)
                 removed += int(result.split()[-1])
             if len(rows) < 1000 or tuple(rows[-1][-2:]) == end:

@@ -60,7 +60,8 @@ def test_resource_history_prune_keeps_recent_and_operational_rows():
                 runner.run(
                     conn.execute("""
                     CREATE TABLE fabric_events(entity_type text, source_timestamp timestamptz, payload jsonb,
-                        actor jsonb, event_id text DEFAULT gen_random_uuid()::text);
+                        actor jsonb, event_id text DEFAULT gen_random_uuid()::text,
+                        schema_version int DEFAULT 1, source_sequence bigint);
                     SET TIME ZONE 'America/Los_Angeles';
                     INSERT INTO fabric_events(entity_type, source_timestamp, payload) VALUES
                       ('resource_usage', now(), '{"occurred_at":"January 1, 2020"}'),
@@ -115,6 +116,13 @@ def test_resource_history_prune_keeps_recent_and_operational_rows():
                 assert sink.prune_events_before("resource_usage", cutoff) == 0
                 sink = DurableEventSink(dsn=dsn, run=runner.run)
                 assert sink.prune_events_before("resource_usage", cutoff) == 1
+                runner.run(conn.execute("""INSERT INTO fabric_events
+                    (entity_type,source_timestamp,payload,event_id,schema_version,source_sequence)
+                    VALUES('resource_usage','2019-01-01','{"kind":"cpu","value":123}','admission',2,42)"""))
+                sink.prune_events_before("resource_usage", cutoff)
+                identity = runner.run(conn.fetchrow(
+                    "SELECT source_sequence, payload::text FROM fabric_events WHERE event_id='admission'"))
+                assert identity and tuple(identity) == (42, "{}")
             finally:
                 runner.run(conn.close())
 
