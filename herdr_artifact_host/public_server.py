@@ -123,6 +123,7 @@ from .share_http import (
     content_headers,
     decode_rel_path,
     etag_matches,
+    framed_page,
     inject_mode_switch,
     labelled_html,
     landing_bar,
@@ -912,7 +913,7 @@ class PublicSurface:
         name = decode_rel_path(rel)
         if name is None or content_type_for(name).split(";")[0].strip() != "text/html":
             return None
-        return self.landing_bar(state, token, signed_in=signed_in, margin_top=38)
+        return self.landing_bar(state, token, signed_in=signed_in, margin_top=0)
 
     def claim_identity(self, request: web.Request, state: ShareState) -> Claim | None:
         """The verified visitor of this public link's claim cookie, or None (signed out, forged, expired)."""
@@ -1316,7 +1317,8 @@ class PublicSurface:
         csp = sandbox_csp(self.public_origin, token)
         is_html = content_type_for(name).split(";")[0].strip() == "text/html"
         bar = shared_by_bar(state["shared_by"]) if is_html else b""
-        if is_html and (bar or mode_switch is not None or landing):
+        child = request.headers.getall("Sec-Fetch-Dest", []) == ["iframe"]
+        if is_html and (bar or mode_switch is not None or landing or child):
             if size > MODE_SWITCH_MAX_BYTES:
                 if bar:  # a labelled page is never served unlabelled; over the limit it cannot be labelled
                     return await self.deny("html_too_large", share_id, actor)
@@ -1342,6 +1344,9 @@ class PublicSurface:
                         + (MODE_SWITCH_ETAG_SUFFIX if mode_switch is not None else "")
                         + (landing_tag(landing) if landing else "")
                     )
+                    if bar or landing or child:
+                        injected, csp, variant = framed_page(data, bar + link, csp, child)
+                        suffix = variant + suffix
                     return await self.serve_injected(
                         request, state, name, item, injected, csp, actor, suffix, claim
                     )

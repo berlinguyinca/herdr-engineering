@@ -70,7 +70,8 @@ def test_headers_exact(host: Host) -> None:
     assert r.header("ETag") is not None and r.header("ETag").startswith('"')
     assert_cors(r)
     csp = r.header("Content-Security-Policy") or ""
-    assert csp.startswith("sandbox allow-scripts allow-downloads; default-src 'self'")
+    assert "frame-src 'self'" in csp and "default-src 'none'" in csp
+    assert "script-src" not in csp
     for name in ("pic.svg", "data/table.parquet", "empty.txt"):
         got = host.get(base + name)
         assert got.status == 200 and "sandbox" in (got.header("Content-Security-Policy") or ""), (
@@ -137,6 +138,8 @@ def directives(policy: str) -> dict[str, list[str]]:
 def assert_token_scoped(policy: str, origin: str, token: str) -> None:
     """Every fetch directive is the plain one plus exactly ``<origin>/s/<token>/``; no other host anywhere."""
     plain, scoped = directives(CSP), directives(policy)
+    if scoped.get("frame-ancestors") == ["'self'"]:
+        plain["frame-ancestors"] = ["'self'"]
     assert set(scoped) == set(plain)
     source = f"{origin}/s/{token}/"
     for name, sources in scoped.items():
@@ -154,7 +157,7 @@ def test_csp_names_only_its_own_token_prefix(migrated_dsn: str, tmp_path: Path) 
     with running_host(migrated_dsn, tmp_path, {"public_url": "https://Share.Example/"}) as h:
         a, b = share(h), share(h)
         for path, headers in (
-            ("index.html", None),
+            ("index.html", {"Sec-Fetch-Dest": "iframe"}),
             ("data/table.parquet", {"Range": "bytes=-4"}),
             ("pic.svg", None),
             ("empty.txt", None),
@@ -164,13 +167,15 @@ def test_csp_names_only_its_own_token_prefix(migrated_dsn: str, tmp_path: Path) 
             policy = r.header("Content-Security-Policy") or ""
             assert_token_scoped(policy, "https://share.example", a.token)
             assert b.token not in policy
-        r = h.get(f"/s/{b.token}/f/index.html")
+        r = h.get(f"/s/{b.token}/f/index.html", {"Sec-Fetch-Dest": "iframe"})
         assert_token_scoped(
             r.header("Content-Security-Policy") or "", "https://share.example", b.token
         )
         assert a.token not in (r.header("Content-Security-Policy") or "")
         head = h.request(
-            "HEAD", f"/s/{a.token}/f/index.html", {"Host": "evil.example"}
+            "HEAD",
+            f"/s/{a.token}/f/index.html",
+            {"Host": "evil.example", "Sec-Fetch-Dest": "iframe"},
         )  # Host is never trusted
         assert "evil" not in (head.header("Content-Security-Policy") or "")
         assert_token_scoped(
@@ -206,8 +211,12 @@ def test_csp_without_a_bare_https_public_origin_keeps_self_only(
 ) -> None:
     with running_host(migrated_dsn, tmp_path, {"public_url": public_url}) as h:
         s = share(h)
-        r = h.get(f"/s/{s.token}/f/index.html", {"Host": "evil.example"})
-        assert r.status == 200 and r.header("Content-Security-Policy") == CSP
+        r = h.get(
+            f"/s/{s.token}/f/index.html", {"Host": "evil.example", "Sec-Fetch-Dest": "iframe"}
+        )
+        assert r.status == 200 and r.header("Content-Security-Policy") == CSP.replace(
+            "frame-ancestors 'none'", "frame-ancestors 'self'"
+        )
 
 
 def test_every_response_forces_referrer_policy_no_referrer(host: Host) -> None:

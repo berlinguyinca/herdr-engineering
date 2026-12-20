@@ -32,7 +32,12 @@ def test_link_redirects_to_entry_and_serves_bytes(host: Host) -> None:
 def test_html_is_labelled_with_sharer(host: Host) -> None:
     s = host.seed_share()
     r = host.get(url(s.token, "f/index.html"))
-    assert r.status == 200 and b"Dana Doe" in r.body and b"hello" in r.body
+    assert (
+        r.status == 200
+        and b"Dana Doe" in r.body
+        and b"hello" not in r.body
+        and b"<iframe" in r.body
+    )
 
 
 def test_no_trailing_slash_redirect_is_uniform_for_unknown_tokens(host: Host) -> None:

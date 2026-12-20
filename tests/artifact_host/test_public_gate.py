@@ -77,8 +77,10 @@ def test_uppercase_tags_without_attributes_and_an_empty_file(host: Host) -> None
     }
     s = host.seed_share(files)
     body = host.get(f"/s/{s.token}/f/index.html").body
-    assert body.count(BAR_MARK) == 1 and body.index(b"<BODY>") < body.index(BAR_MARK) < body.index(
-        b"<P>"
+    assert body.count(BAR_MARK) == 1 and body.index(BAR_MARK) < body.index(b"<iframe")
+    assert (
+        host.get(f"/s/{s.token}/f/index.html", {"Sec-Fetch-Dest": "iframe"}).body
+        == files["index.html"]
     )
     assert host.get(f"/s/{s.token}/f/empty.html").body.count(BAR_MARK) == 1
 
@@ -486,3 +488,17 @@ def test_differential_a_served_bar_is_a_real_top_level_element_for_html5ever():
     assert accepted_shaped > 500, accepted_shaped
     for data in BYPASSES:
         assert share_http.labelled_html(data, "text/html", bar) is None
+
+
+def test_author_script_only_in_sandbox(host: Host) -> None:
+    data = b"<body><script>parent.document.body.remove()</script></body>"
+    share, outer = _page(host, data)
+    assert outer.status == 200 and BAR_MARK in outer.body
+    assert b"<script>" not in outer.body
+    assert b'sandbox="allow-scripts allow-downloads"' in outer.body
+    url = f"/s/{share.token}/f/index.html?__herdr_content=1"
+    child = host.get(url, {"Sec-Fetch-Dest": "iframe"})
+    assert child.status == 200 and child.body == data
+    assert "frame-ancestors 'self'" in (child.header("Content-Security-Policy") or "")
+    assert child.header("ETag") != outer.header("ETag")
+    assert BAR_MARK in host.get(url, {"Sec-Fetch-Dest": "document"}).body

@@ -127,11 +127,7 @@ MODE_SWITCH_TEMPLATE = (
     "z-index:2147483647;display:block;margin:0;padding:6px 12px;font:600 14px/1.4 system-ui,sans-serif;color:#fff;"
     'background:#1f4fd1;border-radius:6px;text-decoration:none;box-shadow:0 1px 4px rgba(0,0,0,.4)">Annotate</a>'
 )
-# Limit (finding: the shared page's own script can remove or rewrite this bar): the bar is injected into the author's
-# own document, which must run the author's scripts ('unsafe-inline'), and no CSP stops a script from editing its own
-# DOM. It is a fixed, early, hard-to-hide label for an honest author and for passive content; it is NOT a defence
-# against a hostile author. A non-bypassable label needs a host-owned wrapper page showing the author's HTML in a
-# sandboxed iframe (a separate change, as it alters the page contract: viewport, relative URLs, annotate mode).
+# The host owns this label. Only the sandboxed child runs author scripts.
 SHARED_BY_BAR = (
     '<div data-herdr-shared-by role="note" style="position:fixed!important;top:0!important;left:0!important;'
     "right:0!important;z-index:2147483647!important;display:block!important;visibility:visible!important;"
@@ -547,6 +543,29 @@ def inject_mode_switch(data: bytes, link: bytes) -> bytes | None:
     return None if cut is None else data[:cut] + link + data[cut:]
 
 
+def framed_page(
+    data: bytes, controls: bytes, csp: str, child: bool
+) -> tuple[bytes, str, str]:
+    """Only the outer document owns controls. A query alone never selects the child."""
+    if child:
+        return data, csp.replace("frame-ancestors 'none'", "frame-ancestors 'self'"), "-content1"
+    outer = (
+        b'<!doctype html><html><head><meta charset="utf-8">'
+        b'<meta name="viewport" content="width=device-width,initial-scale=1">'
+        b'<title>Shared page</title></head>'
+        b'<body style="margin:0;height:100vh;display:flex;flex-direction:column">'
+        b'<header style="max-height:50vh;overflow:auto;flex:none;overflow-wrap:anywhere">'
+        + controls.replace(b"position:fixed!important", b"position:static!important")
+        + b'</header><iframe title="Shared content" sandbox="allow-scripts allow-downloads" '
+        b'style="border:0;flex:1;width:100%;min-height:0" src="?__herdr_content=1"></iframe></body></html>'
+    )
+    policy = (
+        "default-src 'none'; style-src 'unsafe-inline'; frame-src 'self'; "
+        "frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+    )
+    return outer, policy, "-frame1"
+
+
 def labelled_html(data: bytes, content_type: str, bar: bytes, link: bytes = b"") -> bytes | None:
     """``data`` with ``bar`` (and then ``link``) inserted where a browser will render the bar as a top-level element, or
     None when that cannot be shown: non-ASCII-compatible bytes, markup the strict gate calls ambiguous
@@ -562,7 +581,7 @@ def labelled_html(data: bytes, content_type: str, bar: bytes, link: bytes = b"")
 
 
 def shared_by_bar(name: str) -> bytes:
-    """The fixed top bar for a member-created link (hard to hide with CSS, but removable by the page's own script); ``name`` is HTML-escaped."""
+    """The fixed top bar for a member-created link; ``name`` is HTML-escaped."""
     text = f"Shared by {html.escape(name)} \u2014 content was not reviewed by the operator"
     return SHARED_BY_BAR.format(text=text).encode("utf-8")
 
