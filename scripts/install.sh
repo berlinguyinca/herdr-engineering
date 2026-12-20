@@ -183,7 +183,7 @@ fi
 
 artifact_rc=0
 bash "$REPO_ROOT/scripts/install-artifacts.sh" || artifact_rc=$?
-if [ "$artifact_rc" = 2 ]; then
+if [ "$artifact_rc" = 42 ]; then
   warn "local artifact skill preserved; check scripts/install-artifacts.sh before relying on parity"
 elif [ "$artifact_rc" != 0 ]; then
   die "scripts/install-artifacts.sh failed"

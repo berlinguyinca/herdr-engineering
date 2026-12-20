@@ -57,6 +57,17 @@ def test_real_artifact_cache_all_harnesses(tmp_path):
             cache / "skill/herdr-artifact/SKILL.md"
         ).read_bytes()
 
+    custom = tmp_path / ".codex/skills/herdr-artifact"
+    custom.unlink()
+    custom.mkdir()
+    (custom / "SKILL.md").write_text("custom")
+    assert subprocess.run(["bash", str(INSTALL), "--offline"], env=env).returncode == 42
+    assert (custom / "SKILL.md").read_text() == "custom"
+    missing = tmp_path / ".config/opencode/skills/herdr-artifact"
+    missing.unlink()
+    missing.mkdir()
+    assert subprocess.run(["bash", str(INSTALL), "--offline"], env=env).returncode == 1
+
 
 def test_handoff_shellcheck():
     if not shutil.which("shellcheck"):

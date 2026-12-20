@@ -37,19 +37,22 @@ if [ ! -d "$target" ]; then
   git -C "$repo" archive "$sha" install/install.sh skill/herdr-artifact | tar -xf - -C "$stage"
   mv "$stage" "$target"
 fi
-sh "$target/install/install.sh"
+"$target/install/install.sh" || die "upstream installation failed"
 if [ -n "${HERDR_ARTIFACT_SKILL_ROOT:-}" ]; then
   dirs=("$HERDR_ARTIFACT_SKILL_ROOT"/{codex,claude,pi,opencode}/skills)
 else
   dirs=("${CODEX_HOME:-$HOME/.codex}/skills" "${CLAUDE_SKILLS_DIR:-$HOME/.claude/skills}" "${PI_SKILLS_DIR:-$HOME/.pi/agent/skills}" "${OPENCODE_SKILLS_DIR:-$HOME/.config/opencode/skills}")
 fi
+custom=0
 for dir in "${dirs[@]}"; do
   if ! cmp -s "$target/skill/herdr-artifact/SKILL.md" "$dir/herdr-artifact/SKILL.md"; then
     if [ -f "$dir/herdr-artifact/SKILL.md" ]; then
       printf 'customized artifact skill preserved: %s\n' "$dir/herdr-artifact" >&2
-      exit 2
+      custom=1
+      continue
     fi
     die "missing $dir/herdr-artifact/SKILL.md"
   fi
 done
+[ "$custom" = 0 ] || exit 42
 printf 'herdr-artifacts: verified SKILL.md in four harnesses against %s\n' "$sha"
