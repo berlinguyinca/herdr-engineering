@@ -4118,7 +4118,7 @@ class ControlPlaneRepo:
                         # matches live ingest; keep the backdated occurred_at so
                         # retention ages the rebuilt record out correctly).
                         payload.setdefault("session_id", ev.get("session_id"))
-                        if not payload.get("occurred_at") and ev.get("source_timestamp"):
+                        if not _normalize_occurred_at(payload.get("occurred_at")) and ev.get("source_timestamp"):
                             payload["occurred_at"] = ev.get("source_timestamp")
                         payload["mission_id"] = _usage_mission_key(
                             payload.get("mission_id") or ev.get("mission_id"),

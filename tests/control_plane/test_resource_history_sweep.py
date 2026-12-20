@@ -69,6 +69,8 @@ def test_resource_history_prune_keeps_recent_and_operational_rows():
                 sink = DurableEventSink(conn=conn, run=runner.run)
                 sink.prune_events_before("resource_usage", dt.datetime(2021, 1, 1, tzinfo=dt.UTC))
                 assert runner.run(conn.fetchval("SELECT count(*) FROM fabric_events")) == 4
+                values = runner.run(conn.fetch("SELECT payload->>'occurred_at' AS stamp FROM fabric_events WHERE entity_type='resource_usage'"))
+                assert {v["stamp"] for v in values} == {None, "January 1, 2020", "2020-12-31T23:30:00"}
                 assert runner.run(conn.fetchval(
                     "SELECT count(*) FROM fabric_events WHERE payload->>'occurred_at'='January 1, 2020'"
                 )) == 1
@@ -82,3 +84,19 @@ def test_resource_history_prune_keeps_recent_and_operational_rows():
                 )
             finally:
                 runner.run(conn.close())
+
+
+def test_replay_uses_envelope_age_for_naive_and_malformed_resource_dates():
+    from herdr_engineering.control_plane.retention import sweep_history
+
+    clock = [dt.datetime(2025, 1, 1, tzinfo=dt.UTC).timestamp()]
+    repo = ControlPlaneRepo(now=lambda: clock[0])
+    for event_id, stamp in enumerate(("2025-12-31T00:00:00", "invalid")):
+        repo.record_event("resource_usage", str(event_id), "resource_usage.recorded",
+                          {"kind": "cpu", "value": 1, "occurred_at": stamp})
+    clock[0] += 31 * 86400
+    repo._rebuild_delivery_from_events()
+    assert repo.usage_analytics()["resources"]["cpu"]["count"] == 2
+    sweep_history(repo)
+    assert not repo._events
+    assert not repo.usage_analytics()["resources"]
