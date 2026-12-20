@@ -1,0 +1,5 @@
+# Override the checkout-relative bind by container target, including on rollback.
+services:
+  artifact-host-relay:
+    volumes:
+      - ${HERDR_ARTIFACT_HOST_DIR:?run deploy.sh}/relay-nginx.conf:/etc/nginx/nginx.conf:ro

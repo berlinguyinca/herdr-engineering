@@ -2608,3 +2608,18 @@ def test_deploy_refuses_a_fabric_token_dir_that_is_not_private(env):
     r = deploy(env)
     assert r.returncode != 0 and "fabric-gateway token mount" in r.stderr and "0700" in r.stderr
     assert " up " not in env["log"].read_text()
+
+
+def test_portable_deploy_metadata_and_empty_lists(tmp_path):
+    script = DEPLOY.read_text()
+    fragment = script[script.index("deploy_stat() {"):].split("\n}", 1)[0] + "\n}"
+    target = tmp_path / "with spaces"
+    target.write_bytes(b"data")
+    target.chmod(0o640)
+    for key, expected in (("a", 640), ("s", 4), ("u", os.getuid()), ("g", os.getgid())):
+        result = subprocess.run(["bash", "-c", fragment + '\ndeploy_stat "$1" "$2"', "_", key, str(target)],
+                                capture_output=True, text=True, check=True)
+        assert result.stdout.strip() == str(expected)
+    assert ' "${COLLAB_FILES[@]}"' not in script
+    assert "-printf " not in script
+    assert "-perm /022" not in script
