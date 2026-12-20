@@ -29,6 +29,8 @@ from .handoff_adapters.base import Harness
 from .version import __version__
 
 if TYPE_CHECKING:
+    import asyncio
+
     from .devfabric import DevServiceForwarder, DevServiceLease, DevServiceRegistry
 
 # The central fleet file, alone in its own directory (deploy.sh mounts the directory).
@@ -1356,6 +1358,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p2 = csub.add_parser("feed-pi", help="publish a read-only Pi orchestration snapshot",
                          description="Post a Pi snapshot using HERDR_CP_INGEST_KEY (ingest-role API key).")
     p2.add_argument("--snapshot", required=True, help="path to orchestration-snapshot.json")
+    p2.add_argument("--discipline-panel", help="optional Pi contract-review panel JSON for one mission")
     p2.add_argument("--url", default=None,
                     help="control-plane base URL (default: host.json control_plane_url)")
     p2.add_argument("--interval", type=float, default=0,
@@ -1458,8 +1461,15 @@ def _cmd_cp_feed_pi(args) -> int:
     while True:
         try:
             doc = json.loads(Path(args.snapshot).expanduser().read_text(encoding="utf-8"))
-            envelopes = snapshot_to_envelopes(doc)
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            panel = None
+            if getattr(args, "discipline_panel", None):
+                with Path(args.discipline_panel).expanduser().open("rb") as stream:
+                    raw = stream.read(65537)
+                if len(raw) > 65536:
+                    raise ValueError("oversized report")
+                panel = json.loads(raw)
+            envelopes = snapshot_to_envelopes(doc, discipline=panel)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
             # File paths and malformed snapshot fields can contain secrets.
             print("Cannot read a valid Pi snapshot; check --snapshot and its schema", file=sys.stderr)
             return 2

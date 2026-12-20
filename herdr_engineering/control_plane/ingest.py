@@ -831,7 +831,7 @@ class IngestService:
         return self.repo.upsert_mission(
             entity_id, title=payload.get("title") or "",
             purpose=payload.get("purpose") or "", stage=stage,
-            cwd=payload.get("cwd"), source=source, **_git_identity(payload))
+            cwd=payload.get("cwd"), source=source, discipline=payload.get("discipline"), **_git_identity(payload))
 
     def _ingest_service(self, entity_id, event_type, payload) -> dict:
         """A ``service`` envelope maps idempotently to a (host, name) service.

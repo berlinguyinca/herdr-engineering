@@ -1552,8 +1552,13 @@ class ControlPlaneRepo:
         return False
 
     def upsert_mission(self, mission_id, *, title, purpose="", stage="active",
-                       cwd=None, source="herdr", repository_id=None, commit_sha=None):
+                       cwd=None, source="herdr", repository_id=None, commit_sha=None, discipline=None):
         validate_mission_id(mission_id, source)
+        extra = {}
+        if source == "pi" and discipline is not None:
+            from .pi_discipline import project
+            if panel := project(discipline, mission_id):
+                extra["discipline"] = panel
         key = mission_id if source == "herdr" else f"{source}:{mission_id}"
         stamp = self._stamp()
         existing = self._missions.get(key)
@@ -1571,7 +1576,7 @@ class ControlPlaneRepo:
                               {"title": title, "purpose": purpose,
                                "stage": stage, "cwd": cwd,
                                "source": source, "repository_id": repository_id,
-                               "commit_sha": commit_sha},
+                               "commit_sha": commit_sha, **extra},
                               mission_id=mission_id)
             return _copy(rec)
         existing["updated_at"] = stamp
@@ -1596,7 +1601,7 @@ class ControlPlaneRepo:
                            "status": existing["status"],
                            "cwd": existing.get("cwd"), "source": source,
                            "repository_id": existing.get("repository_id"),
-                           "commit_sha": existing.get("commit_sha")},
+                           "commit_sha": existing.get("commit_sha"), **extra},
                           mission_id=mission_id)
         if stage:
             self._transition_stage(key, previous_stage, stage)

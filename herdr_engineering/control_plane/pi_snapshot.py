@@ -22,14 +22,18 @@ class UnsupportedSnapshotVersion(ValueError):
     """The snapshot contract version is not supported by this reader."""
 
 
-def snapshot_to_envelopes(doc: dict) -> list[dict]:
+def snapshot_to_envelopes(doc: dict, *, discipline: dict | None = None) -> list[dict]:
     """Map versions 1–4 to one mission envelope each, preserving absent/null data."""
     version = doc.get("contractVersion")
     if type(version) is not int or version not in SUPPORTED:
         raise UnsupportedSnapshotVersion("Supported snapshot contractVersion values are 1, 2, 3, 4")
+    from .pi_discipline import project
+
     envelopes = []
     for mission in doc["missions"]:
         payload = {key: mission[key] for key in ("title", "status") if key in mission}
+        if discipline is not None and (panel := project(discipline, mission["id"])):
+            payload["discipline"] = panel
         if "goal" in mission:
             payload["purpose"] = mission["goal"]
         if "status" in mission:
@@ -54,6 +58,8 @@ def snapshot_to_envelopes(doc: dict) -> list[dict]:
         if "generatedAt" in doc:
             envelope["occurred_at"] = doc["generatedAt"]
         envelopes.append(envelope)
+    if discipline is not None and sum("discipline" in e["payload"] for e in envelopes) != 1:
+        raise ValueError("Invalid Pi task report or ambiguous mission")
     return envelopes
 
 

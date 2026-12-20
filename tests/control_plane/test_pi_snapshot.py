@@ -215,3 +215,43 @@ def test_real_pi_v4_golden_maps_like_v3_and_leaves_v4_fields_off_the_cli_envelop
         assert not {"created_at", "completed_at", "links"} & set(envelope["payload"])
     as_v3 = {**doc, "contractVersion": 3}
     assert adapter.snapshot_to_envelopes(as_v3) == adapter.snapshot_to_envelopes(doc)
+
+
+def test_discipline_report_reaches_only_its_mission_and_clears_on_refresh(snapshot, server):
+    base, repo = server
+    mid = snapshot["missions"][1]["id"]
+    panel = {"missionId": mid, "mode": "implementation", "revision": 2, "enforcement": "audit_only",
+             "contractHash": "ab" * 32, "truncated": False, "historyUnavailable": False,
+             "recentDenials": [{"id": "decision-7", "toolCallId": "tool-1", "rule": "scope", "enforced": False,
+                                "revision": 1, "command": "NEVER_UPLOAD"}],
+             "recentReviews": [{"type": "ScopeExpansionRequested", "id": "review-2", "evidence": "NEVER_UPLOAD"}]}
+    envelopes = adapter.snapshot_to_envelopes(snapshot, discipline=panel)
+    assert "NEVER_UPLOAD" not in json.dumps(envelopes)
+    assert "discipline" not in envelopes[0]["payload"]
+    assert adapter.post_envelopes(base, INGEST_KEY, envelopes) == 2
+
+    def story():
+        req = urllib.request.Request(base + f"/api/v1/missions/pi:{mid}/story", headers={"X-API-Key": "operator"})
+        with urllib.request.urlopen(req, timeout=5) as response:
+            return json.load(response)
+
+    report = story()["discipline"]
+    assert report["mode"] == "implementation" and report["contractHash"] == panel["contractHash"]
+    assert report["recentDenials"][0]["toolCallId"] == "tool-1"
+    assert report["recentReviews"][0]["id"] == "review-2"
+    assert "discipline" not in json.dumps(repo.list_missions())
+    adapter.post_envelopes(base, INGEST_KEY, adapter.snapshot_to_envelopes(snapshot))
+    assert not story().get("discipline")
+
+
+@pytest.mark.parametrize("bad", [
+    {"missionId": "other"}, {"revision": True}, {"contractHash": "secret"},
+    {"recentDenials": [{"id": "id", "revision": 2, "enforced": "false"}]},
+    {"recentReviews": [{"id": "a", "type": "TaskContractCreated"}] * 6},
+])
+def test_invalid_policy_panel_is_refused_before_transport(snapshot, bad):
+    with pytest.raises(ValueError, match="Invalid Pi task report"):
+        adapter.snapshot_to_envelopes(snapshot, discipline={
+            "missionId": snapshot["missions"][0]["id"], "revision": 1, "contractHash": "b" * 64,
+            "mode": "review", "enforcement": "enforce_all", "recentDenials": [], "recentReviews": [],
+            "historyUnavailable": False, "truncated": False, **bad})
