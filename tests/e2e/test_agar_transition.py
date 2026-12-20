@@ -18,3 +18,15 @@ def test_room_chat_retired_by_default(tmp_path):
         assert history.status == 200 and "never forward" not in str(history.body)
     finally:
         plane.stop()
+
+
+def test_legacy_chat_requires_explicit_opt_in(tmp_path):
+    plane = Plane(tmp_path, users=["alice"], collab={"legacy_chat": True})
+    plane.start()
+    try:
+        _, room = plane.make_room("alice")
+        result = plane.c("POST", f"/rooms/{room}/messages",
+                         {"text": "compatibility", "idempotency_key": "one"}, user="alice")
+        assert result.status == 201
+    finally:
+        plane.stop()

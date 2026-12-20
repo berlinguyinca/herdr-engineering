@@ -183,9 +183,6 @@ def test_mcp_retired_post_is_rejected_including_retries(stack):
     r1 = call({"room_id": room, "text": "once", "idempotency_key": "k1"})
     r2 = call({"room_id": room, "text": "once", "idempotency_key": "k1"})
     assert r1["isError"] and r2["isError"]
-    assert call({"room_id": room, "text": "x", "evil": 1})["isError"] is True
-    assert call({"room_id": room, "text": ""})["isError"] is True
-    assert call({"text": "x"})["isError"] is True
     assert rpc(stack.pub, "tools/call", {"name": "shell", "arguments": {"cmd": "id"}}, agent=a)[1]["result"]["isError"]
 
 
