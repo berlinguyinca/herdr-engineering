@@ -181,6 +181,16 @@ def controller_root() -> Path:
     return Path(configured_root).resolve(strict=True)
 
 
+def controller_inventory(root: Path) -> Path:
+    override = os.environ.get("FLEET_INVENTORY")
+    if override:
+        path = Path(override).expanduser()
+        if not path.is_absolute():
+            raise ValueError("FLEET_INVENTORY must be an absolute path")
+        return path
+    return root / "ansible" / "inventory" / "hosts.yml"
+
+
 def run_update() -> dict:
     """Run the normal updater only for an explicitly configured clean main checkout."""
     root = controller_root()
@@ -222,7 +232,13 @@ def run_update() -> dict:
             )
         # fleet_update performs the origin/main fast-forward, installation,
         # service convergence and status verification, failing on any error.
-        result = fleet_update()
+        inventory = controller_inventory(root)
+        if not inventory.is_file():
+            raise SkipUpdate(f"no inventory configured at {inventory}. Set FLEET_INVENTORY or run "
+                             "cp ansible/inventory/hosts.example.yml ansible/inventory/hosts.yml "
+                             "in the controller checkout and edit the hosts",
+                             {"inventory": str(inventory)})
+        result = fleet_update(inventory=inventory) if os.environ.get("FLEET_INVENTORY") else fleet_update()
         if result.get("ok"):
             result["pi_rollout"] = pi_rollout_step(root)
             # The controller update already succeeded; its revision stays in `result`.
@@ -302,7 +318,7 @@ def _drain_pinned_rollout(root: Path, store, pin: str) -> dict:
         # fleet forever and write a fresh record every night (#844).
         settled_for_pin = [p for p in fleet_rollout.list_rollouts(store)
                            if p["revision"] == pin]
-        inventory = root / "ansible" / "inventory" / "hosts.yml"
+        inventory = controller_inventory(root)
         targets = fleet_rollout.inventory_targets(inventory, None)
         if settled_for_pin:
             # A host no settled plan for the pin ever named (added to the inventory later) gets

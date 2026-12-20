@@ -31,6 +31,9 @@ def checkout(tmp_path, monkeypatch):
     subprocess.run(["git", "-C", str(root), "commit", "-m", "Initial"], check=True, capture_output=True)
     monkeypatch.setenv("HERDR_ENGINEERING_REPO", str(root))
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    (root / ".git/info/exclude").write_text("ansible/inventory/\n")
+    (root / "ansible/inventory").mkdir(parents=True)
+    (root / "ansible/inventory/hosts.yml").write_text("private inventory")
     return root
 
 
@@ -72,7 +75,7 @@ def test_success_allows_ignored_inventory_and_records_the_revision(checkout, cap
     from herdr_engineering import fleet_autoupdate
 
     inventory = checkout / "ansible" / "inventory"
-    inventory.mkdir(parents=True)
+    inventory.mkdir(parents=True, exist_ok=True)
     (inventory / "hosts.yml").write_text("private inventory")
     result = {"ok": True, "steps": {"fleet_sync": {"rc": 0}}}
     with patch.object(fleet_autoupdate, "fleet_update", return_value=result) as update:
@@ -698,3 +701,13 @@ def test_a_fleet_sync_failure_is_reported_as_fleet_sync_not_parity():
     assert failure_reason(report) == "fleet sync failed: mac: Install agent: boom"
     report["steps"]["fleet_sync"].pop("failed_tasks")
     assert failure_reason(report) == "fleet sync failed (ansible rc=2, no failed task recorded)"
+
+
+def test_missing_inventory_is_actionable_skip(checkout, capsys):
+    from herdr_engineering import fleet_autoupdate
+
+    (checkout / "ansible/inventory/hosts.yml").unlink(missing_ok=True)
+    assert fleet_autoupdate.main() == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["skipped"] and "hosts.example.yml" in result["reason"]
+    assert fleet_autoupdate.read_state()["outcome"] == "skipped"

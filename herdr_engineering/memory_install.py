@@ -848,12 +848,20 @@ class MemoryInstaller:
         with the reason; only a failed update is a failure. Without this check a fleet
         that had not updated for weeks still reported `overall: ok`.
         """
-        from .fleet_autoupdate import read_state
+        from .fleet_autoupdate import read_state, state_path
 
         record = read_state()
         if record is None:
-            return {"name": "fleet_update", "status": "unknown",
-                    "detail": "no unattended fleet update has recorded a run", "data": {}}
+            config = Path(os.environ.get("XDG_CONFIG_HOME") or self.home / ".config")
+            agents = Path(os.environ.get("HERDR_LAUNCH_AGENT_DIR") or self.home / "Library/LaunchAgents")
+            label = os.environ.get("HERDR_ENG_LABEL") or "com.herdr-engineering.fleet-auto-update"
+            installed = ((config / "systemd/user/herdr-eng-fleet-update.timer").is_file()
+                         or (agents / f"{label}.plist").is_file())
+            expected = installed or state_path().exists()
+            detail = ("unattended updater has no readable run record" if expected
+                      else "no unattended fleet update configured on this host")
+            return {"name": "fleet_update", "status": "warn" if expected else "ok",
+                    "detail": detail, "data": {"installed": installed}}
         outcome = record.get("outcome")
         reason = record.get("reason")
         data = {"outcome": outcome, "reason": reason, "last_run": record.get("last_run"),

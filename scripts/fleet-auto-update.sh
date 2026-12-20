@@ -14,6 +14,13 @@ if [ ! -x "$PYTHON" ]; then
   echo "Controller Python is not executable: $PYTHON (set HERDR_ENG_PYTHON)" >&2
   exit 1
 fi
+INVENTORY="${FLEET_INVENTORY:-$REPO_ROOT/ansible/inventory/hosts.yml}"
+if [[ "$INVENTORY" != /* ]]; then echo "FLEET_INVENTORY must be absolute" >&2; exit 1; fi
+if [ ! -f "$INVENTORY" ]; then
+  echo "No inventory configured at $INVENTORY. Updates will skip until inventory is configured." >&2
+else
+  echo "Using inventory $INVENTORY"
+fi
 UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 mkdir -p "$UNIT_DIR"
 "$PYTHON" - "$REPO_ROOT" "$UNIT_DIR" "$PYTHON" <<'PY'
@@ -47,6 +54,9 @@ for name in ("herdr-eng-fleet-update.service", "herdr-eng-fleet-update.timer"):
     content = (root / "scripts" / name).read_text()
     for marker, value in replacements.items():
         content = content.replace(marker, value)
+    inventory = os.environ.get("FLEET_INVENTORY")
+    if inventory and name.endswith(".service"):
+        content = content.replace("[Service]", "[Service]\nEnvironment=" + quote("FLEET_INVENTORY=" + inventory))
     (unit_dir / name).write_text(content)
 print(f"Installed daily fleet update units in {unit_dir}")
 PY
