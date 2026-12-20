@@ -15,6 +15,9 @@ def test_latest_local_review_controls_revocation():
     unrelated = {"state": "success", "context": "ci"}
     assert command._published_success([unrelated, success, failure])
     assert not command._published_success([unrelated, failure, success])
+    assert command._needs_block_status([failure])
+    assert command._needs_block_status([success])
+    assert not command._needs_block_status([unrelated])
     assert not command._published_success([unrelated])
 
 
@@ -58,7 +61,7 @@ def test_checked_comment_names_codex():
 def test_fresh_review_may_only_supersede_preexisting_failure():
     from datetime import datetime
 
-    started = datetime(2026, 12, 20, 18, 30, tzinfo=UTC)
+    started = datetime(2026, 12, 20, 18, 30, microsecond=123, tzinfo=UTC)
     assert command.failure_predates({"created_at": "2026-12-20T18:29:59Z"}, started)
     assert not command.failure_predates({"created_at": "2026-12-20T18:30:00Z"}, started)
     assert not command.failure_predates({"created_at": "2026-12-20T18:30:01Z"}, started)

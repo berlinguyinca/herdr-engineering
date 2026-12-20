@@ -240,6 +240,11 @@ def _published_success(statuses: Sequence[dict]) -> bool:
     return latest is not None and latest.get("state") == "success"
 
 
+def _needs_block_status(statuses: Sequence[dict]) -> bool:
+    """Every blocking verdict on an already reviewed head needs its own timestamp."""
+    return any(item.get("context") == LOCAL_CONTEXT for item in statuses)
+
+
 def _revoke_published(
     repo: Path, sha: str, reviewer: str, gh: Sequence[str], out: TextIO, err: TextIO
 ) -> None:
@@ -251,8 +256,8 @@ def _revoke_published(
             raise GhError("cannot identify origin repository")
         client = GhClient(slug.group(1), gh)
         history = client.statuses(sha)
-        should_revoke = _published_success(history)
-        if not any(item.get("context") == LOCAL_CONTEXT for item in history):
+        should_revoke = _needs_block_status(history)
+        if not should_revoke:
             # A prior push may have succeeded before publishing its first status.
             refs = _git(repo, "ls-remote", "--heads", "origin")
             if refs.returncode:
@@ -274,7 +279,7 @@ def _revoke_published(
 def failure_predates(status: dict, started: datetime | None) -> bool:
     """A concurrent or undated blocking review wins, including same-second ties."""
     try:
-        return started is not None and datetime.fromisoformat(status["created_at"]) < started
+        return started is not None and datetime.fromisoformat(status["created_at"]) < started.replace(microsecond=0)
     except (KeyError, ValueError, TypeError):
         return False
 
