@@ -402,6 +402,27 @@ class DurableEventSink:
             self._note_failure(exc, "retention prune of scheduler_observation")
             raise
 
+    async def _prune_resource_usage(self, cutoff: datetime) -> None:
+        """Match the projection's ISO parser. A partition and locked tuple together identify a row."""
+        from .retention import _when
+
+        conn = self._store._conn
+        table = self._events_table
+        select = f"""SELECT tableoid, ctid::text, payload->>'occurred_at', source_timestamp
+                     FROM {table} WHERE entity_type='resource_usage' FOR UPDATE"""
+        delete = f"""DELETE FROM {table} WHERE entity_type='resource_usage'
+                     AND tableoid=$1 AND ctid=ANY($2::text[]::tid[])"""
+        async with conn.transaction():
+            cursor = await conn.cursor(select)
+            while rows := await cursor.fetch(1000):
+                expired: dict[int, list[str]] = {}
+                for partition, tid, occurred, source in rows:
+                    stamp = _when(occurred) or source
+                    if stamp is not None and stamp < cutoff:
+                        expired.setdefault(partition, []).append(tid)
+                for partition, tids in expired.items():
+                    await conn.execute(delete, partition, tids)
+
     def prune_events_before(self, entity_type: str, cutoff: datetime) -> None:
         """Delete one entity type's durable events older than ``cutoff`` (retention)."""
         try:
@@ -409,12 +430,8 @@ class DurableEventSink:
                 self._ensure_store()
                 sql = prune_events_sql(self._events_table)
                 if entity_type == "resource_usage":
-                    # Legacy resource rows can carry a backdated measurement in
-                    # the payload and ingestion time in source_timestamp.
-                    sql = f"""DELETE FROM {self._events_table} WHERE entity_type=$1 AND
-                        CASE WHEN pg_input_is_valid(payload->>'occurred_at', 'timestamptz')
-                            THEN (payload->>'occurred_at')::timestamptz
-                            ELSE source_timestamp END < $2"""
+                    self._call(self._prune_resource_usage(cutoff))
+                    return
                 self._call(self._store._conn.execute(sql, entity_type, cutoff))
         except Exception as exc:
             self._note_failure(exc, f"retention prune of {entity_type}")

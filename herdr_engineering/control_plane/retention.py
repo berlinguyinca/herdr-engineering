@@ -194,7 +194,8 @@ def _trim_usage(repo, cutoff, entity_type):
     # The mission-scoped usage projection (issue #36) is keyed by request_id, so
     # its records are not the same rows just swept; prune them by occurred_at so
     # usage_analytics() never reports totals the retention window already dropped.
-    _prune_usage_projection(repo, cutoff, entity_type)
+    with repo._event_lock:
+        _prune_usage_projection(repo, cutoff, entity_type)
     return removed
 
 

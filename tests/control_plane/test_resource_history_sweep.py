@@ -57,7 +57,10 @@ def test_resource_history_prune_keeps_recent_and_operational_rows():
                 runner.run(
                     conn.execute("""
                     CREATE TABLE fabric_events(entity_type text, source_timestamp timestamptz, payload jsonb);
+                    SET TIME ZONE 'America/Los_Angeles';
                     INSERT INTO fabric_events VALUES
+                      ('resource_usage', now(), '{"occurred_at":"January 1, 2020"}'),
+                      ('resource_usage', now(), '{"occurred_at":"2020-12-31T23:30:00"}'),
                       ('resource_usage', now(), '{"occurred_at":"2020-01-01T00:00:00Z"}'),
                       ('resource_usage', now(), '{}'),
                       ('mission', '2020-01-01', '{}');
@@ -65,7 +68,10 @@ def test_resource_history_prune_keeps_recent_and_operational_rows():
                 )
                 sink = DurableEventSink(conn=conn, run=runner.run)
                 sink.prune_events_before("resource_usage", dt.datetime(2021, 1, 1, tzinfo=dt.UTC))
-                assert runner.run(conn.fetchval("SELECT count(*) FROM fabric_events")) == 2
+                assert runner.run(conn.fetchval("SELECT count(*) FROM fabric_events")) == 3
+                assert runner.run(conn.fetchval(
+                    "SELECT count(*) FROM fabric_events WHERE payload->>'occurred_at'='January 1, 2020'"
+                )) == 1
                 assert (
                     runner.run(
                         conn.fetchval(

@@ -3541,9 +3541,13 @@ class ControlPlaneRepo:
 
     def usage_analytics(self, mission_id=None):
         """Tokens by model and resources by kind, optionally scoped to a mission."""
+        with self._event_lock:
+            tokens = tuple(self._token_usage.values())
+            buckets = [(key, tuple(rows)) for key, rows in self._resource_usage.items()
+                       if mission_id is None or key[0] == mission_id]
         tokens_by_model = {}
         token_totals = {}
-        for request_id, rec in self._token_usage.items():
+        for rec in tokens:
             if mission_id is not None and rec.get("mission_id") != mission_id:
                 continue
             model = rec.get("model") or "unknown"
@@ -3553,7 +3557,7 @@ class ControlPlaneRepo:
             for k in self._TOKEN_COUNT_FIELDS:
                 token_totals[k] = token_totals.get(k, 0) + int(rec.get(k) or 0)
         resources = {}
-        for (mid, kind), recs in self._resource_usage.items():
+        for (mid, kind), recs in buckets:
             if mission_id is not None and mid != mission_id:
                 continue
             for rec in recs:
