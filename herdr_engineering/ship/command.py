@@ -284,14 +284,25 @@ def failure_predates(status: dict, started: datetime | None) -> bool:
         return False
 
 
+class ReviewRevoked(GhError):
+    """A remote verdict explicitly invalidated this approval."""
+
+
+def concurrent_block(before: Sequence[dict], after: Sequence[dict]) -> bool:
+    """GitHub status writes append to history without compare-and-set."""
+    known = {item["id"] for item in before if "id" in item}
+    return any(item.get("context") == LOCAL_CONTEXT and item.get("state") == "failure"
+               and item.get("id") not in known for item in after)
+
+
 def _already_posted(client: GhClient, sha: str, *, cached: bool = False,
-                    started: datetime | None = None) -> bool:
+                    started: datetime | None = None, history: Sequence[dict] | None = None) -> bool:
     """Whether the newest `Opus local review` status on `sha` is already this login's success (a re-run adds nothing)."""
     me = client.login()
-    for s in client.statuses(sha):  # newest first
+    for s in history if history is not None else client.statuses(sha):  # newest first
         if s.get("context") == LOCAL_CONTEXT:
             if s.get("state") == "failure" and (cached or not failure_predates(s, started)):
-                raise GhError("approval revoked remotely, run ship again for a fresh review")
+                raise ReviewRevoked("approval revoked remotely, run ship again for a fresh review")
             return s.get("state") == "success" and (s.get("creator") or {}).get("login") == me
     return False
 
@@ -340,12 +351,22 @@ def _publish(
         pr = client.open_or_update_pr(branch, base_branch, title, body, set_base=base is not None)
         who = FALLBACK_LABEL if a.reviewer == "codex-fallback" else f"approved by {a.reviewer}"
         try:
-            posted = _already_posted(client, a.sha, cached=cached, started=started)
-        except GhError:
+            before = client.statuses(a.sha)
+            posted = _already_posted(client, a.sha, cached=cached, started=started, history=before)
+            if not posted:
+                client.post_status(a.sha, LOCAL_CONTEXT, "success", f"{who}, round {a.round}")
+                try:
+                    conflict = concurrent_block(before, client.statuses(a.sha))
+                except (GhError, OSError, subprocess.SubprocessError):
+                    client.post_status(a.sha, LOCAL_CONTEXT, "error", "Could not verify review publication")
+                    raise
+                if conflict:
+                    approval.revoke_approval(repo, a.sha)
+                    client.post_status(a.sha, LOCAL_CONTEXT, "failure", "Blocking review during publication")
+                    raise GhError("concurrent blocking verdict, run ship again for a fresh review")
+        except ReviewRevoked:
             approval.revoke_approval(repo, a.sha)
             raise
-        if not posted:
-            client.post_status(a.sha, LOCAL_CONTEXT, "success", f"{who}, round {a.round}")
         client.post_report_comment(pr, LocalResult(a.sha, "approve", a.reviewer, a.round), report)
     except (GhError, OSError, subprocess.SubprocessError) as e:
         print(f"ship failed: publishing to GitHub failed: {e}", file=err)
@@ -374,7 +395,8 @@ def _publish_approved(
                 raise GhError("cannot identify origin repository")
             _already_posted(GhClient(slug.group(1), gh), sha, cached=True)
         except (GhError, OSError, subprocess.SubprocessError) as exc:
-            approval.revoke_approval(repo, sha)
+            if isinstance(exc, ReviewRevoked):
+                approval.revoke_approval(repo, sha)
             print(f"ship failed: cannot reuse cached approval: {exc}", file=err)
             return ShipExit.PUBLISH_FAILED
     if not _push(repo, branch, sha, wip=False, err=err):

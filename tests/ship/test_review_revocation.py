@@ -67,3 +67,12 @@ def test_fresh_review_may_only_supersede_preexisting_failure():
     assert not command.failure_predates({"created_at": "2026-12-20T18:30:01Z"}, started)
     assert not command.failure_predates({}, started)
     assert not command.failure_predates({"created_at": "bad"}, started)
+
+
+def test_publication_race_detects_newer_block_even_under_success():
+    old = {"id": 99, "context": LOCAL_CONTEXT, "state": "failure"}
+    new = dict(old, id=100)
+    approved = dict(old, id=101, state="success")
+    assert command.concurrent_block([old], [approved, new, old])
+    assert not command.concurrent_block([old], [approved, old])
+    assert command.concurrent_block([], [new, approved])
