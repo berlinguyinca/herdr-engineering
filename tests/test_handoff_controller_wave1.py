@@ -373,3 +373,18 @@ def test_push_waiver_never_waives_uncommitted_edits(tmp_path):
 
     _repo_on("feat/dirty", tmp_path / "repo", dirty=True)
     assert unsafe_waiver(tmp_path / "repo", push_allowed=False)
+
+
+def test_success_without_identity_is_enriched_once_from_the_record(tmp_path):
+    import json
+
+    hid = _briefing_record(tmp_path, "p1", "2026-01-01T00:00:00Z")
+    closed = _event("handoff.succeeded", handoff_id=hid, colour=Colour.GREEN)
+    path = tmp_path / "outbox" / f"{hid}.json"
+    path.write_text(json.dumps({"takeover": {"phase": "source_closed", "child_pane": "child"}}))
+    assert not ctlrun.late_outcomes(tmp_path, [closed], closed.at)
+    path.write_text(json.dumps({"takeover": {"phase": "source_closed", "child_pane": "child"},
+                                "target": {"session_id": "child-session"}}))
+    events = ctlrun.late_outcomes(tmp_path, [closed], closed.at)
+    assert events[0].successor_session_id == "child-session"
+    assert not ctlrun.late_outcomes(tmp_path, [closed, *events], closed.at)

@@ -158,6 +158,11 @@ def stuck_reason(head: StuckReason, detail: StuckReason | str | None, last_takeo
     return "; ".join(parts)
 
 
+def allow_dirty_source(*, keep_source: bool, push_allowed: bool) -> bool:
+    """A delayed close must recheck the worktree even after a clean launch."""
+    return keep_source and not push_allowed
+
+
 def unsafe_waiver(worktree: Path, *, push_allowed: bool) -> bool:
     # Use the same tracked-work check as an explicit source release.
     from .qa import uncommitted_changes
@@ -260,7 +265,8 @@ def run_takeover(ref: SessionRef, adapter: HarnessAdapter, handoff_id: str, cfg:
             return stuck("source_dirty", view, view.child_pane)
         event("handoff.takeover_started", reason=ATTEMPT)  # counted in the log: a later call never exceeds `max_attempts`
         result = classify(handoff.takeover(store_root, handoff_id, parent_pane=ref.pane_id, worktree=worktree,
-                                           exit_plan=exit_plan, allow_dirty=not push_allowed,
+                                           exit_plan=exit_plan, allow_dirty=allow_dirty_source(
+                                               keep_source=keep_source, push_allowed=push_allowed),
                                            confirm_timeout_s=confirm_timeout_s, keep_source=keep_source, timeout_s=timeout_s,
                                            successor_note=note))
         if note is not None and result.outcome is not Outcome.CLOSED and "--successor-note" in (result.reason or ""):

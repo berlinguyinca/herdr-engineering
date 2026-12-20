@@ -803,3 +803,11 @@ def test_busy_source_deadline_preserves_confirmed_successor():
     confirmed = record_view({"takeover": {"phase": "confirmed", "child_pane": "p-child"}})
     assert deadline_reason(confirmed).startswith("source_not_closed_successor_live")
     assert deadline_reason(record_view(None)) == "source_still_working"
+
+
+def test_closing_takeover_never_bypasses_the_final_dirty_check():
+    from herdr_engineering.handoff_controller.takeover import allow_dirty_source
+
+    assert not allow_dirty_source(keep_source=False, push_allowed=False)
+    assert not allow_dirty_source(keep_source=False, push_allowed=True)
+    assert allow_dirty_source(keep_source=True, push_allowed=False)

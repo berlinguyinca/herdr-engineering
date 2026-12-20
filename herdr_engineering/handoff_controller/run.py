@@ -456,10 +456,11 @@ def late_outcomes(root: Path, events: Sequence[HandoffEvent], at: str) -> list[H
     import json
     import re
 
-    resolved = {e.chain_id for e in events if source_is_handed_off((e,))}
-    pending = {e.chain_id for e in events if e.event == "handoff.stuck"} - resolved
+    handed = {e.chain_id for e in events if source_is_handed_off((e,))}
+    resolved = {e.chain_id for e in events if source_is_handed_off((e,)) and e.successor_session_id}
+    pending = {e.chain_id for e in events if e.event in ("handoff.stuck", "handoff.succeeded")} - resolved
     attempts = {e.chain_id: e for e in events if e.chain_id in pending and e.handoff_id
-                and e.event in ("handoff.stuck", "handoff.takeover_started")}
+                and e.event in ("handoff.stuck", "handoff.succeeded", "handoff.takeover_started")}
     recovered = []
     for attempt in attempts.values():
         identifier = attempt.handoff_id
@@ -471,7 +472,8 @@ def late_outcomes(root: Path, events: Sequence[HandoffEvent], at: str) -> list[H
         except (OSError, ValueError):
             continue
         if isinstance(record, dict) and (outcome := orphan_outcome(attempt, record, at)):
-            recovered.append(outcome)
+            if attempt.chain_id not in handed or outcome.successor_session_id:
+                recovered.append(outcome)
     return recovered
 
 

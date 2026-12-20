@@ -31,7 +31,6 @@ _MEASURE_SQL = """
       AND c.relnamespace = 'public'::regnamespace
       AND NOT c.relispartition
     ORDER BY size_bytes DESC NULLS LAST
-    LIMIT 50
 """
 
 
