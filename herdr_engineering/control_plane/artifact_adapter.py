@@ -37,7 +37,9 @@ class SyncArtifactAdapter:
         *,
         independent_metadata: bool = False,
         _metadata_only: bool = False,
+        queue_timeout: float = 30.0,
     ):
+        self._queue_timeout = queue_timeout
         self._metadata = None
         self._metadata_only = _metadata_only
         self._owned = independent_metadata or _metadata_only
@@ -90,31 +92,39 @@ class SyncArtifactAdapter:
         function = getattr(self._store, method, None)
         if function is None or not callable(function):
             raise AttributeError(f"artifact store method is unavailable: {method}")
+        started = threading.Event()
         expired = threading.Event()
 
         async def serialized():
             # ArtifactStore owns one asyncpg connection; concurrent queries on
             # that connection are rejected even when they share an event loop.
             async with self._operation_lock:
-                if expired.is_set():
-                    raise TimeoutError("artifact operation expired in queue")
+                # Claim the operation atomically with respect to a caller timing out.
+                with self._guard:
+                    if expired.is_set():
+                        raise TimeoutError("artifact operation expired in queue")
+                    started.set()
                 return await function(*args, **kwargs)
 
         with self._guard:
             if self._closed:
                 raise RuntimeError("artifact store adapter is closed")
             future = asyncio.run_coroutine_threadsafe(serialized(), self._loop)
-        try:
-            return future.result(
-                timeout=(15 if self._metadata_only else 900) if self._owned else None
-            )
-        except TimeoutError:
-            # Never interrupt an active mutation: its digest lock must outlive
-            # the transfer even if the HTTP caller has given up.
-            expired.set()
-            if self._metadata_only:
+        if self._metadata_only:
+            try:
+                return future.result(timeout=15)
+            except TimeoutError:
                 future.cancel()
-            raise
+                raise
+        if self._owned and not started.wait(timeout=self._queue_timeout):
+            with self._guard:
+                if not started.is_set():
+                    expired.set()
+                    future.cancel()
+                    raise TimeoutError("artifact operation expired in queue")
+        # Once admitted, mutations must reach their caller: lifecycle changes
+        # require the HTTP handler to revoke shares and invalidate caches.
+        return future.result()
 
     async def _drain(self):
         async with self._operation_lock:

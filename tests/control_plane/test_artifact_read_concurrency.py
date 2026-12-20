@@ -31,7 +31,7 @@ async def _blocked_diff(dsn):
         INSERT INTO artifacts VALUES ('a','active');
         CREATE TABLE artifact_versions(version_id text, artifact_id text);
     """)
-    adapter = SyncArtifactAdapter(create, independent_metadata=True)
+    adapter = SyncArtifactAdapter(create, independent_metadata=True, queue_timeout=0.3)
     try:
         async with db.transaction():
             await db.execute("LOCK TABLE artifact_versions IN ACCESS EXCLUSIVE MODE")
@@ -43,6 +43,9 @@ async def _blocked_diff(dsn):
                     await asyncio.sleep(0.01)
                 assert await asyncio.to_thread(adapter, "lifecycle_of", "a") == "active"
                 assert await asyncio.to_thread(adapter, "tombstoned_ids") == []
+                assert not diff.done()
+                with pytest.raises(TimeoutError):
+                    await asyncio.to_thread(adapter, "version_text_diff", "a", "v")
                 assert not diff.done()
         assert await diff is None
     finally:
