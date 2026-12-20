@@ -451,6 +451,11 @@ def orphan_outcome(last: HandoffEvent, record: dict | None, at: str) -> HandoffE
                         successor_pane_id=view.child_pane, successor_session_id=view.child_session_id)
 
 
+def takeover_attempt(events: Sequence[HandoffEvent], chain_id: str) -> HandoffEvent | None:
+    return next((e for e in reversed(events) if e.chain_id == chain_id and
+                 e.event == "handoff.takeover_started" and e.handoff_id), None)
+
+
 def _close_orphans(ctl: Controller, events: Sequence[HandoffEvent], gone: Callable[[HandoffEvent], bool],
                    why: StuckReason = StuckReason.PANE_GONE, *, recover_only: bool = False) -> None:
     """A chain whose pane is gone, holds another session, or is no longer managed never finishes: it ends red once
@@ -458,7 +463,7 @@ def _close_orphans(ctl: Controller, events: Sequence[HandoffEvent], gone: Callab
     for mine in open_chain_events(events):
         last = mine[-1]
         if gone(last):
-            attempt = next((e for e in reversed(mine) if e.event == "handoff.takeover_started" and e.handoff_id), None)
+            attempt = takeover_attempt(mine, mine[-1].chain_id)
             if attempt and attempt.handoff_id:
                 outcome = orphan_outcome(attempt, ctl.handoff.inspect(ctl.store_root, attempt.handoff_id), iso(ctl.clock()))
                 if outcome is not None:
@@ -823,7 +828,10 @@ def _tick_pane(ctl: Controller, pane: AgentPane, events: Sequence[HandoffEvent],
     if reading is None:  # mid-chain: the record was rotated away; go on with the session found earlier
         assert chain is not None
         if now - chain.last_at >= ctl.cfg.drain_timeout_s:
-            _stuck(ctl, ref, chain.chain_id, StuckReason.NO_RECORD.value, None)
+            if takeover_attempt(mine, chain.chain_id):
+                _close_orphans(ctl, mine, lambda e: e.chain_id == chain.chain_id, StuckReason.NO_RECORD)
+            else:
+                _stuck(ctl, ref, chain.chain_id, StuckReason.NO_RECORD.value, None)
             return
         _advance(ctl, pane, ref, rt, Decision.NONE, None, mine, now)
         return
@@ -905,7 +913,7 @@ def run_once(ctl: Controller, panes: Sequence[AgentPane] | None = None) -> None:
     # ready to close. Protect the exact confirmed child on this first tick.
     ctl._live_children.clear()
     for mine in open_chain_events(events):
-        attempt = next((e for e in reversed(mine) if e.event == "handoff.takeover_started" and e.handoff_id), None)
+        attempt = takeover_attempt(mine, mine[-1].chain_id)
         if attempt and attempt.handoff_id and attempt.pane_id in present:
             view = record_view(ctl.handoff.inspect(ctl.store_root, attempt.handoff_id))
             if view.child_confirmed and view.child_pane and view.child_session_id:

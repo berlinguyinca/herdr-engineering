@@ -340,3 +340,11 @@ def test_missing_source_after_controller_restart_uses_durable_takeover_record():
     assert ctlrun.orphan_outcome(last, None, last.at) is None
     live = {"takeover": {"phase": "confirmed", "child_pane": "child"}}
     assert ctlrun.orphan_outcome(last, live, last.at).reason.startswith("source_not_closed_successor_live")
+
+
+def test_missing_usage_timeout_preserves_only_current_chain_successor():
+    attempt = _event("handoff.takeover_started", 100.0, chain="current", handoff_id="handoff_" + "b" * 32)
+    live = {"takeover": {"phase": "confirmed", "child_pane": "child"}, "target": {"session_id": "s2"}}
+    assert ctlrun.takeover_attempt([attempt], "old") is None
+    result = ctlrun.orphan_outcome(ctlrun.takeover_attempt([attempt], "current"), live, attempt.at)
+    assert (result.successor_pane_id, result.successor_session_id) == ("child", "s2")

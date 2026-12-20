@@ -53,6 +53,11 @@ def _is_optional(service: dict) -> bool:
     return any(p in OPTIONAL_PROFILES for p in profiles)
 
 
+def _require_core_limits(limits: set[str]) -> None:
+    required = {"compose.yaml:postgres", "compose.yaml:control-plane-web", "compose.yaml:control-plane-worker"}
+    assert required <= limits, f"missing core limits: {sorted(required - limits)}"
+
+
 def _literal_limits() -> dict[str, tuple[str, int]]:
     """Resolve the operator example into the budgeted compose limits."""
     values = dict(line.strip().split("=", 1) for line in (COMPOSE_DIR / "mem-budget.env.example").read_text().splitlines()
@@ -71,6 +76,7 @@ def _literal_limits() -> dict[str, tuple[str, int]]:
                 limit = values[var[1]]
                 assert parse_mem_limit(limit) > 0
             found[f"{path.name}:{name}"] = (str(limit), parse_mem_limit(limit))
+    _require_core_limits(set(found))
     return found
 
 
@@ -190,3 +196,8 @@ def test_core_limits_are_resolved_and_summary_safety_cap_is_excluded():
     limits = _literal_limits()
     assert limits["compose.yaml:postgres"][1] > 0
     assert not any(name.startswith("compose.summary.yaml:") for name in limits)
+
+
+def test_missing_core_limit_is_rejected():
+    with pytest.raises(AssertionError, match="control-plane-worker"):
+        _require_core_limits({"compose.yaml:postgres", "compose.yaml:control-plane-web"})

@@ -7,7 +7,6 @@ import asyncio
 import hashlib
 import json
 import os
-import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -43,11 +42,25 @@ def _has_executable_sql(sql: str) -> bool:
     fixture that applies the whole migration directory. Mirrors the helper in the control plane's
     ``db.py``; the artifact-host boundary forbids importing that package from its tests.
     """
-    without_line_comments = "\n".join(
-        line for line in sql.splitlines() if not line.strip().startswith("--")
-    )
-    without_block_comments = re.sub(r"/\*.*?\*/", " ", without_line_comments, flags=re.DOTALL)
-    return any(statement.strip() for statement in without_block_comments.split(";"))
+    pos = depth = 0
+    while pos < len(sql):
+        if sql.startswith("/*", pos):
+            depth += 1
+            pos += 2
+        elif depth and sql.startswith("*/", pos):
+            depth -= 1
+            pos += 2
+        elif depth or sql[pos].isspace() or sql[pos] == ";":
+            pos += 1
+        elif sql.startswith("--", pos):
+            newline = sql.find("\n", pos)
+            if newline < 0:
+                return False
+            pos = newline + 1
+        else:
+            return True
+    return depth > 0  # hand malformed SQL to the driver
+
 
 
 def run[T](coro: Any) -> T:
@@ -538,3 +551,8 @@ def test_s3_bad_config_json_fails_cleanly(env: Env, tmp_path: Path) -> None:
     bad = tmp_path / "bad.json"
     bad.write_text("{nope")
     assert main(_s3_args(env, bad)) == 1
+
+
+def test_comment_only_migration():
+    assert not _has_executable_sql("/* outer /* inner */ end */ ; -- trailing")
+    assert _has_executable_sql("/* comment */ SELECT 1")
