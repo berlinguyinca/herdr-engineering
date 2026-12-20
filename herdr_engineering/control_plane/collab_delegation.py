@@ -6,7 +6,7 @@ receives ``execute`` (so it never appears in ``tasks/inbox``) and never a termin
 *artifact proposal*: untrusted text held in quarantine until a room owner accepts it, and even then it is
 recorded, never applied.
 
-Everything here is import-light and side-effect free so the service, the MCP adapter and the A2A adapter
+Everything here is import-light and side-effect free so the service and the MCP adapter
 share one set of checks. Nothing in this module reads a file, resolves a name or fetches a URL: a proposal
 is data, and a link proposal is a string that the server never dereferences.
 """

@@ -40,22 +40,22 @@ CREATE TABLE IF NOT EXISTS rollup_seen (
 );
 
 -- Indexes for common queries
-CREATE INDEX IF NOT EXISTS idx_inspector_events_session 
+CREATE INDEX IF NOT EXISTS idx_inspector_events_session
     ON inspector_events (session_id, ingest_time DESC) WHERE session_id IS NOT NULL;
 
-CREATE INDEX IF NOT EXISTS idx_inspector_events_agent 
+CREATE INDEX IF NOT EXISTS idx_inspector_events_agent
     ON inspector_events (agent_id, ingest_time DESC) WHERE agent_id IS NOT NULL;
 
-CREATE INDEX IF NOT EXISTS idx_inspector_events_kind 
+CREATE INDEX IF NOT EXISTS idx_inspector_events_kind
     ON inspector_events (event_kind, ingest_time DESC);
 
-CREATE INDEX IF NOT EXISTS idx_inspector_rollup_session 
+CREATE INDEX IF NOT EXISTS idx_inspector_rollup_session
     ON inspector_rollup (session_id, day DESC);
 
-CREATE INDEX IF NOT EXISTS idx_inspector_rollup_agent 
+CREATE INDEX IF NOT EXISTS idx_inspector_rollup_agent
     ON inspector_rollup (agent_id, day DESC);
 
-CREATE INDEX IF NOT EXISTS idx_rollup_seen_applied 
+CREATE INDEX IF NOT EXISTS idx_rollup_seen_applied
     ON rollup_seen (applied_at DESC);
 
 -- A DEFAULT partition so an event whose ingest_time falls outside every created day partition is

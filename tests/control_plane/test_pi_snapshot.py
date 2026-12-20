@@ -215,3 +215,67 @@ def test_real_pi_v4_golden_maps_like_v3_and_leaves_v4_fields_off_the_cli_envelop
         assert not {"created_at", "completed_at", "links"} & set(envelope["payload"])
     as_v3 = {**doc, "contractVersion": 3}
     assert adapter.snapshot_to_envelopes(as_v3) == adapter.snapshot_to_envelopes(doc)
+
+
+def test_discipline_report_reaches_only_its_mission_and_clears_on_refresh(snapshot, server):
+    base, repo = server
+    mid = snapshot["missions"][1]["id"]
+    panel = {"missionId": mid, "mode": "implementation", "revision": 2, "enforcement": "audit_only",
+             "contractHash": "ab" * 32, "truncated": False, "historyUnavailable": False,
+             "recentDenials": [{"id": "decision-7", "toolCallId": "tool-1", "rule": "scope", "enforced": False,
+                                "revision": 1, "command": "NEVER_UPLOAD"}],
+             "recentReviews": [{"type": "ScopeExpansionRequested", "id": "review-2", "evidence": "NEVER_UPLOAD"}]}
+    envelopes = adapter.snapshot_to_envelopes(snapshot, discipline=panel)
+    assert "NEVER_UPLOAD" not in json.dumps(envelopes)
+    assert "discipline" not in envelopes[0]["payload"]
+    assert adapter.post_envelopes(base, INGEST_KEY, envelopes) == 2
+
+    def story():
+        req = urllib.request.Request(base + f"/api/v1/missions/pi:{mid}/story", headers={"X-API-Key": "operator"})
+        with urllib.request.urlopen(req, timeout=5) as response:
+            return json.load(response)
+
+    report = story()["discipline"]
+    assert report["mode"] == "implementation" and report["contractHash"] == panel["contractHash"]
+    assert report["recentDenials"][0]["toolCallId"] == "tool-1"
+    assert report["recentReviews"][0]["id"] == "review-2"
+    assert "discipline" not in json.dumps(repo.list_missions())
+    adapter.post_envelopes(base, INGEST_KEY, adapter.snapshot_to_envelopes(snapshot))
+    assert not story().get("discipline")
+
+
+@pytest.mark.parametrize("bad", [
+    {"missionId": "other"}, {"revision": True}, {"contractHash": "secret"},
+    {"recentDenials": [{"id": "id", "revision": 2, "enforced": "false"}]},
+    {"recentReviews": [{"id": "a", "type": "TaskContractCreated"}] * 6},
+])
+def test_invalid_policy_panel_is_refused_before_transport(snapshot, bad):
+    with pytest.raises(ValueError, match="Invalid Pi task report"):
+        adapter.snapshot_to_envelopes(snapshot, discipline={
+            "missionId": snapshot["missions"][0]["id"], "revision": 1, "contractHash": "b" * 64,
+            "mode": "review", "enforcement": "enforce_all", "recentDenials": [], "recentReviews": [],
+            "historyUnavailable": False, "truncated": False, **bad})
+
+
+def test_direct_report_is_filtered_by_the_server(server):
+    base, repo = server
+    panel = {"missionId": "one", "revision": 1, "contractHash": "c" * 64,
+             "mode": "review", "enforcement": "enforce_all", "recentDenials": [], "recentReviews": [],
+             "historyUnavailable": False, "truncated": False, "evidence": "NEVER_STORE"}
+    envelope = {"source": "pi-engineering", "entity_type": "mission", "event_type": "mission.updated",
+                "entity_id": "one", "payload": {"discipline": panel}}
+    adapter.post_envelopes(base, INGEST_KEY, [envelope, {**envelope, "entity_id": "two"}])
+    first = repo.stream("mission", "pi:one")[0]["payload"]["discipline"]
+    assert first["revision"] == 1 and "evidence" not in first
+    assert "discipline" not in repo.stream("mission", "pi:two")[0]["payload"]
+
+
+def test_invalid_pi_report_diagnostic_names_the_option_without_echoing_input(tmp_path, capsys):
+    from herdr_engineering.cli import main
+    path = tmp_path / "private-path"
+    path.write_text('{"missionId":"private-value"}')
+    snapshot = Path(__file__).parents[1] / "fixtures/pi-snapshot-v3.json"
+    assert main(["control-plane", "feed-pi", "--allow-open", "--snapshot", str(snapshot),
+                 "--url", "http://127.0.0.1:1", "--discipline-panel", str(path)]) == 2
+    msg = capsys.readouterr().err
+    assert "--discipline-panel" in msg and "private-" not in msg

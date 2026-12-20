@@ -96,7 +96,24 @@ function renderOutcome(story) {
   return `<dl class="ms-grid"><dt>Tests</dt><dd>${tests}</dd><dt>CI</dt><dd>${ci}</dd><dt>Reviews</dt><dd>${reviews}</dd><dt>Pull requests</dt><dd>${prs}</dd><dt>LLM usage</dt><dd>${usage}</dd></dl>`;
 }
 
-/** `story` is the API body; `related` is the markup for the shared Related panel slot. */
+function renderPolicy(panel) {
+  if (!panel) return '';
+  const denials = arr(panel.recentDenials).map(d => {
+    const fields = [d.enforced ? 'Blocked' : 'Observed (audit only)', d.id, d.rule, d.toolCallId, `revision ${d.revision}`];
+    return `<li>${esc(fields.filter(Boolean).join(' · '))}</li>`;
+  });
+  const reviews = arr(panel.recentReviews).map(r =>
+    `<li>${esc([r.type, r.id, r.resolution, r.requestId, r.deniedAction].filter(Boolean).join(' · '))}</li>`);
+  return `<h2>Task policy</h2>
+    <p>Last Pi report · ${esc(panel.mode)} · ${esc(panel.enforcement)} · revision ${esc(String(panel.revision))}</p>
+    <p>Contract <code style="overflow-wrap:anywhere">${esc(panel.contractHash)}</code></p>
+    ${panel.historyUnavailable ? '<p class="ms-note">History is incomplete.</p>' : ''}
+    ${panel.truncated ? '<p class="ms-sub">Only recent entries are shown.</p>' : ''}
+    ${denials.length ? `<h3>Recent denials</h3><ul>${denials.join('')}</ul>` : ''}
+    ${reviews.length ? `<h3>Recent reviews</h3><ul>${reviews.join('')}</ul>` : ''}`;
+}
+
+/** Render the mission story returned by the API. */
 export function renderStory(story) {
   const h = story.header || {};
   const [label, tone] = RESULT[h.result] || RESULT.unknown;
@@ -112,6 +129,7 @@ export function renderStory(story) {
     ${where ? `<p class="ms-sub">${where}</p>` : ''}${outcomeLine(h.summary) ? `<p class="ms-sub">${outcomeLine(h.summary)}</p>` : ''}
     ${story.objective ? `<p class="ms-sub">${esc(story.objective)}</p>` : ''}${notes.map((n) => `<p class="ms-note" role="status">${esc(n)}</p>`).join('')}
     ${renderNeeds(arr(story.needs))}
+    ${renderPolicy(story.discipline)}
     <h2>What happened</h2>${renderEvents(arr(story.events), num(story.more))}
     <h2>Agents</h2>${renderAgents(story.agents, story.outcome?.agent_count)}
     <h2>Outcome and cost</h2>${renderOutcome(story)}
@@ -119,7 +137,7 @@ export function renderStory(story) {
 }
 
 const POLL_MS = 15000;
-const signature = (story) => JSON.stringify([story.header, story.needs, story.events, story.agents, story.outcome, story.usage, story.partial]);
+const signature = (story) => JSON.stringify([story.header, story.discipline, story.needs, story.events, story.agents, story.outcome, story.usage, story.partial]);
 
 /** Mount into `el`. Resolves false when the story is unavailable so the caller keeps the plain page. Returns a disposer via `dispose`. */
 export function mountMissionStory(el, client, key) {

@@ -28,10 +28,12 @@ COMPACT_TYPES = frozenset({'service', 'session'})
 PROJECTION_SCHEMA_VERSION = 3
 # NO_STATE_CHANGE: The Migrator skips comment-only held-back migration files (0059) before they
 # reach the driver. Migration bookkeeping only; no reducer, captured value or restored state changes.
+# NO_STATE_CHANGE: Legacy chat gates new writes at startup. Stored messages and replay are unchanged.
 # NO_STATE_CHANGE: Gate deployment replay without changing checkpoint contents.
 # NO_STATE_CHANGE: Read the same verified checkpoint values one section at a time.
 # NO_STATE_CHANGE: Transfer decoded checkpoint ownership while preserving restored state.
 # NO_STATE_CHANGE: cli.py only registers the agar-badge subcommand; no restored state changes.
+# NO_STATE_CHANGE: The mission story reads optional Pi report fields directly from events. No checkpoint reducer changes.
 # NO_STATE_CHANGE: cli.py only registers the agar-session subcommand; no restored state changes.
 # NO_STATE_CHANGE: cli.py only registers the sweep subcommand; no restored state changes.
 # NO_STATE_CHANGE: cli.py only adds the sweep inbox/ack/done/reopen subcommands and store options; the sweep store is separate from projection state, so no restored state changes.

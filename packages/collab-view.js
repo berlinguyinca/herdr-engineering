@@ -636,6 +636,7 @@ export function mountCollab(root, { fabricSessions = null, onFreshness = () => {
     const strip = await tabsStrip(roomId, null);
     const canInvite = info.role === 'owner';
     const canPost = ['owner', 'contributor'].includes(info.role);
+    const chatEnabled = info.chat_enabled !== false;
     const guest = info.role === 'guest';
     let names = new Map((info.members || []).map((m) => [m.user_id, m.email || shortId(m.user_id)]));
     const agentName = new Map();           // agent id -> handle, for rendering task events
@@ -643,12 +644,12 @@ export function mountCollab(root, { fabricSessions = null, onFreshness = () => {
     // Collaboration is where people and agents talk and where work is assigned to agents: those four tabs lead, the rest are
     // supporting views shown quieter (still reachable, still tabs).
     const MAJOR_SUBS = ['chat', 'tasks', 'agents', 'lineage'];
-    const SUB_USE = { chat: 'Talk with the people and agents in this room', tasks: 'Assign work to an agent and follow it', agents: 'Who is in the room and what they may do',
+    const SUB_USE = { chat: chatEnabled ? 'Talk with the people and agents in this room' : 'Read past messages', tasks: 'Assign work to an agent and follow it', agents: 'Who is in the room and what they may do',
       lineage: 'How work started and moved between agents', flow: 'Who is handing work to whom, as a graph', tabs: 'Agents by terminal tab, and remote-agent invites',
       attention: 'Items in this room that need a person', progress: 'How far assigned work has come', links: 'Workspaces linked to this room',
       proposals: 'Changes agents propose, held until reviewed', people: 'Members, invitations and team-room controls' };
     const order = (list) => [...list.filter(([k]) => MAJOR_SUBS.includes(k)), ...list.filter(([k]) => !MAJOR_SUBS.includes(k))];
-    const tabs = order([['chat', 'Chat'], ...(guest ? [] : [['flow', 'Flow']]), ['tasks', 'Tasks'], ...(guest ? [] : [['agents', 'Agents'], ['tabs', 'Tabs'], ['lineage', 'Lineage'], ['attention', 'Attention'], ['progress', 'Progress'], ['links', 'Workspaces']]), ...(canInvite ? [['proposals', 'Proposals'], ['people', 'People']] : [])]);
+    const tabs = order([['chat', chatEnabled ? 'Chat' : 'History'], ...(guest ? [] : [['flow', 'Flow']]), ['tasks', 'Tasks'], ...(guest ? [] : [['agents', 'Agents'], ['tabs', 'Tabs'], ['lineage', 'Lineage'], ['attention', 'Attention'], ['progress', 'Progress'], ['links', 'Workspaces']]), ...(canInvite ? [['proposals', 'Proposals'], ['people', 'People']] : [])]);
     let sub = subTab.get(roomId);
     if (!tabs.some(([k]) => k === sub)) sub = 'chat';
 
@@ -657,7 +658,8 @@ export function mountCollab(root, { fabricSessions = null, onFreshness = () => {
       <section class="hd-card cx-chat cx-panel" id="hcn-p-chat" aria-label="Conversation">
         <div id="hcn-log" class="cx-log" role="log" aria-live="polite"><div class="hd-empty" id="hcn-empty">No messages yet.</div></div>
         <button type="button" id="hcn-jump" class="hd-btn hd-btn--sm cx-jump" hidden>↓ New messages</button>
-        ${canPost ? '<div id="hcn-ctx-attached" class="ctx-attached" aria-live="polite"></div><div id="hcn-composer"></div>'
+        ${!chatEnabled ? '<div class="cx-msg" style="padding:12px">Room chat has moved to AGAR. Use Tasks to assign work.</div>'
+        : canPost ? '<div id="hcn-ctx-attached" class="ctx-attached" aria-live="polite"></div><div id="hcn-composer"></div>'
         : '<div class="cx-msg" style="padding:12px">Read-only access.</div>'}
       </section>
       ${guest ? '' : `<section class="hd-card cx-stack cx-panel" id="hcn-p-flow" hidden aria-label="Flow of work"><div class="cx-row cx-row--between"><div class="hd-card__title">Flow of work</div><span class="cx-msg">People and agents; lines are tasks, moving lines are work in progress.</span><button type="button" id="hcn-flow-still" class="hd-btn hd-btn--ghost hd-btn--sm" aria-pressed="false">Pause motion</button></div><div id="hcn-flow"></div><div id="hcn-flow-detail" class="cx-msg" role="status"></div></section>`}
@@ -1078,7 +1080,7 @@ export function mountCollab(root, { fabricSessions = null, onFreshness = () => {
       at: 0, busy: false, error: null, notice: null, askDraft: { target: '', question: '' }, seq: 0 };
     const ctxModel = () => {
       const f = CTX.features;
-      return { nodeId: LIN.sel, enabled: f.context_refs || f.consultation || f.cross_links, chat: f.context_refs, consult: f.consultation, crossLinks: f.cross_links,
+      return { nodeId: LIN.sel, enabled: f.context_refs || f.consultation || f.cross_links, chat: chatEnabled && f.context_refs, consult: f.consultation, crossLinks: f.cross_links,
         canPost, me: me.user_id, isOwner: info.role === 'owner', consults: CTX.consults, links: CTX.links, busy: CTX.busy, error: CTX.error, notice: CTX.notice,
         people: CTX.targets.map((t) => ({ kind: t.kind, id: t.id, label: t.kind === 'agent' ? t.label : (names.get(t.id) || shortId(t.id)) })),
         otherNodes: mergePages(LIN.pages).nodes.map((n) => ({ id: n.id, label: n.label })),

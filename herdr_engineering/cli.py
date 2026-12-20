@@ -29,6 +29,8 @@ from .handoff_adapters.base import Harness
 from .version import __version__
 
 if TYPE_CHECKING:
+    import asyncio
+
     from .devfabric import DevServiceForwarder, DevServiceLease, DevServiceRegistry
 
 # The central fleet file, alone in its own directory (deploy.sh mounts the directory).
@@ -1296,7 +1298,7 @@ def _build_parser() -> argparse.ArgumentParser:
                     help="dashboard: forward /api/v1/collab/* to the operator listener of the "
                          "isolated collab service (e.g. http://100.64.0.1:8082)")
     # No flag on purpose: the T11 delegation kill switch is YAML only (control_plane.collab.delegation_enabled).
-    p2.set_defaults(collab_delegation_enabled=False, collab_task_lease_seconds=None)
+    p2.set_defaults(collab_legacy_chat=False, collab_delegation_enabled=False, collab_task_lease_seconds=None)
     p2.add_argument("--collab-dashboard-host", action="append", default=[],
                     help="extra DNS name the dashboard may be reached by for collaboration "
                          "(IP literals and localhost always work; repeatable; DNS-rebinding guard)")
@@ -1356,6 +1358,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p2 = csub.add_parser("feed-pi", help="publish a read-only Pi orchestration snapshot",
                          description="Post a Pi snapshot using HERDR_CP_INGEST_KEY (ingest-role API key).")
     p2.add_argument("--snapshot", required=True, help="path to orchestration-snapshot.json")
+    p2.add_argument("--discipline-panel", help="optional Pi contract-review panel JSON for one mission")
     p2.add_argument("--url", default=None,
                     help="control-plane base URL (default: host.json control_plane_url)")
     p2.add_argument("--interval", type=float, default=0,
@@ -1440,7 +1443,7 @@ def _cmd_cp_feed_pi(args) -> int:
     import time
     from pathlib import Path
 
-    from .control_plane.pi_snapshot import post_envelopes, snapshot_to_envelopes
+    from .control_plane.pi_snapshot import attach_discipline, post_envelopes, snapshot_to_envelopes
     from .host_config import HostConfigUnavailable, resolve_control_plane
 
     if not os.environ.get("HERDR_CP_INGEST_KEY", "").strip() and not args.allow_open:
@@ -1459,10 +1462,22 @@ def _cmd_cp_feed_pi(args) -> int:
         try:
             doc = json.loads(Path(args.snapshot).expanduser().read_text(encoding="utf-8"))
             envelopes = snapshot_to_envelopes(doc)
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
             # File paths and malformed snapshot fields can contain secrets.
             print("Cannot read a valid Pi snapshot; check --snapshot and its schema", file=sys.stderr)
             return 2
+        if getattr(args, "discipline_panel", None):
+            try:
+                with Path(args.discipline_panel).expanduser().open("rb") as stream:
+                    raw = stream.read(65537)
+                if len(raw) > 65536:
+                    raise ValueError("oversized report")
+                panel = json.loads(raw)
+                if panel is not None:
+                    attach_discipline(envelopes, panel)
+            except (OSError, ValueError, RecursionError):
+                print("Check --discipline-panel size, format and mission ID", file=sys.stderr)
+                return 2
         try:
             payloads = [{key: value for key, value in envelope.items() if key != 'occurred_at'}
                         for envelope in envelopes]
@@ -5282,7 +5297,8 @@ def _cmd_cp_web(args) -> int:
                                access_dir=access_dir or None, access_operator=args.collab_operator_user,
                                roster_path=(os.path.join(args.collab_sync_dir, "members.json") if args.collab_sync_dir else None),
                                roster_group=args.collab_cognito_group,
-                               delegation_enabled=_delegation_switch(args, cp),
+                               legacy_chat=_collab_switch(args, cp, "legacy_chat"),
+                               delegation_enabled=_collab_switch(args, cp, "delegation_enabled"),
                                summary_fix=getattr(args, "collab_summary_fix", None),
                                **_collab_member_kwargs(cp, state_dir=(
                                    os.path.dirname(os.path.abspath(args.collab_log_file))
@@ -5306,7 +5322,8 @@ def _cmd_cp_web(args) -> int:
             raise SystemExit("collaboration with a durable sink requires the source to load "
                              "existing state; refusing to start empty over an existing log")
         collab = CollabService(StaticTokenAuthenticator(users), sink=sink,
-                               delegation_enabled=_delegation_switch(args, cp))
+                               legacy_chat=_collab_switch(args, cp, "legacy_chat"),
+                               delegation_enabled=_collab_switch(args, cp, "delegation_enabled"))
         collab.task_lease_seconds = _task_lease(args, cp)
     if collab is not None:
         history = getattr(args, "collab_replay_history", None) or "since_join"
@@ -5581,6 +5598,7 @@ COLLAB_CONFIG_KEYS = {
     "approver_groups": ("collab_approver_group", list),
     "dashboard_hosts": ("collab_dashboard_host", list),   # names the private dashboard may be opened by
     # T11 kill switch: bounded task delegation + artifact proposals. Default false = the feature does not exist.
+    "legacy_chat": ("collab_legacy_chat", bool),
     "delegation_enabled": ("collab_delegation_enabled", bool),
     # P05 crash takeover: seconds an accepted task may stay accepted before it is requeued (read once at startup)
     "task_lease_seconds": ("collab_task_lease_seconds", float),
@@ -5847,15 +5865,15 @@ def _task_lease(args, cp):
     return None if value is None else _task_lease_value(value)
 
 
-def _delegation_switch(args, cp) -> bool:
-    """The T11 kill switch from control_plane.collab.delegation_enabled (YAML only, default off). The
-    collab-only path has already folded it into ``args`` via _apply_collab_config; the combined path reads it here."""
-    if getattr(args, "collab_delegation_enabled", False):
+def _collab_switch(args, cp, key: str) -> bool:
+    """Both combined and collab-only servers honor the same default-off YAML switches."""
+    dest, _ = COLLAB_CONFIG_KEYS[key]
+    if getattr(args, dest, False) is True:
         return True
     collab = cp.get("collab") if isinstance(cp, dict) else None
-    value = collab.get("delegation_enabled", False) if isinstance(collab, dict) else False
+    value = collab.get(key, False) if isinstance(collab, dict) else False
     if not isinstance(value, bool):
-        raise SystemExit("fleet config control_plane.collab.delegation_enabled must be true or false")
+        raise SystemExit(f"fleet config control_plane.collab.{key} must be true or false")
     return value
 
 

@@ -2490,14 +2490,12 @@ def _make_handler(server, public=False, operator=False, fabric=False):
             if (len(cl) > 1 or "Transfer-Encoding" in self.headers
                     or (self.command == "GET" and cl and cl[0].strip() not in ("", "0"))):
                 return self._deny(400, "ambiguous request framing")
-            if path == "/.well-known/agent-card.json" and self.command == "GET":
-                return self._agent_card()
             if self.command == "GET" and path.startswith("/api/v1/collab/scripts/"):
                 return self._script(path.rsplit("/", 1)[1])
-            if self._is_collab_path() or path in ("/mcp", "/a2a"):
-                if path == "/mcp":
-                    return self._mcp()
-                return self._a2a() if path == "/a2a" else self._collab()
+            if path == "/mcp":
+                return self._mcp()
+            if self._is_collab_path():
+                return self._collab()
             if self.command == "GET" and path in _PUBLIC_STATIC:
                 name, ctype = _PUBLIC_STATIC[path]
                 target = (server.web_root / name)
@@ -2543,29 +2541,9 @@ def _make_handler(server, public=False, operator=False, fabric=False):
             self.wfile.write(data)
             return None
 
-        def _agent_card(self):
-            from . import collab_a2a
-            if server.collab is None:
-                return self._deny(404, "not found")
-            base = (server.collab.public_config or {}).get("public_url") or ""
-            if not base:
-                return self._deny(404, "not found")
-            self.send_response(200)
-            data = json.dumps(collab_a2a.agent_card(base, delegation=server.collab.delegation_enabled)).encode()
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Cache-Control", "public, max-age=300")
-            self.send_header("Content-Length", str(len(data)))
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.end_headers()
-            self.wfile.write(data)
-
-        def _a2a(self):
-            from . import collab_a2a
-            return self._jsonrpc(collab_a2a.handle, "A2A")
-
         def _mcp(self):
             from . import collab_mcp
-            return self._jsonrpc(collab_mcp.handle, "MCP")
+            return self._jsonrpc(collab_mcp.handle)
 
         def handle_expect_100(self):
             """``Expect: 100-continue`` on POST /mcp is answered only after the large-body gate has decided (see
@@ -2582,7 +2560,7 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                 self.send_response_only(100)
                 self.end_headers()
 
-        def _jsonrpc(self, handle, label):
+        def _jsonrpc(self, handle):
             from .collab import MAX_BODY
             if server.collab is None:
                 return self._deny(404, "not found")
@@ -2594,7 +2572,7 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                     and self.headers.get("X-Forwarded-Proto", "").lower() != "https"):
                 return self._deny(400, "collaboration is only served over https")
             if self.headers.get("Origin"):
-                return self._deny(403, f"browser origins may not call the {label} endpoint")
+                return self._deny(403, "browser origins may not call the MCP endpoint")
             if self.headers.get("Content-Type", "").split(";", 1)[0].strip() != "application/json":
                 return self._deny(415, "application/json required")
             length = _content_length(self.headers.get("Content-Length"))
@@ -2602,8 +2580,6 @@ def _make_handler(server, public=False, operator=False, fabric=False):
             if length is None or length <= 0:
                 return self._deny(413, "request body size not allowed")
             if length > MAX_BODY:
-                if label != "MCP":
-                    return self._deny(413, "request body size not allowed")
                 from . import collab_mcp
                 from .collab_bridge_files import MCP_UPLOAD_MAX_BODY
                 if length > MCP_UPLOAD_MAX_BODY:

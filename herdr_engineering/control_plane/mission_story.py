@@ -34,8 +34,11 @@ def _ev(ts, kind, text, ref=None, **extra):
 
 def _events(repo, key, mission, sessions, outcome_event, live, wait_span):
     out = []
+    discipline = None
     for event in repo.stream("mission", key):
         p, et = event.get("payload") or {}, event.get("event_type")
+        if et in ("MissionStarted", "MissionUpdated") and key.startswith("pi:"):
+            discipline = p.get("discipline")
         if et == "MissionStarted":
             out.append(_ev(event["source_timestamp"], "start", f"Mission started: {p.get('title') or mission.get('title') or key}"))
         elif et == "MissionStageChanged":
@@ -80,7 +83,7 @@ def _events(repo, key, mission, sessions, outcome_event, live, wait_span):
             span = max(0, (_parse(live.get("received_at")) or since) - since)
             if span >= wait_span:
                 out.append(_ev(since, "wait", f"Waiting: {reason}", span_s=int(span)))
-    return [e for e in out if e is not None]
+    return [e for e in out if e is not None], discipline
 
 
 def build(repo, key, *, outcomes, inbox=None, config=None):
@@ -150,7 +153,8 @@ def build(repo, key, *, outcomes, inbox=None, config=None):
     if needs_partial:
         partial.append("attention")
 
-    events = sorted(_events(repo, key, mission, sessions, stored, live, float(story_cfg["wait_span_seconds"])), key=lambda e: (e["ts"], e["kind"]))
+    events, discipline = _events(repo, key, mission, sessions, stored, live, float(story_cfg["wait_span_seconds"]))
+    events = sorted(events, key=lambda e: (e["ts"], e["kind"]))
     cap = int(story_cfg["max_events"])
     more = max(0, len(events) - cap)
     events = events[-cap:] if more else events
@@ -162,6 +166,6 @@ def build(repo, key, *, outcomes, inbox=None, config=None):
         relations = {}
         partial.append("related")
     objective = payload.get("objective")
-    return {"header": header, "needs": needs, "events": events, "more": more, "agents": payload.get("agents"),
+    return {**({"discipline": discipline} if discipline else {}), "header": header, "needs": needs, "events": events, "more": more, "agents": payload.get("agents"),
             "outcome": {"recorded": recorded, "live": not ended, **{k: v for k, v in payload.items() if k not in ("agents", "usage")}},
             "usage": usage, "objective": objective, "related": relations, "partial": sorted(set(partial))}

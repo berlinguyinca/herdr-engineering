@@ -21,6 +21,10 @@ from __future__ import annotations
 import re
 import threading
 
+# A room service records an accepted decision as a graph-only metadata node.
+# Its identifier is derived from the proposal digest, never from a registry version.
+_PROPOSAL = re.compile(r"artifact:hcn-proposal\.prp_([0-9a-f]{32})")
+
 PRIVATE = {"visibility_scope": "private"}
 _NODE = re.compile(r"artifact:(?P<id>[^@]+)(?:@(?P<version>.+))?\Z")
 
@@ -123,11 +127,24 @@ class ArtifactGraphGate:
     def __call__(self, principal, node) -> bool:
         if self.is_retracted(node):
             return False
-        return self._holds(principal, getattr(node, "id", ""), "read")
+        node_id = getattr(node, "id", "")
+        if (match := _PROPOSAL.fullmatch(node_id)) and not self.acl.has_grants(artifact_id_of(node_id)):
+            # The graph still enforces live room membership after this gate.
+            scope = node.eff_scope()
+            attrs = node.attr_values()
+            return (isinstance(scope, tuple) and scope[0] == "room"
+                    and node.owner() == "collab:room:" + scope[1]
+                    and attrs.get("source") == "hcn-proposal"
+                    and str(attrs.get("digest", "")).startswith(match[1])
+                    and attrs.get("applied") is False and attrs.get("executable") is False)
+        return self._holds(principal, node_id, "read")
 
     def may_write(self, actor, node_id) -> bool:
         """Admission: only a principal holding ``edit`` on the artifact may write fields of its graph nodes, so a stranger
         cannot pre-create or overlay ``artifact:<id>`` with a forged label or version facts."""
+        if _PROPOSAL.fullmatch(node_id) and not self.acl.has_grants(artifact_id_of(node_id)):
+            from .graph import _is_room_service
+            return _is_room_service(actor)
         return self._holds(actor, node_id, "edit")
 
 
