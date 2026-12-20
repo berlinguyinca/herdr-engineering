@@ -233,6 +233,33 @@ def _next_step(repo: Path, base: str | None) -> str:
     return NEXT_STEP_NOT_ON.format(base=base_branch)
 
 
+def _published_success(statuses: Sequence[dict]) -> bool:
+    """Only the newest matching status can authorize merge, regardless of the checkout."""
+    latest = next((item for item in statuses if item.get("context") == LOCAL_CONTEXT), None)
+    return latest is not None and latest.get("state") == "success"
+
+
+def _revoke_published(
+    repo: Path, sha: str, reviewer: str, gh: Sequence[str], out: TextIO, err: TextIO
+) -> None:
+    """A blocking re-review must supersede success, even from a fresh worktree."""
+    try:
+        url = _git(repo, "config", "remote.origin.url").stdout.strip()
+        slug = REPO_SLUG.search(url)
+        if not slug:
+            raise GhError("cannot identify origin repository")
+        client = GhClient(slug.group(1), gh)
+        if _published_success(client.statuses(sha)):
+            client.post_status(sha, LOCAL_CONTEXT, "failure", f"Blocked by {reviewer} on re-review")
+            print(f"Revoked the published approval for {sha}.", file=out)
+    except (GhError, OSError, subprocess.SubprocessError):
+        print(
+            f"ship warning: could not verify or revoke a remote approval for {sha}. "
+            "Check the status before merging if this commit has already been published.",
+            file=err,
+        )
+
+
 def _already_posted(client: GhClient, sha: str) -> bool:
     """Whether the newest `Opus local review` status on `sha` is already this login's success (a re-run adds nothing)."""
     me = client.login()
@@ -396,6 +423,8 @@ def run_ship(
         regression = approval.regression_of(ledger, raised, round_no)
     report = _write_report(repo, sha, _report(outcome, branch, round_no, regression))
     if outcome.verdict == "block":
+        approval.revoke_approval(repo, sha)
+        _revoke_published(repo, sha, outcome.reviewer, gh, out, err)
         approval.record_round(repo, branch)
         approval.record_findings(repo, branch, round_no, blockers)
         tail = f" (regression of round {regression}: not progress)" if regression else ""

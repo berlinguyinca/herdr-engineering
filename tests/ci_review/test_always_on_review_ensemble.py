@@ -324,10 +324,10 @@ def test_poll_runs_tier1_then_opus_which_checks_every_finding_and_posts_one_comm
     [comment] = env.gh_state()["comments"]
     body = comment["body"]
     assert body.startswith(f"<!-- always-on-review:opus-checked:{env.head[:12]} -->")
-    assert "Confirmed by Opus (1)" in body and "eval of untrusted input" in body
+    assert "Confirmed by claude-opus-5-5 (1)" in body and "eval of untrusted input" in body
     assert "found by muse, second" in body
-    assert "<details><summary>Rejected by Opus (1)</summary>" in body and "handle is closed by the caller" in body
-    assert body.index("Confirmed by Opus") < body.index("<details>") < body.index("Resource leak")
+    assert "<details><summary>Rejected by claude-opus-5-5 (1)</summary>" in body and "handle is closed by the caller" in body
+    assert body.index("Confirmed by claude-opus-5-5") < body.index("<details>") < body.index("Resource leak")
     assert "down" in body and "unavailable" in body
     assert [s["state"] for s in env.statuses_posted() if s["context"] == "Opus agent review"][-1] == "success"
     # a second poll changes nothing: one comment per head
@@ -339,7 +339,7 @@ def test_opus_may_leave_a_finding_unanswered_and_it_is_never_counted_confirmed(e
     env.reviewer("claude", answer={**APPROVE, "tier1_checks": CHECKS["tier1_checks"][:1]})
     assert env.run("poll", "--repo", REPO, post=True) == 0
     body = env.gh_state()["comments"][0]["body"]
-    assert "Confirmed by Opus (1)" in body and "Not checked by Opus (1)" in body and "<details>" not in body
+    assert "Confirmed by claude-opus-5-5 (1)" in body and "Not checked by claude-opus-5-5 (1)" in body and "<details>" not in body
 
 
 def test_a_malformed_check_fails_the_opus_review_and_posts_no_success(env, servers):
@@ -354,7 +354,7 @@ def test_opus_blocking_finding_still_decides_the_status_and_is_in_the_same_comme
     env.reviewer("claude", answer={**B.block(), **CHECKS})
     assert env.run("poll", "--repo", REPO, post=True) == 0
     [comment] = env.gh_state()["comments"]
-    assert "Blocking (1)" in comment["body"] and "Confirmed by Opus" in comment["body"]
+    assert "Blocking (1)" in comment["body"] and "Confirmed by claude-opus-5-5" in comment["body"]
     assert [s["state"] for s in env.statuses_posted() if s["context"] == "Opus agent review"][-1] == "failure"
 
 

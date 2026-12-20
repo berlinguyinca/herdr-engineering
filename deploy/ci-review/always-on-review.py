@@ -1422,15 +1422,17 @@ def checked_comment_text(sha: str, d: Decision, t1: dict, confirmed: list, rejec
     through ai.safe (one line, no HTML, links or mentions)."""
     s = ai.safe
 
+    who = s(d.label.strip() or "the reviewer", 80)
+
     def line(c: dict, reason: str, tag: str) -> str:
         loc = f"`{s(c['file'], 200)}:{c['line'] or 0}`"
         return (f"- {loc} ({s(c['severity'], 10)}) **{s(c['title'], 200)}**: {s(c['explanation'], 600)}"
                 + (f" {tag}: {s(reason, 300)}" if reason else "") + f" _(found by {s(', '.join(c['found_by']), 120)})_")
 
     head = "blocked" if d.state == "failure" else "no blocking findings"
-    lines = [checked_marker(sha), f"### Opus-checked review -- {head}", "",
+    lines = [checked_marker(sha), f"### {who}-checked review -- {head}", "",
              f"Commit `{sha[:12]}`, final reviewer **{s(d.label, 80)}**. Open-weight reviewers proposed "
-             f"{len(t1['candidates'])} finding(s); Opus checked each against the code.", ""]
+             f"{len(t1['candidates'])} finding(s); {who} reviewed the proposals.", ""]
     lines.append("**Tier-1 reviewers:** " + "; ".join(
         f"{s(r['name'], 40)} ({s(r['model'], 60)}) " + (f"ok, {r['findings']} finding(s)" if r["ok"]
                                                          else "unavailable: " + s(r["error"], 120))
@@ -1440,20 +1442,20 @@ def checked_comment_text(sha: str, d: Decision, t1: dict, confirmed: list, rejec
         lines += [f"- `{s(f['file'], 200)}:{f['line']}` ({s(f['category'], 20)}): {s(f['why'], 800)}"
                   + (f" Fails when: {s(f['how_it_fails'], 400)}" if f.get("how_it_fails") else "") for f in d.blocking]
     if confirmed:
-        lines += ["", f"**Confirmed by Opus ({len(confirmed)})**"] + [line(c, r, "Opus") for c, r in confirmed]
+        lines += ["", f"**Confirmed by {who} ({len(confirmed)})**"] + [line(c, r, who) for c, r in confirmed]
     if d.notes:
-        lines += ["", f"**Opus's own notes ({len(d.notes)})**"] + [
+        lines += ["", f"**{who}'s own notes ({len(d.notes)})**"] + [
             f"- `{s(f['file'], 200)}:{f['line']}` ({s(f['category'], 20)}): {s(f['why'], 600)}" for f in d.notes[:15]]
     if unchecked:
-        lines += ["", f"**Not checked by Opus ({len(unchecked)})**: the answer did not cover these ids: "
+        lines += ["", f"**Not checked by {who} ({len(unchecked)})**: the answer did not cover these ids: "
                   + ", ".join(s(c["id"], 10) for c, _ in unchecked)]
     if rejected:
-        lines += ["", f"<details><summary>Rejected by Opus ({len(rejected)})</summary>", ""]
+        lines += ["", f"<details><summary>Rejected by {who} ({len(rejected)})</summary>", ""]
         lines += [line(c, r, "Rejected because") for c, r in rejected] + ["", "</details>"]
     if d.downgraded:
         lines += ["", f"_{d.downgraded} blocking finding(s) were downgraded to notes: their evidence was not found._"]
     lines += ["", "_Advisory text from AI reviewers; it can be wrong or misled by the PR. The status is decided by a "
-              "script, from Opus's verdict._"]
+              f"script, from {who}'s verdict._"]
     body = "\n".join(lines)
     return body if len(body) <= ai.COMMENT_MAX else body[:ai.COMMENT_MAX] + "\n...(cut)"
 

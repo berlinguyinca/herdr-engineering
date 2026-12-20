@@ -215,7 +215,9 @@ def test_findings_post_nothing_and_push_nothing(tmp_path: Path, repo: Path, gh: 
     )
     done = ship(repo, bad, gh)
     assert done.returncode == ShipExit.FINDINGS
-    assert not gh.log.exists()
+    # A remote status lookup is necessary even when this clone has never published.
+    assert gh.calls()
+    assert all("/statuses?" in " ".join(c["argv"]) and "-X" not in c["argv"] for c in gh.calls())
     ls = git(repo, "ls-remote", "origin", "refs/heads/feat/x")
     assert ls == ""
 
