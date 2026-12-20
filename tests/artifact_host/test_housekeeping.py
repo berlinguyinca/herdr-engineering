@@ -353,12 +353,12 @@ def test_usage_drift_is_reported_and_fixed(migrated_dsn, tmp_path) -> None:
             "INSERT INTO member_usage (member_id, bytes_used) VALUES ('alice', 7), ('bob', 10), ('ghost', 5)"
         )
         report = await env.keeper.run_once(utc())
-        assert report.usage_corrected == 2  # alice (7 -> 150) and ghost (5 -> 0)
+        assert report.usage_corrected == 2  # alice (7 -> 1149) and ghost (5 -> 0)
         used = {
             r["member_id"]: r["bytes_used"]
             for r in await env.pool.fetch("SELECT * FROM member_usage")
         }
-        assert used == {"alice": 150, "bob": 10, "ghost": 0}
+        assert used == {"alice": 1149, "bob": 10, "ghost": 0}
         assert (await env.keeper.run_once(utc())).usage_corrected == 0
 
     run(migrated_dsn, tmp_path, body)

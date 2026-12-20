@@ -279,12 +279,11 @@ async def version_bytes(conn: asyncpg.Connection | asyncpg.Pool, version_id: str
 
 
 async def settle_quota(conn: asyncpg.Connection, owner: str, size: int) -> None:
-    """A retracted or discarded artifact stops counting against its owner: its bytes move from ``bytes_used`` to
-    ``bytes_retracted`` (clamped at zero).  Runs in the caller's transaction."""
+    """Retraction hides an artifact but keeps its bytes. Record that subset without releasing quota."""
     if size <= 0:
         return
     await conn.execute(
-        "UPDATE member_usage SET bytes_used = greatest(bytes_used - $2, 0), "
+        "UPDATE member_usage SET "
         "bytes_retracted = bytes_retracted + $2, updated_at = now() WHERE member_id = $1",
         owner,
         size,

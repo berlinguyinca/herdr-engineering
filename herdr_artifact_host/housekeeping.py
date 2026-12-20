@@ -25,7 +25,7 @@
   not purged on that pass.  Every version of a live (or retracted, archived) artifact is kept, so old versions count
   toward the quota.  Never purged: ``legal_hold`` artifacts, a version a pending or live share points at, and any blob a
   kept version's manifest still names.  A version whose blob is mid-publish (per-sha lock held) waits for the next pass.
-* **usage**: ``member_usage.bytes_used`` (current plus kept old versions of live artifacts) is recomputed under the member_usage row lock.
+* **usage**: ``member_usage.bytes_used`` (current plus kept old versions, including retractions) is recomputed under the member_usage row lock.
 
 Pending-intake needs no sweep: the cap is enforced when an item is claimed and the original never expired pending items.
 Each duty is isolated: one that raises is named in ``SweepReport.failed`` (logged by exception type only).
@@ -65,7 +65,7 @@ TOMBSTONE_HOLD: Final = timedelta(days=30)
 EXPIRY_FLOOR: Final = timedelta(days=7)
 _BLOB_BATCH: Final = 500
 _PURGE_BATCH: Final = 200
-_LIVE_QUOTA: Final = "lifecycle NOT IN ('retracted','tombstoned')"
+_RETAINED_QUOTA: Final = "lifecycle <> 'tombstoned'"
 
 
 @dataclass(frozen=True)
@@ -501,7 +501,7 @@ class Housekeeper:
             "SELECT u.member_id FROM member_usage u LEFT JOIN (SELECT owner, sum(size_bytes + "
             + retained_bytes_sql("artifacts")
             + ") AS s FROM artifacts "
-            f"WHERE {_LIVE_QUOTA} GROUP BY owner) a ON a.owner = u.member_id "
+            f"WHERE {_RETAINED_QUOTA} GROUP BY owner) a ON a.owner = u.member_id "
             "WHERE u.bytes_used <> coalesce(a.s, 0)"
         )
         fixed = 0
@@ -515,7 +515,7 @@ class Housekeeper:
                 actual = await conn.fetchval(
                     "SELECT coalesce(sum(size_bytes + "
                     + retained_bytes_sql("artifacts")
-                    + f"), 0) FROM artifacts WHERE owner=$1 AND {_LIVE_QUOTA}",
+                    + f"), 0) FROM artifacts WHERE owner=$1 AND {_RETAINED_QUOTA}",
                     member,
                 )
                 done = await conn.execute(
