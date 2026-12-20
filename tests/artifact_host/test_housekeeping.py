@@ -1081,11 +1081,20 @@ def test_member_retraction_recovers_for_thirty_days_and_only_unshared_blobs_expi
             legal_hold=True,
             purge_after=-DAY,
         )
+        await env.pool.execute(
+            "INSERT INTO member_usage (member_id, bytes_retracted) VALUES ('alice', 11)"
+        )
         assert (await env.keeper.run_once(utc() + 29 * DAY)).versions_purged == 0
         assert env.blobs.exists(shas["v1"])
         assert (await env.keeper.run_once(utc() + 31 * DAY)).versions_purged == 2
         assert not env.blobs.exists(shas["v1"]) and not await _has_row(env, shas["v1"])
         assert env.blobs.exists(shas["v2"]) and env.blobs.exists(held["v4"])
         assert (await env.keeper.run_once(utc() + 32 * DAY)).versions_purged == 0
+        assert (
+            await env.pool.fetchval(
+                "SELECT bytes_retracted FROM member_usage WHERE member_id='alice'"
+            )
+            == 4
+        )
 
     run(migrated_dsn, tmp_path, body)

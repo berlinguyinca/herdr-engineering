@@ -945,6 +945,9 @@ def test_pending_accept_and_discard_settle_quota(host: Host) -> None:
     assert call(host, s, "POST", f"/pending/{aid}/discard").status == 200
     [u] = host.rows("SELECT bytes_used, bytes_retracted FROM member_usage WHERE member_id='alice'")
     assert u["bytes_used"] == 0 and u["bytes_retracted"] == 5
+    assert host.rows(
+        "SELECT purge_after >= updated_at + interval '30 days' AS held FROM artifacts WHERE intake='discarded'"
+    )[0]["held"]
     aid2 = create(host, s)
     host.execute("UPDATE artifacts SET intake='pending' WHERE artifact_id=$1", aid2)
     assert call(host, s, "POST", f"/pending/{aid2}/accept").status == 200

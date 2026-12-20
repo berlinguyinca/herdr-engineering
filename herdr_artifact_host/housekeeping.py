@@ -47,7 +47,7 @@ from .access_registry import AccessSnapshot
 from .blobs import BlobStore
 from .cognito import DirectorySnapshot
 from .db import LOCK_NS_BLOB, LOCK_NS_HOUSEKEEPING
-from .library import retained_bytes_sql
+from .library import retained_bytes_sql, version_bytes
 from .member_api import MemberService
 
 if TYPE_CHECKING:
@@ -457,8 +457,15 @@ class Housekeeper:
                         return False
                     held.append(sha)
                 async with conn.transaction():
+                    # Match publish/delete lock order. A concurrent purge may have
+                    # already settled this version when this transaction wakes.
                     await conn.execute(
-                        "SELECT 1 FROM artifacts a JOIN artifact_versions v ON v.artifact_id = a.artifact_id "
+                        "SELECT 1 FROM member_usage WHERE member_id=(SELECT a.owner FROM artifacts a "
+                        "JOIN artifact_versions v USING (artifact_id) WHERE v.version_id=$1) FOR UPDATE",
+                        version_id,
+                    )
+                    artifact = await conn.fetchrow(
+                        "SELECT a.owner, a.lifecycle FROM artifacts a JOIN artifact_versions v ON v.artifact_id = a.artifact_id "
                         "WHERE v.version_id=$1 FOR UPDATE OF a",
                         version_id,
                     )
@@ -472,8 +479,14 @@ class Housekeeper:
                         version_id,
                         now,
                     )
-                if done.rsplit(" ", 1)[-1] != "1":
-                    return False
+                    if done.rsplit(" ", 1)[-1] != "1":
+                        return False
+                    if artifact and artifact["lifecycle"] == "retracted":
+                        await conn.execute(
+                            "UPDATE member_usage SET bytes_retracted=greatest(bytes_retracted-$2,0), "
+                            "updated_at=now() WHERE member_id=$1",
+                            artifact["owner"], await version_bytes(conn, version_id),
+                        )
                 for sha in shas:
                     await self._drop_unused_blob(conn, sha)
                 return True
