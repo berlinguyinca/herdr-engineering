@@ -14,9 +14,6 @@ pin="$(awk '/^  herdr-artifacts:/{found=1; next} /^  [^ ]/{found=0} found && /^ 
 [[ "$pin" =~ ^[0-9a-f]{40}$ ]] || die "invalid revision in lock/upstreams.yaml"
 repo="${HERDR_ARTIFACT_REPO:-$root/../herdr-artifacts}"
 cache="${HERDR_ARTIFACT_CACHE:-$HOME/.local/share/herdr-artifacts/$pin}"
-if [ -z "${HERDR_ARTIFACT_CACHE:-}" ] && [ ! -d "$cache" ] && [ -d "$HOME/.local/share/herdr-artifacts/${pin:0:7}" ]; then
-  cache="$HOME/.local/share/herdr-artifacts/${pin:0:7}"
-fi
 files=(install/install.sh skill/herdr-artifact/SKILL.md skill/herdr-artifact/scripts/herdr-artifact)
 resolve_pin() {
   local file resolved
@@ -28,6 +25,10 @@ resolve_pin() {
 }
 if ! sha="$(resolve_pin "$repo")"; then
   repo="$cache"
+  legacy="$HOME/.local/share/herdr-artifacts/${pin:0:7}"
+  if [ -z "${HERDR_ARTIFACT_CACHE:-}" ] && ! resolve_pin "$cache" >/dev/null && resolve_pin "$legacy" >/dev/null; then
+    repo="$legacy"
+  fi
   if ! sha="$(resolve_pin "$repo")"; then
     [ "$offline" = 0 ] || die "missing pinned checkout or cache for $pin"
     if [ ! -d "$repo/.git" ]; then
