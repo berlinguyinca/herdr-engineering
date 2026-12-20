@@ -70,6 +70,10 @@ def test_real_artifact_cache_all_harnesses(tmp_path):
     skill.write_text("changed")
     assert subprocess.run(["bash", str(INSTALL), "--offline"], env=env).returncode == 1
     skill.write_bytes(expected)
+    wrapper = extracted / "skill/herdr-artifact/scripts/herdr-artifact"
+    wrapper.chmod(0o644)
+    assert subprocess.run(["bash", str(INSTALL), "--offline"], env=env).returncode == 1
+    wrapper.chmod(0o755)
 
     custom = tmp_path / ".codex/skills/herdr-artifact"
     custom.unlink()

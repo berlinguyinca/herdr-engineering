@@ -59,6 +59,10 @@ fi
 custom=0
 for dir in "${dirs[@]}"; do
   if cmp -s "$target/skill/herdr-artifact/SKILL.md" "$dir/herdr-artifact/SKILL.md"; then
+    wrapper="$dir/herdr-artifact/scripts/herdr-artifact"
+    [ -f "$wrapper" ] || die "missing $wrapper"
+    [ -x "$wrapper" ] || die "non-executable $wrapper"
+    cmp -s "$target/skill/herdr-artifact/scripts/herdr-artifact" "$wrapper" || die "unverified $wrapper"
     continue
   else
     [ "$?" = 1 ] || die "cannot compare $dir/herdr-artifact/SKILL.md"
