@@ -811,3 +811,18 @@ def test_closing_takeover_never_bypasses_the_final_dirty_check():
     assert not allow_dirty_source(keep_source=False, push_allowed=False)
     assert not allow_dirty_source(keep_source=False, push_allowed=True)
     assert allow_dirty_source(keep_source=True, push_allowed=False)
+
+
+@herdr_server
+def test_unpushed_checkpoint_closes_after_confirmation(server: IsolatedHerdr, handoff: HandoffCli,
+                                                       tmp_path: Path) -> None:
+    work, store = make_repo(tmp_path, dirty=True), tmp_path / "store"
+    git(work, "commit", "-am", "local checkpoint")
+    source = start_idle(server)
+    handoff_id = new_record(handoff, store, source, work)
+    done = run_takeover(make_ref(source, work), ADAPTER, handoff_id, ControllerConfig(), EventLog(store),
+                        handoff, server.cli, store_root=store, worktree=work, push_allowed=False,
+                        env=server.env, **FAST)
+    assert done.event == "handoff.succeeded", done
+    assert source not in panes(server)
+    assert set(panes(server)) == {done.successor_pane_id}

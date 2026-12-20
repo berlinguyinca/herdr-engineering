@@ -158,9 +158,9 @@ def stuck_reason(head: StuckReason, detail: StuckReason | str | None, last_takeo
     return "; ".join(parts)
 
 
-def allow_dirty_source(*, keep_source: bool, push_allowed: bool) -> bool:
-    """A delayed close must recheck the worktree even after a clean launch."""
-    return keep_source and not push_allowed
+def allow_dirty_source(*, keep_source: bool, push_allowed: bool, confirmed: bool = False) -> bool:
+    """The first closing attempt must use the CLI's worktree check after child startup."""
+    return not push_allowed and (keep_source or confirmed)
 
 
 def unsafe_waiver(worktree: Path, *, push_allowed: bool) -> bool:
@@ -266,9 +266,19 @@ def run_takeover(ref: SessionRef, adapter: HarnessAdapter, handoff_id: str, cfg:
         event("handoff.takeover_started", reason=ATTEMPT)  # counted in the log: a later call never exceeds `max_attempts`
         result = classify(handoff.takeover(store_root, handoff_id, parent_pane=ref.pane_id, worktree=worktree,
                                            exit_plan=exit_plan, allow_dirty=allow_dirty_source(
-                                               keep_source=keep_source, push_allowed=push_allowed),
+                                               keep_source=keep_source, push_allowed=push_allowed,
+                                               confirmed=view.child_confirmed),
                                            confirm_timeout_s=confirm_timeout_s, keep_source=keep_source, timeout_s=timeout_s,
                                            successor_note=note))
+        if result.status == "source_dirty" and not keep_source and not push_allowed and not view.child_confirmed:
+            # A checkpoint may be local only. Re-read the confirmed record and tracked tree after
+            # the slow launch, before retrying closure with the same child.
+            current = record_view(handoff.inspect(store_root, handoff_id))
+            if current.child_confirmed and current.child_pane and not unsafe_waiver(worktree, push_allowed=False):
+                result = classify(handoff.takeover(
+                    store_root, handoff_id, parent_pane=ref.pane_id, worktree=worktree,
+                    exit_plan=exit_plan, allow_dirty=True, confirm_timeout_s=confirm_timeout_s,
+                    keep_source=False, timeout_s=timeout_s))
         if note is not None and result.outcome is not Outcome.CLOSED and "--successor-note" in (result.reason or ""):
             note = None  # the note made the typed command too long: the next attempt goes without it
         if result.outcome is Outcome.CLOSED:
