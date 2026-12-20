@@ -70,12 +70,7 @@ domain() { printf 'gui/%s\n' "$(id -u)"; }
 
 # Escape the five XML specials; every value we interpolate is a path or label we control.
 xml_escape() {
-  local value=$1
-  value=${value//&/&amp;}
-  value=${value//</&lt;}
-  value=${value//>/&gt;}
-  value=${value//\"/&quot;}
-  printf '%s' "${value//\'/&apos;}"
+  printf '%s' "$1" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g; s/"/\&quot;/g'
 }
 
 render_plist() {
@@ -156,6 +151,12 @@ warn_checkout_state() {
 case "$command" in
   install)
     require_controller
+    path="$(plist_path)"
+    if [ -z "${FLEET_INVENTORY+x}" ] && [ -f "$path" ]; then
+      FLEET_INVENTORY=$("$PYTHON" -c 'import plistlib, sys
+with open(sys.argv[1], "rb") as f:
+    print(plistlib.load(f).get("EnvironmentVariables", {}).get("FLEET_INVENTORY", ""))' "$path")
+    fi
     inventory="${FLEET_INVENTORY:-$REPO/ansible/inventory/hosts.yml}"
     if [[ "$inventory" != /* ]]; then echo "FLEET_INVENTORY must be absolute" >&2; exit 1; fi
     if [ ! -f "$inventory" ]; then

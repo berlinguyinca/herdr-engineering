@@ -14,21 +14,29 @@ if [ ! -x "$PYTHON" ]; then
   echo "Controller Python is not executable: $PYTHON (set HERDR_ENG_PYTHON)" >&2
   exit 1
 fi
-INVENTORY="${FLEET_INVENTORY:-$REPO_ROOT/ansible/inventory/hosts.yml}"
-if [[ "$INVENTORY" != /* ]]; then echo "FLEET_INVENTORY must be absolute" >&2; exit 1; fi
-if [ ! -f "$INVENTORY" ]; then
-  echo "No inventory configured at $INVENTORY. Updates will skip until inventory is configured." >&2
-else
-  echo "Using inventory $INVENTORY"
-fi
 UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 mkdir -p "$UNIT_DIR"
 "$PYTHON" - "$REPO_ROOT" "$UNIT_DIR" "$PYTHON" <<'PY'
+import json
 import os
 import pathlib
 import sys
 
 root, unit_dir, executable = map(pathlib.Path, sys.argv[1:])
+
+inventory = os.environ.get("FLEET_INVENTORY")
+unit = unit_dir / "herdr-eng-fleet-update.service"
+if inventory is None and unit.is_file():
+    for line in unit.read_text().splitlines():
+        if line.startswith('Environment="FLEET_INVENTORY='):
+            inventory = json.loads(line.removeprefix("Environment=")).split("=", 1)[1].replace("%%", "%")
+target = pathlib.Path(inventory) if inventory else root / "ansible/inventory/hosts.yml"
+if not target.is_absolute():
+    raise SystemExit("FLEET_INVENTORY must be absolute")
+if target.is_file():
+    print(f"Using inventory {target}")
+else:
+    print(f"No inventory configured at {target}. Updates will skip until inventory is configured.", file=sys.stderr)
 
 def quote(value, *, command=False):
     value = str(value)
@@ -54,7 +62,6 @@ for name in ("herdr-eng-fleet-update.service", "herdr-eng-fleet-update.timer"):
     content = (root / "scripts" / name).read_text()
     for marker, value in replacements.items():
         content = content.replace(marker, value)
-    inventory = os.environ.get("FLEET_INVENTORY")
     if inventory and name.endswith(".service"):
         content = content.replace("[Service]", "[Service]\nEnvironment=" + quote("FLEET_INVENTORY=" + inventory))
     (unit_dir / name).write_text(content)

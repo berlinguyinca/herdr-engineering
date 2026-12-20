@@ -15,6 +15,7 @@ import pytest
 @pytest.fixture(autouse=True)
 def isolated_state(tmp_path, monkeypatch):
     """An unattended-update test must never read or record the developer's real state."""
+    monkeypatch.delenv("FLEET_INVENTORY", raising=False)
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     monkeypatch.setenv("HOME", str(tmp_path / "home"))  # never read the real pin file
 
@@ -711,3 +712,33 @@ def test_missing_inventory_is_actionable_skip(checkout, capsys):
     result = json.loads(capsys.readouterr().out)
     assert result["skipped"] and "hosts.example.yml" in result["reason"]
     assert fleet_autoupdate.read_state()["outcome"] == "skipped"
+
+
+@pytest.mark.parametrize("mac", [False, True])
+def test_external_inventory_refresh(tmp_path, mac):
+    import plistlib
+
+
+    root = Path(__file__).resolve().parents[1]
+    path = tmp_path / "O'Neil & <team> 90%.yaml"
+    path.touch()
+    env = dict(os.environ, HERDR_ENG_PYTHON=sys.executable, HERDR_ENGINEERING_REPO=str(root),
+               XDG_CONFIG_HOME=str(tmp_path), HERDR_LAUNCH_AGENT_DIR=str(tmp_path),
+               HERDR_ENG_LABEL="test.updater")
+    args = ["bash", "scripts/fleet-auto-update-macos.sh", "install", "--no-load"] if mac else [
+        "bash", "scripts/fleet-auto-update.sh", "--no-enable"]
+    for value in ("relative", str(path), None):
+        with patch.dict(env, FLEET_INVENTORY=value or ""):
+            if value is None:
+                del env["FLEET_INVENTORY"]
+            result = subprocess.run(args, cwd=root, env=env, capture_output=True, text=True)
+        if value == "relative":
+            assert result.returncode != 0
+            continue
+        assert result.returncode == 0, result.stderr
+        if mac:
+            installed = plistlib.loads((tmp_path / "test.updater.plist").read_bytes())
+            assert installed["EnvironmentVariables"]["FLEET_INVENTORY"] == str(path)
+        else:
+            unit = tmp_path / "systemd/user/herdr-eng-fleet-update.service"
+            assert "FLEET_INVENTORY=" + str(path).replace("%", "%%") in unit.read_text()
