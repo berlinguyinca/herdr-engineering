@@ -7127,6 +7127,8 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
     def room_people(self, pr: Principal, room_id: str) -> list[dict]:
         """Handles of the people in a room the caller may read (never emails); a guest sees no roster."""
         with self._lock:
+            if pr.external:
+                raise CollabError(403, "forbidden")
             room, _ = self._authorize(pr, room_id, "read", "room.people")
             if not pr.is_agent and (self._member(room, pr.id) or {}).get("role") == "guest":
                 return []

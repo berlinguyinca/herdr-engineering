@@ -5284,8 +5284,8 @@ def _cmd_cp_web(args) -> int:
                                access_dir=access_dir or None, access_operator=args.collab_operator_user,
                                roster_path=(os.path.join(args.collab_sync_dir, "members.json") if args.collab_sync_dir else None),
                                roster_group=args.collab_cognito_group,
-                               legacy_chat=getattr(args, "collab_legacy_chat", False),
-                               delegation_enabled=_delegation_switch(args, cp),
+                               legacy_chat=_collab_switch(args, cp, "legacy_chat"),
+                               delegation_enabled=_collab_switch(args, cp, "delegation_enabled"),
                                summary_fix=getattr(args, "collab_summary_fix", None),
                                **_collab_member_kwargs(cp, state_dir=(
                                    os.path.dirname(os.path.abspath(args.collab_log_file))
@@ -5309,8 +5309,8 @@ def _cmd_cp_web(args) -> int:
             raise SystemExit("collaboration with a durable sink requires the source to load "
                              "existing state; refusing to start empty over an existing log")
         collab = CollabService(StaticTokenAuthenticator(users), sink=sink,
-                               legacy_chat=getattr(args, "collab_legacy_chat", False),
-                               delegation_enabled=_delegation_switch(args, cp))
+                               legacy_chat=_collab_switch(args, cp, "legacy_chat"),
+                               delegation_enabled=_collab_switch(args, cp, "delegation_enabled"))
         collab.task_lease_seconds = _task_lease(args, cp)
     if collab is not None:
         history = getattr(args, "collab_replay_history", None) or "since_join"
@@ -5852,15 +5852,15 @@ def _task_lease(args, cp):
     return None if value is None else _task_lease_value(value)
 
 
-def _delegation_switch(args, cp) -> bool:
-    """The T11 kill switch from control_plane.collab.delegation_enabled (YAML only, default off). The
-    collab-only path has already folded it into ``args`` via _apply_collab_config; the combined path reads it here."""
-    if getattr(args, "collab_delegation_enabled", False):
+def _collab_switch(args, cp, key: str) -> bool:
+    """Both combined and collab-only servers honor the same default-off YAML switches."""
+    dest, _ = COLLAB_CONFIG_KEYS[key]
+    if getattr(args, dest, False) is True:
         return True
     collab = cp.get("collab") if isinstance(cp, dict) else None
-    value = collab.get("delegation_enabled", False) if isinstance(collab, dict) else False
+    value = collab.get(key, False) if isinstance(collab, dict) else False
     if not isinstance(value, bool):
-        raise SystemExit("fleet config control_plane.collab.delegation_enabled must be true or false")
+        raise SystemExit(f"fleet config control_plane.collab.{key} must be true or false")
     return value
 
 

@@ -314,6 +314,7 @@ def test_accepts_bounded_task_proposes_artifact_which_stays_quarantined_until_th
     assert res.status == 200 and res["state"] == "accepted" and res["promoted"] is True and res["applied"] is False
     node = p.c("GET", f"/graph/nodes/{quote(art, safe='')}", user="bob")
     assert node.status == 200
+    assert p.c("GET", f"/graph/nodes/{quote(art, safe='')}", user="mallory").status == 404
     attrs = node["node"]["attrs"]
     assert attrs["accepted_by"] == "alice" and attrs["applied"] is False and attrs["executable"] is False
     assert attrs["digest"] == digest and "content" not in attrs and attrs["trust"] == "accepted-untrusted-content"
@@ -430,7 +431,7 @@ def _dispatch_literals() -> set[str]:
     lits = set()
     for line in body.splitlines():
         if "parts" in line and ("==" in line or "in (" in line):
-            lits |= set(re.findall(r'"([a-z][a-z-]*)"', line))
+            lits |= set(re.findall(r'"([a-z][a-z-]*)"', line.partition("return ")[0]))
     return lits - {"GET", "POST", "approved", "me"} | {"me"}
 
 
@@ -454,6 +455,23 @@ def collab_routes(w: World, ext: Ext, other: Ext) -> list[tuple[str, list[str], 
     tid = delegate(w, other)["task_id"]
     p.c("POST", f"/rooms/{R}/xlinks", {"from": {"kind": "node", "node_id": "task:s4-route"}, "to": {"kind": "node", "node_id": "task:s4-route"}}, user="alice")
     return [
+        ("GET", ["admin", "access"], {}), ("POST", ["admin", "users", "go-live"], {}),
+        ("POST", ["agents", "fabric-join"], {}), ("POST", ["agents", AID, "fabric"], {}),
+        ("POST", ["agents", AID, "renew"], {}), ("POST", ["graph", "work"], {}),
+        ("GET", ["fleet", "assistant-runtimes"], {}), ("POST", ["fleet", "assistant-runtime-hosts"], {}),
+        *(("POST", ["fleet", "assistant-runtimes", "runtime", action], {})
+          for action in ("claim", "heartbeat", "report", "cancel-status")),
+        *(("GET", ["rooms", R, route], {}) for route in (
+            "artifacts", "people", "teams", "approval-proposals", "assistant-hosts", "assistant-packages",
+            "assistant-runtimes", "coordination", "direct-guests", "direct-tasks", "external-actions",
+            "guest-level", "member-visibility", "my-tasks", "suggestions")),
+        ("GET", ["rooms", R2, "events", "tail"], {}), ("GET", ["rooms", R, "agent", "tasks", "created"], {}),
+        ("GET", ["rooms", R, "federation", "shares"], {}),
+        *(("POST", ["rooms", R, "teams", "team", action], {}) for action in (
+            "coordinator", "attach", "detach", "external-coordination", "issue-target", "policy", "roles")),
+        ("POST", ["rooms", R, "teams", "team", "coordinator", "clear"], {}),
+        ("POST", ["rooms", R, "external-actions", "action", "retry"], {}),
+        ("POST", ["rooms", R, "external-actions", "action", "decide"], {"decision": "reject"}),
         ("GET", ["me"], {}), ("GET", ["agents"], {}), ("GET", ["agents", "join-tokens"], {}), ("GET", ["tasks", "inbox"], {}),
         ("GET", ["rooms"], {}), ("GET", ["audit"], {}), ("GET", ["admin", "users"], {}), ("GET", ["admin", "users", "log"], {}),
         ("GET", ["delegations", tid], {}), ("GET", ["fleet", "hosts"], {}), ("GET", ["fleet", "host-registry"], {}),
@@ -542,6 +560,9 @@ def test_only_an_exact_allow_list_of_routes_answers_the_external_agent_and_no_te
     w, p = world, world.p
     dana, erin = w.enroll("Dana's Claude"), w.enroll("Erin's Pi", harness_type="pi")
     routes = collab_routes(w, dana, erin)
+    # The tail is another view of the same message-only history, never room metadata or tasks.
+    tail = dana.c("GET", f"/rooms/{w.room}/events/tail")
+    assert tail.status == 200 and all(e["event_type"] == "message" for e in tail["events"])
     # drift guard: every literal the dispatcher routes on is named by this sweep (or deliberately handled elsewhere)
     named = {x for _, parts, _ in routes for x in parts} | {"join", "external", "heartbeat", "lineage", "leave", "rotate", "events",
                                                            "messages", "stream", "agent", "delegations", "inbox", "respond", "proposals",
