@@ -47,6 +47,11 @@ check_fabric_token_dir() {   # create it 0700 when missing, then verify it; neve
   if [ "$mode" != 700 ]; then
     echo "$d (the fabric-gateway token mount) must be mode 0700 (it is $mode): chmod 700 $d" >&2; return 1
   fi
+  if [ -L "$d/token" ] || [ ! -f "$d/token" ] || [ "$(stat -c %u "$d/token")" != "$(id -u)" ] ||
+     [ "$(stat -c %a "$d/token")" != 600 ] || ! LC_ALL=C grep -q '[^[:space:]]' "$d/token"; then
+    echo "Provision a nonempty user-owned 0600 fabric gateway token at $d/token before deployment" >&2
+    return 1
+  fi
 }
 
 write_env() {

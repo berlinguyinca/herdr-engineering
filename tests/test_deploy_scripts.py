@@ -53,6 +53,10 @@ def env(tmp_path, candidate_ref, monkeypatch):
     monkeypatch.setitem(globals(), "_head", lambda: candidate_ref[:12])
     home = tmp_path / "home"
     home.mkdir()
+    token_dir = home / ".config/herdr-engineering/fabric-gateway"
+    token_dir.mkdir(parents=True, mode=0o700)
+    (token_dir / "token").write_text(os.urandom(32).hex())
+    (token_dir / "token").chmod(0o600)
     central = tmp_path / "central" / "fleet-config.yaml"
     central.parent.mkdir()
     fcc.init_config(central, dict(ANSWERS))
@@ -938,7 +942,7 @@ def test_failed_rollback_is_non_zero_and_honest(env):
     assert "FAILED TO ROLL BACK" in r.stderr and "and healthy" not in r.stderr
     assert f"--ref {prev_full}" in r.stderr         # the manual command
     # it runs THIS script against the previous commit, which the script-mismatch guard would otherwise refuse
-    manual = next(l for l in r.stderr.splitlines() if f"--ref {prev_full}" in l and "deploy.sh" in l)
+    manual = next(line for line in r.stderr.splitlines() if f"--ref {prev_full}" in line and "deploy.sh" in line)
     assert "--allow-script-mismatch" in manual and "--allow-divergent" in manual
     _assert_deploy_worktrees_removed(env)
     for secret in env["secrets"]:
@@ -2594,6 +2598,8 @@ def test_deploy_refuses_a_fabric_local_path_that_is_not_a_directory(env):
 
 def test_deploy_creates_the_fabric_token_dir_0700_before_compose_and_dry_run_does_not(env):
     d = env["home"] / ".config/herdr-engineering/fabric-gateway"
+    (d / "token").unlink()
+    d.rmdir()
     assert deploy(env, "--dry-run").returncode == 0
     assert not d.exists()
     env["env"]["FAIL_COMPOSE"] = "1"
@@ -2603,7 +2609,6 @@ def test_deploy_creates_the_fabric_token_dir_0700_before_compose_and_dry_run_doe
 
 def test_deploy_refuses_a_fabric_token_dir_that_is_not_private(env):
     d = env["home"] / ".config/herdr-engineering/fabric-gateway"
-    d.mkdir(parents=True)
     d.chmod(0o755)
     r = deploy(env)
     assert r.returncode != 0 and "fabric-gateway token mount" in r.stderr and "0700" in r.stderr
