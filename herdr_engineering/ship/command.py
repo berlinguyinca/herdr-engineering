@@ -9,6 +9,7 @@ import re
 import subprocess
 import sys
 from collections.abc import Sequence
+from datetime import UTC, datetime
 from enum import IntEnum
 from pathlib import Path
 from typing import Literal, TextIO
@@ -270,12 +271,21 @@ def _revoke_published(
         )
 
 
-def _already_posted(client: GhClient, sha: str, *, cached: bool = False) -> bool:
+def failure_predates(status: dict, started: datetime | None) -> bool:
+    """A concurrent or undated blocking review wins, including same-second ties."""
+    try:
+        return started is not None and datetime.fromisoformat(status["created_at"]) < started
+    except (KeyError, ValueError, TypeError):
+        return False
+
+
+def _already_posted(client: GhClient, sha: str, *, cached: bool = False,
+                    started: datetime | None = None) -> bool:
     """Whether the newest `Opus local review` status on `sha` is already this login's success (a re-run adds nothing)."""
     me = client.login()
     for s in client.statuses(sha):  # newest first
         if s.get("context") == LOCAL_CONTEXT:
-            if cached and s.get("state") == "failure":
+            if s.get("state") == "failure" and (cached or not failure_predates(s, started)):
                 raise GhError("approval revoked remotely, run ship again for a fresh review")
             return s.get("state") == "success" and (s.get("creator") or {}).get("login") == me
     return False
@@ -305,6 +315,7 @@ def _publish(
     err: TextIO,
     *,
     cached: bool = False,
+    started: datetime | None = None,
 ) -> bool:
     try:
         url = _git(repo, "config", "remote.origin.url").stdout.strip()
@@ -324,10 +335,9 @@ def _publish(
         pr = client.open_or_update_pr(branch, base_branch, title, body, set_base=base is not None)
         who = FALLBACK_LABEL if a.reviewer == "codex-fallback" else f"approved by {a.reviewer}"
         try:
-            posted = _already_posted(client, a.sha, cached=cached)
+            posted = _already_posted(client, a.sha, cached=cached, started=started)
         except GhError:
-            if cached:
-                approval.revoke_approval(repo, a.sha)
+            approval.revoke_approval(repo, a.sha)
             raise
         if not posted:
             client.post_status(a.sha, LOCAL_CONTEXT, "success", f"{who}, round {a.round}")
@@ -349,6 +359,7 @@ def _publish_approved(
     err: TextIO,
     *,
     cached: bool = False,
+    started: datetime | None = None,
 ) -> ShipExit:
     if cached:
         try:
@@ -363,7 +374,7 @@ def _publish_approved(
             return ShipExit.PUBLISH_FAILED
     if not _push(repo, branch, sha, wip=False, err=err):
         return ShipExit.PUBLISH_FAILED
-    if not _publish(repo, branch, base, gh, a, err, cached=cached):
+    if not _publish(repo, branch, base, gh, a, err, cached=cached, started=started):
         return ShipExit.PUBLISH_FAILED
     print(f"Pushed {sha} to {branch} and posted the local review result.", file=out)
     print(f"Next: {_next_step(repo, base)}", file=out)
@@ -439,6 +450,7 @@ def run_ship(
             file=err,
         )
         return ShipExit.ROUND_LIMIT
+    started = datetime.now(UTC)
     ledger = approval.read_ledger(repo, branch)
     if (why_stuck := approval.oscillation(ledger)) is not None:
         print(_oscillation_message(branch, why_stuck), file=err)
@@ -499,4 +511,4 @@ def run_ship(
     for f in outcome.findings:  # only notes can remain on an approve; the author should see them
         print(f"- note: {_location(f)}: {_plain(f['why'])}", file=out)
     print(f"Report: {report}", file=out)
-    return _publish_approved(repo, branch, sha, base, gh, recorded, out, err)
+    return _publish_approved(repo, branch, sha, base, gh, recorded, out, err, started=started)

@@ -2,6 +2,7 @@
 
 import importlib.util
 import sys
+from datetime import UTC
 from pathlib import Path
 
 from herdr_engineering.ship import command
@@ -52,3 +53,14 @@ def test_checked_comment_names_codex():
     )
     assert "Confirmed by opus (1)" in body
     assert "Rejected by codex (1)" in body
+
+
+def test_fresh_review_may_only_supersede_preexisting_failure():
+    from datetime import datetime
+
+    started = datetime(2026, 12, 20, 18, 30, tzinfo=UTC)
+    assert command.failure_predates({"created_at": "2026-12-20T18:29:59Z"}, started)
+    assert not command.failure_predates({"created_at": "2026-12-20T18:30:00Z"}, started)
+    assert not command.failure_predates({"created_at": "2026-12-20T18:30:01Z"}, started)
+    assert not command.failure_predates({}, started)
+    assert not command.failure_predates({"created_at": "bad"}, started)
