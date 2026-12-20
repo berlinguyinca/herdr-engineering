@@ -457,8 +457,9 @@ def late_children(root: Path, events: Sequence[HandoffEvent], present: set[str])
     import re
 
     children: set[tuple[str, str]] = set()
-    identifiers = {e.handoff_id for e in events if e.event == "handoff.stuck" and e.handoff_id
-                   and not e.successor_session_id}
+    unresolved = {e.chain_id for e in events if e.event == "handoff.stuck" and not e.successor_session_id}
+    identifiers = {e.handoff_id for e in events if e.chain_id in unresolved and e.handoff_id
+                   and e.event in ("handoff.stuck", "handoff.takeover_started")}
     for identifier in identifiers:
         if not re.fullmatch(r"handoff_[0-9a-f]{32}", identifier):
             continue

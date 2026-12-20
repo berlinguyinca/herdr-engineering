@@ -361,6 +361,9 @@ def test_late_confirmation_after_timeout_protects_only_the_confirmed_session(tmp
                                 "target": {"session_id": "successor"}}))
     assert ctlrun.late_children(tmp_path, [stuck], {"child"}) == {("child", "successor")}
     assert not ctlrun.late_children(tmp_path, [stuck], {"other"})
+    attempt = _event("handoff.takeover_started", handoff_id=identifier)
+    timeout = _event("handoff.stuck", colour=Colour.RED, reason="no_record")
+    assert ctlrun.late_children(tmp_path, [attempt, timeout], {"child"}) == {("child", "successor")}
 
 
 def test_push_waiver_never_waives_uncommitted_edits(tmp_path):

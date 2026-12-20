@@ -409,7 +409,9 @@ and nothing is created. `herdr-eng side-pane ensure --tab` is documented with pl
 5. A checkpoint commit of tracked changes on the feature branch (`wip: auto-handoff checkpoint`), `handoff.wip_committed`.
    The controller never commits on main or master, and never on a detached head, and an unknown git state ends the chain red
    rather than guessing. If the status shows tracked changes but `git add -u` stages none (a dirty submodule), nothing is
-   committed (`NOTHING_STAGEABLE`) and the takeover goes on with `--allow-dirty-source`. So does a refused push (`push_failed`): the local checkpoint commit stays, and the event's `error` says why.
+   committed (`NOTHING_STAGEABLE`) and the source stays open while tracked edits remain. If a push fails
+   (`push_failed`), the local checkpoint remains. The controller permits unpushed commits only after
+   confirming there are no uncommitted tracked edits.
 6. `handoff.takeover_started`: `herdr-handoff takeover` (without `--keep-source`) launches the same harness in a pane below
    the source and waits for proof that it is live. It then asks the source to exit and closes it: the source pane is gone at
    the end of a successful handoff. It is tried up to 3 times per chain (each call is counted in the log as a

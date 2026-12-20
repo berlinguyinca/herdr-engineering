@@ -170,7 +170,7 @@ def run_takeover(ref: SessionRef, adapter: HarnessAdapter, handoff_id: str, cfg:
                  env: Mapping[str, str], ready: Callable[[], bool], attempts_made: int = 0, chain_id: str | None = None,
                  predecessor_id: str | None = None, context_pct: float | None = None, started: bool = False,
                  confirm_timeout_s: float = 25.0, call_margin_s: float = 60.0, retry_delay_s: float = 2.0,
-                 deadline_passed: bool = False, sleep: Callable[[float], None] = time.sleep) -> HandoffEvent | None:
+                 keep_source: bool = False, deadline_passed: bool = False, sleep: Callable[[float], None] = time.sleep) -> HandoffEvent | None:
     """Up to `cfg.max_attempts` takeovers (each preceded by a look at the record), with the source pane exiting at the end
     of the turn that requested the handoff. The returned event, `handoff.succeeded` (the successor is confirmed and the source
     pane has exited) or `handoff.stuck` (no successor: the source runs on untouched and the operator is notified), is appended
@@ -251,17 +251,24 @@ def run_takeover(ref: SessionRef, adapter: HarnessAdapter, handoff_id: str, cfg:
             if deadline_passed:
                 return stuck(deadline_reason(view), view, view.child_pane)
             return None
-        if unsafe_waiver(worktree, push_allowed=push_allowed):
-            return stuck("source_dirty")
+        if not keep_source and unsafe_waiver(worktree, push_allowed=push_allowed):
+            current = record_view(handoff.inspect(store_root, handoff_id))
+            if current.child_confirmed:
+                if next_after_attempts(current) is Action.DONE:
+                    return succeeded(current, current.child_pane, kept=False)
+                return stuck(deadline_reason(current), current, current.child_pane)
+            return stuck("source_dirty", view, view.child_pane)
         event("handoff.takeover_started", reason=ATTEMPT)  # counted in the log: a later call never exceeds `max_attempts`
         result = classify(handoff.takeover(store_root, handoff_id, parent_pane=ref.pane_id, worktree=worktree,
                                            exit_plan=exit_plan, allow_dirty=not push_allowed,
-                                           confirm_timeout_s=confirm_timeout_s, keep_source=False, timeout_s=timeout_s,
+                                           confirm_timeout_s=confirm_timeout_s, keep_source=keep_source, timeout_s=timeout_s,
                                            successor_note=note))
         if note is not None and result.outcome is not Outcome.CLOSED and "--successor-note" in (result.reason or ""):
             note = None  # the note made the typed command too long: the next attempt goes without it
         if result.outcome is Outcome.CLOSED:
             return succeeded(record_view(handoff.inspect(store_root, handoff_id)), result.child_pane, kept=False)
+        if result.outcome is Outcome.KEPT and keep_source:
+            return succeeded(record_view(handoff.inspect(store_root, handoff_id)), result.child_pane, kept=True)
         if result.outcome is Outcome.KEPT:
             # The successor is confirmed but the source is still open, which `keep_source=False` does not plan for
             # (herdr-handoff could not send the exit text). Retrying cannot help: a second takeover reuses the
@@ -282,6 +289,8 @@ def run_takeover(ref: SessionRef, adapter: HarnessAdapter, handoff_id: str, cfg:
         case Action.DONE:
             return succeeded(view, pane, kept=False)
         case Action.SUCCESSOR_LIVE:
+            if keep_source:
+                return succeeded(view, pane, kept=True)
             # The child is proven live but the record never reached a closed phase, so the source pane is still
             # open. Report it as stuck with SOURCE_NOT_CLOSED_SUCCESSOR_LIVE: the successor is running, only the
             # close failed, and events.source_is_handed_off treats that as a handoff that happened. `detail` is the
