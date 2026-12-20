@@ -118,8 +118,6 @@ class DurableEventSink:
         self._store = EventStore(conn, table=events_table)
         self._write_lock = threading.RLock()
         self._maintenance_lock = threading.Lock()
-        self._resource_end: tuple[str, str] | None = None
-        self._resource_after: tuple[str, str] | None = None
         self._stats_lock = threading.Lock()
         self._failed = 0
         self._dropped = 0
@@ -411,24 +409,27 @@ class DurableEventSink:
 
         table = self._events_table
         key = "(COALESCE(actor->>'id',''),event_id)"
-        after = self._resource_after
-        end = self._resource_end
-        predicate = f" AND {key} <= ($1,$2)"
-        if after:
-            predicate += f" AND {key} > ($3,$4)"
-        select = f"""SELECT tableoid, ctid::text, payload->>'occurred_at', source_timestamp,
-                            COALESCE(actor->>'id',''), event_id
-                     FROM {table} WHERE entity_type='resource_usage'{predicate}
-                     ORDER BY COALESCE(actor->>'id',''), event_id LIMIT 1000"""
-        delete = f"""DELETE FROM {table} WHERE entity_type='resource_usage'
-                     AND tableoid=$1 AND ctid=ANY($2::text[]::tid[])"""
         async with conn.transaction(isolation="repeatable_read"):
+            saved = await conn.fetchrow(
+                "SELECT after_actor, after_id, end_actor, end_id FROM resource_retention_cursor "
+                "WHERE event_table=$1 FOR UPDATE", table)
+            after = tuple(saved[:2]) if saved else None
+            end = tuple(saved[2:]) if saved else None
+            predicate = f" AND {key} <= ($1,$2)"
+            if after:
+                predicate += f" AND {key} > ($3,$4)"
+            select = f"""SELECT tableoid, ctid::text, payload->>'occurred_at', source_timestamp,
+                                COALESCE(actor->>'id',''), event_id
+                         FROM {table} WHERE entity_type='resource_usage'{predicate}
+                         ORDER BY COALESCE(actor->>'id',''), event_id LIMIT 1000"""
+            delete = f"""DELETE FROM {table} WHERE entity_type='resource_usage'
+                         AND tableoid=$1 AND ctid=ANY($2::text[]::tid[])"""
             if end is None:
                 high = await conn.fetchrow(f"""SELECT COALESCE(actor->>'id',''), event_id FROM {table}
                                                 WHERE entity_type='resource_usage'
                                                 ORDER BY COALESCE(actor->>'id','') DESC, event_id DESC LIMIT 1""")
                 if high is None:
-                    return 0, None, None
+                    return 0
                 end = tuple(high)
             rows = await conn.fetch(select, *end, *(after or ()))
             expired: dict[int, list[str]] = {}
@@ -440,9 +441,16 @@ class DurableEventSink:
             for partition, tids in expired.items():
                 result = await conn.execute(delete, partition, tids)
                 removed += int(result.split()[-1])
-        if len(rows) < 1000 or tuple(rows[-1][-2:]) == end:
-            return removed, None, None
-        return removed, tuple(rows[-1][-2:]), end
+            if len(rows) < 1000 or tuple(rows[-1][-2:]) == end:
+                await conn.execute("DELETE FROM resource_retention_cursor WHERE event_table=$1", table)
+            else:
+                await conn.execute("""
+                    INSERT INTO resource_retention_cursor(event_table, after_actor, after_id, end_actor, end_id)
+                    VALUES ($1, $2, $3, $4, $5) ON CONFLICT (event_table) DO UPDATE SET
+                        after_actor = excluded.after_actor, after_id = excluded.after_id,
+                        end_actor = excluded.end_actor, end_id = excluded.end_id
+                """, table, *rows[-1][-2:], *end)
+        return removed
 
     async def _resource_maintenance(self, cutoff: datetime):
         import asyncpg
@@ -462,8 +470,7 @@ class DurableEventSink:
                 else:
                     with self._write_lock:
                         result = self._run(self._resource_batch(self._store._conn, cutoff))
-                removed, self._resource_after, self._resource_end = result
-                return removed
+                return result
         try:
             with self._write_lock:
                 self._ensure_store()

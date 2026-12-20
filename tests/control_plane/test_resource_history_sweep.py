@@ -41,6 +41,7 @@ def test_backdated_usage_expires_from_journal_and_projection():
 
 def test_resource_history_prune_keeps_recent_and_operational_rows():
     import asyncio
+    from pathlib import Path
 
     import asyncpg
     import pytest
@@ -54,6 +55,8 @@ def test_resource_history_prune_keeps_recent_and_operational_rows():
         with asyncio.Runner() as runner:
             conn = runner.run(asyncpg.connect(dsn))
             try:
+                migration = Path(__file__).resolve().parents[2] / "deploy/control-plane/migrations/0060_resource_retention_cursor.sql"
+                runner.run(conn.execute(migration.read_text()))
                 runner.run(
                     conn.execute("""
                     CREATE TABLE fabric_events(entity_type text, source_timestamp timestamptz, payload jsonb,
@@ -95,12 +98,23 @@ def test_resource_history_prune_keeps_recent_and_operational_rows():
                     SELECT 'resource_usage', '2022-01-01', '{}', 'new-' || n FROM generate_series(1,1001) n
                 """))
                 assert sink.prune_events_before("resource_usage", cutoff) == 0
+                sink = DurableEventSink(dsn=dsn, run=runner.run)  # restart between pages
                 runner.run(conn.execute("""
                     INSERT INTO fabric_events(entity_type, source_timestamp, payload, event_id)
                     SELECT 'resource_usage', '2025-01-01', '{}', 'zz-' || n FROM generate_series(1,1200) n
                 """))
                 assert sink.prune_events_before("resource_usage", cutoff) == 0
+                sink = DurableEventSink(dsn=dsn, run=runner.run)  # restart between pages
                 assert sink.prune_events_before("resource_usage", dt.datetime(2023, 1, 1, tzinfo=dt.UTC)) > 0
+                runner.run(conn.execute("TRUNCATE fabric_events, resource_retention_cursor"))
+                runner.run(conn.execute("""INSERT INTO fabric_events(entity_type, source_timestamp, payload, event_id)
+                    SELECT 'resource_usage', now(), '{}', 'kept-' || n FROM generate_series(1,1000) n"""))
+                runner.run(conn.execute("""INSERT INTO fabric_events(entity_type,source_timestamp,payload,event_id)
+                    VALUES('resource_usage','2019-01-01','{}','z-last')"""))
+                sink = DurableEventSink(dsn=dsn, run=runner.run)
+                assert sink.prune_events_before("resource_usage", cutoff) == 0
+                sink = DurableEventSink(dsn=dsn, run=runner.run)
+                assert sink.prune_events_before("resource_usage", cutoff) == 1
             finally:
                 runner.run(conn.close())
 
