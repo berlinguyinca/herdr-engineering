@@ -260,6 +260,8 @@
 [data-artifact-registry] [hidden] { display: none !important; }
 [data-artifact-registry] .hd-input { min-width: 0; max-width: 100%; padding: 8px; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm); font: inherit; }
 .hd-table { width: 100%; border-collapse: collapse; font-size: 0.875rem; background: var(--surface); }
+/* Wide cell content (long ids, unbroken names) keeps its width so the wrapper scrolls instead of the page. */
+.hd-table td, .hd-table th { overflow-wrap: normal; word-break: normal; white-space: nowrap; }
 .hd-table th, .hd-table td { padding: var(--density-row-padding, 8px) 12px; text-align: left; border-bottom: 1px solid var(--border-subtle); }
 .hd-table th { color: var(--text-secondary); font-weight: 500; font-size: 0.8125rem; background: var(--surface-alt); }
 .hd-table td { font-variant-numeric: tabular-nums; }

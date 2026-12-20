@@ -148,6 +148,7 @@ test('[ and ] switch assistant, j and k step through threads, n starts a new one
   await page.getByText('hello from thr_2').waitFor();
   await page.keyboard.press('k');
   await page.getByText('hello from thr_1').waitFor();
+  await page.waitForTimeout(50);  // let any pending async settle
   await page.keyboard.press('n');
   await page.waitForFunction(() => window.__calls.some((c) => c.method === 'POST' && c.path.endsWith('/threads')));
 }));
