@@ -1331,9 +1331,10 @@ class ControlPlaneRepo:
     def record_telemetry(self, host_id, sample):
         """Record a telemetry sample (cpu/mem/disk/network/gpu) for a host."""
         rec = {"host_id": host_id, "at": self._stamp(), **dict(sample or {})}
-        samples = self._telemetry.setdefault(host_id, [])
-        samples.append(rec)
-        del samples[:-500]  # a day of 2-minute samples is plenty; keep memory bounded
+        with self._event_lock:
+            samples = self._telemetry.setdefault(host_id, [])
+            samples.append(rec)
+            del samples[:-500]  # a day of 2-minute samples is plenty; keep memory bounded
         return True
 
     def list_telemetry(self, host_id, limit=100):
@@ -3528,13 +3529,14 @@ class ControlPlaneRepo:
         if (isinstance(value, bool) or not isinstance(value, (int, float))
                 or not math.isfinite(value) or value < 0):
             raise ValueError("resource value must be a finite non-negative number")
-        key = (mission_id, kind)
-        bucket = self._resource_usage.setdefault(key, [])
-        bucket.append(clean)
-        if record_event:
-            self.record_event("resource_usage", f"{mission_id}:{kind}:{len(bucket) - 1}",
-                              "resource_usage.recorded", clean, mission_id=mission_id,
-                              session_id=clean["session_id"])
+        with self._event_lock:
+            key = (mission_id, kind)
+            bucket = self._resource_usage.setdefault(key, [])
+            bucket.append(clean)
+            if record_event:
+                self.record_event("resource_usage", new_id("event"),
+                                  "resource_usage.recorded", clean, mission_id=mission_id,
+                                  session_id=clean["session_id"])
         return clean
 
     def usage_analytics(self, mission_id=None):

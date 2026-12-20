@@ -6,11 +6,10 @@ metadata) and their event *streams* are durable and are never auto-deleted —
 only telemetry and old raw event frames are aged out. Artifact *bytes* (the
 in-memory RustFS stand-in) are pruned after a longer TTL.
 
-NOT APPLIED IN PRODUCTION: nothing calls ``apply_retention`` outside tests, no
-configuration key sets these TTLs, and it prunes in-memory state only (not the
-durable ``fabric_events`` log). Only ``sweep_token_usage`` (below) runs, from the
-server's sweep loop. Wiring this in would start deleting data and needs an owner
-decision on TTLs and durable pruning.
+The broad apply_retention helper is for offline use. Production may opt into
+sweep_history to expire only 24-hour telemetry, 30-day resource usage and
+365-day in-memory artifact bytes. The durable delete targets resource_usage
+only. Durable object retention follows the artifact lifecycle and legal holds.
 """
 from __future__ import annotations
 
@@ -159,10 +158,14 @@ def trim_token_usage(repo, cutoff) -> int:
     The in-memory half of :func:`sweep_token_usage`, also used so a projection capsule never carries events the
     retention window has already expired, whether or not the durable rows have been swept yet. An event whose time
     cannot be read is kept. Returns the events removed."""
+    return _trim_usage(repo, cutoff, USAGE_ENTITY_TYPE)
+
+
+def _trim_usage(repo, cutoff, entity_type):
     removed = 0
     with repo._event_lock:
         survivors = {}
-        for key in [k for k in repo._events if k[0] == USAGE_ENTITY_TYPE]:
+        for key in [k for k in repo._events if k[0] == entity_type]:
             stream = repo._events[key]
             kept = []
             for event in stream:
@@ -179,7 +182,7 @@ def trim_token_usage(repo, cutoff) -> int:
         if removed:
             order = []
             for reference in repo._event_order:
-                if reference[0] != USAGE_ENTITY_TYPE:
+                if reference[0] != entity_type:
                     order.append(reference)
                     continue
                 occurrences = survivors.get(tuple(reference))
@@ -189,8 +192,29 @@ def trim_token_usage(repo, cutoff) -> int:
     # The mission-scoped usage projection (issue #36) is keyed by request_id, so
     # its records are not the same rows just swept; prune them by occurred_at so
     # usage_analytics() never reports totals the retention window already dropped.
-    _prune_usage_projection(repo, cutoff, USAGE_ENTITY_TYPE)
+    _prune_usage_projection(repo, cutoff, entity_type)
     return removed
+
+
+def sweep_history(repo):
+    """Run only after the operator has verified backups and reviewed the dry run."""
+    now = _dt.datetime.fromtimestamp(repo._now(), _dt.UTC)
+    cutoff = now - _dt.timedelta(days=30)
+    telemetry = now - _dt.timedelta(hours=24)
+    artifacts = now - _dt.timedelta(days=365)
+    with repo._event_lock:
+        for host, samples in list(repo._telemetry.items()):
+            samples[:] = [s for s in samples if (_when(s.get("at")) or telemetry) >= telemetry]
+            if not samples:
+                repo._telemetry.pop(host, None)
+        for aid in list(repo._blobs):
+            record = repo._artifacts.get(aid) or {}
+            if not record.get("legal_hold") and (_when(record.get("created_at")) or artifacts) < artifacts:
+                repo._blobs.pop(aid, None)
+        _trim_usage(repo, cutoff, "resource_usage")
+    prune = getattr(getattr(repo, "_sink", None), "prune_events_before", None)
+    if callable(prune):
+        prune("resource_usage", cutoff)
 
 
 def sweep_token_usage(repo, *, raw_retention_days, now=None) -> int:
