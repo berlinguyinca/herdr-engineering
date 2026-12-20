@@ -27,6 +27,8 @@ skip_clone: true
 
 # Pin to the Linux Slurm agents (see artifact-handoff.yml).
 labels:
+  # All unit workflows exchange files on one filesystem. Hive and Whiteale have separate CI stores.
+  egress: whiteale
   cluster: hive
   cpus: "2"
   mem: "2G"
