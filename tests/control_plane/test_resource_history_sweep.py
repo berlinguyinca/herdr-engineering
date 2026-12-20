@@ -116,6 +116,8 @@ def test_resource_history_prune_keeps_recent_and_operational_rows():
                 assert sink.prune_events_before("resource_usage", cutoff) == 0
                 sink = DurableEventSink(dsn=dsn, run=runner.run)
                 assert sink.prune_events_before("resource_usage", cutoff) == 1
+                runner.run(conn.execute("ALTER TABLE fabric_events ADD COLUMN entity_id text"))
+                runner.run(conn.execute(migration.with_name("0046_projection_checkpoints.sql").read_text()))
                 runner.run(conn.execute("""INSERT INTO fabric_events
                     (entity_type,source_timestamp,payload,event_id,schema_version,source_sequence)
                     VALUES('resource_usage','2019-01-01','{"kind":"cpu","value":123}','admission',2,42)"""))
@@ -123,6 +125,8 @@ def test_resource_history_prune_keeps_recent_and_operational_rows():
                 identity = runner.run(conn.fetchrow(
                     "SELECT source_sequence, payload::text FROM fabric_events WHERE event_id='admission'"))
                 assert identity and tuple(identity) == (42, "{}")
+                changes = runner.run(conn.fetch("SELECT operation FROM projection_event_changes ORDER BY position"))
+                assert [r["operation"] for r in changes] == ["I", "D", "I"]
             finally:
                 runner.run(conn.close())
 

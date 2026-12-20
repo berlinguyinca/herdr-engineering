@@ -434,20 +434,31 @@ class DurableEventSink:
             rows = await conn.fetch(select, *end, *(after or ()))
             # V2 envelopes enforce event-id and source-sequence admission even
             # after replay. Expire only their measurement, retaining the identity.
-            redact = f"""UPDATE {table} SET payload='{{}}'::jsonb WHERE entity_type='resource_usage'
-                         AND tableoid=$1 AND ctid=ANY($2::text[]::tid[])"""
+            # Migration 0046 treats an UPDATE as a structural mutation that
+            # invalidates every checkpoint. The recovery feed supports a
+            # retention delete followed by an insert, in that order. Keep the
+            # pair atomic and preserve all original fields except the payload.
             expired: dict[tuple[int, bool], list[str]] = {}
             for partition, tid, occurred, source, version, _, _ in rows:
                 stamp = resource_time(occurred, source)
                 if stamp is not None and stamp < cutoff:
                     expired.setdefault((partition, version >= 2), []).append(tid)
             removed = 0
+            has_receipts = any(keep for _, keep in expired)
+            if has_receipts:
+                await conn.execute(f"""CREATE TEMP TABLE resource_receipts ON COMMIT DROP
+                                       AS SELECT * FROM {table} WITH NO DATA""")
             for (partition, keep_identity), tids in expired.items():
                 if keep_identity:
-                    await conn.execute(redact, partition, tids)
+                    await conn.execute(f"""WITH expired AS ({delete} RETURNING *)
+                                           INSERT INTO pg_temp.resource_receipts SELECT * FROM expired""",
+                                       partition, tids)
                     continue
                 result = await conn.execute(delete, partition, tids)
                 removed += int(result.split()[-1])
+            if has_receipts:
+                await conn.execute("UPDATE pg_temp.resource_receipts SET payload='{}'::jsonb")
+                await conn.execute(f"INSERT INTO {table} SELECT * FROM pg_temp.resource_receipts")
             if len(rows) < 1000 or tuple(rows[-1][-2:]) == end:
                 await conn.execute("DELETE FROM resource_retention_cursor WHERE event_table=$1", table)
             else:
