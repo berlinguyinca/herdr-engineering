@@ -750,3 +750,13 @@ def test_macos_platform_tasks_load_with_ansible_core(tmp_path):
                             capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "changed=0" in result.stdout and "skipped=2" in result.stdout
+
+
+@pytest.mark.parametrize("role", ["herdr_linux", "herdr_macos"])
+def test_enrolled_host_leaves_legacy_autospec_checkout_alone(role):
+    tasks = yaml.safe_load((ROOT / "ansible" / "roles" / role / "tasks/main.yml").read_text())
+    clone = next(task for task in tasks if task["name"] == "Clone berlinguyinca/autospec")
+    assert clone["when"] == "not autospec_managed.stat.exists"
+    probe = next(task for task in tasks if task.get("register") == "autospec_managed")
+    assert probe["ansible.builtin.stat"]["path"].endswith("/.autospec/bin/autospec")
+    assert tasks.index(probe) < tasks.index(clone)
