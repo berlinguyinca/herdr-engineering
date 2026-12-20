@@ -5,6 +5,7 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 offline=0
 case "${1:-}" in --offline) offline=1 ;; "") ;; *) echo "usage: install-artifacts.sh [--offline]" >&2; exit 2 ;; esac
 die() { printf 'herdr-artifacts not installed: %s\n' "$*" >&2; exit 1; }
+[ -z "${HERDR_ARTIFACT_REF:-}" ] || die "HERDR_ARTIFACT_REF is retired; update lock/upstreams.yaml"
 pin="$(awk '/^  herdr-artifacts:/{found=1; next} /^  [^ ]/{found=0} found && /^    revision:/{gsub(/"/,"",$2);print $2;exit}' "$root/lock/upstreams.yaml")"
 [[ "$pin" =~ ^[0-9a-f]{40}$ ]] || die "invalid revision in lock/upstreams.yaml"
 repo="${HERDR_ARTIFACT_REPO:-$root/../herdr-artifacts}"
@@ -43,6 +44,12 @@ else
   dirs=("${CODEX_HOME:-$HOME/.codex}/skills" "${CLAUDE_SKILLS_DIR:-$HOME/.claude/skills}" "${PI_SKILLS_DIR:-$HOME/.pi/agent/skills}" "${OPENCODE_SKILLS_DIR:-$HOME/.config/opencode/skills}")
 fi
 for dir in "${dirs[@]}"; do
-  cmp -s "$target/skill/herdr-artifact/SKILL.md" "$dir/herdr-artifact/SKILL.md" || die "missing or customized $dir/herdr-artifact (preserved)"
+  if ! cmp -s "$target/skill/herdr-artifact/SKILL.md" "$dir/herdr-artifact/SKILL.md"; then
+    if [ -f "$dir/herdr-artifact/SKILL.md" ]; then
+      printf 'customized artifact skill preserved: %s\n' "$dir/herdr-artifact" >&2
+      exit 2
+    fi
+    die "missing $dir/herdr-artifact/SKILL.md"
+  fi
 done
 printf 'herdr-artifacts: verified SKILL.md in four harnesses against %s\n' "$sha"

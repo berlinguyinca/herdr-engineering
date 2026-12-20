@@ -181,7 +181,13 @@ elif [ "$handoff_rc" != 0 ]; then
   die "scripts/install-handoff.sh failed (exit $handoff_rc)"
 fi
 
-bash "$REPO_ROOT/scripts/install-artifacts.sh" || die "scripts/install-artifacts.sh failed"
+artifact_rc=0
+bash "$REPO_ROOT/scripts/install-artifacts.sh" || artifact_rc=$?
+if [ "$artifact_rc" = 2 ]; then
+  warn "local artifact skill preserved; check scripts/install-artifacts.sh before relying on parity"
+elif [ "$artifact_rc" != 0 ]; then
+  die "scripts/install-artifacts.sh failed"
+fi
 
 # Idempotent; never overwrites a customized summary skill or command.
 "$PY" -m herdr_engineering.cli summary install || warn "summary skill install reported a problem (see above)"

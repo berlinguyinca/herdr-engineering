@@ -160,7 +160,9 @@
       - |
         from herdr_engineering.handoff_dependency import check_handoff_dependency
         result = check_handoff_dependency()
-        print(":".join([result.status, *result.missing_harnesses]))
+        print(result.status + (":" + ",".join(result.missing_harnesses) if result.missing_harnesses else ""))
+  environment:
+    PATH: "{{ fleet_home }}/.local/bin:{{ fleet_home }}/.venvs/herdr-engineering/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
   register: fp_handoff
   changed_when: false
   failed_when: false

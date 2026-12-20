@@ -64,3 +64,13 @@ def test_handoff_shellcheck():
     subprocess.run(
         ["shellcheck", "-S", "warning", str(ROOT / "scripts/install-handoff.sh")], check=True
     )
+
+
+def test_explicit_override_is_reported(tmp_path):
+    result = subprocess.run(
+        ["bash", str(INSTALL), "--offline"],
+        env={"HOME": str(tmp_path), "PATH": os.environ["PATH"], "HERDR_ARTIFACT_REF": "old"},
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode and "HERDR_ARTIFACT_REF" in result.stderr
