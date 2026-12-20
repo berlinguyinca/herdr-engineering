@@ -31,6 +31,7 @@ def test_preflight_requires_private_nonempty_token(tmp_path):
             + "\n}\ncheck_fabric_token_dir"
         )
         for value, mode, want in [
+            (b"\xff", 0o600, 1),
             (b"", 0o600, 1),
             (b"   ", 0o600, 1),
             (b"private", 0o644, 1),
