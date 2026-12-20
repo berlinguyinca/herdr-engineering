@@ -34,7 +34,13 @@ mkdir -p "$base"
 target="$base/$sha"
 stage="$(mktemp -d "$base/stage.XXXXXXXX")"
 trap 'rm -rf "$stage"' EXIT
-git -C "$repo" archive "$sha" install/install.sh skill/herdr-artifact | tar -xf - -C "$stage"
+# The locked revision contains these three files. Read raw blobs without
+# archive substitutions, export filters, or local newline conversion.
+for file in install/install.sh skill/herdr-artifact/SKILL.md skill/herdr-artifact/scripts/herdr-artifact; do
+  mkdir -p "$stage/$(dirname "$file")"
+  git -C "$repo" cat-file blob "$sha:$file" >"$stage/$file" || die "cannot read pinned $file"
+done
+chmod 755 "$stage/install/install.sh" "$stage/skill/herdr-artifact/scripts/herdr-artifact"
 if [ ! -e "$target" ] && [ ! -L "$target" ]; then
   python3 -c 'import os,sys; os.rename(*sys.argv[1:])' "$stage" "$target" || die "cannot publish extracted files"
 else

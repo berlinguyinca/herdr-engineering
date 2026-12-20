@@ -50,6 +50,7 @@ def test_real_artifact_cache_all_harnesses(tmp_path):
     if not cache.is_dir():
         pytest.skip("requires the pinned herdr-artifacts checkout")
     env = {"HOME": str(tmp_path), "PATH": os.environ["PATH"], "HERDR_ARTIFACT_REPO": str(cache)}
+    env.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="core.autocrlf", GIT_CONFIG_VALUE_0="true")
     for _ in range(2):
         subprocess.run(["bash", str(INSTALL), "--offline"], env=env, check=True)
     for path in [".codex/skills", ".claude/skills", ".pi/agent/skills", ".config/opencode/skills"]:
