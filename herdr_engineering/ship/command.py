@@ -260,11 +260,13 @@ def _revoke_published(
         )
 
 
-def _already_posted(client: GhClient, sha: str) -> bool:
+def _already_posted(client: GhClient, sha: str, *, cached: bool = False) -> bool:
     """Whether the newest `Opus local review` status on `sha` is already this login's success (a re-run adds nothing)."""
     me = client.login()
     for s in client.statuses(sha):  # newest first
         if s.get("context") == LOCAL_CONTEXT:
+            if cached and s.get("state") == "failure":
+                raise GhError("approval revoked remotely, run ship again for a fresh review")
             return s.get("state") == "success" and (s.get("creator") or {}).get("login") == me
     return False
 
@@ -285,7 +287,14 @@ def _warn_untrusted(repo: Path, login: str, err: TextIO) -> None:
 
 
 def _publish(
-    repo: Path, branch: str, base: str | None, gh: Sequence[str], a: approval.Approval, err: TextIO
+    repo: Path,
+    branch: str,
+    base: str | None,
+    gh: Sequence[str],
+    a: approval.Approval,
+    err: TextIO,
+    *,
+    cached: bool = False,
 ) -> bool:
     try:
         url = _git(repo, "config", "remote.origin.url").stdout.strip()
@@ -304,7 +313,13 @@ def _publish(
         _warn_untrusted(repo, client.login(), err)
         pr = client.open_or_update_pr(branch, base_branch, title, body, set_base=base is not None)
         who = FALLBACK_LABEL if a.reviewer == "codex-fallback" else f"approved by {a.reviewer}"
-        if not _already_posted(client, a.sha):
+        try:
+            posted = _already_posted(client, a.sha, cached=cached)
+        except GhError:
+            if cached:
+                approval.revoke_approval(repo, a.sha)
+            raise
+        if not posted:
             client.post_status(a.sha, LOCAL_CONTEXT, "success", f"{who}, round {a.round}")
         client.post_report_comment(pr, LocalResult(a.sha, "approve", a.reviewer, a.round), report)
     except (GhError, OSError, subprocess.SubprocessError) as e:
@@ -322,10 +337,12 @@ def _publish_approved(
     a: approval.Approval,
     out: TextIO,
     err: TextIO,
+    *,
+    cached: bool = False,
 ) -> ShipExit:
     if not _push(repo, branch, sha, wip=False, err=err):
         return ShipExit.PUBLISH_FAILED
-    if not _publish(repo, branch, base, gh, a, err):
+    if not _publish(repo, branch, base, gh, a, err, cached=cached):
         return ShipExit.PUBLISH_FAILED
     print(f"Pushed {sha} to {branch} and posted the local review result.", file=out)
     print(f"Next: {_next_step(repo, base)}", file=out)
@@ -393,7 +410,7 @@ def run_ship(
         and Path(earlier.report_path).is_file()
     ):
         print(f"Review of {sha}: already approved by {earlier.reviewer}; publishing.", file=out)
-        return _publish_approved(repo, branch, sha, base, gh, earlier, out, err)
+        return _publish_approved(repo, branch, sha, base, gh, earlier, out, err, cached=True)
     if approval.rounds_used(repo, branch) >= approval.MAX_ROUNDS:
         print(
             f"ship stopped: {approval.MAX_ROUNDS} review rounds on {branch} found problems and none came back "
@@ -407,7 +424,13 @@ def run_ship(
         return ShipExit.ROUND_LIMIT
     try:
         outcome = review.review_commit(
-            repo, sha, review_base, claude=claude, codex=codex, earlier=ledger, review_engine=review_engine
+            repo,
+            sha,
+            review_base,
+            claude=claude,
+            codex=codex,
+            earlier=ledger,
+            review_engine=review_engine,
         )
     except review.ReviewerFailed as e:
         print(f"ship failed: the reviewer gave no verdict: {e}", file=err)

@@ -30,3 +30,25 @@ def test_checked_comment_names_codex():
     )
     assert "gpt-codex-checked" in body
     assert "Opus" not in body
+    from dataclasses import replace
+
+    candidate = {
+        "file": "test.py",
+        "line": 1,
+        "severity": "low",
+        "title": "check",
+        "explanation": "detail",
+        "found_by": ["tier1"],
+        "id": "T1",
+    }
+    body = module.checked_comment_text(
+        "b" * 40,
+        replace(decision, label="opus+codex"),
+        {"reviewers": [], "candidates": []},
+        [(candidate, "first")],
+        [({**candidate, "id": "T2"}, "second")],
+        [],
+        checked_by={"T1": "opus", "T2": "codex"},
+    )
+    assert "Confirmed by opus (1)" in body
+    assert "Rejected by codex (1)" in body

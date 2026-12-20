@@ -362,7 +362,9 @@ def test_a_plain_push_after_ship_does_not_stale_the_lease_for_a_fast_forward(
     assert ship(repo, good, gh).returncode == ShipExit.OK
     first = git(repo, "rev-parse", "HEAD")
     manual = commit(repo, "manual.txt")
-    git(repo, "push", "-q", "origin", "HEAD:refs/heads/feat/x")  # outside ship: pushed.json still says `first`
+    git(
+        repo, "push", "-q", "origin", "HEAD:refs/heads/feat/x"
+    )  # outside ship: pushed.json still says `first`
     assert approval.read_pushed(repo, "feat/x") == first and origin_tip(repo) == manual
     newest = commit(repo, "newest.txt")
     trace = tmp_path / "trace.txt"
@@ -373,3 +375,23 @@ def test_a_plain_push_after_ship_does_not_stale_the_lease_for_a_fast_forward(
     assert approval.read_pushed(repo, "feat/x") == newest
     pushes = [x for x in trace.read_text().splitlines() if " push " in x and "built-in" in x]
     assert pushes and not any("--force-with-lease" in x for x in pushes), pushes
+
+
+def test_block_revokes_cached_and_published_success(tmp_path: Path, repo: Path, gh: Gh) -> None:
+    good, _ = make_stand_in(tmp_path, "good", {"answer": verdict()})
+    bad, _ = make_stand_in(
+        tmp_path, "bad", {"answer": verdict(verdict="block", findings=[blocker()])}
+    )
+    git(repo, "branch", "other", "main")
+    git(repo, "push", "-q", "origin", "other")
+    assert ship(repo, good, gh).returncode == ShipExit.OK
+    sha = git(repo, "rev-parse", "HEAD")
+    original = approval.read_approval(repo, sha)
+    assert original is not None
+    assert ship(repo, bad, gh, "--base", "origin/other").returncode == ShipExit.FINDINGS
+    assert approval.read_approval(repo, sha) is None
+    assert gh.data()["statuses"][sha][0]["state"] == "failure"
+    approval.write_approval(repo, original)
+    assert ship(repo, bad, gh).returncode != ShipExit.OK
+    assert gh.data()["statuses"][sha][0]["state"] == "failure"
+    assert approval.read_approval(repo, sha) is None
