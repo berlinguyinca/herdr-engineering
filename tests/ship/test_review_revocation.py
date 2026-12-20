@@ -76,3 +76,11 @@ def test_publication_race_detects_newer_block_even_under_success():
     assert command.concurrent_block([old], [approved, new, old])
     assert not command.concurrent_block([old], [approved, old])
     assert command.concurrent_block([], [new, approved])
+
+
+def test_publication_error_cannot_hide_a_block():
+    import pytest
+
+    history = [{"context": LOCAL_CONTEXT, "state": state} for state in ("error", "success", "failure")]
+    with pytest.raises(command.ReviewRevoked):
+        command.check_review_history(history, cached=True, started=None)

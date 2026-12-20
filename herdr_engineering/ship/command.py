@@ -295,16 +295,22 @@ def concurrent_block(before: Sequence[dict], after: Sequence[dict]) -> bool:
                and item.get("id") not in known for item in after)
 
 
+def check_review_history(history: Sequence[dict], *, cached: bool, started: datetime | None) -> None:
+    latest = next((s for s in history if s.get("context") == LOCAL_CONTEXT), None)
+    if not latest or _published_success(history):
+        return
+    if cached or (latest.get("state") == "failure" and not failure_predates(latest, started)):
+        raise ReviewRevoked("approval revoked or unverified remotely, run ship again for a fresh review")
+
+
 def _already_posted(client: GhClient, sha: str, *, cached: bool = False,
                     started: datetime | None = None, history: Sequence[dict] | None = None) -> bool:
     """Whether the newest `Opus local review` status on `sha` is already this login's success (a re-run adds nothing)."""
     me = client.login()
-    for s in history if history is not None else client.statuses(sha):  # newest first
-        if s.get("context") == LOCAL_CONTEXT:
-            if s.get("state") == "failure" and (cached or not failure_predates(s, started)):
-                raise ReviewRevoked("approval revoked remotely, run ship again for a fresh review")
-            return s.get("state") == "success" and (s.get("creator") or {}).get("login") == me
-    return False
+    statuses = history if history is not None else client.statuses(sha)
+    check_review_history(statuses, cached=cached, started=started)
+    latest = next((s for s in statuses if s.get("context") == LOCAL_CONTEXT), None)
+    return bool(latest and _published_success(statuses) and (latest.get("creator") or {}).get("login") == me)
 
 
 def _warn_untrusted(repo: Path, login: str, err: TextIO) -> None:
@@ -358,7 +364,8 @@ def _publish(
                 try:
                     conflict = concurrent_block(before, client.statuses(a.sha))
                 except (GhError, OSError, subprocess.SubprocessError):
-                    client.post_status(a.sha, LOCAL_CONTEXT, "error", "Could not verify review publication")
+                    approval.revoke_approval(repo, a.sha)
+                    client.post_status(a.sha, LOCAL_CONTEXT, "failure", "Could not verify review publication")
                     raise
                 if conflict:
                     approval.revoke_approval(repo, a.sha)
