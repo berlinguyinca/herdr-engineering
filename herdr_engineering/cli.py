@@ -5210,6 +5210,17 @@ def _cmd_cp_web(args) -> int:
         async def create_artifact_store():
             import asyncpg
             conn = await asyncpg.connect(dsn)
+            if api_keys:
+                from .control_plane.open_owner import LEGACY_OWNER
+                try:
+                    legacy = await conn.fetchval(
+                        "SELECT EXISTS (SELECT FROM artifacts WHERE created_by=$1)", LEGACY_OWNER)
+                except BaseException:
+                    await conn.close()
+                    raise
+                if legacy:
+                    print("Warning: artifacts owned by the former open listener require adoption. "
+                          "Run python -m herdr_engineering.control_plane.open_owner --help", file=sys.stderr)
             return ArtifactStore(conn, rustfs)
 
         artifact_adapter = SyncArtifactAdapter(create_artifact_store)
