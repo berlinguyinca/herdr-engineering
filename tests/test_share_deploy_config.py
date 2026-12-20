@@ -263,7 +263,7 @@ def _locations(conf: str) -> list[str]:
     return [m.group(1).strip() for m in re.finditer(r'^\s*location\s+((?:"[^"]*"|[^{"])+)\{', conf, re.M)]
 
 
-BASE_LOCATIONS = ["= /mcp", "= /a2a", "= /.well-known/agent-card.json", "/api/v1/collab/", "= /", "= /guide",
+BASE_LOCATIONS = ["= /mcp", "/api/v1/collab/", "= /", "= /guide",
                   None, "/", "/api/v1/collab/", "/"]   # None: the static-asset regex location
 
 

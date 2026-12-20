@@ -385,7 +385,7 @@ def test_the_a2a_endpoint_gets_no_large_body_allowance(edge, world):
             f"Content-Length: {700 * KIB}"]
     s = socket.create_connection(("127.0.0.1", edge.public_port), timeout=3)
     s.sendall(("\r\n".join(head) + "\r\n\r\n").encode())
-    assert s.recv(4096).startswith(b"HTTP/1.1 413")
+    assert s.recv(4096).startswith(b"HTTP/1.1 404")
     s.close()
 
 

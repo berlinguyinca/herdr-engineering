@@ -34,10 +34,10 @@ from typing import Any, NamedTuple, Protocol
 from urllib.parse import urlparse
 
 from ..assistant_packages import ManifestError, agent_package_record
+from . import collab_access, collab_models, ids, logfile_lock, placement
 from . import collab_delegation as dlg
 from . import collab_external as ext
 from . import collab_mentions as mentions
-from . import collab_access, collab_models, ids, logfile_lock, placement
 from .collab_attention import AttentionMixin
 from .collab_cognito import USER_ID_RE as _USER_RE
 from .collab_cognito import members_stale
@@ -447,6 +447,7 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
                  max_log_events: int = 200_000, guest_ttl: float = 7 * 24 * 3600.0,
                  default_grant_ttl: float = 30 * 24 * 3600.0,
                  approval: ApprovalPolicy | None = None, delegation_enabled: bool = False,
+                 legacy_chat: bool = True,
                  summary_fix: dict | None = None, member_group: str | None = None,
                  member_groups_ttl: float = 24 * 3600.0, member_groups_path: Any = None,
                  access_dir: Any = None, access_operator: str | None = None,
@@ -489,7 +490,9 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
         self.degraded: str | None = None     # set when the durable log failed its startup integrity check
         # Kill switch for bounded task delegation and artifact proposals (T11), from the fleet YAML
         # (control_plane.collab.delegation_enabled). Off by default: while off, no delegation can be created,
-        # answered, proposed to or accepted, and the MCP/A2A adapters do not advertise it.
+        # answered, proposed to or accepted, and the MCP adapter does not advertise it.
+        # Embedded users retain their existing behavior. Both server entry points opt out by default.
+        self.legacy_chat = legacy_chat is True
         self._delegation_enabled = bool(delegation_enabled)
         self.delegation_source = None     # optional callable -> raw YAML value, read per request (hot kill switch)
         self.replay_history_source = None
@@ -2010,6 +2013,8 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
             if not pr.is_agent:
                 m = self._member(room, pr.id)
                 out["role"] = m["role"]
+                if not self.legacy_chat:
+                    out["chat_enabled"] = False
                 if m["role"] == "owner":
                     out["members"] = [{"user_id": u, "role": v["role"], "email": self._user_email.get(u)}
                                       for u, v in room["members"].items() if self._member(room, u)]
@@ -6366,7 +6371,7 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
     # A delegation is a task in the SAME store with a ``bounds`` block, addressed to an external coworker agent
     # invited with ``proposals``. The delegate holds no ``execute`` right and no terminal: its only output is a
     # proposal that sits in quarantine until a room owner accepts it, and even an accepted proposal is only
-    # recorded (graph node + ``produced`` edges), never applied. MCP, A2A and REST call these same methods.
+    # recorded (graph node + ``produced`` edges), never applied. MCP and REST call these same methods.
     def _need_delegation(self) -> None:
         if not self.delegation_enabled:
             self.stats["policy_denied"] += 1
@@ -6965,6 +6970,8 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
     def post_message(self, pr: Principal, room_id: str, body: dict) -> tuple[int, dict]:
         with self._lock:
             room, first = self._authorize(pr, room_id, "post", "message.post")
+            if not self.legacy_chat:
+                raise CollabError(410, "Room chat has moved to AGAR.", code="chat_retired")
             if any(k in body for k in _MESSAGE_DERIVED):     # never trusted: the server resolves the text itself
                 self.stats["derived_fields_dropped"] += 1
                 body = {k: v for k, v in body.items() if k not in _MESSAGE_DERIVED}

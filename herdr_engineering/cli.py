@@ -29,6 +29,8 @@ from .handoff_adapters.base import Harness
 from .version import __version__
 
 if TYPE_CHECKING:
+    import asyncio
+
     from .devfabric import DevServiceForwarder, DevServiceLease, DevServiceRegistry
 
 # The central fleet file, alone in its own directory (deploy.sh mounts the directory).
@@ -1296,7 +1298,7 @@ def _build_parser() -> argparse.ArgumentParser:
                     help="dashboard: forward /api/v1/collab/* to the operator listener of the "
                          "isolated collab service (e.g. http://100.64.0.1:8082)")
     # No flag on purpose: the T11 delegation kill switch is YAML only (control_plane.collab.delegation_enabled).
-    p2.set_defaults(collab_delegation_enabled=False, collab_task_lease_seconds=None)
+    p2.set_defaults(collab_legacy_chat=False, collab_delegation_enabled=False, collab_task_lease_seconds=None)
     p2.add_argument("--collab-dashboard-host", action="append", default=[],
                     help="extra DNS name the dashboard may be reached by for collaboration "
                          "(IP literals and localhost always work; repeatable; DNS-rebinding guard)")
@@ -5282,6 +5284,7 @@ def _cmd_cp_web(args) -> int:
                                access_dir=access_dir or None, access_operator=args.collab_operator_user,
                                roster_path=(os.path.join(args.collab_sync_dir, "members.json") if args.collab_sync_dir else None),
                                roster_group=args.collab_cognito_group,
+                               legacy_chat=getattr(args, "collab_legacy_chat", False),
                                delegation_enabled=_delegation_switch(args, cp),
                                summary_fix=getattr(args, "collab_summary_fix", None),
                                **_collab_member_kwargs(cp, state_dir=(
@@ -5306,6 +5309,7 @@ def _cmd_cp_web(args) -> int:
             raise SystemExit("collaboration with a durable sink requires the source to load "
                              "existing state; refusing to start empty over an existing log")
         collab = CollabService(StaticTokenAuthenticator(users), sink=sink,
+                               legacy_chat=getattr(args, "collab_legacy_chat", False),
                                delegation_enabled=_delegation_switch(args, cp))
         collab.task_lease_seconds = _task_lease(args, cp)
     if collab is not None:
@@ -5581,6 +5585,7 @@ COLLAB_CONFIG_KEYS = {
     "approver_groups": ("collab_approver_group", list),
     "dashboard_hosts": ("collab_dashboard_host", list),   # names the private dashboard may be opened by
     # T11 kill switch: bounded task delegation + artifact proposals. Default false = the feature does not exist.
+    "legacy_chat": ("collab_legacy_chat", bool),
     "delegation_enabled": ("collab_delegation_enabled", bool),
     # P05 crash takeover: seconds an accepted task may stay accepted before it is requeued (read once at startup)
     "task_lease_seconds": ("collab_task_lease_seconds", float),

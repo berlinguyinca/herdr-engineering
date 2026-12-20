@@ -34,8 +34,8 @@ index 83db48f..bf2a3a1 100644
 
 
 class PublicPlane(Plane):
-    """The same real process plus the PUBLIC collaboration listener (`--collab-public-port`): the only place the MCP and
-    A2A endpoints exist, which is where a remote coworker's bridge connects. (Harness request: an `extra_args` hook so
+    """The same real process plus the PUBLIC collaboration listener (`--collab-public-port`): the only place the MCP
+    endpoint exists, which is where a remote coworker's bridge connects. (Harness request: an `extra_args` hook so
     this need not re-spell start().)"""
 
     def start(self):
@@ -681,13 +681,14 @@ def test_the_legacy_keyed_api_is_closed_to_the_credential_and_the_public_listene
     assert http_call(p.public_url, "GET", "/", None, p.headers(agent=dana.agent), p.request_timeout).status in (200, 404)
 
 
-def test_mcp_and_a2a_reach_only_room_chat_and_the_task_tools_and_a_stream_ends_when_access_is_revoked(world):
+def test_mcp_reads_room_history_and_the_task_tools_and_a_stream_ends_when_access_is_revoked(world):
     w, p = world, world.p
     dana = w.enroll("Dana's Claude")
     erin = w.enroll("Erin's Pi", harness_type="pi", proposals=False, lineage=False)
-    # the tool menu is a fixed list of chat, room-read and delegation/consultation tools: none runs, spawns or opens anything
+    # the tool menu is a fixed list of room-read and delegation/consultation tools: none runs, spawns or opens anything
     listed = {t["name"] for t in p.rpc("/mcp", "tools/list", {}, dana.agent).body["result"]["tools"]}
-    assert listed >= {"room_post", "room_read", "rooms_list", "delegations_inbox", "delegation_respond", "proposal_submit",
+    assert "room_post" not in listed
+    assert listed >= {"room_read", "rooms_list", "delegations_inbox", "delegation_respond", "proposal_submit",
                       "consult_inbox", "consult_answer"}
     # (the helper_* tools are not on an external agent's menu: it can never hold spawn_helpers; they are refused below)
     assert not any(re.search(r"shell|terminal|exec|run|spawn|pane|session|workspace|steer|helper", n) for n in listed), listed
@@ -704,21 +705,12 @@ def test_mcp_and_a2a_reach_only_room_chat_and_the_task_tools_and_a_stream_ends_w
     real, fake = p.tool(dana.agent, "room_read", {"room_id": w.room2}), p.tool(dana.agent, "room_read", {"room_id": "room_" + "0" * 26})
     assert real == fake and real[0] == 404
     assert p.tool(dana.agent, "rooms_list", {})[1]["rooms"] == [{"room_id": w.room, "name": "coworkers", "actions": ["post", "read"]}]
-    assert p.tool(dana.agent, "room_post", {"room_id": w.room, "text": "from mcp"})[1]["posted"] is True            # positive control
+    assert p.tool(dana.agent, "room_post", {"room_id": w.room, "text": "from mcp"})[0] == 404
     # delegation tools need the `proposals` invitation: erin has none
     assert p.tool(erin.agent, "delegations_inbox", {})[0] == 403 and p.tool(dana.agent, "delegations_inbox", {})[0] == 200
-    # A2A: message/send posts chat in its own room only; another room is an error, and nothing else is on offer
-    def send(room, mid):
-        return p.rpc("/a2a", "message/send", {"message": {"role": "user", "messageId": mid, "contextId": room,
-                                                         "parts": [{"kind": "text", "text": "hi from a2a"}]}}, dana.agent).body
-    assert send(w.room, "a1")["result"]["contextId"] == w.room
-    refused = send(w.room2, "a2")
-    assert "error" in refused and "result" not in refused
-    assert refused == send("room_" + "0" * 26, "a2")                                   # same answer for a room that does not exist
-    unknown = p.rpc("/a2a", "tasks/pushNotificationConfig/set", {}, dana.agent).body
-    assert "error" in unknown
+    assert p.rpc("/a2a", "message/send", {}, dana.agent).status == 404
     chat = [e.get("text") for e in p.c("GET", f"/rooms/{w.room}/events?cursor=0&limit=200", user="alice")["events"] if e["event_type"] == "message"]
-    assert "from mcp" in chat and "hi from a2a" in chat
+    assert "from mcp" not in chat
     assert [e for e in p.c("GET", f"/rooms/{w.room2}/events?cursor=0&limit=200", user="alice")["events"] if e["event_type"] == "message"] == []
     # no credential, no MCP
     assert http_call(p.public_url, "POST", "/mcp", {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
