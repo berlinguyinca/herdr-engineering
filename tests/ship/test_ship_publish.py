@@ -392,8 +392,22 @@ def test_block_revokes_cached_and_published_success(tmp_path: Path, repo: Path, 
     assert approval.read_approval(repo, sha) is None
     assert gh.data()["statuses"][sha][0]["state"] == "failure"
     approval.write_approval(repo, original)
+    git(repo, "push", "origin", "--delete", "feat/x")
     before = len(gh.calls())
     assert ship(repo, bad, gh).returncode != ShipExit.OK
     assert all("-X" not in c["argv"] for c in gh.calls()[before:])
+    assert not git(repo, "ls-remote", "origin", "refs/heads/feat/x")
     assert gh.data()["statuses"][sha][0]["state"] == "failure"
     assert approval.read_approval(repo, sha) is None
+
+
+def test_block_of_already_pushed_head_revokes_even_without_status(
+    tmp_path: Path, repo: Path, gh: Gh
+) -> None:
+    git(repo, "push", "origin", "HEAD:refs/heads/feat/x")
+    bad, _ = make_stand_in(
+        tmp_path, "bad", {"answer": verdict(verdict="block", findings=[blocker()])}
+    )
+    assert ship(repo, bad, gh).returncode == ShipExit.FINDINGS
+    sha = git(repo, "rev-parse", "HEAD")
+    assert gh.data()["statuses"][sha][0]["state"] == "failure"

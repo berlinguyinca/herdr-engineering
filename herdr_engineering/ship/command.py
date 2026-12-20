@@ -249,7 +249,17 @@ def _revoke_published(
         if not slug:
             raise GhError("cannot identify origin repository")
         client = GhClient(slug.group(1), gh)
-        if _published_success(client.statuses(sha)):
+        history = client.statuses(sha)
+        should_revoke = _published_success(history)
+        if not any(item.get("context") == LOCAL_CONTEXT for item in history):
+            # A prior push may have succeeded before publishing its first status.
+            refs = _git(repo, "ls-remote", "--heads", "origin")
+            if refs.returncode:
+                raise GhError("cannot verify published heads")
+            should_revoke = bool(history) or any(
+                line.startswith(sha + "\t") for line in refs.stdout.splitlines()
+            )
+        if should_revoke:
             client.post_status(sha, LOCAL_CONTEXT, "failure", f"Blocked by {reviewer} on re-review")
             print(f"Revoked the published approval for {sha}.", file=out)
     except (GhError, OSError, subprocess.SubprocessError):
