@@ -26,7 +26,7 @@ def _occurred_day(event: dict[str, Any]) -> date:
         occurred_at = datetime.fromisoformat(occurred_at.replace("Z", "+00:00"))
     if occurred_at.tzinfo is None:
         occurred_at = occurred_at.replace(tzinfo=UTC)
-    return occurred_at.date()
+    return occurred_at.astimezone(UTC).date()
 
 
 async def apply_event(conn, event: dict[str, Any]) -> bool:

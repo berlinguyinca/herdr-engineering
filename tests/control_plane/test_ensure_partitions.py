@@ -171,7 +171,8 @@ def test_a_day_the_default_partition_already_holds_does_not_stop_the_days_after_
         assert await conn.fetchval("SELECT count(*) FROM inspector_events_default") > 0, \
             "the row did not land in DEFAULT, so nothing is blocked and the test proves nothing"
         # A window beyond the seeded one, so the blocked day has uncreated days after it to be tested against.
-        outcome = await ensure_partitions(conn, 40)
+        async with conn.transaction():
+            outcome = await ensure_partitions(conn, 40)
         return name, outcome.created, outcome.blocked, bool(outcome)
 
     blocked, created, reported, covered = loop.run_until_complete(go(conn))

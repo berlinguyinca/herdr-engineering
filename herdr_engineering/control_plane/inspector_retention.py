@@ -22,7 +22,7 @@ import logging
 import re
 import sys
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date
 
 log = logging.getLogger(__name__)
 
@@ -64,7 +64,6 @@ async def plan(conn, cfg: RetentionConfig) -> list[str]:
 
     Drops nothing, and is safe to call whatever ``enabled``/``dry_run`` say.
     """
-    cutoff = date.today() - timedelta(days=cfg.ttl_days)
 
     rows = await conn.fetch(
         """
@@ -89,7 +88,7 @@ async def plan(conn, cfg: RetentionConfig) -> list[str]:
         if not row["bounds"].upper().startswith("FOR VALUES"):
             continue
         day = _partition_date(part_name)
-        if day is not None and day < cutoff:
+        if day is not None:
             candidates.append((day, part_name))
 
     candidates.sort()

@@ -13,8 +13,8 @@ from typing import Any
 #: 128 MB, down from 256 MB. ``inspector.DEFAULT_LIMITS["max_total_bytes"]`` is seeded from this.
 INSPECTOR_STORE_DEFAULT_CEILING = 128_000_000
 
-#: Preferences may tighten or loosen the total, but never past this. Imported lazily: ``inspector`` imports
-#: nothing from here, so a top-level import would be circular.
+#: Preferences may tighten or loosen the total, but never past this. Imported lazily because ``inspector`` imports
+#: the default from here, so a top-level import would be circular.
 _CEILING_KEY = "max_total_bytes"
 
 

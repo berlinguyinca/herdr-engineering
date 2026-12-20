@@ -429,7 +429,8 @@ async def ensure_partitions(conn, days_ahead: int) -> PartitionOutcome:
             + "') TO ('" + (day + timedelta(days=INSPECTOR_PARTITION_DAY)).isoformat() + "')"
         )
         try:
-            await conn.execute(sql)
+            async with conn.transaction():
+                await conn.execute(sql)
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 - one day's failure must not stop the days after it

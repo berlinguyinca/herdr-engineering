@@ -214,3 +214,9 @@ def test_nullable_dimensions_merge_with_missing(pg):
     event = _event("nullable", session_id=None, model=None, tool=None, agent_id=None)
     assert run(apply_event(conn, event))
     assert run(_counts(conn, day="2026-12-17", session_id=""))["count"] == 1
+
+
+def test_rollup_day_is_utc_across_offsets(pg):
+    run, conn, _ = pg
+    assert run(apply_event(conn, _event("utc", when="2026-12-16T22:05:00-08:00")))
+    assert run(_counts(conn, day="2026-12-17", session_id="session-abc"))["count"] == 1
