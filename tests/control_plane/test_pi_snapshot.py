@@ -255,3 +255,27 @@ def test_invalid_policy_panel_is_refused_before_transport(snapshot, bad):
             "missionId": snapshot["missions"][0]["id"], "revision": 1, "contractHash": "b" * 64,
             "mode": "review", "enforcement": "enforce_all", "recentDenials": [], "recentReviews": [],
             "historyUnavailable": False, "truncated": False, **bad})
+
+
+def test_direct_report_is_filtered_by_the_server(server):
+    base, repo = server
+    panel = {"missionId": "one", "revision": 1, "contractHash": "c" * 64,
+             "mode": "review", "enforcement": "enforce_all", "recentDenials": [], "recentReviews": [],
+             "historyUnavailable": False, "truncated": False, "evidence": "NEVER_STORE"}
+    envelope = {"source": "pi-engineering", "entity_type": "mission", "event_type": "mission.updated",
+                "entity_id": "one", "payload": {"discipline": panel}}
+    adapter.post_envelopes(base, INGEST_KEY, [envelope, {**envelope, "entity_id": "two"}])
+    first = repo.stream("mission", "pi:one")[0]["payload"]["discipline"]
+    assert first["revision"] == 1 and "evidence" not in first
+    assert "discipline" not in repo.stream("mission", "pi:two")[0]["payload"]
+
+
+def test_invalid_pi_report_diagnostic_names_the_option_without_echoing_input(tmp_path, capsys):
+    from herdr_engineering.cli import main
+    path = tmp_path / "private-path"
+    path.write_text('{"missionId":"private-value"}')
+    snapshot = Path(__file__).parents[1] / "fixtures/pi-snapshot-v3.json"
+    assert main(["control-plane", "feed-pi", "--allow-open", "--snapshot", str(snapshot),
+                 "--url", "http://127.0.0.1:1", "--discipline-panel", str(path)]) == 2
+    msg = capsys.readouterr().err
+    assert "--discipline-panel" in msg and "private-" not in msg
