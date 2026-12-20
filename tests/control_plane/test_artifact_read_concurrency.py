@@ -29,6 +29,8 @@ async def _blocked_diff(dsn):
     await db.execute("""
         CREATE TABLE artifacts(artifact_id text, lifecycle text);
         INSERT INTO artifacts VALUES ('a','active');
+        CREATE TABLE artifact_acl(artifact_id text, principal_id text);
+        INSERT INTO artifact_acl VALUES ('a','member');
         CREATE TABLE artifact_versions(version_id text, artifact_id text);
     """)
     adapter = SyncArtifactAdapter(create, independent_metadata=True, queue_timeout=0.3)
@@ -44,10 +46,20 @@ async def _blocked_diff(dsn):
                 assert await asyncio.to_thread(adapter, "lifecycle_of", "a") == "active"
                 assert await asyncio.to_thread(adapter, "tombstoned_ids") == []
                 assert not diff.done()
+                revoke = asyncio.create_task(
+                    asyncio.to_thread(
+                        adapter,
+                        "record_acl_event",
+                        "revoke",
+                        {"artifact_id": "a", "principal_id": "member"},
+                    )
+                )
                 with pytest.raises(TimeoutError):
                     await asyncio.to_thread(adapter, "version_text_diff", "a", "v")
                 assert not diff.done()
         assert await diff is None
+        await revoke
+        assert await db.fetchval("SELECT count(*) FROM artifact_acl") == 0
     finally:
         adapter.close()
         await db.close()

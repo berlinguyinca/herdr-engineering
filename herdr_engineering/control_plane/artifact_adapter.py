@@ -30,6 +30,20 @@ _METADATA = frozenset(
 )
 
 
+# Expire only transfer requests with no prior in-memory side effects. Persistence
+# callbacks (for example ACL revocation) must always reach the database.
+_TRANSFER_REQUESTS = frozenset(
+    {
+        "version_text_diff",
+        "download",
+        "register",
+        "complete_upload",
+        "put_upload_part",
+        "commit_version",
+    }
+)
+
+
 class SyncArtifactAdapter:
     def __init__(
         self,
@@ -116,7 +130,11 @@ class SyncArtifactAdapter:
             except TimeoutError:
                 future.cancel()
                 raise
-        if self._owned and not started.wait(timeout=self._queue_timeout):
+        if (
+            self._owned
+            and method in _TRANSFER_REQUESTS
+            and not started.wait(timeout=self._queue_timeout)
+        ):
             with self._guard:
                 if not started.is_set():
                     expired.set()
