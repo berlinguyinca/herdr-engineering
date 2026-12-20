@@ -44,10 +44,32 @@ def test_real_artifact_cache_all_harnesses(tmp_path):
     pin = yaml.safe_load((ROOT / "lock/upstreams.yaml").read_text())["dependencies"][
         "herdr-artifacts"
     ]["revision"]
-    cache = Path.home() / ".local/share/herdr-artifacts" / pin
-    if not cache.is_dir():
-        cache = cache.parent / pin[:7]
-    if not cache.is_dir():
+    root = Path.home() / ".local/share/herdr-artifacts"
+    for cache in (root / pin, root / pin[:7]):
+        if cache.is_dir() and all(
+            subprocess.run(
+                [
+                    "git",
+                    "--no-replace-objects",
+                    "-C",
+                    str(cache),
+                    "cat-file",
+                    "blob",
+                    f"{pin}:{file}",
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                env={**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""},
+            ).returncode
+            == 0
+            for file in (
+                "install/install.sh",
+                "skill/herdr-artifact/SKILL.md",
+                "skill/herdr-artifact/scripts/herdr-artifact",
+            )
+        ):
+            break
+    else:
         pytest.skip("requires the pinned herdr-artifacts checkout")
     env = {"HOME": str(tmp_path), "PATH": os.environ["PATH"], "HERDR_ARTIFACT_REPO": str(cache)}
     env.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="core.autocrlf", GIT_CONFIG_VALUE_0="true")
