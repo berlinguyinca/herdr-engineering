@@ -100,3 +100,13 @@ def test_replay_uses_envelope_age_for_naive_and_malformed_resource_dates():
     sweep_history(repo)
     assert not repo._events
     assert not repo.usage_analytics()["resources"]
+
+
+def test_resource_replay_preserves_existing_token_timestamp_policy():
+    clock = [dt.datetime(2025, 1, 1, tzinfo=dt.UTC).timestamp()]
+    repo = ControlPlaneRepo(now=lambda: clock[0])
+    repo.record_event("token_usage", "req", "token_usage.recorded",
+                      {"request_id": "req", "occurred_at": "invalid"})
+    clock[0] += 31 * 86400
+    repo._rebuild_delivery_from_events()
+    assert repo._token_usage["req"]["occurred_at"] == repo._stamp()
