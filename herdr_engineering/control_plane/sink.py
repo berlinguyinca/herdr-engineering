@@ -118,6 +118,7 @@ class DurableEventSink:
         self._store = EventStore(conn, table=events_table)
         self._write_lock = threading.RLock()
         self._maintenance_lock = threading.Lock()
+        self._resource_end: tuple[str, str] | None = None
         self._resource_after: tuple[str, str] | None = None
         self._stats_lock = threading.Lock()
         self._failed = 0
@@ -411,7 +412,10 @@ class DurableEventSink:
         table = self._events_table
         key = "(COALESCE(actor->>'id',''),event_id)"
         after = self._resource_after
-        predicate = f" AND {key} > ($1,$2)" if after else ""
+        end = self._resource_end
+        predicate = f" AND {key} <= ($1,$2)"
+        if after:
+            predicate += f" AND {key} > ($3,$4)"
         select = f"""SELECT tableoid, ctid::text, payload->>'occurred_at', source_timestamp,
                             COALESCE(actor->>'id',''), event_id
                      FROM {table} WHERE entity_type='resource_usage'{predicate}
@@ -419,7 +423,14 @@ class DurableEventSink:
         delete = f"""DELETE FROM {table} WHERE entity_type='resource_usage'
                      AND tableoid=$1 AND ctid=ANY($2::text[]::tid[])"""
         async with conn.transaction(isolation="repeatable_read"):
-            rows = await conn.fetch(select, *(after or ()))
+            if end is None:
+                high = await conn.fetchrow(f"""SELECT COALESCE(actor->>'id',''), event_id FROM {table}
+                                                WHERE entity_type='resource_usage'
+                                                ORDER BY COALESCE(actor->>'id','') DESC, event_id DESC LIMIT 1""")
+                if high is None:
+                    return 0, None, None
+                end = tuple(high)
+            rows = await conn.fetch(select, *end, *(after or ()))
             expired: dict[int, list[str]] = {}
             for partition, tid, occurred, source, _, _ in rows:
                 stamp = resource_time(occurred, source)
@@ -429,7 +440,9 @@ class DurableEventSink:
             for partition, tids in expired.items():
                 result = await conn.execute(delete, partition, tids)
                 removed += int(result.split()[-1])
-        return removed, tuple(rows[-1][-2:]) if len(rows) == 1000 else None
+        if len(rows) < 1000 or tuple(rows[-1][-2:]) == end:
+            return removed, None, None
+        return removed, tuple(rows[-1][-2:]), end
 
     async def _resource_maintenance(self, cutoff: datetime):
         import asyncpg
@@ -449,7 +462,7 @@ class DurableEventSink:
                 else:
                     with self._write_lock:
                         result = self._run(self._resource_batch(self._store._conn, cutoff))
-                removed, self._resource_after = result
+                removed, self._resource_after, self._resource_end = result
                 return removed
         try:
             with self._write_lock:

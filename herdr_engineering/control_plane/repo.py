@@ -3777,11 +3777,14 @@ class ControlPlaneRepo:
     def export_state(self, *, include_history=True):
         """Serialize the full structured state for backup/restore (Spec §102)."""
         # Do not hold the event lock while exporting the source ledger/graph:
-        # ingestion takes those locks before writing events. Capture only the
-        # scheduler projections here, after any in-flight admission commits.
+        # ingestion takes those locks before writing events. Snapshot the scheduler and retention-sensitive
+        # collections before encoding larger values outside the lock.
         with self._event_lock:
             if self._pending_scheduler_events is not None:
                 raise RuntimeError("backup requires completed scheduler admission")
+            blobs = dict(self._blobs)
+            telemetry = {k: tuple(v) for k, v in self._telemetry.items()}
+            resource_usage = {k: tuple(v) for k, v in self._resource_usage.items()}
             scheduler_state = {
                 "hosts": _deep_copy(self._hosts),
                 "reservations": _deep_copy(self._scheduler_reservations),
@@ -3806,20 +3809,20 @@ class ControlPlaneRepo:
             "hosts": scheduler_state["hosts"],
             "artifacts": _copy(self._artifacts),
             "blobs": {k: __import__("base64").b64encode(v).decode()
-                      for k, v in self._blobs.items()},
+                      for k, v in blobs.items()},
             "leases": _copy(self._leases),
             "scheduler_reservations": scheduler_state["reservations"],
             "scheduler_leases": scheduler_state["leases"],
             "scheduler_observations": scheduler_state["observations"],
             "telemetry": {k: [dict(s) for s in v]
-                          for k, v in self._telemetry.items()},
+                          for k, v in telemetry.items()},
             "delivery": {
                 "test_runs": _copy(self._test_runs),
                 "reviews": _copy(self._reviews),
                 "pull_requests": _copy(self._pull_requests),
                 "token_usage": _copy(self._token_usage),
                 "resource_usage": {json.dumps(list(k)): [dict(x) for x in v]
-                                    for k, v in self._resource_usage.items()},
+                                    for k, v in resource_usage.items()},
                 "stage_runs": _copy(self._stage_runs),
             },
             "events": events,

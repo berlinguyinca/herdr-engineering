@@ -90,6 +90,17 @@ def test_resource_history_prune_keeps_recent_and_operational_rows():
                     )
                     == 1
                 )
+                runner.run(conn.execute("""
+                    INSERT INTO fabric_events(entity_type, source_timestamp, payload, event_id)
+                    SELECT 'resource_usage', '2022-01-01', '{}', 'new-' || n FROM generate_series(1,1001) n
+                """))
+                assert sink.prune_events_before("resource_usage", cutoff) == 0
+                runner.run(conn.execute("""
+                    INSERT INTO fabric_events(entity_type, source_timestamp, payload, event_id)
+                    SELECT 'resource_usage', '2025-01-01', '{}', 'zz-' || n FROM generate_series(1,1200) n
+                """))
+                assert sink.prune_events_before("resource_usage", cutoff) == 0
+                assert sink.prune_events_before("resource_usage", dt.datetime(2023, 1, 1, tzinfo=dt.UTC)) > 0
             finally:
                 runner.run(conn.close())
 
