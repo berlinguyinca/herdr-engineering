@@ -58,6 +58,12 @@ def _require_core_limits(limits: set[str]) -> None:
     assert required <= limits, f"missing core limits: {sorted(required - limits)}"
 
 
+def _bounded_limit(value: str) -> int:
+    size = parse_mem_limit(value)
+    assert size > 0, f"unlimited service budget: {value}"
+    return size
+
+
 def _literal_limits() -> dict[str, tuple[str, int]]:
     """Resolve the operator example into the budgeted compose limits."""
     values = dict(line.strip().split("=", 1) for line in (COMPOSE_DIR / "mem-budget.env.example").read_text().splitlines()
@@ -74,8 +80,7 @@ def _literal_limits() -> dict[str, tuple[str, int]]:
                 var = re.fullmatch(r"\$\{(\w+)(?::-\d+)?\}", limit)
                 assert var, limit
                 limit = values[var[1]]
-                assert parse_mem_limit(limit) > 0
-            found[f"{path.name}:{name}"] = (str(limit), parse_mem_limit(limit))
+            found[f"{path.name}:{name}"] = (str(limit), _bounded_limit(str(limit)))
     _require_core_limits(set(found))
     return found
 
@@ -201,3 +206,8 @@ def test_core_limits_are_resolved_and_summary_safety_cap_is_excluded():
 def test_missing_core_limit_is_rejected():
     with pytest.raises(AssertionError, match="control-plane-worker"):
         _require_core_limits({"compose.yaml:postgres", "compose.yaml:control-plane-web"})
+
+
+def test_literal_unlimited_core_budget_is_rejected():
+    with pytest.raises(AssertionError):
+        _bounded_limit("0")

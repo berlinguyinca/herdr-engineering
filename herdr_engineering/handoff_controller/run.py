@@ -828,10 +828,16 @@ def _tick_pane(ctl: Controller, pane: AgentPane, events: Sequence[HandoffEvent],
     if reading is None:  # mid-chain: the record was rotated away; go on with the session found earlier
         assert chain is not None
         if now - chain.last_at >= ctl.cfg.drain_timeout_s:
-            if takeover_attempt(mine, chain.chain_id):
-                _close_orphans(ctl, mine, lambda e: e.chain_id == chain.chain_id, StuckReason.NO_RECORD)
-            else:
-                _stuck(ctl, ref, chain.chain_id, StuckReason.NO_RECORD.value, None)
+            attempt = takeover_attempt(mine, chain.chain_id)
+            if attempt and attempt.handoff_id:
+                record = ctl.handoff.inspect(ctl.store_root, attempt.handoff_id)
+                outcome = orphan_outcome(attempt, record, iso(ctl.clock()))
+                if outcome is not None:
+                    ctl.log.append(outcome)
+                    if outcome.colour is Colour.RED:
+                        ctl.herdr.notify("Handoff stuck", f"pane {ref.pane_id}: {outcome.reason}"[:300])
+                    return
+            _stuck(ctl, ref, chain.chain_id, StuckReason.NO_RECORD.value, None)
             return
         _advance(ctl, pane, ref, rt, Decision.NONE, None, mine, now)
         return
