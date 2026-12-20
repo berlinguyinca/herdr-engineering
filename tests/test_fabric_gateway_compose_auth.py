@@ -32,6 +32,9 @@ def test_preflight_requires_private_nonempty_token(tmp_path):
         )
         for value, mode, want in [
             (b"\xff", 0o600, 1),
+            (b"private\nline", 0o600, 1),
+            (b"private\rline", 0o600, 1),
+            (b"private\n", 0o600, 0),
             (b"", 0o600, 1),
             (b"   ", 0o600, 1),
             (b"private", 0o644, 1),
