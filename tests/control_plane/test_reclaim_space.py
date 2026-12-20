@@ -66,6 +66,7 @@ def test_measure_does_not_report_partitions_as_their_own_tables(pg):
             await conn.execute(
                 "CREATE TABLE reclaim_part_b PARTITION OF reclaim_part"
                 " FOR VALUES FROM ('2026-02-01') TO ('2026-03-01')")
+            await conn.execute("INSERT INTO reclaim_part VALUES (DATE '2026-02-15', 1)")
             return await measure(conn)
         finally:
             await conn.close()
@@ -73,6 +74,7 @@ def test_measure_does_not_report_partitions_as_their_own_tables(pg):
     tables = asyncio.run(go(*pg))["tables"]
     names = {t["name"] for t in tables}
     assert "reclaim_part" in names, f"the partitioned parent is missing: {sorted(names)}"
+    assert next(t["size_bytes"] for t in tables if t["name"] == "reclaim_part") > 0
     assert len(tables) == len(names), "a table is reported more than once"
 
 
@@ -158,3 +160,9 @@ def test_the_record_written_by_main_says_executed_false(pg, tmp_path, monkeypatc
 
 def test_script_exists():
     assert SCRIPT_PATH.exists(), f"Missing {SCRIPT_PATH}"
+
+
+def test_repack_preserves_sql_identifier_as_one_shell_word():
+    import shlex
+    name = 'Mix" $var'
+    assert shlex.split(plan([name])[0]) == ["pg_repack", "--table", '"Mix"" $var"', "--no-order"]

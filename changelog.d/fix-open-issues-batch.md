@@ -11,3 +11,5 @@
   because dropping that would start rejecting telemetry instead of storing it; `mem-budget.env.example` uses the
   `FABRIC_MEM_LIMIT_*` names `compose.yaml` actually substitutes; the index-plan and space-reclaim scripts run
   against a real database and report what they would do without doing it.
+
+The inspector defaults to 128 MB per store. Set `max_total_bytes` to the previous 256 MB limit to retain more sessions in memory.

@@ -40,16 +40,24 @@ def pg(tmp_path):
             pytest.skip("no postgres binaries and no docker")
 
         loop = asyncio.new_event_loop()
+        conn = None
         try:
             async def go():
                 conn = await asyncpg.connect(dsn)
-                await Migrator(conn).apply(str(migrations))
-                return conn
+                try:
+                    await Migrator(conn).apply(str(migrations))
+                    return conn
+                except BaseException:
+                    await conn.close()
+                    raise
             conn = loop.run_until_complete(go())
             yield loop, asyncpg, dsn, conn
         finally:
-            loop.run_until_complete(conn.close())
-            loop.close()
+            try:
+                if conn is not None:
+                    loop.run_until_complete(conn.close())
+            finally:
+                loop.close()
 
 
 def _name_for(day: date) -> str:

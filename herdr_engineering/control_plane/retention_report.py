@@ -46,7 +46,7 @@ async def report(conn, ttls: RetentionTtls) -> dict[str, int]:
         count = await conn.fetchval(
             """
             SELECT COUNT(*) FROM fabric_events_archive
-            WHERE archived_at < $1
+            WHERE archived_at < $1 AND entity_type IS DISTINCT FROM 'inspector'
         """,
             cutoff,
         )

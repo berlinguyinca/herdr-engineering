@@ -58,6 +58,10 @@ async def redundant_indexes(conn, *, table: str = _TABLE) -> list[str]:
     Only compare full, valid indexes without INCLUDE payloads. Display labels are lossy.
     """
     rows = await conn.fetch(_INDEXES_SQL, table)
+    return _redundant(rows)
+
+
+def _redundant(rows) -> list[str]:
     unique = {r["signature"] for r in rows if r["is_unique"] and r["is_valid"] and r["eligible"]}
     return sorted(r["index_name"] for r in rows if not r["is_unique"] and r["is_valid"]
                   and r["eligible"] and r["signature"] in unique)
@@ -66,7 +70,7 @@ async def redundant_indexes(conn, *, table: str = _TABLE) -> list[str]:
 async def index_report(conn, *, table: str = _TABLE) -> dict:
     """Every index on ``table`` with its key columns, its uniqueness, and whether it is redundant."""
     rows = await conn.fetch(_INDEXES_SQL, table)
-    redundant = set(await redundant_indexes(conn, table=table))
+    redundant = set(_redundant(rows))
     return {
         "table": table,
         "protected": PROTECTED_INDEX,

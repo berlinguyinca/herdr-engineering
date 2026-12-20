@@ -38,6 +38,7 @@ CREATE TABLE fabric_events (
 );
 
 CREATE TABLE fabric_events_archive (
+    entity_type text,
     LIKE fabric_events INCLUDING DEFAULTS,
     archived_at timestamptz NOT NULL DEFAULT now()
 );
@@ -66,6 +67,9 @@ SELECT NOW() - (d || ' days')::interval, 'cpu' FROM generate_series(1, 3) d;
 INSERT INTO fabric_events_archive (event_id, sequence, event_type, source_timestamp, archived_at)
 SELECT 'e' || d, d, 'test', NOW() - (d || ' days')::interval, NOW() - (d || ' days')::interval
 FROM generate_series(40, 80, 10) d;
+
+INSERT INTO fabric_events_archive (event_id, sequence, event_type, entity_type, source_timestamp, archived_at)
+VALUES ('protected', 200, 'inspector.usage', 'inspector', NOW(), NOW() - interval '60 days');
 
 INSERT INTO wg_assertion (aid, event_key, source, occurred_at, rank, subject_kind, subject_id, mode, body)
 SELECT 'a' || d, 'k', 'test', NOW() - (d || ' days')::interval, 'r', 'entity', 'urn:herdr:entity:x',
@@ -115,7 +119,7 @@ def test_counts_aged_rows_per_table_and_deletes_nothing(pg):
     asyncpg, dsn = pg
     counts, remaining = asyncio.run(go(asyncpg, dsn))
     assert counts == {"resource_usage": 5, "fabric_events_archive": 5, "wg_assertion": 5}, counts
-    assert remaining == {"resource_usage": 8, "fabric_events_archive": 5, "wg_assertion": 5}, (
+    assert remaining == {"resource_usage": 8, "fabric_events_archive": 6, "wg_assertion": 5}, (
         "an observe-only report must leave every row in place"
     )
 

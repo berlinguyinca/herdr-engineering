@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import shlex
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
@@ -22,12 +23,14 @@ from typing import Any
 #: pg_statio_user_tables lists every partition as its own row. Roll them into one number per partitioned table
 #: so the report does not show a hundred ``inspector_events_*`` rows and hide the tables that matter.
 _MEASURE_SQL = """
-    SELECT c.relname AS name, pg_total_relation_size(c.oid) AS size_bytes
+    SELECT c.relname AS name, CASE WHEN c.relkind = 'p' THEN
+        (SELECT sum(pg_total_relation_size(part.relid)) FROM pg_partition_tree(c.oid) part WHERE part.isleaf)
+        ELSE pg_total_relation_size(c.oid) END AS size_bytes
     FROM pg_catalog.pg_class c
     WHERE c.relkind IN ('r', 'p')
       AND c.relnamespace = 'public'::regnamespace
       AND NOT c.relispartition
-    ORDER BY pg_total_relation_size(c.oid) DESC
+    ORDER BY size_bytes DESC NULLS LAST
     LIMIT 50
 """
 
@@ -57,7 +60,7 @@ def plan(tables: list[str], tool: str = "pg_repack") -> list[str]:
     (``VACUUM FULL``, built in, rewrites the table under an ACCESS EXCLUSIVE lock).
     """
     if tool == "pg_repack":
-        return [f"pg_repack --table {_quote_ident(t)} --no-order" for t in tables]
+        return [f"pg_repack --table {shlex.quote(_quote_ident(t))} --no-order" for t in tables]
     if tool == "vacuum":
         return [f"VACUUM FULL {_quote_ident(t)};" for t in tables]
     raise ValueError(f"Unknown tool: {tool!r}; expected 'pg_repack' or 'vacuum'")

@@ -4,7 +4,7 @@ The design's budget (docs/specs/2026-12-05-control-plane-memory-design.md sectio
 WHOLE fabric stack: "the container limits sum to at most 8 GiB". That is a property of the compose files --
 which is where Docker reads ``mem_limit`` from -- so that is what is measured here.
 
-Two things this does NOT do: it does not sum an .env.example nobody reads, and it does not count the W4a
+Resolve compose substitutions from the operator budget example and exclude the W4a
 safety caps against the budget. Section 3 is explicit that W4a caps "may sum to more than 8 GiB" because they
 exist to stop a runaway taking the host; only budget-sized limits are held to 8 GiB, and only once W2/W3 have
 met their numbers. Conflating the two would make this test assert the wrong invariant.
@@ -19,8 +19,8 @@ import pytest
 COMPOSE_DIR = Path(__file__).resolve().parents[2] / "deploy" / "control-plane"
 MAX_BUDGET_BYTES = 8 * 1024 * 1024 * 1024  # 8 GiB
 
-#: Docker memory suffixes. compose accepts b/k/m/g (and t/p), decimal or binary by case.
-_UNITS = {"b": 1, "k": 1000, "m": 1000 ** 2, "g": 1000 ** 3, "t": 1000 ** 4, "p": 1000 ** 5}
+#: Docker memory suffixes. compose accepts b/k/m/g (and t/p), binary units.
+_UNITS = {"b": 1, "k": 1024, "m": 1024 ** 2, "g": 1024 ** 3, "t": 1024 ** 4, "p": 1024 ** 5}
 
 #: The optional Hindsight stack. It runs under a compose profile, so it is not part of the fabric stack that
 #: the 8 GiB ceiling describes -- counting it would make the budget unreachable by construction.
@@ -54,19 +54,22 @@ def _is_optional(service: dict) -> bool:
 
 
 def _literal_limits() -> dict[str, tuple[str, int]]:
-    """Every service in the compose files whose mem_limit is a literal, not a substitution.
-
-    A ``${VAR:-default}`` limit cannot be summed without knowing the environment, so it is skipped here and
-    asserted separately: an unset limit is the gap that actually matters.
-    """
+    """Resolve the operator example into the budgeted compose limits."""
+    values = dict(line.strip().split("=", 1) for line in (COMPOSE_DIR / "mem-budget.env.example").read_text().splitlines()
+                  if line.strip() and not line.lstrip().startswith("#"))
     found: dict[str, tuple[str, int]] = {}
     for path in sorted(COMPOSE_DIR.glob("compose*.yaml")):
+        if path.name == "compose.summary.yaml":
+            continue
         for name, service in _services(path).items():
             limit = service.get("mem_limit")
             if limit is None or _is_optional(service):
                 continue
             if isinstance(limit, str) and "${" in limit:
-                continue
+                var = re.fullmatch(r"\$\{(\w+)(?::-\d+)?\}", limit)
+                assert var, limit
+                limit = values[var[1]]
+                assert parse_mem_limit(limit) > 0
             found[f"{path.name}:{name}"] = (str(limit), parse_mem_limit(limit))
     return found
 
@@ -163,8 +166,8 @@ def test_the_optional_hindsight_stack_is_excluded_deliberately():
 
 
 @pytest.mark.parametrize("text,expected", [
-    ("0", 0), ("512m", 512 * 1000 ** 2), ("3g", 3 * 1000 ** 3),
-    ("1024k", 1024 * 1000), ("1g", 1000 ** 3), ("2147483648", 2147483648),
+    ("0", 0), ("512m", 512 * 1024 ** 2), ("3g", 3 * 1024 ** 3),
+    ("1024k", 1024 * 1024), ("1g", 1024 ** 3), ("2147483648", 2147483648),
 ])
 def test_parse_mem_limit(text, expected):
     assert parse_mem_limit(text) == expected
@@ -181,3 +184,9 @@ def test_an_unreadable_limit_is_an_error_not_a_zero(text):
 def test_no_limit_is_zero_and_is_not_an_error(text):
     """Absent and 0 both mean "unlimited" -- that is a deployment fact, not a malformed value."""
     assert parse_mem_limit(text) == 0
+
+
+def test_core_limits_are_resolved_and_summary_safety_cap_is_excluded():
+    limits = _literal_limits()
+    assert limits["compose.yaml:postgres"][1] > 0
+    assert not any(name.startswith("compose.summary.yaml:") for name in limits)

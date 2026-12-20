@@ -97,7 +97,7 @@ def test_apply_counts_one_and_ignores_the_redelivery(pg):
         first = await apply_event(conn, event)
         second = await apply_event(conn, event)
         row = await _counts(conn, day="2026-12-17", session_id="session-abc")
-        seen = await conn.fetchval("SELECT COUNT(*) FROM rollup_seen WHERE event_id = $1::uuid", event["event_id"])
+        seen = await conn.fetchval("SELECT COUNT(*) FROM rollup_seen WHERE event_id = $1", event["event_id"])
         return first, second, row["count"] if row else None, seen
 
     first, second, count, seen = run(go(conn))
@@ -155,13 +155,13 @@ def test_rollup_survives_detail_deletion(pg):
         await apply_event(conn, event)
         await conn.execute(
             "INSERT INTO inspector_events (event_id, ingest_time, session_id, agent_id, model_id, tool_name,"
-            " event_kind, payload) VALUES ($1::uuid, NOW(), 'session-abc', 'agent-xyz', 'claude-sonnet-4.5',"
+            " event_kind, payload) VALUES ($1, NOW(), 'session-abc', 'agent-xyz', 'claude-sonnet-4.5',"
             " 'read', 'tool', '{}'::jsonb)", event["event_id"])
         detail = await conn.fetchval(
-            "SELECT COUNT(*) FROM inspector_events WHERE event_id = $1::uuid", event["event_id"])
-        await conn.execute("DELETE FROM inspector_events WHERE event_id = $1::uuid", event["event_id"])
+            "SELECT COUNT(*) FROM inspector_events WHERE event_id = $1", event["event_id"])
+        await conn.execute("DELETE FROM inspector_events WHERE event_id = $1", event["event_id"])
         gone = await conn.fetchval(
-            "SELECT COUNT(*) FROM inspector_events WHERE event_id = $1::uuid", event["event_id"])
+            "SELECT COUNT(*) FROM inspector_events WHERE event_id = $1", event["event_id"])
         row = await _counts(conn, day="2026-12-17", session_id="session-abc")
         return detail, gone, row["count"] if row else None
 
@@ -220,3 +220,17 @@ def test_rollup_day_is_utc_across_offsets(pg):
     run, conn, _ = pg
     assert run(apply_event(conn, _event("utc", when="2026-12-16T22:05:00-08:00")))
     assert run(_counts(conn, day="2026-12-17", session_id="session-abc"))["count"] == 1
+
+
+def test_journal_identity_and_usage_totals(pg):
+    run, conn, _ = pg
+    event = {"event_id": "event_live", "actor": {"id": "alice"}, "entity_id": "s",
+             "event_type": "inspector.usage", "source_timestamp": "2026-01-01T00:00:00Z",
+             "payload": {"kind": "usage", "agent_id": "a", "model": "m", "input_tokens": 100,
+                         "output_tokens": 5, "cache_read_tokens": 3, "reasoning_tokens": 2}}
+    assert run(apply_event(conn, event))
+    assert not run(apply_event(conn, event))
+    assert run(apply_event(conn, {**event, "actor": {"id": "bob"}}))
+    assert tuple(run(conn.fetchrow(
+        "SELECT count, input_tokens, output_tokens, cache_read_tokens, reasoning_tokens "
+        "FROM inspector_rollup WHERE session_id='s' AND model_id='m' AND agent_id='a'"))) == (2, 200, 10, 6, 4)

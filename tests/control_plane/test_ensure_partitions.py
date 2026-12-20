@@ -35,16 +35,28 @@ def pg(tmp_path):
 
         async def go(asyncpg):
             conn = await asyncpg.connect(dsn)
-            await Migrator(conn).apply(str(migrations))
-            return conn
+            try:
+                try:
+                    await Migrator(conn).apply(str(migrations))
+                    return conn
+                except BaseException:
+                    await conn.close()
+                    raise
+            except BaseException:
+                await conn.close()
+                raise
 
         loop = asyncio.new_event_loop()
+        conn = None
         try:
             conn = loop.run_until_complete(go(asyncpg))
             yield loop, asyncpg, dsn, conn
         finally:
-            loop.run_until_complete(conn.close())
-            loop.close()
+            try:
+                if conn is not None:
+                    loop.run_until_complete(conn.close())
+            finally:
+                loop.close()
 
 
 def _names(conn):
@@ -109,7 +121,7 @@ def test_a_write_lands_in_a_partition_ensure_partitions_made(pg):
         await ensure_partitions(conn, 46)
         await conn.execute(
             "INSERT INTO inspector_events (event_id, ingest_time, session_id, agent_id, model_id, tool_name,"
-            " event_kind, payload) VALUES ($1::uuid, $2, 's', 'a', 'm', 't', 'tool', '{}'::jsonb)",
+            " event_kind, payload) VALUES ($1, $2, 's', 'a', 'm', 't', 'tool', '{}'::jsonb)",
             str(uuid.uuid4()), far)
         routed = await conn.fetchval(
             "SELECT c.relname FROM pg_class c JOIN pg_inherits i ON i.inhrelid = c.oid"
@@ -167,7 +179,7 @@ def test_a_day_the_default_partition_already_holds_does_not_stop_the_days_after_
         await conn.execute("DROP TABLE " + name)
         await conn.execute(
             "INSERT INTO inspector_events (event_id, event_kind, payload, ingest_time)"
-            " VALUES ($1, 'tool', '{}'::jsonb, $2::timestamptz)", uuid.uuid4(), ahead)
+            " VALUES ($1, 'tool', '{}'::jsonb, $2::timestamptz)", str(uuid.uuid4()), ahead)
         assert await conn.fetchval("SELECT count(*) FROM inspector_events_default") > 0, \
             "the row did not land in DEFAULT, so nothing is blocked and the test proves nothing"
         # A window beyond the seeded one, so the blocked day has uncreated days after it to be tested against.
@@ -204,7 +216,7 @@ def test_a_blocked_day_is_created_once_its_rows_are_moved_out(pg):
         await conn.execute("DROP TABLE " + name)
         await conn.execute(
             "INSERT INTO inspector_events (event_id, event_kind, payload, ingest_time)"
-            " VALUES ($1, 'tool', '{}'::jsonb, $2::timestamptz)", uuid.uuid4(), ahead)
+            " VALUES ($1, 'tool', '{}'::jsonb, $2::timestamptz)", str(uuid.uuid4()), ahead)
         first_blocked = (await ensure_partitions(conn, 40)).blocked
         while_blocked = await conn.fetchval("SELECT to_regclass($1) IS NOT NULL", name)
         # The operator gets the day's rows out of DEFAULT (the ingest replays them once the partition exists).

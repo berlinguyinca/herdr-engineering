@@ -1,6 +1,6 @@
 """Idempotent usage rollup writer (issue #1046).
 
-Applies one inspector usage event to ``inspector_rollup``, deduped on ``event_id`` so a redelivered event
+Applies one inspector usage event to ``inspector_rollup``, deduped on actor and event ID so a redelivered event
 never double counts. Tables come from migration 0057.
 """
 from __future__ import annotations
@@ -47,29 +47,41 @@ async def apply_event(conn, event: dict[str, Any]) -> bool:
     if not event_id:
         raise ValueError("event_id is required")
     day = _occurred_day(event)
+    payload = event.get("payload") or event
+    actor_id = (event.get("actor") or {}).get("id") or ""
+    kind = payload.get("kind") or (event.get("event_type") or "").removeprefix("inspector.")
+    totals = []
+    for key in ("input_tokens", "output_tokens", "reasoning_tokens", "cache_read_tokens"):
+        value = payload.get(key)
+        totals.append(value if kind == "usage" and type(value) is int and value >= 0 else 0)
 
     async with conn.transaction():
         claim = await conn.execute(
-            "INSERT INTO rollup_seen (event_id, applied_at) VALUES ($1::uuid, now())"
-            " ON CONFLICT (event_id) DO NOTHING",
-            str(event_id),
+            "INSERT INTO rollup_seen (actor_id, event_id, applied_at) VALUES ($1, $2, now())"
+            " ON CONFLICT (actor_id, event_id) DO NOTHING",
+            actor_id, str(event_id),
         )
         if claim != "INSERT 0 1":  # asyncpg reports the row count; anything else means the row was there
             return False
 
         await conn.execute(
             "INSERT INTO inspector_rollup"
-            " (day, session_id, agent_id, model_id, tool_name, event_kind, count, first_seen, last_seen)"
-            " VALUES ($1::date, $2, $3, $4, $5, $6, 1, now(), now())"
+            " (day, session_id, agent_id, model_id, tool_name, event_kind, count,"
+            " input_tokens, output_tokens, reasoning_tokens, cache_read_tokens)"
+            " VALUES ($1::date, $2, $3, $4, $5, $6, 1, $7, $8, $9, $10)"
             " ON CONFLICT (day, session_id, agent_id, model_id, tool_name, event_kind) DO UPDATE SET"
+            " input_tokens = inspector_rollup.input_tokens + EXCLUDED.input_tokens,"
+            " output_tokens = inspector_rollup.output_tokens + EXCLUDED.output_tokens,"
+            " reasoning_tokens = inspector_rollup.reasoning_tokens + EXCLUDED.reasoning_tokens,"
+            " cache_read_tokens = inspector_rollup.cache_read_tokens + EXCLUDED.cache_read_tokens,"
             " count = inspector_rollup.count + 1, last_seen = now()",
             day,
-
-            event.get("session_id") or "",
-            event.get("agent_id") or "",
-            event.get("model") or "",
-            event.get("tool") or "",
-            event.get("kind") or "",
+            event.get("session_id") or event.get("entity_id") or "",
+            payload.get("agent_id") or "",
+            payload.get("model") or "",
+            payload.get("tool") or "",
+            kind,
+            *totals,
         )
 
     return True

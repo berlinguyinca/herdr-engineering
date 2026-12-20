@@ -81,6 +81,13 @@ def next_action(view: RecordView) -> Action:
     return Action.LAUNCH
 
 
+def deadline_reason(view: RecordView) -> str:
+    if view.child_confirmed:
+        return stuck_reason(StuckReason.SOURCE_NOT_CLOSED_SUCCESSOR_LIVE,
+                            f"successor is live in {view.child_pane}, source still working", None)
+    return StuckReason.SOURCE_STILL_WORKING.value
+
+
 def next_after_attempts(view: RecordView) -> Action:
     """What follows when no attempt closed the source: the record decides, never the last refusal. A confirmed child
     means the handoff happened and compacting the source would make two sessions work on one task."""
@@ -156,7 +163,7 @@ def run_takeover(ref: SessionRef, adapter: HarnessAdapter, handoff_id: str, cfg:
                  env: Mapping[str, str], ready: Callable[[], bool], attempts_made: int = 0, chain_id: str | None = None,
                  predecessor_id: str | None = None, context_pct: float | None = None, started: bool = False,
                  confirm_timeout_s: float = 25.0, call_margin_s: float = 60.0, retry_delay_s: float = 2.0,
-                 sleep: Callable[[float], None] = time.sleep) -> HandoffEvent | None:
+                 deadline_passed: bool = False, sleep: Callable[[float], None] = time.sleep) -> HandoffEvent | None:
     """Up to `cfg.max_attempts` takeovers (each preceded by a look at the record), with the source pane exiting at the end
     of the turn that requested the handoff. The returned event, `handoff.succeeded` (the successor is confirmed and the source
     pane has exited) or `handoff.stuck` (no successor: the source runs on untouched and the operator is notified), is appended
@@ -234,6 +241,8 @@ def run_takeover(ref: SessionRef, adapter: HarnessAdapter, handoff_id: str, cfg:
         if next_action(view) is not Action.LAUNCH:
             break
         if not ready():
+            if deadline_passed:
+                return stuck(deadline_reason(view), view, view.child_pane)
             return None
         event("handoff.takeover_started", reason=ATTEMPT)  # counted in the log: a later call never exceeds `max_attempts`
         result = classify(handoff.takeover(store_root, handoff_id, parent_pane=ref.pane_id, worktree=worktree,

@@ -8,7 +8,8 @@
 
 -- Inspector events: partitioned by day on ingest time, keyed by event_id
 CREATE TABLE IF NOT EXISTS inspector_events (
-    event_id UUID NOT NULL,
+    actor_id TEXT NOT NULL DEFAULT '',
+    event_id TEXT NOT NULL,
     ingest_time TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     session_id TEXT,
     agent_id TEXT,
@@ -16,7 +17,7 @@ CREATE TABLE IF NOT EXISTS inspector_events (
     tool_name TEXT,
     event_kind TEXT NOT NULL,
     payload JSONB NOT NULL,
-    PRIMARY KEY (event_id, ingest_time)
+    PRIMARY KEY (actor_id, event_id, ingest_time)
 ) PARTITION BY RANGE (ingest_time);
 
 -- Inspector rollup: aggregated metrics by (day, session, agent, model, tool, kind)
@@ -27,6 +28,10 @@ CREATE TABLE IF NOT EXISTS inspector_rollup (
     model_id TEXT NOT NULL,
     tool_name TEXT NOT NULL,
     event_kind TEXT NOT NULL,
+    input_tokens BIGINT NOT NULL DEFAULT 0,
+    output_tokens BIGINT NOT NULL DEFAULT 0,
+    reasoning_tokens BIGINT NOT NULL DEFAULT 0,
+    cache_read_tokens BIGINT NOT NULL DEFAULT 0,
     count BIGINT NOT NULL DEFAULT 0,
     first_seen TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     last_seen TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -35,7 +40,9 @@ CREATE TABLE IF NOT EXISTS inspector_rollup (
 
 -- Rollup seen dedup: tracks which event_ids have been applied to rollup
 CREATE TABLE IF NOT EXISTS rollup_seen (
-    event_id UUID PRIMARY KEY,
+    actor_id TEXT NOT NULL DEFAULT '',
+    event_id TEXT NOT NULL,
+    PRIMARY KEY (actor_id, event_id),
     applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 

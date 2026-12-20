@@ -514,15 +514,14 @@ def _finish(ctl: Controller, ref: SessionRef, chain: Chain, rt: PaneRuntime, pct
         why = _not_ready(ctl, ref)
         if why is not None:
             if deadline_passed:
-                _stuck(ctl, ref, chain.chain_id, StuckReason.SOURCE_STILL_WORKING.value, pct)
-                return False
+                return False  # run_takeover classifies the inspected child before ending the chain
             _wait(ctl, ref, chain, rt, why[0], why[1], pct)
         return why is None
 
     run_takeover(ref, ctl.adapter(ref.harness), handoff_id, ctl.cfg, ctl.log, ctl.handoff, ctl.herdr,
                  store_root=ctl.store_root, worktree=worktree, push_allowed=allowed and not unstageable, env=ctl.env,
                  chain_id=chain.chain_id, context_pct=pct, sleep=ctl.sleep, started=chain.takeover_started, ready=ready,
-                 attempts_made=chain.attempts,
+                 attempts_made=chain.attempts, deadline_passed=deadline_passed,
                  **ctl.takeover_kwargs)
 
 

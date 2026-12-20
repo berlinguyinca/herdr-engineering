@@ -808,3 +808,10 @@ def test_attempts_exhausted_by_failures_end_red_without_compacting(script: str, 
     assert (done.event, done.colour) == ("handoff.stuck", Colour.RED), done
     assert done.reason and done.reason.startswith("takeover_failed_source_kept") and expected in done.reason, done.reason
     assert [e.event for e in log.read()] == ["handoff.takeover_started"] * 3 + ["handoff.stuck"]  # the chain's, then one per attempt
+
+
+def test_busy_source_deadline_preserves_confirmed_successor():
+    from herdr_engineering.handoff_controller.takeover import deadline_reason
+    confirmed = record_view({"takeover": {"phase": "confirmed", "child_pane": "p-child"}})
+    assert deadline_reason(confirmed).startswith("source_not_closed_successor_live")
+    assert deadline_reason(record_view(None)) == "source_still_working"
