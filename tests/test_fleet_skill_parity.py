@@ -1,0 +1,66 @@
+"""Check the actual lock file, installer, cache and fingerprint playbooks."""
+
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+import yaml
+
+from herdr_engineering import fleet
+
+ROOT = Path(__file__).resolve().parents[1]
+INSTALL = ROOT / "scripts/install-artifacts.sh"
+
+
+def test_gate_report_and_legacy_default():
+    assert (
+        fleet._handoff_state(["host", 'handoff=fail:pi:herdr-artifact"'])
+        == "fail:pi:herdr-artifact"
+    )
+    assert fleet._handoff_state(["host"]) == "unknown"
+    for name in ("fleet-status", "fleet-sync"):
+        assert "handoff={{ fp_handoff" in (ROOT / f"ansible/playbooks/{name}.yml").read_text()
+
+
+def test_install_delegates_and_warns_on_missing_offline_cache(tmp_path):
+    entry = (ROOT / "scripts/install.sh").read_text()
+    assert "install-artifacts.sh" in entry and "c6156ea" not in entry
+    result = subprocess.run(
+        ["bash", str(INSTALL), "--offline"],
+        env={
+            "HOME": str(tmp_path),
+            "PATH": os.environ["PATH"],
+            "HERDR_ARTIFACT_REPO": str(tmp_path / "absent"),
+        },
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode and "not installed" in result.stderr
+
+
+def test_real_artifact_cache_all_harnesses(tmp_path):
+    pin = yaml.safe_load((ROOT / "lock/upstreams.yaml").read_text())["dependencies"][
+        "herdr-artifacts"
+    ]["revision"]
+    cache = Path.home() / ".local/share/herdr-artifacts" / pin
+    if not cache.is_dir():
+        cache = cache.parent / pin[:7]
+    if not cache.is_dir():
+        pytest.skip("requires the pinned herdr-artifacts checkout")
+    env = {"HOME": str(tmp_path), "PATH": os.environ["PATH"], "HERDR_ARTIFACT_REPO": str(cache)}
+    for _ in range(2):
+        subprocess.run(["bash", str(INSTALL), "--offline"], env=env, check=True)
+    for path in [".codex/skills", ".claude/skills", ".pi/agent/skills", ".config/opencode/skills"]:
+        assert (tmp_path / path / "herdr-artifact/SKILL.md").read_bytes() == (
+            cache / "skill/herdr-artifact/SKILL.md"
+        ).read_bytes()
+
+
+def test_handoff_shellcheck():
+    if not shutil.which("shellcheck"):
+        pytest.skip("requires shellcheck")
+    subprocess.run(
+        ["shellcheck", "-S", "warning", str(ROOT / "scripts/install-handoff.sh")], check=True
+    )

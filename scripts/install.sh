@@ -106,10 +106,6 @@ PY="$VENV/bin/python"
 HERDR_BIN="${HERDR_BIN:-herdr}"
 # The herdr-handoff pin lives in lock/upstreams.yaml and is resolved by
 # scripts/install-handoff.sh; HERDR_HANDOFF_REF overrides it for a controlled rollout.
-ARTIFACT_REF="${HERDR_ARTIFACT_REF:-c6156ea}"
-ARTIFACT_REPO="${HERDR_ARTIFACT_REPO:-$REPO_ROOT/../herdr-artifacts}"
-ARTIFACT_CACHE="${HERDR_ARTIFACT_CACHE:-$HOME/.local/share/herdr-artifacts/$ARTIFACT_REF}"
-
 STATE_DIR="${HERDR_ENGINEERING_STATE:-$HOME/.local/share/herdr-engineering/state}"
 ARTIFACT_DIR="${HERDR_ENGINEERING_ARTIFACT_ROOT:-$HOME/.local/share/herdr-engineering/artifacts}"
 CONFIG_DIR="$HOME/.config/herdr-engineering"
@@ -185,18 +181,7 @@ elif [ "$handoff_rc" != 0 ]; then
   die "scripts/install-handoff.sh failed (exit $handoff_rc)"
 fi
 
-if [ ! -f "$ARTIFACT_REPO/install/install.sh" ]; then
-  command -v git >/dev/null 2>&1 || die "git is required to install herdr-artifacts"
-  mkdir -p "$(dirname "$ARTIFACT_CACHE")"
-  if [ ! -d "$ARTIFACT_CACHE/.git" ]; then
-    git clone --quiet https://github.com/berlinguyinca/herdr-artifacts.git "$ARTIFACT_CACHE"
-  fi
-  git -C "$ARTIFACT_CACHE" fetch --quiet --depth 1 origin "$ARTIFACT_REF" || true
-  git -C "$ARTIFACT_CACHE" checkout --quiet --detach "$ARTIFACT_REF"
-  ARTIFACT_REPO="$ARTIFACT_CACHE"
-fi
-"$ARTIFACT_REPO/install/install.sh"
-printf '  herdr-artifacts %s installed from %s\n' "$ARTIFACT_REF" "$ARTIFACT_REPO"
+bash "$REPO_ROOT/scripts/install-artifacts.sh" || die "scripts/install-artifacts.sh failed"
 
 # Idempotent; never overwrites a customized summary skill or command.
 "$PY" -m herdr_engineering.cli summary install || warn "summary skill install reported a problem (see above)"

@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Install the locked artifact skill for Codex, Claude, Pi and OpenCode.
+set -euo pipefail
+root="$(cd "$(dirname "$0")/.." && pwd)"
+offline=0
+case "${1:-}" in --offline) offline=1 ;; "") ;; *) echo "usage: install-artifacts.sh [--offline]" >&2; exit 2 ;; esac
+die() { printf 'herdr-artifacts not installed: %s\n' "$*" >&2; exit 1; }
+pin="$(awk '/^  herdr-artifacts:/{found=1; next} /^  [^ ]/{found=0} found && /^    revision:/{gsub(/"/,"",$2);print $2;exit}' "$root/lock/upstreams.yaml")"
+[[ "$pin" =~ ^[0-9a-f]{40}$ ]] || die "invalid revision in lock/upstreams.yaml"
+repo="${HERDR_ARTIFACT_REPO:-$root/../herdr-artifacts}"
+cache="${HERDR_ARTIFACT_CACHE:-$HOME/.local/share/herdr-artifacts/$pin}"
+if [ -z "${HERDR_ARTIFACT_CACHE:-}" ] && [ ! -d "$cache" ] && [ -d "$HOME/.local/share/herdr-artifacts/${pin:0:7}" ]; then
+  cache="$HOME/.local/share/herdr-artifacts/${pin:0:7}"
+fi
+resolve_pin() { git -C "$1" rev-parse -q --verify "$pin^{commit}" 2>/dev/null; }
+if ! sha="$(resolve_pin "$repo")"; then
+  repo="$cache"
+  if ! sha="$(resolve_pin "$repo")"; then
+    [ "$offline" = 0 ] || die "missing pinned checkout or cache for $pin"
+    if [ ! -d "$repo/.git" ]; then
+      git clone --quiet https://github.com/berlinguyinca/herdr-artifacts.git "$repo" || die "clone failed"
+    else
+      git -C "$repo" fetch --quiet origin || die "fetch failed"
+    fi
+    sha="$(resolve_pin "$repo")" || die "missing revision $pin"
+  fi
+fi
+[[ "$sha" == "$pin" ]] || die "revision mismatch"
+# Extract only committed files so local edits and future checkouts cannot change the linked skill.
+base="$HOME/.local/share/herdr-engineering/artifact-skills"
+mkdir -p "$base"
+target="$base/$sha"
+if [ ! -d "$target" ]; then
+  stage="$(mktemp -d "$base/stage.XXXXXXXX")"
+  trap 'rm -rf "$stage"' EXIT
+  git -C "$repo" archive "$sha" install/install.sh skill/herdr-artifact | tar -xf - -C "$stage"
+  mv "$stage" "$target"
+fi
+sh "$target/install/install.sh"
+if [ -n "${HERDR_ARTIFACT_SKILL_ROOT:-}" ]; then
+  dirs=("$HERDR_ARTIFACT_SKILL_ROOT"/{codex,claude,pi,opencode}/skills)
+else
+  dirs=("${CODEX_HOME:-$HOME/.codex}/skills" "${CLAUDE_SKILLS_DIR:-$HOME/.claude/skills}" "${PI_SKILLS_DIR:-$HOME/.pi/agent/skills}" "${OPENCODE_SKILLS_DIR:-$HOME/.config/opencode/skills}")
+fi
+for dir in "${dirs[@]}"; do
+  cmp -s "$target/skill/herdr-artifact/SKILL.md" "$dir/herdr-artifact/SKILL.md" || die "missing or customized $dir/herdr-artifact (preserved)"
+done
+printf 'herdr-artifacts: verified SKILL.md in four harnesses against %s\n' "$sha"
