@@ -938,7 +938,7 @@ if [ "$DRY" = 1 ]; then
     echo "[dry-run] would stop after checkpoint prewarm and record checkpoint_ready"
     exit 0
   fi
-  echo "[dry-run] would build herdr-engineering:$TAG and recreate ${APP_SERVICES[*]} ${EDGE_SERVICE[*]}${SHARE_SERVICE[*]:+ ${SHARE_SERVICE[*]}}"
+  echo "[dry-run] would build herdr-engineering:$TAG and recreate ${APP_SERVICES[*]}${EDGE_SERVICE[*]:+ ${EDGE_SERVICE[*]}}${SHARE_SERVICE[*]:+ ${SHARE_SERVICE[*]}}"
   exit 0
 fi
 

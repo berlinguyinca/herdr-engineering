@@ -2621,5 +2621,8 @@ def test_portable_deploy_metadata_and_empty_lists(tmp_path):
                                 capture_output=True, text=True, check=True)
         assert result.stdout.strip() == str(expected)
     assert ' "${COLLAB_FILES[@]}"' not in script
+    for name in ("memory-client-deploy.sh", "web-egress-deploy.sh"):
+        helper = DEPLOY.with_name(name).read_text()
+        assert not re.search(r' "\$\{\w+\[@\]\}"', helper)
     assert "-printf " not in script
     assert "-perm /022" not in script

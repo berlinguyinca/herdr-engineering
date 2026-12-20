@@ -1060,6 +1060,7 @@ class _Stack:
         internal = json.loads((self.dir / "internal.json").read_text())
         internal["bind"] = _TEST_INTERNAL_IP
         (self.dir / "internal.json").write_text(json.dumps(internal))
+        (self.dir / "relay-nginx.conf").write_bytes(RELAY_CONF.read_bytes())
         self.dir.chmod(0o755)
         for f in self.dir.iterdir():  # Compose ignores secret uid/mode: the host file's own mode decides
             f.chmod(0o644)
@@ -1078,7 +1079,8 @@ class _Stack:
 
     def host(self, *args: str, check: bool = True, input: str | None = None) -> subprocess.CompletedProcess:  # noqa: A002
         return _docker(
-            "compose", "-p", self.project, "-f", str(HOST_COMPOSE), *args, check=check, env=self.env, input=input
+            "compose", "-p", self.project, "-f", str(HOST_COMPOSE), "-f", str(OVERLAY.with_name("relay-mount.yaml")),
+            *args, check=check, env=self.env, input=input
         )
 
     def cp(self, *args: str, check: bool = True) -> subprocess.CompletedProcess:
