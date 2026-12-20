@@ -17,7 +17,15 @@ cache="${HERDR_ARTIFACT_CACHE:-$HOME/.local/share/herdr-artifacts/$pin}"
 if [ -z "${HERDR_ARTIFACT_CACHE:-}" ] && [ ! -d "$cache" ] && [ -d "$HOME/.local/share/herdr-artifacts/${pin:0:7}" ]; then
   cache="$HOME/.local/share/herdr-artifacts/${pin:0:7}"
 fi
-resolve_pin() { git -C "$1" rev-parse -q --verify "$pin^{commit}" 2>/dev/null; }
+files=(install/install.sh skill/herdr-artifact/SKILL.md skill/herdr-artifact/scripts/herdr-artifact)
+resolve_pin() {
+  local file resolved
+  resolved="$(git -C "$1" rev-parse -q --verify "$pin^{commit}" 2>/dev/null)" || return 1
+  for file in "${files[@]}"; do
+    git -C "$1" cat-file blob "$resolved:$file" >/dev/null 2>&1 || return 1
+  done
+  printf '%s\n' "$resolved"
+}
 if ! sha="$(resolve_pin "$repo")"; then
   repo="$cache"
   if ! sha="$(resolve_pin "$repo")"; then
@@ -39,7 +47,7 @@ stage="$(mktemp -d "$base/stage.XXXXXXXX")"
 trap 'rm -rf "$stage"' EXIT
 # The locked revision contains these three files. Read raw blobs without
 # archive substitutions, export filters, or local newline conversion.
-for file in install/install.sh skill/herdr-artifact/SKILL.md skill/herdr-artifact/scripts/herdr-artifact; do
+for file in "${files[@]}"; do
   mkdir -p "$stage/$(dirname "$file")"
   git -C "$repo" cat-file blob "$sha:$file" >"$stage/$file" || die "cannot read pinned $file"
 done
