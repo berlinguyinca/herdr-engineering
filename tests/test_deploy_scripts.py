@@ -311,13 +311,14 @@ def deploy(e, *args, central=True):
 
 
 def test_deploy_dry_run_renders_env_from_central_file_and_removes_it(env):
+    initial = set((env["home"] / ".config").rglob("*"))
     r = deploy(env, "--dry-run")
     assert r.returncode == 0, r.stderr
     assert "fleet config render-compose" in r.stdout
     assert str(env["home"] / ".config" / "herdr-engineering" / "control-plane.env") not in r.stdout + r.stderr
     assert "control-plane.env" not in r.stdout + r.stderr
     # dry-run does not even write the env file, and leaves no temp dir behind
-    assert not (env["home"] / ".config").exists()
+    assert set((env["home"] / ".config").rglob("*")) == initial
     assert "rendered the compose variables" in r.stdout
     # the transient 0700 dir the dry-run rendered into is gone (stub docker is a no-op)
     compose_calls = [ln for ln in env["log"].read_text().splitlines() if "--env-file" in ln]
@@ -660,7 +661,7 @@ def _with_collab(e, collab=COLLAB, cert_dir=_DEFAULT):
     e["central"].unlink()
     fcc.write_private_file(e["central"], yaml.safe_dump(data, sort_keys=False))
     marker = e["home"] / ".config" / "herdr-engineering" / "collab-enabled"
-    marker.parent.mkdir(parents=True)
+    marker.parent.mkdir(parents=True, exist_ok=True)
     marker.touch()
 
 
@@ -2158,7 +2159,7 @@ def test_a_bad_pipelines_dir_is_refused_before_anything_runs(env, fault, needle)
     if fault == "dir_symlink":
         real = env["tmp"] / "elsewhere"
         real.mkdir()
-        d.parent.mkdir(parents=True)
+        d.parent.mkdir(parents=True, exist_ok=True)
         d.symlink_to(real)
     else:
         d.mkdir(parents=True)
@@ -2590,7 +2591,7 @@ def test_deploy_creates_the_fabric_local_dir_as_the_deploying_user(env):
 
 def test_deploy_refuses_a_fabric_local_path_that_is_not_a_directory(env):
     d = env["home"] / ".config/herdr-engineering/fabric"
-    d.parent.mkdir(parents=True)
+    d.parent.mkdir(parents=True, exist_ok=True)
     d.write_text("x")
     r = deploy(env)
     assert r.returncode == 1 and "must be a real directory" in r.stderr
