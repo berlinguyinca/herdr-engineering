@@ -293,7 +293,7 @@ esac
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as srv:
         srv.bind(str(sock))
     e["HERDR_JOBS_DOCKER_SOCK"] = str(sock)
-    return {"home": home, "central": central, "log": log, "env": e, "secrets": secrets,
+    return {"home": home, "initial_config": config_snapshot(home), "central": central, "log": log, "env": e, "secrets": secrets,
             "ref": candidate_ref,
             "tmp": tmp_path}
 
@@ -301,6 +301,12 @@ esac
 def run(script, e, *args, timeout=120):
     return subprocess.run(["bash", str(script), *args], env=e["env"], capture_output=True,
                           text=True, timeout=timeout, cwd=ROOT)
+
+
+def config_snapshot(home):
+    """Capture fixture credentials and permissions so dry runs cannot silently rewrite them."""
+    return {p.relative_to(home): (p.lstat().st_mode, p.read_bytes() if p.is_file() else None)
+            for p in (home / ".config").rglob("*")}
 
 
 def deploy(e, *args, central=True):
