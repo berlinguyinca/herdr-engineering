@@ -37,6 +37,8 @@ def test_preflight_requires_private_nonempty_token(tmp_path):
             (b"private\n", 0o600, 0),
             (b"", 0o600, 1),
             (b"   ", 0o600, 1),
+            (b"x" * 65536, 0o600, 1),
+            (b"x" * 4096, 0o600, 0),
             (b"private", 0o644, 1),
             (b"private", 0o600, 0),
         ]:
