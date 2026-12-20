@@ -355,15 +355,17 @@ def test_late_confirmation_after_timeout_protects_only_the_confirmed_session(tmp
 
     identifier = _briefing_record(tmp_path, "p1", "2026-01-01T00:00:00Z")
     stuck = _event("handoff.stuck", handoff_id=identifier, colour=Colour.RED, reason="no_record")
-    assert not ctlrun.late_children(tmp_path, [stuck], {"child"})
+    assert not ctlrun.late_outcomes(tmp_path, [stuck], stuck.at)
     path = tmp_path / "outbox" / f"{identifier}.json"
     path.write_text(json.dumps({"takeover": {"phase": "confirmed", "child_pane": "child"},
                                 "target": {"session_id": "successor"}}))
-    assert ctlrun.late_children(tmp_path, [stuck], {"child"}) == {("child", "successor")}
-    assert not ctlrun.late_children(tmp_path, [stuck], {"other"})
+    recovered = ctlrun.late_outcomes(tmp_path, [stuck], stuck.at)
+    assert [(e.successor_pane_id, e.successor_session_id) for e in recovered] == [("child", "successor")]
+    assert ctlrun.source_is_handed_off(recovered)
+    assert not ctlrun.late_outcomes(tmp_path, [stuck, *recovered], stuck.at)
     attempt = _event("handoff.takeover_started", handoff_id=identifier)
     timeout = _event("handoff.stuck", colour=Colour.RED, reason="no_record")
-    assert ctlrun.late_children(tmp_path, [attempt, timeout], {"child"}) == {("child", "successor")}
+    assert ctlrun.late_outcomes(tmp_path, [attempt, timeout], stuck.at) == recovered
 
 
 def test_push_waiver_never_waives_uncommitted_edits(tmp_path):

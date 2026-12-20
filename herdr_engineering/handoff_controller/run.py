@@ -451,27 +451,28 @@ def orphan_outcome(last: HandoffEvent, record: dict | None, at: str) -> HandoffE
                         successor_pane_id=view.child_pane, successor_session_id=view.child_session_id)
 
 
-def late_children(root: Path, events: Sequence[HandoffEvent], present: set[str]) -> set[tuple[str, str]]:
-    """A child can confirm after the CLI and the source chain both time out."""
+def late_outcomes(root: Path, events: Sequence[HandoffEvent], at: str) -> list[HandoffEvent]:
+    """Confirmations after a timeout must protect both sessions, even after a restart."""
     import json
     import re
 
-    children: set[tuple[str, str]] = set()
-    unresolved = {e.chain_id for e in events if e.event == "handoff.stuck" and not e.successor_session_id}
-    identifiers = {e.handoff_id for e in events if e.chain_id in unresolved and e.handoff_id
-                   and e.event in ("handoff.stuck", "handoff.takeover_started")}
-    for identifier in identifiers:
-        if not re.fullmatch(r"handoff_[0-9a-f]{32}", identifier):
+    resolved = {e.chain_id for e in events if source_is_handed_off((e,))}
+    pending = {e.chain_id for e in events if e.event == "handoff.stuck"} - resolved
+    attempts = {e.chain_id: e for e in events if e.chain_id in pending and e.handoff_id
+                and e.event in ("handoff.stuck", "handoff.takeover_started")}
+    recovered = []
+    for attempt in attempts.values():
+        identifier = attempt.handoff_id
+        if not identifier or not re.fullmatch(r"handoff_[0-9a-f]{32}", identifier):
             continue
         path = root / "outbox" / f"{identifier}.json"
         try:
             record = json.loads(path.read_text())
         except (OSError, ValueError):
             continue
-        view = record_view(record if isinstance(record, dict) else None)
-        if view.child_confirmed and view.child_pane in present and view.child_pane and view.child_session_id:
-            children.add((view.child_pane, view.child_session_id))
-    return children
+        if isinstance(record, dict) and (outcome := orphan_outcome(attempt, record, at)):
+            recovered.append(outcome)
+    return recovered
 
 
 def takeover_attempt(events: Sequence[HandoffEvent], chain_id: str) -> HandoffEvent | None:
@@ -940,7 +941,10 @@ def run_once(ctl: Controller, panes: Sequence[AgentPane] | None = None) -> None:
     events = ctl.sync_events()
     # A restarted controller may see both panes before the source is
     # ready to close. Protect the exact confirmed child on this first tick.
-    ctl._live_children = late_children(ctl.store_root, events, set(present))
+    for outcome in late_outcomes(ctl.store_root, events, iso(ctl.clock())):
+        ctl.log.append(outcome)
+    events = ctl.sync_events()
+    ctl._live_children.clear()
     for mine in open_chain_events(events):
         attempt = takeover_attempt(mine, mine[-1].chain_id)
         if attempt and attempt.handoff_id and attempt.pane_id in present:
@@ -949,7 +953,7 @@ def run_once(ctl: Controller, panes: Sequence[AgentPane] | None = None) -> None:
                 ctl._live_children.add((view.child_pane, view.child_session_id))
     for pane in panes:
         try:
-            _tick_pane(ctl, pane, events, ctl.now())
+            _tick_pane(ctl, pane, ctl.sync_events(), ctl.now())
         except Exception as exc:  # noqa: BLE001 - see the docstring
             _warn(f"{pane.pane_id}: {type(exc).__name__}: {exc}")
     try:  # the sources kept for questions: mark, tell the successor, notice a gone one, idle timeout

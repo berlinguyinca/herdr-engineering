@@ -197,7 +197,7 @@ def run_takeover(ref: SessionRef, adapter: HarnessAdapter, handoff_id: str, cfg:
 
     # The note names the handoff and the pane it replaces, and says the pane exits at the end of its turn. It must not
     # offer ask/release: the source is taken over without `--keep-source`, so it is closing.
-    note = first_prompt_note(handoff_id, ref.pane_id) if handoff.supports_successor_note() else None
+    note = first_prompt_note(handoff_id, ref.pane_id) if not keep_source and handoff.supports_successor_note() else None
 
     def source_agent(pane_agents: Sequence[AgentPane] | None) -> AgentPane | None:
         return next((a for a in pane_agents or [] if a.pane_id == ref.pane_id

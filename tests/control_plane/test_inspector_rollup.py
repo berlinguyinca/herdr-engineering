@@ -25,7 +25,7 @@ _ROLLUP_MIGRATIONS = "0057_inspector_telemetry_tables.sql"
 
 
 def _event(event_id, when="2026-12-17T10:00:00+00:00", **overrides):
-    event = {"event_id": str(uuid.uuid4()), "occurred_at": when, "session_id": "session-abc",
+    event = {"event_id": str(event_id), "occurred_at": when, "session_id": "session-abc",
              "agent_id": "agent-xyz", "model": "claude-sonnet-4.5", "tool": "read", "kind": "tool"}
     event.update(overrides)
     return event
