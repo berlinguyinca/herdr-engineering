@@ -56,9 +56,10 @@ def test_resource_history_prune_keeps_recent_and_operational_rows():
             try:
                 runner.run(
                     conn.execute("""
-                    CREATE TABLE fabric_events(entity_type text, source_timestamp timestamptz, payload jsonb);
+                    CREATE TABLE fabric_events(entity_type text, source_timestamp timestamptz, payload jsonb,
+                        actor jsonb, event_id text DEFAULT gen_random_uuid()::text);
                     SET TIME ZONE 'America/Los_Angeles';
-                    INSERT INTO fabric_events VALUES
+                    INSERT INTO fabric_events(entity_type, source_timestamp, payload) VALUES
                       ('resource_usage', now(), '{"occurred_at":"January 1, 2020"}'),
                       ('resource_usage', now(), '{"occurred_at":"2020-12-31T23:30:00"}'),
                       ('resource_usage', now(), '{"occurred_at":"2020-01-01T00:00:00Z"}'),
@@ -66,8 +67,15 @@ def test_resource_history_prune_keeps_recent_and_operational_rows():
                       ('mission', '2020-01-01', '{}');
                 """)
                 )
-                sink = DurableEventSink(conn=conn, run=runner.run)
-                sink.prune_events_before("resource_usage", dt.datetime(2021, 1, 1, tzinfo=dt.UTC))
+                sink = DurableEventSink(dsn=dsn, run=runner.run)
+                runner.run(conn.execute("""
+                    INSERT INTO fabric_events(entity_type, source_timestamp, payload, event_id)
+                    SELECT 'resource_usage', '2019-01-01', '{}', 'old-' || n FROM generate_series(1,1001) n
+                """))
+                cutoff = dt.datetime(2021, 1, 1, tzinfo=dt.UTC)
+                removed = sink.prune_events_before("resource_usage", cutoff)
+                assert 0 < removed <= 1000
+                assert removed + sink.prune_events_before("resource_usage", cutoff) == 1002
                 assert runner.run(conn.fetchval("SELECT count(*) FROM fabric_events")) == 4
                 values = runner.run(conn.fetch("SELECT payload->>'occurred_at' AS stamp FROM fabric_events WHERE entity_type='resource_usage'"))
                 assert {v["stamp"] for v in values} == {None, "January 1, 2020", "2020-12-31T23:30:00"}

@@ -225,7 +225,11 @@ def sweep_history(repo):
         _trim_usage(repo, cutoff, "resource_usage")
     prune = getattr(getattr(repo, "_sink", None), "prune_events_before", None)
     if callable(prune):
-        prune("resource_usage", cutoff)
+        removed = prune("resource_usage", cutoff)
+        if removed:
+            with repo._event_lock:
+                repo._durable_row_count = max(0, repo._durable_row_count - removed)
+                repo._durable_public_count = max(0, repo._durable_public_count - removed)
 
 
 def sweep_token_usage(repo, *, raw_retention_days, now=None) -> int:

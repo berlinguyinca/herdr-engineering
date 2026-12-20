@@ -117,6 +117,8 @@ class DurableEventSink:
         self._events_table = events_table
         self._store = EventStore(conn, table=events_table)
         self._write_lock = threading.RLock()
+        self._maintenance_lock = threading.Lock()
+        self._resource_after: tuple[str, str] | None = None
         self._stats_lock = threading.Lock()
         self._failed = 0
         self._dropped = 0
@@ -402,37 +404,57 @@ class DurableEventSink:
             self._note_failure(exc, "retention prune of scheduler_observation")
             raise
 
-    async def _prune_resource_usage(self, cutoff: datetime) -> None:
-        """Match the projection's ISO parser. A partition and snapshot-visible tuple together identify a row."""
+    async def _resource_batch(self, conn, cutoff: datetime):
+        """Resume by the actor-scoped event ID unique within this partition."""
         from .retention import resource_time
 
-        conn = self._store._conn
         table = self._events_table
-        select = f"""SELECT tableoid, ctid::text, payload->>'occurred_at', source_timestamp
-                     FROM {table} WHERE entity_type='resource_usage'"""
+        key = "(COALESCE(actor->>'id',''),event_id)"
+        after = self._resource_after
+        predicate = f" AND {key} > ($1,$2)" if after else ""
+        select = f"""SELECT tableoid, ctid::text, payload->>'occurred_at', source_timestamp,
+                            COALESCE(actor->>'id',''), event_id
+                     FROM {table} WHERE entity_type='resource_usage'{predicate}
+                     ORDER BY COALESCE(actor->>'id',''), event_id LIMIT 1000"""
         delete = f"""DELETE FROM {table} WHERE entity_type='resource_usage'
                      AND tableoid=$1 AND ctid=ANY($2::text[]::tid[])"""
-        # Hold one snapshot for tuple identity without taking write locks on retained rows.
         async with conn.transaction(isolation="repeatable_read"):
-            cursor = await conn.cursor(select)
-            while rows := await cursor.fetch(1000):
-                expired: dict[int, list[str]] = {}
-                for partition, tid, occurred, source in rows:
-                    stamp = resource_time(occurred, source)
-                    if stamp is not None and stamp < cutoff:
-                        expired.setdefault(partition, []).append(tid)
-                for partition, tids in expired.items():
-                    await conn.execute(delete, partition, tids)
+            rows = await conn.fetch(select, *(after or ()))
+            expired: dict[int, list[str]] = {}
+            for partition, tid, occurred, source, _, _ in rows:
+                stamp = resource_time(occurred, source)
+                if stamp is not None and stamp < cutoff:
+                    expired.setdefault(partition, []).append(tid)
+            removed = 0
+            for partition, tids in expired.items():
+                result = await conn.execute(delete, partition, tids)
+                removed += int(result.split()[-1])
+        return removed, tuple(rows[-1][-2:]) if len(rows) == 1000 else None
 
-    def prune_events_before(self, entity_type: str, cutoff: datetime) -> None:
-        """Delete one entity type's durable events older than ``cutoff`` (retention)."""
+    async def _resource_maintenance(self, cutoff: datetime):
+        import asyncpg
+
+        conn = await asyncpg.connect(self._dsn, timeout=5, command_timeout=5)
+        try:
+            return await self._resource_batch(conn, cutoff)
+        finally:
+            await conn.close(timeout=2)
+
+    def prune_events_before(self, entity_type: str, cutoff: datetime) -> int | None:
+        """Resource maintenance must never place operational writes into cooldown."""
+        if entity_type == "resource_usage":
+            with self._maintenance_lock:
+                if self._dsn:
+                    result = self._run(self._resource_maintenance(cutoff))
+                else:
+                    with self._write_lock:
+                        result = self._run(self._resource_batch(self._store._conn, cutoff))
+                removed, self._resource_after = result
+                return removed
         try:
             with self._write_lock:
                 self._ensure_store()
                 sql = prune_events_sql(self._events_table)
-                if entity_type == "resource_usage":
-                    self._call(self._prune_resource_usage(cutoff))
-                    return
                 self._call(self._store._conn.execute(sql, entity_type, cutoff))
         except Exception as exc:
             self._note_failure(exc, f"retention prune of {entity_type}")
