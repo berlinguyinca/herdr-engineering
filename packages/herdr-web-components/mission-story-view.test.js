@@ -94,3 +94,15 @@ test('mountMissionStory renders, keeps focus-safe re-renders, stops on dispose a
   assert.equal(failing.innerHTML, '');
   assert.equal(calls, 1);
 });
+
+test('task policy distinguishes audit observations and escapes identifiers', () => {
+  const html = renderStory(story({ discipline: {
+    mode: 'review', enforcement: 'audit_only', revision: 3, contractHash: 'cd'.repeat(32),
+    recentDenials: [{ id: 'id-1', toolCallId: '<img>', enforced: false, revision: 2 }],
+    recentReviews: [{ type: 'ScopeExpansionResolved', id: 'r17', resolution: 'approved' }],
+    historyUnavailable: true,
+  } }));
+  for (const bit of ['audit_only', 'cd'.repeat(32), 'id-1', 'audit only', '&lt;img&gt;', 'approved', 'r17', 'incomplete']) assert.ok(html.includes(bit), bit);
+  assert.ok(!html.includes('<img>'));
+  assert.ok(!renderStory(story()).includes('Task policy'));
+});

@@ -189,7 +189,7 @@ def doc(name: str) -> dict:
 @pytest.mark.parametrize("i", range(1, SHARDS + 1))
 def test_each_shard_workflow_has_the_full_pr_pipeline_for_its_slice(i: int) -> None:
     d = doc(f"unit-gates-shard-{i}.yml")
-    assert d["labels"] == {"cluster": "hive-heavy", "cpus": "7", "mem": "31G"}
+    assert d["labels"] == {"egress": "whiteale", "cluster": "hive-heavy", "cpus": "7", "mem": "31G"}
     assert {"event": "pull_request"} in d["when"] and {"event": "manual"} in d["when"]
     assert d["concurrency"]["group"] == "${CI_WORKFLOW_NAME}-${CI_COMMIT_SOURCE_BRANCH}"
     names = [s["name"] for s in d["steps"]]
@@ -481,8 +481,8 @@ def test_a_file_outside_the_split_list_is_never_divided_by_node_id() -> None:
     tool = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(tool)
     manifest = {"total": 3, "pins": {}, "split": ["tests/big.py"], "weights": {}}
-    assert all(tool.owns_node("tests/small.py::test_x[%d]" % n, "2/3", manifest) for n in range(20))
-    owners = [sum(tool.owns_node("tests/big.py::test_x[%d]" % n, f"{i}/3", manifest) for i in (1, 2, 3)) for n in range(50)]
+    assert all(tool.owns_node(f"tests/small.py::test_x[{n}]", "2/3", manifest) for n in range(20))
+    owners = [sum(tool.owns_node(f"tests/big.py::test_x[{n}]", f"{i}/3", manifest) for i in (1, 2, 3)) for n in range(50)]
     assert owners == [1] * 50
 
 
@@ -537,3 +537,9 @@ def test_two_shards_of_one_pipeline_keep_each_others_retry_history(tmp_path: Pat
             os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
     rows = [json.loads(line) for line in history.read_text().splitlines()]
     assert {r["nodeid"] for r in rows} == {"tests/a.py::t1", "tests/b.py::t2"}, rows
+
+
+def test_shards_and_verifier_share_one_exchange_filesystem() -> None:
+    aggregate = doc("unit-gates.yml")
+    for workflow in [aggregate, *(doc(f"{name}.yml") for name in aggregate["depends_on"])]:
+        assert workflow["labels"].get("egress") == "whiteale"

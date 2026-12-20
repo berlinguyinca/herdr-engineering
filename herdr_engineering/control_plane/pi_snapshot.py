@@ -22,7 +22,7 @@ class UnsupportedSnapshotVersion(ValueError):
     """The snapshot contract version is not supported by this reader."""
 
 
-def snapshot_to_envelopes(doc: dict) -> list[dict]:
+def snapshot_to_envelopes(doc: dict, *, discipline: dict | None = None) -> list[dict]:
     """Map versions 1–4 to one mission envelope each, preserving absent/null data."""
     version = doc.get("contractVersion")
     if type(version) is not int or version not in SUPPORTED:
@@ -54,7 +54,20 @@ def snapshot_to_envelopes(doc: dict) -> list[dict]:
         if "generatedAt" in doc:
             envelope["occurred_at"] = doc["generatedAt"]
         envelopes.append(envelope)
+    if discipline is not None:
+        attach_discipline(envelopes, discipline)
     return envelopes
+
+
+def attach_discipline(envelopes: list[dict], discipline: object) -> None:
+    """Attach a validated operator report to exactly one outgoing Pi mission."""
+    from .pi_discipline import project
+
+    matches = [(e, panel) for e in envelopes if (panel := project(discipline, e["entity_id"]))]
+    if len(matches) != 1:
+        raise ValueError("Invalid Pi task report or ambiguous mission")
+    envelope, panel = matches[0]
+    envelope["payload"]["discipline"] = panel
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
