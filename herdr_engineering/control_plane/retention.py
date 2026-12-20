@@ -33,6 +33,14 @@ def _when(value):
     return stamp if stamp.tzinfo else stamp.replace(tzinfo=_dt.UTC)
 
 
+def resource_time(value, fallback):
+    """Never interpret a zone-less or malformed resource timestamp as UTC."""
+    from .repo import _normalize_occurred_at
+
+    valid = _normalize_occurred_at(value)
+    return _parse(valid.replace("Z", "+00:00")) if valid else fallback
+
+
 def _prune_usage_projection(repo, cutoff, entity_type):
     """Drop mission-scoped usage projection records whose occurred_at predates the
     retention cutoff, so usage_analytics() never reports swept totals."""
@@ -171,7 +179,7 @@ def _trim_usage(repo, cutoff, entity_type):
             for event in stream:
                 stamp = _event_time(event)
                 if entity_type == "resource_usage" and isinstance(event.get("payload"), dict):
-                    stamp = _when(event["payload"].get("occurred_at")) or stamp
+                    stamp = resource_time(event["payload"].get("occurred_at"), stamp)
                 keep = stamp is None or stamp >= cutoff
                 survivors.setdefault((*key, event["sequence"]), deque()).append(keep)
                 if keep:

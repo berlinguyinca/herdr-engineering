@@ -403,21 +403,22 @@ class DurableEventSink:
             raise
 
     async def _prune_resource_usage(self, cutoff: datetime) -> None:
-        """Match the projection's ISO parser. A partition and locked tuple together identify a row."""
-        from .retention import _when
+        """Match the projection's ISO parser. A partition and snapshot-visible tuple together identify a row."""
+        from .retention import resource_time
 
         conn = self._store._conn
         table = self._events_table
         select = f"""SELECT tableoid, ctid::text, payload->>'occurred_at', source_timestamp
-                     FROM {table} WHERE entity_type='resource_usage' FOR UPDATE"""
+                     FROM {table} WHERE entity_type='resource_usage'"""
         delete = f"""DELETE FROM {table} WHERE entity_type='resource_usage'
                      AND tableoid=$1 AND ctid=ANY($2::text[]::tid[])"""
-        async with conn.transaction():
+        # Hold one snapshot for tuple identity without taking write locks on retained rows.
+        async with conn.transaction(isolation="repeatable_read"):
             cursor = await conn.cursor(select)
             while rows := await cursor.fetch(1000):
                 expired: dict[int, list[str]] = {}
                 for partition, tid, occurred, source in rows:
-                    stamp = _when(occurred) or source
+                    stamp = resource_time(occurred, source)
                     if stamp is not None and stamp < cutoff:
                         expired.setdefault(partition, []).append(tid)
                 for partition, tids in expired.items():

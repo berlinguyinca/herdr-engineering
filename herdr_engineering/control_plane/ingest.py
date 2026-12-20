@@ -431,7 +431,11 @@ class IngestService:
                     # Usage projections must keep the envelope's (possibly backdated)
                     # timestamp so retention ages them out correctly; the durable event
                     # carries it but add_token_usage/add_resource_usage read payload only.
-                    if entity_type in ("token_usage", "resource_usage") and isinstance(payload, dict) \
+                    if entity_type == "resource_usage" and isinstance(payload, dict):
+                        from .repo import _normalize_occurred_at
+                        if not _normalize_occurred_at(payload.get("occurred_at")):
+                            payload = {**payload, "occurred_at": env.get("occurred_at") or env.get("received_at")}
+                    if entity_type == "token_usage" and isinstance(payload, dict) \
                             and not payload.get("occurred_at"):
                         payload = {**payload, "occurred_at": env.get("occurred_at") or env.get("received_at")}
                     result = self._dispatch(entity_type, entity_id, event_type, payload, source,

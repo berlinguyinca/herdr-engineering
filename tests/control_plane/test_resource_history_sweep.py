@@ -68,7 +68,7 @@ def test_resource_history_prune_keeps_recent_and_operational_rows():
                 )
                 sink = DurableEventSink(conn=conn, run=runner.run)
                 sink.prune_events_before("resource_usage", dt.datetime(2021, 1, 1, tzinfo=dt.UTC))
-                assert runner.run(conn.fetchval("SELECT count(*) FROM fabric_events")) == 3
+                assert runner.run(conn.fetchval("SELECT count(*) FROM fabric_events")) == 4
                 assert runner.run(conn.fetchval(
                     "SELECT count(*) FROM fabric_events WHERE payload->>'occurred_at'='January 1, 2020'"
                 )) == 1
