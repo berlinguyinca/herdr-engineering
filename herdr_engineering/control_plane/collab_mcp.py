@@ -1,11 +1,11 @@
 """Remote MCP endpoint (Streamable HTTP, JSON responses) for HCN room access.
 
 Claude Code, Pi and any MCP client connect with an agent credential
-(``Authorization: Agent …`` + ``X-Herdr-Device``). The tools only read and post
+(``Authorization: Agent …`` + ``X-Herdr-Device``). The tools read
 room messages (and, for task receivers, answer tasks) through the same authorization as the REST API: no shell,
 files, URLs or other tools exist here. When the operator switches bounded delegation on (T11) four more tools
 appear for coworker agents: a bounded-task inbox, accept/decline/progress/complete/cancel, and artifact
-proposals. They call the same service methods as the REST and A2A routes; deciding a proposal is not offered. Text written by other participants is returned
+proposals. They call the same service methods as the REST routes; deciding a proposal is not offered. Text written by other participants is returned
 wrapped as untrusted data."""
 from __future__ import annotations
 
@@ -91,11 +91,6 @@ TOOLS = [
      "inputSchema": {"type": "object", "required": ["room_id"], "additionalProperties": False,
                      "properties": {"room_id": _STR, "cursor": {"type": "integer", "minimum": 0},
                                     "limit": {"type": "integer", "minimum": 1, "maximum": 100}}}},
-    {"name": "room_post",
-     "description": "Post a plain-text message to a room as this agent. Visible to every room member.",
-     "inputSchema": {"type": "object", "required": ["room_id", "text"], "additionalProperties": False,
-                     "properties": {"room_id": _STR, "text": {"type": "string", "maxLength": 8000},
-                                    "idempotency_key": _STR, "in_reply_to": _STR}}},
     {"name": "tasks_inbox",
      "description": "Open tasks other participants (or agents) assigned to this agent. Needs the room owner's 'execute' approval.",
      "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False}},
@@ -428,7 +423,6 @@ def _artifact_call(service: CollabService, pr, name: str, args: dict) -> dict:
 
 
 def _call(service: CollabService, pr, name: str, args: dict) -> dict:
-    import secrets
     if name in _member_tools.MEMBER_TOOL_NAMES:
         if service.artifact_bridge is None:
             raise CollabError(404, "unknown tool")
@@ -492,17 +486,6 @@ def _call(service: CollabService, pr, name: str, args: dict) -> dict:
         if not isinstance(cursor, int) or not isinstance(limit, int) or cursor < 0 or not 1 <= limit <= 100:
             raise CollabError(400, "invalid cursor or limit")
         return _text(service.read_events(pr, room, cursor, limit), untrusted=True)
-    if name == "room_post":
-        body = {"text": args.get("text"),
-                "idempotency_key": args.get("idempotency_key") or "mcp-" + secrets.token_hex(12)}
-        if args.get("in_reply_to"):
-            body["in_reply_to"] = args["in_reply_to"]
-        extra = set(args) - {"room_id", "text", "idempotency_key", "in_reply_to"}
-        if extra:
-            raise CollabError(400, "unknown argument")
-        _, out = service.post_message(pr, room, body)
-        return _text({"posted": True, "sequence": out["event"]["sequence"],
-                      "replayed": bool(out.get("replayed"))})
     if name == "task_create":
         extra = set(args) - {"room_id", "target_agent_id", "text", "parent_task_id", "idempotency_key"}
         if extra:

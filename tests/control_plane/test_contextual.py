@@ -136,11 +136,11 @@ def test_who_may_attach_a_reference(cx):
     assert code(cx.s.post_message, agent, cx.room, {"text": "x", "idempotency_key": k(), "context": NODE}) == 403
     pr, out, _ = enroll(cx, actions=["read", "post"])
     assert code(cx.s.post_message, pr, cx.room, {"text": "x", "idempotency_key": k(), "context": NODE}) == 403
-    # MCP room_post has no such argument at all
+    # MCP has no room_post tool
     st, res = collab_mcp.handle(cx.s, {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
         "name": "room_post", "arguments": {"room_id": cx.room, "text": "x", "context": NODE}}},
         f"Agent {out['credential']}", out["device_id"])
-    assert "unknown argument" in res["result"]["content"][0]["text"]
+    assert "unknown tool" in res["result"]["content"][0]["text"]
 
 
 def test_a_reference_is_hidden_from_everyone_who_cannot_see_it_and_leaks_nothing(cx):
