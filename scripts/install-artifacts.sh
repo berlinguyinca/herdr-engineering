@@ -5,6 +5,9 @@ export GIT_NO_REPLACE_OBJECTS=1
 root="$(cd "$(dirname "$0")/.." && pwd)"
 offline=0
 case "${1:-}" in --offline) offline=1 ;; "") ;; *) echo "usage: install-artifacts.sh [--offline]" >&2; exit 2 ;; esac
+if [ "$offline" = 1 ]; then
+  export GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL="" GIT_TERMINAL_PROMPT=0
+fi
 die() { printf 'herdr-artifacts not installed: %s\n' "$*" >&2; exit 1; }
 [ -z "${HERDR_ARTIFACT_REF:-}" ] || die "HERDR_ARTIFACT_REF is retired; update lock/upstreams.yaml"
 pin="$(awk '/^  herdr-artifacts:/{found=1; next} /^  [^ ]/{found=0} found && /^    revision:/{gsub(/"/,"",$2);print $2;exit}' "$root/lock/upstreams.yaml")"
