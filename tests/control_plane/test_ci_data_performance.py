@@ -118,7 +118,7 @@ def test_report_volume_reads_reuse_compact_projection_and_bound_http_payload(ser
     repo.observe_ci_pipeline({**ci_run(20), 'state': 'success'})
     start = time.monotonic()
     cpu = time.process_time()
-    status, http_view = request(server, 'ci/tests?days=14')
+    status, http_view = request(server, 'ci/tests?days=14', timeout=10)
     http_elapsed = time.monotonic() - start
     _check_read_budget("HTTP", cpu=time.process_time() - cpu, wall=http_elapsed)
     assert status == 200

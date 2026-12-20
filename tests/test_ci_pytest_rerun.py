@@ -177,3 +177,13 @@ def test_the_gate_wires_the_rerun_around_the_parallel_pass_only() -> None:
     helper = RERUN.read_text()
     assert 'herdr_pytest_run_fast "$fast_runner" "$fast_expr"' in helper           # the fast pass keeps its one-shot rerun
     assert all("rerun" not in ln for ln in helper.splitlines() if '"$slow_runner"' in ln)   # the slow tail never reruns
+
+
+def test_retry_records_failure_names(tmp_path):
+    (tmp_path / 'pytest.ini').write_text('[pytest]\n')
+    (tmp_path / 'test_fail.py').write_text('def test_bad():\n    assert False\n')
+    output = tmp_path / 'failures.jsonl'
+    result = sh('herdr_pytest_report_load; herdr_pytest_run_fast env "not slow"', cwd=tmp_path,
+                HERDR_PYTEST_PROGRESS_FAILURES=str(output))
+    assert result.returncode == 1
+    assert output.read_text().count("test_fail.py::test_bad") == 2
