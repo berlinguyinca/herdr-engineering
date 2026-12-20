@@ -158,6 +158,13 @@ def stuck_reason(head: StuckReason, detail: StuckReason | str | None, last_takeo
     return "; ".join(parts)
 
 
+def unsafe_waiver(worktree: Path, *, push_allowed: bool) -> bool:
+    # Use the same tracked-work check as an explicit source release.
+    from .qa import uncommitted_changes
+
+    return not push_allowed and uncommitted_changes(worktree)
+
+
 def run_takeover(ref: SessionRef, adapter: HarnessAdapter, handoff_id: str, cfg: ControllerConfig, log: EventLog,
                  handoff: HandoffCli, herdr: HerdrCli, *, store_root: Path, worktree: Path, push_allowed: bool,
                  env: Mapping[str, str], ready: Callable[[], bool], attempts_made: int = 0, chain_id: str | None = None,
@@ -244,6 +251,8 @@ def run_takeover(ref: SessionRef, adapter: HarnessAdapter, handoff_id: str, cfg:
             if deadline_passed:
                 return stuck(deadline_reason(view), view, view.child_pane)
             return None
+        if unsafe_waiver(worktree, push_allowed=push_allowed):
+            return stuck("source_dirty")
         event("handoff.takeover_started", reason=ATTEMPT)  # counted in the log: a later call never exceeds `max_attempts`
         result = classify(handoff.takeover(store_root, handoff_id, parent_pane=ref.pane_id, worktree=worktree,
                                            exit_plan=exit_plan, allow_dirty=not push_allowed,

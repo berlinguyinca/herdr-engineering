@@ -348,3 +348,23 @@ def test_missing_usage_timeout_preserves_only_current_chain_successor():
     assert ctlrun.takeover_attempt([attempt], "old") is None
     result = ctlrun.orphan_outcome(ctlrun.takeover_attempt([attempt], "current"), live, attempt.at)
     assert (result.successor_pane_id, result.successor_session_id) == ("child", "s2")
+
+
+def test_late_confirmation_after_timeout_protects_only_the_confirmed_session(tmp_path):
+    import json
+
+    identifier = _briefing_record(tmp_path, "p1", "2026-01-01T00:00:00Z")
+    stuck = _event("handoff.stuck", handoff_id=identifier, colour=Colour.RED, reason="no_record")
+    assert not ctlrun.late_children(tmp_path, [stuck], {"child"})
+    path = tmp_path / "outbox" / f"{identifier}.json"
+    path.write_text(json.dumps({"takeover": {"phase": "confirmed", "child_pane": "child"},
+                                "target": {"session_id": "successor"}}))
+    assert ctlrun.late_children(tmp_path, [stuck], {"child"}) == {("child", "successor")}
+    assert not ctlrun.late_children(tmp_path, [stuck], {"other"})
+
+
+def test_push_waiver_never_waives_uncommitted_edits(tmp_path):
+    from herdr_engineering.handoff_controller.takeover import unsafe_waiver
+
+    _repo_on("feat/dirty", tmp_path / "repo", dirty=True)
+    assert unsafe_waiver(tmp_path / "repo", push_allowed=False)

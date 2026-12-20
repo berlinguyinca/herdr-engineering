@@ -451,6 +451,28 @@ def orphan_outcome(last: HandoffEvent, record: dict | None, at: str) -> HandoffE
                         successor_pane_id=view.child_pane, successor_session_id=view.child_session_id)
 
 
+def late_children(root: Path, events: Sequence[HandoffEvent], present: set[str]) -> set[tuple[str, str]]:
+    """A child can confirm after the CLI and the source chain both time out."""
+    import json
+    import re
+
+    children: set[tuple[str, str]] = set()
+    identifiers = {e.handoff_id for e in events if e.event == "handoff.stuck" and e.handoff_id
+                   and not e.successor_session_id}
+    for identifier in identifiers:
+        if not re.fullmatch(r"handoff_[0-9a-f]{32}", identifier):
+            continue
+        path = root / "outbox" / f"{identifier}.json"
+        try:
+            record = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        view = record_view(record if isinstance(record, dict) else None)
+        if view.child_confirmed and view.child_pane in present and view.child_pane and view.child_session_id:
+            children.add((view.child_pane, view.child_session_id))
+    return children
+
+
 def takeover_attempt(events: Sequence[HandoffEvent], chain_id: str) -> HandoffEvent | None:
     return next((e for e in reversed(events) if e.chain_id == chain_id and
                  e.event == "handoff.takeover_started" and e.handoff_id), None)
@@ -917,7 +939,7 @@ def run_once(ctl: Controller, panes: Sequence[AgentPane] | None = None) -> None:
     events = ctl.sync_events()
     # A restarted controller may see both panes before the source is
     # ready to close. Protect the exact confirmed child on this first tick.
-    ctl._live_children.clear()
+    ctl._live_children = late_children(ctl.store_root, events, set(present))
     for mine in open_chain_events(events):
         attempt = takeover_attempt(mine, mine[-1].chain_id)
         if attempt and attempt.handoff_id and attempt.pane_id in present:
