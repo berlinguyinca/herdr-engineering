@@ -116,6 +116,7 @@ async def run(conn, cfg: RetentionConfig) -> list[str]:
         return expired
 
     dropped: list[str] = []
+    failed: list[str] = []
     for part_name in expired:
         # Re-derive the identifier from the catalog name we just read, and quote it. It came from pg_class, so
         # it is a real relation, but quoting keeps a hostile name from becoming two statements.
@@ -129,10 +130,13 @@ async def run(conn, cfg: RetentionConfig) -> list[str]:
                     continue
                 await conn.execute(f"DROP TABLE {quoted}")
         except Exception as exc:  # one bad partition must not abandon the rest
+            failed.append(part_name)
             log.error("could not drop partition %s: %s", part_name, exc)
             continue
         log.info("dropped partition %s", part_name)
         dropped.append(part_name)
+    if failed:
+        raise RuntimeError("could not drop inspector partitions: " + ", ".join(failed))
     return dropped
 
 

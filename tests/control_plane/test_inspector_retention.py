@@ -252,3 +252,14 @@ def test_plan_ignores_other_schemas_and_fresh_rows_with_old_names(pg):
         assert await plan(conn, RetentionConfig()) == []
 
     loop.run_until_complete(check())
+
+
+def test_failed_drop_is_reported_as_failure(pg):
+    loop, _, _, conn = pg
+
+    async def go():
+        old = await _attach(conn, date.today() - timedelta(days=40))
+        await conn.execute(f'CREATE VIEW dependent AS SELECT * FROM "{old}"')
+        with pytest.raises(RuntimeError, match=old):
+            await run(conn, RetentionConfig(ttl_days=30, enabled=True, dry_run=False))
+    loop.run_until_complete(go())
