@@ -19,13 +19,13 @@
 * **staging**: ``MemberService.sweep_staging``.
 * **blobs**: blob files with no ``artifact_blobs`` row and no manifest reference, older than ``blob_grace``, are
   deleted under the per-sha advisory lock publish holds (try-lock: a sha being published is skipped).
-* **versions**: only a *tombstoned* artifact whose ``purge_after`` hold has passed is collected: its versions are marked
+* **versions**: only a tombstoned or member-deleted artifact whose ``purge_after`` hold has passed is collected: its versions are marked
   ``purged`` and the blobs only they used are deleted (the ``artifact_blobs`` row and the file).  A tombstone with no
   ``purge_after`` (an imported one) is given the standard 30-day hold counted from the first pass that sees it and is
-  not purged on that pass.  Every version of a live (or retracted, archived) artifact is kept, so old versions count
+  not purged on that pass.  An undated retraction is kept, as are live and archived artifacts, so old versions count
   toward the quota.  Never purged: ``legal_hold`` artifacts, a version a pending or live share points at, and any blob a
   kept version's manifest still names.  A version whose blob is mid-publish (per-sha lock held) waits for the next pass.
-* **usage**: ``member_usage.bytes_used`` (current plus kept old versions, including retractions) is recomputed under the member_usage row lock.
+* **usage**: ``member_usage.bytes_used`` (current plus kept old versions of live artifacts) is recomputed under the member_usage row lock.
 
 Pending-intake needs no sweep: the cap is enforced when an item is claimed and the original never expired pending items.
 Each duty is isolated: one that raises is named in ``SweepReport.failed`` (logged by exception type only).
@@ -65,7 +65,7 @@ TOMBSTONE_HOLD: Final = timedelta(days=30)
 EXPIRY_FLOOR: Final = timedelta(days=7)
 _BLOB_BATCH: Final = 500
 _PURGE_BATCH: Final = 200
-_RETAINED_QUOTA: Final = "lifecycle <> 'tombstoned'"
+_LIVE_QUOTA: Final = "lifecycle NOT IN ('retracted','tombstoned')"
 
 
 @dataclass(frozen=True)
@@ -424,7 +424,7 @@ class Housekeeper:
         due = await self.pool.fetch(
             "SELECT v.version_id FROM artifact_versions v JOIN artifacts a ON a.artifact_id = v.artifact_id "
             "WHERE v.state <> 'purged' AND NOT a.legal_hold "
-            "AND a.lifecycle = 'tombstoned' AND a.purge_after IS NOT NULL AND a.purge_after < $1 "
+            "AND a.lifecycle IN ('tombstoned','retracted') AND a.purge_after IS NOT NULL AND a.purge_after < $1 "
             "AND NOT EXISTS (SELECT 1 FROM shares s WHERE s.version_id = v.version_id "
             "                AND s.state IN ('pending','live')) "
             "ORDER BY v.created_at LIMIT $2",
@@ -465,7 +465,7 @@ class Housekeeper:
                     done = await conn.execute(
                         "UPDATE artifact_versions v SET state='purged', purged_at=now() FROM artifacts a "
                         "WHERE v.version_id=$1 AND v.state <> 'purged' AND a.artifact_id = v.artifact_id "
-                        "AND NOT a.legal_hold AND a.lifecycle = 'tombstoned' "
+                        "AND NOT a.legal_hold AND a.lifecycle IN ('tombstoned','retracted') "
                         "AND a.purge_after IS NOT NULL AND a.purge_after < $2 "
                         "AND NOT EXISTS (SELECT 1 FROM shares s WHERE s.version_id = v.version_id "
                         "                AND s.state IN ('pending','live'))",
@@ -501,7 +501,7 @@ class Housekeeper:
             "SELECT u.member_id FROM member_usage u LEFT JOIN (SELECT owner, sum(size_bytes + "
             + retained_bytes_sql("artifacts")
             + ") AS s FROM artifacts "
-            f"WHERE {_RETAINED_QUOTA} GROUP BY owner) a ON a.owner = u.member_id "
+            f"WHERE {_LIVE_QUOTA} GROUP BY owner) a ON a.owner = u.member_id "
             "WHERE u.bytes_used <> coalesce(a.s, 0)"
         )
         fixed = 0
@@ -515,7 +515,7 @@ class Housekeeper:
                 actual = await conn.fetchval(
                     "SELECT coalesce(sum(size_bytes + "
                     + retained_bytes_sql("artifacts")
-                    + f"), 0) FROM artifacts WHERE owner=$1 AND {_RETAINED_QUOTA}",
+                    + f"), 0) FROM artifacts WHERE owner=$1 AND {_LIVE_QUOTA}",
                     member,
                 )
                 done = await conn.execute(

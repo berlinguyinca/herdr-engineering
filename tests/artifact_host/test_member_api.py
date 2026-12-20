@@ -523,7 +523,10 @@ def test_quota_is_enforced_and_settled_on_delete(host: Host) -> None:
     assert publish_files(host, s, aid, {"index.html": b"x" * 11}).status == 200
     assert call(host, s, "POST", f"/artifacts/{aid}/delete", {"confirm": True}).status == 200
     [u] = host.rows("SELECT bytes_used, bytes_retracted FROM member_usage WHERE member_id='alice'")
-    assert u["bytes_used"] == 11 and u["bytes_retracted"] == 11
+    assert u["bytes_used"] == 0 and u["bytes_retracted"] == 11
+    assert host.rows(
+        "SELECT purge_after >= updated_at + interval '30 days' AS held FROM artifacts WHERE lifecycle='retracted'"
+    )[0]["held"]
     assert call(host, s, "GET", f"/artifacts/{aid}").status == 404
 
 
@@ -543,9 +546,7 @@ def test_old_versions_count_toward_the_quota_and_settle_on_delete(host: Host) ->
     assert u["bytes_used"] == 20
     assert call(host, s, "POST", f"/artifacts/{aid}/delete", {"confirm": True}).status == 200
     [u] = host.rows("SELECT bytes_used, bytes_retracted FROM member_usage WHERE member_id='alice'")
-    assert u["bytes_used"] == 20 and u["bytes_retracted"] == 20
-    next_id = create(host, s)
-    assert publish_files(host, s, next_id, {"index.html": b"z" * 6}).status == 413
+    assert u["bytes_used"] == 0 and u["bytes_retracted"] == 20
 
 
 def test_create_is_idempotent(host: Host) -> None:
@@ -943,7 +944,7 @@ def test_pending_accept_and_discard_settle_quota(host: Host) -> None:
     host.execute("UPDATE artifacts SET intake='pending' WHERE artifact_id=$1", aid)
     assert call(host, s, "POST", f"/pending/{aid}/discard").status == 200
     [u] = host.rows("SELECT bytes_used, bytes_retracted FROM member_usage WHERE member_id='alice'")
-    assert u["bytes_used"] == 5 and u["bytes_retracted"] == 5
+    assert u["bytes_used"] == 0 and u["bytes_retracted"] == 5
     aid2 = create(host, s)
     host.execute("UPDATE artifacts SET intake='pending' WHERE artifact_id=$1", aid2)
     assert call(host, s, "POST", f"/pending/{aid2}/accept").status == 200
@@ -1025,7 +1026,9 @@ def test_member_web_unchanged_when_enforce_off(migrated_dsn, tmp_path) -> None:
         assert call(h, sign_in(h, "alice"), "GET", "/me").status == 200
 
 
-def test_member_web_refuses_when_snapshot_unavailable_and_enforce_on(migrated_dsn, tmp_path) -> None:
+def test_member_web_refuses_when_snapshot_unavailable_and_enforce_on(
+    migrated_dsn, tmp_path
+) -> None:
     from tests.artifact_host.seed import running_host
 
     with running_host(migrated_dsn, tmp_path, _enforcing(tmp_path)) as h:  # no access.json at all

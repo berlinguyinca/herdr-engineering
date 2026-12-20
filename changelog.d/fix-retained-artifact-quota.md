@@ -1,3 +1,3 @@
-### Fixed: quota accounting for retracted artifacts
+### Fixed: recovery window for member-deleted artifacts
 
-Deleting or discarding an artifact hides it and revokes shares. Its retained versions still count against the member storage limit. Housekeeping recalculates usage for existing accounts, so members near their limit may need an increased allowance. No blobs are deleted by this change.
+Member deletion and discard now start a 30-day recovery window. Housekeeping then removes unreferenced versions and blobs. Legal holds, live or pending shares, and blobs used by other versions remain protected. Older retractions without an explicit purge date remain untouched.

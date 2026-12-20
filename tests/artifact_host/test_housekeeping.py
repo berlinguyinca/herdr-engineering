@@ -353,12 +353,12 @@ def test_usage_drift_is_reported_and_fixed(migrated_dsn, tmp_path) -> None:
             "INSERT INTO member_usage (member_id, bytes_used) VALUES ('alice', 7), ('bob', 10), ('ghost', 5)"
         )
         report = await env.keeper.run_once(utc())
-        assert report.usage_corrected == 2  # alice (7 -> 1149) and ghost (5 -> 0)
+        assert report.usage_corrected == 2  # alice (7 -> 150) and ghost (5 -> 0)
         used = {
             r["member_id"]: r["bytes_used"]
             for r in await env.pool.fetch("SELECT * FROM member_usage")
         }
-        assert used == {"alice": 1149, "bob": 10, "ghost": 0}
+        assert used == {"alice": 150, "bob": 10, "ghost": 0}
         assert (await env.keeper.run_once(utc())).usage_corrected == 0
 
     run(migrated_dsn, tmp_path, body)
@@ -1057,5 +1057,35 @@ def test_housekeeping_without_a_registry_snapshot_revokes_nothing(migrated_dsn, 
         assert (await _with_registry(env, tmp_path / "access").run_once(utc())).shares_revoked == 0
         assert (await env.keeper.run_once(utc())).shares_revoked == 0  # no registry configured
         assert await env.state(sid) == "live"
+
+    run(migrated_dsn, tmp_path, body)
+
+
+def test_member_retraction_recovers_for_thirty_days_and_only_unshared_blobs_expire(
+    migrated_dsn, tmp_path
+):
+    async def body(env: Env) -> None:
+        shas = await _seed_versions(
+            env,
+            "gone",
+            [("v1", b"one", 3 * DAY), ("v2", b"both", 2 * DAY)],
+            lifecycle="retracted",
+            purge_after=30 * DAY,
+        )
+        await _seed_versions(env, "live", [("v3", b"both", 2 * DAY)])
+        held = await _seed_versions(
+            env,
+            "held",
+            [("v4", b"hold", DAY)],
+            lifecycle="retracted",
+            legal_hold=True,
+            purge_after=-DAY,
+        )
+        assert (await env.keeper.run_once(utc() + 29 * DAY)).versions_purged == 0
+        assert env.blobs.exists(shas["v1"])
+        assert (await env.keeper.run_once(utc() + 31 * DAY)).versions_purged == 2
+        assert not env.blobs.exists(shas["v1"]) and not await _has_row(env, shas["v1"])
+        assert env.blobs.exists(shas["v2"]) and env.blobs.exists(held["v4"])
+        assert (await env.keeper.run_once(utc() + 32 * DAY)).versions_purged == 0
 
     run(migrated_dsn, tmp_path, body)
