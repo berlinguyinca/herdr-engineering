@@ -968,6 +968,8 @@ def _archive_operation(state, key):
 
 
 def _receipt_reason(receipt):
+    if receipt["status"] == "running":
+        return None
     result = receipt.get("result") or {}
     return str(
         receipt.get("error")
@@ -1028,7 +1030,8 @@ def _session(plan, state, transport, target, root, save):
                 state["status"] = "pending"
             else:
                 state["status"] = "pending" if receipt["status"] == "running" else "blocked"
-                state["error"] = _receipt_reason(receipt)
+                if reason := _receipt_reason(receipt):
+                    state["error"] = reason
             return
         descriptor, data = _live_with_retry(
             transport, target, root, state["sessionId"], state["pid"]
