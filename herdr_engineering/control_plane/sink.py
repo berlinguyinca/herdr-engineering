@@ -420,7 +420,7 @@ class DurableEventSink:
                 predicate += f" AND {key} > ($3,$4)"
             select = f"""SELECT tableoid, ctid::text, payload->>'occurred_at', source_timestamp, schema_version,
                                 COALESCE(actor->>'id',''), event_id
-                         FROM {table} WHERE entity_type='resource_usage' AND (schema_version < 2 OR payload <> '{{}}'::jsonb){predicate}
+                         FROM {table} WHERE entity_type='resource_usage' AND (schema_version < 2 OR payload - '_envelope' <> '{{}}'::jsonb){predicate}
                          ORDER BY COALESCE(actor->>'id',''), event_id LIMIT 1000"""
             delete = f"""DELETE FROM {table} WHERE entity_type='resource_usage'
                          AND tableoid=$1 AND ctid=ANY($2::text[]::tid[])"""
@@ -457,7 +457,15 @@ class DurableEventSink:
                 result = await conn.execute(delete, partition, tids)
                 removed += int(result.split()[-1])
             if has_receipts:
-                await conn.execute("UPDATE pg_temp.resource_receipts SET payload='{}'::jsonb")
+                # Checkpoint tail admission compares the original digest even when the
+                # measurement has expired. Persist only that field from the envelope.
+                await conn.execute("""
+                    UPDATE pg_temp.resource_receipts SET payload = CASE
+                        WHEN jsonb_typeof(payload #> '{_envelope,content_sha256}') = 'string'
+                        THEN jsonb_build_object('_envelope', jsonb_build_object(
+                            'content_sha256', payload #> '{_envelope,content_sha256}'))
+                        ELSE '{}'::jsonb END
+                """)
                 await conn.execute(f"INSERT INTO {table} SELECT * FROM pg_temp.resource_receipts")
             if len(rows) < 1000 or tuple(rows[-1][-2:]) == end:
                 await conn.execute("DELETE FROM resource_retention_cursor WHERE event_table=$1", table)

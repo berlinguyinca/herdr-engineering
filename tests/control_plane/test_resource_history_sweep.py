@@ -1,4 +1,7 @@
 import datetime as dt
+import json
+
+from herdr_engineering.control_plane.envelope import SourceLedger
 
 from herdr_engineering.control_plane.api import ControlPlaneServer
 from herdr_engineering.control_plane.repo import ControlPlaneRepo
@@ -120,11 +123,19 @@ def test_resource_history_prune_keeps_recent_and_operational_rows():
                 runner.run(conn.execute(migration.with_name("0046_projection_checkpoints.sql").read_text()))
                 runner.run(conn.execute("""INSERT INTO fabric_events
                     (entity_type,source_timestamp,payload,event_id,schema_version,source_sequence)
-                    VALUES('resource_usage','2019-01-01','{"kind":"cpu","value":123}','admission',2,42)"""))
+                    VALUES('resource_usage','2019-01-01','{"kind":"cpu","value":123,"_envelope":{"content_sha256":"saved","extra":"remove"}}','admission',2,42)"""))
                 sink.prune_events_before("resource_usage", cutoff)
                 identity = runner.run(conn.fetchrow(
                     "SELECT source_sequence, payload::text FROM fabric_events WHERE event_id='admission'"))
-                assert identity and tuple(identity) == (42, "{}")
+                assert identity and identity[0] == 42
+                ledger = SourceLedger()
+                row = {"event_id": "admission", "source": "cpu", "source_sequence": 42,
+                       "ingest_timestamp": "2019-01-01T00:00:00Z"}
+                ledger.replay_tail([{**row, "payload": {"_envelope": {"content_sha256": "saved"}}}])
+                ledger.replay_tail([{**row, "payload": identity[1]}])
+                assert json.loads(identity[1]) == {"_envelope": {"content_sha256": "saved"}}
+                for _ in range(2):
+                    sink.prune_events_before("resource_usage", cutoff)
                 changes = runner.run(conn.fetch("SELECT operation FROM projection_event_changes ORDER BY position"))
                 assert [r["operation"] for r in changes] == ["I", "D", "I"]
             finally:
