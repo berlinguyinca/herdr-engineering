@@ -158,9 +158,9 @@ for (const [name, slug, css, regions] of TEETH) {
   test(`the gate has teeth: ${name}`, async () => {
     const s = surface(slug);
     const shot = await capture(browser, srv.info, s, 'desktop', 'light', { extraCss: css });
-    const page = await checkAgainstBaseline(browser, shot.page, slug, 'desktop', 'light');
+    const page = await checkAgainstBaseline(browser, shot.page, slug, 'desktop', 'light', { report: false });
     const comp = [];
-    for (const name2 of regions) comp.push(await checkRegion(browser, shot.regions[name2], slug, name2, 'light'));
+    for (const name2 of regions) comp.push(await checkRegion(browser, shot.regions[name2], slug, name2, 'light', { report: false }));
     const caught = !page.ok || comp.some((c) => !c.ok);
     assert.ok(caught, `not caught: page ${page.pct.toFixed(4)}% (budget ${CFG.screenshots.max_diff_pct}%)${comp.map((c) => `, ${c.name} ${c.pct.toFixed(4)}%`).join('')}`);
     for (const c of comp) assert.ok(!c.ok, `the component ${c.name} should fail on its own (${c.pct.toFixed(4)}%)`);

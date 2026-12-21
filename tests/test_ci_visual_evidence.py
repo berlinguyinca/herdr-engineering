@@ -41,3 +41,12 @@ def test_visual_archive_contains_only_failed_views(tmp_path):
     for name in files:
         assert (tmp_path / "archive" / name).read_bytes() == png
         assert str(tmp_path / "archive" / name) in result.stdout
+
+
+def test_deliberate_css_defects_do_not_write_evidence():
+    suite = (ROOT / "tests/visual/ui-gates-visual.test.mjs").read_text()
+    intentional, real = suite.split("// ---- the compare itself:")
+    calls = [line for line in intentional.splitlines() if "await checkAgainstBaseline(" in line or "await checkRegion(" in line]
+    assert len(calls) == 2
+    assert all("report: false" in call for call in calls)
+    assert "report: false" not in real
