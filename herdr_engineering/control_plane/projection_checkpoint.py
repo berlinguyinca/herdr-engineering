@@ -39,6 +39,7 @@ PROJECTION_SCHEMA_VERSION = 3
 # NO_STATE_CHANGE: cli.py only registers the sweep subcommand; no restored state changes.
 # NO_STATE_CHANGE: cli.py only adds the sweep inbox/ack/done/reopen subcommands and store options; the sweep store is separate from projection state, so no restored state changes.
 # NO_STATE_CHANGE: cli.py only adds the sweep close-stale, scan and conflicts subcommands; they read pane state and write the sweep store, never projection state, so no restored state changes.
+# NO_STATE_CHANGE: cli.py checks for legacy artifact ownership on keyed startup without changing projection state.
 # NO_STATE_CHANGE: projection_store only names the oversized section in CheckpointInvalid and logs each section's decoded size; restored state is unchanged.
 
 # NO_STATE_CHANGE: the projection checkpoint is now written as a sectioned stream
