@@ -481,6 +481,32 @@ async def _discard(conn) -> None:
         conn.terminate()
 
 
+class ArtifactActivity:
+    """Per-process claim progress, independent of the general worker liveness probe."""
+
+    def __init__(self, heartbeat: Path | None):
+        self.heartbeat = heartbeat
+        self.last_claim: str | None = None
+
+    def record(self, *, enabled: bool, claimed: int, failed: bool) -> None:
+        if self.heartbeat is None:
+            return
+        from .collab_bridge_files import atomic_write_json
+
+        now = datetime.now(UTC).isoformat()
+        state = "idle" if enabled else "disabled"
+        if claimed:
+            self.last_claim = now
+            state = "claimed"
+        if failed:
+            state = "error"
+        try:
+            atomic_write_json(self.heartbeat.parent, self.heartbeat.name + ".artifacts.json",
+                              {"checked_at": now, "state": state, "last_claim": self.last_claim}, mode=0o600)
+        except (OSError, ValueError) as exc:
+            log.warning("artifact worker heartbeat could not be written: %s", exc)
+
+
 def _touch(heartbeat: Path | None) -> None:
     if heartbeat is None:
         return
@@ -533,6 +559,8 @@ async def run_worker(conn, *, interval: float = 30.0, stop: asyncio.Event | None
     stop = stop or asyncio.Event()
     failed = 0
 
+    activity = ArtifactActivity(heartbeat)
+
     def beat() -> None:
         _touch(heartbeat)
 
@@ -552,6 +580,14 @@ async def run_worker(conn, *, interval: float = 30.0, stop: asyncio.Event | None
                     break
                 if summary and summary.get("step_errors") and connect is not None and not await _connection_alive(conn):
                     raise ConnectionError("the postgres connection was lost during the pass")
+                if summary:
+                    activity.record(
+                        enabled=bool(conn is not None and stores.get("worker_id")
+                                     and stores.get("artifact_job_runner") is not None
+                                     and stores.get("max_artifact_jobs", 1) > 0),
+                        claimed=summary.get("artifact_jobs_claimed", 0),
+                        failed="artifact_jobs" in summary.get("step_errors", {}),
+                    )
                 if failed:
                     log.warning("worker recovered after %d failed pass(es)", failed)
                 failed = 0
