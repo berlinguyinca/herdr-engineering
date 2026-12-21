@@ -146,6 +146,19 @@
 # kept. Nothing from it is printed by this script or written to a receipt.
 set -euo pipefail
 
+# GNU and BSD stat use different format flags and permission specifiers.
+deploy_stat() {
+  local field=$1
+  case "$field" in a|u|g|s) ;; *) return 2 ;; esac
+  if [ "$OSTYPE" = darwin ] || [[ "$OSTYPE" == darwin* ]] || [[ "$OSTYPE" == freebsd* ]]; then
+    if [ "$field" = a ]; then field=Lp; fi
+    if [ "$field" = s ]; then field=z; fi
+    stat -f "%$field" "$2"
+  else
+    stat -c "%$field" -- "$2"
+  fi
+}
+
 REF="origin/main"; DRY=0; FETCH=1; ALLOW_DIVERGENT=0; COLLAB_LOCK_WAIT=300; DEPLOY_LOCK_WAIT=600
 CHECKPOINT_LOCK_WAIT=420; PAUSE_WORKER=0; WORKER_PAUSED=0
 CHECKPOINT_TIMEOUT=21600; CHECKPOINT_MEMORY=""; PREWARM_NAME=; PREWARM_PID=
@@ -275,7 +288,7 @@ if [ "$(basename "$CENTRAL_REAL")" != "fleet-config.yaml" ]; then
   echo "central fleet config must be named fleet-config.yaml (it is mounted as $MOUNT_TARGET): $CENTRAL_REAL" >&2
   exit 1
 fi
-OTHERS="$(find "$FLEET_DIR" -mindepth 1 -maxdepth 1 ! -name fleet-config.yaml ! -name '.fleet-config.yaml.*.tmp' -printf '%f ' 2>/dev/null || true)"
+OTHERS="$(find "$FLEET_DIR" -mindepth 1 -maxdepth 1 ! -name fleet-config.yaml ! -name '.fleet-config.yaml.*.tmp' -exec printf '%s ' {} +)"
 if [ -n "$OTHERS" ]; then
   echo "$FLEET_DIR must hold only fleet-config.yaml (the directory is mounted into the containers); also found: $OTHERS" >&2
   echo "move the file into its own directory (default ~/.config/herdr-engineering/fleet/) and leave a symlink at the old path" >&2
@@ -290,14 +303,14 @@ check_github_app_dir() {   # nothing printed but names; never the key
   if [ -L "$d" ] || [ ! -d "$d" ]; then
     echo "$d must be a real directory (not a symlink or a file)" >&2; return 1
   fi
-  if [ "$(stat -c %u "$d")" != "$(id -u)" ]; then
+  if [ "$(deploy_stat u "$d")" != "$(id -u)" ]; then
     echo "$d must be owned by the deploying user (uid $(id -u))" >&2; return 1
   fi
-  mode="$(stat -c %a "$d")"
+  mode="$(deploy_stat a "$d")"
   if [ "$mode" != 700 ]; then
     echo "$d must be mode 0700 (it is $mode): chmod 700 $d" >&2; return 1
   fi
-  others="$(find "$d" -mindepth 1 -maxdepth 1 ! -name github-app.pem -printf '%f ' 2>/dev/null || true)"
+  others="$(find "$d" -mindepth 1 -maxdepth 1 ! -name github-app.pem -exec printf '%s ' {} +)" || return 1
   if [ -n "$others" ]; then
     echo "$d must hold only github-app.pem (the directory is mounted into control-plane-web); also found: $others" >&2
     return 1
@@ -307,10 +320,10 @@ check_github_app_dir() {   # nothing printed but names; never the key
   if [ -L "$f" ] || [ ! -f "$f" ]; then
     echo "$f must be a regular file (not a symlink)" >&2; return 1
   fi
-  if [ "$(stat -c %u "$f")" != "$(id -u)" ]; then
+  if [ "$(deploy_stat u "$f")" != "$(id -u)" ]; then
     echo "$f must be owned by the deploying user (uid $(id -u))" >&2; return 1
   fi
-  mode="$(stat -c %a "$f")"
+  mode="$(deploy_stat a "$f")"
   if [ "$mode" != 600 ] && [ "$mode" != 400 ]; then
     echo "$f must be mode 0600 or 0400 (it is $mode): chmod 600 $f" >&2; return 1
   fi
@@ -326,14 +339,14 @@ check_apps_dir() {   # names and sizes only, never content
   if [ -L "$d" ] || [ ! -d "$d" ]; then
     echo "$d must be a real directory (not a symlink or a file)" >&2; return 1
   fi
-  if [ "$(stat -c %u "$d")" != "$(id -u)" ]; then
+  if [ "$(deploy_stat u "$d")" != "$(id -u)" ]; then
     echo "$d must be owned by the deploying user (uid $(id -u))" >&2; return 1
   fi
-  mode="$(stat -c %a "$d")"
+  mode="$(deploy_stat a "$d")"
   if [ "$mode" != 700 ]; then
     echo "$d must be mode 0700 (it is $mode): chmod 700 $d" >&2; return 1
   fi
-  others="$(find "$d" -mindepth 1 -maxdepth 1 ! -name apps.key -printf '%f ' 2>/dev/null || true)"
+  others="$(find "$d" -mindepth 1 -maxdepth 1 ! -name apps.key -exec printf '%s ' {} +)" || return 1
   if [ -n "$others" ]; then
     echo "$d must hold only apps.key (the directory is mounted into control-plane-web); also found: $others" >&2
     return 1
@@ -343,15 +356,15 @@ check_apps_dir() {   # names and sizes only, never content
   if [ -L "$f" ] || [ ! -f "$f" ]; then
     echo "$f must be a regular file (not a symlink)" >&2; return 1
   fi
-  if [ "$(stat -c %u "$f")" != "$(id -u)" ]; then
+  if [ "$(deploy_stat u "$f")" != "$(id -u)" ]; then
     echo "$f must be owned by the deploying user (uid $(id -u))" >&2; return 1
   fi
-  mode="$(stat -c %a "$f")"
+  mode="$(deploy_stat a "$f")"
   if [ "$mode" != 600 ]; then
     echo "$f must be mode 0600 (it is $mode): chmod 600 $f" >&2; return 1
   fi
-  if [ "$(stat -c %s "$f")" != 32 ]; then
-    echo "$f must be exactly 32 bytes (it is $(stat -c %s "$f")): head -c 32 /dev/urandom > $f" >&2; return 1
+  if [ "$(deploy_stat s "$f")" != 32 ]; then
+    echo "$f must be exactly 32 bytes (it is $(deploy_stat s "$f")): head -c 32 /dev/urandom > $f" >&2; return 1
   fi
 }
 check_apps_dir || exit 1
@@ -364,18 +377,20 @@ check_pipelines_dir() {   # names only, never content
   if [ -L "$d" ] || [ ! -d "$d" ]; then
     echo "$d must be a real directory (not a symlink or a file)" >&2; return 1
   fi
-  if [ "$(stat -c %u "$d")" != "$(id -u)" ]; then
+  if [ "$(deploy_stat u "$d")" != "$(id -u)" ]; then
     echo "$d must be owned by the deploying user (uid $(id -u))" >&2; return 1
   fi
-  if [ $(( 0$(stat -c %a "$d") & 022 )) != 0 ]; then
+  local permissions
+  permissions="$(deploy_stat a "$d")" || return 1
+  if [ $(( 0$permissions & 022 )) != 0 ]; then
     echo "$d must not be writable by group or other: chmod 755 $d" >&2; return 1
   fi
-  bad="$(find "$d" -mindepth 1 -maxdepth 1 \( ! -type f -o ! -name '*.yaml' -o -perm /022 -o -size +64k \) -printf '%f ' 2>/dev/null || true)"
+  bad="$(find "$d" -mindepth 1 -maxdepth 1 \( ! -type f -o ! -name '*.yaml' -o -perm -020 -o -perm -002 -o -size +65536c \) -exec printf '%s ' {} +)" || return 1
   if [ -n "$bad" ]; then
     echo "$d must hold only regular *.yaml files of at most 64 KiB, not writable by group/other (it is mounted into control-plane-web); found: $bad" >&2
     return 1
   fi
-  n="$(find "$d" -mindepth 1 -maxdepth 1 -printf . | wc -c)"
+  n="$(find "$d" -mindepth 1 -maxdepth 1 -print0 | tr -cd '\000' | wc -c)" || return 1
   if [ "$n" -gt 256 ]; then echo "$d holds $n files (at most 256)" >&2; return 1; fi
 }
 check_pipelines_dir || exit 1
@@ -560,7 +575,7 @@ web_egress_preflight || exit 1
 only_file() {
   [ -d "$1" ] || return 0
   local others
-  others="$(find "$1" -mindepth 1 -maxdepth 1 ! -name "$2" ! -name ".$2.*.tmp" -printf '%f ' 2>/dev/null || true)"
+  others="$(find "$1" -mindepth 1 -maxdepth 1 ! -name "$2" ! -name ".$2.*.tmp" -exec printf '%s ' {} +)" || return 1
   if [ -n "$others" ]; then
     echo "$1 must hold only $2 (it is mounted into a container); also found: $others" >&2
     return 1
@@ -657,8 +672,14 @@ elif [ -n "$(docker ps -q --filter "label=com.docker.compose.project=$AH_PROJECT
 # control plane's), with this deploy's config directory. The only place the host's variables are set (see the refusal above).
 ah_run() {
   local tree="$1" tag="$2"; shift 2
+  # Both release trees are disposable. Keep the relay bind readable across
+  # restarts, even with umask 077, using the config of the requested ref.
+  if [ "$1" = up ] && [[ " $* " == *" artifact-host-relay "* ]]; then
+    install -m 0644 "$tree/deploy/artifact-host/relay/nginx.conf" "$AH_DIR/relay-nginx.conf.tmp" \
+      && mv -f "$AH_DIR/relay-nginx.conf.tmp" "$AH_DIR/relay-nginx.conf" || return 1
+  fi
   HERDR_ARTIFACT_HOST_TAG="$tag" HERDR_ARTIFACT_HOST_DIR="$AH_DIR" \
-    docker compose -p "$AH_PROJECT" -f "$tree/deploy/artifact-host/compose.yaml" "$@"
+    docker compose -p "$AH_PROJECT" -f "$tree/deploy/artifact-host/compose.yaml" -f "$HERE/relay-mount.yaml" "$@"
 }
 ah_compose() { ah_run "$WORK" "$TAG" "$@"; }
 AH_MIGRATED=0        # set when the deploy may have changed the SCHEMA (a failed migration, or the applied-migration count moved)
@@ -743,7 +764,7 @@ if [ "$COLLAB" = 1 ] && grep -q 'fabric-listener' "$WORK/herdr_engineering/cli.p
     if [ "$DRY" = 1 ]; then export HERDR_COLLAB_FABRIC_WHOIS_DIR="$ENV_DIR/fabric-whois"
     else export HERDR_COLLAB_FABRIC_WHOIS_DIR="$HOME/.local/share/herdr-engineering/collab-fabric-whois"; fi
     COLLAB_FILES+=(-f "$WORK/deploy/control-plane/compose.collab-fabric.yaml")
-    EDGE_SERVICE=(fabric-whois "${EDGE_SERVICE[@]}")
+    EDGE_SERVICE=(fabric-whois ${EDGE_SERVICE[@]+"${EDGE_SERVICE[@]}"})
     FABRIC_SERVICE=(fabric-whois)
     echo "fabric-trust listener: $FABRIC_HOST:$FABRIC_PORT (whois sidecar fabric-whois)"
     # Host hardening the listener relies on but a deploy cannot install (root): warn, never fail.
@@ -768,7 +789,7 @@ if [ "$COLLAB" = 1 ] && grep -q 'fabric-listener' "$WORK/herdr_engineering/cli.p
   fi
 fi
 
-COMPOSE_FILES=(-f "$WORK/deploy/control-plane/compose.yaml" "${COLLAB_FILES[@]}")
+COMPOSE_FILES=(-f "$WORK/deploy/control-plane/compose.yaml" ${COLLAB_FILES[@]+"${COLLAB_FILES[@]}"})
 if [ "$WEB_EGRESS_COMPOSE_ENABLED" = 1 ]; then
   COMPOSE_FILES+=(-f "$WEB_EGRESS_OVERLAY")
 fi
@@ -791,7 +812,7 @@ if [ -f "$WORK/deploy/control-plane/compose.jobs.yaml" ] && [ -f "$WORK/deploy/c
     echo "the herdr-jobs container needs the host docker socket, but $JOBS_DOCKER_SOCK is not a socket (is docker running here?); not deploying" >&2
     exit 1
   fi
-  JOBS_DOCKER_GID="$(stat -c %g "$JOBS_DOCKER_SOCK")"
+  JOBS_DOCKER_GID="$(deploy_stat g "$JOBS_DOCKER_SOCK")"
   if ! [[ "${JOBS_DOCKER_GID:-}" =~ ^[0-9]+$ ]]; then
     echo "cannot read the group of the docker socket $JOBS_DOCKER_SOCK for the herdr-jobs container" >&2
     exit 1
@@ -849,7 +870,7 @@ if [ "$DRY" = 1 ]; then
     # -q prints nothing on success; errors are withheld so no value can leak.
     if HERDR_CP_FLEET_DIR="$FLEET_DIR" HERDR_CP_GITHUB_APP_DIR="$GITHUB_APP_DIR" \
         HERDR_CP_APPS_DIR="$APPS_DIR" HERDR_CP_PIPELINES_DIR="$PIPELINES_DIR" HERDR_CP_IMAGE_TAG="$TAG" HERDR_CP_GIT_COMMIT="$SHA" \
-        docker compose --env-file "$ENV_FILE" -p "$PROJECT" "${COMPOSE_FILES[@]}" config -q >/dev/null 2>&1; then
+        docker compose --env-file "$ENV_FILE" -p "$PROJECT" ${COMPOSE_FILES[@]+"${COMPOSE_FILES[@]}"} config -q >/dev/null 2>&1; then
       echo "[dry-run] docker compose config: valid"
     else
       echo "[dry-run] docker compose config FAILED (details withheld; they could contain values)" >&2
@@ -870,7 +891,7 @@ if [ "$DRY" = 1 ]; then
     if docker compose version >/dev/null 2>&1; then
       if HERDR_CP_FLEET_DIR="$FLEET_DIR" HERDR_CP_GITHUB_APP_DIR="$GITHUB_APP_DIR" \
           HERDR_CP_APPS_DIR="$APPS_DIR" HERDR_CP_PIPELINES_DIR="$PIPELINES_DIR" HERDR_CP_IMAGE_TAG="$TAG" HERDR_CP_GIT_COMMIT="$SHA" \
-          docker compose --env-file "$ENV_FILE" -p "$PROJECT" --profile memory "${COMPOSE_FILES[@]}" config -q >/dev/null 2>&1; then
+          docker compose --env-file "$ENV_FILE" -p "$PROJECT" --profile memory ${COMPOSE_FILES[@]+"${COMPOSE_FILES[@]}"} config -q >/dev/null 2>&1; then
         echo "[dry-run] docker compose --profile memory config: valid"
       else
         echo "[dry-run] docker compose --profile memory config FAILED (details withheld; they could contain values)" >&2
@@ -917,7 +938,7 @@ if [ "$DRY" = 1 ]; then
     echo "[dry-run] would stop after checkpoint prewarm and record checkpoint_ready"
     exit 0
   fi
-  echo "[dry-run] would build herdr-engineering:$TAG and recreate ${APP_SERVICES[*]} ${EDGE_SERVICE[*]}${SHARE_SERVICE[*]:+ ${SHARE_SERVICE[*]}}"
+  echo "[dry-run] would build herdr-engineering:$TAG and recreate ${APP_SERVICES[*]}${EDGE_SERVICE[*]:+ ${EDGE_SERVICE[*]}}${SHARE_SERVICE[*]:+ ${SHARE_SERVICE[*]}}"
   exit 0
 fi
 
@@ -929,15 +950,15 @@ check_fabric_token_dir() {   # create it 0700 when missing, then verify it; neve
   if [ -L "$d" ] || [ ! -d "$d" ]; then
     echo "$d (the fabric-gateway token mount) must be a real directory (not a symlink or a file)" >&2; return 1
   fi
-  if [ "$(stat -c %u "$d")" != "$(id -u)" ]; then
+  if [ "$(deploy_stat u "$d")" != "$(id -u)" ]; then
     echo "$d (the fabric-gateway token mount) must be owned by the deploying user (uid $(id -u)); docker creates it root-owned when it is missing at compose time" >&2; return 1
   fi
-  mode="$(stat -c %a "$d")"
+  mode="$(deploy_stat a "$d")"
   if [ "$mode" != 700 ]; then
     echo "$d (the fabric-gateway token mount) must be mode 0700 (it is $mode): chmod 700 $d" >&2; return 1
   fi
-  if [ -L "$d/token" ] || [ ! -f "$d/token" ] || [ "$(stat -c %u "$d/token")" != "$(id -u)" ] ||
-     [ "$(stat -c %a "$d/token")" != 600 ] || ! python3 -c 'import pathlib,sys; token = pathlib.Path(sys.argv[1]).read_text(encoding="ascii").strip(); sys.exit(not token or len(token) > 4096 or not token.isprintable())' "$d/token" 2>/dev/null; then
+  if [ -L "$d/token" ] || [ ! -f "$d/token" ] || [ "$(deploy_stat u "$d/token")" != "$(id -u)" ] ||
+     [ "$(deploy_stat a "$d/token")" != 600 ] || ! python3 -c 'import pathlib,sys; token = pathlib.Path(sys.argv[1]).read_text(encoding="ascii").strip(); sys.exit(not token or len(token) > 4096 or not token.isprintable())' "$d/token" 2>/dev/null; then
     echo "Provision a nonempty user-owned 0600 fabric gateway token at $d/token before deployment" >&2
     return 1
   fi
@@ -1023,7 +1044,7 @@ if [ "$COLLAB" = 1 ]; then
   # collab-public runs as HERDR_COLLAB_CERT_UID and must be able to read its 0700 slice dir.
   WANT_UID="$(grep -E '^HERDR_COLLAB_CERT_UID=' "$ENV_FILE" | cut -d= -f2- | tr -d "'\"" || true)"
   WANT_UID="${WANT_UID:-1000}"
-  HAVE_UID="$(stat -c %u "$COLLAB_DIR" 2>/dev/null || id -u)"
+  HAVE_UID="$(deploy_stat u "$COLLAB_DIR" 2>/dev/null || id -u)"
   if [ "$HAVE_UID" != "$WANT_UID" ]; then
     echo "WARNING: $COLLAB_DIR is owned by uid $HAVE_UID but collab-public runs as uid $WANT_UID" \
          "(control_plane.compose.HERDR_COLLAB_CERT_UID); it will not be able to read its config." \
@@ -1046,7 +1067,7 @@ deploy_lock_phase build
 # A failed build exits here: no running service or installed profile changed.
 memory_client_build || exit 1
 docker build -q -f "$WORK/deploy/fabric-stack/Dockerfile" --build-arg "GIT_COMMIT=$SHA" \
-  "${MEMORY_CLIENT_BUILD_ARGS[@]}" -t "herdr-engineering:$TAG" "$WORK" >/dev/null
+  ${MEMORY_CLIENT_BUILD_ARGS[@]+"${MEMORY_CLIENT_BUILD_ARGS[@]}"} -t "herdr-engineering:$TAG" "$WORK" >/dev/null
 # The jobs image is the same commit's scheduler and job scripts on top of the image just built.
 if [ "$JOBS" = 1 ]; then
   docker build -q -f "$WORK/deploy/control-plane/jobs/Dockerfile" --build-arg "BASE_IMAGE=herdr-engineering:$TAG" \
@@ -1250,7 +1271,7 @@ check_fabric_local_dir() {
   if [ -L "$d" ] || { [ -e "$d" ] && [ ! -d "$d" ]; }; then
     echo "$d must be a real directory (not a symlink or a file)" >&2; return 1
   fi
-  if [ -d "$d" ] && [ "$(stat -c %u "$d")" != "$(id -u)" ]; then
+  if [ -d "$d" ] && [ "$(deploy_stat u "$d")" != "$(id -u)" ]; then
     echo "$d must be owned by the deploying user (uid $(id -u)); fix with: sudo chown $(id -un) $d" >&2; return 1
   fi
 }
@@ -1280,16 +1301,16 @@ if [ "$COLLAB" = 1 ]; then
   backup_file "$HERDR_COLLAB_EDGE_CONF"
   backup_file "$SYNC_STABLE"
   backup_file "$HOME/.config/herdr-engineering/collab-jobs/jobs.env"
-  for u in "${SYNC_UNITS[@]}"; do backup_file "$UNIT_DIR/$u"; done
+  for u in ${SYNC_UNITS[@]+"${SYNC_UNITS[@]}"}; do backup_file "$UNIT_DIR/$u"; done
 fi
 if [ "$SHARE" = 1 ]; then backup_file "$SHARE_CONFIG"; fi
-if [ "$ARTIFACT_HOST" = 1 ]; then for f in "${AH_FILES[@]}"; do backup_file "$AH_DIR/$f"; done; fi
+if [ "$ARTIFACT_HOST" = 1 ]; then for f in ${AH_FILES[@]+"${AH_FILES[@]}"}; do backup_file "$AH_DIR/$f"; done; fi
 
 # restore_host_state: every backed-up file back to its pre-deploy content. nginx.conf in
 # place (same inode, then the edge reloads); the collab-sync units reload in systemd.
 restore_host_state() {
   local f key rc=0
-  for f in "${BACKED_UP[@]}"; do
+  for f in ${BACKED_UP[@]+"${BACKED_UP[@]}"}; do
     key="$(printf '%s' "$f" | sha256sum | cut -c1-16)"
     if [ -e "$BACKUP_DIR/$key.absent" ]; then
       rm -f "$f" || rc=1
@@ -1336,7 +1357,7 @@ compose_run() {
   HERDR_CP_WEB_EGRESS_CIDR="$MEMORY_PRIVATE_EGRESS_CIDR" HERDR_CP_WEB_EGRESS_GENERATION="$WEB_EGRESS_GENERATION" \
   HERDR_CP_FLEET_DIR="$FLEET_DIR" HERDR_LLM_SLICE_DIR="$LLM_DIR" \
     HERDR_CP_GITHUB_APP_DIR="$GITHUB_APP_DIR" HERDR_CP_APPS_DIR="$APPS_DIR" HERDR_CP_GOOGLE_DIR="$APPS_DIR" HERDR_CP_PIPELINES_DIR="$PIPELINES_DIR" HERDR_CP_IMAGE_TAG="$tag" HERDR_CP_GIT_COMMIT="$commit" \
-    docker compose --env-file "$envf" -p "$PROJECT" "${files[@]}" "$@"
+    docker compose --env-file "$envf" -p "$PROJECT" ${files[@]+"${files[@]}"} "$@"
 }
 
 # wait_removals: until no service container is mid-removal (gone or any other state
@@ -1346,7 +1367,7 @@ wait_removals() {
   local i svc st busy
   for i in $(seq 1 "$REMOVAL_POLLS"); do
     busy=""
-    for svc in "${APP_SERVICES[@]}" "${EDGE_SERVICE[@]}" "${SHARE_SERVICE[@]}"; do
+    for svc in ${APP_SERVICES[@]+"${APP_SERVICES[@]}"} ${EDGE_SERVICE[@]+"${EDGE_SERVICE[@]}"} ${SHARE_SERVICE[@]+"${SHARE_SERVICE[@]}"}; do
       st="$(docker inspect -f '{{.State.Status}}' "$(container_of "$svc")" 2>/dev/null || echo missing)"
       [ "${st%% *}" != removing ] || busy="$busy $svc"
     done
@@ -1377,7 +1398,7 @@ compose_up_retry() {
 }
 
 compose_up() {   # <worktree> <env file> <tag> <commit>
-  compose_up_retry "$1" "$2" "$3" "$4" up -d --no-deps --no-build "${APP_SERVICES[@]}" "${EDGE_SERVICE[@]}"
+  compose_up_retry "$1" "$2" "$3" "$4" up -d --no-deps --no-build ${APP_SERVICES[@]+"${APP_SERVICES[@]}"} ${EDGE_SERVICE[@]+"${EDGE_SERVICE[@]}"}
 }
 
 healthy_commit() {
@@ -1406,7 +1427,7 @@ services_settled() {
   local i svc name st status restarting count health ok counts prev="" bad
   for i in $(seq 1 "$HEALTH_TRIES"); do
     ok=1; counts=""; bad=""
-    for svc in "${APP_SERVICES[@]}" "${EDGE_SERVICE[@]}" "${SHARE_SERVICE[@]}"; do
+    for svc in ${APP_SERVICES[@]+"${APP_SERVICES[@]}"} ${EDGE_SERVICE[@]+"${EDGE_SERVICE[@]}"} ${SHARE_SERVICE[@]+"${SHARE_SERVICE[@]}"}; do
       name="$(container_of "$svc")"
       st="$(docker inspect -f '{{.State.Status}} {{.State.Restarting}} {{.RestartCount}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$name" 2>/dev/null || echo "missing false 0 none")"
       read -r status restarting count health <<< "$st"
@@ -1442,7 +1463,7 @@ stop_share_public() {   # never fatal; plain docker, so it works whichever compo
 install_artifact_host_files() {
   mkdir -p "$AH_DIR" && chmod 700 "$AH_DIR" || return 1
   local f mode
-  for f in "${AH_FILES[@]}"; do
+  for f in ${AH_FILES[@]+"${AH_FILES[@]}"}; do
     mode=0644; [ "$f" != roles.sql ] || mode=0600
     install -m "$mode" "$NEW_AH/$f" "$AH_DIR/$f.install.tmp" && mv -f "$AH_DIR/$f.install.tmp" "$AH_DIR/$f" || return 1
   done
@@ -1551,8 +1572,8 @@ forward() {
     [ -d "$shr/collab-provision" ] || mkdir -p -m 700 "$shr/collab-provision" || return 1
     # collab off: no job reads a stale jobs.env (collab-sync-job.sh skips without one, instead of failing every minute)
     [ "$COLLAB" = 1 ] || rm -f "$cfg/collab-jobs/jobs.env" || return 1
-    for d in "${JOBS_PH_DIRS[@]}"; do mkdir -p "$d" || return 1; done
-    for d in "${JOBS_PH_FILES[@]}"; do mkdir -p "$(dirname "$d")" && : >> "$d" || return 1; done
+    for d in ${JOBS_PH_DIRS[@]+"${JOBS_PH_DIRS[@]}"}; do mkdir -p "$d" || return 1; done
+    for d in ${JOBS_PH_FILES[@]+"${JOBS_PH_FILES[@]}"}; do mkdir -p "$(dirname "$d")" && : >> "$d" || return 1; done
   fi
   if [ "$SHARE" = 1 ]; then install_private "$NEW_SHARE" "$SHARE_CONFIG" || return 1; fi
   if [ "$ARTIFACT_HOST" = 1 ]; then install_artifact_host_files || return 1; fi
@@ -1560,7 +1581,7 @@ forward() {
   if [ -f "$PIPELINES_SYNC" ]; then
     local pj=()   # the jobs container runs the sync: install writes the fallback unit and the stable copies but no timer (an older candidate's script lacks the flag)
     if [ "$JOBS" = 1 ] && grep -q -- '--jobs-container' "$PIPELINES_SYNC"; then pj=(--jobs-container); fi
-    "$PIPELINES_SYNC" install --dir "$PIPELINES_DIR" "${pj[@]}" || return 1
+    "$PIPELINES_SYNC" install --dir "$PIPELINES_DIR" ${pj[@]+"${pj[@]}"} || return 1
   fi
   if [ "$COLLAB" = 1 ]; then
     install_private "$NEW_COLLAB" "$COLLAB_CONFIG" || return 1
@@ -1625,10 +1646,10 @@ forward() {
     if [ "$JOBS" = 1 ] && grep -q -- '--jobs-container' "$WORK/deploy/control-plane/collab-sync.sh"; then cj=(--jobs-container); fi
     "$WORK/deploy/control-plane/collab-sync.sh" install --config "$COLLAB_CONFIG" \
       --dir "$HERDR_COLLAB_SYNC_DIR" --data-dir "$HERDR_COLLAB_DATA_DIR" --cert-dir "$CERT_DIR_VALUE" \
-      "${share_host[@]}" "${held[@]}" "${cj[@]}" || return 1
+      ${share_host[@]+"${share_host[@]}"} ${held[@]+"${held[@]}"} ${cj[@]+"${cj[@]}"} || return 1
     if [ "$SHARE" = 1 ] || [ "$ARTIFACT_HOST" = 1 ]; then
       "$WORK/deploy/control-plane/collab-sync.sh" cert-host --config "$COLLAB_CONFIG" --cert-dir "$CERT_DIR_VALUE" \
-        "${share_host[@]}" || return 1
+        ${share_host[@]+"${share_host[@]}"} || return 1
     fi
     mkdir -p "$(dirname "$HERDR_COLLAB_EDGE_CONF")" || return 1
     write_edge_conf "$NEW_EDGE" || return 1
@@ -1644,7 +1665,7 @@ forward() {
     # once, alone, first - and leave it out of the up below. Recreating it twice back to
     # back is what raced Docker's removal of the old container (2026-10-29).
     compose_up_retry "$WORK" "$ENV_FILE" "$TAG" "$SHA" up -d --no-deps --no-build --force-recreate collab-public >/dev/null || return 1
-    compose_up_retry "$WORK" "$ENV_FILE" "$TAG" "$SHA" up -d --no-deps --no-build "${APP_SERVICES[@]}" collab-edge "${FABRIC_SERVICE[@]}" >/dev/null || return 1
+    compose_up_retry "$WORK" "$ENV_FILE" "$TAG" "$SHA" up -d --no-deps --no-build ${APP_SERVICES[@]+"${APP_SERVICES[@]}"} collab-edge ${FABRIC_SERVICE[@]+"${FABRIC_SERVICE[@]}"} >/dev/null || return 1
   else
     compose_up "$WORK" "$ENV_FILE" "$TAG" "$SHA" >/dev/null || return 1
   fi
@@ -1764,7 +1785,7 @@ retire_superseded_timers() {
   local work="$1" mode="${2:-forward}" label job unit
   command -v systemctl >/dev/null 2>&1 || return 0
   label=",$(jobs_label "$work"),"
-  for job in "${SUPERSEDED_JOBS[@]}"; do
+  for job in ${SUPERSEDED_JOBS[@]+"${SUPERSEDED_JOBS[@]}"}; do
     unit="herdr-$job.timer"
     systemctl --user cat "$unit" >/dev/null 2>&1 || continue
     if [[ "$label" == *",$job,"* ]]; then
@@ -1841,8 +1862,8 @@ rollback_services() {
   # rollback AND remove the container the failed deploy started (stopped gracefully first, so a backup in flight finishes):
   # that release schedules the jobs with the systemd timers, and two schedulers would run each job twice. Never fatal.
   if [ "$JOBS" = 1 ] && [ ! -f "$PREV_WORK/deploy/control-plane/compose.jobs.yaml" ]; then
-    for svc in "${APP_SERVICES[@]}"; do [ "$svc" = herdr-jobs ] || kept+=("$svc"); done
-    APP_SERVICES=("${kept[@]}"); kept=()
+    for svc in ${APP_SERVICES[@]+"${APP_SERVICES[@]}"}; do [ "$svc" = herdr-jobs ] || kept+=("$svc"); done
+    APP_SERVICES=(${kept[@]+"${kept[@]}"}); kept=()
     JOBS=0
     if docker inspect --type container herdr-jobs >/dev/null 2>&1; then
       docker stop -t 3700 herdr-jobs >/dev/null 2>&1 || true
@@ -1854,11 +1875,11 @@ rollback_services() {
   FABRIC_SERVICE_ORPHAN=0
   [ "$FABRIC" = 1 ] || return 0
   [ ! -f "$PREV_WORK/deploy/control-plane/compose.collab-fabric.yaml" ] || return 0
-  for svc in "${EDGE_SERVICE[@]}"; do
+  for svc in ${EDGE_SERVICE[@]+"${EDGE_SERVICE[@]}"}; do
     [ "$svc" != fabric-whois ] || continue
     kept+=("$svc")
   done
-  EDGE_SERVICE=("${kept[@]}")
+  EDGE_SERVICE=(${kept[@]+"${kept[@]}"})
   FABRIC_SERVICE=()
   FABRIC_SERVICE_ORPHAN=1
 }

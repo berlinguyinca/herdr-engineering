@@ -68,6 +68,13 @@ def test_summary_heatmap_and_run_list_share_creation_calendar_boundaries(days):
     assert json.loads(result.stdout) == {'heatmap': 4, 'runs': [2, 3, 4, 7]}
 
 
+def _check_read_budget(operation: str, *, cpu: float, wall: float) -> None:
+    # Include the HTTP server thread but exclude time descheduled on a loaded CI host.
+    details = f"{operation}: CPU {cpu:.3f}s, wall {wall:.3f}s"
+    assert cpu < 1, details
+    assert wall < 10, details
+
+
 def test_report_volume_reads_reuse_compact_projection_and_bound_http_payload(server, monkeypatch):
     from herdr_engineering.control_plane.ci_observability import CIObservationStore
 
@@ -100,21 +107,23 @@ def test_report_volume_reads_reuse_compact_projection_and_bound_http_payload(ser
     timings = []
     for _ in range(3):
         start = time.monotonic()
+        cpu = time.process_time()
         view = repo.ci_tests(redact=lambda v: v)
         timings.append(time.monotonic() - start)
+        _check_read_budget("warm", cpu=time.process_time() - cpu, wall=timings[-1])
         assert view == first
         assert len(json.dumps(view).encode()) < 256 * 1024
         assert repo.ci_summary()['kpis']['pipeline_count'] == 20
         assert repo.ci_performance()['scope']['record_count'] == 0
     repo.observe_ci_pipeline({**ci_run(20), 'state': 'success'})
     start = time.monotonic()
-    status, http_view = request(server, 'ci/tests?days=14')
+    cpu = time.process_time()
+    status, http_view = request(server, 'ci/tests?days=14', timeout=10)
     http_elapsed = time.monotonic() - start
+    _check_read_budget("HTTP", cpu=time.process_time() - cpu, wall=http_elapsed)
     assert status == 200
     assert http_view['tests'][0]['failure_count'] == 20
     assert len(json.dumps(http_view).encode()) < 256 * 1024
-    assert http_elapsed < 1, http_elapsed
-    assert max(timings) < 1, timings
     print(f'report-volume: 20 reports x 1000 cases; cold={cold:.3f}s; warm={timings}; HTTP={http_elapsed:.3f}s')
 
 
@@ -194,3 +203,11 @@ def test_compact_legacy_counts_bind_only_unambiguous_observed_provider(server):
     assert compact['reports'][0]['provider_url'] == 'https://ci.example'
     server.repo.observe_ci_pipeline({**ci_run(), 'provider_url': 'https://other.example'})
     assert request(server, 'ci/reports?compact=1')[1]['reports'][0].get('provider_url') is None
+
+
+def test_read_budget_distinguishes_cpu_regression_from_scheduling_delay():
+    _check_read_budget("warm", cpu=0.05, wall=1.1)
+    with pytest.raises(AssertionError, match="CPU"):
+        _check_read_budget("warm", cpu=1.1, wall=1.2)
+    with pytest.raises(AssertionError, match="wall"):
+        _check_read_budget("HTTP", cpu=0.01, wall=11)

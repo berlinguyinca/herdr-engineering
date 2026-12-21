@@ -65,6 +65,8 @@ def _build_parser() -> argparse.ArgumentParser:
 
     from .side_pane.cli import register as register_side_pane
     register_side_pane(sub)
+    from .agent_pane import register as register_agent_pane
+    register_agent_pane(sub)
 
     from .agar_badge import register as register_agar_badge
     register_agar_badge(sub)
@@ -2626,7 +2628,7 @@ def _cmd_fleet_update(args) -> int:
         for h in report.get("status", {}).get("hosts", []):
             print(f"  {h['host']:12} herdr-eng={h['herdr_eng']} build-gate={h['build_gate']} "
                   f"agent={h['agent']} revision={h.get('revision', 'unknown')} "
-                  f"cleanup={h.get('cleanup', 'unknown')} summary={h.get('summary', 'unknown')} "
+                  f"cleanup={h.get('cleanup', 'unknown')} summary={h.get('summary', 'unknown')} handoff={h.get('handoff', 'unknown')} "
                   f"rules={h.get('rules', 'unknown')}")
         fs = report.get("steps", {}).get("fleet_sync", {})
         if fs.get("rc") != 0 and fs.get("stderr"):
@@ -2788,7 +2790,7 @@ def _cmd_fleet_status(args) -> int:
         for h in status.get("hosts", []):
             print(f"{h['host']:12} herdr-eng={h['herdr_eng']} build-gate={h['build_gate']} "
                   f"agent={h['agent']} revision={h.get('revision', 'unknown')} "
-                  f"cleanup={h.get('cleanup', 'unknown')} summary={h.get('summary', 'unknown')}")
+                  f"cleanup={h.get('cleanup', 'unknown')} summary={h.get('summary', 'unknown')} handoff={h.get('handoff', 'unknown')}")
         if not status.get("hosts"):
             print(f"no hosts reported (playbook rc={status.get("rc")})")
     return 0 if status.get("rc") == 0 else 1
@@ -5210,7 +5212,7 @@ def _cmd_cp_web(args) -> int:
             conn = await asyncpg.connect(dsn)
             return ArtifactStore(conn, rustfs)
 
-        artifact_adapter = SyncArtifactAdapter(create_artifact_store)
+        artifact_adapter = SyncArtifactAdapter(create_artifact_store, independent_metadata=True)
     from .control_plane.artifact_acl import ArtifactAcl
     from .control_plane.artifact_jobs import ArtifactJobManager
     from .control_plane.artifact_reviews import ArtifactReviewManager

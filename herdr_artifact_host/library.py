@@ -383,7 +383,7 @@ class LibraryStore:
             )
             await conn.execute("SELECT 1 FROM member_usage WHERE member_id=$1 FOR UPDATE", owner)
             size = await conn.fetchval(
-                "UPDATE artifacts SET intake='discarded', lifecycle='retracted', updated_at=now() "
+                "UPDATE artifacts SET intake='discarded', lifecycle='retracted', purge_after=now()+interval '30 days', updated_at=now() "
                 f"WHERE artifact_id=$2 AND {_PENDING_LIVE} RETURNING size_bytes + {retained_bytes_sql('artifacts')}",
                 owner,
                 item.artifact_id,

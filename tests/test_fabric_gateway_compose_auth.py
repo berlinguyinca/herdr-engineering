@@ -30,6 +30,8 @@ def test_preflight_requires_private_nonempty_token(tmp_path):
             text[text.index("check_fabric_token_dir() {") :].split("\n}", 1)[0]
             + "\n}\ncheck_fabric_token_dir"
         )
+        if "deploy_stat() {" in text:
+            body = text[text.index("deploy_stat() {") :].split("\n}", 1)[0] + "\n}\n" + body
         for value, mode, want in [
             (b"\xff", 0o600, 1),
             (b"private\nline", 0o600, 1),

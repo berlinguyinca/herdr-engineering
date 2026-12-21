@@ -17,11 +17,26 @@ fi
 UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 mkdir -p "$UNIT_DIR"
 "$PYTHON" - "$REPO_ROOT" "$UNIT_DIR" "$PYTHON" <<'PY'
+import json
 import os
 import pathlib
 import sys
 
 root, unit_dir, executable = map(pathlib.Path, sys.argv[1:])
+
+inventory = os.environ.get("FLEET_INVENTORY")
+unit = unit_dir / "herdr-eng-fleet-update.service"
+if inventory is None and unit.is_file():
+    for line in unit.read_text().splitlines():
+        if line.startswith('Environment="FLEET_INVENTORY='):
+            inventory = json.loads(line.removeprefix("Environment=")).split("=", 1)[1].replace("%%", "%")
+target = pathlib.Path(inventory) if inventory else root / "ansible/inventory/hosts.yml"
+if not target.is_absolute():
+    raise SystemExit("FLEET_INVENTORY must be absolute")
+if target.is_file():
+    print(f"Using inventory {target}")
+else:
+    print(f"No inventory configured at {target}. Updates will skip until inventory is configured.", file=sys.stderr)
 
 def quote(value, *, command=False):
     value = str(value)
@@ -47,6 +62,8 @@ for name in ("herdr-eng-fleet-update.service", "herdr-eng-fleet-update.timer"):
     content = (root / "scripts" / name).read_text()
     for marker, value in replacements.items():
         content = content.replace(marker, value)
+    if inventory and name.endswith(".service"):
+        content = content.replace("[Service]", "[Service]\nEnvironment=" + quote("FLEET_INVENTORY=" + inventory))
     (unit_dir / name).write_text(content)
 print(f"Installed daily fleet update units in {unit_dir}")
 PY
