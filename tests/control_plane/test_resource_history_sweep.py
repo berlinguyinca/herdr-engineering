@@ -1,9 +1,10 @@
 import datetime as dt
 import json
 
-from herdr_engineering.control_plane.envelope import SourceLedger
+import pytest
 
 from herdr_engineering.control_plane.api import ControlPlaneServer
+from herdr_engineering.control_plane.envelope import EnvelopeConflict, SourceLedger
 from herdr_engineering.control_plane.repo import ControlPlaneRepo
 
 
@@ -133,6 +134,8 @@ def test_resource_history_prune_keeps_recent_and_operational_rows():
                        "ingest_timestamp": "2019-01-01T00:00:00Z"}
                 ledger.replay_tail([{**row, "payload": {"_envelope": {"content_sha256": "saved"}}}])
                 ledger.replay_tail([{**row, "payload": identity[1]}])
+                with pytest.raises(EnvelopeConflict):
+                    ledger.replay_tail([{**row, "payload": {"_envelope": {"content_sha256": "changed"}}}])
                 assert json.loads(identity[1]) == {"_envelope": {"content_sha256": "saved"}}
                 for _ in range(2):
                     sink.prune_events_before("resource_usage", cutoff)
@@ -166,3 +169,9 @@ def test_resource_replay_preserves_existing_token_timestamp_policy():
     clock[0] += 31 * 86400
     repo._rebuild_delivery_from_events()
     assert repo._token_usage["req"]["occurred_at"] == repo._stamp()
+
+
+def test_history_retention_is_a_restart_required_setting():
+    from herdr_engineering.cli import RESTART_REQUIRED_KEYS
+
+    assert "history_retention_enabled" in RESTART_REQUIRED_KEYS
