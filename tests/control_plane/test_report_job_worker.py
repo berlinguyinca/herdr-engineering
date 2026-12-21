@@ -172,3 +172,37 @@ def test_render_failure_is_persisted_and_not_reported_as_completed(report_postgr
             await connection.close()
 
     asyncio.run(exercise())
+
+
+def test_report_status_distinguishes_unclaimed_work_and_heartbeat(report_postgres, tmp_path):
+    from herdr_engineering.control_plane.artifacts import ArtifactStore
+    from herdr_engineering.control_plane.worker import ArtifactActivity
+
+    async def exercise():
+        connection = await asyncpg.connect(report_postgres["dsn"])
+        try:
+            job_id, _, _ = await _seed_job(connection)
+            artifact = await connection.fetchval(
+                "UPDATE artifact_build_jobs SET created_at=now()-interval '17 minutes' "
+                "WHERE job_id=$1 RETURNING artifact_id", job_id)
+            store = ArtifactStore(connection, None)
+            queued = await store.get_report_job(artifact, job_id)
+            assert queued["queued_for_seconds"] >= 1020 and queued["no_worker_claim"]
+            assert await store.get_report_job("unrelated", job_id) is None
+            await store.cancel_report_job(artifact, job_id)
+            cancelled = await store.get_report_job(artifact, job_id)
+            assert not cancelled["no_worker_claim"] and cancelled["queued_for_seconds"] is None
+        finally:
+            await connection.close()
+
+    asyncio.run(exercise())
+    heartbeat = tmp_path / "worker"
+    activity = ArtifactActivity(heartbeat)
+    activity.record(enabled=True, claimed=1, failed=False)
+    path = tmp_path / "worker.artifacts.json"
+    first = json.loads(path.read_text())
+    assert first["last_claim"] and first["state"] == "claimed"
+    activity.record(enabled=True, claimed=0, failed=False)
+    assert json.loads(path.read_text())["last_claim"] == first["last_claim"]
+    activity.record(enabled=False, claimed=0, failed=False)
+    assert json.loads(path.read_text())["state"] == "disabled"
