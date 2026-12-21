@@ -9,13 +9,12 @@ from __future__ import annotations
 
 import json
 import re
-import shutil
 import subprocess
 import sys
 from collections.abc import Callable
 from typing import IO
 
-from .memory_install import ALLOWED_SCOPE_PATTERN, HARNESSES
+from .memory_install import ALLOWED_SCOPE_PATTERN, HARNESSES, memory_executable
 
 SCOPE_RE = re.compile(ALLOWED_SCOPE_PATTERN)
 PROTOCOL = "2025-06-18"
@@ -80,7 +79,7 @@ def build_argv(tool: str, args: dict, harness: str, exe: str) -> list[str]:
 
 
 def call_tool(tool: str, args: dict, harness: str, *, run: Runner = _run,
-              which=shutil.which, timeout: float = 10.0) -> dict:
+              which=memory_executable, timeout: float = 10.0) -> dict:
     exe = which("herdr-memory")
     if not exe:
         return {"isError": True, "content": [{"type": "text", "text": json.dumps(
@@ -98,7 +97,7 @@ def call_tool(tool: str, args: dict, harness: str, *, run: Runner = _run,
 
 
 def serve(stdin: IO[str], stdout: IO[str], harness: str, *, run: Runner = _run,
-          which=shutil.which) -> int:
+          which=memory_executable) -> int:
     """Minimal stdio MCP server (newline-delimited JSON-RPC 2.0)."""
     if harness not in HARNESSES:
         raise ValueError("unknown harness")
@@ -136,10 +135,10 @@ def serve(stdin: IO[str], stdout: IO[str], harness: str, *, run: Runner = _run,
 
 
 def run_hook(harness: str, event: str, stdin: IO[str], stdout: IO[str], *, run: Runner = _run,
-             which=shutil.which) -> int:
+             which=memory_executable) -> int:
     """Lifecycle hook: bounded recall, printed as labelled untrusted data.
 
-    Always exits 0 and prints nothing on any failure, so memory problems never
+    Always exits 0 and keeps stdout empty on failure, so memory problems never
     block a session.  Never retains anything automatically.
     """
     try:
@@ -147,7 +146,10 @@ def run_hook(harness: str, event: str, stdin: IO[str], stdout: IO[str], *, run: 
     except ValueError:
         payload = {}
     exe = which("herdr-memory")
-    if not exe or harness not in HARNESSES:
+    if harness not in HARNESSES:
+        return 0
+    if not exe:
+        print("herdr-memory CLI not found on PATH; memory hook disabled for this session", file=sys.stderr)
         return 0
     query = "project context"
     if event == "UserPromptSubmit":
