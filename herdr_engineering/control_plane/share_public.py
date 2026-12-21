@@ -1117,7 +1117,7 @@ def serve_bundle_file(handler, state: dict, rel_path: str, *, cors: bool = True,
         shared_by = state.get("shared_by") if is_html else None
         bar = shared_by_bar(shared_by) if isinstance(shared_by, str) else b""
         child = (handler.headers.get_all("Sec-Fetch-Dest") == ["iframe"]
-                 and (bool(bar) or state.get("audience") == "public"))
+                 and (isinstance(state.get("shared_by"), str) or state.get("audience") == "public"))
         if is_html and (bar or mode_switch is not None or landing or child):
             if size > MODE_SWITCH_MAX_BYTES:
                 if bar:      # a labelled page is never served unlabelled
@@ -1144,7 +1144,19 @@ def serve_bundle_file(handler, state: dict, rel_path: str, *, cors: bool = True,
                         suffix = variant + suffix
                     return _serve_with_link(handler, state, name, item, injected, csp, cors=cors, actor=actor,
                                             etag_suffix=suffix, claim=claim, child=child)
+        # Sibling files may be navigated inside a shared page. Keep direct views unframeable.
+        if child and not is_html:
+            etag = etag[:-1] + '-framed-file1"'
         headers = _content_headers(name, etag, csp, sandbox_pdf=sandbox_pdf)
+        if child and not is_html:
+            # Sandboxed frames cannot load a browser's PDF plug-in. Offer the file as a download.
+            headers = [
+                (key, "attachment" if key == "Content-Disposition" else
+                 value.replace("frame-ancestors 'none'", "frame-ancestors 'self'")
+                 if key == "Content-Security-Policy" else value)
+                for key, value in headers
+            ]
+            headers.append(("Vary", "Sec-Fetch-Dest"))
         if _announces_body(handler):
             handler.close_connection = True
         if_match = handler.headers.get("If-Match")

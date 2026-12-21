@@ -1325,7 +1325,9 @@ class PublicSurface:
         csp = sandbox_csp(self.public_origin, token)
         is_html = content_type_for(name).split(";")[0].strip() == "text/html"
         bar = shared_by_bar(state["shared_by"]) if is_html else b""
-        child = request.headers.getall("Sec-Fetch-Dest", []) == ["iframe"]
+        child = request.headers.getall("Sec-Fetch-Dest", []) == ["iframe"] and (
+            bool(state.get("shared_by")) or state.get("audience") == "public"
+        )
         if is_html and (bar or mode_switch is not None or landing or child):
             if size > MODE_SWITCH_MAX_BYTES:
                 if bar:  # a labelled page is never served unlabelled; over the limit it cannot be labelled
@@ -1359,7 +1361,24 @@ class PublicSurface:
                         request, state, name, item, injected, csp, actor, suffix, claim, child=child
                     )
                 handle.seek(0)
+        # Sibling files may be navigated inside a shared page. Keep direct views unframeable.
+        if child and not is_html:
+            etag = etag[:-1] + '-framed-file1"'
         headers = content_headers(name, etag, csp, sandbox_pdf=sandbox_pdf)
+        if child and not is_html:
+            # Sandboxed frames cannot load a browser's PDF plug-in. Offer the file as a download.
+            headers = [
+                (
+                    key,
+                    "attachment"
+                    if key == "Content-Disposition"
+                    else value.replace("frame-ancestors 'none'", "frame-ancestors 'self'")
+                    if key == "Content-Security-Policy"
+                    else value,
+                )
+                for key, value in headers
+            ]
+            headers.append(("Vary", "Sec-Fetch-Dest"))
         if_match = request.headers.get("If-Match")
         if if_match is not None:
             tags = parse_etags(if_match)

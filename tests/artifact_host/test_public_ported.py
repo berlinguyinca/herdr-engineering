@@ -377,3 +377,17 @@ def test_malformed_header_lines_close_the_connection(host: Host, defect: bytes) 
     out = raw_exchange(host, first + second)
     assert out.count(b"HTTP/1.") <= 1, out[:300]
     assert b"\r\nConnection: close\r\n" in out.split(b"\r\n\r\n", 1)[0] + b"\r\n"
+
+
+def test_framed_sibling_navigation(host: Host) -> None:
+    s = share(host)
+    for name in ("empty.txt", "doc.pdf", "pic.svg"):
+        path = f"/s/{s.token}/f/{name}"
+        child = host.get(path, {"Sec-Fetch-Dest": "iframe"})
+        direct = host.get(path)
+        assert child.status == direct.status == 200
+        assert "frame-ancestors 'self'" in (child.header("Content-Security-Policy") or "")
+        assert "frame-ancestors 'none'" in (direct.header("Content-Security-Policy") or "")
+        assert child.header("ETag") != direct.header("ETag")
+        if name == "doc.pdf":
+            assert child.header("Content-Disposition") == "attachment"

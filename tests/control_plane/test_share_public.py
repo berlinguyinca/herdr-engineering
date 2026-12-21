@@ -1266,3 +1266,16 @@ def test_author_script_only_in_sandbox(tmp_path):
         assert e.request("GET", url, {"Sec-Fetch-Dest": "document"})[2] == body
     finally:
         e.close()
+
+
+def test_framed_sibling_navigation(tmp_path):
+    e = banner_env(tmp_path)
+    try:
+        status, headers, data = e.request("GET", f("n.txt"), {"Sec-Fetch-Dest": "iframe"})
+        assert status == 200 and data == BANNER_FILES["n.txt"]
+        assert "frame-ancestors 'self'" in headers["content-security-policy"]
+        direct = e.request("GET", f("n.txt"))[1]
+        assert "frame-ancestors 'none'" in direct["content-security-policy"]
+        assert headers["etag"] != direct["etag"]
+    finally:
+        e.close()
