@@ -30,6 +30,7 @@ PROJECTION_SCHEMA_VERSION = 3
 # NO_STATE_CHANGE: agent-pane registers a local CLI command only.
 # NO_STATE_CHANGE: artifact SQL read connections in cli.py do not change projected state.
 # NO_STATE_CHANGE: Legacy chat gates new writes at startup. Stored messages and replay are unchanged.
+# NO_STATE_CHANGE: optional resource expiry keeps stream keys opaque and the same checkpoint fields.
 # NO_STATE_CHANGE: Gate deployment replay without changing checkpoint contents.
 # NO_STATE_CHANGE: Read the same verified checkpoint values one section at a time.
 # NO_STATE_CHANGE: Transfer decoded checkpoint ownership while preserving restored state.
