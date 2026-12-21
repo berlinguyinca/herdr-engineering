@@ -30,11 +30,14 @@ def test_adapter_pins_installed_cli_and_reports_removal(tmp_path, monkeypatch):
         adapter.status()
 
 
-def test_missing_managed_executable_is_distinct_from_valid_config(tmp_path):
+def test_missing_managed_executable_is_distinct_from_valid_config(tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(tmp_path))
     binary = tmp_path / "path with space"
     binary.symlink_to(sys.executable)
     installer = MemoryInstaller(tmp_path, command=[str(binary)])
-    installer.install(["codex"])
+    unit = installer.adapter("codex").units()[0]
+    unit.path.parent.mkdir()
+    unit.path.write_text(unit.install(None))
     binary.unlink()
     checks = installer.doctor(["codex"])["checks"]
     assert any(c["name"] == "executable:codex:mcp" and c["status"] == "warn" for c in checks)
@@ -48,8 +51,13 @@ def test_installer_pin_survives_path_loss(tmp_path, monkeypatch):
     binary.symlink_to(sys.executable)
     monkeypatch.setenv("PATH", str(tmp_path) + ":" + os.environ["PATH"])
     installer = MemoryInstaller(tmp_path)
-    installer.install(["codex"])
+    installer._save_manifest({"client_path": str(binary)})
     monkeypatch.setenv("PATH", "")
     assert memory_executable("herdr-memory") == str(binary)
     binary.unlink()
     assert memory_executable("herdr-memory") is None
+    fallback = tmp_path / "bin"
+    fallback.mkdir()
+    (fallback / "herdr-memory").symlink_to(sys.executable)
+    monkeypatch.setenv("PATH", str(fallback))
+    assert memory_executable("herdr-memory") == str(fallback / "herdr-memory")

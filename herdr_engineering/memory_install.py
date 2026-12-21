@@ -621,7 +621,8 @@ def memory_executable(name: str) -> str | None:
         manifest = MemoryInstaller().manifest()
         path = manifest.get("client_path") if isinstance(manifest, dict) else None
         if isinstance(path, str) and os.path.isabs(path) and Path(path).name == name:
-            return shutil.which(path)
+            if "\0" not in path and shutil.which(path):
+                return path
     found = shutil.which(name)
     return os.path.abspath(found) if found else None
 
@@ -918,7 +919,11 @@ class MemoryInstaller:
             checks.append({"name": name, "status": status, "detail": detail, "data": data})
 
         verified = self.verify(harnesses)
-        for rep in verified.reports:
+        # A missing harness binary does not imply that its managed files have gone away.
+        installed = [rep for rep in verified.reports if rep.action != "skip"]
+        for skipped in (rep for rep in verified.reports if rep.action == "skip"):
+            installed.extend(self.adapter(skipped.harness).verify())
+        for rep in installed:
             if rep.unit in ("mcp", "hooks") and rep.action in ("noop", "update"):
                 name = f"executable:{rep.harness}:{rep.unit}"
                 try:
@@ -930,6 +935,7 @@ class MemoryInstaller:
                 add(name, "ok" if valid else "warn",
                     "managed executable available" if valid else "managed executable missing or not executable",
                     path=rep.path)
+        for rep in verified.reports:
             if rep.action == "skip":
                 add(f"config:{rep.harness}", "skip", "harness not installed")
             elif rep.action == "noop":
