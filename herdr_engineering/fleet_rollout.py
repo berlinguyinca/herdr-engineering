@@ -282,7 +282,7 @@ def resolve_plan_revision(explicit: str | None = None, pin: Path | None = None) 
     return pinned
 
 
-def delta_targets(store, revision, targets, *, abandoned_covers=False) -> list:
+def delta_targets(store, revision, targets, *, abandoned_covers=False, inventory=None) -> list:
     """Targets not covered by any settled plan for `revision`.
 
     A host added to the inventory after a plan settled is in none of that plan's hosts, so
@@ -295,6 +295,7 @@ def delta_targets(store, revision, targets, *, abandoned_covers=False) -> list:
         host
         for plan in list_rollouts(store)
         if plan["revision"] == revision and plan.get("status") in settled
+        if inventory is None or (plan.get("inventory") and Path(plan["inventory"]).resolve() == Path(inventory).resolve())
         for host in plan["hosts"]
     }
     return [t for t in targets if t["host"] not in covered]
