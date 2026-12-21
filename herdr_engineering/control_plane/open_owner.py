@@ -8,13 +8,19 @@ import sys
 
 import asyncpg
 
-LEGACY_OWNER = "api-key:e3b0c44298fc1c14:operator"
+
+def _identity(key: str) -> str:
+    """Match the ACL principal format for both open and keyed operators."""
+    return "api-key:" + hashlib.sha256(key.encode()).hexdigest()[:16] + ":operator"
+
+
+LEGACY_OWNER = _identity("")
 
 
 def operator_id(key: str) -> str:
     if not key or not key.strip() or not key.isascii() or not key.isprintable():
         raise ValueError("invalid operator key")
-    return "api-key:" + hashlib.sha256(key.encode()).hexdigest()[:16] + ":operator"
+    return _identity(key)
 
 
 async def migrate(conn: asyncpg.Connection, destination: str, *, apply: bool) -> int:
@@ -25,22 +31,34 @@ async def migrate(conn: asyncpg.Connection, destination: str, *, apply: bool) ->
         if apply:
             await conn.execute("SET LOCAL lock_timeout = '5s'")
             await conn.execute("LOCK TABLE artifacts, artifact_acl IN SHARE ROW EXCLUSIVE MODE")
-        count = await conn.fetchval("SELECT count(*) FROM artifacts WHERE created_by=$1", LEGACY_OWNER)
-        conflict = await conn.fetchval("""
+        count = await conn.fetchval(
+            "SELECT count(*) FROM artifacts WHERE created_by=$1", LEGACY_OWNER
+        )
+        conflict = await conn.fetchval(
+            """
             SELECT EXISTS (
                 SELECT FROM artifacts a JOIN artifact_acl old USING (artifact_id)
                 JOIN artifact_acl dest USING (artifact_id)
                 WHERE a.created_by=$1 AND old.principal_id=$1 AND dest.principal_id=$2
             )
-        """, LEGACY_OWNER, destination)
+        """,
+            LEGACY_OWNER,
+            destination,
+        )
         if conflict:
             raise ValueError("ACL conflict on an affected artifact")
         if apply and count:
-            await conn.execute("""
+            await conn.execute(
+                """
                 UPDATE artifact_acl acl SET principal_id=$2 FROM artifacts a
                 WHERE a.artifact_id=acl.artifact_id AND a.created_by=$1 AND acl.principal_id=$1
-            """, LEGACY_OWNER, destination)
-            await conn.execute("UPDATE artifacts SET created_by=$2 WHERE created_by=$1", LEGACY_OWNER, destination)
+            """,
+                LEGACY_OWNER,
+                destination,
+            )
+            await conn.execute(
+                "UPDATE artifacts SET created_by=$2 WHERE created_by=$1", LEGACY_OWNER, destination
+            )
         return count
 
 
@@ -69,7 +87,10 @@ def main() -> int:
     try:
         asyncio.run(run(args))
     except Exception as exc:
-        print(f"Adoption failed ({type(exc).__name__}). Check operator, database and ACL conflicts.", file=sys.stderr)
+        print(
+            f"Adoption failed ({type(exc).__name__}). Check operator, database and ACL conflicts.",
+            file=sys.stderr,
+        )
         return 1
     return 0
 
