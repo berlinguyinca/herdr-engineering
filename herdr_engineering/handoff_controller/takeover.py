@@ -275,6 +275,10 @@ def run_takeover(ref: SessionRef, adapter: HarnessAdapter, handoff_id: str, cfg:
             # the slow launch, before retrying closure with the same child.
             current = record_view(handoff.inspect(store_root, handoff_id))
             if current.child_confirmed and current.child_pane and not unsafe_waiver(worktree, push_allowed=False):
+                if not ready():
+                    if deadline_passed:
+                        return stuck(deadline_reason(current), current, current.child_pane)
+                    return None
                 result = classify(handoff.takeover(
                     store_root, handoff_id, parent_pane=ref.pane_id, worktree=worktree,
                     exit_plan=exit_plan, allow_dirty=True, confirm_timeout_s=confirm_timeout_s,

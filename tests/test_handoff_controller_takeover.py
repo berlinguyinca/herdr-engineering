@@ -826,3 +826,21 @@ def test_unpushed_checkpoint_closes_after_confirmation(server: IsolatedHerdr, ha
     assert done.event == "handoff.succeeded", done
     assert source not in panes(server)
     assert set(panes(server)) == {done.successor_pane_id}
+
+
+@herdr_server
+def test_unpushed_checkpoint_waits_if_source_becomes_busy(server: IsolatedHerdr, handoff: HandoffCli,
+                                                          tmp_path: Path) -> None:
+    work, store = make_repo(tmp_path, dirty=True), tmp_path / "store"
+    git(work, "commit", "-am", "local checkpoint")
+    source = start_idle(server)
+    handoff_id = new_record(handoff, store, source, work)
+    # Read the live server on each attempt. Once a new pane exists the source is no longer ready.
+    def alone():
+        return set(panes(server)) == {source}
+
+    done = run_takeover(make_ref(source, work), ADAPTER, handoff_id, ControllerConfig(), EventLog(store),
+                        handoff, server.cli, store_root=store, worktree=work, push_allowed=False,
+                        env=server.env, ready=alone, confirm_timeout_s=60.0, retry_delay_s=0.0)
+    assert done is None
+    assert source in panes(server) and len(panes(server)) == 2
