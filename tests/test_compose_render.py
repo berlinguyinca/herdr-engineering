@@ -191,6 +191,7 @@ def test_collab_public_command_carries_the_two_static_bridge_flags(tmp_path):
 def test_gateway_bind_single_for_loopback_and_pair_for_tailnet(tmp_path):
     central, envfile = _render(tmp_path)
     cmd = json.loads(_config(central, envfile, "compose.yaml", fmt="json").stdout)["services"]["fabric-gateway"]["command"]
+    assert "--allow-open" not in cmd
     assert cmd[cmd.index("--bind") + 1] == "127.0.0.1,100.64.0.7"
     c2, e2 = _render(tmp_path / "x" if (tmp_path / "x").mkdir() is None else tmp_path,
                      lambda c: c.update(GATEWAY_TAILNET_IP="127.0.0.1"))

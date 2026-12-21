@@ -81,6 +81,10 @@ def _free_port():
 def _run_gateway(monkeypatch, capsys, tmp_path, *extra):
     """Start the real gateway command, let it print its banner, then deliver SIGTERM to stop it."""
     monkeypatch.setenv("HERDR_ENGINEERING_STATE", str(tmp_path / "state"))
+    # The test gateway serves loopback with --allow-open, independent of real fleet credentials.
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("HERDR_ENGINEERING_FABRIC_TOKEN", raising=False)
+    monkeypatch.delenv("HERDR_ENGINEERING_FABRIC_TOKEN_FILE", raising=False)
     monkeypatch.setattr("herdr_engineering.config.load_config", lambda *a, **k: {})
     handlers, seen = {}, {}
     monkeypatch.setattr(signal, "signal", lambda sig, fn: handlers.__setitem__(sig, fn))

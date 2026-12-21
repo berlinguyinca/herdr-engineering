@@ -20,6 +20,7 @@ from tests.test_deploy_scripts import (
     _layout_commit,
     _seed_previous,
     candidate_ref,
+    config_snapshot,
     deploy,
     env,
 )
@@ -162,7 +163,7 @@ def test_dry_run_concurrent_does_not_touch_owner_or_host(env):
         result = deploy(env, "--dry-run")
         assert result.returncode == 0, result.stderr
         assert owner.read_bytes() == before
-        assert not (env["home"] / ".config").exists()
+        assert config_snapshot(env["home"]) == env["initial_config"]
         release.touch()
 
 
@@ -292,7 +293,7 @@ def test_interrupt_before_host_mutation_does_not_roll_back(env, signum):
         assert proc.returncode == 128 + signum, out + err
         assert "rolling back" not in err
         assert not list(state(env).glob("attempt-*"))
-        assert not (env["home"] / ".config").exists()
+        assert config_snapshot(env["home"]) == env["initial_config"]
     assert not (state(env) / "rollout-owner.json").exists()
 
 
@@ -359,7 +360,7 @@ exec '{real_git}' "$@"
     assert result.returncode == 0, result.stdout + result.stderr
     assert not forbidden.exists()
     assert not (env["home"] / ".local").exists()
-    assert not (env["home"] / ".config").exists()
+    assert config_snapshot(env["home"]) == env["initial_config"]
 
 
 @pytest.fixture
@@ -482,7 +483,7 @@ def test_forward_requires_verified_deployed_commit_ancestry(env, tool_routes, re
         assert "--allow-divergent" in result.stderr and "does not descend" in result.stderr
         assert "docker build" not in env["log"].read_text()
         assert " up " not in env["log"].read_text()
-        assert not (env["home"] / ".config").exists()
+        assert config_snapshot(env["home"]) == env["initial_config"]
         assert not list(state(env).glob("attempt-*"))
     assert not (state(env) / "rollout-owner.json").exists()
 
@@ -587,7 +588,7 @@ exec '{original}' "$@"
         assert "schema may have changed" in result.stderr and str(dump) in result.stderr
         assert metadata["outcome"] == "prewarm_failed"
         assert " up " not in log
-        assert not (env["home"] / ".config").exists()
+        assert config_snapshot(env["home"]) == env["initial_config"]
         assert not (state(env) / f'{env["ref"][:12]}.json').exists()
     else:
         assert json.loads(prewarm_log.read_text())["rows_scanned"] == 7
