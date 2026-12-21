@@ -256,7 +256,9 @@ class LabSettings:
     static_dir: Path
     viewer_csp: str
     config_json: bytes
-    access: AccessRegistry | None = None  # None: not enforcing (the default), the door behaves as before
+    access: AccessRegistry | None = (
+        None  # None: not enforcing (the default), the door behaves as before
+    )
     access_spool: Path | None = None
 
 
@@ -320,7 +322,9 @@ def lab_settings(config: PublicConfig, now: Callable[[], float] = time.time) -> 
         )
         if enforcing
         else None,
-        access_spool=Path(config.access_spool_dir) if enforcing and config.access_spool_dir else None,
+        access_spool=Path(config.access_spool_dir)
+        if enforcing and config.access_spool_dir
+        else None,
     )
 
 
@@ -765,7 +769,9 @@ class PublicSurface:
         actor = got["identity"]
         revoked = await self.access_recheck(lab, actor, got["groups"])
         if revoked is not None:
-            return await self.deny(revoked, state["share_id"], actor)  # disabled since the session: it ends within the cache window
+            return await self.deny(
+                revoked, state["share_id"], actor
+            )  # disabled since the session: it ends within the cache window
         enabled = self.annotations_enabled
         if route == "lab_file":
             rel = "/".join(parts[6:])
@@ -1200,7 +1206,9 @@ class PublicSurface:
         )
         if grant is None:
             return await self.deny(reason, share_id, identity or "public")
-        if not self.session_charge(share_id, grant["identity"]):  # before the registry: a pending person is limited too
+        if not self.session_charge(
+            share_id, grant["identity"]
+        ):  # before the registry: a pending person is limited too
             return await self.deny("rate_limited", share_id, grant["identity"])
         if lab.access is not None:
             held = await self.access_at_session(state, lab, grant)
@@ -1348,7 +1356,7 @@ class PublicSurface:
                         injected, csp, variant = framed_page(data, bar + link, csp, child)
                         suffix = variant + suffix
                     return await self.serve_injected(
-                        request, state, name, item, injected, csp, actor, suffix, claim
+                        request, state, name, item, injected, csp, actor, suffix, claim, child=child
                     )
                 handle.seek(0)
         headers = content_headers(name, etag, csp, sandbox_pdf=sandbox_pdf)
@@ -1451,6 +1459,8 @@ class PublicSurface:
         actor: str,
         etag_suffix: str,
         claim: Claim | None,
+        *,
+        child: bool,
     ) -> web.Response:
         """The full 200 of ``body`` (an HTML file with the bar and/or mode-switch link injected)."""
         etag = f'"{item["sha256"]}{etag_suffix}"'
@@ -1473,7 +1483,7 @@ class PublicSurface:
             tags = [weak(t) for t in parse_etags(if_none_match)]
             if "*" in tags or etag in tags:
                 return respond(304, [h for h in headers if h[0] != "Content-Type"])
-        if request.method == "GET" and name == state["entry"]:
+        if not child and request.method == "GET" and name == state["entry"]:
             await self._opened(state["share_id"], actor, {"file": name[:200]})
             await self._claimed(state["share_id"], claim)
         return respond(200, headers, body)

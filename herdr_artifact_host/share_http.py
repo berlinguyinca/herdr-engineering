@@ -555,7 +555,7 @@ def framed_page(
         b'<title>Shared page</title></head>'
         b'<body style="margin:0;height:100vh;display:flex;flex-direction:column">'
         b'<header style="max-height:50vh;overflow:auto;flex:none;overflow-wrap:anywhere">'
-        + controls.replace(b"position:fixed!important", b"position:static!important")
+        + controls.replace(b"position:fixed", b"position:static")
         + b'</header><iframe title="Shared content" sandbox="allow-scripts allow-downloads" '
         b'style="border:0;flex:1;width:100%;min-height:0" src="?__herdr_content=1"></iframe></body></html>'
     )

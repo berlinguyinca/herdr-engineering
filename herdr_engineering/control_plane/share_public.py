@@ -994,7 +994,7 @@ def framed_page(
         b'<title>Shared page</title></head>'
         b'<body style="margin:0;height:100vh;display:flex;flex-direction:column">'
         b'<header style="max-height:50vh;overflow:auto;flex:none;overflow-wrap:anywhere">'
-        + controls.replace(b"position:fixed!important", b"position:static!important")
+        + controls.replace(b"position:fixed", b"position:static")
         + b'</header><iframe title="Shared content" sandbox="allow-scripts allow-downloads" '
         b'style="border:0;flex:1;width:100%;min-height:0" src="?__herdr_content=1"></iframe></body></html>'
     )
@@ -1116,7 +1116,8 @@ def serve_bundle_file(handler, state: dict, rel_path: str, *, cors: bool = True,
         is_html = content_type_for(name).split(";")[0].strip() == "text/html"
         shared_by = state.get("shared_by") if is_html else None
         bar = shared_by_bar(shared_by) if isinstance(shared_by, str) else b""
-        child = handler.headers.get_all("Sec-Fetch-Dest") == ["iframe"]
+        child = (handler.headers.get_all("Sec-Fetch-Dest") == ["iframe"]
+                 and (bool(bar) or state.get("audience") == "public"))
         if is_html and (bar or mode_switch is not None or landing or child):
             if size > MODE_SWITCH_MAX_BYTES:
                 if bar:      # a labelled page is never served unlabelled
@@ -1142,7 +1143,7 @@ def serve_bundle_file(handler, state: dict, rel_path: str, *, cors: bool = True,
                         injected, csp, variant = framed_page(data, bar + link, csp, child)
                         suffix = variant + suffix
                     return _serve_with_link(handler, state, name, item, injected, csp, cors=cors, actor=actor,
-                                            etag_suffix=suffix, claim=claim)
+                                            etag_suffix=suffix, claim=claim, child=child)
         headers = _content_headers(name, etag, csp, sandbox_pdf=sandbox_pdf)
         if _announces_body(handler):
             handler.close_connection = True
@@ -1224,7 +1225,7 @@ def _serve_rich(handler, state: dict, item: dict, fd: int, actor: str) -> bool:
 
 def _serve_with_link(handler, state: dict, name: str, item: dict, body: bytes, csp: str, *, cors: bool,
                      actor: str, etag_suffix: str = MODE_SWITCH_ETAG_SUFFIX,
-                     claim: tuple[str, str] | None = None) -> bool:
+                     claim: tuple[str, str] | None = None, child: bool = False) -> bool:
     """The full 200 of ``body`` (an HTML file with the mode-switch link injected; see ``serve_bundle_file``). The ETag is
     the index sha256 plus ``-m1``, as for the raw file (the same size-only integrity check as the raw route)."""
     etag = f'"{item["sha256"]}{etag_suffix}"'
@@ -1245,7 +1246,7 @@ def _serve_with_link(handler, state: dict, name: str, item: dict, body: bytes, c
             _send_headers(handler, 304, [h for h in headers if h[0] != "Content-Type"], cors=cors)
             return True
     _send_headers(handler, 200, headers + [("Content-Length", str(len(body)))], cors=cors)
-    if handler.command == "GET" and name == state.get("entry"):
+    if not child and handler.command == "GET" and name == state.get("entry"):
         _record_event(handler.server.events.opened, state["share_id"], actor, {"file": name[:200]})
         _record_claim(handler, state["share_id"], claim)
     if handler.command != "HEAD":

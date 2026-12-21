@@ -280,7 +280,8 @@ def test_public_share_and_disabled_annotations_are_untouched(tmp_path):
     try:
         # a public share gets the recipient landing bar (Task 8) but never the annotation layer
         status, _headers, body = pub.request("GET", f"/s/{TOKEN}/f/index.html", {"Sec-Fetch-Dest": "document"})
-        assert status == 200 and b"data-herdr-landing" in body and b"<p>hello</p></BODY></html>" in body
+        assert status == 200 and b"data-herdr-landing" in body and b"<iframe" in body and b"<p>hello" not in body
+        assert pub.request("GET", f"/s/{TOKEN}/f/index.html", {"Sec-Fetch-Dest": "iframe"})[2] == HTML
         assert b"annotate" not in body.lower()
         status, _headers, body = pub.request("GET", f"/s/{TOKEN}/f/index.html", {"Sec-Fetch-Dest": "empty"})
         assert status == 200 and body == HTML

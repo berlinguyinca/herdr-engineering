@@ -52,6 +52,8 @@ def test_opened_event_for_entry_only(host: Host) -> None:
     s = host.seed_share()
     host.get(url(s.token, "f/notes.txt"))
     assert host.events(s.share_id, "opened") == []
+    host.get(url(s.token, "f/index.html"), {"Sec-Fetch-Dest": "iframe"})
+    assert host.events(s.share_id, "opened") == []
     host.get(url(s.token, "f/index.html"))
     assert len(host.events(s.share_id, "opened")) == 1
 
