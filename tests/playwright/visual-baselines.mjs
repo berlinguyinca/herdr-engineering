@@ -26,7 +26,7 @@ import { CFG, REPO, launch, openReal, openSub, startRealServer, scaled } from '.
 import { DASHBOARD_SURFACES, openDashboard } from './visual-dashboard.mjs';
 
 export const BASELINE_DIR = path.join(REPO, 'docs', 'assets', 'screenshots');
-export const REPORT_DIR = path.join(REPO, '.autospec', 'reports', 'visual');
+export const REPORT_DIR = process.env.HERDR_VISUAL_REPORT_DIR || path.join(REPO, '.autospec', 'reports', 'visual');
 export const FONT_DIR = path.join(import.meta.dirname, 'fonts');
 export const VIEWPORTS = ['desktop', 'tablet', 'mobile'];
 export const UPDATE_FLAG = '--i-understand-this-rewrites-baselines';

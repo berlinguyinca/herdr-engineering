@@ -63,6 +63,16 @@ stale_base_notice() {
 }
 stale_base_notice
 
-phase "test:ui-gates" "$suite_budget" npm run test:ui-gates
-phase "baselines:check" "$baseline_budget" npm run ui-gates:baselines:check
+# Isolate this run from old local diffs and keep visual failures after checkout cleanup.
+export HERDR_VISUAL_REPORT_DIR="$venv/visual"
+visual_failure() {
+  local code="$1"
+  if [ -d "$HERDR_VISUAL_REPORT_DIR" ]; then
+    python3 scripts/ci/visual-evidence.py "$HERDR_VISUAL_REPORT_DIR" "$HERDR_VISUAL_ARCHIVE-$$" ||
+      echo "ui-gates: could not archive visual evidence" >&2
+  fi
+  exit "$code"
+}
+phase "test:ui-gates" "$suite_budget" npm run test:ui-gates || visual_failure "$?"
+phase "baselines:check" "$baseline_budget" npm run ui-gates:baselines:check || visual_failure "$?"
 git diff --exit-code -- docs/assets/screenshots

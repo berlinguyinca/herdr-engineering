@@ -14,7 +14,7 @@ import { mkdtempSync, writeFileSync, readdirSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { CFG, launch, openReal, openSub } from '../playwright/ui-gates-lib.mjs';
-import { FONT_DIR, SURFACES, VIEWPORTS, matrixOf, assertBundledFonts, baselineSizes, bundledFontCss, capture, expectedBaselineFiles, orphanBaselines, projectedTotalKb, checkAgainstBaseline, checkRegion, diffPng, newDeterministicServer, serversFor } from '../playwright/visual-baselines.mjs';
+import { FONT_DIR, REPORT_DIR, SURFACES, VIEWPORTS, matrixOf, assertBundledFonts, baselineSizes, bundledFontCss, capture, expectedBaselineFiles, orphanBaselines, projectedTotalKb, checkAgainstBaseline, checkRegion, diffPng, newDeterministicServer, serversFor } from '../playwright/visual-baselines.mjs';
 
 let srv; let browser; let servers;
 before(async () => { srv = await newDeterministicServer(); servers = await serversFor(SURFACES, srv); browser = await launch(); });
@@ -181,7 +181,7 @@ for (const scheme of ['light', 'dark']) {
           if (!c.ok) bad.push(`${c.name}: ${c.why}`);
         }
       }
-      assert.deepEqual(bad, [], `\n${bad.join('\n')}\n(diffs: .autospec/reports/visual/)`);
+      assert.deepEqual(bad, [], `\n${bad.join('\n')}\n(diffs: ${REPORT_DIR})`);
     });
   }
 }
