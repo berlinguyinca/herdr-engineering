@@ -110,15 +110,19 @@ trusted' column, the history Reason cell and the revoke confirmation by position
 length, since that fixture has no long prose in those cells; each was confirmed to fail when its own
 `data-wrap` was removed.
 
-**Six cells have no coverage and are listed here so nothing reads as more tested than it is**: the access
-"Asked for" sentence, the scheduler Explanation cell, and the four artifact name/title cells -- the live
-artifacts table, the deleted artifacts table, and the title in each of the two operator members panels.
-The scheduler fixture renders no table at all, and a test that found no cells and passed anyway is worse
-than no test. The four artifact name/title cells are the exception: the browser fixtures for those tables render no
-artifacts, so no end-to-end test can observe them. The operator members panel title is instead asserted on
-the markup in `packages/artifact-members-panel.test.js`, confirmed to fail when its `data-wrap` was
-removed. The other three artifact cells have no coverage at all. The rest were each confirmed to fail when
-their own `data-wrap` was removed.
+**Five cells have no end-to-end coverage and are listed here so nothing reads as more tested than it is**:
+the access "Asked for" sentence, the scheduler Explanation cell, and the three artifact name cells in the
+live artifacts table, the deleted artifacts table, and the live-artifacts table of the operator members
+panel. The scheduler fixture renders no table at all, and a test that found no cells and passed anyway is
+worse than no test.
+
+The two operator members panel title cells (the links table and the member detail) are the exception, and
+are covered -- but by unit assertions on the markup in `packages/artifact-members-panel.test.js`, not by a
+browser test, because computed `white-space` is not observable in that fixture. Both were confirmed to fail
+when their `data-wrap` was removed. `artifact-members.test.mjs` renders the links-table cell end to end but
+only checks its text. The remaining five cells were each confirmed to fail when their own `data-wrap` was
+removed, except those listed above.
+
 - Both creation paths -- the New thread button and the automatic first thread -- go through one
   `createOneThread` helper, so neither can race the other into two conversations and both apply the
   "only select it if this assistant is still selected" rule.
