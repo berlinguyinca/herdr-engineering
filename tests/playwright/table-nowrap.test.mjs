@@ -104,6 +104,10 @@ test('the scheduler Explanation cell still wraps', async () => withPage(async (p
     return td ? { text: (td.textContent || '').slice(0, 40), ws: getComputedStyle(td).whiteSpace } : null;
   });
   assert.ok(cell, 'the scheduler history table rendered no rows, so this test asserts nothing');
+  // The cell is found by position, so tie it to its content: if a column were added after Explanation
+  // this would silently start checking a different cell.
+  assert.match(cell.text, /Why this placement/,
+    `the last column is not the Explanation cell (${JSON.stringify(cell.text)})`);
   assert.equal(cell.ws, 'normal', `the scheduler Explanation cell is forced onto one line (white-space: ${cell.ws})`);
 }));
 

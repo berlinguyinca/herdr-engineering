@@ -110,9 +110,9 @@ trusted' column, the history Reason cell and the revoke confirmation by position
 length, since that fixture has no long prose in those cells; each was confirmed to fail when its own
 `data-wrap` was removed.
 
-**Four cells have no coverage and are listed here so nothing reads as more tested than it is**: the access
-"Asked for" sentence, and the three artifact name cells in the live artifacts table, the deleted artifacts
-table, and the live-artifacts table of the operator members panel.
+**Three cells have no coverage and are listed here so nothing reads as more tested than it is**: the access
+"Asked for" sentence, and the artifact name cells in the live artifacts table and the deleted artifacts
+table.
 
 The scheduler Explanation cell and the two operator members panel title cells were first reported as
 untestable. That was wrong in both cases and both are now covered: the scheduler cell by a browser test
