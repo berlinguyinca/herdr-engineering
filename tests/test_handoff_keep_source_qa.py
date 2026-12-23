@@ -394,12 +394,15 @@ def test_successor_note_support_is_read_from_the_cli_version_once(tmp_path):
     assert HandoffCli([sys.executable, "-c", "import sys; sys.exit(2)"]).supports_successor_note() is False
 
 
-def test_first_prompt_note_names_both_commands_and_fits_the_typed_budget():
+def test_first_prompt_note_names_the_closing_source_and_offers_no_ask_release():
+    """The note must not offer ask/release: the source is taken over without --keep-source, so it exits at the end
+    of its turn. Telling the successor to ask that pane anything would send it to a pane that is closing."""
     from herdr_engineering.handoff_controller.takeover import first_prompt_note
     hid = "handoff_" + "f" * 32
     note = first_prompt_note(hid, "w123:p456")
-    assert f'herdr-eng handoff ask {hid} "<question>"' in note and f"herdr-eng handoff release {hid}" in note
-    assert "w123:p456" in note and "\n" not in note
+    assert hid in note and "w123:p456" in note and "\n" not in note
+    assert "exits at the end of its turn" in note
+    assert "handoff ask" not in note and "handoff release" not in note, "the source is closing; do not offer to ask it"
     assert len(note.encode()) <= 320  # herdr-handoff's prompt + env prefix leave roughly 300-400 bytes
 
 
@@ -447,6 +450,7 @@ def test_concurrent_updates_of_one_kept_record_lose_nothing(tmp_path: Path) -> N
 def test_a_command_waits_for_a_kept_record_that_is_being_published(tmp_path: Path) -> None:
     """Review of #1082: the successor's first prompt names `ask` and `release` before the record is written."""
     import threading
+
     from herdr_engineering.handoff_controller.qa import wait_for_record
     handoff_id = "handoff_" + "b" * 32
     writer = threading.Timer(1.0, lambda: _kept(tmp_path))

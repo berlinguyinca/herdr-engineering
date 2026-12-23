@@ -7,14 +7,14 @@ chain needs to continue after a restart is in `events.jsonl` and the store; the 
 cannot be told from them (the order was typed in this process, a cool-down). What each tick does is decided by the pure
 functions `open_chain`, `may_start` and `next_step`.
 
-A session that is still working is never acted on, and that includes the checkpoint commit: the last resort makes none
-(`handoff.wip_committed` with reason `session_working`; the worktree stays as it is; only a fallback briefing, which is written
-from `git status`, describes it). A session is never compacted: the takeover keeps the source open for the successor's
-questions (qa.py) and a failed takeover leaves it running, with the operator notified. After the order is typed the briefing timeout counts only the time
-the session is idle (or done) with no live subagent; until then the chain waits (`handoff.waiting`, once per change),
-bounded by `drain_timeout_s` from the trigger. The takeover is entered only into a ready pane (`_finish_when_ready`);
-past `briefing_timeout_s` of waiting for that, the chain takes the last-resort path (the takeover goes ahead with the
-subagents live; the source is kept either way).
+A session that is still working is never acted on: no order is typed into it, no checkpoint is taken under its own
+files, and the exit text is never sent to it. Past `briefing_timeout_s` of a pane that never became ready, the chain
+ends stuck (`source_still_working`) and the operator is notified. A session is never compacted. The takeover does NOT
+keep the source open: it runs with keep_source=False, so the source pane exits at the end of the turn that requested
+the handoff, and a failed takeover leaves it running with the operator notified. After the order is typed the briefing
+timeout counts only the time the session is idle (or done) with no live subagent; until then the chain waits
+(`handoff.waiting`, once per change), bounded by `drain_timeout_s` from the trigger. The takeover is entered only into
+a ready pane (`_finish_when_ready`), and the pane is re-read before every call to herdr-handoff.
 """
 from __future__ import annotations
 
@@ -49,7 +49,6 @@ from .credit import TickClock
 from .drain import DrainResult, Look, drain, look
 from .events import (
     OVER_CEILING,
-    SESSION_WORKING,
     TERMINAL,
     Chain,
     Colour,
@@ -71,7 +70,14 @@ from .proc import run_group, use_tool
 from .qa import service_kept
 from .store import shared_store_root
 from .switch import is_enabled, toggled_at
-from .takeover import run_takeover, stuck_reason
+from .takeover import (
+    Action,
+    deadline_reason,
+    next_after_attempts,
+    record_view,
+    run_takeover,
+    stuck_reason,
+)
 from .trigger import Decision, decide
 from .wip import WipReason, WipResult, unpushed_commits, wip_commit
 
@@ -209,6 +215,17 @@ def default_locate(adapter: HarnessAdapter, pane: AgentPane) -> SessionRef | Non
     return adapter.locate(pane.pane_id, pane.cwd) if pane.cwd else None
 
 
+def look_for_takeover(ref: SessionRef, adapter: HarnessAdapter, herdr: HerdrCli) -> Look:
+    """Re-resolve the exact session before sending a source exit to its pane."""
+    pane = next((p for p in herdr.agents() or () if p.pane_id == ref.pane_id), None)
+    if pane is None or harness_for_agent_name(pane.name) is not ref.harness:
+        return Look(None, False, True)
+    current = default_locate(adapter, pane)
+    if not ref.session_id or current is None or current.session_id != ref.session_id:
+        return Look(pane.status, False, True)
+    return look(ref, adapter, herdr)
+
+
 class SidePaneUnavailable(RuntimeError):
     """The side pane could not be ensured now (Herdr did not answer, another process holds the tab's lock, or `herdr-eng` is
     not found). The tick's failure count applies: it is tried again, and said once after `_MAX_ENSURE_FAILURES` in a row."""
@@ -262,7 +279,7 @@ class Controller:
     handoff: HandoffCli
     log: EventLog
     locate: Locator = default_locate
-    look: Callable[[SessionRef, HarnessAdapter, HerdrCli], Look] = look  # one reading of a pane; the seam of tests without a Herdr
+    look: Callable[[SessionRef, HarnessAdapter, HerdrCli], Look] = look_for_takeover  # one reading of a pane; the seam of tests without a Herdr
     clock: Callable[[], float] = time.time
     sleep: Callable[[float], None] = time.sleep
     harness_runner: HarnessRunner = headless_runner
@@ -286,6 +303,7 @@ class Controller:
     _generation: int = 0  # the log's `generation` `_events` was read at
     _absent: dict[str, float] = field(default_factory=dict)  # since when (credited) a pane with an open chain is not listed
     _events: list[HandoffEvent] = field(default_factory=list)
+    _live_children: set[tuple[str, str]] = field(default_factory=set)
     _successor_base: dict[tuple[str, str | None], int] = field(default_factory=dict)  # (pane, session) -> first tokens seen
     _kept_tried: dict[str, float] = field(default_factory=dict)  # throttle of the kept-source steps that could not be done yet
 
@@ -419,13 +437,68 @@ def _open(ctl: Controller, events: Sequence[HandoffEvent]) -> Chain | None:
                    briefing_at=None if chain.briefing_at is None else c(chain.briefing_at))
 
 
+def orphan_outcome(last: HandoffEvent, record: dict | None, at: str) -> HandoffEvent | None:
+    """Recover a takeover that finished between the last attempt and a controller crash."""
+    view = record_view(record)
+    action = next_after_attempts(view)
+    if action not in (Action.DONE, Action.SUCCESSOR_LIVE):
+        return None
+    closed = action is Action.DONE
+    return HandoffEvent("handoff.succeeded" if closed else "handoff.stuck", at, last.chain_id,
+                        last.pane_id, last.session_id, last.harness, last.handoff_id,
+                        last.predecessor_id, view.successor_id, Colour.GREEN if closed else Colour.RED,
+                        None if closed else deadline_reason(view), last.context_pct,
+                        successor_pane_id=view.child_pane, successor_session_id=view.child_session_id)
+
+
+def late_outcomes(root: Path, events: Sequence[HandoffEvent], at: str) -> list[HandoffEvent]:
+    """Confirmations after a timeout must protect both sessions, even after a restart."""
+    import json
+    import re
+
+    handed = {e.chain_id for e in events if source_is_handed_off((e,))}
+    resolved = {e.chain_id for e in events if source_is_handed_off((e,)) and e.successor_session_id}
+    pending = {e.chain_id for e in events if e.event in ("handoff.stuck", "handoff.succeeded")} - resolved
+    attempts = {e.chain_id: e for e in events if e.chain_id in pending and e.handoff_id
+                and e.event in ("handoff.stuck", "handoff.succeeded", "handoff.takeover_started")}
+    recovered = []
+    for attempt in attempts.values():
+        identifier = attempt.handoff_id
+        if not identifier or not re.fullmatch(r"handoff_[0-9a-f]{32}", identifier):
+            continue
+        path = root / "outbox" / f"{identifier}.json"
+        try:
+            record = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        if isinstance(record, dict) and (outcome := orphan_outcome(attempt, record, at)):
+            if attempt.chain_id not in handed or outcome.successor_session_id:
+                recovered.append(outcome)
+    return recovered
+
+
+def takeover_attempt(events: Sequence[HandoffEvent], chain_id: str) -> HandoffEvent | None:
+    return next((e for e in reversed(events) if e.chain_id == chain_id and
+                 e.event == "handoff.takeover_started" and e.handoff_id), None)
+
+
 def _close_orphans(ctl: Controller, events: Sequence[HandoffEvent], gone: Callable[[HandoffEvent], bool],
-                   why: StuckReason = StuckReason.PANE_GONE) -> None:
+                   why: StuckReason = StuckReason.PANE_GONE, *, recover_only: bool = False) -> None:
     """A chain whose pane is gone, holds another session, or is no longer managed never finishes: it ends red once
     (`pane_gone`, or `no_longer_managed`)."""
     for mine in open_chain_events(events):
         last = mine[-1]
         if gone(last):
+            attempt = takeover_attempt(mine, mine[-1].chain_id)
+            if attempt and attempt.handoff_id:
+                outcome = orphan_outcome(attempt, ctl.handoff.inspect(ctl.store_root, attempt.handoff_id), iso(ctl.clock()))
+                if outcome is not None:
+                    ctl.log.append(outcome)
+                    if outcome.colour is Colour.RED:
+                        ctl.herdr.notify("Handoff stuck", f"pane {last.pane_id}: {outcome.reason}"[:300])
+                    continue
+            if recover_only:
+                continue
             ctl.log.append(HandoffEvent("handoff.stuck", iso(ctl.clock()), last.chain_id, last.pane_id, last.session_id,
                                         last.harness, last.handoff_id, None, None, Colour.RED, why.value,
                                         None))
@@ -491,27 +564,38 @@ def _finish(ctl: Controller, ref: SessionRef, chain: Chain, rt: PaneRuntime, pct
     worktree = ref.cwd
     allowed = push_allowed(ctl.cfg, worktree, _common_dir(worktree) if ctl.cfg.push_allowed_repos else None)
     wip: WipResult | None = None
+    deadline_passed = last_resort and ctl.now() >= (chain.briefing_at if chain.briefing_at is not None else chain.last_at) + ctl.cfg.briefing_timeout_s
     if not chain.takeover_started:
-        if last_resort and _not_ready(ctl, ref) is not None:  # a session still working: no commit under its own files
-            _emit(ctl, ref, "handoff.wip_committed", chain.chain_id, reason=SESSION_WORKING, pct=pct)
-        else:
-            wip = _checkpoint(ctl, ref, chain.chain_id, worktree, allowed, pct)
-            if wip is None:
-                return
+        if deadline_passed and _not_ready(ctl, ref) is not None:
+            # The deadline passed with the session still working and no takeover was started yet: a session that is
+            # still working is never acted on, so nothing is typed into it (the exit text included) and no checkpoint
+            # is taken under its own files. The chain ends stuck here instead of hanging: the operator is notified and
+            # decides. When a takeover was already started (`chain.takeover_started`), the guard is skipped: the
+            # `ready()` function inside `run_takeover` re-reads the pane before every call to herdr-handoff and ends
+            # the chain stuck when the deadline has passed and the pane is still busy (after the record inspection).
+            _stuck(ctl, ref, chain.chain_id, StuckReason.SOURCE_STILL_WORKING.value, pct)
+            return
+        wip = _checkpoint(ctl, ref, chain.chain_id, worktree, allowed, pct)
+        if wip is None:
+            return
     unstageable = chain.unstageable or (not chain.takeover_started and wip is not None
                                         and wip.reason in (WipReason.NOTHING_STAGEABLE, WipReason.PUSH_FAILED))  # the log remembers it across a restart
     def ready() -> bool:  # a fresh read before every call to herdr-handoff; the user may have started typing since the last one
-        if last_resort:  # the source is kept, never typed into or closed by the takeover: nothing to protect by waiting
-            return True
+        # An honest read on every path, the last resort included: herdr-handoff types the exit into the source pane,
+        # so a pane that is working again between the check above and this read must not be handed over. When the
+        # deadline has passed and the pane is still not ready, the chain ends stuck here: this runs after `run_takeover`
+        # has looked at the record, so DONE, SUCCESSOR_LIVE and closed phases are handled first.
         why = _not_ready(ctl, ref)
         if why is not None:
+            if deadline_passed:
+                return False  # run_takeover classifies the inspected child before ending the chain
             _wait(ctl, ref, chain, rt, why[0], why[1], pct)
         return why is None
 
     run_takeover(ref, ctl.adapter(ref.harness), handoff_id, ctl.cfg, ctl.log, ctl.handoff, ctl.herdr,
                  store_root=ctl.store_root, worktree=worktree, push_allowed=allowed and not unstageable, env=ctl.env,
                  chain_id=chain.chain_id, context_pct=pct, sleep=ctl.sleep, started=chain.takeover_started, ready=ready,
-                 attempts_made=chain.attempts,
+                 attempts_made=chain.attempts, deadline_passed=deadline_passed,
                  **ctl.takeover_kwargs)
 
 
@@ -544,11 +628,13 @@ def _not_ready(ctl: Controller, ref: SessionRef) -> tuple[str, int] | None:
 def _finish_when_ready(ctl: Controller, ref: SessionRef, chain: Chain, rt: PaneRuntime, pct: float | None,
                        now: float) -> None:
     """Enter the takeover only into a ready pane (`_not_ready`); `run_takeover` looks again before every call to
-    herdr-handoff. Until `briefing_timeout_s` after the briefing the chain waits; after that it takes the last-resort
-    path, which goes ahead with subagents live (the source is kept open, so nothing is destroyed). A chain already in
-    that path, or in a compaction an older controller began, is not held."""
+    herdr-handoff. Until `briefing_timeout_s` after the briefing the chain waits; after that the chain is handed to
+    `_finish` with `last_resort`, which never acts on a pane that is still working: it ends the chain stuck
+    (`source_still_working`) and the operator is notified. A chain in a compaction an older controller began is not
+    held. The readiness check runs on every path, including a last-resort chain: the grace period applies there too,
+    so a pane that is briefly busy after the fallback write is not ended red immediately."""
     why = None
-    if not chain.compacting and not chain.last_resort:
+    if not chain.compacting:
         try:
             why = _not_ready(ctl, ref)
         except Exception as exc:  # a read that keeps failing ends the chain like any other failure to finish it
@@ -627,10 +713,15 @@ def _try_drain(ctl: Controller, pane: AgentPane, ref: SessionRef, chain_id: str,
 
 
 def _last_resort(ctl: Controller, ref: SessionRef, chain: Chain, rt: PaneRuntime, pct: float | None) -> None:
-    """Over the ceiling with no order typed: a fallback briefing, then the takeover."""
+    """Over the ceiling with no order typed: a fallback briefing, then `_finish_when_ready`. The fallback writer can
+    block the tick for `fallback_timeout_s`; after it returns, `_finish_when_ready` gives the pane
+    `briefing_timeout_s` of grace before ending the chain stuck (`source_still_working`), so a pane that is busy for
+    only a moment is not ended red immediately. The grace period survives a restart because `_finish_when_ready`
+    reads `briefing_at` from the chain (rebuilt from the event log) and checks the deadline on every tick."""
     found = _write_fallback(ctl, ref, chain.chain_id, pct, last_resort=True)
     if found is not None:
-        _finish_guarded(ctl, ref, replace(chain, handoff_id=found, last_resort=True), rt, pct)
+        now = ctl.now()
+        _finish_when_ready(ctl, ref, replace(chain, handoff_id=found, briefing_at=now), rt, pct, now)
 
 
 def _check_briefing(ctl: Controller, ref: SessionRef, chain: Chain, rt: PaneRuntime, pct: float | None) -> str | None:
@@ -763,6 +854,15 @@ def _tick_pane(ctl: Controller, pane: AgentPane, events: Sequence[HandoffEvent],
     if reading is None:  # mid-chain: the record was rotated away; go on with the session found earlier
         assert chain is not None
         if now - chain.last_at >= ctl.cfg.drain_timeout_s:
+            attempt = takeover_attempt(mine, chain.chain_id)
+            if attempt and attempt.handoff_id:
+                record = ctl.handoff.inspect(ctl.store_root, attempt.handoff_id)
+                outcome = orphan_outcome(attempt, record, iso(ctl.clock()))
+                if outcome is not None:
+                    ctl.log.append(outcome)
+                    if outcome.colour is Colour.RED:
+                        ctl.herdr.notify("Handoff stuck", f"pane {ref.pane_id}: {outcome.reason}"[:300])
+                    return
             _stuck(ctl, ref, chain.chain_id, StuckReason.NO_RECORD.value, None)
             return
         _advance(ctl, pane, ref, rt, Decision.NONE, None, mine, now)
@@ -785,7 +885,7 @@ def _successor_not_grown(ctl: Controller, events: Sequence[HandoffEvent], pane: 
     would only start a chain of successors that each hand off at once. A succeeded event without a successor session id
     matches no session: the gate never applies to an arbitrary later session of the pane (the pane's successor is then
     handed off by the usual trigger, without waiting for growth)."""
-    if not any(e.event == "handoff.succeeded" and e.successor_pane_id == pane.pane_id  # this pane's successor session,
+    if (pane.pane_id, ref.session_id) not in ctl._live_children and not any(source_is_handed_off((e,)) and e.successor_pane_id == pane.pane_id  # this pane's successor session,
                and e.successor_session_id is not None  # a succeeded event without a successor id matches no session
                and e.successor_session_id == ref.session_id for e in events):  # not a later one
         return False
@@ -818,6 +918,10 @@ def _absent_chains(ctl: Controller, events: Sequence[HandoffEvent], present: set
     now = ctl.now()
     pending = {mine[-1].pane_id for mine in open_chain_events(events)} - present
     ctl._absent = {pane_id: ctl._absent.get(pane_id, now) for pane_id in pending}
+    # A durable outcome needs no absence grace. Import it before inspecting a
+    # newly listed successor, even on the first tick after a restart.
+    _close_orphans(ctl, events, lambda e: e.pane_id in pending and now - ctl._absent[e.pane_id] < ctl.cfg.pane_gone_after_s,
+                   recover_only=True)
     _close_orphans(ctl, events, lambda e: now - ctl._absent.get(e.pane_id, now) >= ctl.cfg.pane_gone_after_s)
 
 
@@ -836,9 +940,22 @@ def run_once(ctl: Controller, panes: Sequence[AgentPane] | None = None) -> None:
     if ctl.ticks is not None:
         ctl.ticks.tick(ctl.clock(), (ctl.mono or ctl.clock)(), _oldest_open(events))
     _absent_chains(ctl, events, present)
+    events = ctl.sync_events()
+    # A restarted controller may see both panes before the source is
+    # ready to close. Protect the exact confirmed child on this first tick.
+    for outcome in late_outcomes(ctl.store_root, events, iso(ctl.clock())):
+        ctl.log.append(outcome)
+    events = ctl.sync_events()
+    ctl._live_children.clear()
+    for mine in open_chain_events(events):
+        attempt = takeover_attempt(mine, mine[-1].chain_id)
+        if attempt and attempt.handoff_id and attempt.pane_id in present:
+            view = record_view(ctl.handoff.inspect(ctl.store_root, attempt.handoff_id))
+            if view.child_confirmed and view.child_pane and view.child_session_id:
+                ctl._live_children.add((view.child_pane, view.child_session_id))
     for pane in panes:
         try:
-            _tick_pane(ctl, pane, events, ctl.now())
+            _tick_pane(ctl, pane, ctl.sync_events(), ctl.now())
         except Exception as exc:  # noqa: BLE001 - see the docstring
             _warn(f"{pane.pane_id}: {type(exc).__name__}: {exc}")
     try:  # the sources kept for questions: mark, tell the successor, notice a gone one, idle timeout

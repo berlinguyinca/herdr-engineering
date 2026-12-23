@@ -24,6 +24,34 @@ MIGRATION_ALIASES = {
 }
 
 
+def _has_executable_sql(sql: str) -> bool:
+    """True when ``sql`` holds at least one statement beyond comments and whitespace.
+
+    A held-back migration file (0059 ships as a comment-only template) must never reach the driver:
+    asyncpg raises AttributeError on a statement that returns no rows, which would fail every
+    fixture that applies the whole migration directory. Line (``--``) and block (``/* */``)
+    comments are stripped and the remainder split on ``;``; lone semicolons do not count either.
+    """
+    pos = depth = 0
+    while pos < len(sql):
+        if sql.startswith("/*", pos):
+            depth += 1
+            pos += 2
+        elif depth and sql.startswith("*/", pos):
+            depth -= 1
+            pos += 2
+        elif depth or sql[pos].isspace() or sql[pos] == ";":
+            pos += 1
+        elif sql.startswith("--", pos):
+            newline = sql.find("\n", pos)
+            if newline < 0:
+                return False
+            pos = newline + 1
+        else:
+            return True
+    return depth > 0  # hand malformed SQL to the driver
+
+
 # One migrator at a time per database: the session-level advisory lock key (any fixed bigint nothing else in the
 # control plane uses), and how long a migration may wait for a lock (this one or a table's) before failing loudly.
 MIGRATION_LOCK_KEY = 0x4845524452434D47    # "HERDRCMG"
@@ -104,6 +132,8 @@ class Migrator:
             if name in already:
                 continue
             sql = Path(migrations_dir, name).read_text(encoding="utf-8")
+            if not _has_executable_sql(sql):
+                continue    # held-back note (0059): no version recorded, so real statements can land later
             previous = MIGRATION_ALIASES.get(name)
             alias_applied = previous in already if previous else False
             if alias_applied:

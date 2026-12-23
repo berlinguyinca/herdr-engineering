@@ -192,7 +192,7 @@ def test_the_fallback_briefing_writer_takes_the_subagents_into_the_unverified_fi
     assert any("agent-7" in line and "Explore" in line for line in unverified)
 
 
-def test_takeover_waits_for_a_ready_pane_and_the_last_resort_follows_the_deadline(tmp_path: Path) -> None:
+def test_takeover_waits_for_a_ready_pane_and_the_last_resort_ends_a_busy_chain_stuck(tmp_path: Path) -> None:
     w = Wave(tmp_path)
     _repo_on("feat/x", w.repo, dirty=False)
     fake, calls = _fake_handoff(tmp_path)
@@ -207,11 +207,37 @@ def test_takeover_waits_for_a_ready_pane_and_the_last_resort_follows_the_deadlin
     w.clock[0] += B - 1
     w.tick(w.pane("p1", "working"))
     assert "handoff.takeover_started" not in w.names()
-    w.clock[0] += 1  # the deadline: the takeover goes ahead into the busy source (it is kept, nothing is typed into it)
+    w.clock[0] += 1  # the deadline: a session that is still working is never acted on
     w.tick(w.pane("p1", "working"))
-    assert w.names()[-2:] == ["handoff.takeover_started", "handoff.succeeded"]
-    assert "takeover" in calls.read_text().split() and "--keep-source" in calls.read_text()
-    assert "compact" not in calls.read_text()
+    assert w.names()[-1] == "handoff.stuck"  # the chain ends red instead of hanging or disturbing the session
+    assert w.events()[-1].reason == "source_still_working"
+    assert not calls.exists()  # herdr-handoff is never called: the exit is not typed into the working pane
+    assert "handoff.takeover_started" not in w.names()
+    assert not [e for e in w.events() if e.event == "handoff.wip_committed"]  # no checkpoint under its own files
+
+
+def test_the_last_resort_ends_the_chain_stuck_rather_than_committing_under_a_working_session(tmp_path: Path) -> None:
+    """A session still working at the deadline is never acted on: no checkpoint under its own files, no exit typed
+    into it, and the chain ends stuck so the operator is notified instead of the chain hanging.
+
+    The earlier design took the takeover ahead with the exit typed into the busy pane; that interrupted a session
+    holding a half-written draft and contradicted the module's own contract, so the last resort now ends the chain.
+    """
+    w = Wave(tmp_path)
+    _repo_on("feat/x", w.repo, dirty=True)  # uncommitted tracked work: a checkpoint would commit it
+    fake, calls = _fake_handoff(tmp_path)
+    w.ctl = w.controller()
+    w.ctl.handoff = fake
+    w.ctl.look = lambda ref, adapter, herdr: drainmod.Look("working", False, False)
+    _typed(w)
+    _briefing_record(w.store, "p1", "2999-01-01T00:00:00Z")
+    w.tick(w.pane("p1", "working"))
+    w.clock[0] += B + 1  # past the deadline: the chain takes the last-resort path
+    w.tick(w.pane("p1", "working"))
+    names = w.names()
+    assert names[-1] == "handoff.stuck" and w.events()[-1].reason == "source_still_working", names
+    assert not calls.exists()  # nothing was typed into the working pane
+    assert not [e for e in w.events() if e.event == "handoff.wip_committed"]  # the worktree is left as it is
 
 
 def test_takeover_is_entered_once_the_pane_is_ready_with_no_subagents(tmp_path: Path) -> None:
@@ -265,7 +291,7 @@ def test_a_chain_with_a_briefing_gets_the_normal_attempts_and_so_does_the_last_r
         w.ctl.log.append(_event("handoff.briefing_written", start + 2, chain="c1", session="s-p1",
                                 handoff_id="handoff_" + "b" * 32))
     w.tick(w.pane("p1", "idle"))
-    assert "takeover" in calls.read_text().split()  # a last-resort chain is taken over too: the source is kept, never compacted
+    assert "takeover" in calls.read_text().split()  # a ready pane is taken over, last resort or not, and never compacted
 
 
 def test_the_over_the_ceiling_last_resort_still_needs_no_ready_pane_to_write_the_briefing(tmp_path: Path) -> None:
@@ -275,7 +301,7 @@ def test_the_over_the_ceiling_last_resort_still_needs_no_ready_pane_to_write_the
     assert w.names() == ["handoff.triggered", "handoff.waiting"]
     w.clock[0] += D + 1  # the drain timeout passed without the order typed: the last resort writes the briefing
     w.tick(w.pane("p1", "working"))
-    assert w.names()[-1] == "handoff.stuck" and w.events()[-1].colour is Colour.RED
+    assert w.names()[-1] == "handoff.stuck" and w.events()[-1].colour is Colour.RED  # no briefing: the chain ends red
 
 
 @pytest.mark.parametrize("status", ["working", "idle"])
@@ -291,13 +317,74 @@ def test_the_last_resort_makes_no_checkpoint_commit_under_a_working_session(tmp_
     w.ctl.log.append(_event("handoff.triggered", start, chain="c1", session="s-p1", reason="over_ceiling"))
     w.ctl.log.append(_event("handoff.briefing_fallback", start + 2, chain="c1", session="s-p1",
                             handoff_id="handoff_" + "b" * 32, reason="over_ceiling"))
+    w.clock[0] += B + 1  # the grace period after the fallback write expired: a session still working is never acted on
     w.tick(w.pane("p1", status))
     after = subprocess.run(["git", "-C", str(w.repo), "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout
     dirty = subprocess.run(["git", "-C", str(w.repo), "status", "--porcelain", "--untracked-files=no"], check=True,
                            capture_output=True, text=True).stdout.strip()
     wip = [e for e in w.events() if e.event == "handoff.wip_committed"]
-    if status == "working":  # nothing is staged or committed in a worktree the session still writes to
+    if status == "working":  # a session still working is never acted on: the chain ends stuck, nothing committed
         assert after == head and dirty == "M a.txt"
-        assert [(e.reason, e.commit) for e in wip] == [("session_working", None)]
+        assert w.names()[-1] == "handoff.stuck" and w.events()[-1].reason == "source_still_working"
+        assert not wip
     else:
         assert after != head and not dirty and wip[0].commit
+
+
+def test_missing_source_after_controller_restart_uses_durable_takeover_record():
+    last = _event("handoff.takeover_started", 100.0, handoff_id="handoff_" + "b" * 32)
+    closed = {"takeover": {"phase": "source_closed", "child_pane": "child"}, "target": {"session_id": "s2"}}
+    result = ctlrun.orphan_outcome(last, closed, last.at)
+    assert result.event == "handoff.succeeded" and result.successor_pane_id == "child"
+    assert result.successor_session_id == "s2" and result.colour is Colour.GREEN
+    assert ctlrun.orphan_outcome(last, None, last.at) is None
+    live = {"takeover": {"phase": "confirmed", "child_pane": "child"}}
+    assert ctlrun.orphan_outcome(last, live, last.at).reason.startswith("source_not_closed_successor_live")
+
+
+def test_missing_usage_timeout_preserves_only_current_chain_successor():
+    attempt = _event("handoff.takeover_started", 100.0, chain="current", handoff_id="handoff_" + "b" * 32)
+    live = {"takeover": {"phase": "confirmed", "child_pane": "child"}, "target": {"session_id": "s2"}}
+    assert ctlrun.takeover_attempt([attempt], "old") is None
+    result = ctlrun.orphan_outcome(ctlrun.takeover_attempt([attempt], "current"), live, attempt.at)
+    assert (result.successor_pane_id, result.successor_session_id) == ("child", "s2")
+
+
+def test_late_confirmation_after_timeout_protects_only_the_confirmed_session(tmp_path):
+    import json
+
+    identifier = _briefing_record(tmp_path, "p1", "2026-01-01T00:00:00Z")
+    stuck = _event("handoff.stuck", handoff_id=identifier, colour=Colour.RED, reason="no_record")
+    assert not ctlrun.late_outcomes(tmp_path, [stuck], stuck.at)
+    path = tmp_path / "outbox" / f"{identifier}.json"
+    path.write_text(json.dumps({"takeover": {"phase": "confirmed", "child_pane": "child"},
+                                "target": {"session_id": "successor"}}))
+    recovered = ctlrun.late_outcomes(tmp_path, [stuck], stuck.at)
+    assert [(e.successor_pane_id, e.successor_session_id) for e in recovered] == [("child", "successor")]
+    assert ctlrun.source_is_handed_off(recovered)
+    assert not ctlrun.late_outcomes(tmp_path, [stuck, *recovered], stuck.at)
+    attempt = _event("handoff.takeover_started", handoff_id=identifier)
+    timeout = _event("handoff.stuck", colour=Colour.RED, reason="no_record")
+    assert ctlrun.late_outcomes(tmp_path, [attempt, timeout], stuck.at) == recovered
+
+
+def test_push_waiver_never_waives_uncommitted_edits(tmp_path):
+    from herdr_engineering.handoff_controller.takeover import unsafe_waiver
+
+    _repo_on("feat/dirty", tmp_path / "repo", dirty=True)
+    assert unsafe_waiver(tmp_path / "repo", push_allowed=False)
+
+
+def test_success_without_identity_is_enriched_once_from_the_record(tmp_path):
+    import json
+
+    hid = _briefing_record(tmp_path, "p1", "2026-01-01T00:00:00Z")
+    closed = _event("handoff.succeeded", handoff_id=hid, colour=Colour.GREEN)
+    path = tmp_path / "outbox" / f"{hid}.json"
+    path.write_text(json.dumps({"takeover": {"phase": "source_closed", "child_pane": "child"}}))
+    assert not ctlrun.late_outcomes(tmp_path, [closed], closed.at)
+    path.write_text(json.dumps({"takeover": {"phase": "source_closed", "child_pane": "child"},
+                                "target": {"session_id": "child-session"}}))
+    events = ctlrun.late_outcomes(tmp_path, [closed], closed.at)
+    assert events[0].successor_session_id == "child-session"
+    assert not ctlrun.late_outcomes(tmp_path, [closed, *events], closed.at)

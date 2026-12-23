@@ -1,9 +1,8 @@
-"""Hand the source session over to its successor with `herdr-handoff takeover --keep-source`, and retry.
+"""Hand the source session over to its successor with `herdr-handoff takeover`, and retry.
 
 herdr-handoff does the work (launch the same harness in a pane below, wait for proof it is live) and records every step
 in the handoff record, so a rerun for the same handoff id continues from the record: it reuses the recorded child pane and
-never launches a second one. The source is ALWAYS kept: it stays open to answer the successor's questions
-(`herdr-eng handoff ask`) until the successor releases it (`herdr-eng handoff release`, see qa.py). The controller only
+never launches a second one. The source pane exits at the end of the turn that requested the handoff. The controller only
 decides whether to call takeover again and what the chain's terminal event is. It never closes a pane itself.
 
 A session is never compacted in place: when no successor can be confirmed the source keeps running untouched, the chain
@@ -30,7 +29,8 @@ from .handoff_cli import HandoffCli, HandoffCliResult
 from .herdr_cli import AgentPane, HerdrCli, harness_for_agent_name
 from .proc import detail_line, log_output
 
-SOURCE_KEPT = "source_kept"  # the `reason` of a `handoff.succeeded` whose source pane stays open for questions
+SOURCE_KEPT = "source_kept"  # the `reason` of a `handoff.succeeded` whose source pane stays open; only a takeover
+# run with `--keep-source` produces one, and `run_takeover` never does (keep_source=False), so this module never emits it
 _CLOSED_PHASES = frozenset({"source_closed", "already_closed"})
 _CONFIRMED_PHASES = frozenset({"confirmed", "source_exit_failed"})  # the child is proven live; the source stays open
 
@@ -40,7 +40,8 @@ class Action(Enum):
     DONE = auto()  # the record says the source pane is closed
     STUCK = auto()  # a successor is recorded without a launched child: launching again could make a second one
     LAUNCH_UNKNOWN = auto()  # a takeover died between placing the pane and recording it: a child may exist
-    SUCCESSOR_LIVE = auto()  # after the attempts: the child is confirmed live (the source is kept either way)
+    SUCCESSOR_LIVE = auto()  # after the attempts: the child is confirmed live, but the record never reached a
+    # closed phase: only the close failed, and the chain ends stuck (SOURCE_NOT_CLOSED_SUCCESSOR_LIVE)
     FAILED = auto()  # after the attempts: no confirmed child; the source keeps running untouched
 
 
@@ -80,6 +81,13 @@ def next_action(view: RecordView) -> Action:
     return Action.LAUNCH
 
 
+def deadline_reason(view: RecordView) -> str:
+    if view.child_confirmed:
+        return stuck_reason(StuckReason.SOURCE_NOT_CLOSED_SUCCESSOR_LIVE,
+                            f"successor is live in {view.child_pane}, source still working", None)
+    return StuckReason.SOURCE_STILL_WORKING.value
+
+
 def next_after_attempts(view: RecordView) -> Action:
     """What follows when no attempt closed the source: the record decides, never the last refusal. A confirmed child
     means the handoff happened and compacting the source would make two sessions work on one task."""
@@ -105,11 +113,15 @@ class TakeoverResult:
 
 
 def first_prompt_note(handoff_id: str, source_pane: str) -> str:
-    """The ask/release commands for the successor's first prompt (`herdr-handoff takeover --successor-note`); short, since
-    the whole typed command must stay under herdr-handoff's 900-byte limit."""
-    return (f"Pane {source_pane} still answers questions about this work: before you start, ask it anything the briefing "
-            f'leaves unclear with herdr-eng handoff ask {handoff_id} "<question>", then run '
-            f"herdr-eng handoff release {handoff_id} to close it.")
+    """A short note for the successor's first prompt (`herdr-handoff takeover --successor-note`); kept under
+    herdr-handoff's 900-byte typed-command limit.
+
+    It must not offer ask/release: the source is taken over WITHOUT `--keep-source`, so herdr-handoff sends
+    `--source-exit-text`/`--source-exit-key` and the source pane exits at the end of the turn that requested the
+    handoff. Telling the successor to ask that pane anything would send it to a pane that is closing.
+    """
+    return (f"This handoff ({handoff_id}) replaces pane {source_pane}, which exits at the end of its turn. "
+            f"Carry on from the briefing; the source pane is no longer there to ask.")
 
 
 def retry_can_help(result: TakeoverResult) -> bool:
@@ -146,20 +158,30 @@ def stuck_reason(head: StuckReason, detail: StuckReason | str | None, last_takeo
     return "; ".join(parts)
 
 
+def allow_dirty_source(*, keep_source: bool, push_allowed: bool, confirmed: bool = False) -> bool:
+    """The first closing attempt must use the CLI's worktree check after child startup."""
+    return not push_allowed and (keep_source or confirmed)
+
+
+def unsafe_waiver(worktree: Path, *, push_allowed: bool) -> bool:
+    # Use the same tracked-work check as an explicit source release.
+    from .qa import uncommitted_changes
+
+    return not push_allowed and uncommitted_changes(worktree)
+
+
 def run_takeover(ref: SessionRef, adapter: HarnessAdapter, handoff_id: str, cfg: ControllerConfig, log: EventLog,
                  handoff: HandoffCli, herdr: HerdrCli, *, store_root: Path, worktree: Path, push_allowed: bool,
                  env: Mapping[str, str], ready: Callable[[], bool], attempts_made: int = 0, chain_id: str | None = None,
                  predecessor_id: str | None = None, context_pct: float | None = None, started: bool = False,
                  confirm_timeout_s: float = 25.0, call_margin_s: float = 60.0, retry_delay_s: float = 2.0,
-                 sleep: Callable[[float], None] = time.sleep) -> HandoffEvent | None:
-    """Up to `cfg.max_attempts` takeovers (each preceded by a look at the record), always with `--keep-source`. The returned
-    event, `handoff.succeeded` (the successor is confirmed; the source is kept and recorded in `kept/`) or `handoff.stuck`
-    (no successor: the source runs on untouched and the operator is notified), is appended to `log` exactly once, after
-    `handoff.takeover_started`. `push_allowed` False is remembered with the kept source: its release then does not insist on
-    pushed commits, which the briefing records instead (a controller that may not push cannot make them durable).
-    `started`: the chain's `handoff.takeover_started` is already in the log.
-    `ready` is asked right before every call to herdr-handoff, after the look at the record; when it says no, nothing is
-    called and None is returned with no terminal event: the chain goes on waiting, and the next call starts over.
+                 keep_source: bool = False, deadline_passed: bool = False, sleep: Callable[[float], None] = time.sleep) -> HandoffEvent | None:
+    """Up to `cfg.max_attempts` takeovers (each preceded by a look at the record), with the source pane exiting at the end
+    of the turn that requested the handoff. The returned event, `handoff.succeeded` (the successor is confirmed and the source
+    pane has exited) or `handoff.stuck` (no successor: the source runs on untouched and the operator is notified), is appended
+    to `log` exactly once, after `handoff.takeover_started`. `started`: the chain's `handoff.takeover_started` is already in
+    the log. `ready` is asked right before every call to herdr-handoff, after the look at the record; when it says no, nothing
+    is called and None is returned with no terminal event: the chain goes on waiting, and the next call starts over.
     `attempts_made`: the calls the log already counts for this chain; only the rest of `cfg.max_attempts` is made."""
     chain = chain_id or handoff_id
 
@@ -171,17 +193,16 @@ def run_takeover(ref: SessionRef, adapter: HarnessAdapter, handoff_id: str, cfg:
                             view.successor_id, colour, reason, context_pct, view.child_pane or pane,
                             view.child_session_id)
         log.append(made)
-        if colour is Colour.GREEN:  # only a closed source may drop its subagents' record; a kept one still answers questions
+        if colour is Colour.GREEN:  # only a closed source may drop its subagents' record
             try:
                 finish(ref.pane_id, env)
             except Exception:  # noqa: BLE001 - cleanup must not change the outcome
                 pass
         return made
 
-    # The ask/release commands ride in the successor's first prompt when herdr-handoff can carry them, so it can ask
-    # before it starts work; `qa.service_kept` still types them once the successor is idle, unless it has asked by then
-    # (the end-to-end run: qwen4 ignored them in the first prompt and acted on the idle reminder).
-    note = first_prompt_note(handoff_id, ref.pane_id) if handoff.supports_successor_note() else None
+    # The note names the handoff and the pane it replaces, and says the pane exits at the end of its turn. It must not
+    # offer ask/release: the source is taken over without `--keep-source`, so it is closing.
+    note = first_prompt_note(handoff_id, ref.pane_id) if not keep_source and handoff.supports_successor_note() else None
 
     def source_agent(pane_agents: Sequence[AgentPane] | None) -> AgentPane | None:
         return next((a for a in pane_agents or [] if a.pane_id == ref.pane_id
@@ -232,18 +253,50 @@ def run_takeover(ref: SessionRef, adapter: HarnessAdapter, handoff_id: str, cfg:
         if next_action(view) is not Action.LAUNCH:
             break
         if not ready():
+            if deadline_passed:
+                return stuck(deadline_reason(view), view, view.child_pane)
             return None
+        if not keep_source and unsafe_waiver(worktree, push_allowed=push_allowed):
+            current = record_view(handoff.inspect(store_root, handoff_id))
+            if current.child_confirmed:
+                if next_after_attempts(current) is Action.DONE:
+                    return succeeded(current, current.child_pane, kept=False)
+                return stuck(deadline_reason(current), current, current.child_pane)
+            return stuck("source_dirty", view, view.child_pane)
         event("handoff.takeover_started", reason=ATTEMPT)  # counted in the log: a later call never exceeds `max_attempts`
         result = classify(handoff.takeover(store_root, handoff_id, parent_pane=ref.pane_id, worktree=worktree,
-                                           exit_plan=exit_plan, allow_dirty=not push_allowed,
-                                           confirm_timeout_s=confirm_timeout_s, keep_source=True, timeout_s=timeout_s,
+                                           exit_plan=exit_plan, allow_dirty=allow_dirty_source(
+                                               keep_source=keep_source, push_allowed=push_allowed,
+                                               confirmed=view.child_confirmed),
+                                           confirm_timeout_s=confirm_timeout_s, keep_source=keep_source, timeout_s=timeout_s,
                                            successor_note=note))
-        if note is not None and result.outcome is not Outcome.KEPT and "--successor-note" in (result.reason or ""):
-            note = None  # the note made the typed command too long: the next attempt goes without it (typed later)
-        if result.outcome is Outcome.KEPT:
-            return succeeded(record_view(handoff.inspect(store_root, handoff_id)), result.child_pane, kept=True)
+        if result.status == "source_dirty" and not keep_source and not push_allowed and not view.child_confirmed:
+            # A checkpoint may be local only. Re-read the confirmed record and tracked tree after
+            # the slow launch, before retrying closure with the same child.
+            current = record_view(handoff.inspect(store_root, handoff_id))
+            if current.child_confirmed and current.child_pane and not unsafe_waiver(worktree, push_allowed=False):
+                if not ready():
+                    if deadline_passed:
+                        return stuck(deadline_reason(current), current, current.child_pane)
+                    return None
+                result = classify(handoff.takeover(
+                    store_root, handoff_id, parent_pane=ref.pane_id, worktree=worktree,
+                    exit_plan=exit_plan, allow_dirty=True, confirm_timeout_s=confirm_timeout_s,
+                    keep_source=False, timeout_s=timeout_s))
+        if note is not None and result.outcome is not Outcome.CLOSED and "--successor-note" in (result.reason or ""):
+            note = None  # the note made the typed command too long: the next attempt goes without it
         if result.outcome is Outcome.CLOSED:
             return succeeded(record_view(handoff.inspect(store_root, handoff_id)), result.child_pane, kept=False)
+        if result.outcome is Outcome.KEPT and keep_source:
+            return succeeded(record_view(handoff.inspect(store_root, handoff_id)), result.child_pane, kept=True)
+        if result.outcome is Outcome.KEPT:
+            # The successor is confirmed but the source is still open, which `keep_source=False` does not plan for
+            # (herdr-handoff could not send the exit text). Retrying cannot help: a second takeover reuses the
+            # recorded child and would not close the source either. Leave the chain for post-loop resolution, which
+            # reports the successor as live and names the source as still open.
+            last = result.reason or last  # keep herdr-handoff's refusal text for the SOURCE_NOT_CLOSED_SUCCESSOR_LIVE detail
+            last_pane = result.child_pane or last_pane
+            break
         last, last_pane = result.reason, result.child_pane or last_pane
         if not retry_can_help(result):
             break
@@ -255,8 +308,19 @@ def run_takeover(ref: SessionRef, adapter: HarnessAdapter, handoff_id: str, cfg:
     match next_after_attempts(view):
         case Action.DONE:
             return succeeded(view, pane, kept=False)
-        case Action.SUCCESSOR_LIVE:  # the child is confirmed; the call that said so did not get through to us
-            return succeeded(view, pane, kept=True)
+        case Action.SUCCESSOR_LIVE:
+            if keep_source:
+                return succeeded(view, pane, kept=True)
+            # The child is proven live but the record never reached a closed phase, so the source pane is still
+            # open. Report it as stuck with SOURCE_NOT_CLOSED_SUCCESSOR_LIVE: the successor is running, only the
+            # close failed, and events.source_is_handed_off treats that as a handoff that happened. `detail` is the
+            # descriptive message and `last` is the previous refusal, in that order.
+            return stuck(stuck_reason(StuckReason.SOURCE_NOT_CLOSED_SUCCESSOR_LIVE,
+                                      f"successor {view.successor_id or 'unknown'} is live in {pane or 'an unknown pane'}, "
+                                      f"but the record reached phase {view.phase or 'none'} instead of a closed one; "
+                                      f"the source pane was left open",
+                                      last),
+                         view, pane)
         case Action.STUCK:
             return stuck(stuck_reason(StuckReason.SUCCESSOR_WITHOUT_TAKEOVER, view.successor_id, last), view, pane)
         case Action.LAUNCH_UNKNOWN:
