@@ -56,7 +56,16 @@ product's real loading contract.
   - switching assistant *while* a create is in flight fails with `.../asst_2/threads/thr_asst_1_...` until
     the selection guard is added.
   - an assistant with no threads creates exactly one conversation when New thread is pressed while its list
-    is still loading. Removing the pending-create reuse fails it with 2.
+    is still loading. Removing the pending-create reuse fails it with 2. The create delay is deliberately
+    longer than the list delay so the auto-create branch is definitely reached.
+  - creating under one assistant and then another, and returning, creates one thread each. The create is
+    tracked per assistant (a Map) rather than in a single slot. **This one is not proven sensitive**: a
+    single-slot version also passes, because with the timings used the first request has already settled by
+    the time the second assistant is entered. It is kept as a description of the intended behaviour, not as
+    a demonstrated guard.
+- Both creation paths -- the New thread button and the automatic first thread -- go through one
+  `createOneThread` helper, so neither can race the other into two conversations and both apply the
+  "only select it if this assistant is still selected" rule.
 - The fake backend had no `POST /threads` route at all, then wrapped the reply as `{ thread: t }`. Both
   were wrong: the real route returns the thread object flat with a 201 and `HerdrClient.request` does not
   unwrap, so `created.thread_id` was `undefined` and the whole success path ran against nothing. With the

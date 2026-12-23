@@ -233,13 +233,30 @@ test('switching assistant while a thread is being created does not load a foreig
 test('an assistant with no threads creates one conversation when New thread is pressed while loading', () => withPage(async (page) => {
   // bindChat creates a first conversation for an assistant that has none. If the user pressed New thread
   // while that list was loading, both paths would create one and one press would yield two threads.
-  await page.evaluate(() => { window.__emptyAssistant = true; window.__delay = 500; window.__createDelay = 300; });
+  // The create must still be in flight when the thread list lands, or the auto-create branch is never
+  // reached and the test passes without exercising the guard. So the create delay is clearly longer than
+  // the list delay, and the wait after is longer than both.
+  await page.evaluate(() => { window.__emptyAssistant = true; window.__delay = 300; window.__createDelay = 900; });
   await page.locator('[data-atab="asst_2"]').click();                         // assistant with an empty thread list
-  await page.waitForTimeout(150);
+  await page.waitForTimeout(100);                                             // press well inside the list delay
   await page.keyboard.press('n');                                             // pressed while the list is still loading
-  await page.waitForTimeout(1500);
+  await page.waitForTimeout(2500);
   const created = await page.evaluate(() => window.__calls.filter((c) => c.method === 'POST' && /\/assistants\/asst_2\/threads$/.test(c.path)).length);
   assert.equal(created, 1, 'one press on an empty assistant creates exactly one thread');
+}));
+
+test('creating under one assistant then another does not allow a duplicate create on return', () => withPage(async (page) => {
+  // A single in-flight slot was overwritten by the second assistant, so returning to the first while its
+  // request was still pending started a second conversation. Track per assistant.
+  await page.evaluate(() => { window.__createDelay = 700; });
+  await page.locator('[data-atab="asst_2"]').click();
+  await page.keyboard.press('n');                                             // create under asst_2, slow
+  await page.waitForFunction(() => window.__calls.some((c) => c.method === 'POST' && /asst_2\/threads$/.test(c.path)));
+  await page.keyboard.press('[');                                            // back to asst_1 while asst_2 is pending
+  await page.keyboard.press('n');                                            // create under asst_1
+  await page.waitForTimeout(1600);
+  const asst1 = await page.evaluate(() => window.__calls.filter((c) => c.method === 'POST' && /asst_1\/threads$/.test(c.path)).length);
+  assert.equal(asst1, 1, 'assistant 1 got exactly one thread across both presses');
 }));
 
 test('Enter during a slow redraw still sends (the handler no longer waits for the network)', () => withPage(async (page) => {
