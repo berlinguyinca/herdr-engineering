@@ -66,6 +66,10 @@ const FAKE_BACKEND = async () => {
       if (window.__emptyAssistant && m[1] === 'asst_2') return reply(200, { threads: [] });
       return reply(200, { threads: db.threadsByAssistant[m[1]] || [] });
     }
+    if (method === 'GET' && (m = /\/assistants\/([^/]+)\/diagnostics$/.exec(path))) {
+      // The Diagnostics table renders whatever the backend returns, so this is a realistic long value.
+      return reply(200, { last_error: 'the assistant process exited with status 1 and the supervisor restarted it twice' });
+    }
     if (method === 'GET' && (m = /\/threads\/([^/]+)$/.exec(path))) return reply(200, { thread: { thread_id: m[1] }, messages: [{ role: 'assistant', content: `hello from ${m[1]}`, provenance: 'direct' }] });
     if (method === 'POST' && (m = /\/assistants\/([^/]+)\/threads$/.exec(path))) {
       // The real route returns the thread object flat with a 201 (`self._json(thread.as_dict(), 201)`) and
@@ -104,6 +108,20 @@ test('? opens the shortcut sheet, traps focus, and Escape closes it back to wher
 
 // The assistant picker became a tablist of groups (e8b2a3a2); the selected assistant is the one tab with aria-selected=true there.
 const selectedAssistant = (page) => page.locator('[data-atab][aria-selected=true]').getAttribute('data-atab');
+
+// The Diagnostics table renders arbitrary backend values in a wrapped table. Without data-wrap a long
+// value is held on one line that must be scrolled sideways, where it wrapped before.
+test('a long Diagnostics value wraps instead of forcing the page wide', () => withPage(async (page) => {
+  // The Configure panel opens on the first key press; Diagnostics is the last tab (index 9, key 0).
+  await page.keyboard.press('1');
+  await page.keyboard.press('0');
+  const value = page.locator('#pa-diagnostics [data-wrap]');
+  await value.waitFor({ timeout: 15000 });
+  const cell = await value.evaluate((el) => ({ text: (el.textContent || '').slice(0, 30), ws: getComputedStyle(el).whiteSpace }));
+  assert.match(cell.text, /assistant process exited/,
+    `this is not the Diagnostics value cell (${JSON.stringify(cell)})`);
+  assert.equal(cell.ws, 'normal', `the Diagnostics value is forced onto one line (white-space: ${cell.ws})`);
+}));
 
 test('digits and arrows move between Configure tabs, which are a real tablist', () => withPage(async (page) => {
   await page.keyboard.press('2');

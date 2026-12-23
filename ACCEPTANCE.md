@@ -34,11 +34,12 @@ product's real loading contract.
   the second attempt broke stacked tables by specificity. Both were caught by review and are now scoped,
   with the behaviour measured in a real browser at four viewport widths rather than inferred from CSS.
 - A third attempt applied nowrap to every cell of a wrapped table, which also turned prose into a single
-  line that had to be scrolled sideways on a desktop. Thirteen cells carried prose and were marked
+  line that had to be scrolled sideways on a desktop. Fourteen cells carried prose and were marked
   `data-wrap`: the deployments problem Detail, the CI failure detail, both drill-down timelines, the
   scheduler Explanation cell, the access history Reason, the access revoke confirmation, the access "Why
   trusted" column, the access "Asked for" sentence, the artifact name column in the live artifacts and
-  deleted artifacts tables, and the artifact title in both operator members panels. Review found the first three only; each of the rest came from a later round. `tests/playwright/table-nowrap.test.mjs` now asserts
+  deleted artifacts tables, the artifact title in both operator members panels, and the value column of
+  the assistant Diagnostics table. Review found the first three only; each of the rest came from a later round. `tests/playwright/table-nowrap.test.mjs` now asserts
   the computed styles against the real deployments and access views rather than describing them, and was
   confirmed to fail with the opt-out removed -- it names the drill-down and escalation cells that the fix
   covers.
@@ -112,7 +113,9 @@ length, since that fixture has no long prose in those cells; each was confirmed 
 
 **Three cells have no coverage and are listed here so nothing reads as more tested than it is**: the access
 "Asked for" sentence, and the artifact name cells in the live artifacts table and the deleted artifacts
-table.
+table. The Diagnostics value column is covered -- a browser test presses through to the tab, reads the cell
+by `#pa-diagnostics [data-wrap]`, ties it to its content, and was confirmed to fail when its `data-wrap` was
+removed.
 
 The scheduler Explanation cell and the two operator members panel title cells were first reported as
 untestable. That was wrong in both cases and both are now covered: the scheduler cell by a browser test

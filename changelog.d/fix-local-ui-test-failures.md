@@ -29,9 +29,9 @@ operator members panels; and the value column of the assistant Diagnostics table
 
 ### Fix: narrow-screen overflow and drift colours
 
-The freshness chip now wraps instead of pushing the page sideways at narrow widths, and the task drift
-view and session workspace use the design system's status and warning text tokens rather than hard-coded
-colours.
+The freshness chip now wraps instead of pushing the page sideways at narrow widths, and the task drift view
+and session workspace referenced two tokens that were never defined, so they silently fell back to
+whatever the cascade supplied; they now name tokens the design system defines.
 
 ### Test: artifact report permalinks are pinned to the server's origin
 
