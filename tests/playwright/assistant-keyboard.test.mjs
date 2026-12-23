@@ -322,12 +322,9 @@ test('a create that lands after switching assistant does not redraw the new assi
   await page.locator('[data-atab="asst_2"]').click();
   await page.waitForTimeout(400);
   await page.keyboard.press('n');                                            // slow create starts
-  await page.waitForTimeout(100);
-  await page.locator('[data-atab="asst_1"]').click();                        // switch while it runs
-  await page.waitForTimeout(400);
-  // draw() replaces container.innerHTML, so any rebuild wipes this. The marker is set after the switch
-  // has finished redrawing, so only a redraw caused by the create landing would remove it.
-  await page.waitForFunction(() => !!document.querySelector('#pa-strip'), { timeout: 15000 });
+  await page.locator('[data-atab="asst_1"]').click();                        // switch while the create runs
+  // The create lands __createDelay ms after the press. The marker must be set well before that or the test
+  // measures nothing: the earlier version waited out the delay first and so could never fail.
   await page.evaluate(() => { document.querySelector('#pa-strip').setAttribute('data-marker', 'live'); });
   await page.waitForTimeout(1200);
   const marker = await page.evaluate(() => document.querySelector('#pa-strip')?.getAttribute('data-marker'));

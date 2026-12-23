@@ -21,7 +21,7 @@ async function withServer(args, callback) {
     const options = { headless: true, args: ['--no-sandbox'] };
     if (process.env.PLAYWRIGHT_CHROMIUM) options.executablePath = process.env.PLAYWRIGHT_CHROMIUM;
     browser = await chromium.launch(options);
-    const page = await browser.newPage();
+    const page = await browser.newPage({ extraHTTPHeaders: { 'X-API-Key': 'op-key' } });
     await page.setViewportSize({ width: 1100, height: 900 });
     await callback(page, port);
   } finally { await browser?.close(); server.kill(); }
@@ -50,9 +50,10 @@ test('long ids keep their width while prose cells still wrap (deployments)', asy
     await page.goto(`http://127.0.0.1:${port}/#/deployments`);
     await page.waitForSelector('.hd-table-wrap .hd-table td');
     await page.waitForTimeout(600);
-    // Open a drill-down so the timeline and escalation cells are rendered.
-    await page.locator('[data-deploy-timeline]').first().evaluate((el) => el.click()).catch(() => {});
-    await page.waitForTimeout(400);
+    // Open a drill-down so the timeline and escalation cells are rendered. The toggle is the button; the
+    // row it controls is hidden until this fires.
+    await page.locator('[data-deploy-toggle]').first().click();
+    await page.locator('[data-deploy-timeline]:not([hidden])').first().waitFor();
     const r = await longCells(page);
     assert.ok(r.total > 0, 'no table cells found: the fixture produced no table');
     assert.ok(r.long.length > 0, `no cell longer than 80 characters, so the wrap assertion proves nothing: ${JSON.stringify(r)}`);
@@ -61,14 +62,24 @@ test('long ids keep their width while prose cells still wrap (deployments)', asy
   });
 });
 
+// Access needs a key: unauthenticated the page is hidden and has no cells, which made the first version of
+// this test pass by asserting nothing.
 test('long ids keep their width while prose cells still wrap (access)', async () => {
   await withServer(['access-server.py'], async (page, port) => {
     await page.goto(`http://127.0.0.1:${port}/#/access`);
-    await page.waitForTimeout(900);
-    await page.locator('[data-access-action="select"]').first().evaluate((el) => el.click()).catch(() => {});
-    await page.waitForTimeout(400);
+    await page.waitForSelector('[data-access-row], herdr-empty', { timeout: 15000 });
     const r = await longCells(page);
-    if (r.long.length === 0) return;
-    assert.deepEqual(r.longAndNoWrap, [], `prose cells forced onto one line: ${JSON.stringify(r.longAndNoWrap)}`);
+    assert.ok(r.total > 0, 'no table cells: the Access page did not load, so this test asserts nothing');
+    // The revoke confirmation is the long prose cell in this view; it only appears once asked for.
+    await page.locator('[data-access-action="ask-revoke"]').first().click();
+    await page.locator('[data-access-confirm]').first().waitFor({ timeout: 10000 });
+    const confirm = await page.evaluate(() => {
+      const td = document.querySelector('[data-access-confirm] td');
+      if (!td) return null;
+      return { length: (td.textContent || '').length, ws: getComputedStyle(td).whiteSpace };
+    });
+    assert.ok(confirm, 'the revoke confirmation cell was not found');
+    assert.ok(confirm.length > 80, `the confirmation cell is unexpectedly short: ${confirm.length}`);
+    assert.equal(confirm.ws, 'normal', `the revoke confirmation is forced onto one line (white-space: ${confirm.ws})`);
   });
 });

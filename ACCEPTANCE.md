@@ -62,10 +62,11 @@ product's real loading contract.
   - **An assistant with no threads could get two conversations from one press**: `bindChat` auto-creates a
     first thread while the list loads, and the handler's own request was in flight. The auto-create now
     awaits the pending request instead of racing it.
-- Nine regression tests. **Six** were confirmed to fail against an injected defect; three are explicitly
-  **not** proven sensitive:
+- Nine regression tests. **Seven** were confirmed to fail against an injected defect; two are explicitly
+  **not** proven sensitive and say so:
   - `n` while the thread list is slow asserts exactly one `POST /threads`. **Proven sensitive**: a second
-    listener bound directly to the button makes it fail with 2. It no longer proves that at this commit, though:
+    listener bound directly to the button makes it fail with 2 -- but only for the direct-binding defect.
+    It no longer proves that at this commit:
     the handler now goes through `createOneThread`, so a duplicate listener shares the pending promise and
     sends one POST. The test asserts the behaviour that matters (one press, one conversation), but the
     round-2 double-binding defect would not fail it any more.
@@ -97,12 +98,9 @@ product's real loading contract.
     sensitive**: without the `state.selectedId === a.assistant_id` check, the message appears under the
     assistant the user has moved to.
   - after a successful create the handler does not redraw when the user has switched assistant, because
-    `draw()` rebuilds the view and would discard unsaved Configure edits there. **Not proven sensitive.**
-    The test tags a live node and checks the marker survives; it survives even with the early return
-    removed, so the observable is not the redraw but whatever else the switch had already done. The early
-    return is kept because the data loss is real, but no test demonstrates it.
-  - after a successful create the handler does not redraw when the user has switched assistant, because
-    `draw()` rebuilds the view and would discard unsaved Configure edits under the new one.
+    `draw()` rebuilds the view and would discard unsaved Configure edits under the new one. **Proven
+    sensitive.** The test marks a live node before the create lands and checks the mark survives; removing
+    the early return fails it. An earlier version set the mark after the delay, so it measured nothing.
 
 A separate Playwright test, `tests/playwright/table-nowrap.test.mjs`, covers the table rule and is itself
 **proven sensitive**: removing the `data-wrap` opt-out fails it and lists the drill-down and escalation
