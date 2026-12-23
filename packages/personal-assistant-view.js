@@ -937,13 +937,18 @@ export function mountPersonalAssistant(container, client, { onFreshness = () => 
     });
     try {
       const { threads = [] } = await client.listAssistantThreads(a.assistant_id);
+      // The user may have switched assistant while this list was loading. Binding this stale chat now would
+      // select a thread that belongs to the previous assistant and then request it under the new one.
+      if (state.selectedId !== a.assistant_id) return;
       if (!currentThread) currentThread = threads[0] ? threads[0].thread_id : null;
       if (!currentThread) {
         // An assistant with no threads gets one created for it, through the same path as the button so the
         // two cannot race into two conversations. Select it only if this assistant is still the selected
         // one, for the reason given in the click handler above.
         const created = await createOneThread(a.assistant_id);
-        if (state.selectedId === a.assistant_id) currentThread = created.thread_id;
+        // Switched away mid-create: stop here rather than load the old assistant's thread under the new one.
+        if (state.selectedId !== a.assistant_id) return;
+        currentThread = created.thread_id;
         threads.unshift(created);
       }
       threadsEl.innerHTML = `<div class="pa-row">${threads.map(t =>

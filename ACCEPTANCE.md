@@ -46,23 +46,30 @@ product's real loading contract.
   - **An assistant with no threads could get two conversations from one press**: `bindChat` auto-creates a
     first thread while the list loads, and the handler's own request was in flight. The auto-create now
     awaits the pending request instead of racing it.
-- Four regression tests, each confirmed to fail against an injected defect rather than assumed:
-  - `n` while the thread list is slow asserts exactly one `POST /threads`. A **second listener on the same
-    button** makes it fail with 2. The shipped in-flight flag suppresses a second *press*; the duplicate
-    *listener* is what this test defends against.
+- Five regression tests. **Three** were confirmed to fail against an injected defect; the other two are
+  described accurately below but are **not** proven sensitive:
+  - `n` while the thread list is slow asserts exactly one `POST /threads`. **Proven sensitive**: a second
+    listener bound directly to the button makes it fail with 2. It no longer proves that at this commit, though:
+    the handler now goes through `createOneThread`, so a duplicate listener shares the pending promise and
+    sends one POST. The test asserts the behaviour that matters (one press, one conversation), but the
+    round-2 double-binding defect would not fail it any more.
   - a thread created under assistant 1 is never loaded under assistant 2. This needs per-assistant thread
     lists in the fake backend: with one shared list every id belongs to every assistant and the assertion
-    cannot fail. Disabling the `currentThreadAssistantId` reset fails it with `.../asst_2/threads/thr_1`.
-  - switching assistant *while* a create is in flight fails with `.../asst_2/threads/thr_asst_1_...` until
-    the selection guard is added.
+    cannot fail. **Proven sensitive**: disabling the `currentThreadAssistantId` reset fails it with
+    `.../asst_2/threads/thr_1`.
+  - switching assistant *while* a create is in flight. **Proven sensitive**: without the selection guard it
+    fails with `.../asst_2/threads/thr_asst_1_...`.
   - an assistant with no threads creates exactly one conversation when New thread is pressed while its list
-    is still loading. Removing the pending-create reuse fails it with 2. The create delay is deliberately
-    longer than the list delay so the auto-create branch is definitely reached.
+    is still loading. **Proven sensitive**: removing the pending-create reuse fails it with 2. The create
+    delay is deliberately longer than the list delay so the auto-create branch is definitely reached.
+  - returning to an assistant whose create is still pending does not start a second one. **Not proven
+    sensitive.** It asserts one `POST` and gets one, but a single-slot version also passes: the trace shows
+    only one POST is ever sent, because the second press does not reach a bound handler. It documents the
+    intended behaviour and passes, and does not demonstrate the guard.
   - creating under one assistant and then another, and returning, creates one thread each. The create is
     tracked per assistant (a Map) rather than in a single slot. **This one is not proven sensitive**: a
-    single-slot version also passes, because with the timings used the first request has already settled by
-    the time the second assistant is entered. It is kept as a description of the intended behaviour, not as
-    a demonstrated guard.
+    single-slot version also passes, because the second press never reaches a bound handler in the scenario
+    as written. It is kept as a description of the intended behaviour, not as a demonstrated guard.
 - Both creation paths -- the New thread button and the automatic first thread -- go through one
   `createOneThread` helper, so neither can race the other into two conversations and both apply the
   "only select it if this assistant is still selected" rule.
