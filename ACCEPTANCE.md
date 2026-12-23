@@ -64,12 +64,11 @@ product's real loading contract.
     awaits the pending request instead of racing it.
 - Nine regression tests. **Seven** were confirmed to fail against an injected defect; two are explicitly
   **not** proven sensitive and say so:
-  - `n` while the thread list is slow asserts exactly one `POST /threads`. **Proven sensitive**: a second
-    listener bound directly to the button makes it fail with 2 -- but only for the direct-binding defect.
-    It no longer proves that at this commit:
-    the handler now goes through `createOneThread`, so a duplicate listener shares the pending promise and
-    sends one POST. The test asserts the behaviour that matters (one press, one conversation), but the
-    round-2 double-binding defect would not fail it any more.
+  - `n` while the thread list is slow asserts exactly one `POST /threads`. **Not proven sensitive at this
+    commit**, although it was when the handler was bound directly to the button, where a second listener
+    made it fail with 2. The handler now goes through `createOneThread`, so a duplicate listener shares the
+    pending promise and sends one POST. The test asserts the behaviour that matters (one press, one
+    conversation), but the round-2 double-binding defect would not fail it any more.
   - a thread created under assistant 1 is never loaded under assistant 2. This needs per-assistant thread
     lists in the fake backend: with one shared list every id belongs to every assistant and the assertion
     cannot fail. **Proven sensitive**: disabling the `currentThreadAssistantId` reset fails it with
@@ -102,9 +101,12 @@ product's real loading contract.
     sensitive.** The test marks a live node before the create lands and checks the mark survives; removing
     the early return fails it. An earlier version set the mark after the delay, so it measured nothing.
 
-A separate Playwright test, `tests/playwright/table-nowrap.test.mjs`, covers the table rule and is itself
-**proven sensitive**: removing the `data-wrap` opt-out fails it and lists the drill-down and escalation
-cells that would have been forced onto one line.
+A separate Playwright test, `tests/playwright/table-nowrap.test.mjs`, covers the table rule against the
+real deployments and access views and is itself **proven sensitive**: removing the `data-wrap` opt-out
+fails both and names the cells that would have been forced onto one line. The access half asserts the 'Why
+trusted' column and the revoke confirmation by position rather than by text length, since that fixture has
+no long prose in those cells. The scheduler Explanation cell has no coverage: its fixture renders no table,
+and a test that found no cells and passed anyway is worse than no test.
 - Both creation paths -- the New thread button and the automatic first thread -- go through one
   `createOneThread` helper, so neither can race the other into two conversations and both apply the
   "only select it if this assistant is still selected" rule.
