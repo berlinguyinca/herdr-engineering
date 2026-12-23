@@ -876,6 +876,11 @@ export function mountPersonalAssistant(container, client, { onFreshness = () => 
 
   let currentThread = null;
   let currentThreadAssistantId = null;
+  // One conversation may be being created at a time. This has to live out here rather than on the button:
+  // bindChat runs again on every redraw and builds a fresh button each time, so a disabled flag set on the
+  // old element disappears with it and the next press starts a second request. Measured: two presses of `n`
+  // during a slow load produced two POSTs to /threads before this guard existed.
+  let creatingThread = false;
   const bindChat = async (container, a) => {
     const sendBtn = container.querySelector('[data-send]');
     const input = container.querySelector('[data-msg]');
@@ -886,14 +891,24 @@ export function mountPersonalAssistant(container, client, { onFreshness = () => 
     const threadsEl = container.querySelector('#pa-threads');
     const messagesEl = container.querySelector('#pa-messages');
     const statusEl = container.querySelector('#pa-runstatus');
-    // Bound before the awaits below, not after them. This handler needs nothing from the thread or message
-    // loads, so making it wait for them (and for the voice module import that follows them) only means the
-    // button is on screen and clickable-looking while pressing it does nothing. The `n` shortcut clicks this
-    // button, so a slow load used to swallow the keypress.
+    // Bound before the awaits below, not after them. The handler awaits the thread it is about to create,
+    // but nothing it needs comes from the thread list or the message load below, so making it wait for
+    // them (and for the voice module import that follows them) only meant the button was on screen and
+    // clickable-looking while pressing it did nothing. The `n` shortcut clicks this button, so a slow load
+    // used to swallow the keypress.
     const newThreadBtn = container.querySelector('[data-newthread]');
     if (newThreadBtn) newThreadBtn.addEventListener('click', async () => {
-      const created = await client.createThread(a.assistant_id, 'New conversation');
-      currentThread = created.thread_id; await bindChat(container, a); await render();
+      // `n` is a keypress a user can repeat, and the redraw below replaces the button, so only this flag
+      // spans the request. The disabled state is presentation and is re-applied by the next draw.
+      if (creatingThread) return;
+      creatingThread = true;
+      try {
+        const created = await client.createThread(a.assistant_id, 'New conversation');
+        currentThread = created.thread_id;
+        // render() redraws and draw() rebinds this button on the fresh DOM, so rebinding here is not
+        // needed; doing both would attach a second handler to the button that is still on screen.
+        await render();
+      } finally { creatingThread = false; }
     });
     input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendBtn.click(); } });
     sendBtn.addEventListener('click', async () => {

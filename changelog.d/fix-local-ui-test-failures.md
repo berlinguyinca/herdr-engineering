@@ -20,8 +20,10 @@
 - What users and agents see now: both read from the tokens the design system actually defines — `--status-ok`
   for the passed/relevant border and `--warn-text` for the drift line — so they match the rest of the UI in
   light and dark.
-The "New thread" button also becomes responsive at the right moment: its handler was attached after
-the thread and message loads and the voice module import, none of which it needs, so the button was
-visible and clickable-looking while pressing it did nothing. The `n` shortcut clicks that button, so
-a slow load used to swallow the keypress. It is bound before the loads now, which is what the
-assistant keyboard test was pressing into.
+### Fix: the New thread button responds while the conversation is still loading
+
+- Why: its click handler was attached after the thread and message loads and the voice module import,
+  none of which it needs, so the button was on screen and clickable-looking while pressing it did
+  nothing. The `n` keyboard shortcut clicks that button, so a slow load swallowed the keypress.
+- What users and agents see now: pressing New thread, or `n`, starts a conversation as soon as the button
+  is there. A repeat press while the first request is in flight no longer starts a second conversation.

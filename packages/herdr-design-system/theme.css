@@ -266,11 +266,12 @@
    the global rule measured 912px of scrollWidth in a 390px viewport). */
 .hd-table-wrap > .hd-table td, .hd-table-wrap > .hd-table th { overflow-wrap: normal; word-break: normal; white-space: nowrap; }
 /* Below the stacked breakpoint a stacked table turns each cell into its own labelled block, so the cell has
-   no column to push and must wrap instead. Placed after the rule above, which has the same specificity, so
-   it wins; and stated explicitly rather than as :not(.hd-table--stack) on the rule above, which would also
-   drop nowrap on a stacked table at desktop width, where it is still laid out as a real table. Only the
-   stacked table changes here: an ordinary wrapped table still keeps its columns and still scrolls in its
-   wrapper, which is the behaviour that keeps the page contained at 320px. */
+   no column to push and must wrap instead. It outranks the rule above on specificity (.hd-table--stack adds
+   a class), not merely by coming later. It is stated as its own rule rather than as
+   :not(.hd-table--stack) on the rule above, which would also drop nowrap on a stacked table at desktop
+   width, where it is still laid out as a real table. Only the stacked table changes here: an ordinary
+   wrapped table still keeps its columns and still scrolls in its wrapper, which is the behaviour that keeps
+   the page contained at 320px. */
 @media (max-width: 600px) {
   .hd-table-wrap > .hd-table.hd-table--stack td,
   .hd-table-wrap > .hd-table.hd-table--stack th { white-space: normal; overflow-wrap: anywhere; }

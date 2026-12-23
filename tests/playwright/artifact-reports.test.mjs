@@ -50,9 +50,13 @@ test('report reader uses versioned metadata and fetches preview/evidence only on
     await preview.getByRole('heading', { name: /^Findings/ }).waitFor();
     assert.equal(await page.locator('iframe').count(), 0);
     assert.equal(page.frames().length, 1);
-    // Permalinks are rewritten to full URLs by artifacts-view.js; allow those plus anchor links, but no asset or download links.
+    // Permalinks are rewritten to full URLs by artifacts-view.js; allow those plus anchor links, but no asset
+    // or download links. The prefix is matched against this server's own origin, not merely `includes`, so a
+    // link to another host that happens to contain the path still fails the assertion.
+    const permalink = `${base}/#/artifacts/report_1?version=`;
     const linkHrefs = await preview.locator('a').evaluateAll(els => els.map(el => el.getAttribute('href') || ''));
-    assert.ok(linkHrefs.every(href => href.startsWith('#') || href.includes('/artifacts/report_1?version=')), `unexpected external links: ${linkHrefs.filter(h => !h.startsWith('#') && !h.includes('/artifacts/report_1?version=')).join(', ')}`);
+    const unexpected = linkHrefs.filter(h => !h.startsWith('#') && !h.startsWith(permalink));
+    assert.ok(unexpected.length === 0, `unexpected external links: ${unexpected.join(', ')}`);
     assert.match(await preview.getAttribute('style'), /contain:\s*paint/);
     await preview.getByRole('heading', { name: /^Findings/ }).click();
     assert.equal(page.url(), `${base}/#/artifacts/report_1`);

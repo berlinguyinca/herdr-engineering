@@ -163,6 +163,21 @@ test('typing in a Configure form field does not trigger shortcuts', () => withPa
 }));
 
 
+test('n works while the thread list is still loading and creates exactly one thread per press', () => withPage(async (page) => {
+  // Two things are true at once and both can regress silently. The button is in the markup from the first
+  // paint, so a handler attached after the awaits below is invisible-but-dead and an early `n` does nothing.
+  // And a handler attached twice to the same button turns one press into two conversations. Delay the thread
+  // list so the early press is real, then count what one press produced.
+  await page.evaluate(() => { window.__delay = 700; });
+  await page.keyboard.press('2');                                            // redraw; the chat reloads slowly
+  await page.locator('[data-newthread]').waitFor();
+  await page.keyboard.press('n');
+  await page.waitForFunction(() => window.__calls.some((c) => c.method === 'POST' && c.path.endsWith('/threads')));
+  await page.waitForTimeout(900);                                            // longer than the delay: a second handler on this press would have fired by now
+  const created = await page.evaluate(() => window.__calls.filter((c) => c.method === 'POST' && c.path.endsWith('/threads')).length);
+  assert.equal(created, 1, 'one press creates exactly one thread');
+}));
+
 test('Enter during a slow redraw still sends (the handler no longer waits for the network)', () => withPage(async (page) => {
   await page.evaluate(() => { window.__delay = 700; });
   await page.keyboard.press('2');                                           // redraws the view; the chat reloads slowly
