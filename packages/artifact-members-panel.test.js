@@ -114,6 +114,10 @@ test('links list member, artifact, created, expiry and Revoke', () => {
   assert.match(html, /2026-11-01/);
   assert.match(html, /2026-12-01/);
   assert.match(html, /data-members-action="revoke"[^>]*data-share-id="sh1"[^>]*data-member="member:alice"|data-members-action="revoke"[^>]*data-member="member:alice"[^>]*data-share-id="sh1"/);
+  // A title is prose, not an id: without data-wrap the nowrap rule would hold it on one line that has to
+  // be scrolled sideways. Asserted on the markup because the browser fixture for this panel renders no
+  // artifacts, so no end-to-end test can observe the cell.
+  assert.match(html, /<td data-wrap><a href="#\/artifacts\//, 'the artifact title cell must carry data-wrap');
 });
 
 test('a link without expiry says no expiry; no links says so', () => {

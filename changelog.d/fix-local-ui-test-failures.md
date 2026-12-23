@@ -4,10 +4,12 @@ Pressing New thread, or the `n` shortcut, while the thread list was still loadin
 was bound after awaits it did not depend on, so the button looked ready and ignored the keypress. It is
 bound before them now.
 
-Four further defects in the same handler were found by review and fixed:
+Five further defects in the same handler were found by review and fixed:
 
 - a repeat press started a second conversation. Every creation now goes through one in-flight request per
   assistant, so a second press joins the request already running.
+- an assistant with no threads could get two conversations from one press, because the automatic first
+  thread raced the button. The same in-flight request covers both paths.
 - a create that landed after switching assistant left the previous assistant's thread selected under the
   new one, and the message load then requested it. The selection is only taken when that assistant is still
   the one on screen.
