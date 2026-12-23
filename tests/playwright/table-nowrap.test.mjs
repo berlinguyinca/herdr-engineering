@@ -28,24 +28,47 @@ async function withServer(args, callback) {
 }
 
 // nowrap keeps long ids and hashes on one line so the table wrapper scrolls instead of the page. Applied
-// to every cell it also turned prose into one line that had to be scrolled sideways on a desktop, so
-// prose cells carry data-wrap. This asserts the two computed styles rather than describing them: the
-// first attempt at this rule missed six prose cells and the regression was only found by review.
-test('id cells keep their width while prose cells still wrap', async () => {
+// to every cell it also turned prose into one line that had to be scrolled sideways on a desktop, so prose
+// cells carry data-wrap. This asserts computed styles rather than describing them: the opt-out was applied
+// by inspection twice and each time missed cells. Both assertions guard the other -- that something long
+// exists to wrap, and that nothing long is forced onto one line.
+async function longCells(page) {
+  return page.evaluate(() => {
+    const cells = [...document.querySelectorAll('.hd-table-wrap .hd-table td')];
+    const text = (td) => (td.textContent || '').trim();
+    return {
+      total: cells.length,
+      noWrap: cells.filter((td) => getComputedStyle(td).whiteSpace === 'nowrap').length,
+      long: cells.filter((td) => text(td).length > 80).map((td) => text(td).slice(0, 60)),
+      longAndNoWrap: cells.filter((td) => text(td).length > 80 && getComputedStyle(td).whiteSpace === 'nowrap').map((td) => text(td).slice(0, 60)),
+    };
+  });
+}
+
+test('long ids keep their width while prose cells still wrap (deployments)', async () => {
   await withServer(['deployments-server.py', 'ci'], async (page, port) => {
     await page.goto(`http://127.0.0.1:${port}/#/deployments`);
     await page.waitForSelector('.hd-table-wrap .hd-table td');
-    await page.locator('[data-deploy-problem]').first().waitFor({ timeout: 15000 }).catch(() => {});
-    const result = await page.evaluate(() => {
-      const cells = [...document.querySelectorAll('.hd-table-wrap .hd-table td')];
-      const wrapped = cells.filter((td) => getComputedStyle(td).whiteSpace === 'normal');
-      const noWrap = cells.filter((td) => getComputedStyle(td).whiteSpace === 'nowrap');
-      // A prose cell that did not wrap is the bug. Look for one that is long enough to have needed it.
-      const proseNotWrapped = cells.filter((td) => (td.textContent || '').length > 80 && getComputedStyle(td).whiteSpace === 'nowrap');
-      return { total: cells.length, wrapped: wrapped.length, noWrap: noWrap.length, proseNotWrapped: proseNotWrapped.map((td) => (td.textContent || '').slice(0, 70)) };
-    });
-    assert.ok(result.total > 0, 'no table cells found');
-    assert.ok(result.noWrap > 0, 'no cell kept its width, so the nowrap rule is not applying at all');
-    assert.deepEqual(result.proseNotWrapped, [], `prose cells forced onto one line: ${JSON.stringify(result.proseNotWrapped)}`);
+    await page.waitForTimeout(600);
+    // Open a drill-down so the timeline and escalation cells are rendered.
+    await page.locator('[data-deploy-timeline]').first().evaluate((el) => el.click()).catch(() => {});
+    await page.waitForTimeout(400);
+    const r = await longCells(page);
+    assert.ok(r.total > 0, 'no table cells found: the fixture produced no table');
+    assert.ok(r.long.length > 0, `no cell longer than 80 characters, so the wrap assertion proves nothing: ${JSON.stringify(r)}`);
+    assert.ok(r.noWrap > 0, 'no cell kept its width, so the nowrap rule is not applying at all');
+    assert.deepEqual(r.longAndNoWrap, [], `prose cells forced onto one line: ${JSON.stringify(r.longAndNoWrap)}`);
+  });
+});
+
+test('long ids keep their width while prose cells still wrap (access)', async () => {
+  await withServer(['access-server.py'], async (page, port) => {
+    await page.goto(`http://127.0.0.1:${port}/#/access`);
+    await page.waitForTimeout(900);
+    await page.locator('[data-access-action="select"]').first().evaluate((el) => el.click()).catch(() => {});
+    await page.waitForTimeout(400);
+    const r = await longCells(page);
+    if (r.long.length === 0) return;
+    assert.deepEqual(r.longAndNoWrap, [], `prose cells forced onto one line: ${JSON.stringify(r.longAndNoWrap)}`);
   });
 });

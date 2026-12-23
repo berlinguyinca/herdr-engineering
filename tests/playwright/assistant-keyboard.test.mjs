@@ -315,6 +315,25 @@ test('a create that fails after switching assistant does not report under the wr
   assert.doesNotMatch(status, /Could not start a conversation/, `reported a create under the wrong assistant: ${JSON.stringify(status)}`);
 }));
 
+test('a create that lands after switching assistant does not redraw the new assistant', () => withPage(async (page) => {
+  // render() rebuilds the whole view. For an assistant the create does not concern that discards unsaved
+  // Configure edits and an unfocused draft, so the handler returns early instead of redrawing.
+  await page.evaluate(() => { window.__createDelay = 500; });
+  await page.locator('[data-atab="asst_2"]').click();
+  await page.waitForTimeout(400);
+  await page.keyboard.press('n');                                            // slow create starts
+  await page.waitForTimeout(100);
+  await page.locator('[data-atab="asst_1"]').click();                        // switch while it runs
+  await page.waitForTimeout(400);
+  // draw() replaces container.innerHTML, so any rebuild wipes this. The marker is set after the switch
+  // has finished redrawing, so only a redraw caused by the create landing would remove it.
+  await page.waitForFunction(() => !!document.querySelector('#pa-strip'), { timeout: 15000 });
+  await page.evaluate(() => { document.querySelector('#pa-strip').setAttribute('data-marker', 'live'); });
+  await page.waitForTimeout(1200);
+  const marker = await page.evaluate(() => document.querySelector('#pa-strip')?.getAttribute('data-marker'));
+  assert.equal(marker, 'live', 'the view was rebuilt for an assistant the create does not concern');
+}));
+
 test('Enter during a slow redraw still sends (the handler no longer waits for the network)', () => withPage(async (page) => {
   await page.evaluate(() => { window.__delay = 700; });
   await page.keyboard.press('2');                                           // redraws the view; the chat reloads slowly

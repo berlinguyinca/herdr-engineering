@@ -926,16 +926,15 @@ export function mountPersonalAssistant(container, client, { onFreshness = () => 
         if (live && state.selectedId === a.assistant_id) live.textContent = `Could not start a conversation: ${error.message}`;
         return;
       }
-      // The user may have switched assistant while this request was in flight. Selecting the new thread
-      // anyway would leave the previous assistant's conversation selected under the new one, and the
-      // message load takes that selection: measured, assistant 2 fetched
-      // /api/v1/assistants/asst_2/threads/thr_asst_1_... . Leave the selection to bindChat, which resets
-      // it when the assistant changes.
-      if (state.selectedId === a.assistant_id) currentThread = created.thread_id;
-      // Only redraw if this assistant is still on screen. render() rebuilds the whole view, and for an
-      // assistant the create does not concern that throws away unsaved Configure edits and an unfocused
-      // message draft; restoreFocus only keeps the draft of a focused message box.
+      // Only take the selection, and only redraw, when this assistant is still the one on screen.
+      // Selecting a thread created under a previous assistant leaves it selected under the new one and the
+      // message load requests it: measured, assistant 2 fetched
+      // /api/v1/assistants/asst_2/threads/thr_asst_1_... . render() rebuilds the whole view, and for an
+      // assistant the create does not concern that discards unsaved Configure edits and an unfocused
+      // draft; restoreFocus only keeps a focused message box. bindChat resets the selection itself when
+      // the assistant changes, so there is nothing to undo here.
       if (state.selectedId !== a.assistant_id) return;
+      currentThread = created.thread_id;
       // render() redraws and draw() rebinds this button on the fresh DOM, so rebinding here is not
       // needed; doing both would attach a second handler to the button that is still on screen.
       await render();

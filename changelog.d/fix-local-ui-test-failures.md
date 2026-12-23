@@ -21,9 +21,9 @@ Four further defects in the same handler were found by review and fixed:
 Cells holding a long id, hash or unbroken name now keep their width, so the table's own wrapper scrolls
 rather than the whole page. Prose cells opt out with `data-wrap` and still wrap: the deployments problem
 detail, the CI failure detail, both drill-down timelines, the scheduler explanation, the access history
-reason and the revoke confirmation.
+reason, the access revoke confirmation and the access "Why trusted" column.
 
-### Fix: artifact report link is absolute
+### Fix: artifact report link assertion
 
-The report view now asserts a permalink resolves against the server's own origin, rather than a fragment
-that any origin would satisfy.
+The report view's Playwright test now asserts a permalink resolves against the server's own origin, rather
+than a fragment that any origin would satisfy. Test only: the report view already emitted an absolute URL.

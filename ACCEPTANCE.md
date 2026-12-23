@@ -34,19 +34,23 @@ product's real loading contract.
   the second attempt broke stacked tables by specificity. Both were caught by review and are now scoped,
   with the behaviour measured in a real browser at four viewport widths rather than inferred from CSS.
 - A third attempt applied nowrap to every cell of a wrapped table, which also turned prose into a single
-  line that had to be scrolled sideways on a desktop. Seven cells carried prose and were marked `data-wrap`:
+  line that had to be scrolled sideways on a desktop. Eight cells carried prose and were marked `data-wrap`:
   the deployments problem Detail, the CI failure detail, both drill-down timelines, the scheduler
-  Explanation cell, the access history Reason and the access revoke confirmation. Review found the first
-  three only; the rest were found by the next round. `tests/playwright/table-nowrap.test.mjs` now asserts
+  Explanation cell, the access history Reason, the access revoke confirmation and the access "Why trusted"
+  column. Review found the first three only; the rest were found by the next round. `tests/playwright/table-nowrap.test.mjs` now asserts
   the computed styles against the real deployments view rather than describing them, and was confirmed to
   fail with the opt-out removed -- it names the drill-down and escalation cells that the fix covers.
 - `personal-assistant-view.js`: the New thread handler was bound after awaits it does not depend on, so
-  the `n` shortcut was swallowed during a slow load. It binds before them now. Four further defects in the
+  the `n` shortcut was swallowed during a slow load. It binds before them now. Five further defects in the
   same handler were found by review and fixed, each with a test shown to fail against the defect:
   - **A repeat press created a second conversation.** Every creation now goes through `createOneThread`, a
     Map of in-flight promises keyed by assistant id; a second press joins the pending request rather than
     starting another. A promise in module scope rather than a disabled button, because the redraw replaces
     the button and a disabled flag would not survive it.
+  - **A successful create redrew the view for an assistant the user had already left**, discarding unsaved
+    Configure edits and an unfocused draft there, because `draw()` replaces the container and
+    `restoreFocus` only keeps a focused message box. The handler returns early when that assistant is no
+    longer the selected one.
   - **A failed create was silent.** A rejected `POST /threads` became an unhandled promise rejection with
     no message. The button can now be pressed during a slow load, where a failure is likelier, so it
     reports the error in the status line the send path already uses.
@@ -58,7 +62,7 @@ product's real loading contract.
   - **An assistant with no threads could get two conversations from one press**: `bindChat` auto-creates a
     first thread while the list loads, and the handler's own request was in flight. The auto-create now
     awaits the pending request instead of racing it.
-- Eight regression tests. **Seven** were confirmed to fail against an injected defect; one is explicitly
+- Nine regression tests. **Six** were confirmed to fail against an injected defect; three are explicitly
   **not** proven sensitive:
   - `n` while the thread list is slow asserts exactly one `POST /threads`. **Proven sensitive**: a second
     listener bound directly to the button makes it fail with 2. It no longer proves that at this commit, though:
@@ -92,6 +96,11 @@ product's real loading contract.
   - a create that fails after switching assistant does not report under the wrong assistant. **Proven
     sensitive**: without the `state.selectedId === a.assistant_id` check, the message appears under the
     assistant the user has moved to.
+  - after a successful create the handler does not redraw when the user has switched assistant, because
+    `draw()` rebuilds the view and would discard unsaved Configure edits there. **Not proven sensitive.**
+    The test tags a live node and checks the marker survives; it survives even with the early return
+    removed, so the observable is not the redraw but whatever else the switch had already done. The early
+    return is kept because the data loss is real, but no test demonstrates it.
   - after a successful create the handler does not redraw when the user has switched assistant, because
     `draw()` rebuilds the view and would discard unsaved Configure edits under the new one.
 
