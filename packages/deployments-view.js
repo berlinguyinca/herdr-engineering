@@ -66,11 +66,11 @@ function ciRow(view, name, open) {
   return `<tr data-deploy-row="${esc(name)}" data-deploy-kind="ci" data-health="${esc(text(ci.outcome, 'unknown'))}">
     <th scope="row"><button type="button" class="hd-linkbtn" data-deploy-toggle="${esc(name)}" aria-expanded="${open}" aria-controls="${esc(id)}">${esc(name)}</button> <span class="hd-badge" data-deploy-ci-badge>CI-reported</span></th>
     <td data-deploy-ci-at>${esc(text(ci.at))}</td>
-    <td data-deploy-ci-outcome>${esc(text(ci.outcome))}${ci.outcome === 'failed' && ci.detail ? `<div class="hd-card__sub" data-deploy-ci-detail>${esc(ci.detail)}</div>` : ''}</td>
+    <td data-wrap data-deploy-ci-outcome>${esc(text(ci.outcome))}${ci.outcome === 'failed' && ci.detail ? `<div class="hd-card__sub" data-deploy-ci-detail>${esc(ci.detail)}</div>` : ''}</td>
     <td data-deploy-ci-commits>${commitCell(ci.from)} → ${commitCell(ci.to)}</td>
     <td>${evidenceLink(ci.evidence_url)}</td>
   </tr>
-  <tr id="${esc(id)}" data-deploy-timeline="${esc(name)}"${open ? '' : ' hidden'}><td colspan="5">${timeline(row)}</td></tr>`;
+  <tr id="${esc(id)}" data-deploy-timeline="${esc(name)}"${open ? '' : ' hidden'}><td colspan="5" data-wrap>${timeline(row)}</td></tr>`;
 }
 
 function ciSection(view, open) {
@@ -174,7 +174,7 @@ function componentRow(view, item, open) {
     <td data-deploy-hold>${hold != null ? seconds(hold) : '—'}</td>
     <td data-deploy-repairs-count title="${coord ? `${esc(text(coord.attempts, '0'))} start(s) toward this release` : ''}">${coord ? esc(text(coord.repair_attempts, '0')) : '—'}</td>
   </tr>
-  <tr id="${esc(id)}" data-deploy-timeline="${esc(item.name)}"${open ? '' : ' hidden'}><td colspan="8">${escalations(view, item.name)}${timeline(row)}</td></tr>`;
+  <tr id="${esc(id)}" data-deploy-timeline="${esc(item.name)}"${open ? '' : ' hidden'}><td colspan="8" data-wrap>${escalations(view, item.name)}${timeline(row)}</td></tr>`;
 }
 
 function planCard(plan, coordinator) {

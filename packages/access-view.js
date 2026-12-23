@@ -172,7 +172,7 @@ function everyoneRow(state, row) {
   let html = `<tr data-access-row data-uid="${uid}"><td><button type="button" class="hd-btn hd-btn--quiet" data-access-action="select" data-uid="${uid}">${esc(nameOf(row))}</button>`
     + `${row.status === 'approved' ? '' : ` <span class="hd-badge">${esc(row.status)}</span>`}</td><td data-wrap>${whyCell(row.why)}</td>${cells}<td>${buttons}</td></tr>`;
   if (state.confirming === row.user_id) {
-    html += `<tr data-access-confirm data-uid="${uid}"><td colspan="${DOORS.length + 3}"><span role="alert">${esc(REVOKE_CONFIRM(row.links_created ?? 0))}</span> `
+    html += `<tr data-access-confirm data-uid="${uid}"><td colspan="${DOORS.length + 3}" data-wrap><span role="alert">${esc(REVOKE_CONFIRM(row.links_created ?? 0))}</span> `
       + `<button type="button" class="hd-btn hd-btn--danger" data-access-action="confirm-revoke">Revoke access</button> `
       + '<button type="button" class="hd-btn" data-access-action="cancel-revoke">Cancel</button></td></tr>';
   }

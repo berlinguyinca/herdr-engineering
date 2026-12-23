@@ -196,7 +196,7 @@ function historyRows(history) {
     <th scope="row">${esc(text(row.request_id))}</th><td>${esc(text(row.agent_family))}</td>
     <td>${esc(text(row.state))}${row.execution_claimed ? ' · launch claimed' : ''}</td>
     <td>${esc(text(row.host_uid, 'Unassigned'))}</td><td>${esc(formatTimestamp(row.created_at || row.queued_at))}</td>
-    <td>${explanations(row)}</td></tr>`).join('') || '<tr><td colspan="6">No placement requests recorded.</td></tr>';
+    <td data-wrap>${explanations(row)}</td></tr>`).join('') || '<tr><td colspan="6">No placement requests recorded.</td></tr>';
 }
 
 export function renderSchedulingView(payload, now = Date.now()) {

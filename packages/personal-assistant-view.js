@@ -932,6 +932,10 @@ export function mountPersonalAssistant(container, client, { onFreshness = () => 
       // /api/v1/assistants/asst_2/threads/thr_asst_1_... . Leave the selection to bindChat, which resets
       // it when the assistant changes.
       if (state.selectedId === a.assistant_id) currentThread = created.thread_id;
+      // Only redraw if this assistant is still on screen. render() rebuilds the whole view, and for an
+      // assistant the create does not concern that throws away unsaved Configure edits and an unfocused
+      // message draft; restoreFocus only keeps the draft of a focused message box.
+      if (state.selectedId !== a.assistant_id) return;
       // render() redraws and draw() rebinds this button on the fresh DOM, so rebinding here is not
       // needed; doing both would attach a second handler to the button that is still on screen.
       await render();
