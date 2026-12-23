@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { withPage } from './helpers/fixture.mjs';
+import { boot } from './helpers/live.mjs';
 import { chromium } from 'playwright';
 
 const ROOT = path.resolve(import.meta.dirname, '../..');
@@ -72,6 +74,39 @@ test('long ids keep their width while prose cells still wrap (deployments)', asy
   });
 });
 
+// The scheduler history table's Explanation cell holds a prose reason, not an identifier.
+test('the scheduler Explanation cell still wraps', async () => withPage(async (page, base) => {
+  const records = [{ request_id: 'req-1', reservation_id: 'req-1', state: 'queued', agent_family: 'codex',
+    created_at: '2026-11-04T10:00:00Z', explanations: { 'host-a': { reason_codes: ['RESERVATION_CAPACITY'], score: 0 } } }];
+  await boot(page, base, '/scheduling', (path) => {
+    if (path === '/api/v1/scheduler') {
+      return {
+        hosts: [{ host_uid: 'host-a', host_name: 'Bender', trusted: true, owned: true, reachable: true,
+          platform: 'linux', policy: { mode: 'automatic', revision: 1, allow_tags: [], deny_tags: [] },
+          telemetry: { freshness_seconds: 1 }, capacity: { total_cpu: 16, total_memory_gib: 64 } }],
+        history: records,
+        queue: records,
+        queued_agents: 1,
+        admission_enabled: false,
+      };
+    }
+    return { items: [], workspaces: [], artifacts: [], publications: [] };
+  });
+  const history = page.locator('[data-scheduler-history]');
+  await history.waitFor({ timeout: 15000 });
+  const cell = await page.evaluate(() => {
+    // [data-scheduler-history] is the tbody itself, not the table.
+    const rows = [...document.querySelectorAll('[data-scheduler-history] tr')];
+    if (rows.length === 0) return null;
+    // The Explanation column is last; assert on it by position, as the access test does.
+    const cells = rows[0].querySelectorAll('td');
+    const td = cells[cells.length - 1];
+    return td ? { text: (td.textContent || '').slice(0, 40), ws: getComputedStyle(td).whiteSpace } : null;
+  });
+  assert.ok(cell, 'the scheduler history table rendered no rows, so this test asserts nothing');
+  assert.equal(cell.ws, 'normal', `the scheduler Explanation cell is forced onto one line (white-space: ${cell.ws})`);
+}));
+
 test('long ids keep their width while prose cells still wrap (access)', async () => {
   await withServer(['access-server.py'], async (page, port) => {
     await page.goto(`http://127.0.0.1:${port}/#/access`);
@@ -119,5 +154,5 @@ test('long ids keep their width while prose cells still wrap (access)', async ()
     assert.equal(cells.why, 'normal', `the Why trusted column is forced onto one line (white-space: ${cells.why})`);
     assert.ok(cells.reason, 'the history Reason cell was not found in the detail pane');
     assert.equal(cells.reason.ws, 'normal', `the history Reason cell is forced onto one line (white-space: ${cells.reason.ws})`);
-});
+  });
 });
