@@ -34,12 +34,15 @@ product's real loading contract.
   the second attempt broke stacked tables by specificity. Both were caught by review and are now scoped,
   with the behaviour measured in a real browser at four viewport widths rather than inferred from CSS.
 - `personal-assistant-view.js`: the New thread handler was bound after awaits it does not depend on, so
-  the `n` shortcut was swallowed during a slow load. It binds before them now. Three further defects in the
+  the `n` shortcut was swallowed during a slow load. It binds before them now. Four further defects in the
   same handler were found by review and fixed, each with a test shown to fail against the defect:
   - **A repeat press created a second conversation.** Every creation now goes through `createOneThread`, a
     Map of in-flight promises keyed by assistant id; a second press joins the pending request rather than
     starting another. A promise in module scope rather than a disabled button, because the redraw replaces
     the button and a disabled flag would not survive it.
+  - **A failed create was silent.** A rejected `POST /threads` became an unhandled promise rejection with
+    no message. The button can now be pressed during a slow load, where a failure is likelier, so it
+    reports the error in the status line the send path already uses.
   - **A create that landed after an assistant switch left the previous assistant's thread selected under
     the new one**, and the message load takes that selection: measured, assistant 2 fetched
     `/api/v1/assistants/asst_2/threads/thr_asst_1_...`. The handler now only takes the selection when the
@@ -48,8 +51,8 @@ product's real loading contract.
   - **An assistant with no threads could get two conversations from one press**: `bindChat` auto-creates a
     first thread while the list loads, and the handler's own request was in flight. The auto-create now
     awaits the pending request instead of racing it.
-- Six regression tests. **Four** were confirmed to fail against an injected defect; two are **not**
-  proven sensitive and say so:
+- Seven regression tests. **Five** were confirmed to fail against an injected defect; one is explicitly
+  **not** proven sensitive:
   - `n` while the thread list is slow asserts exactly one `POST /threads`. **Proven sensitive**: a second
     listener bound directly to the button makes it fail with 2. It no longer proves that at this commit, though:
     the handler now goes through `createOneThread`, so a duplicate listener shares the pending promise and
@@ -70,10 +73,12 @@ product's real loading contract.
     that the scenario never starts a create under a second assistant, so the in-flight record is never
     overwritten. It documents the intended behaviour and does not demonstrate the guard.
   - switching assistant while the previous thread list is still loading does not load a foreign thread.
-    **Not proven sensitive.** Removing the `state.selectedId !== a.assistant_id` early return in `bindChat`
-    does not fail it: with these timings the stale list still resolves into detached DOM without issuing a
-    request as the new assistant. The guard is kept because the class of bug is real, but this test does
-    not demonstrate it.
+    **Proven sensitive**: removing the `state.selectedId !== a.assistant_id` early return in `bindChat`
+    fails it with `/api/v1/assistants/asst_1/threads/thr_b1` -- assistant 1 fetching a thread that belongs
+    to assistant 2. (An earlier version of this test filtered on the wrong assistant and could not fail;
+    that is fixed.)
+  - a failed thread creation tells the user instead of failing silently. **Proven sensitive**: without the
+    `catch`, `#pa-runstatus` is empty and the rejection is unhandled.
 - Both creation paths -- the New thread button and the automatic first thread -- go through one
   `createOneThread` helper, so neither can race the other into two conversations and both apply the
   "only select it if this assistant is still selected" rule.

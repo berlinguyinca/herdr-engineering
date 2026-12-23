@@ -72,6 +72,7 @@ const FAKE_BACKEND = async () => {
       // HerdrClient.request hands the body back unwrapped, so wrapping it as `{ thread: t }` left
       // created.thread_id undefined and exercised none of the success path.
       if (window.__createDelay) await new Promise((r) => setTimeout(r, window.__createDelay));
+      if (window.__failCreate) return reply(500, { error: 'boom' });
       const t = { thread_id: `thr_${m[1]}_${Date.now()}`, assistant_id: m[1], title: 'New conversation', created_at: now, last_activity_at: now };
       (db.threadsByAssistant[m[1]] ||= []).push(t);
       return reply(201, t);
@@ -276,12 +277,25 @@ test('switching assistant while the previous thread list is still loading does n
   await page.waitForTimeout(100);
   await page.keyboard.press('[');                                            // leave before it lands
   await page.waitForTimeout(1800);
-  // Nothing may be requested as asst_2 from a thread that belongs to asst_1. asst_2 owns only thr_b1.
+  // The user left asst_2 for asst_1, so the stale list belongs to asst_2. Without the guard, asst_1's
+  // chat binds and requests that list's first thread -- thr_b1, which asst_1 does not own.
   const foreign = await page.evaluate(() => window.__calls
-    .filter((c) => c.method === 'GET' && /\/assistants\/asst_2\/threads\/thr_/.test(c.path))
+    .filter((c) => c.method === 'GET' && /\/assistants\/asst_1\/threads\/thr_/.test(c.path))
     .map((c) => c.path)
-    .filter((path) => !/\/asst_2\/threads\/thr_b/.test(path)));
-  assert.deepEqual(foreign, [], `asst_2 loaded a thread it does not own after switching away: ${foreign.join(', ')}`);
+    .filter((path) => !/\/asst_1\/threads\/thr_(1|2|_)/.test(path)));
+  assert.deepEqual(foreign, [], `asst_1 loaded a thread it does not own after switching away: ${foreign.join(', ')}`);
+}));
+
+test('a failed thread creation tells the user instead of failing silently', () => withPage(async (page) => {
+  // The button can now be pressed during a slow load, when a failure is likelier. An unhandled rejection
+  // would leave the user with no message at all.
+  await page.evaluate(() => { window.__failCreate = true; });
+  await page.locator('[data-atab="asst_2"]').click();
+  await page.waitForTimeout(400);
+  await page.keyboard.press('n');
+  await page.waitForTimeout(700);
+  const status = await page.evaluate(() => document.getElementById('pa-runstatus')?.textContent || '');
+  assert.match(status, /Could not start a conversation/, `no error shown to the user: ${JSON.stringify(status)}`);
 }));
 
 test('Enter during a slow redraw still sends (the handler no longer waits for the network)', () => withPage(async (page) => {

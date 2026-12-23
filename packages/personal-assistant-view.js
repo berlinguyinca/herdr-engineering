@@ -912,7 +912,14 @@ export function mountPersonalAssistant(container, client, { onFreshness = () => 
       // `n` is a keypress a user can repeat, and the redraw below replaces the button, so only a record in
       // this scope spans the request; a disabled button would not survive the redraw. createOneThread
       // returns the in-flight request for this assistant if there is one.
-      const created = await createOneThread(a.assistant_id);
+      let created;
+      try { created = await createOneThread(a.assistant_id); }
+      catch (error) {
+        // Unhandled otherwise: the button can now be pressed during a slow load, when a failure or a
+        // timeout is likelier, and the user would otherwise get no message at all.
+        if (statusEl) statusEl.textContent = `Could not start a conversation: ${error.message}`;
+        return;
+      }
       // The user may have switched assistant while this request was in flight. Selecting the new thread
       // anyway would leave the previous assistant's conversation selected under the new one, and the
       // message load takes that selection: measured, assistant 2 fetched
