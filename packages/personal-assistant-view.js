@@ -917,7 +917,11 @@ export function mountPersonalAssistant(container, client, { onFreshness = () => 
       catch (error) {
         // Unhandled otherwise: the button can now be pressed during a slow load, when a failure or a
         // timeout is likelier, and the user would otherwise get no message at all.
-        if (statusEl) statusEl.textContent = `Could not start a conversation: ${error.message}`;
+        // Looked up again rather than using the statusEl captured when bindChat ran: draw() replaces
+        // container.innerHTML on every tab change, Configure toggle and refresh, so a redraw during the
+        // request would have left the captured element detached and the message invisible.
+        const live = container.querySelector('#pa-runstatus');
+        if (live) live.textContent = `Could not start a conversation: ${error.message}`;
         return;
       }
       // The user may have switched assistant while this request was in flight. Selecting the new thread

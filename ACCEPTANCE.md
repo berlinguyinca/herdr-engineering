@@ -78,7 +78,10 @@ product's real loading contract.
     to assistant 2. (An earlier version of this test filtered on the wrong assistant and could not fail;
     that is fixed.)
   - a failed thread creation tells the user instead of failing silently. **Proven sensitive**: without the
-    `catch`, `#pa-runstatus` is empty and the rejection is unhandled.
+    `catch`, `#pa-runstatus` is empty and the rejection is unhandled. The test also redraws mid-request,
+    because the status element is replaced by every `draw()`: writing to the element captured when the chat
+    was bound puts the message in detached DOM. **Proven sensitive** for that too -- reverting to the
+    captured element fails it with an empty status.
 - Both creation paths -- the New thread button and the automatic first thread -- go through one
   `createOneThread` helper, so neither can race the other into two conversations and both apply the
   "only select it if this assistant is still selected" rule.

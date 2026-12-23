@@ -286,14 +286,17 @@ test('switching assistant while the previous thread list is still loading does n
   assert.deepEqual(foreign, [], `asst_1 loaded a thread it does not own after switching away: ${foreign.join(', ')}`);
 }));
 
-test('a failed thread creation tells the user instead of failing silently', () => withPage(async (page) => {
-  // The button can now be pressed during a slow load, when a failure is likelier. An unhandled rejection
-  // would leave the user with no message at all.
-  await page.evaluate(() => { window.__failCreate = true; });
+test('a failed thread creation tells the user even if the page redraws while it runs', () => withPage(async (page) => {
+  // The button can be pressed during a slow load, when a failure is likelier. The status element is
+  // replaced by every redraw, so writing to the one captured when the chat was bound would put the message
+  // in detached DOM and leave the user with nothing. This redraws mid-request on purpose.
+  await page.evaluate(() => { window.__failCreate = true; window.__createDelay = 600; });
   await page.locator('[data-atab="asst_2"]').click();
   await page.waitForTimeout(400);
-  await page.keyboard.press('n');
-  await page.waitForTimeout(700);
+  await page.keyboard.press('n');                                            // slow failing create starts
+  await page.waitForTimeout(150);
+  await page.locator('[data-atab="asst_2"]').click();                        // redraw while the POST is pending
+  await page.waitForTimeout(1200);
   const status = await page.evaluate(() => document.getElementById('pa-runstatus')?.textContent || '');
   assert.match(status, /Could not start a conversation/, `no error shown to the user: ${JSON.stringify(status)}`);
 }));
