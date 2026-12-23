@@ -104,9 +104,10 @@ product's real loading contract.
 A separate Playwright test, `tests/playwright/table-nowrap.test.mjs`, covers the table rule against the
 real deployments and access views and is itself **proven sensitive**: removing the `data-wrap` opt-out
 fails both and names the cells that would have been forced onto one line. The access half asserts the 'Why
-trusted' column and the revoke confirmation by position rather than by text length, since that fixture has
-no long prose in those cells. The scheduler Explanation cell has no coverage: its fixture renders no table,
-and a test that found no cells and passed anyway is worse than no test.
+trusted' column, the history Reason cell and the revoke confirmation by position rather than by text
+length, since that fixture has no long prose in those cells; each was confirmed to fail when its own
+`data-wrap` was removed. The scheduler Explanation cell has no coverage: its fixture renders no table, and
+a test that found no cells and passed anyway is worse than no test.
 - Both creation paths -- the New thread button and the automatic first thread -- go through one
   `createOneThread` helper, so neither can race the other into two conversations and both apply the
   "only select it if this assistant is still selected" rule.

@@ -84,20 +84,27 @@ test('long ids keep their width while prose cells still wrap (access)', async ()
     assert.ok(confirm.length > 80, `the confirmation cell is unexpectedly short: ${confirm.length}`);
     assert.equal(confirm.ws, 'normal', `the revoke confirmation is forced onto one line (white-space: ${confirm.ws})`);
 
-    // Open a person's detail so the history Reason cell is rendered, and assert on the 'Why trusted'
-    // column by position rather than by text length: this fixture has no long prose there, so a length
-    // filter would skip the very cell that can lose its data-wrap unnoticed.
+    // Open a person's detail so the history table is rendered. Wait for the detail itself: a fixed sleep
+    // would let a slow or failed fetch pass unnoticed.
     await page.locator('[data-access-action="select"]').first().click();
-    await page.waitForTimeout(600);
+    await page.locator('[data-access-detail] .hd-table').first().waitFor({ timeout: 15000 });
+    // Assert the history Reason cell by its own position. The previous version matched a cell containing
+    // 'approved by' and silently fell back to the 'Why trusted' column, so the Reason data-wrap had no
+    // coverage while the message claimed it did.
     const cells = await page.evaluate(() => {
       const why = document.querySelectorAll('.hd-table-wrap .hd-table tbody tr[data-access-row] td')[1];
-      const reason = [...document.querySelectorAll('.hd-table-wrap .hd-table tbody td')].find((td) => (td.textContent || '').includes('approved by'));
-      return { why: why ? getComputedStyle(why).whiteSpace : null, reason: reason ? getComputedStyle(reason).whiteSpace : null };
+      // The history table is the last wrapped table in the detail pane.
+      const tables = [...document.querySelectorAll('[data-access-detail] .hd-table-wrap .hd-table')];
+      const history = tables[tables.length - 1];
+      const reason = history ? history.querySelectorAll('tbody tr td')[4] : null;
+      return {
+        why: why ? getComputedStyle(why).whiteSpace : null,
+        reason: reason ? { text: (reason.textContent || '').slice(0, 40), ws: getComputedStyle(reason).whiteSpace } : null,
+      };
     });
     assert.ok(cells.why, 'the Why trusted cell was not found');
     assert.equal(cells.why, 'normal', `the Why trusted column is forced onto one line (white-space: ${cells.why})`);
-    if (cells.reason !== null) {
-      assert.equal(cells.reason, 'normal', `the history Reason cell is forced onto one line (white-space: ${cells.reason})`);
-    }
-  });
+    assert.ok(cells.reason, 'the history Reason cell was not found in the detail pane');
+    assert.equal(cells.reason.ws, 'normal', `the history Reason cell is forced onto one line (white-space: ${cells.reason.ws})`);
+});
 });
