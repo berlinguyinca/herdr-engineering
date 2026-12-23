@@ -104,8 +104,8 @@ product's real loading contract.
     the early return fails it. An earlier version set the mark after the delay, so it measured nothing.
 
 A separate Playwright test, `tests/playwright/table-nowrap.test.mjs`, covers the table rule against the
-real deployments and access views and is itself **proven sensitive**: removing the `data-wrap` opt-out
-fails both and names the cells that would have been forced onto one line. The access half asserts the 'Why
+real deployments, scheduler and access views and is itself **proven sensitive**: removing the `data-wrap`
+opt-out fails them and names the cells that would have been forced onto one line. The access half asserts the 'Why
 trusted' column, the history Reason cell and the revoke confirmation by position rather than by text
 length, since that fixture has no long prose in those cells; each was confirmed to fail when its own
 `data-wrap` was removed.
