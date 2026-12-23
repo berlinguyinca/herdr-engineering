@@ -19,12 +19,14 @@ Four further defects in the same handler were found by review and fixed:
 ### Fix: long identifiers scroll their table instead of the page
 
 Cells holding a long id, hash or unbroken name now keep their width, so the table's own wrapper scrolls
-rather than the whole page. Prose cells opt out with `data-wrap` and still wrap: the deployments problem
-detail, the CI failure detail, both drill-down timelines, the scheduler explanation, the access history
-reason, the access revoke confirmation and the access "Why trusted" column.
+rather than the whole page. Prose cells opt out with `data-wrap` and still wrap. That covers the
+deployments problem detail, the CI failure detail and both drill-down timelines; the scheduler
+explanation; the access history reason, revoke confirmation, "Why trusted" column and "Asked for"
+sentence; and the artifact name column in the live artifacts table, the deleted artifacts table and both
+operator members panels.
 
 ### Test: artifact report permalinks are pinned to the server's origin
 
-The report view's Playwright test now requires a link that resolves against the server's own origin.
-Before it, the check only rejected unexpected hrefs, which passes when there are no links at all.
+The report view's Playwright test now requires every link to resolve against the server's own origin and
+rejects any unrewritten `#` fragment. Before it, the test asserted the preview contained no links at all.
 Test only: artifacts-view.js already rewrote permalinks to full URLs.

@@ -34,11 +34,11 @@ product's real loading contract.
   the second attempt broke stacked tables by specificity. Both were caught by review and are now scoped,
   with the behaviour measured in a real browser at four viewport widths rather than inferred from CSS.
 - A third attempt applied nowrap to every cell of a wrapped table, which also turned prose into a single
-  line that had to be scrolled sideways on a desktop. Eleven cells carried prose and were marked
+  line that had to be scrolled sideways on a desktop. Thirteen cells carried prose and were marked
   `data-wrap`: the deployments problem Detail, the CI failure detail, both drill-down timelines, the
   scheduler Explanation cell, the access history Reason, the access revoke confirmation, the access "Why
-  trusted" column, the access "Asked for" sentence, and the artifact name column in both the live and
-  deleted tables. Review found the first three only; each of the rest came from a later round. `tests/playwright/table-nowrap.test.mjs` now asserts
+  trusted" column, the access "Asked for" sentence, the artifact name column in the live artifacts and
+  deleted artifacts tables, and the artifact title in both operator members panels. Review found the first three only; each of the rest came from a later round. `tests/playwright/table-nowrap.test.mjs` now asserts
   the computed styles against the real deployments and access views rather than describing them, and was
   confirmed to fail with the opt-out removed -- it names the drill-down and escalation cells that the fix
   covers.
@@ -108,8 +108,13 @@ real deployments and access views and is itself **proven sensitive**: removing t
 fails both and names the cells that would have been forced onto one line. The access half asserts the 'Why
 trusted' column, the history Reason cell and the revoke confirmation by position rather than by text
 length, since that fixture has no long prose in those cells; each was confirmed to fail when its own
-`data-wrap` was removed. The scheduler Explanation cell has no coverage: its fixture renders no table, and
-a test that found no cells and passed anyway is worse than no test.
+`data-wrap` was removed.
+
+**Four cells have no coverage and are listed here so nothing reads as more tested than it is**: the
+access "Asked for" sentence, the three artifact name/title columns, and the scheduler Explanation cell.
+The artifact columns have no fixtures that load those tables, and the scheduler fixture renders no table
+at all -- a test that found no cells and passed anyway is worse than no test. The rest were each confirmed
+to fail when their own `data-wrap` was removed.
 - Both creation paths -- the New thread button and the automatic first thread -- go through one
   `createOneThread` helper, so neither can race the other into two conversations and both apply the
   "only select it if this assistant is still selected" rule.
