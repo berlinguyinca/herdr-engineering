@@ -73,6 +73,10 @@ test('long ids keep their width while prose cells still wrap (access)', async ()
     const r = await longCells(page);
     assert.ok(r.total > 0, 'no table cells: the Access page did not load, so this test asserts nothing');
     assert.ok(r.noWrap > 0, 'no cell kept its width, so the nowrap rule is not applying at all');
+    // No cell in this view is long enough to have needed wrapping, so there is nothing to sweep here. Say
+    // so rather than letting an empty list read as coverage: a new long prose cell added without data-wrap
+    // would not be caught by this test. The three cells below are checked by position instead.
+    assert.deepEqual(r.longAndNoWrap, [], `prose cells forced onto one line: ${JSON.stringify(r.longAndNoWrap)}`);
     // The revoke confirmation is the long prose cell in this view; it only appears once asked for.
     await page.locator('[data-access-action="ask-revoke"]').first().click();
     await page.locator('[data-access-confirm]').first().waitFor({ timeout: 10000 });

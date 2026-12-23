@@ -23,7 +23,8 @@ rather than the whole page. Prose cells opt out with `data-wrap` and still wrap:
 detail, the CI failure detail, both drill-down timelines, the scheduler explanation, the access history
 reason, the access revoke confirmation and the access "Why trusted" column.
 
-### Fix: artifact report link assertion
+### Test: artifact report permalinks are pinned to the server's origin
 
-The report view's Playwright test now asserts a permalink resolves against the server's own origin, rather
-than a fragment that any origin would satisfy. Test only: the report view already emitted an absolute URL.
+The report view's Playwright test now requires a link that resolves against the server's own origin.
+Before it, the check only rejected unexpected hrefs, which passes when there are no links at all.
+Test only: artifacts-view.js already rewrote permalinks to full URLs.
