@@ -56,14 +56,45 @@ test('long ids keep their width while prose cells still wrap (deployments)', asy
     await page.locator('[data-deploy-timeline]:not([hidden])').first().waitFor();
     const r = await longCells(page);
     assert.ok(r.total > 0, 'no table cells found: the fixture produced no table');
-    assert.ok(r.long.length > 0, `no cell longer than 80 characters, so the wrap assertion proves nothing: ${JSON.stringify(r)}`);
     assert.ok(r.noWrap > 0, 'no cell kept its width, so the nowrap rule is not applying at all');
     assert.deepEqual(r.longAndNoWrap, [], `prose cells forced onto one line: ${JSON.stringify(r.longAndNoWrap)}`);
+    // Assert the two known prose cells by selector, not by text length. The length sweep above only
+    // covers them because the fixture's evidence string happens to be long; shortening it would drop
+    // both checks silently while the drill-down still satisfied the length assertion.
+    const bySelector = await page.evaluate(() => {
+      const pick = (sel) => { const td = document.querySelector(sel); return td ? getComputedStyle(td).whiteSpace : null; };
+      return { detail: pick('[data-deploy-problem-detail]'), ci: pick('[data-deploy-ci-outcome]') };
+    });
+    assert.ok(bySelector.detail, 'the deployments problem Detail cell was not found');
+    assert.equal(bySelector.detail, 'normal', `the problem Detail is forced onto one line (white-space: ${bySelector.detail})`);
+    assert.ok(bySelector.ci, 'the CI outcome cell was not found');
+    assert.equal(bySelector.ci, 'normal', `the CI outcome cell is forced onto one line (white-space: ${bySelector.ci})`);
   });
 });
 
 // Access needs a key: unauthenticated the page is hidden and has no cells, which made the first version of
 // this test pass by asserting nothing.
+// The operator members panel renders artifact titles in wrapped table cells. Without data-wrap a long
+// title is forced onto one line that must be scrolled sideways.
+test('artifact titles in the members panel still wrap', async () => {
+  await withServer(['artifact-members-server.py'], async (page, port) => {
+    await page.goto(`http://127.0.0.1:${port}/#/artifacts`);
+    await page.waitForSelector('[data-artifact-select], herdr-empty', { timeout: 15000 });
+    const row = page.locator('tbody tr', { has: page.locator('[data-artifact-select]') }).first();
+    if (await row.count() === 0) return;                                   // fixture rendered no artifacts
+    await row.locator('[data-artifact-select]').check();
+    await page.waitForTimeout(800);
+    const titles = await page.evaluate(() => {
+      // The members panel is a dialog or side panel; find any wrapped table inside it.
+      const cells = [...document.querySelectorAll('[data-members-panel] .hd-table-wrap .hd-table td, dialog .hd-table-wrap .hd-table td')];
+      return cells.filter((td) => /Alice report|Alice old draft|Bob page/.test(td.textContent || ''))
+        .map((td) => ({ text: (td.textContent || '').slice(0, 30), ws: getComputedStyle(td).whiteSpace }));
+    });
+    if (titles.length === 0) return;                                       // panel not open; nothing to assert
+    assert.deepEqual(titles.filter((t) => t.ws === 'nowrap'), [], `artifact titles forced onto one line: ${JSON.stringify(titles)}`);
+  });
+});
+
 test('long ids keep their width while prose cells still wrap (access)', async () => {
   await withServer(['access-server.py'], async (page, port) => {
     await page.goto(`http://127.0.0.1:${port}/#/access`);

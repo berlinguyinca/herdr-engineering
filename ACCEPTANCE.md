@@ -110,11 +110,13 @@ trusted' column, the history Reason cell and the revoke confirmation by position
 length, since that fixture has no long prose in those cells; each was confirmed to fail when its own
 `data-wrap` was removed.
 
-**Four cells have no coverage and are listed here so nothing reads as more tested than it is**: the
-access "Asked for" sentence, the three artifact name/title columns, and the scheduler Explanation cell.
-The artifact columns have no fixtures that load those tables, and the scheduler fixture renders no table
-at all -- a test that found no cells and passed anyway is worse than no test. The rest were each confirmed
-to fail when their own `data-wrap` was removed.
+**Six cells have no coverage and are listed here so nothing reads as more tested than it is**: the access
+"Asked for" sentence, the scheduler Explanation cell, and the four artifact name/title cells -- the live
+artifacts table, the deleted artifacts table, and the title in each of the two operator members panels.
+The scheduler fixture renders no table at all, and a test that found no cells and passed anyway is worse
+than no test. The members panel titles are covered by a separate test that was confirmed to fail when its
+`data-wrap` was removed, but not through `table-nowrap.test.mjs`. The rest were each confirmed to fail
+when their own `data-wrap` was removed.
 - Both creation paths -- the New thread button and the automatic first thread -- go through one
   `createOneThread` helper, so neither can race the other into two conversations and both apply the
   "only select it if this assistant is still selected" rule.
