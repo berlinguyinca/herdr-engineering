@@ -34,13 +34,27 @@ product's real loading contract.
   the second attempt broke stacked tables by specificity. Both were caught by review and are now scoped,
   with the behaviour measured in a real browser at four viewport widths rather than inferred from CSS.
 - `personal-assistant-view.js`: the New thread handler was bound after awaits it does not depend on, so
-  the `n` shortcut was swallowed during a slow load. It binds before them now, and a repeat press while a
-  creation is in flight no longer starts a second conversation. A regression test delays the thread list,
-  presses `n` once and asserts exactly one `POST /threads`; it was confirmed to fail when a duplicate
-  listener is injected, so it is not vacuous.
+  the `n` shortcut was swallowed during a slow load. It binds before them now, and an in-flight flag in the
+  module scope stops a repeat press from starting a second conversation. A flag rather than a disabled
+  button, because the redraw replaces the button and the flag would not survive it.
+- Two regression tests were added and both were shown to fail against an injected defect, so neither is
+  vacuous:
+  - `n` while the thread list is slow, asserting exactly one `POST /threads`. Injecting a **second listener
+    on the same button** makes it fail with 2. Note the shipped in-flight flag suppresses a *second press*
+    but would not suppress a duplicate *listener*; the injected listener is what this test defends against.
+  - a thread created under assistant 1 must never be loaded under assistant 2. This needs per-assistant
+    thread lists in the fake backend; with one shared list every id belongs to every assistant and the
+    assertion cannot fail. Disabling the `currentThreadAssistantId` reset makes it fail with
+    `/api/v1/assistants/asst_2/threads/thr_1`.
+- The fake backend had no `POST /threads` route and returned 404, so `createThread` always rejected and the
+  code after it was never exercised. It serves real per-assistant thread lists now.
 
 ### What is NOT done
 
 - Row 7 (`npm test` fully green) is **not** achieved and cannot be on this host until `calm.test.mjs`
   stops hanging. That hang is pre-existing and outside this change's scope.
 - Row 8 is **not** fully green: the aggregate `unit-gates` context is red while its three shards pass.
+- A long unbroken id in a stacked table does **not** word-break at narrow widths, because
+  `#view table td { overflow-wrap: normal }` in components.css outranks every class rule that sets
+  `anywhere`. Pre-existing, measured at 390px (388px cell, 441px scrollWidth), and documented in the
+  stylesheet rather than claimed as fixed.

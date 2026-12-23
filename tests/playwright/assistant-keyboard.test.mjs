@@ -47,6 +47,10 @@ const FAKE_BACKEND = async () => {
     assistants: [mk('asst_1', 'Mail assistant'), mk('asst_2', 'CI assistant')],
     approvals: [{ approval_id: 'appr_1', assistant_id: 'asst_1', decision: 'pending', policy_snapshot: 'send_email', tool_id: 'send_email', requested_by: 'assistant:asst_1', expires_at: '2026-10-29T11:00:00Z' }],
     threads: [{ thread_id: 'thr_1', title: 'Inbox watch' }, { thread_id: 'thr_2', title: 'Planning' }],
+    threadsByAssistant: {
+      asst_1: [{ thread_id: 'thr_1', title: 'Inbox watch' }, { thread_id: 'thr_2', title: 'Planning' }],
+      asst_2: [{ thread_id: 'thr_b1', title: 'CI triage' }],
+    },
   };
   const calls = [];
   const reply = (status, json) => ({ ok: status < 400, status, headers: { get: () => null }, text: async () => JSON.stringify(json) });
@@ -56,8 +60,14 @@ const FAKE_BACKEND = async () => {
     let m;
     if (method === 'GET' && path === '/api/v1/assistants') return reply(200, { assistants: db.assistants });
     if (method === 'GET' && path === '/api/v1/assistant-approvals') return reply(200, { approvals: db.approvals });
-    if (method === 'GET' && /\/threads$/.test(path)) { if (window.__delay) await new Promise((r) => setTimeout(r, window.__delay)); return reply(200, { threads: db.threads }); }
+    // Threads are per assistant, matching the real API. A single shared list would let every id be
+    // everyone's, and then a stale selection could not be told apart from a correct one.
+    if (method === 'GET' && (m = /\/assistants\/([^/]+)\/threads$/.exec(path))) {
+      if (window.__delay) await new Promise((r) => setTimeout(r, window.__delay));
+      return reply(200, { threads: db.threadsByAssistant[m[1]] || [] });
+    }
     if (method === 'GET' && (m = /\/threads\/([^/]+)$/.exec(path))) return reply(200, { thread: { thread_id: m[1] }, messages: [{ role: 'assistant', content: `hello from ${m[1]}`, provenance: 'direct' }] });
+    if (method === 'POST' && /\/threads$/.test(path)) { if (window.__createDelay) await new Promise((r) => setTimeout(r, window.__createDelay)); const id = `thr_new_${Date.now()}`; const t = { thread_id: id, title: 'New conversation' }; db.threadsByAssistant.asst_1.push(t); return reply(200, { thread: t }); }
     if (method === 'POST' && /\/messages$/.test(path)) return reply(202, { run: { run_id: 'run_1', state: 'completed' } });
     if (method === 'POST' && /\/decision$/.test(path)) return reply(200, { decision: 'approved' });
     if (method === 'PATCH' && /\/assistants\/[^/]+$/.test(path)) return reply(200, { assistant: db.assistants[0] });
@@ -176,6 +186,40 @@ test('n works while the thread list is still loading and creates exactly one thr
   await page.waitForTimeout(900);                                            // longer than the delay: a second handler on this press would have fired by now
   const created = await page.evaluate(() => window.__calls.filter((c) => c.method === 'POST' && c.path.endsWith('/threads')).length);
   assert.equal(created, 1, 'one press creates exactly one thread');
+}));
+
+test('a thread created under one assistant is never loaded under another', () => withPage(async (page) => {
+  // Each assistant needs a thread list of its own. With one shared list every id belongs to every
+  // assistant, and "did assistant B load assistant A's thread?" has no answer at all. The message load
+  // takes the currently selected thread, so a stale selection fetches another assistant's messages.
+  await page.locator('#pa-threads [data-t]').first().waitFor();
+  await page.keyboard.press('n');                                            // create a thread under asst_1
+  await page.waitForFunction(() => window.__calls.some((c) => c.method === 'POST' && c.path.endsWith('/threads')));
+  await page.waitForTimeout(300);
+  await page.keyboard.press(']');                                            // switch to asst_2
+  await page.waitForTimeout(500);
+  const foreign = await page.evaluate(() => window.__calls
+    .filter((c) => c.method === 'GET' && /\/threads\/thr_/.test(c.path))
+    .map((c) => c.path)
+    .filter((path) => path.startsWith('/api/v1/assistants/asst_2/') && !/^\/api\/v1\/assistants\/asst_2\/threads\/thr_b/.test(path)));
+  assert.deepEqual(foreign, [], `assistant 2 loaded a thread that belongs to assistant 1: ${foreign.join(', ')}`);
+}));
+
+
+test('switching assistant while a thread is being created does not load a foreign thread', () => withPage(async (page) => {
+  // The create is in flight across a redraw and an assistant switch. When it lands, the handler must not
+  // leave assistant 1's thread selected under assistant 2.
+  await page.evaluate(() => { window.__createDelay = 600; });
+  await page.locator('#pa-threads [data-t]').first().waitFor();
+  await page.keyboard.press('n');
+  await page.waitForFunction(() => window.__calls.some((c) => c.method === 'POST' && c.path.endsWith('/threads')));
+  await page.keyboard.press(']');                                            // switch while the POST is still pending
+  await page.waitForTimeout(1200);
+  const foreign = await page.evaluate(() => window.__calls
+    .filter((c) => c.method === 'GET' && /\/assistants\/asst_2\/threads\/thr_/.test(c.path))
+    .map((c) => c.path)
+    .filter((path) => !/^\/api\/v1\/assistants\/asst_2\/threads\/thr_b/.test(path)));
+  assert.deepEqual(foreign, [], `assistant 2 loaded assistant 1's thread mid-create: ${foreign.join(', ')}`);
 }));
 
 test('Enter during a slow redraw still sends (the handler no longer waits for the network)', () => withPage(async (page) => {

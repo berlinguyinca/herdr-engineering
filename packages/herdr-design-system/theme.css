@@ -271,7 +271,16 @@
    :not(.hd-table--stack) on the rule above, which would also drop nowrap on a stacked table at desktop
    width, where it is still laid out as a real table. Only the stacked table changes here: an ordinary
    wrapped table still keeps its columns and still scrolls in its wrapper, which is the behaviour that keeps
-   the page contained at 320px. */
+   the page contained at 320px.
+
+   The `overflow-wrap: anywhere` here does not currently take effect. components.css has
+   `#view table th, #view table td { overflow-wrap: normal }` inside a max-width 900px query, whose id
+   selector outranks any class rule here, so a long unbroken id in a stacked cell still does not break. That
+   is pre-existing (the same declaration sat in the older `.hd-table--stack td` rule and was equally
+   defeated), and it is measured rather than assumed: at 390px a 388px cell reports scrollWidth 441px with
+   overflow-wrap computed as `normal`. The page itself does not scroll sideways. Fixing the word-break
+   properly means raising the specificity of the wrap declaration against that id rule, which is a wider
+   change than this one and is left to its own. */
 @media (max-width: 600px) {
   .hd-table-wrap > .hd-table.hd-table--stack td,
   .hd-table-wrap > .hd-table.hd-table--stack th { white-space: normal; overflow-wrap: anywhere; }

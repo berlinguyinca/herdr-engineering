@@ -898,8 +898,8 @@ export function mountPersonalAssistant(container, client, { onFreshness = () => 
     // used to swallow the keypress.
     const newThreadBtn = container.querySelector('[data-newthread]');
     if (newThreadBtn) newThreadBtn.addEventListener('click', async () => {
-      // `n` is a keypress a user can repeat, and the redraw below replaces the button, so only this flag
-      // spans the request. The disabled state is presentation and is re-applied by the next draw.
+      // `n` is a keypress a user can repeat, and the redraw below replaces the button, so only a flag in
+      // this scope spans the request; a disabled button would not survive the redraw.
       if (creatingThread) return;
       creatingThread = true;
       try {
