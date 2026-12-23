@@ -206,7 +206,14 @@ def _base_branch(repo: Path, base: str | None) -> str:
     return base.removeprefix("origin/") if base else (_default_branch(repo) or "main")
 
 
-NEXT_STEP_ON = "CI merges this pull request once its checks are green."
+NEXT_STEP_ON = (
+    "Native auto-merge is armed: the pull request merges by itself once its checks are "
+    "green (pipeline mode on; no host-side process needed)."
+)
+NEXT_STEP_ON_UNARMED = (
+    "The base is at pipeline mode on but auto-merge could not be armed: once its checks are green, "
+    "merge the pull request (`gh pr merge --squash`) or run `herdr-eng ship` again."
+)
 NEXT_STEP_NOT_ON = (
     "{base} is not at pipeline mode on: arm `gh pr merge --auto --squash` "
     "(see the repository's AGENTS.md)."
@@ -217,21 +224,32 @@ NEXT_STEP_UNREADABLE = (
 )
 
 
-def _next_step(repo: Path, base: str | None) -> str:
-    """What happens to the pull request next, read from `.herdr/pipeline.yaml` at the PR base (`origin/<base>` after a
-    fetch of that ref), not from the branch being shipped. A file that is absent means not at mode on; one that cannot
-    be read (offline, a bad file) says so and never advises auto-merge."""
+def _base_pipeline_mode(repo: Path, base: str | None) -> tuple[Mode | None, bool]:
+    """(mode, readable) of `.herdr/pipeline.yaml` at the PR base (`origin/<base>` after a fetch of that
+    ref). The mode comes from the base, never from the shipped branch. An absent file is not enrolled
+    (mode None); a file that cannot be read gives readable False and never advises anything."""
     base_branch = _base_branch(repo, base)
     try:
         fetched = _git(repo, "fetch", "--quiet", "origin", base_branch)
         if fetched.returncode != 0:
-            return NEXT_STEP_UNREADABLE
+            return None, False
         config = read_pipeline_config(repo, f"origin/{base_branch}")
     except (PipelineConfigError, OSError, subprocess.SubprocessError):
+        return None, False
+    return (config.mode if config is not None else None), True
+
+
+def _next_step(repo: Path, base: str | None, *, armed: bool = False) -> str:
+    """What happens to the pull request next, read from `.herdr/pipeline.yaml` at the PR base, not from the
+    branch being shipped. A file that is absent means not at mode on; one that cannot be read (offline, a bad
+    file) says so and never advises auto-merge. `armed` is whether the native auto-merge arming actually
+    succeeded this run (Issue #1093)."""
+    mode, readable = _base_pipeline_mode(repo, base)
+    if not readable:
         return NEXT_STEP_UNREADABLE
-    if config is not None and config.mode == Mode.ON:
-        return NEXT_STEP_ON
-    return NEXT_STEP_NOT_ON.format(base=base_branch)
+    if mode == Mode.ON:
+        return NEXT_STEP_ON if armed else NEXT_STEP_ON_UNARMED
+    return NEXT_STEP_NOT_ON.format(base=_base_branch(repo, base))
 
 
 def _published_success(statuses: Sequence[dict]) -> bool:
@@ -338,7 +356,10 @@ def _publish(
     *,
     cached: bool = False,
     started: datetime | None = None,
-) -> bool:
+) -> tuple[bool, bool]:
+    """Publish the review result and return (published, auto_merge_armed). The arming outcome is
+    reported separately so the caller's `Next:` line can say what actually happened."""
+    armed = False
     try:
         url = _git(repo, "config", "remote.origin.url").stdout.strip()
         slug = REPO_SLUG.search(url)
@@ -375,10 +396,21 @@ def _publish(
             approval.revoke_approval(repo, a.sha)
             raise
         client.post_report_comment(pr, LocalResult(a.sha, "approve", a.reviewer, a.round), report)
+        # Issue #1093: in an enrolled repo (base at pipeline mode on) `ship` arms GitHub's native
+        # auto-merge itself, so the pull request merges by itself once its checks are green and no host-side
+        # process is needed. A `--wip` push never reaches here (it skips the review and the PR). Arming is
+        # best-effort: a failure is a warning, never a failed publish.
+        mode, readable = _base_pipeline_mode(repo, base)
+        if readable and mode == Mode.ON:
+            try:
+                client.enable_auto_merge(pr)
+                armed = True
+            except (GhError, OSError, subprocess.SubprocessError) as e:
+                print(f"ship warning: could not arm auto-merge for PR #{pr}: {e}", file=err)
     except (GhError, OSError, subprocess.SubprocessError) as e:
         print(f"ship failed: publishing to GitHub failed: {e}", file=err)
-        return False
-    return True
+        return False, False
+    return True, armed
 
 
 def _publish_approved(
@@ -408,10 +440,11 @@ def _publish_approved(
             return ShipExit.PUBLISH_FAILED
     if not _push(repo, branch, sha, wip=False, err=err):
         return ShipExit.PUBLISH_FAILED
-    if not _publish(repo, branch, base, gh, a, err, cached=cached, started=started):
+    published, armed = _publish(repo, branch, base, gh, a, err, cached=cached, started=started)
+    if not published:
         return ShipExit.PUBLISH_FAILED
     print(f"Pushed {sha} to {branch} and posted the local review result.", file=out)
-    print(f"Next: {_next_step(repo, base)}", file=out)
+    print(f"Next: {_next_step(repo, base, armed=armed)}", file=out)
     return ShipExit.OK
 
 

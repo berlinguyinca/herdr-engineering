@@ -71,8 +71,13 @@ elif method == "POST" and parts[3] == "pulls":
 elif method == "PATCH" and parts[3] == "pulls":
     for p in st["prs"]:
         if p["number"] == int(parts[4]):
-            p["title"], p["body"] = body["title"], body["body"]
+            if "title" in body: p["title"] = body["title"]
+            if "body" in body: p["body"] = body["body"]
             if "base" in body: p["base"] = {"ref": body["base"]}
+            if "enabled" in body:
+                if os.environ.get("STAND_IN_FAIL_AUTO_MERGE") == "1":
+                    sys.stderr.write("stand-in gh: auto-merge refused (test)\n"); sys.exit(1)
+                p["auto_merge"] = body["enabled"]  # Issue #1093: native auto-merge armed
             save(); out(p)
 elif method == "GET" and parts[3] == "issues":
     cs = [c for c in st["comments"] if c["issue"] == int(parts[4])]

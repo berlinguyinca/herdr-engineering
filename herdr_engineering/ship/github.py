@@ -72,6 +72,15 @@ class GhClient:
                 return
         self.api.write("POST", f"repos/{self.repo}/issues/{pr}/comments", {"body": body})
 
+    def enable_auto_merge(self, pr: int) -> None:
+        """Arm GitHub's native auto-merge (squash) for the pull request. The caller decides when this is
+        allowed (pipeline mode on at the base, not a `--wip` push). Raises GhError when GitHub refuses."""
+        self.api.write(
+            "PATCH",
+            f"repos/{self.repo}/pulls/{pr}?merge_method=squash",
+            {"enabled": True},
+        )
+
     def statuses(self, sha: str) -> list[dict]:
         return self.api.statuses(self.repo, sha)
 

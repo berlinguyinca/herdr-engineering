@@ -740,3 +740,38 @@ def test_cli_fleet_planning_outside_a_checkout_reports_the_missing_inventory(arg
     monkeypatch.chdir(tmp_path)
     assert cli.main(argv) == 1
     assert "no inventory at" in json.loads(capsys.readouterr().out)["error"]
+
+
+def test_fleet_retire_pollers_json_output(capsys):
+    """retire-pollers --json emits valid JSON with the four unit names (Issue #1093)."""
+    from herdr_engineering import cli
+    rc = cli.main(["fleet", "retire-pollers", "--json"])
+    assert rc == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["action"] == "retire"
+    assert set(data["units"]) == {
+        "herdr-always-on-review",
+        "herdr-ai-review",
+        "herdr-eng-fleet-update",
+        "autospec-fleet-sync",
+    }
+
+
+def test_fleet_retire_pollers_dry_run(capsys):
+    """retire-pollers --dry-run exits 0 and never retires anything (Issue #1093)."""
+    from herdr_engineering import cli
+    rc = cli.main(["fleet", "retire-pollers", "--dry-run"])
+    assert rc == 0
+    out = capsys.readouterr().out
+    # On a host without the units installed the script reports them as not installed;
+    # on a host with them it reports "would retire". Either way nothing is retired.
+    assert "retiring:" not in out
+
+
+def test_fleet_retire_pollers_json_dry_run(capsys):
+    """retire-pollers --json --dry-run reports action=dry-run (Issue #1093)."""
+    from herdr_engineering import cli
+    rc = cli.main(["fleet", "retire-pollers", "--json", "--dry-run"])
+    assert rc == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["action"] == "dry-run"

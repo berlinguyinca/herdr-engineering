@@ -114,7 +114,15 @@ def test_the_next_step_comes_from_the_base_file_at_mode_on(
     good, _ = make_stand_in(tmp_path, "good", {"answer": verdict()})
     done = ship(repo, good, gh)
     assert done.returncode == ShipExit.OK, done.stderr
-    assert "CI merges this pull request once its checks are green" in done.stdout
+    assert "Native auto-merge is armed" in done.stdout
+    # Issue #1093: ship arms GitHub's native auto-merge itself at mode on (best-effort PATCH).
+    prs = gh.data()["prs"]
+    assert prs and prs[0].get("auto_merge") is True
+    assert any(
+        c["argv"][0] == "api" and "-X" in c["argv"] and c["argv"][c["argv"].index("-X") + 1] == "PATCH"
+        and "merge_method=squash" in " ".join(c["argv"])
+        for c in gh.calls()
+    )
 
 
 def test_a_branch_that_says_on_does_not_make_the_base_on(
@@ -126,10 +134,11 @@ def test_a_branch_that_says_on_does_not_make_the_base_on(
     assert done.returncode == ShipExit.OK, done.stderr
     assert "not at pipeline mode on" in done.stdout
     assert "arm `gh pr merge --auto --squash`" in done.stdout
-    assert "CI merges" not in done.stdout
+    assert "Native auto-merge is armed" not in done.stdout
     assert not any(
         "merge" in c["argv"] for c in gh.calls() if c["argv"][0] != "api"
     )  # ship never arms it
+    assert not any(p.get("auto_merge") for p in gh.data()["prs"])  # and never PATCHes auto-merge on
 
 
 def test_an_unreadable_base_file_is_reported_and_never_advises_auto_merge(
@@ -143,7 +152,8 @@ def test_an_unreadable_base_file_is_reported_and_never_advises_auto_merge(
     assert done.returncode == ShipExit.OK, done.stderr
     assert "could not read the base pipeline file; check its mode before merging" in done.stdout
     assert "arm `gh pr merge --auto --squash`" not in done.stdout
-    assert "CI merges" not in done.stdout
+    assert "Native auto-merge is armed" not in done.stdout
+    assert not any(p.get("auto_merge") for p in gh.data()["prs"])  # never arms it on an unreadable base
 
 
 def test_wip_pushes_without_review_and_posts_nothing(tmp_path: Path, repo: Path, gh: Gh) -> None:
@@ -166,6 +176,40 @@ def test_wip_still_applies_refusal(tmp_path: Path, repo: Path, gh: Gh) -> None:
     script, _ = make_stand_in(tmp_path, "opus", {"answer": verdict()})
     git(repo, "checkout", "-q", "main")
     assert ship(repo, script, gh, "--wip").returncode == ShipExit.REFUSED
+
+
+def test_wip_never_arms_auto_merge_even_at_mode_on(tmp_path: Path, repo: Path, gh: Gh) -> None:
+    """Issue #1093: a `--wip` push is never reviewed and never gets a PR, so it never arms auto-merge,
+    even when the base is enrolled at pipeline mode on."""
+    _pipeline_file(repo, "main", "on")
+    git(repo, "push", "-q", "origin", "main")
+    git(repo, "checkout", "-q", "feat/x")
+    script, _ = make_stand_in(tmp_path, "opus", {"answer": verdict()})
+    done = ship(repo, script, gh, "--wip")
+    assert done.returncode == ShipExit.OK, done.stderr
+    assert "Native auto-merge is armed" not in done.stdout
+    assert not gh.log.exists()  # no GitHub call at all: no PR, no status, no auto-merge PATCH
+
+
+def test_an_auto_merge_arming_failure_is_a_warning_and_the_publish_still_succeeds(
+    tmp_path: Path, repo: Path, gh: Gh
+) -> None:
+    """Issue #1093: arming is best-effort. A GitHub that refuses (no admin scope, a race) must not
+    fail the ship: the review, push, status and PR comment are already published."""
+    _pipeline_file(repo, "main", "on")
+    git(repo, "push", "-q", "origin", "main")
+    git(repo, "checkout", "-q", "feat/x")
+    good, _ = make_stand_in(tmp_path, "good", {"answer": verdict()})
+    done = ship(repo, good, gh, env={"STAND_IN_FAIL_AUTO_MERGE": "1"})
+    assert done.returncode == ShipExit.OK, done.stderr
+    assert "could not arm auto-merge" in done.stderr
+    assert "Native auto-merge is armed" not in done.stdout
+    st = gh.data()
+    assert len(st["prs"]) == 1 and "auto_merge" not in st["prs"][0]  # the PR exists, un-armed
+    sha = git(repo, "rev-parse", "HEAD")
+    assert [(s["context"], s["state"]) for s in st["statuses"][sha]] == [
+        ("Opus local review", "success")
+    ]
 
 
 def test_publish_posts_status_and_report_comment_for_the_head(
