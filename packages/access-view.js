@@ -152,7 +152,7 @@ function askedFor(row) {
 function waitingTable(rows) {
   if (!rows.length) return '<p data-access-empty-waiting>No one is waiting.</p>';
   const body = rows.map(row => `<tr data-access-waiting-row data-uid="${esc(row.user_id)}"><td>${esc(nameOf(row))}<div class="hd-hint">${esc(row.user_id)}</div></td>`
-    + `<td>${askedFor(row)}</td><td>not available yet</td>`
+    + `<td data-wrap>${askedFor(row)}</td><td>not available yet</td>`
     + `<td><button type="button" class="hd-btn" data-access-action="approve" data-uid="${esc(row.user_id)}">Approve</button> `
     + `<button type="button" class="hd-btn hd-btn--danger" data-access-action="deny" data-uid="${esc(row.user_id)}">Deny</button></td></tr>`).join('');
   return '<div class="hd-table-wrap"><table class="hd-table"><thead><tr><th>Person</th><th>Asked for</th><th>Assistant</th><th></th></tr></thead>'

@@ -50,13 +50,15 @@ test('report reader uses versioned metadata and fetches preview/evidence only on
     await preview.getByRole('heading', { name: /^Findings/ }).waitFor();
     assert.equal(await page.locator('iframe').count(), 0);
     assert.equal(page.frames().length, 1);
-    // Permalinks are rewritten to full URLs by artifacts-view.js. Two assertions, because either alone is
-    // too weak: rejecting only unexpected hrefs passes when there are no links at all, and merely finding
-    // one permalink passes while an unrewritten '#' fragment still points the reader nowhere.
+    // Permalinks are rewritten to full URLs by artifacts-view.js, so no bare '#' fragment may survive:
+    // allowing one would let an unrewritten link pass, which is the bug this guards.
     const permalink = `${base}/#/artifacts/report_1?version=`;
     const linkHrefs = await preview.locator('a').evaluateAll(els => els.map(el => el.getAttribute('href') || ''));
-    const unexpected = linkHrefs.filter(h => !h.startsWith('#') && !h.startsWith(permalink));
+    const fragments = linkHrefs.filter(h => h.startsWith('#'));
+    assert.deepEqual(fragments, [], `unrewritten fragment links, which point the reader nowhere: ${fragments.join(', ')}`);
+    const unexpected = linkHrefs.filter(h => !h.startsWith(permalink));
     assert.ok(unexpected.length === 0, `unexpected external links: ${unexpected.join(', ')}`);
+    assert.ok(linkHrefs.length > 0, 'the preview rendered no links at all, so nothing was checked');
     assert.ok(linkHrefs.some(h => h.startsWith(permalink)),
       `no rewritten permalink against this server's origin: ${JSON.stringify(linkHrefs)}`);
     assert.match(await preview.getAttribute('style'), /contain:\s*paint/);
