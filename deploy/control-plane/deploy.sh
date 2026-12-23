@@ -201,7 +201,7 @@ done
 # A full replay needs more headroom than normal checkpoint prewarm. Give the dedicated rebuild
 # job a separate budget while preserving an explicit operator override and the normal deploy cap.
 if [ -z "$CHECKPOINT_MEMORY" ]; then
-  CHECKPOINT_MEMORY=4g
+  CHECKPOINT_MEMORY=8g
   if [ "$CHECKPOINT_ONLY" = 1 ] && [ "$ALLOW_FULL_REPLAY" = 1 ]; then
     CHECKPOINT_MEMORY=48g
   fi

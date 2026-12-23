@@ -1,0 +1,4 @@
+### Change: deploy prewarm memory default from 4g to 8g for checkpoint recovery
+
+- Why: Bender rehearsal w3-b156495a9 verified strict recovery at 48GiB takes 78.5 seconds with peak 5153083392 bytes (4.8 GiB); the initial 4GiB attempt was killed with OOM at 4294967296 bytes (4.0 GiB). The 8GiB default provides 66.7% headroom over the observed peak and prevents OOM kills during normal checkpoint prewarm on production-sized workloads.
+- What users and agents see now: normal prewarm deploys now default to 8g memory limit instead of 4g; the 48g rebuild default for checkpoint-only full-replay is preserved; explicit --checkpoint-memory overrides still work.
