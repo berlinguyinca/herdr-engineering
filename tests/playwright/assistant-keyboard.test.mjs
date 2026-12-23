@@ -46,7 +46,6 @@ const FAKE_BACKEND = async () => {
   const db = {
     assistants: [mk('asst_1', 'Mail assistant'), mk('asst_2', 'CI assistant')],
     approvals: [{ approval_id: 'appr_1', assistant_id: 'asst_1', decision: 'pending', policy_snapshot: 'send_email', tool_id: 'send_email', requested_by: 'assistant:asst_1', expires_at: '2026-10-29T11:00:00Z' }],
-    threads: [{ thread_id: 'thr_1', title: 'Inbox watch' }, { thread_id: 'thr_2', title: 'Planning' }],
     threadsByAssistant: {
       asst_1: [{ thread_id: 'thr_1', title: 'Inbox watch' }, { thread_id: 'thr_2', title: 'Planning' }],
       asst_2: [{ thread_id: 'thr_b1', title: 'CI triage' }],
@@ -64,10 +63,19 @@ const FAKE_BACKEND = async () => {
     // everyone's, and then a stale selection could not be told apart from a correct one.
     if (method === 'GET' && (m = /\/assistants\/([^/]+)\/threads$/.exec(path))) {
       if (window.__delay) await new Promise((r) => setTimeout(r, window.__delay));
+      if (window.__emptyAssistant && m[1] === 'asst_2') return reply(200, { threads: [] });
       return reply(200, { threads: db.threadsByAssistant[m[1]] || [] });
     }
     if (method === 'GET' && (m = /\/threads\/([^/]+)$/.exec(path))) return reply(200, { thread: { thread_id: m[1] }, messages: [{ role: 'assistant', content: `hello from ${m[1]}`, provenance: 'direct' }] });
-    if (method === 'POST' && /\/threads$/.test(path)) { if (window.__createDelay) await new Promise((r) => setTimeout(r, window.__createDelay)); const id = `thr_new_${Date.now()}`; const t = { thread_id: id, title: 'New conversation' }; db.threadsByAssistant.asst_1.push(t); return reply(200, { thread: t }); }
+    if (method === 'POST' && (m = /\/assistants\/([^/]+)\/threads$/.exec(path))) {
+      // The real route returns the thread object flat with a 201 (`self._json(thread.as_dict(), 201)`) and
+      // HerdrClient.request hands the body back unwrapped, so wrapping it as `{ thread: t }` left
+      // created.thread_id undefined and exercised none of the success path.
+      if (window.__createDelay) await new Promise((r) => setTimeout(r, window.__createDelay));
+      const t = { thread_id: `thr_${m[1]}_${Date.now()}`, assistant_id: m[1], title: 'New conversation', created_at: now, last_activity_at: now };
+      (db.threadsByAssistant[m[1]] ||= []).push(t);
+      return reply(201, t);
+    }
     if (method === 'POST' && /\/messages$/.test(path)) return reply(202, { run: { run_id: 'run_1', state: 'completed' } });
     if (method === 'POST' && /\/decision$/.test(path)) return reply(200, { decision: 'approved' });
     if (method === 'PATCH' && /\/assistants\/[^/]+$/.test(path)) return reply(200, { assistant: db.assistants[0] });
@@ -220,6 +228,18 @@ test('switching assistant while a thread is being created does not load a foreig
     .map((c) => c.path)
     .filter((path) => !/^\/api\/v1\/assistants\/asst_2\/threads\/thr_b/.test(path)));
   assert.deepEqual(foreign, [], `assistant 2 loaded assistant 1's thread mid-create: ${foreign.join(', ')}`);
+}));
+
+test('an assistant with no threads creates one conversation when New thread is pressed while loading', () => withPage(async (page) => {
+  // bindChat creates a first conversation for an assistant that has none. If the user pressed New thread
+  // while that list was loading, both paths would create one and one press would yield two threads.
+  await page.evaluate(() => { window.__emptyAssistant = true; window.__delay = 500; window.__createDelay = 300; });
+  await page.locator('[data-atab="asst_2"]').click();                         // assistant with an empty thread list
+  await page.waitForTimeout(150);
+  await page.keyboard.press('n');                                             // pressed while the list is still loading
+  await page.waitForTimeout(1500);
+  const created = await page.evaluate(() => window.__calls.filter((c) => c.method === 'POST' && /\/assistants\/asst_2\/threads$/.test(c.path)).length);
+  assert.equal(created, 1, 'one press on an empty assistant creates exactly one thread');
 }));
 
 test('Enter during a slow redraw still sends (the handler no longer waits for the network)', () => withPage(async (page) => {

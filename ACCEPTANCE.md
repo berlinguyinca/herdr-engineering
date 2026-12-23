@@ -34,20 +34,34 @@ product's real loading contract.
   the second attempt broke stacked tables by specificity. Both were caught by review and are now scoped,
   with the behaviour measured in a real browser at four viewport widths rather than inferred from CSS.
 - `personal-assistant-view.js`: the New thread handler was bound after awaits it does not depend on, so
-  the `n` shortcut was swallowed during a slow load. It binds before them now, and an in-flight flag in the
-  module scope stops a repeat press from starting a second conversation. A flag rather than a disabled
-  button, because the redraw replaces the button and the flag would not survive it.
-- Two regression tests were added and both were shown to fail against an injected defect, so neither is
-  vacuous:
-  - `n` while the thread list is slow, asserting exactly one `POST /threads`. Injecting a **second listener
-    on the same button** makes it fail with 2. Note the shipped in-flight flag suppresses a *second press*
-    but would not suppress a duplicate *listener*; the injected listener is what this test defends against.
-  - a thread created under assistant 1 must never be loaded under assistant 2. This needs per-assistant
-    thread lists in the fake backend; with one shared list every id belongs to every assistant and the
-    assertion cannot fail. Disabling the `currentThreadAssistantId` reset makes it fail with
-    `/api/v1/assistants/asst_2/threads/thr_1`.
-- The fake backend had no `POST /threads` route and returned 404, so `createThread` always rejected and the
-  code after it was never exercised. It serves real per-assistant thread lists now.
+  the `n` shortcut was swallowed during a slow load. It binds before them now. Three further defects in the
+  same handler were found by review and fixed, each with a test shown to fail against the defect:
+  - **A repeat press created a second conversation.** Guarded by an in-flight flag. A flag rather than a
+    disabled button, because the redraw replaces the button and the flag would not survive it.
+  - **A create that landed after an assistant switch left the previous assistant's thread selected under
+    the new one**, and the message load takes that selection: measured, assistant 2 fetched
+    `/api/v1/assistants/asst_2/threads/thr_asst_1_...`. The handler now only takes the selection when the
+    assistant it created under is still the selected one. The flag is also keyed by assistant id, so
+    creating under one assistant no longer silently swallows a press under the next.
+  - **An assistant with no threads could get two conversations from one press**: `bindChat` auto-creates a
+    first thread while the list loads, and the handler's own request was in flight. The auto-create now
+    awaits the pending request instead of racing it.
+- Four regression tests, each confirmed to fail against an injected defect rather than assumed:
+  - `n` while the thread list is slow asserts exactly one `POST /threads`. A **second listener on the same
+    button** makes it fail with 2. The shipped in-flight flag suppresses a second *press*; the duplicate
+    *listener* is what this test defends against.
+  - a thread created under assistant 1 is never loaded under assistant 2. This needs per-assistant thread
+    lists in the fake backend: with one shared list every id belongs to every assistant and the assertion
+    cannot fail. Disabling the `currentThreadAssistantId` reset fails it with `.../asst_2/threads/thr_1`.
+  - switching assistant *while* a create is in flight fails with `.../asst_2/threads/thr_asst_1_...` until
+    the selection guard is added.
+  - an assistant with no threads creates exactly one conversation when New thread is pressed while its list
+    is still loading. Removing the pending-create reuse fails it with 2.
+- The fake backend had no `POST /threads` route at all, then wrapped the reply as `{ thread: t }`. Both
+  were wrong: the real route returns the thread object flat with a 201 and `HerdrClient.request` does not
+  unwrap, so `created.thread_id` was `undefined` and the whole success path ran against nothing. With the
+  shape corrected the foreign-thread bug appeared immediately, which is how it was found.
+- Dead fixture data (`db.threads`, superseded by `threadsByAssistant`) was removed.
 
 ### What is NOT done
 
