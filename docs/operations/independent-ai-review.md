@@ -1,5 +1,11 @@
 # Independent AI review
 
+> **Deprecated (2026-12-30, Issue #1093):** The host-side polling services (`herdr-always-on-review`, `herdr-ai-review`,
+> `herdr-eng-fleet-update`, `autospec-fleet-sync`) are retired. They acted as the operator's GitHub user and shared its
+> 5,000 REST calls/hour, which the fleet exceeded. The replacement is: local Opus review before push (`herdr-eng ship`),
+> Woodpecker as the only CI, GitHub native auto-merge, and CI deploy. No always-on reviewer, no merge daemon, no update
+> timers. Run `herdr-eng fleet retire-pollers` to retire the services on a host.
+
 ## Current requirement (2026-11-13): `Opus agent review`
 
 Ruleset 25691548 on the default branch now requires a commit status named exactly `Opus agent review`. The review
