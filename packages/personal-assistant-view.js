@@ -886,6 +886,15 @@ export function mountPersonalAssistant(container, client, { onFreshness = () => 
     const threadsEl = container.querySelector('#pa-threads');
     const messagesEl = container.querySelector('#pa-messages');
     const statusEl = container.querySelector('#pa-runstatus');
+    // Bound before the awaits below, not after them. This handler needs nothing from the thread or message
+    // loads, so making it wait for them (and for the voice module import that follows them) only means the
+    // button is on screen and clickable-looking while pressing it does nothing. The `n` shortcut clicks this
+    // button, so a slow load used to swallow the keypress.
+    const newThreadBtn = container.querySelector('[data-newthread]');
+    if (newThreadBtn) newThreadBtn.addEventListener('click', async () => {
+      const created = await client.createThread(a.assistant_id, 'New conversation');
+      currentThread = created.thread_id; await bindChat(container, a); await render();
+    });
     input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendBtn.click(); } });
     sendBtn.addEventListener('click', async () => {
       const content = input.value.trim();
@@ -935,11 +944,6 @@ export function mountPersonalAssistant(container, client, { onFreshness = () => 
         statusEl.textContent = spoken ? 'Speaking reply…' : 'Voice output unavailable in this browser.';
       });
     } else if (speakBtn) { speakBtn.style.display = 'none'; }
-    const newThreadBtn = container.querySelector('[data-newthread]');
-    if (newThreadBtn) newThreadBtn.addEventListener('click', async () => {
-      const created = await client.createThread(a.assistant_id, 'New conversation');
-      currentThread = created.thread_id; await bindChat(container, a); await render();
-    });
   };
 
   const loadMessages = async (client, a, threadId, el) => {

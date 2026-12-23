@@ -206,8 +206,10 @@ button.hd-linkbtn { box-shadow: none; font: inherit; font-size: .75rem; color: v
 @media (max-width: 900px) {
   /* a wide table scrolls sideways inside the page instead of being clipped at the edge or squeezed to one letter per line */
   #view table { display: block; max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
-  /* a table already inside a scrolling wrapper keeps its table layout so the wrapper, not the table, scrolls */
-  #view .hd-table-wrap > table { display: table; overflow-x: visible; }
+  /* a table already inside a scrolling wrapper keeps its table layout so the wrapper, not the table, scrolls.
+     Not a stacked table: below 600px that one turns each row into a labelled block, so forcing display:table
+     here would undo the stacking it is meant to sit alongside. */
+  #view .hd-table-wrap > .hd-table:not(.hd-table--stack) { display: table; overflow-x: visible; }
   #view table th, #view table td { overflow-wrap: normal; word-break: normal; }
   #view table th { white-space: nowrap; }
   #view table th, #view table td { padding-left: 6px; padding-right: 6px; }

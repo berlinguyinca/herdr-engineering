@@ -261,9 +261,20 @@
 [data-artifact-registry] .hd-input { min-width: 0; max-width: 100%; padding: 8px; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm); font: inherit; }
 .hd-table { width: 100%; border-collapse: collapse; font-size: 0.875rem; background: var(--surface); }
 /* Wide cell content (long ids, unbroken names) keeps its width so the wrapper scrolls instead of the page.
-   Scoped to wrapped tables only: an unwrapped .hd-table has no scroller to fall back to, so nowrap there
-   would push the page sideways instead of clipping inside a wrapper. */
+   Scoped to a wrapped table only: an unwrapped .hd-table has no scroller to fall back to, so nowrap there
+   pushes the whole page sideways (analytics-view.js and artifact-collaborators.js render bare .hd-tables;
+   the global rule measured 912px of scrollWidth in a 390px viewport). */
 .hd-table-wrap > .hd-table td, .hd-table-wrap > .hd-table th { overflow-wrap: normal; word-break: normal; white-space: nowrap; }
+/* Below the stacked breakpoint a stacked table turns each cell into its own labelled block, so the cell has
+   no column to push and must wrap instead. Placed after the rule above, which has the same specificity, so
+   it wins; and stated explicitly rather than as :not(.hd-table--stack) on the rule above, which would also
+   drop nowrap on a stacked table at desktop width, where it is still laid out as a real table. Only the
+   stacked table changes here: an ordinary wrapped table still keeps its columns and still scrolls in its
+   wrapper, which is the behaviour that keeps the page contained at 320px. */
+@media (max-width: 600px) {
+  .hd-table-wrap > .hd-table.hd-table--stack td,
+  .hd-table-wrap > .hd-table.hd-table--stack th { white-space: normal; overflow-wrap: anywhere; }
+}
 .hd-table th, .hd-table td { padding: var(--density-row-padding, 8px) 12px; text-align: left; border-bottom: 1px solid var(--border-subtle); }
 .hd-table th { color: var(--text-secondary); font-weight: 500; font-size: 0.8125rem; background: var(--surface-alt); }
 .hd-table td { font-variant-numeric: tabular-nums; }
