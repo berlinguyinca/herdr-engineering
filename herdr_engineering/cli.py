@@ -9,17 +9,20 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import importlib
 import io
 import json
 import logging
 import math
 import os
 import re
+import shutil
 import signal
 import socket
 import sqlite3
 import subprocess
 import sys
+import textwrap
 import threading
 from dataclasses import dataclass
 from pathlib import Path
@@ -42,37 +45,117 @@ def _print_json(obj: Any) -> None:
     print(json.dumps(obj, indent=2, sort_keys=True))
 
 
-def _build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+#: `herdr-eng --help` sections. tests/test_cli_startup.py fails when a command is in none or in two of them.
+COMMAND_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("Everyday", ("ship", "handoff", "summary", "panes", "sweep", "review", "ci", "tests", "attention", "artifacts",
+                  "memory", "cleanup", "open-client", "doctor", "update")),
+    ("Views and sessions", ("agent-ops", "side-pane", "agent-pane", "web", "browser", "journal", "session", "name",
+                            "machines", "workspaces", "candidates", "architecture", "graph-artifact")),
+    ("Collaboration and assistant", ("assistant", "rooms", "teams", "collab", "access", "relay", "agar-badge",
+                                     "agar-session", "google", "communications", "corrections")),
+    ("Builds and disk", ("build-coordinate", "build-cleanup", "build-hygiene", "build-cache-report",
+                         "build-cache-inventory", "build-cache-evict", "build-cache-rustfs-provision",
+                         "build-cache-slurm-plan", "cargo-host", "disk-hygiene")),
+    ("Setup and fleet administration", ("settings", "secret", "workflow", "llm-env", "powerpack", "capabilities", "fleet",
+                                        "fleet-watch", "pi-rollout", "supervisor", "handoff-reap", "agent-mine",
+                                        "review-gate", "fabric", "devfabric", "control-plane")),
+)
+_COMMAND_NAMES = frozenset(name for _title, names in COMMAND_GROUPS for name in names)
+
+
+class _TopLevelParser(argparse.ArgumentParser):
+    """``--help`` lists the commands by group instead of as one flat list."""
+
+    def format_help(self) -> str:
+        helps = {a.dest: a.help or "" for action in self._actions if isinstance(action, argparse._SubParsersAction)
+                 for a in action._choices_actions}
+        width = max(shutil.get_terminal_size().columns - 2, 60)
+        lines = [self.format_usage(), self.description or "", ""]
+        for title, names in COMMAND_GROUPS:
+            lines.append(f"{title}:")
+            for name in names:
+                if name in helps:
+                    text = " ".join((helps[name] % {"prog": self.prog}).split())
+                    lines += textwrap.wrap(text, width, initial_indent=f"  {name:<21} ", subsequent_indent=" " * 24,
+                                           break_on_hyphens=False) or [f"  {name}"]
+            lines.append("")
+        lines += ["options:", "  -h, --help             show this help message and exit",
+                  "  --version              show program's version number and exit", "",
+                  f"Run `{self.prog} <command> --help` for one command."]
+        return "\n".join(lines) + "\n"
+
+
+class _Skipped:
+    """Stands in for the parser of a command that is not being run: accepts every argparse call, records nothing."""
+
+    def __getattr__(self, _name: str) -> _Skipped:
+        return self
+
+    def __call__(self, *_args: Any, **_kwargs: Any) -> _Skipped:
+        return self
+
+
+_SKIPPED = _Skipped()
+
+
+class _Commands:
+    """The top-level subparsers, limited to ``only`` when given.
+
+    Building every command's parser imports about 240 modules and took ~0.45 s of each run, hooks on every tool call
+    included; one command needs only its own.
+    """
+
+    def __init__(self, sub: argparse._SubParsersAction, only: str | None) -> None:
+        self._sub, self._only = sub, only
+
+    def wants(self, name: str) -> bool:
+        return self._only is None or self._only == name
+
+    def add_parser(self, name: str, **kwargs: Any) -> Any:
+        return self._sub.add_parser(name, **kwargs) if self.wants(name) else _SKIPPED
+
+
+def _mount(sub: _Commands, name: str, module: str, function: str = "register") -> None:
+    """Let ``module`` add its top-level command ``name``; the module is imported only when that command is wanted."""
+    if sub.wants(name):
+        getattr(importlib.import_module(module, __package__), function)(sub)
+
+
+def _parse_args(argv: list[str]) -> argparse.Namespace:
+    """Parse with only the invoked command's parser. Help, unknown commands and leftover arguments use the whole tree,
+    so what they print does not depend on this shortcut."""
+    if argv and argv[0] in _COMMAND_NAMES:
+        args, extras = _build_parser(argv[0]).parse_known_args(argv)
+        if not extras:
+            return args
+    return _build_parser().parse_args(argv)
+
+
+def _build_parser(only: str | None = None) -> argparse.ArgumentParser:
+    """The whole command tree or, with ``only``, that one top-level command (every other one is skipped, unimported)."""
+    parser = _TopLevelParser(
         prog="herdr-eng",
         description="Super HerdR / HerdR Engineering — thin curated integration layer over Herdr")
     parser.add_argument("--version", action="version",
                         version=f"herdr-eng {__version__}")
-    sub = parser.add_subparsers(dest="command", required=True)
+    sub = _Commands(parser.add_subparsers(dest="command", required=True, metavar="command",
+                                          parser_class=argparse.ArgumentParser), only)
     sub.add_parser("communications", help="install, sync or inspect native agent communication audit")
 
-    from .assistant_cli import register as register_assistant_cli
-    register_assistant_cli(sub)
+    _mount(sub, "assistant", ".assistant_cli")
 
-    from .agent_ops_tui import register as register_agent_ops_tui
-    register_agent_ops_tui(sub)
+    _mount(sub, "agent-ops", ".agent_ops_tui")
 
-    from .pane_finder import register as register_pane_finder
-    register_pane_finder(sub)
+    _mount(sub, "panes", ".pane_finder")
 
-    from .fabric_update import register as register_fabric_update
-    register_fabric_update(sub)
+    _mount(sub, "update", ".fabric_update")
 
-    from .side_pane.cli import register as register_side_pane
-    register_side_pane(sub)
-    from .agent_pane import register as register_agent_pane
-    register_agent_pane(sub)
+    _mount(sub, "side-pane", ".side_pane.cli")
+    _mount(sub, "agent-pane", ".agent_pane")
 
-    from .agar_badge import register as register_agar_badge
-    register_agar_badge(sub)
+    _mount(sub, "agar-badge", ".agar_badge")
 
-    from .agar_session import register as register_agar_session
-    register_agar_session(sub)
+    _mount(sub, "agar-session", ".agar_session")
 
     p = sub.add_parser("build-cleanup", help="reclaim stale Rust build caches")
     cleanup_sub = p.add_subparsers(dest="cleanup_command", required=True)
@@ -83,15 +166,11 @@ def _build_parser() -> argparse.ArgumentParser:
         cp.add_argument("--dry-run", action="store_true")
         cp.set_defaults(func=_cmd_build_cleanup)
 
-    from .cleanup_command import register as register_cleanup_command
-    register_cleanup_command(sub)
-    from .disk_hygiene import register as register_disk_hygiene
-    register_disk_hygiene(sub)
-    from .handoff_reap import register as register_handoff_reap
-    register_handoff_reap(sub)
+    _mount(sub, "cleanup", ".cleanup_command")
+    _mount(sub, "disk-hygiene", ".disk_hygiene")
+    _mount(sub, "handoff-reap", ".handoff_reap")
 
-    from .build_cache_report_cli import register as register_build_cache_report
-    register_build_cache_report(sub)
+    _mount(sub, "build-cache-report", ".build_cache_report_cli")
 
     p = sub.add_parser("cargo-host", help="install or inspect harness-neutral Cargo caching")
     p.add_argument("arguments", nargs=argparse.REMAINDER)
@@ -101,8 +180,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("arguments", nargs=argparse.REMAINDER)
     p.set_defaults(func=_cmd_build_hygiene)
 
-    from .open_client import register_parser
-    register_parser(sub)
+    _mount(sub, "open-client", ".open_client", "register_parser")
 
     # build-coordinate ----------------------------------------------------
     # Cross-agent single-flight build gate: bound concurrent cargo/tsc builds
@@ -222,8 +300,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=_cmd_llm_env)
 
     # secret ---------------------------------------------------------------
-    from .secrets_cli import register as _register_secret
-    _register_secret(sub)
+    _mount(sub, "secret", ".secrets_cli")
 
     # session run ----------------------------------------------------------
     p = sub.add_parser("session", help="run a command as a project session with the fabric "
@@ -292,10 +369,8 @@ def _build_parser() -> argparse.ArgumentParser:
     rp.add_argument("--config", required=True)
     rp.set_defaults(func=_cmd_relay_status)
     # collab ---------------------------------------------------------------
-    from .collab_agents_client import add_collab_subparser as add_collab_agents_subparser
-    add_collab_agents_subparser(sub)
-    from .access_cli import add_access_subparser
-    add_access_subparser(sub)
+    _mount(sub, "collab", ".collab_agents_client", "add_collab_subparser")
+    _mount(sub, "access", ".access_cli", "add_access_subparser")
     # fabric ---------------------------------------------------------------
     p = sub.add_parser("fabric", help="fabric trust helpers (control_plane.collab.fabric_trust)")
     fasub = p.add_subparsers(dest="fabric_command", required=True)
@@ -306,20 +381,14 @@ def _build_parser() -> argparse.ArgumentParser:
                     help="tailscaled LocalAPI socket (default: /var/run/tailscale/tailscaled.sock, /run/tailscale/tailscaled.sock)")
     fp.set_defaults(func=_cmd_fabric_whois_proxy)
     # corrections ----------------------------------------------------------
-    from .corrections_cli import register as _register_corrections
-    _register_corrections(sub)
+    _mount(sub, "corrections", ".corrections_cli")
 
     # google ---------------------------------------------------------------
-    from .google_setup_cli import register as _register_google
-    _register_google(sub)
-    from .fleet_watch.cli import register as _register_fleet_watch
-    _register_fleet_watch(sub)
-    from .pi_rollout_cli import register as _register_pi_rollout
-    _register_pi_rollout(sub)
-    from .supervisor.cli import register as _register_supervisor
-    _register_supervisor(sub)
-    from .settings_cli import register as _register_settings
-    _register_settings(sub)
+    _mount(sub, "google", ".google_setup_cli")
+    _mount(sub, "fleet-watch", ".fleet_watch.cli")
+    _mount(sub, "pi-rollout", ".pi_rollout_cli")
+    _mount(sub, "supervisor", ".supervisor.cli")
+    _mount(sub, "settings", ".settings_cli")
 
     # fleet ----------------------------------------------------------------
     p = sub.add_parser("fleet", help="one-command fleet onboarding + version sync")
@@ -563,22 +632,21 @@ def _build_parser() -> argparse.ArgumentParser:
     asub.add_parser("list", help="list stored artifacts").set_defaults(func=_cmd_art_list)
     p2 = asub.add_parser("retention", help="enforce retention policy")
     p2.set_defaults(func=_cmd_art_retention)
-    from .artifact_reports_client import add_report_subparser
-    add_report_subparser(asub)
-    from .artifact_shares_client import add_share_subparser
-    add_share_subparser(asub)
-    from .artifact_collab_client import add_collab_subparser
-    add_collab_subparser(asub)
-    from .artifact_members_client import add_members_subparser
-    add_members_subparser(asub)
-    from .artifact_delete_client import add_delete_subparsers
-    add_delete_subparsers(asub)
-    from .artifact_browse_client import add_browse_subparsers
-    add_browse_subparsers(asub)
-    from .teams_client import add_teams_subparser
-    add_teams_subparser(sub)
-    from .rooms_client import add_rooms_subparser
-    add_rooms_subparser(sub)
+    if sub.wants("artifacts"):
+        from .artifact_reports_client import add_report_subparser
+        add_report_subparser(asub)
+        from .artifact_shares_client import add_share_subparser
+        add_share_subparser(asub)
+        from .artifact_collab_client import add_collab_subparser
+        add_collab_subparser(asub)
+        from .artifact_members_client import add_members_subparser
+        add_members_subparser(asub)
+        from .artifact_delete_client import add_delete_subparsers
+        add_delete_subparsers(asub)
+        from .artifact_browse_client import add_browse_subparsers
+        add_browse_subparsers(asub)
+    _mount(sub, "teams", ".teams_client", "add_teams_subparser")
+    _mount(sub, "rooms", ".rooms_client", "add_rooms_subparser")
     # system-graph artifact (P5): deterministic sanitized snapshot renderer.
     ga = sub.add_parser("graph-artifact", help="render a graph snapshot to validated HTML (system-graph P5)")
     gas = ga.add_subparsers(dest="graph_artifact_command", required=True)
@@ -1163,8 +1231,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--host", default=None); p.add_argument("--port", type=int, default=None)
     p.set_defaults(func=_cmd_web)
 
-    from .architecture import command as _architecture_command
-    _architecture_command.register(sub)
+    _mount(sub, "architecture", ".architecture.command")
 
     # control-plane --------------------------------------------------------
     p = sub.add_parser("control-plane",
@@ -6637,13 +6704,12 @@ def main(argv: list[str] | None = None) -> int:
         return communications_main(communication_args[1:])
     if communication_args[:2] == ["handoff", "context-hook"]:
         return _retired_context_hook()  # hidden: not a registered subcommand, so it takes any arguments
-    parser = _build_parser()
     effective_argv = list(sys.argv[1:] if argv is None else argv)
     if effective_argv and effective_argv[0] == "assistant":
         parse_errors = io.StringIO()
         try:
             with contextlib.redirect_stderr(parse_errors):
-                args = parser.parse_args(effective_argv)
+                args = _parse_args(effective_argv)
         except SystemExit as exc:
             if not exc.code:
                 raise
@@ -6653,7 +6719,7 @@ def main(argv: list[str] | None = None) -> int:
                          "error": {"code": "argument_error", "message": reason}})
             return int(exc.code)
     else:
-        args = parser.parse_args(effective_argv)
+        args = _parse_args(effective_argv)
     try:
         return int(args.func(args) or 0)
     except KeyboardInterrupt:
