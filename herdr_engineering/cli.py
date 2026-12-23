@@ -468,6 +468,16 @@ def _build_parser() -> argparse.ArgumentParser:
     pd.add_argument("--json", action="store_true")
     pd.set_defaults(func=_cmd_fleet_drift)
 
+    # Issue #1093: retire the host-side GitHub polling services.
+    prp = fsub.add_parser(
+        "retire-pollers",
+        help="retire the host-side GitHub polling services (always-on review, AI review, "
+             "fleet update, autospec sync) - Issue #1093",
+    )
+    prp.add_argument("--dry-run", action="store_true", help="show what would be retired, retire nothing")
+    prp.add_argument("--json", action="store_true")
+    prp.set_defaults(func=_cmd_fleet_retire_pollers)
+
     recovery = fsub.add_parser("recover", help="plan or apply staggered outage recovery for Pi sessions")
     recovery.add_argument("recovery_command", nargs="?", choices=("plan", "apply", "run", "status"), default="plan")
     recovery.add_argument("--pi-revision", help="opt in to this exact immutable Pi release before recovery (planning only)")
@@ -2623,7 +2633,7 @@ def _cmd_fleet_update(args) -> int:
             ok = detail.get("ok", detail.get("rc") == 0)
             print(f"  [{'ok' if ok else 'warn':>4}] {step}: rc={detail.get('rc')}")
         if report.get("error"):
-            print(f"  !! {report["error"]}")
+            print(f"  !! {report['error']}")
         print("  --- fleet parity ---")
         for h in report.get("status", {}).get("hosts", []):
             print(f"  {h['host']:12} herdr-eng={h['herdr_eng']} build-gate={h['build_gate']} "
@@ -2729,6 +2739,50 @@ def _cmd_fleet_rollout(args) -> int:
     return 0 if args.rollout_command not in ("apply", "run") or report["status"] == "complete" else 2
 
 
+def _cmd_fleet_retire_pollers(args) -> int:
+    """Retire the host-side GitHub polling services (Issue #1093).
+
+    These services acted as the operator's GitHub user and shared its 5,000 REST calls/hour,
+    which the fleet exceeded. They are replaced by: local Opus review before push
+    (`herdr-eng ship`), Woodpecker as the only CI, GitHub native auto-merge, and CI deploy.
+
+    The command runs `scripts/retire-polling-services.sh retire` on the local host.
+    """
+    import subprocess
+    from pathlib import Path
+
+    repo_root = Path(__file__).resolve().parents[1]
+    script = repo_root / "scripts" / "retire-polling-services.sh"
+    if not script.exists():
+        print(f"retire-pollers: script not found: {script}", file=sys.stderr)
+        return 1
+
+    cmd = ["bash", str(script), "retire"]
+    if args.dry_run:
+        cmd.append("--dry-run")
+
+    if args.json:
+        # For JSON output, just report the action and let the script's output speak.
+        print(json.dumps({
+            "action": "retire" if not args.dry_run else "dry-run",
+            "script": str(script),
+            "units": [
+                "herdr-always-on-review",
+                "herdr-ai-review",
+                "herdr-eng-fleet-update",
+                "autospec-fleet-sync",
+            ],
+        }))
+        return 0
+
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    if result.stdout:
+        print(result.stdout, end="")
+    if result.stderr:
+        print(result.stderr, end="", file=sys.stderr)
+    return result.returncode
+
+
 def _cmd_fleet_drift(args) -> int:
     import urllib.request
 
@@ -2792,7 +2846,7 @@ def _cmd_fleet_status(args) -> int:
                   f"agent={h['agent']} revision={h.get('revision', 'unknown')} "
                   f"cleanup={h.get('cleanup', 'unknown')} summary={h.get('summary', 'unknown')} handoff={h.get('handoff', 'unknown')}")
         if not status.get("hosts"):
-            print(f"no hosts reported (playbook rc={status.get("rc")})")
+            print(f"no hosts reported (playbook rc={status.get('rc')})")
     return 0 if status.get("rc") == 0 else 1
 
 
