@@ -191,7 +191,10 @@ test('n works while the thread list is still loading and creates exactly one thr
   await page.locator('[data-newthread]').waitFor();
   await page.keyboard.press('n');
   await page.waitForFunction(() => window.__calls.some((c) => c.method === 'POST' && c.path.endsWith('/threads')));
-  await page.waitForTimeout(900);                                            // longer than the delay: a second handler on this press would have fired by now
+  // Longer than the injected delay so that anything this press caused second would have landed.
+  // It does not prove a duplicate listener is impossible: both paths now go through createOneThread, which
+  // joins the pending request, so a second listener sends one POST too. What it proves is the outcome.
+  await page.waitForTimeout(900);
   const created = await page.evaluate(() => window.__calls.filter((c) => c.method === 'POST' && c.path.endsWith('/threads')).length);
   assert.equal(created, 1, 'one press creates exactly one thread');
 }));
@@ -263,6 +266,23 @@ test('returning to an assistant whose create is still pending does not start a s
   assert.equal(created, 1, 'returning to asst_2 and pressing again creates no second thread');
 }));
 
+
+test('switching assistant while the previous thread list is still loading does not load a foreign thread', () => withPage(async (page) => {
+  // The list for the assistant the user has left can land after they have moved on. Binding that stale
+  // chat would select its first thread and then request it under the new assistant. This is the guard in
+  // bindChat that returns when the assistant is no longer the selected one.
+  await page.evaluate(() => { window.__delay = 800; });
+  await page.locator('[data-atab="asst_2"]').click();                        // asst_2 list is slow and in flight
+  await page.waitForTimeout(100);
+  await page.keyboard.press('[');                                            // leave before it lands
+  await page.waitForTimeout(1800);
+  // Nothing may be requested as asst_2 from a thread that belongs to asst_1. asst_2 owns only thr_b1.
+  const foreign = await page.evaluate(() => window.__calls
+    .filter((c) => c.method === 'GET' && /\/assistants\/asst_2\/threads\/thr_/.test(c.path))
+    .map((c) => c.path)
+    .filter((path) => !/\/asst_2\/threads\/thr_b/.test(path)));
+  assert.deepEqual(foreign, [], `asst_2 loaded a thread it does not own after switching away: ${foreign.join(', ')}`);
+}));
 
 test('Enter during a slow redraw still sends (the handler no longer waits for the network)', () => withPage(async (page) => {
   await page.evaluate(() => { window.__delay = 700; });

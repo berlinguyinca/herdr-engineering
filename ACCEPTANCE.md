@@ -36,8 +36,10 @@ product's real loading contract.
 - `personal-assistant-view.js`: the New thread handler was bound after awaits it does not depend on, so
   the `n` shortcut was swallowed during a slow load. It binds before them now. Three further defects in the
   same handler were found by review and fixed, each with a test shown to fail against the defect:
-  - **A repeat press created a second conversation.** Guarded by an in-flight flag. A flag rather than a
-    disabled button, because the redraw replaces the button and the flag would not survive it.
+  - **A repeat press created a second conversation.** Every creation now goes through `createOneThread`, a
+    Map of in-flight promises keyed by assistant id; a second press joins the pending request rather than
+    starting another. A promise in module scope rather than a disabled button, because the redraw replaces
+    the button and a disabled flag would not survive it.
   - **A create that landed after an assistant switch left the previous assistant's thread selected under
     the new one**, and the message load takes that selection: measured, assistant 2 fetched
     `/api/v1/assistants/asst_2/threads/thr_asst_1_...`. The handler now only takes the selection when the
@@ -46,8 +48,8 @@ product's real loading contract.
   - **An assistant with no threads could get two conversations from one press**: `bindChat` auto-creates a
     first thread while the list loads, and the handler's own request was in flight. The auto-create now
     awaits the pending request instead of racing it.
-- Five regression tests. **Three** were confirmed to fail against an injected defect; the other two are
-  described accurately below but are **not** proven sensitive:
+- Six regression tests. **Four** were confirmed to fail against an injected defect; two are **not**
+  proven sensitive and say so:
   - `n` while the thread list is slow asserts exactly one `POST /threads`. **Proven sensitive**: a second
     listener bound directly to the button makes it fail with 2. It no longer proves that at this commit, though:
     the handler now goes through `createOneThread`, so a duplicate listener shares the pending promise and
@@ -63,13 +65,15 @@ product's real loading contract.
     is still loading. **Proven sensitive**: removing the pending-create reuse fails it with 2. The create
     delay is deliberately longer than the list delay so the auto-create branch is definitely reached.
   - returning to an assistant whose create is still pending does not start a second one. **Not proven
-    sensitive.** It asserts one `POST` and gets one, but a single-slot version also passes: the trace shows
-    only one POST is ever sent, because the second press does not reach a bound handler. It documents the
-    intended behaviour and passes, and does not demonstrate the guard.
-  - creating under one assistant and then another, and returning, creates one thread each. The create is
-    tracked per assistant (a Map) rather than in a single slot. **This one is not proven sensitive**: a
-    single-slot version also passes, because the second press never reaches a bound handler in the scenario
-    as written. It is kept as a description of the intended behaviour, not as a demonstrated guard.
+    sensitive.** It asserts one `POST` and gets one, but a single-slot version also passes. The reason is
+    not that the second press is ignored -- the listener is bound synchronously and does receive it -- but
+    that the scenario never starts a create under a second assistant, so the in-flight record is never
+    overwritten. It documents the intended behaviour and does not demonstrate the guard.
+  - switching assistant while the previous thread list is still loading does not load a foreign thread.
+    **Not proven sensitive.** Removing the `state.selectedId !== a.assistant_id` early return in `bindChat`
+    does not fail it: with these timings the stale list still resolves into detached DOM without issuing a
+    request as the new assistant. The guard is kept because the class of bug is real, but this test does
+    not demonstrate it.
 - Both creation paths -- the New thread button and the automatic first thread -- go through one
   `createOneThread` helper, so neither can race the other into two conversations and both apply the
   "only select it if this assistant is still selected" rule.
