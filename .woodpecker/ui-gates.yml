@@ -6,7 +6,7 @@
 #    apt and no sudo. The step logic lives in scripts/ci/ui-gates.sh so `bash scripts/ci/ui-gates.sh` reproduces CI from a clean
 #    checkout.
 #  * the clone plugin fails invisibly on this backend: skip_clone plus a plain git checkout with the credential the agent stages.
-#  * pull_request and manual only, so it does not build twice for a push to a PR branch.
+#  * Pull requests, manual runs and pushes to main only.
 #
 # STATUS: the first run failed the pixel compare on all 88 pages because the exec host's fontconfig rendering settings differed from
 # the workstation's. The browser now runs under its own pinned fontconfig (tests/playwright/ui-gates-lib.mjs), so a host difference in
@@ -18,6 +18,8 @@
 # a PR that touches no UI path pays seconds for a green that says why. A manual run always runs the gate.
 when:
   - event: manual
+  - event: push
+    branch: main
   - event: pull_request
 
 # Only the hive `large` pool (metabolomicsgrp/high, 16 dedicated CPUs and 64 GB per agent) runs this. The gate renders ~270 pages in

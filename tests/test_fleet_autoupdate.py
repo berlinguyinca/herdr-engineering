@@ -15,6 +15,7 @@ import pytest
 @pytest.fixture(autouse=True)
 def isolated_state(tmp_path, monkeypatch):
     """An unattended-update test must never read or record the developer's real state."""
+    monkeypatch.delenv("FLEET_INVENTORY", raising=False)
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     monkeypatch.setenv("HOME", str(tmp_path / "home"))  # never read the real pin file
 
@@ -31,6 +32,9 @@ def checkout(tmp_path, monkeypatch):
     subprocess.run(["git", "-C", str(root), "commit", "-m", "Initial"], check=True, capture_output=True)
     monkeypatch.setenv("HERDR_ENGINEERING_REPO", str(root))
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    (root / ".git/info/exclude").write_text("ansible/inventory/\n")
+    (root / "ansible/inventory").mkdir(parents=True)
+    (root / "ansible/inventory/hosts.yml").write_text("private inventory")
     return root
 
 
@@ -72,7 +76,7 @@ def test_success_allows_ignored_inventory_and_records_the_revision(checkout, cap
     from herdr_engineering import fleet_autoupdate
 
     inventory = checkout / "ansible" / "inventory"
-    inventory.mkdir(parents=True)
+    inventory.mkdir(parents=True, exist_ok=True)
     (inventory / "hosts.yml").write_text("private inventory")
     result = {"ok": True, "steps": {"fleet_sync": {"rc": 0}}}
     with patch.object(fleet_autoupdate, "fleet_update", return_value=result) as update:
@@ -368,7 +372,8 @@ def test_daily_unit_resumes_unfinished_rollout_for_pinned_revision(checkout, mon
 
     from herdr_engineering import fleet_autoupdate, fleet_rollout
 
-    plan = {"id": PLAN_ID, "revision": PIN, "status": "pending"}
+    plan = {"id": PLAN_ID, "revision": PIN, "inventory": str(checkout / "ansible/inventory/hosts.yml"),
+            "status": "pending"}
     monkeypatch.setenv("HERDR_PI_ROLLOUT_REVISION", PIN)
     started = []
     with ExitStack() as stack:
@@ -484,7 +489,8 @@ def test_daily_unit_skips_when_another_driver_holds_the_rollout_lock(checkout, m
     from herdr_engineering import fleet_autoupdate, fleet_rollout
 
     monkeypatch.setenv("HERDR_PI_ROLLOUT_REVISION", PIN)
-    plan = {"id": PLAN_ID, "revision": PIN, "status": "pending"}
+    plan = {"id": PLAN_ID, "revision": PIN, "inventory": str(checkout / "ansible/inventory/hosts.yml"),
+            "status": "pending"}
     with patch.object(fleet_rollout, "latest_unfinished", return_value=plan), \
          patch.object(fleet_rollout, "run_rollout",
                       side_effect=BlockingIOError(11, "Resource temporarily unavailable")), \
@@ -549,6 +555,7 @@ def test_daily_unit_never_remints_a_settled_pinned_revision(checkout, monkeypatc
 
     monkeypatch.setenv("HERDR_PI_ROLLOUT_REVISION", PIN)
     settled = {"id": PLAN_ID, "revision": PIN, "status": settled_status,
+               "inventory": str(checkout / "ansible/inventory/hosts.yml"),
                "createdAt": "2026-11-01T00:00:00+00:00", "hosts": {"bender": {}}}
     with patch.object(fleet_rollout, "latest_unfinished", return_value=None), \
          patch.object(fleet_rollout, "list_rollouts", return_value=[settled]), \
@@ -573,7 +580,8 @@ def test_daily_unit_keeps_drain_result_when_prune_is_locked(checkout, monkeypatc
     from herdr_engineering import fleet_autoupdate, fleet_rollout
 
     monkeypatch.setenv("HERDR_PI_ROLLOUT_REVISION", PIN)
-    plan = {"id": PLAN_ID, "revision": PIN, "status": "complete"}
+    plan = {"id": PLAN_ID, "revision": PIN, "inventory": str(checkout / "ansible/inventory/hosts.yml"),
+            "status": "complete"}
     with patch.object(fleet_rollout, "latest_unfinished", return_value=plan), \
          patch.object(fleet_rollout, "run_rollout",
                       return_value={"id": PLAN_ID, "status": "complete",
@@ -595,7 +603,7 @@ def test_daily_unit_mints_a_delta_plan_for_a_host_added_after_the_plan_settled(
 
     store = fleet_rollout.RolloutStore(tmp_path / "rollouts")
     old = [{"host": "bender", "sshTarget": "bender", "port": 22, "local": False}]
-    settled = fleet_rollout.create_rollout(store, PIN, old, inventory=tmp_path / "hosts.yml")
+    settled = fleet_rollout.create_rollout(store, PIN, old, inventory=checkout / "ansible/inventory/hosts.yml")
     settled["status"] = "complete"
     store.write(settled)
     new = {"host": "newbox", "sshTarget": "newbox", "port": 22, "local": False}
@@ -625,12 +633,12 @@ def test_daily_unit_mints_a_delta_plan_even_when_the_newest_plan_was_abandoned(
 
     store = fleet_rollout.RolloutStore(tmp_path / "rollouts")
     full = fleet_rollout.create_rollout(store, PIN, _targets("bender", "beast"),
-                                        inventory=tmp_path / "hosts.yml")
+                                        inventory=checkout / "ansible/inventory/hosts.yml")
     full["status"] = "complete"
     full["createdAt"] = "2026-11-01T00:00:00+00:00"
     store.write(full)
     dropped = fleet_rollout.create_rollout(store, PIN, _targets("old"),
-                                           inventory=tmp_path / "hosts.yml")
+                                           inventory=checkout / "ansible/inventory/hosts.yml")
     dropped.update(status="abandoned", createdAt="2026-11-10T00:00:00+00:00")
     store.write(dropped)
     inventory = _targets("bender", "beast", "old", "newbox")
@@ -649,7 +657,7 @@ def test_pruning_cannot_cause_a_full_fleet_reroll(checkout, monkeypatch, tmp_pat
 
     store = fleet_rollout.RolloutStore(tmp_path / "rollouts")
     full = fleet_rollout.create_rollout(store, PIN, _targets("bender", "beast"),
-                                        inventory=tmp_path / "hosts.yml")
+                                        inventory=checkout / "ansible/inventory/hosts.yml")
     full.update(status="complete", createdAt="2020-01-01T00:00:00+00:00")
     store.write(full)
     inventory = _targets("bender", "beast", "newbox")
@@ -698,3 +706,79 @@ def test_a_fleet_sync_failure_is_reported_as_fleet_sync_not_parity():
     assert failure_reason(report) == "fleet sync failed: mac: Install agent: boom"
     report["steps"]["fleet_sync"].pop("failed_tasks")
     assert failure_reason(report) == "fleet sync failed (ansible rc=2, no failed task recorded)"
+
+
+def test_missing_inventory_is_actionable_skip(checkout, capsys):
+    from herdr_engineering import fleet_autoupdate
+
+    (checkout / "ansible/inventory/hosts.yml").unlink(missing_ok=True)
+    assert fleet_autoupdate.main() == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["skipped"] and "hosts.example.yml" in result["reason"]
+    assert fleet_autoupdate.read_state()["outcome"] == "skipped"
+
+
+@pytest.mark.parametrize("mac", [False, True])
+def test_external_inventory_refresh(tmp_path, mac):
+    import plistlib
+
+
+    root = Path(__file__).resolve().parents[1]
+    path = tmp_path / "O'Neil & <team> 90%.yaml"
+    path.touch()
+    env = dict(os.environ, HERDR_ENG_PYTHON=sys.executable, HERDR_ENGINEERING_REPO=str(root),
+               XDG_CONFIG_HOME=str(tmp_path), HERDR_LAUNCH_AGENT_DIR=str(tmp_path),
+               HERDR_ENG_LABEL="test.updater")
+    args = ["bash", "scripts/fleet-auto-update-macos.sh", "install", "--no-load"] if mac else [
+        "bash", "scripts/fleet-auto-update.sh", "--no-enable"]
+    for value in ("relative", str(path), None):
+        with patch.dict(env, FLEET_INVENTORY=value or ""):
+            if value is None:
+                del env["FLEET_INVENTORY"]
+            result = subprocess.run(args, cwd=root, env=env, capture_output=True, text=True)
+        if value == "relative":
+            assert result.returncode != 0
+            continue
+        assert result.returncode == 0, result.stderr
+        if mac:
+            installed = plistlib.loads((tmp_path / "test.updater.plist").read_bytes())
+            assert installed["EnvironmentVariables"]["FLEET_INVENTORY"] == str(path)
+        else:
+            unit = tmp_path / "systemd/user/herdr-eng-fleet-update.service"
+            assert "FLEET_INVENTORY=" + str(path).replace("%", "%%") in unit.read_text()
+
+
+def test_missing_external_inventory_preserves_default(checkout, capsys, monkeypatch):
+    from herdr_engineering import fleet_autoupdate
+
+    external = checkout.parent / "missing.yml"
+    monkeypatch.setenv("FLEET_INVENTORY", str(external))
+    assert fleet_autoupdate.controller_inventory(checkout) == external
+    assert fleet_autoupdate.main() == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["skipped"] and "hosts.example.yml" not in result["reason"]
+    assert str(external) in result["reason"]
+
+
+def test_changed_inventory_cannot_resume_prior_rollout(tmp_path, monkeypatch):
+    from herdr_engineering import fleet_autoupdate, fleet_rollout
+
+    store = fleet_rollout.RolloutStore(tmp_path / "rollouts")
+    plan = fleet_rollout.create_rollout(store, PIN, _targets("bender"), inventory=tmp_path / "old.yml")
+    monkeypatch.setenv("FLEET_INVENTORY", str(tmp_path / "new.yml"))
+    assert fleet_autoupdate.inventory_conflict(plan, tmp_path)
+    monkeypatch.setenv("FLEET_INVENTORY", str(tmp_path / "old.yml"))
+    assert not fleet_autoupdate.inventory_conflict(plan, tmp_path)
+
+
+def test_settled_hosts_are_scoped_to_their_inventory(tmp_path):
+    from herdr_engineering import fleet_rollout
+
+    store = fleet_rollout.RolloutStore(tmp_path / "rollouts")
+    hosts = _targets("bender")
+    path = tmp_path / "old.yml"
+    old = fleet_rollout.create_rollout(store, PIN, hosts, inventory=path)
+    old["status"] = "complete"
+    store.write(old)
+    assert fleet_rollout.delta_targets(store, PIN, hosts, inventory=path) == []
+    assert fleet_rollout.delta_targets(store, PIN, hosts, inventory=tmp_path / "new.yml") == hosts

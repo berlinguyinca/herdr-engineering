@@ -9,6 +9,7 @@ import re
 import subprocess
 import sys
 from collections.abc import Sequence
+from datetime import UTC, datetime
 from enum import IntEnum
 from pathlib import Path
 from typing import Literal, TextIO
@@ -233,13 +234,83 @@ def _next_step(repo: Path, base: str | None) -> str:
     return NEXT_STEP_NOT_ON.format(base=base_branch)
 
 
-def _already_posted(client: GhClient, sha: str) -> bool:
+def _published_success(statuses: Sequence[dict]) -> bool:
+    """Only the newest matching status can authorize merge, regardless of the checkout."""
+    latest = next((item for item in statuses if item.get("context") == LOCAL_CONTEXT), None)
+    return latest is not None and latest.get("state") == "success"
+
+
+def _needs_block_status(statuses: Sequence[dict]) -> bool:
+    """Every blocking verdict on an already reviewed head needs its own timestamp."""
+    return any(item.get("context") == LOCAL_CONTEXT for item in statuses)
+
+
+def _revoke_published(
+    repo: Path, sha: str, reviewer: str, gh: Sequence[str], out: TextIO, err: TextIO
+) -> None:
+    """A blocking re-review must supersede success, even from a fresh worktree."""
+    try:
+        url = _git(repo, "config", "remote.origin.url").stdout.strip()
+        slug = REPO_SLUG.search(url)
+        if not slug:
+            raise GhError("cannot identify origin repository")
+        client = GhClient(slug.group(1), gh)
+        history = client.statuses(sha)
+        should_revoke = _needs_block_status(history)
+        if not should_revoke:
+            # A prior push may have succeeded before publishing its first status.
+            refs = _git(repo, "ls-remote", "--heads", "origin")
+            if refs.returncode:
+                raise GhError("cannot verify published heads")
+            should_revoke = bool(history) or any(
+                line.startswith(sha + "\t") for line in refs.stdout.splitlines()
+            )
+        if should_revoke:
+            client.post_status(sha, LOCAL_CONTEXT, "failure", f"Blocked by {reviewer} on re-review")
+            print(f"Revoked the published approval for {sha}.", file=out)
+    except (GhError, OSError, subprocess.SubprocessError):
+        print(
+            f"ship warning: could not verify or revoke a remote approval for {sha}. "
+            "Check the status before merging if this commit has already been published.",
+            file=err,
+        )
+
+
+def failure_predates(status: dict, started: datetime | None) -> bool:
+    """A concurrent or undated blocking review wins, including same-second ties."""
+    try:
+        return started is not None and datetime.fromisoformat(status["created_at"]) < started.replace(microsecond=0)
+    except (KeyError, ValueError, TypeError):
+        return False
+
+
+class ReviewRevoked(GhError):
+    """A remote verdict explicitly invalidated this approval."""
+
+
+def concurrent_block(before: Sequence[dict], after: Sequence[dict]) -> bool:
+    """GitHub status writes append to history without compare-and-set."""
+    known = {item["id"] for item in before if "id" in item}
+    return any(item.get("context") == LOCAL_CONTEXT and item.get("state") == "failure"
+               and item.get("id") not in known for item in after)
+
+
+def check_review_history(history: Sequence[dict], *, cached: bool, started: datetime | None) -> None:
+    latest = next((s for s in history if s.get("context") == LOCAL_CONTEXT), None)
+    if not latest or _published_success(history):
+        return
+    if cached or (latest.get("state") == "failure" and not failure_predates(latest, started)):
+        raise ReviewRevoked("approval revoked or unverified remotely, run ship again for a fresh review")
+
+
+def _already_posted(client: GhClient, sha: str, *, cached: bool = False,
+                    started: datetime | None = None, history: Sequence[dict] | None = None) -> bool:
     """Whether the newest `Opus local review` status on `sha` is already this login's success (a re-run adds nothing)."""
     me = client.login()
-    for s in client.statuses(sha):  # newest first
-        if s.get("context") == LOCAL_CONTEXT:
-            return s.get("state") == "success" and (s.get("creator") or {}).get("login") == me
-    return False
+    statuses = history if history is not None else client.statuses(sha)
+    check_review_history(statuses, cached=cached, started=started)
+    latest = next((s for s in statuses if s.get("context") == LOCAL_CONTEXT), None)
+    return bool(latest and _published_success(statuses) and (latest.get("creator") or {}).get("login") == me)
 
 
 def _warn_untrusted(repo: Path, login: str, err: TextIO) -> None:
@@ -258,7 +329,15 @@ def _warn_untrusted(repo: Path, login: str, err: TextIO) -> None:
 
 
 def _publish(
-    repo: Path, branch: str, base: str | None, gh: Sequence[str], a: approval.Approval, err: TextIO
+    repo: Path,
+    branch: str,
+    base: str | None,
+    gh: Sequence[str],
+    a: approval.Approval,
+    err: TextIO,
+    *,
+    cached: bool = False,
+    started: datetime | None = None,
 ) -> bool:
     try:
         url = _git(repo, "config", "remote.origin.url").stdout.strip()
@@ -277,8 +356,24 @@ def _publish(
         _warn_untrusted(repo, client.login(), err)
         pr = client.open_or_update_pr(branch, base_branch, title, body, set_base=base is not None)
         who = FALLBACK_LABEL if a.reviewer == "codex-fallback" else f"approved by {a.reviewer}"
-        if not _already_posted(client, a.sha):
-            client.post_status(a.sha, LOCAL_CONTEXT, "success", f"{who}, round {a.round}")
+        try:
+            before = client.statuses(a.sha)
+            posted = _already_posted(client, a.sha, cached=cached, started=started, history=before)
+            if not posted:
+                client.post_status(a.sha, LOCAL_CONTEXT, "success", f"{who}, round {a.round}")
+                try:
+                    conflict = concurrent_block(before, client.statuses(a.sha))
+                except (GhError, OSError, subprocess.SubprocessError):
+                    approval.revoke_approval(repo, a.sha)
+                    client.post_status(a.sha, LOCAL_CONTEXT, "failure", "Could not verify review publication")
+                    raise
+                if conflict:
+                    approval.revoke_approval(repo, a.sha)
+                    client.post_status(a.sha, LOCAL_CONTEXT, "failure", "Blocking review during publication")
+                    raise GhError("concurrent blocking verdict, run ship again for a fresh review")
+        except ReviewRevoked:
+            approval.revoke_approval(repo, a.sha)
+            raise
         client.post_report_comment(pr, LocalResult(a.sha, "approve", a.reviewer, a.round), report)
     except (GhError, OSError, subprocess.SubprocessError) as e:
         print(f"ship failed: publishing to GitHub failed: {e}", file=err)
@@ -295,10 +390,25 @@ def _publish_approved(
     a: approval.Approval,
     out: TextIO,
     err: TextIO,
+    *,
+    cached: bool = False,
+    started: datetime | None = None,
 ) -> ShipExit:
+    if cached:
+        try:
+            url = _git(repo, "config", "remote.origin.url").stdout.strip()
+            slug = REPO_SLUG.search(url)
+            if not slug:
+                raise GhError("cannot identify origin repository")
+            _already_posted(GhClient(slug.group(1), gh), sha, cached=True)
+        except (GhError, OSError, subprocess.SubprocessError) as exc:
+            if isinstance(exc, ReviewRevoked):
+                approval.revoke_approval(repo, sha)
+            print(f"ship failed: cannot reuse cached approval: {exc}", file=err)
+            return ShipExit.PUBLISH_FAILED
     if not _push(repo, branch, sha, wip=False, err=err):
         return ShipExit.PUBLISH_FAILED
-    if not _publish(repo, branch, base, gh, a, err):
+    if not _publish(repo, branch, base, gh, a, err, cached=cached, started=started):
         return ShipExit.PUBLISH_FAILED
     print(f"Pushed {sha} to {branch} and posted the local review result.", file=out)
     print(f"Next: {_next_step(repo, base)}", file=out)
@@ -366,7 +476,7 @@ def run_ship(
         and Path(earlier.report_path).is_file()
     ):
         print(f"Review of {sha}: already approved by {earlier.reviewer}; publishing.", file=out)
-        return _publish_approved(repo, branch, sha, base, gh, earlier, out, err)
+        return _publish_approved(repo, branch, sha, base, gh, earlier, out, err, cached=True)
     if approval.rounds_used(repo, branch) >= approval.MAX_ROUNDS:
         print(
             f"ship stopped: {approval.MAX_ROUNDS} review rounds on {branch} found problems and none came back "
@@ -374,13 +484,20 @@ def run_ship(
             file=err,
         )
         return ShipExit.ROUND_LIMIT
+    started = datetime.now(UTC)
     ledger = approval.read_ledger(repo, branch)
     if (why_stuck := approval.oscillation(ledger)) is not None:
         print(_oscillation_message(branch, why_stuck), file=err)
         return ShipExit.ROUND_LIMIT
     try:
         outcome = review.review_commit(
-            repo, sha, review_base, claude=claude, codex=codex, earlier=ledger, review_engine=review_engine
+            repo,
+            sha,
+            review_base,
+            claude=claude,
+            codex=codex,
+            earlier=ledger,
+            review_engine=review_engine,
         )
     except review.ReviewerFailed as e:
         print(f"ship failed: the reviewer gave no verdict: {e}", file=err)
@@ -392,6 +509,10 @@ def run_ship(
     blockers = [f for f in outcome.findings if f["severity"] == "blocking"]
     notes = [f for f in outcome.findings if f["severity"] != "blocking"]
     if outcome.verdict == "block":
+        try:
+            approval.revoke_approval(repo, sha)
+        finally:
+            _revoke_published(repo, sha, outcome.reviewer, gh, out, err)
         raised = {approval.fingerprint(str(f["file"]), str(f["why"])) for f in blockers}
         regression = approval.regression_of(ledger, raised, round_no)
     report = _write_report(repo, sha, _report(outcome, branch, round_no, regression))
@@ -424,4 +545,4 @@ def run_ship(
     for f in outcome.findings:  # only notes can remain on an approve; the author should see them
         print(f"- note: {_location(f)}: {_plain(f['why'])}", file=out)
     print(f"Report: {report}", file=out)
-    return _publish_approved(repo, branch, sha, base, gh, recorded, out, err)
+    return _publish_approved(repo, branch, sha, base, gh, recorded, out, err, started=started)

@@ -916,7 +916,11 @@ class ArtifactStore(ArtifactContextMixin, ArtifactUploadMixin, ArtifactLifecycle
 
     async def get_report_job(self, artifact_id: str, job_id: str) -> dict | None:
         row = await self._conn.fetchrow(
-            "SELECT * FROM artifact_build_jobs WHERE artifact_id=$1 AND job_id=$2 AND profile='report'",
+            "SELECT *, status='queued' AND started_at IS NULL AS no_worker_claim, "
+            "CASE WHEN status='queued' THEN "
+            "GREATEST(0, floor(extract(epoch FROM (statement_timestamp()-created_at))))::bigint "
+            "END AS queued_for_seconds FROM artifact_build_jobs "
+            "WHERE artifact_id=$1 AND job_id=$2 AND profile='report'",
             artifact_id, job_id)
         return self._row(row)
 

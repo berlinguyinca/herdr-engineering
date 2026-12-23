@@ -14,7 +14,7 @@ import { mkdtempSync, writeFileSync, readdirSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { CFG, launch, openReal, openSub } from '../playwright/ui-gates-lib.mjs';
-import { FONT_DIR, SURFACES, VIEWPORTS, matrixOf, assertBundledFonts, baselineSizes, bundledFontCss, capture, expectedBaselineFiles, orphanBaselines, projectedTotalKb, checkAgainstBaseline, checkRegion, diffPng, newDeterministicServer, serversFor } from '../playwright/visual-baselines.mjs';
+import { FONT_DIR, REPORT_DIR, SURFACES, VIEWPORTS, matrixOf, assertBundledFonts, baselineSizes, bundledFontCss, capture, expectedBaselineFiles, orphanBaselines, projectedTotalKb, checkAgainstBaseline, checkRegion, diffPng, newDeterministicServer, serversFor } from '../playwright/visual-baselines.mjs';
 
 let srv; let browser; let servers;
 before(async () => { srv = await newDeterministicServer(); servers = await serversFor(SURFACES, srv); browser = await launch(); });
@@ -158,9 +158,9 @@ for (const [name, slug, css, regions] of TEETH) {
   test(`the gate has teeth: ${name}`, async () => {
     const s = surface(slug);
     const shot = await capture(browser, srv.info, s, 'desktop', 'light', { extraCss: css });
-    const page = await checkAgainstBaseline(browser, shot.page, slug, 'desktop', 'light');
+    const page = await checkAgainstBaseline(browser, shot.page, slug, 'desktop', 'light', { report: false });
     const comp = [];
-    for (const name2 of regions) comp.push(await checkRegion(browser, shot.regions[name2], slug, name2, 'light'));
+    for (const name2 of regions) comp.push(await checkRegion(browser, shot.regions[name2], slug, name2, 'light', { report: false }));
     const caught = !page.ok || comp.some((c) => !c.ok);
     assert.ok(caught, `not caught: page ${page.pct.toFixed(4)}% (budget ${CFG.screenshots.max_diff_pct}%)${comp.map((c) => `, ${c.name} ${c.pct.toFixed(4)}%`).join('')}`);
     for (const c of comp) assert.ok(!c.ok, `the component ${c.name} should fail on its own (${c.pct.toFixed(4)}%)`);
@@ -181,7 +181,7 @@ for (const scheme of ['light', 'dark']) {
           if (!c.ok) bad.push(`${c.name}: ${c.why}`);
         }
       }
-      assert.deepEqual(bad, [], `\n${bad.join('\n')}\n(diffs: .autospec/reports/visual/)`);
+      assert.deepEqual(bad, [], `\n${bad.join('\n')}\n(diffs: ${REPORT_DIR})`);
     });
   }
 }

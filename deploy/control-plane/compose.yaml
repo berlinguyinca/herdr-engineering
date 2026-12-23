@@ -648,10 +648,7 @@ services:
     command:
       - "devfabric"
       - "gateway"
-      # ROLLOUT: the gateway refuses to start with no token unless --allow-open is given. It is kept here so
-      # deploying the code does not take the gateway down; a token in /run/fabric/token is enforced the moment it
-      # exists even with this flag. Remove the flag (follow-up PR) once the token is provisioned everywhere.
-      - "--allow-open"
+      # The control API requires a token. See docs/operations/secrets.md for client-first provisioning.
       - "--control-port"
       - "29999"
       - "--bind"

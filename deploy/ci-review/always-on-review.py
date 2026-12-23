@@ -1417,10 +1417,19 @@ def split_checks(candidates: list[dict], checks: tuple[dict, ...]) -> tuple[list
     return out
 
 
-def checked_comment_text(sha: str, d: Decision, t1: dict, confirmed: list, rejected: list, unchecked: list) -> str:
+def checked_comment_text(sha: str, d: Decision, t1: dict, confirmed: list, rejected: list, unchecked: list, *, checked_by: dict | None = None) -> str:
     """The one comment per head: confirmed tier-1 findings, Opus's own, rejected ones collapsed. All model text goes
     through ai.safe (one line, no HTML, links or mentions)."""
     s = ai.safe
+
+    who = s(d.label.strip() or "the reviewer", 80)
+
+    def grouped(items):
+        groups = {}
+        for candidate, reason in items:
+            reviewer = (checked_by or {}).get(candidate["id"])
+            groups.setdefault(s(reviewer, 80) if reviewer else who, []).append((candidate, reason))
+        return groups.items()
 
     def line(c: dict, reason: str, tag: str) -> str:
         loc = f"`{s(c['file'], 200)}:{c['line'] or 0}`"
@@ -1428,9 +1437,9 @@ def checked_comment_text(sha: str, d: Decision, t1: dict, confirmed: list, rejec
                 + (f" {tag}: {s(reason, 300)}" if reason else "") + f" _(found by {s(', '.join(c['found_by']), 120)})_")
 
     head = "blocked" if d.state == "failure" else "no blocking findings"
-    lines = [checked_marker(sha), f"### Opus-checked review -- {head}", "",
+    lines = [checked_marker(sha), f"### {who}-checked review -- {head}", "",
              f"Commit `{sha[:12]}`, final reviewer **{s(d.label, 80)}**. Open-weight reviewers proposed "
-             f"{len(t1['candidates'])} finding(s); Opus checked each against the code.", ""]
+             f"{len(t1['candidates'])} finding(s); {who} reviewed the proposals.", ""]
     lines.append("**Tier-1 reviewers:** " + "; ".join(
         f"{s(r['name'], 40)} ({s(r['model'], 60)}) " + (f"ok, {r['findings']} finding(s)" if r["ok"]
                                                          else "unavailable: " + s(r["error"], 120))
@@ -1439,21 +1448,21 @@ def checked_comment_text(sha: str, d: Decision, t1: dict, confirmed: list, rejec
         lines += ["", f"**Blocking ({len(d.blocking)})**"]
         lines += [f"- `{s(f['file'], 200)}:{f['line']}` ({s(f['category'], 20)}): {s(f['why'], 800)}"
                   + (f" Fails when: {s(f['how_it_fails'], 400)}" if f.get("how_it_fails") else "") for f in d.blocking]
-    if confirmed:
-        lines += ["", f"**Confirmed by Opus ({len(confirmed)})**"] + [line(c, r, "Opus") for c, r in confirmed]
+    for reviewer, items in grouped(confirmed):
+        lines += ["", f"**Confirmed by {reviewer} ({len(items)})**"] + [line(c, r, reviewer) for c, r in items]
     if d.notes:
-        lines += ["", f"**Opus's own notes ({len(d.notes)})**"] + [
+        lines += ["", f"**{who}'s own notes ({len(d.notes)})**"] + [
             f"- `{s(f['file'], 200)}:{f['line']}` ({s(f['category'], 20)}): {s(f['why'], 600)}" for f in d.notes[:15]]
     if unchecked:
-        lines += ["", f"**Not checked by Opus ({len(unchecked)})**: the answer did not cover these ids: "
+        lines += ["", f"**Not checked by {who} ({len(unchecked)})**: the answer did not cover these ids: "
                   + ", ".join(s(c["id"], 10) for c, _ in unchecked)]
-    if rejected:
-        lines += ["", f"<details><summary>Rejected by Opus ({len(rejected)})</summary>", ""]
-        lines += [line(c, r, "Rejected because") for c, r in rejected] + ["", "</details>"]
+    for reviewer, items in grouped(rejected):
+        lines += ["", f"<details><summary>Rejected by {reviewer} ({len(items)})</summary>", ""]
+        lines += [line(c, r, "Rejected because") for c, r in items] + ["", "</details>"]
     if d.downgraded:
         lines += ["", f"_{d.downgraded} blocking finding(s) were downgraded to notes: their evidence was not found._"]
     lines += ["", "_Advisory text from AI reviewers; it can be wrong or misled by the PR. The status is decided by a "
-              "script, from Opus's verdict._"]
+              f"script, from {who}'s verdict._"]
     body = "\n".join(lines)
     return body if len(body) <= ai.COMMENT_MAX else body[:ai.COMMENT_MAX] + "\n...(cut)"
 
@@ -2898,7 +2907,10 @@ def _run(cfg, gh, pr, repo, n, sha, tier_name, tier, backend, post_on, state, ke
             post_pending()
         result = run_passes(cfg, tier, backend, req, None)
     verdict, label, downgraded = result.verdict, ai.redact(result.model), result.downgraded
+    checked_by = {check["id"]: label for check in verdict.tier1_checks}
     if codex is not None:
+        for check in codex[0].tier1_checks:
+            checked_by.setdefault(check["id"], ai.redact(codex[2]))
         verdict = merge_verdicts([verdict, codex[0]], sha)
         label, downgraded = f"{label}+{ai.redact(codex[2])}", downgraded + codex[3]
     decision = decide(verdict, index, label, downgraded)
@@ -2929,7 +2941,7 @@ def _run(cfg, gh, pr, repo, n, sha, tier_name, tier, backend, post_on, state, ke
     if t1 and tier["comment"] and (t1["candidates"] or decision.state == "failure"):
         # The one Opus-checked comment of this head: confirmed, Opus's own, and the rejected ones collapsed.
         if comment_allowed(cfg, state):
-            url = upsert_comment(gh, repo, n, context, checked_comment_text(sha, decision, t1, *checked),
+            url = upsert_comment(gh, repo, n, context, checked_comment_text(sha, decision, t1, *checked, checked_by=checked_by),
                                  mk=checked_marker(sha))
             if post_on:
                 record_comment(state)

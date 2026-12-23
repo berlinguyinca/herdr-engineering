@@ -81,3 +81,9 @@ global git identity (`user.name "Gert Wohlgemuth"`, `user.email "berlinguyinca@g
   in `ansible.cfg` set `vault_password_file = ~/.config/herdr-engineering/secrets/FIEHNLAB_ANSIBLE_VAULT_PASS`;
   remove the old file once a playbook run succeeds.
 - **Project `.env` files**: `secret import` each value, then start the project with `secret run --env VAR=NAME -- cmd`.
+
+### Fabric control API rollout
+
+The production fabric gateway requires authentication at startup. Before deploying to a new fleet, provision the same high-entropy bearer credential through the trusted secret channel to **every client first**. Include active lease holders outside the default inventory. Use each fleet user's `~/.config/herdr-engineering/fabric-token` with mode 0600. Check for environment overrides. Validate each client's access with the installed FabricClient. Never log the credential.
+
+On the gateway host place the matching value in `~/.config/herdr-engineering/fabric-gateway/token` with mode 0600 in a user-owned 0700 directory. Both the gateway and Herdr Web mount this directory read-only. Replace the file atomically when rotating. A missing credential must be restored before restarting. Verify that unauthenticated GET /list returns 401, unauthenticated GET /healthz stays available and each client's authenticated lease list still works.

@@ -26,7 +26,7 @@ import { CFG, REPO, launch, openReal, openSub, startRealServer, scaled } from '.
 import { DASHBOARD_SURFACES, openDashboard } from './visual-dashboard.mjs';
 
 export const BASELINE_DIR = path.join(REPO, 'docs', 'assets', 'screenshots');
-export const REPORT_DIR = path.join(REPO, '.autospec', 'reports', 'visual');
+export const REPORT_DIR = process.env.HERDR_VISUAL_REPORT_DIR || path.join(REPO, '.autospec', 'reports', 'visual');
 export const FONT_DIR = path.join(import.meta.dirname, 'fonts');
 export const VIEWPORTS = ['desktop', 'tablet', 'mobile'];
 export const UPDATE_FLAG = '--i-understand-this-rewrites-baselines';
@@ -241,20 +241,20 @@ export async function diffPng(browser, actual, expected, tol = CFG.screenshots.c
 }
 
 /** Compare a PNG with a baseline file. A page is held to `max_diff_pct`, a component to `component_max_diff_pct` of its own area. */
-export async function checkFile(browser, png, file, budget) {
+export async function checkFile(browser, png, file, budget, { report = true } = {}) {
   const name = path.basename(file, '.png');
   if (!existsSync(file)) return { name, ok: false, pct: 100, why: `no baseline ${path.relative(REPO, file)}; run: node tests/playwright/visual-baselines.mjs update ${UPDATE_FLAG} ${name.split('__')[0]}` };
   const r = await diffPng(browser, png, readFileSync(file));
   const ok = !r.sizeMismatch && r.pct <= budget;
-  if (!ok) {
+  if (!ok && report) {
     mkdirSync(REPORT_DIR, { recursive: true });
     writeFileSync(path.join(REPORT_DIR, `${name}.actual.png`), png);
     if (r.diff) writeFileSync(path.join(REPORT_DIR, `${name}.diff.png`), Buffer.from(r.diff, 'base64'));
   }
   return { name, ok, pct: r.pct, diffPixels: r.diffPixels, why: r.sizeMismatch ? `size ${r.actual} vs baseline ${r.expected}` : `${r.pct.toFixed(4)}% of pixels differ (budget ${budget}%)` };
 }
-export const checkAgainstBaseline = (browser, png, slug, viewport, scheme) => checkFile(browser, png, fileFor(slug, viewport, scheme), CFG.screenshots.max_diff_pct);
-export const checkRegion = (browser, png, slug, region, scheme) => checkFile(browser, png, regionFileFor(slug, region, scheme), CFG.screenshots.component_max_diff_pct);
+export const checkAgainstBaseline = (browser, png, slug, viewport, scheme, options) => checkFile(browser, png, fileFor(slug, viewport, scheme), CFG.screenshots.max_diff_pct, options);
+export const checkRegion = (browser, png, slug, region, scheme, options) => checkFile(browser, png, regionFileFor(slug, region, scheme), CFG.screenshots.component_max_diff_pct, options);
 
 /** All (surface, viewport, scheme) combinations: light everywhere, dark at every viewport (autospec requires both themes). */
 // A surface may leave combinations out (`skip: ['mobile-dark']`, as "<viewport>-<scheme>") when its pages are large and the total size cap

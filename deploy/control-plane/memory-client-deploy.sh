@@ -28,7 +28,7 @@ memory_client_preflight() {
   local info="$ENV_DIR/memory-client-policy.json" flags
   local override=()
   [ -z "${MEMORY_CLIENT_CONFIG:-}" ] || override=(--profile-override)
-  memory_client_cmd "$WORK" policy-info --fleet-config "$CENTRAL" "${override[@]}" >"$info" || return 1
+  memory_client_cmd "$WORK" policy-info --fleet-config "$CENTRAL" ${override[@]+"${override[@]}"} >"$info" || return 1
   flags="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert type(d.get("enabled")) is bool and d.get("mode") in ("install","clear","unmanaged"); print(int(d["enabled"]), d["mode"])' "$info")" \
     || return 1
   read -r MEMORY_CLIENT_ENABLED MEMORY_CLIENT_MODE <<<"$flags"
@@ -36,11 +36,11 @@ memory_client_preflight() {
     local source=()
     [ -z "${MEMORY_CHECKOUT:-}" ] || source=(--source "$MEMORY_CHECKOUT")
     # Pure lock validation: no Git fetch, cache creation or Docker activity.
-    "$WORK/deploy/control-plane/prepare-memory-client.sh" --dry-run "${source[@]}" >/dev/null || return 1
+    "$WORK/deploy/control-plane/prepare-memory-client.sh" --dry-run ${source[@]+"${source[@]}"} >/dev/null || return 1
     MEMORY_CLIENT_STAGED="$ENV_DIR/memory-client/profile.tar"
     local profile=()
     [ -z "${MEMORY_CLIENT_CONFIG:-}" ] || profile=(--source "$MEMORY_CLIENT_CONFIG")
-    memory_client_cmd "$WORK" prepare --fleet-config "$CENTRAL" "${profile[@]}" \
+    memory_client_cmd "$WORK" prepare --fleet-config "$CENTRAL" ${profile[@]+"${profile[@]}"} \
       --out "$MEMORY_CLIENT_STAGED" >"$ENV_DIR/memory-client-prepared.json" || return 1
     if [ ! -f "$MEMORY_CLIENT_STAGED" ]; then
       echo "memory profile preparation produced no private artifact" >&2
@@ -54,7 +54,7 @@ memory_client_build() {
   [ "$MEMORY_CLIENT_ENABLED" = 1 ] || return 0
   local source=() image
   [ -z "${MEMORY_CHECKOUT:-}" ] || source=(--source "$MEMORY_CHECKOUT")
-  image="$("$WORK/deploy/control-plane/prepare-memory-client.sh" "${source[@]}")" || return 1
+  image="$("$WORK/deploy/control-plane/prepare-memory-client.sh" ${source[@]+"${source[@]}"})" || return 1
   [[ "$image" =~ ^herdr-memory-client:[0-9a-f]{40}$ ]] || {
     echo "invalid pinned memory client image receipt" >&2
     return 1

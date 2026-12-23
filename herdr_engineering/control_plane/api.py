@@ -326,7 +326,7 @@ class ControlPlaneServer:
                  public_port=None, public_host=None, collab_only=False,
                  operator_port=None, operator_user=None, operator_email=None,
                  operator_hosts=(), collab_operator_url=None, collab_dashboard_hosts=(),
-                 summary_config=None, summary_client=None, summary_report_config=None, usage_retention=None, lineage_key_scopes=None,
+                 summary_config=None, summary_client=None, summary_report_config=None, usage_retention=None, lineage_key_scopes=None, history_retention_enabled=False,
                  review_quorum=None, system_graph: bool = False, evolution=None, learning=None, attention=None, ci_fix=None, missions=None, github_pg_dsn=None, ci_log_tests=None, usage_prices=None,
                  architecture_enabled=None, architecture_explain=None, architecture_options=None,
                  request_workers=128, request_queue=256, single_operator=False,
@@ -360,6 +360,7 @@ class ControlPlaneServer:
         from .retention import usage_retention_config
         # control_plane.llm_proxy raw/rollup retention (validated; None = defaults).
         self.usage_retention = usage_retention_config(usage_retention)
+        self.history_retention_enabled = history_retention_enabled is True
         # control_plane.usage.prices (validated by the caller; empty = no estimate).
         self.usage_prices = list(usage_prices or [])
         # control_plane.evolution (validated; None = defaults): how old a non-terminal status may be and still count as an outcome.
@@ -1916,6 +1917,7 @@ class ControlPlaneServer:
         """Inspector age retention for idle sessions too (ingest only prunes the active
         one) and token_usage raw retention (control_plane.llm_proxy.raw_retention_days)."""
         from .retention import (
+            sweep_history,
             sweep_lifecycle_events,
             sweep_scheduler_observations,
             sweep_token_usage,
@@ -1930,6 +1932,11 @@ class ControlPlaneServer:
                 consumer.sweep()
             except Exception as exc:
                 log.warning("assistant delegation sweep failed: %s", type(exc).__name__)
+        if self.history_retention_enabled:
+            try:
+                sweep_history(self.repo)
+            except Exception as exc:
+                log.warning("resource history sweep failed: %s", type(exc).__name__)
         try:
             sweep_token_usage(self.repo, raw_retention_days=self.usage_retention["raw_retention_days"])
         except Exception as exc:

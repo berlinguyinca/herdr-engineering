@@ -117,6 +117,7 @@ class DurableEventSink:
         self._events_table = events_table
         self._store = EventStore(conn, table=events_table)
         self._write_lock = threading.RLock()
+        self._maintenance_lock = threading.Lock()
         self._stats_lock = threading.Lock()
         self._failed = 0
         self._dropped = 0
@@ -402,13 +403,105 @@ class DurableEventSink:
             self._note_failure(exc, "retention prune of scheduler_observation")
             raise
 
-    def prune_events_before(self, entity_type: str, cutoff: datetime) -> None:
-        """Delete one entity type's durable events older than ``cutoff`` (retention)."""
+    async def _resource_batch(self, conn, cutoff: datetime):
+        """Resume by the actor-scoped event ID unique within this partition."""
+        from .retention import resource_time
+
+        table = self._events_table
+        key = "(COALESCE(actor->>'id',''),event_id)"
+        async with conn.transaction(isolation="repeatable_read"):
+            saved = await conn.fetchrow(
+                "SELECT after_actor, after_id, end_actor, end_id FROM resource_retention_cursor "
+                "WHERE event_table=$1 FOR UPDATE", table)
+            after = tuple(saved[:2]) if saved else None
+            end = tuple(saved[2:]) if saved else None
+            predicate = f" AND {key} <= ($1,$2)"
+            if after:
+                predicate += f" AND {key} > ($3,$4)"
+            select = f"""SELECT tableoid, ctid::text, payload->>'occurred_at', source_timestamp, schema_version,
+                                COALESCE(actor->>'id',''), event_id
+                         FROM {table} WHERE entity_type='resource_usage' AND (schema_version < 2 OR payload - '_envelope' <> '{{}}'::jsonb){predicate}
+                         ORDER BY COALESCE(actor->>'id',''), event_id LIMIT 1000"""
+            delete = f"""DELETE FROM {table} WHERE entity_type='resource_usage'
+                         AND tableoid=$1 AND ctid=ANY($2::text[]::tid[])"""
+            if end is None:
+                high = await conn.fetchrow(f"""SELECT COALESCE(actor->>'id',''), event_id FROM {table}
+                                                WHERE entity_type='resource_usage'
+                                                ORDER BY COALESCE(actor->>'id','') DESC, event_id DESC LIMIT 1""")
+                if high is None:
+                    return 0
+                end = tuple(high)
+            rows = await conn.fetch(select, *end, *(after or ()))
+            # V2 envelopes enforce event-id and source-sequence admission even
+            # after replay. Expire only their measurement, retaining the identity.
+            # Migration 0046 treats an UPDATE as a structural mutation that
+            # invalidates every checkpoint. The recovery feed supports a
+            # retention delete followed by an insert, in that order. Keep the
+            # pair atomic and preserve all original fields except the payload.
+            expired: dict[tuple[int, bool], list[str]] = {}
+            for partition, tid, occurred, source, version, _, _ in rows:
+                stamp = resource_time(occurred, source)
+                if stamp is not None and stamp < cutoff:
+                    expired.setdefault((partition, version >= 2), []).append(tid)
+            removed = 0
+            has_receipts = any(keep for _, keep in expired)
+            if has_receipts:
+                await conn.execute(f"""CREATE TEMP TABLE resource_receipts ON COMMIT DROP
+                                       AS SELECT * FROM {table} WITH NO DATA""")
+            for (partition, keep_identity), tids in expired.items():
+                if keep_identity:
+                    await conn.execute(f"""WITH expired AS ({delete} RETURNING *)
+                                           INSERT INTO pg_temp.resource_receipts SELECT * FROM expired""",
+                                       partition, tids)
+                    continue
+                result = await conn.execute(delete, partition, tids)
+                removed += int(result.split()[-1])
+            if has_receipts:
+                # Checkpoint tail admission compares the original digest even when the
+                # measurement has expired. Persist only that field from the envelope.
+                await conn.execute("""
+                    UPDATE pg_temp.resource_receipts SET payload = CASE
+                        WHEN jsonb_typeof(payload #> '{_envelope,content_sha256}') = 'string'
+                        THEN jsonb_build_object('_envelope', jsonb_build_object(
+                            'content_sha256', payload #> '{_envelope,content_sha256}'))
+                        ELSE '{}'::jsonb END
+                """)
+                await conn.execute(f"INSERT INTO {table} SELECT * FROM pg_temp.resource_receipts")
+            if len(rows) < 1000 or tuple(rows[-1][-2:]) == end:
+                await conn.execute("DELETE FROM resource_retention_cursor WHERE event_table=$1", table)
+            else:
+                await conn.execute("""
+                    INSERT INTO resource_retention_cursor(event_table, after_actor, after_id, end_actor, end_id)
+                    VALUES ($1, $2, $3, $4, $5) ON CONFLICT (event_table) DO UPDATE SET
+                        after_actor = excluded.after_actor, after_id = excluded.after_id,
+                        end_actor = excluded.end_actor, end_id = excluded.end_id
+                """, table, *rows[-1][-2:], *end)
+        return removed
+
+    async def _resource_maintenance(self, cutoff: datetime):
+        import asyncpg
+
+        conn = await asyncpg.connect(self._dsn, timeout=5, command_timeout=5)
+        try:
+            return await self._resource_batch(conn, cutoff)
+        finally:
+            await conn.close(timeout=2)
+
+    def prune_events_before(self, entity_type: str, cutoff: datetime) -> int | None:
+        """Resource maintenance must never place operational writes into cooldown."""
+        if entity_type == "resource_usage":
+            with self._maintenance_lock:
+                if self._dsn:
+                    result = self._run(self._resource_maintenance(cutoff))
+                else:
+                    with self._write_lock:
+                        result = self._run(self._resource_batch(self._store._conn, cutoff))
+                return result
         try:
             with self._write_lock:
                 self._ensure_store()
-                self._call(self._store._conn.execute(
-                    prune_events_sql(self._events_table), entity_type, cutoff))
+                sql = prune_events_sql(self._events_table)
+                self._call(self._store._conn.execute(sql, entity_type, cutoff))
         except Exception as exc:
             self._note_failure(exc, f"retention prune of {entity_type}")
             raise

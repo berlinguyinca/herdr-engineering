@@ -345,9 +345,14 @@ Found by the round-3 review's gates (fourth round):
 
 ## CI
 
+A failed visual comparison writes the actual and difference PNGs for each failing viewport or region beside the gate journal.
+Look for the full paths in the step output. The script compares surface names with changed paths to suggest where to start.
+A missing match may indicate a shared layout change. This hint does not establish the cause of a failure.
+When the shared journal volume is unavailable, the fallback is local to the worker and may disappear after the run.
+
 `.woodpecker/ui-gates.yml` runs `bash scripts/ci/ui-gates.sh` (which runs `npm run test:ui-gates`, then `npm run ui-gates:baselines:check`,
 then fails on any change under `docs/assets/screenshots`) on Woodpecker, for pull requests that touch the page, its tests, the control
-plane or the baselines, and by hand. GitHub Actions is disabled organisation-wide and is not used. The definition follows the shape of
+plane or the baselines, on pushes to main and by hand. GitHub Actions is disabled organisation-wide and is not used. The definition follows the shape of
 the organisation's other pipelines that were read (`image: bash`, `skip_clone` plus a plain git checkout, step logic in a script in
 the repository, no docker, apt or sudo on the exec hosts). It has run on a Woodpecker agent: the first run failed
 `baselines:check` on all 88 pages because that host's fontconfig rendering settings differed from the workstation's; `launch()` now pins

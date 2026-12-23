@@ -53,6 +53,10 @@ def env(tmp_path, candidate_ref, monkeypatch):
     monkeypatch.setitem(globals(), "_head", lambda: candidate_ref[:12])
     home = tmp_path / "home"
     home.mkdir()
+    token_dir = home / ".config/herdr-engineering/fabric-gateway"
+    token_dir.mkdir(parents=True, mode=0o700)
+    (token_dir / "token").write_text(os.urandom(32).hex())
+    (token_dir / "token").chmod(0o600)
     central = tmp_path / "central" / "fleet-config.yaml"
     central.parent.mkdir()
     fcc.init_config(central, dict(ANSWERS))
@@ -289,7 +293,7 @@ esac
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as srv:
         srv.bind(str(sock))
     e["HERDR_JOBS_DOCKER_SOCK"] = str(sock)
-    return {"home": home, "central": central, "log": log, "env": e, "secrets": secrets,
+    return {"home": home, "initial_config": config_snapshot(home), "central": central, "log": log, "env": e, "secrets": secrets,
             "ref": candidate_ref,
             "tmp": tmp_path}
 
@@ -297,6 +301,12 @@ esac
 def run(script, e, *args, timeout=120):
     return subprocess.run(["bash", str(script), *args], env=e["env"], capture_output=True,
                           text=True, timeout=timeout, cwd=ROOT)
+
+
+def config_snapshot(home):
+    """Capture fixture credentials and permissions so dry runs cannot silently rewrite them."""
+    return {p.relative_to(home): (p.lstat().st_mode, p.read_bytes() if p.is_file() else None)
+            for p in (home / ".config").rglob("*")}
 
 
 def deploy(e, *args, central=True):
@@ -307,13 +317,14 @@ def deploy(e, *args, central=True):
 
 
 def test_deploy_dry_run_renders_env_from_central_file_and_removes_it(env):
+    initial = set((env["home"] / ".config").rglob("*"))
     r = deploy(env, "--dry-run")
     assert r.returncode == 0, r.stderr
     assert "fleet config render-compose" in r.stdout
     assert str(env["home"] / ".config" / "herdr-engineering" / "control-plane.env") not in r.stdout + r.stderr
     assert "control-plane.env" not in r.stdout + r.stderr
     # dry-run does not even write the env file, and leaves no temp dir behind
-    assert not (env["home"] / ".config").exists()
+    assert set((env["home"] / ".config").rglob("*")) == initial
     assert "rendered the compose variables" in r.stdout
     # the transient 0700 dir the dry-run rendered into is gone (stub docker is a no-op)
     compose_calls = [ln for ln in env["log"].read_text().splitlines() if "--env-file" in ln]
@@ -656,7 +667,7 @@ def _with_collab(e, collab=COLLAB, cert_dir=_DEFAULT):
     e["central"].unlink()
     fcc.write_private_file(e["central"], yaml.safe_dump(data, sort_keys=False))
     marker = e["home"] / ".config" / "herdr-engineering" / "collab-enabled"
-    marker.parent.mkdir(parents=True)
+    marker.parent.mkdir(parents=True, exist_ok=True)
     marker.touch()
 
 
@@ -938,7 +949,7 @@ def test_failed_rollback_is_non_zero_and_honest(env):
     assert "FAILED TO ROLL BACK" in r.stderr and "and healthy" not in r.stderr
     assert f"--ref {prev_full}" in r.stderr         # the manual command
     # it runs THIS script against the previous commit, which the script-mismatch guard would otherwise refuse
-    manual = next(l for l in r.stderr.splitlines() if f"--ref {prev_full}" in l and "deploy.sh" in l)
+    manual = next(line for line in r.stderr.splitlines() if f"--ref {prev_full}" in line and "deploy.sh" in line)
     assert "--allow-script-mismatch" in manual and "--allow-divergent" in manual
     _assert_deploy_worktrees_removed(env)
     for secret in env["secrets"]:
@@ -2154,7 +2165,7 @@ def test_a_bad_pipelines_dir_is_refused_before_anything_runs(env, fault, needle)
     if fault == "dir_symlink":
         real = env["tmp"] / "elsewhere"
         real.mkdir()
-        d.parent.mkdir(parents=True)
+        d.parent.mkdir(parents=True, exist_ok=True)
         d.symlink_to(real)
     else:
         d.mkdir(parents=True)
@@ -2586,7 +2597,7 @@ def test_deploy_creates_the_fabric_local_dir_as_the_deploying_user(env):
 
 def test_deploy_refuses_a_fabric_local_path_that_is_not_a_directory(env):
     d = env["home"] / ".config/herdr-engineering/fabric"
-    d.parent.mkdir(parents=True)
+    d.parent.mkdir(parents=True, exist_ok=True)
     d.write_text("x")
     r = deploy(env)
     assert r.returncode == 1 and "must be a real directory" in r.stderr
@@ -2594,6 +2605,8 @@ def test_deploy_refuses_a_fabric_local_path_that_is_not_a_directory(env):
 
 def test_deploy_creates_the_fabric_token_dir_0700_before_compose_and_dry_run_does_not(env):
     d = env["home"] / ".config/herdr-engineering/fabric-gateway"
+    (d / "token").unlink()
+    d.rmdir()
     assert deploy(env, "--dry-run").returncode == 0
     assert not d.exists()
     env["env"]["FAIL_COMPOSE"] = "1"
@@ -2603,8 +2616,25 @@ def test_deploy_creates_the_fabric_token_dir_0700_before_compose_and_dry_run_doe
 
 def test_deploy_refuses_a_fabric_token_dir_that_is_not_private(env):
     d = env["home"] / ".config/herdr-engineering/fabric-gateway"
-    d.mkdir(parents=True)
     d.chmod(0o755)
     r = deploy(env)
     assert r.returncode != 0 and "fabric-gateway token mount" in r.stderr and "0700" in r.stderr
     assert " up " not in env["log"].read_text()
+
+
+def test_portable_deploy_metadata_and_empty_lists(tmp_path):
+    script = DEPLOY.read_text()
+    fragment = script[script.index("deploy_stat() {"):].split("\n}", 1)[0] + "\n}"
+    target = tmp_path / "with spaces"
+    target.write_bytes(b"data")
+    target.chmod(0o640)
+    for key, expected in (("a", 640), ("s", 4), ("u", os.getuid()), ("g", os.getgid())):
+        result = subprocess.run(["bash", "-c", fragment + '\ndeploy_stat "$1" "$2"', "_", key, str(target)],
+                                capture_output=True, text=True, check=True)
+        assert result.stdout.strip() == str(expected)
+    assert ' "${COLLAB_FILES[@]}"' not in script
+    for name in ("memory-client-deploy.sh", "web-egress-deploy.sh"):
+        helper = DEPLOY.with_name(name).read_text()
+        assert not re.search(r' "\$\{\w+\[@\]\}"', helper)
+    assert "-printf " not in script
+    assert "-perm /022" not in script
