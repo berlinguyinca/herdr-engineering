@@ -72,6 +72,7 @@ test('long ids keep their width while prose cells still wrap (access)', async ()
     await page.waitForSelector('[data-access-row]', { timeout: 15000 });
     const r = await longCells(page);
     assert.ok(r.total > 0, 'no table cells: the Access page did not load, so this test asserts nothing');
+    assert.ok(r.noWrap > 0, 'no cell kept its width, so the nowrap rule is not applying at all');
     // The revoke confirmation is the long prose cell in this view; it only appears once asked for.
     await page.locator('[data-access-action="ask-revoke"]').first().click();
     await page.locator('[data-access-confirm]').first().waitFor({ timeout: 10000 });
