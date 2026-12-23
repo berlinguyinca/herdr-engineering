@@ -24,8 +24,14 @@ Cells holding a long id, hash or unbroken name now keep their width, so the tabl
 rather than the whole page. Prose cells opt out with `data-wrap` and still wrap. That covers the
 deployments problem detail, the CI failure detail and both drill-down timelines; the scheduler
 explanation; the access history reason, revoke confirmation, "Why trusted" column and "Asked for"
-sentence; and the artifact name column in the live artifacts table, the deleted artifacts table and both
-operator members panels.
+sentence; the artifact name column in the live artifacts table, the deleted artifacts table and both
+operator members panels; and the value column of the assistant Diagnostics table.
+
+### Fix: narrow-screen overflow and drift colours
+
+The freshness chip now wraps instead of pushing the page sideways at narrow widths, and the task drift
+view and session workspace use the design system's status and warning text tokens rather than hard-coded
+colours.
 
 ### Test: artifact report permalinks are pinned to the server's origin
 

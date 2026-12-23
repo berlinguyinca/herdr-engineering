@@ -854,7 +854,7 @@ export function mountPersonalAssistant(container, client, { onFreshness = () => 
     try {
       const d = await client.assistantDiagnostics(a.assistant_id);
       el.innerHTML = `<div class="hd-table-wrap"><table class="hd-table"><tbody>
-        ${Object.entries(d).map(([k, v]) => `<tr><td>${esc(k)}</td><td>${esc(String(v))}</td></tr>`).join('')}
+        ${Object.entries(d).map(([k, v]) => `<tr><td>${esc(k)}</td><td data-wrap>${esc(String(v))}</td></tr>`).join('')}
       </tbody></table></div>`;
     } catch (error) { el.innerHTML = `<herdr-error message="${esc(error.message)}"></herdr-error>`; }
   };
