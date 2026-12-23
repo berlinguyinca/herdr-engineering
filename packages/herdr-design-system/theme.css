@@ -263,8 +263,13 @@
 /* Wide cell content (long ids, unbroken names) keeps its width so the wrapper scrolls instead of the page.
    Scoped to a wrapped table only: an unwrapped .hd-table has no scroller to fall back to, so nowrap there
    pushes the whole page sideways (analytics-view.js and artifact-collaborators.js render bare .hd-tables;
-   the global rule measured 912px of scrollWidth in a 390px viewport). */
+   the global rule measured 912px of scrollWidth in a 390px viewport).
+
+   A cell marked data-wrap is prose and opts out. Applied to every cell the rule also turned sentences into
+   one line that had to be scrolled sideways on a desktop: the deployments problem Detail, the access
+   history Reason and the "Why trusted" column are all prose, and they used to wrap. */
 .hd-table-wrap > .hd-table td, .hd-table-wrap > .hd-table th { overflow-wrap: normal; word-break: normal; white-space: nowrap; }
+.hd-table-wrap > .hd-table td[data-wrap], .hd-table-wrap > .hd-table th[data-wrap] { white-space: normal; overflow-wrap: anywhere; }
 /* Below the stacked breakpoint a stacked table turns each cell into its own labelled block, so the cell has
    no column to push and must wrap instead. It outranks the rule above on specificity (.hd-table--stack adds
    a class), not merely by coming later. It is stated as its own rule rather than as

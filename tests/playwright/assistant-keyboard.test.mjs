@@ -301,6 +301,20 @@ test('a failed thread creation tells the user even if the page redraws while it 
   assert.match(status, /Could not start a conversation/, `no error shown to the user: ${JSON.stringify(status)}`);
 }));
 
+test('a create that fails after switching assistant does not report under the wrong assistant', () => withPage(async (page) => {
+  // The status line belongs to whichever assistant is on screen. Writing a failure there after the user has
+  // moved on would tell them something about a conversation they did not ask for.
+  await page.evaluate(() => { window.__failCreate = true; window.__createDelay = 500; });
+  await page.locator('[data-atab="asst_2"]').click();
+  await page.waitForTimeout(400);
+  await page.keyboard.press('n');                                            // slow failing create starts
+  await page.waitForTimeout(100);
+  await page.locator('[data-atab="asst_1"]').click();                        // switch before it fails
+  await page.waitForTimeout(900);
+  const status = await page.evaluate(() => document.getElementById('pa-runstatus')?.textContent || '');
+  assert.doesNotMatch(status, /Could not start a conversation/, `reported a create under the wrong assistant: ${JSON.stringify(status)}`);
+}));
+
 test('Enter during a slow redraw still sends (the handler no longer waits for the network)', () => withPage(async (page) => {
   await page.evaluate(() => { window.__delay = 700; });
   await page.keyboard.press('2');                                           // redraws the view; the chat reloads slowly

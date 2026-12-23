@@ -33,6 +33,11 @@ product's real loading contract.
 - The first attempt at the nowrap rule was global and broke every `.hd-table` without a scroll wrapper;
   the second attempt broke stacked tables by specificity. Both were caught by review and are now scoped,
   with the behaviour measured in a real browser at four viewport widths rather than inferred from CSS.
+- A third attempt applied nowrap to every cell of a wrapped table, which also turned prose into a single
+  line that had to be scrolled sideways on a desktop -- the deployments problem Detail, the access history
+  Reason and the access "Why trusted" column all used to wrap. Those cells are marked `data-wrap` and opt
+  out. Measured at 1100px in a real browser: the id column computes `nowrap`, a `data-wrap` cell computes
+  `normal` and renders over 3 lines.
 - `personal-assistant-view.js`: the New thread handler was bound after awaits it does not depend on, so
   the `n` shortcut was swallowed during a slow load. It binds before them now. Four further defects in the
   same handler were found by review and fixed, each with a test shown to fail against the defect:
@@ -51,7 +56,7 @@ product's real loading contract.
   - **An assistant with no threads could get two conversations from one press**: `bindChat` auto-creates a
     first thread while the list loads, and the handler's own request was in flight. The auto-create now
     awaits the pending request instead of racing it.
-- Seven regression tests. **Five** were confirmed to fail against an injected defect; one is explicitly
+- Eight regression tests. **Seven** were confirmed to fail against an injected defect; one is explicitly
   **not** proven sensitive:
   - `n` while the thread list is slow asserts exactly one `POST /threads`. **Proven sensitive**: a second
     listener bound directly to the button makes it fail with 2. It no longer proves that at this commit, though:
@@ -82,6 +87,9 @@ product's real loading contract.
     because the status element is replaced by every `draw()`: writing to the element captured when the chat
     was bound puts the message in detached DOM. **Proven sensitive** for that too -- reverting to the
     captured element fails it with an empty status.
+  - a create that fails after switching assistant does not report under the wrong assistant. **Proven
+    sensitive**: without the `state.selectedId === a.assistant_id` check, the message appears under the
+    assistant the user has moved to.
 - Both creation paths -- the New thread button and the automatic first thread -- go through one
   `createOneThread` helper, so neither can race the other into two conversations and both apply the
   "only select it if this assistant is still selected" rule.

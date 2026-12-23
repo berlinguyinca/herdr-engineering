@@ -170,7 +170,7 @@ function everyoneRow(state, row) {
   ].filter(Boolean).join(' ') || '<span class="hd-hint">operator</span>';
   const cells = DOORS.map(([key]) => `<td>${esc(doorText(row, key))}</td>`).join('');
   let html = `<tr data-access-row data-uid="${uid}"><td><button type="button" class="hd-btn hd-btn--quiet" data-access-action="select" data-uid="${uid}">${esc(nameOf(row))}</button>`
-    + `${row.status === 'approved' ? '' : ` <span class="hd-badge">${esc(row.status)}</span>`}</td><td>${whyCell(row.why)}</td>${cells}<td>${buttons}</td></tr>`;
+    + `${row.status === 'approved' ? '' : ` <span class="hd-badge">${esc(row.status)}</span>`}</td><td data-wrap>${whyCell(row.why)}</td>${cells}<td>${buttons}</td></tr>`;
   if (state.confirming === row.user_id) {
     html += `<tr data-access-confirm data-uid="${uid}"><td colspan="${DOORS.length + 3}"><span role="alert">${esc(REVOKE_CONFIRM(row.links_created ?? 0))}</span> `
       + `<button type="button" class="hd-btn hd-btn--danger" data-access-action="confirm-revoke">Revoke access</button> `
@@ -183,7 +183,7 @@ function detailPane(state) {
   const { detail } = state;
   if (!state.selected || !detail?.row) return '';
   const doors = DOORS.map(([key, label]) => `<li>${esc(label)}: ${esc(doorText(detail.row, key))}</li>`).join('');
-  const history = (detail.history || []).map(e => `<tr><td>${esc(day(e.at))}</td><td>${esc(e.action)}</td><td>${esc(e.status)}</td><td>${esc(e.by ?? '')}</td><td>${esc(e.reason ?? '')}</td></tr>`).join('');
+  const history = (detail.history || []).map(e => `<tr><td>${esc(day(e.at))}</td><td>${esc(e.action)}</td><td>${esc(e.status)}</td><td>${esc(e.by ?? '')}</td><td data-wrap>${esc(e.reason ?? '')}</td></tr>`).join('');
   return `<div class="hd-card" data-access-detail><div class="hd-card__title" tabindex="-1" data-access-detail-title>${esc(nameOf(detail.row))} <span class="hd-hint">${esc(detail.row.user_id)}</span></div>`
     + '<button type="button" class="hd-btn hd-btn--secondary" data-access-action="close-detail">Close</button>'
     + `<ul>${doors}</ul><h4>History</h4>`

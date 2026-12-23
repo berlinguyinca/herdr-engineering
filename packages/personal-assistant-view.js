@@ -921,7 +921,9 @@ export function mountPersonalAssistant(container, client, { onFreshness = () => 
         // container.innerHTML on every tab change, Configure toggle and refresh, so a redraw during the
         // request would have left the captured element detached and the message invisible.
         const live = container.querySelector('#pa-runstatus');
-        if (live) live.textContent = `Could not start a conversation: ${error.message}`;
+        // Only if this assistant is still the one on screen; the success path and bindChat both check this,
+        // so a create that fails after a switch would otherwise write under the wrong assistant.
+        if (live && state.selectedId === a.assistant_id) live.textContent = `Could not start a conversation: ${error.message}`;
         return;
       }
       // The user may have switched assistant while this request was in flight. Selecting the new thread

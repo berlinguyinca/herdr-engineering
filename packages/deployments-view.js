@@ -96,7 +96,7 @@ function problemsSection(view) {
         <td>${esc(text(p.component))}</td>
         <td>${esc(text(p.step))}</td>
         <td>${esc(text(p.outcome))}${p.recovered ? ' <span class="hd-badge" data-deploy-recovered>recovered later</span>' : ''}</td>
-        <td data-deploy-problem-detail>${esc(text(p.detail))}</td>
+        <td data-wrap data-deploy-problem-detail>${esc(text(p.detail))}</td>
         <td>${evidenceLink(p.evidence_url)}</td>
       </tr>`).join('')}</tbody></table></div>
     </section>`;
