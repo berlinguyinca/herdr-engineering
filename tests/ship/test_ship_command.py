@@ -7,7 +7,7 @@ from pathlib import Path
 
 from herdr_engineering.ship import approval
 from herdr_engineering.ship.command import ShipExit, refusal
-from tests.ship.shiphelp import Gh, git, ship
+from tests.ship.shiphelp import ROOT, Gh, git, ship
 from tests.ship.test_review import blocker, log_of, make_stand_in, note, verdict
 
 
@@ -199,16 +199,21 @@ def test_a_stray_positional_argument_is_rejected(tmp_path: Path, repo: Path, gh:
 
 
 def test_ship_help_says_what_wip_and_the_command_do(repo: Path) -> None:
+    import os
     import subprocess
     import sys
 
+    # The checkout is put on PYTHONPATH (as shiphelp.ship does): the working directory is the test repository, so
+    # without it the module resolves only where the package happens to be installed, and then to the installed copy.
     done = subprocess.run(
         [sys.executable, "-m", "herdr_engineering.cli", "ship", "--help"],
         cwd=repo,
         capture_output=True,
         text=True,
         timeout=60,
+        env={**os.environ, "PYTHONPATH": str(ROOT)},
     )
+    assert done.returncode == 0, done.stderr
     flat = " ".join(done.stdout.split())
     assert "WITHOUT review" in flat and "pull request" in flat
     assert "--reviewer {auto,codex}" in flat and "use Codex directly" in flat

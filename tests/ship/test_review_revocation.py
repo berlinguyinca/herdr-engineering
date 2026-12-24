@@ -1,4 +1,4 @@
-"""Status history and reviewer names for local and published reviews."""
+"""Status history of local and published reviews."""
 
 from datetime import UTC
 
