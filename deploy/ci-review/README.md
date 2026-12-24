@@ -1,6 +1,7 @@
 # ci-review: the `Independent AI review` status
 
-> As of 2026-11-13 the required status is `Opus agent review`, posted by `always-on-review.py`, run by the `herdr-always-on-review` systemd user timer (the only path; the status token is a 0600 host file); this script's status is advisory. See `docs/operations/independent-ai-review.md`.
+> Historical. `ai-review.py`, `always-on-review.py` and their systemd units were removed (#1093, #1202); the commands below no
+> longer work. Reviews now run in `herdr-eng ship`: see `docs/operations/unified-pipeline.md`.
 
 The repository ruleset used to require a commit status named exactly `Independent AI review`. `ai-review.py` posts it.
 Before this script, the operator posted it by hand. Operator guide: `docs/operations/independent-ai-review.md`.

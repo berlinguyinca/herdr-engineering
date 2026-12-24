@@ -14,3 +14,9 @@
   because "git cannot tell" counted as uncommitted work.
 - With no repository there is nothing to commit or push, so the handoff goes on and the source is closed once the successor
   is confirmed. A damaged repository, or a worktree whose repository moved, still keeps the source open.
+
+### Fix: the flow of a room no longer invents a workspace for some agents
+
+- Why: a generated agent name ends in four characters of the agent id. About one in a hundred is all digits, and the flow
+  then read `ext-dana-s-claude-4821` as worker 4821 of a workspace `herd-ext-dana-s-claude`.
+- That made the `ui-gates` screenshots of the flow page fail at random, on `main` too.
