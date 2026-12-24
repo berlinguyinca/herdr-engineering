@@ -79,10 +79,13 @@ def _fake(tmp_path: Path, *, inspect_ok: bool = True, takeover_ok: bool = True) 
 
 
 def _run_takeover(tmp_path: Path, handoff: HandoffCli) -> HandoffEvent:
-    ref = SessionRef(Harness.CLAUDE, "p1", tmp_path, "s1", None)
+    work = tmp_path / "work"
+    work.mkdir()
+    _repo_on("feat/x", work, dirty=False)  # uncommitted work would end the chain before the first call
+    ref = SessionRef(Harness.CLAUDE, "p1", work, "s1", None)
     return takeovermod.run_takeover(
         ref, ClaudeAdapter(home=tmp_path / "home"), "handoff_" + "a" * 32, CFG, EventLog(tmp_path / "store"), handoff,
-        HerdrCli("/nonexistent/herdr"), store_root=tmp_path / "store", worktree=tmp_path, push_allowed=False, env={},
+        HerdrCli("/nonexistent/herdr"), store_root=tmp_path / "store", worktree=work, push_allowed=False, env={},
         retry_delay_s=0.0, sleep=lambda _s: None, ready=lambda: True)
 
 
