@@ -411,6 +411,8 @@ and nothing is created. `herdr-eng side-pane ensure --tab` is documented with pl
    rather than guessing. If the status shows tracked changes but `git add -u` stages none (a dirty submodule), nothing is
    committed (`NOTHING_STAGEABLE`) and the source stays open while tracked edits remain. If a push fails
    (`push_failed`), the local checkpoint remains. When pushing is disabled, the controller rechecks tracked files after successor confirmation before allowing a local checkpoint. Uncommitted tracked edits block closure.
+   A session whose directory is in no git repository has nothing to commit or push: it is handed off, and its source closes
+   once the successor is confirmed. A worktree whose `.git` points nowhere is not that case and still ends `source_dirty`.
 6. `handoff.takeover_started`: `herdr-handoff takeover` (without `--keep-source`) launches the same harness in a pane below
    the source and waits for proof that it is live. It then asks the source to exit and closes it: the source pane is gone at
    the end of a successful handoff. It is tried up to 3 times per chain (each call is counted in the log as a
@@ -518,7 +520,7 @@ of every successful handoff. A red outcome notifies the operator. If the exit re
 | `pane_gone` | the pane of an open chain was not listed, or held another session, for 60 seconds of credited time (`pane_gone_after_s`) | look at what replaced it; start a handoff by hand if work remains. It does not count towards `gave_up` |
 | `no_longer_managed` | the pane is still listed but the switch went off, or it became a side pane, while the chain was open | none; turn the switch on to start over. It does not count towards `gave_up` |
 | `compaction_state_unknown` | a chain an earlier controller left in the middle of a compaction | look at the pane; the controller never types `/compact` |
-| `merge_in_progress` | a merge, cherry-pick, revert or rebase is unfinished, so nothing was committed | finish or abort it. Where pushing is not allowed the controller goes on without committing (`--allow-dirty-source`); where it is allowed the chain stops |
+| `merge_in_progress` | a merge, cherry-pick, revert or rebase is unfinished, so nothing was committed | finish or abort it. Where pushing is allowed the chain stops with this reason. Where it is not, the controller goes on without committing and the takeover then refuses the uncommitted merge: the chain ends `source_dirty`, no successor is launched and the source stays open |
 | `on_main_with_changes` | the session is on main, master or a detached head with uncommitted or unpushed work (a repository with no remote has nothing it could push, so only uncommitted changes count there) | move the work to a feature branch; the controller will not commit on main |
 | `launch_state_unknown` | a takeover died while placing the successor, a child may or may not exist | look for a pane below the source before doing anything; the controller will not retry |
 | `successor_without_takeover` | the record names a successor but no launched child | inspect the record with `herdr-handoff inspect`; do not launch another |
