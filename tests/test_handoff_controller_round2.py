@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 import threading
 import time
 from dataclasses import replace
@@ -21,6 +22,7 @@ from herdr_engineering.handoff_controller import run as ctlrun
 from herdr_engineering.handoff_controller import takeover as takeovermod
 from herdr_engineering.handoff_controller import wip as wipmod
 from herdr_engineering.handoff_controller.events import Colour, EventLog, HandoffEvent
+from herdr_engineering.handoff_controller.handoff_cli import HandoffCli
 from herdr_engineering.handoff_controller.herdr_cli import AgentPane, HerdrCli
 from tests.test_handoff_controller_run import (
     CFG,
@@ -32,7 +34,7 @@ from tests.test_handoff_controller_run import (
     _typed_chain,
 )
 from tests.test_handoff_controller_wave1 import Wave, _fake_handoff, _typed
-from tests.test_handoff_controller_wave2 import _fake, _stub_herdr
+from tests.test_handoff_controller_wave2 import _clean_worktree, _fake, _stub_herdr
 
 B = CFG.briefing_timeout_s
 D = CFG.drain_timeout_s
@@ -80,8 +82,8 @@ def test_a_retry_after_a_refusal_looks_at_the_session_again(tmp_path: Path) -> N
     ref = SessionRef(Harness.CLAUDE, "p1", tmp_path, "s1", None)
     done = takeovermod.run_takeover(
         ref, ClaudeAdapter(home=tmp_path / "home"), "handoff_" + "a" * 32, CFG, EventLog(tmp_path / "store"), fake,
-        HerdrCli("/nonexistent/herdr"), store_root=tmp_path / "store", worktree=tmp_path, push_allowed=False, env={},
-        retry_delay_s=0.0, sleep=lambda _s: None, ready=ready)
+        HerdrCli("/nonexistent/herdr"), store_root=tmp_path / "store", worktree=_clean_worktree(tmp_path),
+        push_allowed=False, env={}, retry_delay_s=0.0, sleep=lambda _s: None, ready=ready)
     assert done is None and calls.read_text().split().count("takeover") == 1 and len(looks) == 2
     names = [e.event for e in EventLog(tmp_path / "store").read()]
     assert names == ["handoff.takeover_started"] * 2  # the chain's and the one attempt; no terminal event: the chain goes on
@@ -141,7 +143,7 @@ def test_a_dirty_submodule_is_nothing_stageable_and_no_commit_is_tried(tmp_path:
                           text=True).stdout == head
 
 
-def test_the_loop_goes_on_to_the_takeover_with_the_dirty_source_allowed_when_nothing_is_stageable(tmp_path: Path) -> None:
+def test_the_source_stays_open_when_nothing_is_stageable(tmp_path: Path) -> None:
     w = Wave(tmp_path, cfg=replace(CFG, push_default=True))
     calls = _briefed(w, tmp_path)
     remote = tmp_path / "remote.git"
@@ -152,9 +154,11 @@ def test_the_loop_goes_on_to_the_takeover_with_the_dirty_source_allowed_when_not
     _git(w.repo, "push", "-q", "origin", "feat/x")
     (w.repo / "vendor" / "a.txt").write_text("changed again\n")
     w.tick(w.pane("p1", "idle"))
-    assert w.names()[-1] == "handoff.succeeded"
+    assert w.names()[-1] == "handoff.stuck" and w.events()[-1].reason == "source_dirty"
     assert [e.reason for e in w.events() if e.event == "handoff.wip_committed"] == ["nothing_stageable"]
-    assert "--allow-dirty-source" in calls.read_text()  # even though pushing is allowed here
+    # Even though pushing is allowed here: the tracked edit could not be committed, so no successor is launched and the
+    # source is not closed over it.
+    assert "takeover" not in calls.read_text().split()
 
 
 # --- 4: pane_gone needs a minute of absence and is not a failure of the session --------------------------------------------
@@ -391,9 +395,40 @@ def test_the_default_side_pane_check_is_false_for_a_pane_without_a_marker(tmp_pa
     assert ctlrun.Controller.__dataclass_fields__["is_side_pane"].default is ctlrun.default_is_side_pane
 
 
-def test_a_refused_checkpoint_push_takes_over_with_the_dirty_source_allowed_and_keeps_the_error(tmp_path: Path) -> None:
+def _fake_with_worktree_check(tmp_path: Path) -> tuple[HandoffCli, Path]:
+    """A stand-in for herdr-handoff that keeps its close gate: the first takeover confirms the successor and refuses the
+    close (`source_dirty`), and only a rerun with `--allow-dirty-source` closes the source."""
+    calls = tmp_path / "gated-calls.txt"
+    state = tmp_path / "gated-record.json"
+    script = tmp_path / "fake-handoff-gated.py"
+    script.write_text(
+        "import json, pathlib, sys\n"
+        f"calls, state = pathlib.Path({str(calls)!r}), pathlib.Path({str(state)!r})\n"
+        "args = sys.argv[1:]\n"
+        "open(calls, 'a').write(' '.join(a for a in args if not a.startswith('/')) + '\\n')\n"
+        "sub = args[2] if len(args) > 2 and args[0] == '--root' else ''\n"
+        "record = json.loads(state.read_text()) if state.exists() else {}\n"
+        "if sub == 'takeover':\n"
+        "    closing = '--allow-dirty-source' in args\n"
+        "    block = {'phase': 'source_closed' if closing else 'confirmed', 'child_pane': 'child'}\n"
+        "    state.write_text(json.dumps({'takeover': block, 'target': {'session_id': 's-child'}}))\n"
+        "    if closing:\n"
+        "        print(json.dumps({'status': 'source_closed', 'source_closed': True, 'pane_id': 'child'}))\n"
+        "    else:\n"
+        "        print(json.dumps({'status': 'source_dirty', 'reason': 'worktree_unpushed', 'pane_id': 'child'}))\n"
+        "        sys.exit(1)\n"
+        "elif sub == 'inspect':\n"
+        "    print(json.dumps({'handoff_id': args[3], **record}))\n"
+        "else:\n"
+        "    sys.exit(1)\n")
+    script.chmod(0o755)
+    return HandoffCli((sys.executable, str(script))), calls
+
+
+def test_a_refused_checkpoint_push_closes_the_source_after_the_successor_is_confirmed_and_keeps_the_error(tmp_path: Path) -> None:
     w = Wave(tmp_path, cfg=replace(CFG, push_default=True))
-    calls = _briefed(w, tmp_path)
+    _briefed(w, tmp_path)
+    w.ctl.handoff, calls = _fake_with_worktree_check(tmp_path)
     remote = tmp_path / "remote.git"
     subprocess.run(["git", "init", "-q", "--bare", str(remote)], check=True)
     _git(w.repo, "remote", "add", "origin", str(remote))
@@ -407,4 +442,8 @@ def test_a_refused_checkpoint_push_takes_over_with_the_dirty_source_allowed_and_
     assert w.names()[-1] == "handoff.succeeded"
     (done,) = [e for e in w.events() if e.event == "handoff.wip_committed"]
     assert done.reason == "push_failed" and done.error and "refused-by-hook" in done.error
-    assert "--allow-dirty-source" in calls.read_text()  # the unpushed commit must not make the close refuse
+    # The unpushed commit must not keep the source open, but the first call leaves herdr-handoff's worktree check on:
+    # the flag is passed only on the rerun, once the successor is confirmed and no tracked edit is left uncommitted.
+    first, second = [line for line in calls.read_text().splitlines() if " takeover " in line]
+    assert "--allow-dirty-source" not in first and "--allow-dirty-source" in second
+    assert w.events()[-1].successor_pane_id == "child"
