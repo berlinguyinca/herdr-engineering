@@ -3,6 +3,7 @@ stand-in (owner-approved) from shiphelp."""
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from herdr_engineering.ship import approval
@@ -115,14 +116,48 @@ def test_the_next_step_comes_from_the_base_file_at_mode_on(
     done = ship(repo, good, gh)
     assert done.returncode == ShipExit.OK, done.stderr
     assert "Native auto-merge is armed" in done.stdout
-    # Issue #1093: ship arms GitHub's native auto-merge itself at mode on (best-effort PATCH).
+    # Issue #1093: ship arms GitHub's native auto-merge itself at mode on. Arming is the GraphQL
+    # mutation, addressed by the pull request's node id; REST has no write for it.
     prs = gh.data()["prs"]
-    assert prs and prs[0].get("auto_merge") is True
-    assert any(
-        c["argv"][0] == "api" and "-X" in c["argv"] and c["argv"][c["argv"].index("-X") + 1] == "PATCH"
-        and "merge_method=squash" in " ".join(c["argv"])
-        for c in gh.calls()
-    )
+    assert prs and prs[0]["auto_merge"] == {"merge_method": "squash"}
+    mutations = [
+        json.loads(c["stdin"]) for c in gh.calls() if c["argv"][:2] == ["api", "graphql"]
+    ]
+    assert len(mutations) == 1
+    assert "enablePullRequestAutoMerge" in mutations[0]["query"]
+    assert "mergeMethod: SQUASH" in mutations[0]["query"]
+    assert mutations[0]["variables"] == {"id": prs[0]["node_id"]}
+
+
+def test_arming_that_github_accepts_but_does_not_apply_is_reported_not_claimed(
+    tmp_path: Path, repo: Path, gh: Gh
+) -> None:
+    """The earlier REST PATCH answered 200 and armed nothing, and ship printed "armed". The arming is
+    now read back from the pull request, so an accepted request that left it un-armed is a warning."""
+    _pipeline_file(repo, "main", "on")
+    git(repo, "push", "-q", "origin", "main")
+    git(repo, "checkout", "-q", "feat/x")
+    good, _ = make_stand_in(tmp_path, "good", {"answer": verdict()})
+    done = ship(repo, good, gh, env={"STAND_IN_AUTO_MERGE_NOOP": "1"})
+    assert done.returncode == ShipExit.OK, done.stderr
+    assert "could not arm auto-merge" in done.stderr and "is not armed" in done.stderr
+    assert "Native auto-merge is armed" not in done.stdout
+    assert not gh.data()["prs"][0]["auto_merge"]
+
+
+def test_a_second_ship_of_an_armed_pull_request_does_not_arm_it_again(
+    tmp_path: Path, repo: Path, gh: Gh
+) -> None:
+    _pipeline_file(repo, "main", "on")
+    git(repo, "push", "-q", "origin", "main")
+    git(repo, "checkout", "-q", "feat/x")
+    good, _ = make_stand_in(tmp_path, "good", {"answer": verdict()})
+    assert ship(repo, good, gh).returncode == ShipExit.OK
+    commit(repo, "second.txt")
+    again = ship(repo, good, gh)
+    assert again.returncode == ShipExit.OK, again.stderr
+    assert "Native auto-merge is armed" in again.stdout
+    assert sum(c["argv"][:2] == ["api", "graphql"] for c in gh.calls()) == 1
 
 
 def test_a_branch_that_says_on_does_not_make_the_base_on(
@@ -205,7 +240,7 @@ def test_an_auto_merge_arming_failure_is_a_warning_and_the_publish_still_succeed
     assert "could not arm auto-merge" in done.stderr
     assert "Native auto-merge is armed" not in done.stdout
     st = gh.data()
-    assert len(st["prs"]) == 1 and "auto_merge" not in st["prs"][0]  # the PR exists, un-armed
+    assert len(st["prs"]) == 1 and not st["prs"][0]["auto_merge"]  # the PR exists, un-armed
     sha = git(repo, "rev-parse", "HEAD")
     assert [(s["context"], s["state"]) for s in st["statuses"][sha]] == [
         ("Opus local review", "success")

@@ -5,6 +5,7 @@ The gh wrapper itself lives in ghapi.py and is shared with the server script (no
 
 from __future__ import annotations
 
+import json
 from collections.abc import Sequence
 
 from herdr_engineering.ship.ghapi import GhApi, GhError
@@ -14,6 +15,10 @@ __all__ = ["GhClient", "GhError"]
 
 _COMMENT_MAX = 65_000  # GitHub caps a comment at 65536 characters
 _STATUS_DESC_MAX = 140
+_ENABLE_AUTO_MERGE = (
+    "mutation($id: ID!) { enablePullRequestAutoMerge(input: {pullRequestId: $id, mergeMethod: SQUASH})"
+    " { pullRequest { number } } }"
+)
 
 
 class GhClient:
@@ -74,12 +79,35 @@ class GhClient:
 
     def enable_auto_merge(self, pr: int) -> None:
         """Arm GitHub's native auto-merge (squash) for the pull request. The caller decides when this is
-        allowed (pipeline mode on at the base, not a `--wip` push). Raises GhError when GitHub refuses."""
-        self.api.write(
-            "PATCH",
-            f"repos/{self.repo}/pulls/{pr}?merge_method=squash",
-            {"enabled": True},
+        allowed (pipeline mode on at the base, not a `--wip` push). Raises GhError when GitHub refuses
+        or when the pull request does not read back as armed.
+
+        Auto-merge has no REST write: `PATCH pulls/{n}` answers 200 and ignores an `enabled` field, so
+        the earlier REST call reported success while arming nothing. The only way in is the GraphQL
+        mutation, addressed by the pull request's node id, and the only proof is reading `auto_merge`
+        back from the pull request afterwards."""
+        path = f"repos/{self.repo}/pulls/{pr}"
+        pull = self.api.json(["api", path])
+        if isinstance(pull, dict) and pull.get("auto_merge"):
+            return  # already armed (a second ship of the same pull request)
+        node = pull.get("node_id") if isinstance(pull, dict) else None
+        if not node:
+            raise GhError(f"pull request #{pr} has no node id, cannot arm auto-merge")
+        raw = self.api.run(
+            ["api", "graphql"],
+            body={"query": _ENABLE_AUTO_MERGE, "variables": {"id": node}},
         )
+        try:
+            answer = json.loads(raw or b"{}")
+        except json.JSONDecodeError as e:
+            raise GhError("gh api graphql: not JSON") from e
+        if isinstance(answer, dict) and answer.get("errors"):
+            first = answer["errors"][0]
+            message = first.get("message") if isinstance(first, dict) else first
+            raise GhError(f"GitHub refused auto-merge for #{pr}: {message}")
+        after = self.api.json(["api", path])
+        if not (isinstance(after, dict) and after.get("auto_merge")):
+            raise GhError(f"GitHub accepted the request but pull request #{pr} is not armed")
 
     def statuses(self, sha: str) -> list[dict]:
         return self.api.statuses(self.repo, sha)
