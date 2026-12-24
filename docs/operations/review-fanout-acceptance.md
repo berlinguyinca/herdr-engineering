@@ -1,5 +1,8 @@
 # Acceptance contract: always-on review fan-out to whiteale Slurm
 
+> Historical. The fan-out was removed together with the polling reviewer it extended (#1093, #1202). The scripts and tests
+> named below are no longer in the repository.
+
 Source: owner request 2026-12-16 ("the reviewer should be running on the whiteale cluster as well, so they can scale";
 "if we are out of usage, we don't shut everything down"). Owner: Gert.
 Target: repo berlinguyinca/herdr-engineering, branch `feat/review-slurm-fanout`; repo metabolomics-us/fiehnlab-slurm-cluster,

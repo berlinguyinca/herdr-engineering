@@ -141,10 +141,6 @@ Exit codes: 0 the review completed; 1 the review failed; 2 refused; 3 the head m
 diff parsing, chunking, strict verdict schema, finding validation, stale-pending retry and "the script, not the model,
 decides the state" rule. `ai-review.py` itself keeps working unchanged (the gateway backend is the same call).
 
-Where the `claude` backend runs and with which credential is configured by `accounts`, `executor` (`local` or
-`slurm` with `workers: N`), `usage` and `alerts` (`review_fanout.py`; the cluster side is `review-worker.py`). See
-`docs/operations/independent-ai-review.md`, "Fan-out to whiteale, reviewer accounts and out of usage".
-
 | Tier | Default context | Backend (config) | When it runs | Required? |
 |---|---|---|---|---|
 | tier1 | `Open-weight pre-review` | `pi` with an open-weight alias | every non-draft head | no, advisory |
