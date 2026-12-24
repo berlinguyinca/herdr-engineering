@@ -739,10 +739,8 @@ def test_the_operator_doc_names_only_commands_that_exist() -> None:
         timeout=120,
         cwd=str(Path(ha.__file__).resolve().parents[1]),
     ).stdout
-    choices = set(re.findall(r"\n\s{0,2}\{([a-z0-9,\-]+)\}", help_out))
-    known: set[str] = set()
-    for group in choices:
-        known.update(group.split(","))
+    # Commands are listed one per line, indented by two, followed by their help.
+    known = set(re.findall(r"^  ([a-z][a-z0-9-]*)(?: |$)", help_out, re.MULTILINE))
     assert known, "could not read the CLI's subcommands from --help"
     named = set(re.findall(r"\bherdr-eng\s+([a-z][a-z0-9-]*)", text))
     assert named, "the doc names no herdr-eng commands at all, so it proves nothing"
