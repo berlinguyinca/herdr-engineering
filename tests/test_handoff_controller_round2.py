@@ -425,6 +425,31 @@ def _fake_with_worktree_check(tmp_path: Path) -> tuple[HandoffCli, Path]:
     return HandoffCli((sys.executable, str(script))), calls
 
 
+@pytest.mark.parametrize("push", [False, True])
+def test_outside_a_repository_the_source_closes_on_the_rerun_whether_or_not_pushing_is_on(tmp_path: Path, push: bool) -> None:
+    w = Wave(tmp_path, cfg=replace(CFG, push_default=push))  # World.repo is a plain directory
+    w.ctl = w.controller()
+    w.ctl.handoff, calls = _fake_with_worktree_check(tmp_path)  # refuses an unknown worktree, as herdr-handoff does
+    w.session("p1", 85.0)
+    _typed_chain(w, started=w.clock[0] - 10)
+    _briefing_record(w.store, "p1", "2999-01-01T00:00:00Z")
+    w.tick(w.pane("p1", "idle"))
+    assert w.names()[-1] == "handoff.succeeded"
+    first, second = [line for line in calls.read_text().splitlines() if " takeover " in line]
+    assert "--allow-dirty-source" not in first and "--allow-dirty-source" in second
+
+
+def test_only_a_directory_without_any_repository_counts_as_outside_one(tmp_path: Path) -> None:
+    plain, broken, missing = tmp_path / "plain", tmp_path / "broken", tmp_path / "missing"
+    plain.mkdir()
+    (broken / "sub").mkdir(parents=True)
+    (broken / ".git").write_text("gitdir: /nonexistent/worktrees/x\n")  # its edits may be unsaved
+    _repo_on("feat/x", tmp_path / "repo", dirty=True)
+    assert not takeovermod.unsafe_waiver(plain, push_allowed=False)
+    for unsafe in (broken, broken / "sub", missing, tmp_path / "repo"):
+        assert takeovermod.unsafe_waiver(unsafe, push_allowed=False), unsafe
+
+
 def test_a_refused_checkpoint_push_closes_the_source_after_the_successor_is_confirmed_and_keeps_the_error(tmp_path: Path) -> None:
     w = Wave(tmp_path, cfg=replace(CFG, push_default=True))
     _briefed(w, tmp_path)

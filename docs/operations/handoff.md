@@ -411,6 +411,8 @@ and nothing is created. `herdr-eng side-pane ensure --tab` is documented with pl
    rather than guessing. If the status shows tracked changes but `git add -u` stages none (a dirty submodule), nothing is
    committed (`NOTHING_STAGEABLE`) and the source stays open while tracked edits remain. If a push fails
    (`push_failed`), the local checkpoint remains. When pushing is disabled, the controller rechecks tracked files after successor confirmation before allowing a local checkpoint. Uncommitted tracked edits block closure.
+   A session whose directory is in no git repository has nothing to commit or push: it is handed off, and its source closes
+   once the successor is confirmed. A worktree whose `.git` points nowhere is not that case and still ends `source_dirty`.
 6. `handoff.takeover_started`: `herdr-handoff takeover` (without `--keep-source`) launches the same harness in a pane below
    the source and waits for proof that it is live. It then asks the source to exit and closes it: the source pane is gone at
    the end of a successful handoff. It is tried up to 3 times per chain (each call is counted in the log as a

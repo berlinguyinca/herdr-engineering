@@ -28,6 +28,7 @@ from .events import ATTEMPT, Colour, EventLog, HandoffEvent, StuckReason, now_is
 from .handoff_cli import HandoffCli, HandoffCliResult
 from .herdr_cli import AgentPane, HerdrCli, harness_for_agent_name
 from .proc import detail_line, log_output
+from .wip import outside_repository
 
 SOURCE_KEPT = "source_kept"  # the `reason` of a `handoff.succeeded` whose source pane stays open; only a takeover
 # run with `--keep-source` produces one, and `run_takeover` never does (keep_source=False), so this module never emits it
@@ -167,7 +168,7 @@ def unsafe_waiver(worktree: Path, *, push_allowed: bool) -> bool:
     # Use the same tracked-work check as an explicit source release.
     from .qa import uncommitted_changes
 
-    return not push_allowed and uncommitted_changes(worktree)
+    return not push_allowed and uncommitted_changes(worktree) and not outside_repository(worktree)
 
 
 def run_takeover(ref: SessionRef, adapter: HarnessAdapter, handoff_id: str, cfg: ControllerConfig, log: EventLog,
@@ -237,6 +238,8 @@ def run_takeover(ref: SessionRef, adapter: HarnessAdapter, handoff_id: str, cfg:
         herdr.notify("Handoff failed, session left running", f"pane {ref.pane_id} ({ref.harness.value}): {why}"[:300])
         return made
 
+    if push_allowed and outside_repository(worktree):
+        push_allowed = False  # nothing can be pushed there: herdr-handoff's `worktree_unknown` may be waived once confirmed
     if not started:
         event("handoff.takeover_started")
     exit_plan = adapter.exit_plan()
