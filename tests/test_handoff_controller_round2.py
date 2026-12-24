@@ -71,16 +71,19 @@ def test_a_user_typing_between_the_checkpoint_and_the_takeover_means_herdr_hando
 
 def test_a_retry_after_a_refusal_looks_at_the_session_again(tmp_path: Path) -> None:
     fake, calls = _fake(tmp_path, takeover_ok=False)
+    work = tmp_path / "work"
+    work.mkdir()
+    _repo_on("feat/x", work, dirty=False)  # uncommitted work would end the chain before the first call
     looks: list[int] = []
 
     def ready() -> bool:
         looks.append(1)
         return len(looks) == 1  # ready for the first attempt, not for the retry
 
-    ref = SessionRef(Harness.CLAUDE, "p1", tmp_path, "s1", None)
+    ref = SessionRef(Harness.CLAUDE, "p1", work, "s1", None)
     done = takeovermod.run_takeover(
         ref, ClaudeAdapter(home=tmp_path / "home"), "handoff_" + "a" * 32, CFG, EventLog(tmp_path / "store"), fake,
-        HerdrCli("/nonexistent/herdr"), store_root=tmp_path / "store", worktree=tmp_path, push_allowed=False, env={},
+        HerdrCli("/nonexistent/herdr"), store_root=tmp_path / "store", worktree=work, push_allowed=False, env={},
         retry_delay_s=0.0, sleep=lambda _s: None, ready=ready)
     assert done is None and calls.read_text().split().count("takeover") == 1 and len(looks) == 2
     names = [e.event for e in EventLog(tmp_path / "store").read()]
@@ -141,7 +144,7 @@ def test_a_dirty_submodule_is_nothing_stageable_and_no_commit_is_tried(tmp_path:
                           text=True).stdout == head
 
 
-def test_the_loop_goes_on_to_the_takeover_with_the_dirty_source_allowed_when_nothing_is_stageable(tmp_path: Path) -> None:
+def test_edits_that_no_checkpoint_can_stage_keep_the_source_open(tmp_path: Path) -> None:
     w = Wave(tmp_path, cfg=replace(CFG, push_default=True))
     calls = _briefed(w, tmp_path)
     remote = tmp_path / "remote.git"
@@ -152,9 +155,9 @@ def test_the_loop_goes_on_to_the_takeover_with_the_dirty_source_allowed_when_not
     _git(w.repo, "push", "-q", "origin", "feat/x")
     (w.repo / "vendor" / "a.txt").write_text("changed again\n")
     w.tick(w.pane("p1", "idle"))
-    assert w.names()[-1] == "handoff.succeeded"
+    assert (w.names()[-1], w.events()[-1].reason) == ("handoff.stuck", "source_dirty")
     assert [e.reason for e in w.events() if e.event == "handoff.wip_committed"] == ["nothing_stageable"]
-    assert "--allow-dirty-source" in calls.read_text()  # even though pushing is allowed here
+    assert "takeover" not in (calls.read_text().split() if calls.exists() else [])  # nothing asked the source to exit
 
 
 # --- 4: pane_gone needs a minute of absence and is not a failure of the session --------------------------------------------
@@ -391,7 +394,7 @@ def test_the_default_side_pane_check_is_false_for_a_pane_without_a_marker(tmp_pa
     assert ctlrun.Controller.__dataclass_fields__["is_side_pane"].default is ctlrun.default_is_side_pane
 
 
-def test_a_refused_checkpoint_push_takes_over_with_the_dirty_source_allowed_and_keeps_the_error(tmp_path: Path) -> None:
+def test_a_refused_checkpoint_push_never_waives_the_dirty_check_and_keeps_the_error(tmp_path: Path) -> None:
     w = Wave(tmp_path, cfg=replace(CFG, push_default=True))
     calls = _briefed(w, tmp_path)
     remote = tmp_path / "remote.git"
@@ -407,4 +410,5 @@ def test_a_refused_checkpoint_push_takes_over_with_the_dirty_source_allowed_and_
     assert w.names()[-1] == "handoff.succeeded"
     (done,) = [e for e in w.events() if e.event == "handoff.wip_committed"]
     assert done.reason == "push_failed" and done.error and "refused-by-hook" in done.error
-    assert "--allow-dirty-source" in calls.read_text()  # the unpushed commit must not make the close refuse
+    assert "takeover" in calls.read_text().split()
+    assert "--allow-dirty-source" not in calls.read_text()  # herdr-handoff itself decides about the unpushed commit

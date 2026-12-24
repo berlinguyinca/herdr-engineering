@@ -102,7 +102,7 @@ def test_wip_commit_outside_a_git_repository_has_nothing_to_commit(tmp_path: Pat
     assert (result.committed, result.reason, result.error, result.unpushed) == (False, None, None, ())
 
 
-def test_a_worktree_that_is_not_a_repository_goes_on_to_the_takeover(tmp_path: Path) -> None:
+def test_a_worktree_that_is_not_a_repository_keeps_the_source_open(tmp_path: Path) -> None:
     w = Wave(tmp_path)  # World.repo is a plain directory
     fake, calls = _fake_handoff(tmp_path)
     w.ctl = w.controller()
@@ -111,7 +111,8 @@ def test_a_worktree_that_is_not_a_repository_goes_on_to_the_takeover(tmp_path: P
     _typed_chain(w, started=w.clock[0] - 10)
     _briefing_record(w.store, "p1", "2999-01-01T00:00:00Z")
     w.tick(w.pane("p1", "idle"))
-    assert w.names()[-2:] == ["handoff.takeover_started", "handoff.succeeded"]
+    assert (w.names()[-1], w.events()[-1].reason) == ("handoff.stuck", "source_dirty")  # its state cannot be read
+    assert "takeover" not in (calls.read_text().split() if calls.exists() else [])
 
 
 def _conflict(repo: Path) -> None:
@@ -142,7 +143,7 @@ def test_wip_commit_refuses_during_a_merge_and_stages_nothing(tmp_path: Path) ->
 
 
 @pytest.mark.parametrize("push", [False, True])
-def test_a_merge_in_progress_goes_on_only_where_push_is_not_allowed(tmp_path: Path, push: bool) -> None:
+def test_a_merge_in_progress_keeps_the_source_open_whether_or_not_push_is_allowed(tmp_path: Path, push: bool) -> None:
     w = Wave(tmp_path, cfg=replace(CFG, push_default=push))
     _conflict(w.repo)
     fake, calls = _fake_handoff(tmp_path)
@@ -156,8 +157,8 @@ def test_a_merge_in_progress_goes_on_only_where_push_is_not_allowed(tmp_path: Pa
         assert w.names()[-1] == "handoff.stuck" and (w.events()[-1].reason or "").startswith("merge_in_progress")
         assert not calls.exists()
     else:
-        assert w.names()[-2:] == ["handoff.takeover_started", "handoff.succeeded"]
-        assert "--allow-dirty-source" in calls.read_text().split()
+        assert (w.names()[-1], w.events()[-1].reason) == ("handoff.stuck", "source_dirty")
+        assert "takeover" not in (calls.read_text().split() if calls.exists() else [])
 
 
 # --- I4 -------------------------------------------------------------------------------------------------------------

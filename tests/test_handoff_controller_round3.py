@@ -65,7 +65,7 @@ def test_the_ready_check_is_a_required_argument() -> None:
     assert param.default is inspect.Parameter.empty and param.kind is inspect.Parameter.KEYWORD_ONLY
 
 
-def test_the_dirty_source_flag_survives_a_restart(tmp_path: Path) -> None:
+def test_unstageable_edits_still_keep_the_source_open_after_a_restart(tmp_path: Path) -> None:
     w = Wave(tmp_path, cfg=replace(CFG, push_default=True))
     calls = _briefed(w, tmp_path)
     remote = tmp_path / "remote.git"
@@ -82,7 +82,8 @@ def test_the_dirty_source_flag_survives_a_restart(tmp_path: Path) -> None:
     w.ctl.runtime.clear()  # a restart: only the log is left
     _look_that(w, [True])
     w.tick(w.pane("p1", "idle"))
-    assert w.names()[-1] == "handoff.succeeded" and "--allow-dirty-source" in calls.read_text()
+    assert (w.names()[-1], w.events()[-1].reason) == ("handoff.stuck", "source_dirty")
+    assert "takeover" not in (calls.read_text().split() if calls.exists() else [])
 
 
 def test_takeover_calls_never_exceed_max_attempts_however_often_ready_flips(tmp_path: Path) -> None:
