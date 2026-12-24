@@ -190,7 +190,7 @@
   "maintenance": false,
   "mem": 75.0,
   "pins": {
-   "autospec": "2.1.0",
+   "autospec": "4c1f0e9d2b7a86f35d0c9e1a2b3c4d5e6f708192",
    "herdr": "0.9.1",
    "pi": "0.70.2",
    "pi_extensions": {
@@ -211,7 +211,7 @@
    "security": 0
   },
   "versions": {
-   "autospec": "2.1.0",
+   "autospec": "4c1f0e9d2b7a86f35d0c9e1a2b3c4d5e6f708192",
    "herdr": "0.9.1",
    "herdr_eng": "0.0.0+e2e",
    "pi": "0.70.2",
