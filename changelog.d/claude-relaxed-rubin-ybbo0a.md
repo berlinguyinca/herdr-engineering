@@ -7,3 +7,10 @@
   still reported against the whole command list.
 - `herdr-eng --help` lists the commands under five headings, everyday ones first. Usage lines print `command` instead of
   repeating every command name.
+
+### Fix: automatic handoff works again outside a Git repository
+
+- Why: since #1163 a session in a directory without a repository ended `source_dirty` before any successor was launched,
+  because "git cannot tell" counted as uncommitted work.
+- With no repository there is nothing to commit or push, so the handoff goes on and the source is closed once the successor
+  is confirmed. A damaged repository, or a worktree whose repository moved, still keeps the source open.

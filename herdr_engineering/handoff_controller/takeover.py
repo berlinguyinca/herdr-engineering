@@ -14,6 +14,7 @@ typed: the screen shows a dialog, not whether the text went in.
 from __future__ import annotations
 
 import json
+import os
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -27,7 +28,7 @@ from .config import ControllerConfig
 from .events import ATTEMPT, Colour, EventLog, HandoffEvent, StuckReason, now_iso
 from .handoff_cli import HandoffCli, HandoffCliResult
 from .herdr_cli import AgentPane, HerdrCli, harness_for_agent_name
-from .proc import detail_line, log_output
+from .proc import detail_line, log_output, run_group
 
 SOURCE_KEPT = "source_kept"  # the `reason` of a `handoff.succeeded` whose source pane stays open; only a takeover
 # run with `--keep-source` produces one, and `run_takeover` never does (keep_source=False), so this module never emits it
@@ -163,11 +164,26 @@ def allow_dirty_source(*, keep_source: bool, push_allowed: bool, confirmed: bool
     return not push_allowed and (keep_source or confirmed)
 
 
+def outside_repository(worktree: Path) -> bool:
+    """True only when git says that no repository contains `worktree`: there is nothing to commit or push there. A
+    `.git` anywhere above it, a damaged one included, or any other git answer is False."""
+    from ..cleanup_command import _outside_repository
+
+    try:
+        here = worktree.resolve(strict=True)
+        if any(os.path.lexists(place / ".git") for place in (here, *here.parents)):
+            return False
+    except (OSError, RuntimeError):
+        return False
+    return _outside_repository(run_group(["git", "-C", str(here), "rev-parse", "--git-dir"], 30.0,
+                                         env={**os.environ, "LC_ALL": "C"}))
+
+
 def unsafe_waiver(worktree: Path, *, push_allowed: bool) -> bool:
     # Use the same tracked-work check as an explicit source release.
     from .qa import uncommitted_changes
 
-    return not push_allowed and uncommitted_changes(worktree)
+    return not push_allowed and uncommitted_changes(worktree) and not outside_repository(worktree)
 
 
 def run_takeover(ref: SessionRef, adapter: HarnessAdapter, handoff_id: str, cfg: ControllerConfig, log: EventLog,
@@ -184,6 +200,9 @@ def run_takeover(ref: SessionRef, adapter: HarnessAdapter, handoff_id: str, cfg:
     is called and None is returned with no terminal event: the chain goes on waiting, and the next call starts over.
     `attempts_made`: the calls the log already counts for this chain; only the rest of `cfg.max_attempts` is made."""
     chain = chain_id or handoff_id
+    # Outside a repository there is nothing to push, and herdr-handoff refuses the close because git cannot vouch for the
+    # directory: treat it as push-not-allowed, whose close is retried with the waiver once the successor is confirmed.
+    push_allowed = push_allowed and not outside_repository(worktree)
 
     def event(name: str, *, colour: Colour | None = None, reason: str | None = None,
               view: RecordView | None = None, pane: str | None = None) -> HandoffEvent:
