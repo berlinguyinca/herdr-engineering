@@ -67,8 +67,7 @@ unit-tested; only live convergence/validation is pending.
       `fry`/`mac` (not saved machines on this host) returns a clean
       "unknown machine" error while `beast` snapshots normally.
 - [x] Pi agent state/session identity is visible through native integration or an
-      audited compatible extension. `pi_autospec.py` correlates
-      mission→worker→session→worktree; **live-verified** via the beast
+      audited compatible extension. **Live-verified** via the beast
       snapshot (per-pane `agent`, `agent_session`, `agent_status`).
 
 ## Web/mobile
