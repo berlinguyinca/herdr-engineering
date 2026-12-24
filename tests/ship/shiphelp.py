@@ -49,6 +49,17 @@ body = json.loads(data) if data else {}
 page = int(query.split("page=")[-1]) if "page=" in query else 1
 if path == "user":
     out({"login": st["login"]})
+elif path == "graphql":
+    # the REAL way to arm auto-merge: the enablePullRequestAutoMerge mutation, by node id
+    if "enablePullRequestAutoMerge" not in body.get("query", ""):
+        sys.stderr.write("stand-in gh: unhandled graphql " + body.get("query", "")); sys.exit(2)
+    if os.environ.get("STAND_IN_FAIL_AUTO_MERGE") == "1":
+        sys.stderr.write("stand-in gh: auto-merge refused (test)\n"); sys.exit(1)
+    for p in st["prs"]:
+        if p["node_id"] == body["variables"]["id"]:
+            if os.environ.get("STAND_IN_AUTO_MERGE_NOOP") != "1":
+                p["auto_merge"] = {"merge_method": "squash"}
+            save(); out({"data": {"enablePullRequestAutoMerge": {"pullRequest": {"number": p["number"]}}}})
 elif method == "GET" and parts[3] == "commits" and parts[-1] == "status":
     # the REAL combined endpoint: the latest entry per context, and no `creator` on the items
     latest = {}
@@ -60,11 +71,14 @@ elif method == "GET" and parts[3] == "commits" and parts[-1] == "statuses":
     out(st["statuses"].get(parts[4], [])[(page - 1) * 100 : page * 100])
 elif method == "POST" and parts[3] == "statuses":
     st["statuses"].setdefault(parts[4], []).insert(0, {**body, "creator": {"login": st["login"]}}); save(); out({})
+elif method == "GET" and parts[3] == "pulls" and len(parts) == 5:
+    out(next(p for p in st["prs"] if p["number"] == int(parts[4])))
 elif method == "GET" and parts[3] == "pulls":
     head = query.split("head=")[1].split("&")[0].replace("%3A", ":")
     out([p for p in st["prs"] if p["head"]["label"] == head and p["state"] == "open"])
 elif method == "POST" and parts[3] == "pulls":
-    pr = {"number": 40 + len(st["prs"]), "state": "open", "title": body["title"], "body": body["body"],
+    pr = {"number": 40 + len(st["prs"]), "node_id": "PR_node_%d" % (40 + len(st["prs"])), "auto_merge": None,
+          "state": "open", "title": body["title"], "body": body["body"],
           "base": {"ref": body["base"]}, "head": {"label": REPO_OWNER + ":" + body["head"]}}
     st["prs"].append(pr); save()
     if os.environ.get("STAND_IN_EMPTY_POST") != "1": out(pr)
@@ -74,10 +88,7 @@ elif method == "PATCH" and parts[3] == "pulls":
             if "title" in body: p["title"] = body["title"]
             if "body" in body: p["body"] = body["body"]
             if "base" in body: p["base"] = {"ref": body["base"]}
-            if "enabled" in body:
-                if os.environ.get("STAND_IN_FAIL_AUTO_MERGE") == "1":
-                    sys.stderr.write("stand-in gh: auto-merge refused (test)\n"); sys.exit(1)
-                p["auto_merge"] = body["enabled"]  # Issue #1093: native auto-merge armed
+            # like the REAL endpoint, an `enabled` field is accepted and ignored: REST cannot arm auto-merge
             save(); out(p)
 elif method == "GET" and parts[3] == "issues":
     cs = [c for c in st["comments"] if c["issue"] == int(parts[4])]
