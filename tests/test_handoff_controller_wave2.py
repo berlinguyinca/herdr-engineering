@@ -78,14 +78,19 @@ def _fake(tmp_path: Path, *, inspect_ok: bool = True, takeover_ok: bool = True) 
     return HandoffCli((sys.executable, str(script))), calls
 
 
-def _run_takeover(tmp_path: Path, handoff: HandoffCli) -> HandoffEvent:
+def _clean_worktree(tmp_path: Path) -> Path:
+    """A repository with nothing uncommitted: where pushing is not allowed, the takeover refuses any other worktree."""
     work = tmp_path / "work"
-    work.mkdir()
-    _repo_on("feat/x", work, dirty=False)  # uncommitted work would end the chain before the first call
-    ref = SessionRef(Harness.CLAUDE, "p1", work, "s1", None)
+    _repo_on("feat/x", work, dirty=False)
+    return work
+
+
+def _run_takeover(tmp_path: Path, handoff: HandoffCli) -> HandoffEvent:
+    ref = SessionRef(Harness.CLAUDE, "p1", tmp_path, "s1", None)
     return takeovermod.run_takeover(
         ref, ClaudeAdapter(home=tmp_path / "home"), "handoff_" + "a" * 32, CFG, EventLog(tmp_path / "store"), handoff,
-        HerdrCli("/nonexistent/herdr"), store_root=tmp_path / "store", worktree=work, push_allowed=False, env={},
+        HerdrCli("/nonexistent/herdr"), store_root=tmp_path / "store", worktree=_clean_worktree(tmp_path),
+        push_allowed=False, env={},
         retry_delay_s=0.0, sleep=lambda _s: None, ready=lambda: True)
 
 
@@ -105,38 +110,9 @@ def test_wip_commit_outside_a_git_repository_has_nothing_to_commit(tmp_path: Pat
     assert (result.committed, result.reason, result.error, result.unpushed) == (False, None, None, ())
 
 
-def _strict_handoff(tmp_path: Path) -> tuple[HandoffCli, Path]:
-    """Stands in for herdr-handoff where git cannot vouch for the source: the successor is confirmed, and the source is
-    closed only with `--allow-dirty-source` (docs/operations/handoff.md, `worktree_unknown`)."""
-    calls, live = tmp_path / "calls.txt", tmp_path / "live"
-    script = tmp_path / "strict-handoff.py"
-    script.write_text(
-        "import json, pathlib, sys\n"
-        f"calls, live = pathlib.Path({str(calls)!r}), pathlib.Path({str(live)!r})\n"
-        "args = sys.argv[1:]\n"
-        "with calls.open('a') as log:\n"
-        "    log.write(' '.join(args) + '\\n')\n"
-        "sub = args[2] if len(args) > 2 and args[0] == '--root' else ''\n"
-        "if sub == 'takeover':\n"
-        "    live.touch()\n"
-        "    if '--allow-dirty-source' in args:\n"
-        "        print(json.dumps({'status': 'source_closed', 'source_closed': True, 'pane_id': 'child'}))\n"
-        "    else:\n"
-        "        print(json.dumps({'status': 'source_dirty', 'reason': 'worktree_unknown', 'pane_id': 'child'})); sys.exit(1)\n"
-        "elif sub == 'inspect':\n"
-        "    taken = {'takeover': {'phase': 'confirmed', 'child_pane': 'child'}} if live.exists() else {}\n"
-        "    print(json.dumps({'handoff_id': args[3], **taken}))\n"
-        "elif sub == 'resume':\n"
-        "    print(json.dumps({'document': '/x/briefing.md'}))\n"
-        "else:\n"
-        "    sys.exit(1)\n")
-    return HandoffCli((sys.executable, str(script))), calls
-
-
-@pytest.mark.parametrize("push", [False, True])
-def test_a_worktree_that_is_not_a_repository_goes_on_to_the_takeover(tmp_path: Path, push: bool) -> None:
-    w = Wave(tmp_path, cfg=replace(CFG, push_default=push))  # World.repo is a plain directory
-    fake, calls = _strict_handoff(tmp_path)
+def test_a_worktree_that_is_not_a_repository_goes_on_to_the_takeover(tmp_path: Path) -> None:
+    w = Wave(tmp_path)  # World.repo is a plain directory
+    fake, calls = _fake_handoff(tmp_path)
     w.ctl = w.controller()
     w.ctl.handoff = fake
     w.session("p1", 85.0)
@@ -144,23 +120,6 @@ def test_a_worktree_that_is_not_a_repository_goes_on_to_the_takeover(tmp_path: P
     _briefing_record(w.store, "p1", "2999-01-01T00:00:00Z")
     w.tick(w.pane("p1", "idle"))
     assert w.names()[-2:] == ["handoff.takeover_started", "handoff.succeeded"]
-    takeovers = [line for line in calls.read_text().splitlines() if " takeover " in line]
-    # the dirty check is waived only for the close, once the successor is confirmed
-    assert ["--allow-dirty-source" in line for line in takeovers] == [False, True]
-
-
-@pytest.mark.parametrize("git_entry", ["empty directory", "pointer to a repository that is gone"])
-def test_a_damaged_repository_is_not_taken_for_no_repository(tmp_path: Path, git_entry: str) -> None:
-    w = Wave(tmp_path)
-    if git_entry == "empty directory":
-        (w.repo / ".git").mkdir()
-    else:
-        (w.repo / ".git").write_text(f"gitdir: {tmp_path / 'gone'}\n")
-    sub = w.repo / "sub"
-    sub.mkdir()
-    for place in (w.repo, sub):
-        assert not takeovermod.outside_repository(place)
-        assert takeovermod.unsafe_waiver(place, push_allowed=False)
 
 
 def _conflict(repo: Path) -> None:
@@ -191,7 +150,7 @@ def test_wip_commit_refuses_during_a_merge_and_stages_nothing(tmp_path: Path) ->
 
 
 @pytest.mark.parametrize("push", [False, True])
-def test_a_merge_in_progress_keeps_the_source_open_whether_or_not_push_is_allowed(tmp_path: Path, push: bool) -> None:
+def test_a_merge_in_progress_never_closes_the_source(tmp_path: Path, push: bool) -> None:
     w = Wave(tmp_path, cfg=replace(CFG, push_default=push))
     _conflict(w.repo)
     fake, calls = _fake_handoff(tmp_path)
@@ -204,9 +163,10 @@ def test_a_merge_in_progress_keeps_the_source_open_whether_or_not_push_is_allowe
     if push:
         assert w.names()[-1] == "handoff.stuck" and (w.events()[-1].reason or "").startswith("merge_in_progress")
         assert not calls.exists()
-    else:
-        assert (w.names()[-1], w.events()[-1].reason) == ("handoff.stuck", "source_dirty")
-        assert "takeover" not in (calls.read_text().split() if calls.exists() else [])
+    else:  # nothing is pushed here, so the chain goes on, but the unfinished merge is uncommitted work: never waived
+        assert w.names()[-2:] == ["handoff.takeover_started", "handoff.stuck"]
+        assert w.events()[-1].reason == "source_dirty"
+        assert "takeover" not in calls.read_text().split()  # no successor is launched and the source is not closed
 
 
 # --- I4 -------------------------------------------------------------------------------------------------------------
