@@ -115,8 +115,10 @@ def test_the_composer_fixture_waits_for_its_start_delay_before_drawing(tmp_path:
     try:
         early = _readable(master, 0.8)
         assert not early, "the fixture drew before its start delay"
-        assert _readable(master, 6.0), "the fixture never drew"
-        assert "❯" in os.read(master, 8192).decode("utf-8", "replace")
+        drawn = b""  # the terminal setup and the prompt are separate writes: one read may return only the first
+        while "❯".encode() not in drawn and _readable(master, 6.0):
+            drawn += os.read(master, 8192)
+        assert "❯" in drawn.decode("utf-8", "replace"), "the fixture never drew its prompt"
     finally:
         child.kill()
         child.wait()
