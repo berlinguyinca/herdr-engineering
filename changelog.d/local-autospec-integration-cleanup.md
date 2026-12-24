@@ -1,3 +1,4 @@
 ### Remove: dead and conflicting autospec integration
 
 - `herdr_engineering/pi_autospec.py` is removed with its test. Nothing imported it: no module, no command, only `tests/test_pi_autospec.py`, which tested the module alone. The Pi mission path that runs is `mission_activity_feed.py` into `control_plane/mission_activity.py`; `STATUS.md`, `IMPLEMENTATION_RECONCILIATION.md` and `docs/acceptance-matrix.md` name that now.
+- Hosts report an AutoSpec version again. The host report ran `autospec --version`, which the command does not have (exit 2), so `versions.autospec` was empty on every host, installed or not. It now reads the commit the active runtime generation was built from (`head=` in `~/.autospec/runtime-generations/current/receipt`) and starts no process; without a generation it stays empty. The value is a full commit id, so an `autospec` entry in `fleet_pins` must be one too.
