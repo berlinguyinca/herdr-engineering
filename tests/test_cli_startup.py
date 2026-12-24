@@ -56,6 +56,13 @@ def test_help_lists_every_command_under_its_group():
     for title, names in cli.COMMAND_GROUPS:
         section = text.split(f"\n{title}:\n", 1)[1].split("\n\n", 1)[0]
         assert [line.split()[0] for line in section.splitlines() if line[:3].strip()] == list(names)
+        assert all(len(line.split()) == 1 or line[23] == " " for line in section.splitlines()), "help texts share one column"
+
+
+def test_help_lists_every_top_level_option():
+    options = [o for a in cli._build_parser()._actions for o in a.option_strings]
+    text = _run("--help").stdout.split("\noptions:\n", 1)[1]
+    assert options and all(o in text for o in options)
 
 
 def test_an_unknown_command_still_names_every_choice():
