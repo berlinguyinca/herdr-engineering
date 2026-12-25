@@ -455,7 +455,8 @@ def reap_worktrees(policy: Policy, *, dry_run: bool = False, extra_repos: list[P
     rows = [w for r in report["repos"] for w in r["worktrees"]]
     report["removed"] = sum(w["action"] in ("removed", "would_remove") for w in rows)
     report["kept"] = sum(w["action"] == "kept" for w in rows)
-    report["status"] = "dry_run" if dry_run else "ok"
+    broken = bool(report["repos"]) and all("error" in r for r in report["repos"])  # e.g. git is not on PATH
+    report["status"] = "error" if broken else "dry_run" if dry_run else "ok"
     return report
 
 

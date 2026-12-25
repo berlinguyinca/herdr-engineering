@@ -149,12 +149,15 @@ def test_status_surfaces_the_markers(tmp_path: Path) -> None:
 
 
 def test_a_job_that_reports_an_error_exits_nonzero_and_is_recorded(tmp_path: Path) -> None:
-    """The run itself finishes, but one of its jobs could not work (here: git is not on PATH)."""
-    linked = tmp_path / ".local/share/worktrees/one"  # a default agent root: discovery asks git about it
-    linked.mkdir(parents=True)
-    (linked / ".git").write_text("gitdir: /nonexistent\n")
+    """The run itself finishes, but one of its jobs could not work (here: git is not on PATH).
+
+    ``--repo`` confines this real run to a temp repository: without it, discovery would also reap this
+    machine's own ``/tmp/wt-*`` and scratch worktrees, whatever HOME is."""
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
     (tmp_path / "bin").mkdir()
-    command = [sys.executable, "-m", "herdr_engineering.cli", "disk-hygiene", "run", "--only", "worktrees", "--json"]
+    command = [sys.executable, "-m", "herdr_engineering.cli", "disk-hygiene", "run", "--only", "worktrees",
+               "--repo", str(repo), "--json"]
     env = {"HERDR_JOB_NOTIFY": "0", "PYTHONPATH": str(ROOT)}
     marker = failures(tmp_path) / "disk-hygiene-tmp.failed"
     assert job(tmp_path, ["env", f"PATH={tmp_path / 'bin'}", *command], **env) == 1
