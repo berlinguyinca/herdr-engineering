@@ -250,7 +250,7 @@ def test_macos_installer_renders_a_resolved_path(tmp_path: Path) -> None:
     (shim / "uname").chmod(0o755)
     agents = tmp_path / "agents"
     env = {**os.environ, "PATH": f"{shim}:{os.environ['PATH']}", "HOME": str(tmp_path),
-           "HERDR_LAUNCH_AGENT_DIR": str(agents), "HERDR_ENG": "/bin/true"}
+           "HERDR_LAUNCH_AGENT_DIR": str(agents), "HERDR_ENG": shutil.which("true") or "/bin/true"}
     proc = subprocess.run(["bash", str(SCRIPTS / "install-handoff-reap.sh"), "install", "--dry-run", "--no-load"],
                           env=env, capture_output=True, text=True, timeout=60)
     out = proc.stdout + (agents / "com.herdr-engineering.handoff-reap.plist").read_text() \
