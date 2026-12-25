@@ -1,0 +1,40 @@
+#!/bin/sh
+# Run a scheduled herdr-engineering job and say so when it fails, even when herdr-eng itself cannot start.
+#
+#   herdr-job-run JOB COMMAND [ARG...]
+#
+# A nonzero exit leaves <state>/job-failures/JOB.failed (job, time, exit code; shown by
+# `herdr-eng disk-hygiene status`) and, on macOS, a notification at most once a day per job. A success removes
+# the marker. The command's exit code is preserved. The installers copy this file out of the checkout, so it
+# depends on neither a checkout nor a venv: POSIX sh only.
+#   HERDR_JOB_NOTIFY=0        no notification
+#   HERDR_JOB_NOTIFIER=PROG   run PROG <message> instead of the macOS notification
+[ $# -ge 2 ] || { echo "usage: herdr-job-run JOB COMMAND [ARG...]" >&2; exit 2; }
+job=$1; shift
+case $job in ''|*[!A-Za-z0-9._-]*) echo "herdr-job-run: bad job name: $job" >&2; exit 2 ;; esac
+dir=${HERDR_ENGINEERING_STATE:-$HOME/.local/share/herdr-engineering/state}/job-failures
+
+"$@"
+code=$?
+if [ "$code" -eq 0 ]; then
+  rm -f "$dir/$job.failed"
+  exit 0
+fi
+
+umask 077
+mkdir -p "$dir" &&
+  printf 'job=%s\ntime=%s\nexit=%s\n' "$job" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$code" > "$dir/$job.failed"
+echo "herdr-job-run: $job failed with exit $code" >&2
+
+today=$(date +%Y-%m-%d)
+if [ "${HERDR_JOB_NOTIFY:-1}" != 0 ] && [ "$(cat "$dir/$job.notified" 2>/dev/null)" != "$today" ]; then
+  message="$job failed (exit $code). See: herdr-eng disk-hygiene status"
+  sent=1
+  if [ -n "${HERDR_JOB_NOTIFIER:-}" ]; then
+    "$HERDR_JOB_NOTIFIER" "$message" && sent=0
+  elif [ "$(uname -s)" = Darwin ]; then
+    osascript -e "display notification \"$message\" with title \"herdr-engineering\"" && sent=0
+  fi
+  [ "$sent" -ne 0 ] || printf '%s\n' "$today" > "$dir/$job.notified"
+fi
+exit "$code"

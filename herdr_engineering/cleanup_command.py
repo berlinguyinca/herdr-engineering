@@ -485,8 +485,10 @@ def user_rebuildable() -> tuple[str, ...]:
         raise Refusal("config_unreadable", f"disk_hygiene.{exc}") from exc
 
 
-def _refuse_unremovable_state(path: Path, rebuildable: tuple[str, ...] | None, *, deep: bool) -> None:
+def _refuse_unremovable_state(path: Path, rebuildable: tuple[str, ...] | None, *, deep: bool,
+                              excused: frozenset[str] = frozenset()) -> None:
     """Local-only refusals: dirty, hidden index state, ignored files that are not rebuildable.
+    ``excused``: ignored entries the caller has its own copy of (``finished_worktrees``).
     ``deep=False`` skips the walk of rebuildable directories (an early, cheap refusal only)."""
     from .scratch_safety import hidden_index_reason
     if is_dirty(path):
@@ -495,7 +497,7 @@ def _refuse_unremovable_state(path: Path, rebuildable: tuple[str, ...] | None, *
         raise Refusal("hidden_index_state",
                       f"{path} has skip-worktree/assume-unchanged entries whose edits git hides ({reason})")
     patterns = (*REBUILDABLE, *(user_rebuildable() if rebuildable is None else rebuildable))
-    if ignored := foreign_ignored(path, patterns, deep=deep):
+    if ignored := [e for e in foreign_ignored(path, patterns, deep=deep) if e not in excused]:
         raise Refusal("ignored_files",
                       f"{path} has ignored files that are not plain rebuildable output: {', '.join(ignored[:5])}")
 
@@ -509,20 +511,22 @@ def worktree_quick_facts(path: Path, rebuildable: tuple[str, ...] | None = None)
     return facts
 
 
-def settle_worktree(path: Path, facts: dict[str, Any], rebuildable: tuple[str, ...] | None = None) -> None:
+def settle_worktree(path: Path, facts: dict[str, Any], rebuildable: tuple[str, ...] | None = None,
+                    excused: frozenset[str] = frozenset()) -> None:
     """The full refusals that must hold at the moment of removal, after any network lookup: HEAD is
     still the inspected one and the local state, including the nested-repository walk, is removable.
     ``rebuildable``: the user's extra patterns (None reads the config here)."""
     if _git(path, "rev-parse", "HEAD").stdout.strip() != facts["head"]:
         raise Refusal("changed", f"{path}: HEAD moved since it was inspected")
-    _refuse_unremovable_state(path, rebuildable, deep=True)
+    _refuse_unremovable_state(path, rebuildable, deep=True, excused=excused)
 
 
 def check_worktree_removable(path: Path, *, merged_ok: bool,
                              snapshot: Snapshot | Refusal | None = None,
                              rebuildable: tuple[str, ...] | None = None,
                              pr_head: str | None = None,
-                             prechecked: dict[str, Any] | None = None) -> dict[str, Any]:
+                             prechecked: dict[str, Any] | None = None,
+                             excused: frozenset[str] = frozenset()) -> dict[str, Any]:
     """``prechecked``: facts from ``worktree_quick_facts`` (taken before the caller's own PR
     lookup). ``pr_head``: the head SHA of a MERGED PR the caller already looked up (None looks it
     up here when ``merged_ok``); it excuses unpushed commits only while it equals the HEAD. The
@@ -543,7 +547,7 @@ def check_worktree_removable(path: Path, *, merged_ok: bool,
         if not merged:
             raise Refusal("unpushed_commits",
                           f"{path} has commits that are on no remote and not merged (unpushed)")
-    settle_worktree(path, facts, rebuildable)
+    settle_worktree(path, facts, rebuildable, excused)
     _not_in_use(path, snapshot)
     return facts
 
@@ -552,9 +556,11 @@ def remove_worktree(path: Path, *, dry_run: bool, merged_ok: bool,
                     snapshot: Snapshot | Refusal | None = None,
                     rebuildable: tuple[str, ...] | None = None,
                     pr_head: str | None = None,
-                    prechecked: dict[str, Any] | None = None) -> dict[str, Any]:
+                    prechecked: dict[str, Any] | None = None,
+                    excused: frozenset[str] = frozenset()) -> dict[str, Any]:
     facts = check_worktree_removable(path, merged_ok=merged_ok, snapshot=snapshot,
-                                     rebuildable=rebuildable, pr_head=pr_head, prechecked=prechecked)
+                                     rebuildable=rebuildable, pr_head=pr_head, prechecked=prechecked,
+                                     excused=excused)
     if not dry_run:
         for name in untracked_junk(path):  # `worktree remove` refuses untracked files; these are junk files
             (path / name).unlink(missing_ok=True)

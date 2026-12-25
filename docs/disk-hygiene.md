@@ -74,6 +74,47 @@ into `origin/main` for offline hosts. The removal itself is the `cleanup --scope
 the reaper cannot do what the command refuses. The reaper checks the cheap local facts (dirty, hidden index, ignored files) before any network PR lookup, never runs a repo-wide `git worktree prune` (git drops the registration of the worktree it removes), and uses `--git-dir=<common dir>` so bare and separate-git-dir repositories work. Pass `--ttl-days 0` to treat every idle orphan as expired. A `CARGO_TARGET_DIR` outside the worktree is not
 touched here; use `herdr-eng build-cleanup`.
 
+### Finished worktrees in your own directories (`finished_roots`, opt-in)
+
+Agent roots are the only places cleaned by default. To also reap finished worktrees that sit directly in a
+directory of your own, list it:
+
+```yaml
+disk_hygiene:
+  finished_roots: ["~/IdeaProjects"]   # default: []. Absolute paths; anything else disables the destructive jobs
+```
+
+This is not `roots`: it gives `herdr-eng cleanup` and the other jobs no rights there. Only the `worktrees`
+job acts on it, only on linked worktrees that are **direct children** of a listed directory (main checkouts,
+symlinks and deeper directories are never touched), and only when all of these hold:
+
+| Condition | Kept as |
+|---|---|
+| clean, no skip-worktree/assume-unchanged entries, no initialised submodules | `dirty`, `hidden_index_state`, `submodules` |
+| not locked; no merge, rebase, cherry-pick, revert or bisect in progress | `locked`, `operation_in_progress` |
+| no process using it | `in_use` |
+| idle for `max(worktree_ttl_days, 3)` days | `recent_activity` |
+| HEAD reachable from a branch or PR head `origin` advertises now (`git ls-remote`, not tracking refs) | `not_on_remote`, `remote_unreachable` |
+| no open PR for the branch or containing HEAD (`gh`, also with `pr_source: git`; a gh failure, or a remote that is not on GitHub, is unknown) | `pr_open`, `pr_unknown` |
+| no git repository inside the ignored files | `nested_repository`, `ignored_files` |
+
+A tip that was never fetched cannot be walked, so a HEAD that is only behind it is kept until a fetch.
+
+**Ignored files are archived, not a reason to keep.** Everything ignored that is not rebuildable output,
+plus secret-looking files (`.env`, `*.pem`, `*.key`, `*.db`, ...) inside build output, goes into
+`<state>/worktree-archive/<name>-<head>-<time>.tar.gz` (`<state>` is `$HERDR_ENGINEERING_STATE`, default
+`~/.local/share/herdr-engineering/state`; directory 0700, files 0600). The archive is read back and compared
+by SHA-256; any failure or change keeps the worktree, and an archive is never overwritten. Rebuildable here
+means the cleanup list, `disk_hygiene.rebuildable`, and `.angular`, `DerivedData`, `.dd`, `.dd-device`,
+`.nyc_output`, `.bloop`, `.metals`, `.scala-build`, `.bsp`, `.hypothesis`, `.eslintcache`, `go.work.sum`,
+`next-env.d.ts`, `coverage.json`, `*.pyc`, `*.tsbuildinfo`. Archives are never pruned automatically and may
+hold secrets; delete them yourself when you no longer need them.
+
+Before removal HEAD is pinned as `refs/worktree-archive/<name>` and a line is appended to
+`<state>/worktree-archive/manifest.jsonl`. Its `restore` field is a shell command that re-creates the
+worktree (detached at the pinned commit; the `branch` field names the branch it was on) and unpacks the
+archive. `--dry-run` writes nothing.
+
 ## 3. Docker sweep (nightly 03:30)
 
 `herdr-eng disk-hygiene run --only docker [--dry-run] [--json]`
@@ -166,6 +207,7 @@ disk_hygiene:            # every key optional; default is on
   enabled: true
   repos: []              # default: discover under roots
   roots: []              # extra agent roots (user config file only)
+  finished_roots: []     # reap finished worktrees directly inside these (see above; opt-in)
   worktree_ttl_days: 7
   min_idle_hours: 2
   pr_source: gh          # gh | git
@@ -190,6 +232,21 @@ scripts/install-disk-hygiene.sh install            # systemd user timers (Linux)
 scripts/install-disk-hygiene.sh status
 herdr-eng disk-hygiene run --dry-run --json        # preview what would be removed
 ```
+
+Both job installers (this one and `install-handoff-reap.sh`) write `HERDR_ENG` into the job: an explicit
+`HERDR_ENG`, else the first of `~/.local/bin/herdr-eng`, `herdr-eng` on `PATH` and `<repo>/.venv/bin/herdr-eng`
+that actually runs. A binary that cannot run is refused. Re-run the installers to move existing jobs onto the
+wrapper below. Reinstall `herdr-eng` before setting `finished_roots`: an older installed copy does not know the
+key and disables the destructive jobs (`config_unreadable`).
+
+### When a job fails
+
+Every scheduled job (and the handoff-reap job) runs through
+`~/.local/share/herdr-engineering/bin/herdr-job-run`, a POSIX sh copy of `scripts/herdr-job-run` that needs
+neither a checkout nor a venv. On a nonzero exit it writes `<state>/job-failures/<job>.failed` (job, time, exit
+code) and on macOS shows a notification, at most once a day per job; the next successful run removes the
+marker. `herdr-eng disk-hygiene status` lists the markers under `job_failures`. `HERDR_JOB_NOTIFY=0` turns
+notifications off. A failure to start the wrapper itself (deleted file) is not covered.
 
 ## Threat model
 

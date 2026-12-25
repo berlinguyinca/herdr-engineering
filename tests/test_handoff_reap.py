@@ -183,7 +183,7 @@ def test_installer_renders_systemd_units_from_the_yaml_interval(tmp_path: Path, 
                         config="handoff_reap:\n  enabled: true\n  interval_minutes: 20\n")
     assert "herdr-eng-handoff-reap.service" in out and "herdr-eng-handoff-reap.timer" in out
     assert "OnCalendar=*:0/20" in out
-    assert f'ExecStart="{launcher}" handoff-reap run' in out
+    assert f'herdr-job-run" handoff-reap "{launcher}" handoff-reap run' in out
     assert "Environment" not in out               # YAML config only
     assert FORBIDDEN not in out
     assert "enable --now" not in out and not (tmp_path / "xdg").exists()  # a dry run writes nothing
@@ -212,10 +212,10 @@ def test_malformed_yaml_installs_disabled_not_enabled(tmp_path: Path, launcher: 
 
 def test_plist_template_is_valid_and_runs_the_same_command() -> None:
     text = (SCRIPTS / "com.herdr-engineering.handoff-reap.plist").read_text()
-    rendered = (text.replace("__HERDR_ENG__", "/bin/echo").replace("__HOME__", "/h")
+    rendered = (text.replace("__JOB_RUN__", "/w").replace("__HERDR_ENG__", "/bin/echo").replace("__HOME__", "/h")
                     .replace("__INTERVAL_SECONDS__", "900").replace("__PATH__", "/bin"))
     plist = plistlib.loads(rendered.encode())
-    assert plist["ProgramArguments"] == ["/bin/echo", "handoff-reap", "run"]
+    assert plist["ProgramArguments"] == ["/w", "handoff-reap", "/bin/echo", "handoff-reap", "run"]
     assert plist["StartInterval"] == 900
     # The template carried no EnvironmentVariables when it was first written; it must now name a PATH,
     # because launchd gives an agent none and the job shells out twice (herdr-eng -> herdr-handoff -> herdr).

@@ -20,7 +20,7 @@ An unreadable user config disables the destructive jobs (status ``config_unreada
 
 Config (``disk_hygiene`` in the herdr-eng config; everything optional, default on)::
 
-    disk_hygiene: {enabled: true, repos: [], roots: [], worktree_ttl_days: 7,
+    disk_hygiene: {enabled: true, repos: [], roots: [], finished_roots: [], worktree_ttl_days: 7,
                    min_idle_hours: 2, pr_source: gh,          # gh | git (offline, ancestry only)
                    worktrees: {enabled: true},
                    tmp: {enabled: true, min_age_hours: 6, pytest_keep: 3, postgres: true},
@@ -37,7 +37,8 @@ launchd/systemd job. Repo-local config is never read here.
 
 Only worktrees inside the agent roots (``cleanup_command.default_roots`` plus the user config's
 ``disk_hygiene.roots``, plus autospec's ``/tmp/wt-*``) are ever reaped; the user's own repos and
-worktrees are not.
+worktrees are not. The one opt-in exception is ``disk_hygiene.finished_roots`` (``finished_worktrees``):
+finished linked worktrees directly inside those directories, in the ``worktrees`` job only.
 """
 from __future__ import annotations
 
@@ -69,6 +70,7 @@ from .cleanup_command import (
     user_disk_hygiene_config,
     worktree_quick_facts,
 )
+from .finished_worktrees import OpenPrLookup, gh_open_pr, is_direct_child, reap_finished
 
 _DISCOVERY_DEPTH = 2
 
@@ -99,6 +101,7 @@ class Policy:
     pr_source: PrSource = PrSource.GH
     repos: tuple[Path, ...] = ()
     roots: tuple[str, ...] = ()
+    finished_roots: tuple[str, ...] = ()
     docker_min_age_hours: float = 1.0
     docker_volume_min_age_hours: float = 24.0
     builder_keep_storage: str = "5GB"
@@ -128,7 +131,7 @@ def _number(value: Any, name: str) -> float:
 _strings = config_strings
 
 
-_TOP_KEYS = frozenset({"enabled", "repos", "roots", "worktree_ttl_days", "min_idle_hours", "pr_source",
+_TOP_KEYS = frozenset({"enabled", "repos", "roots", "finished_roots", "worktree_ttl_days", "min_idle_hours", "pr_source",
                        "worktrees", "docker", "rebuildable", "tmp", "xcode", "lowdisk"})
 _SECTION_KEYS = {"worktrees": frozenset({"enabled"}),
                  "docker": frozenset({"enabled", "min_age_hours", "volume_min_age_hours", "builder_prune",
@@ -186,6 +189,7 @@ def _parse_policy(cfg: dict[str, Any]) -> Policy:
         pr_source=PrSource(cfg.get("pr_source", "gh")),
         repos=tuple(Path(os.path.abspath(Path(r).expanduser())) for r in _strings(cfg.get("repos"), "repos")),
         roots=absolute_roots(cfg.get("roots")),
+        finished_roots=absolute_roots(cfg.get("finished_roots"), "finished_roots"),
         docker_min_age_hours=_number(dk.get("min_age_hours", 1), "docker.min_age_hours"),
         docker_volume_min_age_hours=_number(dk.get("volume_min_age_hours", 24), "docker.volume_min_age_hours"),
         builder_keep_storage=storage.strip(),
@@ -383,6 +387,8 @@ def reap_repo(repo: Path, policy: Policy, roots: list[Path], *, dry_run: bool, n
     entries = list_worktrees(repo)
     for item in entries[1:]:  # the first entry is the main checkout
         path: Path = item["path"]
+        if not item["prunable"] and is_direct_child(path, policy.finished_roots):
+            continue  # judged by finished_worktrees, under its own rules
         row: dict[str, Any] = {"path": str(path), "branch": item["branch"]}
         result["worktrees"].append(row)
         if item["prunable"]:  # directory missing: maybe an unmounted volume. Never pruned here.
@@ -429,7 +435,8 @@ def reap_worktrees(policy: Policy, *, dry_run: bool = False, extra_repos: list[P
                    extra_roots: list[str] | None = None, now: float | None = None,
                    temp_worktree_parents: list[Path] | None = None,
                    scratch_root: Path | None = None,
-                   pr_lookup: PrLookup = gh_pr_lookup) -> dict[str, Any]:
+                   pr_lookup: PrLookup = gh_pr_lookup,
+                   open_pr: OpenPrLookup = gh_open_pr) -> dict[str, Any]:
     roots = configured_roots([*policy.roots, *(extra_roots or [])], scratch=scratch_root)
     parents = default_temp_worktree_parents() if temp_worktree_parents is None else temp_worktree_parents
     repos = [*policy.repos, *(extra_repos or [])] or find_repos(roots, parents)
@@ -441,6 +448,10 @@ def reap_worktrees(policy: Policy, *, dry_run: bool = False, extra_repos: list[P
                                              temp_worktree_parents=parents, pr_lookup=pr_lookup))
         except (Refusal, OSError, subprocess.SubprocessError) as exc:
             report["repos"].append({"repo": str(repo), "worktrees": [], "error": str(exc)})
+    if policy.finished_roots:
+        report["repos"] += reap_finished(
+            policy.finished_roots, ttl_days=policy.ttl_days, rebuildable=policy.rebuildable,
+            dry_run=dry_run, now=now, only_repos=extra_repos or [], open_pr=open_pr)
     rows = [w for r in report["repos"] for w in r["worktrees"]]
     report["removed"] = sum(w["action"] in ("removed", "would_remove") for w in rows)
     report["kept"] = sum(w["action"] == "kept" for w in rows)
@@ -521,6 +532,19 @@ def _write_status(report: dict[str, Any]) -> None:
         pass
 
 
+def job_failures() -> list[dict[str, str]]:
+    """The markers ``scripts/herdr-job-run`` leaves for scheduled jobs whose last run failed."""
+    state = os.environ.get("HERDR_ENGINEERING_STATE") or str(Path.home() / ".local/share/herdr-engineering/state")
+    found = []
+    for marker in sorted(Path(state, "job-failures").glob("*.failed")):
+        try:
+            lines = marker.read_text(errors="replace").splitlines()
+        except OSError as exc:
+            lines = [f"error={exc}"]
+        found.append({"job": marker.stem, **dict(line.split("=", 1) for line in lines if "=" in line)})
+    return found
+
+
 def register(sub: Any) -> None:
     p = sub.add_parser("disk-hygiene", help="reap finished worktrees, docker leftovers, old test temp dirs, Xcode DerivedData; free-disk simulator guard")
     actions = p.add_subparsers(dest="disk_hygiene_command", required=True)
@@ -547,7 +571,8 @@ def main_args(args: argparse.Namespace) -> int:
         report = {"policy": {"enabled": policy.enabled, "worktrees": policy.worktrees,
                              "docker": policy.docker, "tmp": policy.tmp, "xcode": policy.xcode,
                              "lowdisk": policy.lowdisk, "ttl_days": policy.ttl_days,
-                             "pr_source": policy.pr_source}}
+                             "pr_source": policy.pr_source, "finished_roots": list(policy.finished_roots)},
+                  "job_failures": job_failures()}
         if policy.config_error:
             report["status"] = "config_unreadable"
             report["config_error"] = policy.config_error

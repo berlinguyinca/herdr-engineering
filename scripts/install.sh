@@ -432,14 +432,15 @@ fi
 # --- 7f. disk hygiene jobs (default on) --------------------------------------
 if [ "$WITH_DISK_HYGIENE" = "1" ]; then
   step "7f/8 disk hygiene (worktree, docker, tmp, xcode, low-disk timers)"
-  HERDR_ENG="$VENV/bin/herdr-eng" bash "$REPO_ROOT/scripts/install-disk-hygiene.sh" install || warn "disk-hygiene timers not installed (see above); the rest of the install is unaffected"
+  # no HERDR_ENG: the job installers prefer the installed ~/.local/bin/herdr-eng and fall back to this venv
+  bash "$REPO_ROOT/scripts/install-disk-hygiene.sh" install || warn "disk-hygiene timers not installed (see above); the rest of the install is unaffected"
 else
   printf '\n  (disk-hygiene timers not installed; HERDR_INSTALL_DISK_HYGIENE=0 or --no-disk-hygiene)\n'
 fi
 
 # --- 7f2. handoff pane-reap timer: unit files always, started only where config.yaml opts in -------
 step "7f2/8 handoff pane reap (herdr-handoff reap --apply timer; off unless handoff_reap.enabled: true)"
-HERDR_ENG="$VENV/bin/herdr-eng" bash "$REPO_ROOT/scripts/install-handoff-reap.sh" install || warn "handoff-reap timer not installed (see above); the rest of the install is unaffected"
+bash "$REPO_ROOT/scripts/install-handoff-reap.sh" install || warn "handoff-reap timer not installed (see above); the rest of the install is unaffected"
 
 # --- 7g. build hygiene (default on): build-cleanup timer + managed cargo launcher -------
 if [ "$WITH_BUILD_HYGIENE" = "1" ]; then
