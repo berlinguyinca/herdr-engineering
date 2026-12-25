@@ -90,7 +90,7 @@
 # that time. See docs/operations/projection-checkpoints.md.
 #
 # The prewarm container is bounded: `docker run --init` (reaped, so it can be stopped), a
-# memory ceiling (--checkpoint-memory, default 4g, swap off) and a wall-clock limit
+# memory ceiling (--checkpoint-memory, default 8g, swap off) and a wall-clock limit
 # (--checkpoint-timeout, default 21600s) enforced by polling, which bash honours where it
 # defers a signal while waiting on a foreground child. Either limit fails into the same
 # prewarm_failed outcome, with no host file or service changed. 2026-11-30: an unbounded
