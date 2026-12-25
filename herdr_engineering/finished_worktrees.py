@@ -22,6 +22,7 @@ from typing import Any
 from .cleanup_command import (
     Refusal,
     _git,
+    _not_in_use,
     checked_path,
     is_dirty,
     remove_worktree,
@@ -143,6 +144,14 @@ def _refuse_changed(worktree: Path, items: list[str], expected: Snapshot, extra:
         raise Refusal("changed", f"{worktree}: ignored files changed since they were archived")
 
 
+def _last_check(worktree: Path, head: str, items: list[str], expected: Snapshot, extra: tuple[str, ...]) -> None:
+    """Right before git deletes anything. The comparison can take minutes, so HEAD and use are checked after it."""
+    _refuse_changed(worktree, items, expected, extra)
+    if _git(worktree, "rev-parse", "HEAD").stdout.strip() != head:
+        raise Refusal("changed", f"{worktree}: HEAD moved since it was inspected")
+    _not_in_use(worktree)
+
+
 def _archive(worktree: Path, items: list[str], final: Path,
              recheck: Callable[[], None], extra: tuple[str, ...]) -> Snapshot:
     """Write, read back, and publish ``final``; anything that changed meanwhile leaves no archive behind."""
@@ -212,7 +221,7 @@ def _reap_one(root: Path, path: Path, row: dict[str, Any], *, idle_seconds: floa
 
     def last_check() -> None:
         nonlocal deleting
-        _refuse_changed(path, items, expected, extra)
+        _last_check(path, head, items, expected, extra)
         deleting = True
 
     try:

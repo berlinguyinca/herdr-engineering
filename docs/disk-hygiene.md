@@ -101,7 +101,10 @@ symlinks and deeper directories are never touched), and only when all of these h
 A tip that was never fetched cannot be walked, so a HEAD that is only behind it is kept until a fetch.
 
 **Ignored files are archived, not a reason to keep.** Everything ignored that is not rebuildable output,
-plus secret-looking files (`.env`, `*.pem`, `*.key`, `*.db`, ...) inside build output, goes into
+plus secret-looking files (`.env`, `*.pem`, `*.key`, `*.db`, ...) inside build output, goes into the archive.
+**Not archived, and gone after the removal:** all other build output, including what your own
+`disk_hygiene.rebuildable` patterns match, and everything, secret-looking files included, inside `node_modules`, `.venv`, `venv`, `__pycache__`,
+`.mypy_cache`, `.pytest_cache`, `.ruff_cache` and `.hypothesis`. The archive is
 `<state>/worktree-archive/<name>-<head>-<time>.tar.gz` (`<state>` is `$HERDR_ENGINEERING_STATE`, default
 `~/.local/share/herdr-engineering/state`; directory 0700, files 0600). The archive is read back and compared
 by SHA-256, and compared with the worktree once more right before the removal; any failure or change keeps the
@@ -245,7 +248,7 @@ key and disables the destructive jobs (`config_unreadable`).
 
 Every scheduled job (and the handoff-reap job) runs through
 `~/.local/share/herdr-engineering/bin/herdr-job-run`, a POSIX sh copy of `scripts/herdr-job-run` that needs
-neither a checkout nor a venv. On a nonzero exit it writes `<state>/job-failures/<job>.failed` (job, time, exit
+neither a checkout nor a venv. On a nonzero exit, which includes a run in which any job reports `status: error`, it writes `<state>/job-failures/<job>.failed` (job, time, exit
 code) and on macOS shows a notification, at most once a day per job; the next successful run removes the
 marker. `herdr-eng disk-hygiene status` lists the markers under `job_failures`. `HERDR_JOB_NOTIFY=0` turns
 notifications off. A job the service manager stops (systemd `TimeoutStartSec`, `launchctl bootout`, shutdown) is

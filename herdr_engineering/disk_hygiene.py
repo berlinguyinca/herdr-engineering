@@ -482,7 +482,8 @@ def run(policy: Policy, *, only: str | None = None, dry_run: bool = False,
         except (OSError, subprocess.SubprocessError) as exc:
             jobs.append({"job": "docker", "status": "error", "reason": str(exc)})
     jobs += _machine_jobs(policy, only=only, dry_run=dry_run, extra_repos=extra_repos, extra_roots=extra_roots)
-    return {"status": "dry_run" if dry_run else "ok", "jobs": jobs}
+    failed = any(job.get("status") == "error" for job in jobs)  # exits 1, so herdr-job-run records it
+    return {"status": "error" if failed else "dry_run" if dry_run else "ok", "jobs": jobs}
 
 
 def agent_checkouts(policy: Policy, extra_repos: list[Path] | None = None,

@@ -386,6 +386,37 @@ def test_a_removal_that_stops_halfway_keeps_archive_and_manifest(env: Env, ignor
         assert "notes.local" in tar.getnames()
 
 
+@pytest.mark.parametrize("name", [".wt-foo", "a..b", "x.lock", "dot."])
+def test_directory_names_git_forbids_in_refs_are_reaped_too(env: Env, name: str) -> None:
+    wt = env.roots[0] / name
+    git(env.repo, "worktree", "add", "-q", "-b", "plain", str(wt), "origin/main")
+    git(wt, "push", "-q", "origin", "plain")
+    head = git(wt, "rev-parse", "HEAD").strip()
+    row = reap(env)[name]
+    assert row["action"] == "removed", row
+    entry, = manifest(env)
+    assert git(env.repo, "rev-parse", entry["ref"]).strip() == head
+    subprocess.run(["sh", "-c", entry["restore"]], check=True, capture_output=True)
+    assert wt.is_dir()
+
+
+def test_the_last_check_sees_a_process_or_commit_that_arrived_during_the_comparison(env: Env) -> None:
+    """Comparing a large archive takes minutes, so use and HEAD are checked again after it."""
+    wt = env.worktree("done")
+    head = git(wt, "rev-parse", "HEAD").strip()
+    finished_worktrees._last_check(wt, head, [], {}, ())
+    proc = subprocess.Popen(["sleep", "60"], cwd=wt)
+    try:
+        with pytest.raises(Refusal, match="in_use"):
+            finished_worktrees._last_check(wt, head, [], {}, ())
+    finally:
+        proc.kill()
+        proc.wait()
+    env.commit(wt)
+    with pytest.raises(Refusal, match="changed"):
+        finished_worktrees._last_check(wt, head, [], {}, ())
+
+
 def test_unwritable_state_dir_keeps_the_worktree(env: Env) -> None:
     wt = env.worktree("done")
     (env.base / "state").write_text("a file, not a directory")
