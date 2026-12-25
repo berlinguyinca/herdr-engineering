@@ -9,8 +9,8 @@ Access is the caller's tailnet identity (tailscaled ``whois`` of the TCP peer), 
 * typing also needs the caller's *device* in ``control_nodes`` (full tailnet name). Remove the name, or the device from
   the tailnet, to revoke it: open streams are checked again every ``recheck_seconds``.
 
-There are no tokens. Loopback gets no special trust, so putting a local reverse proxy in front denies everybody instead of
-lending them the proxy's identity. Needs the ``terminal-gateway`` extra (aiohttp).
+There are no tokens. Connections from this host itself are refused, so a local reverse proxy in front denies everybody
+instead of lending them the host owner's identity. Needs the ``terminal-gateway`` extra (aiohttp).
 
 Wire format of ``GET /v1/panes/{pane}/terminal`` (query: mode=observe|control, cols, rows, takeover=1):
 
@@ -28,7 +28,7 @@ import os
 import re
 import ssl
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -36,19 +36,21 @@ from typing import Any
 from aiohttp import WSCloseCode, WSMsgType, web
 
 from .control_plane.browser_guard import host_ok
-from .fabric_access import Identity, TailscaleWhois
+from .fabric_access import DEFAULT_SOCKETS, Identity, TailscaleWhois
 
 log = logging.getLogger(__name__)
 
 DEFAULT_PORT = 29990
-MAX_INPUT_BYTES = 64 * 1024
-MAX_RECORD_BYTES = 32 * 1024 * 1024  # one NDJSON line; a full frame with graphics is far above asyncio's 64 KiB default
+MAX_INPUT_BYTES = 1024 * 1024  # one WebSocket message, so one paste
+MAX_RECORD_BYTES = 32 * 1024 * 1024  # one NDJSON line; a full frame with graphics can be large
 CLOSE_REVOKED = 4403
+# Linux, then open-source tailscaled on macOS. The Tailscale app for macOS has no such socket.
+TAILSCALED_SOCKETS = (*DEFAULT_SOCKETS, "/var/run/tailscaled.socket")
 _TAILNET = (ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48"))
 _PANE = re.compile(r"[A-Za-z0-9][A-Za-z0-9:_-]{0,63}")
 _PANE_FIELDS = ("pane_id", "tab_id", "workspace_id", "agent", "agent_status", "label", "cwd", "focused")
 _KEYS = {"users", "control_nodes", "bind", "port", "hosts", "origins", "tls_cert", "tls_key", "audit_log", "max_streams",
-         "recheck_seconds", "herdr_bin", "herdr_session"}
+         "recheck_seconds", "herdr_bin", "herdr_session", "tailscaled_socket"}
 
 
 class GatewayConfigError(ValueError):
@@ -70,6 +72,10 @@ class GatewayConfig:
     recheck_seconds: float = 30.0
     herdr_bin: str = "herdr"
     herdr_session: str | None = None
+    tailscaled_socket: str | None = None
+
+    def lookup(self, ip: str) -> Identity | None:
+        return TailscaleWhois((self.tailscaled_socket,) if self.tailscaled_socket else TAILSCALED_SOCKETS).lookup(ip)
 
 
 def _names(raw: Mapping[str, Any], key: str) -> frozenset[str]:
@@ -105,7 +111,7 @@ def parse_config(raw: object, *, state_dir: Path) -> GatewayConfig:
     if not any(bind in net for net in _TAILNET):
         raise GatewayConfigError("terminal_gateway.bind must be a tailnet address; the gateway never listens on another interface")
     text = {}
-    for key in ("tls_cert", "tls_key", "audit_log", "herdr_bin", "herdr_session"):
+    for key in ("tls_cert", "tls_key", "audit_log", "herdr_bin", "herdr_session", "tailscaled_socket"):
         value = raw.get(key)
         if value is not None and (not isinstance(value, str) or not value):
             raise GatewayConfigError(f"terminal_gateway.{key} must be text")
@@ -119,7 +125,8 @@ def parse_config(raw: object, *, state_dir: Path) -> GatewayConfig:
         hosts=_names(raw, "hosts"), origins=_names(raw, "origins"), tls_cert=text["tls_cert"], tls_key=text["tls_key"],
         audit_log=Path(text["audit_log"]).expanduser() if text["audit_log"] else state_dir / "terminal-gateway.jsonl",
         max_streams=_number(raw, "max_streams", 32, 1, 256), recheck_seconds=_number(raw, "recheck_seconds", 30, 5, 300),
-        herdr_bin=text["herdr_bin"] or "herdr", herdr_session=text["herdr_session"])
+        herdr_bin=text["herdr_bin"] or "herdr", herdr_session=text["herdr_session"],
+        tailscaled_socket=text["tailscaled_socket"])
 
 
 def access_level(cfg: GatewayConfig, ident: Identity | None) -> str | None:
@@ -178,11 +185,13 @@ class Audit:
 @dataclass
 class Gateway:
     cfg: GatewayConfig
-    whois: Callable[[str], Identity | None] = field(default_factory=lambda: TailscaleWhois().lookup)
+    whois: Callable[[str], Identity | None] | None = None  # default: ask this host's tailscaled
     env: Mapping[str, str] | None = None  # environment of the herdr children (tests point it at a private server)
     streams: int = 0
+    stopping: asyncio.Event = field(default_factory=asyncio.Event)
 
     def __post_init__(self) -> None:
+        self.whois = self.whois or self.cfg.lookup
         self.audit = Audit(self.cfg.audit_log)
 
     def app(self) -> web.Application:
@@ -190,7 +199,15 @@ class Gateway:
         app.router.add_get("/v1/whoami", self._whoami)
         app.router.add_get("/v1/panes", self._panes)
         app.router.add_get("/v1/panes/{pane}/terminal", self._terminal)
+        app.on_shutdown.append(self._shutdown)
         return app
+
+    async def _shutdown(self, app: web.Application) -> None:
+        """End every open terminal now; without this a restart would leave a revoked device its stream for up to a minute."""
+        self.stopping.set()
+        deadline = time.monotonic() + 8
+        while self.streams and time.monotonic() < deadline:
+            await asyncio.sleep(0.02)
 
     # -- access --------------------------------------------------------------------------------------------------------
     async def _identify(self, peer: str | None) -> tuple[Identity | None, str | None]:
@@ -213,6 +230,10 @@ class Gateway:
             return web.json_response({"error": "origin not allowed"}, status=403)
         peer = request.transport.get_extra_info("peername") if request.transport else None
         request["peer"] = peer[0] if peer else None  # the TCP peer only; forwarded headers are never read
+        local = request.transport.get_extra_info("sockname") if request.transport else None
+        if not peer or not local or peer[0] == local[0]:  # a local proxy or account would borrow the host owner's identity
+            log.warning("denied a connection from this host itself")
+            return web.json_response({"error": "connections from the gateway's own host are not allowed"}, status=403)
         request["ident"], request["level"] = await self._identify(request["peer"])
         if request["level"] is None:
             log.warning("denied %s", request["peer"])
@@ -277,7 +298,7 @@ class Gateway:
             args = ["terminal", "session", mode, pane, "--cols", str(cols), "--rows", str(rows), *(["--takeover"] if takeover else [])]
             try:
                 proc = await asyncio.create_subprocess_exec(
-                    *self._argv(*args), env=self.env, limit=MAX_RECORD_BYTES, stdout=asyncio.subprocess.PIPE,
+                    *self._argv(*args), env=self.env, stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.DEVNULL, stdin=asyncio.subprocess.PIPE)
             except OSError:
                 reason = "herdr could not be started"
@@ -285,7 +306,7 @@ class Gateway:
             await ws.prepare(request)
             await ws.send_json({"type": "ready", "pane": pane, "mode": mode})
             tasks = {asyncio.create_task(self._output(proc, ws)), asyncio.create_task(self._input(proc, ws, mode, stats)),
-                     asyncio.create_task(self._recheck(request["peer"], mode))}
+                     asyncio.create_task(self._recheck(request["peer"], mode)), asyncio.create_task(self._stopping())}
             try:
                 done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             finally:
@@ -296,7 +317,11 @@ class Gateway:
             for task in done:
                 if (exc := task.exception()) and not isinstance(exc, ConnectionError):
                     log.error("terminal stream failed", exc_info=exc)
-            await _stop(proc)  # before the goodbye: Herdr gives the pane its desktop size back when the controller goes
+            # Before the goodbye: Herdr gives the pane its desktop size back when the controller goes.
+            if code == CLOSE_REVOKED:
+                await _stop(proc)
+            else:
+                await _finish(proc)
             if not ws.closed:
                 try:
                     async with asyncio.timeout(5):  # a client that stopped reading must not hold its slot
@@ -318,7 +343,14 @@ class Gateway:
     async def _output(self, proc: asyncio.subprocess.Process, ws: web.WebSocketResponse) -> tuple[int, str]:
         assert proc.stdout is not None
         size = None
-        while line := await proc.stdout.readline():
+
+        async def send(message: Awaitable[None]) -> None:
+            try:
+                await message
+            except ConnectionError:
+                pass  # the client left; _input ends the stream once it has passed on what the client typed before that
+
+        async for line in _records(proc.stdout):
             record = json.loads(line)
             if record.get("type") == "terminal.closed":
                 return WSCloseCode.OK, str(record.get("reason") or "closed")
@@ -326,13 +358,16 @@ class Gateway:
                 continue
             if (now := (record["width"], record["height"])) != size:
                 size = now
-                await ws.send_json({"type": "size", "cols": now[0], "rows": now[1]})
-            await ws.send_bytes(base64.b64decode(record["bytes"]))
+                await send(ws.send_json({"type": "size", "cols": now[0], "rows": now[1]}))
+            await send(ws.send_bytes(base64.b64decode(record["bytes"])))
         return WSCloseCode.OK, "herdr ended the stream"
 
     async def _input(self, proc: asyncio.subprocess.Process, ws: web.WebSocketResponse, mode: str, stats: dict[str, int]) -> tuple[int, str]:
         assert proc.stdin is not None
         async for msg in ws:
+            if msg.type == WSMsgType.ERROR:  # aiohttp has closed the socket already, so this reason is for the audit log
+                too_big = getattr(msg.data, "code", None) == WSCloseCode.MESSAGE_TOO_BIG
+                return WSCloseCode.MESSAGE_TOO_BIG, f"message over {MAX_INPUT_BYTES} bytes" if too_big else "broken connection"
             if msg.type not in (WSMsgType.BINARY, WSMsgType.TEXT):
                 break
             if mode != "control":
@@ -349,12 +384,45 @@ class Gateway:
             await proc.stdin.drain()
         return WSCloseCode.OK, "client left"
 
+    async def _stopping(self) -> tuple[int, str]:
+        await self.stopping.wait()
+        return WSCloseCode.GOING_AWAY, "the gateway is stopping"
+
     async def _recheck(self, peer: str | None, mode: str) -> tuple[int, str]:
         while True:
             await asyncio.sleep(self.cfg.recheck_seconds)
             _, level = await self._identify(peer)
             if level is None or (mode == "control" and level != "control"):
                 return CLOSE_REVOKED, "access was revoked"
+
+
+async def _records(stdout: asyncio.StreamReader) -> AsyncIterator[bytes]:
+    """NDJSON lines of any size up to MAX_RECORD_BYTES. ``readline`` would need a buffer of that size, and then a slow client
+    gets megabytes of stale frames; with a small one the pipe fills and Herdr itself skips to the current screen."""
+    parts, size = [], 0
+    while chunk := await stdout.read(64 * 1024):
+        *lines, rest = chunk.split(b"\n")
+        for line in lines:
+            yield b"".join([*parts, line])
+            parts, size = [], 0
+        parts.append(rest)
+        size += len(rest)
+        if size > MAX_RECORD_BYTES:
+            raise ValueError("herdr sent an oversized record")
+
+
+async def _finish(proc: asyncio.subprocess.Process) -> None:
+    """Let Herdr read the input already sent to it, then stop: it exits by itself at the end of its input."""
+    assert proc.stdin is not None and proc.stdout is not None
+    proc.stdin.close()
+    try:
+        async with asyncio.timeout(2):
+            while await proc.stdout.read(64 * 1024):  # a full pipe would block it
+                pass
+            await proc.wait()
+    except TimeoutError:
+        pass
+    await _stop(proc)
 
 
 async def _stop(proc: asyncio.subprocess.Process) -> None:
@@ -372,4 +440,4 @@ def serve(cfg: GatewayConfig) -> None:
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.load_cert_chain(cfg.tls_cert, cfg.tls_key)
-    web.run_app(Gateway(cfg).app(), host=cfg.bind, port=cfg.port, ssl_context=context, access_log=None)
+    web.run_app(Gateway(cfg).app(), host=cfg.bind, port=cfg.port, ssl_context=context, access_log=None, shutdown_timeout=5)

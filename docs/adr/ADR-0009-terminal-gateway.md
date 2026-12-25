@@ -44,7 +44,8 @@ Measured on the pinned Herdr 0.9.1:
 - An approved device can run anything the Herdr user can. Treat `control_nodes` like `authorized_keys`, and keep the
   device's passcode and tailnet key expiry on.
 - Identity is per device, not per app: any app on an approved iPad can reach the gateway.
-- A local reverse proxy in front hides the caller, so everybody is denied. TLS therefore ends at the gateway.
+- Connections from the host itself are refused: tailscaled reports the host's owner for them, so a local reverse proxy
+  would lend that identity to everybody. TLS therefore ends at the gateway.
 - `terminal session` is a Herdr CLI, not a versioned protocol. The tests drive the real binary, so a pin bump shows a
   break.
 - Next, as separate PRs: a live terminal in the dashboard, then the iPhone and iPad app in its own repository.

@@ -31,8 +31,13 @@ def _cmd(args: argparse.Namespace) -> int:
         print(str(exc), file=sys.stderr)
         return 1
     if args.terminal_gateway_command == "check":
-        print(json.dumps({"ok": True, "url": f"{'https' if cfg.tls_cert else 'http'}://{f'[{cfg.bind}]' if ':' in cfg.bind else cfg.bind}:{cfg.port}",
+        try:
+            ident = cfg.lookup(cfg.bind)
+            problem = None if ident else f"tailscaled does not know {cfg.bind}; is it this host's tailnet address?"
+        except (OSError, ValueError) as exc:
+            problem = f"{exc}; without it everybody is denied. Set terminal_gateway.tailscaled_socket if the socket is elsewhere"
+        print(json.dumps({"ok": problem is None, **({"problem": problem} if problem else {}), "url": f"{'https' if cfg.tls_cert else 'http'}://{f'[{cfg.bind}]' if ':' in cfg.bind else cfg.bind}:{cfg.port}",
                           "may_watch": sorted(cfg.users), "may_type_from": sorted(cfg.control_nodes), "audit_log": str(cfg.audit_log)}, indent=2))
-        return 0
+        return 1 if problem else 0
     serve(cfg)
     return 0
