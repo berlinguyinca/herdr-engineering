@@ -4,6 +4,8 @@ import platform
 import shutil
 from pathlib import Path
 
+import pytest
+
 from herdr_engineering import host_metrics
 from herdr_engineering.host_metrics import (
     parse_apt_simulate,
@@ -96,11 +98,81 @@ def test_versions_missing_tool_is_none(monkeypatch, tmp_path):
     monkeypatch.setattr(host_metrics, "_TOOL_DIRS", (str(tmp_path / "none"),))
     monkeypatch.setattr(host_metrics, "_run", lambda cmd, timeout=5.0, env=None: None)
     monkeypatch.setattr(host_metrics, "_PI_EXT_DIR", str(tmp_path / "nope"))
+    monkeypatch.setenv("AUTOSPEC_STATE_ROOT", str(tmp_path / "no-autospec"))
+    monkeypatch.delenv("AUTOSPEC_RUNTIME_ROOT", raising=False)
     v = read_versions()
     assert v["pi"] is None and v["autospec"] is None and v["tailscale"] is None
     assert v["herdr"] is None and v["herdr_eng"]
     assert v["pi_extensions"] == {}
     assert set(v) == {"herdr", "herdr_eng", "pi", "pi_extensions", "autospec", "tailscale"}
+
+
+AUTOSPEC_HEAD = "0123456789abcdef0123456789abcdef01234567"
+AUTOSPEC_RECEIPT_KEYS = ("schema=4", "repo_dir=/home/u/autospec", "head={head}", "source_sha256=" + "a" * 64,
+                         "identity_sha256=" + "b" * 64, "clean_before=1", "clean_after=1",
+                         "snapshot_sha256=" + "c" * 64, "binary_sha256=" + "d" * 64,
+                         "installed_at=2026-12-20T00:00:00Z")
+
+
+def _autospec_generation(monkeypatch, state: Path, head: str | None, env: str = "AUTOSPEC_STATE_ROOT") -> Path:
+    """The layout scripts/autospec-runtime-install.sh publishes: runtime-generations/<digest>/receipt, and the
+    `current` symlink that names the digest."""
+    root = state if env == "AUTOSPEC_RUNTIME_ROOT" else state / "runtime-generations"
+    generation = root / ("b" * 64)
+    generation.mkdir(parents=True)
+    lines = [k.format(head=head) for k in AUTOSPEC_RECEIPT_KEYS if head is not None or not k.startswith("head=")]
+    (generation / "receipt").write_text("\n".join(lines) + "\n")
+    (root / "current").symlink_to("b" * 64)
+    monkeypatch.delenv("AUTOSPEC_STATE_ROOT", raising=False)
+    monkeypatch.delenv("AUTOSPEC_RUNTIME_ROOT", raising=False)
+    monkeypatch.setenv(env, str(state))
+    return generation
+
+
+def test_autospec_version_is_the_commit_of_the_active_runtime_generation(monkeypatch, tmp_path):
+    _autospec_generation(monkeypatch, tmp_path / "state", AUTOSPEC_HEAD)
+    assert host_metrics._autospec_version() == AUTOSPEC_HEAD
+
+
+def test_autospec_version_follows_the_runtime_root_override_and_the_home_default(monkeypatch, tmp_path):
+    _autospec_generation(monkeypatch, tmp_path / "generations", AUTOSPEC_HEAD, env="AUTOSPEC_RUNTIME_ROOT")
+    assert host_metrics._autospec_version() == AUTOSPEC_HEAD
+    _autospec_generation(monkeypatch, tmp_path / "home" / ".autospec", "f" * 40)
+    monkeypatch.delenv("AUTOSPEC_STATE_ROOT")
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    assert host_metrics._autospec_version() == "f" * 40
+
+
+def test_autospec_version_never_runs_the_command(monkeypatch, tmp_path):
+    """`autospec --version` does not exist (exit 2, "unknown autospec command"): the binary is not started."""
+    ran = tmp_path / "ran"
+    stub = tmp_path / "bin" / "autospec"
+    stub.parent.mkdir()
+    stub.write_text(f"#!/bin/sh\necho x >> {ran}\necho 'unknown autospec command: --version' >&2\nexit 2\n")
+    stub.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{stub.parent}:/usr/bin:/bin")
+    monkeypatch.setattr(host_metrics, "_PI_EXT_DIR", str(tmp_path / "nope"))
+    _autospec_generation(monkeypatch, tmp_path / "state", AUTOSPEC_HEAD)
+    assert read_versions()["autospec"] == AUTOSPEC_HEAD
+    assert not ran.exists()
+
+
+@pytest.mark.parametrize("head", [None, "", "2.0", "0123456", "g" * 40, AUTOSPEC_HEAD + "0"])
+def test_autospec_version_is_none_for_a_receipt_without_a_commit(monkeypatch, tmp_path, head):
+    _autospec_generation(monkeypatch, tmp_path / "state", head)
+    assert host_metrics._autospec_version() is None
+
+
+def test_autospec_version_is_none_without_a_generation_or_with_an_unreadable_receipt(monkeypatch, tmp_path):
+    monkeypatch.delenv("AUTOSPEC_RUNTIME_ROOT", raising=False)
+    monkeypatch.setenv("AUTOSPEC_STATE_ROOT", str(tmp_path / "absent"))
+    assert host_metrics._autospec_version() is None
+    generation = _autospec_generation(monkeypatch, tmp_path / "state", AUTOSPEC_HEAD)
+    (generation / "receipt").write_bytes(b"head=\xff\xfe\n")
+    assert host_metrics._autospec_version() is None
+    (generation / "receipt").unlink()
+    (generation / "receipt").mkdir()
+    assert host_metrics._autospec_version() is None
 
 
 def test_versions_parsed(monkeypatch, tmp_path):
@@ -109,14 +181,15 @@ def test_versions_parsed(monkeypatch, tmp_path):
     (ext / "pkg" / "package.json").write_text('{"version": "1.2.3"}')
     (ext / "build-gate.ts").write_text("// x")
     monkeypatch.setattr(host_metrics, "_PI_EXT_DIR", str(ext))
-    out = {"herdr": "herdr 0.9.1\n", "pi": "0.9.1\n", "autospec": "autospec 2.0\n",
+    out = {"herdr": "herdr 0.9.1\n", "pi": "0.9.1\n",
            "tailscale": "1.76.0\n  tailscale commit: abc\n"}
+    _autospec_generation(monkeypatch, tmp_path / "autospec", AUTOSPEC_HEAD)
     monkeypatch.setattr(shutil, "which", lambda t: f"/bin/{t}")
     monkeypatch.setattr(host_metrics, "_run",
                         lambda cmd, timeout=5.0, env=None: out.get(os.path.basename(cmd[0])))
     v = read_versions()
     assert v["pi"] == "0.9.1" and v["tailscale"] == "1.76.0"
-    assert v["autospec"] == "2.0"
+    assert v["autospec"] == AUTOSPEC_HEAD
     assert v["pi_extensions"] == {"build-gate.ts": None, "pkg": "1.2.3"}
     assert v["herdr"] == "0.9.1"
     assert v["herdr_eng"]
@@ -181,7 +254,7 @@ def test_versions_find_tools_in_local_bin_without_path(monkeypatch, tmp_path):
     home = tmp_path / "home"
     bindir = home / ".local" / "bin"
     bindir.mkdir(parents=True)
-    for name, line in (("herdr", "herdr 0.9.1"), ("pi", "pi 1.4.0"), ("autospec", "autospec v2.3.1")):
+    for name, line in (("herdr", "herdr 0.9.1"), ("pi", "pi 1.4.0")):
         stub = bindir / name
         stub.write_text(f"#!/bin/sh\necho '{line}'\n")
         stub.chmod(0o755)
@@ -190,7 +263,7 @@ def test_versions_find_tools_in_local_bin_without_path(monkeypatch, tmp_path):
     monkeypatch.setattr(host_metrics, "_TOOL_DIRS", ("~/.local/bin", str(tmp_path / "usr-local-bin")))
     monkeypatch.setattr(host_metrics, "_PI_EXT_DIR", str(tmp_path / "nope"))
     v = read_versions()
-    assert v["herdr"] == "0.9.1" and v["pi"] == "1.4.0" and v["autospec"] == "2.3.1"
+    assert v["herdr"] == "0.9.1" and v["pi"] == "1.4.0"
 
 
 def test_package_scan_timeout_is_two_minutes():
