@@ -128,7 +128,7 @@ rss_mb=` every 500,000 rows or 30 s.
 ### Prewarm limits in deploy.sh
 
 The prewarm container runs with `--init`, `--memory` (and equal `--memory-swap`) and a wall-clock limit:
-`deploy.sh --checkpoint-memory LIMIT` (default `4g`) and `--checkpoint-timeout SECONDS` (default 21600, 6 h: the measured full replay of 24.4M rows is ~9,700 s after this change, 11,157 s before; 2x headroom for growth).
+`deploy.sh --checkpoint-memory LIMIT` (default `8g`) and `--checkpoint-timeout SECONDS` (default 21600, 6 h: the measured full replay of 24.4M rows is ~9,700 s after this change, 11,157 s before; 2x headroom for growth).
 
 Deploy prewarm requires a verified checkpoint for the candidate projection schema and policy. The candidate checks its
 recovery plan in PostgreSQL before applying migrations. If no candidate can be used, deploy reports
@@ -139,7 +139,7 @@ candidate's actual checkpoint. Pass `--allow-full-replay` on a regular deploy on
 rebuild from the journal. Older targets without the compatibility check require this override. The dedicated job
 (`--checkpoint-only --allow-full-replay`) defaults to `48g` because the 81 GB Bender rehearsal
 hit the 4 GiB limit during journal replay and exceeded 31 GiB on a larger run. Regular deploys
-use `4g` by default. Set `--checkpoint-memory` explicitly to match the host and measured workload.
+use `8g` by default. Set `--checkpoint-memory` explicitly to match the host and measured workload.
 
 The limit is enforced by polling the backgrounded `docker run` (bash defers signals while waiting on a
 foreground child, so `timeout` could not stop it), then `docker kill`. Exceeding either limit takes the
