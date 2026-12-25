@@ -1,0 +1,52 @@
+# Terminal gateway
+
+Live terminals of this host's Herdr panes over a WebSocket, for the dashboard and the planned iPhone and iPad app. Why it
+is built this way: [ADR-0009](../adr/ADR-0009-terminal-gateway.md). It is a prototype: no client ships yet, and nothing
+installs or starts it for you.
+
+## Set up a host
+
+Install the extra (`pip install 'herdr-engineering[terminal-gateway]'` into the `herdr-eng` venv), then add this to
+`~/.config/herdr-engineering/config.yaml`. A repository's own config file cannot set it.
+
+```yaml
+terminal_gateway:
+  bind: 100.64.0.7                          # this host's tailnet IP (`tailscale ip -4`); nothing else is accepted
+  users: [alice@example.com]                # tailnet logins that may watch
+  control_nodes: [alice-ipad.tail1.ts.net]  # devices of those users that may also type; omit for watch-only
+  # port: 29990
+  # hosts: [bender.tail1.ts.net]            # names clients use; an IP address always works
+  # origins: ["https://dash.example"]       # web pages that may connect
+  # tls_cert / tls_key: PEM files           # needed when the page is https; restart after renewal
+  # audit_log, max_streams (32), recheck_seconds (30), herdr_session, herdr_bin
+```
+
+`herdr-eng terminal-gateway check` prints who may watch and type. `herdr-eng terminal-gateway serve` runs it in the
+foreground as the user who owns the Herdr server; that user must be able to read tailscaled's socket.
+
+## Revoke a device
+
+Remove it from `control_nodes` and restart the gateway, or remove it from the tailnet. A removed device's open terminals
+end within `recheck_seconds`.
+
+## API
+
+| Request | Answer |
+|---|---|
+| `GET /v1/whoami` | `{user, node, access}`; access is `observe` or `control` |
+| `GET /v1/panes` | this host's panes with agent and status |
+| `GET /v1/panes/{pane}/terminal` (WebSocket) | query: `mode=observe\|control`, `cols`, `rows`, `takeover=1` |
+
+Server messages: binary frames are raw ANSI bytes for a terminal emulator. Text frames are `{"type":"ready"}`,
+`{"type":"size","cols","rows"}` before the first frame of a new size, and `{"type":"closed","reason"}`.
+Client messages, `control` only: binary frames are typed bytes. Text frames are `resize` (`cols`, `rows`), `scroll`
+(`direction`, `lines`), `mouse` (`action`, `button`, `column`, `row`) and `release`. Close code 4403 means access was revoked.
+
+## Know before you type
+
+- `control` resizes the pane for everyone until it is released or disconnected. `observe` does not.
+- One controller at a time; `takeover=1` replaces the other one.
+- Watchers cannot scroll back.
+
+The audit log is `~/.local/share/herdr-engineering/state/terminal-gateway.jsonl` (0600). It never contains what was
+typed. It is not rotated yet.

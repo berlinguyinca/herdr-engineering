@@ -320,6 +320,8 @@ def _build_parser() -> argparse.ArgumentParser:
     _register_supervisor(sub)
     from .settings_cli import register as _register_settings
     _register_settings(sub)
+    from .terminal_gateway_cli import register as _register_terminal_gateway
+    _register_terminal_gateway(sub)
 
     # fleet ----------------------------------------------------------------
     p = sub.add_parser("fleet", help="one-command fleet onboarding + version sync")

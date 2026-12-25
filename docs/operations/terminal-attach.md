@@ -3,7 +3,8 @@
 The operator browses the dashboard from any machine in the fabric, and an agent's HerdR
 server may run on another host (for example beast). A browser cannot open a terminal on the
 machine you are browsing from: the dashboard has no in-browser terminal and there is no
-URL-scheme handler. The server must also never spawn a terminal itself. So the **Terminal**
+URL-scheme handler. The control plane must also never spawn a terminal itself (live terminals come
+from each host's own opt-in [terminal gateway](terminal-gateway.md), which the dashboard does not use yet). So the **Terminal**
 button on an agent page only shows the exact command, and you run it in a terminal on your
 own machine.
 
