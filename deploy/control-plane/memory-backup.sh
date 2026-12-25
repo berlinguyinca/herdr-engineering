@@ -81,19 +81,25 @@ OBJ_PATH=/data
 
 # partial files this run created, removed on any exit; long children run in the background and are waited for, so a trapped
 # signal is handled at once instead of after the child (bash defers traps while a foreground command runs)
-PARTIALS=(); CHILD=""
-cleanup() { [ "${#PARTIALS[@]}" -eq 0 ] || rm -f -- "${PARTIALS[@]}"; }
+RUN_ID="$$-$RANDOM$RANDOM$RANDOM"; PARTIAL_N=0
+cleanup() { rm -f -- "$DEST/.partial-$RUN_ID-"*; }
+# Stop the running child. Asked for with `jobs`, since a signal can land before the script notes the pid, and repeated
+# until it is gone: a child that was only just forked still has this script's trap and swallows a single TERM.
 on_signal() {
   trap '' TERM INT
-  if [ -n "$CHILD" ]; then kill "$CHILD" 2>/dev/null || true; wait "$CHILD" 2>/dev/null || true; fi
+  local child
+  child="$(jobs -pr)"
+  while [ -n "$child" ] && kill $child 2>/dev/null; do sleep 0.2; child="$(jobs -pr)"; done
   exit "$1"
 }
 trap cleanup EXIT
 trap 'on_signal 143' TERM
 trap 'on_signal 130' INT
 # run_child CMD...: run CMD like a foreground command (same redirections, stdin kept) but interruptible
-run_child() { "$@" <&0 & CHILD=$!; local rc=0; wait "$CHILD" || rc=$?; CHILD=""; return "$rc"; }
-new_partial() { part="$(mktemp "$DEST/.partial-XXXXXX")"; PARTIALS+=("$part"); }   # sets $part (no subshell: the trap must see it)
+run_child() { "$@" <&0 & local rc=0; wait "$!" || rc=$?; return "$rc"; }
+# new_partial: create an empty partial file (never an existing one) and set $part. No mktemp: bash can drop a SIGINT that
+# arrives while it waits for a short command, and the run would then go on to the end of the dump.
+new_partial() { PARTIAL_N=$((PARTIAL_N + 1)); part="$DEST/.partial-$RUN_ID-$PARTIAL_N"; set -o noclobber; : > "$part"; set +o noclobber; }
 
 private_dest() {
   [ ! -L "$DEST" ] || { echo "backup directory cannot be a symlink" >&2; return 1; }
