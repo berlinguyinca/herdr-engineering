@@ -8,6 +8,8 @@
 #   lowdisk    every 15 m  herdr-eng disk-hygiene run --only lowdisk     (below the free-space threshold, shut down
 #                                                                          unreferenced booted simulators; macOS only)
 # Linux: systemd user timers. macOS: launchd LaunchAgents. Re-running is idempotent.
+# Every job runs through ~/.local/share/herdr-engineering/bin/herdr-job-run (a copy of scripts/herdr-job-run),
+# which records a failed run and notifies, even when herdr-eng itself cannot start.
 #
 #   scripts/install-disk-hygiene.sh [install|uninstall|status] [--dry-run] [--no-load]
 #
@@ -17,8 +19,9 @@
 # CARRIED lists the exceptions: each is written into the unit/plist when set at install time, so the
 # jobs read the same git config and ignore file (XDG_CONFIG_HOME, GIT_CONFIG_GLOBAL) and the same
 # Claude sessions (CLAUDE_CONFIG_DIR) as the user's own shell. Re-run the installer after changing one.
-CARRIED="XDG_CONFIG_HOME GIT_CONFIG_GLOBAL CLAUDE_CONFIG_DIR"
-# Environment: HERDR_ENG (binary, default: herdr-eng on PATH, else <repo>/.venv/bin/herdr-eng).
+CARRIED="XDG_CONFIG_HOME GIT_CONFIG_GLOBAL CLAUDE_CONFIG_DIR HERDR_ENGINEERING_STATE"
+# Environment: HERDR_ENG (binary; default: the first that runs of ~/.local/bin/herdr-eng, herdr-eng on
+# PATH, <repo>/.venv/bin/herdr-eng).
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -31,9 +34,14 @@ for arg in "$@"; do
     *) echo "unknown option: $arg" >&2; exit 2 ;;
   esac
 done
-HERDR_ENG="${HERDR_ENG:-$(command -v herdr-eng || true)}"
-[ -n "$HERDR_ENG" ] || HERDR_ENG="$REPO_ROOT/.venv/bin/herdr-eng"
-[ -x "$HERDR_ENG" ] || { echo "herdr-eng not found (set HERDR_ENG)" >&2; exit 1; }
+# shellcheck source=scripts/job-install-lib.sh
+. "$REPO_ROOT/scripts/job-install-lib.sh"
+if [ "$ACTION" = install ]; then
+  pick_herdr_eng || exit 1
+  [ "$DRY" = 1 ] || install_job_run
+else
+  HERDR_ENG="${HERDR_ENG:-herdr-eng}"  # only rendered, never run
+fi
 case "$(uname -s)" in
   Darwin) JOBS="worktrees docker tmp xcode lowdisk" ;;
   *) JOBS="worktrees docker tmp" ;;  # xcode and lowdisk are macOS-only jobs
@@ -63,7 +71,7 @@ Description=HerdR Engineering disk hygiene ($job)
 Type=oneshot
 Environment=\"HERDR_ENGINEERING_CONFIG=%h/.config/herdr-engineering/config.yaml\"
 Environment=\"PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin\"$xdg
-ExecStart=\"$HERDR_ENG\" disk-hygiene run --only $job --json
+ExecStart=\"$JOB_RUN\" disk-hygiene-$job \"$HERDR_ENG\" disk-hygiene run --only $job --json
 Nice=19
 IOSchedulingClass=idle
 UMask=0077"
@@ -114,6 +122,7 @@ macos() {
 <plist version=\"1.0\"><dict>
   <key>Label</key><string>$label</string>
   <key>ProgramArguments</key><array>
+    <string>$JOB_RUN</string><string>disk-hygiene-$job</string>
     <string>$HERDR_ENG</string><string>disk-hygiene</string><string>run</string>
     <string>--only</string><string>$job</string><string>--json</string>
   </array>

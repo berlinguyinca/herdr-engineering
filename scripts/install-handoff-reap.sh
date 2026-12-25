@@ -12,8 +12,9 @@
 #     interval_minutes: 15     # divides 60
 #     legacy_roots: []         # <project>/.herdr/handoffs directories to import into the shared store
 # `herdr-eng handoff-reap status` prints the policy this script reads. The job never passes
-# the unrecorded-records flag to reap. Environment: HERDR_ENG (binary; default: herdr-eng on PATH,
-# else <repo>/.venv/bin/herdr-eng).
+# the unrecorded-records flag to reap. The job runs through herdr-job-run (scripts/herdr-job-run), which
+# records a failed run and notifies. Environment: HERDR_ENG (binary; default: the first that runs of
+# ~/.local/bin/herdr-eng, herdr-eng on PATH, <repo>/.venv/bin/herdr-eng).
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -26,9 +27,12 @@ for arg in "$@"; do
     *) echo "unknown option: $arg" >&2; exit 2 ;;
   esac
 done
-HERDR_ENG="${HERDR_ENG:-$(command -v herdr-eng || true)}"
-[ -n "$HERDR_ENG" ] || HERDR_ENG="$REPO_ROOT/.venv/bin/herdr-eng"
-[ -x "$HERDR_ENG" ] || { echo "herdr-eng not found (set HERDR_ENG)" >&2; exit 1; }
+# shellcheck source=scripts/job-install-lib.sh
+. "$REPO_ROOT/scripts/job-install-lib.sh"
+if [ "$ACTION" = install ]; then
+  pick_herdr_eng || exit 1
+  [ "$DRY" = 1 ] || install_job_run
+fi
 
 # The policy comes from the YAML via herdr-eng itself (one parser, fail closed). Anything unreadable = off, 15 min.
 ENABLED=false; INTERVAL=15
@@ -46,8 +50,13 @@ fi
 write() { # path, content
   if [ "$DRY" = 1 ]; then printf '== %s\n%s\n' "$1" "$2"; else mkdir -p "$(dirname "$1")"; printf '%s\n' "$2" > "$1"; fi
 }
+# HERDR_ENGINEERING_STATE is written into the job when set at install time (as install-disk-hygiene.sh does), so
+# the wrapper's failure marker lands where `herdr-eng disk-hygiene status` looks. Re-run after changing it.
+insert_after() { # text, marker, addition: puts the addition right after the first marker
+  printf '%s%s%s%s' "${1%%"$2"*}" "$2" "$3" "${1#*"$2"}"
+}
 render() { # template
-  sed -e "s|__HERDR_ENG__|\"${HERDR_ENG//|/\\|}\"|g" -e "s|__INTERVAL_MINUTES__|$INTERVAL|g" "$1"
+  sed -e "s|__JOB_RUN__|\"${JOB_RUN//|/\\|}\"|g" -e "s|__HERDR_ENG__|\"${HERDR_ENG//|/\\|}\"|g" -e "s|__INTERVAL_MINUTES__|$INTERVAL|g" "$1"
 }
 
 linux() {
@@ -57,7 +66,13 @@ linux() {
     rm -f "${dir:?}/$unit.service" "${dir:?}/$unit.timer"; return 0
   fi
   if [ "$ACTION" = status ]; then systemctl --user list-timers "$unit.timer" --no-pager || true; return 0; fi
-  write "$dir/$unit.service" "$(render "$REPO_ROOT/scripts/$unit.service")"
+  local service
+  service="$(render "$REPO_ROOT/scripts/$unit.service")"
+  if [ -n "${HERDR_ENGINEERING_STATE:-}" ]; then
+    service="$(insert_after "$service" "[Service]" "
+Environment=\"HERDR_ENGINEERING_STATE=${HERDR_ENGINEERING_STATE//%/%%}\"")"
+  fi
+  write "$dir/$unit.service" "$service"
   write "$dir/$unit.timer" "$(render "$REPO_ROOT/scripts/$unit.timer")"
   [ "$DRY" = 1 ] && return 0
   [ "$LOAD" = 1 ] || { echo "handoff-reap: unit files written, not loaded (--no-load); policy enabled=$ENABLED"; return 0; }
@@ -83,8 +98,16 @@ macos() {
     rm -f "${dir:?}/$label.plist"; return 0
   fi
   if [ "$ACTION" = status ]; then launchctl print "gui/$(id -u)/$label" 2>/dev/null | sed -n '1,4p' || echo "$label: not loaded"; return 0; fi
-  write "$plist" "$(sed -e "s|__HERDR_ENG__|${HERDR_ENG//|/\\|}|g" -e "s|__HOME__|$HOME|g" \
+  local content state
+  content="$(sed -e "s|__JOB_RUN__|${JOB_RUN//|/\\|}|g" -e "s|__HERDR_ENG__|${HERDR_ENG//|/\\|}|g" -e "s|__HOME__|$HOME|g" \
       -e "s|__INTERVAL_SECONDS__|$((INTERVAL * 60))|g" -e "s|__PATH__|${AGENT_PATH//|/\\|}|g" "$REPO_ROOT/scripts/$label.plist")"
+  if [ -n "${HERDR_ENGINEERING_STATE:-}" ]; then
+    state="${HERDR_ENGINEERING_STATE//&/&amp;}"; state="${state//</&lt;}"; state="${state//>/&gt;}"
+    content="$(insert_after "$content" "<string>$AGENT_PATH</string>" "
+    <key>HERDR_ENGINEERING_STATE</key>
+    <string>$state</string>")"
+  fi
+  write "$plist" "$content"
   [ "$DRY" = 1 ] && return 0
   [ "$LOAD" = 1 ] || { echo "handoff-reap: agent written, not loaded (--no-load); policy enabled=$ENABLED"; return 0; }
   launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
