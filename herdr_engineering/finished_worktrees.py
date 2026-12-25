@@ -44,6 +44,7 @@ from .worktree_archive import (
 )
 
 MIN_IDLE_DAYS = 3.0
+LS_REMOTE_TIMEOUT = 60
 # Also rebuildable here (and only here): archiving these would cost gigabytes for nothing.
 _ALSO_REBUILDABLE = (".angular", "DerivedData", ".dd", ".dd-device", ".nyc_output", ".bloop", ".metals",
                      ".scala-build", ".bsp", ".hypothesis", ".eslintcache", "go.work.sum", "next-env.d.ts",
@@ -103,7 +104,12 @@ def _linked_children(roots: Iterable[str]) -> list[tuple[Path, Path]]:
 
 def _advertised(common: Path, cache: dict[Path, list[str] | None]) -> list[str]:
     if common not in cache:
-        listing = _git(common, "ls-remote", "origin", "refs/heads/*", "refs/pull/*/head", timeout=60)
+        cache[common] = None  # a remote that hangs is not asked again for the next worktree
+        try:
+            listing = _git(common, "ls-remote", "origin", "refs/heads/*", "refs/pull/*/head",
+                           timeout=LS_REMOTE_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            raise Refusal("remote_unreachable", f"{common}: origin did not answer in time") from None
         cache[common] = ([line.split()[0] for line in listing.stdout.splitlines() if line.strip()]
                          if listing.returncode == 0 else None)
     tips = cache[common]
@@ -240,7 +246,10 @@ def reap_finished(roots: Iterable[str], *, ttl_days: float, rebuildable: tuple[s
     advertised: dict[Path, list[str] | None] = {}
     repos: dict[str, dict[str, Any]] = {}
     for root, path in _linked_children(roots):
-        common = _git(path, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip()
+        try:
+            common = _git(path, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            common = ""  # one hanging or broken child must not end the sweep; it is refused and reported below
         if only_repos and (not common or _real(common) not in wanted):
             continue
         entry = repos.setdefault(common, {"repo": common, "finished_root": True, "worktrees": []})

@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 
+from herdr_engineering import finished_worktrees
 from herdr_engineering.cleanup_command import Refusal, cleanup, configured_roots
 from herdr_engineering.disk_hygiene import load_policy, reap_worktrees
 from herdr_engineering.finished_worktrees import gh_open_pr
@@ -254,6 +255,21 @@ def test_unreachable_remote_kept(env: Env) -> None:
     wt = env.worktree("done")
     env.origin.rename(env.base / "gone.git")
     kept(env, wt, "remote_unreachable")
+
+
+def test_a_hanging_remote_is_asked_once_and_keeps_every_worktree(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    asked = env.base / "asked"
+    hang = env.base / "hang"
+    hang.write_text(f"#!/bin/sh\necho x >> '{asked}'\nexec sleep 20\n")
+    hang.chmod(0o755)
+    env.worktree("one")
+    env.worktree("two")
+    git(env.repo, "config", "protocol.ext.allow", "always")
+    git(env.repo, "remote", "set-url", "origin", f"ext::{hang}")
+    monkeypatch.setattr(finished_worktrees, "LS_REMOTE_TIMEOUT", 3)
+    rows = reap(env)
+    assert {n: r["reason"] for n, r in rows.items()} == dict.fromkeys(("one", "two"), "remote_unreachable")
+    assert asked.read_text().split() == ["x"]
 
 
 def test_main_checkout_grandchildren_and_symlinks_are_never_touched(env: Env) -> None:

@@ -45,8 +45,12 @@ stop() {
 }
 trap stop TERM INT HUP
 
-"$@" <&0 &  # in the background: sh runs a trap only once a foreground command has ended
+# In the background, because sh runs a trap only once a foreground command has ended. dash points the stdin of a
+# background command at /dev/null, hence the copy.
+exec 3<&0
+"$@" <&3 3<&- &
 child=$!
+exec 3<&-
 [ -z "$stopped" ] || kill -TERM "$child" 2>/dev/null  # stopped before the child was known
 wait "$child"
 code=$?

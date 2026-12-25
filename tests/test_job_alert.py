@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import plistlib
+import shutil
 import signal
 import subprocess
 import sys
@@ -119,8 +120,11 @@ def test_a_job_stopped_by_the_service_manager_is_recorded(tmp_path: Path, ignore
     assert "exit=143" in marker.read_text() and len(log.read_text().splitlines()) == 1
 
 
-def test_the_command_still_reads_the_wrappers_stdin(tmp_path: Path) -> None:
-    out = subprocess.run(["sh", str(WRAPPER), "j", "cat"], input="text", env=base_env(tmp_path),
+@pytest.mark.parametrize("shell", ["sh", "dash", "bash"])
+def test_the_command_still_reads_the_wrappers_stdin(tmp_path: Path, shell: str) -> None:
+    if shutil.which(shell) is None:
+        pytest.skip(f"no {shell} here")
+    out = subprocess.run([shell, str(WRAPPER), "j", "cat"], input="text", env=base_env(tmp_path),
                          capture_output=True, text=True, check=True, timeout=30).stdout
     assert out == "text"
 
