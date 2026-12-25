@@ -44,7 +44,7 @@ def test_viewer_has_shared_by_bar_and_signin_notice_when_signed_out(tmp_path):
         assert "Shared by Dana Lee · Results · expires in 1 day" in page
         assert NOTICE in page and "Sign in to keep this" in page
         assert f'href="/s/{TOKEN}/signin"' in page
-        assert "hello" in page                                   # the content is still there
+        assert "<iframe" in page and "hello" not in page
     finally:
         e.close()
 

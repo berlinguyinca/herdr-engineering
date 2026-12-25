@@ -982,6 +982,29 @@ def inject_mode_switch(data: bytes, link: bytes) -> bytes | None:
     return None if cut is None else data[:cut] + link + data[cut:]
 
 
+def framed_page(
+    data: bytes, controls: bytes, csp: str, child: bool
+) -> tuple[bytes, str, str]:
+    """Only the outer document owns controls. A query alone never selects the child."""
+    if child:
+        return data, csp.replace("frame-ancestors 'none'", "frame-ancestors 'self'"), "-content1"
+    outer = (
+        b'<!doctype html><html><head><meta charset="utf-8">'
+        b'<meta name="viewport" content="width=device-width,initial-scale=1">'
+        b'<title>Shared page</title></head>'
+        b'<body style="margin:0;height:100vh;display:flex;flex-direction:column">'
+        b'<header style="max-height:50vh;overflow:auto;flex:none;overflow-wrap:anywhere">'
+        + controls.replace(b"position:fixed", b"position:static")
+        + b'</header><iframe title="Shared content" sandbox="allow-scripts allow-downloads" '
+        b'style="border:0;flex:1;width:100%;min-height:0" src="?__herdr_content=1"></iframe></body></html>'
+    )
+    policy = (
+        "default-src 'none'; style-src 'unsafe-inline'; frame-src 'self'; "
+        "frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+    )
+    return outer, policy, "-frame1"
+
+
 def labelled_html(data: bytes, content_type: str, bar: bytes, link: bytes = b"") -> bytes | None:
     """``data`` with ``bar`` (and then ``link``) inserted where a browser will render the bar as a top-level element, or
     None when that cannot be shown: non-ASCII-compatible bytes, markup the strict gate calls ambiguous
@@ -1093,7 +1116,9 @@ def serve_bundle_file(handler, state: dict, rel_path: str, *, cors: bool = True,
         is_html = content_type_for(name).split(";")[0].strip() == "text/html"
         shared_by = state.get("shared_by") if is_html else None
         bar = shared_by_bar(shared_by) if isinstance(shared_by, str) else b""
-        if is_html and (bar or mode_switch is not None or landing):
+        child = (handler.headers.get_all("Sec-Fetch-Dest") == ["iframe"]
+                 and (isinstance(state.get("shared_by"), str) or state.get("audience") == "public"))
+        if is_html and (bar or mode_switch is not None or landing or child):
             if size > MODE_SWITCH_MAX_BYTES:
                 if bar:      # a labelled page is never served unlabelled
                     deny(handler, state, "banner_unavailable", actor)
@@ -1114,9 +1139,24 @@ def serve_bundle_file(handler, state: dict, rel_path: str, *, cors: bool = True,
                 if injected is not None:
                     suffix = ((SHARED_BY_ETAG_SUFFIX if bar else "") + (MODE_SWITCH_ETAG_SUFFIX if mode_switch is not None else "")
                               + (_landing_tag(landing) if landing else ""))
+                    if bar or landing or child:
+                        injected, csp, variant = framed_page(data, bar + link, csp, child)
+                        suffix = variant + suffix
                     return _serve_with_link(handler, state, name, item, injected, csp, cors=cors, actor=actor,
-                                            etag_suffix=suffix, claim=claim)
+                                            etag_suffix=suffix, claim=claim, child=child)
+        # Sibling files may be navigated inside a shared page. Keep direct views unframeable.
+        if child and not is_html:
+            etag = etag[:-1] + '-framed-file1"'
         headers = _content_headers(name, etag, csp, sandbox_pdf=sandbox_pdf)
+        if child and not is_html:
+            # Sandboxed frames cannot load a browser's PDF plug-in. Offer the file as a download.
+            headers = [
+                (key, "attachment" if key == "Content-Disposition" else
+                 value.replace("frame-ancestors 'none'", "frame-ancestors 'self'")
+                 if key == "Content-Security-Policy" else value)
+                for key, value in headers
+            ]
+            headers.append(("Vary", "Sec-Fetch-Dest"))
         if _announces_body(handler):
             handler.close_connection = True
         if_match = handler.headers.get("If-Match")
@@ -1197,7 +1237,7 @@ def _serve_rich(handler, state: dict, item: dict, fd: int, actor: str) -> bool:
 
 def _serve_with_link(handler, state: dict, name: str, item: dict, body: bytes, csp: str, *, cors: bool,
                      actor: str, etag_suffix: str = MODE_SWITCH_ETAG_SUFFIX,
-                     claim: tuple[str, str] | None = None) -> bool:
+                     claim: tuple[str, str] | None = None, child: bool = False) -> bool:
     """The full 200 of ``body`` (an HTML file with the mode-switch link injected; see ``serve_bundle_file``). The ETag is
     the index sha256 plus ``-m1``, as for the raw file (the same size-only integrity check as the raw route)."""
     etag = f'"{item["sha256"]}{etag_suffix}"'
@@ -1218,7 +1258,7 @@ def _serve_with_link(handler, state: dict, name: str, item: dict, body: bytes, c
             _send_headers(handler, 304, [h for h in headers if h[0] != "Content-Type"], cors=cors)
             return True
     _send_headers(handler, 200, headers + [("Content-Length", str(len(body)))], cors=cors)
-    if handler.command == "GET" and name == state.get("entry"):
+    if not child and handler.command == "GET" and name == state.get("entry"):
         _record_event(handler.server.events.opened, state["share_id"], actor, {"file": name[:200]})
         _record_claim(handler, state["share_id"], claim)
     if handler.command != "HEAD":
@@ -1453,7 +1493,7 @@ class ShareHandler(BaseHTTPRequestHandler):
         shared_by = state.get("shared_by")
         if state.get("audience") == "lab" and not isinstance(shared_by, str):
             return None                     # operator-made lab links keep their no-banner pages
-        return self._landing_bar(state, token, signed_in=signed_in, margin_top=38 if isinstance(shared_by, str) else 0)
+        return self._landing_bar(state, token, signed_in=signed_in, margin_top=0)
 
     def _claim_identity(self, state: ShareState) -> tuple[str, str] | None:
         """(verified identity, session) from this public link's claim cookie, or None (signed out, forged, expired)."""

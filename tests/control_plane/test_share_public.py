@@ -786,8 +786,8 @@ def test_public_member_html_page_has_one_escaped_bar_before_content(tmp_path):
         assert status == 200 and body.count(BAR_MARK) == 1
         assert b"<img" not in body and b"Shared by &lt;img src=x onerror=alert(1)&gt;&amp;&quot;&#x27;" in body
         assert "content was not reviewed by the operator" in body.decode()
-        assert body.index(BAR_MARK) < body.index(b"<p>hello</p>")
-        assert body.index(b"<BODY class=x onload=1>") < body.index(BAR_MARK)      # the real body tag, not the decoys
+        assert body.index(BAR_MARK) < body.index(b"<iframe")
+        assert b"onload=1" not in body
         assert int(h["content-length"]) == len(body) and "accept-ranges" not in h
         assert h["etag"].endswith('-b1"')
     finally:
@@ -798,7 +798,8 @@ def test_page_without_any_anchor_tag_gets_the_bar_first(tmp_path):
     e = banner_env(tmp_path, "Al")
     try:
         body = e.request("GET", f("bare.html"))[2]
-        assert body.startswith(b"<div data-herdr-shared-by") and body.count(BAR_MARK) == 1 and body.endswith(NO_ANCHOR)
+        assert body.count(BAR_MARK) == 1 and NO_ANCHOR not in body
+        assert e.request("GET", f("bare.html"), {"Sec-Fetch-Dest": "iframe"})[2] == NO_ANCHOR
     finally:
         e.close()
 
@@ -909,7 +910,7 @@ def test_uppercase_tags_without_attributes_and_an_empty_file(tmp_path):
     e = Env(tmp_path, files=files, state_extra={"shared_by": "Al"})
     try:
         body = e.request("GET", f("index.html"))[2]
-        assert body.count(BAR_MARK) == 1 and body.index(b"<BODY>") < body.index(BAR_MARK) < body.index(b"<P>")
+        assert body.count(BAR_MARK) == 1 and body.index(BAR_MARK) < body.index(b"<iframe")
         assert e.request("GET", f("empty.html"))[2].count(BAR_MARK) == 1
     finally:
         e.close()
@@ -1249,3 +1250,32 @@ def test_public_share_of_a_report_preview_delivers_its_link_preview_meta_unsanit
     for needle in ('<meta property="og:title" content="', '<meta property="og:type" content="article">',
                    '<meta name="twitter:card" content="summary">', '<meta name="description" content="'):
         assert needle in head, needle
+
+
+def test_author_script_only_in_sandbox(tmp_path):
+    e = banner_env(tmp_path)
+    try:
+        status, h, body = e.request("GET", f("index.html"))
+        assert status == 200 and BAR_MARK in body and b"<script>" not in body
+        assert b'sandbox="allow-scripts allow-downloads"' in body
+        url = f("index.html") + "?__herdr_content=1"
+        status, headers, data = e.request("GET", url, {"Sec-Fetch-Dest": "iframe"})
+        assert status == 200 and data == SCRIPTY
+        assert "frame-ancestors 'self'" in headers["content-security-policy"]
+        assert headers["etag"] != h["etag"]
+        assert e.request("GET", url, {"Sec-Fetch-Dest": "document"})[2] == body
+    finally:
+        e.close()
+
+
+def test_framed_sibling_navigation(tmp_path):
+    e = banner_env(tmp_path)
+    try:
+        status, headers, data = e.request("GET", f("n.txt"), {"Sec-Fetch-Dest": "iframe"})
+        assert status == 200 and data == BANNER_FILES["n.txt"]
+        assert "frame-ancestors 'self'" in headers["content-security-policy"]
+        direct = e.request("GET", f("n.txt"))[1]
+        assert "frame-ancestors 'none'" in direct["content-security-policy"]
+        assert headers["etag"] != direct["etag"]
+    finally:
+        e.close()

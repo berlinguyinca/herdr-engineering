@@ -123,6 +123,7 @@ from .share_http import (
     content_headers,
     decode_rel_path,
     etag_matches,
+    framed_page,
     inject_mode_switch,
     labelled_html,
     landing_bar,
@@ -255,7 +256,9 @@ class LabSettings:
     static_dir: Path
     viewer_csp: str
     config_json: bytes
-    access: AccessRegistry | None = None  # None: not enforcing (the default), the door behaves as before
+    access: AccessRegistry | None = (
+        None  # None: not enforcing (the default), the door behaves as before
+    )
     access_spool: Path | None = None
 
 
@@ -319,7 +322,9 @@ def lab_settings(config: PublicConfig, now: Callable[[], float] = time.time) -> 
         )
         if enforcing
         else None,
-        access_spool=Path(config.access_spool_dir) if enforcing and config.access_spool_dir else None,
+        access_spool=Path(config.access_spool_dir)
+        if enforcing and config.access_spool_dir
+        else None,
     )
 
 
@@ -764,7 +769,9 @@ class PublicSurface:
         actor = got["identity"]
         revoked = await self.access_recheck(lab, actor, got["groups"])
         if revoked is not None:
-            return await self.deny(revoked, state["share_id"], actor)  # disabled since the session: it ends within the cache window
+            return await self.deny(
+                revoked, state["share_id"], actor
+            )  # disabled since the session: it ends within the cache window
         enabled = self.annotations_enabled
         if route == "lab_file":
             rel = "/".join(parts[6:])
@@ -912,7 +919,7 @@ class PublicSurface:
         name = decode_rel_path(rel)
         if name is None or content_type_for(name).split(";")[0].strip() != "text/html":
             return None
-        return self.landing_bar(state, token, signed_in=signed_in, margin_top=38)
+        return self.landing_bar(state, token, signed_in=signed_in, margin_top=0)
 
     def claim_identity(self, request: web.Request, state: ShareState) -> Claim | None:
         """The verified visitor of this public link's claim cookie, or None (signed out, forged, expired)."""
@@ -1199,7 +1206,9 @@ class PublicSurface:
         )
         if grant is None:
             return await self.deny(reason, share_id, identity or "public")
-        if not self.session_charge(share_id, grant["identity"]):  # before the registry: a pending person is limited too
+        if not self.session_charge(
+            share_id, grant["identity"]
+        ):  # before the registry: a pending person is limited too
             return await self.deny("rate_limited", share_id, grant["identity"])
         if lab.access is not None:
             held = await self.access_at_session(state, lab, grant)
@@ -1316,7 +1325,10 @@ class PublicSurface:
         csp = sandbox_csp(self.public_origin, token)
         is_html = content_type_for(name).split(";")[0].strip() == "text/html"
         bar = shared_by_bar(state["shared_by"]) if is_html else b""
-        if is_html and (bar or mode_switch is not None or landing):
+        child = request.headers.getall("Sec-Fetch-Dest", []) == ["iframe"] and (
+            bool(state.get("shared_by")) or state.get("audience") == "public"
+        )
+        if is_html and (bar or mode_switch is not None or landing or child):
             if size > MODE_SWITCH_MAX_BYTES:
                 if bar:  # a labelled page is never served unlabelled; over the limit it cannot be labelled
                     return await self.deny("html_too_large", share_id, actor)
@@ -1342,11 +1354,31 @@ class PublicSurface:
                         + (MODE_SWITCH_ETAG_SUFFIX if mode_switch is not None else "")
                         + (landing_tag(landing) if landing else "")
                     )
+                    if bar or landing or child:
+                        injected, csp, variant = framed_page(data, bar + link, csp, child)
+                        suffix = variant + suffix
                     return await self.serve_injected(
-                        request, state, name, item, injected, csp, actor, suffix, claim
+                        request, state, name, item, injected, csp, actor, suffix, claim, child=child
                     )
                 handle.seek(0)
+        # Sibling files may be navigated inside a shared page. Keep direct views unframeable.
+        if child and not is_html:
+            etag = etag[:-1] + '-framed-file1"'
         headers = content_headers(name, etag, csp, sandbox_pdf=sandbox_pdf)
+        if child and not is_html:
+            # Sandboxed frames cannot load a browser's PDF plug-in. Offer the file as a download.
+            headers = [
+                (
+                    key,
+                    "attachment"
+                    if key == "Content-Disposition"
+                    else value.replace("frame-ancestors 'none'", "frame-ancestors 'self'")
+                    if key == "Content-Security-Policy"
+                    else value,
+                )
+                for key, value in headers
+            ]
+            headers.append(("Vary", "Sec-Fetch-Dest"))
         if_match = request.headers.get("If-Match")
         if if_match is not None:
             tags = parse_etags(if_match)
@@ -1446,6 +1478,8 @@ class PublicSurface:
         actor: str,
         etag_suffix: str,
         claim: Claim | None,
+        *,
+        child: bool,
     ) -> web.Response:
         """The full 200 of ``body`` (an HTML file with the bar and/or mode-switch link injected)."""
         etag = f'"{item["sha256"]}{etag_suffix}"'
@@ -1468,7 +1502,7 @@ class PublicSurface:
             tags = [weak(t) for t in parse_etags(if_none_match)]
             if "*" in tags or etag in tags:
                 return respond(304, [h for h in headers if h[0] != "Content-Type"])
-        if request.method == "GET" and name == state["entry"]:
+        if not child and request.method == "GET" and name == state["entry"]:
             await self._opened(state["share_id"], actor, {"file": name[:200]})
             await self._claimed(state["share_id"], claim)
         return respond(200, headers, body)
