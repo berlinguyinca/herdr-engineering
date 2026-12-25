@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from herdr_engineering import finished_worktrees
+from herdr_engineering import cleanup_command, finished_worktrees
 from herdr_engineering.cleanup_command import Refusal, cleanup, configured_roots
 from herdr_engineering.disk_hygiene import load_policy, reap_worktrees
 from herdr_engineering.finished_worktrees import gh_open_pr
@@ -400,21 +400,31 @@ def test_directory_names_git_forbids_in_refs_are_reaped_too(env: Env, name: str)
     assert wt.is_dir()
 
 
-def test_the_last_check_sees_a_process_or_commit_that_arrived_during_the_comparison(env: Env) -> None:
-    """Comparing a large archive takes minutes, so use and HEAD are checked again after it."""
+@pytest.mark.parametrize(("arrival", "reason"), [("process", "in_use"), ("commit", "changed")])
+def test_a_process_or_commit_that_arrives_during_the_last_comparison_keeps_the_worktree(
+        env: Env, monkeypatch: pytest.MonkeyPatch, arrival: str, reason: str) -> None:
+    """Comparing a large archive takes minutes, so use and HEAD are checked again after it.
+
+    Without ignored files the real comparison runs exactly once, last; the arrival is timed to its end."""
     wt = env.worktree("done")
-    head = git(wt, "rev-parse", "HEAD").strip()
-    finished_worktrees._last_check(wt, head, [], {}, ())
-    proc = subprocess.Popen(["sleep", "60"], cwd=wt)
+    compare = finished_worktrees._refuse_changed
+    started: list[subprocess.Popen[bytes]] = []
+
+    def compare_then_arrive(*args: object) -> None:
+        compare(*args)  # type: ignore[arg-type]
+        if arrival == "process":
+            started.append(subprocess.Popen(["sleep", "60"], cwd=wt))
+        else:
+            env.commit(wt)
+    monkeypatch.setattr(finished_worktrees, "_refuse_changed", compare_then_arrive)
     try:
-        with pytest.raises(Refusal, match="in_use"):
-            finished_worktrees._last_check(wt, head, [], {}, ())
+        row = reap(env)["done"]
     finally:
-        proc.kill()
-        proc.wait()
-    env.commit(wt)
-    with pytest.raises(Refusal, match="changed"):
-        finished_worktrees._last_check(wt, head, [], {}, ())
+        for proc in started:
+            proc.kill()
+            proc.wait()
+    assert (row["action"], row["reason"]) == ("kept", reason), row
+    assert (wt / "a.txt").exists()
 
 
 def test_unwritable_state_dir_keeps_the_worktree(env: Env) -> None:
@@ -465,6 +475,39 @@ def test_an_agent_repo_listing_does_not_duplicate_rows(env: Env) -> None:
                          scratch_root=env.base / "scratch", open_pr=lambda *_: False)
     assert [w["action"] for r in out["repos"] for w in r["worktrees"]] == ["removed"]
     assert out["removed"] == 1 and out["kept"] == 0
+
+
+@pytest.mark.parametrize("configured", [True, False])
+def test_the_job_reports_an_error_when_git_cannot_run_for_any_repository(
+        env: Env, monkeypatch: pytest.MonkeyPatch, configured: bool) -> None:
+    wt = env.worktree("done")
+    (env.base / "empty").mkdir()
+
+    def status() -> str:
+        return reap_worktrees(policy(finished_roots=(str(env.roots[0]),), repos=(env.repo,) if configured else ()),
+                              now=time.time(), temp_worktree_parents=[], scratch_root=env.base / "scratch",
+                              open_pr=lambda *_: False)["status"]
+    assert status() == "ok"
+    monkeypatch.setenv("PATH", str(env.base / "empty"))
+    assert status() == "error"
+    assert wt.is_dir()
+
+
+def test_one_failing_repository_among_working_ones_is_not_a_job_error(
+        env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    env.worktree("done")
+    hanging = env.base / "hanging"
+    shim = env.base / "shim" / "git"  # the real git, except that it hangs for one repository
+    shim.parent.mkdir()
+    shim.write_text(f'#!/bin/sh\ncase " $* " in *" {hanging} "*) exec sleep 60;; esac\n'
+                    f'exec "{shutil.which("git")}" "$@"\n')
+    shim.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{shim.parent}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setattr(cleanup_command, "GIT_TIMEOUT", 3)
+    out = reap_worktrees(policy(finished_roots=(str(env.roots[0]),), repos=(hanging,)), now=time.time(),
+                         temp_worktree_parents=[], scratch_root=env.base / "scratch", open_pr=lambda *_: False)
+    assert ["error" in r for r in out["repos"]] == [True, False], out
+    assert out["status"] == "ok"
 
 
 def test_repo_argument_restricts_the_finished_sweep(env: Env, tmp_path: Path) -> None:

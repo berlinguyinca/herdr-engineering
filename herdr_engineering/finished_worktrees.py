@@ -255,13 +255,16 @@ def reap_finished(roots: Iterable[str], *, ttl_days: float, rebuildable: tuple[s
     advertised: dict[Path, list[str] | None] = {}
     repos: dict[str, dict[str, Any]] = {}
     for root, path in _linked_children(roots):
+        failure = ""
         try:
             common = _git(path, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip()
-        except (OSError, subprocess.SubprocessError):
-            common = ""  # one hanging or broken child must not end the sweep; it is refused and reported below
+        except (OSError, subprocess.SubprocessError) as exc:
+            common, failure = "", str(exc)  # one hanging or broken child must not end the sweep; reported below
         if only_repos and (not common or _real(common) not in wanted):
             continue
         entry = repos.setdefault(common, {"repo": common, "finished_root": True, "worktrees": []})
+        if failure:
+            entry["error"] = failure  # git could not run, as in the agent-root reaper's entries
         row: dict[str, Any] = {"path": str(path)}
         entry["worktrees"].append(row)
         try:
