@@ -748,8 +748,8 @@ def test_prewarm_limits_are_validated_and_shown_in_the_dry_run(env):
 
 
 @pytest.mark.parametrize(("flags", "limit"), [
-    ([], "4g"),
-    (["--allow-full-replay"], "4g"),
+    ([], "8g"),
+    (["--allow-full-replay"], "8g"),
     (["--checkpoint-only", "--allow-full-replay"], "48g"),
     (["--checkpoint-memory", "24g", "--checkpoint-only", "--allow-full-replay"], "24g"),
 ])

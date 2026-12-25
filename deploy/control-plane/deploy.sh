@@ -90,7 +90,7 @@
 # that time. See docs/operations/projection-checkpoints.md.
 #
 # The prewarm container is bounded: `docker run --init` (reaped, so it can be stopped), a
-# memory ceiling (--checkpoint-memory, default 4g, swap off) and a wall-clock limit
+# memory ceiling (--checkpoint-memory, default 8g, swap off) and a wall-clock limit
 # (--checkpoint-timeout, default 21600s) enforced by polling, which bash honours where it
 # defers a signal while waiting on a foreground child. Either limit fails into the same
 # prewarm_failed outcome, with no host file or service changed. 2026-11-30: an unbounded
@@ -201,7 +201,7 @@ done
 # A full replay needs more headroom than normal checkpoint prewarm. Give the dedicated rebuild
 # job a separate budget while preserving an explicit operator override and the normal deploy cap.
 if [ -z "$CHECKPOINT_MEMORY" ]; then
-  CHECKPOINT_MEMORY=4g
+  CHECKPOINT_MEMORY=8g
   if [ "$CHECKPOINT_ONLY" = 1 ] && [ "$ALLOW_FULL_REPLAY" = 1 ]; then
     CHECKPOINT_MEMORY=48g
   fi
