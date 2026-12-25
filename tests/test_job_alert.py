@@ -148,6 +148,24 @@ def test_status_surfaces_the_markers(tmp_path: Path) -> None:
     assert failure["job"] == "disk-hygiene-tmp" and failure["exit"] == "3" and failure["time"]
 
 
+def test_a_job_that_reports_an_error_exits_nonzero_and_is_recorded(tmp_path: Path) -> None:
+    """The run itself finishes, but one of its jobs could not work (here: git is not on PATH).
+
+    ``--repo`` confines this real run to a temp repository: without it, discovery would also reap this
+    machine's own ``/tmp/wt-*`` and scratch worktrees, whatever HOME is."""
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    (tmp_path / "bin").mkdir()
+    command = [sys.executable, "-m", "herdr_engineering.cli", "disk-hygiene", "run", "--only", "worktrees",
+               "--repo", str(repo), "--json"]
+    env = {"HERDR_JOB_NOTIFY": "0", "PYTHONPATH": str(ROOT)}
+    marker = failures(tmp_path) / "disk-hygiene-tmp.failed"
+    assert job(tmp_path, ["env", f"PATH={tmp_path / 'bin'}", *command], **env) == 1
+    assert marker.exists()
+    assert job(tmp_path, command, **env) == 0  # git answers again: the marker goes
+    assert not marker.exists()
+
+
 # --- installers -----------------------------------------------------------------------------------
 
 INSTALLERS = ("install-disk-hygiene.sh", "install-handoff-reap.sh")

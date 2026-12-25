@@ -157,10 +157,18 @@ def publish(part: Path, final: Path) -> None:
     part.unlink()
 
 
+def _ref_name(name: str) -> str:
+    """``name`` as one component of a ref. git forbids a leading dot, ``..``, and a trailing dot or ``.lock``."""
+    safe = re.sub(r"\.{2,}", "-", _safe_name(name))
+    if safe.startswith("."):
+        safe = f"_{safe}"
+    return f"{safe}_" if safe.endswith((".", ".lock")) else safe
+
+
 def pin_head(common: Path, name: str, head: str) -> str:
     """A ref that keeps HEAD from being collected. An existing ref for another commit is never moved."""
-    for ref in (f"refs/worktree-archive/{_safe_name(name)}",
-                f"refs/worktree-archive/{_safe_name(name)}-{head[:12]}"):
+    for ref in (f"refs/worktree-archive/{_ref_name(name)}",
+                f"refs/worktree-archive/{_ref_name(name)}-{head[:12]}"):
         current = _git(common, "rev-parse", "--verify", "-q", ref).stdout.strip()
         if current == head:
             return ref

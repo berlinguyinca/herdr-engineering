@@ -22,6 +22,7 @@ from typing import Any
 from .cleanup_command import (
     Refusal,
     _git,
+    _not_in_use,
     checked_path,
     is_dirty,
     remove_worktree,
@@ -143,6 +144,14 @@ def _refuse_changed(worktree: Path, items: list[str], expected: Snapshot, extra:
         raise Refusal("changed", f"{worktree}: ignored files changed since they were archived")
 
 
+def _last_check(worktree: Path, head: str, items: list[str], expected: Snapshot, extra: tuple[str, ...]) -> None:
+    """Right before git deletes anything. The comparison can take minutes, so HEAD and use are checked after it."""
+    _refuse_changed(worktree, items, expected, extra)
+    if _git(worktree, "rev-parse", "HEAD").stdout.strip() != head:
+        raise Refusal("changed", f"{worktree}: HEAD moved since it was inspected")
+    _not_in_use(worktree)
+
+
 def _archive(worktree: Path, items: list[str], final: Path,
              recheck: Callable[[], None], extra: tuple[str, ...]) -> Snapshot:
     """Write, read back, and publish ``final``; anything that changed meanwhile leaves no archive behind."""
@@ -212,7 +221,7 @@ def _reap_one(root: Path, path: Path, row: dict[str, Any], *, idle_seconds: floa
 
     def last_check() -> None:
         nonlocal deleting
-        _refuse_changed(path, items, expected, extra)
+        _last_check(path, head, items, expected, extra)
         deleting = True
 
     try:
@@ -246,13 +255,16 @@ def reap_finished(roots: Iterable[str], *, ttl_days: float, rebuildable: tuple[s
     advertised: dict[Path, list[str] | None] = {}
     repos: dict[str, dict[str, Any]] = {}
     for root, path in _linked_children(roots):
+        failure = ""
         try:
             common = _git(path, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip()
-        except (OSError, subprocess.SubprocessError):
-            common = ""  # one hanging or broken child must not end the sweep; it is refused and reported below
+        except (OSError, subprocess.SubprocessError) as exc:
+            common, failure = "", str(exc)  # one hanging or broken child must not end the sweep; reported below
         if only_repos and (not common or _real(common) not in wanted):
             continue
         entry = repos.setdefault(common, {"repo": common, "finished_root": True, "worktrees": []})
+        if failure:
+            entry["error"] = failure  # git could not run, as in the agent-root reaper's entries
         row: dict[str, Any] = {"path": str(path)}
         entry["worktrees"].append(row)
         try:

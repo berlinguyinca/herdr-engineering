@@ -455,7 +455,8 @@ def reap_worktrees(policy: Policy, *, dry_run: bool = False, extra_repos: list[P
     rows = [w for r in report["repos"] for w in r["worktrees"]]
     report["removed"] = sum(w["action"] in ("removed", "would_remove") for w in rows)
     report["kept"] = sum(w["action"] == "kept" for w in rows)
-    report["status"] = "dry_run" if dry_run else "ok"
+    broken = bool(report["repos"]) and all("error" in r for r in report["repos"])  # git runs for none of them
+    report["status"] = "error" if broken else "dry_run" if dry_run else "ok"
     return report
 
 
@@ -482,7 +483,8 @@ def run(policy: Policy, *, only: str | None = None, dry_run: bool = False,
         except (OSError, subprocess.SubprocessError) as exc:
             jobs.append({"job": "docker", "status": "error", "reason": str(exc)})
     jobs += _machine_jobs(policy, only=only, dry_run=dry_run, extra_repos=extra_repos, extra_roots=extra_roots)
-    return {"status": "dry_run" if dry_run else "ok", "jobs": jobs}
+    failed = any(job.get("status") == "error" for job in jobs)  # exits 1, so herdr-job-run records it
+    return {"status": "error" if failed else "dry_run" if dry_run else "ok", "jobs": jobs}
 
 
 def agent_checkouts(policy: Policy, extra_repos: list[Path] | None = None,
