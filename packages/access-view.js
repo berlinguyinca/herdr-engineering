@@ -152,7 +152,7 @@ function askedFor(row) {
 function waitingTable(rows) {
   if (!rows.length) return '<p data-access-empty-waiting>No one is waiting.</p>';
   const body = rows.map(row => `<tr data-access-waiting-row data-uid="${esc(row.user_id)}"><td>${esc(nameOf(row))}<div class="hd-hint">${esc(row.user_id)}</div></td>`
-    + `<td>${askedFor(row)}</td><td>not available yet</td>`
+    + `<td data-wrap>${askedFor(row)}</td><td>not available yet</td>`
     + `<td><button type="button" class="hd-btn" data-access-action="approve" data-uid="${esc(row.user_id)}">Approve</button> `
     + `<button type="button" class="hd-btn hd-btn--danger" data-access-action="deny" data-uid="${esc(row.user_id)}">Deny</button></td></tr>`).join('');
   return '<div class="hd-table-wrap"><table class="hd-table"><thead><tr><th>Person</th><th>Asked for</th><th>Assistant</th><th></th></tr></thead>'
@@ -170,9 +170,9 @@ function everyoneRow(state, row) {
   ].filter(Boolean).join(' ') || '<span class="hd-hint">operator</span>';
   const cells = DOORS.map(([key]) => `<td>${esc(doorText(row, key))}</td>`).join('');
   let html = `<tr data-access-row data-uid="${uid}"><td><button type="button" class="hd-btn hd-btn--quiet" data-access-action="select" data-uid="${uid}">${esc(nameOf(row))}</button>`
-    + `${row.status === 'approved' ? '' : ` <span class="hd-badge">${esc(row.status)}</span>`}</td><td>${whyCell(row.why)}</td>${cells}<td>${buttons}</td></tr>`;
+    + `${row.status === 'approved' ? '' : ` <span class="hd-badge">${esc(row.status)}</span>`}</td><td data-wrap>${whyCell(row.why)}</td>${cells}<td>${buttons}</td></tr>`;
   if (state.confirming === row.user_id) {
-    html += `<tr data-access-confirm data-uid="${uid}"><td colspan="${DOORS.length + 3}"><span role="alert">${esc(REVOKE_CONFIRM(row.links_created ?? 0))}</span> `
+    html += `<tr data-access-confirm data-uid="${uid}"><td colspan="${DOORS.length + 3}" data-wrap><span role="alert">${esc(REVOKE_CONFIRM(row.links_created ?? 0))}</span> `
       + `<button type="button" class="hd-btn hd-btn--danger" data-access-action="confirm-revoke">Revoke access</button> `
       + '<button type="button" class="hd-btn" data-access-action="cancel-revoke">Cancel</button></td></tr>';
   }
@@ -183,7 +183,7 @@ function detailPane(state) {
   const { detail } = state;
   if (!state.selected || !detail?.row) return '';
   const doors = DOORS.map(([key, label]) => `<li>${esc(label)}: ${esc(doorText(detail.row, key))}</li>`).join('');
-  const history = (detail.history || []).map(e => `<tr><td>${esc(day(e.at))}</td><td>${esc(e.action)}</td><td>${esc(e.status)}</td><td>${esc(e.by ?? '')}</td><td>${esc(e.reason ?? '')}</td></tr>`).join('');
+  const history = (detail.history || []).map(e => `<tr><td>${esc(day(e.at))}</td><td>${esc(e.action)}</td><td>${esc(e.status)}</td><td>${esc(e.by ?? '')}</td><td data-wrap>${esc(e.reason ?? '')}</td></tr>`).join('');
   return `<div class="hd-card" data-access-detail><div class="hd-card__title" tabindex="-1" data-access-detail-title>${esc(nameOf(detail.row))} <span class="hd-hint">${esc(detail.row.user_id)}</span></div>`
     + '<button type="button" class="hd-btn hd-btn--secondary" data-access-action="close-detail">Close</button>'
     + `<ul>${doors}</ul><h4>History</h4>`

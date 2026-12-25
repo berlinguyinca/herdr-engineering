@@ -854,7 +854,7 @@ export function mountPersonalAssistant(container, client, { onFreshness = () => 
     try {
       const d = await client.assistantDiagnostics(a.assistant_id);
       el.innerHTML = `<div class="hd-table-wrap"><table class="hd-table"><tbody>
-        ${Object.entries(d).map(([k, v]) => `<tr><td>${esc(k)}</td><td>${esc(String(v))}</td></tr>`).join('')}
+        ${Object.entries(d).map(([k, v]) => `<tr><td>${esc(k)}</td><td data-wrap>${esc(String(v))}</td></tr>`).join('')}
       </tbody></table></div>`;
     } catch (error) { el.innerHTML = `<herdr-error message="${esc(error.message)}"></herdr-error>`; }
   };
@@ -876,6 +876,22 @@ export function mountPersonalAssistant(container, client, { onFreshness = () => 
 
   let currentThread = null;
   let currentThreadAssistantId = null;
+  // One conversation may be being created per assistant at a time. A Map, not a single slot: with one slot
+  // a create started under assistant 1 was overwritten by one started under assistant 2, so returning to
+  // assistant 1 while its request was still pending allowed a duplicate. This has to live out here rather
+  // than on the button: bindChat runs again on every redraw and builds a fresh button each time, so a
+  // disabled flag set on the old element disappears with it and the next press starts a second request.
+  // Measured: two presses of `n` during a slow load produced two POSTs to /threads before this guard existed.
+  const pendingCreates = new Map();
+  // Every conversation creation goes through here, so the two callers -- the New thread button and the
+  // automatic first thread for an assistant that has none -- cannot race each other into two conversations.
+  const createOneThread = async (assistantId) => {
+    if (!pendingCreates.has(assistantId)) {
+      pendingCreates.set(assistantId, client.createThread(assistantId, 'New conversation')
+        .finally(() => { pendingCreates.delete(assistantId); }));
+    }
+    return pendingCreates.get(assistantId);
+  };
   const bindChat = async (container, a) => {
     const sendBtn = container.querySelector('[data-send]');
     const input = container.querySelector('[data-msg]');
@@ -886,6 +902,43 @@ export function mountPersonalAssistant(container, client, { onFreshness = () => 
     const threadsEl = container.querySelector('#pa-threads');
     const messagesEl = container.querySelector('#pa-messages');
     const statusEl = container.querySelector('#pa-runstatus');
+    // Bound before the awaits below, not after them. The handler awaits the thread it is about to create,
+    // but nothing it needs comes from the thread list or the message load below, so making it wait for
+    // them (and for the voice module import that follows them) only meant the button was on screen and
+    // clickable-looking while pressing it did nothing. The `n` shortcut clicks this button, so a slow load
+    // used to swallow the keypress.
+    const newThreadBtn = container.querySelector('[data-newthread]');
+    if (newThreadBtn) newThreadBtn.addEventListener('click', async () => {
+      // `n` is a keypress a user can repeat, and the redraw below replaces the button, so only a record in
+      // this scope spans the request; a disabled button would not survive the redraw. createOneThread
+      // returns the in-flight request for this assistant if there is one.
+      let created;
+      try { created = await createOneThread(a.assistant_id); }
+      catch (error) {
+        // Unhandled otherwise: the button can now be pressed during a slow load, when a failure or a
+        // timeout is likelier, and the user would otherwise get no message at all.
+        // Looked up again rather than using the statusEl captured when bindChat ran: draw() replaces
+        // container.innerHTML on every tab change, Configure toggle and refresh, so a redraw during the
+        // request would have left the captured element detached and the message invisible.
+        const live = container.querySelector('#pa-runstatus');
+        // Only if this assistant is still the one on screen; the success path and bindChat both check this,
+        // so a create that fails after a switch would otherwise write under the wrong assistant.
+        if (live && state.selectedId === a.assistant_id) live.textContent = `Could not start a conversation: ${error.message}`;
+        return;
+      }
+      // Only take the selection, and only redraw, when this assistant is still the one on screen.
+      // Selecting a thread created under a previous assistant leaves it selected under the new one and the
+      // message load requests it: measured, assistant 2 fetched
+      // /api/v1/assistants/asst_2/threads/thr_asst_1_... . render() rebuilds the whole view, and for an
+      // assistant the create does not concern that discards unsaved Configure edits and an unfocused
+      // draft; restoreFocus only keeps a focused message box. bindChat resets the selection itself when
+      // the assistant changes, so there is nothing to undo here.
+      if (state.selectedId !== a.assistant_id) return;
+      currentThread = created.thread_id;
+      // render() redraws and draw() rebinds this button on the fresh DOM, so rebinding here is not
+      // needed; doing both would attach a second handler to the button that is still on screen.
+      await render();
+    });
     input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendBtn.click(); } });
     sendBtn.addEventListener('click', async () => {
       const content = input.value.trim();
@@ -900,9 +953,17 @@ export function mountPersonalAssistant(container, client, { onFreshness = () => 
     });
     try {
       const { threads = [] } = await client.listAssistantThreads(a.assistant_id);
+      // The user may have switched assistant while this list was loading. Binding this stale chat now would
+      // select a thread that belongs to the previous assistant and then request it under the new one.
+      if (state.selectedId !== a.assistant_id) return;
       if (!currentThread) currentThread = threads[0] ? threads[0].thread_id : null;
       if (!currentThread) {
-        const created = await client.createThread(a.assistant_id, 'New conversation');
+        // An assistant with no threads gets one created for it, through the same path as the button so the
+        // two cannot race into two conversations. Select it only if this assistant is still the selected
+        // one, for the reason given in the click handler above.
+        const created = await createOneThread(a.assistant_id);
+        // Switched away mid-create: stop here rather than load the old assistant's thread under the new one.
+        if (state.selectedId !== a.assistant_id) return;
         currentThread = created.thread_id;
         threads.unshift(created);
       }
@@ -935,11 +996,6 @@ export function mountPersonalAssistant(container, client, { onFreshness = () => 
         statusEl.textContent = spoken ? 'Speaking reply…' : 'Voice output unavailable in this browser.';
       });
     } else if (speakBtn) { speakBtn.style.display = 'none'; }
-    const newThreadBtn = container.querySelector('[data-newthread]');
-    if (newThreadBtn) newThreadBtn.addEventListener('click', async () => {
-      const created = await client.createThread(a.assistant_id, 'New conversation');
-      currentThread = created.thread_id; await bindChat(container, a); await render();
-    });
   };
 
   const loadMessages = async (client, a, threadId, el) => {

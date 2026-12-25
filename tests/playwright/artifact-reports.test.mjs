@@ -47,12 +47,22 @@ test('report reader uses versioned metadata and fetches preview/evidence only on
     const preview = page.locator('[data-static-preview]');
     await preview.waitFor();
     // Locators pierce the open shadow root of the static copy.
-    await preview.getByRole('heading', { name: 'Findings', exact: true }).waitFor();
+    await preview.getByRole('heading', { name: /^Findings/ }).waitFor();
     assert.equal(await page.locator('iframe').count(), 0);
     assert.equal(page.frames().length, 1);
-    assert.equal(await preview.locator('a').count(), 0);
+    // Permalinks are rewritten to full URLs by artifacts-view.js, so no bare '#' fragment may survive:
+    // allowing one would let an unrewritten link pass, which is the bug this guards.
+    const permalink = `${base}/#/artifacts/report_1?version=`;
+    const linkHrefs = await preview.locator('a').evaluateAll(els => els.map(el => el.getAttribute('href') || ''));
+    const fragments = linkHrefs.filter(h => h.startsWith('#'));
+    assert.deepEqual(fragments, [], `unrewritten fragment links, which point the reader nowhere: ${fragments.join(', ')}`);
+    const unexpected = linkHrefs.filter(h => !h.startsWith(permalink));
+    assert.ok(unexpected.length === 0, `unexpected external links: ${unexpected.join(', ')}`);
+    assert.ok(linkHrefs.length > 0, 'the preview rendered no links at all, so nothing was checked');
+    assert.ok(linkHrefs.some(h => h.startsWith(permalink)),
+      `no rewritten permalink against this server's origin: ${JSON.stringify(linkHrefs)}`);
     assert.match(await preview.getAttribute('style'), /contain:\s*paint/);
-    await preview.getByRole('heading', { name: 'Findings', exact: true }).click();
+    await preview.getByRole('heading', { name: /^Findings/ }).click();
     assert.equal(page.url(), `${base}/#/artifacts/report_1`);
     await page.getByText('Scripts, frames, audio and video are not shown in this static copy', { exact: true }).waitFor();
     assert.equal(requests.filter(r => r.url.endsWith('/versions/version_2/preview/render')).length, 1);
