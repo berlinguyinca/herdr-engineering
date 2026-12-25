@@ -10,6 +10,7 @@ import shutil
 import stat
 import subprocess
 import tarfile
+import threading
 import time
 from pathlib import Path
 
@@ -141,6 +142,7 @@ def test_head_behind_the_remote_branch_or_only_on_a_pr_head_is_finished(env: Env
     git(behind, "push", "-q", "origin", "behind")
     git(behind, "reset", "-q", "--hard", "HEAD~1")
     pr = env.worktree("prhead", push=False)
+    (pr / "notes.local").write_text("only on this disk\n")
     env.commit(pr, "pr.txt")
     git(pr, "push", "-q", "origin", "HEAD:refs/pull/7/head")
     rows = reap(env)
@@ -306,6 +308,66 @@ def test_an_existing_archive_is_never_overwritten(env: Env) -> None:
     row = out["repos"][0]["worktrees"][0]
     assert (row["action"], row["reason"]) == ("kept", "archive_exists"), row
     assert existing.read_text() == "precious" and wt.is_dir()
+
+
+def test_a_change_after_the_archive_was_written_keeps_the_worktree(env: Env) -> None:
+    """A concurrent writer edits an archived file in the last window: archive recorded, final checks running."""
+    wt = env.worktree("done")
+    (wt / "notes.local").write_text("archived")
+    recorded = archive_dir(env) / "manifest.jsonl"
+    done = threading.Event()
+
+    def write_late() -> None:
+        while not done.is_set():
+            if recorded.exists() and recorded.stat().st_size:
+                (wt / "notes.local").write_text("late")
+                return
+            time.sleep(0.001)
+    writer = threading.Thread(target=write_late)
+    writer.start()
+    try:
+        row = reap(env)["done"]
+    finally:
+        done.set()
+        writer.join()
+    assert (row["action"], row["reason"]) == ("kept", "changed"), row
+    assert (wt / "notes.local").read_text() == "late"
+    assert not list(archive_dir(env).glob("*.tar.gz")) and manifest(env) == []
+
+
+def test_a_removal_git_refuses_leaves_no_archive_or_manifest_line(env: Env) -> None:
+    """git no longer finds the worktree by its path (stale registration), so it refuses on every run."""
+    wt = env.worktree("done")
+    (wt / "notes.local").write_text("private")
+    gitdir = Path(git(wt, "rev-parse", "--absolute-git-dir").strip())
+    (gitdir / "gitdir").write_text(str(env.base / "elsewhere" / ".git") + "\n")
+    for ahead in (8, 9):
+        row = reap(env, ahead_days=ahead)["done"]
+        assert (row["action"], row["reason"]) == ("kept", "git_refused"), row
+    assert (wt / "notes.local").read_text() == "private"
+    assert not list(archive_dir(env).glob("*.tar.gz")) and manifest(env) == []
+
+
+@pytest.mark.parametrize("ignored", [True, False])
+def test_a_removal_that_stops_halfway_keeps_archive_and_manifest(env: Env, ignored: bool) -> None:
+    wt = env.worktree("done")
+    if ignored:
+        (wt / "notes.local").write_text("private")
+    env.roots[0].chmod(0o555)  # git empties the worktree, then cannot remove the directory itself
+    try:
+        if os.access(env.roots[0], os.W_OK):
+            pytest.skip("running as a user that ignores directory modes")
+        row = reap(env)["done"]
+    finally:
+        env.roots[0].chmod(0o755)
+    assert row["action"] == "kept" and not (wt / "a.txt").exists(), row
+    entry, = manifest(env)
+    if not ignored:
+        assert entry["archive"] == ""
+        return
+    assert not (wt / "notes.local").exists()
+    with tarfile.open(entry["archive"]) as tar:
+        assert "notes.local" in tar.getnames()
 
 
 def test_unwritable_state_dir_keeps_the_worktree(env: Env) -> None:

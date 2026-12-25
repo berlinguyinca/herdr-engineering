@@ -5,7 +5,9 @@
 #
 # A nonzero exit leaves <state>/job-failures/JOB.failed (job, time, exit code; shown by
 # `herdr-eng disk-hygiene status`) and, on macOS, a notification at most once a day per job. A success removes
-# the marker. The command's exit code is preserved. The installers copy this file out of the checkout, so it
+# the marker. The command's exit code is preserved. When the service manager stops the job (TERM: systemd's
+# TimeoutStartSec, launchd), the command is stopped too and the run counts as failed with exit 143; that is
+# recorded at once, because a KILL follows if the command does not end. The installers copy this file out of the checkout, so it
 # depends on neither a checkout nor a venv: POSIX sh only.
 #   HERDR_JOB_NOTIFY=0        no notification
 #   HERDR_JOB_NOTIFIER=PROG   run PROG <message> instead of the macOS notification
@@ -14,27 +16,47 @@ job=$1; shift
 case $job in ''|*[!A-Za-z0-9._-]*) echo "herdr-job-run: bad job name: $job" >&2; exit 2 ;; esac
 dir=${HERDR_ENGINEERING_STATE:-$HOME/.local/share/herdr-engineering/state}/job-failures
 
-"$@"
+report() { # exit code
+  umask 077
+  mkdir -p "$dir" &&
+    printf 'job=%s\ntime=%s\nexit=%s\n' "$job" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" > "$dir/$job.failed"
+  echo "herdr-job-run: $job failed with exit $1" >&2
+
+  today=$(date +%Y-%m-%d)
+  if [ "${HERDR_JOB_NOTIFY:-1}" != 0 ] && [ "$(cat "$dir/$job.notified" 2>/dev/null)" != "$today" ]; then
+    message="$job failed (exit $1). See: herdr-eng disk-hygiene status"
+    sent=1
+    if [ -n "${HERDR_JOB_NOTIFIER:-}" ]; then
+      "$HERDR_JOB_NOTIFIER" "$message" && sent=0
+    elif [ "$(uname -s)" = Darwin ]; then
+      osascript -e "display notification \"$message\" with title \"herdr-engineering\"" && sent=0
+    fi
+    [ "$sent" -ne 0 ] || printf '%s\n' "$today" > "$dir/$job.notified"
+  fi
+}
+
+child=; stopped=
+# shellcheck disable=SC2317,SC2329  # called by the trap
+stop() {
+  [ -z "$child" ] || kill -TERM "$child" 2>/dev/null
+  [ -z "$stopped" ] || return 0
+  stopped=1
+  report 143
+}
+trap stop TERM INT HUP
+
+"$@" <&0 &  # in the background: sh runs a trap only once a foreground command has ended
+child=$!
+[ -z "$stopped" ] || kill -TERM "$child" 2>/dev/null  # stopped before the child was known
+wait "$child"
 code=$?
+while [ -n "$stopped" ] && kill -0 "$child" 2>/dev/null; do wait "$child"; done  # the trap cut the wait short
+trap - TERM INT HUP
+[ -z "$stopped" ] || exit 143
+
 if [ "$code" -eq 0 ]; then
   rm -f "$dir/$job.failed"
   exit 0
 fi
-
-umask 077
-mkdir -p "$dir" &&
-  printf 'job=%s\ntime=%s\nexit=%s\n' "$job" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$code" > "$dir/$job.failed"
-echo "herdr-job-run: $job failed with exit $code" >&2
-
-today=$(date +%Y-%m-%d)
-if [ "${HERDR_JOB_NOTIFY:-1}" != 0 ] && [ "$(cat "$dir/$job.notified" 2>/dev/null)" != "$today" ]; then
-  message="$job failed (exit $code). See: herdr-eng disk-hygiene status"
-  sent=1
-  if [ -n "${HERDR_JOB_NOTIFIER:-}" ]; then
-    "$HERDR_JOB_NOTIFIER" "$message" && sent=0
-  elif [ "$(uname -s)" = Darwin ]; then
-    osascript -e "display notification \"$message\" with title \"herdr-engineering\"" && sent=0
-  fi
-  [ "$sent" -ne 0 ] || printf '%s\n' "$today" > "$dir/$job.notified"
-fi
+report "$code"
 exit "$code"

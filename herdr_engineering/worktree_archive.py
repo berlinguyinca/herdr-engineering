@@ -4,6 +4,7 @@
 Nothing here reads file contents for anything but hashing and archiving, and no contents are ever logged."""
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import os
@@ -176,9 +177,26 @@ def restore_command(common: Path, worktree: Path, ref: str, archive: Path | None
     return command
 
 
-def append_manifest(row: dict[str, Any]) -> None:
+def append_manifest(row: dict[str, Any]) -> bytes:
+    """Append ``row`` and return the line written, for ``withdraw_manifest``."""
+    line = (json.dumps(row) + "\n").encode()
     descriptor = os.open(private_dir() / "manifest.jsonl", os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
-    with os.fdopen(descriptor, "a") as handle:
-        handle.write(json.dumps(row) + "\n")
+    with os.fdopen(descriptor, "ab") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        handle.write(line)
         handle.flush()
         os.fsync(handle.fileno())
+    return line
+
+
+def withdraw_manifest(line: bytes) -> bool:
+    """Drop ``line`` again if it is still the last one, and say whether it went (another run may have
+    appended after it; then both stay)."""
+    with (archive_dir() / "manifest.jsonl").open("r+b") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        start = handle.seek(0, os.SEEK_END) - len(line)
+        handle.seek(max(start, 0))
+        if handle.read() != line:
+            return False
+        handle.truncate(start)
+        return True

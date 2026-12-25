@@ -33,7 +33,7 @@ import stat
 import subprocess
 import sys
 import time
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -538,12 +538,13 @@ def check_worktree_removable(path: Path, *, merged_ok: bool,
     if unpushed(path):
         merged = False
         if merged_ok:
+            pr_merged: bool
             if pr_head is None:
                 pr = gh_pr_state(path, facts["branch"], facts["head"], _origin_owner(path))
-                excused = pr_excuses_unpushed(pr, facts["head"])
+                pr_merged = pr_excuses_unpushed(pr, facts["head"])
             else:
-                excused = bool(facts["head"]) and pr_head == facts["head"]
-            merged = patch_merged(path) or excused
+                pr_merged = bool(facts["head"]) and pr_head == facts["head"]
+            merged = patch_merged(path) or pr_merged
         if not merged:
             raise Refusal("unpushed_commits",
                           f"{path} has commits that are on no remote and not merged (unpushed)")
@@ -557,11 +558,16 @@ def remove_worktree(path: Path, *, dry_run: bool, merged_ok: bool,
                     rebuildable: tuple[str, ...] | None = None,
                     pr_head: str | None = None,
                     prechecked: dict[str, Any] | None = None,
-                    excused: frozenset[str] = frozenset()) -> dict[str, Any]:
+                    excused: frozenset[str] = frozenset(),
+                    before_removal: Callable[[], None] | None = None) -> dict[str, Any]:
+    """``before_removal``: the caller's last check, run after all others and right before anything is
+    deleted (never in a dry run); it raises ``Refusal`` to keep the worktree."""
     facts = check_worktree_removable(path, merged_ok=merged_ok, snapshot=snapshot,
                                      rebuildable=rebuildable, pr_head=pr_head, prechecked=prechecked,
                                      excused=excused)
     if not dry_run:
+        if before_removal is not None:
+            before_removal()
         for name in untracked_junk(path):  # `worktree remove` refuses untracked files; these are junk files
             (path / name).unlink(missing_ok=True)
         # Run from the common git dir: works for normal, bare and separate-git-dir repositories

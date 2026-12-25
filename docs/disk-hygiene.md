@@ -104,7 +104,9 @@ A tip that was never fetched cannot be walked, so a HEAD that is only behind it 
 plus secret-looking files (`.env`, `*.pem`, `*.key`, `*.db`, ...) inside build output, goes into
 `<state>/worktree-archive/<name>-<head>-<time>.tar.gz` (`<state>` is `$HERDR_ENGINEERING_STATE`, default
 `~/.local/share/herdr-engineering/state`; directory 0700, files 0600). The archive is read back and compared
-by SHA-256; any failure or change keeps the worktree, and an archive is never overwritten. Rebuildable here
+by SHA-256, and compared with the worktree once more right before the removal; any failure or change keeps the
+worktree, and an archive is never overwritten. A run that keeps the worktree leaves no archive or manifest line,
+unless git had already started deleting: then both stay, as the only copy. Rebuildable here
 means the cleanup list, `disk_hygiene.rebuildable`, and `.angular`, `DerivedData`, `.dd`, `.dd-device`,
 `.nyc_output`, `.bloop`, `.metals`, `.scala-build`, `.bsp`, `.hypothesis`, `.eslintcache`, `go.work.sum`,
 `next-env.d.ts`, `coverage.json`, `*.pyc`, `*.tsbuildinfo`. Archives are never pruned automatically and may
@@ -246,7 +248,9 @@ Every scheduled job (and the handoff-reap job) runs through
 neither a checkout nor a venv. On a nonzero exit it writes `<state>/job-failures/<job>.failed` (job, time, exit
 code) and on macOS shows a notification, at most once a day per job; the next successful run removes the
 marker. `herdr-eng disk-hygiene status` lists the markers under `job_failures`. `HERDR_JOB_NOTIFY=0` turns
-notifications off. A failure to start the wrapper itself (deleted file) is not covered.
+notifications off. A job the service manager stops (systemd `TimeoutStartSec`, `launchctl bootout`, shutdown) is
+recorded as `exit=143`. Not covered: a failure to start the wrapper itself (deleted file), and a job that hangs
+where nothing stops it (launchd has no run-time limit).
 
 ## Threat model
 

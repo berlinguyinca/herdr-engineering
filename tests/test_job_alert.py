@@ -8,8 +8,10 @@ from __future__ import annotations
 import json
 import os
 import plistlib
+import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -78,6 +80,49 @@ def test_notifies_at_most_once_a_day_per_job(tmp_path: Path) -> None:
     (failures(tmp_path) / "disk-hygiene-tmp.notified").write_text("2000-01-01\n")
     job(tmp_path, ["false"], **on)
     assert len(log.read_text().splitlines()) == 3
+
+
+@pytest.mark.parametrize("ignores_term", [False, True])
+def test_a_job_stopped_by_the_service_manager_is_recorded(tmp_path: Path, ignores_term: bool) -> None:
+    """systemd's TimeoutStartSec and launchd send TERM, then KILL: the marker must exist before the KILL."""
+    log, ready = tmp_path / "sent", tmp_path / "ready"
+    notifier = program(tmp_path / "notify", f'echo "$1" >> "{log}"')
+    trap = "trap '' TERM; " if ignores_term else ""
+    proc = subprocess.Popen(["sh", str(WRAPPER), "handoff-reap", "sh", "-c",
+                             f'{trap}echo $$ > "{ready}"; while :; do sleep 0.1; done'],
+                            env=base_env(tmp_path, HERDR_JOB_NOTIFY="1", HERDR_JOB_NOTIFIER=str(notifier)),
+                            stderr=subprocess.DEVNULL, start_new_session=True)
+    marker = failures(tmp_path) / "handoff-reap.failed"
+
+    def wait_for(path: Path) -> None:
+        deadline = time.monotonic() + 20
+        while not (path.exists() and path.read_text().strip()):
+            assert time.monotonic() < deadline, f"{path} never appeared"
+            time.sleep(0.05)
+    try:
+        wait_for(ready)
+        proc.terminate()
+        if ignores_term:
+            wait_for(marker)
+            wait_for(log)
+            assert proc.poll() is None  # still waiting for its child, as before
+        else:
+            assert proc.wait(timeout=20) == 143
+            with pytest.raises(ProcessLookupError):
+                os.kill(int(ready.read_text()), 0)
+    finally:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+        proc.wait()
+    assert "exit=143" in marker.read_text() and len(log.read_text().splitlines()) == 1
+
+
+def test_the_command_still_reads_the_wrappers_stdin(tmp_path: Path) -> None:
+    out = subprocess.run(["sh", str(WRAPPER), "j", "cat"], input="text", env=base_env(tmp_path),
+                         capture_output=True, text=True, check=True, timeout=30).stdout
+    assert out == "text"
 
 
 def test_notifications_can_be_turned_off(tmp_path: Path) -> None:
@@ -167,6 +212,22 @@ def test_linux_units_run_through_the_wrapper_and_a_dry_run_writes_nothing(tmp_pa
     name = "handoff-reap" if "handoff" in script else "disk-hygiene-worktrees"
     assert f'ExecStart="{wrapper}" {name} "/bin/echo" ' in proc.stdout, proc.stdout
     assert not wrapper.exists() and not (tmp_path / ".config").exists()
+
+
+@pytest.mark.parametrize("script", INSTALLERS)
+def test_jobs_use_the_state_directory_set_at_install_time(tmp_path: Path, script: str) -> None:
+    """Else the wrapper's marker lands where `disk-hygiene status` does not look."""
+    program(tmp_path / ".local/bin/herdr-eng", "exit 0")
+    state = str(tmp_path / "my & state 100%")
+    proc = install(tmp_path, script, "Darwin", HERDR_ENGINEERING_STATE=state)
+    assert proc.returncode == 0, proc.stderr
+    for plist in agent_plists(tmp_path).values():
+        assert plist["EnvironmentVariables"]["HERDR_ENGINEERING_STATE"] == state
+        assert "/usr/bin" in plist["EnvironmentVariables"]["PATH"]
+    proc = install(tmp_path, script, "Linux", "install", "--dry-run", HERDR_ENGINEERING_STATE=state)
+    escaped = state.replace("%", "%%")
+    service = proc.stdout.split("[Service]", 1)[1].split("ExecStart=")[0]
+    assert f'Environment="HERDR_ENGINEERING_STATE={escaped}"' in service, proc.stdout
 
 
 def test_uninstall_and_status_do_not_require_a_runnable_binary(tmp_path: Path) -> None:

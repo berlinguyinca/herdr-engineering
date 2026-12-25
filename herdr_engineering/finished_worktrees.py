@@ -39,6 +39,7 @@ from .worktree_archive import (
     restore_command,
     snapshot,
     verify_archive,
+    withdraw_manifest,
     write_archive,
 )
 
@@ -131,8 +132,13 @@ def _refuse_state(worktree: Path, gitdir: Path) -> None:
         raise Refusal("submodules", f"{worktree} has initialised submodules")
 
 
+def _refuse_changed(worktree: Path, items: list[str], expected: Snapshot, extra: tuple[str, ...]) -> None:
+    if ignored_to_archive(worktree, extra)[0] != items or snapshot(worktree, items) != expected:
+        raise Refusal("changed", f"{worktree}: ignored files changed since they were archived")
+
+
 def _archive(worktree: Path, items: list[str], final: Path,
-             recheck: Callable[[], None], extra: tuple[str, ...]) -> None:
+             recheck: Callable[[], None], extra: tuple[str, ...]) -> Snapshot:
     """Write, read back, and publish ``final``; anything that changed meanwhile leaves no archive behind."""
     directory = private_dir()
     descriptor, name = tempfile.mkstemp(dir=directory, suffix=".part")  # mode 0600
@@ -143,11 +149,20 @@ def _archive(worktree: Path, items: list[str], final: Path,
             write_archive(worktree, expected, handle)
         verify_archive(part, expected)
         recheck()
-        if ignored_to_archive(worktree, extra)[0] != items or snapshot(worktree, items) != expected:
-            raise Refusal("changed", f"{worktree}: ignored files changed while they were archived")
+        _refuse_changed(worktree, items, expected, extra)
         publish(part, final)
+        return expected
     finally:
         part.unlink(missing_ok=True)
+
+
+def _intact(worktree: Path, items: list[str], expected: Snapshot) -> bool:
+    """Nothing was deleted: tracked files and everything archived are still there (False if unreadable)."""
+    try:
+        return ((worktree / ".git").is_file() and not is_dirty(worktree)
+                and snapshot(worktree, items) == expected)
+    except (OSError, Refusal, subprocess.SubprocessError):
+        return False
 
 
 def _reap_one(root: Path, path: Path, row: dict[str, Any], *, idle_seconds: float, extra: tuple[str, ...],
@@ -172,10 +187,10 @@ def _reap_one(root: Path, path: Path, row: dict[str, Any], *, idle_seconds: floa
         raise Refusal("pr_open" if state else "pr_unknown", f"{path}: open or unknown PR")
     items, foreign = ignored_to_archive(path, extra)
 
-    def remove(dry: bool) -> None:
+    def remove(dry: bool, before_removal: Callable[[], None] | None = None) -> None:
         # every check of `cleanup --scope worktree`; HEAD being on the remote was established above
         remove_worktree(path, dry_run=dry, merged_ok=True, pr_head=head, rebuildable=extra,
-                        excused=foreign, prechecked=facts)
+                        excused=foreign, prechecked=facts, before_removal=before_removal)
 
     remove(True)  # all local checks, including processes, before any work
     row["archived_entries"] = len(items)
@@ -183,14 +198,31 @@ def _reap_one(root: Path, path: Path, row: dict[str, Any], *, idle_seconds: floa
         row.update(action="would_remove", reason="finished")
         return
     final = archive_path(path.name, head, now) if items else None
+    expected: Snapshot = {}
     if final is not None:
-        _archive(path, items, final, lambda: remove(True), extra)
-    ref = pin_head(common, path.name, head)
-    append_manifest({"time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "path": str(path),
-                     "branch": facts["branch"], "head": head, "repo": str(common), "ref": ref,
-                     "archive": str(final or ""), "items": items,
-                     "restore": restore_command(common, path, ref, final)})
-    remove(False)
+        expected = _archive(path, items, final, lambda: remove(True), extra)
+    line: bytes | None = None
+    deleting = False
+
+    def last_check() -> None:
+        nonlocal deleting
+        _refuse_changed(path, items, expected, extra)
+        deleting = True
+
+    try:
+        ref = pin_head(common, path.name, head)
+        line = append_manifest({"time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "path": str(path),
+                                "branch": facts["branch"], "head": head, "repo": str(common), "ref": ref,
+                                "archive": str(final or ""), "items": items,
+                                "restore": restore_command(common, path, ref, final)})
+        remove(False, last_check)
+    except Exception:
+        # Kept with nothing lost: drop this run's copy, or a persistent refusal adds one every hour.
+        # Once git has deleted anything, the archive may be the only copy, so it and its line stay.
+        if not deleting or _intact(path, items, expected):
+            if (line is None or withdraw_manifest(line)) and final is not None:
+                final.unlink(missing_ok=True)
+        raise
     row.update(action="removed", reason="finished")
 
 
