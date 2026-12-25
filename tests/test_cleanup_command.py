@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -117,6 +118,15 @@ def test_unpushed_but_merged_elsewhere_needs_flag(env: Env) -> None:
     git(env.repo, "fetch", "-q", "origin")
     with pytest.raises(Refusal, match="unpushed"):
         cleanup("worktree", wt, roots=env.roots)
+    # --merged-ok excuses the commits only: a repository inside ignored build output still refuses
+    exclude = env.repo / ".git" / "info" / "exclude"
+    exclude.parent.mkdir(exist_ok=True)
+    exclude.write_text("build\n")
+    nested = wt / "build" / "nested"
+    subprocess.run(["git", "init", "-q", str(nested)], check=True)
+    with pytest.raises(Refusal, match="ignored_files"):
+        cleanup("worktree", wt, roots=env.roots, merged_ok=True)
+    shutil.rmtree(nested)
     assert cleanup("worktree", wt, roots=env.roots, merged_ok=True)["action"] == "removed"
 
 
