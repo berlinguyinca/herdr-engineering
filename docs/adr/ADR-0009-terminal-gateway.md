@@ -1,0 +1,51 @@
+# ADR-0009 — A per-host terminal gateway on unmodified Herdr
+
+**Status:** Proposed 2026-12-25. Merging the PR that adds this file accepts it.
+
+## Context
+
+The operator wants to see and use every agent's terminal from an iPhone, an iPad and the dashboard. Today the dashboard
+only shows an attach command to copy (`docs/operations/terminal-attach.md`). Herdr must not be forked
+(`HERDR_COMPATIBILITY.md`), which rules out HerdrUp, whose app needs its own Herdr fork. The official Herdr mobile app
+says it does not show agents started in the Herdr TUI, which is where ours run.
+
+Measured on the pinned Herdr 0.9.1:
+
+| Fact | Consequence |
+|---|---|
+| `herdr terminal session observe\|control` streams ANSI frames as NDJSON and accepts input, resize, scroll and mouse on stdin | A live terminal needs no fork and no PTY of our own |
+| Observing at 60x20 left a 173x49 desktop pane unchanged | Watching is harmless, so it is the default |
+| Controlling at 60x20 resized that pane to 60x20 for everyone; it returned to 173x49 on release and when the controller was killed | Typing is a separate, explicit mode, and a lost phone cannot leave the desktop shrunk |
+| A second controller is refused unless it passes `--takeover` | Taking over is explicit; the previous controller is told |
+
+## Decision
+
+1. Each host may run `herdr-eng terminal-gateway serve`, a small process that translates those two Herdr commands to a
+   WebSocket. It is off until configured and is not started by any installer.
+2. This narrows an earlier rule. "The server must never spawn a terminal itself" still holds for the control plane, and
+   the gateway still never creates a pane or a shell. It does put live input to existing panes on the tailnet.
+3. Access is the caller's tailnet identity, denied by default: a listed login may watch; typing also needs that
+   login's device on a second list. There are no tokens to store on a phone. Open streams are re-checked, so revoking a
+   device ends them.
+4. It listens on a tailnet address only. Requests from unlisted browser origins and host names are refused.
+5. Each open and close is recorded with login, device, pane, mode and number of bytes typed, never the content. No
+   record, no terminal.
+
+## Alternatives
+
+- **SSH from the app to each host:** no new service, but the phone holds a key with full shell access, and the dashboard
+  gains nothing.
+- **Streaming through the control plane:** one address, but every keystroke then depends on it, and one compromise
+  reaches every host.
+- **herdr-mobile-relay:** works with stock Herdr, but is AGPL and knows nothing about AGAR or the fabric.
+
+## Consequences
+
+- An approved device can run anything the Herdr user can. Treat `control_nodes` like `authorized_keys`, and keep the
+  device's passcode and tailnet key expiry on.
+- Identity is per device, not per app: any app on an approved iPad can reach the gateway.
+- Connections from the host itself are refused: tailscaled reports the host's owner for them, so a local reverse proxy
+  would lend that identity to everybody. TLS therefore ends at the gateway.
+- `terminal session` is a Herdr CLI, not a versioned protocol. The tests drive the real binary, so a pin bump shows a
+  break.
+- Next, as separate PRs: a live terminal in the dashboard, then the iPhone and iPad app in its own repository.
