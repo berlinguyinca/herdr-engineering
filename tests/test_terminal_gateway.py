@@ -440,3 +440,22 @@ def test_check_fails_when_tailscaled_cannot_identify_anyone(status, ok, tmp_path
     monkeypatch.setattr("herdr_engineering.config.load_config", lambda: {"terminal_gateway": RAW})
     assert terminal_gateway_cli._cmd(argparse.Namespace(terminal_gateway_command="check")) == (0 if ok else 1)
     assert json.loads(capsys.readouterr().out)["ok"] is ok
+
+
+@pytest.mark.herdr_server
+def test_a_watcher_gets_the_whole_pane_by_terminal_id(herdr, tmp_path):
+    """Herdr crops to the watcher's size from the top left, so without a size the gateway asks for the pane's own."""
+    pane, env = herdr
+
+    async def scenario(client):
+        listed = (await (await client.get("/v1/panes")).json())["panes"][0]
+        assert listed["pane_id"] == pane and listed["terminal_id"].startswith("term_")
+        ipad = await client.ws_connect(f"/v1/panes/{pane}/terminal?mode=control&cols=120&rows=40")
+        await ipad.send_bytes(b"clear; for i in $(seq 38); do echo; done; echo A$((6*7))B\r")
+        await read_until(ipad, b"A42B")
+        watcher = await client.ws_connect(f"/v1/panes/{listed['terminal_id']}/terminal")
+        _, texts = await read_until(watcher, b"A42B")  # on the bottom rows
+        assert {"type": "size", "cols": 120, "rows": 40} in texts
+        gone = await client.ws_connect("/v1/panes/term_none/terminal")
+        assert "not found" in (await read_closed(gone))["reason"]
+    drive(Gateway(config(tmp_path), whois=lambda ip: IPAD, env=env), scenario)

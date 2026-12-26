@@ -5225,6 +5225,11 @@ def _cmd_cp_web(args) -> int:
         attention = attention_config(cp.get("attention"))
     except ValueError as exc:
         raise SystemExit(f"fleet config {exc}") from None
+    from .control_plane.terminal_attach import terminal_gateways_config
+    try:
+        terminal_gateways = terminal_gateways_config(cp.get("terminal_gateways"))
+    except ValueError as exc:
+        raise SystemExit(f"fleet config {exc}") from None
     from .control_plane.mission_outcome import missions_config
     try:
         missions = missions_config(cp.get("missions"))
@@ -5445,6 +5450,7 @@ def _cmd_cp_web(args) -> int:
                              single_operator=cp.get("single_operator") is True,
                              history_retention_enabled=cp.get("history_retention_enabled") is True,
                              usage_retention=usage_retention, usage_prices=usage_prices, evolution=evolution, learning=learning, attention=attention,
+                             terminal_gateways=terminal_gateways,
                              ci_fix=ci_fix, missions=missions, github_pg_dsn=dsn, ci_log_tests=ci_log_tests,
                              public_port=args.collab_public_port,
                              public_host=args.collab_public_host,

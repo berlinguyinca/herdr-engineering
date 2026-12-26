@@ -1,7 +1,7 @@
 # Terminal gateway
 
-Live terminals of this host's Herdr panes over a WebSocket, for the dashboard and the planned iPhone and iPad app. Why it
-is built this way: [ADR-0009](../adr/ADR-0009-terminal-gateway.md). It is a prototype: no client ships yet, and nothing
+Live terminals of this host's Herdr panes over a WebSocket, for the [dashboard's live terminal](terminal-attach.md) and the planned iPhone and iPad app. Why it
+is built this way: [ADR-0009](../adr/ADR-0009-terminal-gateway.md). It is a prototype: nothing
 installs or starts it for you.
 
 ## Set up a host
@@ -43,6 +43,9 @@ end within `recheck_seconds`. Stopping the gateway ends every open terminal.
 | `GET /v1/whoami` | `{user, node, access}`; access is `observe` or `control` |
 | `GET /v1/panes` | this host's panes with agent and status |
 | `GET /v1/panes/{pane}/terminal` (WebSocket) | query: `mode=observe\|control`, `cols`, `rows`, `takeover=1` |
+
+`{pane}` is a pane id or, better, the `terminal_id` from `/v1/panes`: it stays the same when a pane is moved. Herdr shows a
+watcher the top left corner that fits its size; leave out `cols` and `rows` to get the whole pane.
 
 Server messages: binary frames are raw ANSI bytes for a terminal emulator. Text frames are `{"type":"ready"}`,
 `{"type":"size","cols","rows"}` before the first frame of a new size, and `{"type":"closed","reason"}`.

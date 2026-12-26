@@ -12,7 +12,8 @@ Access is the caller's tailnet identity (tailscaled ``whois`` of the TCP peer), 
 There are no tokens. Connections from this host itself are refused, so a local reverse proxy in front denies everybody
 instead of lending them the host owner's identity. Needs the ``terminal-gateway`` extra (aiohttp).
 
-Wire format of ``GET /v1/panes/{pane}/terminal`` (query: mode=observe|control, cols, rows, takeover=1):
+Wire format of ``GET /v1/panes/{pane}/terminal`` (query: mode=observe|control, cols, rows, takeover=1). The pane may
+be a Herdr pane id or terminal id (``term_...``). A watcher that names no size gets the pane's own:
 
 * server binary = raw ANSI bytes; server text = ``ready``, ``size`` (before the first frame of that size), ``closed``;
 * client binary = input bytes; client text = ``resize``, ``scroll``, ``mouse``, ``release``. All need mode=control.
@@ -48,7 +49,8 @@ CLOSE_REVOKED = 4403
 TAILSCALED_SOCKETS = (*DEFAULT_SOCKETS, "/var/run/tailscaled.socket")
 _TAILNET = (ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48"))
 _PANE = re.compile(r"[A-Za-z0-9][A-Za-z0-9:_-]{0,63}")
-_PANE_FIELDS = ("pane_id", "tab_id", "workspace_id", "agent", "agent_status", "label", "cwd", "focused")
+_NO_ANSWER = (OSError, TimeoutError, ValueError, KeyError, TypeError)
+_PANE_FIELDS = ("pane_id", "terminal_id", "tab_id", "workspace_id", "agent", "agent_status", "label", "cwd", "focused")
 _KEYS = {"users", "control_nodes", "bind", "port", "hosts", "origins", "tls_cert", "tls_key", "audit_log", "max_streams",
          "recheck_seconds", "herdr_bin", "herdr_session", "tailscaled_socket"}
 
@@ -251,16 +253,31 @@ class Gateway:
         session = ["--session", self.cfg.herdr_session] if self.cfg.herdr_session else []
         return [self.cfg.herdr_bin, *session, *args]
 
+    async def _ask(self, *args: str) -> dict[str, Any]:
+        """The result of one herdr command; raises one of _NO_ANSWER."""
+        proc = await asyncio.create_subprocess_exec(*self._argv(*args), env=self.env, stdin=asyncio.subprocess.DEVNULL,
+                                                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+        try:
+            out, _ = await asyncio.wait_for(proc.communicate(), 10)
+        finally:
+            await _stop(proc)
+        return json.loads(out)["result"]
+
+    async def _desktop_size(self, target: str) -> tuple[int, int]:
+        """The pane's size on the desktop. Herdr shows a watcher the top left corner that fits, so a smaller screen would
+        miss the prompt at the bottom."""
+        try:
+            pane = next(p["pane_id"] for p in (await self._ask("pane", "list"))["panes"] if target in (p["pane_id"], p.get("terminal_id")))
+            panes = (await self._ask("pane", "layout", "--pane", pane))["layout"]["panes"]
+            rect = next(p["rect"] for p in panes if p["pane_id"] == pane)
+            return min(max(rect["width"], 10), 500), min(max(rect["height"], 3), 300)
+        except (*_NO_ANSWER, StopIteration):
+            return 80, 24
+
     async def _panes(self, request: web.Request) -> web.Response:
         try:
-            proc = await asyncio.create_subprocess_exec(*self._argv("pane", "list"), env=self.env, stdin=asyncio.subprocess.DEVNULL,
-                                                        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
-            try:
-                out, _ = await asyncio.wait_for(proc.communicate(), 10)
-            finally:
-                await _stop(proc)
-            panes = json.loads(out)["result"]["panes"]
-        except (OSError, TimeoutError, ValueError, KeyError, TypeError):
+            panes = (await self._ask("pane", "list"))["panes"]
+        except _NO_ANSWER:
             return web.json_response({"error": "herdr did not answer on this host"}, status=502)
         return web.json_response({"panes": [{k: p.get(k) for k in _PANE_FIELDS} for p in panes]})
 
@@ -295,6 +312,8 @@ class Gateway:
                 log.error("audit log not writable: %s", exc)
                 return web.json_response({"error": "the audit log is not writable"}, status=503)
             opened = True
+            if mode == "observe" and not {"cols", "rows"} & set(query):
+                cols, rows = await self._desktop_size(pane)
             args = ["terminal", "session", mode, pane, "--cols", str(cols), "--rows", str(rows), *(["--takeover"] if takeover else [])]
             try:
                 proc = await asyncio.create_subprocess_exec(
