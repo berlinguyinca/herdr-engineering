@@ -1,0 +1,40 @@
+name: Claude Code Review
+
+# Pilot: spends Claude Console API credits (ANTHROPIC_API_KEY from
+# "gert's Individual Org"), NOT the Claude Ultra subscription.
+# Do not swap in CLAUDE_CODE_OAUTH_TOKEN — that bills the subscription pool.
+#
+# Triggers are deliberately narrow for the pilot: no `synchronize`,
+# because the code-review plugin skips PRs Claude has already commented
+# on, so re-runs on every push would mostly burn runner minutes.
+# Add `synchronize` later only if re-review behavior is verified.
+
+on:
+  pull_request:
+    types: [opened, ready_for_review, reopened]
+
+concurrency:
+  group: claude-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    if: github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+      - uses: anthropics/claude-code-action@v1
+        with:
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          plugin_marketplaces: 'https://github.com/anthropics/claude-code.git'
+          plugins: 'code-review@claude-code-plugins'
+          prompt: '/code-review:code-review --comment ${{ github.repository }}/pull/${{ github.event.pull_request.number }}'
+          claude_args: '--allowedTools "mcp__github_inline_comment__create_inline_comment"'
