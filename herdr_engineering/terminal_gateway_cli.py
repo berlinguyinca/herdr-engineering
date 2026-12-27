@@ -1,4 +1,5 @@
-"""``herdr-eng terminal-gateway check|serve`` (ADR-0009). Settings come from ``terminal_gateway`` in the machine config."""
+"""``herdr-eng terminal-gateway check|serve|install|uninstall|status`` (ADR-0009). ``check`` and ``serve`` read
+``terminal_gateway`` from the machine config; ``install`` writes a config of its own (terminal_gateway_install)."""
 from __future__ import annotations
 
 import argparse
@@ -8,12 +9,53 @@ import os
 import sys
 from pathlib import Path
 
+from .errors import InvalidError
+
+_NEEDS_AIOHTTP = "terminal-gateway needs aiohttp: pip install 'herdr-engineering[terminal-gateway]'"
+
 
 def register(sub: argparse._SubParsersAction) -> None:
     p = sub.add_parser("terminal-gateway", help="live pane terminals for allowed tailnet users and devices (off until configured)")
     actions = p.add_subparsers(dest="terminal_gateway_command", required=True)
     actions.add_parser("check", help="validate the config and show who may watch and type").set_defaults(func=_cmd)
     actions.add_parser("serve", help="run the gateway in the foreground").set_defaults(func=_cmd)
+    install = actions.add_parser("install", help="set up and start it as a systemd user service (Linux); watch-only by default")
+    install.add_argument("--allow-typing", action="append", default=[], metavar="DEVICE",
+                         help="full tailnet name of a device that may also type (repeatable). This gives the device "
+                              "full shell access to this computer as you")
+    install.add_argument("--port", type=int, help="listen on another port than 29990")
+    install.add_argument("--yes", action="store_true", help="do not ask for confirmation")
+    install.add_argument("--dry-run", action="store_true", help="print the config and unit; change nothing")
+    install.add_argument("--force", action="store_true", help="overwrite files that were edited or not written by install")
+    install.add_argument("--tailscaled-socket", metavar="PATH", help="tailscaled's socket, if not in the usual place")
+    install.set_defaults(func=_service_cmd)
+    uninstall = actions.add_parser("uninstall", help="stop the service and remove what install wrote")
+    uninstall.add_argument("--force", action="store_true", help="also remove files of install's that were edited")
+    uninstall.set_defaults(func=_service_cmd)
+    actions.add_parser("status", help="configured, running and listening? prints the setup link").set_defaults(func=_service_cmd)
+
+
+def _service_cmd(args: argparse.Namespace) -> int:
+    try:
+        from . import terminal_gateway_install as service
+    except ModuleNotFoundError as exc:
+        if exc.name != "aiohttp":
+            raise
+        print(_NEEDS_AIOHTTP, file=sys.stderr)
+        return 1
+    home = Path.home()
+    try:
+        if args.terminal_gateway_command == "status":
+            return service.status(home)
+        if args.terminal_gateway_command == "uninstall":
+            service.uninstall(home, force=args.force)
+        else:
+            service.install(home, allow_typing=args.allow_typing, port=service.DEFAULT_PORT if args.port is None else args.port, yes=args.yes,
+                            dry_run=args.dry_run, force=args.force, tailscaled_socket=args.tailscaled_socket)
+    except (service.InstallError, InvalidError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    return 0
 
 
 def _cmd(args: argparse.Namespace) -> int:
@@ -22,7 +64,7 @@ def _cmd(args: argparse.Namespace) -> int:
     except ModuleNotFoundError as exc:
         if exc.name != "aiohttp":
             raise
-        print("terminal-gateway needs aiohttp: pip install 'herdr-engineering[terminal-gateway]'", file=sys.stderr)
+        print(_NEEDS_AIOHTTP, file=sys.stderr)
         return 1
     from .config import load_config
     state = Path(os.environ.get("HERDR_ENGINEERING_STATE") or Path.home() / ".local/share/herdr-engineering/state")
