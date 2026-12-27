@@ -55,6 +55,11 @@ _KEYS = {"users", "control_nodes", "bind", "port", "hosts", "origins", "tls_cert
          "recheck_seconds", "herdr_bin", "herdr_session", "tailscaled_socket"}
 
 
+def _close_message(reason: str) -> bytes:
+    """The reason again, in the close frame: some clients lose a message that the close follows at once. A close frame holds 123 bytes."""
+    return reason.encode()[:123].decode(errors="ignore").encode()
+
+
 class GatewayConfigError(ValueError):
     pass
 
@@ -345,7 +350,7 @@ class Gateway:
                 try:
                     async with asyncio.timeout(5):  # a client that stopped reading must not hold its slot
                         await ws.send_json({"type": "closed", "reason": reason})
-                        await ws.close(code=code)
+                        await ws.close(code=code, message=_close_message(reason))
                 except (ConnectionError, TimeoutError):
                     pass
             return ws

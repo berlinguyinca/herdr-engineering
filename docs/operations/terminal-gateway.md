@@ -48,7 +48,7 @@ end within `recheck_seconds`. Stopping the gateway ends every open terminal.
 watcher the top left corner that fits its size; leave out `cols` and `rows` to get the whole pane.
 
 Server messages: binary frames are raw ANSI bytes for a terminal emulator. Text frames are `{"type":"ready"}`,
-`{"type":"size","cols","rows"}` before the first frame of a new size, and `{"type":"closed","reason"}`.
+`{"type":"size","cols","rows"}` before the first frame of a new size, and `{"type":"closed","reason"}`; the close frame repeats the reason, cut to 123 bytes.
 Client messages, `control` only: binary frames are typed bytes. Text frames are `resize` (`cols`, `rows`), `scroll`
 (`direction`, `lines`), `mouse` (`action`, `button`, `column`, `row`) and `release`. Close code 4403
 means access was revoked, 1001 that the gateway is stopping, and 1009 that a message was over 1 MiB: split larger pastes.
