@@ -19,11 +19,13 @@ def register(sub: argparse._SubParsersAction) -> None:
     actions = p.add_subparsers(dest="terminal_gateway_command", required=True)
     actions.add_parser("check", help="validate the config and show who may watch and type").set_defaults(func=_cmd)
     actions.add_parser("serve", help="run the gateway in the foreground").set_defaults(func=_cmd)
-    install = actions.add_parser("install", help="set up and start it as a systemd user service (Linux); watch-only by default")
+    install = actions.add_parser("install", help="set up and start it as a service of yours (systemd or launchd); watch-only by default")
     install.add_argument("--allow-typing", action="append", default=[], metavar="DEVICE",
                          help="full tailnet name of a device that may also type (repeatable). This gives the device "
                               "full shell access to this computer as you")
     install.add_argument("--port", type=int, help="listen on another port than 29990")
+    install.add_argument("--config", type=Path, metavar="FILE", help="take the settings from this file's terminal_gateway section "
+                         "(tagged host, more users, TLS, a host over SSH); it is copied")
     install.add_argument("--yes", action="store_true", help="do not ask for confirmation")
     install.add_argument("--dry-run", action="store_true", help="print the config and unit; change nothing")
     install.add_argument("--force", action="store_true", help="overwrite files that were edited or not written by install")
@@ -32,7 +34,10 @@ def register(sub: argparse._SubParsersAction) -> None:
     uninstall = actions.add_parser("uninstall", help="stop the service and remove what install wrote")
     uninstall.add_argument("--force", action="store_true", help="also remove files of install's that were edited")
     uninstall.set_defaults(func=_service_cmd)
-    actions.add_parser("status", help="configured, running and listening? prints the setup link").set_defaults(func=_service_cmd)
+    status = actions.add_parser("status", help="configured, running and listening? prints the setup link")
+    status.set_defaults(func=_service_cmd)
+    for command in (install, uninstall, status):
+        command.add_argument("--name", help="a further gateway on this computer, such as one for a host over SSH")
 
 
 def _service_cmd(args: argparse.Namespace) -> int:
@@ -46,11 +51,11 @@ def _service_cmd(args: argparse.Namespace) -> int:
     home = Path.home()
     try:
         if args.terminal_gateway_command == "status":
-            return service.status(home)
+            return service.status(home, name=args.name)
         if args.terminal_gateway_command == "uninstall":
-            service.uninstall(home, force=args.force)
+            service.uninstall(home, force=args.force, name=args.name)
         else:
-            service.install(home, allow_typing=args.allow_typing, port=service.DEFAULT_PORT if args.port is None else args.port, yes=args.yes,
+            service.install(home, allow_typing=args.allow_typing, port=args.port, yes=args.yes, config=args.config, name=args.name,
                             dry_run=args.dry_run, force=args.force, tailscaled_socket=args.tailscaled_socket)
     except (service.InstallError, InvalidError) as exc:
         print(str(exc), file=sys.stderr)

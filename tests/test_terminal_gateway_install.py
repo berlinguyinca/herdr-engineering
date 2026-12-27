@@ -1,10 +1,12 @@
 """``terminal-gateway install|uninstall|status``: real files in a temporary HOME, the real ``check`` subprocess, and a
-stand-in LocalAPI on a real Unix socket (as in test_fabric_access). systemd is never touched: ``activate=False``."""
+stand-in LocalAPI on a real Unix socket (as in test_fabric_access). systemd and launchd are never touched: ``activate=False``,
+or a stand-in ``launchctl``."""
 from __future__ import annotations
 
 import io
 import json
 import os
+import plistlib
 import socket
 import socketserver
 import stat
@@ -25,6 +27,7 @@ IP, NAME = "100.64.0.7", "bender.tail1.ts.net"
 IPAD = "alice-ipad.tail1.ts.net"
 CONFIG = ".config/herdr-engineering/terminal-gateway.yaml"
 UNIT = ".config/systemd/user/herdr-eng-terminal-gateway.service"
+PLIST = "Library/LaunchAgents/com.herdr-engineering.terminal-gateway.plist"
 
 
 def localapi(sock: str, *, tags: list[str] | None = None, login: str = "Alice@Example.com"):
@@ -209,10 +212,120 @@ def test_without_systemd_nothing_is_written(home, tailnet):
 
 
 @pytest.mark.parametrize("action", [gwi.install, gwi.uninstall, gwi.status])
-def test_macos_is_refused(home, action):
-    with pytest.raises(gwi.InstallError, match="macOS"):
-        action(home, platform="darwin")
+def test_other_systems_are_refused(home, action):
+    with pytest.raises(gwi.InstallError, match="macOS are supported, not win32"):
+        action(home, platform="win32")
     assert not (home / ".config").exists()
+
+
+LAUNCHCTL = """#!/bin/sh
+# Remembers what is loaded and what was asked, as launchd does.
+echo "$@" >> "$HOME/launchctl.log"
+case "$1 $2" in
+  "print gui/"*/*) [ -e "$HOME/loaded" ] || exit 113; printf 'gui = {\\n\\tstate = %s\\n}\\n' "$(/bin/cat "$HOME/loaded")" ;;
+  "bootstrap "*) [ ! -e "$HOME/loaded" ] || exit 5; echo running > "$HOME/loaded" ;;
+  "bootout "*) /bin/rm "$HOME/loaded" ;;
+esac
+"""
+
+
+@pytest.fixture
+def launchd(home, monkeypatch):
+    script = home / "bin/launchctl"
+    script.write_text(LAUNCHCTL)
+    script.chmod(0o755)
+    monkeypatch.setattr(gwi, "listening", lambda host, port: (home / "loaded").exists())  # nothing can bind this address here
+    return lambda: [line.split()[0] for line in (home / "launchctl.log").read_text().splitlines()]
+
+
+def test_a_mac_gets_a_launch_agent(home, tailnet, launchd):
+    out = install(home, tailnet, platform="darwin", activate=True)
+    plist = plistlib.loads((home / PLIST).read_bytes())
+    assert plist["ProgramArguments"][-2:] == ["terminal-gateway", "serve"]
+    assert plist["EnvironmentVariables"] == {"HERDR_ENGINEERING_CONFIG": str(home / CONFIG)}
+    assert plist["RunAtLoad"] is True and plist["KeepAlive"] == {"SuccessfulExit": False}
+    assert "Installed and started" in out and "log in once" in out and not (home / UNIT).exists()
+    assert "bootstrap" in launchd()
+
+    first = (home / PLIST).read_text()
+    install(home, tailnet, platform="darwin", activate=True)  # takes the running one away first
+    assert (home / PLIST).read_text() == first and launchd().count("bootstrap") == 2
+    report = io.StringIO()
+    assert gwi.status(home, platform="darwin", out=report) == 0 and "running: yes" in report.getvalue()
+
+    (home / PLIST).write_text(first.replace("RunAtLoad", "RunAtLoads"))
+    with pytest.raises(gwi.InstallError, match="was edited"):
+        install(home, tailnet, platform="darwin")
+    (home / PLIST).write_text(first)
+    gwi.uninstall(home, platform="darwin", out=io.StringIO())
+    assert not (home / PLIST).exists() and not (home / CONFIG).exists() and not (home / "loaded").exists()
+
+
+def test_a_mac_nobody_is_logged_in_to_is_left_alone(home, tailnet):  # there is no launchctl here
+    with pytest.raises(gwi.InstallError, match="LaunchAgent needs"):
+        install(home, tailnet, platform="darwin", activate=True)
+    assert not (home / CONFIG).exists()
+
+
+def settings(home: Path, **section) -> Path:
+    path = home / "mine.yaml"
+    path.write_text(yaml.safe_dump({"terminal_gateway": {"bind": IP, "users": ["alice@example.com"], **section}}))
+    return path
+
+
+def test_a_config_file_serves_a_tagged_host(home):
+    srv = localapi("tagged.sock", tags=["tag:server"])
+    try:
+        out = install(home, None, config=settings(home, hosts=[NAME], tailscaled_socket=str(home / "tagged.sock")))
+    finally:
+        srv.shutdown()
+        srv.server_close()
+    assert section(home)["users"] == ["alice@example.com"] and section(home)["herdr_bin"] == str(home / "bin/herdr")
+    assert section(home)["control_nodes"] == [] and section(home)["origins"] == []  # said openly, so config.yaml cannot add any
+    assert f"herdr://add?address={NAME}\n" in out and "signed in as alice@example.com" in out
+
+
+def test_a_second_gateway_is_kept_apart(home, tailnet):
+    install(home, tailnet)
+    first = snapshot(home)
+    ssh = home / "bin/ssh"
+    ssh.write_text('#!/bin/sh\necho "{\\"panes\\": []}"\n')
+    ssh.chmod(0o755)
+    mine = settings(home, port=29991, ssh_host="futurama", herdr_bin="/far/herdr", hosts=[NAME], tailscaled_socket=str(home / tailnet))
+    out = install(home, None, config=mine, name="futurama")
+    second = yaml.safe_load((home / ".config/herdr-engineering/terminal-gateway-futurama.yaml").read_text())["terminal_gateway"]
+    assert second["herdr_bin"] == "/far/herdr" and second["audit_log"].endswith("/terminal-gateway-futurama.jsonl")
+    assert "terminal-gateway-futurama.yaml" in (home / UNIT.replace(".service", "-futurama.service")).read_text()
+    assert "open terminals on futurama" in out and f"{NAME}%3A29991" in out
+    gwi.uninstall(home, platform="linux", activate=False, name="futurama", out=io.StringIO())
+    assert {k: v for k, v in snapshot(home).items() if k in first} == first
+    assert not list(home.glob(".config/**/*futurama*"))
+
+
+@pytest.mark.parametrize("answer", ["", '[ -z "$SSH_AUTH_SOCK" ] || echo "{\\"panes\\": []}"'])
+def test_a_login_that_would_not_work_after_a_reboot_is_refused(home, tailnet, monkeypatch, answer):
+    """The host says nothing, or only with the key of this login's agent."""
+    (home / "bin/ssh").write_text(f"#!/bin/sh\n{answer}\n")
+    (home / "bin/ssh").chmod(0o755)
+    monkeypatch.setenv("SSH_AUTH_SOCK", "/agent")
+    mine = settings(home, port=29991, ssh_host="futurama", hosts=[NAME], tailscaled_socket=str(home / tailnet))
+    with pytest.raises(gwi.InstallError, match="no overview from futurama"):
+        install(home, None, config=mine, name="futurama")
+    assert not list(home.glob(".config/**/*futurama*"))
+
+
+@pytest.mark.parametrize(("change", "options", "says"), [
+    ({}, {"allow_typing": [IPAD]}, "the file says"), ({}, {"port": 30000}, "the file says"), ({}, {"name": "../x"}, "lower-case"),
+    ({"audit_log": "audit.jsonl"}, {}, "full path"), ({"herdr_bin": "no-such-herdr"}, {}, "not on PATH"), ({"usres": []}, {}, "unknown")])
+def test_a_config_file_that_would_not_work_is_refused(home, change, options, says):
+    with pytest.raises(gwi.InstallError, match=says):
+        install(home, None, config=settings(home, **change), **options)
+    assert not (home / ".config").exists()
+
+
+def test_a_name_needs_a_config_file(home, tailnet):
+    with pytest.raises(gwi.InstallError, match="--config"):
+        install(home, tailnet, name="futurama")
 
 
 def test_uninstall_removes_only_what_install_wrote(home, tailnet):
@@ -261,16 +374,17 @@ def test_the_live_config_cannot_add_typing_later(home, tailnet, monkeypatch):
 
 
 def test_a_port_held_by_something_else_is_refused(home):
+    service = gwi._service(home, "linux", None)
     with socket.create_server(("127.0.0.1", 0)) as srv:
         port = srv.getsockname()[1]
         with pytest.raises(gwi.InstallError, match="already listens"):
-            gwi._require_free_port("127.0.0.1", port)
-    gwi._require_free_port("127.0.0.1", port)
+            gwi._require_free_port("127.0.0.1", port, service)
+    gwi._require_free_port("127.0.0.1", port, service)
 
 
 def test_a_service_that_does_not_come_up_is_reported(home):
     with pytest.raises(gwi.InstallError, match="did not come up"):
-        gwi._wait_until_up("127.0.0.1", 1, seconds=0.1)
+        gwi._wait_until_up("127.0.0.1", 1, gwi._service(home, "linux", None), seconds=0.1)
 
 
 def test_listening_means_something_accepts_on_the_port():
@@ -287,4 +401,4 @@ def test_command_line(home, capsys):
     code = main(["terminal-gateway", "install", "--dry-run", "--tailscaled-socket", "missing.sock",
                  "--allow-typing", IPAD])
     err = capsys.readouterr().err
-    assert code == 1 and ("macOS" if sys.platform == "darwin" else "tailscaled") in err
+    assert code == 1 and "tailscaled" in err

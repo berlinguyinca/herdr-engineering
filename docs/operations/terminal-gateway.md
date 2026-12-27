@@ -8,7 +8,7 @@ installs or starts it unless you run `install`.
 ## Set up a host
 
 Install the extra (`pip install 'herdr-engineering[terminal-gateway]'` into the `herdr-eng` venv). Then, on Linux with
-systemd user services:
+systemd user services or on a Mac:
 
 ```sh
 herdr-eng terminal-gateway install --dry-run   # print the config and unit; change nothing
@@ -16,7 +16,8 @@ herdr-eng terminal-gateway install             # watch-only; asks before it does
 ```
 
 It asks tailscaled for this host's tailnet IPv4, DNS name and owner login, writes
-`~/.config/herdr-engineering/terminal-gateway.yaml` (0600) and the user unit `herdr-eng-terminal-gateway.service`, runs
+`~/.config/herdr-engineering/terminal-gateway.yaml` (0600) and the user unit `herdr-eng-terminal-gateway.service` (on a Mac the
+LaunchAgent `com.herdr-engineering.terminal-gateway`), runs
 `check`, enables and starts the service, and prints the address and a `herdr://add?address=...` setup link.
 
 - Watch-only unless you pass `--allow-typing DEVICE` (full tailnet name, repeatable). **That device gets full shell access
@@ -24,18 +25,26 @@ It asks tailscaled for this host's tailnet IPv4, DNS name and owner login, write
 - `control_nodes`, `users`, `hosts` and `origins` in a `config.yaml` written later do not reach the service, so nothing there can
   allow typing. Its other settings, such as TLS, do.
 - It refuses to start beside something that already listens on the port, and fails if the service does not come up.
-- It refuses tagged hosts, macOS, and a `config.yaml` that already has a `terminal_gateway` section (it does not merge).
+- It starts again by itself after a crash and after a reboot: on Linux at once if linger is on, on a Mac when you log in.
+- It refuses tagged hosts without `--config`, and a `config.yaml` that already has a `terminal_gateway` section (it does not merge).
   It will not overwrite a file you edited without `--force`.
 - It uses no sudo and changes no linger, Tailscale, firewall or DNS setting. With linger off the service ends when you log
-  out; `install` and `status` say so.
+  out and starts only when you log in; `install` and `status` say so.
 - `status` says whether it is configured, running and listening (exit 0 only if all three) and prints the link again.
 - `uninstall` stops the service and removes those two files; the audit log stays. Edited files are kept unless `--force`.
-- After upgrading `herdr-eng`, restart it: `systemctl --user restart herdr-eng-terminal-gateway`.
+- After upgrading `herdr-eng`, restart it: `systemctl --user restart herdr-eng-terminal-gateway`, on a Mac
+  `launchctl kickstart -k gui/$(id -u)/com.herdr-engineering.terminal-gateway`. On a Mac it logs to
+  `~/Library/Logs/herdr-eng-terminal-gateway.log`.
 
-### By hand
+### With your own settings
 
-For a tagged host, more users, TLS or web origins, do not use `install`; add this to
-`~/.config/herdr-engineering/config.yaml`. A repository's own config file cannot set it.
+For a tagged host, more users, TLS, web origins or a host over SSH, write a file like this one and run
+`herdr-eng terminal-gateway install --config FILE`. The section is copied, so after a change run `install` again. For a
+second gateway on the same computer add `--name NAME` (also to `status` and `uninstall`): it gets its own config, service
+and audit log.
+
+Without a service, put the section in `~/.config/herdr-engineering/config.yaml` and use `check` and `serve`. A repository's
+own config file cannot set it.
 
 ```yaml
 terminal_gateway:
@@ -62,8 +71,7 @@ account and proxy. Test from another device.
 
 ## A host whose firewall does not let the gateway in
 
-Run a second gateway on a neighbour that already logs in to that host over SSH, with its own config file
-(`HERDR_ENGINEERING_CONFIG`), port and audit log:
+Run a second gateway on a neighbour that already logs in to that host over SSH, with its own port:
 
 ```yaml
 terminal_gateway:
@@ -75,7 +83,10 @@ terminal_gateway:
   ssh_host: futurama                  # as in `ssh futurama`
   ssh_python: /home/alice/venv/bin/python   # a Python on that host that has herdr-engineering; default python3
   herdr_bin: /home/alice/.local/bin/herdr   # its path on that host, if a plain `ssh futurama herdr` does not find it
-  audit_log: /home/alice/.local/share/herdr-engineering/state/terminal-gateway-futurama.jsonl
+```
+
+```sh
+herdr-eng terminal-gateway install --name futurama --config futurama.yaml
 ```
 
 Nothing listens on the other host and nothing changes there. Access is decided and recorded on the neighbour. The login must

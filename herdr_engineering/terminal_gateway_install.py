@@ -1,8 +1,9 @@
-"""``herdr-eng terminal-gateway install|uninstall|status``: the gateway as a systemd user service on one Linux host.
+"""``herdr-eng terminal-gateway install|uninstall|status``: the gateway as a service of the user: systemd on Linux,
+a LaunchAgent on macOS.
 
-Install writes two files and nothing else: a config of its own (never the user's ``config.yaml``) and a unit that
-points ``HERDR_ENGINEERING_CONFIG`` at it. Each starts with a hash of its body, so that a hand-edited file is
-recognised and neither overwritten nor removed without ``--force``.
+Install writes two files and nothing else: a config of its own (never the user's ``config.yaml``) and a unit or plist that
+points ``HERDR_ENGINEERING_CONFIG`` at it. Each carries a hash of its body, so that a hand-edited file is
+recognised and neither overwritten nor removed without ``--force``. ``name`` keeps a second gateway apart from the first.
 """
 from __future__ import annotations
 
@@ -10,7 +11,9 @@ import hashlib
 import io
 import ipaddress
 import os
+import plistlib
 import pwd
+import re
 import shutil
 import socket
 import subprocess
@@ -23,7 +26,13 @@ from urllib.parse import quote
 
 import yaml
 
-from .build_hygiene import _has_systemd_user_bus, _systemd_quote, _unit_path, default_command
+from .build_hygiene import (
+    _has_systemd_user_bus,
+    _systemd_quote,
+    _unit_path,
+    default_command,
+    reload_launchd_job,
+)
 from .config import load_config
 from .fabric_access import TailscaleWhois
 from .terminal_gateway import (
@@ -34,8 +43,9 @@ from .terminal_gateway import (
     parse_config,
 )
 
-UNIT = "herdr-eng-terminal-gateway.service"
 _HEADER = "# Written by `herdr-eng terminal-gateway install`; body sha256:"
+_XML = '<?xml version="1.0" encoding="UTF-8"?>\n'  # must stay the first line of a plist
+_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
 _UNIT_TEXT = """[Unit]
 Description=HerdR Engineering terminal gateway
 
@@ -55,20 +65,123 @@ class InstallError(Exception):
     pass
 
 
-def _require_linux(platform: str | None) -> None:
+def _run(*argv: str) -> subprocess.CompletedProcess[str]:
+    try:
+        return subprocess.run(argv, capture_output=True, text=True, timeout=60, check=False)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return subprocess.CompletedProcess(argv, 127, "", str(exc))
+
+
+class _Systemd:
+    def __init__(self, home: Path, suffix: str) -> None:
+        self.unit = f"herdr-eng-terminal-gateway{suffix}.service"
+        self.path = _unit_path(home, self.unit)
+        self.why_down = f"journalctl --user -u {self.unit}"
+
+    def text(self, environment: dict[str, str], command: Sequence[str]) -> str:
+        return _stamp(_UNIT_TEXT.format(
+            environment="\n".join(f"Environment={_systemd_quote(f'{k}={v}')}" for k, v in environment.items()),
+            command=" ".join(_systemd_quote(part) for part in command)))
+
+    def missing(self) -> str | None:
+        return None if _has_systemd_user_bus() else "no systemd user services here (systemctl --user does not answer)"
+
+    def start(self) -> None:
+        # restart, not start: an earlier run may have written a narrower config that the running service never read
+        for args in (("daemon-reload",), ("enable", self.unit), ("restart", self.unit)):
+            if (done := _run("systemctl", "--user", *args)).returncode != 0:
+                raise InstallError(f"systemctl --user {' '.join(args)} failed: {done.stderr.strip()}")
+
+    def stop(self) -> None:
+        if (done := _run("systemctl", "--user", "disable", "--now", self.unit)).returncode != 0:
+            raise InstallError(f"could not stop {self.unit}, so nothing was removed: {done.stderr.strip()}")
+
+    def removed(self) -> None:
+        _run("systemctl", "--user", "daemon-reload")
+
+    def running(self) -> bool:
+        return _run("systemctl", "--user", "is-active", "--quiet", self.unit).returncode == 0
+
+    def note(self, out: TextIO) -> None:
+        user = pwd.getpwuid(os.getuid()).pw_name
+        linger = _run("loginctl", "show-user", user, "--property=Linger", "--value").stdout.strip()
+        if linger == "yes":
+            return
+        state = f"off for {user}" if linger == "no" else f"unknown for {user} (loginctl did not answer); if it is off"
+        print(f"Note: linger is {state}: the service ends when you log out, and after a reboot it starts only when you log in. "
+              f"To keep it running: loginctl enable-linger {user} (install does not change it).", file=out)
+
+
+class _Launchd:
+    def __init__(self, home: Path, suffix: str) -> None:
+        self.label = f"com.herdr-engineering.terminal-gateway{suffix.replace('-', '.', 1)}"
+        self.path = home / "Library/LaunchAgents" / f"{self.label}.plist"
+        self.log = home / "Library/Logs" / f"herdr-eng-terminal-gateway{suffix}.log"
+        self.domain = f"gui/{os.getuid()}"
+        self.why_down = str(self.log)
+
+    def text(self, environment: dict[str, str], command: Sequence[str]) -> str:
+        return _stamp(plistlib.dumps({
+            "Label": self.label, "ProgramArguments": list(command), "EnvironmentVariables": environment,
+            "RunAtLoad": True, "KeepAlive": {"SuccessfulExit": False}, "ThrottleInterval": 10, "Umask": 0o077,
+            "ProcessType": "Interactive",  # what somebody types waits for it
+            "StandardOutPath": str(self.log), "StandardErrorPath": str(self.log)}, sort_keys=False).decode())
+
+    def missing(self) -> str | None:
+        return None if _run("launchctl", "print", self.domain).returncode == 0 else "you are not logged in on this Mac's screen, which a LaunchAgent needs"
+
+    def start(self) -> None:
+        self.log.parent.mkdir(parents=True, exist_ok=True)
+        _run("launchctl", "enable", f"{self.domain}/{self.label}")
+        try:
+            reload_launchd_job(self.domain, self.label, self.path)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise InstallError(f"launchd did not take {self.path}: {exc}") from None
+
+    def stop(self) -> None:
+        target = f"{self.domain}/{self.label}"
+        if (loaded := _run("launchctl", "print", target).returncode) == 127:
+            raise InstallError("could not ask launchctl, so nothing was removed")
+        if loaded != 0:
+            return
+        done = _run("launchctl", "bootout", target)
+        end = time.monotonic() + 15  # bootout returns before the service has ended
+        while _run("launchctl", "print", target).returncode == 0:
+            if time.monotonic() > end:
+                raise InstallError(f"could not stop {self.label}, so nothing was removed: {done.stderr.strip()}")
+            time.sleep(0.5)
+
+    def removed(self) -> None:
+        pass
+
+    def running(self) -> bool:
+        return re.search(r"^\tstate = running$", _run("launchctl", "print", f"{self.domain}/{self.label}").stdout, re.MULTILINE) is not None
+
+    def note(self, out: TextIO) -> None:
+        print("Note: macOS starts it when you log in, not before: after a restart, log in once.", file=out)
+
+
+def _service(home: Path, platform: str | None, name: str | None) -> _Systemd | _Launchd:
     platform = platform or sys.platform
+    if name is not None and not _NAME.fullmatch(name):
+        raise InstallError("a name is up to 32 lower-case letters, digits and '-'")
+    suffix = f"-{name}" if name else ""
     if platform == "darwin":
-        raise InstallError("macOS is not supported: the gateway is untested there; see docs/operations/terminal-gateway.md")
-    if not platform.startswith("linux"):
-        raise InstallError(f"only Linux with systemd user services is supported, not {platform}")
+        return _Launchd(home, suffix)
+    if platform.startswith("linux"):
+        return _Systemd(home, suffix)
+    raise InstallError(f"only Linux with systemd user services and macOS are supported, not {platform}")
 
 
-def _config_path(home: Path) -> Path:
-    return home / ".config/herdr-engineering/terminal-gateway.yaml"
+def _config_path(home: Path, name: str | None = None) -> Path:
+    return home / f".config/herdr-engineering/terminal-gateway{f'-{name}' if name else ''}.yaml"
 
 
 def _stamp(body: str) -> str:
-    return f"{_HEADER}{hashlib.sha256(body.encode()).hexdigest()}\n{body}"
+    digest = hashlib.sha256(body.encode()).hexdigest()
+    if body.startswith(_XML):
+        return f"{_XML}<!-- {_HEADER}{digest} -->\n{body.removeprefix(_XML)}"
+    return f"{_HEADER}{digest}\n{body}"
 
 
 def _state(path: Path) -> str:
@@ -76,9 +189,10 @@ def _state(path: Path) -> str:
     if not path.exists():
         return "absent"
     text = path.read_text(errors="replace")
-    if not text.startswith(_HEADER):
+    start, rest = (_XML, text.removeprefix(_XML)) if text.startswith(_XML) else ("", text)
+    if not rest.startswith(f"<!-- {_HEADER}" if start else _HEADER):
         return "foreign"
-    return "ours" if text == _stamp(text.partition("\n")[2]) else "edited"
+    return "ours" if text == _stamp(start + rest.partition("\n")[2]) else "edited"
 
 
 def _write(path: Path, text: str, mode: int) -> None:
@@ -88,13 +202,6 @@ def _write(path: Path, text: str, mode: int) -> None:
         os.fchmod(fh.fileno(), mode)
         fh.write(text)
     os.replace(temp, path)
-
-
-def _systemctl(*args: str) -> subprocess.CompletedProcess[str]:
-    try:
-        return subprocess.run(["systemctl", "--user", *args], capture_output=True, text=True, timeout=60, check=False)
-    except (OSError, subprocess.SubprocessError) as exc:
-        return subprocess.CompletedProcess(args, 127, "", str(exc))
 
 
 def _live_config_has_section(home: Path) -> bool:
@@ -114,8 +221,8 @@ def _this_host(tailscaled_socket: str | None) -> tuple[str, str, str]:
     if ip is None or ident is None or not ident.node:
         raise InstallError("tailscaled reports no tailnet IPv4 address and name for this host; is Tailscale up?")
     if ident.tags or not ident.user:
-        raise InstallError("this host is tagged, so no tailnet login owns it; set it up by hand and list the users "
-                           "(docs/operations/terminal-gateway.md)")
+        raise InstallError("this host is tagged, so no tailnet login owns it; list the users "
+                           "in a file for --config (docs/operations/terminal-gateway.md)")
     return ip, ident.node.lower(), ident.user
 
 
@@ -127,41 +234,61 @@ def _link(address: str) -> str:
     return f"herdr://add?address={quote(address, safe='')}"
 
 
-def _linger_note(out: TextIO) -> None:
-    user = pwd.getpwuid(os.getuid()).pw_name
+def _from_file(path: Path, name: str | None, home: Path) -> dict[str, object]:
+    """The ``terminal_gateway`` section of a config written by hand, made independent of where it is run."""
     try:
-        linger = subprocess.run(["loginctl", "show-user", user, "--property=Linger", "--value"],
-                                capture_output=True, text=True, timeout=15, check=False).stdout.strip()
-    except (OSError, subprocess.SubprocessError):
-        linger = ""
-    if linger == "yes":
-        return
-    state = f"off for {user}" if linger == "no" else f"unknown for {user} (loginctl did not answer); if it is off"
-    print(f"Note: linger is {state}: the service ends when you log out. To keep it running: "
-          f"loginctl enable-linger {user} (install does not change it).", file=out)
+        section = (yaml.safe_load(path.read_text()) or {}).get("terminal_gateway")
+    except (OSError, ValueError, AttributeError, yaml.YAMLError) as exc:
+        raise InstallError(f"cannot read {path}: {exc}") from None
+    if not isinstance(section, dict):
+        raise InstallError(f"{path} has no terminal_gateway section")
+    # Said openly, because ``serve`` merges this over ``config.yaml``, whose lists would count where this has none.
+    section = {**section, **{key: section.get(key) or [] for key in ("control_nodes", "hosts", "origins")}}
+    if not section.get("ssh_host"):
+        section["herdr_bin"] = _herdr(str(section.get("herdr_bin") or "herdr"))
+    if name and not section.get("audit_log"):
+        state = Path(os.environ.get("HERDR_ENGINEERING_STATE") or home / ".local/share/herdr-engineering/state")
+        section["audit_log"] = str(state.absolute() / f"terminal-gateway-{name}.jsonl")
+    for key in ("tls_cert", "tls_key", "audit_log", "tailscaled_socket"):
+        if (value := section.get(key)) is not None and not str(value).startswith(("/", "~/")):
+            raise InstallError(f"{path}: {key} needs a full path")
+    return section
 
 
-def install(home: Path, *, platform: str | None = None, allow_typing: Sequence[str] = (), port: int = DEFAULT_PORT,
+def _herdr(command: str) -> str:
+    found = shutil.which(os.path.expanduser(command))
+    if not found:
+        raise InstallError(f"{command} is not on PATH")
+    return str(Path(found).absolute())
+
+
+def install(home: Path, *, platform: str | None = None, allow_typing: Sequence[str] = (), port: int | None = None,
             yes: bool = False, dry_run: bool = False, force: bool = False, tailscaled_socket: str | None = None,
-            command: list[str] | None = None, activate: bool = True, stdin: TextIO | None = None,
-            out: TextIO | None = None) -> None:
-    """Set up and start the service. ``activate=False`` writes and checks but never calls systemd (tests)."""
-    _require_linux(platform)
+            config: Path | None = None, name: str | None = None, command: list[str] | None = None, activate: bool = True,
+            stdin: TextIO | None = None, out: TextIO | None = None) -> None:
+    """Set up and start the service, with the settings in ``config`` or, without it, those of this host.
+    ``activate=False`` writes and checks but never calls systemd or launchd (tests)."""
+    service = _service(home, platform, name)
     out, stdin = out or sys.stdout, stdin or sys.stdin
-    config_path, unit_path = _config_path(home), _unit_path(home, UNIT)
+    config_path, unit_path = _config_path(home, name), service.path
     if _live_config_has_section(home):
         raise InstallError("your config already has a terminal_gateway section; install does not merge with it. "
                            "Keep running it by hand, or remove the section and run install again")
-    ip, name, login = _this_host(tailscaled_socket)
-    herdr = shutil.which("herdr")
-    if not herdr:
-        raise InstallError("herdr is not on PATH")
-    # Also what is empty or default: ``serve`` merges this over ``config.yaml``, where a later ``control_nodes`` would allow typing.
-    section: dict[str, object] = {
-        "bind": ip, "port": port, "users": [login], "control_nodes": sorted({d.strip().lower().rstrip(".") for d in allow_typing}),
-        "hosts": [name], "origins": [], "herdr_bin": str(Path(herdr).absolute())}
-    if tailscaled_socket:
-        section["tailscaled_socket"] = tailscaled_socket
+    if config:
+        if allow_typing or port is not None or tailscaled_socket:
+            raise InstallError("with --config, the file says who may type, the port and tailscaled's socket")
+        section = _from_file(config, name, home)
+    elif name:
+        raise InstallError("--name is for a further gateway and needs its settings: --config")
+    else:
+        ip, node, login = _this_host(tailscaled_socket)
+        # Also what is empty or default: ``serve`` merges this over ``config.yaml``, where a later ``control_nodes`` would allow typing.
+        section = {
+            "bind": ip, "port": DEFAULT_PORT if port is None else port, "users": [login],
+            "control_nodes": sorted({d.strip().lower().rstrip(".") for d in allow_typing}),
+            "hosts": [node], "origins": [], "herdr_bin": _herdr("herdr")}
+        if tailscaled_socket:
+            section["tailscaled_socket"] = tailscaled_socket
     try:
         cfg = parse_config(section, state_dir=home)
     except GatewayConfigError as exc:
@@ -172,18 +299,17 @@ def install(home: Path, *, platform: str | None = None, allow_typing: Sequence[s
     if state := os.environ.get("HERDR_ENGINEERING_STATE"):
         environment["HERDR_ENGINEERING_STATE"] = str(Path(state).absolute())
     config_text = _stamp(yaml.safe_dump({"terminal_gateway": section}, sort_keys=False))
-    unit_text = _stamp(_UNIT_TEXT.format(
-        environment="\n".join(f"Environment={_systemd_quote(f'{k}={v}')}" for k, v in environment.items()),
-        command=" ".join(_systemd_quote(part) for part in [*command, "terminal-gateway", "serve"])))
+    unit_text = service.text(environment, [*command, "terminal-gateway", "serve"])
     targets = ((config_path, config_text, 0o600), (unit_path, unit_text, 0o644))
     if not force:
         for path, text, _ in targets:
             if _state(path) in ("edited", "foreign") and path.read_text(errors="replace") != text:
                 raise InstallError(f"{path} was edited or not written by install; --force overwrites it")
 
-    print(f"Other devices on your tailnet will be able to open terminals on this computer:\n"
-          f"  address: {ip} ({name}), port {cfg.port}\n"
-          f"  watch:   every device signed in as {login} may see every Herdr pane\n"
+    host = min(cfg.hosts, default=cfg.bind)
+    print(f"Other devices on your tailnet will be able to open terminals on {cfg.ssh_host or 'this computer'}:\n"
+          f"  address: {cfg.bind} ({host}), port {cfg.port}\n"
+          f"  watch:   every device signed in as {' or '.join(sorted(cfg.users))} may see every Herdr pane\n"
           + (f"  type:    {', '.join(sorted(cfg.control_nodes))}: FULL SHELL ACCESS as this user\n" if cfg.control_nodes
              else "  type:    nobody (watch-only)\n"), file=out)
     if dry_run:
@@ -191,10 +317,10 @@ def install(home: Path, *, platform: str | None = None, allow_typing: Sequence[s
             print(f"--- {path}\n{text}", file=out)
         print("Dry run: nothing was changed.", file=out)
         return
-    if activate and not _has_systemd_user_bus():
-        raise InstallError("no systemd user services here (systemctl --user does not answer); nothing was changed")
+    if activate and (problem := service.missing()):
+        raise InstallError(f"{problem}; nothing was changed")
     if activate:
-        _require_free_port(ip, cfg.port)
+        _require_free_port(cfg.bind, cfg.port, service)
     if not yes:
         if not stdin.isatty():
             raise InstallError("not asking without a terminal; pass --yes to accept what is listed above")
@@ -204,7 +330,10 @@ def install(home: Path, *, platform: str | None = None, allow_typing: Sequence[s
 
     previous = config_path.read_text(errors="replace") if config_path.exists() else None
     _write(config_path, config_text, 0o600)
-    check = subprocess.run([*command, "terminal-gateway", "check"], env={**os.environ, **environment}, cwd=home,
+    check_env = {**os.environ, **environment}
+    if isinstance(service, _Systemd):
+        check_env.pop("SSH_AUTH_SOCK", None)  # a key that only the agent of this login has would be missing after a reboot
+    check = subprocess.run([*command, "terminal-gateway", "check"], env=check_env, cwd=home,
                            capture_output=True, text=True, timeout=60, check=False)
     if check.returncode != 0:
         if previous is None:
@@ -214,28 +343,24 @@ def install(home: Path, *, platform: str | None = None, allow_typing: Sequence[s
         raise InstallError(f"check failed, so nothing was enabled:\n{(check.stdout + check.stderr).strip()}")
     _write(unit_path, unit_text, 0o644)
     if activate:
-        # restart, not start: an earlier run may have written a narrower config that the running service never read
-        for args in (("daemon-reload",), ("enable", UNIT), ("restart", UNIT)):
-            if (done := _systemctl(*args)).returncode != 0:
-                raise InstallError(f"systemctl --user {' '.join(args)} failed: {done.stderr.strip()}")
-        _wait_until_up(ip, cfg.port)
-    address = _address(name, cfg.port)
+        service.start()
+        _wait_until_up(cfg.bind, cfg.port, service)
+    address = _address(host, cfg.port)
     print(f"Installed{' and started' if activate else ''}.\naddress: {address}\n{_link(address)}", file=out)
-    _linger_note(out)
+    service.note(out)
 
 
 def uninstall(home: Path, *, platform: str | None = None, force: bool = False, activate: bool = True,
-              out: TextIO | None = None) -> None:
+              name: str | None = None, out: TextIO | None = None) -> None:
     """Stop the service and remove the two files install wrote. Edited ones are kept unless ``force``."""
-    _require_linux(platform)
+    service = _service(home, platform, name)
     out = out or sys.stdout
-    config_path, unit_path = _config_path(home), _unit_path(home, UNIT)
+    config_path, unit_path = _config_path(home, name), service.path
     unit_state = _state(unit_path)
     if unit_state == "foreign":
         print(f"{unit_path} was not written by install; it and its service are left alone.", file=out)
     elif unit_state != "absent" and activate:
-        if (done := _systemctl("disable", "--now", UNIT)).returncode != 0:
-            raise InstallError(f"could not stop {UNIT}, so nothing was removed: {done.stderr.strip()}")
+        service.stop()
     removed = False
     for path in (unit_path, config_path):
         state = _state(path)
@@ -248,7 +373,7 @@ def uninstall(home: Path, *, platform: str | None = None, force: bool = False, a
         elif state == "foreign" and path == config_path:
             print(f"kept {path}: install did not write it", file=out)
     if removed and activate and unit_state != "foreign":
-        _systemctl("daemon-reload")
+        service.removed()
     if not removed:
         print("Nothing was removed.", file=out)
 
@@ -261,27 +386,23 @@ def listening(host: str, port: int) -> bool:
         return False
 
 
-def _running() -> bool:
-    return _systemctl("is-active", "--quiet", UNIT).returncode == 0
-
-
-def _require_free_port(host: str, port: int) -> None:
-    if listening(host, port) and not _running():
+def _require_free_port(host: str, port: int, service: _Systemd | _Launchd) -> None:
+    if listening(host, port) and not service.running():
         raise InstallError(f"something else already listens on {host}:{port}, perhaps a gateway started by hand; "
                            "stop it or choose another --port. Nothing was changed")
 
 
-def _wait_until_up(host: str, port: int, seconds: float = 15) -> None:
+def _wait_until_up(host: str, port: int, service: _Systemd | _Launchd, seconds: float = 15) -> None:
     end = time.monotonic() + seconds
-    while not (_running() and listening(host, port)):
+    while not (service.running() and listening(host, port)):
         if time.monotonic() > end:
             raise InstallError(f"the service was enabled but did not come up on {host}:{port}: "
-                               f"journalctl --user -u {UNIT} says why; `terminal-gateway uninstall` removes it")
+                               f"{service.why_down} says why; `terminal-gateway uninstall` removes it")
         time.sleep(0.5)
 
 
-def _installed_config(home: Path) -> GatewayConfig | None:
-    path = _config_path(home)
+def _installed_config(home: Path, name: str | None) -> GatewayConfig | None:
+    path = _config_path(home, name)
     if not path.exists():
         return None
     try:
@@ -290,14 +411,14 @@ def _installed_config(home: Path) -> GatewayConfig | None:
         raise InstallError(f"{path}: {exc}") from None
 
 
-def status(home: Path, *, platform: str | None = None, out: TextIO | None = None) -> int:
+def status(home: Path, *, platform: str | None = None, name: str | None = None, out: TextIO | None = None) -> int:
     """0 when the service is configured, running and listening, else 1."""
-    _require_linux(platform)
+    service = _service(home, platform, name)
     out = out or sys.stdout
     report = io.StringIO()
-    cfg = _installed_config(home)
-    configured = cfg is not None and _unit_path(home, UNIT).exists()
-    running = configured and _running()
+    cfg = _installed_config(home, name)
+    configured = cfg is not None and service.path.exists()
+    running = configured and service.running()
     listens = cfg is not None and listening(cfg.bind, cfg.port)
     for label, value in (("configured", configured), ("running", running), ("listening", listens)):
         print(f"{label}: {'yes' if value else 'no'}", file=report)
@@ -308,6 +429,6 @@ def status(home: Path, *, platform: str | None = None, out: TextIO | None = None
         address = _address(min(cfg.hosts, default=cfg.bind), cfg.port)
         print(f"typing: {', '.join(sorted(cfg.control_nodes)) or 'nobody (watch-only)'}\n"
               f"address: {address}\n{_link(address)}", file=report)
-        _linger_note(report)
+        service.note(report)
     print(report.getvalue(), end="", file=out)
     return 0 if configured and running and listens else 1

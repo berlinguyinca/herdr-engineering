@@ -456,7 +456,10 @@ class Gateway:
 
     async def read_overview(self) -> dict[str, list]:
         if self.cfg.ssh_host:  # the session records and the agents' programs are there too
-            return await self._json(self._there(*self._helper("overview"), *self._command()))
+            found = await self._json(self._there(*self._helper("overview"), *self._command()))
+            if "panes" not in found:  # a login that ends without an answer is not a host without panes
+                raise HerdrError
+            return found
         snapshot = await self._snapshot()
         found = await asyncio.to_thread(overview, snapshot, self.sessions)  # reads files; the streams must not wait
         return {"agent_kinds": agent_kinds((self.env or os.environ).get("PATH")), **found}
