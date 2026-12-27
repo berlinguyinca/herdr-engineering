@@ -18,6 +18,7 @@ terminal_gateway:
   # hosts: [bender.tail1.ts.net]            # names clients use; an IP address always works
   # origins: ["https://dash.example"]       # web pages that may connect
   # tls_cert / tls_key: PEM files           # needed when the page is https; restart after renewal
+  # ssh_host, ssh_python                   # serve another host's Herdr, see below
   # audit_log, max_streams (32), recheck_seconds (30), herdr_session, herdr_bin, tailscaled_socket
 ```
 
@@ -30,6 +31,29 @@ socket, so a gateway beside it would deny everybody.
 
 Connections from the gateway's own host are refused, because tailscaled would report the host's owner for every local
 account and proxy. Test from another device.
+
+## A host whose firewall does not let the gateway in
+
+Run a second gateway on a neighbour that already logs in to that host over SSH, with its own config file
+(`HERDR_ENGINEERING_CONFIG`), port and audit log:
+
+```yaml
+terminal_gateway:
+  bind: 100.64.0.7                    # the neighbour's tailnet IP
+  port: 29991
+  hosts: [bender.tail1.ts.net]        # the neighbour's name; clients use bender.tail1.ts.net:29991
+  users: [alice@example.com]
+  control_nodes: [alice-ipad.tail1.ts.net]
+  ssh_host: futurama                  # as in `ssh futurama`
+  ssh_python: /home/alice/venv/bin/python   # a Python on that host that has herdr-engineering; default python3
+  herdr_bin: /home/alice/.local/bin/herdr   # its path on that host, if a plain `ssh futurama herdr` does not find it
+  audit_log: /home/alice/.local/share/herdr-engineering/state/terminal-gateway-futurama.jsonl
+```
+
+Nothing listens on the other host and nothing changes there. Access is decided and recorded on the neighbour. The login must
+work unattended, with a key that needs no passphrase and a host key that is already known; `check` tries it. The app asks for
+the overview every few seconds, so let SSH share a connection for that host (`ControlMaster auto`, `ControlPath`,
+`ControlPersist` in `~/.ssh/config`); terminals always use their own. While the neighbour is off, the host cannot be reached.
 
 ## Revoke a device
 

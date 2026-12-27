@@ -16,6 +16,9 @@ instead of lending them the host owner's identity. Needs the ``terminal-gateway`
 It also answers ``GET /v1/overview`` (workspaces, tabs, layouts, panes with what their session records say) and, for
 devices that may type, creates and closes workspaces, tabs and panes. A client never sends a path or a command.
 
+With ``ssh_host`` set it serves the Herdr of that host instead of this one's: every Herdr command then runs there over SSH.
+That is for a host whose firewall lets SSH in but not the gateway. Who may do what is still decided here.
+
 Wire format of ``GET /v1/panes/{pane}/terminal`` (query: mode=observe|control, cols, rows, takeover=1):
 
 * server binary = raw ANSI bytes; server text = ``ready``, ``size`` (before the first frame of that size), ``closed``;
@@ -31,7 +34,7 @@ import logging
 import os
 import re
 import secrets
-import shutil
+import shlex
 import ssl
 import time
 import unicodedata
@@ -44,7 +47,7 @@ from aiohttp import WSCloseCode, WSMsgType, web
 
 from .control_plane.browser_guard import host_ok
 from .fabric_access import DEFAULT_SOCKETS, Identity, TailscaleWhois
-from .terminal_gateway_sessions import SessionReader, overview
+from .terminal_gateway_sessions import AGENT_KINDS, SessionReader, agent_kinds, overview
 
 log = logging.getLogger(__name__)
 
@@ -58,7 +61,11 @@ _TAILNET = (ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:11
 _PANE = re.compile(r"[A-Za-z0-9][A-Za-z0-9:_-]{0,63}")
 _WORKSPACE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 _TAB = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}:[A-Za-z0-9][A-Za-z0-9_-]{0,31}")
-AGENT_KINDS = ("claude", "codex", "pi", "opencode")
+# Nobody is there to answer a question, and an unknown or changed host key is refused. Nothing is forwarded.
+_SSH = ("ssh", "-T", "-a", "-x", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=5",
+        "-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=3", "-o", "ClearAllForwardings=yes", "-o", "LogLevel=ERROR")
+_SSH_OWN = ("-o", "ControlMaster=no", "-o", "ControlPath=none")  # a terminal does not depend on a connection shared with others
+_SSH_HOST = re.compile(r"(?:[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}@)?[A-Za-z0-9][A-Za-z0-9.-]{0,252}")
 HERDR_TIMEOUT = 10  # seconds, any one Herdr call
 AGENT_SECONDS = 30  # to start an agent in a new pane, including the wait for its shell
 MAX_BODY_BYTES = 4096
@@ -66,7 +73,7 @@ MAX_LABEL = 64
 MAX_QUEUED_CHANGES = 8
 _PANE_FIELDS = ("pane_id", "tab_id", "workspace_id", "agent", "agent_status", "label", "cwd", "focused")
 _KEYS = {"users", "control_nodes", "bind", "port", "hosts", "origins", "tls_cert", "tls_key", "audit_log", "max_streams",
-         "recheck_seconds", "herdr_bin", "herdr_session", "tailscaled_socket"}
+         "recheck_seconds", "herdr_bin", "herdr_session", "tailscaled_socket", "ssh_host", "ssh_python"}
 
 
 class GatewayConfigError(ValueError):
@@ -89,6 +96,8 @@ class GatewayConfig:
     herdr_bin: str = "herdr"
     herdr_session: str | None = None
     tailscaled_socket: str | None = None
+    ssh_host: str | None = None  # serve the Herdr of this host instead
+    ssh_python: str = "python3"  # a Python there that has this package
 
     def lookup(self, ip: str) -> Identity | None:
         return TailscaleWhois((self.tailscaled_socket,) if self.tailscaled_socket else TAILSCALED_SOCKETS).lookup(ip)
@@ -127,7 +136,7 @@ def parse_config(raw: object, *, state_dir: Path) -> GatewayConfig:
     if not any(bind in net for net in _TAILNET):
         raise GatewayConfigError("terminal_gateway.bind must be a tailnet address; the gateway never listens on another interface")
     text = {}
-    for key in ("tls_cert", "tls_key", "audit_log", "herdr_bin", "herdr_session", "tailscaled_socket"):
+    for key in ("tls_cert", "tls_key", "audit_log", "herdr_bin", "herdr_session", "tailscaled_socket", "ssh_host", "ssh_python"):
         value = raw.get(key)
         if value is not None and (not isinstance(value, str) or not value):
             raise GatewayConfigError(f"terminal_gateway.{key} must be text")
@@ -136,13 +145,17 @@ def parse_config(raw: object, *, state_dir: Path) -> GatewayConfig:
         raise GatewayConfigError("terminal_gateway.tls_cert and tls_key go together")
     if text["herdr_session"] and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", text["herdr_session"]):
         raise GatewayConfigError("terminal_gateway.herdr_session is not a valid session name")
+    if text["ssh_host"] and not _SSH_HOST.fullmatch(text["ssh_host"]):
+        raise GatewayConfigError("terminal_gateway.ssh_host must be a host name, or user@host")
+    if text["ssh_python"] and not text["ssh_host"]:
+        raise GatewayConfigError("terminal_gateway.ssh_python needs ssh_host")
     return GatewayConfig(
         users=users, control_nodes=nodes, bind=str(bind), port=_number(raw, "port", DEFAULT_PORT, 1024, 65535),
         hosts=_names(raw, "hosts"), origins=_names(raw, "origins"), tls_cert=text["tls_cert"], tls_key=text["tls_key"],
         audit_log=Path(text["audit_log"]).expanduser() if text["audit_log"] else state_dir / "terminal-gateway.jsonl",
         max_streams=_number(raw, "max_streams", 32, 1, 256), recheck_seconds=_number(raw, "recheck_seconds", 30, 5, 300),
         herdr_bin=text["herdr_bin"] or "herdr", herdr_session=text["herdr_session"],
-        tailscaled_socket=text["tailscaled_socket"])
+        tailscaled_socket=text["tailscaled_socket"], ssh_host=text["ssh_host"], ssh_python=text["ssh_python"] or "python3")
 
 
 def access_level(cfg: GatewayConfig, ident: Identity | None) -> str | None:
@@ -227,14 +240,15 @@ def control_command(text: str) -> dict[str, Any]:
 class Audit:
     """Append-only JSONL, mode 0600: who opened which pane, how, and how many bytes were typed. Never what was typed."""
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, **always: Any) -> None:
         self.path = path
+        self.always = always
 
     def write(self, event: str, **fields: Any) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0), 0o600)
         with os.fdopen(fd, "a", encoding="utf-8") as fh:
-            fh.write(json.dumps({"ts": round(time.time(), 3), "event": event, **fields}) + "\n")
+            fh.write(json.dumps({"ts": round(time.time(), 3), "event": event, **self.always, **fields}) + "\n")
 
 
 @dataclass
@@ -247,7 +261,7 @@ class Gateway:
 
     def __post_init__(self) -> None:
         self.whois = self.whois or self.cfg.lookup
-        self.audit = Audit(self.cfg.audit_log)
+        self.audit = Audit(self.cfg.audit_log, **({"ssh_host": self.cfg.ssh_host} if self.cfg.ssh_host else {}))
         self.sessions = SessionReader(Path((self.env or os.environ).get("HOME") or Path.home()))
         self._reading: asyncio.Task[dict[str, list]] | None = None  # the overview being read, shared by whoever asks now
         self._changes = asyncio.Lock()  # one change at a time
@@ -312,9 +326,18 @@ class Gateway:
     async def _whoami(self, request: web.Request) -> web.Response:
         return web.json_response({"user": request["ident"].user, "node": request["ident"].node, "access": request["level"]})
 
-    def _argv(self, *args: str) -> list[str]:
-        session = ["--session", self.cfg.herdr_session] if self.cfg.herdr_session else []
-        return [self.cfg.herdr_bin, *session, *args]
+    def _command(self) -> list[str]:
+        return [self.cfg.herdr_bin, *(["--session", self.cfg.herdr_session] if self.cfg.herdr_session else [])]
+
+    def _there(self, *command: str, own: bool = False) -> list[str]:
+        """``command`` as it is, or run on ``ssh_host``, whose shell must get every argument quoted. ``own``: a connection of
+        its own; otherwise the user's SSH settings may share one."""
+        if not self.cfg.ssh_host:
+            return list(command)
+        return [*_SSH, *(_SSH_OWN if own else ()), "--", self.cfg.ssh_host, shlex.join(command)]
+
+    def _argv(self, *args: str, own: bool = False) -> list[str]:
+        return self._there(*self._command(), *args, own=own)
 
     async def _panes(self, request: web.Request) -> web.Response:
         try:
@@ -331,20 +354,28 @@ class Gateway:
 
     # -- overview ------------------------------------------------------------------------------------------------------
     async def _herdr(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
-        """``result`` of one Herdr command. A call that does not end in time is killed and reaped."""
+        """``result`` of one Herdr command."""
+        return (await self._json(self._argv(*args), timeout)).get("result") or {}
+
+    async def _json(self, argv: list[str], timeout: float | None = None) -> dict[str, Any]:
+        """The object a command prints. A call that does not end in time is killed and reaped."""
         try:
-            proc = await asyncio.create_subprocess_exec(*self._argv(*args), env=self.env, stdin=asyncio.subprocess.DEVNULL,
+            proc = await asyncio.create_subprocess_exec(*argv, env=self.env, stdin=asyncio.subprocess.DEVNULL,
                                                         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
             try:
                 out, err = await asyncio.wait_for(proc.communicate(), timeout or HERDR_TIMEOUT)
             finally:
                 await _stop(proc)
             if proc.returncode:
+                if self.cfg.ssh_host and err.strip() and not err.lstrip().startswith(b"{"):  # not from Herdr; only the log says what it was
+                    log.warning("over ssh to %s: exit %s: %r", self.cfg.ssh_host, proc.returncode, err.strip()[-300:])
                 code = str(json.loads(err)["error"]["code"])
                 raise HerdrError(code if re.fullmatch(r"[a-z_]{1,64}", code) else "failed")
             answer = json.loads(out) if out.strip() else {}
-            return answer.get("result") or {}
-        except (OSError, TimeoutError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            if not isinstance(answer, dict):
+                raise ValueError("not an object")
+            return answer
+        except (OSError, TimeoutError, ValueError, KeyError, TypeError) as exc:
             raise HerdrError() from exc
 
     async def _snapshot(self) -> dict[str, Any]:
@@ -353,20 +384,21 @@ class Gateway:
             raise HerdrError()
         return snapshot
 
-    async def _read_overview(self) -> dict[str, list]:
+    async def read_overview(self) -> dict[str, list]:
+        if self.cfg.ssh_host:  # the session records and the agents' programs are there too
+            return await self._json(self._there(self.cfg.ssh_python, "-m", "herdr_engineering.terminal_gateway_sessions", *self._command()))
         snapshot = await self._snapshot()
-        return await asyncio.to_thread(overview, snapshot, self.sessions)  # reads files; the streams must not wait
+        found = await asyncio.to_thread(overview, snapshot, self.sessions)  # reads files; the streams must not wait
+        return {"agent_kinds": agent_kinds((self.env or os.environ).get("PATH")), **found}
 
     async def _overview(self, request: web.Request) -> web.Response:
         if self._reading is None or self._reading.done():
-            self._reading = asyncio.create_task(self._read_overview())
+            self._reading = asyncio.create_task(self.read_overview())
         try:
             found = await asyncio.shield(self._reading)  # one caller leaving must not cancel the others' reading
         except HerdrError:
             return web.json_response({"error": "herdr did not answer on this host"}, status=502)
-        path = (self.env or os.environ).get("PATH")
-        kinds = [k for k in AGENT_KINDS if shutil.which(k, path=path)]
-        return web.json_response({"access": request["level"], "agent_kinds": kinds, **found})
+        return web.json_response({**found, "access": request["level"]})
 
     # -- changes -------------------------------------------------------------------------------------------------------
     def _change(self, action: str) -> Callable[[web.Request], Awaitable[web.Response]]:
@@ -428,6 +460,15 @@ class Gateway:
             except OSError as exc:
                 log.error("audit log not writable: %s", exc)
 
+    async def _is_dir(self, path: str) -> bool:
+        if not self.cfg.ssh_host:
+            return os.path.isdir(path)
+        try:
+            await self._json(self._there("test", "-d", path))
+        except HerdrError:
+            return False
+        return True
+
     async def _create(self, action: str, values: dict[str, str | None], outcome: dict[str, Any]) -> dict[str, Any]:
         """A new workspace, tab or split, never focused; then the agent in its pane. Records the new ids in ``outcome``."""
         source = values.get("pane") or values.get("from_pane")
@@ -435,7 +476,7 @@ class Gateway:
         if source:
             panes = (await self._snapshot()).get("panes") or []
             cwd = next((p.get("cwd") for p in panes if p.get("pane_id") == source), None)
-        where = ["--cwd", cwd] if isinstance(cwd, str) and os.path.isabs(cwd) and os.path.isdir(cwd) else []
+        where = ["--cwd", cwd] if isinstance(cwd, str) and os.path.isabs(cwd) and await self._is_dir(cwd) else []
         label = ["--label", values["label"]] if values.get("label") else []
         if action == "pane.split":
             args = ["pane", "split", "--pane", str(values["pane"]), "--direction", str(values["direction"]), *where]
@@ -505,7 +546,7 @@ class Gateway:
             args = ["terminal", "session", mode, pane, "--cols", str(cols), "--rows", str(rows), *(["--takeover"] if takeover else [])]
             try:
                 proc = await asyncio.create_subprocess_exec(
-                    *self._argv(*args), env=self.env, stdout=asyncio.subprocess.PIPE,
+                    *self._argv(*args, own=True), env=self.env, stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.DEVNULL, stdin=asyncio.subprocess.PIPE)
             except OSError:
                 reason = "herdr could not be started"

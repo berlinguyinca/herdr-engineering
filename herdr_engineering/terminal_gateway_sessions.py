@@ -4,6 +4,9 @@ Model, provider, last write and (Claude) the subagents running inside a pane. No
 machine, nor its path; a subagent's description does, and it can summarise a prompt. Every file opened lies inside the
 harness's own store, after resolving symlinks; a large record is only read at its end. Store locations are those of
 ``session_history``.
+
+``python -m herdr_engineering.terminal_gateway_sessions HERDR...`` prints the overview of the host it runs on. A gateway
+that reaches its host over SSH runs it there, because the records are there.
 """
 from __future__ import annotations
 
@@ -11,7 +14,10 @@ import json
 import logging
 import os
 import re
+import shutil
 import sqlite3
+import subprocess
+import sys
 import threading
 import time
 from collections import OrderedDict
@@ -35,6 +41,8 @@ MAX_SUBAGENTS = 20
 _SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
 _PANE_COPIED = ("pane_id", "terminal_id", "tab_id", "workspace_id", "agent", "agent_status", "label")
 _RECT = ("x", "y", "width", "height")
+
+AGENT_KINDS = ("claude", "codex", "pi", "opencode")
 
 Model = tuple[str | None, str | None]  # model, provider
 
@@ -268,3 +276,23 @@ def overview(snapshot: dict, reader: SessionReader) -> dict[str, list]:
         "layouts": [_layout(layout) for layout in _items(snapshot, "layouts")],
         "panes": [_pane(p, reader) for p in _items(snapshot, "panes")],
     }
+
+
+def agent_kinds(path: str | None = None) -> list[str]:
+    """The agents whose program is on the PATH."""
+    return [kind for kind in AGENT_KINDS if shutil.which(kind, path=path)]
+
+
+def main(herdr: list[str]) -> int:
+    """The overview of this host as one JSON object. ``herdr`` is the command, with its ``--session`` if it needs one."""
+    done = subprocess.run([*herdr, "api", "snapshot"], stdin=subprocess.DEVNULL, capture_output=True, timeout=8, check=False)
+    if done.returncode:
+        sys.stderr.buffer.write(done.stderr)  # Herdr's own error object, which the gateway understands
+        return 1
+    snapshot = json.loads(done.stdout)["result"]["snapshot"]
+    print(json.dumps({"agent_kinds": agent_kinds(), **overview(snapshot, SessionReader(Path.home()))}))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:] or ["herdr"]))

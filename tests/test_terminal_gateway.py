@@ -124,6 +124,7 @@ def test_config_defaults_to_nobody_typing(tmp_path):
     {**RAW, "control_nodes": ["alice-ipad"]}, {**RAW, "bind": "0.0.0.0"}, {**RAW, "bind": "192.168.1.4"}, {**RAW, "bind": "::"},
     {**RAW, "bind": "127.0.0.1"}, {**RAW, "bind": None}, {**RAW, "tls_cert": "/c.pem"}, {**RAW, "port": True},
     {**RAW, "recheck_seconds": 0}, {**RAW, "herdr_session": "--remote"},
+    {**RAW, "ssh_host": "-oProxyCommand=id"}, {**RAW, "ssh_host": "a b"}, {**RAW, "ssh_host": "me@-x"}, {**RAW, "ssh_python": "python3"},
 ])
 def test_unsafe_or_misspelt_config_is_refused(raw, tmp_path):
     with pytest.raises(GatewayConfigError):
@@ -562,6 +563,76 @@ def test_an_agent_is_started_in_the_new_pane_and_a_failure_keeps_the_pane(manage
 
     drive(Gateway(config(tmp_path), whois=lambda ip: IPAD, env=env), scenario)
     assert audit(tmp_path)[-1]["status"] == 201 and audit(tmp_path)[-1]["started"] is False
+
+
+# ---------------------------------------------------------------------------------------------- the Herdr of a host behind SSH
+def ssh_stub(tmp_path: Path, body: str = "os.execvp('sh', ['sh', '-c', sys.argv[-1]])") -> dict[str, str]:
+    """An ``ssh`` that records its arguments and, like sshd, hands the command to a shell as one string. For a child's PATH."""
+    folder = tmp_path / "ssh-bin"
+    folder.mkdir()
+    (folder / "ssh").write_text(f"#!{sys.executable}\nimport json, os, sys\n"
+                                f"open({str(tmp_path / 'ssh-calls')!r}, 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n{body}\n")
+    (folder / "ssh").chmod(0o755)
+    return {"PATH": f"{folder}{os.pathsep}{os.environ['PATH']}", "HOME": str(tmp_path)}
+
+
+@pytest.mark.herdr_server
+def test_the_herdr_of_another_host_is_served_over_ssh(managed, tmp_path):
+    h, env, snapshot = managed
+    first = snapshot()["focused_pane_id"]
+    folder = tmp_path / "it's $(a) dir"
+    folder.mkdir()
+    env = {**env, "PATH": f"{ssh_stub(tmp_path)['PATH'].partition(os.pathsep)[0]}{os.pathsep}{env['PATH']}",
+           "PYTHONPATH": str(Path(__file__).parents[1])}
+    cfg = config(tmp_path, ssh_host="me@far", ssh_python=sys.executable)
+
+    async def scenario(client):
+        h._herdr("pane", "run", first, f"cd {shlex.quote(str(folder))}")
+        assert wait_for(lambda: snapshot()["panes"][0]["cwd"] == str(folder), 10)
+        response = await client.post("/v1/workspaces", json={"from_pane": first, "label": "a 'b'; $(id) `id`"})
+        made = await response.json()
+        assert response.status == 201, made
+        assert "a 'b'; $(id) `id`" in [w["label"] for w in snapshot()["workspaces"]]
+        found = await (await client.get("/v1/overview")).json()
+        assert found["access"] == "control" and found["agent_kinds"][0] == "claude"
+        pane = next(p for p in found["panes"] if p["pane_id"] == made["pane_id"])
+        assert pane["cwd"] == str(folder) and pane["terminal_id"] == made["terminal_id"] and pane["subagents"] == []
+        ws = await client.ws_connect(f"/v1/panes/{made['pane_id']}/terminal?mode=control&cols=60&rows=20")
+        await ws.send_bytes(b"clear; echo A$((6*7))B\r")
+        await read_until(ws, b"A42B")
+        await ws.close()
+        assert (await client.delete(f"/v1/panes/{made['pane_id']}")).status == 200
+        assert (await client.delete(f"/v1/panes/{made['pane_id']}")).status == 404  # Herdr's own error still arrives
+    drive(Gateway(cfg, whois=lambda ip: IPAD, env=env), scenario)
+    calls = [json.loads(line) for line in (tmp_path / "ssh-calls").read_text().splitlines()]
+    assert all(c[-3:-1] == ["--", "me@far"] and "StrictHostKeyChecking=yes" in c and "BatchMode=yes" in c for c in calls)
+    assert ["ControlPath=none" in c for c in calls if "terminal session" in c[-1]] == [True]
+    assert all(e["ssh_host"] == "me@far" for e in audit(tmp_path))
+
+
+def test_watchers_and_strangers_never_cause_an_ssh_login(tmp_path):
+    env = ssh_stub(tmp_path)
+
+    async def refused(client):
+        for method, path, body in CHANGES:
+            assert (await client.request(method, path, json=body)).status == 403
+        assert (await client.get("/v1/panes/w1:p1/terminal?mode=control")).status == 403
+    for who in (PHONE, GUEST):
+        drive(Gateway(config(tmp_path, ssh_host="far"), whois=lambda ip, who=who: who, env=env), refused)
+    assert not (tmp_path / "ssh-calls").exists()
+
+
+def test_a_host_that_ssh_cannot_reach_is_an_error_and_only_the_log_says_why(tmp_path, caplog):
+    env = ssh_stub(tmp_path, "sys.stderr.write('Host key verification failed.'); sys.exit(255)")
+
+    async def scenario(client):
+        for method, path in (("get", "/v1/overview"), ("get", "/v1/panes"), ("delete", "/v1/panes/w1:p1")):
+            response = await client.request(method, path)
+            assert response.status == 502 and "key" not in await response.text(), path
+        ws = await client.ws_connect("/v1/panes/w1:p1/terminal")
+        assert (await read_closed(ws))["reason"] == "herdr ended the stream"
+    drive(Gateway(config(tmp_path, ssh_host="far"), whois=lambda ip: IPAD, env=env), scenario)
+    assert "Host key verification failed" in caplog.text
 
 
 # ------------------------------------------------------------------------------------------------- stand-in for the herdr CLI
