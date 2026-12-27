@@ -10,7 +10,11 @@ import pytest
 
 from herdr_engineering.control_plane.api import ControlPlaneServer
 from herdr_engineering.control_plane.repo import ControlPlaneRepo
-from herdr_engineering.control_plane.terminal_attach import AttachRefused, attach_commands
+from herdr_engineering.control_plane.terminal_attach import (
+    AttachRefused,
+    attach_commands,
+    terminal_gateways_config,
+)
 
 SID = 'herdr:beast:default:wK%3ApH'
 PATH = '/api/v1/sessions/' + urllib.parse.quote(SID, safe='') + '/terminal'
@@ -71,7 +75,36 @@ def test_dead_or_unidentified_session_is_refused(changes):
     assert exc.value.status == 409 and exc.value.body['reason'] == 'not_live'
 
 
+def test_the_gateway_of_the_agents_host_is_named_and_no_other():
+    gateways = terminal_gateways_config({'beast': 'https://Beast.t.ts.net:29990/', 'bender': 'http://100.64.0.1:29990'})
+    out = attach_commands(LIVE, gateways=gateways)
+    assert out['gateway'] == 'https://beast.t.ts.net:29990' and out['terminal_id'] == LIVE['terminal_id']
+    assert attach_commands({**LIVE, 'host_id': 'other'}, gateways=gateways)['gateway'] is None
+    assert attach_commands(LIVE)['gateway'] is None and terminal_gateways_config(None) == {}
+
+
+@pytest.mark.parametrize('raw', [
+    [], {'beast': None}, {'beast': 'beast:29990'}, {'beast': 'javascript:alert(1)'}, {'beast': 'ws://beast:1'},
+    {'beast': 'http://u:p@beast:1'}, {'beast': 'http://beast:1/v1'}, {'beast': 'http://beast:1?x=1'}, {'beast': 'http://beast:nope'},
+    {'be ast': 'http://beast:1'}, {'beast': 'http://'}])
+def test_a_gateway_url_that_is_not_a_plain_origin_stops_startup(raw):
+    with pytest.raises(ValueError, match='terminal_gateways'):
+        terminal_gateways_config(raw)
+
+
 # ------------------------------------------------------------------ HTTP route
+def test_the_route_returns_the_configured_gateway_to_the_operator_only():
+    server = Server(allow_open=False, api_keys={'op': 'operator', 'view': 'viewer'}, terminal_gateways={'beast': 'http://100.64.0.2:29990'})
+    try:
+        seed(server.repo)
+        status, body = server.post(key='op')
+        assert status == 200 and body['gateway'] == 'http://100.64.0.2:29990'
+        status, body = server.post(key='view')
+        assert status == 403 and 'gateway' not in body
+    finally:
+        server.server.shutdown()
+
+
 class Server:
     def __init__(self, **kwargs):
         self.repo = ControlPlaneRepo()
