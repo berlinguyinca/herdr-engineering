@@ -1,6 +1,6 @@
 # Terminal gateway
 
-Live terminals of this host's Herdr panes over a WebSocket, for the dashboard and the planned iPhone and iPad app. Why it
+Live terminals of this host's Herdr panes over a WebSocket, with their layout and agents, for the dashboard and the planned iPhone and iPad app. Why it
 is built this way: [ADR-0009](../adr/ADR-0009-terminal-gateway.md). It is a prototype: no client ships yet, and nothing
 installs or starts it for you.
 
@@ -13,7 +13,7 @@ Install the extra (`pip install 'herdr-engineering[terminal-gateway]'` into the 
 terminal_gateway:
   bind: 100.64.0.7                          # this host's tailnet IP (`tailscale ip -4`); nothing else is accepted
   users: [alice@example.com]                # tailnet logins that may watch
-  control_nodes: [alice-ipad.tail1.ts.net]  # devices of those users that may also type; omit for watch-only
+  control_nodes: [alice-ipad.tail1.ts.net]  # devices of those users that may also type, create and close; omit for watch-only
   # port: 29990
   # hosts: [bender.tail1.ts.net]            # names clients use; an IP address always works
   # origins: ["https://dash.example"]       # web pages that may connect
@@ -25,7 +25,7 @@ terminal_gateway:
 `herdr-eng terminal-gateway serve` runs it in the foreground. Run both as the user who owns the Herdr server; that user must
 be able to read tailscaled's socket.
 
-macOS is untested. It needs the open-source `tailscaled` (socket `/var/run/tailscaled.socket`); the Tailscale app has no such
+macOS is tested only with the identity lookup replaced. It needs the open-source `tailscaled` (socket `/var/run/tailscaled.socket`); the Tailscale app has no such
 socket, so a gateway beside it would deny everybody.
 
 Connections from the gateway's own host are refused, because tailscaled would report the host's owner for every local
@@ -43,6 +43,22 @@ end within `recheck_seconds`. Stopping the gateway ends every open terminal.
 | `GET /v1/whoami` | `{user, node, access}`; access is `observe` or `control` |
 | `GET /v1/panes` | this host's panes with agent and status |
 | `GET /v1/panes/{pane}/terminal` (WebSocket) | query: `mode=observe\|control`, `cols`, `rows`, `takeover=1` |
+| `GET /v1/overview` | workspaces, tabs, layouts, panes with model, provider, last write and subagents |
+| `POST /v1/workspaces` | `{from_pane, label, agent}` |
+| `POST /v1/tabs` | `{workspace_id, from_pane, label, agent}` |
+| `POST /v1/panes/{pane}/split` | `{direction: right\|down, agent}` |
+| `DELETE /v1/panes/{pane}`, `DELETE /v1/tabs/{tab}` | `{closed: true}`; 404 if already gone |
+
+The last five rows need `control` and JSON bodies (`Content-Type: application/json`). A `POST` answers 201
+`{workspace_id, tab_id, pane_id, terminal_id, warning}`. `agent` is `claude`, `codex`, `pi` or `opencode`; if it does not
+start (allow up to 40 s) the pane stays and `warning` says so. The new shell starts where `from_pane` or the split pane
+is. Nothing moves the focus of the person at the computer, except that closing the focused pane has to. Changes run one
+at a time. A web page in `origins` can read the overview but cannot send these changes: there is no CORS preflight.
+
+In the overview, a value that is not known is null. `parent_pane_id` is always null: nothing records which pane started
+which. `subagents` are Claude's only, those written in the last day, at most 20; `active` means not finished and written
+in the last five minutes. Session records are looked for under `~/.claude`, `~/.codex`, `~/.pi` and
+`~/.local/share/opencode`; a moved config directory is not followed.
 
 Server messages: binary frames are raw ANSI bytes for a terminal emulator. Text frames are `{"type":"ready"}`,
 `{"type":"size","cols","rows"}` before the first frame of a new size, and `{"type":"closed","reason"}`.
@@ -57,4 +73,4 @@ means access was revoked, 1001 that the gateway is stopping, and 1009 that a mes
 - Watchers cannot scroll back.
 
 The audit log is `~/.local/share/herdr-engineering/state/terminal-gateway.jsonl` (0600). It never contains what was
-typed. It is not rotated yet.
+typed, or labels. It is not rotated yet.

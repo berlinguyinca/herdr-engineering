@@ -1,7 +1,8 @@
-"""Terminal gateway: watch, and from approved devices type into, this host's Herdr panes over a WebSocket (ADR-0009).
+"""Terminal gateway: watch, and from approved devices type into and arrange, this host's Herdr panes (ADR-0009).
 
 One small process per host, next to an unmodified Herdr. A stream is one ``herdr terminal session observe|control`` child
-whose NDJSON records are translated to WebSocket messages; the gateway never creates a pane, a shell or a Herdr session.
+whose NDJSON records are translated to WebSocket messages; watching never creates anything, and the gateway never starts
+a Herdr session.
 
 Access is the caller's tailnet identity (tailscaled ``whois`` of the TCP peer), denied by default:
 
@@ -11,6 +12,9 @@ Access is the caller's tailnet identity (tailscaled ``whois`` of the TCP peer), 
 
 There are no tokens. Connections from this host itself are refused, so a local reverse proxy in front denies everybody
 instead of lending them the host owner's identity. Needs the ``terminal-gateway`` extra (aiohttp).
+
+It also answers ``GET /v1/overview`` (workspaces, tabs, layouts, panes with what their session records say) and, for
+devices that may type, creates and closes workspaces, tabs and panes. A client never sends a path or a command.
 
 Wire format of ``GET /v1/panes/{pane}/terminal`` (query: mode=observe|control, cols, rows, takeover=1):
 
@@ -26,8 +30,11 @@ import json
 import logging
 import os
 import re
+import secrets
+import shutil
 import ssl
 import time
+import unicodedata
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -37,6 +44,7 @@ from aiohttp import WSCloseCode, WSMsgType, web
 
 from .control_plane.browser_guard import host_ok
 from .fabric_access import DEFAULT_SOCKETS, Identity, TailscaleWhois
+from .terminal_gateway_sessions import SessionReader, overview
 
 log = logging.getLogger(__name__)
 
@@ -48,6 +56,14 @@ CLOSE_REVOKED = 4403
 TAILSCALED_SOCKETS = (*DEFAULT_SOCKETS, "/var/run/tailscaled.socket")
 _TAILNET = (ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48"))
 _PANE = re.compile(r"[A-Za-z0-9][A-Za-z0-9:_-]{0,63}")
+_WORKSPACE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
+_TAB = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}:[A-Za-z0-9][A-Za-z0-9_-]{0,31}")
+AGENT_KINDS = ("claude", "codex", "pi", "opencode")
+HERDR_TIMEOUT = 10  # seconds, any one Herdr call
+AGENT_SECONDS = 30  # to start an agent in a new pane, including the wait for its shell
+MAX_BODY_BYTES = 4096
+MAX_LABEL = 64
+MAX_QUEUED_CHANGES = 8
 _PANE_FIELDS = ("pane_id", "tab_id", "workspace_id", "agent", "agent_status", "label", "cwd", "focused")
 _KEYS = {"users", "control_nodes", "bind", "port", "hosts", "origins", "tls_cert", "tls_key", "audit_log", "max_streams",
          "recheck_seconds", "herdr_bin", "herdr_session", "tailscaled_socket"}
@@ -136,6 +152,45 @@ def access_level(cfg: GatewayConfig, ident: Identity | None) -> str | None:
     return "control" if ident.node and ident.node.lower() in cfg.control_nodes else "observe"
 
 
+class HerdrError(Exception):
+    """A Herdr call failed. ``code`` is Herdr's own word for it, safe to repeat; nothing else of its answer is."""
+
+    def __init__(self, code: str = "no_answer") -> None:
+        super().__init__(code)
+        self.code = code
+
+
+def _id(value: object, pattern: re.Pattern[str], what: str) -> str:
+    if not isinstance(value, str) or not pattern.fullmatch(value):
+        raise ValueError(f"invalid {what}")
+    return value
+
+
+def _label(value: object) -> str:
+    if (not isinstance(value, str) or not 0 < len(value) <= MAX_LABEL or value.startswith("-")
+            or any(unicodedata.category(c)[0] in "CZ" and c != " " for c in value)):
+        raise ValueError(f"a label is 1 to {MAX_LABEL} printable characters and does not start with '-'")
+    return value
+
+
+def change_request(action: str, body: object) -> dict[str, str | None]:
+    """The values of one POST body, each checked; unknown keys and bad values raise ValueError."""
+    keys = {"workspace.create": ("from_pane", "label", "agent"), "tab.create": ("workspace_id", "from_pane", "label", "agent"),
+            "pane.split": ("direction", "agent")}[action]
+    if not isinstance(body, dict) or set(body) - set(keys):
+        raise ValueError(f"expected an object with only: {', '.join(keys)}")
+    out: dict[str, str | None] = {}
+    if action == "tab.create":
+        out["workspace_id"] = _id(body.get("workspace_id"), _WORKSPACE, "workspace id")
+    if action == "pane.split":
+        out["direction"] = _choice(body.get("direction"), ("right", "down"))
+    if "from_pane" in keys:
+        out["from_pane"] = None if body.get("from_pane") is None else _id(body["from_pane"], _PANE, "pane id")
+        out["label"] = None if body.get("label") is None else _label(body["label"])
+    out["agent"] = None if body.get("agent") is None else _choice(body["agent"], AGENT_KINDS)
+    return out
+
+
 def _int(value: object, low: int, high: int) -> int:
     if type(value) is not int or not low <= value <= high:
         raise ValueError(f"expected a whole number from {low} to {high}")
@@ -143,7 +198,7 @@ def _int(value: object, low: int, high: int) -> int:
 
 
 def _choice(value: object, allowed: tuple[str, ...]) -> str:
-    if value not in allowed:
+    if not isinstance(value, str) or value not in allowed:
         raise ValueError(f"expected one of {', '.join(allowed)}")
     return str(value)
 
@@ -193,12 +248,22 @@ class Gateway:
     def __post_init__(self) -> None:
         self.whois = self.whois or self.cfg.lookup
         self.audit = Audit(self.cfg.audit_log)
+        self.sessions = SessionReader(Path((self.env or os.environ).get("HOME") or Path.home()))
+        self._reading: asyncio.Task[dict[str, list]] | None = None  # the overview being read, shared by whoever asks now
+        self._changes = asyncio.Lock()  # one change at a time
+        self._queued = 0
 
     def app(self) -> web.Application:
         app = web.Application(middlewares=[self._guard], client_max_size=MAX_INPUT_BYTES)
         app.router.add_get("/v1/whoami", self._whoami)
         app.router.add_get("/v1/panes", self._panes)
         app.router.add_get("/v1/panes/{pane}/terminal", self._terminal)
+        app.router.add_get("/v1/overview", self._overview)
+        app.router.add_post("/v1/workspaces", self._change("workspace.create"))
+        app.router.add_post("/v1/tabs", self._change("tab.create"))
+        app.router.add_post("/v1/panes/{pane}/split", self._change("pane.split"))
+        app.router.add_delete("/v1/panes/{pane}", self._change("pane.close"))
+        app.router.add_delete("/v1/tabs/{tab}", self._change("tab.close"))
         app.on_shutdown.append(self._shutdown)
         return app
 
@@ -263,6 +328,148 @@ class Gateway:
         except (OSError, TimeoutError, ValueError, KeyError, TypeError):
             return web.json_response({"error": "herdr did not answer on this host"}, status=502)
         return web.json_response({"panes": [{k: p.get(k) for k in _PANE_FIELDS} for p in panes]})
+
+    # -- overview ------------------------------------------------------------------------------------------------------
+    async def _herdr(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """``result`` of one Herdr command. A call that does not end in time is killed and reaped."""
+        try:
+            proc = await asyncio.create_subprocess_exec(*self._argv(*args), env=self.env, stdin=asyncio.subprocess.DEVNULL,
+                                                        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+            try:
+                out, err = await asyncio.wait_for(proc.communicate(), timeout or HERDR_TIMEOUT)
+            finally:
+                await _stop(proc)
+            if proc.returncode:
+                code = str(json.loads(err)["error"]["code"])
+                raise HerdrError(code if re.fullmatch(r"[a-z_]{1,64}", code) else "failed")
+            answer = json.loads(out) if out.strip() else {}
+            return answer.get("result") or {}
+        except (OSError, TimeoutError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            raise HerdrError() from exc
+
+    async def _snapshot(self) -> dict[str, Any]:
+        snapshot = (await self._herdr("api", "snapshot")).get("snapshot")
+        if not isinstance(snapshot, dict):
+            raise HerdrError()
+        return snapshot
+
+    async def _read_overview(self) -> dict[str, list]:
+        snapshot = await self._snapshot()
+        return await asyncio.to_thread(overview, snapshot, self.sessions)  # reads files; the streams must not wait
+
+    async def _overview(self, request: web.Request) -> web.Response:
+        if self._reading is None or self._reading.done():
+            self._reading = asyncio.create_task(self._read_overview())
+        try:
+            found = await asyncio.shield(self._reading)  # one caller leaving must not cancel the others' reading
+        except HerdrError:
+            return web.json_response({"error": "herdr did not answer on this host"}, status=502)
+        path = (self.env or os.environ).get("PATH")
+        kinds = [k for k in AGENT_KINDS if shutil.which(k, path=path)]
+        return web.json_response({"access": request["level"], "agent_kinds": kinds, **found})
+
+    # -- changes -------------------------------------------------------------------------------------------------------
+    def _change(self, action: str) -> Callable[[web.Request], Awaitable[web.Response]]:
+        async def handler(request: web.Request) -> web.Response:
+            if request["level"] != "control":  # before anything about the request is looked at
+                return web.json_response({"error": "this device may watch but not change; add it to terminal_gateway.control_nodes"}, status=403)
+            try:
+                if request.method == "DELETE":
+                    key, pattern = ("pane", _PANE) if action == "pane.close" else ("tab", _TAB)
+                    values = {key: _id(request.match_info[key], pattern, f"{key} id")}
+                else:
+                    if request.content_type != "application/json":
+                        return web.json_response({"error": "send Content-Type: application/json"}, status=415)
+                    if (request.content_length or 0) > MAX_BODY_BYTES or len(raw := await request.read()) > MAX_BODY_BYTES:
+                        raise ValueError("the body is too large")
+                    values = change_request(action, json.loads(raw))
+                    if action == "pane.split":
+                        values["pane"] = _id(request.match_info["pane"], _PANE, "pane id")
+            except (ValueError, RecursionError) as exc:
+                return web.json_response({"error": str(exc) if type(exc) is ValueError else "the body is not JSON"}, status=400)
+            if self._queued >= MAX_QUEUED_CHANGES:
+                return web.json_response({"error": "too many changes are waiting"}, status=503)
+            self._queued += 1
+            try:
+                async with self._changes:
+                    return await self._apply(request, action, values)
+            finally:
+                self._queued -= 1
+        return handler
+
+    async def _apply(self, request: web.Request, action: str, values: dict[str, str | None]) -> web.Response:
+        who = {"user": request["ident"].user, "node": request["ident"].node, "peer": request["peer"], "action": action}
+        try:  # ids and choices only; a label is content and is not recorded
+            self.audit.write("change", **who, **{k: v for k, v in values.items() if k != "label" and v is not None})
+        except OSError as exc:
+            log.error("audit log not writable: %s", exc)
+            return web.json_response({"error": "the audit log is not writable"}, status=503)
+        outcome: dict[str, Any] = {"status": 500}
+        try:
+            try:
+                if action.endswith(".close"):
+                    [target] = values.values()
+                    await self._herdr(action.split(".")[0], "close", str(target))
+                    status, body = 200, {"closed": True}
+                else:
+                    status, body = 201, await self._create(action, values, outcome)
+            except HerdrError as exc:
+                if exc.code.endswith("_not_found"):
+                    status, body = 404, {"error": f"no such {exc.code.removesuffix('_not_found').replace('_', ' ')}"}
+                else:
+                    status, body = 502, {"error": "herdr did not answer on this host"}
+                    log.warning("%s failed: %s", action, exc.code)
+            outcome["status"] = status
+            return web.json_response(body, status=status)
+        finally:
+            self._reading = None  # whoever asks from now on sees the change
+            try:
+                self.audit.write("changed", **who, **outcome)
+            except OSError as exc:
+                log.error("audit log not writable: %s", exc)
+
+    async def _create(self, action: str, values: dict[str, str | None], outcome: dict[str, Any]) -> dict[str, Any]:
+        """A new workspace, tab or split, never focused; then the agent in its pane. Records the new ids in ``outcome``."""
+        source = values.get("pane") or values.get("from_pane")
+        cwd = None
+        if source:
+            panes = (await self._snapshot()).get("panes") or []
+            cwd = next((p.get("cwd") for p in panes if p.get("pane_id") == source), None)
+        where = ["--cwd", cwd] if isinstance(cwd, str) and os.path.isabs(cwd) and os.path.isdir(cwd) else []
+        label = ["--label", values["label"]] if values.get("label") else []
+        if action == "pane.split":
+            args = ["pane", "split", "--pane", str(values["pane"]), "--direction", str(values["direction"]), *where]
+        elif action == "tab.create":
+            args = ["tab", "create", "--workspace", str(values["workspace_id"]), *where, *label, "--no-focus"]
+        else:
+            args = ["workspace", "create", *where, *label, "--no-focus"]
+        result = await self._herdr(*args)
+        pane = result.get("root_pane") or result.get("pane")
+        if not isinstance(pane, dict) or not _PANE.fullmatch(str(pane.get("pane_id"))):
+            raise HerdrError()
+        made = {k: pane.get(k) for k in ("workspace_id", "tab_id", "pane_id", "terminal_id")}
+        outcome.update(workspace_id=made["workspace_id"], tab=made["tab_id"], pane=made["pane_id"])
+        warning = None
+        if kind := values.get("agent"):
+            warning = await self._start_agent(kind, made["pane_id"])
+            outcome["started"] = warning is None
+        return {**made, "warning": warning}
+
+    async def _start_agent(self, kind: str, pane: str) -> str | None:
+        """None once Herdr reports the agent, else what went wrong. A shell that was just made may not be ready yet."""
+        name = f"{kind}-{secrets.token_hex(4)}"  # Herdr's agent names are unique
+        deadline = time.monotonic() + AGENT_SECONDS
+        while True:
+            left = deadline - time.monotonic()
+            try:
+                await self._herdr("agent", "start", name, "--kind", kind, "--pane", pane,
+                                  "--timeout", str(int(max(left, 1) * 1000)), timeout=max(left, 1) + 3)
+                return None
+            except HerdrError as exc:
+                if exc.code != "agent_pane_busy" or left < 1:
+                    log.warning("agent start failed: %s", exc.code)
+                    return f"{kind} could not be started in the new pane ({exc.code}); the pane is open"
+            await asyncio.sleep(0.5)
 
     # -- the stream ----------------------------------------------------------------------------------------------------
     async def _terminal(self, request: web.Request) -> web.StreamResponse:

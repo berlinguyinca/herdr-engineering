@@ -5,6 +5,7 @@ import argparse
 import asyncio
 import json
 import os
+import shlex
 import signal
 import socket
 import stat
@@ -22,10 +23,11 @@ from aiohttp import (  # noqa: E402
     TCPConnector,
     WSMsgType,
     WSServerHandshakeError,
+    web,
 )
 from aiohttp.test_utils import TestClient, TestServer  # noqa: E402
 
-from herdr_engineering import terminal_gateway_cli  # noqa: E402
+from herdr_engineering import terminal_gateway, terminal_gateway_cli  # noqa: E402
 from herdr_engineering.fabric_access import Identity  # noqa: E402
 from herdr_engineering.terminal_gateway import (  # noqa: E402
     CLOSE_REVOKED,
@@ -37,7 +39,7 @@ from herdr_engineering.terminal_gateway import (  # noqa: E402
     control_command,
     parse_config,
 )
-from tests.handoff_controller_herdr import isolated_herdr  # noqa: E402
+from tests.handoff_controller_herdr import isolated_herdr, wait_for  # noqa: E402
 
 IPAD = Identity("alice@example.com", (), "alice-ipad.tail1.ts.net")
 PHONE = Identity("Alice@Example.com", (), "alice-phone.tail1.ts.net")
@@ -59,13 +61,27 @@ class Server(TestServer):
         return await super()._make_runner(**{**kwargs, "handler_cancellation": False})
 
 
+# Only Linux answers on all of 127.0.0.0/8. Elsewhere a test-only middleware, ahead of the gateway's guard, names the other
+# address as the peer, so the gateway's own checks still run.
+LINUX = sys.platform == "linux"
+
+
+def as_device(app: web.Application, source: str) -> web.Application:
+    @web.middleware
+    async def from_another_device(request, handler):
+        request.transport._extra["peername"] = (source, 1)
+        return await handler(request)
+
+    if not LINUX:
+        app.middlewares.insert(0, from_another_device)
+    return app
+
+
 def drive(gateway: Gateway, scenario, source: str = "127.0.0.2") -> None:
     """The client calls from another address than the gateway's, as another device would."""
-    if sys.platform != "linux":
-        pytest.skip("only Linux answers on all of 127.0.0.0/8")
-
     async def main() -> None:
-        async with TestClient(Server(gateway.app()), connector=TCPConnector(local_addr=(source, 0))) as client:
+        connector = TCPConnector(local_addr=(source, 0)) if LINUX else None
+        async with TestClient(Server(as_device(gateway.app(), source)), connector=connector) as client:
             await asyncio.wait_for(scenario(client), 60)
     asyncio.run(main())
 
@@ -204,17 +220,23 @@ def herdr():
 def test_type_resize_and_release_on_a_real_pane(herdr, tmp_path):
     pane, env = herdr
     gateway = Gateway(config(tmp_path), whois=lambda ip: IPAD, env=env)
-    typed = [b"clear; echo A$((6*7))B; stty size\r", b"clear; stty size\r"]
+    # Herdr sends only the cells that changed, so a space in the answer may never arrive: print an x there.
+    typed = [b"clear; echo A$((6*7))B; stty size | tr ' ' x\r", b"clear; stty size | tr ' ' x\r"]
 
     async def scenario(client):
         assert pane in [p["pane_id"] for p in (await (await client.get("/v1/panes")).json())["panes"]]
         ws = await client.ws_connect(f"/v1/panes/{pane}/terminal?mode=control&cols=60&rows=20")
+        early: list[dict] = []
+        if not LINUX:  # zsh drops what arrives before its first prompt
+            _, early = await read_until(ws, b"%")
+            await asyncio.sleep(0.5)
         await ws.send_bytes(typed[0])
-        _, texts = await read_until(ws, b"20 60")
+        _, texts = await read_until(ws, b"20x60")
+        texts = early + texts
         assert texts[0] == {"type": "ready", "pane": pane, "mode": "control"} and {"type": "size", "cols": 60, "rows": 20} in texts
         await ws.send_json({"type": "resize", "cols": 90, "rows": 30})
         await ws.send_bytes(typed[1])
-        await read_until(ws, b"30 90")
+        await read_until(ws, b"30x90")
         await ws.send_json({"type": "release"})
         assert (await read_closed(ws))["reason"] == "detached"
         await ws.close()
@@ -333,6 +355,215 @@ def test_an_oversized_message_is_named_in_the_audit_log(herdr, tmp_path):
     assert "message over" in audit(tmp_path)[-1]["reason"]
 
 
+# -------------------------------------------------------------------------------------------- overview and changes, refusals
+CHANGES = [("post", "/v1/workspaces", {}), ("post", "/v1/tabs", {"workspace_id": "w1"}),
+           ("post", "/v1/panes/w1:p1/split", {"direction": "right"}), ("delete", "/v1/panes/w1:p1", None),
+           ("delete", "/v1/tabs/w1:t1", None)]
+
+
+def test_watch_only_devices_and_foreign_origins_change_nothing(tmp_path):
+    async def refused(client, **kw):
+        for method, path, body in CHANGES:
+            response = await client.request(method, path, json=body, **kw)
+            assert response.status == 403 and "error" in await response.json(), (method, path)
+
+    async def foreign(client):
+        await refused(client, headers={"Origin": "https://evil.example"})
+        await refused(client, headers={"Host": "evil.example"})
+
+    async def unreadable(client):  # the level is checked before anything else, so no 415 or 400 tells a watcher apart
+        for method, path, _ in CHANGES:
+            assert (await client.request(method, path, data=b"nope", headers={"Content-Type": "text/plain"})).status == 403
+    stub_path = str(tmp_path / "must-not-run")
+    for who in (PHONE, GUEST):
+        drive(Gateway(config(tmp_path, herdr_bin=stub_path), whois=lambda ip, who=who: who), refused)
+    drive(Gateway(config(tmp_path, herdr_bin=stub_path), whois=lambda ip: PHONE), unreadable)
+    drive(Gateway(config(tmp_path, herdr_bin=stub_path), whois=lambda ip: IPAD), foreign)
+    assert not (tmp_path / "audit.jsonl").exists()
+
+
+@pytest.mark.parametrize(("path", "body"), [
+    ("/v1/workspaces", []), ("/v1/workspaces", "x"), ("/v1/workspaces", {"cwd": "/"}), ("/v1/workspaces", {"command": "id"}),
+    ("/v1/workspaces", {"label": "-x"}), ("/v1/workspaces", {"label": ""}), ("/v1/workspaces", {"label": "a\nb"}),
+    ("/v1/workspaces", {"label": "a\u202eb"}), ("/v1/workspaces", {"label": "a" * 65}), ("/v1/workspaces", {"label": 3}),
+    ("/v1/workspaces", {"agent": "vim"}), ("/v1/workspaces", {"agent": ["claude"]}), ("/v1/workspaces", {"from_pane": "--help"}),
+    ("/v1/workspaces", {"from_pane": "a b"}), ("/v1/tabs", {}), ("/v1/tabs", {"workspace_id": "--x"}),
+    ("/v1/tabs", {"workspace_id": "w1:t1"}), ("/v1/tabs", {"workspace_id": None}), ("/v1/panes/w1:p1/split", {}),
+    ("/v1/panes/w1:p1/split", {"direction": "left"}), ("/v1/panes/--x/split", {"direction": "down"}),
+])
+def test_bad_values_never_start_herdr(path, body, tmp_path):
+    async def scenario(client):
+        response = await client.post(path, json=body)
+        assert response.status == 400 and "error" in await response.json()
+    drive(Gateway(config(tmp_path, herdr_bin=str(tmp_path / "must-not-run")), whois=lambda ip: IPAD), scenario)
+    assert not (tmp_path / "audit.jsonl").exists()
+
+
+def test_bodies_must_be_json_of_a_sane_size_and_ids_well_formed(tmp_path):
+    async def scenario(client):
+        for headers in ({"Content-Type": "text/plain"}, {"Content-Type": "application/x-www-form-urlencoded"}):
+            assert (await client.post("/v1/workspaces", data=b"{}", headers=headers)).status == 415
+        assert (await client.post("/v1/workspaces")).status == 415
+        json_type = {"Content-Type": "application/json"}
+        for data in (b"{", b"", b" " * 5000 + b"{}"):
+            assert (await client.post("/v1/workspaces", data=data, headers=json_type)).status == 400
+        for path in ("/v1/panes/--x", "/v1/tabs/--x", "/v1/tabs/w1"):
+            assert (await client.delete(path)).status == 400, path
+    drive(Gateway(config(tmp_path, herdr_bin=str(tmp_path / "must-not-run")), whois=lambda ip: IPAD), scenario)
+
+
+def test_no_change_without_an_audit_record(tmp_path):
+    (tmp_path / "audit.jsonl").mkdir()
+    ran = tmp_path / "ran"
+    herdr_bin = stub(tmp_path, f"open({str(ran)!r}, 'w').close()\n")
+
+    async def scenario(client):
+        for method, path, body in CHANGES:
+            assert (await client.request(method, path, json=body)).status == 503
+    drive(Gateway(config(tmp_path, herdr_bin=herdr_bin), whois=lambda ip: IPAD), scenario)
+    assert not ran.exists()
+
+
+def test_a_silent_herdr_is_timed_out_and_reaped(tmp_path, monkeypatch):
+    pid = tmp_path / "pid"
+    herdr_bin = stub(tmp_path, f"open({str(pid)!r}, 'w').write(str(os.getpid())); time.sleep(60)\n")
+    monkeypatch.setattr(terminal_gateway, "HERDR_TIMEOUT", 2)
+
+    async def scenario(client):
+        for response in (await client.get("/v1/overview"), await client.delete("/v1/panes/w1:p1")):
+            assert response.status == 502 and "error" in await response.json()
+            with pytest.raises(ProcessLookupError):
+                os.kill(int(pid.read_text()), 0)
+    drive(Gateway(config(tmp_path, herdr_bin=herdr_bin), whois=lambda ip: IPAD), scenario)
+    assert audit(tmp_path)[-1]["status"] == 502
+
+
+def test_concurrent_overviews_share_one_reading(tmp_path):
+    runs = tmp_path / "runs"
+    herdr_bin = stub(tmp_path, f"open({str(runs)!r}, 'a').write('x'); time.sleep(0.5)\n"
+                               "print(json.dumps({'result': {'snapshot': {'panes': [{'pane_id': 'w1:p1'}]}}}))\n")
+
+    async def scenario(client):
+        answers = await asyncio.gather(*(client.get("/v1/overview") for _ in range(5)))
+        bodies = [await a.json() for a in answers]
+        assert [b["panes"][0]["pane_id"] for b in bodies] == ["w1:p1"] * 5
+        assert runs.read_text() == "x"
+        await client.get("/v1/overview")
+        assert runs.read_text() == "xx"
+    drive(Gateway(config(tmp_path, herdr_bin=herdr_bin), whois=lambda ip: IPAD), scenario)
+
+
+def test_only_agents_whose_program_is_on_the_path_are_offered(tmp_path):
+    for name in ("codex", "pi", "vim"):
+        (tmp_path / name).write_text("#!/bin/sh\n")
+        (tmp_path / name).chmod(0o755)
+    herdr_bin = stub(tmp_path, "print(json.dumps({'result': {'snapshot': {}}}))\n")
+
+    async def scenario(client):
+        assert await (await client.get("/v1/overview")).json() == {
+            "access": "observe", "agent_kinds": ["codex", "pi"], "workspaces": [], "tabs": [], "layouts": [], "panes": []}
+    drive(Gateway(config(tmp_path, herdr_bin=herdr_bin), whois=lambda ip: PHONE, env={"PATH": str(tmp_path), "HOME": str(tmp_path)}),
+          scenario)
+
+
+# ------------------------------------------------------------------------------------- overview and changes on a real Herdr
+@pytest.fixture
+def managed():
+    """A server whose new shells find only our own programs: a real harness on this machine must never be started."""
+    with isolated_herdr("terminal-gateway-manage") as h:
+        def snapshot() -> dict:
+            out = subprocess.run(["herdr", "api", "snapshot"], env=h.env, cwd=h.root, capture_output=True, text=True,
+                                 timeout=20, check=True).stdout
+            return json.loads(out)["result"]["snapshot"]
+        programs = h.program.parent
+        (programs / "opencode").write_text("#!/bin/sh\nexit 1\n")  # a harness that does not come up
+        (programs / "opencode").chmod(0o755)
+        for name in (".zshrc", ".profile", ".bashrc"):  # read after the system's own PATH setup, which puts its folders first
+            (h.root / "home" / name).write_text(f"export PATH={shlex.quote(str(programs))}:/usr/bin:/bin\n")
+        env = {**h.env, "HERDR_SOCKET_PATH": os.path.relpath(h.root / "s.sock"), "PATH": f"{programs}{os.pathsep}{h.env['PATH']}"}
+        h._herdr("workspace", "create", "--cwd", str(h.root))  # the person's own view, which must stay
+        yield h, env, snapshot
+
+
+@pytest.mark.herdr_server
+def test_create_split_and_close_without_moving_the_focus(managed, tmp_path):
+    h, env, snapshot = managed
+    first = snapshot()["focused_pane_id"]
+    folder = tmp_path / "work dir"
+    folder.mkdir()
+
+    async def scenario(client):
+        async def made(path: str, body: dict) -> dict:
+            response = await client.post(path, json=body)
+            data = await response.json()
+            assert response.status == 201, data
+            assert set(data) == {"workspace_id", "tab_id", "pane_id", "terminal_id", "warning"} and data["warning"] is None
+            assert snapshot()["focused_pane_id"] == first
+            return data
+
+        def pane(pane_id: str) -> dict | None:
+            return next((p for p in snapshot()["panes"] if p["pane_id"] == pane_id), None)
+
+        h._herdr("pane", "run", first, f"cd {shlex.quote(str(folder))}")
+        assert wait_for(lambda: pane(first)["cwd"] == str(folder), 10)
+        space = await made("/v1/workspaces", {"from_pane": first, "label": "a b; $(id)", "agent": None})
+        assert pane(space["pane_id"])["cwd"] == str(folder) and pane(space["pane_id"])["terminal_id"] == space["terminal_id"]
+        assert "a b; $(id)" in [w["label"] for w in snapshot()["workspaces"]]
+        tab = await made("/v1/tabs", {"workspace_id": space["workspace_id"], "from_pane": None, "label": "t"})
+        assert tab["workspace_id"] == space["workspace_id"] and tab["tab_id"] != space["tab_id"]
+        right = await made(f"/v1/panes/{tab['pane_id']}/split", {"direction": "right"})
+        assert right["tab_id"] == tab["tab_id"] and pane(right["pane_id"])["cwd"] == pane(tab["pane_id"])["cwd"]
+
+        overview = await (await client.get("/v1/overview")).json()
+        assert overview["access"] == "control" and overview["agent_kinds"][0] == "claude"
+        assert {space["pane_id"], tab["pane_id"], right["pane_id"]} <= {p["pane_id"] for p in overview["panes"]}
+        layout = next(x for x in overview["layouts"] if x["tab_id"] == tab["tab_id"])
+        rects = {p["pane_id"]: p["rect"] for p in layout["panes"]}
+        assert rects[right["pane_id"]]["x"] > rects[tab["pane_id"]]["x"] and layout["area"]["width"] > 0
+        assert next(t for t in overview["tabs"] if t["tab_id"] == tab["tab_id"])["label"] == "t"
+
+        for path in (f"/v1/panes/{right['pane_id']}", f"/v1/tabs/{tab['tab_id']}"):
+            response = await client.delete(path)
+            assert (response.status, await response.json()) == (200, {"closed": True}), path
+            again = await client.delete(path)
+            assert again.status == 404 and "error" in await again.json(), path
+        assert pane(tab["pane_id"]) is None and snapshot()["focused_pane_id"] == first
+        assert (await client.post("/v1/tabs", json={"workspace_id": "w99"})).status == 404
+        assert (await client.post("/v1/panes/w99:p1/split", json={"direction": "down"})).status == 404
+
+    drive(Gateway(config(tmp_path), whois=lambda ip: IPAD, env=env), scenario)
+    log = audit(tmp_path)
+    assert [(e["event"], e["action"]) for e in log[:4]] == [("change", "workspace.create"), ("changed", "workspace.create"),
+                                                          ("change", "tab.create"), ("changed", "tab.create")]
+    assert log[0]["node"] == IPAD.node and log[0]["from_pane"] == first and log[1]["status"] == 201 and log[1]["pane"]
+    text = json.dumps(log)
+    assert "$(id)" not in text and "work dir" not in text
+
+
+@pytest.mark.herdr_server
+def test_an_agent_is_started_in_the_new_pane_and_a_failure_keeps_the_pane(managed, tmp_path, monkeypatch):
+    h, env, snapshot = managed
+    first = snapshot()["focused_pane_id"]
+    monkeypatch.setattr(terminal_gateway, "AGENT_SECONDS", 12)  # the program that exits is waited for in full
+
+    async def scenario(client):
+        data = await (await client.post("/v1/workspaces", json={"agent": "claude"})).json()
+        assert data["warning"] is None, data
+        pane = next(p for p in (await (await client.get("/v1/overview")).json())["panes"] if p["pane_id"] == data["pane_id"])
+        assert pane["agent"] == "claude"
+        running = h._herdr("pane", "process-info", "--pane", data["pane_id"]).stdout
+        assert str(h.program) in running, running  # our fixture, not a claude installed on this machine
+        # this opencode never comes up: the pane stays, the answer says so
+        response = await client.post(f"/v1/panes/{data['pane_id']}/split", json={"direction": "down", "agent": "opencode"})
+        failed = await response.json()
+        assert response.status == 201 and "opencode" in failed["warning"] and "/" not in failed["warning"], failed
+        assert failed["pane_id"] in [p["pane_id"] for p in snapshot()["panes"]]
+        assert snapshot()["focused_pane_id"] == first
+
+    drive(Gateway(config(tmp_path), whois=lambda ip: IPAD, env=env), scenario)
+    assert audit(tmp_path)[-1]["status"] == 201 and audit(tmp_path)[-1]["started"] is False
+
+
 # ------------------------------------------------------------------------------------------------- stand-in for the herdr CLI
 def stub(tmp_path: Path, body: str) -> str:
     path = tmp_path / "herdr-stub"
@@ -396,17 +627,16 @@ def test_a_record_larger_than_the_pipe_buffer_arrives_whole(tmp_path):
 def test_stopping_the_gateway_ends_open_terminals_at_once(tmp_path):
     herdr_bin = stub(tmp_path, "sys.stdin.read()\n")
     code = ("import sys; from pathlib import Path; from herdr_engineering import terminal_gateway as t; from herdr_engineering.fabric_access import Identity\n"
+            "from tests.test_terminal_gateway import as_device; made = t.Gateway.app; t.Gateway.app = lambda self: as_device(made(self), '127.0.0.2')\n"
             "t.GatewayConfig.lookup = lambda self, ip: Identity('alice@example.com', (), 'alice-ipad.tail1.ts.net')\n"
             f"t.serve(t.GatewayConfig(users=frozenset({{'alice@example.com'}}), bind='127.0.0.1', port=int(sys.argv[1]), audit_log=Path({str(tmp_path / 'audit.jsonl')!r}), herdr_bin={herdr_bin!r}))\n")
-    if sys.platform != "linux":
-        pytest.skip("only Linux answers on all of 127.0.0.0/8")
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
     proc = subprocess.Popen([sys.executable, "-c", code, str(port)], cwd=Path(__file__).parents[1], stdout=subprocess.DEVNULL)
 
     async def main():
-        async with ClientSession(connector=TCPConnector(local_addr=("127.0.0.2", 0))) as session:
+        async with ClientSession(connector=TCPConnector(local_addr=("127.0.0.2", 0)) if LINUX else None) as session:
             async with asyncio.timeout(15):
                 while True:
                     try:
