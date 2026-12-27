@@ -89,6 +89,10 @@ tool calls and current error-turn calls remain excluded. Actual assistant model
 metadata supersedes older restored aliases; a newer explicit model change wins. Missing model capability metadata is not permission to
 fall back from vision or reduce context. Provider credentials stay on each host.
 
+Current Pi Engineering releases have no missions: their sessions report none and are
+recovered as plain sessions. The rest of this section applies only to a session on an
+older runtime that still reports one.
+
 Mission recovery requires the loaded runtime capability
 `mission.resume.selected-model.v1` and its positive `interactiveIdle` attestation.
 Only a single owned, explicitly eligible, unpaused mission with current inference

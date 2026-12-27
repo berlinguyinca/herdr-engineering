@@ -214,7 +214,7 @@ class RecoveryTransport(PiTransport):
             "agentStatus": agent.get("agent_status"),
             "currentTool": data.get("currentTool"),
             "runtime": data.get("runtime", {}),
-            "missions": data.get("missions") if data.get("missionSource") == "runtime" else None,
+            "missions": _reported_missions(data),
             "sourceRoot": root,
             "installedCommit": Path(root).name,
         }
@@ -245,6 +245,13 @@ class RecoveryTransport(PiTransport):
         if reply.get("error") or reply.get("result", {}).get("type") != "ok":
             raise ValueError("native key acknowledgement unavailable")
         return reply["result"]
+
+
+def _reported_missions(data):
+    """A runtime without missions sends neither field; anything else must be the runtime's own list."""
+    if "missions" not in data and "missionSource" not in data:
+        return []
+    return data.get("missions") if data.get("missionSource") == "runtime" else None
 
 
 def refresh_interactive(transport, target, entry, current, save, sleep):

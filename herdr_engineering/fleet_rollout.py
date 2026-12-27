@@ -28,8 +28,9 @@ CAPABILITIES = {
     "runtime.describe",
     "runtime.prepare",
     "runtime.reload",
-    "mission.resumeAfterMaintenance",
 }
+#: Only a session that still reports a mission needs this one: Pi Engineering no longer has missions.
+MISSION_RESUME = "mission.resumeAfterMaintenance"
 IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:@-]{0,255}\Z")
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 #: Everything the stable Pi Host loads once at extension load (import closure of
@@ -979,18 +980,28 @@ def _receipt_reason(receipt):
     )[:500]
 
 
+def _owned_missions(data, when=""):
+    """The missions a session reports; a runtime without missions sends no list at all."""
+    missions = data.get("missions", [])
+    if not isinstance(missions, list) or any(
+        not isinstance(m, dict) or not m.get("id") for m in missions
+    ):
+        raise ValueError("invalid owned mission inventory" + when)
+    return missions
+
+
 def _session(plan, state, transport, target, root, save):
     descriptor, data = _live_with_retry(transport, target, root, state["sessionId"], state["pid"])
     state["instanceId"] = descriptor["instanceId"]
     runtime = data.get("runtime") or {}
-    if not CAPABILITIES.issubset(set(runtime.get("capabilities") or [])):
+    capabilities = set(runtime.get("capabilities") or [])
+    if not CAPABILITIES.issubset(capabilities):
         state["status"] = "bootstrap_required"
         return
-    missions = data.get("missions")
-    if not isinstance(missions, list) or any(
-        not isinstance(m, dict) or not m.get("id") for m in missions
-    ):
-        raise ValueError("missing owned mission inventory")
+    missions = _owned_missions(data)
+    if missions and MISSION_RESUME not in capabilities:
+        state["status"] = "bootstrap_required"
+        return
     activation_needed = (
         runtime.get("commit") != plan["revision"] or runtime.get("pending") is not False
     )
@@ -1038,10 +1049,10 @@ def _session(plan, state, transport, target, root, save):
         )
         state["instanceId"] = descriptor["instanceId"]
         runtime = data.get("runtime") or {}
-        missions = data.get("missions")
         if runtime.get("commit") != plan["revision"] or runtime.get("pending") is not False:
             state["status"] = "activation_unverified"
             return
+        missions = _owned_missions(data, " after activation")
     state["loaded"] = {k: runtime.get(k) for k in ("commit", "hostCommit", "generation")}
     if runtime.get("hostCommit") != plan["revision"]:
         # A hot reload never changes hostCommit; unchanged Host code is as good as the commit.
@@ -1064,8 +1075,6 @@ def _session(plan, state, transport, target, root, save):
                 "then resume this rollout"
             )
             return
-    if not isinstance(missions, list) or any(not isinstance(m, dict) for m in missions):
-        raise ValueError("missing owned mission inventory after activation")
     outcomes = state.setdefault("missions", {})
     for mission in missions:
         mission_id = _identifier(mission["id"])

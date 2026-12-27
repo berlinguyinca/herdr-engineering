@@ -897,6 +897,43 @@ def test_already_current_runtime_is_never_drained(mission_state, tmp_path):
     )
 
 
+def test_session_of_a_runtime_without_missions_is_upgraded(tmp_path):
+    # Pi Engineering removed missions: no resume capability and no mission list.
+    store, plan = setup_rollout(tmp_path)
+    wire = Wire()
+    data = wire.rows["bender"]["reply"]["data"]
+    data["runtime"]["capabilities"].remove("mission.resumeAfterMaintenance")
+    del data["missions"]
+    result = apply(store, plan, wire)
+    assert [c["action"] for c in wire.calls] == ["prepare", "reload"]
+    session = result["hosts"]["bender"]["sessions"]["bender-conversation"]
+    assert session["status"] == "complete"
+    assert session["missions"] == {}
+
+
+def test_reported_mission_still_needs_the_resume_capability(tmp_path):
+    store, plan = setup_rollout(tmp_path)
+    wire = Wire()
+    wire.rows["bender"]["reply"]["data"]["runtime"]["capabilities"].remove(
+        "mission.resumeAfterMaintenance"
+    )
+    result = apply(store, plan, wire)
+    assert not wire.calls
+    session = result["hosts"]["bender"]["sessions"]["bender-conversation"]
+    assert session["status"] == "bootstrap_required"
+
+
+@pytest.mark.parametrize("missions", [None, {}, ["M1"], [{"status": "BLOCKED"}]])
+def test_malformed_mission_inventory_never_reaches_the_session(missions, tmp_path):
+    store, plan = setup_rollout(tmp_path)
+    wire = Wire()
+    wire.rows["bender"]["reply"]["data"]["missions"] = missions
+    result = apply(store, plan, wire)
+    assert not wire.calls
+    session = result["hosts"]["bender"]["sessions"]["bender-conversation"]
+    assert session["status"] != "complete"
+
+
 class RunClock:
     def __init__(self):
         from datetime import UTC, datetime
