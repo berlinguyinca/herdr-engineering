@@ -1,7 +1,8 @@
 # Terminal gateway
 
-Live terminals of this host's Herdr panes over a WebSocket, with their layout and agents, for the dashboard and the planned iPhone and iPad app. Why it
-is built this way: [ADR-0009](../adr/ADR-0009-terminal-gateway.md). It is a prototype: no client ships yet, and nothing
+Live terminals of this host's Herdr panes over a WebSocket, with their layout and agents, for the
+[dashboard's live terminal](terminal-attach.md) and the iPhone and iPad app. Why it
+is built this way: [ADR-0009](../adr/ADR-0009-terminal-gateway.md). It is a prototype: nothing
 installs or starts it for you.
 
 ## Set up a host
@@ -96,8 +97,11 @@ which. `subagents` are Claude's only, those written in the last day, at most 20;
 in the last five minutes. Session records are looked for under `~/.claude`, `~/.codex`, `~/.pi` and
 `~/.local/share/opencode`; a moved config directory is not followed.
 
+`{pane}` is a pane id or, better, the `terminal_id` from `/v1/panes`: it stays the same when a pane is moved. Herdr shows a
+watcher the top left corner that fits its size; leave out `cols` and `rows` to get the whole pane.
+
 Server messages: binary frames are raw ANSI bytes for a terminal emulator. Text frames are `{"type":"ready"}`,
-`{"type":"size","cols","rows"}` before the first frame of a new size, and `{"type":"closed","reason"}`.
+`{"type":"size","cols","rows"}` before the first frame of a new size, and `{"type":"closed","reason"}`; the close frame repeats the reason, cut to 123 bytes.
 Client messages, `control` only: binary frames are typed bytes. Text frames are `resize` (`cols`, `rows`), `scroll`
 (`direction`, `lines`), `mouse` (`action`, `button`, `column`, `row`) and `release`. Close code 4403
 means access was revoked, 1001 that the gateway is stopping, and 1009 that a message was over 1 MiB: split larger pastes.

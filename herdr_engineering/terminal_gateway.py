@@ -20,7 +20,8 @@ taking its pane over, and store a file for it. A client never sends a path or a 
 With ``ssh_host`` set it serves the Herdr of that host instead of this one's: every Herdr command then runs there over SSH.
 That is for a host whose firewall lets SSH in but not the gateway. Who may do what is still decided here.
 
-Wire format of ``GET /v1/panes/{pane}/terminal`` (query: mode=observe|control, cols, rows, takeover=1):
+Wire format of ``GET /v1/panes/{pane}/terminal`` (query: mode=observe|control, cols, rows, takeover=1). The pane may
+be a Herdr pane id or terminal id (``term_...``). A watcher that names no size gets the pane's own:
 
 * server binary = raw ANSI bytes; server text = ``ready``, ``size`` (before the first frame of that size), ``closed``;
 * client binary = input bytes; client text = ``resize``, ``scroll``, ``mouse``, ``release``. All need mode=control.
@@ -84,9 +85,14 @@ MAX_TEXT_LINES = 2000
 FILE_SECONDS = 120  # to store a file, over SSH too
 FEATURES = ("files", "message", "text")  # so that a client knows without trying
 MAX_QUEUED_CHANGES = 8
-_PANE_FIELDS = ("pane_id", "tab_id", "workspace_id", "agent", "agent_status", "label", "cwd", "focused")
+_PANE_FIELDS = ("pane_id", "terminal_id", "tab_id", "workspace_id", "agent", "agent_status", "label", "cwd", "focused")
 _KEYS = {"users", "control_nodes", "bind", "port", "hosts", "origins", "tls_cert", "tls_key", "audit_log", "max_streams",
          "recheck_seconds", "herdr_bin", "herdr_session", "tailscaled_socket", "ssh_host", "ssh_python"}
+
+
+def _close_message(reason: str) -> bytes:
+    """The reason again, in the close frame: some clients lose a message that the close follows at once. A close frame holds 123 bytes."""
+    return reason.encode()[:123].decode(errors="ignore").encode()
 
 
 class GatewayConfigError(ValueError):
@@ -388,16 +394,21 @@ class Gateway:
         helper = self._helper("stream") if self.cfg.ssh_host else []
         return self._there(*helper, *self._command(), *args, options=_SSH_OWN)
 
+    async def _desktop_size(self, target: str) -> tuple[int, int]:
+        """The pane's size on the desktop. Herdr shows a watcher the top left corner that fits, so a smaller screen would
+        miss the prompt at the bottom."""
+        try:
+            pane = next(p["pane_id"] for p in (await self._herdr("pane", "list"))["panes"] if target in (p["pane_id"], p.get("terminal_id")))
+            panes = (await self._herdr("pane", "layout", "--pane", pane))["layout"]["panes"]
+            rect = next(p["rect"] for p in panes if p["pane_id"] == pane)
+            return min(max(rect["width"], 10), 500), min(max(rect["height"], 3), 300)
+        except (HerdrError, KeyError, TypeError, StopIteration):
+            return 80, 24
+
     async def _panes(self, request: web.Request) -> web.Response:
         try:
-            proc = await asyncio.create_subprocess_exec(*self._argv("pane", "list"), env=self.env, stdin=asyncio.subprocess.DEVNULL,
-                                                        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
-            try:
-                out, _ = await asyncio.wait_for(proc.communicate(), 10)
-            finally:
-                await _stop(proc)
-            panes = json.loads(out)["result"]["panes"]
-        except (OSError, TimeoutError, ValueError, KeyError, TypeError):
+            panes = (await self._herdr("pane", "list"))["panes"]
+        except (HerdrError, KeyError, TypeError):
             return web.json_response({"error": "herdr did not answer on this host"}, status=502)
         return web.json_response({"panes": [{k: p.get(k) for k in _PANE_FIELDS} for p in panes]})
 
@@ -689,6 +700,8 @@ class Gateway:
                 log.error("audit log not writable: %s", exc)
                 return web.json_response({"error": "the audit log is not writable"}, status=503)
             opened = True
+            if mode == "observe" and not {"cols", "rows"} & set(query):
+                cols, rows = await self._desktop_size(pane)
             args = ["terminal", "session", mode, pane, "--cols", str(cols), "--rows", str(rows), *(["--takeover"] if takeover else [])]
             try:
                 proc = await asyncio.create_subprocess_exec(
@@ -720,7 +733,7 @@ class Gateway:
                 try:
                     async with asyncio.timeout(5):  # a client that stopped reading must not hold its slot
                         await ws.send_json({"type": "closed", "reason": reason})
-                        await ws.close(code=code)
+                        await ws.close(code=code, message=_close_message(reason))
                 except (ConnectionError, TimeoutError):
                     pass
             return ws
