@@ -1,8 +1,9 @@
 """What the terminal gateway's overview reads from the harnesses' own session records (ADR-0009).
 
-Model, provider, last write and (Claude) the subagents running inside a pane. Only these leave the machine: no prompt text
-and no file paths. Every file opened lies inside the harness's own store, after resolving symlinks; a large record is only
-read at its end. Store locations are those of ``session_history``.
+Model, provider, last write and (Claude) the subagents running inside a pane. No other content of a record leaves the
+machine, nor its path; a subagent's description does, and it can summarise a prompt. Every file opened lies inside the
+harness's own store, after resolving symlinks; a large record is only read at its end. Store locations are those of
+``session_history``.
 """
 from __future__ import annotations
 

@@ -34,8 +34,9 @@ Measured on the pinned Herdr 0.9.1:
 4. It listens on a tailnet address only. Requests from unlisted browser origins and host names are refused.
 5. Each open and close is recorded with login, device, pane, mode and number of bytes typed, never the content. No
    record, no terminal. Each change is recorded with its ids and outcome, not its label.
-6. The overview adds what the harnesses' own session records say (model, provider, last write, Claude's subagents). No
-   prompt text and no file path leaves the host. Which pane started which is reported as unknown: nothing records it.
+6. The overview adds what the harnesses' own session records say (model, provider, last write, Claude's subagents).
+   It sends each pane's working directory, label and terminal title and each subagent's description; the last two can
+   summarise a prompt. It sends no other content and no path of a session record. Which pane started which is reported as unknown: nothing records it.
 
 ## Alternatives
 
