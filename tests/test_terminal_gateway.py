@@ -478,7 +478,7 @@ def managed():
         programs = h.program.parent
         (programs / "opencode").write_text("#!/bin/sh\nexit 1\n")  # a harness that does not come up
         (programs / "opencode").chmod(0o755)
-        for name in (".zshrc", ".profile"):  # read after the system's own PATH setup, which puts its folders first
+        for name in (".zshrc", ".profile", ".bashrc"):  # read after the system's own PATH setup, which puts its folders first
             (h.root / "home" / name).write_text(f"export PATH={shlex.quote(str(programs))}:/usr/bin:/bin\n")
         env = {**h.env, "HERDR_SOCKET_PATH": os.path.relpath(h.root / "s.sock"), "PATH": f"{programs}{os.pathsep}{h.env['PATH']}"}
         h._herdr("workspace", "create", "--cwd", str(h.root))  # the person's own view, which must stay
