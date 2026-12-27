@@ -89,7 +89,7 @@ def test_install_is_watch_only_private_and_prints_the_link(home, tailnet):
     out = install(home, tailnet)
     cfg = section(home)
     assert cfg["bind"] == IP and cfg["users"] == ["alice@example.com"] and cfg["hosts"] == [NAME]
-    assert "control_nodes" not in cfg and "port" not in cfg
+    assert cfg["control_nodes"] == [] and cfg["port"] == 29990
     assert cfg["herdr_bin"] == str(home / "bin/herdr")
     assert stat.S_IMODE((home / CONFIG).stat().st_mode) == 0o600
     unit = (home / UNIT).read_text()
@@ -149,7 +149,7 @@ def test_rerun_is_idempotent_and_hand_edits_need_force(home, tailnet):
     install(home, tailnet, allow_typing=[IPAD])
     assert snapshot(home) == first
     install(home, tailnet)  # an unedited file of ours follows the new options: typing is revoked
-    assert "control_nodes" not in section(home)
+    assert section(home)["control_nodes"] == []
     for name in (CONFIG, UNIT):
         kept = (home / name).read_text()
         (home / name).write_text(kept + "# mine\n")
@@ -249,6 +249,28 @@ def test_status_before_and_after_install(home, tailnet):
     text = out.getvalue()
     assert "configured: yes" in text and "running: no" in text and "listening: no" in text
     assert f"address: {NAME}\n" in text and f"herdr://add?address={NAME}\n" in text
+
+
+def test_the_live_config_cannot_add_typing_later(home, tailnet, monkeypatch):
+    install(home, tailnet)
+    live = home / ".config/herdr-engineering/config.yaml"
+    live.write_text(f"terminal_gateway: {{control_nodes: [{IPAD}], origins: ['https://evil.example'], port: 30001}}\n")
+    monkeypatch.setenv("HERDR_ENGINEERING_CONFIG", str(home / CONFIG))
+    served = gwi.parse_config(gwi.load_config()["terminal_gateway"], state_dir=home)  # as ``serve`` reads it
+    assert not served.control_nodes and not served.origins and served.port == 29990
+
+
+def test_a_port_held_by_something_else_is_refused(home):
+    with socket.create_server(("127.0.0.1", 0)) as srv:
+        port = srv.getsockname()[1]
+        with pytest.raises(gwi.InstallError, match="already listens"):
+            gwi._require_free_port("127.0.0.1", port)
+    gwi._require_free_port("127.0.0.1", port)
+
+
+def test_a_service_that_does_not_come_up_is_reported(home):
+    with pytest.raises(gwi.InstallError, match="did not come up"):
+        gwi._wait_until_up("127.0.0.1", 1, seconds=0.1)
 
 
 def test_listening_means_something_accepts_on_the_port():

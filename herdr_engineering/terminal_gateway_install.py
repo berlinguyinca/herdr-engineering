@@ -15,6 +15,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import time
 from collections.abc import Sequence
 from pathlib import Path
 from typing import TextIO
@@ -155,11 +156,10 @@ def install(home: Path, *, platform: str | None = None, allow_typing: Sequence[s
     herdr = shutil.which("herdr")
     if not herdr:
         raise InstallError("herdr is not on PATH")
-    section: dict[str, object] = {"bind": ip, "users": [login], "hosts": [name], "herdr_bin": str(Path(herdr).absolute())}
-    if port != DEFAULT_PORT:
-        section["port"] = port
-    if allow_typing:
-        section["control_nodes"] = sorted({d.strip().lower().rstrip(".") for d in allow_typing})
+    # Also what is empty or default: ``serve`` merges this over ``config.yaml``, where a later ``control_nodes`` would allow typing.
+    section: dict[str, object] = {
+        "bind": ip, "port": port, "users": [login], "control_nodes": sorted({d.strip().lower().rstrip(".") for d in allow_typing}),
+        "hosts": [name], "origins": [], "herdr_bin": str(Path(herdr).absolute())}
     if tailscaled_socket:
         section["tailscaled_socket"] = tailscaled_socket
     try:
@@ -193,6 +193,8 @@ def install(home: Path, *, platform: str | None = None, allow_typing: Sequence[s
         return
     if activate and not _has_systemd_user_bus():
         raise InstallError("no systemd user services here (systemctl --user does not answer); nothing was changed")
+    if activate:
+        _require_free_port(ip, cfg.port)
     if not yes:
         if not stdin.isatty():
             raise InstallError("not asking without a terminal; pass --yes to accept what is listed above")
@@ -216,6 +218,7 @@ def install(home: Path, *, platform: str | None = None, allow_typing: Sequence[s
         for args in (("daemon-reload",), ("enable", UNIT), ("restart", UNIT)):
             if (done := _systemctl(*args)).returncode != 0:
                 raise InstallError(f"systemctl --user {' '.join(args)} failed: {done.stderr.strip()}")
+        _wait_until_up(ip, cfg.port)
     address = _address(name, cfg.port)
     print(f"Installed{' and started' if activate else ''}.\naddress: {address}\n{_link(address)}", file=out)
     _linger_note(out)
@@ -258,6 +261,25 @@ def listening(host: str, port: int) -> bool:
         return False
 
 
+def _running() -> bool:
+    return _systemctl("is-active", "--quiet", UNIT).returncode == 0
+
+
+def _require_free_port(host: str, port: int) -> None:
+    if listening(host, port) and not _running():
+        raise InstallError(f"something else already listens on {host}:{port}, perhaps a gateway started by hand; "
+                           "stop it or choose another --port. Nothing was changed")
+
+
+def _wait_until_up(host: str, port: int, seconds: float = 15) -> None:
+    end = time.monotonic() + seconds
+    while not (_running() and listening(host, port)):
+        if time.monotonic() > end:
+            raise InstallError(f"the service was enabled but did not come up on {host}:{port}: "
+                               f"journalctl --user -u {UNIT} says why; `terminal-gateway uninstall` removes it")
+        time.sleep(0.5)
+
+
 def _installed_config(home: Path) -> GatewayConfig | None:
     path = _config_path(home)
     if not path.exists():
@@ -275,12 +297,13 @@ def status(home: Path, *, platform: str | None = None, out: TextIO | None = None
     report = io.StringIO()
     cfg = _installed_config(home)
     configured = cfg is not None and _unit_path(home, UNIT).exists()
-    running = configured and _systemctl("is-active", "--quiet", UNIT).returncode == 0
+    running = configured and _running()
     listens = cfg is not None and listening(cfg.bind, cfg.port)
     for label, value in (("configured", configured), ("running", running), ("listening", listens)):
         print(f"{label}: {'yes' if value else 'no'}", file=report)
     if _live_config_has_section(home):
-        print("Note: your config also has a terminal_gateway section, and the service merges it in.", file=report)
+        print("Note: your config also has a terminal_gateway section. The service ignores its users, "
+              "control_nodes, hosts, origins and address, but takes other settings, such as TLS, from it.", file=report)
     if cfg is not None:
         address = _address(min(cfg.hosts, default=cfg.bind), cfg.port)
         print(f"typing: {', '.join(sorted(cfg.control_nodes)) or 'nobody (watch-only)'}\n"

@@ -20,6 +20,9 @@ It asks tailscaled for this host's tailnet IPv4, DNS name and owner login, write
 
 - Watch-only unless you pass `--allow-typing DEVICE` (full tailnet name, repeatable). **That device gets full shell access
   to this host as you.** Running `install` again without it takes typing away.
+- `control_nodes`, `users`, `hosts` and `origins` in a `config.yaml` written later do not reach the service, so nothing there can
+  allow typing. Its other settings, such as TLS, do.
+- It refuses to start beside something that already listens on the port, and fails if the service does not come up.
 - It refuses tagged hosts, macOS, and a `config.yaml` that already has a `terminal_gateway` section (it does not merge).
   It will not overwrite a file you edited without `--force`.
 - It uses no sudo and changes no linger, Tailscale, firewall or DNS setting. With linger off the service ends when you log
