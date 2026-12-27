@@ -2,11 +2,35 @@
 
 Live terminals of this host's Herdr panes over a WebSocket, for the dashboard and the planned iPhone and iPad app. Why it
 is built this way: [ADR-0009](../adr/ADR-0009-terminal-gateway.md). It is a prototype: no client ships yet, and nothing
-installs or starts it for you.
+installs or starts it unless you run `install`.
 
 ## Set up a host
 
-Install the extra (`pip install 'herdr-engineering[terminal-gateway]'` into the `herdr-eng` venv), then add this to
+Install the extra (`pip install 'herdr-engineering[terminal-gateway]'` into the `herdr-eng` venv). Then, on Linux with
+systemd user services:
+
+```sh
+herdr-eng terminal-gateway install --dry-run   # print the config and unit; change nothing
+herdr-eng terminal-gateway install             # watch-only; asks before it does anything (--yes skips the question)
+```
+
+It asks tailscaled for this host's tailnet IPv4, DNS name and owner login, writes
+`~/.config/herdr-engineering/terminal-gateway.yaml` (0600) and the user unit `herdr-eng-terminal-gateway.service`, runs
+`check`, enables and starts the service, and prints the address and a `herdr://add?address=...` setup link.
+
+- Watch-only unless you pass `--allow-typing DEVICE` (full tailnet name, repeatable). **That device gets full shell access
+  to this host as you.** Running `install` again without it takes typing away.
+- It refuses tagged hosts, macOS, and a `config.yaml` that already has a `terminal_gateway` section (it does not merge).
+  It will not overwrite a file you edited without `--force`.
+- It uses no sudo and changes no linger, Tailscale, firewall or DNS setting. With linger off the service ends when you log
+  out; `install` and `status` say so.
+- `status` says whether it is configured, running and listening (exit 0 only if all three) and prints the link again.
+- `uninstall` stops the service and removes those two files; the audit log stays. Edited files are kept unless `--force`.
+- After upgrading `herdr-eng`, restart it: `systemctl --user restart herdr-eng-terminal-gateway`.
+
+### By hand
+
+For a tagged host, more users, TLS or web origins, do not use `install`; add this to
 `~/.config/herdr-engineering/config.yaml`. A repository's own config file cannot set it.
 
 ```yaml
@@ -33,7 +57,8 @@ account and proxy. Test from another device.
 
 ## Revoke a device
 
-Remove it from `control_nodes` and restart the gateway, or remove it from the tailnet. A removed device's open terminals
+Run `install` again without its `--allow-typing` (by hand: remove it from `control_nodes` and restart the gateway), or
+remove it from the tailnet. A removed device's open terminals
 end within `recheck_seconds`. Stopping the gateway ends every open terminal.
 
 ## API

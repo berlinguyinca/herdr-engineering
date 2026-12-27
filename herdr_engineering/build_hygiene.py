@@ -111,9 +111,9 @@ def _plist_path(home: Path) -> Path:
     return home / "Library/LaunchAgents" / f"{LAUNCHD_LABEL}.plist"
 
 
-def _unit_path(home: Path) -> Path:
+def _unit_path(home: Path, unit: str = SYSTEMD_UNIT) -> Path:
     xdg = os.environ.get("XDG_CONFIG_HOME") if home == Path.home() else None
-    return (Path(xdg) if xdg and Path(xdg).is_absolute() else home / ".config") / "systemd/user" / SYSTEMD_UNIT
+    return (Path(xdg) if xdg and Path(xdg).is_absolute() else home / ".config") / "systemd/user" / unit
 
 
 def _has_systemd_user_bus() -> bool:
