@@ -180,7 +180,9 @@ siblings continue; the host cannot be reported complete.
 Already-current settled runtimes are inspected without preparation or draining, so
 idle, paused and terminal sessions keep accepting future work. The coordinator
 verifies both the loaded runtime commit and the stable Host commit
-against the pinned SHA. A successful reload receipt alone is insufficient. Mission
+against the pinned SHA. A successful reload receipt alone is insufficient. Current Pi
+Engineering releases have no missions, so their sessions are complete at that point; the
+rest of this section applies to sessions on older runtimes that still report one. Mission
 resume requests carry the original mission ID, revision and resumption generation.
 Explicitly paused and terminal missions are preserved. Eligible existing missions
 must exhibit a later meaningful-progress timestamp or a named future wait after

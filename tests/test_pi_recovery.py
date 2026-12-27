@@ -954,6 +954,23 @@ def test_native_observation_refreshes_only_target_control(planning):
     assert wire.target_reads == 1
 
 
+@pytest.mark.parametrize(
+    ("data", "expected"),
+    [
+        ({}, []),  # a Pi Engineering release without missions
+        ({"missionSource": "runtime", "missions": []}, []),
+        ({"missionSource": "runtime", "missions": [{"id": "M1"}]}, [{"id": "M1"}]),
+        ({"missionSource": "snapshot", "missions": []}, None),
+        ({"missionSource": "runtime"}, None),
+        ({"missions": []}, None),
+    ],
+)
+def test_only_a_runtime_that_reports_no_mission_fields_counts_as_having_none(data, expected):
+    from herdr_engineering.pi_recovery import _reported_missions
+
+    assert _reported_missions(data) == expected
+
+
 def test_native_transcript_path_disambiguates_only_with_matching_header(tmp_path, monkeypatch):
     import json
 
