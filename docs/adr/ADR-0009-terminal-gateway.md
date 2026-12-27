@@ -22,14 +22,20 @@ Measured on the pinned Herdr 0.9.1:
 
 1. Each host may run `herdr-eng terminal-gateway serve`, a small process that translates those two Herdr commands to a
    WebSocket. It is off until configured and is not started by any installer.
-2. This narrows an earlier rule. "The server must never spawn a terminal itself" still holds for the control plane, and
-   the gateway still never creates a pane or a shell. It does put live input to existing panes on the tailnet.
+2. This narrows an earlier rule. "The server must never spawn a terminal itself" still holds for the control plane. The
+   gateway puts live input to panes on the tailnet and, for devices that may type, also creates and closes workspaces,
+   tabs and panes and starts one of four named agents in a new one (amended 2026-12-26, so that the app can arrange
+   panes as Herdr does). Such a device can already run anything in a pane, so this adds no authority. The client sends
+   ids, a label and choices from fixed lists, never a path or a command; nothing it does moves the focus; a change is
+   recorded before Herdr is asked, and without a record there is no change.
 3. Access is the caller's tailnet identity, denied by default: a listed login may watch; typing also needs that
    login's device on a second list. There are no tokens to store on a phone. Open streams are re-checked, so revoking a
    device ends them.
 4. It listens on a tailnet address only. Requests from unlisted browser origins and host names are refused.
 5. Each open and close is recorded with login, device, pane, mode and number of bytes typed, never the content. No
-   record, no terminal.
+   record, no terminal. Each change is recorded with its ids and outcome, not its label.
+6. The overview adds what the harnesses' own session records say (model, provider, last write, Claude's subagents). No
+   prompt text and no file path leaves the host. Which pane started which is reported as unknown: nothing records it.
 
 ## Alternatives
 
