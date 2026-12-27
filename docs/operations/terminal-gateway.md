@@ -65,7 +65,7 @@ terminal_gateway:
 `herdr-eng terminal-gateway serve` runs it in the foreground. Run both as the user who owns the Herdr server; that user must
 be able to read tailscaled's socket.
 
-macOS is tested only with the identity lookup replaced. It needs the open-source `tailscaled` (socket `/var/run/tailscaled.socket`); the Tailscale app has no such
+On macOS it needs the open-source `tailscaled` (socket `/var/run/tailscaled.socket`); the Tailscale app has no such
 socket, so a gateway beside it would deny everybody.
 
 Connections from the gateway's own host are refused, because tailscaled would report the host's owner for every local
