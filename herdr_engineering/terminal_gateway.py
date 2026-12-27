@@ -329,15 +329,20 @@ class Gateway:
     def _command(self) -> list[str]:
         return [self.cfg.herdr_bin, *(["--session", self.cfg.herdr_session] if self.cfg.herdr_session else [])]
 
-    def _there(self, *command: str, own: bool = False) -> list[str]:
-        """``command`` as it is, or run on ``ssh_host``, whose shell must get every argument quoted. ``own``: a connection of
-        its own; otherwise the user's SSH settings may share one."""
-        if not self.cfg.ssh_host:
-            return list(command)
-        return [*_SSH, *(_SSH_OWN if own else ()), "--", self.cfg.ssh_host, shlex.join(command)]
+    def _there(self, *command: str, options: tuple[str, ...] = ()) -> list[str]:
+        """``command`` as it is, or run on ``ssh_host``, whose shell must get every argument quoted."""
+        return [*_SSH, *options, "--", self.cfg.ssh_host, shlex.join(command)] if self.cfg.ssh_host else list(command)
 
-    def _argv(self, *args: str, own: bool = False) -> list[str]:
-        return self._there(*self._command(), *args, own=own)
+    def _helper(self, action: str) -> list[str]:
+        return [self.cfg.ssh_python, "-m", "herdr_engineering.terminal_gateway_sessions", action]
+
+    def _argv(self, *args: str) -> list[str]:
+        return self._there(*self._command(), *args)
+
+    def _stream_argv(self, *args: str) -> list[str]:
+        """Over SSH the helper sees to it that Herdr ends when the connection does."""
+        helper = self._helper("stream") if self.cfg.ssh_host else []
+        return self._there(*helper, *self._command(), *args, options=_SSH_OWN)
 
     async def _panes(self, request: web.Request) -> web.Response:
         try:
@@ -386,7 +391,7 @@ class Gateway:
 
     async def read_overview(self) -> dict[str, list]:
         if self.cfg.ssh_host:  # the session records and the agents' programs are there too
-            return await self._json(self._there(self.cfg.ssh_python, "-m", "herdr_engineering.terminal_gateway_sessions", *self._command()))
+            return await self._json(self._there(*self._helper("overview"), *self._command()))
         snapshot = await self._snapshot()
         found = await asyncio.to_thread(overview, snapshot, self.sessions)  # reads files; the streams must not wait
         return {"agent_kinds": agent_kinds((self.env or os.environ).get("PATH")), **found}
@@ -546,7 +551,7 @@ class Gateway:
             args = ["terminal", "session", mode, pane, "--cols", str(cols), "--rows", str(rows), *(["--takeover"] if takeover else [])]
             try:
                 proc = await asyncio.create_subprocess_exec(
-                    *self._argv(*args, own=True), env=self.env, stdout=asyncio.subprocess.PIPE,
+                    *self._stream_argv(*args), env=self.env, stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.DEVNULL, stdin=asyncio.subprocess.PIPE)
             except OSError:
                 reason = "herdr could not be started"

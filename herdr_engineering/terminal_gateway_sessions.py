@@ -5,8 +5,8 @@ machine, nor its path; a subagent's description does, and it can summarise a pro
 harness's own store, after resolving symlinks; a large record is only read at its end. Store locations are those of
 ``session_history``.
 
-``python -m herdr_engineering.terminal_gateway_sessions HERDR...`` prints the overview of the host it runs on. A gateway
-that reaches its host over SSH runs it there, because the records are there.
+A gateway that reaches its host over SSH runs this module there: ``overview HERDR...`` prints the overview, because the
+records are there, and ``stream COMMAND...`` runs a terminal that must end with the connection.
 """
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ import json
 import logging
 import os
 import re
+import select
 import shutil
 import sqlite3
 import subprocess
@@ -38,6 +39,7 @@ CACHE_ENTRIES = 4096
 SUBAGENT_AGE = 24 * 3600
 SUBAGENT_ACTIVE = 300  # seconds since the last write
 MAX_SUBAGENTS = 20
+STREAM_GRACE = 2  # seconds
 _SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
 _PANE_COPIED = ("pane_id", "terminal_id", "tab_id", "workspace_id", "agent", "agent_status", "label")
 _RECT = ("x", "y", "width", "height")
@@ -283,7 +285,24 @@ def agent_kinds(path: str | None = None) -> list[str]:
     return [kind for kind in AGENT_KINDS if shutil.which(kind, path=path)]
 
 
-def main(herdr: list[str]) -> int:
+def _stream(command: list[str]) -> int:
+    """Run ``command`` with this process's own input and output, and end it soon after the other side of the input is gone.
+    sshd does not end a command when its client goes, and ``herdr terminal session observe`` does not watch its input."""
+    child = subprocess.Popen(command)
+
+    def end_with_the_connection() -> None:
+        gone = select.poll()
+        gone.register(0, 0)  # nothing is read here: a closed pipe is reported even so
+        gone.poll()
+        try:
+            child.wait(STREAM_GRACE)  # a controller still reads what was typed, and then ends by itself
+        except subprocess.TimeoutExpired:
+            child.kill()
+    threading.Thread(target=end_with_the_connection, daemon=True).start()
+    return child.wait() & 0xFF
+
+
+def _print_overview(herdr: list[str]) -> int:
     """The overview of this host as one JSON object. ``herdr`` is the command, with its ``--session`` if it needs one."""
     done = subprocess.run([*herdr, "api", "snapshot"], stdin=subprocess.DEVNULL, capture_output=True, timeout=8, check=False)
     if done.returncode:
@@ -295,4 +314,4 @@ def main(herdr: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:] or ["herdr"]))
+    sys.exit({"overview": _print_overview, "stream": _stream}[sys.argv[1]](sys.argv[2:]))

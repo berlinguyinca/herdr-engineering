@@ -566,8 +566,25 @@ def test_an_agent_is_started_in_the_new_pane_and_a_failure_keeps_the_pane(manage
 
 
 # ---------------------------------------------------------------------------------------------- the Herdr of a host behind SSH
-def ssh_stub(tmp_path: Path, body: str = "os.execvp('sh', ['sh', '-c', sys.argv[-1]])") -> dict[str, str]:
-    """An ``ssh`` that records its arguments and, like sshd, hands the command to a shell as one string. For a child's PATH."""
+SSHD = """
+import subprocess
+far = subprocess.Popen(['sh', '-c', sys.argv[-1]], stdin=subprocess.PIPE, start_new_session=True)
+def pump():
+    try:
+        while data := os.read(0, 65536):
+            far.stdin.write(data); far.stdin.flush()
+        far.stdin.close()
+    except OSError:
+        pass
+import threading
+threading.Thread(target=pump, daemon=True).start()
+sys.stdout.flush(); os._exit(far.wait() & 255)
+"""
+
+
+def ssh_stub(tmp_path: Path, body: str = SSHD) -> dict[str, str]:
+    """An ``ssh`` that records its arguments and, like sshd, hands the command to a shell as one string. When it is killed the
+    far command only loses its input, as over a real connection. For a child's PATH."""
     folder = tmp_path / "ssh-bin"
     folder.mkdir()
     (folder / "ssh").write_text(f"#!{sys.executable}\nimport json, os, sys\n"
@@ -608,6 +625,33 @@ def test_the_herdr_of_another_host_is_served_over_ssh(managed, tmp_path):
     assert all(c[-3:-1] == ["--", "me@far"] and "StrictHostKeyChecking=yes" in c and "BatchMode=yes" in c for c in calls)
     assert ["ControlPath=none" in c for c in calls if "terminal session" in c[-1]] == [True]
     assert all(e["ssh_host"] == "me@far" for e in audit(tmp_path))
+
+
+@pytest.mark.herdr_server
+@pytest.mark.parametrize("mode", ["observe", "control"])
+def test_closing_a_quiet_terminal_leaves_nothing_on_the_other_host(managed, tmp_path, mode):
+    """sshd does not end a command whose client is gone, and Herdr's ``observe`` never notices while the pane is quiet."""
+    h, env, snapshot = managed
+    pane = snapshot()["panes"][0]["terminal_id"]
+    env = {**env, "PATH": f"{ssh_stub(tmp_path)['PATH'].partition(os.pathsep)[0]}{os.pathsep}{env['PATH']}",
+           "PYTHONPATH": str(Path(__file__).parents[1])}
+
+    def running() -> list[str]:
+        listed = subprocess.run(["ps", "-A", "-o", "pid=,args="], capture_output=True, text=True, check=True).stdout
+        return [line for line in listed.splitlines() if f"terminal session {mode} {pane}" in line]
+
+    async def scenario(client):
+        ws = await client.ws_connect(f"/v1/panes/{pane}/terminal?mode={mode}")
+        await read_until(ws, b"\x1b")
+        await asyncio.sleep(1)  # the shell has drawn its prompt; from here the pane is quiet
+        assert running()
+        await ws.close()
+        assert await asyncio.to_thread(wait_for, lambda: not running(), 8), running()
+    try:
+        drive(Gateway(config(tmp_path, ssh_host="far", ssh_python=sys.executable), whois=lambda ip: IPAD, env=env), scenario)
+    finally:
+        for line in running():
+            os.kill(int(line.split()[0]), signal.SIGKILL)
 
 
 def test_watchers_and_strangers_never_cause_an_ssh_login(tmp_path):

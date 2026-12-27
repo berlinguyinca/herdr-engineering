@@ -41,7 +41,7 @@ def _cmd(args: argparse.Namespace) -> int:
             try:
                 asyncio.run(Gateway(cfg).read_overview())
             except HerdrError as exc:
-                problem = f"no overview from {cfg.ssh_host} over ssh ({exc.code}); this must work unattended: ssh {cfg.ssh_host} {cfg.ssh_python} -m herdr_engineering.terminal_gateway_sessions"
+                problem = f"no overview from {cfg.ssh_host} over ssh ({exc.code}); this must work unattended: ssh {cfg.ssh_host} {cfg.ssh_python} -m herdr_engineering.terminal_gateway_sessions overview {cfg.herdr_bin}"
         print(json.dumps({"ok": problem is None, **({"problem": problem} if problem else {}), "url": f"{'https' if cfg.tls_cert else 'http'}://{f'[{cfg.bind}]' if ':' in cfg.bind else cfg.bind}:{cfg.port}",
                           "may_watch": sorted(cfg.users), "may_type_from": sorted(cfg.control_nodes), "audit_log": str(cfg.audit_log),
                           **({"ssh_host": cfg.ssh_host} if cfg.ssh_host else {})}, indent=2))
