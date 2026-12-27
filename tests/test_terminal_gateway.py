@@ -22,6 +22,7 @@ from aiohttp import (  # noqa: E402
     TCPConnector,
     WSMsgType,
     WSServerHandshakeError,
+    web,
 )
 from aiohttp.test_utils import TestClient, TestServer  # noqa: E402
 
@@ -59,13 +60,27 @@ class Server(TestServer):
         return await super()._make_runner(**{**kwargs, "handler_cancellation": False})
 
 
+# Only Linux answers on all of 127.0.0.0/8. Elsewhere a test-only middleware, ahead of the gateway's guard, names the other
+# address as the peer, so the gateway's own checks still run.
+LINUX = sys.platform == "linux"
+
+
+def as_device(app: web.Application, source: str) -> web.Application:
+    @web.middleware
+    async def from_another_device(request, handler):
+        request.transport._extra["peername"] = (source, 1)
+        return await handler(request)
+
+    if not LINUX:
+        app.middlewares.insert(0, from_another_device)
+    return app
+
+
 def drive(gateway: Gateway, scenario, source: str = "127.0.0.2") -> None:
     """The client calls from another address than the gateway's, as another device would."""
-    if sys.platform != "linux":
-        pytest.skip("only Linux answers on all of 127.0.0.0/8")
-
     async def main() -> None:
-        async with TestClient(Server(gateway.app()), connector=TCPConnector(local_addr=(source, 0))) as client:
+        connector = TCPConnector(local_addr=(source, 0)) if LINUX else None
+        async with TestClient(Server(as_device(gateway.app(), source)), connector=connector) as client:
             await asyncio.wait_for(scenario(client), 60)
     asyncio.run(main())
 
@@ -204,17 +219,23 @@ def herdr():
 def test_type_resize_and_release_on_a_real_pane(herdr, tmp_path):
     pane, env = herdr
     gateway = Gateway(config(tmp_path), whois=lambda ip: IPAD, env=env)
-    typed = [b"clear; echo A$((6*7))B; stty size\r", b"clear; stty size\r"]
+    # Herdr sends only the cells that changed, so a space in the answer may never arrive: print an x there.
+    typed = [b"clear; echo A$((6*7))B; stty size | tr ' ' x\r", b"clear; stty size | tr ' ' x\r"]
 
     async def scenario(client):
         assert pane in [p["pane_id"] for p in (await (await client.get("/v1/panes")).json())["panes"]]
         ws = await client.ws_connect(f"/v1/panes/{pane}/terminal?mode=control&cols=60&rows=20")
+        early: list[dict] = []
+        if not LINUX:  # zsh drops what arrives before its first prompt
+            _, early = await read_until(ws, b"%")
+            await asyncio.sleep(0.5)
         await ws.send_bytes(typed[0])
-        _, texts = await read_until(ws, b"20 60")
+        _, texts = await read_until(ws, b"20x60")
+        texts = early + texts
         assert texts[0] == {"type": "ready", "pane": pane, "mode": "control"} and {"type": "size", "cols": 60, "rows": 20} in texts
         await ws.send_json({"type": "resize", "cols": 90, "rows": 30})
         await ws.send_bytes(typed[1])
-        await read_until(ws, b"30 90")
+        await read_until(ws, b"30x90")
         await ws.send_json({"type": "release"})
         assert (await read_closed(ws))["reason"] == "detached"
         await ws.close()
@@ -396,17 +417,16 @@ def test_a_record_larger_than_the_pipe_buffer_arrives_whole(tmp_path):
 def test_stopping_the_gateway_ends_open_terminals_at_once(tmp_path):
     herdr_bin = stub(tmp_path, "sys.stdin.read()\n")
     code = ("import sys; from pathlib import Path; from herdr_engineering import terminal_gateway as t; from herdr_engineering.fabric_access import Identity\n"
+            "from tests.test_terminal_gateway import as_device; made = t.Gateway.app; t.Gateway.app = lambda self: as_device(made(self), '127.0.0.2')\n"
             "t.GatewayConfig.lookup = lambda self, ip: Identity('alice@example.com', (), 'alice-ipad.tail1.ts.net')\n"
             f"t.serve(t.GatewayConfig(users=frozenset({{'alice@example.com'}}), bind='127.0.0.1', port=int(sys.argv[1]), audit_log=Path({str(tmp_path / 'audit.jsonl')!r}), herdr_bin={herdr_bin!r}))\n")
-    if sys.platform != "linux":
-        pytest.skip("only Linux answers on all of 127.0.0.0/8")
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
     proc = subprocess.Popen([sys.executable, "-c", code, str(port)], cwd=Path(__file__).parents[1], stdout=subprocess.DEVNULL)
 
     async def main():
-        async with ClientSession(connector=TCPConnector(local_addr=("127.0.0.2", 0))) as session:
+        async with ClientSession(connector=TCPConnector(local_addr=("127.0.0.2", 0)) if LINUX else None) as session:
             async with asyncio.timeout(15):
                 while True:
                     try:
