@@ -346,8 +346,9 @@ def _stream(command: list[str]) -> int:
 
     def end_with_the_connection() -> None:
         gone = select.poll()
-        gone.register(0, 0)  # nothing is read here: a closed pipe is reported even so
-        gone.poll()
+        gone.register(0, select.POLLHUP)  # nothing is read here. Linux reports this unasked, macOS only when asked
+        while not gone.poll(1000):  # and macOS may miss it in a call that began while typed text was waiting
+            pass
         try:
             child.wait(STREAM_GRACE)  # a controller still reads what was typed, and then ends by itself
         except subprocess.TimeoutExpired:
