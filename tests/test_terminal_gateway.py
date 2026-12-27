@@ -462,7 +462,7 @@ def test_only_agents_whose_program_is_on_the_path_are_offered(tmp_path):
 
     async def scenario(client):
         assert await (await client.get("/v1/overview")).json() == {
-            "access": "observe", "agent_kinds": ["codex", "pi"], "workspaces": [], "tabs": [], "layouts": [], "panes": []}
+            "access": "observe", "features": ["files", "message", "text"], "agent_kinds": ["codex", "pi"], "workspaces": [], "tabs": [], "layouts": [], "panes": []}
     drive(Gateway(config(tmp_path, herdr_bin=herdr_bin), whois=lambda ip: PHONE, env={"PATH": str(tmp_path), "HOME": str(tmp_path)}),
           scenario)
 
@@ -563,6 +563,109 @@ def test_an_agent_is_started_in_the_new_pane_and_a_failure_keeps_the_pane(manage
 
     drive(Gateway(config(tmp_path), whois=lambda ip: IPAD, env=env), scenario)
     assert audit(tmp_path)[-1]["status"] == 201 and audit(tmp_path)[-1]["started"] is False
+
+
+# --------------------------------------------------------------------------------------------------- messages, text and files
+OCTETS = {"Content-Type": "application/octet-stream"}
+
+
+@pytest.mark.herdr_server
+@pytest.mark.parametrize("ssh", [False, True])
+def test_a_message_reaches_the_agent_and_its_text_can_be_read(managed, tmp_path, ssh):
+    h, env, snapshot = managed
+    if ssh:
+        env = {**env, "PATH": f"{ssh_stub(tmp_path)['PATH'].partition(os.pathsep)[0]}{os.pathsep}{env['PATH']}"}
+    shell = snapshot()["focused_pane_id"]
+    said = ["hello 'q' $(id) `id`", "--wait", "one\ntwo\x1b[201~\x03"]
+
+    async def scenario(client):
+        pane = (await (await client.post("/v1/workspaces", json={"agent": "claude"})).json())["pane_id"]
+        size = next(p["rect"] for w in snapshot()["layouts"] for p in w["panes"] if p["pane_id"] == pane)
+        for text in said:
+            response = await client.post(f"/v1/panes/{pane}/message", json={"text": text})
+            assert response.status == 200, await response.text()
+        assert await asyncio.to_thread(wait_for, lambda: h.submitted.exists() and "two" in h.submitted.read_text(), 10)
+        got = h.submitted.read_text()
+        assert said[0] in got and "--wait" in got and "one" in got and "\x1b" not in got and "\x03" not in got
+        assert size == next(p["rect"] for w in snapshot()["layouts"] for p in w["panes"] if p["pane_id"] == pane)
+        assert (await client.post(f"/v1/panes/{shell}/message", json={"text": "x"})).status == 404  # only a shell
+        h._herdr("pane", "run", shell, "echo $((6*7))-" + "x" * 200)
+        async with asyncio.timeout(10):
+            while "42-" + "x" * 200 not in (seen := (await (await client.get(f"/v1/panes/{shell}/text")).json())["text"]):  # joined
+                await asyncio.sleep(0.1)
+        assert "\x1b" not in seen
+        assert (await client.get("/v1/panes/w99:p9/text")).status == 404
+    drive(Gateway(config(tmp_path, **({"ssh_host": "far"} if ssh else {})), whois=lambda ip: IPAD, env=env), scenario)
+    log = [e for e in audit(tmp_path) if e["action"] == "agent.message"]
+    assert [e["status"] for e in log if e["event"] == "changed"] == [200, 200, 200, 404]
+    assert log[0]["input_bytes"] == len(said[0]) and "hello" not in json.dumps(log)
+
+
+def test_an_agent_that_waits_for_a_decision_gets_no_message(tmp_path):
+    herdr_bin = stub(tmp_path, """sys.stderr.write('{"error":{"code":"agent_blocked","message":"secret"}}'); sys.exit(1)""")
+
+    async def scenario(client):
+        response = await client.post("/v1/panes/w1:p1/message", json={"text": "yes"})
+        assert response.status == 409 and "decision" in (await response.json())["error"]
+    drive(Gateway(config(tmp_path, herdr_bin=herdr_bin), whois=lambda ip: IPAD), scenario)
+
+
+@pytest.mark.parametrize("body", [{}, {"text": 1}, {"text": " \n"}, {"text": "x", "keys": "y"}, ["x"], {"text": "x" * 65537}, {"text": "\ud800"}])
+def test_what_is_no_message_is_refused(tmp_path, body):
+    async def scenario(client):
+        assert (await client.post("/v1/panes/w1:p1/message", json=body)).status == 400
+        assert (await client.post("/v1/panes/-x/message", json={"text": "x"})).status == 400
+    drive(Gateway(config(tmp_path, herdr_bin=str(tmp_path / "must-not-run")), whois=lambda ip: IPAD), scenario)
+    assert not (tmp_path / "audit.jsonl").exists()
+
+
+def test_a_watcher_reads_only_the_screen(tmp_path):
+    herdr_bin = stub(tmp_path, "print(json.dumps(sys.argv[1:]))")
+
+    async def scenario(client):
+        assert json.loads((await (await client.get("/v1/panes/w1:p1/text")).json())["text"]) == [
+            "pane", "read", "w1:p1", "--source", "visible", "--format", "text"]
+        for path, kind in (("/v1/panes/w1:p1/message", "text/plain"), ("/v1/files?name=x", "application/octet-stream")):
+            assert (await client.post(path, data=b"x", headers={"Content-Type": kind})).status == 403
+    drive(Gateway(config(tmp_path, herdr_bin=herdr_bin), whois=lambda ip: PHONE), scenario)
+    assert not (tmp_path / "audit.jsonl").exists()
+
+
+@pytest.mark.parametrize("ssh", [False, True])
+def test_a_file_is_stored_privately_under_a_harmless_name(tmp_path, monkeypatch, ssh):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    env = {**ssh_stub(tmp_path), "PYTHONPATH": str(Path(__file__).parents[1])}
+    data = bytes(range(256)) * 9000  # more than aiohttp's own limit
+
+    async def scenario(client):
+        paths = []
+        for name, stored in (("../../a b'$(id).PNG", "a-b-id.PNG"), ("../../a b'$(id).PNG", "a-b-id.PNG"), ("-rf", "rf"), ("\u00fc", "file"),
+                             (".ssh", "ssh")):
+            response = await client.post("/v1/files", params={"name": name}, data=data, headers=OCTETS)
+            assert response.status == 201, await response.text()
+            path = Path((await response.json())["path"])
+            assert path.name == stored and path.read_bytes() == data and path.stat().st_mode & 0o777 == 0o600
+            assert path.is_relative_to(tmp_path / ".local/share/herdr-engineering/terminal-gateway-files")
+            assert path.parent.stat().st_mode & 0o777 == 0o700
+            paths.append(path)
+        assert len(set(paths)) == len(paths)
+        assert (await client.post("/v1/files", data=b"x", headers={"Content-Type": "text/plain"})).status == 415
+        assert (await client.post("/v1/files", data=b"x" * (terminal_gateway.MAX_FILE_BYTES + 1), headers=OCTETS)).status == 413
+    kw = {"ssh_host": "far", "ssh_python": sys.executable} if ssh else {}
+    drive(Gateway(config(tmp_path, **kw), whois=lambda ip: IPAD, env=env), scenario)
+    log = audit(tmp_path)
+    assert log[0]["file_bytes"] == len(data) and log[1]["status"] == 201 and "PNG" not in json.dumps(log)
+
+
+def test_without_an_audit_log_there_is_no_message_and_no_file(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    (tmp_path / "audit.jsonl").mkdir()
+
+    async def scenario(client):
+        assert (await client.post("/v1/panes/w1:p1/message", json={"text": "x"})).status == 503
+        assert (await client.post("/v1/files", data=b"x", headers=OCTETS)).status == 503
+    drive(Gateway(config(tmp_path, herdr_bin=str(tmp_path / "must-not-run")), whois=lambda ip: IPAD), scenario)
+    assert not (tmp_path / "home").exists()
 
 
 # ---------------------------------------------------------------------------------------------- the Herdr of a host behind SSH

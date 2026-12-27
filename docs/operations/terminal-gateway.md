@@ -68,16 +68,28 @@ end within `recheck_seconds`. Stopping the gateway ends every open terminal.
 | `GET /v1/panes` | this host's panes with agent and status |
 | `GET /v1/panes/{pane}/terminal` (WebSocket) | query: `mode=observe\|control`, `cols`, `rows`, `takeover=1` |
 | `GET /v1/overview` | workspaces, tabs, layouts, panes with model, provider, last write and subagents |
+| `GET /v1/panes/{pane}/text` | `{text}`: the pane as plain text to copy from; the last 2000 lines with `control`, else what is on the screen |
+| `POST /v1/panes/{pane}/message` | `{text}`: text and Return for the agent in the pane, up to 64 KB; 409 while the agent waits for a decision |
+| `POST /v1/files?name=…` | body `application/octet-stream`, up to 25 MB; answers 201 `{path}` |
 | `POST /v1/workspaces` | `{from_pane, label, agent}` |
 | `POST /v1/tabs` | `{workspace_id, from_pane, label, agent}` |
 | `POST /v1/panes/{pane}/split` | `{direction: right\|down, agent}` |
 | `DELETE /v1/panes/{pane}`, `DELETE /v1/tabs/{tab}` | `{closed: true}`; 404 if already gone |
 
-The last five rows need `control` and JSON bodies (`Content-Type: application/json`). A `POST` answers 201
+Every `POST` and `DELETE` needs `control`, and all but `/v1/files` a JSON body (`Content-Type: application/json`). A `POST` answers 201
 `{workspace_id, tab_id, pane_id, terminal_id, warning}`. `agent` is `claude`, `codex`, `pi` or `opencode`; if it does not
 start (allow up to 40 s) the pane stays and `warning` says so. The new shell starts where `from_pane` or the split pane
 is. Nothing moves the focus of the person at the computer, except that closing the focused pane has to. Changes run one
 at a time. A web page in `origins` can read the overview but cannot send these changes: there is no CORS preflight.
+
+A message does not resize the pane or take it over, but it does join whatever somebody has half typed there. Its text is an
+argument of `herdr`, as with `herdr agent prompt`, so other accounts on that computer could see it for a moment. After a 502
+it may have arrived all the same: look before you send it again.
+
+Files go to `~/.local/share/herdr-engineering/terminal-gateway-files/`, readable only by the account that runs Herdr. They are
+removed after a week, when the next one is stored. An agent that asks before it reads outside its project asks for these too.
+
+`features` in the overview lists what this gateway can do beyond the first version: `files`, `message`, `text`.
 
 In the overview, a value that is not known is null. `parent_pane_id` is always null: nothing records which pane started
 which. `subagents` are Claude's only, those written in the last day, at most 20; `active` means not finished and written

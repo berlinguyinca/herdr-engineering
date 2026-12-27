@@ -192,3 +192,17 @@ def test_a_failing_reader_never_fails_the_overview(tmp_path, monkeypatch):
                             sessions.SessionReader(tmp_path))
     assert got["panes"][0]["model"] is None and len(got["panes"]) == 1
     assert got["workspaces"] == got["tabs"] == got["layouts"] == []
+
+
+def test_old_files_are_removed_and_a_full_store_refuses(tmp_path, monkeypatch):
+    first = Path(sessions.save_file("a.txt", b"12345", tmp_path))
+    store = first.parents[1]
+    (store / "notes").mkdir()  # not ours
+    for folder in (first.parent, store / "notes"):
+        os.utime(folder, (0, 0))
+    second = Path(sessions.save_file("b.txt", b"12345", tmp_path))
+    assert not first.exists() and second.exists() and (store / "notes").exists()
+    monkeypatch.setattr(sessions, "MAX_STORED_BYTES", 9)
+    with pytest.raises(sessions.StoreFull):
+        sessions.save_file("c.txt", b"12345", tmp_path)
+    assert second.exists()
