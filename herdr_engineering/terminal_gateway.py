@@ -56,6 +56,7 @@ from .terminal_gateway_sessions import (
     StoreFull,
     agent_kinds,
     overview,
+    pane_size,
     save_file,
 )
 
@@ -398,11 +399,12 @@ class Gateway:
         """The pane's size on the desktop. Herdr shows a watcher the top left corner that fits, so a smaller screen would
         miss the prompt at the bottom."""
         try:
-            pane = next(p["pane_id"] for p in (await self._herdr("pane", "list"))["panes"] if target in (p["pane_id"], p.get("terminal_id")))
-            panes = (await self._herdr("pane", "layout", "--pane", pane))["layout"]["panes"]
-            rect = next(p["rect"] for p in panes if p["pane_id"] == pane)
-            return min(max(rect["width"], 10), 500), min(max(rect["height"], 3), 300)
-        except (HerdrError, KeyError, TypeError, StopIteration):
+            if self.cfg.ssh_host:
+                size = (await self._json(self._there(*self._helper("size"), target, *self._command())))["size"]
+            else:
+                size = await asyncio.to_thread(pane_size, self._command(), target, self.env)
+            return min(max(size[0], 10), 500), min(max(size[1], 3), 300)
+        except (HerdrError, KeyError, TypeError):
             return 80, 24
 
     async def _panes(self, request: web.Request) -> web.Response:

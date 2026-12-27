@@ -6,8 +6,8 @@ harness's own store, after resolving symlinks; a large record is only read at it
 ``session_history``.
 
 A gateway that reaches its host over SSH runs this module there: ``overview HERDR...`` prints the overview, because the
-records are there, ``stream COMMAND...`` runs a terminal that must end with the connection, and ``save NAME`` stores its
-input as a file.
+records are there, ``stream COMMAND...`` runs a terminal that must end with the connection, ``save NAME`` stores its
+input as a file, and ``size PANE HERDR...`` prints how large a terminal is.
 """
 from __future__ import annotations
 
@@ -357,6 +357,36 @@ def _stream(command: list[str]) -> int:
     return child.wait() & 0xFF
 
 
+def pane_size(herdr: list[str], target: str, env: dict[str, str] | None = None) -> tuple[int, int] | None:
+    """Columns and rows of a pane, given by pane or terminal id. Herdr's layout is that of its own window: with a window on
+    another computer it says 120x40 for a terminal of 507x139. So ask the terminal too, and take the larger: too large only
+    shows empty space, too small cuts off the prompt."""
+    def ask(*args: str) -> dict[str, Any]:
+        return json.loads(subprocess.run([*herdr, *args], env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=5,
+                                         check=True).stdout)["result"]
+
+    sizes = []
+    try:
+        pane = next(p for p in ask("pane", "list")["panes"] if target in (p["pane_id"], p.get("terminal_id")))["pane_id"]
+        panes = ask("pane", "layout", "--pane", pane)["layout"]["panes"]
+        sizes += [(p["rect"]["width"], p["rect"]["height"]) for p in panes if p["pane_id"] == pane]
+        shell = ask("pane", "process-info", "--pane", pane)["process_info"]["shell_pid"]
+        tty = subprocess.run(["ps", "-o", "tty=", "-p", str(shell)], capture_output=True, text=True, timeout=5, check=True).stdout.strip()
+        terminal = os.open(f"/dev/{tty}", os.O_RDONLY | os.O_NOCTTY | os.O_NONBLOCK)
+        try:
+            sizes.append(tuple(os.get_terminal_size(terminal)))
+        finally:
+            os.close(terminal)
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, StopIteration) as exc:
+        log.info("size of a pane not fully known: %s", type(exc).__name__)
+    return (max(c for c, _ in sizes), max(r for _, r in sizes)) if sizes else None
+
+
+def _size(arguments: list[str]) -> int:
+    print(json.dumps({"size": pane_size(arguments[1:], arguments[0])}))
+    return 0
+
+
 def _print_overview(herdr: list[str]) -> int:
     """The overview of this host as one JSON object. ``herdr`` is the command, with its ``--session`` if it needs one."""
     done = subprocess.run([*herdr, "api", "snapshot"], stdin=subprocess.DEVNULL, capture_output=True, timeout=8, check=False)
@@ -369,4 +399,4 @@ def _print_overview(herdr: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit({"overview": _print_overview, "stream": _stream, "save": _save}[sys.argv[1]](sys.argv[2:]))
+    sys.exit({"overview": _print_overview, "stream": _stream, "save": _save, "size": _size}[sys.argv[1]](sys.argv[2:]))

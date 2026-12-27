@@ -913,6 +913,26 @@ def test_a_watcher_gets_the_whole_pane_by_terminal_id(herdr, tmp_path):
     drive(Gateway(config(tmp_path), whois=lambda ip: IPAD, env=env), scenario)
 
 
+@pytest.mark.herdr_server
+@pytest.mark.parametrize("far", [False, True])
+def test_a_watcher_gets_a_terminal_that_is_larger_than_herdrs_layout(managed, tmp_path, far):
+    """With Herdr's window on another computer the layout stays 120x40 whatever the terminals are."""
+    h, env, snapshot = managed
+    pane = snapshot()["panes"][0]["terminal_id"]
+    env = {**env, "PATH": f"{ssh_stub(tmp_path)['PATH'].partition(os.pathsep)[0]}{os.pathsep}{env['PATH']}",
+           "PYTHONPATH": str(Path(__file__).parents[1])}
+
+    async def scenario(client):
+        ipad = await client.ws_connect(f"/v1/panes/{pane}/terminal?mode=control&cols=300&rows=100")
+        await ipad.send_bytes(b"clear; for i in $(seq 98); do echo; done; echo A$((6*7))B\r")
+        await read_until(ipad, b"A42B")
+        assert snapshot()["layouts"][0]["panes"][0]["rect"]["width"] == 120
+        _, texts = await read_until(await client.ws_connect(f"/v1/panes/{pane}/terminal"), b"A42B")
+        assert {"type": "size", "cols": 300, "rows": 100} in texts
+    there = {"ssh_host": "far", "ssh_python": sys.executable} if far else {}
+    drive(Gateway(config(tmp_path, **there), whois=lambda ip: IPAD, env=env), scenario)
+
+
 def test_a_close_message_fits_its_frame_and_stays_valid_text():
     assert _close_message("gone") == b"gone"
     assert _close_message("x" * 122 + "é") == b"x" * 122
