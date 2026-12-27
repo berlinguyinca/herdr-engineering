@@ -30,6 +30,8 @@ LaunchAgent `com.herdr-engineering.terminal-gateway`), runs
   It will not overwrite a file you edited without `--force`.
 - It uses no sudo and changes no linger, Tailscale, firewall or DNS setting. With linger off the service ends when you log
   out and starts only when you log in; `install` and `status` say so.
+- The service keeps the `PATH` of the shell you ran `install` in: the app offers the agents found there. After installing an agent
+  somewhere new, run `install` again.
 - `status` says whether it is configured, running and listening (exit 0 only if all three) and prints the link again.
 - `uninstall` stops the service and removes those two files; the audit log stays. Edited files are kept unless `--force`.
 - After upgrading `herdr-eng`, restart it: `systemctl --user restart herdr-eng-terminal-gateway`, on a Mac

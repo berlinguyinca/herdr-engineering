@@ -295,7 +295,8 @@ def install(home: Path, *, platform: str | None = None, allow_typing: Sequence[s
         raise InstallError(str(exc)) from None
 
     command = command or default_command()
-    environment = {"HERDR_ENGINEERING_CONFIG": str(config_path)}
+    # A service's own PATH has no ~/.local/bin or Homebrew; the app offers only the agents found there.
+    environment = {"HERDR_ENGINEERING_CONFIG": str(config_path), "PATH": os.environ.get("PATH", os.defpath)}
     if state := os.environ.get("HERDR_ENGINEERING_STATE"):
         environment["HERDR_ENGINEERING_STATE"] = str(Path(state).absolute())
     config_text = _stamp(yaml.safe_dump({"terminal_gateway": section}, sort_keys=False))

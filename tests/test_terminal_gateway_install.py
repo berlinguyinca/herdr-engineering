@@ -102,6 +102,16 @@ def test_install_is_watch_only_private_and_prints_the_link(home, tailnet):
     assert not (home / ".config/herdr-engineering/config.yaml").exists()
 
 
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
+def test_the_service_finds_the_same_programs_as_the_shell(home, tailnet, monkeypatch, platform):
+    """The app offers the agents on the gateway's PATH, and a service's own PATH has no ~/.local/bin."""
+    monkeypatch.setenv("PATH", f"{home}/bin:/usr/bin:/bin")
+    out = io.StringIO()
+    gwi.install(home, platform=platform, tailscaled_socket=tailnet, dry_run=True, out=out)
+    wanted = f"<key>PATH</key>\n\t\t<string>{home}/bin:/usr/bin:/bin</string>" if platform == "darwin" else f'Environment="PATH={home}/bin:/usr/bin:/bin"'
+    assert wanted in out.getvalue()
+
+
 def test_allow_typing_names_the_devices_and_warns(home, tailnet):
     out = install(home, tailnet, allow_typing=[IPAD], port=30000)
     assert section(home)["control_nodes"] == [IPAD] and section(home)["port"] == 30000
@@ -242,7 +252,7 @@ def test_a_mac_gets_a_launch_agent(home, tailnet, launchd):
     out = install(home, tailnet, platform="darwin", activate=True)
     plist = plistlib.loads((home / PLIST).read_bytes())
     assert plist["ProgramArguments"][-2:] == ["terminal-gateway", "serve"]
-    assert plist["EnvironmentVariables"] == {"HERDR_ENGINEERING_CONFIG": str(home / CONFIG)}
+    assert plist["EnvironmentVariables"] == {"HERDR_ENGINEERING_CONFIG": str(home / CONFIG), "PATH": str(home / "bin")}
     assert plist["RunAtLoad"] is True and plist["KeepAlive"] == {"SuccessfulExit": False}
     assert "Installed and started" in out and "log in once" in out and not (home / UNIT).exists()
     assert "bootstrap" in launchd()
