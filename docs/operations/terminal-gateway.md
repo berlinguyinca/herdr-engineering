@@ -3,12 +3,50 @@
 Live terminals of this host's Herdr panes over a WebSocket, with their layout and agents, for the
 [dashboard's live terminal](terminal-attach.md) and the iPhone and iPad app. Why it
 is built this way: [ADR-0009](../adr/ADR-0009-terminal-gateway.md). It is a prototype: nothing
-installs or starts it for you.
+installs or starts it unless you run `install`.
 
 ## Set up a host
 
-Install the extra (`pip install 'herdr-engineering[terminal-gateway]'` into the `herdr-eng` venv), then add this to
-`~/.config/herdr-engineering/config.yaml`. A repository's own config file cannot set it.
+Install the extra (`pip install 'herdr-engineering[terminal-gateway]'` into the `herdr-eng` venv). Then, on Linux with
+systemd user services or on a Mac:
+
+```sh
+herdr-eng terminal-gateway install --dry-run   # print the config and unit; change nothing
+herdr-eng terminal-gateway install             # watch-only; asks before it does anything (--yes skips the question)
+```
+
+It asks tailscaled for this host's tailnet IPv4, DNS name and owner login, writes
+`~/.config/herdr-engineering/terminal-gateway.yaml` (0600) and the user unit `herdr-eng-terminal-gateway.service` (on a Mac the
+LaunchAgent `com.herdr-engineering.terminal-gateway`), runs
+`check`, enables and starts the service, and prints the address and a `herdr://add?address=...` setup link.
+
+- Watch-only unless you pass `--allow-typing DEVICE` (full tailnet name, repeatable). **That device gets full shell access
+  to this host as you.** Running `install` again without it takes typing away.
+- `control_nodes`, `users`, `hosts` and `origins` in a `config.yaml` written later do not reach the service, so nothing there can
+  allow typing. Its other settings, such as TLS, do.
+- It refuses to start beside something that already listens on the port, and fails if the service does not come up.
+- It starts again by itself after a crash and after a reboot: on Linux at once if linger is on, on a Mac when you log in.
+- It refuses tagged hosts without `--config`, and a `config.yaml` that already has a `terminal_gateway` section (it does not merge).
+  It will not overwrite a file you edited without `--force`.
+- It uses no sudo and changes no linger, Tailscale, firewall or DNS setting. With linger off the service ends when you log
+  out and starts only when you log in; `install` and `status` say so.
+- The service keeps the `PATH` of the shell you ran `install` in: the app offers the agents found there. After installing an agent
+  somewhere new, run `install` again.
+- `status` says whether it is configured, running and listening (exit 0 only if all three) and prints the link again.
+- `uninstall` stops the service and removes those two files; the audit log stays. Edited files are kept unless `--force`.
+- After upgrading `herdr-eng`, restart it: `systemctl --user restart herdr-eng-terminal-gateway`, on a Mac
+  `launchctl kickstart -k gui/$(id -u)/com.herdr-engineering.terminal-gateway`. On a Mac it logs to
+  `~/Library/Logs/herdr-eng-terminal-gateway.log`.
+
+### With your own settings
+
+For a tagged host, more users, TLS, web origins or a host over SSH, write a file like this one and run
+`herdr-eng terminal-gateway install --config FILE`. The section is copied, so after a change run `install` again. For a
+second gateway on the same computer add `--name NAME` (also to `status` and `uninstall`): it gets its own config, service
+and audit log.
+
+Without a service, put the section in `~/.config/herdr-engineering/config.yaml` and use `check` and `serve`. A repository's
+own config file cannot set it.
 
 ```yaml
 terminal_gateway:
@@ -27,7 +65,7 @@ terminal_gateway:
 `herdr-eng terminal-gateway serve` runs it in the foreground. Run both as the user who owns the Herdr server; that user must
 be able to read tailscaled's socket.
 
-macOS is tested only with the identity lookup replaced. It needs the open-source `tailscaled` (socket `/var/run/tailscaled.socket`); the Tailscale app has no such
+On macOS it needs the open-source `tailscaled` (socket `/var/run/tailscaled.socket`); the Tailscale app has no such
 socket, so a gateway beside it would deny everybody.
 
 Connections from the gateway's own host are refused, because tailscaled would report the host's owner for every local
@@ -35,8 +73,7 @@ account and proxy. Test from another device.
 
 ## A host whose firewall does not let the gateway in
 
-Run a second gateway on a neighbour that already logs in to that host over SSH, with its own config file
-(`HERDR_ENGINEERING_CONFIG`), port and audit log:
+Run a second gateway on a neighbour that already logs in to that host over SSH, with its own port:
 
 ```yaml
 terminal_gateway:
@@ -48,7 +85,10 @@ terminal_gateway:
   ssh_host: futurama                  # as in `ssh futurama`
   ssh_python: /home/alice/venv/bin/python   # a Python on that host that has herdr-engineering; default python3
   herdr_bin: /home/alice/.local/bin/herdr   # its path on that host, if a plain `ssh futurama herdr` does not find it
-  audit_log: /home/alice/.local/share/herdr-engineering/state/terminal-gateway-futurama.jsonl
+```
+
+```sh
+herdr-eng terminal-gateway install --name futurama --config futurama.yaml
 ```
 
 Nothing listens on the other host and nothing changes there. Access is decided and recorded on the neighbour. The login must
@@ -58,7 +98,8 @@ the overview every few seconds, so let SSH share a connection for that host (`Co
 
 ## Revoke a device
 
-Remove it from `control_nodes` and restart the gateway, or remove it from the tailnet. A removed device's open terminals
+Run `install` again without its `--allow-typing` (by hand: remove it from `control_nodes` and restart the gateway), or
+remove it from the tailnet. A removed device's open terminals
 end within `recheck_seconds`. Stopping the gateway ends every open terminal.
 
 ## API
