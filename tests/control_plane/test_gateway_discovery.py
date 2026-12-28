@@ -108,3 +108,19 @@ def test_proxy_rollout_refuses_new_or_public_listeners():
     ]:
         with pytest.raises(ValueError):
             validate(*values)
+
+
+def test_uninstalled_machine_cannot_publish(tmp_path):
+    import subprocess
+
+    from scripts.app_enrollment_discovery import REPORT
+
+    result = subprocess.run(
+        ["sh", "-s"],
+        input=REPORT,
+        text=True,
+        env={"HOME": str(tmp_path)},
+        capture_output=True,
+        check=True,
+    )
+    assert not result.stdout

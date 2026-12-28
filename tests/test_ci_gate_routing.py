@@ -412,5 +412,5 @@ def test_app_enrollment_runs_in_ui_gate():
     script = (ROOT / "scripts/ci/ui-gates.sh").read_text()
     assert "npx playwright test --config playwright.onboarding.config.ts" in script
     for path in ("playwright.onboarding.config.ts", "tests/playwright/app-enrollment.spec.ts",
-                 "tests/playwright/enrollment-server.py", "packages/app-enrollment.js"):
+                 "tests/playwright/enrollment-server.py", "packages/app-enrollment.js", "scripts/app_enrollment_discovery.py"):
         assert _ui_covered(path)

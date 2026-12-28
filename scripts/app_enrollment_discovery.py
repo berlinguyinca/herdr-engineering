@@ -134,8 +134,14 @@ def main() -> None:
     gateways = {}
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
         jobs = [pool.submit(collect, host, dns, local) for host, dns in peers.items()]
+        # Leave headroom for the ten-second inventory lookup and up to 25 s
+        # for in-flight SSH commands to exit before systemd's 90 s deadline.
+        done, pending = concurrent.futures.wait(jobs, timeout=45)
+        for job in pending:
+            job.cancel()
         for job in jobs:
-            gateways.update(job.result())
+            if job in done:
+                gateways.update(job.result())
     if not args.dry_run:
         publish(args.output, gateways)
     print(f"{len(peers)} online fleet computers, {len(gateways)} running gateways")

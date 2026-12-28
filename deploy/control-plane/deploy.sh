@@ -873,6 +873,18 @@ fi
 # with the rest (rollback_services drops it for a release that predates it).
 [ "$JOBS" = 0 ] || APP_SERVICES+=(herdr-jobs)
 
+ENROLLMENT_DIR="$HOME/.local/state/herdr-engineering/app-enrollment"
+check_enrollment_dir() {
+  if [ -e "$ENROLLMENT_DIR" ] || [ -L "$ENROLLMENT_DIR" ]; then
+    if [ -L "$ENROLLMENT_DIR" ] || [ ! -d "$ENROLLMENT_DIR" ] || [ ! -O "$ENROLLMENT_DIR" ] ||
+       [ "$(deploy_stat a "$ENROLLMENT_DIR")" != 700 ]; then
+      echo "app-enrollment must be a real directory owned by the deploy user with mode 0700" >&2
+      return 1
+    fi
+  fi
+}
+if [ "$CHECKPOINT_ONLY" != 1 ]; then check_enrollment_dir || exit 1; fi
+
 if [ "$DRY" = 1 ]; then
   echo "[dry-run] rendered the compose variables to a 0600 file in a 0700 temp dir (removed on exit)"
   if docker compose version >/dev/null 2>&1; then
@@ -1546,9 +1558,8 @@ forward() {
   HOST_MUTATED=1
   web_egress_before forward || return 1
   install_private "$NEW_LLM" "$LLM_DIR/llm-config.json" || return 1
-  local enrollment="$HOME/.local/state/herdr-engineering/app-enrollment"
-  [ -d "$enrollment" ] || mkdir -p -m 700 "$enrollment" || return 1
-  [ ! -L "$enrollment" ] && [ -O "$enrollment" ] && [ "$(deploy_stat a "$enrollment")" = 700 ] || return 1
+  check_enrollment_dir || return 1
+  [ -d "$ENROLLMENT_DIR" ] || mkdir -p -m 700 "$ENROLLMENT_DIR" || return 1
   # mount sources of web/worker (and share-public): created here, after the build, never before
   mkdir -p "$HERDR_SHARES_DIR" "$HERDR_SHARE_EVENTS_DIR" && chmod 755 "$HERDR_SHARES_DIR" "$HERDR_SHARE_EVENTS_DIR" \
     || return 1
@@ -1996,6 +2007,7 @@ rollback() {
   ROLLBACK_IMAGES="$ATTEMPT/rollback-images.json"
   printf -v MANUAL '%q --ref %q --no-fetch --allow-divergent --allow-script-mismatch --fleet-config %q' \
     "$REPO/deploy/control-plane/deploy.sh" "$PREV_COMMIT" "$PREV_CONFIG"
+  if [ "$DASHBOARD" = 1 ]; then MANUAL="$MANUAL --with-dashboard-proxy"; fi
   PREV_WORK="$ENV_DIR/rollback-worktree"
   PREV_ENV="$ENV_DIR/rollback-compose.env"
   # the compose env as the PREVIOUS commit's own code renders it

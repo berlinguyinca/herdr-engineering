@@ -179,7 +179,9 @@ def prepare(state, central, commit, previous_commit, previous_image, collab, pro
                 absent.append(s)
             else:
                 live[s] = document
-        if "control-plane-web" in absent or "dashboard-proxy" in absent:
+        if "dashboard-proxy" in absent:
+            raise ValueError("running dashboard proxy disappeared during preparation")
+        if "control-plane-web" in absent:
             raise ValueError("running web container disappeared during preparation")
         images = {s: image_id(d["Image"]) for s, d in live.items()}
         # Rollback recreates an absent herdr-engineering service from the previous web's
