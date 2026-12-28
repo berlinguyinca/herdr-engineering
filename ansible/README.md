@@ -207,8 +207,11 @@ but writes neither the state file nor the event.
 `herdr_pinned_version`, the single herdr pin. `pi`, `autospec` and
 `pi_extensions` are empty (unpinned) until set. Write each value as the
 version number (`0.9.1`, not `herdr 0.9.1`): hosts report the version token of
-`herdr --version`, `pi --version`, `autospec --version` and an extension's
-package.json, and herdr-engineering itself as `herdr_eng` (shown, never
+`herdr --version` and `pi --version`, and an extension's package.json.
+`autospec` has no version number: hosts report the full commit id its active
+runtime generation was built from (`head=` in
+`~/.autospec/runtime-generations/current/receipt`), so an `autospec` pin is a
+full commit id. herdr-engineering itself is reported as `herdr_eng` (shown, never
 pinned). Pins are published so drift is judged against them. Enforced
 today: herdr-eng and the build-gate extension at
 `fleet_update_herdr_engineering_revision` (when set);

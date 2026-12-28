@@ -322,11 +322,11 @@ class ControlPlaneServer:
                  artifact_job_manager=None, artifact_review_manager=None,
                  artifact_acl=None, handoff_registry=None,
                  collab=None, collab_tls_terminated=False,
-                 collab_require_https=False, fleet_config=None, ci_actions=False, federation_source=None,
+                 collab_require_https=False, fleet_config=None, enrollment_dir=Path("/run/herdr-enrollment"), ci_actions=False, federation_source=None,
                  public_port=None, public_host=None, collab_only=False,
                  operator_port=None, operator_user=None, operator_email=None,
                  operator_hosts=(), collab_operator_url=None, collab_dashboard_hosts=(),
-                 summary_config=None, summary_client=None, summary_report_config=None, usage_retention=None, lineage_key_scopes=None,
+                 summary_config=None, summary_client=None, summary_report_config=None, usage_retention=None, lineage_key_scopes=None, history_retention_enabled=False,
                  review_quorum=None, system_graph: bool = False, evolution=None, learning=None, attention=None, ci_fix=None, missions=None, github_pg_dsn=None, ci_log_tests=None, usage_prices=None,
                  architecture_enabled=None, architecture_explain=None, architecture_options=None,
                  request_workers=128, request_queue=256, single_operator=False,
@@ -360,6 +360,7 @@ class ControlPlaneServer:
         from .retention import usage_retention_config
         # control_plane.llm_proxy raw/rollup retention (validated; None = defaults).
         self.usage_retention = usage_retention_config(usage_retention)
+        self.history_retention_enabled = history_retention_enabled is True
         # control_plane.usage.prices (validated by the caller; empty = no estimate).
         self.usage_prices = list(usage_prices or [])
         # control_plane.evolution (validated; None = defaults): how old a non-terminal status may be and still count as an outcome.
@@ -615,6 +616,7 @@ class ControlPlaneServer:
                 f"{host!r} without collab_tls_terminated (bearer credentials "
                 "require TLS)")
         self.fleet_config = fleet_config
+        self.enrollment_dir = enrollment_dir
         from .memory_explorer import MemoryExplorer
         self.memory = MemoryExplorer(repo, lambda: memory_config if memory_config is not None else self._control_plane_value(fleet_config, "memory"), memory_adapter)
         # callable(urls, source_machine) -> {'resolutions': [...]}; None when no fabric gateway is configured
@@ -1916,6 +1918,7 @@ class ControlPlaneServer:
         """Inspector age retention for idle sessions too (ingest only prunes the active
         one) and token_usage raw retention (control_plane.llm_proxy.raw_retention_days)."""
         from .retention import (
+            sweep_history,
             sweep_lifecycle_events,
             sweep_scheduler_observations,
             sweep_token_usage,
@@ -1930,6 +1933,11 @@ class ControlPlaneServer:
                 consumer.sweep()
             except Exception as exc:
                 log.warning("assistant delegation sweep failed: %s", type(exc).__name__)
+        if self.history_retention_enabled:
+            try:
+                sweep_history(self.repo)
+            except Exception as exc:
+                log.warning("resource history sweep failed: %s", type(exc).__name__)
         try:
             sweep_token_usage(self.repo, raw_retention_days=self.usage_retention["raw_retention_days"])
         except Exception as exc:
@@ -2783,7 +2791,7 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                                     "assistant-external-actions"}
                     or (res == "graph" and len(segs) > 4 and segs[4] == "work")
                     or (res in {"ci", "review-gate"} and len(segs) > 4) or _SUMMARY_FIX.match(dpath)
-                    or _TERMINAL_ATTACH.match(dpath) or _STEER_ACK.match(dpath)
+                    or res == "app-enrollment" or _TERMINAL_ATTACH.match(dpath) or _STEER_ACK.match(dpath)
                     or _is_rereview(path)):
                 if self.headers.get("Content-Type", "").split(";", 1)[0].strip() != "application/json":
                     return self._deny(415, "integration mutations require application/json")
@@ -4304,6 +4312,16 @@ def _make_handler(server, public=False, operator=False, fabric=False):
 
         def _api_post(self, parts, resource):
             r = server.repo
+            if resource == "app-enrollment" and len(parts) == 4:
+                from .app_enrollment import enrollment
+                if self._read_json() != {}:
+                    return self._json({"error": "no parameters accepted"}, 400)
+                try:
+                    config = server.fleet_config.secure_section("control_plane") if server.fleet_config else {}
+                    items = enrollment(config.get("terminal_gateways"), server.enrollment_dir)
+                except ValueError:
+                    return self._json({"error": "Invalid terminal gateway configuration"}, 503)
+                return self._json({"codes": items})
             if resource == "fabric" and len(parts) == 5 and parts[4] == "resolve-urls":
                 return self._fabric_resolve_urls()
             if resource == "handoffs":

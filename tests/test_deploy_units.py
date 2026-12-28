@@ -18,7 +18,6 @@ UNITS = sorted(set(UNITS) | set((ROOT / "deploy").rglob("*.service")) | set((ROO
 LEGACY_ENVIRONMENT = frozenset({
     "deploy/control-plane/herdr-ci-report-relay.service",   # PYTHONPATH + optional key env file (ci_report_relay)
     "deploy/herdr-cp-feed-plugin/herdr-cp-sessions.service",
-    "deploy/mission-feed/herdr-eng-mission-feed.service",
     "deploy/mission-feed/herdr-service-metadata.service",
     "scripts/herdr-eng-build-cleanup.service",
     "scripts/herdr-eng-fleet-update.service",
@@ -144,3 +143,8 @@ def test_serve_without_config_keeps_flag_defaults():
     args = _serve_args(url="http://cp", api_key_file="/k")
     command.resolve_serve_config(args)
     assert (args.poll, args.timeout, args.cache_dir) == (5.0, 300.0, command.DEFAULT_CACHE)
+
+
+def test_no_mission_collectors_are_installed_for_new_runtimes():
+    for name in ("herdr-eng-mission-feed.service", "com.herdr.mission-feed.plist", "herdr-pi-snapshot-feed.service"):
+        assert not (ROOT / "deploy" / "mission-feed" / name).exists()

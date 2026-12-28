@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Private deployment recovery artifacts. Never log configuration or Docker errors."""
 
+import ipaddress
 import json
 import os
 import re
@@ -69,7 +70,7 @@ def image_id(value):
 
 
 def container(service):
-    return {"control-plane-web": "herdr-cp-web", "control-plane-worker": "herdr-cp-worker",
+    return {"dashboard-proxy": "herdr-cp-dashboard-proxy", "control-plane-web": "herdr-cp-web", "control-plane-worker": "herdr-cp-worker",
             "llm-proxy": "herdr-llm-proxy", "collab-public": "herdr-collab-public",
             "collab-edge": "herdr-collab-edge"}[service]
 
@@ -130,7 +131,29 @@ def protected_snapshot(state, source):
     return source
 
 
-def prepare(state, central, commit, previous_commit, previous_image, collab):
+def existing_proxy_port(bind, current, port):
+    ip = ipaddress.ip_address(bind)
+    if bind != current or not (ip.is_loopback or ip in ipaddress.ip_network("100.64.0.0/10")):
+        raise ValueError("dashboard bind must remain on the same private address")
+    if not 0 < int(port) <= 65535:
+        raise ValueError("invalid proxy port")
+    return int(port)
+
+
+def dashboard_port(project, bind, keys):
+    live = inspect("inspect", "--type", "container", container("dashboard-proxy"))
+    labels = live["Config"]["Labels"]
+    if (not live["State"]["Running"] or labels.get("com.docker.compose.project") != project
+            or labels.get("com.docker.compose.service") != "dashboard-proxy"):
+        raise ValueError("expected the active dashboard proxy")
+    mount, = [m for m in live["Mounts"] if m["Destination"] == "/etc/herdr/dashboard-proxy"]
+    if mount["RW"] or mount["Source"] != keys:
+        raise ValueError("unexpected dashboard key mount")
+    binding, = live["HostConfig"]["PortBindings"]["8081/tcp"]
+    return existing_proxy_port(bind, binding["HostIp"], binding["HostPort"])
+
+
+def prepare(state, central, commit, previous_commit, previous_image, collab, proxy="0"):
     state = Path(state).resolve()
     state.mkdir(parents=True, exist_ok=True, mode=0o700)
     state.chmod(0o700)
@@ -142,6 +165,8 @@ def prepare(state, central, commit, previous_commit, previous_image, collab):
                  "fleet_config_snapshot": snapshot(attempt, "candidate", source)}
     previous = {}
     services = ["control-plane-web", "control-plane-worker", "llm-proxy"]
+    if proxy == "1":
+        services.append("dashboard-proxy")
     if collab == "1":
         services += ["collab-public", "collab-edge"]
     if previous_image:
@@ -154,6 +179,8 @@ def prepare(state, central, commit, previous_commit, previous_image, collab):
                 absent.append(s)
             else:
                 live[s] = document
+        if "dashboard-proxy" in absent:
+            raise ValueError("running dashboard proxy disappeared during preparation")
         if "control-plane-web" in absent:
             raise ValueError("running web container disappeared during preparation")
         images = {s: image_id(d["Image"]) for s, d in live.items()}
@@ -236,6 +263,8 @@ def main():
     action, *args = sys.argv[1:]
     if action in ("lock-start", "lock-phase", "lock-clear", "lock-report"):
         lock_metadata(action, args)
+    elif action == "dashboard-port":
+        print(dashboard_port(*args))
     elif action == "prepare":
         prepare(*args)
     elif action in ("resolve-previous", "verified-previous"):
@@ -265,6 +294,8 @@ def main():
             config = metadata["previous"]["fleet_config_snapshot"]
         else:
             services = ["control-plane-web", "control-plane-worker", "llm-proxy"]
+            if "dashboard-proxy" in metadata["previous"].get("images", {}):
+                services.append("dashboard-proxy")
             if metadata["collab"]:
                 services.append("collab-public")
             images = {s: metadata["candidate"]["image_id"] for s in services}
@@ -273,7 +304,7 @@ def main():
             live = inspect("inspect", "--type", "container", container(service))
             if live["Image"] != expected:
                 raise ValueError("deployment image mismatch")
-            if service in ("control-plane-web", "control-plane-worker"):
+            if service in ("control-plane-web", "control-plane-worker", "dashboard-proxy"):
                 source = next(m["Source"] for m in live["Mounts"]
                               if m["Destination"] == "/etc/herdr/fleet")
                 if Path(source).resolve() != Path(config).parent:

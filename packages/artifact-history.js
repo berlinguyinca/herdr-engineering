@@ -14,6 +14,12 @@ const parentsOf = version => {
 export function renderVersionRow(version, { headVersionId, canRestore = false, busy = false } = {}) {
   const id = version.version_id;
   const isHead = id === headVersionId;
+  const origin = [
+    version.origin_project_id && `Project ${esc(version.origin_project_id)}`,
+    version.job_id && `Run ${esc(version.job_id)}`,
+    version.commit_sha && `Commit <code>${esc(version.commit_sha)}</code>`,
+    version.session_id && `<a href="#/herd/session/${esc(encodeURIComponent(version.session_id))}">Agent session</a>`,
+  ].filter(Boolean);
   const parents = parentsOf(version);
   const merge = parents.length >= 2;
   const parentHtml = parents.length
@@ -22,7 +28,7 @@ export function renderVersionRow(version, { headVersionId, canRestore = false, b
   const restore = canRestore && !isHead && version.is_report !== true
     ? `<button type="button" class="hd-btn" data-history-action="restore" data-version-id="${esc(id)}"${busy ? ' disabled' : ''}>Restore this version</button>`
     : '';
-  return `<li data-version-row data-version-id="${esc(id)}"><p><strong>v${esc(version.version_number)}</strong> · ${esc(version.state || 'unknown')}${isHead ? ' · <span class="hd-badge" data-version-head>current</span>' : ''}${version.created_by ? ` · ${esc(version.created_by)}` : ''} · <time>${esc(version.created_at || '')}</time> · <code>${esc(id)}</code></p>${parentHtml}${restore}</li>`;
+  return `<li data-version-row data-version-id="${esc(id)}"><p><strong>v${esc(version.version_number)}</strong> · ${esc(version.state || 'unknown')}${isHead ? ' · <span class="hd-badge" data-version-head>current</span>' : ''}${version.created_by ? ` · ${esc(version.created_by)}` : ''} · <time>${esc(version.created_at || '')}</time> · <code>${esc(id)}</code></p>${origin.length ? `<p style="overflow-wrap:anywhere">${origin.join(' · ')}</p>` : ''}${parentHtml}${restore}</li>`;
 }
 
 export function renderVersionList(versions, { headVersionId, canRestore = false, busy = false } = {}) {

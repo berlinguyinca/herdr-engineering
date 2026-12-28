@@ -78,11 +78,19 @@ def _fake(tmp_path: Path, *, inspect_ok: bool = True, takeover_ok: bool = True) 
     return HandoffCli((sys.executable, str(script))), calls
 
 
+def _clean_worktree(tmp_path: Path) -> Path:
+    """A repository with nothing uncommitted: where pushing is not allowed, the takeover refuses any other worktree."""
+    work = tmp_path / "work"
+    _repo_on("feat/x", work, dirty=False)
+    return work
+
+
 def _run_takeover(tmp_path: Path, handoff: HandoffCli) -> HandoffEvent:
     ref = SessionRef(Harness.CLAUDE, "p1", tmp_path, "s1", None)
     return takeovermod.run_takeover(
         ref, ClaudeAdapter(home=tmp_path / "home"), "handoff_" + "a" * 32, CFG, EventLog(tmp_path / "store"), handoff,
-        HerdrCli("/nonexistent/herdr"), store_root=tmp_path / "store", worktree=tmp_path, push_allowed=False, env={},
+        HerdrCli("/nonexistent/herdr"), store_root=tmp_path / "store", worktree=_clean_worktree(tmp_path),
+        push_allowed=False, env={},
         retry_delay_s=0.0, sleep=lambda _s: None, ready=lambda: True)
 
 
@@ -142,7 +150,7 @@ def test_wip_commit_refuses_during_a_merge_and_stages_nothing(tmp_path: Path) ->
 
 
 @pytest.mark.parametrize("push", [False, True])
-def test_a_merge_in_progress_goes_on_only_where_push_is_not_allowed(tmp_path: Path, push: bool) -> None:
+def test_a_merge_in_progress_never_closes_the_source(tmp_path: Path, push: bool) -> None:
     w = Wave(tmp_path, cfg=replace(CFG, push_default=push))
     _conflict(w.repo)
     fake, calls = _fake_handoff(tmp_path)
@@ -155,9 +163,10 @@ def test_a_merge_in_progress_goes_on_only_where_push_is_not_allowed(tmp_path: Pa
     if push:
         assert w.names()[-1] == "handoff.stuck" and (w.events()[-1].reason or "").startswith("merge_in_progress")
         assert not calls.exists()
-    else:
-        assert w.names()[-2:] == ["handoff.takeover_started", "handoff.succeeded"]
-        assert "--allow-dirty-source" in calls.read_text().split()
+    else:  # nothing is pushed here, so the chain goes on, but the unfinished merge is uncommitted work: never waived
+        assert w.names()[-2:] == ["handoff.takeover_started", "handoff.stuck"]
+        assert w.events()[-1].reason == "source_dirty"
+        assert "takeover" not in calls.read_text().split()  # no successor is launched and the source is not closed
 
 
 # --- I4 -------------------------------------------------------------------------------------------------------------

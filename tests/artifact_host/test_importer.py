@@ -34,6 +34,35 @@ def sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def _has_executable_sql(sql: str) -> bool:
+    """True when ``sql`` holds at least one statement beyond comments and whitespace.
+
+    A held-back migration file (0059 ships as a comment-only template) must never reach the driver:
+    asyncpg raises AttributeError on a statement that returns no rows, which would fail every
+    fixture that applies the whole migration directory. Mirrors the helper in the control plane's
+    ``db.py``; the artifact-host boundary forbids importing that package from its tests.
+    """
+    pos = depth = 0
+    while pos < len(sql):
+        if sql.startswith("/*", pos):
+            depth += 1
+            pos += 2
+        elif depth and sql.startswith("*/", pos):
+            depth -= 1
+            pos += 2
+        elif depth or sql[pos].isspace() or sql[pos] == ";":
+            pos += 1
+        elif sql.startswith("--", pos):
+            newline = sql.find("\n", pos)
+            if newline < 0:
+                return False
+            pos = newline + 1
+        else:
+            return True
+    return depth > 0  # hand malformed SQL to the driver
+
+
+
 def run[T](coro: Any) -> T:
     return asyncio.run(coro)  # type: ignore[no-any-return]
 
@@ -159,7 +188,10 @@ def env(host_dsn_factory: Callable[[], str], migrated_dsn: str, tmp_path: Path) 
         try:
             for p in sorted(MIGRATIONS.glob("*.sql")):
                 if p.name not in ALIASES:
-                    await conn.execute(p.read_text(encoding="utf-8"))
+                    sql_text = p.read_text(encoding="utf-8")
+                    if not _has_executable_sql(sql_text):
+                        continue    # held-back note (0059): comment-only, must not reach asyncpg
+                    await conn.execute(sql_text)
         finally:
             await conn.close()
 
@@ -519,3 +551,8 @@ def test_s3_bad_config_json_fails_cleanly(env: Env, tmp_path: Path) -> None:
     bad = tmp_path / "bad.json"
     bad.write_text("{nope")
     assert main(_s3_args(env, bad)) == 1
+
+
+def test_comment_only_migration():
+    assert not _has_executable_sql("/* outer /* inner */ end */ ; -- trailing")
+    assert _has_executable_sql("/* comment */ SELECT 1")

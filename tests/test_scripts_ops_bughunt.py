@@ -170,6 +170,10 @@ def test_monitor_counts_only_contention_events_inside_each_window(tmp_path):
 
 
 def _stack_tree(tmp_path: Path) -> Path:
+    token = tmp_path / "home/.config/herdr-engineering/fabric-gateway/token"
+    token.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    token.write_text(os.urandom(32).hex())
+    token.chmod(0o600)
     tree = tmp_path / "tree"
     (tree / "scripts").mkdir(parents=True)
     shutil.copy(ROOT / "scripts" / "fabric-stack.sh", tree / "scripts")

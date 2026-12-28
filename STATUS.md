@@ -48,7 +48,7 @@ collection warnings. Real command + live-fleet snapshots are captured under
 | 0070 Browser preview & Plannotator | COMPLETE (impl); live Chromium `BLOCKED_EXTERNAL` | `browser.py`, `herdr-eng browser`, `herdr-eng review` |
 | 0080 Shared artifact workspace | COMPLETE | `artifacts.py`, `herdr-eng artifacts`, artifact tests |
 | 0090 Session journal & timeline | COMPLETE | `journal.py`, `herdr-eng journal`, journal tests |
-| 0100 Pi Engineering/AutoSpec integration | COMPLETE | `pi_autospec.py`, correlation tests |
+| 0100 Pi Engineering/AutoSpec integration | COMPLETE | `mission_activity_feed.py`, `control_plane/mission_activity.py`, mission activity tests (the unwired `pi_autospec.py` correlator, imported by nothing, was removed) |
 | 0110 Transparent dev fabric | COMPLETE (impl + gateway); cross-host live `BLOCKED_EXTERNAL` | `devfabric.py`, `fabric.py` (gateway/router/probe), `herdr-eng devfabric`, fabric+lease tests |
 | 0120 Unified test explorer | COMPLETE | `tests.py`, `herdr-eng tests`, adapter tests |
 | 0130 Woodpecker/Pileated CI | COMPLETE (impl + live); raw step-log text `BLOCKED_EXTERNAL` (WebSocket-only) | `ci.py`, `herdr-eng ci {repos,agents,pipelines,pipeline,logs,debug}`, CI tests |

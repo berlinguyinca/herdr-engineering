@@ -258,7 +258,7 @@ test('Claude PID descriptors require current process lifetime and machine namesp
   writeFileSync(descriptor,JSON.stringify(evidence));
   assert.equal(await resolveTranscript('claude',null,{...options,platform:'darwin'}),null);
   assert.equal(await resolveTranscript('claude',null,{...options,pids:[43]}),null);
-  const collect=createTranscriptCollector({home:f.home,procRoot,machineIdPath,queryProcess:async()=>({result:{process_info:{foreground_processes:[{pid:42}]}}})});
+  const collect=createTranscriptCollector({home:f.home,procRoot,platform:options.platform,machineIdPath,queryProcess:async()=>({result:{process_info:{foreground_processes:[{pid:42}]}}})});
   const captured=await collect('d',{...f.pane,agent_session:null},'s');
   assert.equal(captured.envelopes[0].payload.events[0].text,'recovered');
 });

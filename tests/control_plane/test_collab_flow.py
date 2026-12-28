@@ -233,3 +233,15 @@ def test_mission_timeline_gains_task_items_and_survives_the_service_being_down(m
     monkeypatch.setattr(api.urllib.request, "urlopen", boom)
     assert api._with_collab_tasks(server, Repo(), "m1", base) == base
     assert api._with_collab_tasks(SimpleNamespace(collab_operator_url=None), Repo(), "m1", base) == base
+
+
+def test_a_generated_name_with_an_all_digit_id_suffix_is_not_a_fleet_worker(w, monkeypatch):
+    from herdr_engineering.control_plane import ids
+    real = ids.new_id
+    monkeypatch.setattr(ids, "new_id", lambda kind: real(kind)[:-4] + "4821" if kind == "agent" else real(kind))
+    inv = w.s.create_external_invite(w.alice, w.room, {"label": "Dana's Claude", "actions": ["read", "post"]})
+    w.s.redeem_join_token({"token": inv["code"]})
+    monkeypatch.undo()
+    _, worker = w.agent("alice", name="worker-3")
+    groups = {n["name"]: n["group"] for n in w.s.room_flow(w.alice, w.room)["nodes"] if n["kind"] == "agent"}
+    assert groups == {"ext-dana-s-claude-4821": None, "worker-3": "herd-worker"}

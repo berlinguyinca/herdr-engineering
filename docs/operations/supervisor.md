@@ -162,7 +162,7 @@ read-only token file (`~/.config/woodpecker/token`; the token is never printed o
 cause is classified as flaky/hang (a `unit-gates` log cut short with no test summary), lint, test or infra. Each finding
 carries the recommended action and the one the `ci:` policy allows: retrigger with an empty commit, fix and push, ship
 via `herdr-eng ship`, merge when green (arm `gh pr merge --auto --squash`), or escalate. Nothing is executed. Where
-`.herdr/pipeline.yaml` is `mode: on` CI merges, so a merge is never proposed and a fix goes through `herdr-eng ship`;
+`.herdr/pipeline.yaml` is `mode: on`, `ship` arms auto-merge and GitHub merges, so a merge is never proposed and a fix goes through `herdr-eng ship`;
 held, draft, conflicting and `--admin`-only cases always escalate. The `ci:` section of the policy is strict YAML; every
 action that pushes or merges defaults to `escalate` until the policy says `propose`.
 

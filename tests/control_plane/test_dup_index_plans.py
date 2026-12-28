@@ -1,0 +1,174 @@
+"""Redundant actor-event index detection (issue #1069).
+
+Real Postgres, real catalog. The script reports and never drops, so the tests cover both halves: what it
+reports on a database shaped like the real one, and what it leaves alone.
+"""
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+
+import pytest
+
+from scripts.check_index_plans import PROTECTED_INDEX, index_report, redundant_indexes
+
+MIGRATION_PATH = (Path(__file__).resolve().parents[2] / "deploy" / "control-plane" / "migrations"
+                  / "0059_drop_duplicate_actor_event_indexes.sql")
+
+#: The real key migration 0005 creates: an expression on the actor JSONB plus event_id.
+UNIQUE_SQL = ("CREATE UNIQUE INDEX uq_fabric_events_actor_event_id ON fabric_events"
+              " ((COALESCE(actor ->> 'id', '')), event_id)")
+
+
+@pytest.fixture()
+def pg():
+    asyncpg = pytest.importorskip("asyncpg")
+    from tests.control_plane._private_pg import private_postgres
+
+    with private_postgres() as dsn:
+        if dsn is None:
+            pytest.skip("no postgres binaries and no docker")
+        yield asyncpg, dsn
+
+
+def _fabric_events_sql(extra: list[str]) -> str:
+    """A fabric_events shaped like the migrated one: actor JSONB, event_id, and the caller's extra indexes."""
+    base = ("CREATE TABLE fabric_events (id SERIAL PRIMARY KEY, actor JSONB, event_id TEXT,"
+            " created_at TIMESTAMPTZ DEFAULT now())")
+    # Semicolons are required: asyncpg.execute() uses the extended query protocol, which accepts only one
+    # statement per call unless they are separated explicitly.
+    sep = ";" + "\n"
+    return sep.join([base, UNIQUE_SQL, *extra]) + sep
+
+
+def test_a_plain_duplicate_of_the_unique_key_is_reported(pg):
+    """A non-unique index over the same columns is redundant and is reported."""
+
+    async def go(asyncpg, dsn):
+        conn = await asyncpg.connect(dsn)
+        try:
+            await conn.execute(_fabric_events_sql([
+                "CREATE INDEX fe_actor_event_idx ON fabric_events ((COALESCE(actor ->> 'id', '')), event_id)",
+            ]))
+            return await redundant_indexes(conn)
+        finally:
+            await conn.close()
+
+    assert asyncio.run(go(*pg)) == ["fe_actor_event_idx"]
+
+
+def test_no_duplicates_means_an_empty_report(pg):
+    """The clean case must report nothing, or every run would tell the operator to drop something."""
+
+    async def go(asyncpg, dsn):
+        conn = await asyncpg.connect(dsn)
+        try:
+            await conn.execute(_fabric_events_sql([]))
+            return await redundant_indexes(conn)
+        finally:
+            await conn.close()
+
+    assert asyncio.run(go(*pg)) == []
+
+
+def test_an_index_on_different_columns_is_not_reported(pg):
+    """The false positive the name-matching approach would make.
+
+    An index on (actor_id, created_at) is not a duplicate of the unique (actor, event_id) key: a query
+    filtering actor plus a time range needs it. Flagging it would put a DROP in front of the operator that
+    would slow the control plane down.
+    """
+
+    async def go(asyncpg, dsn):
+        conn = await asyncpg.connect(dsn)
+        try:
+            await conn.execute(_fabric_events_sql([
+                "CREATE INDEX fe_actor_created_idx ON fabric_events (actor, created_at)",
+                "CREATE INDEX fe_event_id_idx ON fabric_events (event_id)",
+                "CREATE INDEX fe_created_idx ON fabric_events (created_at)",
+            ]))
+            return await redundant_indexes(conn)
+        finally:
+            await conn.close()
+
+    assert asyncio.run(go(*pg)) == []
+
+
+def test_the_protected_unique_index_is_never_reported(pg):
+    async def go(asyncpg, dsn):
+        conn = await asyncpg.connect(dsn)
+        try:
+            await conn.execute(_fabric_events_sql([
+                "CREATE INDEX fe_dup1 ON fabric_events ((COALESCE(actor ->> 'id', '')), event_id)",
+            ]))
+            report = await index_report(conn)
+            return report, [i["name"] for i in report["indexes"]]
+        finally:
+            await conn.close()
+
+    report, names = asyncio.run(go(*pg))
+    assert PROTECTED_INDEX in names
+    protected = next(i for i in report["indexes"] if i["name"] == PROTECTED_INDEX)
+    assert protected["unique"] is True
+    assert protected["redundant"] is False, "the unique index migration 0005 created must not be droppable"
+
+
+def test_the_report_names_the_columns_so_the_operator_can_judge(pg):
+    async def go(asyncpg, dsn):
+        conn = await asyncpg.connect(dsn)
+        try:
+            await conn.execute(_fabric_events_sql([
+                "CREATE INDEX fe_dup2 ON fabric_events ((COALESCE(actor ->> 'id', '')), event_id)",
+            ]))
+            return await index_report(conn)
+        finally:
+            await conn.close()
+
+    report = asyncio.run(go(*pg))
+    dup = next(i for i in report["indexes"] if i["name"] == "fe_dup2")
+    assert dup["redundant"] is True
+    assert dup["key_columns"] == ["<expression>", "event_id"], (
+        "the expression key column must survive, or the unique key looks like plain (event_id)"
+    )
+    assert dup["unique"] is False
+
+
+def test_the_migration_exists_and_drops_nothing_on_its_own():
+    """0059 ships commented-out DROPs: the operator acts on them after reading this report."""
+    assert MIGRATION_PATH.exists(), f"Missing {MIGRATION_PATH}"
+    sql = MIGRATION_PATH.read_text()
+    drops = [line for line in sql.splitlines()
+             if "DROP INDEX" in line.upper() and not line.strip().startswith("--")]
+    assert drops == [], f"0059 drops an index without operator action: {drops}"
+
+
+def test_the_script_has_no_drop_path():
+    """Reporting only. A tool that dropped indexes itself would be the wrong shape for this change."""
+    from pathlib import Path
+
+    import scripts.check_index_plans as m
+
+    source = Path(m.__file__).read_text()
+    code = "\n".join(line for line in source.splitlines()
+                     if not line.strip().startswith(("#", '"', "'")))
+    assert "DROP INDEX" not in code.upper(), "the script itself must never issue DROP INDEX"
+    assert "conn.execute(" not in code, "the script only reads the catalogue"
+
+
+def test_distinct_expressions_predicates_and_covering_indexes_are_protected(pg):
+    async def go(asyncpg, dsn):
+        conn = await asyncpg.connect(dsn)
+        try:
+            await conn.execute(_fabric_events_sql([
+                "CREATE INDEX different_expr ON fabric_events ((actor ->> 'name'), event_id)",
+                "CREATE UNIQUE INDEX limited ON fabric_events(event_id) WHERE actor IS NULL",
+                "CREATE INDEX full_idx ON fabric_events(event_id)",
+                "CREATE INDEX with_payload ON fabric_events(id) INCLUDE (created_at)",
+                "CREATE INDEX extended ON fabric_events(id, created_at)",
+                "CREATE INDEX duplicate ON fabric_events(id)",
+            ]))
+            return await redundant_indexes(conn)
+        finally:
+            await conn.close()
+
+    assert asyncio.run(go(*pg)) == ["duplicate"]
