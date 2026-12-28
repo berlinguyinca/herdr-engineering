@@ -66,8 +66,7 @@ def _bounded_limit(value: str) -> int:
 
 def _literal_limits() -> dict[str, tuple[str, int]]:
     """Resolve the operator example into the budgeted compose limits."""
-    values = dict(line.strip().split("=", 1) for line in (COMPOSE_DIR / "mem-budget.env.example").read_text().splitlines()
-                  if line.strip() and not line.lstrip().startswith("#"))
+    values = _example_values()
     found: dict[str, tuple[str, int]] = {}
     for path in sorted(COMPOSE_DIR.glob("compose*.yaml")):
         if path.name == "compose.summary.yaml":
@@ -126,6 +125,27 @@ def test_the_literal_limits_sum_within_the_8gib_budget():
         f"container limits sum to {total / 1024**3:.2f} GiB, over the 8 GiB budget: {breakdown}")
 
 
+def _example_values() -> dict[str, str]:
+    """The raw KEY=VALUE pairs of mem-budget.env.example."""
+    values = {}
+    for line in (COMPOSE_DIR / "mem-budget.env.example").read_text().splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        values[key.strip()] = value.strip()
+    return values
+
+
+def test_limits_include_the_standalone_prewarm():
+    values = _example_values()
+    assert set(values) == {"FABRIC_MEM_LIMIT_" + name for name in ("POSTGRES", "WEB", "WORKER", "PREWARM")}
+    assert _bounded_limit(values["FABRIC_MEM_LIMIT_PREWARM"]) == 1024 ** 3
+    assert sum(_bounded_limit(value) for value in values.values()) <= MAX_BUDGET_BYTES
+    assert "--checkpoint-memory" in (COMPOSE_DIR / "mem-budget.env.example").read_text()
+    assert "--checkpoint-memory)" in (COMPOSE_DIR / "deploy.sh").read_text()
+
+
 def test_the_budget_env_example_matches_the_compose_variables():
     """mem-budget.env.example must name the variables compose.yaml actually substitutes.
 
@@ -136,12 +156,7 @@ def test_the_budget_env_example_matches_the_compose_variables():
     if not example.exists():
         pytest.skip("mem-budget.env.example not present")
 
-    defined = set()
-    for line in example.read_text().splitlines():
-        line = line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        defined.add(line.split("=", 1)[0].strip())
+    defined = set(_example_values())
 
     used = {
         m.group(1)
@@ -153,6 +168,7 @@ def test_the_budget_env_example_matches_the_compose_variables():
     assert not missing, (
         f"compose.yaml reads {sorted(missing)} but mem-budget.env.example does not define them; "
         f"the example defines {sorted(defined)} instead")
+    assert defined - used == {"FABRIC_MEM_LIMIT_PREWARM"}
 
 
 def test_an_unbounded_core_service_is_reported():
