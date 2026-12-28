@@ -24,12 +24,13 @@ VERSION = 1
 # skills/summary in the repo root is a symlink to it for discoverability next to the other skills.
 SOURCE = Path(__file__).resolve().parent / "skill_data" / "summary"
 MANIFEST_NAME = ".summary-manifest.json"
-SKILLS = ("summary", "handoff", "herdr-join", "ship", "herdr-update", "herdr-sweep")  # only summary has a Pi prompt template (Pi's built-in /handoff owns that name; herdr-join is reached as /herdr::join or the skill)
+SKILLS = ("summary", "handoff", "herdr-join", "ship", "herdr-update", "herdr-sweep", "device-sound")  # only summary has a Pi prompt template (Pi's built-in /handoff owns that name; herdr-join is reached as /herdr::join or the skill)
 HANDOFF_SOURCE = Path(__file__).resolve().parent / "skill_data" / "handoff"
 JOIN_SOURCE = Path(__file__).resolve().parent / "skill_data" / "herdr-join"
 SHIP_SOURCE = Path(__file__).resolve().parent / "skill_data" / "ship"
 UPDATE_SOURCE = Path(__file__).resolve().parent / "skill_data" / "herdr-update"
 SWEEP_SOURCE = Path(__file__).resolve().parent / "skill_data" / "herdr-sweep"
+SOUND_SOURCE = Path(__file__).resolve().parent / "skill_data" / "device-sound"
 
 
 def _source(skill: str) -> Path:
@@ -43,6 +44,8 @@ def _source(skill: str) -> Path:
         return UPDATE_SOURCE
     if skill == "herdr-sweep":
         return SWEEP_SOURCE
+    if skill == "device-sound":
+        return SOUND_SOURCE
     return SOURCE if skill == "summary" else HANDOFF_SOURCE  # SOURCE is read late so tests can repoint it
 
 
