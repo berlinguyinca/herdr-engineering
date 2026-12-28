@@ -324,9 +324,13 @@ def classify_pr(facts: PrFacts, now: float, policy: CiPolicy | None = None,
                            "(a missing approval or a stale branch: only --admin or a rebase moves it)",
                            CiAction.ESCALATE)
         hard = True
+    elif facts.pipeline_mode_on and facts.auto_merge:
+        verdict = _Verdict(CiClass.GREEN, "converged and green; .herdr/pipeline.yaml is mode on and auto-merge is "
+                           "armed: GitHub merges, nobody merges by hand", CiAction.NONE)
     elif facts.pipeline_mode_on:
-        verdict = _Verdict(CiClass.GREEN, "converged and green; .herdr/pipeline.yaml is mode on: GitHub merges once "
-                           "`herdr-eng ship` has armed auto-merge, nobody merges by hand", CiAction.NONE)
+        verdict = _Verdict(CiClass.GREEN, "converged and green, but auto-merge is not armed, so GitHub will not merge "
+                           "it: run `herdr-eng ship` again (.herdr/pipeline.yaml is mode on, nobody merges by hand)",
+                           CiAction.SHIP_VIA_HERDR_ENG)
     elif facts.auto_merge:
         verdict = _Verdict(CiClass.GREEN, "converged and green; auto-merge is already armed", CiAction.NONE)
     else:

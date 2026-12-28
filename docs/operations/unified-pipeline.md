@@ -14,6 +14,8 @@ The `.herdr/pipeline.yaml` on the pull request's base branch enrols it; the file
 
    GitHub refuses to arm a pull request that nothing required is holding back ("unstable status"), which is the usual outcome while a fast check is the only required one. So make the Woodpecker checks and `Opus local review` required first, and only then retire the old sweep with `herdr-eng fleet retire-pollers` (`--dry-run` shows what it would do); in the other order, pull requests stay open or merge without waiting for the tests.
 
+   `retire-pollers` is not limited to this repository. It also stops `autospec-fleet-sync`, and on bender (2026-12-27) the same always-on service posts `Opus agent review` for other repositories, which `github-fleet-automerge` waits for. Check what a host still serves before running it there.
+
 ## What auto-merge waits for
 
 Native auto-merge waits **only** for the checks that GitHub's branch protection or rulesets require. It knows nothing of any wider list of gates, so a check that is not required there can still be running, or have failed, when the pull request merges. Branch protection must therefore require every check that has to pass.

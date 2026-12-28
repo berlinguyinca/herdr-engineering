@@ -963,9 +963,14 @@ def test_native_observation_refreshes_only_target_control(planning):
         ({"missionSource": "snapshot", "missions": []}, None),
         ({"missionSource": "runtime"}, None),
         ({"missions": []}, None),
+        ({"runtime": {"capabilities": ["session.reload"]}}, []),
+        ({"runtime": {"capabilities": None}}, []),
+        # a runtime that supports missions must send its list; a missing one is not "none"
+        ({"runtime": {"capabilities": ["mission.resumeAfterMaintenance"]}}, None),
+        ({"runtime": {"capabilities": ["mission.resume.selected-model.v1"]}}, None),
     ],
 )
-def test_only_a_runtime_that_reports_no_mission_fields_counts_as_having_none(data, expected):
+def test_only_a_runtime_without_mission_support_may_leave_out_the_mission_fields(data, expected):
     from herdr_engineering.pi_recovery import _reported_missions
 
     assert _reported_missions(data) == expected
