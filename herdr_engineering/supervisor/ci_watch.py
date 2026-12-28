@@ -6,9 +6,9 @@ reports; GitHub Actions is never assumed, never read as a gate and never recomme
 action (what the rules say would help) and the EFFECTIVE one (what the `ci:` policy lets the supervisor propose; every
 push or merge is ESCALATE by default). Nothing here executes anything: no push, no merge, no retrigger.
 
-Hard rules: where `.herdr/pipeline.yaml` is `mode: on` CI merges and nobody merges by hand, so MERGE_WHEN_GREEN is never
-recommended there and a fix goes through `herdr-eng ship`; a held, draft, conflicting or review-blocked PR (or one that
-would need --admin or a force) always ESCALATEs."""
+Hard rules: where `.herdr/pipeline.yaml` is `mode: on`, `herdr-eng ship` arms auto-merge, GitHub merges and nobody
+merges by hand, so MERGE_WHEN_GREEN is never recommended there and a fix goes through `herdr-eng ship`; a held, draft,
+conflicting or review-blocked PR (or one that would need --admin or a force) always ESCALATEs."""
 
 from __future__ import annotations
 
@@ -325,8 +325,8 @@ def classify_pr(facts: PrFacts, now: float, policy: CiPolicy | None = None,
                            CiAction.ESCALATE)
         hard = True
     elif facts.pipeline_mode_on:
-        verdict = _Verdict(CiClass.GREEN, "converged and green; .herdr/pipeline.yaml is mode on, CI merges, nobody "
-                           "merges by hand", CiAction.NONE)
+        verdict = _Verdict(CiClass.GREEN, "converged and green; .herdr/pipeline.yaml is mode on: GitHub merges once "
+                           "`herdr-eng ship` has armed auto-merge, nobody merges by hand", CiAction.NONE)
     elif facts.auto_merge:
         verdict = _Verdict(CiClass.GREEN, "converged and green; auto-merge is already armed", CiAction.NONE)
     else:
