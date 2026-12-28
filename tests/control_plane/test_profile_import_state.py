@@ -47,7 +47,7 @@ def _capsule(repo: ControlPlaneRepo) -> dict:
 
 @pytest.fixture()
 def filled_repo() -> ControlPlaneRepo:
-    """A repository with real content in every long-lived structure the spec's W2 table names."""
+    """A repository with both shared records and separately stored private state."""
     repo = ControlPlaneRepo(now=lambda: 1_000)
     repo.upsert_host("h1", "host-one", "10.0.0.1")
     repo.upsert_mission("m1", title="Memory profile", purpose="measure the import phases")
@@ -55,6 +55,15 @@ def filled_repo() -> ControlPlaneRepo:
     repo.upsert_service("h1", "web", 8080)
     for index in range(40):
         repo.record_event("task", f"t{index}", "TaskUpdated", {"index": index, "body": "x" * 200})
+    repo._checkpoint_host_projection = {"h1": {"latest": {"cpu": 15}}}
+    other = ControlPlaneRepo(now=lambda: 1_000)
+    message = other.record_event(
+        "collab",
+        "log",
+        "message.created",
+        {"org_id": "o", "correlation_id": "c", "created_at": other._stamp(), "text": "private"},
+    )
+    repo._collab_replay.append(message)
     return repo
 
 
@@ -128,6 +137,8 @@ def test_profile_measures_the_real_restore(capsule_file: Path):
     target = ControlPlaneRepo(now=lambda: 1_000)
     profile(capsule_file, repo=target)
     # import_state ran for real: the mission in the capsule is on the restored repo.
+    assert target._collab_replay[0]["payload"]["text"] == "private"
+    assert target._checkpoint_host_projection["h1"]["latest"]["cpu"] == 15
     assert "m1" in target._missions
     assert target._missions["m1"]["title"] == "Memory profile"
 
@@ -188,7 +199,7 @@ def test_render_table_lists_every_phase_and_structure(capsule_file: Path):
         assert phase in text
     for name in ("_events", "_missions", "_token_usage"):
         assert name in text
-    assert "MiB" in text or "KiB" in text or "B" in text
+    assert any(row.startswith("_events ") and "KiB" in row for row in text.splitlines())
 
     # --top narrows the rows but never the headers.
     narrowed = render_table(stats, structure_stats(target), top=1)
@@ -237,7 +248,7 @@ def test_main_reports_a_missing_capsule(capsule_file: Path, tmp_path: Path, caps
 
 
 def test_phase_order_is_the_order_import_state_reports():
-    """PHASE_NAMES documents the real boundary order; the reducer's markers are the source of truth."""
+    """REPORTED_PHASES documents the real boundary order; the reducer's markers are the source of truth."""
     import inspect
 
     from herdr_engineering.control_plane import repo as repo_module

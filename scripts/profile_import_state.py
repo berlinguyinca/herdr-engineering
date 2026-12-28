@@ -27,6 +27,7 @@ from typing import Any
 if __package__ in (None, ""):  # run as a script: make the checkout importable
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from herdr_engineering.control_plane.projection_checkpoint import CORE_FIELDS, restore_projection  # noqa: E402
 from herdr_engineering.control_plane.projection_store import (  # noqa: E402
     SECTION_MAGIC,
     CheckpointInvalid,
@@ -164,8 +165,13 @@ def read_capsule(capsule_path: str | Path) -> dict[str, Any]:
 
 
 def profile(capsule_path: str | Path, *, repo: ControlPlaneRepo | None = None) -> list[PhaseStat]:
-    """Restore the repo section. Snapshot the tracer counters at each reported phase."""
-    state = read_capsule(capsule_path).get("repo")
+    """Profile a checkpoint-only restore, without rows from an external database.
+
+    The first phase includes preparation before import_state. The tail includes
+    restoring the other checkpoint owners after the final repo phase.
+    """
+    capsule = read_capsule(capsule_path)
+    state = capsule.get("repo")
     if not isinstance(state, dict):
         raise CheckpointInvalid("capsule has no 'repo' section to import")
     target = repo if repo is not None else ControlPlaneRepo()
@@ -179,7 +185,14 @@ def profile(capsule_path: str | Path, *, repo: ControlPlaneRepo | None = None) -
         logger.addHandler(recorder)
         if not logger.isEnabledFor(logging.INFO):
             logger.setLevel(logging.INFO)
-        target.import_state(state)
+        restore_projection(
+            target,
+            capsule,
+            full_streams={},
+            tail_rows=[],
+            structured={name: [] for name in CORE_FIELDS},
+            coverage=capsule["coverage"],
+        )
         if not recorder.stats:
             raise RuntimeError(
                 "No import_state boundaries observed. Check the repository logging settings."
@@ -278,13 +291,13 @@ def main(argv: list[str] | None = None) -> int:
     repo = ControlPlaneRepo()
     try:
         phases = profile(path, repo=repo)
-    except (CheckpointInvalid, OSError, ValueError, RuntimeError) as exc:
+        structures = structure_stats(repo)
+    except (CheckpointInvalid, OSError, KeyError, TypeError, ValueError, RuntimeError) as exc:
         print(
             f"profile_import_state: could not profile checkpoint ({type(exc).__name__})",
             file=sys.stderr,
         )
         return 2
-    structures = structure_stats(repo)
     record = as_json(path, phases, structures)
     text = json.dumps(record, indent=2, sort_keys=True)
     if args.json:
