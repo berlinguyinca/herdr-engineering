@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import ipaddress
+import json
 import re
+import time
 from functools import lru_cache
+from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 
 import segno
@@ -56,3 +59,40 @@ def codes(gateways: dict[str, str] | None) -> list[dict[str, str]]:
     if 1 < len(hosts) <= 50 and sum(len(address) + 20 for address in hosts) <= 900:
         result.insert(0, item(f"All {len(hosts)} computers", hosts))
     return result
+
+
+def _discovered(directory: Path, now: float) -> dict[str, str]:
+    path = directory / "gateways.json"
+    try:
+        if path.is_symlink() or not path.is_file() or path.stat().st_mode & 0o077:
+            return {}
+        with path.open("rb") as file:
+            data = json.loads(file.read(65537))
+        if not 0 <= now - data["updated"] <= 300:
+            return {}
+        entries = data["gateways"]
+        if not isinstance(entries, dict) or len(entries) > 100:
+            return {}
+        result = {}
+        for label, url in entries.items():
+            if not label.strip() or len(label) > 130 or not isinstance(url, str):
+                return {}
+            if not url.startswith("http://") or not (urlsplit(url).hostname or "").endswith(
+                ".ts.net"
+            ):
+                return {}
+            result[label] = _address(url)
+        return result
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return {}
+
+
+def enrollment(
+    manual: dict[str, str] | None, directory: Path, *, now: float | None = None
+) -> list[dict[str, str]]:
+    if manual is not None and not isinstance(manual, dict):
+        raise ValueError("invalid gateway mapping")
+    combined = dict(manual or {})
+    for label, url in _discovered(directory, time.time() if now is None else now).items():
+        combined.setdefault(label, url)
+    return codes(combined)

@@ -322,7 +322,7 @@ class ControlPlaneServer:
                  artifact_job_manager=None, artifact_review_manager=None,
                  artifact_acl=None, handoff_registry=None,
                  collab=None, collab_tls_terminated=False,
-                 collab_require_https=False, fleet_config=None, ci_actions=False, federation_source=None,
+                 collab_require_https=False, fleet_config=None, enrollment_dir=Path("/run/herdr-enrollment"), ci_actions=False, federation_source=None,
                  public_port=None, public_host=None, collab_only=False,
                  operator_port=None, operator_user=None, operator_email=None,
                  operator_hosts=(), collab_operator_url=None, collab_dashboard_hosts=(),
@@ -616,6 +616,7 @@ class ControlPlaneServer:
                 f"{host!r} without collab_tls_terminated (bearer credentials "
                 "require TLS)")
         self.fleet_config = fleet_config
+        self.enrollment_dir = enrollment_dir
         from .memory_explorer import MemoryExplorer
         self.memory = MemoryExplorer(repo, lambda: memory_config if memory_config is not None else self._control_plane_value(fleet_config, "memory"), memory_adapter)
         # callable(urls, source_machine) -> {'resolutions': [...]}; None when no fabric gateway is configured
@@ -4312,12 +4313,12 @@ def _make_handler(server, public=False, operator=False, fabric=False):
         def _api_post(self, parts, resource):
             r = server.repo
             if resource == "app-enrollment" and len(parts) == 4:
-                from .app_enrollment import codes
+                from .app_enrollment import enrollment
                 if self._read_json() != {}:
                     return self._json({"error": "no parameters accepted"}, 400)
                 try:
                     config = server.fleet_config.secure_section("control_plane") if server.fleet_config else {}
-                    items = codes(config.get("terminal_gateways"))
+                    items = enrollment(config.get("terminal_gateways"), server.enrollment_dir)
                 except ValueError:
                     return self._json({"error": "Invalid terminal gateway configuration"}, 503)
                 return self._json({"codes": items})

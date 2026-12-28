@@ -16,6 +16,7 @@ export function mountEnrollment(container, client) {
     if (!details.open) {
       generation++;
       panel.replaceChildren();
+      button.textContent = "Show enrollment codes";
       status.textContent = "";
       button.disabled = false;
     }
@@ -24,7 +25,7 @@ export function mountEnrollment(container, client) {
     const current = ++generation;
     panel.replaceChildren();
     button.disabled = true;
-    status.textContent = "Reading configured gateways…";
+    status.textContent = "Checking available computers…";
     try {
       const { codes } = await client.request("/api/v1/app-enrollment", {
         method: "POST",
@@ -33,7 +34,7 @@ export function mountEnrollment(container, client) {
       if (current !== generation || !container.isConnected) return;
       if (!codes.length) {
         status.textContent =
-          "No computers configured. Ask the operator to add terminal gateways to the fleet configuration.";
+          "No gateways available. Start a terminal gateway and refresh, or ask the operator to configure an address.";
         return;
       }
       const select = document.createElement("select");
@@ -74,6 +75,7 @@ export function mountEnrollment(container, client) {
       };
       panel.append(select, image, link, input, copy);
       select.onchange();
+      button.textContent = "Refresh enrollment codes";
     } catch (error) {
       if (current === generation)
         status.textContent = [401, 403].includes(error.status)

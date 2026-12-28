@@ -37,8 +37,8 @@ for (const width of [390, 1440]) {
         "address",
       );
     expect(await addresses()).toEqual([
-      "http://desktop.example.ts.net:29990",
       "https://laptop.example:443",
+      "http://desktop.example.ts.net:29990",
     ]);
     await selector.selectOption({ label: "Laptop" });
     expect(await addresses()).toEqual(["https://laptop.example:443"]);

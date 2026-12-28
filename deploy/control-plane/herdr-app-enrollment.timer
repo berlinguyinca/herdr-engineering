@@ -1,0 +1,10 @@
+[Unit]
+Description=Check installed HerdR terminal gateways every two minutes
+
+[Timer]
+OnStartupSec=15s
+OnUnitInactiveSec=2min
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target
