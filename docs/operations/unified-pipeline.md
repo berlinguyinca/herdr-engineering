@@ -4,7 +4,7 @@ Status: herdr-engineering is enrolled at `mode: on` (owner-approved): changes sh
 
 ## What it does
 
-The `.herdr/pipeline.yaml` on the pull request's base branch enrols it; the file on the shipped branch does not decide.
+The `.herdr/pipeline.yaml` on the pull request's base branch enrols it; the file on the shipped branch does not decide. Two local conveniences do read the checked-out branch's file: whether `ship` installs the pre-push hook, and the `trusted_logins` warning.
 
 1. `herdr-eng ship` reviews your branch locally with Opus, pushes the approved commit by SHA, opens the pull request and posts the `Opus local review` status.
    The review runs in rounds, at most 50 per branch (exit 4 after that). A fresh reviewer starts each round, so `ship` keeps a per-branch ledger of earlier findings in `<git-common-dir>/herdr-review/ledger.json` (reset when the branch is recreated or approved) and shows the newest ones to the reviewer: do not re-raise fixed findings, never undo a change made for an earlier finding, report regressions as `REGRESSION of round N:`. Mechanically, a finding raised, then absent, then raised again is a regression round (marked "regression of round N", not progress); 3 regression rounds, or one finding unchanged in 4 consecutive rounds, stop `ship` with exit 4 and "review is oscillating": tell the owner, do not retry.

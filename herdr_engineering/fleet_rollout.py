@@ -1004,11 +1004,10 @@ def _session(plan, state, transport, target, root, save):
     if missions and MISSION_RESUME not in capabilities:
         state["status"] = "bootstrap_required"
         return
-    if missions:
-        # Saved before any reload: a later pass only ever sees the new runtime's inventory.
-        state["reportedMissions"] = sorted(
-            {*state.get("reportedMissions", []), *(_identifier(m["id"]) for m in missions)}
-        )
+    if runtime.get("commit") != plan["revision"] and MISSION_RESUME in capabilities:
+        # The old runtime's latest inventory, saved before the reload because later passes only see
+        # the new runtime's. Replaced, not merged: a mission that ended here was not lost.
+        state["reportedMissions"] = sorted(_identifier(m["id"]) for m in missions)
     activation_needed = (
         runtime.get("commit") != plan["revision"] or runtime.get("pending") is not False
     )

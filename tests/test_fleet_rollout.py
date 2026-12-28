@@ -1003,6 +1003,35 @@ def test_a_mission_the_new_runtime_loses_is_reported_missing(tmp_path):
         assert "retiredMissions" not in session
 
 
+def test_a_mission_that_ends_on_the_old_runtime_is_not_missing_after_the_reload(tmp_path):
+    store, plan = setup_rollout(tmp_path)
+    wire = Wire()
+    data = wire.rows["bender"]["reply"]["data"]
+    normal, busy = wire.maintenance, True
+
+    def busy_at_first(target, root, instance, request):
+        if request["action"] == "prepare" and busy:
+            return {
+                "maintenance": {
+                    "operationId": request["operationId"],
+                    "action": "prepare",
+                    "status": "skipped",
+                    "result": {"status": "busy"},
+                }
+            }
+        return normal(target, root, instance, request)
+
+    wire.maintenance = busy_at_first
+    first = _bender(apply(store, plan, wire))
+    assert first["status"] == "pending"
+    assert first["reportedMissions"] == ["M1"]
+    data["missions"] = []  # M1 finished while the old runtime was still loaded
+    busy = False
+    session = _bender(apply(store, plan, wire))
+    assert session["status"] == "complete"
+    assert "retiredMissions" not in session
+
+
 def test_malformed_mission_inventory_after_activation_blocks_the_session(tmp_path):
     store, plan = setup_rollout(tmp_path)
     wire = UpgradedWire(lambda data: data.update(missions={}))

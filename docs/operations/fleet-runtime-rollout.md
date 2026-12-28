@@ -191,7 +191,7 @@ must exhibit a later meaningful-progress timestamp or a named future wait after
 activation; resume acknowledgment or a running status alone does not complete the
 rollout. An expired wait is re-evaluated on the next apply.
 
-The plan keeps the mission IDs a session reported before its reload. If the activated
+The plan keeps the mission IDs a session last reported before its reload. If the activated
 runtime has no missions (no resume capability and no mission), the session's
 `retiredMissions` lists them as retired by the release, and later passes keep that record.
 If the runtime still has missions and one of them is gone, the session is
