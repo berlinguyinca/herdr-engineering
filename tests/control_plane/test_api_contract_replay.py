@@ -47,6 +47,13 @@ async def _seed(dsn):
                     "m1",
                     json.dumps({"title": "Test work", "stage": "active"}),
                 ),
+                (
+                    "metrics",
+                    "HostStateObserved",
+                    "host_metrics",
+                    "desk",
+                    json.dumps({"state": {}, "latest": {"cpu": 5.0, "at": "2026-01-01T00:00:00Z"}}),
+                ),
                 ("host-start", "HostRegistered", "host", "desk", json.dumps({"host_name": "desk"})),
                 (
                     "usage-sample",
@@ -86,8 +93,13 @@ def test_record_replay_and_drift(tmp_path, capsys):
         )
         output = tmp_path / "record.json"
         args = ["--restored-socket", socket, "--database", "contract_restored", "--user", "t"]
-        assert main([*args, "--record", str(output)]) == 0
-        data = json.loads(output.read_text())
+        assert main([*args, "--record", str(output), "--as-of", "1767312000"]) == 0
+        baseline = json.loads(output.read_text())
+        data = baseline["routes"]
+        assert any(
+            problem["message"] == "No report for 1440 min"
+            for problem in data["/api/v1/hosts"]["body"]["hosts"][0]["problems"]
+        )
         assert set(data) == set(calls)
         assert all(v["status"] == 200 for v in data.values())
         assert data["/api/v1/sessions"]["body"]["sessions"][0]["model"] == "local"
@@ -100,7 +112,7 @@ def test_record_replay_and_drift(tmp_path, capsys):
         assert output.stat().st_mode & 0o777 == 0o600
         assert main([*args, "--replay", str(output)]) == 0
         data["/api/v1/sessions"]["body"]["sessions"][0]["model"] = "unexpected-private-value"
-        output.write_text(json.dumps(data))
+        output.write_text(json.dumps(baseline))
         assert main([*args, "--replay", str(output)]) == 1
         logged = capsys.readouterr()
         assert "/api/v1/sessions" in logged.out

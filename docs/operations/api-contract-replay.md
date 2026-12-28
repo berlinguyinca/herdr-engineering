@@ -21,6 +21,7 @@ responses. Keep them in an ignored private directory. New files are created
 with mode 0600 and existing files are never overwritten.
 
 The request list is in `tests/control_plane/fixtures/api_contract_calls.json`.
+The recording pins the repository clock for both runs, including host freshness. Use `--as-of` with UTC epoch seconds to choose the initial instant.
 Comparisons preserve status, field presence, nulls, array order and stored event
 timestamps. Computed report ages and the health probe's build identifiers are
 normalized. Before changing a baseline, investigate legitimate time-window or

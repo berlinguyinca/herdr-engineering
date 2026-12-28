@@ -14,6 +14,7 @@ import os
 import re
 import secrets
 import threading
+import time
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -73,9 +74,9 @@ def differences(expected: dict, actual: dict) -> list[str]:
     )
 
 
-def capture(dsn: str) -> dict:
+def capture(dsn: str, as_of: float) -> dict:
     source = PostgresSource(dsn=dsn, use_checkpoints=False)
-    repo = ControlPlaneRepo()
+    repo = ControlPlaneRepo(now=lambda: as_of)
     try:
         load_into(repo, source)
     finally:
@@ -107,6 +108,9 @@ def main(argv: list[str] | None = None) -> int:
         "--database", required=True, help="restored database name ending in _restored"
     )
     parser.add_argument("--user", required=True)
+    parser.add_argument(
+        "--as-of", type=float, help="UTC epoch seconds for initial recording (default now)"
+    )
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--record", type=Path)
     action.add_argument("--replay", type=Path)
@@ -124,7 +128,17 @@ def main(argv: list[str] | None = None) -> int:
             "default_transaction_read_only": "on",
         }
     )
-    actual = capture(f"postgresql:///{args.database}?{query}")
+    if args.replay and args.as_of is not None:
+        parser.error("Replay uses the original recording time")
+    baseline = json.loads(args.replay.read_text()) if args.replay else None
+    as_of = (
+        baseline["as_of"]
+        if args.replay
+        else (args.as_of if args.as_of is not None else time.time())
+    )
+    if type(as_of) not in (float, int) or not 0 <= as_of < 253402300799:
+        parser.error("Invalid recording time")
+    actual = capture(f"postgresql:///{args.database}?{query}", as_of)
     if args.record:
         failed = [p for p, v in actual.items() if v["status"] != 200]
         if failed:
@@ -133,11 +147,11 @@ def main(argv: list[str] | None = None) -> int:
         with os.fdopen(
             os.open(args.record, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w"
         ) as output:
-            json.dump(actual, output, sort_keys=True, indent=2)
+            json.dump({"as_of": as_of, "routes": actual}, output, sort_keys=True, indent=2)
             output.write("\n")
         print("Recorded", len(actual), "dashboard routes")
         return 0
-    changed = differences(json.loads(args.replay.read_text()), actual)
+    changed = differences(baseline["routes"], actual)
     if changed:
         print("Changed routes", *changed)
         return 1
