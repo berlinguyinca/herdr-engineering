@@ -191,6 +191,7 @@ def test_a_watcher_reads_the_conversation_and_asks_again_cheaply(tmp_path, far):
         response = await client.get("/v1/panes/w1:p1/conversation")
         body = await response.text()
         assert response.status == 200 and [m["text"] for m in json.loads(body)["messages"]] == ["question", "answer"]
+        assert len(json.loads(body)["session_key"]) == 64 and SID not in body
         assert str(tmp_path) not in body
         tag = response.headers["ETag"]
         again = await client.get("/v1/panes/w1:p1/conversation", headers={"If-None-Match": tag})

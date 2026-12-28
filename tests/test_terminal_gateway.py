@@ -587,6 +587,8 @@ def test_a_message_reaches_the_agent_and_its_text_can_be_read(managed, tmp_path,
     async def scenario(client):
         pane = (await (await client.post("/v1/workspaces", json={"agent": "claude"})).json())["pane_id"]
         size = next(p["rect"] for w in snapshot()["layouts"] for p in w["panes"] if p["pane_id"] == pane)
+        stale = await client.post(f"/v1/panes/{pane}/message", json={"text": "wrong session"}, headers={"X-Herdr-Session": "a" * 64})
+        assert stale.status == 409 and not h.submitted.exists()
         for text in said:
             response = await client.post(f"/v1/panes/{pane}/message", json={"text": text})
             assert response.status == 200, await response.text()
@@ -603,8 +605,8 @@ def test_a_message_reaches_the_agent_and_its_text_can_be_read(managed, tmp_path,
         assert (await client.get("/v1/panes/w99:p9/text")).status == 404
     drive(Gateway(config(tmp_path, **({"ssh_host": "far"} if ssh else {})), whois=lambda ip: IPAD, env=env), scenario)
     log = [e for e in audit(tmp_path) if e["action"] == "agent.message"]
-    assert [e["status"] for e in log if e["event"] == "changed"] == [200, 200, 200, 404]
-    assert log[0]["input_bytes"] == len(said[0]) and "hello" not in json.dumps(log)
+    assert [e["status"] for e in log if e["event"] == "changed"] == [409, 200, 200, 200, 404]
+    assert any(e.get("input_bytes") == len(said[0]) for e in log) and "hello" not in json.dumps(log)
 
 
 def test_an_agent_that_waits_for_a_decision_gets_no_message(tmp_path):

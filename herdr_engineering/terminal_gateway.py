@@ -66,6 +66,7 @@ from .terminal_gateway_sessions import (
     MAX_FILE_BYTES,
     SessionReader,
     StoreFull,
+    _session_key,
     agent_kinds,
     fabric_names,
     overview,
@@ -622,6 +623,12 @@ class Gateway:
 
         async def work() -> tuple[int, dict[str, Any]]:
             try:
+                expected = request.headers.get("X-Herdr-Session")
+                if expected is not None:
+                    snapshot = await self._snapshot()
+                    current = next((p for p in snapshot.get("panes", []) if isinstance(p, dict) and p.get("pane_id") == pane), {})
+                    if expected != _session_key(current):
+                        return 409, {"error": "The agent session changed. Nothing was sent."}
                 await self._herdr("agent", "prompt", pane, text)
             except HerdrError as exc:
                 if exc.code == "agent_blocked":

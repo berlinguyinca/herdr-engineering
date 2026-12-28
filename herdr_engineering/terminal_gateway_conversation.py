@@ -16,7 +16,14 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from .terminal_gateway_sessions import _SESSION_ID, SessionReader, _dict, _object, _tail
+from .terminal_gateway_sessions import (
+    _SESSION_ID,
+    SessionReader,
+    _dict,
+    _object,
+    _session_key,
+    _tail,
+)
 
 DEFAULT_MESSAGES, MAX_MESSAGES = 30, 100
 MAX_MESSAGE_BYTES = 64 * 1024
@@ -237,7 +244,10 @@ def of_pane(snapshot: dict, pane: str, reader: SessionReader, limit: int) -> dic
     found = next((p for p in panes if isinstance(p, dict) and p.get("pane_id") == pane), None) if isinstance(panes, list) else None
     if found is None:
         return {"error": {"code": "pane_not_found"}}
-    return conversation(reader, found.get("agent"), found.get("agent_session"), limit) or {"error": {"code": "no_conversation"}}
+    answer = conversation(reader, found.get("agent"), found.get("agent_session"), limit)
+    if answer is None:
+        return {"error": {"code": "no_conversation"}}
+    return {**answer, "session_key": _session_key(found)}
 
 
 def command(arguments: list[str]) -> int:
