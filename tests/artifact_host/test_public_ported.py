@@ -391,3 +391,14 @@ def test_framed_sibling_navigation(host: Host) -> None:
         assert child.header("ETag") != direct.header("ETag")
         if name == "doc.pdf":
             assert child.header("Content-Disposition") == "attachment"
+
+
+def test_public_sibling_frame_needs_no_html_injection_anchor(host: Host) -> None:
+    files = {**FILES, "bare.html": b"<p>hello</p>", "large.html": b"x" * (2**21 + 1)}
+    share = host.seed_share(files)
+    for name in ("bare.html", "large.html"):
+        path = f"/s/{share.token}/f/{name}"
+        response = host.get(path, {"Sec-Fetch-Dest": "iframe"})
+        assert response.status == 200 and response.body == files[name]
+        assert "frame-ancestors 'self'" in (response.header("Content-Security-Policy") or "")
+        assert "frame-ancestors 'none'" in (host.get(path).header("Content-Security-Policy") or "")

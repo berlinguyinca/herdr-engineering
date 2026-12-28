@@ -295,8 +295,10 @@ operations return a ticket; poll it with `artifact_result`.
   through a public member link, and a page whose markup cannot be proven safe to label (for example a script
   containing `a <!b`, or content before `<body>` other than head elements) is refused rather than shared.
 * **The "Shared by" banner.** Pages opened through your link carry a banner naming you, so readers know who
-  published them. It is added to HTML pages only, and it is a hint, not a guarantee: the page's own styles or
-  scripts can hide it. The real limits are the sandbox the page runs in, the audience, the expiry and revoking.
+  published them. On HTML pages the host displays this banner and the sign-in controls above the sandboxed content.
+  The author's scripts cannot change them. Links to files in the share stay in the sandbox. External navigation and
+  pop-ups are blocked to protect the sign-in area. To visit an external site, copy its address and open it separately.
+  Audience, expiry and revocation still govern access.
 * **The link is shown once.** The secret link appears a single time, when you approve the share. If you lose it,
   revoke that share and share again. Nobody, including the operator, can show it to you a second time.
 * **Operator oversight.** The operator can see every member link and revoke any of them.

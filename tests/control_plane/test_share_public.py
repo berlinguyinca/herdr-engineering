@@ -1279,3 +1279,16 @@ def test_framed_sibling_navigation(tmp_path):
         assert headers["etag"] != direct["etag"]
     finally:
         e.close()
+
+
+def test_public_sibling_frame_needs_no_html_injection_anchor(tmp_path):
+    files = {"index.html": SCRIPTY, "bare.html": NO_ANCHOR, "large.html": b"x" * (2**21 + 1)}
+    env = Env(tmp_path, files=files)
+    try:
+        for name in ("bare.html", "large.html"):
+            status, headers, data = env.request("GET", f(name), {"Sec-Fetch-Dest": "iframe"})
+            assert status == 200 and data == files[name]
+            assert "frame-ancestors 'self'" in headers["content-security-policy"]
+            assert "frame-ancestors 'none'" in env.request("GET", f(name))[1]["content-security-policy"]
+    finally:
+        env.close()

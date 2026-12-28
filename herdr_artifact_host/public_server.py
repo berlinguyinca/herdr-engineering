@@ -1328,7 +1328,9 @@ class PublicSurface:
         child = request.headers.getall("Sec-Fetch-Dest", []) == ["iframe"] and (
             bool(state.get("shared_by")) or state.get("audience") == "public"
         )
-        if is_html and (bar or mode_switch is not None or landing or child):
+        # A child is already isolated by the trusted wrapper. Stream its original
+        # bytes even if the document has no injection point or is too large to buffer.
+        if is_html and not child and (bar or mode_switch is not None or landing):
             if size > MODE_SWITCH_MAX_BYTES:
                 if bar:  # a labelled page is never served unlabelled; over the limit it cannot be labelled
                     return await self.deny("html_too_large", share_id, actor)
@@ -1354,7 +1356,7 @@ class PublicSurface:
                         + (MODE_SWITCH_ETAG_SUFFIX if mode_switch is not None else "")
                         + (landing_tag(landing) if landing else "")
                     )
-                    if bar or landing or child:
+                    if bar or landing:
                         injected, csp, variant = framed_page(data, bar + link, csp, child)
                         suffix = variant + suffix
                     return await self.serve_injected(
@@ -1362,16 +1364,16 @@ class PublicSurface:
                     )
                 handle.seek(0)
         # Sibling files may be navigated inside a shared page. Keep direct views unframeable.
-        if child and not is_html:
+        if child:
             etag = etag[:-1] + '-framed-file1"'
         headers = content_headers(name, etag, csp, sandbox_pdf=sandbox_pdf)
-        if child and not is_html:
+        if child:
             # Sandboxed frames cannot load a browser's PDF plug-in. Offer the file as a download.
             headers = [
                 (
                     key,
                     "attachment"
-                    if key == "Content-Disposition"
+                    if key == "Content-Disposition" and not is_html
                     else value.replace("frame-ancestors 'none'", "frame-ancestors 'self'")
                     if key == "Content-Security-Policy"
                     else value,
@@ -1421,7 +1423,7 @@ class PublicSurface:
                 request, handle, item, hashed
             )  # a whole-body stream is always hash-verified
         headers.append(("Content-Length", str(length)))
-        if request.method == "GET" and status == 200 and name == state["entry"]:
+        if not child and request.method == "GET" and status == 200 and name == state["entry"]:
             await self._opened(share_id, actor, {"file": name[:200]})
             await self._claimed(share_id, claim)
         return await self.stream(request, status, headers, handle, start, length)

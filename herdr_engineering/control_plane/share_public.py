@@ -221,9 +221,8 @@ SHARED_BY_BAR = (
     'text-align:center!important;transform:none!important;clip:auto!important;height:auto!important">{text}</div>')
 SHARED_BY_ETAG_SUFFIX = "-b1"
 # The recipient landing bar: "Shared by NAME . title . expires in N days", and for a visitor whose session the server has
-# not verified, the sign-in notice and a link to the sign-in step. Plain markup with inline light styles (the page is
-# the author's, in a sandbox: no script and no stylesheet of ours runs there). It sits in the flow, so the notice never
-# covers the content; ``margin_top`` clears the fixed shared-by label bar when the page has one.
+# not verified, the sign-in notice and a link to the sign-in step. Both controls
+# sit above the author frame in the outer document, with no extra margin.
 LANDING_FALLBACK_SHARER = "a lab member"
 LANDING_NOTICE = ("Sign in with your lab account to add this to your library. Signing in does not change who can "
                   "see it.")
@@ -1118,7 +1117,9 @@ def serve_bundle_file(handler, state: dict, rel_path: str, *, cors: bool = True,
         bar = shared_by_bar(shared_by) if isinstance(shared_by, str) else b""
         child = (handler.headers.get_all("Sec-Fetch-Dest") == ["iframe"]
                  and (isinstance(state.get("shared_by"), str) or state.get("audience") == "public"))
-        if is_html and (bar or mode_switch is not None or landing or child):
+        # A child is already isolated by the trusted wrapper. Stream its original
+        # bytes even if the document has no injection point or is too large to buffer.
+        if is_html and not child and (bar or mode_switch is not None or landing):
             if size > MODE_SWITCH_MAX_BYTES:
                 if bar:      # a labelled page is never served unlabelled
                     deny(handler, state, "banner_unavailable", actor)
@@ -1139,19 +1140,19 @@ def serve_bundle_file(handler, state: dict, rel_path: str, *, cors: bool = True,
                 if injected is not None:
                     suffix = ((SHARED_BY_ETAG_SUFFIX if bar else "") + (MODE_SWITCH_ETAG_SUFFIX if mode_switch is not None else "")
                               + (_landing_tag(landing) if landing else ""))
-                    if bar or landing or child:
+                    if bar or landing:
                         injected, csp, variant = framed_page(data, bar + link, csp, child)
                         suffix = variant + suffix
                     return _serve_with_link(handler, state, name, item, injected, csp, cors=cors, actor=actor,
                                             etag_suffix=suffix, claim=claim, child=child)
         # Sibling files may be navigated inside a shared page. Keep direct views unframeable.
-        if child and not is_html:
+        if child:
             etag = etag[:-1] + '-framed-file1"'
         headers = _content_headers(name, etag, csp, sandbox_pdf=sandbox_pdf)
-        if child and not is_html:
+        if child:
             # Sandboxed frames cannot load a browser's PDF plug-in. Offer the file as a download.
             headers = [
-                (key, "attachment" if key == "Content-Disposition" else
+                (key, "attachment" if key == "Content-Disposition" and not is_html else
                  value.replace("frame-ancestors 'none'", "frame-ancestors 'self'")
                  if key == "Content-Security-Policy" else value)
                 for key, value in headers
@@ -1189,7 +1190,7 @@ def serve_bundle_file(handler, state: dict, rel_path: str, *, cors: bool = True,
         length = end - start + 1 if size else 0
         headers.append(("Content-Length", str(length)))
         _send_headers(handler, status, headers, cors=cors)
-        if handler.command == "GET" and status == 200 and name == state.get("entry"):
+        if not child and handler.command == "GET" and status == 200 and name == state.get("entry"):
             _record_event(handler.server.events.opened, share_id, actor, {"file": name[:200]})
             _record_claim(handler, share_id, claim)
         if handler.command == "HEAD":
