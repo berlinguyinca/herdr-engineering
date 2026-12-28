@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build the control-plane web image from a git ref and roll it, with rollback.
 #
-#   deploy/control-plane/deploy.sh [--ref origin/main] [--dry-run] [--no-fetch]
+#   deploy/control-plane/deploy.sh [--ref origin/main] [--dry-run] [--no-fetch] [--with-dashboard-proxy]
 #                                  [--fleet-config PATH] [--collab-lock-wait SECONDS]
 #                                  [--deploy-lock-wait SECONDS]
 #                                  [--checkpoint-lock-wait SECONDS] [--pause-worker]
@@ -162,7 +162,7 @@ deploy_stat() {
 REF="origin/main"; DRY=0; FETCH=1; ALLOW_DIVERGENT=0; COLLAB_LOCK_WAIT=300; DEPLOY_LOCK_WAIT=600
 CHECKPOINT_LOCK_WAIT=420; PAUSE_WORKER=0; WORKER_PAUSED=0
 CHECKPOINT_TIMEOUT=21600; CHECKPOINT_MEMORY=""; PREWARM_NAME=; PREWARM_PID=
-ALLOW_FULL_REPLAY=0; CHECKPOINT_ONLY=0
+ALLOW_FULL_REPLAY=0; CHECKPOINT_ONLY=0; DASHBOARD=0
 MEMORY_PRIVATE_EGRESS=auto; MEMORY_PRIVATE_EGRESS_RECOVER=""
 MEMORY_PRIVATE_EGRESS_CIDR="172.31.252.32/29"; MEMORY_PRIVATE_EGRESS_CIDR_SET=0
 MEMORY_PRIVATE_EGRESS_GATEWAY="${HERDR_CP_MEMORY_PRIVATE_EGRESS_GATEWAY:-}"
@@ -174,6 +174,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --ref) REF="${2:?--ref needs a value}"; shift 2 ;;
     --dry-run) DRY=1; shift ;;
+    --with-dashboard-proxy) DASHBOARD=1; shift ;;
     --no-fetch) FETCH=0; shift ;;
     --allow-divergent) ALLOW_DIVERGENT=1; shift ;;
     --allow-script-mismatch) ALLOW_SCRIPT_MISMATCH=1; shift ;;
@@ -860,6 +861,14 @@ export HERDR_CP_WEB_EGRESS_GENERATION="$WEB_EGRESS_GENERATION"
 # Every service of ours that runs the herdr-engineering image and reads the fleet
 # config: rolled forward (and back) together on one tag.
 APP_SERVICES=(control-plane-web control-plane-worker llm-proxy fabric-gateway herdr-web)
+# A proxy may run on a non-default port. Never create a listener or change its existing bind.
+if [ "$DASHBOARD" = 1 ]; then
+  export HERDR_DASHBOARD_PROXY_KEY_DIR="$HOME/.config/herdr-engineering/dashboard-proxy"
+  PROXY_BIND="$(grep -E '^HERDR_CP_WEB_BIND=' "$ENV_FILE" | cut -d= -f2- | tr -d "'\"")"
+  HERDR_DASHBOARD_PROXY_PORT="$("$PY" "$STATE_HELPER" dashboard-port "$PROJECT" "$PROXY_BIND" "$HERDR_DASHBOARD_PROXY_KEY_DIR")" || exit 1
+  export HERDR_DASHBOARD_PROXY_PORT
+  APP_SERVICES+=(dashboard-proxy)
+fi
 # herdr-jobs runs its own image, built from the same commit on top of herdr-engineering:$TAG; it rolls forward and back
 # with the rest (rollback_services drops it for a release that predates it).
 [ "$JOBS" = 0 ] || APP_SERVICES+=(herdr-jobs)
@@ -1083,7 +1092,7 @@ fi
 # The selected canonical source stays the forward mount. Snapshots live outside
 # ENV_DIR so cleanup, logout and a failed rollout cannot destroy recovery inputs.
 ATTEMPT="$("$PY" "$STATE_HELPER" prepare "$STATE_DIR" "$CENTRAL_REAL" "$FULL" \
-  "$PREV_COMMIT" "$PREVIOUS_IMAGE" "$COLLAB")" || exit 1
+  "$PREV_COMMIT" "$PREVIOUS_IMAGE" "$COLLAB" "$DASHBOARD")" || exit 1
 if [ "$CENTRAL_HASH" != "$(sha256sum "$ATTEMPT/candidate/fleet-config.yaml" | cut -d' ' -f1)" ]; then
   "$PY" "$STATE_HELPER" outcome "$ATTEMPT" config_changed
   echo "canonical config changed during preparation; refusing to recreate services" >&2
@@ -1418,6 +1427,7 @@ healthy_commit() {
 # fails the deploy even when the web answers health).
 container_of() {
   case "$1" in
+    dashboard-proxy) echo herdr-cp-dashboard-proxy ;;
     control-plane-web) echo herdr-cp-web ;; control-plane-worker) echo herdr-cp-worker ;;
     llm-proxy) echo herdr-llm-proxy ;; fabric-gateway) echo herdr-fabric-gateway ;; collab-public) echo herdr-collab-public ;;
     collab-edge) echo herdr-collab-edge ;; fabric-whois) echo herdr-collab-fabric-whois ;; share-public) echo herdr-share-public ;; *) echo "$1" ;;
@@ -1536,6 +1546,9 @@ forward() {
   HOST_MUTATED=1
   web_egress_before forward || return 1
   install_private "$NEW_LLM" "$LLM_DIR/llm-config.json" || return 1
+  local enrollment="$HOME/.local/state/herdr-engineering/app-enrollment"
+  [ -d "$enrollment" ] || mkdir -p -m 700 "$enrollment" || return 1
+  [ ! -L "$enrollment" ] && [ -O "$enrollment" ] && [ "$(deploy_stat a "$enrollment")" = 700 ] || return 1
   # mount sources of web/worker (and share-public): created here, after the build, never before
   mkdir -p "$HERDR_SHARES_DIR" "$HERDR_SHARE_EVENTS_DIR" && chmod 755 "$HERDR_SHARES_DIR" "$HERDR_SHARE_EVENTS_DIR" \
     || return 1
