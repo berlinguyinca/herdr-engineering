@@ -159,14 +159,14 @@ test('analytics dashboard: a changed counter flashes and counts up; a metric til
  const state=analyticsState();
  await page.addInitScript(()=>{localStorage.setItem('herdr.calm','off');});
  await boot(page,base,'/analytics',api(state));
- await page.locator('[data-field="missions.total"]').waitFor();
+ await page.locator('[data-field="models.total_sessions"]').waitFor();
  await sleep(50);
  await watchFlash(page);
- state.missions.total=16;
+ state.models.total_sessions=16;
  await liveRefresh(page);
- assert.deepEqual(await page.evaluate(()=>[...new Set(window.__flashed)]),['undefined|undefined|missions.total']);
+ assert.deepEqual(await page.evaluate(()=>[...new Set(window.__flashed)]),['undefined|undefined|models.total_sessions']);
  await page.clock.runFor(400);
- assert.equal(await page.locator('[data-field="missions.total"]').textContent(),'16');
+ assert.equal(await page.locator('[data-field="models.total_sessions"]').textContent(),'16');
  await page.evaluate(()=>{location.hash='/analytics/hosts';});
  await page.locator('herdr-metric[label="Healthy"] .hd-metric__value').waitFor();
  await sleep(50);

@@ -144,7 +144,7 @@ function sessionEnvelope(pane, eventType, { host, ws, workspaceName, role, statu
       pane_id: pane,
       herdr_session: server,
       workspace_id: ws,
-      workspace_name: workspaceName,
+      workspace_name: workspaceName === ws ? undefined : workspaceName,
       agent_role: role ?? "",
       status: status ?? "active",
     },

@@ -283,3 +283,10 @@ test("sessions without a workspace do not invent a mission relationship", () => 
     assert.ok(!session.payload.workspace_id);
   }
 });
+
+test("a raw workspace id cannot overwrite the last reported label", () => {
+  const [session] = mapEvent({ HERDR_PLUGIN_EVENT: "pane.agent_detected", HERDR_WORKSPACE_ID: "w1", HERDR_PANE_ID: "w1:p1" },
+    {host: HOST, info: {w1: {title: "w1"}}});
+  assert.equal(session.payload.workspace_id, "w1");
+  assert.equal(session.payload.workspace_name, undefined);
+});
