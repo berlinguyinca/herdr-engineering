@@ -18,6 +18,10 @@ devices that may type, creates and closes workspaces, tabs and panes. Such a dev
 taking its pane over, answer the question a pane shows with keys or a line of text, and store a file for it. A client never
 sends a path or a command: it names a file, the gateway places it.
 
+For the person holding the device it also gives a pane's conversation as text (``terminal_gateway_conversation``), sends the
+sounds and texts agents want heard (``terminal_gateway_events``, ``device_outbox``) and, for devices that may type, tunnels
+to a port on the loopback of the agents' computer (``terminal_gateway_tunnel``).
+
 With ``ssh_host`` set it serves the Herdr of that host instead of this one's: every Herdr command then runs there over SSH.
 That is for a host whose firewall lets SSH in but not the gateway. Who may do what is still decided here.
 
@@ -32,6 +36,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import hashlib
 import ipaddress
 import json
 import logging
@@ -40,6 +45,7 @@ import re
 import secrets
 import shlex
 import ssl
+import sys
 import time
 import unicodedata
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
@@ -51,16 +57,20 @@ from aiohttp import WSCloseCode, WSMsgType, web
 
 from .control_plane.browser_guard import host_ok
 from .fabric_access import DEFAULT_SOCKETS, Identity, TailscaleWhois
+from .terminal_gateway_conversation import DEFAULT_MESSAGES, MAX_MESSAGES, of_pane
+from .terminal_gateway_events import Events
 from .terminal_gateway_sessions import (
     AGENT_KINDS,
     MAX_FILE_BYTES,
     SessionReader,
     StoreFull,
     agent_kinds,
+    fabric_names,
     overview,
     pane_size,
     save_file,
 )
+from .terminal_gateway_tunnel import Tunnels
 
 log = logging.getLogger(__name__)
 
@@ -92,7 +102,7 @@ ANSWER_PAUSE = 0.3  # between the text and Return, or the program takes both for
 ANSWER_SETTLE = 1.0  # how long the next answer waits for the screen to change
 _ANSWER_KEYS = ("up", "down", "left", "right", "enter", "esc", "space", "tab", "shift+tab", "backspace")
 FILE_SECONDS = 120  # to store a file, over SSH too
-FEATURES = ("answer", "files", "message", "text")  # so that a client knows without trying
+FEATURES = ("answer", "conversation", "events", "files", "message", "text", "tunnel")  # so that a client knows without trying
 MAX_QUEUED_CHANGES = 8
 _PANE_FIELDS = ("pane_id", "terminal_id", "tab_id", "workspace_id", "agent", "agent_status", "label", "cwd", "focused")
 _KEYS = {"users", "control_nodes", "bind", "port", "hosts", "origins", "tls_cert", "tls_key", "audit_log", "max_streams",
@@ -354,6 +364,9 @@ class Gateway:
         self._changes = asyncio.Lock()  # one change at a time
         self._queued = 0
         self._answering: dict[str, tuple[asyncio.Lock, int]] = {}  # per pane, only while somebody answers or waits to
+        self.max_message, self.records, self.finish = MAX_INPUT_BYTES, _records, _finish
+        self.tunnels = Tunnels(self)
+        self.events = Events(self)
 
     def app(self) -> web.Application:
         app = web.Application(middlewares=[self._guard], client_max_size=MAX_INPUT_BYTES)
@@ -365,6 +378,9 @@ class Gateway:
         app.router.add_post("/v1/panes/{pane}/message", self._message)
         app.router.add_post("/v1/panes/{pane}/answer", self._answer)
         app.router.add_post("/v1/files", self._file)
+        app.router.add_get("/v1/panes/{pane}/conversation", self._conversation)
+        app.router.add_get("/v1/tunnel/{port}", self.tunnels.handle)
+        app.router.add_get("/v1/events", self.events.handle)
         app.router.add_post("/v1/workspaces", self._change("workspace.create"))
         app.router.add_post("/v1/tabs", self._change("tab.create"))
         app.router.add_post("/v1/panes/{pane}/split", self._change("pane.split"))
@@ -377,8 +393,9 @@ class Gateway:
         """End every open terminal now; without this a restart would leave a revoked device its stream for up to a minute."""
         self.stopping.set()
         deadline = time.monotonic() + 8
-        while self.streams and time.monotonic() < deadline:
+        while (self.streams or self.tunnels.open or self.events.devices) and time.monotonic() < deadline:
             await asyncio.sleep(0.02)
+        await self.tunnels.close()
 
     # -- access --------------------------------------------------------------------------------------------------------
     async def _identify(self, peer: str | None) -> tuple[Identity | None, str | None]:
@@ -427,6 +444,17 @@ class Gateway:
 
     def _helper(self, action: str) -> list[str]:
         return [self.cfg.ssh_python, "-m", "herdr_engineering.terminal_gateway_sessions", action]
+
+    def _ssh(self, options: tuple[str, ...], command: str) -> list[str]:
+        """ssh to the agents' host with these further options; ``command`` is one string, already quoted."""
+        return [*_SSH, *options, "--", str(self.cfg.ssh_host), *([command] if command else [])]
+
+    def _relay_command(self, port: int) -> str:
+        return shlex.join([self.cfg.ssh_python, "-m", "herdr_engineering.terminal_gateway_sessions", "tunnel", str(port)])
+
+    def _outbox_argv(self) -> list[str]:
+        python = self.cfg.ssh_python if self.cfg.ssh_host else sys.executable
+        return self._there(python, "-m", "herdr_engineering.terminal_gateway_sessions", "outbox", options=_SSH_OWN)
 
     def _argv(self, *args: str) -> list[str]:
         return self._there(*self._command(), *args)
@@ -503,7 +531,8 @@ class Gateway:
             return found
         snapshot = await self._snapshot()
         found = await asyncio.to_thread(overview, snapshot, self.sessions)  # reads files; the streams must not wait
-        return {"agent_kinds": agent_kinds((self.env or os.environ).get("PATH")), **found}
+        fabric = await asyncio.to_thread(fabric_names)
+        return {"agent_kinds": agent_kinds((self.env or os.environ).get("PATH")), "fabric": fabric, **found}
 
     async def _overview(self, request: web.Request) -> web.Response:
         if self._reading is None or self._reading.done():
@@ -529,6 +558,35 @@ class Gateway:
                 return web.json_response({"error": "no such pane"}, status=404)
             return web.json_response({"error": "herdr did not answer on this host"}, status=502)
         return web.json_response({"text": text.decode("utf-8", "replace")})
+
+    async def _conversation(self, request: web.Request) -> web.Response:
+        """For whoever may read the pane's text. The ETag lets a client ask again at no cost."""
+        try:
+            pane = _id(request.match_info["pane"], _PANE, "pane id")
+            limit = _int(int(request.query.get("limit", str(DEFAULT_MESSAGES))), 1, MAX_MESSAGES)
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+        try:
+            if self.cfg.ssh_host:
+                found = await self._json(self._there(*self._helper("conversation"), pane, str(limit), *self._command()))
+            else:
+                snapshot = await self._snapshot()
+                found = await asyncio.to_thread(of_pane, snapshot, pane, self.sessions, limit)
+            if "error" in found:
+                raise HerdrError(found["error"]["code"])
+            if "messages" not in found:
+                raise HerdrError
+        except HerdrError as exc:
+            if exc.code == "pane_not_found":
+                return web.json_response({"error": "no such pane"}, status=404)
+            if exc.code == "no_conversation":
+                return web.json_response({"error": "this pane has no conversation to read"}, status=409)
+            return web.json_response({"error": "herdr did not answer on this host"}, status=502)
+        body = json.dumps(found).encode()
+        headers = {"ETag": f'"{hashlib.sha256(body).hexdigest()[:32]}"', "Cache-Control": "no-cache"}
+        if request.headers.get("If-None-Match") == headers["ETag"]:
+            return web.Response(status=304, headers=headers)
+        return web.Response(body=body, content_type="application/json", headers=headers)
 
     # -- messages and files --------------------------------------------------------------------------------------------
     async def _recorded(self, request: web.Request, action: str, facts: dict[str, Any], work: Callable[[], Awaitable[tuple[int, dict[str, Any]]]]) -> web.Response:
@@ -832,13 +890,7 @@ class Gateway:
                 await _stop(proc)
             else:
                 await _finish(proc)
-            if not ws.closed:
-                try:
-                    async with asyncio.timeout(5):  # a client that stopped reading must not hold its slot
-                        await ws.send_json({"type": "closed", "reason": reason})
-                        await ws.close(code=code, message=_close_message(reason))
-                except (ConnectionError, TimeoutError):
-                    pass
+            await self.goodbye(ws, code, reason, {"type": "closed", "reason": reason})
             return ws
         finally:
             self.streams -= 1
@@ -893,6 +945,17 @@ class Gateway:
             proc.stdin.write(json.dumps(command).encode() + b"\n")
             await proc.stdin.drain()
         return WSCloseCode.OK, "client left"
+
+    async def goodbye(self, ws: web.WebSocketResponse, code: int, reason: str, last: dict[str, str] | None = None) -> None:
+        if ws.closed:
+            return
+        try:
+            async with asyncio.timeout(5):  # a client that stopped reading must not hold its slot
+                if last:
+                    await ws.send_json(last)
+                await ws.close(code=code, message=_close_message(reason))
+        except (ConnectionError, TimeoutError):
+            pass
 
     async def _stopping(self) -> tuple[int, str]:
         await self.stopping.wait()

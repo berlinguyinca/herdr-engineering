@@ -459,7 +459,8 @@ def test_concurrent_overviews_share_one_reading(tmp_path):
     drive(Gateway(config(tmp_path, herdr_bin=herdr_bin), whois=lambda ip: IPAD), scenario)
 
 
-def test_only_agents_whose_program_is_on_the_path_are_offered(tmp_path):
+def test_only_agents_whose_program_is_on_the_path_are_offered(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))  # no fabric configured
     for name in ("codex", "pi", "vim"):
         (tmp_path / name).write_text("#!/bin/sh\n")
         (tmp_path / name).chmod(0o755)
@@ -467,7 +468,7 @@ def test_only_agents_whose_program_is_on_the_path_are_offered(tmp_path):
 
     async def scenario(client):
         assert await (await client.get("/v1/overview")).json() == {
-            "access": "observe", "features": ["answer", "files", "message", "text"], "agent_kinds": ["codex", "pi"], "workspaces": [], "tabs": [], "layouts": [], "panes": []}
+            "access": "observe", "features": ["answer", "conversation", "events", "files", "message", "text", "tunnel"], "fabric": None, "agent_kinds": ["codex", "pi"], "workspaces": [], "tabs": [], "layouts": [], "panes": []}
     drive(Gateway(config(tmp_path, herdr_bin=herdr_bin), whois=lambda ip: PHONE, env={"PATH": str(tmp_path), "HOME": str(tmp_path)}),
           scenario)
 

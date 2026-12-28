@@ -1,16 +1,19 @@
 """What the terminal gateway's overview reads from the harnesses' own session records (ADR-0009).
 
-Model, provider, last write and (Claude) the subagents running inside a pane. No other content of a record leaves the
-machine, nor its path; a subagent's description does, and it can summarise a prompt. Every file opened lies inside the
+Model, provider, last write and (Claude) the subagents running inside a pane. A subagent's description leaves the machine
+with them, and it can summarise a prompt; no path of a record ever does. What a person wrote and what the agent answered
+leaves it only when somebody opens that pane's conversation (``terminal_gateway_conversation``). Every file opened lies inside the
 harness's own store, after resolving symlinks; a large record is only read at its end. Store locations are those of
 ``session_history``.
 
 A gateway that reaches its host over SSH runs this module there: ``overview HERDR...`` prints the overview, because the
 records are there, ``stream COMMAND...`` runs a terminal that must end with the connection, ``save NAME`` stores its
-input as a file, and ``size PANE HERDR...`` prints how large a terminal is.
+input as a file, and ``size PANE HERDR...`` prints how large a terminal is. ``conversation``, ``tunnel PORT`` and
+``outbox`` are the far ends of the gateway's other routes.
 """
 from __future__ import annotations
 
+import ipaddress
 import json
 import logging
 import os
@@ -291,6 +294,38 @@ def agent_kinds(path: str | None = None) -> list[str]:
     return [kind for kind in AGENT_KINDS if shutil.which(kind, path=path)]
 
 
+_HOST_NAME = re.compile(r"(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9-]{1,63}")
+
+
+def _host_name(value: object) -> str | None:
+    name = str(value or "").strip().strip(".").lower()
+    if not _HOST_NAME.fullmatch(name):
+        return None
+    try:
+        ipaddress.ip_address(name)
+    except ValueError:
+        return name
+    return None
+
+
+def fabric_names() -> dict[str, Any] | None:
+    """The fabric's public name and the old ones it also answers to, if this computer's configuration names them."""
+    try:
+        from .config import load_config
+        from .fabric_tls import PrivateCA
+
+        cfg = load_config().get("fabric") or {}
+        domain = _host_name(cfg.get("acme_domain")) or _host_name(cfg.get("url_base"))
+        if not domain:
+            return None
+        ca = PrivateCA(Path(cfg.get("ca_dir") or Path.home() / ".config/herdr-engineering/ca"))
+        aliases = [*(cfg.get("url_aliases") or []), *(ca.domains() if ca.exists() else [])]
+        return {"domain": domain, "aliases": sorted({a for a in map(_host_name, aliases) if a and a != domain})}
+    except Exception as exc:  # noqa: BLE001 - a broken configuration never fails the overview
+        log.warning("the fabric's names could not be read: %s", type(exc).__name__)
+        return None
+
+
 class StoreFull(OSError):
     pass
 
@@ -394,9 +429,16 @@ def _print_overview(herdr: list[str]) -> int:
         sys.stderr.buffer.write(done.stderr)  # Herdr's own error object, which the gateway understands
         return 1
     snapshot = json.loads(done.stdout)["result"]["snapshot"]
-    print(json.dumps({"agent_kinds": agent_kinds(), **overview(snapshot, SessionReader(Path.home()))}))
+    print(json.dumps({"agent_kinds": agent_kinds(), "fabric": fabric_names(), **overview(snapshot, SessionReader(Path.home()))}))
     return 0
 
 
+def _run_action(action: str, arguments: list[str]) -> int:
+    from . import device_outbox, terminal_gateway_conversation, terminal_gateway_relay
+
+    return {"overview": _print_overview, "stream": _stream, "save": _save, "size": _size, "outbox": device_outbox.watch,
+            "conversation": terminal_gateway_conversation.command, "tunnel": terminal_gateway_relay.relay}[action](arguments)
+
+
 if __name__ == "__main__":
-    sys.exit({"overview": _print_overview, "stream": _stream, "save": _save, "size": _size}[sys.argv[1]](sys.argv[2:]))
+    sys.exit(_run_action(sys.argv[1], sys.argv[2:]))

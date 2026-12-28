@@ -322,6 +322,8 @@ def _build_parser() -> argparse.ArgumentParser:
     _register_settings(sub)
     from .terminal_gateway_cli import register as _register_terminal_gateway
     _register_terminal_gateway(sub)
+    from .device_outbox import register as _register_device
+    _register_device(sub)
 
     # fleet ----------------------------------------------------------------
     p = sub.add_parser("fleet", help="one-command fleet onboarding + version sync")
@@ -788,7 +790,8 @@ def _build_parser() -> argparse.ArgumentParser:
         if name == "install":
             p2.add_argument("--check", action="store_true",
                             help="read-only: verify skills, OpenCode command, fabric listener and hook state; exit 1 on a failure")
-        p2.add_argument("--skill", choices=("summary", "handoff", "herdr-join", "herdr-update", "herdr-sweep", "all"), default="all",
+        p2.add_argument("--skill", choices=("summary", "handoff", "herdr-join", "herdr-update", "herdr-sweep", "device-sound", "all"),
+                        default="all",
                         help="which skill to manage (default: /summary, /handoff and /herdr::join)")
         p2.add_argument("--json", action="store_true")
         p2.set_defaults(func=_cmd_summary_manage)
