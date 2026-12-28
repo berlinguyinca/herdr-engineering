@@ -239,7 +239,7 @@ def test_an_auto_merge_arming_failure_is_a_warning_and_the_publish_still_succeed
     assert done.returncode == ShipExit.OK, done.stderr
     assert "could not arm auto-merge" in done.stderr
     assert "Native auto-merge is armed" not in done.stdout
-    assert "run `herdr-eng ship` again" in done.stdout
+    assert "run `herdr-eng ship` again" in done.stdout and "tell the owner" in done.stdout
     assert "gh pr merge" not in done.stdout  # never advises the merge by hand that AGENTS.md forbids
     st = gh.data()
     assert len(st["prs"]) == 1 and not st["prs"][0]["auto_merge"]  # the PR exists, un-armed

@@ -12,6 +12,7 @@ import uuid
 from pathlib import Path
 
 from .fleet_rollout import (
+    MISSION_RESUME,
     PiTransport,
     RolloutStore,
     _foreground_identity,
@@ -29,6 +30,7 @@ CONTINUE = (
     "completed side effects. Preserve operator pauses, cancellations and approval gates."
 )
 IDENTITY = ("paneId", "terminalId", "sessionId", "instanceId", "pid", "birth", "uid")
+MISSION_MODEL_RESUME = "mission.resume.selected-model.v1"
 TERMINAL = {"DONE", "COMPLETE", "COMPLETED", "CANCELLED", "CANCELED"}
 
 
@@ -248,9 +250,10 @@ class RecoveryTransport(PiTransport):
 
 
 def _reported_missions(data):
-    """A runtime without missions sends neither field; anything else must be the runtime's own list."""
+    """Only a runtime without mission support may send neither field; anything else must be the runtime's own list."""
     if "missions" not in data and "missionSource" not in data:
-        return []
+        capabilities = (data.get("runtime") or {}).get("capabilities") or []
+        return None if {MISSION_RESUME, MISSION_MODEL_RESUME} & set(capabilities) else []
     return data.get("missions") if data.get("missionSource") == "runtime" else None
 
 
@@ -335,7 +338,7 @@ def exclusion(item, *, allow_upgrade=False):
             and item.get("runtime", {}).get("commit") != item["installedCommit"]
         ):
             return "loaded runtime needs upgrade before recovery"
-        if missions and "mission.resume.selected-model.v1" not in item.get("runtime", {}).get(
+        if missions and MISSION_MODEL_RESUME not in item.get("runtime", {}).get(
             "capabilities", []
         ):
             return "loaded runtime lacks exact mission model recovery capability"

@@ -212,7 +212,7 @@ NEXT_STEP_ON = (
 )
 NEXT_STEP_ON_UNARMED = (
     "The base is at pipeline mode on but auto-merge could not be armed: run `herdr-eng ship` again "
-    "to retry. Do not merge the pull request or arm auto-merge by hand."
+    "to retry, and tell the owner if it keeps failing. Do not merge the pull request or arm auto-merge by hand."
 )
 NEXT_STEP_NOT_ON = (
     "{base} is not at pipeline mode on: arm `gh pr merge --auto --squash` "

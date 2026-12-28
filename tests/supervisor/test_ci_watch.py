@@ -130,9 +130,19 @@ def test_lint_log_classified_lint() -> None:
 def test_mode_on_fix_goes_through_ship_and_green_is_left_to_github() -> None:
     red = finding(rows()[1085], PROPOSE_ALL, mode_on=True)
     assert red is not None and red.recommended is CiAction.SHIP_VIA_HERDR_ENG
-    green = finding(green_row(), PROPOSE_ALL, mode_on=True)
+    row = green_row()
+    row["autoMergeRequest"] = {"mergeMethod": "SQUASH"}
+    green = finding(row, PROPOSE_ALL, mode_on=True)
     assert green is not None and green.klass is CiClass.GREEN
     assert green.recommended is CiAction.NONE and "GitHub merges" in green.reason
+
+
+def test_mode_on_green_without_auto_merge_is_sent_back_to_ship() -> None:
+    f = finding(green_row(), PROPOSE_ALL, mode_on=True)
+    assert f is not None and f.klass is CiClass.GREEN and "not armed" in f.reason
+    assert f.recommended is CiAction.SHIP_VIA_HERDR_ENG and f.effective is CiAction.SHIP_VIA_HERDR_ENG
+    f = finding(green_row(), mode_on=True)
+    assert f is not None and f.effective is CiAction.ESCALATE  # the default policy proposes no push
 
 
 def test_green_elsewhere_proposes_auto_merge_only_when_policy_allows() -> None:
