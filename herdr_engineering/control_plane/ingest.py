@@ -817,7 +817,7 @@ class IngestService:
             summary=payload.get("summary"), attach=payload.get("attach"),
             source=source, **_git_identity(payload), worktree_id=_worktree_id(payload),
             **{k: payload.get(k) for k in (
-                "pane_id", "terminal_id", "herdr_session", "machine", "agent_session",
+                "pane_id", "terminal_id", "herdr_session", "machine", "agent_session", "workspace_id", "workspace_name",
                 "revision", "interactive_ready", "launch_pending", "state_change_seq",
                 "transcript", "parent_session_id", "name", "runtime")})
 

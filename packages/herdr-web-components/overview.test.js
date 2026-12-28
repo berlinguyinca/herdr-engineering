@@ -26,15 +26,14 @@ test('sections work independently with missing data and keep failures visible be
   const html=renderOverviewSection('sessions',data,{sessions:{loaded:true,error:true}},now,now);
   assert.match(html,/Parser/);assert.match(html,/Could not refresh/);assert.match(html,/Last reported active/);
   assert.doesNotMatch(html,/Reported healthy|Currently running/);
-  assert.match(renderOverviewSection('missions',data,{},now,now),/Loading/);
+  assert.equal(renderOverviewSection('missions',data,{},now,now),'');
   assert.match(html,/#\/herd\?tab=finished/);
   assert.match(html,/#\/herd\/session\/one/);
 });
-test('initial live API failure leaves current metrics unavailable and qualifies partial totals', () => {
+test('a failed legacy feed cannot bring mission metrics back into overview', () => {
   const html=renderOverviewSection('missions',{missions:[{mission_id:'one',status:'active'}]},{missions:{loaded:true},projections:{error:true}},now,now);
-  assert.match(html,/<strong>—<\/strong><span>Running with live reports/);
-  assert.match(html,/Partial mission totals/);
-  assert.doesNotMatch(html,/<strong>0<\/strong><span>Need attention/);
+  assert.equal(html,'');
+  assert.match(renderOverviewSection('attention',{}, {projections:{error:true}}, now,now),/Partial coverage/);
 });
 test('event ages use the source timestamp from the control-plane contract', () => {
   const html=renderOverviewSection('activity',{events:[{event_type:'MissionEnded',source_timestamp:'2026-10-20T11:59:00Z'}]},{activity:{loaded:true}},now,now);
@@ -93,20 +92,15 @@ test('cleanTitle strips pasted-prompt markers', async () => {
   assert.equal(cleanTitle('Plain title'), 'Plain title');
 });
 
-test('snoozed attention missions leave the count and rows, and can be brought back', () => {
+test('existing snoozes still suppress old alerts until they expire without restoring the card', () => {
   const projections = [live('pi:stuck', 'EXECUTING', 'stalled')];
   const states = { projections: { loaded: true }, missions: { loaded: true } };
-  const base = renderOverviewSection('missions', { projections, missions: [] }, states, now, now);
-  assert.match(base, /<strong>1<\/strong><span>Need attention/);
-  assert.match(base, /data-snooze="pi:stuck"/);
-  const snoozed = renderOverviewSection('missions', { projections, missions: [], snoozed: new Map([['pi:stuck', now + 1000]]) }, states, now, now);
-  assert.match(snoozed, /<strong>0<\/strong><span>Need attention/);
-  assert.match(snoozed, /1 snoozed for 24 hours/);
-  assert.doesNotMatch(snoozed, /data-snooze="pi:stuck"/);
-  const expired = renderOverviewSection('missions', { projections, missions: [], snoozed: new Map([['pi:stuck', now - 1]]) }, states, now, now);
-  assert.match(expired, /data-snooze="pi:stuck"/);
+  const render = until => renderOverviewSection('attention', {projections, snoozed:new Map([['pi:stuck',until]])},states,now,now);
+  assert.match(render(0),/pi%3Astuck/);
+  assert.doesNotMatch(render(now+1000),/pi%3Astuck/);
+  assert.match(render(now-1),/pi%3Astuck/);
+  assert.doesNotMatch(render(now-1),/data-snooze=/);
 });
-
 
 test('attention orders failures before review actions and unconfirmed evidence, deduplicating exact identities', () => {
   const run = {provider_url:'https://ci.example',provider_repo_id:7,repository:'org/repo',run_number:12,state:'failed',updated_at:'2026-10-20T11:59:00Z'};
@@ -133,10 +127,10 @@ test('attention uses recency within severity and actionability and retains faile
 
 test('overview preferences discard unknown and fixed cards and restore omitted cards safely', () => {
   assert.deepEqual(overview.sanitizeOverviewPreferences({order:['ci','ci','attention','bogus','health'],hidden:['ci','attention','health','bogus']}),{
-    order:['ci','week','sessions','missions','fleet','reviews','services','hosts','activity'],hidden:['ci'],
+    order:['ci','week','sessions','fleet','reviews','services','hosts','activity'],hidden:['ci'],
   });
   for(const value of [null,42,'bad',[],{order:'ci',hidden:{ci:true}}]) {
-    assert.deepEqual(overview.sanitizeOverviewPreferences(value),{order:['week','sessions','missions','fleet','ci','reviews','services','hosts','activity'],hidden:[]});
+    assert.deepEqual(overview.sanitizeOverviewPreferences(value),{order:['week','sessions','fleet','ci','reviews','services','hosts','activity'],hidden:[]});
   }
 });
 

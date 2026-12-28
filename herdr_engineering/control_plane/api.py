@@ -2790,7 +2790,7 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                                     "assistant-external-actions"}
                     or (res == "graph" and len(segs) > 4 and segs[4] == "work")
                     or (res in {"ci", "review-gate"} and len(segs) > 4) or _SUMMARY_FIX.match(dpath)
-                    or _TERMINAL_ATTACH.match(dpath) or _STEER_ACK.match(dpath)
+                    or res == "app-enrollment" or _TERMINAL_ATTACH.match(dpath) or _STEER_ACK.match(dpath)
                     or _is_rereview(path)):
                 if self.headers.get("Content-Type", "").split(";", 1)[0].strip() != "application/json":
                     return self._deny(415, "integration mutations require application/json")
@@ -4311,6 +4311,16 @@ def _make_handler(server, public=False, operator=False, fabric=False):
 
         def _api_post(self, parts, resource):
             r = server.repo
+            if resource == "app-enrollment" and len(parts) == 4:
+                from .app_enrollment import codes
+                if self._read_json() != {}:
+                    return self._json({"error": "no parameters accepted"}, 400)
+                try:
+                    config = server.fleet_config.secure_section("control_plane") if server.fleet_config else {}
+                    items = codes(config.get("terminal_gateways"))
+                except ValueError:
+                    return self._json({"error": "Invalid terminal gateway configuration"}, 503)
+                return self._json({"codes": items})
             if resource == "fabric" and len(parts) == 5 and parts[4] == "resolve-urls":
                 return self._fabric_resolve_urls()
             if resource == "handoffs":

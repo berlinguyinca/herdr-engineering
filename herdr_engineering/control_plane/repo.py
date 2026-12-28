@@ -1440,7 +1440,7 @@ class ControlPlaneRepo:
                        agent_role="", model="", status="active",
                        cwd=None, branch=None, pid=None, cmdline=None,
                        summary=None, attach=None, source="herdr", pane_id=None,
-                       terminal_id=None, herdr_session=None, machine=None,
+                       terminal_id=None, herdr_session=None, machine=None, workspace_id=None, workspace_name=None,
                        agent_session=None, revision=None, interactive_ready=None,
                        launch_pending=None, state_change_seq=None,
                        repository_id=None, commit_sha=None,
@@ -1466,6 +1466,7 @@ class ControlPlaneRepo:
                    if mission_id is not None or existing is None else
                    {field: existing.get(field) for field in ("mission_key", "mission_source")})
         detail = {"cwd": cwd, "branch": branch, "pid": pid, **binding,
+                  "workspace_id": _label(workspace_id), "workspace_name": _label(workspace_name),
                   "cmdline": cmdline, "summary": summary, "attach": attach,
                   "pane_id": pane_id, "terminal_id": terminal_id,
                   "herdr_session": herdr_session, "machine": machine,
@@ -1511,6 +1512,8 @@ class ControlPlaneRepo:
         if model:
             existing["model"] = model
         existing["status"] = status
+        if detail["workspace_id"] and detail["workspace_id"] != existing.get("workspace_id"):
+            existing["workspace_name"] = None
         if repository_id is not None and repository_id != existing.get("repository_id") and commit_sha is None:
             existing["commit_sha"] = None
         for k, v in detail.items():
@@ -1521,7 +1524,7 @@ class ControlPlaneRepo:
         payload = {"commit_sha": existing.get("commit_sha"), **{k: existing[k] for k in (
             "host_id", "mission_id", "mission_key", "mission_source", "agent_role", "model",
             "status", "cwd", "branch", "pid", "cmdline",
-            "summary", "attach", "pane_id", "terminal_id", "herdr_session",
+            "summary", "attach", "pane_id", "terminal_id", "herdr_session", "workspace_id", "workspace_name",
             "machine", "agent_session", "revision", "interactive_ready",
             "launch_pending", "state_change_seq", "repository_id", "commit_sha", "worktree_id",
             "transcript", "parent_session_id", "name", "runtime") if existing.get(k) is not None}}
@@ -3749,11 +3752,12 @@ class ControlPlaneRepo:
     # ------------------------------------------------------------- analytics
     def mission_analytics(self):
         by_stage = {}
-        for m in self._missions.values():
+        for key, m in self._missions.items():
+            if key.startswith("herdr-ws:"):
+                continue
             by_stage[m["stage"]] = by_stage.get(m["stage"], 0) + 1
-        total = len(self._missions)
-        completed = sum(1 for m in self._missions.values()
-                        if m["stage"] == "complete")
+        total = sum(by_stage.values())
+        completed = by_stage.get("complete", 0)
         return {"total": total, "completed": completed,
                 "completion_rate": _pct(completed, total), "by_stage": by_stage}
 
