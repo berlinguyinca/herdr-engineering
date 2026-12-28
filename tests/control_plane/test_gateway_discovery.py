@@ -124,3 +124,11 @@ def test_uninstalled_machine_cannot_publish(tmp_path):
         check=True,
     )
     assert not result.stdout
+
+
+def test_failed_publish_leaves_no_partial_report(tmp_path):
+    destination = tmp_path / "gateways.json"
+    destination.mkdir()
+    with pytest.raises(OSError):
+        publish(tmp_path, {})
+    assert list(tmp_path.iterdir()) == [destination]

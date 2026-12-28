@@ -108,8 +108,12 @@ def publish(directory: Path, gateways: dict[str, str]) -> None:
     ):
         raise ValueError("expected a private enrollment directory")
     with tempfile.NamedTemporaryFile(mode="w", dir=directory, delete=False) as file:
-        json.dump({"updated": time.time(), "gateways": gateways}, file)
-    os.replace(file.name, directory / "gateways.json")
+        try:
+            json.dump({"updated": time.time(), "gateways": gateways}, file)
+            file.close()
+            os.replace(file.name, directory / "gateways.json")
+        finally:
+            Path(file.name).unlink(missing_ok=True)
 
 
 def main() -> None:
