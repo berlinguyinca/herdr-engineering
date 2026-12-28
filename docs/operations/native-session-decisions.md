@@ -10,11 +10,13 @@ The proposals below do not grant access or change the current protocol.
 
 **Defer a public endpoint. Build a small private adapter after the gateway contract stabilizes.**
 
-The merged dashboard exposes session message and terminal attach operations
+The merged dashboard sends session messages and returns terminal attach commands for the client to run
 in [api.py](https://github.com/berlinguyinca/herdr-engineering/blob/a6c7c14b2/herdr_engineering/control_plane/api.py#L4634-L4660).
 The [collaboration MCP endpoint](https://github.com/berlinguyinca/herdr-engineering/blob/a6c7c14b2/herdr_engineering/control_plane/collab_mcp.py#L1-L12)
-serves rooms. The memory wrapper serves recall and storage. Neither gives an outside
-agent a general terminal-control interface.
+serves rooms. The memory wrapper serves recall and storage. The
+[artifact host](https://github.com/berlinguyinca/herdr-engineering/blob/a6c7c14b2/herdr_artifact_host/mcp.py#L1-L16)
+offers artifact tools to authenticated clients. None of these endpoints gives
+outside agents general terminal control.
 
 The draft lists panes and workspaces, serves text, conversations and terminal streams,
 and accepts messages and answers. It can start an agent when creating a workspace,
@@ -71,7 +73,7 @@ gateway-wide delivery guarantee.
 The merged [command ledger](https://github.com/berlinguyinca/herdr-engineering/blob/a6c7c14b2/herdr_engineering/control_plane/repo.py#L721-L770)
 records submission before dispatch. A repeated operation ID returns its receipt.
 [Native dispatch](https://github.com/berlinguyinca/herdr-engineering/blob/a6c7c14b2/herdr_engineering/control_plane/api.py#L1562-L1603)
-checks identity and readiness. A queued receipt alone cannot promise delivery
+checks identity, refuses pending launches and rejects an explicit negative readiness signal. Missing readiness does not block dispatch. A queued receipt alone cannot promise delivery
 on the next turn. The collaboration steering proposal flow is room-specific.
 
 1. Give Queue a per-session FIFO with an operation ID, cancel action, target
