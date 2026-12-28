@@ -56,6 +56,16 @@ Measured on the pinned Herdr 0.9.1:
    - **Sounds and texts** that agents hand to `herdr-eng device` go to one connected device, whichever was last in use. The
      text and the sound leave the machine; only kind and size are recorded.
 
+10. Setting it up is one command, and typing is only ever given by name (added 2026-12-27). `setup` installs watch-only
+    and asks which of the person's own phones and tablets may type, default none; without a terminal it changes nothing
+    unless `--yes`, which gives nobody typing. `allow` and `disallow` change the typing list and nothing else, and keep
+    `install`'s guard on edited files. Run again, `setup` neither adds nor drops a device.
+11. On a Mac without tailscaled's socket, identity comes from the command line of the Tailscale app (added 2026-12-27), run
+    from one fixed path that others cannot write, with a fixed environment. Whatever is not the expected answer denies.
+    A configured socket or an existing one is never replaced by it. The risk it adds: the app's program, instead of a
+    root-owned socket, now says who is calling, so whoever can replace that program (an administrator of the Mac, or this
+    account) can name any caller; both can already take over this account.
+
 ## Alternatives
 
 - **SSH from the app to each host:** no new service, but the phone holds a key with full shell access, and the dashboard

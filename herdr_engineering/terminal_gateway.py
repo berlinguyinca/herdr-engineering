@@ -4,7 +4,8 @@ One small process per host, next to an unmodified Herdr. A stream is one ``herdr
 whose NDJSON records are translated to WebSocket messages; watching never creates anything, and the gateway never starts
 a Herdr session.
 
-Access is the caller's tailnet identity (tailscaled ``whois`` of the TCP peer), denied by default:
+Access is the caller's tailnet identity (Tailscale ``whois`` of the TCP peer, see ``terminal_gateway_identity``), denied by
+default:
 
 * a login in ``users`` may list panes and watch them;
 * typing also needs the caller's *device* in ``control_nodes`` (full tailnet name). Remove the name, or the device from
@@ -56,9 +57,10 @@ from typing import Any
 from aiohttp import WSCloseCode, WSMsgType, web
 
 from .control_plane.browser_guard import host_ok
-from .fabric_access import DEFAULT_SOCKETS, Identity, TailscaleWhois
+from .fabric_access import Identity
 from .terminal_gateway_conversation import DEFAULT_MESSAGES, MAX_MESSAGES, of_pane
 from .terminal_gateway_events import Events
+from .terminal_gateway_identity import tailscale_source
 from .terminal_gateway_sessions import (
     AGENT_KINDS,
     MAX_FILE_BYTES,
@@ -78,8 +80,6 @@ DEFAULT_PORT = 29990
 MAX_INPUT_BYTES = 1024 * 1024  # one WebSocket message, so one paste
 MAX_RECORD_BYTES = 32 * 1024 * 1024  # one NDJSON line; a full frame with graphics can be large
 CLOSE_REVOKED = 4403
-# Linux, then open-source tailscaled on macOS. The Tailscale app for macOS has no such socket.
-TAILSCALED_SOCKETS = (*DEFAULT_SOCKETS, "/var/run/tailscaled.socket")
 _TAILNET = (ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48"))
 _PANE = re.compile(r"[A-Za-z0-9][A-Za-z0-9:_-]{0,63}")
 _WORKSPACE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
@@ -138,7 +138,7 @@ class GatewayConfig:
     ssh_python: str = "python3"  # a Python there that has this package
 
     def lookup(self, ip: str) -> Identity | None:
-        return TailscaleWhois((self.tailscaled_socket,) if self.tailscaled_socket else TAILSCALED_SOCKETS).lookup(ip)
+        return tailscale_source(self.tailscaled_socket).lookup(ip)
 
 
 def _names(raw: Mapping[str, Any], key: str) -> frozenset[str]:

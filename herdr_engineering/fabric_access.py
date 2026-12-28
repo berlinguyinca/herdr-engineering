@@ -71,6 +71,13 @@ class TailscaleWhois:
         return Identity(user=None if login in (None, "", "tagged-devices") else login.lower(),
                         tags=tuple(sorted(node.get("Tags") or ())), node=(node.get("Name") or "").rstrip(".") or None)
 
+    def status(self) -> dict:
+        """This host and its peers, as ``tailscale status --json`` has them. Needs tailscaled itself."""
+        status, body = self._get("/localapi/v0/status")
+        if status != 200:
+            raise OSError(f"tailscaled status returned {status}")
+        return json.loads(body)
+
     def self_ips(self) -> tuple[str, ...]:
         """This host's own tailnet addresses. Needs tailscaled itself, not the whois sidecar."""
         status, body = self._get("/localapi/v0/status?peers=false")

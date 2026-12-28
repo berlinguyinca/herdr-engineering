@@ -7,8 +7,54 @@ installs or starts it unless you run `install`.
 
 ## Set up a host
 
-Install the extra (`pip install 'herdr-engineering[terminal-gateway]'` into the `herdr-eng` venv). Then, on Linux with
-systemd user services or on a Mac:
+On the computer whose Herdr you want to reach:
+
+```sh
+herdr-eng terminal-gateway setup
+```
+
+It checks, one after the other, that Herdr is running, the extra is installed, Tailscale is up, this computer belongs to a
+login (not a tag) and the port is free, and names the command for whatever is missing. It shows what it will write, asks,
+installs (watch-only), and shows the setup link as text and as a QR code for the iPhone or iPad camera. Then it lists your
+own phones and tablets and asks which may type; **such a device has full shell access to this computer as you.** Enter means
+none. Run it again whenever you like: an installed gateway keeps its settings, and nothing is changed without a terminal
+unless you pass `--yes`, which never lets a device type.
+
+The iPhone or iPad needs Tailscale, signed in with the same login.
+
+### Get herdr-eng
+
+You need Herdr, Tailscale, git and Python 3.12 or newer (the Python of macOS itself is older: `brew install python`).
+The package is not on PyPI; install it from a checkout, and keep the checkout, which the command runs from:
+
+```sh
+git clone https://github.com/berlinguyinca/herdr-engineering
+cd herdr-engineering
+python3 -m venv .venv
+.venv/bin/pip install -e '.[terminal-gateway]'
+mkdir -p ~/.local/bin && ln -s "$PWD/.venv/bin/herdr-eng" ~/.local/bin/herdr-eng   # if ~/.local/bin is on your PATH
+herdr-eng terminal-gateway setup
+```
+
+This installs only the command. `scripts/install.sh` sets up the whole integration layer (hooks, timers, skills) and is not
+needed for the gateway.
+
+### Who may type, later
+
+```sh
+herdr-eng terminal-gateway allow alice-ipad      # or the full name, alice-ipad.tail1.ts.net
+herdr-eng terminal-gateway disallow alice-ipad
+herdr-eng terminal-gateway status --qr           # running? and the link and QR code again
+```
+
+Both change only the typing list of the installed config (`--name NAME` for a further gateway), show the resulting list, ask
+(`--yes` skips that) and restart a running gateway, which ends its open terminals; a stopped one stays stopped. A short name
+must fit exactly one device. `allow` takes only a device Tailscale knows, owned by a login in `users`. Files that were edited
+need `--force`; files `install` did not write are left alone.
+
+### Without the questions
+
+`setup` is `install` with checks and questions around it. On Linux with systemd user services or on a Mac:
 
 ```sh
 herdr-eng terminal-gateway install --dry-run   # print the config and unit; change nothing
@@ -21,7 +67,7 @@ LaunchAgent `com.herdr-engineering.terminal-gateway`), runs
 `check`, enables and starts the service, and prints the address and a `herdr://add?address=...` setup link.
 
 - Watch-only unless you pass `--allow-typing DEVICE` (full tailnet name, repeatable). **That device gets full shell access
-  to this host as you.** Running `install` again without it takes typing away.
+  to this host as you.** Running `install` again without it takes typing away; `setup` run again does not.
 - `control_nodes`, `users`, `hosts` and `origins` in a `config.yaml` written later do not reach the service, so nothing there can
   allow typing. Its other settings, such as TLS, do.
 - It refuses to start beside something that already listens on the port, and fails if the service does not come up.
@@ -63,10 +109,14 @@ terminal_gateway:
 
 `herdr-eng terminal-gateway check` prints who may watch and type, and fails if tailscaled cannot be asked.
 `herdr-eng terminal-gateway serve` runs it in the foreground. Run both as the user who owns the Herdr server; that user must
-be able to read tailscaled's socket.
+be able to read tailscaled's socket (or run the app).
 
-On macOS it needs the open-source `tailscaled` (socket `/var/run/tailscaled.socket`); the Tailscale app has no such
-socket, so a gateway beside it would deny everybody.
+On a Mac it asks the open-source `tailscaled` through its socket (`/var/run/tailscaled.socket`). Where no such socket exists,
+it asks the command line of the Tailscale app (App Store or standalone) instead, `whois --json` and `status --json` of
+`/Applications/Tailscale.app/Contents/MacOS/Tailscale`: only at that path, only if the program and its bundle are yours or
+root's and nobody else can write them. A call that fails, takes over 5 s or answers in another form denies the caller. A
+socket left behind by a removed `tailscaled` keeps the app from being asked; remove it. This has been tested against the same
+command line in the open-source build and a stand-in, not yet with the app itself; `check` says whether it answers.
 
 Connections from the gateway's own host are refused, because tailscaled would report the host's owner for every local
 account and proxy. Test from another device.
@@ -98,7 +148,7 @@ the overview every few seconds, so let SSH share a connection for that host (`Co
 
 ## Revoke a device
 
-Run `install` again without its `--allow-typing` (by hand: remove it from `control_nodes` and restart the gateway), or
+Run `herdr-eng terminal-gateway disallow DEVICE` (by hand: remove it from `control_nodes` and restart the gateway), or
 remove it from the tailnet. A removed device's open terminals
 end within `recheck_seconds`. Stopping the gateway ends every open terminal.
 

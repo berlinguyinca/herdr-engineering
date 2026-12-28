@@ -1,4 +1,4 @@
-"""``herdr-eng terminal-gateway install|uninstall|status``: the gateway as a service of the user: systemd on Linux,
+"""``herdr-eng terminal-gateway install|allow|disallow|uninstall|status``: the gateway as a service of the user: systemd on Linux,
 a LaunchAgent on macOS.
 
 Install writes two files and nothing else: a config of its own (never the user's ``config.yaml``) and a unit or plist that
@@ -34,14 +34,14 @@ from .build_hygiene import (
     reload_launchd_job,
 )
 from .config import load_config
-from .fabric_access import TailscaleWhois
 from .terminal_gateway import (
     DEFAULT_PORT,
-    TAILSCALED_SOCKETS,
     GatewayConfig,
     GatewayConfigError,
     parse_config,
 )
+from .terminal_gateway_identity import devices, tailscale_source
+from .terminal_gateway_setup import extra_command, qr_text
 
 _HEADER = "# Written by `herdr-eng terminal-gateway install`; body sha256:"
 _XML = '<?xml version="1.0" encoding="UTF-8"?>\n'  # must stay the first line of a plist
@@ -212,7 +212,7 @@ def _live_config_has_section(home: Path) -> bool:
 
 def _this_host(tailscaled_socket: str | None) -> tuple[str, str, str]:
     """This host's tailnet IPv4, DNS name and owner login, from tailscaled."""
-    client = TailscaleWhois((tailscaled_socket,) if tailscaled_socket else TAILSCALED_SOCKETS)
+    client = tailscale_source(tailscaled_socket)
     try:
         ip = next((a for a in client.self_ips() if ipaddress.ip_address(a).version == 4), None)
         ident = client.lookup(ip) if ip else None
@@ -312,7 +312,8 @@ def install(home: Path, *, platform: str | None = None, allow_typing: Sequence[s
           f"  address: {cfg.bind} ({host}), port {cfg.port}\n"
           f"  watch:   every device signed in as {' or '.join(sorted(cfg.users))} may see every Herdr pane\n"
           + (f"  type:    {', '.join(sorted(cfg.control_nodes))}: FULL SHELL ACCESS as this user\n" if cfg.control_nodes
-             else "  type:    nobody (watch-only)\n"), file=out)
+             else "  type:    nobody (watch-only)\n")
+          + f"It writes {config_path}\n     and {unit_path}\n", file=out)
     if dry_run:
         for path, text, _ in targets:
             print(f"--- {path}\n{text}", file=out)
@@ -322,26 +323,8 @@ def install(home: Path, *, platform: str | None = None, allow_typing: Sequence[s
         raise InstallError(f"{problem}; nothing was changed")
     if activate:
         _require_free_port(cfg.bind, cfg.port, service)
-    if not yes:
-        if not stdin.isatty():
-            raise InstallError("not asking without a terminal; pass --yes to accept what is listed above")
-        print("Continue? [y/N] ", end="", file=out, flush=True)
-        if stdin.readline().strip().lower() not in ("y", "yes"):
-            raise InstallError("not confirmed; nothing was changed")
-
-    previous = config_path.read_text(errors="replace") if config_path.exists() else None
-    _write(config_path, config_text, 0o600)
-    check_env = {**os.environ, **environment}
-    if isinstance(service, _Systemd):
-        check_env.pop("SSH_AUTH_SOCK", None)  # a key that only the agent of this login has would be missing after a reboot
-    check = subprocess.run([*command, "terminal-gateway", "check"], env=check_env, cwd=home,
-                           capture_output=True, text=True, timeout=60, check=False)
-    if check.returncode != 0:
-        if previous is None:
-            config_path.unlink()
-        else:
-            _write(config_path, previous, 0o600)
-        raise InstallError(f"check failed, so nothing was enabled:\n{(check.stdout + check.stderr).strip()}")
+    _confirm(yes, stdin, out)
+    _write_checked(home, service, config_path, config_text, environment, command)
     _write(unit_path, unit_text, 0o644)
     if activate:
         service.start()
@@ -349,6 +332,119 @@ def install(home: Path, *, platform: str | None = None, allow_typing: Sequence[s
     address = _address(host, cfg.port)
     print(f"Installed{' and started' if activate else ''}.\naddress: {address}\n{_link(address)}", file=out)
     service.note(out)
+
+
+def _confirm(yes: bool, stdin: TextIO, out: TextIO) -> None:
+    if yes:
+        return
+    if not stdin.isatty():
+        raise InstallError("not asking without a terminal; pass --yes to accept what is listed above")
+    print("Continue? [y/N] ", end="", file=out, flush=True)
+    if stdin.readline().strip().lower() not in ("y", "yes"):
+        raise InstallError("not confirmed; nothing was changed")
+
+
+def _write_checked(home: Path, service: _Systemd | _Launchd, path: Path, text: str, environment: dict[str, str],
+                   command: Sequence[str]) -> None:
+    """Write the config and run ``check`` on it; put the old one back if that fails."""
+    previous = path.read_text(errors="replace") if path.exists() else None
+    _write(path, text, 0o600)
+    check_env = {**os.environ, **environment}
+    if isinstance(service, _Systemd):
+        check_env.pop("SSH_AUTH_SOCK", None)  # a key that only the agent of this login has would be missing after a reboot
+    check = subprocess.run([*command, "terminal-gateway", "check"], env=check_env, cwd=home,
+                           capture_output=True, text=True, timeout=60, check=False)
+    if check.returncode != 0:
+        if previous is None:
+            path.unlink()
+        else:
+            _write(path, previous, 0o600)
+        raise InstallError(f"check failed, so nothing was changed or enabled:\n{(check.stdout + check.stderr).strip()}")
+
+
+def _device_to_allow(wanted: str, cfg: GatewayConfig) -> str:
+    """The full name of the one device meant, which a login that may watch owns."""
+    try:
+        known = devices(tailscale_source(cfg.tailscaled_socket).status())
+    except (OSError, ValueError) as exc:
+        raise InstallError(f"cannot ask Tailscale which devices there are, so nothing was changed: {exc}") from None
+    found = [d for d in known if d.name == wanted or ("." not in wanted and d.name.split(".")[0] == wanted)]
+    if not found:
+        raise InstallError(f"Tailscale knows no device {wanted}; `tailscale status` lists them. Nothing was changed")
+    if len(found) > 1:
+        raise InstallError(f"{wanted} is more than one device: {', '.join(d.name for d in found)}. Give the full name")
+    device = found[0]
+    if device.login is None:
+        raise InstallError(f"{device.name} is tagged, so no login owns it and it could not type. Nothing was changed")
+    if device.login not in cfg.users:
+        raise InstallError(f"{device.name} belongs to {device.login}, who may not watch here. Nothing was changed")
+    return device.name
+
+
+def set_typing(home: Path, names: Sequence[str], *, add: bool, platform: str | None = None, name: str | None = None,
+               yes: bool = False, force: bool = False, activate: bool = True, command: list[str] | None = None,
+               stdin: TextIO | None = None, out: TextIO | None = None) -> None:
+    """Add devices to, or take them from, the typing list of an installed gateway. Nothing else in its config changes."""
+    service = _service(home, platform, name)
+    out, stdin = out or sys.stdout, stdin or sys.stdin
+    path = _config_path(home, name)
+    if not path.exists() or not service.path.exists():
+        raise InstallError("this gateway is not installed; run `herdr-eng terminal-gateway setup` "
+                           "(for one with --name: install). Nothing was changed")
+    for file in (path, service.path):
+        if (state := _state(file)) == "foreign":
+            raise InstallError(f"{file} was not written by install; edit its control_nodes by hand. Nothing was changed")
+        if state == "edited" and not force:
+            raise InstallError(f"{file} was edited; --force changes it all the same. Nothing was changed")
+    cfg = _installed_config(home, name)
+    assert cfg is not None
+    current = set(cfg.control_nodes)
+    chosen: set[str] = set()
+    for given in names:
+        wanted = given.strip().lower().rstrip(".")
+        if add:
+            chosen.add(wanted if wanted in current else _device_to_allow(wanted, cfg))
+            continue
+        found = sorted(n for n in current if n == wanted or ("." not in wanted and n.split(".")[0] == wanted))
+        if len(found) != 1:
+            raise InstallError(f"{given} is not exactly one of the devices that may type: "
+                               f"{', '.join(sorted(current)) or 'nobody'}. Nothing was changed")
+        chosen.add(found[0])
+    new = current | chosen if add else current - chosen
+    if new == current:
+        print(f"{', '.join(sorted(chosen))} may type already; nothing changed.", file=out)
+        return
+    document = yaml.safe_load(path.read_text())
+    document["terminal_gateway"]["control_nodes"] = sorted(new)
+    try:
+        parse_config(document["terminal_gateway"], state_dir=home)
+    except GatewayConfigError as exc:
+        raise InstallError(str(exc)) from None
+    machine = cfg.ssh_host or "this computer"
+    if add:
+        print(f"{', '.join(sorted(chosen - current))} will have FULL SHELL ACCESS to {machine} as this user: "
+              "whoever holds it can run anything there.", file=out)
+    else:
+        print(f"{', '.join(sorted(chosen))} may no longer type on {machine}; watching stays.", file=out)
+    print(f"May type afterwards: {', '.join(sorted(new)) or 'nobody (watch-only)'}\n"
+          "A running gateway restarts, which ends its open terminals.", file=out)
+    _confirm(yes, stdin, out)
+    text = _stamp(yaml.safe_dump(document, sort_keys=False))
+    if add:
+        environment = {"HERDR_ENGINEERING_CONFIG": str(path)}
+        _write_checked(home, service, path, text, environment, command or default_command())
+    else:  # taking away must work also when something else is broken
+        _write(path, text, 0o600)
+    if activate and service.running():
+        try:
+            service.start()
+            _wait_until_up(cfg.bind, cfg.port, service)
+        except InstallError as exc:
+            raise InstallError(f"{path} is changed, but the gateway did not restart and may still use the old list: "
+                               f"{exc}") from None
+        print("Done; the gateway was restarted.", file=out)
+    else:
+        print("Done. The gateway is not running; the list counts when it starts.", file=out)
 
 
 def uninstall(home: Path, *, platform: str | None = None, force: bool = False, activate: bool = True,
@@ -412,7 +508,8 @@ def _installed_config(home: Path, name: str | None) -> GatewayConfig | None:
         raise InstallError(f"{path}: {exc}") from None
 
 
-def status(home: Path, *, platform: str | None = None, name: str | None = None, out: TextIO | None = None) -> int:
+def status(home: Path, *, platform: str | None = None, name: str | None = None, qr: bool = False,
+           out: TextIO | None = None) -> int:
     """0 when the service is configured, running and listening, else 1."""
     service = _service(home, platform, name)
     out = out or sys.stdout
@@ -430,6 +527,11 @@ def status(home: Path, *, platform: str | None = None, name: str | None = None, 
         address = _address(min(cfg.hosts, default=cfg.bind), cfg.port)
         print(f"typing: {', '.join(sorted(cfg.control_nodes)) or 'nobody (watch-only)'}\n"
               f"address: {address}\n{_link(address)}", file=report)
+        if qr:
+            try:
+                print(qr_text(_link(address)), end="", file=report)
+            except ModuleNotFoundError:
+                print(f"No QR code without segno. Run: {extra_command()}", file=report)
         service.note(report)
     print(report.getvalue(), end="", file=out)
     return 0 if configured and running and listens else 1

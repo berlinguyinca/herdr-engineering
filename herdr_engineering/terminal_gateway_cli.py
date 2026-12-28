@@ -1,4 +1,4 @@
-"""``herdr-eng terminal-gateway check|serve|install|uninstall|status`` (ADR-0009). ``check`` and ``serve`` read
+"""``herdr-eng terminal-gateway setup|allow|disallow|check|serve|install|uninstall|status`` (ADR-0009). ``check`` and ``serve`` read
 ``terminal_gateway`` from the machine config; ``install`` writes a config of its own (terminal_gateway_install)."""
 from __future__ import annotations
 
@@ -10,13 +10,27 @@ import sys
 from pathlib import Path
 
 from .errors import InvalidError
+from .terminal_gateway_setup import extra_command
 
-_NEEDS_AIOHTTP = "terminal-gateway needs aiohttp: pip install 'herdr-engineering[terminal-gateway]'"
+_NEEDS_AIOHTTP = f"terminal-gateway needs aiohttp: {extra_command()}"
 
 
 def register(sub: argparse._SubParsersAction) -> None:
     p = sub.add_parser("terminal-gateway", help="live pane terminals for allowed tailnet users and devices (off until configured)")
     actions = p.add_subparsers(dest="terminal_gateway_command", required=True)
+    setup = actions.add_parser("setup", help="start here: check what is needed, install, show the link and QR code, ask who may type")
+    setup.add_argument("--yes", action="store_true", help="install watch-only without asking anything")
+    setup.add_argument("--tailscaled-socket", metavar="PATH", help="tailscaled's socket, if not in the usual place")
+    setup.set_defaults(func=_setup_cmd)
+    changes = []
+    for action, text in (("allow", "let a device type: full shell access to this computer as you"),
+                         ("disallow", "take typing away from a device")):
+        change = actions.add_parser(action, help=text)
+        change.add_argument("device", help="its full tailnet name, or the first part of it if only one device has that")
+        change.add_argument("--yes", action="store_true", help="do not ask for confirmation")
+        change.add_argument("--force", action="store_true", help="also change a config of install's that was edited")
+        change.set_defaults(func=_service_cmd)
+        changes.append(change)
     actions.add_parser("check", help="validate the config and show who may watch and type").set_defaults(func=_cmd)
     actions.add_parser("serve", help="run the gateway in the foreground").set_defaults(func=_cmd)
     install = actions.add_parser("install", help="set up and start it as a service of yours (systemd or launchd); watch-only by default")
@@ -35,9 +49,19 @@ def register(sub: argparse._SubParsersAction) -> None:
     uninstall.add_argument("--force", action="store_true", help="also remove files of install's that were edited")
     uninstall.set_defaults(func=_service_cmd)
     status = actions.add_parser("status", help="configured, running and listening? prints the setup link")
+    status.add_argument("--qr", action="store_true", help="also show the setup link as a QR code")
     status.set_defaults(func=_service_cmd)
-    for command in (install, uninstall, status):
+    for command in (install, uninstall, status, *changes):
         command.add_argument("--name", help="a further gateway on this computer, such as one for a host over SSH")
+
+
+def _setup_cmd(args: argparse.Namespace) -> int:
+    from .terminal_gateway_setup import setup
+    try:
+        return setup(Path.home(), yes=args.yes, tailscaled_socket=args.tailscaled_socket)
+    except InvalidError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
 
 
 def _service_cmd(args: argparse.Namespace) -> int:
@@ -51,8 +75,11 @@ def _service_cmd(args: argparse.Namespace) -> int:
     home = Path.home()
     try:
         if args.terminal_gateway_command == "status":
-            return service.status(home, name=args.name)
-        if args.terminal_gateway_command == "uninstall":
+            return service.status(home, name=args.name, qr=args.qr)
+        if args.terminal_gateway_command in ("allow", "disallow"):
+            service.set_typing(home, [args.device], add=args.terminal_gateway_command == "allow", name=args.name,
+                               yes=args.yes, force=args.force)
+        elif args.terminal_gateway_command == "uninstall":
             service.uninstall(home, force=args.force, name=args.name)
         else:
             service.install(home, allow_typing=args.allow_typing, port=args.port, yes=args.yes, config=args.config, name=args.name,
@@ -83,7 +110,7 @@ def _cmd(args: argparse.Namespace) -> int:
             ident = cfg.lookup(cfg.bind)
             problem = None if ident else f"tailscaled does not know {cfg.bind}; is it this host's tailnet address?"
         except (OSError, ValueError) as exc:
-            problem = f"{exc}; without it everybody is denied. Set terminal_gateway.tailscaled_socket if the socket is elsewhere"
+            problem = f"{exc}; without an answer everybody is denied. Is Tailscale up? terminal_gateway.tailscaled_socket names a socket elsewhere"
         if cfg.ssh_host and not problem:
             try:
                 asyncio.run(Gateway(cfg).read_overview())
