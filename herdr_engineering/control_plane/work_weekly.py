@@ -143,6 +143,8 @@ def _canonical(repo) -> tuple[list[dict], datetime | None]:
         when = {id(e): w for w, e in stamped}
         best: dict[str, tuple[datetime, dict]] = {}
         if etype == "mission":
+            if eid.startswith("herdr-ws:"):
+                continue
             pairs = _mission_candidates(eid, stream)
         else:
             pairs = _session_candidates(stream)

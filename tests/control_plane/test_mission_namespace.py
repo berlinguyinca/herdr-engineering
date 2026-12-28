@@ -134,19 +134,14 @@ console.log(JSON.stringify(events.map(event => mapEvent({
     for event, envelopes in zip(events, json.loads(result.stdout), strict=True):
         for envelope in envelopes:
             svc.ingest(envelope)
-        if event == "workspace.created":
-            assert repo.get_mission("herdr-ws:wK")["title"] == "Created workspace"
+        assert repo.get_mission("herdr-ws:wK") is None
 
     def assert_workspace(missions, sessions):
-        workspace = missions["herdr-ws:wK"]
-        assert workspace["source"] == "herdr"
-        assert workspace["mission_id"] == workspace["mission_key"] == "herdr-ws:wK"
-        assert workspace["title"] == "Focused workspace"
-        assert workspace["cwd"] == "/work/project"
-        assert workspace["sessions"] == [session_id]
+        assert "herdr-ws:wK" not in missions
         session = sessions[session_id]
-        assert session["mission_id"] == session["mission_key"] == "herdr-ws:wK"
-        assert session["mission_source"] == "herdr"
+        assert session["workspace_id"] == "wK"
+        assert session["workspace_name"] == "Created workspace"
+        assert not session.get("mission_id") and not session.get("mission_key")
         for key, source in (("wK", "herdr"), ("pi:wK", "pi")):
             assert missions[key]["title"] == source + " original"
             assert missions[key]["sessions"] == []

@@ -362,7 +362,7 @@ export function renderLlm(state, data) {
       list(d.agents?.groups).some((g) => g.partial_source) ? ' Transcript rows cover only the events still retained for each agent, and carry tokens only.' : ''}</p>
     ${tiles(pickTotal(d.total), pickTotal(d.previous), state.window)}${charts(d.series)}
     ${tables('llm-tab', [['Models', list(d.models?.groups).length, modelsTable(d.models)], ['Agents', list(d.agents?.groups).length, agentsTable(d.agents, state.names)],
-      ['Missions', list(d.missions?.groups).length, missionsTable(d.missions)],
+      ...(state.filters?.mission ? [['Mission history', list(d.missions?.groups).length, missionsTable(d.missions)]] : []),
       ['Spend (est.)', d.spend?.configured ? list(d.spend.by_model).length + list(d.spend.unpriced).length : 0, spendPanel(d.spend)],
       ['Handoffs', chains.length, chainsTable(chains, state.names)],
       ['Problems', list(d.problems?.problems).length, problemsTable(d.problems, state.names)]])}`;

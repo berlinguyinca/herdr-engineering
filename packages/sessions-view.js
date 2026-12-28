@@ -37,11 +37,14 @@ export function sessionEntries(sessions, missions=[], now=Date.now()) {
   const available=records(missions);
   return records(sessions).filter(s=>text(s.session_id)).map(record=> {
     const project=text(record.cwd).split(/[\\/]/).filter(Boolean).at(-1) || 'Project not reported';
-    const mission=associatedMission(record,available);
+    const association=associatedMission(record,available);
+    const key=text(record.mission_key || record.mission_id);
+    const workspace=text(record.workspace_name) || text(record.workspace_id) || (key.startsWith('herdr-ws:') ? association?.title || key.slice(9) : '');
+    const mission=key.startsWith('herdr-ws:') ? null : association;
     const id=record.session_id, host=text(record.host_id), role=text(record.display_name)||text(record.agent_role)||'Agent';
-    return {record,id,host,role,project,mission,tab:recordVisibility(record,now),
+    return {record,id,host,role,project,workspace,mission,tab:recordVisibility(record,now),
       search:[id,host,role,text(record.agent_handle),text(record.agent_role),project,text(record.cwd),text(record.branch),text(record.model),text(record.summary),
-        text(record.status),text(record.mission_id),mission?.title].filter(Boolean).join(' ').toLocaleLowerCase()};
+        workspace,text(record.status),text(record.mission_id),mission?.title].filter(Boolean).join(' ').toLocaleLowerCase()};
   }).sort((a,b)=> {
     const stamp=s=>Number.isFinite(Date.parse(s.record.updated_at)) ? Date.parse(s.record.updated_at) : 0;
     return stamp(b)-stamp(a) || a.project.localeCompare(b.project) || a.id.localeCompare(b.id);
@@ -75,7 +78,7 @@ export function compactSessionRow(entry,now=Date.now(),urls=null) {
   return `<article class="ss-row" data-session-id="${esc(entry.id)}">
     <div class="ss-main"><a class="ss-title" data-session-link href="#/herd/session/${esc(encodeURIComponent(entry.id))}">${esc(short(entry.role,70))} · ${esc(short(entry.project,80))}</a>
       <p class="ss-summary">${short(s.summary)?linkifyFabricText(short(s.summary),urls):esc('Activity not reported.')}</p>
-      ${entry.mission ? `<p class="ss-meta">Mission: <a data-mission-link href="#/missions/${esc(encodeURIComponent(entry.mission.key))}">${esc(short(entry.mission.title,130))}</a></p>` : text(s.mission_id) ? '<p class="ss-meta">Mission association not resolved; see agent details.</p>' : ''}
+      ${entry.workspace ? `<p class="ss-meta">Workspace: ${esc(short(entry.workspace,130))}</p>` : entry.mission ? `<p class="ss-meta">Mission: <a data-mission-link href="#/missions/${esc(encodeURIComponent(entry.mission.key))}">${esc(short(entry.mission.title,130))}</a></p>` : text(s.mission_id) ? '<p class="ss-meta">Mission association not resolved; see agent details.</p>' : ''}
       <p class="ss-meta ss-id">${esc(short(entry.id,64))}${text(s.branch) ? ` · Branch ${esc(short(s.branch,70))}` : ''}</p>
     </div>
     <div class="ss-state"><strong data-report>${esc(sessionReport(s,now))}</strong><span>${esc(short(entry.host,90)||'Host not reported')}</span><a class="ss-meta" data-llm-link href="#/llm/session/${esc(encodeURIComponent(entry.id))}">LLM usage</a>${text(s.model) ? `
@@ -213,11 +216,25 @@ export function mountSessionsView(container,client,{tab='current'}={}) {
     if(disposed||document.hidden||typeof client.getHandoffTree!=='function')return;
     try{const data=await client.getHandoffTree({signal:AbortSignal.timeout(8000)});if(!disposed&&Array.isArray(data?.edges)){handoffs={nodes:records(data.nodes),edges:records(data.edges)};draw();}}catch{/* chart stays arrow-free */}
   }
-  function refresh(){return Promise.all([request('sessions'),request('missions'),requestHandoffs()]);}
+  function legacyContext(){
+    if(sessions.some(s => (s.mission_id || s.mission_key) && !s.workspace_id))return request('missions');
+    missions=[];missionError='';chip.ok('missions');
+  }
+  function refresh(){return Promise.all([request('sessions').then(legacyContext),requestHandoffs()]);}
   function visibility(){if(document.hidden){sessionRequest?.abort();missionRequest?.abort();}else refresh();}
   document.addEventListener('visibilitychange',visibility);
-  const poll=setInterval(()=>request('sessions'),5000), contextPoll=setInterval(()=>{request('missions');requestHandoffs();},30000);
+  const poll=setInterval(()=>request('sessions'),5000), contextPoll=setInterval(()=>{legacyContext();requestHandoffs();},30000);
   const clock=setInterval(()=>{if(disposed||document.hidden)return;draw();const byId=new Map(entries().map(e=>[e.id,e]));container.querySelectorAll('[data-session-id]').forEach(row=>{const entry=byId.get(row.dataset.sessionId);if(entry)row.querySelector('[data-report]').textContent=sessionReport(entry.record);});},1000);
   draw();refresh();
   return {refresh,dispose(){disposed=true;sessionRequest?.abort();missionRequest?.abort();clearInterval(poll);clearInterval(contextPoll);clearInterval(clock);document.removeEventListener('visibilitychange',visibility);container.removeEventListener('click',click);container.removeEventListener('keydown',keydown);container.removeEventListener('input',controls);container.removeEventListener('change',controls);}};
+}
+
+// A native session revision is a terminal counter. Only commit_sha identifies its Git checkout.
+export function deliveryQuery(record, kind) {
+  const query = new URLSearchParams();
+  const repository = text(record.repository) || text(record.repository_id).replace(/^github\.com\//i, '');
+  const revision = text(record.commit_sha) || (kind === 'mission' ? text(record.revision) : '');
+  if (repository) query.set('repository', repository);
+  if (revision) query.set('search', revision);
+  return query;
 }

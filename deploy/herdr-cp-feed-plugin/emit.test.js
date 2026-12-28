@@ -50,52 +50,15 @@ test("startup emits a single host.registered envelope", () => {
 });
 
 // ---------------------------------------------------------------------------
-// mission (workspace)
-// ---------------------------------------------------------------------------
-test("workspace.focused emits host.heartbeat + mission.updated", () => {
-  const out = mapEvent(
-    env({ HERDR_PLUGIN_EVENT: "workspace.focused", HERDR_WORKSPACE_ID: "wK" }),
-    { host: HOST, info: INFO },
-  );
-  const types = out.map((e) => e.event_type);
-  assert.ok(types.includes("host.heartbeat"));
-  assert.ok(types.includes("mission.updated"));
-});
+// Workspace events give host liveness, never work outcomes.
+for (const event of ["workspace.created", "workspace.focused", "workspace.renamed", "workspace.closed"]) {
+  test(event + " never creates or completes work", () => {
+    const out = mapEvent(env({ HERDR_PLUGIN_EVENT: event, HERDR_WORKSPACE_ID: "wK" }), { host: HOST, info: INFO });
+    assert.deepEqual(out.map(e => e.event_type),
+      ["workspace.created", "workspace.focused"].includes(event) ? ["host.heartbeat"] : []);
+  });
+}
 
-test("workspace.created emits mission.started with the resolved human label", () => {
-  const out = mapEvent(
-    env({ HERDR_PLUGIN_EVENT: "workspace.created", HERDR_WORKSPACE_ID: "wK" }),
-    { host: HOST, info: INFO },
-  );
-  const m = out.find((e) => e.entity_type === "mission");
-  assert.ok(m);
-  assert.equal(m.entity_id, "herdr-ws:wK");
-  assert.equal(m.event_type, "mission.started");
-  assert.equal(m.payload.title, "herdr frontend work"); // NOT "wK"
-  assert.equal(m.payload.cwd, "/home/user/IdeaProjects");
-  assert.equal(m.payload.stage, "active");
-});
-
-test("workspace label falls back to the id when session.json lacks it", () => {
-  const out = mapEvent(
-    env({ HERDR_PLUGIN_EVENT: "workspace.created", HERDR_WORKSPACE_ID: "wX" }),
-    { host: HOST, info: {} },
-  );
-  const m = out.find((e) => e.entity_type === "mission");
-  assert.equal(m.payload.title, "wX");
-});
-
-test("workspace.closed emits mission.ended with stage complete", () => {
-  const out = mapEvent(
-    env({ HERDR_PLUGIN_EVENT: "workspace.closed", HERDR_WORKSPACE_ID: "wK" }),
-    { host: HOST, info: INFO },
-  );
-  const m = out.find((e) => e.entity_type === "mission");
-  assert.equal(m.event_type, "mission.ended");
-  assert.equal(m.payload.stage, "complete");
-});
-
-// ---------------------------------------------------------------------------
 // session (agent pane)
 // ---------------------------------------------------------------------------
 test("pane.agent_detected emits session.started with the agent role", () => {
@@ -113,7 +76,9 @@ test("pane.agent_detected emits session.started with the agent role", () => {
   assert.equal(s.entity_id, `herdr:${HOST}:unknown:wK%3Ap1`);
   assert.equal(s.event_type, "session.started");
   assert.equal(s.payload.host_id, HOST);
-  assert.equal(s.payload.mission_id, "herdr-ws:wK");
+  assert.equal(s.payload.workspace_id, "wK");
+  assert.equal(s.payload.workspace_name, "herdr frontend work");
+  assert.equal(s.payload.mission_id, undefined);
   assert.equal(s.payload.agent_role, "pi");
   assert.equal(s.payload.status, "active");
 });
@@ -294,22 +259,18 @@ test("sessions on different hosts and named servers cannot collide", () => {
   assert.equal(b.payload.herdr_session, "eng");
 });
 
-for (const event of ["workspace.created", "workspace.focused", "workspace.renamed", "workspace.closed",
-  "pane.agent_detected", "pane.agent_status_changed", "pane.exited", "pane.closed"]) {
+for (const event of ["pane.agent_detected", "pane.agent_status_changed", "pane.exited", "pane.closed"]) {
   test(`${event} emits HerdR source and a namespaced workspace relationship`, () => {
     const out = mapEvent({ HERDR_PLUGIN_EVENT: event, HERDR_WORKSPACE_ID: "wK", HERDR_PANE_ID: "wK:p1" },
       { host: HOST, info: INFO });
     assert.ok(out.length > 0);
     for (const envelope of out) {
       assert.equal(envelope.source, "herdr");
-      if (envelope.entity_type === "mission") {
-        assert.equal(envelope.entity_id, "herdr-ws:wK");
-        assert.equal(envelope.payload.title, "herdr frontend work");
-        assert.equal(envelope.payload.cwd, "/home/user/IdeaProjects");
-      } else if (envelope.entity_type === "session") {
-        assert.equal(envelope.payload.mission_id, "herdr-ws:wK");
-        assert.equal(envelope.payload.pane_id, "wK:p1");
-      }
+      assert.equal(envelope.entity_type, "session");
+      assert.equal(envelope.payload.workspace_id, "wK");
+      assert.equal(envelope.payload.workspace_name, "herdr frontend work");
+      assert.equal(envelope.payload.mission_id, undefined);
+      assert.equal(envelope.payload.pane_id, "wK:p1");
     }
   });
 }
@@ -318,6 +279,7 @@ test("sessions without a workspace do not invent a mission relationship", () => 
   for (const workspace of [undefined, ""]) {
     const [session] = mapEvent({ HERDR_PLUGIN_EVENT: "pane.agent_detected",
       HERDR_WORKSPACE_ID: workspace, HERDR_PANE_ID: "wK:p1" });
-    assert.equal(session.payload.mission_id, workspace);
+    assert.equal(session.payload.mission_id, undefined);
+    assert.ok(!session.payload.workspace_id);
   }
 });

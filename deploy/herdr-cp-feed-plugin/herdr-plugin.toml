@@ -8,21 +8,13 @@ platforms = ["linux", "macos"]
 [[startup]]
 command = ["node", "emit.js"]
 
-# ---- host + mission (workspace) ----
+# ---- host heartbeat ----
 [[events]]
 on = "workspace.focused"
 command = ["node", "emit.js"]
 
 [[events]]
 on = "workspace.created"
-command = ["node", "emit.js"]
-
-[[events]]
-on = "workspace.renamed"
-command = ["node", "emit.js"]
-
-[[events]]
-on = "workspace.closed"
 command = ["node", "emit.js"]
 
 # ---- session (pane running an agent) ----

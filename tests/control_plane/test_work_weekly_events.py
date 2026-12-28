@@ -245,3 +245,13 @@ def test_response_leaks_no_payload_fields(world):
     _, body = get(WEEK)
     raw = json.dumps(body)
     assert "secret" not in raw and "/home/x" not in raw
+
+
+def test_workspace_lifecycle_is_not_completed_work(world):
+    repo, clock, get = world
+    clock.at("2026-11-03T10:00:00+00:00")
+    repo.upsert_mission("herdr-ws:w1", title="Workspace", stage="active")
+    repo.set_mission_stage("herdr-ws:w1", "complete")
+    assert repo.mission_analytics()["total"] == 0
+    assert not kinds(get(WEEK)[1])
+    assert repo.get_mission("herdr-ws:w1")["stage"] == "complete"

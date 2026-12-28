@@ -178,7 +178,7 @@ export async function enrichSession(env, envelope) {
   ]);
   const detail = {
     ...repository,
-    workspace_id: rawWorkspace(envelope.payload?.mission_id),
+    workspace_id: envelope.payload?.workspace_id || rawWorkspace(envelope.payload?.mission_id),
     agent_role: pane?.agent,
     terminal_id: pane?.terminal_id,
     agent_session: pane?.agent_session,

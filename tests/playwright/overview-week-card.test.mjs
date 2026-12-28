@@ -35,7 +35,7 @@ test('overview shows the This week card with honest coverage and measured progre
  assert.equal(await page.locator(`${card} img`).count(),0);
  // Below Attention, and existing cards still render.
  const order=await page.evaluate(()=>[...document.querySelectorAll('[data-overview]')].map(e=>e.dataset.overview));
- assert.equal(order[0],'attention');assert.equal(order[1],'week');assert.ok(order.includes('sessions')&&order.includes('missions'));
+ assert.equal(order[0],'attention');assert.equal(order[1],'week');assert.ok(order.includes('sessions')&&!order.includes('missions'));
  assert.deepEqual(errors,[]);
 }));
 

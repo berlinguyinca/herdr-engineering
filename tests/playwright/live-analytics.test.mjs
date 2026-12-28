@@ -1,5 +1,5 @@
 // Task 9: Analytics pages and non-Pi mission detail refresh in place. Identical
-// data writes nothing, a changed counter writes only its node, stage bars are a
+// data writes nothing, a changed counter writes only its node, model bars are a
 // share of the total, and mission detail keeps open disclosures without a spinner.
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
@@ -36,23 +36,24 @@ test('every analytics page refreshes with zero DOM writes when the payload is id
  }
 }));
 
-test('one changed counter mutates only its node; stage bars are a share of the total',async()=>withPage(async(page,base)=>{
+test('one changed counter mutates only its node; model bars are a share of the total',async()=>withPage(async(page,base)=>{
  const state=analyticsState();
  await boot(page,base,'/analytics',api(state));
  await page.locator('.an-stage .hd-stage-bar').first().waitFor();
  const widths=await page.locator('.an-stage .hd-stage-bar > *').evaluateAll(bars=>bars.map(b=>parseFloat(b.style.width)));
- assert.equal(widths.length,3);
- const expected=[1/6*100,3/6*100,2/6*100];
+ assert.equal(widths.length,2);
+ const expected=[3/4*100,1/4*100];
  widths.forEach((w,i)=>assert.ok(Math.abs(w-expected[i])<0.2,`bar ${i}: ${w} vs ${expected[i]}`));
  assert.ok(Math.abs(widths.reduce((a,b)=>a+b,0)-100)<0.5,'bars sum to 100%');
 
  await sleep(50);
- state.missions.completed=3;
+ assert.equal(await page.locator('[data-analytics-panel="completion"]').count(),0);
+ state.hosts.healthy=3;
  await observe(page);
  await liveRefresh(page);
  await page.clock.runFor(400);// the changed counter counts up (about 300 ms) to its new value; the
  // count-up swaps the field's text node, so the replaced (now detached) node's record is the field's own write
- const r=await page.evaluate(()=>{const field=document.querySelector('[data-field="missions.completed"]');return {
+ const r=await page.evaluate(()=>{const field=document.querySelector('[data-field="hosts.healthy"]');return {
   text:field.textContent,count:window.__muts.length,outside:window.__muts.filter(m=>!field.contains(m.target)&&m.target.isConnected).map(m=>`${m.type}:${m.target.nodeName}`)};});
  assert.equal(r.text,'3');
  assert.ok(r.count>0);

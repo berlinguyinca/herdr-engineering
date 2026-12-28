@@ -144,7 +144,7 @@ export async function collectSnapshot(env, { queryNative = query, metadata = git
       const model = await resolveModel(server.name, pane).catch(() => null);
       if (model) payload.model = model;
       // Copy native evidence only; a session revision is never a Git revision.
-      for (const key of ["revision", "state_change_seq", "interactive_ready", "launch_pending", "agent_session"]) {
+      for (const key of ["workspace_id", "revision", "state_change_seq", "interactive_ready", "launch_pending", "agent_session"]) {
         if (pane[key] !== undefined && pane[key] !== null) payload[key] = pane[key];
       }
       const sessionId = ["herdr", host, server.name, pane.pane_id].map(encodeURIComponent).join(":");
