@@ -112,6 +112,7 @@ end within `recheck_seconds`. Stopping the gateway ends every open terminal.
 | `GET /v1/overview` | workspaces, tabs, layouts, panes with model, provider, last write and subagents |
 | `GET /v1/panes/{pane}/text` | `{text}`: the pane as plain text to copy from; the last 2000 lines with `control`, else what is on the screen |
 | `POST /v1/panes/{pane}/message` | `{text}`: text and Return for the agent in the pane, up to 64 KB; 409 while the agent waits for a decision |
+| `POST /v1/panes/{pane}/answer` | `{screen, keys}` or `{screen, text}`: keys, or a line and Return, for the question the pane shows; 409 if the screen has changed |
 | `POST /v1/files?name=…` | body `application/octet-stream`, up to 25 MB; answers 201 `{path}` |
 | `POST /v1/workspaces` | `{from_pane, label, agent}` |
 | `POST /v1/tabs` | `{workspace_id, from_pane, label, agent}` |
@@ -128,10 +129,17 @@ A message does not resize the pane or take it over, but it does join whatever so
 argument of `herdr`, as with `herdr agent prompt`, so other accounts on that computer could see it for a moment. After a 502
 it may have arrived all the same: look before you send it again.
 
+An answer is for what the person saw. `screen` is the non-blank rows from the start of the question to the last non-blank
+row of the pane (1 to 300 rows, 64 KB). The pane must still end with them, spacing aside, or nothing is sent. `keys` is 1 to 4
+of `up`, `down`, `left`, `right`, `enter`, `esc`, `space`, `tab`, `shift+tab`, `backspace` or one printable ASCII character;
+`text` is one line of up to 4096 bytes, and one that starts with `-` is sent with a space before it. Answers to a pane go one
+at a time, each until the screen has changed or a second has passed. The audit log has `agent.answer` with the pane and
+counts, never contents.
+
 Files go to `~/.local/share/herdr-engineering/terminal-gateway-files/`, readable only by the account that runs Herdr. They are
 removed after a week, when the next one is stored. An agent that asks before it reads outside its project asks for these too.
 
-`features` in the overview lists what this gateway can do beyond the first version: `files`, `message`, `text`.
+`features` in the overview lists what this gateway can do beyond the first version: `answer`, `files`, `message`, `text`.
 
 In the overview, a value that is not known is null. `parent_pane_id` is always null: nothing records which pane started
 which. `subagents` are Claude's only, those written in the last day, at most 20; `active` means not finished and written

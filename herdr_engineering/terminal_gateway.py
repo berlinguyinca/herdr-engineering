@@ -15,7 +15,8 @@ instead of lending them the host owner's identity. Needs the ``terminal-gateway`
 
 It also answers ``GET /v1/overview`` (workspaces, tabs, layouts, panes with what their session records say) and, for
 devices that may type, creates and closes workspaces, tabs and panes. Such a device can also send an agent a message without
-taking its pane over, and store a file for it. A client never sends a path or a command: it names a file, the gateway places it.
+taking its pane over, answer the question a pane shows with keys or a line of text, and store a file for it. A client never
+sends a path or a command: it names a file, the gateway places it.
 
 With ``ssh_host`` set it serves the Herdr of that host instead of this one's: every Herdr command then runs there over SSH.
 That is for a host whose firewall lets SSH in but not the gateway. Who may do what is still decided here.
@@ -30,6 +31,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import ipaddress
 import json
 import logging
@@ -83,8 +85,14 @@ MAX_BODY_BYTES = 4096
 MAX_LABEL = 64
 MAX_MESSAGE_BYTES = 64 * 1024  # Herdr takes it as an argument
 MAX_TEXT_LINES = 2000
+MAX_SCREEN_ROWS = 300  # of the question an answer is for
+MAX_SCREEN_BYTES = 64 * 1024
+MAX_ANSWER_BYTES = 4096  # one line of free text
+ANSWER_PAUSE = 0.3  # between the text and Return, or the program takes both for one paste
+ANSWER_SETTLE = 1.0  # how long the next answer waits for the screen to change
+_ANSWER_KEYS = ("up", "down", "left", "right", "enter", "esc", "space", "tab", "shift+tab", "backspace")
 FILE_SECONDS = 120  # to store a file, over SSH too
-FEATURES = ("files", "message", "text")  # so that a client knows without trying
+FEATURES = ("answer", "files", "message", "text")  # so that a client knows without trying
 MAX_QUEUED_CHANGES = 8
 _PANE_FIELDS = ("pane_id", "terminal_id", "tab_id", "workspace_id", "agent", "agent_status", "label", "cwd", "focused")
 _KEYS = {"users", "control_nodes", "bind", "port", "hosts", "origins", "tls_cert", "tls_key", "audit_log", "max_streams",
@@ -241,6 +249,37 @@ def message_text(body: object) -> str:
     return f" {text}" if text.startswith("-") else text  # never an option of herdr
 
 
+def _rows(rows: list[str]) -> list[str]:
+    """A screen as it is compared: no blank rows, and no spacing, which a client may render in its own way."""
+    return [bare for row in rows if (bare := "".join(row.replace("\0", "").split()))]
+
+
+def answer_request(body: object) -> tuple[list[str], list[str] | None, str | None]:
+    """The rows the person saw, and the keys or the line of text to send if the pane still shows them."""
+    if not isinstance(body, dict) or set(body) not in ({"screen", "keys"}, {"screen", "text"}):
+        raise ValueError("send {screen, keys} or {screen, text}")
+    screen, keys, text = body["screen"], body.get("keys"), body.get("text")
+    if not isinstance(screen, list) or not 0 < len(screen) <= MAX_SCREEN_ROWS or not all(isinstance(r, str) for r in screen):
+        raise ValueError(f"screen is 1 to {MAX_SCREEN_ROWS} rows of text")
+    try:
+        size = sum(len(row.encode()) for row in screen)
+        length = len(text.encode()) if isinstance(text, str) else 0
+    except UnicodeEncodeError:
+        raise ValueError("the text is not valid Unicode") from None
+    if size > MAX_SCREEN_BYTES or not (rows := _rows(screen)):  # no rows at all would match any screen
+        raise ValueError(f"screen is empty or over {MAX_SCREEN_BYTES // 1024} KB")
+    if "keys" in body:
+        if not isinstance(keys, list) or not 0 < len(keys) <= 4 or not all(
+                isinstance(k, str) and (k in _ANSWER_KEYS or len(k) == 1 and " " <= k <= "~") for k in keys):
+            raise ValueError(f"keys are 1 to 4 of {', '.join(_ANSWER_KEYS)} or one printable ASCII character")
+        return rows, ["space" if k == " " else k for k in keys], None  # Herdr knows the space only by name
+    if isinstance(text, str) and length <= 2 * MAX_ANSWER_BYTES:
+        text = "".join(" " if unicodedata.category(c) in ("Cc", "Zl", "Zp") else c for c in text).strip()
+        if 0 < len(text.encode()) <= MAX_ANSWER_BYTES:
+            return rows, None, f" {text}" if text.startswith("-") else text  # never an option of herdr
+    raise ValueError(f"text is 1 to {MAX_ANSWER_BYTES} bytes")
+
+
 async def _body(request: web.Request, limit: int) -> bytes:
     if (request.content_length or 0) > limit:
         raise ValueError("the body is too large")
@@ -314,6 +353,7 @@ class Gateway:
         self._reading: asyncio.Task[dict[str, list]] | None = None  # the overview being read, shared by whoever asks now
         self._changes = asyncio.Lock()  # one change at a time
         self._queued = 0
+        self._answering: dict[str, tuple[asyncio.Lock, int]] = {}  # per pane, only while somebody answers or waits to
 
     def app(self) -> web.Application:
         app = web.Application(middlewares=[self._guard], client_max_size=MAX_INPUT_BYTES)
@@ -323,6 +363,7 @@ class Gateway:
         app.router.add_get("/v1/overview", self._overview)
         app.router.add_get("/v1/panes/{pane}/text", self._text)
         app.router.add_post("/v1/panes/{pane}/message", self._message)
+        app.router.add_post("/v1/panes/{pane}/answer", self._answer)
         app.router.add_post("/v1/files", self._file)
         app.router.add_post("/v1/workspaces", self._change("workspace.create"))
         app.router.add_post("/v1/tabs", self._change("tab.create"))
@@ -533,6 +574,63 @@ class Gateway:
                 return 502, {"error": "herdr did not confirm the message; look at the pane before you send it again"}
             return 200, {"sent": True}
         return await self._recorded(request, "agent.message", {"pane": pane, "input_bytes": len(text.encode())}, work)
+
+    async def _visible(self, pane: str) -> str:
+        return (await self._run(self._argv("pane", "read", pane, "--source", "visible", "--format", "text"))).decode("utf-8", "replace")
+
+    @contextlib.asynccontextmanager
+    async def _one_answer(self, pane: str) -> AsyncIterator[None]:
+        """The pane's own lock. It is forgotten with its last user, so panes that are gone leave nothing behind."""
+        lock, users = self._answering.get(pane) or (asyncio.Lock(), 0)
+        self._answering[pane] = lock, users + 1
+        try:
+            async with lock:
+                yield
+        finally:
+            if (users := self._answering[pane][1] - 1):
+                self._answering[pane] = lock, users
+            else:
+                del self._answering[pane]
+
+    async def _answer(self, request: web.Request) -> web.Response:
+        """Keys or a line of text for the question a pane shows, only while it still shows what the person saw: an option's
+        number means something else in the next question. Herdr's status does not tell whether there is one."""
+        if request["level"] != "control":
+            return web.json_response({"error": "this device may watch but not type; add it to terminal_gateway.control_nodes"}, status=403)
+        if request.content_type != "application/json":
+            return web.json_response({"error": "send Content-Type: application/json"}, status=415)
+        try:
+            pane = _id(request.match_info["pane"], _PANE, "pane id")
+            raw = await _body(request, 6 * (MAX_SCREEN_BYTES + 2 * MAX_ANSWER_BYTES) + 4096)  # as for a message
+            screen, keys, text = answer_request(json.loads(raw))
+        except (ValueError, RecursionError) as exc:
+            return web.json_response({"error": str(exc) if type(exc) is ValueError else "the body is not JSON"}, status=400)
+
+        async def work() -> tuple[int, dict[str, Any]]:
+            try:
+                async with self._one_answer(pane):
+                    before = await self._visible(pane)
+                    if _rows(before.split("\n"))[-len(screen):] != screen:
+                        return 409, {"error": "the screen has changed; nothing was sent"}
+                    if text is None:
+                        await self._herdr("pane", "send-keys", pane, *keys)
+                    else:
+                        await self._herdr("pane", "send-text", pane, text)
+                        await asyncio.sleep(ANSWER_PAUSE)
+                        await self._herdr("pane", "send-keys", pane, "enter")
+                    # A second tap must meet the new screen, not the one its answer was already given to.
+                    with contextlib.suppress(HerdrError, TimeoutError):  # it was sent, whatever happens now
+                        async with asyncio.timeout(ANSWER_SETTLE):
+                            while await self._visible(pane) == before:
+                                await asyncio.sleep(0.05)
+            except HerdrError as exc:
+                if exc.code == "pane_not_found":
+                    return 404, {"error": "no such pane"}
+                log.warning("answer failed: %s", exc.code)
+                return 502, {"error": "herdr did not confirm the answer; look at the pane before you send it again"}
+            return 200, {"sent": True}
+        counts = {"keys": len(keys or ()), "input_bytes": len((text or "").encode())}
+        return await self._recorded(request, "agent.answer", {"pane": pane, **counts}, work)
 
     async def _file(self, request: web.Request) -> web.Response:
         """Store the body under a name of our making and say where. Nothing is run or opened."""

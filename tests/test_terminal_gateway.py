@@ -37,6 +37,7 @@ from herdr_engineering.terminal_gateway import (
     GatewayConfigError,
     _close_message,
     access_level,
+    answer_request,
     control_command,
     parse_config,
 )
@@ -466,7 +467,7 @@ def test_only_agents_whose_program_is_on_the_path_are_offered(tmp_path):
 
     async def scenario(client):
         assert await (await client.get("/v1/overview")).json() == {
-            "access": "observe", "features": ["files", "message", "text"], "agent_kinds": ["codex", "pi"], "workspaces": [], "tabs": [], "layouts": [], "panes": []}
+            "access": "observe", "features": ["answer", "files", "message", "text"], "agent_kinds": ["codex", "pi"], "workspaces": [], "tabs": [], "layouts": [], "panes": []}
     drive(Gateway(config(tmp_path, herdr_bin=herdr_bin), whois=lambda ip: PHONE, env={"PATH": str(tmp_path), "HOME": str(tmp_path)}),
           scenario)
 
@@ -670,6 +671,133 @@ def test_without_an_audit_log_there_is_no_message_and_no_file(tmp_path, monkeypa
         assert (await client.post("/v1/files", data=b"x", headers=OCTETS)).status == 503
     drive(Gateway(config(tmp_path, herdr_bin=str(tmp_path / "must-not-run")), whois=lambda ip: IPAD), scenario)
     assert not (tmp_path / "home").exists()
+
+
+# ----------------------------------------------------------------------------------------------- answers to what is on screen
+def test_an_answer_is_normalised_like_the_screen():
+    screen = ["  Do you want\u00a0this? ", "", " \x00 ", "\u276f 1. Yes"]
+    assert answer_request({"screen": screen, "keys": ["1", " ", "shift+tab", "-"]}) == (
+        ["Doyouwantthis?", "\u276f1.Yes"], ["1", "space", "shift+tab", "-"], None)
+    assert answer_request({"screen": ["q"], "text": " a\r\nb\tc\x1b\u2028d \n"}) == (["q"], None, "a  b c  d")
+    assert answer_request({"screen": ["q"], "text": "--help"})[2] == " --help"  # never an option of herdr
+
+
+@pytest.mark.parametrize("body", [
+    None, ["x"], {}, {"screen": ["q"]}, {"keys": ["1"]}, {"screen": ["q"], "keys": ["1"], "text": "x"},
+    {"screen": ["q"], "keys": ["1"], "more": 1},
+    {"screen": "q", "keys": ["1"]}, {"screen": [], "keys": ["1"]}, {"screen": ["", " \x00"], "keys": ["1"]},
+    {"screen": [1], "keys": ["1"]}, {"screen": ["q"] * 301, "keys": ["1"]}, {"screen": ["q" * 65537], "keys": ["1"]},
+    {"screen": ["\ud800"], "keys": ["1"]},
+    {"screen": ["q"], "keys": []}, {"screen": ["q"], "keys": ["1"] * 5}, {"screen": ["q"], "keys": "1"},
+    {"screen": ["q"], "keys": ["ctrl+c"]}, {"screen": ["q"], "keys": ["12"]}, {"screen": ["q"], "keys": ["\x03"]},
+    {"screen": ["q"], "keys": ["\u00e9"]}, {"screen": ["q"], "keys": [1]}, {"screen": ["q"], "keys": [["up"]]},
+    {"screen": ["q"], "text": ""}, {"screen": ["q"], "text": " \n\x03"}, {"screen": ["q"], "text": 1},
+    {"screen": ["q"], "text": "x" * 4097}, {"screen": ["q"], "text": "\ud800"},
+])
+def test_what_is_no_answer_is_refused(body):
+    with pytest.raises(ValueError):
+        answer_request(body)
+
+
+ANSWER = {"screen": ["Proceed?"], "keys": ["1"]}
+
+
+def test_a_watcher_cannot_answer_and_herdr_is_not_started(tmp_path):
+    async def scenario(client):
+        assert (await client.post("/v1/panes/w1:p1/answer", json=ANSWER)).status == 403
+        assert (await client.post("/v1/panes/w1:p1/answer", data=b"x", headers={"Content-Type": "text/plain"})).status == 403
+    drive(Gateway(config(tmp_path, herdr_bin=str(tmp_path / "must-not-run")), whois=lambda ip: PHONE), scenario)
+    assert not (tmp_path / "audit.jsonl").exists()
+
+
+def test_a_bad_answer_never_starts_herdr_and_none_is_given_without_an_audit_record(tmp_path):
+    (tmp_path / "audit.jsonl").mkdir()
+
+    async def scenario(client):
+        assert (await client.post("/v1/panes/w1:p1/answer", data=b"{}", headers={"Content-Type": "text/plain"})).status == 415
+        assert (await client.post("/v1/panes/w1:p1/answer", json={"screen": []})).status == 400
+        assert (await client.post("/v1/panes/-x/answer", json=ANSWER)).status == 400
+        assert (await client.post("/v1/panes/w1:p1/answer", json=ANSWER)).status == 503
+    drive(Gateway(config(tmp_path, herdr_bin=str(tmp_path / "must-not-run")), whois=lambda ip: IPAD), scenario)
+
+
+@pytest.mark.parametrize(("code", "status"), [("pane_not_found", 404), ("server_down", 502)])
+def test_an_answer_that_herdr_refuses(tmp_path, code, status):
+    herdr_bin = stub(tmp_path, f"""sys.stderr.write('{{"error":{{"code":"{code}","message":"secret"}}}}'); sys.exit(1)""")
+    gateway = Gateway(config(tmp_path, herdr_bin=herdr_bin), whois=lambda ip: IPAD)
+
+    async def scenario(client):
+        response = await client.post("/v1/panes/w1:p1/answer", json=ANSWER)
+        assert response.status == status and "secret" not in await response.text()
+        assert not gateway._answering  # no lock is kept for a pane
+    drive(gateway, scenario)
+    assert audit(tmp_path)[-1]["status"] == status
+
+
+# Shows a question, records what arrives in raw mode, and redraws after each read so that the screen is another.
+ASKS = """
+import os, sys, tty
+tty.setraw(0)
+got = b''
+while True:
+    print('\\x1b[2J\\x1b[Hearlier words\\r\\n\\r\\n Proceed?  (%d)\\r\\n\\r\\n > 1. Yes\\r\\n   2. No' % len(got), end='', flush=True)
+    got += os.read(0, 4096)
+    open(sys.argv[1], 'wb').write(got)
+"""
+
+
+@pytest.mark.herdr_server
+@pytest.mark.parametrize("ssh", [False, True])
+def test_an_answer_reaches_the_question_on_the_screen(managed, tmp_path, ssh):
+    h, env, snapshot = managed
+    if ssh:
+        env = {**env, "PATH": f"{ssh_stub(tmp_path)['PATH'].partition(os.pathsep)[0]}{os.pathsep}{env['PATH']}"}
+    pane, script, record = snapshot()["focused_pane_id"], tmp_path / "asks.py", tmp_path / "got"
+    script.write_text(ASKS)
+    gateway = Gateway(config(tmp_path, **({"ssh_host": "far"} if ssh else {})), whois=lambda ip: IPAD, env=env)
+
+    def got() -> bytes:
+        return record.read_bytes() if record.exists() else b""
+
+    async def scenario(client):
+        async def shown(count: int) -> list[str]:
+            """The question as a person sees it, once the script has read ``count`` bytes."""
+            async with asyncio.timeout(10):
+                while f"({count})" not in (text := (await (await client.get(f"/v1/panes/{pane}/text")).json())["text"]):
+                    await asyncio.sleep(0.05)
+            rows = [row for row in text.splitlines() if row.strip()]
+            return rows[next(i for i, row in enumerate(rows) if "Proceed?" in row):]
+
+        async def answer(screen: list[str], **what) -> int:
+            return (await client.post(f"/v1/panes/{pane}/answer", json={"screen": screen, **what})).status
+
+        h._herdr("pane", "run", pane, shlex.join([sys.executable, str(script), str(record)]))
+        screen = await shown(0)
+        for other in (["another question"], ["Proceed?  (0)"], [*screen, "3. Maybe"]):  # the pane does not end like this
+            assert await answer(other, keys=["1"]) == 409, other
+        await asyncio.sleep(0.3)
+        assert got() == b""
+
+        assert await answer(screen, keys=["2"]) == 200
+        screen = await shown(1)
+        assert got() == b"2"
+        assert await answer(screen, keys=["down", "enter"]) == 200
+        screen = await shown(5)
+        assert got() == b"2\x1b[B\r"
+        assert await answer(screen, text="--yes 'q' $(id)") == 200
+        said = b"2\x1b[B\r --yes 'q' $(id)\r"
+        assert await asyncio.to_thread(wait_for, lambda: got() == said, 10), got()
+
+        screen = await shown(len(said))
+        both = await asyncio.gather(answer(screen, keys=["y"]), answer(screen, keys=["y"]))  # a double tap
+        assert sorted(both) == [200, 409]
+        await asyncio.sleep(0.3)
+        assert got() == said + b"y" and not gateway._answering
+    drive(gateway, scenario)
+    log = [e for e in audit(tmp_path) if e["action"] == "agent.answer"]
+    assert sorted(e["status"] for e in log if e["event"] == "changed") == [200, 200, 200, 200, 409, 409, 409, 409]
+    assert log[0]["pane"] == pane and log[0]["keys"] == 1 and log[0]["input_bytes"] == 0
+    assert not any(word in json.dumps(log) for word in ("Proceed", "question", "--yes", "down"))
 
 
 # ---------------------------------------------------------------------------------------------- the Herdr of a host behind SSH
