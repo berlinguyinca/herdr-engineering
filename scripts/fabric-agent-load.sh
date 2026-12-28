@@ -21,7 +21,7 @@
 # Usage: fabric-agent-load.sh <label> <plist>        # reload, then verify
 #        HERDR_FABRIC_AGENT_NO_RESTART=1 ...         # leave a loaded agent alone (fleet update)
 #        HERDR_LAUNCHCTL=<path>                      # launchd to talk to (tests inject a stub)
-#        HERDR_FABRIC_AGENT_BOOTOUT_WAIT=<seconds>   # longest wait for bootout to finish (default 15)
+#        HERDR_FABRIC_AGENT_BOOTOUT_WAIT=<seconds>   # longest wait for bootout, whole seconds (default 15)
 set -euo pipefail
 
 LABEL="${1:?usage: fabric-agent-load.sh <label> <plist>}"
@@ -41,9 +41,17 @@ if [ "${HERDR_FABRIC_AGENT_NO_RESTART:-}" = "1" ] && loaded; then
   exit 0
 fi
 
+# How long to wait for bootout, polled five times a second; launchd kills a job that ignores TERM
+# well within the default. Checked here because bash carries on after an arithmetic error, and past
+# this point the agent is stopped.
+wait_seconds="${HERDR_FABRIC_AGENT_BOOTOUT_WAIT:-15}"
+case "$wait_seconds" in
+  *[!0-9]*)
+    echo "ERROR: HERDR_FABRIC_AGENT_BOOTOUT_WAIT must be whole seconds, not '$wait_seconds'" >&2
+    exit 1 ;;
+esac
+ticks=$(( 10#$wait_seconds * 5 ))
 "$LAUNCHCTL" bootout "$GUI_DOMAIN/$LABEL" 2>/dev/null || true
-# The ceiling is well above the plist's 5s exit timeout; polled five times a second.
-ticks=$(( ${HERDR_FABRIC_AGENT_BOOTOUT_WAIT:-15} * 5 ))
 while [ "$ticks" -gt 0 ] && loaded; do
   sleep 0.2
   ticks=$(( ticks - 1 ))

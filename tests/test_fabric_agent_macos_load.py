@@ -186,6 +186,16 @@ def test_an_absent_label_is_not_waited_for(tmp_path):
     assert verbs[: verbs.index("bootstrap")] == ["bootout", "print"], verbs
 
 
+def test_an_unusable_wait_value_fails_before_the_agent_is_stopped(tmp_path):
+    environment, plist, calls = env(tmp_path, loaded="1")
+    environment["HERDR_FABRIC_AGENT_BOOTOUT_WAIT"] = "2.5"
+    result = run(environment, plist)
+    assert result.returncode == 1, (result.stdout, result.stderr)
+    assert "HERDR_FABRIC_AGENT_BOOTOUT_WAIT" in result.stderr
+    assert (tmp_path / "loaded").exists()
+    assert not calls.exists() or "bootout" not in calls.read_text()
+
+
 def test_a_failed_load_reports_what_launchd_said(tmp_path):
     environment, plist, _ = env(tmp_path, loaded="0", bootstrap_rc="1")
     result = run(environment, plist)
