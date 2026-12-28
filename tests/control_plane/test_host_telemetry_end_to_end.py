@@ -53,8 +53,10 @@ class _Vfs:
 
 _DISKS = {"/": _Vfs(1000 * GIB, 600 * GIB), "/data": _Vfs(4000 * GIB, 3000 * GIB),
           "/boot/efi": _Vfs(GIB, GIB // 2)}
-_VERSIONS = {"herdr": "herdr 0.9.1", "pi": "0.70.2", "autospec": "autospec 2.1.0",
+_VERSIONS = {"herdr": "herdr 0.9.1", "pi": "0.70.2",
              "tailscale": "1.80.2\n  tailscale commit: abc"}
+# autospec has no --version: a host reports the commit of its active runtime generation (the receipt's head=)
+AUTOSPEC_HEAD = "4c1f0e9d2b7a86f35d0c9e1a2b3c4d5e6f708192"
 
 
 @pytest.fixture
@@ -74,6 +76,12 @@ def linux(monkeypatch, tmp_path):
     monkeypatch.setattr(host_metrics, "_run",
                         lambda cmd, timeout=5.0, env=None: outputs.get(os.path.basename(cmd[0])))
     monkeypatch.setattr(version_mod, "__version__", "0.0.0+e2e")
+    generation = tmp_path / "autospec" / "runtime-generations" / ("b" * 64)
+    generation.mkdir(parents=True)
+    (generation / "receipt").write_text(f"schema=4\nrepo_dir=/home/u/autospec\nhead={AUTOSPEC_HEAD}\n")
+    (generation.parent / "current").symlink_to(generation.name)
+    monkeypatch.delenv("AUTOSPEC_RUNTIME_ROOT", raising=False)
+    monkeypatch.setenv("AUTOSPEC_STATE_ROOT", str(tmp_path / "autospec"))
     ext = tmp_path / "extensions"
     for name, ver in (("auth-helper", "1.2.0"), ("token-tools", "0.3.0")):
         (ext / name).mkdir(parents=True)
@@ -123,7 +131,7 @@ def _pipeline(linux):
         "source": "fleet-update", "entity_type": "host", "entity_id": "beast",
         "event_type": "host.fleet_update",
         "payload": {"maintenance": False,
-                    "pins": {"herdr": "0.9.1", "pi": "0.70.2", "autospec": "2.1.0",
+                    "pins": {"herdr": "0.9.1", "pi": "0.70.2", "autospec": AUTOSPEC_HEAD,
                              "pi_extensions": {"auth-helper": "1.2.0", "token-tools": "0.3.0"}},
                     "fleet_update": {"last_updated": _iso(T0 - 3 * 86400),
                                      "deferred_since": None, "result": "updated"}}}))

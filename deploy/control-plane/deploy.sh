@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build the control-plane web image from a git ref and roll it, with rollback.
 #
-#   deploy/control-plane/deploy.sh [--ref origin/main] [--dry-run] [--no-fetch]
+#   deploy/control-plane/deploy.sh [--ref origin/main] [--dry-run] [--no-fetch] [--with-dashboard-proxy]
 #                                  [--fleet-config PATH] [--collab-lock-wait SECONDS]
 #                                  [--deploy-lock-wait SECONDS]
 #                                  [--checkpoint-lock-wait SECONDS] [--pause-worker]
@@ -90,7 +90,7 @@
 # that time. See docs/operations/projection-checkpoints.md.
 #
 # The prewarm container is bounded: `docker run --init` (reaped, so it can be stopped), a
-# memory ceiling (--checkpoint-memory, default 4g, swap off) and a wall-clock limit
+# memory ceiling (--checkpoint-memory, default 8g, swap off) and a wall-clock limit
 # (--checkpoint-timeout, default 21600s) enforced by polling, which bash honours where it
 # defers a signal while waiting on a foreground child. Either limit fails into the same
 # prewarm_failed outcome, with no host file or service changed. 2026-11-30: an unbounded
@@ -162,7 +162,7 @@ deploy_stat() {
 REF="origin/main"; DRY=0; FETCH=1; ALLOW_DIVERGENT=0; COLLAB_LOCK_WAIT=300; DEPLOY_LOCK_WAIT=600
 CHECKPOINT_LOCK_WAIT=420; PAUSE_WORKER=0; WORKER_PAUSED=0
 CHECKPOINT_TIMEOUT=21600; CHECKPOINT_MEMORY=""; PREWARM_NAME=; PREWARM_PID=
-ALLOW_FULL_REPLAY=0; CHECKPOINT_ONLY=0
+ALLOW_FULL_REPLAY=0; CHECKPOINT_ONLY=0; DASHBOARD=0
 MEMORY_PRIVATE_EGRESS=auto; MEMORY_PRIVATE_EGRESS_RECOVER=""
 MEMORY_PRIVATE_EGRESS_CIDR="172.31.252.32/29"; MEMORY_PRIVATE_EGRESS_CIDR_SET=0
 MEMORY_PRIVATE_EGRESS_GATEWAY="${HERDR_CP_MEMORY_PRIVATE_EGRESS_GATEWAY:-}"
@@ -174,6 +174,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --ref) REF="${2:?--ref needs a value}"; shift 2 ;;
     --dry-run) DRY=1; shift ;;
+    --with-dashboard-proxy) DASHBOARD=1; shift ;;
     --no-fetch) FETCH=0; shift ;;
     --allow-divergent) ALLOW_DIVERGENT=1; shift ;;
     --allow-script-mismatch) ALLOW_SCRIPT_MISMATCH=1; shift ;;
@@ -201,7 +202,7 @@ done
 # A full replay needs more headroom than normal checkpoint prewarm. Give the dedicated rebuild
 # job a separate budget while preserving an explicit operator override and the normal deploy cap.
 if [ -z "$CHECKPOINT_MEMORY" ]; then
-  CHECKPOINT_MEMORY=4g
+  CHECKPOINT_MEMORY=8g
   if [ "$CHECKPOINT_ONLY" = 1 ] && [ "$ALLOW_FULL_REPLAY" = 1 ]; then
     CHECKPOINT_MEMORY=48g
   fi
@@ -860,9 +861,29 @@ export HERDR_CP_WEB_EGRESS_GENERATION="$WEB_EGRESS_GENERATION"
 # Every service of ours that runs the herdr-engineering image and reads the fleet
 # config: rolled forward (and back) together on one tag.
 APP_SERVICES=(control-plane-web control-plane-worker llm-proxy fabric-gateway herdr-web)
+# A proxy may run on a non-default port. Never create a listener or change its existing bind.
+if [ "$DASHBOARD" = 1 ]; then
+  export HERDR_DASHBOARD_PROXY_KEY_DIR="$HOME/.config/herdr-engineering/dashboard-proxy"
+  PROXY_BIND="$(grep -E '^HERDR_CP_WEB_BIND=' "$ENV_FILE" | cut -d= -f2- | tr -d "'\"")"
+  HERDR_DASHBOARD_PROXY_PORT="$("$PY" "$STATE_HELPER" dashboard-port "$PROJECT" "$PROXY_BIND" "$HERDR_DASHBOARD_PROXY_KEY_DIR")" || exit 1
+  export HERDR_DASHBOARD_PROXY_PORT
+  APP_SERVICES+=(dashboard-proxy)
+fi
 # herdr-jobs runs its own image, built from the same commit on top of herdr-engineering:$TAG; it rolls forward and back
 # with the rest (rollback_services drops it for a release that predates it).
 [ "$JOBS" = 0 ] || APP_SERVICES+=(herdr-jobs)
+
+ENROLLMENT_DIR="$HOME/.local/state/herdr-engineering/app-enrollment"
+check_enrollment_dir() {
+  if [ -e "$ENROLLMENT_DIR" ] || [ -L "$ENROLLMENT_DIR" ]; then
+    if [ -L "$ENROLLMENT_DIR" ] || [ ! -d "$ENROLLMENT_DIR" ] || [ ! -O "$ENROLLMENT_DIR" ] ||
+       [ "$(deploy_stat a "$ENROLLMENT_DIR")" != 700 ]; then
+      echo "app-enrollment must be a real directory owned by the deploy user with mode 0700" >&2
+      return 1
+    fi
+  fi
+}
+if [ "$CHECKPOINT_ONLY" != 1 ]; then check_enrollment_dir || exit 1; fi
 
 if [ "$DRY" = 1 ]; then
   echo "[dry-run] rendered the compose variables to a 0600 file in a 0700 temp dir (removed on exit)"
@@ -941,6 +962,29 @@ if [ "$DRY" = 1 ]; then
   echo "[dry-run] would build herdr-engineering:$TAG and recreate ${APP_SERVICES[*]}${EDGE_SERVICE[*]:+ ${EDGE_SERVICE[*]}}${SHARE_SERVICE[*]:+ ${SHARE_SERVICE[*]}}"
   exit 0
 fi
+
+check_fabric_token_dir() {   # create it 0700 when missing, then verify it; never prints token content
+  local d="$HOME/.config/herdr-engineering/fabric-gateway" mode
+  if [ ! -e "$d" ] && [ ! -L "$d" ]; then
+    mkdir -p "$(dirname "$d")" && mkdir -m 700 "$d" || return 1
+  fi
+  if [ -L "$d" ] || [ ! -d "$d" ]; then
+    echo "$d (the fabric-gateway token mount) must be a real directory (not a symlink or a file)" >&2; return 1
+  fi
+  if [ "$(deploy_stat u "$d")" != "$(id -u)" ]; then
+    echo "$d (the fabric-gateway token mount) must be owned by the deploying user (uid $(id -u)); docker creates it root-owned when it is missing at compose time" >&2; return 1
+  fi
+  mode="$(deploy_stat a "$d")"
+  if [ "$mode" != 700 ]; then
+    echo "$d (the fabric-gateway token mount) must be mode 0700 (it is $mode): chmod 700 $d" >&2; return 1
+  fi
+  if [ -L "$d/token" ] || [ ! -f "$d/token" ] || [ "$(deploy_stat u "$d/token")" != "$(id -u)" ] ||
+     [ "$(deploy_stat a "$d/token")" != 600 ] || ! python3 -c 'import pathlib,sys; token = pathlib.Path(sys.argv[1]).read_text(encoding="ascii").strip(); sys.exit(not token or len(token) > 4096 or not token.isprintable())' "$d/token" 2>/dev/null; then
+    echo "Provision a nonempty user-owned 0600 fabric gateway token at $d/token before deployment" >&2
+    return 1
+  fi
+}
+if [ "$CHECKPOINT_ONLY" != 1 ]; then check_fabric_token_dir || exit 1; fi
 
 PREVIOUS_IMAGE="$(docker inspect -f '{{.Config.Image}}' herdr-cp-web 2>/dev/null || true)"
 echo "currently running: ${PREVIOUS_IMAGE:-nothing}"
@@ -1060,7 +1104,7 @@ fi
 # The selected canonical source stays the forward mount. Snapshots live outside
 # ENV_DIR so cleanup, logout and a failed rollout cannot destroy recovery inputs.
 ATTEMPT="$("$PY" "$STATE_HELPER" prepare "$STATE_DIR" "$CENTRAL_REAL" "$FULL" \
-  "$PREV_COMMIT" "$PREVIOUS_IMAGE" "$COLLAB")" || exit 1
+  "$PREV_COMMIT" "$PREVIOUS_IMAGE" "$COLLAB" "$DASHBOARD")" || exit 1
 if [ "$CENTRAL_HASH" != "$(sha256sum "$ATTEMPT/candidate/fleet-config.yaml" | cut -d' ' -f1)" ]; then
   "$PY" "$STATE_HELPER" outcome "$ATTEMPT" config_changed
   echo "canonical config changed during preparation; refusing to recreate services" >&2
@@ -1237,25 +1281,7 @@ if [ ! -e "$PIPELINES_DIR" ]; then
   mkdir -p "$(dirname "$PIPELINES_DIR")" && mkdir -m 755 "$PIPELINES_DIR"
 fi
 check_pipelines_dir || exit 1
-# the fabric control-API token directory (mounted read-only into fabric-gateway and herdr-web): create it 0700 so
-# docker does not create it root-owned. It may stay empty during the --allow-open rollout.
-# (scripts/fabric-stack.sh up does the same before its compose run.)
-check_fabric_token_dir() {   # create it 0700 when missing, then verify it; never prints token content
-  local d="$HOME/.config/herdr-engineering/fabric-gateway" mode
-  if [ ! -e "$d" ] && [ ! -L "$d" ]; then
-    mkdir -p "$(dirname "$d")" && mkdir -m 700 "$d" || return 1
-  fi
-  if [ -L "$d" ] || [ ! -d "$d" ]; then
-    echo "$d (the fabric-gateway token mount) must be a real directory (not a symlink or a file)" >&2; return 1
-  fi
-  if [ "$(deploy_stat u "$d")" != "$(id -u)" ]; then
-    echo "$d (the fabric-gateway token mount) must be owned by the deploying user (uid $(id -u)); docker creates it root-owned when it is missing at compose time" >&2; return 1
-  fi
-  mode="$(deploy_stat a "$d")"
-  if [ "$mode" != 700 ]; then
-    echo "$d (the fabric-gateway token mount) must be mode 0700 (it is $mode): chmod 700 $d" >&2; return 1
-  fi
-}
+# Recheck immediately before changing service mounts.
 check_fabric_token_dir || exit 1
 
 # The fabric-gateway bind-mounts this at /fabric-local (host-local route files). Create it as the deploying user
@@ -1413,6 +1439,7 @@ healthy_commit() {
 # fails the deploy even when the web answers health).
 container_of() {
   case "$1" in
+    dashboard-proxy) echo herdr-cp-dashboard-proxy ;;
     control-plane-web) echo herdr-cp-web ;; control-plane-worker) echo herdr-cp-worker ;;
     llm-proxy) echo herdr-llm-proxy ;; fabric-gateway) echo herdr-fabric-gateway ;; collab-public) echo herdr-collab-public ;;
     collab-edge) echo herdr-collab-edge ;; fabric-whois) echo herdr-collab-fabric-whois ;; share-public) echo herdr-share-public ;; *) echo "$1" ;;
@@ -1531,6 +1558,8 @@ forward() {
   HOST_MUTATED=1
   web_egress_before forward || return 1
   install_private "$NEW_LLM" "$LLM_DIR/llm-config.json" || return 1
+  check_enrollment_dir || return 1
+  [ -d "$ENROLLMENT_DIR" ] || mkdir -p -m 700 "$ENROLLMENT_DIR" || return 1
   # mount sources of web/worker (and share-public): created here, after the build, never before
   mkdir -p "$HERDR_SHARES_DIR" "$HERDR_SHARE_EVENTS_DIR" && chmod 755 "$HERDR_SHARES_DIR" "$HERDR_SHARE_EVENTS_DIR" \
     || return 1
@@ -1978,6 +2007,7 @@ rollback() {
   ROLLBACK_IMAGES="$ATTEMPT/rollback-images.json"
   printf -v MANUAL '%q --ref %q --no-fetch --allow-divergent --allow-script-mismatch --fleet-config %q' \
     "$REPO/deploy/control-plane/deploy.sh" "$PREV_COMMIT" "$PREV_CONFIG"
+  if [ "$DASHBOARD" = 1 ]; then MANUAL="$MANUAL --with-dashboard-proxy"; fi
   PREV_WORK="$ENV_DIR/rollback-worktree"
   PREV_ENV="$ENV_DIR/rollback-compose.env"
   # the compose env as the PREVIOUS commit's own code renders it

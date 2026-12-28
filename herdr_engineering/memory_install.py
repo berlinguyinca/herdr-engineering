@@ -21,6 +21,7 @@ import difflib
 import hashlib
 import json
 import os
+import shlex
 import shutil
 import stat
 import subprocess
@@ -614,6 +615,39 @@ class Result:
                 "harnesses": self.harnesses, "units": [r.to_dict() for r in self.reports]}
 
 
+def memory_executable(name: str) -> str | None:
+    """Use the installed CLI even in IDE sessions with a different PATH."""
+    if name == "herdr-memory":
+        manifest = MemoryInstaller().manifest()
+        path = manifest.get("client_path") if isinstance(manifest, dict) else None
+        if isinstance(path, str) and os.path.isabs(path) and Path(path).name == name:
+            if "\0" not in path and shutil.which(path):
+                return path
+    found = shutil.which(name)
+    return os.path.abspath(found) if found else None
+
+
+def managed_commands(report: UnitReport) -> set[str]:
+    """Inspect the actual installed entries, including paths in stale managed blocks."""
+    text = Path(report.path).read_text()
+    if report.harness == "codex":
+        return {tomllib.loads(text)["mcp_servers"][SERVER_NAME]["command"]}
+    data = json.loads(text)
+    if report.unit == "hooks":
+        commands = set()
+        for event in ("SessionStart", "UserPromptSubmit"):
+            for entry in data["hooks"].get(event, []):
+                for hook in entry.get("hooks", []):
+                    command = hook.get("command", "")
+                    if MARKER in command:
+                        words = shlex.split(command)
+                        commands.add(words[5] if words[:2] == ["[", "-x"] else words[0])
+        return commands
+    if report.harness == "opencode":
+        return {data["mcp"][SERVER_NAME]["command"][0]}
+    return {data["mcpServers"][SERVER_NAME]["command"]}
+
+
 class MemoryInstaller:
     def __init__(self, home: Path | None = None, *, command: list[str] | None = None,
                  which: Callable[[str], str | None] | None = None, run: Runner = _run):
@@ -720,6 +754,9 @@ class MemoryInstaller:
                         "path": str(unit.path), "created": meta.get("created", text is None),
                         "backup": backup or meta.get("backup")}
                 res.reports.append(rep)
+        client = self.which("herdr-memory")
+        if client and os.path.isabs(client):
+            manifest["client_path"] = client
         manifest["pinned_revision"] = PINNED_REVISION
         manifest["adapter_version"] = ADAPTER_VERSION
         if any(r.action in ("create", "update", "noop") for r in res.reports) and units_meta:
@@ -890,6 +927,22 @@ class MemoryInstaller:
             checks.append({"name": name, "status": status, "detail": detail, "data": data})
 
         verified = self.verify(harnesses)
+        # A missing harness binary does not imply that its managed files have gone away.
+        installed = [rep for rep in verified.reports if rep.action != "skip"]
+        for skipped in (rep for rep in verified.reports if rep.action == "skip"):
+            installed.extend(self.adapter(skipped.harness).verify())
+        for rep in installed:
+            if rep.unit in ("mcp", "hooks") and rep.action in ("noop", "update"):
+                name = f"executable:{rep.harness}:{rep.unit}"
+                try:
+                    paths = managed_commands(rep)
+                    valid = bool(paths) and all(
+                        isinstance(p, str) and os.path.isabs(p) and shutil.which(p) for p in paths)
+                except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError):
+                    valid = False
+                add(name, "ok" if valid else "warn",
+                    "managed executable available" if valid else "managed executable missing or not executable",
+                    path=rep.path)
         for rep in verified.reports:
             if rep.action == "skip":
                 add(f"config:{rep.harness}", "skip", "harness not installed")

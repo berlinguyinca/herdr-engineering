@@ -53,7 +53,7 @@ DEFAULT_OPERATOR_POST_ALLOWLIST: tuple[str, ...] = (
     "POST /api/v1/inspector/preferences",
     "POST /api/v1/attention/ack", "POST /api/v1/attention/snooze", "POST /api/v1/attention/clear",
     "POST /api/v1/architecture/**",
-    "POST /api/v1/fabric/resolve-urls",
+    "POST /api/v1/fabric/resolve-urls", "POST /api/v1/app-enrollment",
     "POST /api/v1/ci/actions", "POST /api/v1/ci/debug", "POST /api/v1/ci/fix", "POST /api/v1/ci/fix/*/cancel",
     "POST /api/v1/assistants", "PATCH /api/v1/assistants/*", "DELETE /api/v1/assistants/*",
     "POST /api/v1/assistants/**", "POST /api/v1/assistant-runs/**", "POST /api/v1/assistant-approvals/**",

@@ -172,6 +172,8 @@ services:
     # No environment: the process reads only the mounted central file
     # (--fleet-config): Postgres DSN, host aliases, RustFS/MinIO, API keys, ...
     volumes:
+      # Address-only discovery inventory. No host credentials, Docker or SSH access in web.
+      - ${HOME}/.local/state/herdr-engineering/app-enrollment:/run/herdr-enrollment:ro
       - ${HERDR_CP_FLEET_DIR:?run deploy.sh}:/etc/herdr/fleet:ro
       # GitHub App private key (github.app.private_key_file =
       # /etc/herdr/github-app/github-app.pem): its own 0700 dir, validated by deploy.sh.
@@ -648,10 +650,7 @@ services:
     command:
       - "devfabric"
       - "gateway"
-      # ROLLOUT: the gateway refuses to start with no token unless --allow-open is given. It is kept here so
-      # deploying the code does not take the gateway down; a token in /run/fabric/token is enforced the moment it
-      # exists even with this flag. Remove the flag (follow-up PR) once the token is provisioned everywhere.
-      - "--allow-open"
+      # The control API requires a token. See docs/operations/secrets.md for client-first provisioning.
       - "--control-port"
       - "29999"
       - "--bind"

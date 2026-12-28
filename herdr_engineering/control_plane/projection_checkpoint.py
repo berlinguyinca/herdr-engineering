@@ -25,11 +25,17 @@ COMPACT_TYPES = frozenset({'service', 'session'})
 # way that alters restored state. See
 # docs/operations/projection-schema-version.md. A reducer-file change without a
 # bump or an explicit NO_STATE_CHANGE marker fails the guard test.
-PROJECTION_SCHEMA_VERSION = 3
+# v4 preserves native workspace identity and label on session replay.
+PROJECTION_SCHEMA_VERSION = 4
+# NO_STATE_CHANGE: cli.py checks for legacy artifact ownership on keyed startup without changing projection state.
+# NO_STATE_CHANGE: cli.py builds only the invoked command's argument parser and groups --help. No reducer or captured value changes.
+# NO_STATE_CHANGE: The Migrator skips comment-only held-back migration files (0059) before they
+# reach the driver. Migration bookkeeping only; no reducer, captured value or restored state changes.
 # NO_STATE_CHANGE: fleet fingerprints add a CLI-only handoff status.
 # NO_STATE_CHANGE: agent-pane registers a local CLI command only.
 # NO_STATE_CHANGE: artifact SQL read connections in cli.py do not change projected state.
 # NO_STATE_CHANGE: Legacy chat gates new writes at startup. Stored messages and replay are unchanged.
+# NO_STATE_CHANGE: optional resource expiry keeps stream keys opaque and the same checkpoint fields.
 # NO_STATE_CHANGE: Gate deployment replay without changing checkpoint contents.
 # NO_STATE_CHANGE: Read the same verified checkpoint values one section at a time.
 # NO_STATE_CHANGE: Transfer decoded checkpoint ownership while preserving restored state.
@@ -39,7 +45,6 @@ PROJECTION_SCHEMA_VERSION = 3
 # NO_STATE_CHANGE: cli.py only registers the sweep subcommand; no restored state changes.
 # NO_STATE_CHANGE: cli.py only adds the sweep inbox/ack/done/reopen subcommands and store options; the sweep store is separate from projection state, so no restored state changes.
 # NO_STATE_CHANGE: cli.py only adds the sweep close-stale, scan and conflicts subcommands; they read pane state and write the sweep store, never projection state, so no restored state changes.
-# NO_STATE_CHANGE: cli.py checks for legacy artifact ownership on keyed startup without changing projection state.
 # NO_STATE_CHANGE: projection_store only names the oversized section in CheckpointInvalid and logs each section's decoded size; restored state is unchanged.
 
 # NO_STATE_CHANGE: the projection checkpoint is now written as a sectioned stream

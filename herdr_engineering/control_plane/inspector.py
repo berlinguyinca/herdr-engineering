@@ -73,13 +73,17 @@ _VIEW_KINDS = {
 REASONING_LEVELS = ("none", "summary", "full")
 ROLE_RANK = {"viewer": 0, "ingest": 0, "operator": 1}
 
+# The total-bytes ceiling is owned by inspector_ceiling (issue #1061, control-plane memory design W2: 256 MB ->
+# 128 MB). Imported here so DEFAULT_LIMITS is the single place a store reads, and the number is defined once.
+from .inspector_ceiling import INSPECTOR_STORE_DEFAULT_CEILING as _DEFAULT_TOTAL_BYTES  # noqa: E402
+
 DEFAULT_LIMITS = {
     "max_events_per_session": 2000,
     "max_bytes_per_session": 4_000_000,
     "max_body_bytes": 65_536,
     "max_diff_bytes": 262_144,
     "max_sessions": 256,
-    "max_total_bytes": 256_000_000,
+    "max_total_bytes": _DEFAULT_TOTAL_BYTES,
     "retention_hours": 24,
 }
 #: Hard ceilings: preferences can tighten or loosen limits, never past these.

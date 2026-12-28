@@ -70,7 +70,7 @@
     - name: "Converge summary skill"
       ansible.builtin.include_tasks: ../tasks/summary-skill.yml
 
-    - name: "Converge AutoSpec runtime and refresh timer"
+    - name: "Converge AutoSpec runtime"
       ansible.builtin.include_tasks: ../tasks/autospec-fleet.yml
 
     - name: "Stage the selected Pi runtime when requested"

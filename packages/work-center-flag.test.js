@@ -12,13 +12,13 @@ test('the flag is the exact capability string and anything else is off', () => {
   }
 });
 
-test('flag off: the overview has exactly the pre-WC cards, in the pre-WC order, even with saved layouts', () => {
-  const before = ['sessions', 'missions', 'fleet', 'ci', 'reviews', 'services', 'hosts', 'activity'];
+test('flag off: the overview has the active cards in order, even with saved layouts', () => {
+  const before = ['sessions', 'fleet', 'ci', 'reviews', 'services', 'hosts', 'activity'];
   assert.deepEqual(overviewCards(false), before);
   assert.deepEqual(overviewCards(true), ['week', ...before]);
   assert.deepEqual(sanitizeOverviewPreferences(null, overviewCards(false)).order, before);
   const saved = sanitizeOverviewPreferences({ order: ['week', 'hosts'], hidden: ['week', 'ci'] }, overviewCards(false));
-  assert.deepEqual(saved.order, ['hosts', 'sessions', 'missions', 'fleet', 'ci', 'reviews', 'services', 'hosts', 'activity'].filter((k, i, a) => a.indexOf(k) === i));
+  assert.deepEqual(saved.order, ['hosts', 'sessions', 'fleet', 'ci', 'reviews', 'services', 'hosts', 'activity'].filter((k, i, a) => a.indexOf(k) === i));
   assert.deepEqual(saved.hidden, ['ci']);
 });
 

@@ -23,6 +23,7 @@ import logging
 import re
 import subprocess
 
+from ..memory_install import memory_executable
 from .redact import redact_text
 
 log = logging.getLogger(__name__)
@@ -64,6 +65,9 @@ class MemoryAdapter:
 
     def __init__(self, command=("herdr-memory",), runner=None, timeout=8.0):
         self.command, self.timeout = tuple(command), timeout
+        if runner is None and self.command == ("herdr-memory",):
+            path = memory_executable("herdr-memory")
+            self.command = (path,) if path else ()
         self._runner = runner or self._subprocess
 
     @staticmethod
@@ -72,6 +76,8 @@ class MemoryAdapter:
         return proc.returncode, proc.stdout.decode("utf-8", "replace")
 
     def _call(self, *args):
+        if not self.command:
+            raise MemoryUnavailable("herdr-memory offline")
         try:
             code, out = self._runner([*self.command, *args], self.timeout)
         except (OSError, subprocess.SubprocessError):

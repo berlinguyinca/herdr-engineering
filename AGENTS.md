@@ -3,10 +3,10 @@
 Repo-specific rules. They add to the global rules in `~/.agent-rules/AGENTS.md` and override them where they conflict.
 
 ## Pushing
-- Push your work branches and open PRs from them autonomously; never push to `main`, never force-push a branch someone else owns. In a repository with `.herdr/pipeline.yaml` at `mode: on`, do it through `herdr-eng ship` (it reviews with Opus, pushes the approved head and opens the PR); CI is the only merger.
+- Push your work branches and open PRs from them autonomously; never push to `main`, never force-push a branch someone else owns. In a repository with `.herdr/pipeline.yaml` at `mode: on`, do it through `herdr-eng ship` (it reviews with Opus, pushes the approved head, opens the PR and arms GitHub's native auto-merge); GitHub merges once the required checks pass.
 - Never commit to `main`. Work on a branch in a worktree under `~/.local/share/worktrees/`.
 - If a plain `git push` would target a differently named upstream, push `HEAD:<remote-branch>` explicitly.
-- Where `.herdr/pipeline.yaml` is at `mode: on`, do not run `gh pr merge` yourself and never arm auto-merge; the pipeline merges once CI passes. Elsewhere, after opening a PR, arm `gh pr merge --auto --squash`. Fix CI failures rather than waiting on the user to merge.
+- Where `.herdr/pipeline.yaml` is at `mode: on`, do not run `gh pr merge` yourself and never arm auto-merge by hand; `herdr-eng ship` arms it and GitHub merges once the required checks pass. If `ship` could not arm it, run `ship` again. Elsewhere, after opening a PR, arm `gh pr merge --auto --squash`. Fix CI failures rather than waiting on the user to merge.
 
 ## Changelog
 - Never edit the `## [Unreleased]` section of `CHANGELOG.md` in a pull request: add one file `changelog.d/<branch-with-dashes>.md` starting with a `### <Kind>: <title>` heading (see `changelog.d/README.md`). Parallel PRs that all edit the top of CHANGELOG.md conflict on GitHub's merge, which CI uses, and each conflict costs a full CI run. `python3 scripts/changelog.py render` shows the result; `collect` folds the fragments in at release time.

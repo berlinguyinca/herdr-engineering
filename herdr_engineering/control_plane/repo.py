@@ -1331,9 +1331,10 @@ class ControlPlaneRepo:
     def record_telemetry(self, host_id, sample):
         """Record a telemetry sample (cpu/mem/disk/network/gpu) for a host."""
         rec = {"host_id": host_id, "at": self._stamp(), **dict(sample or {})}
-        samples = self._telemetry.setdefault(host_id, [])
-        samples.append(rec)
-        del samples[:-500]  # a day of 2-minute samples is plenty; keep memory bounded
+        with self._event_lock:
+            samples = self._telemetry.setdefault(host_id, [])
+            samples.append(rec)
+            del samples[:-500]  # a day of 2-minute samples is plenty; keep memory bounded
         return True
 
     def list_telemetry(self, host_id, limit=100):
@@ -1439,7 +1440,7 @@ class ControlPlaneRepo:
                        agent_role="", model="", status="active",
                        cwd=None, branch=None, pid=None, cmdline=None,
                        summary=None, attach=None, source="herdr", pane_id=None,
-                       terminal_id=None, herdr_session=None, machine=None,
+                       terminal_id=None, herdr_session=None, machine=None, workspace_id=None, workspace_name=None,
                        agent_session=None, revision=None, interactive_ready=None,
                        launch_pending=None, state_change_seq=None,
                        repository_id=None, commit_sha=None,
@@ -1465,6 +1466,7 @@ class ControlPlaneRepo:
                    if mission_id is not None or existing is None else
                    {field: existing.get(field) for field in ("mission_key", "mission_source")})
         detail = {"cwd": cwd, "branch": branch, "pid": pid, **binding,
+                  "workspace_id": _label(workspace_id), "workspace_name": _label(workspace_name),
                   "cmdline": cmdline, "summary": summary, "attach": attach,
                   "pane_id": pane_id, "terminal_id": terminal_id,
                   "herdr_session": herdr_session, "machine": machine,
@@ -1510,6 +1512,8 @@ class ControlPlaneRepo:
         if model:
             existing["model"] = model
         existing["status"] = status
+        if detail["workspace_id"] and detail["workspace_id"] != existing.get("workspace_id"):
+            existing["workspace_name"] = None
         if repository_id is not None and repository_id != existing.get("repository_id") and commit_sha is None:
             existing["commit_sha"] = None
         for k, v in detail.items():
@@ -1520,7 +1524,7 @@ class ControlPlaneRepo:
         payload = {"commit_sha": existing.get("commit_sha"), **{k: existing[k] for k in (
             "host_id", "mission_id", "mission_key", "mission_source", "agent_role", "model",
             "status", "cwd", "branch", "pid", "cmdline",
-            "summary", "attach", "pane_id", "terminal_id", "herdr_session",
+            "summary", "attach", "pane_id", "terminal_id", "herdr_session", "workspace_id", "workspace_name",
             "machine", "agent_session", "revision", "interactive_ready",
             "launch_pending", "state_change_seq", "repository_id", "commit_sha", "worktree_id",
             "transcript", "parent_session_id", "name", "runtime") if existing.get(k) is not None}}
@@ -3528,20 +3532,25 @@ class ControlPlaneRepo:
         if (isinstance(value, bool) or not isinstance(value, (int, float))
                 or not math.isfinite(value) or value < 0):
             raise ValueError("resource value must be a finite non-negative number")
-        key = (mission_id, kind)
-        bucket = self._resource_usage.setdefault(key, [])
-        bucket.append(clean)
-        if record_event:
-            self.record_event("resource_usage", f"{mission_id}:{kind}:{len(bucket) - 1}",
-                              "resource_usage.recorded", clean, mission_id=mission_id,
-                              session_id=clean["session_id"])
+        with self._event_lock:
+            key = (mission_id, kind)
+            bucket = self._resource_usage.setdefault(key, [])
+            bucket.append(clean)
+            if record_event:
+                self.record_event("resource_usage", new_id("event"),
+                                  "resource_usage.recorded", clean, mission_id=mission_id,
+                                  session_id=clean["session_id"])
         return clean
 
     def usage_analytics(self, mission_id=None):
         """Tokens by model and resources by kind, optionally scoped to a mission."""
+        with self._event_lock:
+            tokens = tuple(self._token_usage.values())
+            buckets = [(key, tuple(rows)) for key, rows in self._resource_usage.items()
+                       if mission_id is None or key[0] == mission_id]
         tokens_by_model = {}
         token_totals = {}
-        for request_id, rec in self._token_usage.items():
+        for rec in tokens:
             if mission_id is not None and rec.get("mission_id") != mission_id:
                 continue
             model = rec.get("model") or "unknown"
@@ -3551,7 +3560,7 @@ class ControlPlaneRepo:
             for k in self._TOKEN_COUNT_FIELDS:
                 token_totals[k] = token_totals.get(k, 0) + int(rec.get(k) or 0)
         resources = {}
-        for (mid, kind), recs in self._resource_usage.items():
+        for (mid, kind), recs in buckets:
             if mission_id is not None and mid != mission_id:
                 continue
             for rec in recs:
@@ -3743,11 +3752,12 @@ class ControlPlaneRepo:
     # ------------------------------------------------------------- analytics
     def mission_analytics(self):
         by_stage = {}
-        for m in self._missions.values():
+        for key, m in self._missions.items():
+            if key.startswith("herdr-ws:"):
+                continue
             by_stage[m["stage"]] = by_stage.get(m["stage"], 0) + 1
-        total = len(self._missions)
-        completed = sum(1 for m in self._missions.values()
-                        if m["stage"] == "complete")
+        total = sum(by_stage.values())
+        completed = by_stage.get("complete", 0)
         return {"total": total, "completed": completed,
                 "completion_rate": _pct(completed, total), "by_stage": by_stage}
 
@@ -3771,11 +3781,14 @@ class ControlPlaneRepo:
     def export_state(self, *, include_history=True):
         """Serialize the full structured state for backup/restore (Spec §102)."""
         # Do not hold the event lock while exporting the source ledger/graph:
-        # ingestion takes those locks before writing events. Capture only the
-        # scheduler projections here, after any in-flight admission commits.
+        # ingestion takes those locks before writing events. Snapshot the scheduler and retention-sensitive
+        # collections before encoding larger values outside the lock.
         with self._event_lock:
             if self._pending_scheduler_events is not None:
                 raise RuntimeError("backup requires completed scheduler admission")
+            blobs = dict(self._blobs)
+            telemetry = {k: tuple(v) for k, v in self._telemetry.items()}
+            resource_usage = {k: tuple(v) for k, v in self._resource_usage.items()}
             scheduler_state = {
                 "hosts": _deep_copy(self._hosts),
                 "reservations": _deep_copy(self._scheduler_reservations),
@@ -3800,20 +3813,20 @@ class ControlPlaneRepo:
             "hosts": scheduler_state["hosts"],
             "artifacts": _copy(self._artifacts),
             "blobs": {k: __import__("base64").b64encode(v).decode()
-                      for k, v in self._blobs.items()},
+                      for k, v in blobs.items()},
             "leases": _copy(self._leases),
             "scheduler_reservations": scheduler_state["reservations"],
             "scheduler_leases": scheduler_state["leases"],
             "scheduler_observations": scheduler_state["observations"],
             "telemetry": {k: [dict(s) for s in v]
-                          for k, v in self._telemetry.items()},
+                          for k, v in telemetry.items()},
             "delivery": {
                 "test_runs": _copy(self._test_runs),
                 "reviews": _copy(self._reviews),
                 "pull_requests": _copy(self._pull_requests),
                 "token_usage": _copy(self._token_usage),
                 "resource_usage": {json.dumps(list(k)): [dict(x) for x in v]
-                                    for k, v in self._resource_usage.items()},
+                                    for k, v in resource_usage.items()},
                 "stage_runs": _copy(self._stage_runs),
             },
             "events": events,
@@ -4112,7 +4125,10 @@ class ControlPlaneRepo:
                         # matches live ingest; keep the backdated occurred_at so
                         # retention ages the rebuilt record out correctly).
                         payload.setdefault("session_id", ev.get("session_id"))
-                        if not payload.get("occurred_at") and ev.get("source_timestamp"):
+                        occurred = payload.get("occurred_at")
+                        if entity_type == "resource_usage":
+                            occurred = _normalize_occurred_at(occurred)
+                        if not occurred and ev.get("source_timestamp"):
                             payload["occurred_at"] = ev.get("source_timestamp")
                         payload["mission_id"] = _usage_mission_key(
                             payload.get("mission_id") or ev.get("mission_id"),
