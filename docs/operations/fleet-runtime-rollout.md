@@ -181,13 +181,21 @@ Already-current settled runtimes are inspected without preparation or draining, 
 idle, paused and terminal sessions keep accepting future work. The coordinator
 verifies both the loaded runtime commit and the stable Host commit
 against the pinned SHA. A successful reload receipt alone is insufficient. Current Pi
-Engineering releases have no missions, so their sessions are complete at that point; the
-rest of this section applies to sessions on older runtimes that still report one. Mission
+Engineering releases have no missions, so their sessions are complete at that point. The
+rest of this paragraph and the next one apply only to missions, which sessions on older
+runtimes still report. A runtime that advertises `mission.resumeAfterMaintenance` must send
+its mission list; without one the session is `blocked`. Mission
 resume requests carry the original mission ID, revision and resumption generation.
 Explicitly paused and terminal missions are preserved. Eligible existing missions
 must exhibit a later meaningful-progress timestamp or a named future wait after
 activation; resume acknowledgment or a running status alone does not complete the
 rollout. An expired wait is re-evaluated on the next apply.
+
+The plan keeps the mission IDs a session reported before its reload. If the activated
+runtime has no missions (no resume capability and no mission), the session's
+`retiredMissions` lists them as retired by the release, and later passes keep that record.
+If the runtime still has missions and one of them is gone, the session is
+`owned_mission_missing`.
 
 The plan retains native terminal/session identity, Pi PID and instance, requests,
 attempt counts, receipts, loaded provenance and progress evidence. A disappeared
