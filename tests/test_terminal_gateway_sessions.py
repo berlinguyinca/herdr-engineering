@@ -178,7 +178,7 @@ def test_overview_passes_on_only_the_contract_fields(tmp_path):
     assert got["tabs"] == [{"tab_id": "w1:t1", "workspace_id": "w1", "label": "1", "number": 1}]
     assert got["layouts"] == [{"tab_id": "w1:t1", "zoomed": False, "area": rect, "panes": [{"pane_id": "w1:p1", "rect": rect}]}]
     first, second = got["panes"]
-    assert set(first) == {"pane_id", "terminal_id", "tab_id", "workspace_id", "agent", "agent_status", "label", "title", "cwd",
+    assert set(first) == {"session_key", "pane_id", "terminal_id", "tab_id", "workspace_id", "agent", "agent_status", "label", "title", "cwd",
                           "focused", "model", "provider", "changed_at", "parent_pane_id", "subagents"}
     assert (first["model"], first["title"], first["label"], first["parent_pane_id"]) == ("m", "stripped", None, None)
     assert (second["title"], second["model"], second["subagents"]) == ("own", None, [])
@@ -206,3 +206,17 @@ def test_old_files_are_removed_and_a_full_store_refuses(tmp_path, monkeypatch):
     with pytest.raises(sessions.StoreFull):
         sessions.save_file("c.txt", b"12345", tmp_path)
     assert second.exists()
+
+
+def test_session_key_distinguishes_replacements_without_exposing_ids_or_paths(tmp_path):
+    reader = sessions.SessionReader(tmp_path)
+
+    def key(value, agent="claude", kind="id"):
+        item = {"agent": agent, "agent_session": {"kind": kind, "value": value}}
+        return sessions.overview({"panes": [item]}, reader)["panes"][0].get("session_key")
+
+    first = key("private-session")
+    assert first and first == key("private-session")
+    assert first != key("replacement") and first != key("private-session", "codex")
+    assert "private" not in first and "private" not in key("/private/example.jsonl", kind="path")
+    assert key("") is None and key(None) is None and key("x", kind="unknown") is None

@@ -13,6 +13,7 @@ input as a file, and ``size PANE HERDR...`` prints how large a terminal is. ``co
 """
 from __future__ import annotations
 
+import hashlib
 import ipaddress
 import json
 import logging
@@ -272,8 +273,18 @@ def _layout(item: dict) -> dict:
             "panes": [{"pane_id": p.get("pane_id"), "rect": _copied(_dict(p.get("rect")), _RECT)} for p in _items(item, "panes")]}
 
 
+def _session_key(item: dict) -> str | None:
+    """Stable cache boundary for a replacement agent. Never send a resume ID or record path."""
+    session = _dict(item.get("agent_session"))
+    kind, value, agent = session.get("kind"), session.get("value"), item.get("agent")
+    if kind not in ("id", "path") or not isinstance(value, str) or not value or not isinstance(agent, str) or not agent:
+        return None
+    return hashlib.sha256(json.dumps([agent, kind, value]).encode()).hexdigest()
+
+
 def _pane(item: dict, reader: SessionReader) -> dict:
-    return {**_copied(item, _PANE_COPIED), "title": item.get("title") or item.get("terminal_title_stripped") or None,
+    return {**_copied(item, _PANE_COPIED), "session_key": _session_key(item),
+            "title": item.get("title") or item.get("terminal_title_stripped") or None,
             "cwd": item.get("cwd"), "focused": item.get("focused"), **reader.facts(item.get("agent"), item.get("agent_session")),
             # Neither Herdr nor any record kept here says which pane started which, and this is never guessed.
             "parent_pane_id": None}
