@@ -116,6 +116,7 @@ def test_pi(tmp_path):
                  message("assistant", [{"type": "thinking", "thinking": "x"}, text("hello"), {"type": "toolCall", "name": "bash"}], "2"),
                  message("toolResult", [text("out")], "3"), {"type": "compaction", "summary": "s"},
                  {"type": "custom_message", "content": "note"}, message("assistant", [], "4"))
+    assert read(tmp_path, "pi", by_path(path))["messages"][1]["work"] == {"commands": 1}
     assert spoken(read(tmp_path, "pi", by_path(path))) == [("user", "hi"), ("assistant", "hello")]
 
 
@@ -139,6 +140,7 @@ def test_opencode(tmp_path):
     con.commit()
     con.close()
     found = read(tmp_path, "opencode", by_id("ses_1"))
+    assert found["messages"][1]["work"] == {"commands": 1}
     assert spoken(found) == [("user", "question"), ("assistant", "answer")] and found["messages"][0]["at"] == EPOCH
     assert read(tmp_path, "opencode", by_id("ses_1"), 1) == {"messages": found["messages"][1:], "more": True}
     assert read(tmp_path, "opencode", by_id("ses_none")) is None
@@ -228,3 +230,30 @@ def test_the_overview_names_the_fabric_if_the_configuration_does(tmp_path, monke
             (home / ".config/herdr-engineering/config.yaml").write_text(f"fabric: {fabric}\n")
         drive(Gateway(config(tmp_path, herdr_bin=herdr_bin), whois=lambda ip: IPAD), scenario)
     assert seen == [None, {"domain": "local.example.org", "aliases": ["dev.lan"]}, {"domain": "fab.example.org", "aliases": []}, None]
+
+
+def test_work_is_counts_before_the_reply_only(tmp_path):
+    def call(name):
+        return {"type": "tool_use", "name": name, "input": {"file_path": "private.txt", "command": "secret"}}
+
+    claude(tmp_path, user("go"), said([call("Edit"), call("Edit"), call("Bash"), call("private-tool")]),
+           said([call("Read")], isSidechain=True), user("result", toolUseResult={"x": 1}),
+           said([text("done")], mid="m2"), said([text("later")], mid="m3"),
+           said([call("Read")]), user("next"), said([text("ok")], mid="m4"))
+    found = read(tmp_path, "claude", by_id())
+    assert [m.get("work") for m in found["messages"]] == [None, {"edits": 2, "commands": 1, "other": 1}, None, None, None]
+    assert "private" not in json.dumps(found) and "secret" not in json.dumps(found)
+
+
+def test_codex_work_survives_pagination(tmp_path):
+    def item(kind, **fields):
+        return {"type": "response_item", "payload": {"type": kind, **fields}}
+
+    write(tmp_path / f".codex/sessions/2026/rollout-x-{SID}.jsonl",
+          item("function_call", name="exec_command", arguments="secret"),
+          item("custom_tool_call", name="apply_patch", input="private"),
+          item("function_call_output", output="secret"),
+          item("message", role="assistant", content=[{"type": "output_text", "text": "ok"}]))
+    found = read(tmp_path, "codex", by_id(), 1)
+    assert found["messages"][0]["work"] == {"commands": 1, "edits": 1}
+    assert "private" not in json.dumps(found) and "secret" not in json.dumps(found)

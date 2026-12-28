@@ -1,6 +1,6 @@
 """A pane's conversation as text, from its agent's own session record (ADR-0009).
 
-Only what a person wrote and what the agent said to the person: no thinking, tool calls or results, injected reminders and
+Human and agent text with aggregate activity counts: no thinking, tool calls or results, injected reminders and
 wrappers, compaction summaries or subagents. Only files inside the harness's own store are opened, large ones at their end.
 """
 from __future__ import annotations
@@ -65,7 +65,26 @@ def _add(out: list[Message], ident: Any, role: str, text: str, at: Any, line: by
         out.append({"id": ident[:128], "role": role, "text": text, "at": _at(at)})
 
 
-def _claude(record: dict, line: bytes, out: list[Message], by_id: dict[str, Message]) -> None:
+def _count(work: dict[str, int], name: object) -> None:
+    """Count calls, never return tool names, arguments, results or inferred success."""
+    if not isinstance(name, str) or not name:
+        return
+    kind = {
+        "edit": "edits", "write": "edits", "multiedit": "edits", "apply_patch": "edits",
+        "bash": "commands", "shell": "commands", "exec_command": "commands", "shell_command": "commands",
+        "read": "reads", "read_file": "reads", "grep": "searches", "glob": "searches", "websearch": "searches",
+    }.get(name.lower(), "other")
+    work[kind] = work.get(kind, 0) + 1
+
+
+def _blocks(work: dict[str, int], content: object, kind: str) -> None:
+    if isinstance(content, list):
+        for block in content:
+            if isinstance(block, dict) and block.get("type") == kind:
+                _count(work, block.get("name"))
+
+
+def _claude(record: dict, line: bytes, out: list[Message], by_id: dict[str, Message], work: dict[str, int]) -> None:
     kind, at = record.get("type"), record.get("timestamp")
     if record.get("isSidechain") or record.get("isMeta"):
         return
@@ -73,9 +92,15 @@ def _claude(record: dict, line: bytes, out: list[Message], by_id: dict[str, Mess
     if kind == "assistant":
         if record.get("isApiErrorMessage") or str(message.get("model", "")).startswith("<"):
             return
+        _blocks(work, message.get("content"), "tool_use")
         text = "\n\n".join(t.strip() for t in _texts(message.get("content")) if t.strip())
         ident = message.get("id")
         if text and isinstance(ident, str) and (known := by_id.get(ident)):  # one message, a record for each block
+            if work:
+                counts = known.setdefault("work", {})
+                for key, count in work.items():
+                    counts[key] = counts.get(key, 0) + count
+                work.clear()
             known["text"] += f"\n\n{text}"
             return
         _add(out, ident or record.get("uuid"), "assistant", text, at, line)
@@ -96,8 +121,11 @@ def _claude(record: dict, line: bytes, out: list[Message], by_id: dict[str, Mess
             _add(out, record.get("uuid"), "user", "\n".join(filter(None, map(_typed, _texts(queued.get("prompt"))))), at, line)
 
 
-def _codex(record: dict, line: bytes, out: list[Message], by_id: dict[str, Message]) -> None:
+def _codex(record: dict, line: bytes, out: list[Message], by_id: dict[str, Message], work: dict[str, int]) -> None:
     payload = _dict(record.get("payload"))
+    if record.get("type") == "response_item" and payload.get("type") in ("function_call", "custom_tool_call"):
+        _count(work, payload.get("name"))
+        return
     role = payload.get("role")
     if record.get("type") != "response_item" or payload.get("type") != "message" or role not in ("user", "assistant"):
         return
@@ -108,11 +136,13 @@ def _codex(record: dict, line: bytes, out: list[Message], by_id: dict[str, Messa
     _add(out, payload.get("id"), role, "\n".join(filter(None, texts)), record.get("timestamp"), line)
 
 
-def _pi(record: dict, line: bytes, out: list[Message], by_id: dict[str, Message]) -> None:
+def _pi(record: dict, line: bytes, out: list[Message], by_id: dict[str, Message], work: dict[str, int]) -> None:
     message = _dict(record.get("message"))
     role = message.get("role")
     if record.get("type") != "message" or role not in ("user", "assistant"):
         return
+    if role == "assistant":
+        _blocks(work, message.get("content"), "toolCall")
     texts = _texts(message.get("content"))
     _add(out, record.get("id"), role, "\n".join(filter(None, map(_typed, texts) if role == "user" else texts)),
          record.get("timestamp"), line)
@@ -127,9 +157,15 @@ def _from_file(parse: Callable, path: Path, limit: int) -> tuple[list[Message], 
     for window in WINDOWS:
         out: list[Message] = []
         by_id: dict[str, Message] = {}
+        work: dict[str, int] = {}
         for line in _tail(path, window):
             if line:
-                parse(_object(line), line, out, by_id)
+                before = len(out)
+                parse(_object(line), line, out, by_id, work)
+                if len(out) > before:
+                    if work and out[-1]["role"] == "assistant":
+                        out[-1]["work"] = work
+                    work = {}
         if len(out) > limit or size <= window:
             break
     return out, size > window
@@ -148,11 +184,17 @@ def _from_database(db: Path, session: str, limit: int) -> tuple[list[Message], b
             if role not in ("user", "assistant") or info.get("summary") is True or info.get("mode") == "compaction":
                 continue
             texts = []
+            work: dict[str, int] = {}
             for (data,) in con.execute("select data from part where message_id = ? order by time_created, id", (ident,)):
                 part = _object(str(data).encode())
+                if part.get("type") == "tool" and role == "assistant" and not part.get("ignored") and not part.get("synthetic"):
+                    _count(work, part.get("tool"))
                 if part.get("type") == "text" and not part.get("synthetic") and not part.get("ignored") and isinstance(part.get("text"), str):
                     texts.append(_typed(part["text"]) if role == "user" else part["text"])
+            before = len(out)
             _add(out, ident, role, "\n".join(filter(None, texts)), created, str(ident).encode())
+            if work and len(out) > before:
+                out[-1]["work"] = work
             if len(out) > limit:
                 break
         return out[::-1], False
