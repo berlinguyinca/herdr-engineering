@@ -980,8 +980,10 @@ def _receipt_reason(receipt):
     )[:500]
 
 
-def _owned_missions(data, when=""):
-    """The missions a session reports; a runtime without missions sends no list at all."""
+def _owned_missions(data, capabilities, when=""):
+    """The missions a session reports; only a runtime without missions may send no list at all."""
+    if "missions" not in data and MISSION_RESUME in capabilities:
+        raise ValueError("missing owned mission inventory" + when)
     missions = data.get("missions", [])
     if not isinstance(missions, list) or any(
         not isinstance(m, dict) or not m.get("id") for m in missions
@@ -998,10 +1000,14 @@ def _session(plan, state, transport, target, root, save):
     if not CAPABILITIES.issubset(capabilities):
         state["status"] = "bootstrap_required"
         return
-    missions = _owned_missions(data)
+    missions = _owned_missions(data, capabilities)
     if missions and MISSION_RESUME not in capabilities:
         state["status"] = "bootstrap_required"
         return
+    if runtime.get("commit") != plan["revision"] and MISSION_RESUME in capabilities:
+        # The old runtime's latest inventory, saved before the reload because later passes only see
+        # the new runtime's. Replaced, not merged: a mission that ended here was not lost.
+        state["reportedMissions"] = sorted(_identifier(m["id"]) for m in missions)
     activation_needed = (
         runtime.get("commit") != plan["revision"] or runtime.get("pending") is not False
     )
@@ -1052,7 +1058,16 @@ def _session(plan, state, transport, target, root, save):
         if runtime.get("commit") != plan["revision"] or runtime.get("pending") is not False:
             state["status"] = "activation_unverified"
             return
-        missions = _owned_missions(data, " after activation")
+        capabilities = set(runtime.get("capabilities") or [])
+        missions = _owned_missions(data, capabilities, " after activation")
+    present = {m["id"] for m in missions}
+    owned = {*state.get("reportedMissions", []), *state.get("missions", {})}
+    if not missions and MISSION_RESUME not in capabilities and owned:
+        # The release has no missions, so these are retired by it rather than lost.
+        state["retiredMissions"] = sorted({*state.get("retiredMissions", []), *owned})
+        state.pop("reportedMissions", None)
+        state.pop("missions", None)
+        owned = set()
     state["loaded"] = {k: runtime.get(k) for k in ("commit", "hostCommit", "generation")}
     if runtime.get("hostCommit") != plan["revision"]:
         # A hot reload never changes hostCommit; unchanged Host code is as good as the commit.
@@ -1161,7 +1176,7 @@ def _session(plan, state, transport, target, root, save):
             outcome.update(status="wait_verified", evidence=waiting)
         elif outcome.get("status") != "progress_verified":
             outcome["status"] = "awaiting_progress"
-    if set(outcomes) - {m["id"] for m in missions}:
+    if owned - present:
         state["status"] = "owned_mission_missing"
     elif any(m.get("status") == "blocked" for m in outcomes.values()):
         state["status"] = "blocked"
@@ -1381,7 +1396,8 @@ def apply_rollout(store, rollout_id, *, transport=None, stage=None):
                         if state.get("status") == "ended":
                             # The conversation answers again, possibly in a new process on an
                             # old runtime. Nothing per-process carries over (receipts, prepared,
-                            # loaded, missions, hostAcceptance); only the history does.
+                            # loaded, missions, hostAcceptance); only the history does, including
+                            # the missions a release retired.
                             history = [
                                 *state.get("previousIncarnations", []),
                                 {
@@ -1389,7 +1405,7 @@ def apply_rollout(store, rollout_id, *, transport=None, stage=None):
                                     for key in ("pid", "instanceId", "endedAt", "lastStatus")
                                 },
                             ]
-                            keep = ("sessionId", "native", "identityProof")
+                            keep = ("sessionId", "native", "identityProof", "retiredMissions")
                             for key in [k for k in state if k not in keep]:
                                 del state[key]
                             state.update(

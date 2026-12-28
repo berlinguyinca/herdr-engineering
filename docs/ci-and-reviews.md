@@ -29,7 +29,7 @@ Branch protection `strict` ("branch must be up to date") is removed. It forced a
 
 In repositories not enrolled in the unified pipeline, merges are made with `gh pr merge --auto --squash`: GitHub merges when the required checks are green, without an up-to-date branch.
 
-Repositories enrolled in the unified pipeline (`.herdr/pipeline.yaml`) at `mode: on`, herdr-engineering once cut over, are merged by CI only (`gh pr merge --squash --delete-branch --match-head-commit <sha>` from the merge sweep); nobody arms auto-merge there. See `docs/operations/unified-pipeline.md`.
+Repositories enrolled in the unified pipeline (`.herdr/pipeline.yaml`) at `mode: on`, herdr-engineering once cut over, are merged by GitHub: `herdr-eng ship` arms native squash auto-merge, which waits only for the checks branch protection requires. People and agents do not arm it or merge by hand there. The merge sweep this replaces keeps running on a host until it is retired. See `docs/operations/unified-pipeline.md`.
 
 ### A "superseded by newer push" run on main
 
@@ -108,7 +108,7 @@ PRs opened before the webhook returned do not re-fire on their own. Close and re
 
 `.gitattributes` sets `CHANGELOG.md merge=union`, so two branches that add different bullets under `## [Unreleased]` merge with both lines kept. The union driver applies to local merges, including the CI integrate step; it does not apply to GitHub's server-side merge button, which can still report a conflict.
 
-The CI merge sweep merges through GitHub (`PUT /repos/{slug}/pulls/{number}/merge` with `merge_method: squash`, in `herdr_engineering/review_gate/github_app.py`), so a CHANGELOG conflict still blocks it. Pull requests therefore add a fragment file under `changelog.d/` instead of editing CHANGELOG.md (see `changelog.d/README.md`); `scripts/changelog.py collect` folds the fragments into CHANGELOG.md at release time, and `check` runs in the unit tests.
+Pull requests are squash-merged on GitHub, so a CHANGELOG conflict still blocks it. Pull requests therefore add a fragment file under `changelog.d/` instead of editing CHANGELOG.md (see `changelog.d/README.md`); `scripts/changelog.py collect` folds the fragments into CHANGELOG.md at release time, and `check` runs in the unit tests.
 
 ## Verification boundaries
 

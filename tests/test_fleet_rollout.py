@@ -934,6 +934,150 @@ def test_malformed_mission_inventory_never_reaches_the_session(missions, tmp_pat
     assert session["status"] != "complete"
 
 
+class UpgradedWire(Wire):
+    """The reload swaps in a runtime whose reply ``upgrade`` rewrites."""
+
+    def __init__(self, upgrade):
+        super().__init__()
+        self.upgrade = upgrade
+
+    def maintenance(self, target, root, instance, request):
+        result = super().maintenance(target, root, instance, request)
+        if request["action"] == "reload":
+            self.upgrade(self.rows[target["host"]]["reply"]["data"])
+        return result
+
+
+def _drop_missions(data):
+    data["runtime"]["capabilities"].remove("mission.resumeAfterMaintenance")
+    del data["missions"]
+
+
+def test_missions_dropped_by_the_release_are_recorded_and_stay_recorded(tmp_path):
+    store, plan = setup_rollout(tmp_path)
+    wire = UpgradedWire(_drop_missions)
+    for _ in range(2):
+        session = _bender(apply(store, plan, wire))
+        assert session["status"] == "complete"
+        assert session["retiredMissions"] == ["M1"]
+        assert session["missions"] == {}
+    assert _bender(store.read(plan["id"]))["retiredMissions"] == ["M1"]
+
+
+def test_dropped_missions_are_recorded_when_activation_is_only_verified_later(tmp_path):
+    def upgrade(data):
+        _drop_missions(data)
+        data["runtime"]["pending"] = True
+
+    store, plan = setup_rollout(tmp_path)
+    wire = UpgradedWire(upgrade)
+    first = _bender(apply(store, plan, wire))
+    assert first["status"] == "activation_unverified"
+    assert "retiredMissions" not in first
+    wire.rows["bender"]["reply"]["data"]["runtime"]["pending"] = False
+    session = _bender(apply(store, plan, wire))
+    assert session["status"] == "complete"
+    assert session["retiredMissions"] == ["M1"]
+
+
+def test_an_older_plans_tracked_mission_is_retired_by_a_runtime_without_missions(tmp_path):
+    store, plan = setup_rollout(tmp_path)
+    wire = Wire()
+    assert _bender(apply(store, plan, wire))["status"] == "awaiting_progress"
+    state = store.read(plan["id"])
+    _bender(state).pop("reportedMissions", None)  # written before the field existed
+    store.write(state)
+    _drop_missions(wire.rows["bender"]["reply"]["data"])
+    session = _bender(apply(store, plan, wire))
+    assert session["status"] == "complete"
+    assert session["retiredMissions"] == ["M1"]
+    assert session["missions"] == {}
+
+
+def test_a_mission_the_new_runtime_loses_is_reported_missing(tmp_path):
+    store, plan = setup_rollout(tmp_path)
+    wire = UpgradedWire(lambda data: data.update(missions=[]))
+    for _ in range(2):
+        session = _bender(apply(store, plan, wire))
+        assert session["status"] == "owned_mission_missing"
+        assert "retiredMissions" not in session
+
+
+def test_a_mission_that_ends_on_the_old_runtime_is_not_missing_after_the_reload(tmp_path):
+    store, plan = setup_rollout(tmp_path)
+    wire = Wire()
+    data = wire.rows["bender"]["reply"]["data"]
+    normal, busy = wire.maintenance, True
+
+    def busy_at_first(target, root, instance, request):
+        if request["action"] == "prepare" and busy:
+            return {
+                "maintenance": {
+                    "operationId": request["operationId"],
+                    "action": "prepare",
+                    "status": "skipped",
+                    "result": {"status": "busy"},
+                }
+            }
+        return normal(target, root, instance, request)
+
+    wire.maintenance = busy_at_first
+    first = _bender(apply(store, plan, wire))
+    assert first["status"] == "pending"
+    assert first["reportedMissions"] == ["M1"]
+    data["missions"] = []  # M1 finished while the old runtime was still loaded
+    busy = False
+    session = _bender(apply(store, plan, wire))
+    assert session["status"] == "complete"
+    assert "retiredMissions" not in session
+
+
+def test_malformed_mission_inventory_after_activation_blocks_the_session(tmp_path):
+    store, plan = setup_rollout(tmp_path)
+    wire = UpgradedWire(lambda data: data.update(missions={}))
+    session = _bender(apply(store, plan, wire))
+    assert session["status"] == "blocked"
+    assert session["error"] == "invalid owned mission inventory after activation"
+
+
+def test_missing_mission_list_with_the_resume_capability_fails_closed(tmp_path):
+    store, plan = setup_rollout(tmp_path)
+    wire = Wire()
+    del wire.rows["bender"]["reply"]["data"]["missions"]
+    session = _bender(apply(store, plan, wire))
+    assert not wire.calls
+    assert session["status"] == "blocked"
+    assert session["error"] == "missing owned mission inventory"
+
+
+def test_missing_mission_list_after_activation_fails_closed(tmp_path):
+    store, plan = setup_rollout(tmp_path)
+    wire = UpgradedWire(lambda data: data.pop("missions"))
+    session = _bender(apply(store, plan, wire))
+    assert session["status"] == "blocked"
+    assert session["error"] == "missing owned mission inventory after activation"
+
+
+def test_an_ended_and_revived_session_keeps_its_retired_missions(tmp_path, no_backoff):
+    class DroppingWire(LoadedHostWire):
+        def maintenance(self, target, root, instance, request):
+            result = super().maintenance(target, root, instance, request)
+            if request["action"] == "reload":
+                _drop_missions(self.rows[target["host"]]["reply"]["data"])
+            return result
+
+    store, plan = setup_rollout(tmp_path)
+    wire = DroppingWire()
+    assert _bender(apply(store, plan, wire))["retiredMissions"] == ["M1"]
+    wire.misses, wire.error = wire.lists + 100, "session_process_gone"
+    assert _bender(apply(store, plan, wire))["status"] == "ended"
+    wire.misses = 0
+    revived = _bender(apply(store, plan, wire))
+    assert revived["status"] == "complete"
+    assert revived["previousIncarnations"]
+    assert revived["retiredMissions"] == ["M1"]
+
+
 class RunClock:
     def __init__(self):
         from datetime import UTC, datetime
