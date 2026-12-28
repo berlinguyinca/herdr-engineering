@@ -167,6 +167,8 @@ def _canonical(repo) -> tuple[list[dict], datetime | None]:
                 or sessions.get(eid, {}).get("mission_key") or first_event.get("mission_id") or None
             if mkey is None:
                 mkey = next((_payload(e).get("mission_id") for e in stream if _payload(e).get("mission_id")), None)
+            if isinstance(mkey, str) and mkey.startswith("herdr-ws:"):
+                mkey = None
             work_id = f"session:{host}/{eid}" if host else f"session:{eid}"
             for kind, (w, event) in best.items():
                 out.append(_record(kind, event, w, work_id, "session", eid, host_id=host, mission_key=mkey))

@@ -223,6 +223,7 @@ export function mountSessionsView(container,client,{tab='current'}={}) {
     try{const data=await client.getHandoffTree({signal:AbortSignal.timeout(8000)});if(!disposed&&Array.isArray(data?.edges)){handoffs={nodes:records(data.nodes),edges:records(data.edges)};draw();}}catch{/* chart stays arrow-free */}
   }
   function legacyContext(){
+    if(disposed || document.hidden)return;
     if(sessions.some(s => hasHistoricalMission(s) || (!s.workspace_id && (s.mission_key || s.mission_id))))return request('missions');
     missions=[];missionError='';chip.ok('missions');
   }

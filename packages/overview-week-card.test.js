@@ -265,3 +265,13 @@ test('G8: details omit the row for the literal fallback, empty text and sessions
   const lone = render({sessions: [{session_id: 'solo', host_id: 'beast', status: 'running', updated_at: iso(now - 1000), nextAction: 'x'}], weekDetails: ['session:beast/solo']});
   assert.doesNotMatch(lone, /next action/i);
 });
+
+test('a legacy workspace is not a work item and its agent still counts', () => {
+  const at = '2026-11-03T10:00:00Z';
+  const session = startedEv('inside', at, {source:'session', work_id:'session:h/inside', mission_key:'herdr-ws:w1'});
+  for (const events of [[session], [session, startedEv('herdr-ws:w1', at, {kind:'finished'})]]) {
+    const html = render({weeklyHistory:history(events)});
+    assert.match(html, /<strong>1<\/strong><span>Started/);
+    assert.match(html, /<strong>0<\/strong><span>Finished/);
+  }
+});

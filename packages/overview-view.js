@@ -580,7 +580,7 @@ export function mountOverview(container, client, { freshness = () => null, workC
     Promise.resolve(window_ && client.weeklyEvents({...window_,limit:500,signal})).then(body=>{
       if(disposed || seq!==weeklySeq || !window_)return;
       if(!Array.isArray(body?.events) || !body.coverage || typeof body.coverage!=='object')throw new Error('Invalid response');
-      data.weeklyHistory={events:body.events.filter(e=>e.source !== 'mission' || !text(e.mission_key || e.entity_id).startsWith('herdr-ws:')),coverage:body.coverage};
+      data.weeklyHistory={events:body.events,coverage:body.coverage};
       states.weekly={loaded:true,error:false};draw();
     }).catch(error=>{
       if(disposed || signal.aborted || seq!==weeklySeq)return;
