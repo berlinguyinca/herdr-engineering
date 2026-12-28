@@ -4566,7 +4566,7 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
                         "status": "active" if g and a.get("status") == "active" else "removed",
                         "instance_id": a.get("instance_id") if a.get("owner") == pr.id else None,
                         "parent_agent_id": a.get("parent") if a.get("parent") in room["grants"] else None,
-                        "group": _herd_group(a.get("name", "")),
+                        "group": _herd_group(a.get("name", ""), aid),
                         **({"coordinator": _coordinator_view(g)} if g and g.get("coordinate_team") else {})}
                 return nodes[key]
 
@@ -7873,8 +7873,12 @@ def _int(query: dict, key: str, default: int, lo: int = 0, hi: int = 2**62) -> i
     return min(hi, max(lo, value))
 
 
-def _herd_group(name: str) -> str | None:
-    """`worker-3` belongs to the herdr workspace `herd-worker`: the name prefix is the fleet."""
+def _herd_group(name: str, agent_id: str) -> str | None:
+    """`worker-3` belongs to the herdr workspace `herd-worker`: the name prefix is the fleet. A generated name ends in the
+    last four characters of the agent id (`_default_handle`, external agents); when those are all digits they are no number
+    in a fleet."""
+    if (name or "").endswith(f"-{agent_id[-4:].lower()}"):
+        return None
     m = re.fullmatch(r"([a-z0-9][a-z0-9-]*?)-\d+", name or "")
     return f"herd-{m.group(1)}" if m else None
 

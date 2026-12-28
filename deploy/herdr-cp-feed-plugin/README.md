@@ -14,14 +14,13 @@ follows herdr's own event stream.
 | herdr entity            | control-plane entity | event_type               |
 | ----------------------- | -------------------- | ------------------------ |
 | this machine (hostname) | `host`               | `host.registered` (startup) / `host.heartbeat` (workspace.focused/created) |
-| a **workspace**         | `mission`            | `mission.started` / `mission.updated` / `mission.ended` |
+| a **workspace** | session metadata | Workspace changes do not start or complete work. |
 | a **pane / agent**      | `session`            | `session.started` / `session.updated` / `session.terminated` |
 
-Every session payload carries `host_id` (the machine) and `mission_id` (the
-workspace), so the control plane links hosts ↔ missions ↔ sessions.
+Every session payload carries `host_id` (the machine) and, when known, `workspace_id` and `workspace_name`. Older `herdr-ws:` records remain readable.
 
 The mapping is a pure function (`mapEvent` in `emit.js`) — unit-tested in
-`emit.test.js` (`node --test emit.test.js`, 15 tests).
+`emit.test.js` (`node --test emit.test.js`).
 
 ## Install / link on a host
 
@@ -51,7 +50,6 @@ The mapping is a pure function (`mapEvent` in `emit.js`) — unit-tested in
 
    ```sh
    herdr plugin log list --plugin herdr.cp-feed
-   curl -s http://dev.lan/api/v1/missions
    curl -s http://dev.lan/api/v1/hosts
    curl -s http://dev.lan/api/v1/sessions
    ```

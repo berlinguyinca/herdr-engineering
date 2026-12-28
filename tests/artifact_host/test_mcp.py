@@ -641,7 +641,13 @@ def test_the_member_gets_the_link_once_at_approve_and_it_serves_content(host: Ho
     )
     assert host.get(f"/s/{body['token']}/").status == 302
     served = host.get(f"/s/{body['token']}/f/index.html")
-    assert served.status == 200 and b"agent made" in served.body
+    assert served.status == 200 and b"agent made" not in served.body
+    assert b'src="?__herdr_content=1"' in served.body
+    child = host.get(
+        f"/s/{body['token']}/f/index.html?__herdr_content=1", {"Sec-Fetch-Dest": "iframe"}
+    )
+    assert child.status == 200 and b"agent made" in child.body
+    assert "frame-ancestors 'self'" in child.header("Content-Security-Policy")
     # only a digest is stored, and the agent never sees the token in any tool
     seen = b"".join(
         agent.rpc("tools/call", {"name": n, "arguments": a}).body

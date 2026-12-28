@@ -7,10 +7,10 @@
 //
 // Entity mapping:
 //   machine (os.hostname())   -> host  (host.registered / host.heartbeat)
-//   workspace                 -> mission (started/updated/ended)
+//   workspace                 -> session metadata
 //   pane running an agent     -> session (started/updated/terminated)
 //
-// The mission title is resolved to the workspace's human label (custom_name in
+// The workspace name is resolved to the workspace's human label (custom_name in
 // session.json, e.g. "herdr frontend work" for workspace "wK") so the UI shows
 // real scope instead of a cryptic id. Only panes where herdr detects an agent
 // become sessions (pane.agent_detected), so the dashboard shows actual agents,
@@ -31,16 +31,10 @@ import { readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { readHostJson, loadHostConfig } from "./host-config.js";
 import { pathToFileURL } from "node:url";
-import { enrichSession, rawWorkspace, resolveSessionEnv } from "./enrich.js";
+import { enrichSession, resolveSessionEnv } from "./enrich.js";
 import { recordSessionBinding } from "./session-helpers.js";
 
 const EVENT_JSON = "HERDR_PLUGIN_EVENT_JSON";
-const WS_PREFIX = "herdr-ws:";
-
-function missionId(ws) {
-  return ws ? WS_PREFIX + ws : ws;
-}
-
 // Host identity: os.hostname() is authoritative; HOSTNAME env (which herdr does
 // not set) is only a fallback override for testing.
 export function hostIdentity(env) {
@@ -139,22 +133,7 @@ function hostEnvelope(host, eventType, extra = {}) {
   };
 }
 
-function missionEnvelope(ws, eventType, info, { stage, purpose } = {}) {
-  return {
-    source: "herdr",
-    entity_type: "mission",
-    entity_id: missionId(ws),
-    event_type: eventType,
-    payload: {
-      title: info.title ?? ws,
-      purpose: purpose ?? info.purpose ?? "",
-      cwd: info.cwd,
-      stage: stage ?? "active",
-    },
-  };
-}
-
-function sessionEnvelope(pane, eventType, { host, ws, role, status, server, serverKey } = {}) {
+function sessionEnvelope(pane, eventType, { host, ws, workspaceName, role, status, server, serverKey } = {}) {
   return {
     source: "herdr",
     entity_type: "session",
@@ -164,7 +143,8 @@ function sessionEnvelope(pane, eventType, { host, ws, role, status, server, serv
       host_id: host,
       pane_id: pane,
       herdr_session: server,
-      mission_id: missionId(ws),
+      workspace_id: ws,
+      workspace_name: workspaceName === ws ? undefined : workspaceName,
       agent_role: role ?? "",
       status: status ?? "active",
     },
@@ -202,28 +182,6 @@ export function mapEvent(env, ctx = {}) {
     out.push(hostEnvelope(host, "host.heartbeat"));
   }
 
-  // mission events (a herdr workspace is a mission).
-  if (ws) {
-    if (event === "workspace.created") {
-      out.push(
-        missionEnvelope(ws, "mission.started", info(ws),
-          { title: ev.name ?? ev.label ?? info(ws).title,
-            purpose: ev.purpose ?? "" }),
-      );
-    } else if (event === "workspace.renamed") {
-      out.push(
-        missionEnvelope(ws, "mission.updated", info(ws),
-          { title: ev.name ?? ev.label ?? info(ws).title }),
-      );
-    } else if (event === "workspace.focused") {
-      out.push(missionEnvelope(ws, "mission.updated", info(ws)));
-    } else if (event === "workspace.closed") {
-      out.push(missionEnvelope(ws, "mission.ended", info(ws), {
-        stage: "complete",
-      }));
-    }
-  }
-
   // session events: only panes running an agent become sessions.
   if (pane) {
     if (event === "pane.agent_detected") {
@@ -233,6 +191,7 @@ export function mapEvent(env, ctx = {}) {
           server,
           serverKey,
           ws,
+          workspaceName: ws ? info(ws).title : undefined,
           role: role(),
         }),
       );
@@ -243,6 +202,7 @@ export function mapEvent(env, ctx = {}) {
           server,
           serverKey,
           ws,
+          workspaceName: ws ? info(ws).title : undefined,
           role: role(),
           status: ev.agent_status ?? ev.status ?? "active",
         }),
@@ -254,6 +214,7 @@ export function mapEvent(env, ctx = {}) {
           server,
           serverKey,
           ws,
+          workspaceName: ws ? info(ws).title : undefined,
           role: role(),
           status: "stopped",
         }),
@@ -296,24 +257,10 @@ export async function send(url, envelope, apiKey = null) {
   }
 }
 
-// Resolve workspace metadata for every workspace id referenced by an event.
-function resolveContext(env, envelopes) {
-  const envCtx = contextJson(env);
-  const ids = [...new Set(
-    envelopes.filter((e) => e.entity_type === "mission").map((e) => rawWorkspace(e.entity_id)))];
-  const info = {};
-  for (const id of ids) info[id] = workspaceInfo(env, id, envCtx);
-  return info;
-}
-
 async function main() {
   const env = await resolveSessionEnv(process.env).catch(() => process.env);
   const host = hostIdentity(env);
-  const base = mapEvent(env, { host });
-  const info = resolveContext(env, base);
-  const envelopes = info && Object.keys(info).length
-    ? mapEvent(env, { host, info })
-    : base;
+  const envelopes = mapEvent(env, { host });
   // Agent Operations (additive, off unless HERDR_AGENT_OPS=1): provenance=observed lifecycle events.
   let ops = [];
   try {

@@ -19,6 +19,12 @@ ci_journal() {
   else
     target="${TMPDIR:-/tmp}/herdr-${gate}-$$.log"
   fi
+  case "$gate" in
+    ui-gates) export HERDR_VISUAL_ARCHIVE="$target.visual" ;;
+    unit-gates*)
+      export HERDR_PYTEST_PROGRESS_FAILURES="$target.failures.jsonl"
+      echo "failed test names: $HERDR_PYTEST_PROGRESS_FAILURES" ;;
+  esac
   echo "journal: $target"
   [ -z "$dir" ] && [ -n "${CI_PIPELINE_NUMBER:-}" ] && echo "log archive not used on $(hostname):${why:- no directory configured}"
   exec > >(tee "$target") 2>&1

@@ -11,6 +11,7 @@
     XDG_RUNTIME_DIR: "/run/user/{{ ansible_facts['user_uid'] }}"
   vars:
     herdr_eng_bin: "{{ fleet_home }}/.venvs/herdr-engineering/bin/herdr-eng"
+    herdr_job_run: "{{ fleet_home }}/.local/share/herdr-engineering/bin/herdr-job-run"
   block:
     - name: "Read the host's handoff_reap policy (YAML; fails closed to disabled)"
       ansible.builtin.command:
@@ -35,10 +36,24 @@
         state: directory
         mode: "0755"
 
+    - name: "Create the job wrapper directory"
+      ansible.builtin.file:
+        path: "{{ herdr_job_run | dirname }}"
+        state: directory
+        mode: "0755"
+
+    - name: "Install the failure-alert wrapper the job runs through"
+      ansible.builtin.copy:
+        src: "{{ herdr_engineering_repo_root }}/scripts/herdr-job-run"
+        dest: "{{ herdr_job_run }}"
+        mode: "0755"
+
     - name: "Install the reap service with this host's executable"
       ansible.builtin.copy:
         content: >-
           {{ lookup('file', herdr_engineering_repo_root ~ '/scripts/herdr-eng-handoff-reap.service')
+             | replace('__JOB_RUN__', '"' ~ (herdr_job_run | replace('\\', '\\\\') | replace('"', '\\"')
+               | replace('%', '%%')) ~ '"')
              | replace('__HERDR_ENG__', '"' ~ (herdr_eng_bin | replace('\\', '\\\\') | replace('"', '\\"')
                | replace('%', '%%')) ~ '"') }}
         dest: "{{ fleet_home }}/.config/systemd/user/herdr-eng-handoff-reap.service"

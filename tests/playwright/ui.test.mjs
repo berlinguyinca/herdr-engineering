@@ -252,7 +252,7 @@ test('analytics composes its existing views into a useful dashboard', async () =
   await withApp(async ({page,base}) => {
     await page.goto(`${base}/#/analytics`);await page.locator('[data-analytics-links]').waitFor();
     const destinations=await page.locator('[data-analytics-links] a').evaluateAll(links=>links.map(link=>link.getAttribute('href')));
-    assert.deepEqual(destinations,['#/analytics/models','#/analytics/hosts','#/analytics/tokens','#/analytics/stages','#/analytics/usage']);
+    assert.deepEqual(destinations,['#/analytics/models','#/analytics/hosts','#/analytics/tokens','#/analytics/usage']);
     const boxes=await page.locator('[data-analytics-links] a').evaluateAll(links=>links.map(link=>link.getBoundingClientRect().width));
     assert.ok(boxes.every(width=>width>200),'analytics destinations should use the available desktop row');
   },{BURST:'0'});
@@ -312,7 +312,7 @@ test('4K operational views use the canvas while prose and catalog groups stay re
     assert.equal(await page.locator('#tx-results').evaluate(node=>getComputedStyle(node).gridTemplateColumns.split(' ').length),2,'topology groups should share wide rows');
     await page.goto(`${base}/#/analytics`);await page.locator('.an-stage').waitFor();
     assert.ok(await page.locator('.an-stage').evaluate(node=>node.getBoundingClientRect().width<1800),'linear stage bars should retain a readable width');
-    await page.setViewportSize({width:2560,height:1440});await page.goto(`${base}/#/overview`);await page.locator('[data-overview=missions]').waitFor();
+    await page.setViewportSize({width:2560,height:1440});await page.goto(`${base}/#/overview`);await page.locator('[data-overview=sessions]').waitFor();
     assert.ok(await page.evaluate(()=>document.querySelector('herdr-app-shell').shadowRoot.querySelector('.hd-shell__content').getBoundingClientRect().width>2200),'2560px displays should also use the available canvas');
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
     await page.setViewportSize({width:390,height:844});await page.goto(`${base}/#/herd`);await page.locator('.ss-group').first().waitFor();
@@ -1019,14 +1019,14 @@ test('overview keeps healthy panels through partial errors and links to the exac
   await page.route('**/api/v1/health',r=>r.fulfill({status:503,json:{error:'health unavailable'}}));
   await page.clock.install();await page.goto(`${base}/#/overview`);
   await page.waitForFunction(()=>document.querySelector('[data-overview=sessions]')?.textContent.includes('1Recently reported agents'));
-  await page.waitForFunction(()=>document.querySelector('[data-overview=missions]')?.textContent.includes('Could not refresh'));
+  await page.waitForFunction(()=>document.querySelector('[data-overview=attention]')?.textContent.includes('Partial coverage'));
   assert.equal(await page.locator('#view h1').innerText(),'Overview');
-  assert.equal(await page.locator('[data-overview=missions] a[href*="status=attention"] strong').innerText(),'—');assert.match(await page.locator('[data-overview=sessions]').innerText(),/Parser/);
+  assert.equal(await page.locator('[data-overview=missions]').count(),0);assert.match(await page.locator('[data-overview=sessions]').innerText(),/Parser/);
   assert.doesNotMatch(await page.locator('[data-overview=sessions] .ov-list').innerText(),/Broken parser/);
   await page.clock.runFor(5500);
-  await page.waitForFunction(()=>document.querySelector('[data-overview=missions] a[href*="status=running"] strong')?.textContent==='1');
+  assert.ok(liveReads>1, 'the attention source retries after failure');
   await page.locator('a[href="#/herd?tab=failed"]').click();await page.locator('#ss-tab-failed[aria-selected=true]').waitFor();await page.locator('.ss-row').waitFor();assert.equal(await page.locator('.ss-row').count(),1);
-  await page.goto(`${base}/#/overview`);await page.locator('a[href="#/missions?tab=finished"]').waitFor();await page.locator('a[href="#/missions?tab=finished"]').click();
+  await page.goto(`${base}/#/missions?tab=finished`);
   await page.locator('#mc-tab-finished[aria-selected=true]').waitFor();await page.locator('.mc-row').waitFor();assert.match(await page.locator('.mc-row').innerText(),/Closed mission/);
   await page.goto(`${base}/#/overview`);await page.locator('a[href="#/services?status=unavailable"]').waitFor();await page.locator('a[href="#/services?status=unavailable"]').click();
   await page.locator('#sc-status').waitFor();assert.equal(await page.locator('#sc-status').inputValue(),'unavailable');
@@ -1034,12 +1034,12 @@ test('overview keeps healthy panels through partial errors and links to the exac
   const desktopLayout=await page.evaluate(()=>{
    const content=document.querySelector('herdr-app-shell').shadowRoot.querySelector('.hd-shell__content').getBoundingClientRect();
    const box=key=>document.querySelector(`[data-overview=${key}]`).getBoundingClientRect();
-   return {contentWidth:content.width,missions:box('missions'),fleet:box('fleet'),sessions:box('sessions'),ci:box('ci')};
+   return {contentWidth:content.width,fleet:box('fleet'),sessions:box('sessions'),ci:box('ci')};
   });
   assert.ok(desktopLayout.contentWidth>=1400,`expected operational content to use desktop width, got ${desktopLayout.contentWidth}`);
-  assert.ok(desktopLayout.sessions.width>desktopLayout.missions.width,'agents are the primary overview panel');
+  assert.ok(desktopLayout.sessions.width>desktopLayout.fleet.width,'agents are the primary overview panel');
   assert.ok(desktopLayout.fleet.top<desktopLayout.sessions.bottom+desktopLayout.fleet.height,'fleet status should stay in the upper overview region');
-  assert.ok(Math.abs(desktopLayout.sessions.top-desktopLayout.missions.top)<2,'agents and missions share the top row');
+  assert.ok(Math.abs(desktopLayout.sessions.top-desktopLayout.fleet.top)<2,'agents and fleet share the top row');
   await page.setViewportSize({width:768,height:1024});await page.goto(`${base}/#/overview`);await page.locator('[data-overview=sessions] .ov-row').waitFor();
   const tabletColumns=await page.locator('.ov-layout').evaluate(layout=>getComputedStyle(layout).gridTemplateColumns.split(' ').length);
   assert.equal(tabletColumns,1,'tablet content should collapse before cards become too narrow beside the sidebar');
@@ -1456,7 +1456,7 @@ test('overview attention and saved layout stay keyboard usable through refresh a
   assert.equal(await page.evaluate(()=>document.querySelector('[data-overview=attention] h2')===document.activeElement),true,await page.locator('#view').innerText());
   await page.locator('.ov-customize summary').click();
   await page.getByRole('button',{name:'Reset layout',exact:true}).click();
-  assert.deepEqual(await page.locator('.ov-layout > section').evaluateAll(cards=>cards.map(card=>card.dataset.overview)),['sessions','missions','fleet','ci','reviews','services','hosts','activity']);
+  assert.deepEqual(await page.locator('.ov-layout > section').evaluateAll(cards=>cards.map(card=>card.dataset.overview)),['sessions','fleet','ci','reviews','services','hosts','activity']);
   assert.equal(await page.locator('.ov-layout > section[hidden]').count(),0);
   for(const width of [3840,2560,1920,768,390]) {
    await page.setViewportSize({width,height:1080});

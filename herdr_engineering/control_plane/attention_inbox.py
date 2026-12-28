@@ -233,7 +233,7 @@ class AttentionInbox:
             source = record.get("source")
             key = (record.get("mission_key")
                    or (f"{source}:{record.get('mission_id')}" if source and source != "herdr" else record.get("mission_id")))
-            if key:
+            if key and not str(key).startswith("herdr-ws:"):
                 recorded[str(key)] = record
         projections = {str(p.get("mission_key")): p for p in self.repo.mission_activity.list_summaries()
                        if p.get("mission_key")}

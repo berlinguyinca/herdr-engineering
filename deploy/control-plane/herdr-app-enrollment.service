@@ -1,0 +1,9 @@
+[Unit]
+Description=Refresh private HerdR app enrollment addresses
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 %h/.local/lib/herdr-app-enrollment/app_enrollment_discovery.py
+UMask=0077
+NoNewPrivileges=yes
+TimeoutStartSec=90

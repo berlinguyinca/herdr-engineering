@@ -699,8 +699,33 @@ def _pi_extensions() -> dict:
     return out
 
 
+_AUTOSPEC_HEAD_RE = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
+_AUTOSPEC_RECEIPT_MAX = 4096
+
+
+def _autospec_version() -> str | None:
+    """The commit the active AutoSpec runtime generation was built from; ``None`` without one.
+
+    The autospec command has no ``--version`` (it answers "unknown autospec command" and exit 2). What a host
+    runs is the generation that ``runtime-generations/current`` points at, and
+    scripts/autospec-runtime-install.sh writes that generation's source commit as ``head=`` in its receipt."""
+    root = os.environ.get("AUTOSPEC_RUNTIME_ROOT") or os.path.join(
+        os.environ.get("AUTOSPEC_STATE_ROOT") or os.path.expanduser("~/.autospec"), "runtime-generations")
+    try:
+        with open(os.path.join(root, "current", "receipt"), encoding="utf-8") as fh:
+            text = fh.read(_AUTOSPEC_RECEIPT_MAX)
+    except (OSError, ValueError):
+        return None
+    for line in text.splitlines():
+        if line.startswith("head="):
+            head = line[len("head="):]
+            return head if _AUTOSPEC_HEAD_RE.fullmatch(head) else None
+    return None
+
+
 def read_versions() -> dict:
-    """Versions of the fleet tooling; ``None`` when a tool is absent."""
+    """Versions of the fleet tooling; ``None`` when a tool is absent. "autospec" is a commit id, not a
+    version number (see _autospec_version)."""
     try:
         from .version import __version__ as herdr_eng
     except Exception:  # noqa: BLE001
@@ -711,5 +736,5 @@ def read_versions() -> dict:
             "herdr_eng": herdr_eng,
             "pi": _version(_tool_version(["pi", "--version"])),
             "pi_extensions": _pi_extensions(),
-            "autospec": _version(_tool_version(["autospec", "--version"])),
+            "autospec": _autospec_version(),
             "tailscale": _tool_version(["tailscale", "--version"])}

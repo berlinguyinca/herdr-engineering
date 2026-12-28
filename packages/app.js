@@ -26,8 +26,9 @@ import { mountArchitecture } from './architecture-view.js';
 import { mountPersonalAssistant } from './personal-assistant-view.js';
 import { mountProjectIntelligence } from './project-intelligence-view.js';
 import { visibleNav } from './nav-capabilities.js';
+import { mountEnrollment } from './app-enrollment.js';
 import { mountSettings } from './settings-view.js';
-import { mountSessionsView, sessionEntries } from './sessions-view.js';
+import { mountSessionsView, sessionEntries, deliveryQuery, hasHistoricalMission } from './sessions-view.js';
 import { agentStory, renderStory } from './agents-lineage.js';
 import { recordOutcome, statusOutcome } from './record-state.js';
 import { RANGES, safeHostId } from './host-view.js';
@@ -143,7 +144,8 @@ function renderSubnav() {
   const current = tabs.map(([p]) => p).filter((p) => path === p || path.startsWith(p + '/')).sort((x, y) => y.length - x.length)[0];
   SUBNAV.hidden = false;
   // A tab with a third element is an optional feature: it is listed only while /api/v1/health advertises that capability.
-  const listed = tabs.filter(([p, , cap]) => (!cap || capabilities.includes(cap)) && (showUnavailable || p === current || !unavailable.has(p)));
+  // Keep the historical section reachable from its own bookmarks only.
+  const listed = tabs.filter(([p, , cap]) => (p !== '/missions' || current === p) && (!cap || capabilities.includes(cap)) && (showUnavailable || p === current || !unavailable.has(p)));
   SUBNAV.hidden = listed.length < 2;
   SUBNAV.innerHTML = listed.map(([p, label]) => `<a href="#${p}"${p === current ? ' aria-current="page"' : ''}>${label}</a>`).join('');
 }
@@ -475,7 +477,8 @@ async function viewDeployments() {
 }
 
 async function viewSettings() {
-  root.innerHTML = `${liveHead('<h1>Settings</h1>')}<div id="settings"></div>`;
+  root.innerHTML = `${liveHead('<h1>Settings</h1>')}<div id="app-enrollment"></div><div id="settings" style="overflow-wrap:anywhere"></div>`;
+  mountEnrollment(root.querySelector('#app-enrollment'), client);
   return mountSettings(root.querySelector('#settings'), client, { freshness: chipIn(root) });
 }
 
@@ -621,12 +624,9 @@ async function viewMissions() {
 
 function relatedIntegrationLinks(record, kind, id) {
   const context = new URLSearchParams({[kind]: id});
-  const repository = typeof record.repository === 'string' ? record.repository : '';
-  const revision = typeof record.revision === 'string' ? record.revision : '';
-  const ci = new URLSearchParams();
-  if (repository) ci.set('repository', repository);
-  if (revision) ci.set('search', revision);
-  return `<nav class="hd-inline" aria-label="Related reviews and builds" style="margin:14px 0;font-size:13px"><a href="#/reviews?${esc(context)}">Related reviews</a><a href="#/ci?${esc(context)}">Related CI</a>${ci.size ? `<a href="#/ci?${esc(ci)}">CI for this ${revision ? 'revision' : 'repository'}</a>` : ''}</nav>`;
+  const ci = deliveryQuery(record, kind);
+  const revision = ci.get('search');
+  return `<nav class="hd-inline" aria-label="Related reviews and builds" style="margin:14px 0;font-size:13px"><a href="#/reviews?${esc(context)}">Related reviews</a><a href="#/ci?${esc(context)}">Related CI</a>${ci.size ? `<a href="#/ci?${esc(ci)}">CI for this ${revision ? 'revision' : 'repository'}</a><a href="#/reviews?${esc(ci)}">Reviews for this ${revision ? 'revision' : 'repository'}</a>` : ''}</nav>`;
 }
 
 // The Related panel replaces the ad-hoc link rows; the filter links stay as its footer.
@@ -977,7 +977,8 @@ async function viewSession(parts, revision) {
     const s = await client.getSession(id, {signal: controller.signal});
     if (revision !== renderRevision || controller.signal.aborted) return;
     if (!s) { statusPage('<herdr-error message="Agent not found"></herdr-error>', true); return; }
-    const workCenter = await workCenterOn();
+    const workspace = sessionEntries([s])[0]?.workspace;
+    const workCenter = hasHistoricalMission(s) && await workCenterOn();
     if (revision !== renderRevision || controller.signal.aborted) return;
     const outcome = recordOutcome(s);
     const activeTab = route().query.get('tab') === 'evolution' ? 'evolution' : 'overview';
@@ -994,7 +995,8 @@ async function viewSession(parts, revision) {
       <div id="agent-panel-overview" role="tabpanel" tabindex="0" aria-labelledby="agent-tab-overview"${activeTab === 'overview' ? '' : ' hidden'}>
        ${workCenter ? '<div id="session-context"></div>' : ''}
        <div id="session-story"></div>
-      ${s.mission_id || s.mission_key ? `<p class="sd-meta" id="session-mission">Mission association not resolved · ${esc(s.mission_key || s.mission_id)}</p>` : ''}
+      ${workspace ? `<p class="sd-meta" id="session-workspace">Workspace: ${esc(workspace)}</p>` : ''}
+      ${hasHistoricalMission(s) ? `<p class="sd-meta" id="session-mission">Mission association not resolved · ${esc(s.mission_key || s.mission_id)}</p>` : ''}
       <div id="related-panel"></div>
       <div id="session-terminal" class="sd-details"></div>
       <details class="hd-card sd-details" id="session-details"><summary>Agent details</summary><dl>${fields.map(([label,value])=>`<dt>${esc(label)}</dt><dd>${esc(value)}</dd>`).join('')}</dl>${s.summary ? `<p>${esc(s.summary)}</p>` : ''}</details>
@@ -1041,14 +1043,18 @@ async function viewSession(parts, revision) {
     const disposeContext = workCenter ? mountSessionContext(document.getElementById('session-context'), client, s, {signal: controller.signal, onLinked: () => document.getElementById('session-mission')?.setAttribute('hidden', '')}) : () => {};
     const disposeSession = combineDisposers(disposeContext, relatedDispose, disposeWorkspace, disposeTerminal, () => disposeAdvanced?.(), () => evolution?.dispose());
     const missionElement = document.getElementById('session-mission');
-    if (missionElement) {
+    const workspaceElement = document.getElementById('session-workspace');
+    const associationElement = missionElement || (!s.workspace_id && workspaceElement);
+    if (associationElement) {
       const contextController = new AbortController();
       sessionRequest = contextController;
       const contextDeadline = setTimeout(() => contextController.abort(), 15000);
       client.listMissions(undefined, {signal: contextController.signal}).then(response => {
-        if (revision !== renderRevision || !missionElement.isConnected || contextController.signal.aborted) return;
-        const match = sessionEntries([s], response.missions || [])[0]?.mission;
-        if (match) missionElement.innerHTML = `Mission: <a href="#/missions/${esc(encodeURIComponent(match.key))}">${esc(clip(match.title))}</a>`;
+        if (revision !== renderRevision || !associationElement.isConnected || contextController.signal.aborted) return;
+        const entry = sessionEntries([s], response.missions || [])[0];
+        if (entry?.workspace && workspaceElement) workspaceElement.textContent = 'Workspace: ' + clip(entry.workspace);
+        const match = entry?.mission;
+        if (match && missionElement) missionElement.innerHTML = `Mission: <a href="#/missions/${esc(encodeURIComponent(match.key))}">${esc(clip(match.title))}</a>`;
       }).catch(() => { /* The unconfirmed association stays explicit. */ }).finally(() => {
         clearTimeout(contextDeadline);
         if (sessionRequest === contextController) sessionRequest = null;
@@ -1226,7 +1232,7 @@ async function viewLlm(_parts, revision) {
     client.listSessions().catch(() => ({ sessions: [] })),
     loadAnalytics(client, '').catch(() => null),
     client.llm('stats', { ...f, group: 'all', previous: 1 }).catch(() => null),
-    client.llm('stats', { window: window_, project: filters.project, group: 'mission' }).catch(() => null),
+    filters.mission && client.llm('stats', { window: window_, project: filters.project, group: 'mission' }).catch(() => null),
     series('queue_p95').catch(() => null),
     client.listHandoffs().catch(() => null),
     client.llm('spend', f).catch(() => null),

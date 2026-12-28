@@ -70,10 +70,10 @@ test('"← Agents" returns to the agents list on the tab for the session outcome
  assert.equal(await page.locator('a',{hasText:'← Agents'}).getAttribute('href'),'#/herd?tab=current');
 }));
 
-test('unlinked and stale-reference sessions show the explicit unlinked state, no mission link',async()=>withPage(async(page,base)=>{
+test('standalone sessions need no parent and stale associations stay unconfirmed',async()=>withPage(async(page,base)=>{
  await boot(page,base,'/herd/session/s-solo',handler);
- await page.locator(`${ctx}[data-state="unlinked"]`).waitFor({timeout:8000});
- assert.match(await page.locator(ctx).innerText(),/Not linked to a mission/);
+ await page.locator('[data-session-head]').waitFor({timeout:8000});
+ assert.equal(await page.locator(ctx).count(),0);
  assert.equal(await page.locator(`${ctx} [data-mission-link]`).count(),0);
  await page.goto(`${base}/index.html#/herd/session/s-stale`);
  await page.locator(`${ctx}[data-state="unlinked"]`).waitFor({timeout:8000});

@@ -11,8 +11,9 @@ herdr_pinned_version: "0.9.1"
 # Versions the fleet is pinned to. Published to the control plane on every
 # fleet-update run so version drift is judged against these, not the fleet
 # majority. Write each value as the version number ("0.9.1"): hosts report the
-# version token of `herdr/pi/autospec --version` and an extension's package.json
-# version. An empty value
+# version token of `herdr/pi --version` and an extension's package.json
+# version. autospec has no version number: hosts report the full commit id its
+# active runtime generation was built from, so pin that. An empty value
 # means "not pinned": it is not published and never shows as drift.
 fleet_pins:
   herdr: "{{ herdr_pinned_version }}"

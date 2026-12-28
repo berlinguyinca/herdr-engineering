@@ -75,7 +75,7 @@ class CiAction(StrEnum):
     SHIP_VIA_HERDR_ENG = "ship_via_herdr_eng"
     MERGE_WHEN_GREEN = "merge_when_green"
     ESCALATE = "escalate"
-    NONE = "none"  # nothing for the supervisor or a human to do now (waiting, or CI merges)
+    NONE = "none"  # nothing for the supervisor or a human to do now (waiting, or GitHub merges)
 
 
 # The actions that push a commit or merge: the `ci:` policy section decides whether each is proposed or escalated.

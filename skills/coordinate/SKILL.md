@@ -99,8 +99,9 @@ Then decide:
 
 ## 5. Merge when green, without anyone pressing the button
 
-- Where the base branch has `.herdr/pipeline.yaml` at `mode: on`, CI merges once the checks are
-  green: stop after `herdr-eng ship` succeeds.
+- Where the base branch has `.herdr/pipeline.yaml` at `mode: on`, `herdr-eng ship` arms
+  auto-merge and GitHub merges once the required checks are green: stop after `ship` succeeds
+  and says auto-merge is armed. If it could not arm it, run `ship` again.
 - Elsewhere arm auto-merge once, after the review: `gh pr merge <n> --auto --squash`, as the
   repository's AGENTS.md says. GitHub then merges when the required checks pass.
 - Merge by hand only when the owner told you to for that PR. After a merge, the stacked

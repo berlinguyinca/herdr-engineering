@@ -20,12 +20,12 @@ def server():
     server.shutdown()
 
 
-def request(server, path, body=None, key='read'):
+def request(server, path, body=None, key='read', *, timeout=3):
     req = urllib.request.Request(f'http://127.0.0.1:{server.port}/api/v1/{path}',
                                  data=json.dumps(body).encode() if body is not None else None,
                                  headers={'X-API-Key': key, 'Content-Type': 'application/json'})
     try:
-        response = urllib.request.urlopen(req, timeout=3)
+        response = urllib.request.urlopen(req, timeout=timeout)
     except urllib.error.HTTPError as exc:
         response = exc
     with response:

@@ -32,7 +32,8 @@ echo "docker $*" >> {log}
 case "$*" in
   "inspect "*) [ -z "${{INSPECT_MISSING:-}}" ] || {{ echo "Error: No such object: $2" >&2; exit 1; }}
               [ -z "${{INSPECT_DENIED:-}}" ] || {{ echo "permission denied while trying to connect to the docker daemon" >&2; exit 1; }} ;;
-  *pg_dump*) [ -z "${{SLOW_DUMP:-}}" ] || exec sleep 60; [ -z "${{FAIL_DUMP:-}}" ] || exit 1; [ -z "${{EMPTY_DUMP:-}}" ] && printf 'PGDMP-synthetic' || true ;;
+  *pg_dump*) [ -z "${{DEAF_ONCE:-}}" ] || {{ trap 'trap - TERM' TERM; echo ready >&3; for _ in {{1..300}}; do sleep 0.1; done; }}
+             [ -z "${{SLOW_DUMP:-}}" ] || exec sleep 60; [ -z "${{FAIL_DUMP:-}}" ] || exit 1; [ -z "${{EMPTY_DUMP:-}}" ] && printf 'PGDMP-synthetic' || true ;;
   *"pg_restore --list"*) cat >/dev/null; [ -z "${{FAIL_LIST:-}}" ] || exit 1 ;;
   *"pg_restore -U"*) cat >/dev/null; [ -z "${{FAIL_RESTORE:-}}" ] || exit 1 ;;
   *"select count"*) echo "${{TABLES:-7}}" ;;
@@ -354,6 +355,24 @@ def test_a_signalled_backup_removes_its_own_partial_file_and_exits_promptly(b, s
         if proc.poll() is None:
             proc.kill()
     assert proc.returncode == 128 + sig
+    assert _partials(b.dest) == []
+
+
+def test_a_dump_that_swallows_the_first_term_is_still_stopped(b):
+    # A child that was only just forked still has the script's own trap and loses a TERM sent in that moment.
+    ready, w = os.pipe()
+    proc = subprocess.Popen(["bash", "-c", f'exec 3>&{w}; exec bash "$@"', "_", str(SCRIPT), "backup", "--dest", str(b.dest)],
+                            env=dict(b.env, DEAF_ONCE="1"), pass_fds=[w], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    os.close(w)
+    try:
+        assert os.read(ready, 10) == b"ready\n"
+        proc.send_signal(signal.SIGTERM)
+        proc.wait(timeout=10)                                 # not after the 30 s the stub dump would take
+    finally:
+        os.close(ready)
+        if proc.poll() is None:
+            proc.kill()
+    assert proc.returncode == 143
     assert _partials(b.dest) == []
 
 
