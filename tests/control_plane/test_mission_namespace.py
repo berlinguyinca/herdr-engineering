@@ -199,3 +199,14 @@ def test_pi_session_cannot_claim_workspace_namespace():
                     "event_type": "session.started", "source": "pi",
                     "payload": {"mission_id": "herdr-ws:wK"}})
     assert repo.get_session("pi-session") is None
+
+
+def test_workspace_move_clears_unreported_name_on_replay():
+    repo = ControlPlaneRepo()
+    repo.upsert_session("s", workspace_id="w1", workspace_name="Original")
+    repo.upsert_session("s", workspace_id="w2")
+    state = repo.export_state()
+    _, sessions, *_ = bridge._reconstruct_from_events(state["events"])
+    for row in (sessions["s"], repo.get_session("s")):
+        assert row["workspace_id"] == "w2"
+        assert not row.get("workspace_name")

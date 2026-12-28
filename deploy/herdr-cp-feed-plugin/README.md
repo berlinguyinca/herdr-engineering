@@ -20,7 +20,7 @@ follows herdr's own event stream.
 Every session payload carries `host_id` (the machine) and, when known, `workspace_id` and `workspace_name`. Older `herdr-ws:` records remain readable.
 
 The mapping is a pure function (`mapEvent` in `emit.js`) — unit-tested in
-`emit.test.js` (`node --test emit.test.js`, 15 tests).
+`emit.test.js` (`node --test emit.test.js`).
 
 ## Install / link on a host
 

@@ -18,6 +18,11 @@ const tabs = [['current','Current'],['unconfirmed','Unconfirmed'],['failed','Fai
 const missionKey = mission => text(mission.mission_key) || (text(mission.mission_id)
   ? `${text(mission.source) && mission.source!=='herdr' ? `${mission.source}:` : ''}${mission.mission_id}` : '');
 
+export function hasHistoricalMission(session) {
+  const key = text(session.mission_key || session.mission_id);
+  return Boolean(key) && !key.startsWith('herdr-ws:');
+}
+
 export function associatedMission(session, missions) {
   const id=text(session.mission_id), key=text(session.mission_key);
   if (!id && !key) return null;
@@ -78,7 +83,8 @@ export function compactSessionRow(entry,now=Date.now(),urls=null) {
   return `<article class="ss-row" data-session-id="${esc(entry.id)}">
     <div class="ss-main"><a class="ss-title" data-session-link href="#/herd/session/${esc(encodeURIComponent(entry.id))}">${esc(short(entry.role,70))} · ${esc(short(entry.project,80))}</a>
       <p class="ss-summary">${short(s.summary)?linkifyFabricText(short(s.summary),urls):esc('Activity not reported.')}</p>
-      ${entry.workspace ? `<p class="ss-meta">Workspace: ${esc(short(entry.workspace,130))}</p>` : entry.mission ? `<p class="ss-meta">Mission: <a data-mission-link href="#/missions/${esc(encodeURIComponent(entry.mission.key))}">${esc(short(entry.mission.title,130))}</a></p>` : text(s.mission_id) ? '<p class="ss-meta">Mission association not resolved; see agent details.</p>' : ''}
+      ${entry.workspace ? `<p class="ss-meta">Workspace: ${esc(short(entry.workspace,130))}</p>` : ''}
+      ${entry.mission ? `<p class="ss-meta">Mission: <a data-mission-link href="#/missions/${esc(encodeURIComponent(entry.mission.key))}">${esc(short(entry.mission.title,130))}</a></p>` : !entry.workspace && text(s.mission_id) ? '<p class="ss-meta">Mission association not resolved; see agent details.</p>' : ''}
       <p class="ss-meta ss-id">${esc(short(entry.id,64))}${text(s.branch) ? ` · Branch ${esc(short(s.branch,70))}` : ''}</p>
     </div>
     <div class="ss-state"><strong data-report>${esc(sessionReport(s,now))}</strong><span>${esc(short(entry.host,90)||'Host not reported')}</span><a class="ss-meta" data-llm-link href="#/llm/session/${esc(encodeURIComponent(entry.id))}">LLM usage</a>${text(s.model) ? `
@@ -217,7 +223,7 @@ export function mountSessionsView(container,client,{tab='current'}={}) {
     try{const data=await client.getHandoffTree({signal:AbortSignal.timeout(8000)});if(!disposed&&Array.isArray(data?.edges)){handoffs={nodes:records(data.nodes),edges:records(data.edges)};draw();}}catch{/* chart stays arrow-free */}
   }
   function legacyContext(){
-    if(sessions.some(s => (s.mission_id || s.mission_key) && !s.workspace_id))return request('missions');
+    if(sessions.some(s => hasHistoricalMission(s) || (!s.workspace_id && (s.mission_key || s.mission_id))))return request('missions');
     missions=[];missionError='';chip.ok('missions');
   }
   function refresh(){return Promise.all([request('sessions').then(legacyContext),requestHandoffs()]);}

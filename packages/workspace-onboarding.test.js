@@ -55,3 +55,14 @@ test("versions link recorded provenance without inventing a mission", () => {
   assert.match(html, /aaaaaaa/);
   assert.doesNotMatch(html, /mission/i);
 });
+
+import { compactSessionRow } from "./sessions-view.js";
+test("workspace does not obscure a verified historical link", () => {
+  const [entry] = sessionEntries(
+    [{ session_id: "s", workspace_id: "w2", mission_key: "pi:old" }],
+    [{ mission_key: "pi:old", title: "Earlier work" }],
+  );
+  const html = compactSessionRow(entry);
+  assert.match(html, /Workspace: w2/);
+  assert.match(html, /Earlier work/);
+});

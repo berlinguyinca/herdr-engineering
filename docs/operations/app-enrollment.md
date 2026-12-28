@@ -1,8 +1,7 @@
 # Connect a device from Settings
 
 Install the terminal gateway on each computer first. Put its actual listening origin under
-`sections.control_plane.values.terminal_gateways` in the fleet YAML. Use the same mapping as
-the terminal attach service. The dashboard never discovers or contacts these addresses.
+`sections.control_plane.values.terminal_gateways` in the fleet YAML. The dashboard never discovers or contacts these addresses.
 
 ```yaml
 terminal_gateways:

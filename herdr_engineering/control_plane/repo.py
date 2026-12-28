@@ -1512,6 +1512,8 @@ class ControlPlaneRepo:
         if model:
             existing["model"] = model
         existing["status"] = status
+        if detail["workspace_id"] and detail["workspace_id"] != existing.get("workspace_id"):
+            existing["workspace_name"] = None
         if repository_id is not None and repository_id != existing.get("repository_id") and commit_sha is None:
             existing["commit_sha"] = None
         for k, v in detail.items():

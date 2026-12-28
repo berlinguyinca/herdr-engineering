@@ -121,6 +121,12 @@ export async function collectSnapshot(env, { queryNative = query, metadata = git
     const snapshot = response?.result?.snapshot;
     if (!Array.isArray(snapshot?.agents)) { summary.errors++; continue; }
     summary.servers++;
+    const workspaceNames = new Map();
+    for (const workspace of Array.isArray(snapshot.workspaces) ? snapshot.workspaces : []) {
+      if (workspace?.workspace_id && typeof workspace.label === "string") {
+        workspaceNames.set(workspace.workspace_id, workspace.label);
+      }
+    }
     const terminalCounts = new Map();
     const paneCounts = new Map();
     for (const pane of snapshot.agents) {
@@ -141,6 +147,7 @@ export async function collectSnapshot(env, { queryNative = query, metadata = git
         status: typeof pane.agent_status === "string" && pane.agent_status ? pane.agent_status : "unknown",
         cwd, ...identity,
       };
+      if (workspaceNames.has(pane.workspace_id)) payload.workspace_name = workspaceNames.get(pane.workspace_id);
       const model = await resolveModel(server.name, pane).catch(() => null);
       if (model) payload.model = model;
       // Copy native evidence only; a session revision is never a Git revision.

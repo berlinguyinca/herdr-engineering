@@ -11,6 +11,16 @@ for (const width of [390, 1440]) {
     await expect(page.locator("#view")).toContainText(
       "Workspace: Release desk",
     );
+    await page.goto("/#/herd/session/agent");
+    await expect(page.locator("#session-workspace")).toContainText(
+      "Release desk",
+    );
+    await expect(page.locator("#session-mission")).toHaveCount(0);
+    await page.goto("/#/analytics");
+    await expect(
+      page.locator("[data-analytics-panel=distribution]"),
+    ).toBeVisible();
+    await expect(page.locator("#view")).not.toContainText("Completion");
     await page.goto("/#/settings");
     await page.getByText("Connect the HerdR app").click();
     await page.getByRole("button", { name: "Show enrollment codes" }).click();

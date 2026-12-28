@@ -610,6 +610,8 @@ def _reconstruct_from_events(streams: dict, *, initial_core=None,
             for k in ("cwd", "branch", "pid", "cmdline", "summary", "attach"):
                 if p.get(k):
                     s[k] = p[k]
+            if p.get("workspace_id") and p["workspace_id"] != s.get("workspace_id"):
+                s["workspace_name"] = None
             for k in ("workspace_id", "workspace_name", "pane_id", "terminal_id", "herdr_session", "machine", "agent_session",
                       "revision", "interactive_ready", "launch_pending", "state_change_seq",
                       "repository_id", "commit_sha", "worktree_id", "mission_key", "mission_source",

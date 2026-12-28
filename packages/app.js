@@ -28,7 +28,7 @@ import { mountProjectIntelligence } from './project-intelligence-view.js';
 import { visibleNav } from './nav-capabilities.js';
 import { mountEnrollment } from './app-enrollment.js';
 import { mountSettings } from './settings-view.js';
-import { mountSessionsView, sessionEntries, deliveryQuery } from './sessions-view.js';
+import { mountSessionsView, sessionEntries, deliveryQuery, hasHistoricalMission } from './sessions-view.js';
 import { agentStory, renderStory } from './agents-lineage.js';
 import { recordOutcome, statusOutcome } from './record-state.js';
 import { RANGES, safeHostId } from './host-view.js';
@@ -978,7 +978,7 @@ async function viewSession(parts, revision) {
     if (revision !== renderRevision || controller.signal.aborted) return;
     if (!s) { statusPage('<herdr-error message="Agent not found"></herdr-error>', true); return; }
     const workspace = sessionEntries([s])[0]?.workspace;
-    const workCenter = !workspace && Boolean(s.mission_key || s.mission_id) && await workCenterOn();
+    const workCenter = hasHistoricalMission(s) && await workCenterOn();
     if (revision !== renderRevision || controller.signal.aborted) return;
     const outcome = recordOutcome(s);
     const activeTab = route().query.get('tab') === 'evolution' ? 'evolution' : 'overview';
@@ -995,7 +995,8 @@ async function viewSession(parts, revision) {
       <div id="agent-panel-overview" role="tabpanel" tabindex="0" aria-labelledby="agent-tab-overview"${activeTab === 'overview' ? '' : ' hidden'}>
        ${workCenter ? '<div id="session-context"></div>' : ''}
        <div id="session-story"></div>
-      ${workspace ? `<p class="sd-meta" id="session-mission">Workspace: ${esc(workspace)}</p>` : s.mission_id || s.mission_key ? `<p class="sd-meta" id="session-mission">Mission association not resolved · ${esc(s.mission_key || s.mission_id)}</p>` : ''}
+      ${workspace ? `<p class="sd-meta" id="session-workspace">Workspace: ${esc(workspace)}</p>` : ''}
+      ${hasHistoricalMission(s) ? `<p class="sd-meta" id="session-mission">Mission association not resolved · ${esc(s.mission_key || s.mission_id)}</p>` : ''}
       <div id="related-panel"></div>
       <div id="session-terminal" class="sd-details"></div>
       <details class="hd-card sd-details" id="session-details"><summary>Agent details</summary><dl>${fields.map(([label,value])=>`<dt>${esc(label)}</dt><dd>${esc(value)}</dd>`).join('')}</dl>${s.summary ? `<p>${esc(s.summary)}</p>` : ''}</details>
@@ -1042,16 +1043,18 @@ async function viewSession(parts, revision) {
     const disposeContext = workCenter ? mountSessionContext(document.getElementById('session-context'), client, s, {signal: controller.signal, onLinked: () => document.getElementById('session-mission')?.setAttribute('hidden', '')}) : () => {};
     const disposeSession = combineDisposers(disposeContext, relatedDispose, disposeWorkspace, disposeTerminal, () => disposeAdvanced?.(), () => evolution?.dispose());
     const missionElement = document.getElementById('session-mission');
-    if (missionElement && !s.workspace_id) {
+    const workspaceElement = document.getElementById('session-workspace');
+    const associationElement = missionElement || (!s.workspace_id && workspaceElement);
+    if (associationElement) {
       const contextController = new AbortController();
       sessionRequest = contextController;
       const contextDeadline = setTimeout(() => contextController.abort(), 15000);
       client.listMissions(undefined, {signal: contextController.signal}).then(response => {
-        if (revision !== renderRevision || !missionElement.isConnected || contextController.signal.aborted) return;
+        if (revision !== renderRevision || !associationElement.isConnected || contextController.signal.aborted) return;
         const entry = sessionEntries([s], response.missions || [])[0];
-        if (entry?.workspace) missionElement.textContent = 'Workspace: ' + clip(entry.workspace);
+        if (entry?.workspace && workspaceElement) workspaceElement.textContent = 'Workspace: ' + clip(entry.workspace);
         const match = entry?.mission;
-        if (match) missionElement.innerHTML = `Mission: <a href="#/missions/${esc(encodeURIComponent(match.key))}">${esc(clip(match.title))}</a>`;
+        if (match && missionElement) missionElement.innerHTML = `Mission: <a href="#/missions/${esc(encodeURIComponent(match.key))}">${esc(clip(match.title))}</a>`;
       }).catch(() => { /* The unconfirmed association stays explicit. */ }).finally(() => {
         clearTimeout(contextDeadline);
         if (sessionRequest === contextController) sessionRequest = null;

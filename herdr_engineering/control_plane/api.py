@@ -4316,7 +4316,8 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                 if self._read_json() != {}:
                     return self._json({"error": "no parameters accepted"}, 400)
                 try:
-                    items = codes(server._deployment_secure_value("terminal_gateways"))
+                    config = server.fleet_config.secure_section("control_plane") if server.fleet_config else {}
+                    items = codes(config.get("terminal_gateways"))
                 except ValueError:
                     return self._json({"error": "Invalid terminal gateway configuration"}, 503)
                 return self._json({"codes": items})

@@ -42,6 +42,10 @@ def test_operator_setup_link(tmp_path):
             (item,) = json.load(response)["codes"]
             assert item["link"] == "herdr://add?address=http%3A%2F%2Flaptop.example.ts.net%3A29990"
             assert item["qr"].startswith("data:image/png;base64,")
+        path.write_text("invalid: [")
+        with pytest.raises(urllib.error.HTTPError) as unreadable:
+            post("op")
+        assert unreadable.value.code == 503
     finally:
         server.shutdown()
 
