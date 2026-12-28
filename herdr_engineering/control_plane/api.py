@@ -327,7 +327,7 @@ class ControlPlaneServer:
                  operator_port=None, operator_user=None, operator_email=None,
                  operator_hosts=(), collab_operator_url=None, collab_dashboard_hosts=(),
                  summary_config=None, summary_client=None, summary_report_config=None, usage_retention=None, lineage_key_scopes=None, history_retention_enabled=False,
-                 review_quorum=None, system_graph: bool = False, evolution=None, learning=None, attention=None, ci_fix=None, missions=None, github_pg_dsn=None, ci_log_tests=None, usage_prices=None,
+                 review_quorum=None, terminal_gateways=None, system_graph: bool = False, evolution=None, learning=None, attention=None, ci_fix=None, missions=None, github_pg_dsn=None, ci_log_tests=None, usage_prices=None,
                  architecture_enabled=None, architecture_explain=None, architecture_options=None,
                  request_workers=128, request_queue=256, single_operator=False,
                  assistant_service=None, assistant_config=None, assistant_delegation_adapter=None,
@@ -436,6 +436,7 @@ class ControlPlaneServer:
         repo.mission_outcomes = self.mission_outcomes
         from .attention_inbox import AttentionInbox, attention_config
         self.attention_config = attention_config(attention)
+        self.terminal_gateways = terminal_gateways or {}
         self.attention = None
         if self.attention_config["enabled"] and not collab_only:
             self.attention = AttentionInbox(repo, config=self.attention_config, health=self._health,
@@ -4643,7 +4644,8 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                     return self._json({"error": "agent not found"}, 404)
                 try:
                     return self._json(attach_commands(s, hosts=r.list_hosts(),
-                                                      peer=self.client_address[0]))
+                                                      peer=self.client_address[0],
+                                                      gateways=server.terminal_gateways))
                 except AttachRefused as exc:
                     return self._json(exc.body, exc.status)
             if resource == "host" and len(parts) == 6 and parts[4] == "summary-reports" and parts[5] in {"claim", "result", "publish"}:

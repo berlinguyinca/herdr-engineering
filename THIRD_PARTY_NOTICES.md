@@ -25,3 +25,14 @@ text in the vendored file header.
   JPEG2000 and some image decoders may render poorly or not at all).
 
 Copyright Mozilla Foundation and contributors; licensed under the Apache License, Version 2.0 (see `LICENSE` there).
+
+## xterm.js (MIT)
+
+- Upstream: https://github.com/xtermjs/xterm.js, npm packages @xterm/xterm 6.0.0 and @xterm/addon-fit 0.11.0 (tarball
+  sha512 checked against the registry's `dist.integrity` by `scripts/vendor-xterm.sh`).
+- Vendored: `packages/vendor/xterm/` holds `xterm.mjs`, `addon-fit.mjs`, `xterm.css`, the upstream `LICENSE` and `SHA256SUMS`
+  (checked by `tests/control_plane/test_xterm_vendor.py`). The only change is that the `sourceMappingURL` line is removed.
+  The dashboard's live terminal loads them; no other page does.
+
+Copyright The xterm.js authors, SourceLair Private Company and Christopher Jeffrey; licensed under the MIT License (see
+`LICENSE` there).

@@ -41,6 +41,10 @@ Measured on the pinned Herdr 0.9.1:
 7. A gateway serves its own host. One exception (added 2026-12-27): with `ssh_host` it serves the Herdr of a host whose
    firewall admits SSH but not the gateway. This is no general relay: it needs an SSH login that the neighbour already has,
    so whoever takes over the neighbour's account gains nothing new, and one such gateway serves one host.
+8. A device that may type can also send an agent a message in one step, without taking the pane over, and store a file on the
+   host for an agent to read (added 2026-12-27, for the iPad app). It names the file; the gateway chooses the folder, strips
+   the name and never opens the file. Both are recorded with their size, never their content or name. Such a device could
+   already do both by typing. Every device that may watch can read a pane as text.
 
 ## Alternatives
 

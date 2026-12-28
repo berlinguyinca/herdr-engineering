@@ -6,7 +6,8 @@ harness's own store, after resolving symlinks; a large record is only read at it
 ``session_history``.
 
 A gateway that reaches its host over SSH runs this module there: ``overview HERDR...`` prints the overview, because the
-records are there, and ``stream COMMAND...`` runs a terminal that must end with the connection.
+records are there, ``stream COMMAND...`` runs a terminal that must end with the connection, ``save NAME`` stores its
+input as a file, and ``size PANE HERDR...`` prints how large a terminal is.
 """
 from __future__ import annotations
 
@@ -14,6 +15,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import select
 import shutil
 import sqlite3
@@ -40,6 +42,10 @@ SUBAGENT_AGE = 24 * 3600
 SUBAGENT_ACTIVE = 300  # seconds since the last write
 MAX_SUBAGENTS = 20
 STREAM_GRACE = 2  # seconds
+MAX_FILE_BYTES = 25 * 1024 * 1024
+MAX_STORED_BYTES = 1024 * 1024 * 1024
+FILE_AGE = 7 * 24 * 3600  # seconds
+_FILES = ".local/share/herdr-engineering/terminal-gateway-files"  # in the home folder
 _SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
 _PANE_COPIED = ("pane_id", "terminal_id", "tab_id", "workspace_id", "agent", "agent_status", "label")
 _RECT = ("x", "y", "width", "height")
@@ -285,6 +291,54 @@ def agent_kinds(path: str | None = None) -> list[str]:
     return [kind for kind in AGENT_KINDS if shutil.which(kind, path=path)]
 
 
+class StoreFull(OSError):
+    pass
+
+
+def file_name(name: str) -> str:
+    """``name`` without anything that a shell, a path or an agent's prompt could read as more than a name."""
+    stem, dot, extension = name.rpartition(".")
+    if not dot or not stem:
+        stem, extension = name, ""
+    stem = re.sub(r"[^A-Za-z0-9_-]+", "-", stem).strip("-")[:60] or "file"
+    extension = re.sub(r"[^A-Za-z0-9]", "", extension)[:10]
+    return f"{stem}.{extension}" if extension else stem
+
+
+def save_file(name: str, data: bytes, home: Path) -> str:
+    """Store ``data`` where only this account can read it, and return the path. Each file has a folder of its own, so nothing
+    is ever replaced. Files that are a week old are removed here, because nothing else does it."""
+    if len(data) > MAX_FILE_BYTES:
+        raise ValueError("the file is too large")
+    store = home / _FILES
+    store.mkdir(parents=True, exist_ok=True, mode=0o700)
+    kept = 0
+    for folder in store.iterdir():
+        if folder.is_symlink() or not re.fullmatch(r"[0-9a-f]{16}", folder.name):
+            continue
+        if folder.stat().st_mtime < time.time() - FILE_AGE:
+            shutil.rmtree(folder, ignore_errors=True)
+        else:
+            kept += sum(f.lstat().st_size for f in folder.iterdir())
+    if kept + len(data) > MAX_STORED_BYTES:
+        raise StoreFull("too many files are stored")
+    folder = store / secrets.token_hex(8)
+    folder.mkdir(mode=0o700)
+    path = folder / file_name(name)
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as fh:
+        fh.write(data)
+    return str(path)
+
+
+def _save(arguments: list[str]) -> int:
+    try:
+        print(json.dumps({"path": save_file(arguments[0], sys.stdin.buffer.read(MAX_FILE_BYTES + 1), Path.home())}))
+    except StoreFull:
+        print(json.dumps({"error": {"code": "store_full"}}), file=sys.stderr)
+        return 1
+    return 0
+
+
 def _stream(command: list[str]) -> int:
     """Run ``command`` with this process's own input and output, and end it soon after the other side of the input is gone.
     sshd does not end a command when its client goes, and ``herdr terminal session observe`` does not watch its input."""
@@ -303,6 +357,36 @@ def _stream(command: list[str]) -> int:
     return child.wait() & 0xFF
 
 
+def pane_size(herdr: list[str], target: str, env: dict[str, str] | None = None) -> tuple[int, int] | None:
+    """Columns and rows of a pane, given by pane or terminal id. Herdr's layout is that of its own window: with a window on
+    another computer it says 120x40 for a terminal of 507x139. So ask the terminal too, and take the larger: too large only
+    shows empty space, too small cuts off the prompt."""
+    def ask(*args: str) -> dict[str, Any]:
+        return json.loads(subprocess.run([*herdr, *args], env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=5,
+                                         check=True).stdout)["result"]
+
+    sizes = []
+    try:
+        pane = next(p for p in ask("pane", "list")["panes"] if target in (p["pane_id"], p.get("terminal_id")))["pane_id"]
+        panes = ask("pane", "layout", "--pane", pane)["layout"]["panes"]
+        sizes += [(p["rect"]["width"], p["rect"]["height"]) for p in panes if p["pane_id"] == pane]
+        shell = ask("pane", "process-info", "--pane", pane)["process_info"]["shell_pid"]
+        tty = subprocess.run(["ps", "-o", "tty=", "-p", str(shell)], capture_output=True, text=True, timeout=5, check=True).stdout.strip()
+        terminal = os.open(f"/dev/{tty}", os.O_RDONLY | os.O_NOCTTY | os.O_NONBLOCK)
+        try:
+            sizes.append(tuple(os.get_terminal_size(terminal)))
+        finally:
+            os.close(terminal)
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, StopIteration) as exc:
+        log.info("size of a pane not fully known: %s", type(exc).__name__)
+    return (max(c for c, _ in sizes), max(r for _, r in sizes)) if sizes else None
+
+
+def _size(arguments: list[str]) -> int:
+    print(json.dumps({"size": pane_size(arguments[1:], arguments[0])}))
+    return 0
+
+
 def _print_overview(herdr: list[str]) -> int:
     """The overview of this host as one JSON object. ``herdr`` is the command, with its ``--session`` if it needs one."""
     done = subprocess.run([*herdr, "api", "snapshot"], stdin=subprocess.DEVNULL, capture_output=True, timeout=8, check=False)
@@ -315,4 +399,4 @@ def _print_overview(herdr: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit({"overview": _print_overview, "stream": _stream}[sys.argv[1]](sys.argv[2:]))
+    sys.exit({"overview": _print_overview, "stream": _stream, "save": _save, "size": _size}[sys.argv[1]](sys.argv[2:]))

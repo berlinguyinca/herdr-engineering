@@ -14,12 +14,14 @@ There are no tokens. Connections from this host itself are refused, so a local r
 instead of lending them the host owner's identity. Needs the ``terminal-gateway`` extra (aiohttp).
 
 It also answers ``GET /v1/overview`` (workspaces, tabs, layouts, panes with what their session records say) and, for
-devices that may type, creates and closes workspaces, tabs and panes. A client never sends a path or a command.
+devices that may type, creates and closes workspaces, tabs and panes. Such a device can also send an agent a message without
+taking its pane over, and store a file for it. A client never sends a path or a command: it names a file, the gateway places it.
 
 With ``ssh_host`` set it serves the Herdr of that host instead of this one's: every Herdr command then runs there over SSH.
 That is for a host whose firewall lets SSH in but not the gateway. Who may do what is still decided here.
 
-Wire format of ``GET /v1/panes/{pane}/terminal`` (query: mode=observe|control, cols, rows, takeover=1):
+Wire format of ``GET /v1/panes/{pane}/terminal`` (query: mode=observe|control, cols, rows, takeover=1). The pane may
+be a Herdr pane id or terminal id (``term_...``). A watcher that names no size gets the pane's own:
 
 * server binary = raw ANSI bytes; server text = ``ready``, ``size`` (before the first frame of that size), ``closed``;
 * client binary = input bytes; client text = ``resize``, ``scroll``, ``mouse``, ``release``. All need mode=control.
@@ -47,7 +49,16 @@ from aiohttp import WSCloseCode, WSMsgType, web
 
 from .control_plane.browser_guard import host_ok
 from .fabric_access import DEFAULT_SOCKETS, Identity, TailscaleWhois
-from .terminal_gateway_sessions import AGENT_KINDS, SessionReader, agent_kinds, overview
+from .terminal_gateway_sessions import (
+    AGENT_KINDS,
+    MAX_FILE_BYTES,
+    SessionReader,
+    StoreFull,
+    agent_kinds,
+    overview,
+    pane_size,
+    save_file,
+)
 
 log = logging.getLogger(__name__)
 
@@ -70,10 +81,19 @@ HERDR_TIMEOUT = 10  # seconds, any one Herdr call
 AGENT_SECONDS = 30  # to start an agent in a new pane, including the wait for its shell
 MAX_BODY_BYTES = 4096
 MAX_LABEL = 64
+MAX_MESSAGE_BYTES = 64 * 1024  # Herdr takes it as an argument
+MAX_TEXT_LINES = 2000
+FILE_SECONDS = 120  # to store a file, over SSH too
+FEATURES = ("files", "message", "text")  # so that a client knows without trying
 MAX_QUEUED_CHANGES = 8
-_PANE_FIELDS = ("pane_id", "tab_id", "workspace_id", "agent", "agent_status", "label", "cwd", "focused")
+_PANE_FIELDS = ("pane_id", "terminal_id", "tab_id", "workspace_id", "agent", "agent_status", "label", "cwd", "focused")
 _KEYS = {"users", "control_nodes", "bind", "port", "hosts", "origins", "tls_cert", "tls_key", "audit_log", "max_streams",
          "recheck_seconds", "herdr_bin", "herdr_session", "tailscaled_socket", "ssh_host", "ssh_python"}
+
+
+def _close_message(reason: str) -> bytes:
+    """The reason again, in the close frame: some clients lose a message that the close follows at once. A close frame holds 123 bytes."""
+    return reason.encode()[:123].decode(errors="ignore").encode()
 
 
 class GatewayConfigError(ValueError):
@@ -204,6 +224,34 @@ def change_request(action: str, body: object) -> dict[str, str | None]:
     return out
 
 
+def message_text(body: object) -> str:
+    """The text of a message, without control characters: they could act as keys."""
+    if not isinstance(body, dict) or set(body) != {"text"} or not isinstance(body["text"], str):
+        raise ValueError("send {text}")
+    text = body["text"].replace("\r\n", "\n").replace("\r", "\n")
+    try:
+        size = len(text.encode())
+    except UnicodeEncodeError:
+        raise ValueError("the text is not valid Unicode") from None
+    if size > MAX_MESSAGE_BYTES:
+        raise ValueError(f"a message may have up to {MAX_MESSAGE_BYTES // 1024} KB")
+    text = "".join(c if c in "\n\t" or unicodedata.category(c) != "Cc" else " " for c in text).strip()
+    if not text:
+        raise ValueError("the message is empty")
+    return f" {text}" if text.startswith("-") else text  # never an option of herdr
+
+
+async def _body(request: web.Request, limit: int) -> bytes:
+    if (request.content_length or 0) > limit:
+        raise ValueError("the body is too large")
+    data = bytearray()
+    async for chunk in request.content.iter_chunked(1 << 16):
+        data += chunk
+        if len(data) > limit:
+            raise ValueError("the body is too large")
+    return bytes(data)
+
+
 def _int(value: object, low: int, high: int) -> int:
     if type(value) is not int or not low <= value <= high:
         raise ValueError(f"expected a whole number from {low} to {high}")
@@ -273,6 +321,9 @@ class Gateway:
         app.router.add_get("/v1/panes", self._panes)
         app.router.add_get("/v1/panes/{pane}/terminal", self._terminal)
         app.router.add_get("/v1/overview", self._overview)
+        app.router.add_get("/v1/panes/{pane}/text", self._text)
+        app.router.add_post("/v1/panes/{pane}/message", self._message)
+        app.router.add_post("/v1/files", self._file)
         app.router.add_post("/v1/workspaces", self._change("workspace.create"))
         app.router.add_post("/v1/tabs", self._change("tab.create"))
         app.router.add_post("/v1/panes/{pane}/split", self._change("pane.split"))
@@ -344,16 +395,22 @@ class Gateway:
         helper = self._helper("stream") if self.cfg.ssh_host else []
         return self._there(*helper, *self._command(), *args, options=_SSH_OWN)
 
+    async def _desktop_size(self, target: str) -> tuple[int, int]:
+        """The pane's size on the desktop. Herdr shows a watcher the top left corner that fits, so a smaller screen would
+        miss the prompt at the bottom."""
+        try:
+            if self.cfg.ssh_host:
+                size = (await self._json(self._there(*self._helper("size"), target, *self._command())))["size"]
+            else:
+                size = await asyncio.to_thread(pane_size, self._command(), target, self.env)
+            return min(max(size[0], 10), 500), min(max(size[1], 3), 300)
+        except (HerdrError, KeyError, TypeError):
+            return 80, 24
+
     async def _panes(self, request: web.Request) -> web.Response:
         try:
-            proc = await asyncio.create_subprocess_exec(*self._argv("pane", "list"), env=self.env, stdin=asyncio.subprocess.DEVNULL,
-                                                        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
-            try:
-                out, _ = await asyncio.wait_for(proc.communicate(), 10)
-            finally:
-                await _stop(proc)
-            panes = json.loads(out)["result"]["panes"]
-        except (OSError, TimeoutError, ValueError, KeyError, TypeError):
+            panes = (await self._herdr("pane", "list"))["panes"]
+        except (HerdrError, KeyError, TypeError):
             return web.json_response({"error": "herdr did not answer on this host"}, status=502)
         return web.json_response({"panes": [{k: p.get(k) for k in _PANE_FIELDS} for p in panes]})
 
@@ -362,13 +419,24 @@ class Gateway:
         """``result`` of one Herdr command."""
         return (await self._json(self._argv(*args), timeout)).get("result") or {}
 
-    async def _json(self, argv: list[str], timeout: float | None = None) -> dict[str, Any]:
-        """The object a command prints. A call that does not end in time is killed and reaped."""
+    async def _json(self, argv: list[str], timeout: float | None = None, data: bytes | None = None) -> dict[str, Any]:
+        """The object a command prints."""
         try:
-            proc = await asyncio.create_subprocess_exec(*argv, env=self.env, stdin=asyncio.subprocess.DEVNULL,
-                                                        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+            answer = json.loads(out) if (out := await self._run(argv, timeout, data)).strip() else {}
+        except ValueError as exc:
+            raise HerdrError() from exc
+        if not isinstance(answer, dict):
+            raise HerdrError()
+        return answer
+
+    async def _run(self, argv: list[str], timeout: float | None = None, data: bytes | None = None) -> bytes:
+        """What a command prints. A call that does not end in time is killed and reaped."""
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *argv, env=self.env, stdin=asyncio.subprocess.DEVNULL if data is None else asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
             try:
-                out, err = await asyncio.wait_for(proc.communicate(), timeout or HERDR_TIMEOUT)
+                out, err = await asyncio.wait_for(proc.communicate(data), timeout or HERDR_TIMEOUT)
             finally:
                 await _stop(proc)
             if proc.returncode:
@@ -376,10 +444,7 @@ class Gateway:
                     log.warning("over ssh to %s: exit %s: %r", self.cfg.ssh_host, proc.returncode, err.strip()[-300:])
                 code = str(json.loads(err)["error"]["code"])
                 raise HerdrError(code if re.fullmatch(r"[a-z_]{1,64}", code) else "failed")
-            answer = json.loads(out) if out.strip() else {}
-            if not isinstance(answer, dict):
-                raise ValueError("not an object")
-            return answer
+            return out
         except (OSError, TimeoutError, ValueError, KeyError, TypeError) as exc:
             raise HerdrError() from exc
 
@@ -403,7 +468,96 @@ class Gateway:
             found = await asyncio.shield(self._reading)  # one caller leaving must not cancel the others' reading
         except HerdrError:
             return web.json_response({"error": "herdr did not answer on this host"}, status=502)
-        return web.json_response({**found, "access": request["level"]})
+        return web.json_response({**found, "access": request["level"], "features": FEATURES})
+
+    async def _text(self, request: web.Request) -> web.Response:
+        """A pane as plain text, long lines joined, to select and copy from. A watcher gets what is on the screen: for the lines
+        above it Herdr may scroll the agent's own view for a moment."""
+        may = request["level"] == "control"
+        try:
+            pane = _id(request.match_info["pane"], _PANE, "pane id")
+            more = ["--source", "recent-unwrapped", "--lines", str(MAX_TEXT_LINES)] if may else ["--source", "visible"]
+            text = await self._run(self._argv("pane", "read", pane, *more, "--format", "text"))
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+        except HerdrError as exc:
+            if exc.code == "pane_not_found":
+                return web.json_response({"error": "no such pane"}, status=404)
+            return web.json_response({"error": "herdr did not answer on this host"}, status=502)
+        return web.json_response({"text": text.decode("utf-8", "replace")})
+
+    # -- messages and files --------------------------------------------------------------------------------------------
+    async def _recorded(self, request: web.Request, action: str, facts: dict[str, Any], work: Callable[[], Awaitable[tuple[int, dict[str, Any]]]]) -> web.Response:
+        """Do ``work`` between two audit records, or not at all when they cannot be written."""
+        who = {"user": request["ident"].user, "node": request["ident"].node, "peer": request["peer"], "action": action}
+        try:
+            self.audit.write("change", **who, **facts)
+        except OSError as exc:
+            log.error("audit log not writable: %s", exc)
+            return web.json_response({"error": "the audit log is not writable"}, status=503)
+        status = 500
+        try:
+            status, body = await work()
+            return web.json_response(body, status=status)
+        finally:
+            try:
+                self.audit.write("changed", **who, status=status)
+            except OSError as exc:
+                log.error("audit log not writable: %s", exc)
+
+    async def _message(self, request: web.Request) -> web.Response:
+        """Text and Return for an agent, in one step and without the pane changing its size. Herdr refuses while the agent waits
+        for a decision, so a message can never be taken for an approval."""
+        if request["level"] != "control":
+            return web.json_response({"error": "this device may watch but not type; add it to terminal_gateway.control_nodes"}, status=403)
+        if request.content_type != "application/json":
+            return web.json_response({"error": "send Content-Type: application/json"}, status=415)
+        try:
+            pane = _id(request.match_info["pane"], _PANE, "pane id")
+            text = message_text(json.loads(await _body(request, 6 * MAX_MESSAGE_BYTES + 100)))  # JSON may need six bytes for one
+        except (ValueError, RecursionError) as exc:
+            return web.json_response({"error": str(exc) if type(exc) is ValueError else "the body is not JSON"}, status=400)
+
+        async def work() -> tuple[int, dict[str, Any]]:
+            try:
+                await self._herdr("agent", "prompt", pane, text)
+            except HerdrError as exc:
+                if exc.code == "agent_blocked":
+                    return 409, {"error": "the agent is waiting for a decision; answer it in the terminal first"}
+                if exc.code.endswith("_not_found"):
+                    return 404, {"error": "no agent runs in this pane"}
+                log.warning("message failed: %s", exc.code)
+                return 502, {"error": "herdr did not confirm the message; look at the pane before you send it again"}
+            return 200, {"sent": True}
+        return await self._recorded(request, "agent.message", {"pane": pane, "input_bytes": len(text.encode())}, work)
+
+    async def _file(self, request: web.Request) -> web.Response:
+        """Store the body under a name of our making and say where. Nothing is run or opened."""
+        if request["level"] != "control":
+            return web.json_response({"error": "this device may watch but not send files; add it to terminal_gateway.control_nodes"}, status=403)
+        if request.content_type != "application/octet-stream":  # a web page cannot send this without asking first
+            return web.json_response({"error": "send Content-Type: application/octet-stream"}, status=415)
+        name = request.query.get("name", "file")[:200]
+        try:
+            data = await _body(request, MAX_FILE_BYTES)
+        except ValueError:
+            return web.json_response({"error": f"files may have up to {MAX_FILE_BYTES // 1024 // 1024} MB"}, status=413)
+
+        async def work() -> tuple[int, dict[str, Any]]:
+            try:
+                if self.cfg.ssh_host:
+                    path = (await self._json(self._there(*self._helper("save"), name), FILE_SECONDS, data)).get("path")
+                else:
+                    path = await asyncio.to_thread(save_file, name, data, Path.home())
+            except (StoreFull, HerdrError) as exc:
+                if isinstance(exc, StoreFull) or exc.code == "store_full":
+                    return 507, {"error": "too many files are stored on this host; old ones are removed after a week"}
+                return 502, {"error": "the file could not be stored on this host"}
+            except OSError as exc:
+                log.warning("file not stored: %s", exc)
+                return 502, {"error": "the file could not be stored on this host"}
+            return 201, {"path": path}
+        return await self._recorded(request, "file.save", {"file_bytes": len(data)}, work)
 
     # -- changes -------------------------------------------------------------------------------------------------------
     def _change(self, action: str) -> Callable[[web.Request], Awaitable[web.Response]]:
@@ -548,6 +702,8 @@ class Gateway:
                 log.error("audit log not writable: %s", exc)
                 return web.json_response({"error": "the audit log is not writable"}, status=503)
             opened = True
+            if mode == "observe" and not {"cols", "rows"} & set(query):
+                cols, rows = await self._desktop_size(pane)
             args = ["terminal", "session", mode, pane, "--cols", str(cols), "--rows", str(rows), *(["--takeover"] if takeover else [])]
             try:
                 proc = await asyncio.create_subprocess_exec(
@@ -579,7 +735,7 @@ class Gateway:
                 try:
                     async with asyncio.timeout(5):  # a client that stopped reading must not hold its slot
                         await ws.send_json({"type": "closed", "reason": reason})
-                        await ws.close(code=code)
+                        await ws.close(code=code, message=_close_message(reason))
                 except (ConnectionError, TimeoutError):
                     pass
             return ws
