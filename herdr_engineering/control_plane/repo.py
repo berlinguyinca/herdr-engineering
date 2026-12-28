@@ -262,6 +262,9 @@ class ControlPlaneRepo:
         self._token_usage = {}  # request_id -> token usage record (issue #36)
         self._resource_usage = {}  # (mission_id, kind) -> [resource usage record, ...]
         self._telemetry = {}  # host_id -> [sample, ...]
+        # Derived only. Singletons carry their own sequence and CI has its global high-water mark.
+        self._stream_sequences = {}
+        self._pending_sequences = {}
         self._events = {}  # (entity_type, entity_id) -> [event, ...]
         self._event_order = []  # (entity_type, entity_id, seq) chronological
         self._durable_history = None
@@ -2827,6 +2830,7 @@ class ControlPlaneRepo:
                         finally:
                             self._pending_scheduler_observations = None
                             self._pending_scheduler_events = None
+                            self._pending_sequences.clear()
                 except BaseException:
                     # An acknowledged INSERT can still be rolled back by COMMIT.
                     if before is not None:
@@ -2841,7 +2845,9 @@ class ControlPlaneRepo:
                     self._apply_scheduler_observation(host_id, observation)
                 for event, feed, publish in pending_events:
                     key = (event["entity_type"], event["entity_id"])
-                    self._events.setdefault(key, []).append(event)
+                    stream = self._events.setdefault(key, [])
+                    stream.append(event)
+                    self._advance_sequence(key, stream)
                     if event["entity_type"] in _CI_EVENT_KINDS:
                         self._ci_sequence = max(self._ci_sequence, event["sequence"] + 1)
                     if feed:
@@ -2888,6 +2894,7 @@ class ControlPlaneRepo:
                     dropped[reference] = dropped.get(reference, 0) + 1
                 removed += len(stream) - limit
                 self._events[key] = stream[-limit:]
+                self._reindex_sequence(key)
             if not dropped:
                 return 0
             order = []
@@ -2932,6 +2939,7 @@ class ControlPlaneRepo:
                     self._events[key] = kept
                 else:
                     self._events.pop(key, None)
+                self._reindex_sequence(key)
             order = []
             for reference in self._event_order:
                 reference = tuple(reference)
@@ -2999,6 +3007,18 @@ class ControlPlaneRepo:
         return [_deep_copy(row) for row in self._scheduler_leases.values()]
 
     # --------------------------------------------------------------- events
+    def _reindex_sequence(self, key):
+        """Recompute after a restore or retention pass, which can remove even the largest sequence."""
+        stream = self._events.get(key, ())
+        if len(stream) > 1 and key[0] not in _CI_EVENT_KINDS:
+            self._stream_sequences[key] = max(event.get("sequence", -1) for event in stream) + 1
+        else:
+            self._stream_sequences.pop(key, None)
+
+    def _advance_sequence(self, key, stream):
+        if len(stream) > 1 and key[0] not in _CI_EVENT_KINDS:
+            self._stream_sequences[key] = stream[-1]["sequence"] + 1
+
     def record_event(self, entity_type, entity_id, event_type, payload=None,
                      mission_id=None, session_id=None, require_durable=False, publish=True,
                      envelope=None, feed=True, journal=True):
@@ -3012,10 +3032,11 @@ class ControlPlaneRepo:
             key = (entity_type, entity_id)
             stream = (self._events.setdefault(key, []) if self._pending_scheduler_events is None
                       else self._events.get(key, []))
-            seq = max((e.get("sequence", -1) for e in stream), default=-1) + 1
+            seq = self._stream_sequences.get(key)
+            if seq is None:
+                seq = stream[-1].get("sequence", -1) + 1 if stream else 0
             if self._pending_scheduler_events is not None:
-                seq = max(seq, max((e["sequence"] + 1 for e, _, _ in self._pending_scheduler_events
-                                   if (e["entity_type"], e["entity_id"]) == key), default=seq))
+                seq = self._pending_sequences.get(key, seq)
             if entity_type in _CI_EVENT_KINDS:
                 seq = max(seq, self._ci_sequence)
             ev = {
@@ -3070,10 +3091,12 @@ class ControlPlaneRepo:
                     except Exception:
                         pass
                 self._pending_scheduler_events.append((ev, feed, publish))
+                self._pending_sequences[key] = seq + 1
                 return {**_copy(ev), "durably_acknowledged": acknowledged} if env is not None else _copy(ev)
             if entity_type in _CI_EVENT_KINDS:
                 self._ci_sequence = seq + 1
             stream.append(ev)
+            self._advance_sequence(key, stream)
             if feed:
                 if self._durable_history is not None and journal:
                     self._durable_public_count += 1
@@ -3874,6 +3897,7 @@ class ControlPlaneRepo:
                                 for k, v in delivery.get("resource_usage", {}).items()}
         self._stage_runs = dict(delivery.get("stage_runs", {}))
         self._events = {}
+        self._stream_sequences.clear()
         for key, stream in state.get("events", {}).items():
             t, i = key.split("|")
             self._events[(t, i)] = [dict(e) for e in stream]
@@ -4067,6 +4091,9 @@ class ControlPlaneRepo:
                 host = self._hosts.setdefault(entity_id, {"host_id": entity_id, "host_name": entity_id})
                 if policy.get("revision", -1) >= (host.get("scheduler_policy") or {}).get("revision", -1):
                     host["scheduler_policy"] = _deep_copy(policy)
+        # Only surviving public streams need counters. Imported rows may be out of order.
+        for key in self._events:
+            self._reindex_sequence(key)
         phase("agent, inspector and host projections")
 
     def _rebuild_graph(self):
