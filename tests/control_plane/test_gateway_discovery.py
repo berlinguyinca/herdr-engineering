@@ -132,3 +132,8 @@ def test_failed_publish_leaves_no_partial_report(tmp_path):
     with pytest.raises(OSError):
         publish(tmp_path, {})
     assert list(tmp_path.iterdir()) == [destination]
+
+
+def test_controller_alone_can_report_a_gateway():
+    status = {"Self": {"DNSName": "desk.example.ts.net."}, "Peer": None}
+    assert inventory_hosts(status, {"desk"}) == {"desk": "desk.example.ts.net"}

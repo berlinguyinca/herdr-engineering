@@ -44,7 +44,7 @@ def inventory_hosts(status: dict, fleet: set[str]) -> dict[str, str]:
         return {}
     names = [own] + [
         peer["DNSName"].lower().rstrip(".")
-        for peer in status["Peer"].values()
+        for peer in (status.get("Peer") or {}).values()
         if peer.get("Online") and peer.get("DNSName")
     ]
     return {
