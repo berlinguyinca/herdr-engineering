@@ -38,6 +38,10 @@ Measured on the pinned Herdr 0.9.1:
    It sends each pane's working directory, label and terminal title and each subagent's description; the last two can
    summarise a prompt. It sends no other content and no path of a session record. Which pane started which is reported as unknown: nothing records it.
 
+7. A gateway serves its own host. One exception (added 2026-12-27): with `ssh_host` it serves the Herdr of a host whose
+   firewall admits SSH but not the gateway. This is no general relay: it needs an SSH login that the neighbour already has,
+   so whoever takes over the neighbour's account gains nothing new, and one such gateway serves one host.
+
 ## Alternatives
 
 - **SSH from the app to each host:** no new service, but the phone holds a key with full shell access, and the dashboard

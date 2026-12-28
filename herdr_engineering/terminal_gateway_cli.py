@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import os
 import sys
@@ -17,7 +18,7 @@ def register(sub: argparse._SubParsersAction) -> None:
 
 def _cmd(args: argparse.Namespace) -> int:
     try:
-        from .terminal_gateway import GatewayConfigError, parse_config, serve
+        from .terminal_gateway import Gateway, GatewayConfigError, HerdrError, parse_config, serve
     except ModuleNotFoundError as exc:
         if exc.name != "aiohttp":
             raise
@@ -36,8 +37,14 @@ def _cmd(args: argparse.Namespace) -> int:
             problem = None if ident else f"tailscaled does not know {cfg.bind}; is it this host's tailnet address?"
         except (OSError, ValueError) as exc:
             problem = f"{exc}; without it everybody is denied. Set terminal_gateway.tailscaled_socket if the socket is elsewhere"
+        if cfg.ssh_host and not problem:
+            try:
+                asyncio.run(Gateway(cfg).read_overview())
+            except HerdrError as exc:
+                problem = f"no overview from {cfg.ssh_host} over ssh ({exc.code}); this must work unattended: ssh {cfg.ssh_host} {cfg.ssh_python} -m herdr_engineering.terminal_gateway_sessions overview {cfg.herdr_bin}"
         print(json.dumps({"ok": problem is None, **({"problem": problem} if problem else {}), "url": f"{'https' if cfg.tls_cert else 'http'}://{f'[{cfg.bind}]' if ':' in cfg.bind else cfg.bind}:{cfg.port}",
-                          "may_watch": sorted(cfg.users), "may_type_from": sorted(cfg.control_nodes), "audit_log": str(cfg.audit_log)}, indent=2))
+                          "may_watch": sorted(cfg.users), "may_type_from": sorted(cfg.control_nodes), "audit_log": str(cfg.audit_log),
+                          **({"ssh_host": cfg.ssh_host} if cfg.ssh_host else {})}, indent=2))
         return 1 if problem else 0
     serve(cfg)
     return 0
