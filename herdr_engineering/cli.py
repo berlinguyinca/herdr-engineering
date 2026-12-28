@@ -5362,7 +5362,11 @@ def _cmd_cp_web(args) -> int:
     if args.collab_only:
         from .control_plane.collab import FileEventLog
         sink = FileEventLog(args.collab_log_file)
+    write_mode = "journal" if args.collab_only else cp.get("inspector_write_mode", "journal")
+    if write_mode not in ("journal", "dual", "tables") or (write_mode != "journal" and not dsn):
+        raise SystemExit("inspector_write_mode must be journal, dual or tables; dual and tables require PostgreSQL")
     repo = ControlPlaneRepo(sink=sink, host_aliases=_host_aliases_from(cp),
+                            inspector_write_mode=write_mode,
                             inspector_limits=inspector_limits, journal_suppression=_journal_suppression(cp),
                             mission_activity_mirror=isinstance(cp.get("work_center"), dict)
                             and cp["work_center"].get("enabled") is True,

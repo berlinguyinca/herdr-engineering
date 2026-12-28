@@ -53,7 +53,8 @@ from .host_metrics_store import STATE_KEYS as HOST_STATE_KEYS
 from .host_metrics_store import HostMetricsStore, clean_metrics, clean_state
 from .host_problems import compute_problems
 from .ids import new_id, validate_mission_id
-from .inspector import REQUIRED_DURABLE_KINDS, InspectorStore
+from .inspector import DURABLE_KINDS, REQUIRED_DURABLE_KINDS, InspectorStore
+from .inspector_store_sql import InspectorWriteMode
 from .journal_suppression import JournalSuppression
 from .mission_activity import ENTITY_TYPE as MISSION_ACTIVITY_ENTITY
 from .mission_activity import RETENTION_SECONDS as MISSION_ACTIVITY_RETENTION_S
@@ -209,7 +210,7 @@ class ControlPlaneRepo:
 
     def __init__(self, *, now=None, sink=None, service_archive_days=7, host_aliases=None,
                  inspector_limits=None, journal_suppression=None, mission_activity_mirror=False,
-                 usage_raw_retention_days=None):
+                 usage_raw_retention_days=None, inspector_write_mode="journal"):
         """``journal_suppression`` (:class:`.journal_suppression.JournalSuppression`, default all on) keeps no-op writes
         out of a durable sink; it never changes the in-memory state or what listeners see.
 
@@ -225,6 +226,9 @@ class ControlPlaneRepo:
         ``host_aliases`` maps an alternate host name to the canonical one (one
         machine that reports under two names). Stored records keep what was
         reported; every read presents the canonical name."""
+        self.inspector_write_mode = InspectorWriteMode(inspector_write_mode)
+        if self.inspector_write_mode != InspectorWriteMode.JOURNAL and not callable(getattr(sink, "record_inspector", None)):
+            raise ValueError("inspector_write_mode requires a PostgreSQL sink")
         self.usage_raw_retention_days = usage_raw_retention_days
         self._host_aliases = {str(k): str(v) for k, v in (host_aliases or {}).items() if k and v and k != v}
         self._command_lock = threading.RLock()
@@ -399,7 +403,11 @@ class ControlPlaneRepo:
         ev.setdefault("schema_version", 1)
         ev["ingest_timestamp"] = self._stamp()
         ev["sequence"] = int(time.time() * 1000)
-        if ev.get("event_type") in {f"inspector.{kind}" for kind in REQUIRED_DURABLE_KINDS}:
+        kind = ev["event_type"].removeprefix("inspector.")
+        if self.inspector_write_mode != InspectorWriteMode.JOURNAL and kind in DURABLE_KINDS:
+            self._sink.record_inspector(ev, self.inspector_write_mode)
+            return
+        if kind in REQUIRED_DURABLE_KINDS:
             required = getattr(self._sink, "record_required", None)
             if not callable(required):
                 raise RuntimeError("inspector persistence requires an acknowledged sink")
@@ -3163,7 +3171,7 @@ class ControlPlaneRepo:
             raise LookupError("durable inspector history is not available")
         kinds = self.inspector.view_kinds(view)
         cutoff = None if before is not None else self.inspector.oldest_recv(session_id)
-        page = reader(session_id, limit=limit, before=before, cutoff=cutoff, kinds=kinds)
+        page = reader(session_id, limit=limit, before=before, cutoff=cutoff, kinds=kinds, mode=self.inspector_write_mode)
         return {"session_id": session_id, "view": view, "source": "postgres",
                 "events": self.inspector.render_history(entries_from_rows(page["rows"]), role),
                 "has_more": page["has_more"], "next_cursor": page["next_cursor"]}

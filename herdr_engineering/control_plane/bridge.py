@@ -421,7 +421,7 @@ class PostgresSource(DurableSource):
             return self._run(DurableHistoryReader(self._conn, events_table=self._events_table).page(
                 entity_type, entity_id, limit=limit, before=before))
 
-    def inspector_page(self, session_id, *, limit, before=None, cutoff=None, kinds=None):
+    def inspector_page(self, session_id, *, limit, before=None, cutoff=None, kinds=None, mode="journal"):
         """One bounded page of durable inspector rows older than the ring (see inspector_history)."""
         from .inspector_history import fetch_page
         table = '"' + str(self._events_table).replace('"', '""') + '"'
@@ -433,7 +433,7 @@ class PostgresSource(DurableSource):
                 import asyncpg
                 self._conn = await asyncpg.connect(self._dsn)
             return await fetch_page(self._conn, table, session_id, limit=limit, before=before,
-                                    cutoff=cutoff, kinds=kinds, archive_table=table[:-1] + '_archive"')
+                                    cutoff=cutoff, kinds=kinds, mode=mode, archive_table=table[:-1] + '_archive"')
         with self._query_lock:
             return self._run(read())
 

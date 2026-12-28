@@ -226,6 +226,30 @@ class DurableEventSink:
             with self._stats_lock:
                 self._dropped += 1
 
+    def record_inspector(self, ev: dict, mode) -> None:
+        """All opted-in writes wait for commit. InspectorStore owns required vs best-effort errors."""
+        try:
+            with self._write_lock:
+                self._ensure_store()
+                self._call(self._write_inspector(ev, mode))
+        except EventAlreadyStored:
+            raise
+        except Exception as exc:
+            self._note_failure(exc, "inspector write")
+            raise
+        self._note_success()
+
+    async def _write_inspector(self, ev: dict, mode) -> None:
+        from .inspector_kinds import is_moved
+        from .inspector_store_sql import InspectorWriteMode, insert_inspector_event
+
+        async with self._store._conn.transaction():
+            if not await insert_inspector_event(self._store._conn, ev):
+                raise EventAlreadyStored("duplicate inspector detail")
+            if mode != InspectorWriteMode.TABLES or not is_moved(ev["payload"]["kind"]):
+                if not await self._store.append(_dict_to_event(ev)):
+                    raise EventAlreadyStored("duplicate inspector journal event")
+
     def record_required(self, ev: dict) -> dict | None:
         """Persist a command receipt, propagating failure before side effects."""
         try:
