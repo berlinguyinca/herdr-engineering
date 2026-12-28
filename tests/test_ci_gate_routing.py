@@ -12,7 +12,6 @@ decision made from git state - a Python-level mock would test the mock.
 from __future__ import annotations
 
 import os
-import shutil
 import subprocess
 from pathlib import Path
 
@@ -407,3 +406,11 @@ def test_every_workflow_is_pinned_to_a_linux_cluster(workflow):
     # /etc/woodpecker-git-credentials and fails at checkout. Every workflow names the cluster that may run it.
     labels = yaml.safe_load(workflow.read_text()).get("labels") or {}
     assert labels.get("cluster") in {"hive", "hive-heavy"}, f"{workflow.name} has no cluster label"
+
+
+def test_app_enrollment_runs_in_ui_gate():
+    script = (ROOT / "scripts/ci/ui-gates.sh").read_text()
+    assert "npx playwright test --config playwright.onboarding.config.ts" in script
+    for path in ("playwright.onboarding.config.ts", "tests/playwright/app-enrollment.spec.ts",
+                 "tests/playwright/enrollment-server.py", "packages/app-enrollment.js"):
+        assert _ui_covered(path)

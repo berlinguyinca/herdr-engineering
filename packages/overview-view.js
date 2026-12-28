@@ -458,7 +458,7 @@ export function mountOverview(container, client, { freshness = () => null, workC
       else if(alert.hasAttribute('data-pulse'))alert.removeAttribute('data-pulse');
     });
   }
-  // Tiles count up only for data-driven changes: not while sources are still landing on first load,
+  // Begin animating counter updates once the initial requests settle.
   let motionSettled=false;
   // A card with nothing active (loaded, no rows, every tile zero, no warning) is not drawn; it returns when something happens.
   const EMPTY_SOURCE={sessions:'sessions',fleet:'fleet',ci:'ci',reviews:'reviews',services:'services',hosts:'hosts',activity:'activity'};
