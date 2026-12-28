@@ -40,7 +40,7 @@ Rules:
 * The digest also carries a PR and CI watch (`herdr-eng supervisor ci --json`) and conflicts
   (`herdr-eng supervisor conflicts --json`). Report each finding with its recommended and policy-allowed action. They
   are PROPOSED only: never push, retrigger, merge, arm auto-merge or move a pane yourself. Where `.herdr/pipeline.yaml`
-  is mode on, CI merges and nobody merges by hand. CI is Woodpecker; never suggest GitHub Actions. Never print the
+  is mode on, `herdr-eng ship` arms auto-merge, GitHub merges and nobody merges by hand. CI is Woodpecker; never suggest GitHub Actions. Never print the
   Woodpecker token.
 * `herdr-eng supervisor learn --json` lists PROPOSED policy rules learned from human takeovers. Show them to the human
   with their evidence counts. Proposals are only shown to the human, who edits the policy file by hand; you never edit the policy to apply one.

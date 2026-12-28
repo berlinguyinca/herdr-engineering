@@ -207,12 +207,12 @@ def _base_branch(repo: Path, base: str | None) -> str:
 
 
 NEXT_STEP_ON = (
-    "Native auto-merge is armed: the pull request merges by itself once its checks are "
-    "green (pipeline mode on; no host-side process needed)."
+    "Native auto-merge is armed: the pull request merges by itself once the checks "
+    "that branch protection requires are green (pipeline mode on; no host-side process needed)."
 )
 NEXT_STEP_ON_UNARMED = (
-    "The base is at pipeline mode on but auto-merge could not be armed: once its checks are green, "
-    "merge the pull request (`gh pr merge --squash`) or run `herdr-eng ship` again."
+    "The base is at pipeline mode on but auto-merge could not be armed: run `herdr-eng ship` again "
+    "to retry. Do not merge the pull request or arm auto-merge by hand."
 )
 NEXT_STEP_NOT_ON = (
     "{base} is not at pipeline mode on: arm `gh pr merge --auto --squash` "
