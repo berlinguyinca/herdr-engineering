@@ -214,6 +214,9 @@ class DurableEventSink:
 
         While the database is failing, writes are skipped for a short cooldown (counted as dropped) so the caller,
         which holds the repo's event lock, is not made to wait out a timeout per event."""
+        self._best_effort(self.record_required, ev)
+
+    def _best_effort(self, write, *args):
         with self._stats_lock:
             skip = time.monotonic() < self._retry_after
             if skip:
@@ -221,13 +224,21 @@ class DurableEventSink:
         if skip:
             return
         try:
-            self.record_required(ev)
+            write(*args)
         except Exception:               # noqa: BLE001 - already counted and logged by record_required
             with self._stats_lock:
                 self._dropped += 1
 
     def record_inspector(self, ev: dict, mode) -> None:
-        """All opted-in writes wait for commit. InspectorStore owns required vs best-effort errors."""
+        """Required writes bypass the cooldown, as they do in journal mode."""
+        from .inspector import REQUIRED_DURABLE_KINDS
+
+        if ev["payload"]["kind"] in REQUIRED_DURABLE_KINDS:
+            self._record_inspector_required(ev, mode)
+        else:
+            self._best_effort(self._record_inspector_required, ev, mode)
+
+    def _record_inspector_required(self, ev: dict, mode) -> None:
         try:
             with self._write_lock:
                 self._ensure_store()

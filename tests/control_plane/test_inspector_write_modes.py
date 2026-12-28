@@ -95,3 +95,39 @@ def test_required_write_rolls_back_every_destination(database, table):
     )["accepted"]
     for name in ["fabric_events", "inspector_events", "inspector_rollup", "rollup_seen"]:
         assert run(conn.fetchval(f"SELECT count(*) FROM {name}")) == 1
+
+
+def test_best_effort_respects_cooldown_and_required_retries_immediately(database):
+    sink, conn, run = database
+    repo = ControlPlaneRepo(sink=sink, inspector_write_mode="dual")
+    run(conn.execute("ALTER TABLE inspector_events RENAME TO unavailable"))
+    for n in range(2):
+        assert repo.inspector.ingest("s", {"kind": "model", "model": f"local-{n}"})["accepted"]
+    assert sink.write_health()["failed_writes"] == 1
+    assert sink.write_health()["dropped_events"] == 2
+    run(conn.execute("ALTER TABLE unavailable RENAME TO inspector_events"))
+    assert repo.inspector.ingest("s", {"kind": "usage", "input_tokens": 7})["accepted"]
+    assert not sink.write_health()["degraded"]
+    assert run(conn.fetchval("SELECT sum(input_tokens) FROM inspector_rollup")) == 7
+
+
+def test_duplicate_detail_does_not_add_a_row_in_another_partition(database):
+    from herdr_engineering.control_plane.inspector_store_sql import insert_inspector_event
+
+    _, conn, run = database
+    row = {
+        "entity_type": "inspector",
+        "entity_id": "s1",
+        "event_id": "unique",
+        "event_type": "inspector.usage",
+        "sequence": 1,
+        "source_timestamp": "2026-01-01T00:00:00Z",
+        "ingest_timestamp": "2026-01-01T00:00:00Z",
+        "payload": {"kind": "usage", "input_tokens": 11},
+    }
+    assert run(insert_inspector_event(conn, row))
+    assert not run(
+        insert_inspector_event(conn, {**row, "ingest_timestamp": "2026-01-02T00:00:00Z"})
+    )
+    assert run(conn.fetchval("SELECT count(*) FROM inspector_events")) == 1
+    assert run(conn.fetchval("SELECT sum(input_tokens) FROM inspector_rollup")) == 11
