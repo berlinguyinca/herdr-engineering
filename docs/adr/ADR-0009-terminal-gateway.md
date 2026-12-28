@@ -36,7 +36,7 @@ Measured on the pinned Herdr 0.9.1:
    record, no terminal. Each change is recorded with its ids and outcome, not its label.
 6. The overview adds what the harnesses' own session records say (model, provider, last write, Claude's subagents).
    It sends each pane's working directory, label and terminal title and each subagent's description; the last two can
-   summarise a prompt. It sends no other content and no path of a session record. Which pane started which is reported as unknown: nothing records it.
+   summarise a prompt. It sends no path of a session record. Which pane started which is reported as unknown: nothing records it.
 
 7. A gateway serves its own host. One exception (added 2026-12-27): with `ssh_host` it serves the Herdr of a host whose
    firewall admits SSH but not the gateway. This is no general relay: it needs an SSH login that the neighbour already has,
@@ -45,6 +45,16 @@ Measured on the pinned Herdr 0.9.1:
    host for an agent to read (added 2026-12-27, for the iPad app). It names the file; the gateway chooses the folder, strips
    the name and never opens the file. Both are recorded with their size, never their content or name. Such a device could
    already do both by typing. Every device that may watch can read a pane as text.
+
+9. For the person holding the device (added 2026-12-27, for the iPad app):
+   - Any device that may watch can read a pane's **conversation** as text. This is content of the session records leaving
+     the machine: what a person wrote and what the agent said, on request, for one pane. Thinking, tool calls and results,
+     injected context and subagents are left out. A watcher could already read the pane.
+   - A device that may type can **tunnel** to a port on the loopback of the agents' computer, so that `localhost` pages open
+     on the device. It can already run anything there, so this gives nobody new power; a watching device gets nothing, and no
+     web page may open one. Ports and devices are recorded, contents never.
+   - **Sounds and texts** that agents hand to `herdr-eng device` go to one connected device, whichever was last in use. The
+     text and the sound leave the machine; only kind and size are recorded.
 
 ## Alternatives
 

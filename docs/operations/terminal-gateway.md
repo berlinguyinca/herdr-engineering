@@ -114,6 +114,9 @@ end within `recheck_seconds`. Stopping the gateway ends every open terminal.
 | `POST /v1/panes/{pane}/message` | `{text}`: text and Return for the agent in the pane, up to 64 KB; 409 while the agent waits for a decision |
 | `POST /v1/panes/{pane}/answer` | `{screen, keys}` or `{screen, text}`: keys, or a line and Return, for the question the pane shows; 409 if the screen has changed |
 | `POST /v1/files?name=…` | body `application/octet-stream`, up to 25 MB; answers 201 `{path}` |
+| `GET /v1/panes/{pane}/conversation?limit=1..100` | the agent's conversation as text, see below |
+| `GET /v1/tunnel/{port}` (WebSocket) | a TCP connection to that port on the loopback of the agents' computer, `control` only |
+| `GET /v1/events` (WebSocket) | sounds and texts agents want played on the device |
 | `POST /v1/workspaces` | `{from_pane, label, agent}` |
 | `POST /v1/tabs` | `{workspace_id, from_pane, label, agent}` |
 | `POST /v1/panes/{pane}/split` | `{direction: right\|down, agent}` |
@@ -139,7 +142,13 @@ counts, never contents.
 Files go to `~/.local/share/herdr-engineering/terminal-gateway-files/`, readable only by the account that runs Herdr. They are
 removed after a week, when the next one is stored. An agent that asks before it reads outside its project asks for these too.
 
-`features` in the overview lists what this gateway can do beyond the first version: `answer`, `files`, `message`, `text`.
+`features` in the overview lists what this gateway can do beyond the first version: `answer`, `conversation`, `events`,
+`files`, `message`, `text`, `tunnel`.
+
+`fabric` in the overview is `{domain, aliases}`, or null. It comes from `fabric` in the configuration of the computer the
+agents run on ([fabric names](fabric-public-names.md)): `domain` is `acme_domain`, else `url_base` if that is a name;
+`aliases` are `url_aliases` and the private CA's domains. A client opens a link to an alias host under `domain` with the same
+subdomain, port and path, over https.
 
 In the overview, a value that is not known is null. `parent_pane_id` is always null: nothing records which pane started
 which. `subagents` are Claude's only, those written in the last day, at most 20; `active` means not finished and written
@@ -154,6 +163,46 @@ Server messages: binary frames are raw ANSI bytes for a terminal emulator. Text 
 Client messages, `control` only: binary frames are typed bytes. Text frames are `resize` (`cols`, `rows`), `scroll`
 (`direction`, `lines`), `mouse` (`action`, `button`, `column`, `row`) and `release`. Close code 4403
 means access was revoked, 1001 that the gateway is stopping, and 1009 that a message was over 1 MiB: split larger pastes.
+
+## localhost on the device
+
+Services that listen only on 127.0.0.1 open on the device through `GET /v1/tunnel/{port}`. One WebSocket is one TCP
+connection to 127.0.0.1, then ::1, of the computer the agents run on (with `ssh_host`, of that host). Binary messages are the
+bytes in both directions, each at most 1 MiB. `{"type":"eof"}` in a text message says that this side has finished sending;
+closing the WebSocket ends both. Only devices that may type get a tunnel (they can run anything there already), and no web
+page does: a request with an `Origin` header is refused, listed origins too.
+
+Before the upgrade: 403 watch-only, 400 for a port outside 1-65535 or the gateway's own, 502 when nothing answers, 503 above 64
+tunnels. A device that loses its right loses its tunnels (4403). The audit log has `tunnel.open` and `tunnel.close` for the
+first and last connection of a device to a port, never contents. A side that does not read holds the other back; a client that
+answers no ping for about a minute and a half, for example because it stopped reading, is disconnected.
+
+With `ssh_host` the connections run through `herdr_engineering.terminal_gateway_sessions tunnel` over SSH connections the
+gateway shares among tunnels itself (8 on each, kept 60 s when idle, sockets in a private folder under `/tmp`), so a page costs
+one login. It changes nothing in your SSH configuration. The other host needs this version of herdr-engineering.
+
+## Sound on the device
+
+An agent runs `herdr-eng device say TEXT` or `herdr-eng device play FILE` on its own computer (skill `device-sound`). The item
+goes into `~/.local/share/herdr-engineering/device-outbox` (0700). While a device is connected to `GET /v1/events`, the gateway
+watches that folder (over SSH if needed) and sends each item to one device: the one with the latest `here`.
+
+* Server: `{"type":"say","id","text","pane"}`, or `{"type":"play","id","name","format","size","pane"}` and one binary message.
+* Client: `{"type":"here"}` when it comes to the front and at most every 10 s while used; `{"type":"done","id"}` once it starts
+  to play, or `{"type":"failed","id","error"}`.
+
+The command waits 5 s: exit 0 `played on NAME`, exit 3 nobody listening (the item is withdrawn), exit 2 a bad file or text.
+A large sound over a slow link may start after the command has given up. Watch-only devices get sounds too. Two gateways
+serving one computer both watch its outbox, and whichever takes an item first sends it to its own device. The audit log has
+`device.sound` with the kind and size, never the contents.
+
+## Conversation
+
+`GET /v1/panes/{pane}/conversation?limit=30` answers `{"messages":[{"id","role","text","at"}],"more"}`, oldest first, from the
+agent's own session record (claude, codex, pi, opencode): what a person wrote and what the agent said, without thinking, tool
+calls and results, injected reminders and wrappers, or subagents. Up to 64 KB a message and 1 MB an answer; of a large record
+only the last 16 MB are read. Send `If-None-Match` with the `ETag` to get 304 when nothing changed. A shell, or an agent whose
+record Herdr does not name, gets 409.
 
 ## Know before you type
 
