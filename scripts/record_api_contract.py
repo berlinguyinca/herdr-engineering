@@ -17,22 +17,27 @@ import threading
 from pathlib import Path
 from urllib.parse import urlencode
 
-from herdr_engineering.control_plane.api import ControlPlaneServer
+from herdr_engineering.control_plane.api import (
+    ControlPlaneServer,
+    _DaemonThreadingServer,
+    _make_handler,
+)
 from herdr_engineering.control_plane.bridge import PostgresSource, load_into
 from herdr_engineering.control_plane.repo import ControlPlaneRepo
 
 CALLS = Path(__file__).resolve().parents[1] / "tests/control_plane/fixtures/api_contract_calls.json"
 
 
-def normalize(body: object) -> object:
+def normalize(body: object, *, parent: str = "") -> object:
     """Keep stored times, row order, values and field presence. Mask only computed ages."""
     if isinstance(body, list):
         return [normalize(row) for row in body]
     if isinstance(body, dict):
         return {
             key: "<elapsed>"
-            if key == "report_age_seconds" and type(value) in (int, float)
-            else normalize(value)
+            if (key == "report_age_seconds" or (parent == "lifecycle" and key == "age_seconds"))
+            and type(value) in (int, float)
+            else normalize(value, parent=key)
             for key, value in body.items()
         }
     return body
@@ -77,14 +82,20 @@ def capture(dsn: str) -> dict:
         source.close()
     viewer = secrets.token_hex(32)
     app = ControlPlaneServer(repo, host="127.0.0.1", port=0, api_keys={viewer: "viewer"})
-    thread = threading.Thread(target=app.serve, daemon=True)
-    thread.start()
+    # Bind synchronously and run the actual request handler without starting
+    # background sweeps, which would race these reads and expire restored usage.
     try:
-        app.wait_until_ready()
-        return record(app, json.loads(CALLS.read_text()), viewer=viewer)
+        with _DaemonThreadingServer((app.host, 0), _make_handler(app)) as listener:
+            app.port = listener.server_address[1]
+            thread = threading.Thread(target=listener.serve_forever, daemon=True)
+            thread.start()
+            try:
+                return record(app, json.loads(CALLS.read_text()), viewer=viewer)
+            finally:
+                listener.shutdown()
+                thread.join(timeout=5)
     finally:
         app.shutdown()
-        thread.join(timeout=5)
 
 
 def main(argv: list[str] | None = None) -> int:

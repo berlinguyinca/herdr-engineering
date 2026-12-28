@@ -28,6 +28,42 @@ async def _seed(dsn):
                 {"host_id": "desk", "agent_role": "reviewer", "status": "working", "model": "local"}
             ),
         )
+        await conn.executemany(
+            """INSERT INTO fabric_events
+        (event_id,sequence,event_type,entity_type,entity_id,payload,source_timestamp,ingest_timestamp)
+        VALUES ($1,1,$2,$3,$4,$5,'2026-01-01Z','2026-01-01Z')""",
+            [
+                (
+                    "service-start",
+                    "ServiceRegistered",
+                    "service",
+                    "svc",
+                    json.dumps({"service_name": "demo", "port": 8765, "host_id": "desk"}),
+                ),
+                (
+                    "mission-start",
+                    "MissionCreated",
+                    "mission",
+                    "m1",
+                    json.dumps({"title": "Test work", "stage": "active"}),
+                ),
+                ("host-start", "HostRegistered", "host", "desk", json.dumps({"host_name": "desk"})),
+                (
+                    "usage-sample",
+                    "token_usage.recorded",
+                    "token_usage",
+                    "request",
+                    json.dumps(
+                        {
+                            "request_id": "request",
+                            "model": "local",
+                            "input_tokens": 13,
+                            "occurred_at": "2026-01-01T00:00:00Z",
+                        }
+                    ),
+                ),
+            ],
+        )
         await conn.execute("CREATE DATABASE contract_restored")
     finally:
         await conn.close()
@@ -55,6 +91,12 @@ def test_record_replay_and_drift(tmp_path, capsys):
         assert set(data) == set(calls)
         assert all(v["status"] == 200 for v in data.values())
         assert data["/api/v1/sessions"]["body"]["sessions"][0]["model"] == "local"
+        assert (
+            data["/api/v1/services"]["body"]["services"][0]["lifecycle"]["age_seconds"]
+            == "<elapsed>"
+        )
+        assert data["/api/v1/missions"]["body"]["missions"][0]["title"] == "Test work"
+        assert data["/api/v1/analytics/usage"]["body"]["tokens"]["total"]["input_tokens"] == 13
         assert output.stat().st_mode & 0o777 == 0o600
         assert main([*args, "--replay", str(output)]) == 0
         data["/api/v1/sessions"]["body"]["sessions"][0]["model"] = "unexpected-private-value"
