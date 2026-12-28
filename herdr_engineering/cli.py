@@ -5227,6 +5227,18 @@ def _collab_grant_wiring(cp: dict, dsn: str | None):
     return artifact_adapter.SyncArtifactAdapter(create), True
 
 
+def _inspector_write_mode(cp, *, collab_only, dsn):
+    from .control_plane.inspector_store_sql import InspectorWriteMode
+
+    try:
+        mode = InspectorWriteMode("journal" if collab_only else cp.get("inspector_write_mode", "journal"))
+    except ValueError:
+        raise SystemExit("inspector_write_mode must be journal, dual or tables") from None
+    if mode != InspectorWriteMode.JOURNAL and not dsn:
+        raise SystemExit("inspector_write_mode dual and tables require PostgreSQL")
+    return mode
+
+
 def _cmd_cp_web(args) -> int:
     """Serve the control-plane UI + structured /api/v1 + SSE (private-by-default).
 
@@ -5362,9 +5374,7 @@ def _cmd_cp_web(args) -> int:
     if args.collab_only:
         from .control_plane.collab import FileEventLog
         sink = FileEventLog(args.collab_log_file)
-    write_mode = "journal" if args.collab_only else cp.get("inspector_write_mode", "journal")
-    if write_mode not in ("journal", "dual", "tables") or (write_mode != "journal" and not dsn):
-        raise SystemExit("inspector_write_mode must be journal, dual or tables; dual and tables require PostgreSQL")
+    write_mode = _inspector_write_mode(cp, collab_only=args.collab_only, dsn=dsn)
     repo = ControlPlaneRepo(sink=sink, host_aliases=_host_aliases_from(cp),
                             inspector_write_mode=write_mode,
                             inspector_limits=inspector_limits, journal_suppression=_journal_suppression(cp),

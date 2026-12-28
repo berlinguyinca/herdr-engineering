@@ -131,3 +131,36 @@ def test_duplicate_detail_does_not_add_a_row_in_another_partition(database):
     )
     assert run(conn.fetchval("SELECT count(*) FROM inspector_events")) == 1
     assert run(conn.fetchval("SELECT sum(input_tokens) FROM inspector_rollup")) == 11
+
+
+@pytest.mark.parametrize("mode", ["dual", "tables", "journal", "unknown", True, None])
+def test_fleet_validates_inspector_write_mode(tmp_path, mode):
+    import yaml
+
+    from herdr_engineering.cli import _inspector_write_mode
+    from herdr_engineering.fleet_config import FleetConfigError, load_fleet_config
+
+    path = tmp_path / "fleet.yaml"
+    section = {"inspector_write_mode": mode}
+    path.write_text(
+        yaml.safe_dump(
+            {
+                "version": 1,
+                "sections": {"control_plane": {"roles": ["control-plane"], "values": section}},
+                "hosts": {},
+            }
+        )
+    )
+    path.chmod(0o600)
+    if mode not in ("dual", "tables", "journal"):
+        with pytest.raises(FleetConfigError, match="inspector_write_mode"):
+            load_fleet_config(path)
+        with pytest.raises(SystemExit):
+            _inspector_write_mode(section, collab_only=False, dsn="configured")
+        return
+    cp = load_fleet_config(path).section("control_plane")
+    assert _inspector_write_mode(cp, collab_only=False, dsn="configured") == mode
+    assert _inspector_write_mode(cp, collab_only=True, dsn=None) == "journal"
+    if mode != "journal":
+        with pytest.raises(SystemExit):
+            _inspector_write_mode(cp, collab_only=False, dsn=None)
