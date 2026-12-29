@@ -16,22 +16,26 @@ _FIELDS = (
 )
 _COUNTERS = ("requests", "failed", *_FIELDS)
 _COLUMNS = ", ".join(_COUNTERS)
-_SUMS = ", ".join(f"sum(coalesce((payload->>'{key}')::bigint,0)) AS {key}" for key in _FIELDS)
+_SUMS = ", ".join(
+    f"sum(trunc(coalesce((payload->>'{key}')::numeric,0))) AS {key}" for key in _FIELDS
+)
 _UPDATE = ", ".join(f"{k}=llm_usage_hourly.{k}+excluded.{k}" for k in _COUNTERS)
 # The same dimensions and request ordering apply on both sides of the retention boundary.
 # A missing request ID means a distinct v1 record, even when the payloads are identical.
 _SELECT = """
     SELECT DISTINCT ON (coalesce(nullif(payload->>'request_id',''),''),
           CASE WHEN coalesce(payload->>'request_id','')='' THEN ordinal END)
-        nullif(payload->>'request_id','') AS rid,
+        sha256(convert_to(nullif(payload->>'request_id',''),'UTF8')) AS rid,
         date_trunc('hour',source_timestamp AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AS bucket,
         source_timestamp, payload,
         jsonb_build_object('project',payload->>'project', 'model',payload->>'model',
-            'mission_id',coalesce(payload->>'mission_id',mission_id),
+            'mission_id',CASE WHEN source IS NULL OR source='herdr' OR position(':' in mid)>0
+                              THEN mid ELSE source||':'||mid END,
             'session_id',coalesce(nullif(payload->>'session_id',''),session_id),
             'source',coalesce(payload->>'source','llm-proxy'),
             'error_class',payload->>'error_class') AS dimensions
-    FROM (SELECT *, row_number() OVER () AS ordinal FROM source_rows) r
+    FROM (SELECT *, coalesce(payload->>'mission_id',mission_id) AS mid,
+                 row_number() OVER () AS ordinal FROM source_rows) r
     ORDER BY coalesce(nullif(payload->>'request_id',''),''),
         CASE WHEN coalesce(payload->>'request_id','')='' THEN ordinal END,
         source_timestamp, ingest_timestamp, event_id
@@ -49,7 +53,7 @@ _MOVE = f"""
         ORDER BY source_timestamp,ingest_timestamp,event_id LIMIT 5000 FOR UPDATE
     ), source_rows AS (
         DELETE FROM fabric_events e USING batch b WHERE e.tableoid=b.tableoid AND e.ctid=b.ctid
-        RETURNING e.event_id,e.source_timestamp,e.ingest_timestamp,e.payload,e.session_id,e.mission_id
+        RETURNING e.event_id,e.source_timestamp,e.ingest_timestamp,e.payload,e.session_id,e.mission_id,e.source
     ), ranked AS ({_SELECT}), accepted AS (
         INSERT INTO llm_usage_seen(request_id,bucket)
         SELECT rid,bucket FROM ranked WHERE rid IS NOT NULL
@@ -57,13 +61,14 @@ _MOVE = f"""
     ), eligible AS (
         SELECT * FROM ranked WHERE rid IS NULL OR rid IN (SELECT request_id FROM accepted)
     ), saved AS (
-        INSERT INTO llm_usage_hourly(bucket,dimensions,{_COLUMNS}) {_GROUP}
-        ON CONFLICT(bucket,dimensions) DO UPDATE SET {_UPDATE}
+        INSERT INTO llm_usage_hourly(bucket,dimension_key,dimensions,{_COLUMNS})
+        SELECT bucket,sha256(convert_to(dimensions::text,'UTF8')),dimensions,{_COLUMNS} FROM ({_GROUP}) totals
+        ON CONFLICT(bucket,dimension_key) DO UPDATE SET {_UPDATE}
     ) SELECT count(*) FROM source_rows
 """
 _READ = f"""
     WITH source_rows AS (
-        SELECT event_id,source_timestamp,ingest_timestamp,payload,session_id,mission_id FROM fabric_events
+        SELECT event_id,source_timestamp,ingest_timestamp,payload,session_id,mission_id,source FROM fabric_events
         WHERE entity_type='token_usage'
     ), ranked AS ({_SELECT}), eligible AS (
         SELECT * FROM ranked WHERE ($1::timestamptz IS NULL OR source_timestamp >= $1)
@@ -103,6 +108,14 @@ class HourlyUsage:
             await conn.close(timeout=2)
 
     def read(self, *, since=None, project=None, mission_id=None):
+        if (
+            since
+            and len(since) > 10
+            and since[-6:-5] == " "
+            and since[-3:-2] == ":"
+            and ":" in since[:-6]
+        ):
+            since = since[:-6] + "+" + since[-5:]
         stamp = datetime.fromisoformat(since) if since else None
         if stamp is not None and stamp.tzinfo is None:
             stamp = stamp.replace(tzinfo=UTC)

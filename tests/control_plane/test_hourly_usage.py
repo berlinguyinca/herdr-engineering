@@ -114,3 +114,27 @@ def test_bounded_sweep_reads_pending_raw_and_rolled_hours_once(usage):
         )
         assert repo.token_analytics()["total"]["input_tokens"] == 10002
         assert repo.usage_analytics()["tokens"]["by_model"]["m"]["input_tokens"] == 10002
+
+
+def test_real_envelope_namespace_fractional_tokens_and_retries(usage):
+    from herdr_engineering.control_plane.ingest import IngestService
+
+    repo, clock, conn, run = usage
+    event = {
+        "schema_version": 2,
+        "event_id": "ev-u",
+        "source": "pi",
+        "source_sequence": 0,
+        "entity_type": "token_usage",
+        "entity_id": "u",
+        "event_type": "token_usage.recorded",
+        "payload": {"request_id": "u", "mission_id": "M1", "input_tokens": 3.9, "model": "local"},
+    }
+    actor = {"kind": "agent", "id": "key:abc", "authenticated_by": "api_key"}
+    IngestService(repo).ingest(event, actor)
+    clock[0] += 6 * DAY
+    for _ in range(2):
+        assert repo.usage_analytics("pi:M1")["tokens"]["total"]["input_tokens"] == 3
+        assert not repo.usage_analytics("M1")["tokens"]["total"]
+        sweep_token_usage(repo, raw_retention_days=4)
+    assert run(conn.fetchval("SELECT count(*) FROM llm_usage_hourly")) == 1
