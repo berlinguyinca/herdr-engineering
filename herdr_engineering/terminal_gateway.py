@@ -61,6 +61,7 @@ from .control_plane.browser_guard import host_ok
 from .fabric_access import Identity
 from .native_launch import prepare, profiles
 from .native_reports import read_report, review_changes
+from .project_layout import Layout
 from .terminal_gateway_conversation import DEFAULT_MESSAGES, MAX_MESSAGES, of_pane
 from .terminal_gateway_events import Events
 from .terminal_gateway_identity import tailscale_source
@@ -400,6 +401,7 @@ class Gateway:
         app.router.add_get("/v1/panes/{pane}/terminal", self._terminal)
         app.router.add_get("/v1/overview", self._overview)
         app.router.add_post("/v1/launch", self._launch)
+        app.router.add_post("/v1/project-layout", self._project_layout)
         app.router.add_get("/v1/schedules", self._report)
         app.router.add_get("/v1/usage", self._report)
         app.router.add_get("/v1/panes/{pane}/review", self._review)
@@ -570,7 +572,7 @@ class Gateway:
             found = await asyncio.shield(self._reading)  # one caller leaving must not cancel the others' reading
         except HerdrError:
             return web.json_response({"error": "herdr did not answer on this host"}, status=502)
-        features = list(FEATURES)
+        features = [*FEATURES, *self.layout_features(request["level"])]
         if request["level"] == "control" and not self.cfg.ssh_host:
             for agent, options in self.cfg.launch_profiles.items():
                 if agent in found["agent_kinds"]:
@@ -587,6 +589,31 @@ class Gateway:
                 if "accounts" in report:
                     features.append("usage_v1")
         return web.json_response({**found, "access": request["level"], "features": features})
+
+    @staticmethod
+    def layout_features(level: str) -> tuple[str, ...]:
+        return ("project_layout_v1",) if level == "control" else ()
+
+    async def _project_layout(self, request: web.Request) -> web.Response:
+        if not self.layout_features(request["level"]):
+            raise web.HTTPForbidden()
+        if request.content_type != "application/json":
+            raise web.HTTPUnsupportedMediaType()
+        try:
+            layout = Layout.parse(json.loads(await _body(request, 96 * 1024)))
+        except (ValueError, RecursionError):
+            raise web.HTTPBadRequest() from None
+
+        async def work() -> tuple[int, dict]:
+            try:
+                return 200, await layout.apply(self)
+            finally:
+                self._reading = None
+
+        if self._changes.locked():
+            raise web.HTTPConflict()
+        async with self._changes:
+            return await self._recorded(request, "project.layout", {"count": len(layout.panes)}, work)
 
     async def _launch(self, request: web.Request) -> web.Response:
         if request["level"] != "control" or self.cfg.ssh_host:

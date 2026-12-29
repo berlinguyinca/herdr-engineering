@@ -1,6 +1,6 @@
 # Native project tools
 
-This extension builds on the session-aware terminal gateway branch. Nothing changes on a deployed gateway until an operator installs the gateway and opts in. Existing login, device, host and origin checks remain in effect. All routes below require a control device, including read-only reports. SSH forwarding of these capabilities is disabled. Setup QR codes still contain only addresses.
+This extension builds on the session-aware terminal gateway branch. Nothing changes on a deployed gateway until an operator installs the gateway and opts in. Existing login, device, host and origin checks remain in effect. All routes below require a control device, including read-only reports. Reports, launch profiles and checkout inspection are disabled over SSH. Native pane moves use the same quoted SSH transport as the existing workspace commands. Setup QR codes still contain only addresses.
 
 ## Routines and usage
 
@@ -39,3 +39,13 @@ Set `review_roots` to a list of canonical absolute paths of trusted Git checkout
 - Reviewed handover prepares a local draft in another session. The app requires a separate Send. No provider switch, unattended delegation, correlated result, or credential transfer is implied.
 
 Test with `python -m pytest tests/test_native_reports.py`. The sibling app repository includes a real four-host smoke and reconnect test under scripts/mac.
+
+## Arrange live project panes
+
+The native apps can gather a project across hosts locally, without permission to change a remote layout. For a gateway serving a local or SSH-hosted native CLI, control devices also receive `project_layout_v1`. This requires the native CLI with support for `pane move --new-workspace`, `--new-tab` and `--tab`. The local gateway and app must both be updated. The operation does not change SSH, identity, QR setup, authorization or session permissions.
+
+`POST /v1/project-layout` accepts a reviewed project name, `confirmed: true` and an ordered array of 1–128 panes. Each entry supplies the current workspace, tab, pane, terminal, optional agent and session key, and purpose label. A shell without an agent session is identified by its terminal and location. An agent without a verified session is excluded. The only action is a native move on the gateway’s own computer. No keystrokes, commands, credentials, source checkout paths or destination shell arguments are accepted.
+
+The handler serializes changes with other layout operations, validates all source identities before the first move, and checks the live snapshot between moves. The first pane creates a new workspace. Each new purpose creates a tab. Repeated purposes split the existing tab. The old pane ID can change while the terminal and agent session remain. Empty source tabs and workspaces can disappear. Other viewers see the new layout.
+
+These moves are sequential. A failed or ambiguous command stops the operation. A returned count represents verified moves only. The app must refresh before proposing another layout. Do not retry automatically or assume partial work was undone. No cross-computer transaction is implied.
