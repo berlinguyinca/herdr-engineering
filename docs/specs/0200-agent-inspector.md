@@ -40,7 +40,7 @@ under bursts of ≥ ~10 agents — now 256.
   Slow clients lose frames, never memory: queues are bounded (256) and overflow
   produces a `gap` frame that triggers a `since_rev` resync.
 - **Bounds (defaults → hard ceiling):** 2 000 events (50 000), 4 MB (64 MB) per
-  session; 64 KB per body, 256 KB per diff; 256 sessions (1 024); 256 MB total
+  session; 64 KB per body, 256 KB per diff; 256 sessions (1 024); 128 MiB total
   (1 GB); 24 h retention (720 h). Oldest entries are evicted first; ended
   sessions are evicted before live ones. Counters (`dropped`, `evicted`,
   `client_dropped`) are always surfaced — gaps are shown, never hidden.

@@ -74,7 +74,7 @@ REASONING_LEVELS = ("none", "summary", "full")
 ROLE_RANK = {"viewer": 0, "ingest": 0, "operator": 1}
 
 # The total-bytes ceiling is owned by inspector_ceiling (issue #1061, control-plane memory design W2: 256 MB ->
-# 128 MB). Imported here so DEFAULT_LIMITS is the single place a store reads, and the number is defined once.
+# 128 MiB). Imported here so DEFAULT_LIMITS is the single place a store reads, and the number is defined once.
 from .inspector_ceiling import INSPECTOR_STORE_DEFAULT_CEILING as _DEFAULT_TOTAL_BYTES  # noqa: E402
 
 DEFAULT_LIMITS = {
