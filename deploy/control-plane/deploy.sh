@@ -514,11 +514,16 @@ TAG="$SHA"
 check_control_plane_matches_target
 
 WORK="$(mktemp -d)"
-if [ "$DRY" = 1 ]; then
-  git -C "$REPO" archive "$FULL" | tar -x -C "$WORK"
-else
-  git -C "$REPO" worktree add -q --detach "$WORK" "$FULL"
-fi
+# Only the tracked build inputs need to be readable by non-root image users.
+# The enclosing directory stays private. Credentials and receipts keep the caller's mask.
+(
+  umask 022
+  if [ "$DRY" = 1 ]; then
+    git -c tar.umask=0022 -C "$REPO" archive "$FULL" | tar -x -C "$WORK"
+  else
+    git -C "$REPO" worktree add -q --detach "$WORK" "$FULL"
+  fi
+)
 # herdr-eng from exactly the commit being deployed, so the rendered variables match
 # the compose files that ship with it.
 # Run from inside $WORK: `"$PY" -m` puts the cwd first on sys.path, so a caller
