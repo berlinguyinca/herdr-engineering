@@ -57,6 +57,7 @@ from typing import Any
 
 from aiohttp import WSCloseCode, WSMsgType, web
 
+from .answer_target import AnswerTarget
 from .control_plane.browser_guard import host_ok
 from .fabric_access import Identity
 from .native_launch import prepare, profiles
@@ -573,6 +574,8 @@ class Gateway:
         except HerdrError:
             return web.json_response({"error": "herdr did not answer on this host"}, status=502)
         features = [*FEATURES, *self.layout_features(request["level"])]
+        if request["level"] == "control":
+            features.append("scoped_answer_v1")
         if request["level"] == "control" and not self.cfg.ssh_host:
             for agent, options in self.cfg.launch_profiles.items():
                 if agent in found["agent_kinds"]:
@@ -819,7 +822,9 @@ class Gateway:
         try:
             pane = _id(request.match_info["pane"], _PANE, "pane id")
             raw = await _body(request, 6 * (MAX_SCREEN_BYTES + 2 * MAX_ANSWER_BYTES) + 4096)  # as for a message
-            screen, keys, text = answer_request(json.loads(raw))
+            body = json.loads(raw)
+            target = AnswerTarget.parse(body.pop("target"), pane) if isinstance(body, dict) and "target" in body else None
+            screen, keys, text = answer_request(body)
         except (ValueError, RecursionError) as exc:
             return web.json_response({"error": str(exc) if type(exc) is ValueError else "the body is not JSON"}, status=400)
 
@@ -829,11 +834,15 @@ class Gateway:
                     before = await self._visible(pane)
                     if _rows(before.split("\n"))[-len(screen):] != screen:
                         return 409, {"error": "the screen has changed; nothing was sent"}
+                    if target is not None and not target.matches((await self._snapshot()).get("panes", [])):
+                        return 409, {"error": "the session has changed; nothing was sent"}
                     if text is None:
                         await self._herdr("pane", "send-keys", pane, *keys)
                     else:
                         await self._herdr("pane", "send-text", pane, text)
                         await asyncio.sleep(ANSWER_PAUSE)
+                        if target is not None and not target.matches((await self._snapshot()).get("panes", [])):
+                            return 502, {"error": "session changed after text insertion; Return was withheld"}
                         await self._herdr("pane", "send-keys", pane, "enter")
                     # A second tap must meet the new screen, not the one its answer was already given to.
                     with contextlib.suppress(HerdrError, TimeoutError):  # it was sent, whatever happens now
