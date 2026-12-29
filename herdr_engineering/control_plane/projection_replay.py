@@ -139,7 +139,8 @@ async def _hydrate_inspector(conn, make_inspector, progress: Progress, batch: in
     """The inspector store a complete replay ends with, and the rows it consumed.
 
     With a usable snapshot the store is loaded from it and only the rows above its watermark are hydrated, the way a boot
-    does. Any doubt (other limits, a delta that orders before it) starts over from every row of the journal and the archive."""
+    does. Any doubt (other limits, a delta that orders before it) starts over from the selected source.
+    Table mode requires verified detail coverage and includes journal preferences and ledger receipts."""
     if tables:
         from .inspector_snapshot import require_table_coverage
         await require_table_coverage(conn)

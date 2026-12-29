@@ -157,7 +157,7 @@ class ProjectionRefresh:
         started = time.monotonic()
         outcome = 'failed'
         try:
-            if checkpoint_is_current(self._dsn, **{k: v for k, v in self._policy.items() if k not in {'inspector_snapshots', 'usage_raw_retention_days'}}):
+            if checkpoint_is_current(self._dsn, **{k: v for k, v in self._policy.items() if k not in {'inspector_snapshots', 'inspector_tables', 'usage_raw_retention_days'}}):
                 outcome = 'skipped'
             else:
                 refresh_checkpoint(self._dsn, **self._policy)

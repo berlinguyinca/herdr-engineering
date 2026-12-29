@@ -34,14 +34,19 @@ _VALID = "entity_type = 'inspector' AND entity_id IS NOT NULL AND entity_id <> '
 _LIVE = "fabric_events"
 # Restore the journal row shape expected by the replay machinery. Only table
 # snapshots carry the prefix, so equal counts cannot cross a mode transition.
-_PREFS = f"{_VALID} AND event_type='inspector.preferences'"
+# Preferences and redacted v2 ledger receipts stay in the journal. Older
+# imports can already have a matching detail row. Replay each key once.
+_JOURNAL_ONLY = f"""{_VALID} AND (event_type='inspector.preferences'
+    OR (source IS NOT NULL AND source_sequence IS NOT NULL))
+    AND NOT EXISTS (SELECT 1 FROM inspector_events d
+        WHERE d.sequence=a.sequence AND d.event_id=a.event_id)"""
 TABLE_SOURCE = f"""(SELECT event_id, 1 AS schema_version, source_timestamp, ingest_time AS ingest_timestamp,
     'inspector'::text AS entity_type, session_id AS entity_id, NULL::text AS mission_id,
     session_id, sequence, 'inspector.' || event_kind AS event_type, payload FROM inspector_events
-    UNION ALL SELECT {_COLUMNS} FROM fabric_events WHERE {_PREFS}
-    UNION ALL SELECT {_COLUMNS} FROM fabric_events_archive a WHERE {_PREFS}
+    UNION ALL SELECT {_COLUMNS} FROM fabric_events a WHERE {_JOURNAL_ONLY}
+    UNION ALL SELECT {_COLUMNS} FROM fabric_events_archive a WHERE {_JOURNAL_ONLY}
       AND NOT EXISTS (SELECT 1 FROM fabric_events j WHERE j.entity_type='inspector'
-                      AND j.event_type='inspector.preferences' AND j.sequence=a.sequence AND j.event_id=a.event_id)
+                      AND j.sequence=a.sequence AND j.event_id=a.event_id)
     ) AS detail"""
 _TABLE_PREFIX = "tables:"
 
@@ -66,6 +71,7 @@ async def require_table_coverage(conn) -> None:
         if await conn.fetchval(f"""
             SELECT EXISTS(SELECT 1 FROM {table} j
               WHERE j.entity_type='inspector' AND j.event_type <> 'inspector.preferences' AND coalesce(j.entity_id,'') <> ''
+                AND (j.source IS NULL OR j.source_sequence IS NULL)
                 AND NOT EXISTS (SELECT 1 FROM inspector_events d
                   WHERE d.event_id=j.event_id AND d.actor_id=coalesce(j.actor->>'id','')
                     AND d.sequence=j.sequence AND d.session_id=j.entity_id

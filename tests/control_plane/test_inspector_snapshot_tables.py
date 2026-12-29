@@ -151,3 +151,43 @@ def test_incomplete_table_coverage_refuses_full_boot(database):
     source = PostgresSource(conn, run=run, inspector_snapshots=True, inspector_tables=True)
     with pytest.raises(ValueError, match="unambiguous replay keys"):
         _load_full_into(ControlPlaneRepo(), source)
+
+
+def test_real_v2_receipts_and_detail_survive_a_rebuild(database):
+    from herdr_engineering.control_plane.bridge import _load_full_into
+    from herdr_engineering.control_plane.ingest import IngestService
+    from tests.control_plane.test_envelope_v2 import PRINCIPAL
+
+    sink, conn, run = database
+    repo = ControlPlaneRepo(sink=sink, inspector_write_mode="tables")
+    event = {
+        "schema_version": 2,
+        "event_id": "i0",
+        "source": "pi",
+        "source_sequence": 0,
+        "entity_type": "inspector",
+        "entity_id": "s1",
+        "event_type": "inspector.usage",
+        "payload": {"kind": "usage", "input_tokens": 14},
+    }
+    IngestService(repo).ingest(event, PRINCIPAL)
+    writer = SnapshotWriter(lambda: ControlPlaneRepo().inspector, settle=0, tables=True)
+    assert run(writer.tick(conn)).startswith("written")
+    run(conn.execute("DELETE FROM fabric_events WHERE entity_type='inspector' AND source IS NULL"))
+    source = PostgresSource(conn, run=run, inspector_snapshots=True, inspector_tables=True)
+    restored = ControlPlaneRepo()
+    _load_full_into(restored, source)
+    assert IngestService(restored).ingest(event, PRINCIPAL)["envelope"]["duplicate"]
+    assert restored.inspector.export_state()["sessions"][0]["usage_totals"]["input_tokens"] == 14
+
+
+def test_periodic_refresh_publishes_with_table_policy(database):
+    from herdr_engineering.control_plane.projection_refresh import ProjectionRefresh
+
+    sink, conn, run = database
+    socket = run(conn.fetchval("SHOW unix_socket_directories"))
+    dsn = f"postgresql://t@/postgres?host={socket}"
+    repo = ControlPlaneRepo(sink=sink, inspector_write_mode="tables")
+    repo.inspector.ingest("s1", {"kind": "usage", "input_tokens": 10})
+    ProjectionRefresh(dsn, inspector_tables=True, inspector_snapshots=True)._pass()
+    assert run(conn.fetchval("SELECT count(*) FROM projection_checkpoints")) == 1

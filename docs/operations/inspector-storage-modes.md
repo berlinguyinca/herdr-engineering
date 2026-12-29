@@ -26,8 +26,8 @@ sequence and event ID, and shows overlapping entries once. Rows without the
 original timestamp or sequence in detail storage still require the journal.
 
 Journal and dual snapshots read the journal and archive. Table snapshots read
-detail plus global and session preferences from the journal and archive. Keep
-those preference rows. Switching sources requires a new snapshot even when the
+detail plus preferences and redacted source receipts from the journal and archive.
+Keep those preference and receipt rows. Switching sources requires a new snapshot even when the
 two sources happen to have the same count.
 
 Before using tables, rehearse a full replay against an isolated restore. A cold
