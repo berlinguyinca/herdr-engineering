@@ -542,6 +542,18 @@ async def _guarded_pass(conn, stop: asyncio.Event, grace: float, unwind: float, 
             task.exception()        # retrieved, so an abandoned pass that failed late is not reported as never-awaited
 
 
+async def _journal_maintenance(connect, tickers: dict) -> None:
+    """Keep snapshot, compaction and archive sequential on their own short-lived connection."""
+    conn = None
+    try:
+        conn = await connect()
+        await run_one_pass(conn, isolate_steps=True, **tickers)
+    except Exception as exc:
+        log.warning("journal maintenance failed (%s), retrying next pass", type(exc).__name__)
+    finally:
+        await _discard(conn)
+
+
 async def run_worker(conn, *, interval: float = 30.0, stop: asyncio.Event | None = None,
                      connect=None, rebind=None, max_failed_passes: int | None = None,
                      backoff_base: float = 1.0, backoff_cap: float = BACKOFF_CAP,
@@ -558,6 +570,16 @@ async def run_worker(conn, *, interval: float = 30.0, stop: asyncio.Event | None
     With ``connect`` the worker owns the current connection and closes it on every exit."""
     stop = stop or asyncio.Event()
     failed = 0
+
+    # A cold snapshot can take hours. Never hold the claim loop behind it or
+    # overlap two passes on the same mutable shadow. Single-connection callers
+    # and --once retain synchronous maintenance.
+    journal = {}
+    maintenance = None
+    if connect is not None:
+        for key in ("inspector_snapshotter", "fabric_compactor", "inspector_archiver"):
+            if stores.get(key) is not None:
+                journal[key] = stores.pop(key)
 
     activity = ArtifactActivity(heartbeat)
 
@@ -588,6 +610,8 @@ async def run_worker(conn, *, interval: float = 30.0, stop: asyncio.Event | None
                         claimed=summary.get("artifact_jobs_claimed", 0),
                         failed="artifact_jobs" in summary.get("step_errors", {}),
                     )
+                if journal and (maintenance is None or maintenance.done()):
+                    maintenance = asyncio.create_task(_journal_maintenance(connect, journal), name="journal-maintenance")
                 if failed:
                     log.warning("worker recovered after %d failed pass(es)", failed)
                 failed = 0
@@ -615,6 +639,11 @@ async def run_worker(conn, *, interval: float = 30.0, stop: asyncio.Event | None
             except TimeoutError:
                 continue
     finally:
+        if maintenance is not None and not maintenance.done():
+            maintenance.cancel()
+            done, _ = await asyncio.wait({maintenance}, timeout=unwind)
+            if not done:
+                log.warning("journal maintenance did not unwind before shutdown")
         if connect is not None:
             await _discard(conn)
 
