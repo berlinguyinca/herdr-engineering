@@ -48,3 +48,42 @@ def test_rebuild_flag_publishes_once_without_legacy_changes(db, archive, publish
             0
         ]["n"]
     )
+
+
+@pytest.mark.parametrize("archive", [False, True])
+def test_worker_wires_rebuild_only_publication(db, tmp_path, archive):
+    import yaml
+
+    from herdr_engineering.cli import _worker_fabric_compactor, _worker_inspector_archiver
+
+    section = "inspector_archive" if archive else "fabric_compaction"
+    path = inspector._fleet(tmp_path, {})
+    config = yaml.safe_load(path.read_text())
+    config["sections"]["control_plane"]["values"] = {
+        "pg_dsn": db.dsn,
+        section: {
+            "enabled": True,
+            "dry_run": False,
+            "rebuild_checkpoint": True,
+            "publish_projection_checkpoint": False,
+        },
+    }
+    path.write_text(yaml.safe_dump(config))
+    if archive:
+        inspector._seed(db)
+        job = _worker_inspector_archiver(path)
+        [outcome] = inspector._run(db, archiver=job)
+    else:
+        services._seed(db)
+        job = _worker_fabric_compactor(path)
+        [outcome] = services._run(db, job.settings, compactor=job)
+    assert "projection checkpoint published" in outcome
+
+
+def test_missing_publisher_defers_until_next_scheduled_pass(db):
+    services._seed(db)
+    settings = CompactionSettings(enabled=True, dry_run=False)
+    job = FabricCompactor(settings)
+    first, second = services._run(db, settings, compactor=job, ticks=2)
+    assert "deferred (no publisher)" in first
+    assert second == "waiting"

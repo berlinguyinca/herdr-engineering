@@ -243,10 +243,11 @@ result, so the published checkpoint advances without a complete replay.
 
 While compaction drains a large backlog, one pass can touch thousands of streams
 and exceed that budget, so an older checkpoint is rejected and web boot replays
-everything. Set `control_plane.fabric_compaction.publish_projection_checkpoint: true`
-(default `false`, YAML only) to have the worker publish a fresh projection
-checkpoint after every drained pass that moved rows, so the next boot finds one
-that already covers the deletes. It uses the same publish path as
+everything. When compaction is enabled and applies changes, its default
+`rebuild_checkpoint: true` publishes a fresh projection after a drain.
+Explicit `publish_projection_checkpoint: true` requests the same publication
+even if the rebuild flag is off. Configure `control_plane.pg_dsn` so the worker
+can open the publisher connection. It uses the same publish path as
 `herdr-eng control-plane checkpoint` and waits up to
 `projection_lock_wait_seconds` (default 60) for the materializer lock the
 refresh thread holds. The compaction advisory lock is released before the

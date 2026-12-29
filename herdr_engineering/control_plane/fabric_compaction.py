@@ -215,7 +215,7 @@ class FabricCompactor:
         """Publish a projection checkpoint off the event loop. Never raises; any failure leaves the publish pending."""
         if self._projection_publisher is None:
             log.warning("fabric compaction cannot publish a projection checkpoint: no publisher is wired")
-            self._projection_retry_due = True
+            self._projection_retry_due = False  # configuration cannot change between ticks
             return "projection checkpoint deferred (no publisher)"
         try:
             await asyncio.to_thread(self._projection_publisher, self.settings.projection_lock_wait_seconds)

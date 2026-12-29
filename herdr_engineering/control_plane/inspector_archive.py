@@ -248,7 +248,7 @@ class InspectorArchiver:
         """Publish a projection checkpoint off the event loop. Never raises; a failure leaves the publish pending."""
         if self._projection_publisher is None:
             log.warning("inspector archive cannot publish a projection checkpoint: no publisher is wired")
-            self._projection_retry_due = True
+            self._projection_retry_due = False  # configuration cannot change between ticks
             return "projection checkpoint deferred (no publisher)"
         try:
             await asyncio.to_thread(self._projection_publisher, self.settings.projection_lock_wait_seconds)
