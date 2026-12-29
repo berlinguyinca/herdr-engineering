@@ -4,6 +4,7 @@ Real Postgres, no mocks. The tool's whole claim is that it measures and plans an
 hold that: sizes come from a live database with a real bloat-shaped table, the printed commands are correct for
 both tools, and there is no execution path to take.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -36,10 +37,10 @@ def test_measure_returns_sizes(pg):
     async def go(asyncpg, dsn):
         conn = await asyncpg.connect(dsn)
         try:
+            await conn.execute("CREATE TABLE reclaim_probe (id SERIAL PRIMARY KEY, data TEXT)")
             await conn.execute(
-                "CREATE TABLE reclaim_probe (id SERIAL PRIMARY KEY, data TEXT)")
-            await conn.execute(
-                "INSERT INTO reclaim_probe (data) SELECT repeat('x', 400) FROM generate_series(1, 2000)")
+                "INSERT INTO reclaim_probe (data) SELECT repeat('x', 400) FROM generate_series(1, 2000)"
+            )
             return await measure(conn)
         finally:
             await conn.close()
@@ -47,7 +48,9 @@ def test_measure_returns_sizes(pg):
     sizes = asyncio.run(go(*pg))
     assert sizes["database_size_bytes"] > 0
     names = {t["name"] for t in sizes["tables"]}
-    assert "reclaim_probe" in names, f"the table we just filled is missing from the report: {sorted(names)}"
+    assert "reclaim_probe" in names, (
+        f"the table we just filled is missing from the report: {sorted(names)}"
+    )
     probe = next(t for t in sizes["tables"] if t["name"] == "reclaim_probe")
     assert probe["size_bytes"] > 0
 
@@ -59,13 +62,16 @@ def test_measure_does_not_report_partitions_as_their_own_tables(pg):
         conn = await asyncpg.connect(dsn)
         try:
             await conn.execute(
-                "CREATE TABLE reclaim_part (day DATE NOT NULL, n INT) PARTITION BY RANGE (day)")
+                "CREATE TABLE reclaim_part (day DATE NOT NULL, n INT) PARTITION BY RANGE (day)"
+            )
             await conn.execute(
                 "CREATE TABLE reclaim_part_a PARTITION OF reclaim_part"
-                " FOR VALUES FROM ('2026-01-01') TO ('2026-02-01')")
+                " FOR VALUES FROM ('2026-01-01') TO ('2026-02-01')"
+            )
             await conn.execute(
                 "CREATE TABLE reclaim_part_b PARTITION OF reclaim_part"
-                " FOR VALUES FROM ('2026-02-01') TO ('2026-03-01')")
+                " FOR VALUES FROM ('2026-02-01') TO ('2026-03-01')"
+            )
             await conn.execute("INSERT INTO reclaim_part VALUES (DATE '2026-02-15', 1)")
             return await measure(conn)
         finally:
@@ -120,7 +126,9 @@ def test_the_parser_offers_no_execute_flag():
     built: list[argparse.ArgumentParser] = []
     real_init = argparse.ArgumentParser.__init__
 
-    def spy_init(self, *a, **kw):  # the parser is captured the moment main() builds it, before parse_args raises
+    def spy_init(
+        self, *a, **kw
+    ):  # the parser is captured the moment main() builds it, before parse_args raises
         real_init(self, *a, **kw)
         built.append(self)
 
@@ -149,8 +157,22 @@ def test_the_record_written_by_main_says_executed_false(pg, tmp_path, monkeypatc
     from scripts.reclaim_space import main
 
     out = tmp_path / "record.json"
-    assert main(["--dsn", dsn, "--tables", "some_table", "--tool", "vacuum",
-                 "--output", str(out), "--json"]) == 0
+    assert (
+        main(
+            [
+                "--dsn",
+                dsn,
+                "--tables",
+                "some_table",
+                "--tool",
+                "vacuum",
+                "--output",
+                str(out),
+                "--json",
+            ]
+        )
+        == 0
+    )
     record = json.loads(out.read_text())
     assert record["executed"] is False
     assert record["tool"] == "vacuum"
@@ -164,5 +186,54 @@ def test_script_exists():
 
 def test_repack_preserves_sql_identifier_as_one_shell_word():
     import shlex
+
     name = 'Mix" $var'
     assert shlex.split(plan([name])[0]) == ["pg_repack", "--table", '"Mix"" $var"', "--no-order"]
+
+
+def test_before_file_option_loads_prior_record(pg, tmp_path, capsys):
+    import json
+
+    from scripts.reclaim_space import main
+
+    driver, dsn = pg
+    before = tmp_path / "before.json"
+    after = tmp_path / "after.json"
+    assert main(["--dsn", dsn, "--output", str(before), "--json"]) == 0
+    original = json.loads(before.read_text())
+
+    async def add_table():
+        conn = await driver.connect(dsn)
+        try:
+            await conn.execute("CREATE TABLE measured AS SELECT generate_series(1,100) AS id")
+        finally:
+            await conn.close()
+
+    asyncio.run(add_table())
+    args = ["--dsn", dsn, "--before", str(before)]
+    assert main([*args, "--output", str(after)]) == 0
+    record = json.loads(after.read_text())
+    assert record["before"] == original["before"]
+    assert record["delta"]["tables"]["measured"] > 0
+    assert (
+        record["delta"]["database_size_bytes"]
+        == record["after"]["database_size_bytes"] - record["before"]["database_size_bytes"]
+    )
+    assert record["executed"] is False
+    assert "Delta:" in capsys.readouterr().out
+    assert main([*args, "--output", str(before)]) == 1
+    assert json.loads(before.read_text()) == original
+    original["before"]["database_name"] = "different"
+    before.write_text(json.dumps(original))
+    assert main(args) == 1
+
+
+@pytest.mark.parametrize(
+    "raw", ["null", "{", "[]", '{"before":{"database_name":"postgres","tables":[]}}']
+)
+def test_rejects_incomplete_before_records(tmp_path, raw):
+    from scripts.reclaim_space import main
+
+    src = tmp_path / "incomplete.json"
+    src.write_text(raw)
+    assert main(["--dsn", "unused", "--before", str(src)]) == 1
