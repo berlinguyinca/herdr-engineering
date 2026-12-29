@@ -59,6 +59,7 @@ from .journal_suppression import JournalSuppression
 from .mission_activity import ENTITY_TYPE as MISSION_ACTIVITY_ENTITY
 from .mission_activity import RETENTION_SECONDS as MISSION_ACTIVITY_RETENTION_S
 from .mission_activity import MissionActivityStore
+from .private_replay import identity_export
 from .redact import redact_payload
 from .service_catalog import (
     INACTIVE,
@@ -238,6 +239,9 @@ class ControlPlaneRepo:
         self._usage_row_lock = threading.RLock()  # request_id dedupe + write must be atomic
         self._agent_projection_lock = threading.RLock()
         self._agent_records = {}
+        self._identity_audit = None
+        self._agent_identity_counts = {}
+        self._identity_prefix = {}
         self._agent_identity_history = []
         self._agent_sequence = 0
         self._sink = sink
@@ -287,6 +291,8 @@ class ControlPlaneRepo:
         self._listeners = set()  # pub/sub for the SSE live stream (Spec §52)
         self.collab_quarantine_reasons = []
         self.collab_quarantine = []  # foreign 'collab' rows found at startup (never replayed)
+        self._collab_count = 0
+        self._pending_collab_replay = None
         self._collab_replay = []  # durable HCN events diverted out of the shared streams
         self.agent_identities = AgentIdentityRegistry(persist=self._persist_agent_projection,
             verify_noop=bool(getattr(self._sink, "verify_agent_identity_noop", False)))
@@ -695,8 +701,14 @@ class ControlPlaneRepo:
 
     def _remember_agent_projection(self, event):
         self._agent_sequence = max(self._agent_sequence, int(event["sequence"]))
-        self._agent_records[(event["entity_type"], event["entity_id"])] = event
+        key = event["entity_type"], event["entity_id"]
+        previous = self._agent_records.get(key)
+        self._agent_records[key] = event
         if event["entity_type"] == "agent_identity":
+            if self._identity_audit is not None:
+                if not previous or previous.get("event_id") != event.get("event_id"):
+                    self._agent_identity_counts[key[1]] += 1
+                return
             if not any(old.get("event_id") == event.get("event_id") for old in self._agent_identity_history):
                 self._agent_identity_history.append(copy.deepcopy(event))
 
@@ -3893,12 +3905,14 @@ class ControlPlaneRepo:
             "ci_history_truncated": sorted(self._ci_history_truncated),
             "agent_projections": copy.deepcopy([self._agent_records[key]
                                                 for key in sorted(self._agent_records)]),
-            "agent_identity_history": copy.deepcopy(self._agent_identity_history),
+            "agent_identity_history": identity_export(self),
         }
 
     def import_state(self, state):
         """Restore state from an export (used by restore tests / recovery)."""
         self._durable_history = None
+        self._collab_count = 0
+        self._pending_collab_replay = None
         self._collab_replay = []
         self.collab_quarantine = []
         self.collab_quarantine_reasons = []
@@ -3994,6 +4008,9 @@ class ControlPlaneRepo:
         # Summary continuity lives outside transcript retention and public feeds.
         projections = list(state.get("agent_identity_history", [])) + list(state.get("agent_projections", []))
         self._agent_records = {}
+        self._identity_audit = None
+        self._agent_identity_counts = {}
+        self._identity_prefix = {}
         self._agent_identity_history = []
         self._agent_sequence = 0
         private_types = {"agent_identity", "agent_summary"}
@@ -4302,7 +4319,9 @@ class ControlPlaneRepo:
 
     def take_collab_replay(self):
         """Hand the diverted durable HCN events to the collaboration service (once)."""
-        out, self._collab_replay = self._collab_replay, []
+        out = self._pending_collab_replay or self._collab_replay
+        self._pending_collab_replay = None
+        self._collab_replay = []
         return out
 
     # --------------------------------------------------------------- health

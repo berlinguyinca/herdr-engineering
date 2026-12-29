@@ -252,6 +252,34 @@ class PostgresHistory:
         return [{**public_event(row), 'communication_started': row['communication_started'].isoformat()}
                 for row in rows]
 
+    def _identity_export(self, position):
+        return self._call(self._read_private("agent_identity", None, prefix=position))
+
+    def _private_events(self, kind, position=None):
+        if kind not in ("collab", "agent_identity"):
+            raise ValueError("unsupported private replay")
+        return self._call(self._read_private(kind, position))
+
+    async def _read_private(self, kind, position, *, prefix=None):
+        from .bridge import _rebuild_events
+        from .projection_replay import decode_row
+
+        pool = await self._get_pool()
+        async with pool.acquire(timeout=5) as conn, conn.transaction(readonly=True):
+            query = f"""SELECT * FROM {self.table}
+                WHERE entity_type=$1 AND ($2::bigint IS NULL OR projection_position IS NULL OR projection_position <= $2)
+                ORDER BY ingest_timestamp,sequence,event_id COLLATE "C",coalesce(actor->>'id','') COLLATE "C" """
+            rows = [decode_row(r) async for r in conn.cursor(query, kind, position, prefetch=500)]
+        # Mark members of the recovered prefix before normalization strips
+        # projection_position. _rebuild_events(reuse=True) keeps object identity.
+        if prefix is not None:
+            original = {id(r) for r in rows if r["projection_position"] is None or r["projection_position"] <= prefix}
+        streams, _ = _rebuild_events(rows, reuse=True)
+        ordered = [r for stream in streams.values() for r in stream]
+        if prefix is not None:
+            return ordered, [r for r in ordered if id(r) in original]
+        return ordered
+
     def export_events(self):
         return self._call(self._export_events())
 
