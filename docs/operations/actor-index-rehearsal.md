@@ -10,14 +10,16 @@ to run `deploy/control-plane/manual/0059_drop_duplicate_actor_event_indexes.sql`
 The regular migrator never applies this file. The historical migration template
 remains unchanged. The manual migration checks the index definitions and
 protects unique, clustered, partial, covering and replica-identity indexes.
-A short lock timeout limits waiting. The migration blocks writes during the
-check. It aborts if either probe cannot use the protected index when sequential
-scans are discouraged.
+A short lock timeout limits waiting. Dropping indexes blocks reads and writes until commit.
+The migration aborts if either probe misses the protected key when sequential
+scans are discouraged. The covering indexes from 0015 and 0016 may also serve
+that key. The three-key partitioned schema requires a separate review and
+the migration refuses it.
 
 Compare the normally chosen plans with
 `python scripts/check_index_plans.py --dsn "$BEFORE" --after-dsn "$AFTER" --json`.
 Inspect both index lists and confirm only the intended duplicates disappeared.
-The comparison exits nonzero when either after-plan misses the protected index.
+The comparison exits nonzero when either after-plan misses the actor key. The report separately identifies direct use of the unique index.
 A small table can legitimately use a sequential scan. Treat that as inconclusive.
 
 Keep the original indexes in production pending workload-specific plan review,

@@ -79,11 +79,29 @@ async def _plans(conn) -> dict:
         "lookup": "SELECT * FROM public.fabric_events WHERE coalesce(actor->>'id','')='probe' AND event_id='probe'",
         "actor_page": "SELECT event_id FROM public.fabric_events WHERE coalesce(actor->>'id','')='probe' ORDER BY event_id LIMIT 50",
     }
+    keys = {
+        row["name"]
+        for row in await conn.fetch("""SELECT c.relname AS name FROM pg_index i
+        JOIN pg_class c ON c.oid=i.indexrelid
+        JOIN pg_index u ON u.indrelid=i.indrelid
+        JOIN pg_class uc ON uc.oid=u.indexrelid
+        WHERE u.indexrelid=to_regclass('public.uq_fabric_events_actor_event_id')
+          AND u.indrelid='public.fabric_events'::regclass AND u.indisunique AND u.indisvalid
+          AND u.indnkeyatts=2 AND u.indpred IS NULL
+          AND i.indisvalid AND i.indpred IS NULL AND i.indnkeyatts=2
+          AND i.indkey[0]=u.indkey[0] AND i.indkey[1]=u.indkey[1] AND c.relam=uc.relam
+          AND i.indcollation=u.indcollation AND i.indclass=u.indclass AND i.indoption=u.indoption
+          AND pg_get_expr(i.indexprs,i.indrelid)=pg_get_expr(u.indexprs,u.indrelid)""")
+    }
     result = {}
     for name, query in probes.items():
         raw = await conn.fetchval("EXPLAIN (FORMAT JSON) " + query)
         indexes = _plan_indexes(json.loads(raw)[0]["Plan"])
-        result[name] = {"indexes": indexes, "uses_protected": PROTECTED_INDEX in indexes}
+        result[name] = {
+            "indexes": indexes,
+            "uses_protected": PROTECTED_INDEX in indexes,
+            "uses_actor_key": bool(keys.intersection(indexes)),
+        }
     return result
 
 
@@ -126,7 +144,8 @@ def main(argv: list[str] | None = None) -> int:
 
         conn = await asyncpg.connect(dsn)
         try:
-            return await index_report(conn, table=args.table)
+            async with conn.transaction(readonly=True):
+                return await index_report(conn, table=args.table)
         finally:
             await conn.close()
 
@@ -136,7 +155,7 @@ def main(argv: list[str] | None = None) -> int:
     print(json.dumps(report, indent=2) if args.json else _text(report))
     if args.after_dsn:
         plans = report["after"]["plans"]
-        if not plans or not all(p["uses_protected"] for p in plans.values()):
+        if not plans or not all(p["uses_actor_key"] for p in plans.values()):
             return 1
     return 0
 
@@ -156,7 +175,7 @@ def _text(report: dict) -> str:
     for label, data in (("before", report), ("after", report.get("after", {}))):
         for query, plan in data.get("plans", {}).items():
             lines.append(
-                f"{label} {query} indexes={plan['indexes']} uses_protected={plan['uses_protected']}"
+                f"{label} {query} indexes={plan['indexes']} uses_protected={plan['uses_protected']} uses_actor_key={plan['uses_actor_key']}"
             )
     return "\n".join(lines)
 

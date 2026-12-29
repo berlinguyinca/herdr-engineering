@@ -1,5 +1,5 @@
 -- Explicit operator migration, never auto-applied. Rehearse on an isolated restore.
--- Run the report before and after in the same transaction. ROLLBACK the rehearsal.
+-- Use a second restore for the after-plan. See docs/operations/actor-index-rehearsal.md.
 DO $migration$
 DECLARE
     candidate text;
@@ -39,8 +39,21 @@ BEGIN
             $q$SELECT event_id FROM public.fabric_events WHERE coalesce(actor->>'id','')='probe' ORDER BY event_id LIMIT 50$q$
         ] LOOP
             EXECUTE 'EXPLAIN (FORMAT JSON) ' || probe INTO plan;
-            IF NOT jsonb_path_exists(plan::jsonb, '$.**."Index Name" ? (@ == "uq_fabric_events_actor_event_id")') THEN
-                RAISE EXCEPTION 'unique index did not serve the actor/event plan, rolling back';
+            IF NOT EXISTS (
+                SELECT c.relname AS name FROM pg_index i
+                JOIN pg_class c ON c.oid=i.indexrelid
+                JOIN pg_index u ON u.indrelid=i.indrelid
+                JOIN pg_class uc ON uc.oid=u.indexrelid
+                WHERE u.indexrelid=to_regclass('public.uq_fabric_events_actor_event_id')
+                  AND u.indrelid='public.fabric_events'::regclass AND u.indisunique AND u.indisvalid
+                  AND u.indnkeyatts=2 AND u.indpred IS NULL
+                  AND i.indisvalid AND i.indpred IS NULL AND i.indnkeyatts=2
+                  AND i.indkey[0]=u.indkey[0] AND i.indkey[1]=u.indkey[1] AND c.relam=uc.relam
+                  AND i.indcollation=u.indcollation AND i.indclass=u.indclass AND i.indoption=u.indoption
+                  AND pg_get_expr(i.indexprs,i.indrelid)=pg_get_expr(u.indexprs,u.indrelid)
+                  AND c.relname IN (SELECT jsonb_path_query(plan::jsonb, '$.**."Index Name"') #>> '{}')
+            ) THEN
+                RAISE EXCEPTION 'no equivalent actor key served the query, rolling back';
             END IF;
         END LOOP;
     END IF;

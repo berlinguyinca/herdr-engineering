@@ -292,3 +292,33 @@ def test_rehearsal_prints_both_plans_and_keeps_a_live_connection_read_only(pg, c
     output = capsys.readouterr().out
     assert "before lookup" in output and "after actor_page" in output
     assert "uses_protected=True" in output
+
+
+def test_deployed_covering_indexes_survive_and_can_serve_both_probes(pg):
+    from herdr_engineering.control_plane.db import Migrator
+
+    async def go(asyncpg, dsn):
+        conn = await asyncpg.connect(dsn)
+        try:
+            await Migrator(conn).apply(str(MIGRATION_PATH.parent))
+            await conn.execute("""CREATE INDEX fabric_events_actor_event_idx ON fabric_events
+                    ((COALESCE(actor ->> 'id', '')), event_id);
+                INSERT INTO fabric_events(actor,event_id,entity_type,event_type,sequence,source_timestamp)
+                SELECT jsonb_build_object('id',n%5),'event-'||n,'session','SessionCreated',n,now()
+                FROM generate_series(1,5000) n""")
+            await conn.execute("VACUUM ANALYZE fabric_events")
+            sql = (MIGRATION_PATH.parents[1] / "manual" / MIGRATION_PATH.name).read_text()
+            await conn.execute(sql)
+            report = await index_report(conn)
+            names = {i["name"] for i in report["indexes"]}
+            assert {
+                "idx_fabric_events_recovery_instance",
+                "idx_fabric_events_recovery_identity",
+                PROTECTED_INDEX,
+            } <= names
+            assert "fabric_events_actor_event_idx" not in names
+            assert all(plan["uses_actor_key"] for plan in report["plans"].values())
+        finally:
+            await conn.close()
+
+    asyncio.run(go(*pg))
