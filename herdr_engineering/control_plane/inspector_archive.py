@@ -22,8 +22,8 @@ Interactions (all covered by tests/control_plane/test_inspector_archive.py):
 
 * Projection checkpoints. The delete trigger logs one ``D`` change per row. The checkpoint loader refuses a tail that holds
   an inspector ``D`` ("inspector mutation requires complete authoritative replay"), so a checkpoint published BEFORE a
-  pass cannot be used after it. After a drained pass that moved rows the job therefore rebuilds the recovery checkpoint and
-  (``publish_projection_checkpoint``, default true) publishes a new projection checkpoint, the same path the compaction job
+  pass cannot be used after it. Either ``rebuild_checkpoint`` or ``publish_projection_checkpoint`` requests a single
+  new projection checkpoint after the drain. This uses the same path the compaction job
   uses; until that publish succeeds a boot falls back to a complete replay, which is correct, only slower. The publish is
   retried on later ticks.
 * Inspector snapshot. Its covered-row check compares the stored ``event_count`` with the rows at or below the watermark;
@@ -157,13 +157,11 @@ class InspectorArchiver:
     """Run :meth:`tick` from the worker loop; it does nothing until ``interval_seconds`` have passed."""
 
     def __init__(self, settings: InspectorArchiveSettings, *, clock=time.monotonic, pass_clock=time.monotonic,
-                 checkpoint_builder=None, projection_publisher=None):
+                 projection_publisher=None):
         self.settings = settings
         self._clock = clock
         self._pass_clock = pass_clock
         self._last: float | None = None
-        self._rebuild_pending = False
-        self._checkpoint_builder = checkpoint_builder
         self._projection_publisher = projection_publisher       # blocking callable(lock_wait_seconds); None = not wired
         self._projection_pending = False
         self._projection_retry_due = False
@@ -198,14 +196,11 @@ class InspectorArchiver:
         if moved is None:
             return "skipped: another inspector archive is running"
         if moved:
-            self._rebuild_pending = True
             self._projection_pending = True
         if not drained:
             self._last = self._clock() - s.interval_seconds + 60.0       # more to move: come back in a minute
         outcome = f"archived {moved} inspector rows"
-        if self._rebuild_pending and drained and s.rebuild_checkpoint:
-            outcome += "; " + await self._rebuild(conn)
-        if self._projection_pending and drained and s.publish_projection_checkpoint:
+        if self._projection_pending and drained and (s.rebuild_checkpoint or s.publish_projection_checkpoint):
             outcome += "; " + await self._publish_projection()
         return outcome
 
@@ -242,7 +237,7 @@ class InspectorArchiver:
 
     async def _retry_projection(self) -> str | None:
         s = self.settings
-        if not (self._projection_retry_due and self._projection_pending and s.publish_projection_checkpoint
+        if not (self._projection_retry_due and self._projection_pending and (s.rebuild_checkpoint or s.publish_projection_checkpoint)
                 and not s.dry_run):
             return None
         outcome = await self._publish_projection()
@@ -264,20 +259,3 @@ class InspectorArchiver:
         self._projection_pending = False
         self._projection_retry_due = False
         return "projection checkpoint published"
-
-    async def _rebuild(self, conn) -> str:
-        from . import recovery_checkpoint as rc
-        build = self._checkpoint_builder or rc.build_checkpoint
-        try:
-            report = await build(conn)
-        except (rc.CheckpointUnavailable, rc.CheckpointBuildInProgress) as exc:
-            return f"checkpoint rebuild deferred ({type(exc).__name__})"
-        self._rebuild_pending = False
-        outcome = f"checkpoint rebuilt ({report.get('selected_events')} rows selected)"
-        try:
-            outcome += f", pruned {await rc.prune_checkpoints(conn, self.settings.keep_checkpoints)} old generations"
-        except rc.CheckpointBuildInProgress:
-            outcome += ", prune deferred"
-        except Exception as exc:
-            outcome += f", prune failed ({type(exc).__name__})"
-        return outcome

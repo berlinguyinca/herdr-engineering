@@ -30,6 +30,7 @@ PROJECTION_SCHEMA_VERSION = 4
 # NO_STATE_CHANGE: optional inspector mirror writes leave the journal and restored state unchanged.
 # NO_STATE_CHANGE: cli.py checks for legacy artifact ownership on keyed startup without changing projection state.
 # NO_STATE_CHANGE: cli.py builds only the invoked command's argument parser and groups --help. No reducer or captured value changes.
+# NO_STATE_CHANGE: post-drain publication uses the existing projection writer. Its format and policy stay unchanged.
 # NO_STATE_CHANGE: The collaboration log finalizer only releases file descriptors. Replay data and projection state are unchanged.
 # NO_STATE_CHANGE: The Migrator skips comment-only held-back migration files (0059) before they
 # reach the driver. Migration bookkeeping only; no reducer, captured value or restored state changes.

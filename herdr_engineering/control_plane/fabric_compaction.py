@@ -22,12 +22,11 @@ statement that deletes the rows and inserts them into ``fabric_events_archive``,
 rows already listed stay removable (later rows can only make more of a stream interior). Removing rows changes the journal a recovery checkpoint covered. The checkpoint
 loader accepts those deletes (they are ``D`` change rows on ``service`` streams; the checkpoint already reflects each
 service's final state) and rebuilds only the affected service streams from their surviving rows, so the result equals a
-complete replay. Any other delete, update or truncate still forces a complete replay. After a drain the job rebuilds the
-recovery checkpoint (``rebuild_checkpoint``).
+complete replay. Any other delete, update or truncate still forces a complete replay. The legacy recovery generations are left untouched.
 
 The deleted-service streams are rebuilt at load and count against the loader's incremental budget, so a checkpoint older
-than a large backlog drain is rejected and a boot replays the whole journal. With ``publish_projection_checkpoint`` the
-job also publishes a fresh PROJECTION checkpoint (``projection_refresh.refresh_checkpoint``, the path the worker's
+than a large backlog drain is rejected and a boot replays the whole journal. With either ``rebuild_checkpoint`` or
+``publish_projection_checkpoint`` the job publishes a fresh PROJECTION checkpoint (``projection_refresh.refresh_checkpoint``, the path the worker's
 refresh thread uses) after a drained pass that moved rows, so the next boot finds one that already covers the deletes.
 Lock order: the compaction advisory lock (``_LOCK``) is released when the move ends, and only then does the publish take
 the materializer lock (on its own connection, waiting up to ``projection_lock_wait_seconds``); the two are never held
@@ -150,14 +149,12 @@ async def sync_archive_columns(conn) -> list[str]:
 class FabricCompactor:
     """Run :meth:`tick` from the worker loop; it does nothing until ``interval_seconds`` have passed."""
 
-    def __init__(self, settings: CompactionSettings, *, clock=time.monotonic, pass_clock=time.monotonic, checkpoint_builder=None,
+    def __init__(self, settings: CompactionSettings, *, clock=time.monotonic, pass_clock=time.monotonic,
                  projection_publisher=None):
         self.settings = settings
         self._clock = clock
         self._pass_clock = pass_clock       # times one pass against max_pass_seconds; the tick clock only paces ticks
         self._last: float | None = None
-        self._rebuild_pending = False
-        self._checkpoint_builder = checkpoint_builder
         self._projection_publisher = projection_publisher     # blocking callable(lock_wait_seconds); None = not wired
         self._projection_pending = False
         self._projection_retry_due = False    # a publish was attempted and deferred: retry it on every tick
@@ -195,14 +192,11 @@ class FabricCompactor:
                 "AND entity_type IS DISTINCT FROM 'inspector'",      # inspector rows are accounted for by the snapshot
                 s.archive_retention_days * 86400.0)).split()[-1])
         if moved:
-            self._rebuild_pending = True
             self._projection_pending = True
         if not drained:
             self._last = self._clock() - s.interval_seconds + 60.0       # more to drain: come back in a minute
         outcome = f"archived {moved} rows, purged {purged} from the archive"
-        if self._rebuild_pending and drained and s.rebuild_checkpoint:
-            outcome += "; " + await self._rebuild(conn)
-        if self._projection_pending and drained and s.publish_projection_checkpoint:
+        if self._projection_pending and drained and (s.rebuild_checkpoint or s.publish_projection_checkpoint):
             outcome += "; " + await self._publish_projection()      # after _move released _LOCK: never nested
         return outcome
 
@@ -210,7 +204,7 @@ class FabricCompactor:
         """On a tick inside the interval: retry a deferred publish only. No compaction work, no connection used; the
         wait is the short ``projection_lock_wait_seconds``. Returns None when there is nothing to retry."""
         s = self.settings
-        if not (self._projection_retry_due and self._projection_pending and s.publish_projection_checkpoint
+        if not (self._projection_retry_due and self._projection_pending and (s.rebuild_checkpoint or s.publish_projection_checkpoint)
                 and not s.dry_run):
             return None
         outcome = await self._publish_projection()
@@ -275,20 +269,3 @@ class FabricCompactor:
 
     async def _sync_archive_columns(self, conn) -> list[str]:
         return await sync_archive_columns(conn)
-
-    async def _rebuild(self, conn) -> str:
-        from . import recovery_checkpoint as rc
-        build = self._checkpoint_builder or rc.build_checkpoint
-        try:
-            report = await build(conn)
-        except (rc.CheckpointUnavailable, rc.CheckpointBuildInProgress) as exc:
-            return f"checkpoint rebuild deferred ({type(exc).__name__})"
-        self._rebuild_pending = False
-        outcome = f"checkpoint rebuilt ({report.get('selected_events')} rows selected)"
-        try:
-            outcome += f", pruned {await rc.prune_checkpoints(conn, self.settings.keep_checkpoints)} old generations"
-        except rc.CheckpointBuildInProgress:
-            outcome += ", prune deferred"
-        except Exception as exc:    # the rebuild already succeeded: a failed prune retries on the next rebuild
-            outcome += f", prune failed ({type(exc).__name__})"
-        return outcome

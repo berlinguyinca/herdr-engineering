@@ -6316,7 +6316,7 @@ def _worker_fabric_compactor(fleet_config_path):
     if not settings.enabled:
         return None
     publisher = None
-    if settings.publish_projection_checkpoint and cp.get("pg_dsn"):
+    if (settings.rebuild_checkpoint or settings.publish_projection_checkpoint) and cp.get("pg_dsn"):
         from .control_plane.projection_refresh import refresh_checkpoint
         dsn, aliases, limits = cp["pg_dsn"], _host_aliases_from(cp), cp.get("inspector_limits") or {}
         budgets = _checkpoint_budgets_from(cp)
@@ -6348,7 +6348,7 @@ def _worker_inspector_archiver(fleet_config_path):
     if not settings.enabled:
         return None
     publisher = None
-    if settings.publish_projection_checkpoint and cp.get("pg_dsn"):
+    if (settings.rebuild_checkpoint or settings.publish_projection_checkpoint) and cp.get("pg_dsn"):
         from .control_plane.projection_refresh import refresh_checkpoint
         dsn, aliases, limits = cp["pg_dsn"], _host_aliases_from(cp), cp.get("inspector_limits") or {}
         budgets = _checkpoint_budgets_from(cp)
