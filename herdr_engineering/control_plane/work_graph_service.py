@@ -12,6 +12,7 @@ import json
 import logging
 import threading
 from collections.abc import Callable, Mapping
+from concurrent.futures import CancelledError
 from typing import Any
 
 from . import workspace_contracts as wc
@@ -89,7 +90,10 @@ class WorkGraphService:
         self.store = None
 
     def _run(self, coro, timeout: float = 60.0):
-        return self._submit(coro).result(timeout)
+        try:
+            return self._submit(coro).result(timeout)
+        except CancelledError as exc:
+            raise Unavailable("work graph request cancelled") from exc
 
     async def _connect(self) -> None:
         async with self._connect_lock:
@@ -98,13 +102,15 @@ class WorkGraphService:
 
     async def _open_pool(self) -> None:
         import asyncpg
-        self._pool = await asyncpg.create_pool(self.dsn, min_size=1, max_size=6, init=init_connection, command_timeout=30)
-        have = await self._pool.fetchval("SELECT to_regclass('wg_entity') IS NOT NULL")
-        if not have:
-            await self._pool.close()
-            self._pool = None
-            raise Unavailable("work graph tables are not migrated (apply migration 0034)")
-        self.store = WorkGraphStore(self._pool, artifact_ok=self.artifact_ok)
+        pool = await asyncpg.create_pool(self.dsn, min_size=1, max_size=6, init=init_connection, command_timeout=30)
+        try:
+            if not await pool.fetchval("SELECT to_regclass('wg_entity') IS NOT NULL"):
+                raise Unavailable("work graph tables are not migrated (apply migration 0034)")
+            store = WorkGraphStore(pool, artifact_ok=self.artifact_ok)
+        except BaseException:
+            pool.terminate()
+            raise
+        self._pool, self.store = pool, store
 
     async def _boot(self) -> None:
         try:

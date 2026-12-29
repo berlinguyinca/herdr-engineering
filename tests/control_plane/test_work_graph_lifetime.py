@@ -50,3 +50,26 @@ def test_close_does_not_start_an_unused_service(wg_pg):
     with pytest.raises(Unavailable):
         graph.status()
     assert graph._loop is None
+
+
+def test_closing_an_inflight_query_returns_unavailable_and_drains_connection(wg_pg):
+    from concurrent.futures import ThreadPoolExecutor
+
+    graph = WorkGraphService(wg_pg["dsn"], autostart=False)
+    graph.status()
+    started = threading.Event()
+
+    async def query():
+        async with graph._pool.acquire() as conn:
+            started.set()
+            await conn.execute("SELECT pg_sleep(30)")
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        future = executor.submit(graph._run, query())
+        try:
+            assert started.wait(3)
+        finally:
+            graph.close()
+        with pytest.raises(Unavailable):
+            future.result(3)
+    assert graph._loop.is_closed() and graph._pool is None
