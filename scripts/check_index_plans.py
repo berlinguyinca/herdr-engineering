@@ -138,6 +138,8 @@ def main(argv: list[str] | None = None) -> int:
         "--after-dsn", help="Second private restore with the manual migration applied"
     )
     args = parser.parse_args(argv)
+    if args.after_dsn and args.table != _TABLE:
+        parser.error("--after-dsn requires --table fabric_events")
 
     async def run(dsn):
         import asyncpg

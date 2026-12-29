@@ -275,7 +275,7 @@ def test_manual_cutover_rejects_name_collision(pg):
     asyncio.run(go(*pg))
 
 
-def test_rehearsal_prints_both_plans_and_keeps_a_live_connection_read_only(pg, capsys):
+def test_rehearsal_prints_both_plans(pg, capsys):
     from scripts.check_index_plans import main
 
     asyncpg, dsn = pg
@@ -322,3 +322,31 @@ def test_deployed_covering_indexes_survive_and_can_serve_both_probes(pg):
             await conn.close()
 
     asyncio.run(go(*pg))
+
+
+def test_missing_unique_refuses_removal_and_comparison(pg, capsys):
+    from scripts.check_index_plans import main
+
+    asyncpg, dsn = pg
+
+    async def setup():
+        conn = await asyncpg.connect(dsn)
+        try:
+            await conn.execute(
+                _fabric_events_sql(
+                    ["ALTER INDEX uq_fabric_events_actor_event_id RENAME TO original"]
+                )
+            )
+            with pytest.raises(asyncpg.RaiseError, match="missing valid"):
+                await conn.execute(
+                    (MIGRATION_PATH.parents[1] / "manual" / MIGRATION_PATH.name).read_text()
+                )
+        finally:
+            await conn.close()
+
+    asyncio.run(setup())
+    assert main(["--dsn", dsn, "--after-dsn", dsn]) == 1
+    with pytest.raises(SystemExit) as exc:
+        main(["--dsn", dsn, "--table", "other", "--after-dsn", dsn])
+    assert exc.value.code == 2
+    assert "fabric_events" in capsys.readouterr().err

@@ -8,7 +8,7 @@ DECLARE
     changed boolean := false;
 BEGIN
     PERFORM set_config('lock_timeout', '3s', true);
-    LOCK TABLE public.fabric_events IN SHARE MODE;
+    LOCK TABLE public.fabric_events IN ACCESS EXCLUSIVE MODE;
     IF NOT EXISTS (
         SELECT 1 FROM pg_index WHERE indexrelid=to_regclass('public.uq_fabric_events_actor_event_id')
             AND indrelid='public.fabric_events'::regclass AND indisunique AND indisvalid

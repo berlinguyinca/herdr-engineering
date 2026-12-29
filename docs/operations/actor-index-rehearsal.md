@@ -10,7 +10,7 @@ to run `deploy/control-plane/manual/0059_drop_duplicate_actor_event_indexes.sql`
 The regular migrator never applies this file. The historical migration template
 remains unchanged. The manual migration checks the index definitions and
 protects unique, clustered, partial, covering and replica-identity indexes.
-A short lock timeout limits waiting. Dropping indexes blocks reads and writes until commit.
+A short lock timeout limits waiting. The rehearsal locks the table against reads and writes from the outset to avoid a lock upgrade. Commit or roll back promptly.
 The migration aborts if either probe misses the protected key when sequential
 scans are discouraged. The covering indexes from 0015 and 0016 may also serve
 that key. The three-key partitioned schema requires a separate review and
