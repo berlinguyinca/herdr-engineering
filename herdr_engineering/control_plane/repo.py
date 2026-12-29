@@ -59,7 +59,7 @@ from .journal_suppression import JournalSuppression
 from .mission_activity import ENTITY_TYPE as MISSION_ACTIVITY_ENTITY
 from .mission_activity import RETENTION_SECONDS as MISSION_ACTIVITY_RETENTION_S
 from .mission_activity import MissionActivityStore
-from .private_replay import identity_export, next_digest
+from .private_replay import identity_export
 from .redact import redact_payload
 from .service_catalog import (
     INACTIVE,
@@ -707,7 +707,6 @@ class ControlPlaneRepo:
             if self._identity_audit is not None:
                 if not previous or previous.get("event_id") != event.get("event_id"):
                     self._agent_identity_counts[key[1]] += 1
-                    self._identity_prefix[key[1]] = next_digest(self._identity_prefix.get(key[1], b""), event)
                 return
             if not any(old.get("event_id") == event.get("event_id") for old in self._agent_identity_history):
                 self._agent_identity_history.append(copy.deepcopy(event))

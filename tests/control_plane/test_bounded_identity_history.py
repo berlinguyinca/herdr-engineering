@@ -1,5 +1,6 @@
 """Private history is replayed faithfully and released only after the complete fold."""
 
+import asyncpg
 import pytest
 
 from herdr_engineering.control_plane.bridge import PostgresSource, load_into
@@ -100,3 +101,30 @@ def test_audit_refuses_a_missing_head_even_if_a_new_row_takes_its_place(live):
     )
     with pytest.raises(ValueError, match="history changed"):
         repo.export_state()
+
+
+def test_export_includes_intermediate_renames_from_an_independent_writer(live):
+    from herdr_engineering.control_plane.agent_identity import AgentIdentityVersionConflict
+
+    first, source, conn, run = live
+    first.upsert_session("one", name="Ada")
+    first.get_session("one")
+    load_into(first, source)
+    dsn = source._dsn
+    second_conn = run(asyncpg.connect(dsn))
+    other = PostgresSource(dsn=dsn)
+    try:
+        second = ControlPlaneRepo(sink=DurableEventSink(dsn=dsn, conn=second_conn, run=run))
+        load_into(second, other)
+        second.rename_agent("one", "Barbara", 1)
+        second.rename_agent("one", "Grace", 2)
+        with pytest.raises(AgentIdentityVersionConflict):
+            first.rename_agent("one", "Sophie", 1)
+        backup = first.export_state()
+        assert [e["payload"]["version"] for e in backup["agent_identity_history"]] == [1, 2, 3]
+        restored = ControlPlaneRepo()
+        restored.import_state(backup)
+        assert restored.get_session("one")["display_name"] == "Grace"
+    finally:
+        run(second_conn.close())
+        other.close()

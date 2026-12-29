@@ -59,11 +59,11 @@ def _identity_digest(rows):
     chains = {}
     for row in rows:
         key = row["entity_id"]
-        chains[key] = next_digest(chains.get(key, b""), row)
+        chains[key] = _next_digest(chains.get(key, b""), row)
     return chains
 
 
-def next_digest(previous, row):
+def _next_digest(previous, row):
     return hashlib.sha256(previous + _fingerprint([row])).digest()
 
 
@@ -74,15 +74,21 @@ def identity_export(repo):
     if repo._identity_audit is None:
         return deepcopy(repo._agent_identity_history)
     with repo._agent_projection_lock:
-        rows = repo._identity_audit._private_events("agent_identity")
-        remaining = repo._agent_identity_counts.copy()
-        expected = repo._identity_prefix.copy()
-    prefix = []
-    for row in rows:
-        key = row["entity_id"]
-        if remaining[key] > 0:
-            prefix.append(row)
-            remaining[key] -= 1
-    if _identity_digest(prefix) != expected:
-        raise ValueError("agent identity history changed after recovery")
+        rows, prefix = repo._identity_audit._identity_export(repo._checkpoint_coverage["position"])
+        # A conflict can acknowledge only the winner of several concurrent
+        # renames. Other writers' intermediate rows belong in the backup.
+        heads = {
+            key: row for (kind, key), row in repo._agent_records.items() if kind == "agent_identity"
+        }
+        for row in rows:
+            key = row["entity_id"]
+            if heads.get(key) == row:
+                del heads[key]
+        counts = Counter(row["entity_id"] for row in rows)
+        if (
+            heads
+            or _identity_digest(prefix) != repo._identity_prefix
+            or any(counts[k] < n for k, n in repo._agent_identity_counts.items())
+        ):
+            raise ValueError("agent identity history changed after recovery")
     return rows
