@@ -103,3 +103,12 @@ def test_failure_rolls_back_progress(connection):
         call(run_batch(conn, BackfillConfig(enabled=True, dry_run=False)))
     assert call(conn.fetchval("SELECT count(*) FROM inspector_backfill_cursor")) == 0
     assert call(conn.fetchval("SELECT count(*) FROM rollup_seen")) == 0
+
+
+def test_invalid_detail_identifies_row_without_advancing(connection):
+    conn, call = connection
+    call(seed(conn))
+    call(conn.execute("UPDATE fabric_events SET payload=NULL WHERE event_id='a'"))
+    with pytest.raises(ValueError, match="fabric_events.*event_id=a"):
+        call(run_batch(conn, BackfillConfig(enabled=True, dry_run=False)))
+    assert call(conn.fetchval("SELECT count(*) FROM inspector_backfill_cursor")) == 0

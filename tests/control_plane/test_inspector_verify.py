@@ -1,6 +1,6 @@
 """Verify the cutover against a private, migrated PostgreSQL journal and archive."""
 
-from herdr_engineering.control_plane.inspector_backfill import BackfillConfig, run
+from herdr_engineering.control_plane.inspector_backfill import BackfillConfig, run, run_batch
 from herdr_engineering.control_plane.inspector_verify import verify
 from tests.control_plane.test_inspector_backfill import connection as private_db
 from tests.control_plane.test_inspector_backfill import seed
@@ -11,6 +11,9 @@ connection = private_db
 def test_verification_refuses_missing_or_partial_backfill(connection):
     conn, call = connection
     call(seed(conn))
+    assert not call(verify(conn, 5, 7)).ok
+    partial = call(run_batch(conn, BackfillConfig(enabled=True, dry_run=False, batch_size=1)))
+    assert partial.applied == 1 and not partial.complete
     assert not call(verify(conn, 5, 7)).ok
     assert call(conn.fetchval("SELECT count(*) FROM verification_record WHERE ok")) == 0
 

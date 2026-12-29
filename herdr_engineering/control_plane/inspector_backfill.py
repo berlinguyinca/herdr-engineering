@@ -93,6 +93,11 @@ async def _batch(conn: Connection, cfg: BackfillConfig) -> BatchResult:
         for name in ("payload", "actor"):
             if isinstance(event[name], str):
                 event[name] = json.loads(event[name])
+        payload = event["payload"]
+        if not isinstance(payload, dict) or payload.get("kind") != event["event_type"].removeprefix(
+            "inspector."
+        ):
+            raise ValueError(f"invalid inspector payload in {source} event_id={event['event_id']}")
         write = insert_inspector_event if event["ingest_timestamp"] >= cutoff else apply_event
         applied += int(await write(conn, event))
     if end:
