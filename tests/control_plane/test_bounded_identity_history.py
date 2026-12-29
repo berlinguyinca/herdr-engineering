@@ -128,3 +128,33 @@ def test_export_includes_intermediate_renames_from_an_independent_writer(live):
     finally:
         run(second_conn.close())
         other.close()
+
+
+def test_checkpoint_tail_preserves_null_receipts_and_detects_altered_identity_prefix(live):
+    repo, source, conn, run = live
+    repo.upsert_session("one", name="Ada")
+    repo.get_session("one")
+    repo.rename_agent("one", "Grace", 1)
+    seed_collab(conn, run)
+    run(
+        conn.execute(
+            "UPDATE fabric_events SET evidence_refs='null'::jsonb WHERE entity_type IN ('collab','agent_identity')"
+        )
+    )
+    publisher = PostgresSource(dsn=source._dsn, checkpoint_publish=True)
+    try:
+        load_into(ControlPlaneRepo(), publisher)
+    finally:
+        publisher.close()
+    repo.upsert_session("two", name="Barbara")
+    load_into(repo, source)
+    assert source.recovery_info["mode"] == "checkpoint"
+    assert source.recovery_info["tail_events"] > 0
+    assert len(list(repo.take_collab_replay())) == 1000
+    assert len(repo.export_state()["agent_identity_history"]) >= 2
+    run(
+        conn.execute("""UPDATE fabric_events SET payload=payload||'{"extra":"changed"}'::jsonb
+                      WHERE entity_type='agent_identity' AND entity_id='one' AND payload->>'version'='1'""")
+    )
+    with pytest.raises(ValueError, match="history changed"):
+        repo.export_state()

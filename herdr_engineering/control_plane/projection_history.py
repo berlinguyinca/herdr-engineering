@@ -248,12 +248,14 @@ class PostgresHistory:
 
     async def _read_private(self, kind, position, *, prefix=None):
         from .bridge import _rebuild_events
+        from .projection_replay import decode_row
+
         pool = await self._get_pool()
         async with pool.acquire(timeout=5) as conn, conn.transaction(readonly=True):
             query = f"""SELECT * FROM {self.table}
                 WHERE entity_type=$1 AND ($2::bigint IS NULL OR projection_position IS NULL OR projection_position <= $2)
                 ORDER BY ingest_timestamp,sequence,event_id COLLATE "C",coalesce(actor->>'id','') COLLATE "C" """
-            rows = [dict(r) async for r in conn.cursor(query,kind,position,prefetch=500)]
+            rows = [decode_row(r) async for r in conn.cursor(query, kind, position, prefetch=500)]
         # Mark members of the recovered prefix before normalization strips
         # projection_position. _rebuild_events(reuse=True) keeps object identity.
         if prefix is not None:
