@@ -32,6 +32,47 @@ _COLUMNS = ("event_id, schema_version, source_timestamp, ingest_timestamp, entit
             "session_id, sequence, event_type, payload")
 _VALID = "entity_type = 'inspector' AND entity_id IS NOT NULL AND entity_id <> ''"
 _LIVE = "fabric_events"
+# Restore the journal row shape expected by the replay machinery. Only table
+# snapshots carry the prefix, so equal counts cannot cross a mode transition.
+TABLE_SOURCE = """(SELECT event_id, 1 AS schema_version, source_timestamp, ingest_time AS ingest_timestamp,
+    'inspector'::text AS entity_type, session_id AS entity_id, NULL::text AS mission_id,
+    session_id, sequence, 'inspector.' || event_kind AS event_type, payload FROM inspector_events) AS detail"""
+_TABLE_PREFIX = "tables:"
+
+
+def matches_basis(row, tables: bool) -> bool:
+    return str(row.get("fingerprint", "")).startswith(_TABLE_PREFIX) == tables
+
+
+async def require_table_coverage(conn) -> None:
+    """Refuse a partial cutover while durable kinds still require equivalent replay.
+
+    A rollup alone cannot reconstruct a session. The existing replay cursor
+    also cannot disambiguate two actors sharing a sequence and event ID.
+    """
+    if await conn.fetchval("""
+        SELECT EXISTS(SELECT 1 FROM inspector_events
+                       WHERE sequence IS NULL OR source_timestamp IS NULL OR coalesce(session_id, '')='')
+            OR EXISTS(SELECT 1 FROM inspector_events GROUP BY sequence,event_id HAVING count(*) > 1)
+    """):
+        raise ValueError("inspector detail lacks unambiguous replay keys")
+    for table in ("fabric_events", "fabric_events_archive"):
+        if await conn.fetchval(f"""
+            SELECT EXISTS(SELECT 1 FROM {table} j
+              WHERE j.entity_type='inspector' AND coalesce(j.entity_id,'') <> ''
+                AND NOT EXISTS (SELECT 1 FROM inspector_events d
+                  WHERE d.event_id=j.event_id AND d.actor_id=coalesce(j.actor->>'id','')
+                    AND d.sequence=j.sequence AND d.session_id=j.entity_id
+                    AND d.ingest_time=j.ingest_timestamp AND d.source_timestamp=j.source_timestamp
+                    AND d.payload=j.payload AND 'inspector.'||d.event_kind=j.event_type))
+        """):
+            raise ValueError("inspector detail does not cover the replay journal")
+
+
+async def table_count(conn, watermark: int) -> int:
+    return int(await conn.fetchval("SELECT count(*) FROM inspector_events WHERE sequence <= $1", watermark))
+
+
 # Rows the archive job moved out of fabric_events still count toward a snapshot's event_count, so a full rebuild reads both.
 _WITH_ARCHIVE = f"(SELECT {_COLUMNS} FROM fabric_events UNION ALL SELECT {_COLUMNS} FROM fabric_events_archive) AS fe"
 # No writer leaves a row in both tables: the archive job and fabric_compaction each move rows in one statement (DELETE ...
@@ -306,7 +347,8 @@ def apply_to_store(store: InspectorStore, row: dict | None, events: list[dict], 
 class SnapshotWriter:
     """Run :meth:`tick` from the worker loop; it does nothing until ``interval`` seconds have passed."""
 
-    def __init__(self, make_store, *, interval: float = 600.0, settle: float = 60.0, clock=time.monotonic):
+    def __init__(self, make_store, *, interval: float = 600.0, settle: float = 60.0, clock=time.monotonic, tables: bool = False):
+        self.tables = tables
         self._make_store = make_store
         self.interval = interval
         self.settle = settle
@@ -333,6 +375,8 @@ class SnapshotWriter:
         return self.last_outcome
 
     async def _advance(self, conn) -> str:
+        if self.tables:
+            await require_table_coverage(conn)
         if self._shadow is None:
             self._shadow = await self._seed(conn)
             if self._shadow.replay_count == 0 and self._shadow.replay_watermark < 0:
@@ -352,8 +396,8 @@ class SnapshotWriter:
 
     async def _seed(self, conn) -> InspectorStore:
         shadow = self._make_store()
-        row = await conn.fetchrow("SELECT watermark, event_count, body FROM inspector_snapshots WHERE id = 1")
-        if row is not None:
+        row = await conn.fetchrow("SELECT watermark, event_count, body, fingerprint FROM inspector_snapshots WHERE id = 1")
+        if row is not None and matches_basis(row, self.tables):
             try:
                 state = decode(row["body"])
                 cursor = _cursor_of(state)
@@ -398,6 +442,11 @@ class SnapshotWriter:
     async def _covered(self, conn, watermark: int, cutoff=None, *, distinct: bool = False) -> int:
         """Settled inspector rows at or below ``watermark``, archived ones included. ``cutoff`` is the fixed time a replay read
         with; without it, rows settle by age at the time of the query."""
+        if self.tables:
+            bound = "now() - make_interval(secs => $2)" if cutoff is None else "$2"
+            return int(await conn.fetchval(
+                f"SELECT count(*) FROM inspector_events WHERE sequence <= $1 AND ingest_time < {bound}",
+                watermark, self.settle if cutoff is None else cutoff))
         if cutoff is None:
             live = await conn.fetchval(f"SELECT count(*) FROM fabric_events WHERE {_VALID} AND sequence <= $1 "
                                        "AND ingest_timestamp < now() - make_interval(secs => $2)", watermark, self.settle)
@@ -415,7 +464,7 @@ class SnapshotWriter:
         was 2-3 GB), then the rows are fetched ``_PAGE`` at a time in key order by fabric sequence and hydrated. Both passes
         read the rows settled before one cutoff, so they see the same log. Ties on the key keep (sequence, event_id) order.
         Returns the rows replayed and that cutoff, which the caller counts the log with."""
-        source = await _source(conn, True)
+        source = TABLE_SOURCE if self.tables else await _source(conn, True)
         cutoff = await conn.fetchval("SELECT now() - make_interval(secs => $1)", self.settle)
 
         def follow(sequence: int, event_id: str) -> None:
@@ -430,7 +479,7 @@ class SnapshotWriter:
         ``_PAGE`` rows at a time, in (fabric-sequence, event_id) order. ``archived`` also reads the archive table (a full
         rebuild; an incremental fetch is above every archived row). ``self._cursor`` follows the last row yielded."""
         last, last_id = cursor or (after + 1, "")         # (after + 1, "") sorts before every real row above ``after``
-        source = await _source(conn, archived)
+        source = TABLE_SOURCE if self.tables else await _source(conn, archived)
         while True:
             page = await conn.fetch(_page_sql(_COLUMNS, source, _SETTLED_BY_AGE), last, last_id, self.settle, _PAGE)
             if not page:
@@ -467,5 +516,6 @@ class SnapshotWriter:
             "VALUES (1, $1, $2, $3, $4, $5, now()) ON CONFLICT (id) DO UPDATE SET schema_version = EXCLUDED.schema_version, "
             "fingerprint = EXCLUDED.fingerprint, watermark = EXCLUDED.watermark, event_count = EXCLUDED.event_count, "
             "body = EXCLUDED.body, created_at = EXCLUDED.created_at",
-            state["version"], state["fingerprint"], state["watermark"], state["count"], body)
+            state["version"], (_TABLE_PREFIX if self.tables else "") + state["fingerprint"],
+            state["watermark"], state["count"], body)
         return f"written ({state['count']} events, {len(body) // 1024} KiB)"

@@ -5032,6 +5032,7 @@ def _cmd_cp_checkpoint(args) -> int:
         result = refresh_checkpoint(dsn, **policy,
                                     **({"require_checkpoint": True} if require_checkpoint else {}),
                                     inspector_snapshots=_inspector_snapshot_settings(cp)[0],
+                                    inspector_tables=cp.get("inspector_write_mode") == "tables",
                                     usage_raw_retention_days=_usage_raw_retention_from(cp),
                                     lock_wait=max(0.0, getattr(args, "lock_wait", 0.0) or 0.0))
     except (Exception, SystemExit) as exc:
@@ -5365,7 +5366,9 @@ def _cmd_cp_web(args) -> int:
     except ValueError as exc:
         raise SystemExit(f"fleet config {exc}") from None
     _require_durable_review_gate(cp, dsn)
-    source = _maybe_pg_source(dsn, inspector_snapshots=_inspector_snapshot_settings(cp)[0],
+    write_mode = _inspector_write_mode(cp, collab_only=args.collab_only, dsn=dsn)
+    source = _maybe_pg_source(dsn, inspector_tables=write_mode == "tables",
+                              inspector_snapshots=_inspector_snapshot_settings(cp)[0],
                               checkpoint_budgets=_checkpoint_budgets_from(cp))
     # When durable storage is wired, attach a write-through sink so every
     # ingested event persists to Postgres instead of dying with the in-memory
@@ -5374,7 +5377,6 @@ def _cmd_cp_web(args) -> int:
     if args.collab_only:
         from .control_plane.collab import FileEventLog
         sink = FileEventLog(args.collab_log_file)
-    write_mode = _inspector_write_mode(cp, collab_only=args.collab_only, dsn=dsn)
     repo = ControlPlaneRepo(sink=sink, host_aliases=_host_aliases_from(cp),
                             inspector_write_mode=write_mode,
                             inspector_limits=inspector_limits, journal_suppression=_journal_suppression(cp),
@@ -6326,6 +6328,7 @@ def _worker_fabric_compactor(fleet_config_path):
         def publisher(lock_wait):
             return refresh_checkpoint(dsn, host_aliases=aliases, inspector_limits=limits, lock_wait=lock_wait,
                                       checkpoint_budgets=budgets, inspector_snapshots=snapshots,
+                                      inspector_tables=cp.get("inspector_write_mode") == "tables",
                                       usage_raw_retention_days=retention_days)
     return FabricCompactor(settings, projection_publisher=publisher)
 
@@ -6358,6 +6361,7 @@ def _worker_inspector_archiver(fleet_config_path):
         def publisher(lock_wait):
             return refresh_checkpoint(dsn, host_aliases=aliases, inspector_limits=limits, lock_wait=lock_wait,
                                       checkpoint_budgets=budgets, inspector_snapshots=snapshots,
+                                      inspector_tables=cp.get("inspector_write_mode") == "tables",
                                       usage_raw_retention_days=retention_days)
     return InspectorArchiver(settings, projection_publisher=publisher)
 
@@ -6415,7 +6419,7 @@ def _checkpoint_budgets_from(cp):
         raise SystemExit(f"fleet config {exc}") from None
 
 
-def _maybe_pg_source(dsn, *, inspector_snapshots=False, checkpoint_budgets=None):
+def _maybe_pg_source(dsn, *, inspector_snapshots=False, inspector_tables=False, checkpoint_budgets=None):
     """Build a PostgresSource from a DSN, or None if not provided."""
     if not dsn:
         return None
@@ -6423,7 +6427,7 @@ def _maybe_pg_source(dsn, *, inspector_snapshots=False, checkpoint_budgets=None)
 
     # Lazy: PostgresSource connects on its own persistent event loop when the
     # server first hydrates from Postgres, so connect+fetch share one loop.
-    return PostgresSource(dsn=dsn, inspector_snapshots=inspector_snapshots,
+    return PostgresSource(dsn=dsn, inspector_snapshots=inspector_snapshots, inspector_tables=inspector_tables,
                           checkpoint_budgets=checkpoint_budgets)
 
 
@@ -6444,7 +6448,8 @@ def _worker_snapshot_writer(fleet_config_path):
     if not enabled:
         return None
     limits = cp.get("inspector_limits") or {}
-    return SnapshotWriter(lambda: InspectorStore.from_config(limits), interval=interval)
+    return SnapshotWriter(lambda: InspectorStore.from_config(limits), interval=interval,
+                          tables=cp.get("inspector_write_mode") == "tables")
 
 
 def _parse_api_keys(single_key, pairs_str):
@@ -6727,7 +6732,8 @@ def _cmd_cp_worker(args) -> int:
                         checkpoint_budgets=_checkpoint_budgets_from(fleet_cp),
                         usage_raw_retention_days=_usage_raw_retention_from(fleet_cp),
                         heap_release=_heap_release_enabled(fleet_cp),
-                        inspector_snapshots=_inspector_snapshot_settings(fleet_cp)[0])
+                        inspector_snapshots=_inspector_snapshot_settings(fleet_cp)[0],
+                        inspector_tables=fleet_cp.get("inspector_write_mode") == "tables")
                     refresh.start()
                 await run_worker(conn, interval=args.interval, stop=stop, worker_id=worker_id,
                                  connect=connect, rebind=rebind,

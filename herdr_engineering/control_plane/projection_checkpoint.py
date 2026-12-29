@@ -34,6 +34,7 @@ PROJECTION_SCHEMA_VERSION = 4
 # NO_STATE_CHANGE: The Migrator skips comment-only held-back migration files (0059) before they
 # reach the driver. Migration bookkeeping only; no reducer, captured value or restored state changes.
 # NO_STATE_CHANGE: fleet fingerprints add a CLI-only handoff status.
+# NO_STATE_CHANGE: table snapshots change only the full replay input. The checkpoint format and reducers are unchanged.
 # NO_STATE_CHANGE: stream counters are derived from restored rows and never enter the capsule.
 # NO_STATE_CHANGE: agent-pane registers a local CLI command only.
 # NO_STATE_CHANGE: artifact SQL read connections in cli.py do not change projected state.

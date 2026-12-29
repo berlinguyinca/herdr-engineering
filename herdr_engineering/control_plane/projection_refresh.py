@@ -27,7 +27,7 @@ class CheckpointNotPublished(RuntimeError):
 
 
 def refresh_checkpoint(dsn, *, host_aliases=None, inspector_limits=None, lock_wait=0.0,
-                       checkpoint_budgets=None, inspector_snapshots=False, require_checkpoint=False,
+                       checkpoint_budgets=None, inspector_snapshots=False, inspector_tables=False, require_checkpoint=False,
                        usage_raw_retention_days=None, now=None):
     """Build the same projection policy as the web host; always release the source.
 
@@ -43,6 +43,8 @@ def refresh_checkpoint(dsn, *, host_aliases=None, inspector_limits=None, lock_wa
     options = {'checkpoint_lock_wait': lock_wait} if lock_wait else {}
     if checkpoint_budgets is not None:
         options['checkpoint_budgets'] = checkpoint_budgets
+    if inspector_tables:
+        options["inspector_tables"] = True
     if require_checkpoint:
         options["require_checkpoint"] = True
     source = bridge.PostgresSource(dsn=dsn, checkpoint_publish=True, inspector_snapshots=inspector_snapshots, **options)
@@ -129,7 +131,7 @@ class ProjectionRefresh:
     """
 
     def __init__(self, dsn, *, host_aliases=None, inspector_limits=None,
-                 interval=REFRESH_INTERVAL, checkpoint_budgets=None, heap_release=True, inspector_snapshots=False,
+                 interval=REFRESH_INTERVAL, checkpoint_budgets=None, heap_release=True, inspector_snapshots=False, inspector_tables=False,
                  usage_raw_retention_days=None):
         if not math.isfinite(interval) or interval <= 0:
             raise ValueError('checkpoint interval must be positive and finite')
@@ -137,6 +139,8 @@ class ProjectionRefresh:
         self._policy = dict(host_aliases=host_aliases, inspector_limits=inspector_limits,
                             checkpoint_budgets=checkpoint_budgets, inspector_snapshots=inspector_snapshots,
                             usage_raw_retention_days=usage_raw_retention_days)
+        if inspector_tables:
+            self._policy["inspector_tables"] = True
         self._interval = interval
         self._heap_release = heap_release
         self._stop = threading.Event()

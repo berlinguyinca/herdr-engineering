@@ -1,0 +1,87 @@
+"""Snapshot continuity after journal removal on an isolated PostgreSQL instance."""
+
+import pytest
+
+from herdr_engineering.control_plane.bridge import PostgresSource
+from herdr_engineering.control_plane.inspector import InspectorStore
+from herdr_engineering.control_plane.inspector_snapshot import SnapshotWriter, apply_to_store
+from herdr_engineering.control_plane.projection_replay import _stored_snapshot
+from herdr_engineering.control_plane.repo import ControlPlaneRepo
+from tests.control_plane.test_inspector_write_modes import database as private_db
+
+database = private_db
+
+
+def test_table_snapshot_boot_and_rebuild_without_journal(database):
+    sink, conn, run = database
+    repo = ControlPlaneRepo(sink=sink, inspector_write_mode="tables")
+    assert repo.inspector.ingest("s1", {"kind": "usage", "input_tokens": 23})["accepted"]
+    writer = SnapshotWriter(InspectorStore, settle=0, tables=True)
+    assert run(writer.tick(conn)).startswith("written (1 events")
+    run(conn.execute("DELETE FROM fabric_events WHERE entity_type='inspector'"))
+    source = PostgresSource(conn, run=run, inspector_snapshots=True, inspector_tables=True)
+    row, watermark = run(source._inspector_snapshot_row(conn))
+    assert watermark is not None and row["covered_count"] == 1
+    assert run(_stored_snapshot(conn, tables=True)) is not None
+    assert run(_stored_snapshot(conn)) is None
+    restored = InspectorStore()
+    assert apply_to_store(restored, row, []) == "snapshot"
+    assert restored.replay_count == 1
+    run(conn.execute("DELETE FROM inspector_snapshots"))
+    cold = SnapshotWriter(InspectorStore, settle=0, tables=True)
+    assert run(cold.tick(conn)).startswith("written (1 events")
+    run(conn.execute("DELETE FROM inspector_events"))
+    assert run(source._inspector_snapshot_row(conn))[1] is None
+    assert run(_stored_snapshot(conn, tables=True)) is None
+
+
+def test_cold_streaming_replay_and_legacy_fallback(database):
+    from herdr_engineering.control_plane.projection_replay import Progress, _hydrate_inspector
+
+    sink, conn, run = database
+    repo = ControlPlaneRepo(sink=sink, inspector_write_mode="tables")
+    repo.inspector.ingest("s1", {"kind": "usage", "input_tokens": 13})
+    run(conn.execute("DELETE FROM fabric_events WHERE entity_type='inspector'"))
+    source = PostgresSource(conn, run=run, inspector_snapshots=True, inspector_tables=True)
+    assert len(run(source._fetch_backfill(2**63 - 1))) == 1
+    cold = run(_hydrate_inspector(conn, InspectorStore, Progress(), 10, True, tables=True))
+    assert cold.replay_count == 1
+    writer = SnapshotWriter(InspectorStore, settle=0, tables=True)
+    assert run(writer.tick(conn)).startswith("written")
+    repo.inspector.ingest("s1", {"kind": "usage", "input_tokens": 7})
+    run(conn.execute("DELETE FROM fabric_events WHERE entity_type='inspector'"))
+    warm = run(_hydrate_inspector(conn, InspectorStore, Progress(), 10, True, tables=True))
+    assert warm.replay_count == 2
+
+
+def test_unmirrored_journal_cannot_be_silently_dropped(database):
+    sink, conn, run = database
+    repo = ControlPlaneRepo(sink=sink)
+    repo.inspector.ingest("s1", {"kind": "usage", "input_tokens": 9})
+    result = run(SnapshotWriter(InspectorStore, settle=0, tables=True).tick(conn))
+    assert result.startswith("failed")
+    assert not run(conn.fetchval("SELECT count(*) FROM inspector_snapshots"))
+
+
+@pytest.mark.parametrize("tail", [True, False])
+def test_full_boot_accepts_table_snapshot_and_replays_missing_tail(database, caplog, tail):
+    import logging
+
+    from herdr_engineering.control_plane.bridge import _load_full_into
+
+    sink, conn, run = database
+    repo = ControlPlaneRepo(sink=sink, inspector_write_mode="tables")
+    repo.inspector.ingest("s1", {"kind": "usage", "input_tokens": 15})
+    writer = SnapshotWriter(lambda: ControlPlaneRepo().inspector, settle=0, tables=True)
+    assert run(writer.tick(conn)).startswith("written")
+    if tail:
+        repo.inspector.ingest("s1", {"kind": "usage", "input_tokens": 6})
+    run(conn.execute("DELETE FROM fabric_events WHERE entity_type='inspector'"))
+    source = PostgresSource(conn, run=run, inspector_snapshots=True, inspector_tables=True)
+    restored = ControlPlaneRepo()
+    caplog.set_level(logging.INFO)
+    _load_full_into(restored, source)
+    assert "boot inspector replay: snapshot (" in caplog.text
+    assert restored.inspector.export_state()["sessions"][0]["usage_totals"]["input_tokens"] == (
+        21 if tail else 15
+    )
