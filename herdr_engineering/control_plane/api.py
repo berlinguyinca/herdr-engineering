@@ -1939,7 +1939,8 @@ class ControlPlaneServer:
             except Exception as exc:
                 log.warning("resource history sweep failed: %s", type(exc).__name__)
         try:
-            sweep_token_usage(self.repo, raw_retention_days=self.usage_retention["raw_retention_days"])
+            sweep_token_usage(self.repo, raw_retention_days=self.usage_retention["raw_retention_days"],
+                              rollup_retention_days=self.usage_retention.get("rollup_retention_days", 400))
         except Exception as exc:
             log.warning("token_usage retention sweep failed: %s", type(exc).__name__)
         try:

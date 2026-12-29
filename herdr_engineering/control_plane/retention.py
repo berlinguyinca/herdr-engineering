@@ -234,7 +234,7 @@ def sweep_history(repo):
                 repo._durable_public_count = max(0, repo._durable_public_count - removed)
 
 
-def sweep_token_usage(repo, *, raw_retention_days, now=None) -> int:
+def sweep_token_usage(repo, *, raw_retention_days, now=None, rollup_retention_days=DEFAULT_ROLLUP_RETENTION_DAYS) -> int:
     """Drop token_usage records older than ``raw_retention_days``, in memory and in
     the durable event log; no other entity type is touched. Returns records removed."""
     if isinstance(raw_retention_days, bool) or not isinstance(raw_retention_days, int) \
@@ -242,6 +242,13 @@ def sweep_token_usage(repo, *, raw_retention_days, now=None) -> int:
         raise ValueError("raw_retention_days must be a whole number of days >= 1")
     now_dt = _parse(now) if now else _dt.datetime.fromtimestamp(repo._now(), _dt.UTC)
     cutoff = now_dt - _dt.timedelta(days=raw_retention_days)
+    history = getattr(getattr(repo, "_sink", None), "hourly_usage", None)
+    if history is not None:
+        if type(rollup_retention_days) is not int or rollup_retention_days < 1:
+            raise ValueError("rollup_retention_days must be a positive integer")
+        expires = (now_dt - _dt.timedelta(days=rollup_retention_days)).replace(minute=0, second=0, microsecond=0)
+        history.sweep(cutoff, expires)
+        return trim_token_usage(repo, cutoff)
     removed = trim_token_usage(repo, cutoff)
     # Durable I/O outside the event lock; without it a restart would re-hydrate them.
     prune = getattr(getattr(repo, "_sink", None), "prune_events_before", None)

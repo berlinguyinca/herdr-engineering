@@ -35,6 +35,7 @@ PROJECTION_SCHEMA_VERSION = 4
 # reach the driver. Migration bookkeeping only; no reducer, captured value or restored state changes.
 # NO_STATE_CHANGE: fleet fingerprints add a CLI-only handoff status.
 # NO_STATE_CHANGE: stream counters are derived from restored rows and never enter the capsule.
+# NO_STATE_CHANGE: hourly usage history lives in PostgreSQL. Retained raw events and capsule fields are unchanged.
 # NO_STATE_CHANGE: agent-pane registers a local CLI command only.
 # NO_STATE_CHANGE: artifact SQL read connections in cli.py do not change projected state.
 # NO_STATE_CHANGE: Legacy chat gates new writes at startup. Stored messages and replay are unchanged.
