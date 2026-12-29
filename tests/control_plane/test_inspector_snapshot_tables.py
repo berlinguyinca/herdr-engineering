@@ -85,3 +85,21 @@ def test_full_boot_accepts_table_snapshot_and_replays_missing_tail(database, cap
     assert restored.inspector.export_state()["sessions"][0]["usage_totals"]["input_tokens"] == (
         21 if tail else 15
     )
+
+
+def test_table_snapshot_keeps_global_and_session_preferences(database):
+    from herdr_engineering.control_plane.projection_replay import Progress, _hydrate_inspector
+
+    sink, conn, run = database
+    repo = ControlPlaneRepo(sink=sink, inspector_write_mode="tables")
+    repo.inspector.set_prefs({"max_events_per_session": 99})
+    repo.inspector.set_prefs({"max_events_per_session": 27}, session_id="s1")
+    repo.inspector.ingest("s1", {"kind": "usage", "input_tokens": 13})
+    writer = SnapshotWriter(InspectorStore, settle=0, tables=True)
+    assert run(writer.tick(conn)).startswith("written (3 events")
+    run(conn.execute("DELETE FROM fabric_events WHERE event_type='inspector.usage'"))
+    for snapshots in (True, False):
+        rebuilt = run(_hydrate_inspector(conn, InspectorStore, Progress(), 10, snapshots, tables=True))
+        assert rebuilt.get_prefs() == repo.inspector.get_prefs()
+        assert rebuilt.get_prefs("s1") == repo.inspector.get_prefs("s1")
+        assert rebuilt.replay_count == 3

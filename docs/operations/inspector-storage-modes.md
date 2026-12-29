@@ -24,7 +24,18 @@ The history endpoint preserves the existing cursor and role-based rendering.
 It takes at most one extra row per page from each source, merges by ingest time,
 sequence and event ID, and shows overlapping entries once. Rows without the
 original timestamp or sequence in detail storage still require the journal.
-Snapshot restoration continues to use the journal and archive.
+
+Journal and dual snapshots read the journal and archive. Table snapshots read
+detail plus global and session preferences from the journal and archive. Keep
+those preference rows. Switching sources requires a new snapshot even when the
+two sources happen to have the same count.
+
+Before using tables, rehearse a full replay against an isolated restore. A cold
+writer or complete replay checks for missing journal detail and ambiguous replay
+keys. It refuses incomplete coverage. A 30-day backfill can still leave older
+events without detail. Keep journal mode in that case. The check scans historical
+rows, so budget for the extra database work. Build the replay index before bulk
+loading detail to avoid blocking writes while indexing populated partitions.
 
 No change to a running deployment, data backfill, deletion or retention schedule
 is part of enabling these code paths in the repository. Verify each step against

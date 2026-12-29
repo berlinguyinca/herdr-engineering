@@ -34,9 +34,12 @@ _VALID = "entity_type = 'inspector' AND entity_id IS NOT NULL AND entity_id <> '
 _LIVE = "fabric_events"
 # Restore the journal row shape expected by the replay machinery. Only table
 # snapshots carry the prefix, so equal counts cannot cross a mode transition.
-TABLE_SOURCE = """(SELECT event_id, 1 AS schema_version, source_timestamp, ingest_time AS ingest_timestamp,
+_PREFS = f"{_VALID} AND event_type='inspector.preferences'"
+TABLE_SOURCE = f"""(SELECT event_id, 1 AS schema_version, source_timestamp, ingest_time AS ingest_timestamp,
     'inspector'::text AS entity_type, session_id AS entity_id, NULL::text AS mission_id,
-    session_id, sequence, 'inspector.' || event_kind AS event_type, payload FROM inspector_events) AS detail"""
+    session_id, sequence, 'inspector.' || event_kind AS event_type, payload FROM inspector_events
+    UNION ALL SELECT {_COLUMNS} FROM fabric_events WHERE {_PREFS}
+    UNION ALL SELECT {_COLUMNS} FROM fabric_events_archive WHERE {_PREFS}) AS detail"""
 _TABLE_PREFIX = "tables:"
 
 
@@ -59,7 +62,7 @@ async def require_table_coverage(conn) -> None:
     for table in ("fabric_events", "fabric_events_archive"):
         if await conn.fetchval(f"""
             SELECT EXISTS(SELECT 1 FROM {table} j
-              WHERE j.entity_type='inspector' AND coalesce(j.entity_id,'') <> ''
+              WHERE j.entity_type='inspector' AND j.event_type <> 'inspector.preferences' AND coalesce(j.entity_id,'') <> ''
                 AND NOT EXISTS (SELECT 1 FROM inspector_events d
                   WHERE d.event_id=j.event_id AND d.actor_id=coalesce(j.actor->>'id','')
                     AND d.sequence=j.sequence AND d.session_id=j.entity_id
@@ -70,7 +73,7 @@ async def require_table_coverage(conn) -> None:
 
 
 async def table_count(conn, watermark: int) -> int:
-    return int(await conn.fetchval("SELECT count(*) FROM inspector_events WHERE sequence <= $1", watermark))
+    return int(await conn.fetchval(f"SELECT count(*) FROM {TABLE_SOURCE} WHERE sequence <= $1", watermark))
 
 
 # Rows the archive job moved out of fabric_events still count toward a snapshot's event_count, so a full rebuild reads both.
@@ -375,9 +378,9 @@ class SnapshotWriter:
         return self.last_outcome
 
     async def _advance(self, conn) -> str:
-        if self.tables:
-            await require_table_coverage(conn)
         if self._shadow is None:
+            if self.tables:
+                await require_table_coverage(conn)
             self._shadow = await self._seed(conn)
             if self._shadow.replay_count == 0 and self._shadow.replay_watermark < 0:
                 return await self._rebuild(conn)       # nothing seeded: a live-only fetch would mismatch, then rebuild anyway
@@ -445,7 +448,7 @@ class SnapshotWriter:
         if self.tables:
             bound = "now() - make_interval(secs => $2)" if cutoff is None else "$2"
             return int(await conn.fetchval(
-                f"SELECT count(*) FROM inspector_events WHERE sequence <= $1 AND ingest_time < {bound}",
+                f"SELECT count(*) FROM {TABLE_SOURCE} WHERE sequence <= $1 AND ingest_timestamp < {bound}",
                 watermark, self.settle if cutoff is None else cutoff))
         if cutoff is None:
             live = await conn.fetchval(f"SELECT count(*) FROM fabric_events WHERE {_VALID} AND sequence <= $1 "
