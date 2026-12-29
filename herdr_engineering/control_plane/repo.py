@@ -3457,50 +3457,59 @@ class ControlPlaneRepo:
         by_project, by_model, by_day, by_session = {}, {}, {}, {}
         resolved = {}
 
+        history = getattr(self._sink, "hourly_usage", None)
+
         def add(bucket, key, p):
             b = bucket.setdefault(key, {k: 0 for k in total})
-            _accumulate(b, p)
+            _accumulate(b, p, grouped=history is not None)
 
-        seen_requests = set()
-        for (etype, eid), stream in self._events.items():
-            if etype != "token_usage" or (project and eid != project):
-                continue
-            for ev in stream:
-                if since and ev["source_timestamp"] < since:
+        def records():
+            if history is not None:
+                for record in history.read(project=project, since=since):
+                    yield record, record["day"], record.get("session_id")
+                return
+            seen_requests = set()
+            for (etype, eid), stream in self._events.items():
+                if etype != "token_usage" or (project and eid != project):
                     continue
-                p = _payload(ev)
-                request_id = p.get("request_id")
-                if request_id:
-                    # The mission-scoped usage projection is idempotent on request_id;
-                    # keep token_analytics consistent so a retried request is counted once.
-                    if request_id in seen_requests:
+                for ev in stream:
+                    if since and ev["source_timestamp"] < since:
                         continue
-                    seen_requests.add(request_id)
-                _accumulate(total, p)
-                # The mission-scoped ingest path may record rows without the legacy
-                # project field; skip/normalize them here so /analytics/tokens never
-                # 500s on a missing key (they still count in total and usage).
-                if p.get("project") is not None:
-                    add(by_project, p["project"], p)
-                if p.get("model") is not None:
-                    add(by_model, p["model"], p)
-                add(by_day, ev["source_timestamp"][:10], p)
-                raw = p.get("session_id") or ev.get("session_id")  # v1 rows: envelope only
-                if not raw:
-                    continue
-                if raw not in resolved:
-                    resolved[raw] = self.resolve_usage_session(raw)
-                hit = resolved[raw]
-                key = hit["session_id"] or f"unmatched:{raw}"
-                b = by_session.get(key)
-                if b is None:
-                    b = by_session[key] = {**{k: 0 for k in total}, "session_id": hit["session_id"],
-                                           "matched_by": [], "raw_session_ids": []}
-                _accumulate(b, p)
-                if hit["match"] not in b["matched_by"]:
-                    b["matched_by"] = sorted([*b["matched_by"], hit["match"]])
-                if raw not in b["raw_session_ids"]:
-                    b["raw_session_ids"] = sorted([*b["raw_session_ids"], raw])
+                    p = _payload(ev)
+                    request_id = p.get("request_id")
+                    if request_id:
+                        # The mission-scoped usage projection is idempotent on request_id;
+                        # keep token_analytics consistent so a retried request is counted once.
+                        if request_id in seen_requests:
+                            continue
+                        seen_requests.add(request_id)
+                    yield p, ev["source_timestamp"][:10], p.get("session_id") or ev.get("session_id")
+
+        for p, day, raw in records():
+            _accumulate(total, p, grouped=history is not None)
+            # The mission-scoped ingest path may record rows without the legacy
+            # project field; skip/normalize them here so /analytics/tokens never
+            # 500s on a missing key (they still count in total and usage).
+            if p.get("project") is not None:
+                add(by_project, p["project"], p)
+            if p.get("model") is not None:
+                add(by_model, p["model"], p)
+            add(by_day, day, p)
+            if not raw:
+                continue
+            if raw not in resolved:
+                resolved[raw] = self.resolve_usage_session(raw)
+            hit = resolved[raw]
+            key = hit["session_id"] or f"unmatched:{raw}"
+            b = by_session.get(key)
+            if b is None:
+                b = by_session[key] = {**{k: 0 for k in total}, "session_id": hit["session_id"],
+                                       "matched_by": [], "raw_session_ids": []}
+            _accumulate(b, p, grouped=history is not None)
+            if hit["match"] not in b["matched_by"]:
+                b["matched_by"] = sorted([*b["matched_by"], hit["match"]])
+            if raw not in b["raw_session_ids"]:
+                b["raw_session_ids"] = sorted([*b["raw_session_ids"], raw])
         return {"total": total, "by_project": by_project, "by_model": by_model,
                 "by_day": dict(sorted(by_day.items())), "by_session": by_session}
 
@@ -3579,6 +3588,9 @@ class ControlPlaneRepo:
             tokens = tuple(self._token_usage.values())
             buckets = [(key, tuple(rows)) for key, rows in self._resource_usage.items()
                        if mission_id is None or key[0] == mission_id]
+        history = getattr(self._sink, "hourly_usage", None)
+        if history is not None:
+            tokens = history.read(mission_id=mission_id)
         tokens_by_model = {}
         token_totals = {}
         for rec in tokens:
@@ -4427,7 +4439,13 @@ def _percentile(sorted_values, pct):
     return sorted_values[idx]
 
 
-def _accumulate(bucket, p):
+def _accumulate(bucket, p, *, grouped=False):
+    if grouped:
+        for field in bucket:
+            if field in ("requests", "input_tokens", "output_tokens", "cache_read_tokens",
+                         "cache_write_tokens", "reasoning_tokens", "failed"):
+                bucket[field] += p[field]
+        return
     bucket["requests"] += 1
     for k in ("input_tokens", "output_tokens", "reasoning_tokens", "cache_read_tokens",
               "cache_write_tokens"):

@@ -115,6 +115,8 @@ class DurableEventSink:
         self._conn = conn
         self._run = run
         self._events_table = events_table
+        from .hourly_usage import HourlyUsage
+        self.hourly_usage = HourlyUsage(dsn, run) if dsn and events_table == "fabric_events" else None
         self._store = EventStore(conn, table=events_table)
         self._write_lock = threading.RLock()
         self._maintenance_lock = threading.Lock()
