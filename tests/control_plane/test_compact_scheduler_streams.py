@@ -56,3 +56,19 @@ def test_bounded_live_stream_retains_history_and_telemetry(database):
         source.close()
     assert "scheduler_observation" in COMPACT_TYPES
     assert {"token_usage", "resource_usage"} <= FOLDABLE_TYPES
+
+
+def test_legacy_replay_keeps_window_when_no_sql_history_provider_exists(database):
+    sink, conn, run = database
+    socket = run(conn.fetchval("SHOW unix_socket_directories"))
+    source = PostgresSource(dsn=f"postgresql://t@/postgres?host={socket}", use_checkpoints=False)
+    live = ControlPlaneRepo(now=lambda: NOW, sink=sink)
+    try:
+        load_into(live, source)
+        for n in range(5):
+            live.save_scheduler_observation("h1", observation("h1", n))
+        page = live.stream_page("scheduler_observation", "h1", limit=4)
+        assert page["has_more"]
+        assert len(live.stream("scheduler_observation", "h1")) == 5
+    finally:
+        source.close()

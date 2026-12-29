@@ -75,7 +75,7 @@ from .service_catalog import (
     validate_archive_days,
 )
 from .stream_policy import CI_TYPES as _CI_EVENT_KINDS
-from .stream_policy import COMPACT_TYPES, SQL_ORDER_TYPES
+from .stream_policy import COMPACT_TYPES, CORE_TYPES, SQL_ORDER_TYPES
 
 #: Hard bound on one durable deployment write made under a store lock (seconds).
 DEPLOYMENT_DURABLE_WRITE_TIMEOUT_S = 10
@@ -3029,7 +3029,11 @@ class ControlPlaneRepo:
 
     def _retain_stream_head(self, key, stream, feed):
         kind, identity = key
-        if self._durable_history is not None and kind in COMPACT_TYPES:
+        history = self._durable_history
+        # The legacy reader only serves core history. Never trim other streams
+        # until the full PostgreSQL history provider can serve their pages.
+        if history is not None and kind in COMPACT_TYPES and (
+                kind in CORE_TYPES or callable(getattr(history, "events_of_type", None))):
             if kind in _CI_EVENT_KINDS and len(stream) > 1:
                 # Keep exactly one arrival reference to break timestamp ties.
                 self._event_order = [r for r in self._event_order if (r[0], r[1]) != key]
