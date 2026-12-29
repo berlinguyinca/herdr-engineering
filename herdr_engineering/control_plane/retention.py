@@ -102,6 +102,7 @@ def apply_retention(repo, *, telemetry_ttl_hours=24, events_ttl_days=30,
                 repo._events[key] = kept
             else:
                 repo._events.pop(key, None)
+            repo._reindex_sequence(key)
         order = []
         for reference in repo._event_order:
             occurrences = survivors.get(reference)
@@ -189,6 +190,7 @@ def _trim_usage(repo, cutoff, entity_type):
                 repo._events[key] = kept
             else:
                 repo._events.pop(key, None)
+            repo._reindex_sequence(key)
         if removed:
             order = []
             for reference in repo._event_order:
