@@ -118,6 +118,11 @@ def test_export_includes_intermediate_renames_from_an_independent_writer(live):
         load_into(second, other)
         second.rename_agent("one", "Barbara", 1)
         second.rename_agent("one", "Grace", 2)
+        run(
+            conn.execute(
+                "UPDATE fabric_events SET evidence_refs='null'::jsonb WHERE entity_type='agent_identity' AND payload->>'version'='3'"
+            )
+        )
         with pytest.raises(AgentIdentityVersionConflict):
             first.rename_agent("one", "Sophie", 1)
         backup = first.export_state()

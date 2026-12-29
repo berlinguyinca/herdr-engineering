@@ -314,7 +314,8 @@ class DurableEventSink:
                 WHERE entity_type = 'agent_identity'
                 ORDER BY ingest_timestamp, sequence, event_id
             """)
-            streams, _ = _rebuild_events([dict(row) for row in rows])
+            from .projection_replay import decode_row
+            streams, _ = _rebuild_events([decode_row(row) for row in rows])
             history = [event for stream in streams.values() for event in stream]
             registry = AgentIdentityRegistry()
             registry.hydrate(history, quarantine_conflicts=True, tolerate_version_resets=True)
