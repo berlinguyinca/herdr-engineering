@@ -74,6 +74,8 @@ from .service_catalog import (
     track_availability,
     validate_archive_days,
 )
+from .stream_policy import CI_TYPES as _CI_EVENT_KINDS
+from .stream_policy import COMPACT_TYPES, CORE_TYPES, SQL_ORDER_TYPES
 
 #: Hard bound on one durable deployment write made under a store lock (seconds).
 DEPLOYMENT_DURABLE_WRITE_TIMEOUT_S = 10
@@ -81,7 +83,6 @@ DEPLOYMENT_DURABLE_WRITE_TIMEOUT_S = 10
 # build_cache events arrive per build on every host; keep a bounded recent window
 # per host stream (older ones stay in the durable sink). Trimmed at 2x to amortise.
 BUILD_CACHE_STREAM_MAX = 500
-_CI_EVENT_KINDS = frozenset({"ci_report", "ci_observation", "ci_telemetry", "ci_logtests"})
 
 _STAGES = {
     "planning", "specification", "ready", "implementation", "testing",
@@ -2858,8 +2859,7 @@ class ControlPlaneRepo:
                     self._advance_sequence(key, stream)
                     if event["entity_type"] in _CI_EVENT_KINDS:
                         self._ci_sequence = max(self._ci_sequence, event["sequence"] + 1)
-                    if feed:
-                        self._event_order.append((*key, event["sequence"]))
+                    self._retain_stream_head(key, stream, feed)
                 for host_id in {event["entity_id"] for event, _, _ in pending_events
                                 if event["entity_type"] == "scheduler_observation"}:
                     self.trim_scheduler_observations(host_id, slack=SCHEDULER_TRIM_SLACK)
@@ -3027,6 +3027,22 @@ class ControlPlaneRepo:
         if len(stream) > 1 and key[0] not in _CI_EVENT_KINDS:
             self._stream_sequences[key] = stream[-1]["sequence"] + 1
 
+    def _retain_stream_head(self, key, stream, feed):
+        kind, identity = key
+        history = self._durable_history
+        # The legacy reader only serves core history. Never trim other streams
+        # until the full PostgreSQL history provider can serve their pages.
+        if history is not None and kind in COMPACT_TYPES and (
+                kind in CORE_TYPES or callable(getattr(history, "events_of_type", None))):
+            if kind in _CI_EVENT_KINDS and len(stream) > 1:
+                # Keep exactly one arrival reference to break timestamp ties.
+                self._event_order = [r for r in self._event_order if (r[0], r[1]) != key]
+            stream[:] = stream[-1:]
+            if kind in SQL_ORDER_TYPES:
+                return
+        if feed:
+            self._event_order.append((kind, identity, stream[-1]["sequence"]))
+
     def record_event(self, entity_type, entity_id, event_type, payload=None,
                      mission_id=None, session_id=None, require_durable=False, publish=True,
                      envelope=None, feed=True, journal=True):
@@ -3109,10 +3125,7 @@ class ControlPlaneRepo:
                 if self._durable_history is not None and journal:
                     self._durable_public_count += 1
                     self._durable_row_count += 1
-                if self._durable_history is None or entity_type not in {'service','session'}:
-                    self._event_order.append((entity_type, entity_id, seq))
-            if self._durable_history is not None and entity_type in {'service','session'}:
-                stream[:] = stream[-1:]
+            self._retain_stream_head(key, stream, feed)
             if entity_type == "build_cache" and len(stream) > 2 * BUILD_CACHE_STREAM_MAX:
                 cutoff = stream[-BUILD_CACHE_STREAM_MAX]["sequence"]
                 del stream[:-BUILD_CACHE_STREAM_MAX]
@@ -3301,6 +3314,8 @@ class ControlPlaneRepo:
     def events_of_type(self, entity_type):
         """Every stored event of one entity type, oldest stream first (a copy). Used to read back append-only logs
         that a service writes through ``record_event`` (e.g. the assistant audit log) after a restart."""
+        if entity_type in COMPACT_TYPES and callable(getattr(self._durable_history, "events_of_type", None)):
+            return self._durable_history.events_of_type(entity_type)
         with self._event_lock:
             return [_copy(e) for (etype, _), stream in sorted(self._events.items()) if etype == entity_type
                     for e in stream]

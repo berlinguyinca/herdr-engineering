@@ -8,7 +8,6 @@ from typing import NamedTuple
 from .envelope import SourceLedger
 from .inspector import InspectorStore
 from .projection_checkpoint import (
-    COMPACT_TYPES,
     FOLDABLE_TYPES,
     PreparedSource,
     actor_id,
@@ -26,6 +25,7 @@ from .projection_store import (
     decode_checkpoint,
     open_checkpoint,
 )
+from .stream_policy import COMPACT_TYPES, CORE_TYPES, SQL_ORDER_TYPES
 
 log = logging.getLogger(__name__)
 RETENTION_TYPES = frozenset({'inspector','host_metrics','token_usage','resource_usage',
@@ -299,9 +299,9 @@ async def _read_prepared_once(source, code, policy):
                 blocked = {}
                 cursors = checkpoint.get('core_cursors', {})
                 checkpoint_events = checkpoint['repo']['events'] if any(
-                    kind in COMPACT_TYPES for kind, _ in pairs) else {}
+                    kind in CORE_TYPES for kind, _ in pairs) else {}
                 for kind, identity in pairs:
-                    if kind not in COMPACT_TYPES:
+                    if kind not in CORE_TYPES:
                         continue
                     key = f'{kind}|{identity}'
                     tail = tail_by_pair.get((kind, identity), [])
@@ -480,7 +480,7 @@ def _recover_repository(repo, source):
     for (kind,_),stream in repo._events.items():
         if kind in COMPACT_TYPES:
             stream[:] = stream[-1:]
-    repo._event_order=[row for row in repo._event_order if row[0] not in COMPACT_TYPES]
+    repo._event_order=[row for row in repo._event_order if row[0] not in SQL_ORDER_TYPES]
     repo._durable_history=history
     repo._durable_public_count=coverage['public_rows']
     repo._durable_row_count=coverage['raw_rows']

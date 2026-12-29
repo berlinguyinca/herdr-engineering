@@ -136,6 +136,20 @@ class PostgresHistory:
         except Exception as exc:
             raise DurableHistoryUnavailable(type(exc).__name__) from None
 
+    def events_of_type(self, kind):
+        from .stream_policy import COMPACT_TYPES
+        if kind not in COMPACT_TYPES:
+            raise ValueError("type does not have compacted public history")
+        return self._call(self._events_of_type(kind))
+
+    async def _events_of_type(self, kind):
+        pool = await self._get_pool()
+        async with pool.acquire(timeout=5) as conn, conn.transaction(readonly=True):
+            query = f"""SELECT * FROM {self.table} WHERE entity_type=$1
+                        ORDER BY entity_id COLLATE "C", sequence, ingest_timestamp,
+                                 event_id COLLATE "C", coalesce(actor->>'id','') COLLATE "C" """
+            return [public_event(row) async for row in conn.cursor(query, kind, prefetch=500)]
+
     def stream(self, kind, identity):
         return self._call(self._stream(kind, identity))
 

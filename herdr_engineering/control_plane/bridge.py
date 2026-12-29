@@ -956,13 +956,13 @@ def _load_full_into(repo, source: DurableSource, *, core_override=None,
         restored_state['source_ledger'] = source.source_ledger
     if capture_event_core:
         from .projection_checkpoint import (
-            COMPACT_TYPES,
+            CORE_TYPES,
             PRIVATE_REPLAY_TYPES,
             event_time,
             operator_policies,
         )
         repo._checkpoint_core_cursors = {key: max(event_time(row) for row in stream)
-            for key, stream in events.items() if key.split('|', 1)[0] in COMPACT_TYPES and stream}
+            for key, stream in events.items() if key.split('|', 1)[0] in CORE_TYPES and stream}
         repo._checkpoint_operator_policies = operator_policies(
             [row for key, stream in events.items() if key.startswith('host|') for row in stream])
         # Retain references to event rows. Publication copies their nested payloads.
