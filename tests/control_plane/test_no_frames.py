@@ -1,4 +1,4 @@
-"""No frames anywhere, with one deliberate exception: the dashboard's report Rich view (2026-11-05).
+"""No frames outside the explicitly checked sandboxed views.
 
 Three layers:
 
@@ -18,6 +18,7 @@ reason) and the raw ``f/`` and owner ``live`` routes, which serve an artifact's 
 """
 from __future__ import annotations
 
+import inspect
 import json
 import re
 import threading
@@ -76,6 +77,10 @@ def test_the_scan_sees_the_files_it_is_supposed_to_see():
 
 def test_a_source_scan_finds_no_frame_markup_or_frame_apis():
     hits = []
+    # Only the one pinned wrapper tag in framed_page may frame author HTML.
+    # Continue scanning the entire Python module, including the other frame APIs.
+    wrapper, first = inspect.getsourcelines(share_public.framed_page)
+    wrapper_line, = (first+i for i,line in enumerate(wrapper) if '<iframe' in line)
     for path in _scanned_files():
         rel = path.relative_to(ROOT).as_posix()
         if rel in ALLOWED:
@@ -84,6 +89,9 @@ def test_a_source_scan_finds_no_frame_markup_or_frame_apis():
         for pattern in (TAG, API):
             for match in pattern.finditer(text):
                 line = text.count("\n", 0, match.start()) + 1
+                if (rel == "herdr_engineering/control_plane/share_public.py"
+                        and line == wrapper_line and match.group(0) == "<iframe"):
+                    continue
                 hits.append(f"{rel}:{line}: {match.group(0)!r}")
     assert not hits, "frames or frame APIs in shipped sources:\n" + "\n".join(hits)
 
@@ -423,3 +431,16 @@ def test_the_sanitiser_removes_every_frame_and_plugin_element(markup):
     out = share_render.sanitize_html(markup.encode(), resolve=lambda context, url: None)
     text = out.decode() if isinstance(out, bytes) else out
     assert not TAG.search(text) and not API.search(text), text
+
+
+def test_share_frame_has_exactly_the_pinned_opaque_sandbox_and_local_source():
+    page, policy, _ = share_public.framed_page(b"private author content", b"trusted controls", "", False)
+    assert b"private author content" not in page
+    assert b"<header" in page and page.index(b"trusted controls") < page.index(b"<iframe")
+    assert TAG.findall(page.decode()) == ["iframe"]
+    assert re.findall(rb"<iframe[^>]*>", page) == [
+        b'<iframe title="Shared content" sandbox="allow-scripts allow-downloads" '
+        b'style="border:0;flex:1;width:100%;min-height:0" src="?__herdr_content=1">'
+    ]
+    assert "frame-src 'self'" in policy and "frame-ancestors 'none'" in policy
+    assert "default-src 'none'" in policy and "base-uri 'none'" in policy

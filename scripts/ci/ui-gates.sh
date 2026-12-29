@@ -73,6 +73,7 @@ visual_failure() {
   fi
   exit "$code"
 }
+phase "share-frame" 120 npx playwright test --config playwright.share-frame.config.ts
 phase "app-enrollment" 120 npx playwright test --config playwright.onboarding.config.ts
 phase "test:ui-gates" "$suite_budget" npm run test:ui-gates || visual_failure "$?"
 phase "baselines:check" "$baseline_budget" npm run ui-gates:baselines:check || visual_failure "$?"
