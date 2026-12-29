@@ -171,9 +171,9 @@ file is unusable unless `config_failure_mode: last_good` — see "Deployment act
 `sensitive_role`, `store_reasoning`), `inspector_history` (`enabled`, default true; `page_size` default 100, `max_page_size` default 500, both 1-1000: `GET /api/v1/sessions/{id}/inspector/history?before=<next_cursor>&limit=&view=` reads inspector events older than the 24h in-memory ring from Postgres, one page at a time, newest first, role-gated like the ring; nothing is loaded at boot or put into the ring; 503 when no durable history is attached; unknown keys are rejected), `inspector_snapshots` (`enabled`, default off;
 `interval_seconds`, default 600, at least 60: the worker keeps a replay snapshot of the inspector so a boot
 replays only newer events instead of every stored one; see "Inspector snapshots" below), `artifact_reconcile` (`enabled`, default off; the **worker** runs the artifact registry's idempotent repair pass every `interval_seconds`, default 300, at least 60: orphan blobs are marked after `orphan_ttl_hours` (default 24) and never deleted, expired uploads are closed, tombstones past their hold window are purged; `grace_seconds` default 60, `limit` default 100; it does not re-emit lineage, the worker has no graph emitter) and `llm_proxy` (`max_inflight`,
-`queue_wait_seconds`, `raw_retention_days` (default 14: the web server drops older
-`token_usage` records, in memory and in `fabric_events`), `rollup_retention_days`
-(default 400, reserved for the hourly rollups)). `control_plane.compose` is the mapping `deploy.sh` renders
+`queue_wait_seconds`, `raw_retention_days` (default 14, deployment example 4) and
+`rollup_retention_days` (default 400)). The PostgreSQL sweep saves hourly totals and retry
+fingerprints before removing older raw events. See [hourly usage](../../docs/operations/hourly-token-usage.md). `control_plane.compose` is the mapping `deploy.sh` renders
 for compose itself (e.g. `HERDR_CP_WEB_BIND`, `HERDR_CP_WEB_PUBLIC_PORT`,
 `HERDR_CP_PG_PORT`, `GATEWAY_TAILNET_IP`; all eight are required and `fleet config
 validate` names any that are missing). `fleet config init` asks for the gateway tailnet

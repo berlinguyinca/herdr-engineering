@@ -138,3 +138,27 @@ def test_real_envelope_namespace_fractional_tokens_and_retries(usage):
         assert not repo.usage_analytics("M1")["tokens"]["total"]
         sweep_token_usage(repo, raw_retention_days=4)
     assert run(conn.fetchval("SELECT count(*) FROM llm_usage_hourly")) == 1
+
+
+def test_database_matches_the_in_memory_breakdowns_before_and_after_retention(usage):
+    repo, clock, _, _ = usage
+    reference = ControlPlaneRepo(now=lambda: clock[0])
+    for target in (repo, reference):
+        for idx in range(5):
+            target.record_token_usage(
+                "p" + str(idx % 2),
+                "m" + str(idx % 3),
+                idx,
+                2,
+                session_id="s" + str(idx % 2),
+                mission_id="M",
+                request_id=str(idx),
+                cache_read_tokens=6,
+                reasoning_tokens=2,
+                success=idx > 0,
+            )
+    clock[0] = NOW
+    for _ in range(2):
+        assert repo.token_analytics() == reference.token_analytics()
+        assert repo.usage_analytics("M") == reference.usage_analytics("M")
+        sweep_token_usage(repo, raw_retention_days=4)
