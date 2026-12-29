@@ -73,3 +73,24 @@ def test_closing_an_inflight_query_returns_unavailable_and_drains_connection(wg_
         with pytest.raises(Unavailable):
             future.result(3)
     assert graph._loop.is_closed() and graph._pool is None
+
+
+def test_reject_unmigrated_database_without_retaining_a_pool():
+    from tests.control_plane._private_pg import private_postgres
+
+    with private_postgres() as dsn:
+        if not dsn:
+            pytest.skip("requires local PostgreSQL tools")
+        graph = WorkGraphService(dsn, autostart=False)
+        try:
+            with pytest.raises(Unavailable, match="not migrated"):
+                graph.status()
+            assert graph._pool is None
+        finally:
+            graph.close()
+
+
+def test_no_dsn_reports_the_missing_setting():
+    graph = WorkGraphService(None)
+    with pytest.raises(Unavailable, match="no database configured"):
+        graph.status()

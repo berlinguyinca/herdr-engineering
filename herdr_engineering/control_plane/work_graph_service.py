@@ -146,8 +146,10 @@ class WorkGraphService:
                 except Exception as exc:                              # noqa: BLE001
                     self._error = f"{type(exc).__name__}: {exc}"[:200]
         store = self.store
-        if store is None or self._closed:
-            raise Unavailable(self._error or "work graph closed or not configured (control_plane.pg_dsn)")
+        if self._closed:
+            raise Unavailable("work graph closed")
+        if store is None:
+            raise Unavailable(self._error or "no database configured (control_plane.pg_dsn)")
         return store
 
     # ---- operations (sync) ---------------------------------------------------------------------------------------
