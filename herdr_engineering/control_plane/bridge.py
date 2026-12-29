@@ -197,7 +197,7 @@ class PostgresSource(DurableSource):
     def __init__(self, conn: Any = None, *, run: Callable | None = None,
                  events_table: str = "fabric_events", dsn: str | None = None,
                  use_checkpoints: bool = True, checkpoint_publish: bool = False,
-                 inspector_snapshots: bool = False,
+                 inspector_snapshots: bool = False, inspector_tables: bool = False,
                  checkpoint_lock_wait: float = 0.0,
                  checkpoint_budgets: Any = None, require_checkpoint: bool = False):
         self._owned_runner = None
@@ -209,6 +209,7 @@ class PostgresSource(DurableSource):
         self._run = run
         self._events_table = events_table
         self._inspector_snapshots = inspector_snapshots
+        self._inspector_tables = inspector_tables
         self._cache: dict | None = None
         self.recovery_metrics: dict = {}
         self._query_lock = threading.RLock()
@@ -286,8 +287,11 @@ class PostgresSource(DurableSource):
         }
         phase("entity tables")
         from .recovery_checkpoint import load_checkpoint_events
+        if self._inspector_tables:
+            from .inspector_snapshot import require_table_coverage
+            await require_table_coverage(conn)
         checkpoint = (await load_checkpoint_events(conn)
-                      if self._events_table == "fabric_events" else None)
+                      if self._events_table == "fabric_events" and not self._inspector_tables else None)
         if checkpoint is not None:
             # The checkpoint carries every inspector row, so nothing is skipped; the snapshot still saves the replay of
             # the rows below its watermark (the repo counts them in the loaded events and refuses a mismatch).
@@ -315,6 +319,20 @@ class PostgresSource(DurableSource):
             phase(f"event rows streamed ({len(events)} rows; {decode:.1f}s of it decoding in Python, the rest waiting on Postgres)")
         else:
             events = [dict(row) for row in await conn.fetch(query)]
+        if self._inspector_tables:
+            from .inspector_snapshot import TABLE_SOURCE
+            # Keep source envelopes for the ledger. Supply missing detail from
+            # the same source as the snapshot, including on a cold boot.
+            above = -1 if skip_upto is None else skip_upto
+            missing = f"""SELECT * FROM {TABLE_SOURCE} WHERE sequence > $1 AND NOT EXISTS (
+                SELECT 1 FROM fabric_events j WHERE j.entity_type='inspector'
+                  AND j.sequence=detail.sequence AND j.event_id=detail.event_id)
+                ORDER BY ingest_timestamp, sequence, event_id"""
+            if use_cursor:
+                async for detail in conn.cursor(missing, above, prefetch=1000):
+                    events.append(dict(detail))
+            else:
+                events.extend(dict(r) for r in await conn.fetch(missing, above))
         snapshot["events"] = events
         self.recovery_metrics = {
             "mode": "full", "loaded_events": len(events),
@@ -342,7 +360,17 @@ class PostgresSource(DurableSource):
                                           "FROM inspector_snapshots WHERE id = 1")
                 if row is None:
                     return None, None
+                from .inspector_snapshot import matches_basis, table_count
                 row = dict(row)
+                if not matches_basis(row, self._inspector_tables):
+                    return None, None
+                if self._inspector_tables:
+                    watermark = int(row["watermark"])
+                    row["covered_count"] = await table_count(conn, watermark)
+                    if row["covered_count"] != int(row["event_count"]):
+                        return None, None
+                    row["skipped_upto"] = watermark
+                    return row, watermark
                 covered = await conn.fetchval(
                     f"SELECT count(*) FROM {self._events_table} WHERE entity_type = 'inspector' AND entity_id IS NOT NULL "
                     "AND entity_id <> '' AND sequence <= $1", int(row["watermark"]))
@@ -372,6 +400,12 @@ class PostgresSource(DurableSource):
         if self._conn is None:
             import asyncpg
             self._conn = await asyncpg.connect(self._dsn)
+        if self._inspector_tables:
+            from .inspector_snapshot import TABLE_SOURCE
+            rows = await self._conn.fetch(f"SELECT * FROM {TABLE_SOURCE} WHERE sequence <= $1 "
+                                          "ORDER BY ingest_timestamp, sequence, event_id", upto)
+            streams, _ = _rebuild_events([dict(r) for r in rows], reuse=True)
+            return [e for stream in streams.values() for e in stream]
         rows = await self._conn.fetch(
             f"SELECT * FROM {self._events_table} WHERE entity_type = 'inspector' AND sequence <= $1 "
             "AND (source IS NULL OR source_sequence IS NULL) ORDER BY ingest_timestamp, sequence", upto)

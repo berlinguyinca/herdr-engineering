@@ -4033,7 +4033,7 @@ class ControlPlaneRepo:
                 "were NOT replayed; see `collab-repair`", len(self.collab_quarantine),
                 ", ".join(sorted(set(self.collab_quarantine_reasons))))
         self._event_order = [t for t in self._event_order if t[0] not in ("collab", "review_request")]
-        if durable:
+        if durable or state.get("inspector_snapshot") is not None:
             from .inspector_snapshot import apply_to_store
             outcome = apply_to_store(self.inspector, state.get("inspector_snapshot"), durable,
                                     backfill=state.get("inspector_backfill"))
