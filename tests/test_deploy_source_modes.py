@@ -1,5 +1,6 @@
 """Image source must remain readable for the unprivileged collaboration container."""
 
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -14,9 +15,10 @@ def test_private_deploy_session_does_not_build_root_only_application_files(tmp_p
     # Use a private Git repository so the deployment checkout never touches the user's worktree registry.
     repo = tmp_path / "repo"
     repo.mkdir()
+    env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "GIT_CONFIG_NOSYSTEM": "1"}
 
     def git(*args):
-        subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, env=env)
 
     git("init", "-q", "-b", "test/modes")
     for name in (
@@ -65,6 +67,7 @@ def test_private_deploy_session_does_not_build_root_only_application_files(tmp_p
             str(tmp_path),
             dry,
         ],
+        env=env,
         capture_output=True,
         text=True,
         check=True,
