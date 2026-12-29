@@ -1,0 +1,103 @@
+"""Rehearse a verified table cutover on an isolated restore. No scheduler or live entry point."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from asyncpg import Connection
+
+from .inspector_backfill import _TYPES
+from .inspector_snapshot import decode, matches_basis, table_count
+
+_SOURCES = ("fabric_events", "fabric_events_archive")
+
+
+@dataclass(frozen=True)
+class DeleteConfig:
+    enabled: bool = False
+    dry_run: bool = True
+    batch_size: int = 250
+
+    def __post_init__(self):
+        if type(self.enabled) is not bool or type(self.dry_run) is not bool:
+            raise ValueError("enabled and dry_run must be boolean")
+        if type(self.batch_size) is not int or not 1 <= self.batch_size <= 10000:
+            raise ValueError("batch_size must be an integer between 1 and 10000")
+
+
+async def size_by_entity_type(conn: Connection) -> dict:
+    """Physical row bytes, excluding indexes, free space and external TOAST storage."""
+    report = {}
+    for source in _SOURCES:
+        rows = await conn.fetch(f"""SELECT entity_type, count(*) AS rows, sum(pg_column_size(t)) AS bytes
+            FROM {source} t GROUP BY entity_type""")
+        report[source] = {
+            r["entity_type"]: {"rows": r["rows"], "bytes": int(r["bytes"])} for r in rows
+        }
+    return report
+
+
+async def _evidence(conn):
+    # Verification takes a shared cursor lock before inserting evidence.
+    # Use the same order, then read the latest record under READ COMMITTED.
+    await conn.execute("SELECT singleton FROM inspector_backfill_cursor WHERE singleton FOR UPDATE")
+    await conn.execute("LOCK TABLE verification_record IN SHARE MODE")
+    record = await conn.fetchrow("""
+        SELECT v.ts,b.updated_at FROM inspector_backfill_cursor b
+        CROSS JOIN (SELECT * FROM verification_record ORDER BY id DESC LIMIT 1) v
+        WHERE b.singleton AND b.complete AND v.ok AND v.sample_size>0
+            AND v.backfill_at=b.updated_at AND v.ts>b.updated_at FOR UPDATE OF b
+    """)
+    if not record:
+        raise ValueError("current successful verification required after backfill")
+    row = await conn.fetchrow(
+        "SELECT * FROM inspector_snapshots WHERE id=1 AND created_at > $1 FOR SHARE", record["ts"]
+    )
+    if not row or not matches_basis(row, True):
+        raise ValueError("new table snapshot required after verification")
+    state = decode(row["body"])
+    if (
+        state.get("watermark") != row["watermark"]
+        or state.get("count") != row["event_count"]
+        or await table_count(conn, row["watermark"]) != row["event_count"]
+    ):
+        raise ValueError("snapshot no longer covers the detail rows")
+    return record["updated_at"], row["watermark"]
+
+
+async def run_batch(conn: Connection, cfg: DeleteConfig) -> int:
+    """Process one source and one bounded batch. A dry run counts only that batch."""
+    if not cfg.enabled:
+        return 0
+    if conn.is_in_transaction():
+        raise ValueError("use a dedicated connection outside a transaction")
+    async with conn.transaction(isolation="read_committed"):
+        await conn.execute("SELECT pg_advisory_xact_lock(770084312)")
+        cutoff, watermark = await _evidence(conn)
+        for source in _SOURCES:
+            # Recheck every replay field. Never remove preferences, envelopes,
+            # unsampled differences or rows represented only by an old rollup.
+            candidates = f"""
+                SELECT j.tableoid AS rel, j.ctid AS tid FROM {source} j
+                JOIN inspector_events d ON d.actor_id=coalesce(j.actor->>'id','')
+                    AND d.event_id=j.event_id AND d.ingest_time=j.ingest_timestamp
+                    AND d.source_timestamp=j.source_timestamp AND d.sequence=j.sequence
+                    AND d.session_id=j.entity_id AND d.payload=j.payload
+                    AND j.event_type='inspector.'||d.event_kind
+                JOIN rollup_seen s ON s.actor_id=d.actor_id AND s.event_id=d.event_id
+                WHERE j.entity_type='inspector' AND j.event_type=ANY($1::text[])
+                    AND j.source IS NULL AND j.source_sequence IS NULL
+                    AND j.sequence <= $2 AND j.ingest_timestamp < $3
+                ORDER BY j.sequence,j.event_id LIMIT $4
+            """
+            if cfg.dry_run:
+                sql = f"SELECT count(*) FROM ({candidates}) candidates"
+            else:
+                sql = f"""WITH candidates AS ({candidates} FOR UPDATE OF j FOR SHARE OF d,s),
+                    removed AS (DELETE FROM {source} e USING candidates c
+                        WHERE e.tableoid=c.rel AND e.ctid=c.tid AND e.entity_type='inspector' RETURNING 1)
+                    SELECT count(*) FROM removed"""
+            count = await conn.fetchval(sql, _TYPES, watermark, cutoff, cfg.batch_size)
+            if count:
+                return count
+    return 0
