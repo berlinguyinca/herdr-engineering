@@ -29,6 +29,8 @@ def _label(value: object) -> str:
 
 def _schedule(row: dict, project: str) -> dict:
     spec = row["trigger_spec"]
+    if not isinstance(spec, dict):
+        raise ValueError
     if row["trigger_type"] == "interval":
         amount = spec.get("amount", 1)
         unit = spec.get("every", "minutes")
@@ -61,6 +63,8 @@ def _schedule(row: dict, project: str) -> dict:
 
 
 def _account(row: dict) -> dict:
+    if not isinstance(row, dict) or not isinstance(row.get("days"), list):
+        raise ValueError
     # Only explicitly assigned aliases. No credentials, prompts, session IDs or raw inspector events.
     result: dict[str, Any] = {}
     for key in ("account", "provider"):

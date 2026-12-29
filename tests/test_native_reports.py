@@ -189,3 +189,12 @@ def test_invalid_config_rejected(tmp_path, bad):
 
     with pytest.raises(GatewayConfigError):
         parse_config({"bind": "100.64.0.8", "users": ["operator"], **bad}, state_dir=tmp_path)
+
+
+def test_invalid_trigger_does_not_hide_valid_usage(tmp_path):
+    path = tmp_path / "report"
+    save(path)
+    raw = json.loads(path.read_text())
+    raw["routines"][0]["trigger_spec"] = None
+    path.write_text(json.dumps(raw))
+    assert set(read_report(path, "operator")) == {"accounts"}
