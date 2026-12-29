@@ -27,6 +27,7 @@ import secrets
 import sys
 import threading
 import time
+import weakref
 from collections import defaultdict
 from datetime import UTC, datetime
 from pathlib import Path
@@ -381,8 +382,18 @@ class FileEventLog:
         self._fd = self._held.fd
         self.lock_mode = self._held.mode
 
+        self._release = weakref.finalize(self, self._release_writer, self._held, os.getpid())
+
+    @staticmethod
+    def _release_writer(held: logfile_lock.Held, owner: int) -> None:
+        # A forked child may close its copy, but must not unlink the parent's fallback lock.
+        if os.getpid() != owner:
+            held.lockfile = None
+        held.release()
+
     def close(self) -> None:
-        self._held.release()
+        with self._lock:
+            self._release()
 
     def load(self) -> list[dict]:
         rows = []
@@ -401,6 +412,8 @@ class FileEventLog:
     def record_required(self, event: dict) -> None:
         data = (json.dumps(event, separators=(",", ":")) + "\n").encode("utf-8")
         with self._lock:
+            if not self._release.alive:
+                raise OSError("collaboration log is closed")
             if self._broken:
                 raise OSError("collaboration log is in a failed state; restart required")
             start = os.fstat(self._fd).st_size
