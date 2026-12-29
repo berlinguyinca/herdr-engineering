@@ -342,7 +342,12 @@ def apply_to_store(store: InspectorStore, row: dict | None, events: list[dict], 
         if backfill is None:
             raise RuntimeError("inspector rows were skipped for a snapshot that was then refused, and there is no way "
                                "to load them; refusing to start with an incomplete inspector")
-        events = [*backfill(), *events]
+        skipped = backfill()
+        if matches_basis(row, True):
+            # Envelopes for the source ledger loaded even below the watermark.
+            present = {(e["sequence"], e["event_id"]) for e in events}
+            skipped = [e for e in skipped if (e["sequence"], e["event_id"]) not in present]
+        events = [*skipped, *events]
     store.hydrate(events)
     return f"full:{reason}"
 

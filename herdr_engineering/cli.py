@@ -5032,7 +5032,7 @@ def _cmd_cp_checkpoint(args) -> int:
         result = refresh_checkpoint(dsn, **policy,
                                     **({"require_checkpoint": True} if require_checkpoint else {}),
                                     inspector_snapshots=_inspector_snapshot_settings(cp)[0],
-                                    inspector_tables=cp.get("inspector_write_mode") == "tables",
+                                    **_inspector_table_options(cp),
                                     usage_raw_retention_days=_usage_raw_retention_from(cp),
                                     lock_wait=max(0.0, getattr(args, "lock_wait", 0.0) or 0.0))
     except (Exception, SystemExit) as exc:
@@ -6150,6 +6150,10 @@ def _heap_release_enabled(cp) -> bool:
         raise SystemExit(f"fleet config control_plane.{exc}") from None
 
 
+def _inspector_table_options(cp):
+    return {"inspector_tables": True} if cp.get("inspector_write_mode") == "tables" else {}
+
+
 def _inspector_snapshot_settings(cp) -> tuple[bool, float]:
     """``control_plane.inspector_snapshots: {enabled, interval_seconds}`` (off unless ``enabled`` is exactly true)."""
     from .control_plane.inspector_snapshot import parse_inspector_snapshots
@@ -6328,7 +6332,7 @@ def _worker_fabric_compactor(fleet_config_path):
         def publisher(lock_wait):
             return refresh_checkpoint(dsn, host_aliases=aliases, inspector_limits=limits, lock_wait=lock_wait,
                                       checkpoint_budgets=budgets, inspector_snapshots=snapshots,
-                                      inspector_tables=cp.get("inspector_write_mode") == "tables",
+                                      **_inspector_table_options(cp),
                                       usage_raw_retention_days=retention_days)
     return FabricCompactor(settings, projection_publisher=publisher)
 
@@ -6361,7 +6365,7 @@ def _worker_inspector_archiver(fleet_config_path):
         def publisher(lock_wait):
             return refresh_checkpoint(dsn, host_aliases=aliases, inspector_limits=limits, lock_wait=lock_wait,
                                       checkpoint_budgets=budgets, inspector_snapshots=snapshots,
-                                      inspector_tables=cp.get("inspector_write_mode") == "tables",
+                                      **_inspector_table_options(cp),
                                       usage_raw_retention_days=retention_days)
     return InspectorArchiver(settings, projection_publisher=publisher)
 
@@ -6733,7 +6737,7 @@ def _cmd_cp_worker(args) -> int:
                         usage_raw_retention_days=_usage_raw_retention_from(fleet_cp),
                         heap_release=_heap_release_enabled(fleet_cp),
                         inspector_snapshots=_inspector_snapshot_settings(fleet_cp)[0],
-                        inspector_tables=fleet_cp.get("inspector_write_mode") == "tables")
+                        **_inspector_table_options(fleet_cp))
                     refresh.start()
                 await run_worker(conn, interval=args.interval, stop=stop, worker_id=worker_id,
                                  connect=connect, rebind=rebind,
