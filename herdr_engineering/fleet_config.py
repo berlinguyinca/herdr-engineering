@@ -201,6 +201,13 @@ def _parse(data: Any) -> FleetConfig:
                 parse_inspector_snapshots(sec["values"]["inspector_snapshots"])
             except ValueError as exc:
                 raise FleetConfigError(f"section {name}: {exc}") from None
+        if name == CONTROL_PLANE_SECTION and "inspector_write_mode" in sec["values"]:
+            from herdr_engineering.control_plane.inspector_store_sql import InspectorWriteMode
+
+            try:
+                InspectorWriteMode(sec["values"]["inspector_write_mode"])
+            except ValueError:
+                raise FleetConfigError("control_plane.inspector_write_mode must be journal, dual or tables") from None
         if name == CONTROL_PLANE_SECTION and "inspector_history" in sec["values"]:
             from herdr_engineering.control_plane.inspector_history import parse_inspector_history
 

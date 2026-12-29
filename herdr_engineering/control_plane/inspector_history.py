@@ -101,7 +101,7 @@ def _order_key(row: dict) -> tuple:
 
 async def fetch_page(conn: Any, table: str, session_id: str, *, limit: int, before: str | None = None,
                      cutoff: float | None = None, kinds: frozenset[str] | None = None,
-                     archive_table: str | None = None) -> dict:
+                     archive_table: str | None = None, mode: str = "journal") -> dict:
     """One page of durable inspector rows for a session, newest first.
 
     ``table`` is a trusted, already-quoted identifier. ``cutoff`` (epoch seconds) bounds a first page to rows older
@@ -111,12 +111,25 @@ async def fetch_page(conn: Any, table: str, session_id: str, *, limit: int, befo
     the newest ``limit`` rows of the two tables merged under the one keyset order, so the same cursor walks from the
     journal into the archive with no gap and no duplicate (a row present in both tables is returned once). A missing
     archive table is simply not read."""
-    rows = [dict(r) for r in await _query(conn, table, session_id, limit, before, cutoff, kinds)]
+    # The three indexed reads use identical cursor semantics. Detail wins on
+    # overlap. During backfill the journal and archive fill in missing ranges.
+    if mode not in ("journal", "dual", "tables"):
+        raise ValueError("unknown inspector history mode")
+    sources = []
+    if mode != "journal":
+        sources.append("""(SELECT event_id, sequence, source_timestamp, ingest_time AS ingest_timestamp,
+                            'inspector' AS entity_type, session_id AS entity_id,
+                            'inspector.' || event_kind AS event_type, payload
+                            FROM inspector_events WHERE source_timestamp IS NOT NULL
+                            AND sequence IS NOT NULL) AS detail""")
+    sources.append(table)
     if archive_table is not None and await conn.fetchval("SELECT to_regclass($1) IS NOT NULL", archive_table):
-        seen = {_order_key(r) for r in rows}   # event_id alone is only unique per actor: dedup on the full key
-        rows += [d for d in (dict(r) for r in await _query(conn, archive_table, session_id, limit, before, cutoff, kinds))
-                 if _order_key(d) not in seen]
-        rows.sort(key=_order_key, reverse=True)
+        sources.append(archive_table)
+    merged = {}
+    for source in sources:
+        for row in await _query(conn, source, session_id, limit, before, cutoff, kinds):
+            merged.setdefault(_order_key(row), dict(row))
+    rows = sorted(merged.values(), key=_order_key, reverse=True)
     more = len(rows) > limit
     shown = rows[:limit]
     for r in shown:

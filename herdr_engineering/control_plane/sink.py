@@ -214,6 +214,9 @@ class DurableEventSink:
 
         While the database is failing, writes are skipped for a short cooldown (counted as dropped) so the caller,
         which holds the repo's event lock, is not made to wait out a timeout per event."""
+        self._best_effort(self.record_required, ev)
+
+    def _best_effort(self, write, *args):
         with self._stats_lock:
             skip = time.monotonic() < self._retry_after
             if skip:
@@ -221,10 +224,42 @@ class DurableEventSink:
         if skip:
             return
         try:
-            self.record_required(ev)
+            write(*args)
         except Exception:               # noqa: BLE001 - already counted and logged by record_required
             with self._stats_lock:
                 self._dropped += 1
+
+    def record_inspector(self, ev: dict, mode) -> None:
+        """Required writes bypass the cooldown, as they do in journal mode."""
+        from .inspector import REQUIRED_DURABLE_KINDS
+
+        if ev["payload"]["kind"] in REQUIRED_DURABLE_KINDS:
+            self._record_inspector_required(ev, mode)
+        else:
+            self._best_effort(self._record_inspector_required, ev, mode)
+
+    def _record_inspector_required(self, ev: dict, mode) -> None:
+        try:
+            with self._write_lock:
+                self._ensure_store()
+                self._call(self._write_inspector(ev, mode))
+        except EventAlreadyStored:
+            raise
+        except Exception as exc:
+            self._note_failure(exc, "inspector write")
+            raise
+        self._note_success()
+
+    async def _write_inspector(self, ev: dict, mode) -> None:
+        from .inspector_kinds import is_moved
+        from .inspector_store_sql import InspectorWriteMode, insert_inspector_event
+
+        async with self._store._conn.transaction():
+            if not await insert_inspector_event(self._store._conn, ev):
+                raise EventAlreadyStored("duplicate inspector detail")
+            if mode != InspectorWriteMode.TABLES or not is_moved(ev["payload"]["kind"]):
+                if not await self._store.append(_dict_to_event(ev)):
+                    raise EventAlreadyStored("duplicate inspector journal event")
 
     def record_required(self, ev: dict) -> dict | None:
         """Persist a command receipt, propagating failure before side effects."""
