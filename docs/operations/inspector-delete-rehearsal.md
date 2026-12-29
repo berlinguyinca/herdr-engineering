@@ -5,7 +5,7 @@ backup. The helper has no scheduler, command or production configuration.
 Current readers in journal mode still need the original data.
 
 1. Apply through migration 0064. Run `size_by_entity_type(conn)` to estimate
-   row bytes by source and type. This excludes indexes and external storage.
+   row bytes by source and type. Whole-row estimates include flattened values and exclude indexes. They do not measure disk allocation.
 2. Follow the [backfill procedure](inspector-backfill.md). Require a complete
    run and the latest positive verification record. Then build a new table
    snapshot. A rollup alone cannot provide replay detail. If coverage fails,

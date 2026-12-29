@@ -6,9 +6,11 @@ from dataclasses import dataclass
 
 from asyncpg import Connection
 
+from .events import V2_COLUMNS
 from .inspector_backfill import _TYPES
 from .inspector_snapshot import decode, matches_basis, table_count
 
+_METADATA = ", ".join("j." + name for name in V2_COLUMNS if name != "actor")
 _SOURCES = ("fabric_events", "fabric_events_archive")
 
 
@@ -26,7 +28,7 @@ class DeleteConfig:
 
 
 async def size_by_entity_type(conn: Connection) -> dict:
-    """Physical row bytes, excluding indexes, free space and external TOAST storage."""
+    """Whole-row pg_column_size estimates include flattened values and exclude indexes."""
     report = {}
     for source in _SOURCES:
         rows = await conn.fetch(f"""SELECT entity_type, count(*) AS rows, sum(pg_column_size(t)) AS bytes
@@ -86,7 +88,10 @@ async def run_batch(conn: Connection, cfg: DeleteConfig) -> int:
                     AND j.event_type='inspector.'||d.event_kind
                 JOIN rollup_seen s ON s.actor_id=d.actor_id AND s.event_id=d.event_id
                 WHERE j.entity_type='inspector' AND j.event_type=ANY($1::text[])
-                    AND j.source IS NULL AND j.source_sequence IS NULL
+                    AND j.schema_version=1 AND j.mission_id IS NULL AND j.trace_id IS NULL
+                    AND (j.session_id IS NULL OR j.session_id=d.session_id)
+                    AND num_nonnulls({_METADATA})=0
+                    AND (j.actor IS NULL OR j.actor=jsonb_build_object('id',d.actor_id))
                     AND j.sequence <= $2 AND j.ingest_timestamp < $3
                 ORDER BY j.sequence,j.event_id LIMIT $4
             """

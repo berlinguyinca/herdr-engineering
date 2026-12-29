@@ -107,3 +107,25 @@ def test_a_missing_copy_refuses_the_whole_batch(connection):
 def test_unsafe_options_are_rejected(config):
     with pytest.raises(ValueError):
         DeleteConfig(**config)
+
+
+def test_preserve_unrepresentable_metadata_and_receipts(connection):
+    conn, call = connection
+    call(prepare(conn))
+    assert call(SnapshotWriter(InspectorStore, settle=0, tables=True).tick(conn)).startswith(
+        "written"
+    )
+    call(
+        conn.execute("""UPDATE fabric_events SET mission_id='important' WHERE event_id='b';
+      UPDATE fabric_events SET actor=actor||'{"role":"member"}'::jsonb WHERE actor->>'id'='y';
+      UPDATE fabric_events SET source='pi',source_sequence=1 WHERE event_id='a' AND actor->>'id'='x';
+      UPDATE fabric_events_archive SET schema_version=2 WHERE event_id='c';
+      UPDATE fabric_events_archive SET payload='{}'::jsonb WHERE event_id='d';
+      INSERT INTO fabric_events(event_id,sequence,entity_type,entity_id,event_type,source_timestamp)
+        VALUES ('pref',10,'inspector','s1','inspector.preferences',now())""")
+    )
+    assert call(run_batch(conn, ACTIVE)) == 0
+    assert (
+        call(conn.fetchval("SELECT count(*) FROM fabric_events WHERE entity_type='inspector'")) == 4
+    )
+    assert call(conn.fetchval("SELECT count(*) FROM fabric_events_archive")) == 2
