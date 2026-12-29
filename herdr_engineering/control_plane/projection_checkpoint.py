@@ -27,6 +27,7 @@ COMPACT_TYPES = frozenset({'service', 'session'})
 # bump or an explicit NO_STATE_CHANGE marker fails the guard test.
 # v4 preserves native workspace identity and label on session replay.
 PROJECTION_SCHEMA_VERSION = 4
+# NO_STATE_CHANGE: private replay rows are released after recovery. Export reconstructs the same private history.
 # NO_STATE_CHANGE: the effective inspector limit already keys both policy fingerprints. Equal limits replay identically.
 # NO_STATE_CHANGE: optional inspector mirror writes leave the journal and restored state unchanged.
 # NO_STATE_CHANGE: cli.py checks for legacy artifact ownership on keyed startup without changing projection state.
@@ -161,7 +162,7 @@ def capture_projection(repo, event_core, *, coverage):
             'core_cursors': copy.deepcopy(getattr(repo, '_checkpoint_core_cursors', {})),
             'operator_policies': copy.deepcopy(getattr(repo, '_checkpoint_operator_policies', {})),
             'private_streams': copy.deepcopy(getattr(repo, '_checkpoint_private_streams', {})),
-            'collab': copy.deepcopy(repo._collab_replay + repo.collab_quarantine)}
+            'collab': copy.deepcopy(list(repo._pending_collab_replay or repo._collab_replay) + repo.collab_quarantine)}
 
 
 def _event_streams(rows):

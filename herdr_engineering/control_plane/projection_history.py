@@ -238,6 +238,22 @@ class PostgresHistory:
         return [{**public_event(row), 'communication_started': row['communication_started'].isoformat()}
                 for row in rows]
 
+    def _private_events(self, kind, position=None):
+        if kind not in ("collab", "agent_identity"):
+            raise ValueError("unsupported private replay")
+        return self._call(self._read_private(kind, position))
+
+    async def _read_private(self, kind, position):
+        from .bridge import _rebuild_events
+        pool = await self._get_pool()
+        async with pool.acquire(timeout=5) as conn, conn.transaction(readonly=True):
+            query = f"""SELECT * FROM {self.table}
+                WHERE entity_type=$1 AND ($2::bigint IS NULL OR projection_position IS NULL OR projection_position <= $2)
+                ORDER BY ingest_timestamp,sequence,event_id COLLATE "C",coalesce(actor->>'id','') COLLATE "C" """
+            rows = [dict(r) async for r in conn.cursor(query,kind,position,prefetch=500)]
+        streams, _ = _rebuild_events(rows, reuse=True)
+        return [r for stream in streams.values() for r in stream]
+
     def export_events(self):
         return self._call(self._export_events())
 

@@ -481,6 +481,8 @@ def _recover_repository(repo, source):
         if kind in COMPACT_TYPES:
             stream[:] = stream[-1:]
     repo._event_order=[row for row in repo._event_order if row[0] not in COMPACT_TYPES]
+    from .private_replay import release_private_history
+    release_private_history(repo, history, coverage["position"])
     repo._durable_history=history
     repo._durable_public_count=coverage['public_rows']
     repo._durable_row_count=coverage['raw_rows']
