@@ -12,6 +12,9 @@ Current readers in journal mode still need the original data.
    stop and keep the journal.
 3. Use `run_batch(conn, DeleteConfig(enabled=True))` to count the next batch.
    On the private restore, explicitly set `dry_run=False` to exercise the move.
+   Do not rerun backfill or verification between removal batches. The original
+   comparison requires intact sources. A later failure supersedes the evidence
+   and blocks further work. Restore the original backup before a new trial.
    Each call commits one batch. The archive follows the eligible journal rows.
    The helper checks the stored snapshot count every time. Budget for full scans.
 4. Stop when the count reaches zero. Verify cold and warm boot, the source
