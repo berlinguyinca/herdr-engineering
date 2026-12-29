@@ -1,13 +1,44 @@
 """Image source must remain readable for the unprivileged collaboration container."""
 
+import shutil
 import subprocess
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_private_deploy_session_does_not_build_root_only_application_files(tmp_path):
-    # Use the real archive step without starting Docker, scheduling a deploy or writing a fleet file.
+@pytest.mark.parametrize("dry", ["0", "1"], ids=["image-build", "archive"])
+def test_private_deploy_session_does_not_build_root_only_application_files(tmp_path, dry):
+    # Use a private Git repository so the deployment checkout never touches the user's worktree registry.
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    def git(*args):
+        subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
+
+    git("init", "-q", "-b", "test/modes")
+    for name in (
+        "deploy/fabric-stack/config.yaml",
+        "packages/index.html",
+        "herdr_engineering/cli.py",
+        "deploy/control-plane/deploy.sh",
+    ):
+        (repo / name).parent.mkdir(exist_ok=True, parents=True)
+        shutil.copy2(ROOT / name, repo / name)
+    git("add", ".")
+    git(
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.invalid",
+        "-c",
+        "commit.gpgSign=false",
+        "commit",
+        "-qm",
+        "Build inputs",
+    )
     deploy = (ROOT / "deploy/control-plane/deploy.sh").read_text()
     block = deploy[
         deploy.index("# Only the tracked build inputs") : deploy.index(
@@ -22,7 +53,7 @@ def test_private_deploy_session_does_not_build_root_only_application_files(tmp_p
         umask 077
         REPO="$1"
         FULL=HEAD
-        DRY=1
+        DRY="$3"
         WORK="$2/tree"
         mkdir -m 700 "$WORK"
         {block}
@@ -30,8 +61,9 @@ def test_private_deploy_session_does_not_build_root_only_application_files(tmp_p
         echo "$WORK"
     """,
             "test",
-            str(ROOT),
+            str(repo),
             str(tmp_path),
+            dry,
         ],
         capture_output=True,
         text=True,
