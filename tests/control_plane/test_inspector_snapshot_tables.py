@@ -124,3 +124,30 @@ def test_refused_table_snapshot_does_not_duplicate_loaded_envelopes(database):
     restored = ControlPlaneRepo(inspector_limits={"max_total_bytes": 2_000_000})
     _load_full_into(restored, source)
     assert restored.inspector.replay_count == 1
+
+
+def test_duplicate_preference_in_a_restored_archive_counts_once(database):
+    sink, conn, run = database
+    repo = ControlPlaneRepo(sink=sink, inspector_write_mode="tables")
+    repo.inspector.set_prefs({"max_events_per_session": 27}, session_id="s1")
+    columns = "event_id,entity_type,entity_id,event_type,payload,sequence,ingest_timestamp,source_timestamp"
+    run(
+        conn.execute(
+            f"INSERT INTO fabric_events_archive ({columns}) SELECT {columns} FROM fabric_events"
+        )
+    )
+    writer = SnapshotWriter(InspectorStore, settle=0, tables=True)
+    assert run(writer.tick(conn)).startswith("written (1 events")
+    assert run(_stored_snapshot(conn, tables=True)) is not None
+
+
+def test_incomplete_table_coverage_refuses_full_boot(database):
+    from herdr_engineering.control_plane.bridge import _load_full_into
+
+    sink, conn, run = database
+    repo = ControlPlaneRepo(sink=sink, inspector_write_mode="tables")
+    repo.inspector.ingest("s1", {"kind": "usage", "input_tokens": 15})
+    run(conn.execute("UPDATE inspector_events SET sequence=NULL"))
+    source = PostgresSource(conn, run=run, inspector_snapshots=True, inspector_tables=True)
+    with pytest.raises(ValueError, match="unambiguous replay keys"):
+        _load_full_into(ControlPlaneRepo(), source)

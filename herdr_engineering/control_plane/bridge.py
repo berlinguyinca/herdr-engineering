@@ -323,12 +323,16 @@ class PostgresSource(DurableSource):
             from .inspector_snapshot import TABLE_SOURCE
             # Keep source envelopes for the ledger. Supply missing detail from
             # the same source as the snapshot, including on a cold boot.
-            present = {(e["sequence"], e["event_id"]) for e in events if e["entity_type"] == "inspector"}
             above = -1 if skip_upto is None else skip_upto
-            for detail in await conn.fetch(f"SELECT * FROM {TABLE_SOURCE} WHERE sequence > $1 "
-                                           "ORDER BY ingest_timestamp, sequence, event_id", above):
-                if (detail["sequence"], detail["event_id"]) not in present:
+            missing = f"""SELECT * FROM {TABLE_SOURCE} WHERE sequence > $1 AND NOT EXISTS (
+                SELECT 1 FROM fabric_events j WHERE j.entity_type='inspector'
+                  AND j.sequence=detail.sequence AND j.event_id=detail.event_id)
+                ORDER BY ingest_timestamp, sequence, event_id"""
+            if use_cursor:
+                async for detail in conn.cursor(missing, above, prefetch=1000):
                     events.append(dict(detail))
+            else:
+                events.extend(dict(r) for r in await conn.fetch(missing, above))
         snapshot["events"] = events
         self.recovery_metrics = {
             "mode": "full", "loaded_events": len(events),

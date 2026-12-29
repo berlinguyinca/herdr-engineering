@@ -39,7 +39,10 @@ TABLE_SOURCE = f"""(SELECT event_id, 1 AS schema_version, source_timestamp, inge
     'inspector'::text AS entity_type, session_id AS entity_id, NULL::text AS mission_id,
     session_id, sequence, 'inspector.' || event_kind AS event_type, payload FROM inspector_events
     UNION ALL SELECT {_COLUMNS} FROM fabric_events WHERE {_PREFS}
-    UNION ALL SELECT {_COLUMNS} FROM fabric_events_archive WHERE {_PREFS}) AS detail"""
+    UNION ALL SELECT {_COLUMNS} FROM fabric_events_archive a WHERE {_PREFS}
+      AND NOT EXISTS (SELECT 1 FROM fabric_events j WHERE j.entity_type='inspector'
+                      AND j.event_type='inspector.preferences' AND j.sequence=a.sequence AND j.event_id=a.event_id)
+    ) AS detail"""
 _TABLE_PREFIX = "tables:"
 
 
