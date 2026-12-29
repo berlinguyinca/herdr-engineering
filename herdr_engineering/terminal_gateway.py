@@ -46,6 +46,7 @@ import re
 import secrets
 import shlex
 import ssl
+import subprocess
 import sys
 import time
 import unicodedata
@@ -58,6 +59,8 @@ from aiohttp import WSCloseCode, WSMsgType, web
 
 from .control_plane.browser_guard import host_ok
 from .fabric_access import Identity
+from .native_launch import prepare, profiles
+from .native_reports import read_report, review_changes
 from .terminal_gateway_conversation import DEFAULT_MESSAGES, MAX_MESSAGES, of_pane
 from .terminal_gateway_events import Events
 from .terminal_gateway_identity import tailscale_source
@@ -107,7 +110,7 @@ FEATURES = ("answer", "conversation", "events", "files", "message", "text", "tun
 MAX_QUEUED_CHANGES = 8
 _PANE_FIELDS = ("pane_id", "terminal_id", "tab_id", "workspace_id", "agent", "agent_status", "label", "cwd", "focused")
 _KEYS = {"users", "control_nodes", "bind", "port", "hosts", "origins", "tls_cert", "tls_key", "audit_log", "max_streams",
-         "recheck_seconds", "herdr_bin", "herdr_session", "tailscaled_socket", "ssh_host", "ssh_python"}
+         "recheck_seconds", "herdr_bin", "herdr_session", "tailscaled_socket", "ssh_host", "ssh_python", "native_report", "review_roots", "worktree_roots", "launch_profiles"}
 
 
 def _close_message(reason: str) -> bytes:
@@ -137,6 +140,11 @@ class GatewayConfig:
     tailscaled_socket: str | None = None
     ssh_host: str | None = None  # serve the Herdr of this host instead
     ssh_python: str = "python3"  # a Python there that has this package
+
+    launch_profiles: dict[str, dict[str, tuple[str, ...]]] = field(default_factory=dict)
+    worktree_roots: tuple[Path, ...] = ()
+    native_report: Path | None = None
+    review_roots: tuple[Path, ...] = ()
 
     def lookup(self, ip: str) -> Identity | None:
         return tailscale_source(self.tailscaled_socket).lookup(ip)
@@ -188,7 +196,23 @@ def parse_config(raw: object, *, state_dir: Path) -> GatewayConfig:
         raise GatewayConfigError("terminal_gateway.ssh_host must be a host name, or user@host")
     if text["ssh_python"] and not text["ssh_host"]:
         raise GatewayConfigError("terminal_gateway.ssh_python needs ssh_host")
+    report, roots = raw.get("native_report"), raw.get("review_roots", [])
+    if not isinstance(roots, list) or not all(isinstance(r, str) and Path(r).is_absolute() for r in roots):
+        raise GatewayConfigError("review_roots must list absolute checkout paths")
+    if report is not None and not (isinstance(report, str) and Path(report).is_absolute()):
+        raise GatewayConfigError("native_report must be an absolute path")
+    worktrees = raw.get("worktree_roots", [])
+    if not isinstance(worktrees, list) or not all(isinstance(r, str) and Path(r).is_absolute() for r in worktrees):
+        raise GatewayConfigError("worktree_roots must list absolute checkout paths")
+    try:
+        launch_profiles = profiles(raw.get("launch_profiles", {}))
+    except ValueError:
+        raise GatewayConfigError("invalid launch profile") from None
+    if text["ssh_host"] and (roots or report or launch_profiles or worktrees):
+        raise GatewayConfigError("native reports and checkout review require a local gateway")
     return GatewayConfig(
+        launch_profiles=launch_profiles, worktree_roots=tuple(map(Path, worktrees)),
+        native_report=Path(report) if report else None, review_roots=tuple(map(Path, roots)),
         users=users, control_nodes=nodes, bind=str(bind), port=_number(raw, "port", DEFAULT_PORT, 1024, 65535),
         hosts=_names(raw, "hosts"), origins=_names(raw, "origins"), tls_cert=text["tls_cert"], tls_key=text["tls_key"],
         audit_log=Path(text["audit_log"]).expanduser() if text["audit_log"] else state_dir / "terminal-gateway.jsonl",
@@ -375,6 +399,10 @@ class Gateway:
         app.router.add_get("/v1/panes", self._panes)
         app.router.add_get("/v1/panes/{pane}/terminal", self._terminal)
         app.router.add_get("/v1/overview", self._overview)
+        app.router.add_post("/v1/launch", self._launch)
+        app.router.add_get("/v1/schedules", self._report)
+        app.router.add_get("/v1/usage", self._report)
+        app.router.add_get("/v1/panes/{pane}/review", self._review)
         app.router.add_get("/v1/panes/{pane}/text", self._text)
         app.router.add_post("/v1/panes/{pane}/message", self._message)
         app.router.add_post("/v1/panes/{pane}/answer", self._answer)
@@ -542,7 +570,104 @@ class Gateway:
             found = await asyncio.shield(self._reading)  # one caller leaving must not cancel the others' reading
         except HerdrError:
             return web.json_response({"error": "herdr did not answer on this host"}, status=502)
-        return web.json_response({**found, "access": request["level"], "features": FEATURES})
+        features = list(FEATURES)
+        if request["level"] == "control" and not self.cfg.ssh_host:
+            for agent, options in self.cfg.launch_profiles.items():
+                if agent in found["agent_kinds"]:
+                    features.extend(f"launch_v1:{agent}:{option}" for option in options)
+            for pane in found["panes"]:
+                if self.cfg.worktree_roots and pane.get("cwd") in {str(root) for root in self.cfg.worktree_roots}:
+                    features.append("worktree_v1:" + pane["pane_id"])
+            if self.cfg.review_roots:
+                features.append("session_review_v1")
+            if self.cfg.native_report:
+                report = await asyncio.to_thread(read_report, self.cfg.native_report, request["ident"].user)
+                if "schedules" in report:
+                    features.append("schedules_v1")
+                if "accounts" in report:
+                    features.append("usage_v1")
+        return web.json_response({**found, "access": request["level"], "features": features})
+
+    async def _launch(self, request: web.Request) -> web.Response:
+        if request["level"] != "control" or self.cfg.ssh_host:
+            raise web.HTTPForbidden()
+        if request.content_type != "application/json":
+            raise web.HTTPUnsupportedMediaType()
+        try:
+            body = json.loads(await _body(request, MAX_BODY_BYTES))
+            pane = _id(body["from_pane"], _PANE, "pane id")
+            kind = _choice(body["agent"], AGENT_KINDS)
+        except (ValueError, TypeError, KeyError, RecursionError):
+            raise web.HTTPBadRequest() from None
+
+        async def work() -> tuple[int, dict]:
+            try:
+                current = next((p for p in (await self._snapshot())["panes"] if p.get("pane_id") == pane), {})
+                options = await asyncio.to_thread(prepare, self.cfg, body, current, _session_key(current))
+                if kind not in agent_kinds((self.env or os.environ).get("PATH")):
+                    raise ValueError
+                where = ["--cwd", str(options.checkout)]
+                action = body["action"]
+                if body["checkout"] == "new_worktree":
+                    suffix = secrets.token_hex(8)
+                    branch = "feat/mobile-" + suffix
+                    path = options.checkout.parent / ("herdr-mobile-" + suffix)
+                    args = ["worktree", "create", *where, "--path", str(path), "--branch", branch, "--no-focus"]
+                elif action == "newWorkspace":
+                    args = ["workspace", "create", *where, "--no-focus"]
+                elif action == "newTab":
+                    args = ["tab", "create", "--workspace", _id(body["workspace_id"], _WORKSPACE, "workspace"), *where, "--no-focus"]
+                else:
+                    direction = "right" if action == "splitRight" else "down"
+                    args = ["pane", "split", "--pane", pane, "--direction", direction, *where]
+                result = await self._herdr(*args)
+                made = result.get("root_pane") or result.get("pane") or {}
+                target = _id(made.get("pane_id"), _PANE, "pane")
+                warning = await self._start_agent(kind, target, options.argv)
+                return 201, {**{key: made.get(key) for key in ("pane_id", "terminal_id", "workspace_id", "tab_id")}, "warning": warning}
+            except (ValueError, TypeError, OSError, KeyError):
+                return 409, {"error": "The launch source or options changed. Check the workspace before retrying."}
+            except HerdrError:
+                return 502, {"error": "Launch was not confirmed. Check the workspace before retrying."}
+            finally:
+                self._reading = None
+
+        if self._changes.locked():
+            raise web.HTTPConflict()
+        async with self._changes:
+            return await self._recorded(request, "agent.launch", {"pane": pane, "agent": kind}, work)
+
+    async def _report(self, request: web.Request) -> web.Response:
+        if request["level"] != "control" or self.cfg.ssh_host:
+            raise web.HTTPForbidden()
+        key = "schedules" if request.path == "/v1/schedules" else "accounts"
+        report = await asyncio.to_thread(read_report, self.cfg.native_report, request["ident"].user)
+        if key not in report:
+            raise web.HTTPNotFound()
+        return web.json_response({key: report[key]}, headers={"Cache-Control": "no-store"})
+
+    async def _review(self, request: web.Request) -> web.Response:
+        if request["level"] != "control" or self.cfg.ssh_host:
+            raise web.HTTPForbidden()
+        if not self.cfg.review_roots:
+            raise web.HTTPNotFound()
+
+        async def scope():
+            panes = (await self._snapshot()).get("panes", [])
+            current = next((p for p in panes if p.get("pane_id") == request.match_info["pane"]), {})
+            key = _session_key(current)
+            if not key or not current.get("cwd"):
+                raise web.HTTPConflict()
+            return key, current["cwd"], current.get("terminal_id"), current.get("workspace_id"), current.get("tab_id")
+
+        try:
+            before = await scope()
+            result = await asyncio.to_thread(review_changes, Path(before[1]), self.cfg.review_roots, before[0])
+            if before != await scope():
+                raise web.HTTPConflict()
+        except (ValueError, OSError, HerdrError, subprocess.SubprocessError):
+            return web.json_response({"error": "Checkout unavailable or diff too large"}, status=422)
+        return web.json_response(result, headers={"Cache-Control": "no-store"})
 
     async def _text(self, request: web.Request) -> web.Response:
         """A pane as plain text, long lines joined, to select and copy from. A watcher gets what is on the screen: for the lines
@@ -821,7 +946,7 @@ class Gateway:
             outcome["started"] = warning is None
         return {**made, "warning": warning}
 
-    async def _start_agent(self, kind: str, pane: str) -> str | None:
+    async def _start_agent(self, kind: str, pane: str, profile: tuple[str, ...] = ()) -> str | None:
         """None once Herdr reports the agent, else what went wrong. A shell that was just made may not be ready yet."""
         name = f"{kind}-{secrets.token_hex(4)}"  # Herdr's agent names are unique
         deadline = time.monotonic() + AGENT_SECONDS
@@ -829,7 +954,7 @@ class Gateway:
             left = deadline - time.monotonic()
             try:
                 await self._herdr("agent", "start", name, "--kind", kind, "--pane", pane,
-                                  "--timeout", str(int(max(left, 1) * 1000)), timeout=max(left, 1) + 3)
+                                  "--timeout", str(int(max(left, 1) * 1000)), *(("--", *profile) if profile else ()), timeout=max(left, 1) + 3)
                 return None
             except HerdrError as exc:
                 if exc.code != "agent_pane_busy" or left < 1:
