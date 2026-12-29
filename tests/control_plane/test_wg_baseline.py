@@ -77,3 +77,33 @@ def test_conflicting_baseline_rolls_back_the_move(wg):
             assert await conn.fetchval("SELECT count(*) FROM wg_assertion") == before
 
     wg.run(exercise())
+
+
+def test_rollback_restores_evidence_and_nested_prune_is_refused(wg):
+    import pytest
+
+    from tests.control_plane.test_work_graph_sync import MIGRATIONS, _sql_blocks
+
+    store = WorkGraphStore(wg.pool)
+    wg.run(store.apply_events(scenario().events))
+    active = PruneConfig(enabled=True, dry_run=False)
+    _, down = _sql_blocks(MIGRATIONS / "0065_wg_assertion_baseline.sql")
+
+    async def exercise():
+        async with wg.pool.acquire() as conn:
+            await conn.execute("UPDATE wg_assertion SET occurred_at=now()-interval '100 days'")
+            query = "SELECT to_jsonb(a)-'seq' FROM wg_assertion a ORDER BY aid"
+            before = await conn.fetch(query)
+            async with conn.transaction():
+                with pytest.raises(ValueError, match="outside a transaction"):
+                    await prune(conn, active)
+            assert await prune(conn, active) == len(before) > 0
+            tx = conn.transaction()
+            await tx.start()
+            try:
+                await conn.execute(down)
+                assert await conn.fetch(query) == before
+            finally:
+                await tx.rollback()
+
+    wg.run(exercise())
