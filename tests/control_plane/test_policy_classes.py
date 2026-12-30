@@ -1691,3 +1691,23 @@ def test_digest_rejects_post_creation_execution_outside_grant_window():
 def test_widening_metadata_requires_revision_history(metadata):
     with pytest.raises(pc.PolicyClassError, match="widening"):
         make(**metadata)
+
+
+@pytest.mark.parametrize("state", [pc.STATE_SUSPENDED, pc.STATE_REVOKED])
+def test_digest_cannot_assume_missing_stop_time(state):
+    action = request()
+    row = pc.audit_record(pc.evaluate([cls()], action, at=T0, spend=charges()), action)
+    with pytest.raises(pc.PolicyClassError, match="inactive"):
+        pc.audit_digest([row], classes=[make(state=state)])
+
+
+def test_paged_audit_combines_charges_before_recommending_changes():
+    action = request(estimated_cost=15)
+    row = pc.audit_record(pc.evaluate([cls()], action, at=T0, spend=charges()), action)
+    first = [row] + [{**row, "cost": 0}] * (pc.MAX_DIGEST_ROWS - 1)
+    report = pc.audit_digest_pages(iter([first, [{**row, "at": T0 + 1}]]), classes=[cls()])
+    assert report["rows"] == pc.MAX_DIGEST_ROWS + 1
+    assert report["totals"][0]["spend"] == 30 and report["recommendations"] == []
+    assert any("exceeded" in reason for reason in report["anomalies"])
+    with pytest.raises(pc.PolicyClassError, match="order"):
+        pc.audit_digest_pages([[{**row, "at": T0 + 1}], [row]])

@@ -1293,12 +1293,40 @@ def audit_digest(
     for i, row in enumerate(rows):
         if i >= MAX_DIGEST_ROWS:
             raise PolicyClassError(
-                f"audit_digest reads at most {MAX_DIGEST_ROWS} rows; page the audit log"
+                f"audit_digest reads at most {MAX_DIGEST_ROWS} rows; use audit_digest_pages for larger logs"
             )
         parsed.append(_row(row, f"#{i}"))
-    now = max((r.at for r in parsed), default=None) if now is None else _instant(now, "now")
-    if now is not None and any(r.at > now for r in parsed):
-        raise PolicyClassError("future execution in audit history")
+    return _digest(sorted(parsed, key=lambda item: item.at), classes, seen_targets, now)
+
+
+def audit_digest_pages(
+    pages: Iterable[Iterable[Mapping[str, Any]]],
+    *,
+    classes: Iterable[PolicyClass] = (),
+    seen_targets: Iterable[tuple[str, str]] = (),
+    now: float | None = None,
+) -> dict:
+    """Consume consecutive, nonoverlapping pages in ascending execution order, issuing advice once."""
+
+    def ordered() -> Iterable[_Row]:
+        for page_number, page in enumerate(pages):
+            for index, row in enumerate(page):
+                if index >= MAX_DIGEST_ROWS:
+                    raise PolicyClassError("audit page exceeds the row limit")
+                yield _row(row, f"page {page_number} #{index}")
+
+    return _digest(ordered(), classes, seen_targets, now)
+
+
+def _digest(
+    rows: Iterable[_Row],
+    classes: Iterable[PolicyClass],
+    seen_targets: Iterable[tuple[str, str]],
+    now: float | None,
+) -> dict:
+    now = None if now is None else _instant(now, "now")
+    newest = None
+    count = 0
     classes = tuple(classes)
     policies = {policy.name: policy for policy in classes}
     if len(policies) != len(classes):
@@ -1308,7 +1336,13 @@ def audit_digest(
     streaks = {}
     clusters = []
     historical_overruns = set()
-    for r in sorted(parsed, key=lambda item: item.at):
+    for r in rows:
+        if newest is not None and r.at < newest:
+            raise PolicyClassError("audit rows are out of order")
+        if now is not None and r.at > now:
+            raise PolicyClassError("future execution in audit history")
+        newest = r.at
+        count += 1
         policy = policies.get(r.class_name)
         currency = policy.ceiling.currency if policy else None
         total = totals.setdefault(
@@ -1320,6 +1354,8 @@ def audit_digest(
             if policy is not None and (
                 policy.state == STATE_PROPOSED
                 or policy.rejected_proposal
+                or (policy.state == STATE_SUSPENDED and policy.suspended_at is None)
+                or (policy.state == STATE_REVOKED and policy.revoked_at is None)
                 or any(start <= r.at < end for start, end in policy.suspensions)
                 or any(
                     stop is not None and r.at >= stop
@@ -1377,6 +1413,7 @@ def audit_digest(
             cell["last_at"] = r.at if cell["last_at"] is None else max(cell["last_at"], r.at)
         else:
             cell["fallbacks"] += 1
+    now = newest if now is None else now
     caps = {c.name: c.ceiling.cap for c in classes if c.ceiling.cap is not None}
     used = {key[0] for key in by_class}
     for name in caps.keys() - used:
@@ -1455,12 +1492,12 @@ def audit_digest(
     )
     return {
         "now": now,
-        "rows": len(parsed),
+        "rows": count,
         "classes": views,
         "totals": summaries,
         "anomalies": anomalies,
         "recommendations": recommendations,
-        "empty": not parsed,
+        "empty": not count,
     }
 
 
