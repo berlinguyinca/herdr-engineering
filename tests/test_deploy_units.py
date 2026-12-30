@@ -145,6 +145,7 @@ def test_serve_without_config_keeps_flag_defaults():
     assert (args.poll, args.timeout, args.cache_dir) == (5.0, 300.0, command.DEFAULT_CACHE)
 
 
-def test_no_mission_collectors_are_installed_for_new_runtimes():
-    for name in ("herdr-eng-mission-feed.service", "com.herdr.mission-feed.plist", "herdr-pi-snapshot-feed.service"):
-        assert not (ROOT / "deploy" / "mission-feed" / name).exists()
+def test_snapshot_collectors_are_absent_from_installable_units():
+    paths = [*ROOT.glob("deploy/**/*.service"), *ROOT.glob("deploy/**/*.plist")]
+    assert not [p for p in paths if p.name.endswith(("-feed.service", "-feed.plist"))]
+    assert not [p for p in paths if "control-plane feed-pi" in p.read_text()]

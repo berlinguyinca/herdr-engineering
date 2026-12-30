@@ -1492,15 +1492,6 @@ def _build_parser(only: str | None = None) -> argparse.ArgumentParser:
     p2.add_argument('--allow-open', action='store_true',
                     help='Allow publication without a key to an intentionally open trusted-network server')
     p2.set_defaults(func=_cmd_cp_feed_pi)
-    p2 = csub.add_parser("mission-feed", help="publish read-only live Pi mission activity")
-    p2.add_argument("--control-plane", default=None,
-                    help="control plane URL (default: host.json control_plane_url)")
-    p2.add_argument("--host-id", default=None, help="host id (default: host.json host_id)")
-    p2.add_argument("--control-dir", default=None,
-                    help="native Pi control directory (default: Pi runtime directory)")
-    p2.add_argument("--interval", type=float, default=5.0)
-    p2.add_argument("--once", action="store_true")
-    p2.set_defaults(func=_cmd_cp_mission_feed)
     p2 = csub.add_parser("llm-proxy",
                          help="OpenAI-compatible fabric gateway: project keys, token accounting")
     p2.add_argument("--host", default="127.0.0.1")
@@ -1617,36 +1608,6 @@ def _cmd_cp_feed_pi(args) -> int:
         if args.interval == 0:
             return 0
         time.sleep(args.interval)
-
-
-def _cmd_cp_mission_feed(args) -> int:
-    from pathlib import Path
-
-    from .host_config import (
-        ConfigRefresher,
-        HostConfigUnavailable,
-        exit_unavailable,
-        host_config,
-        host_config_or_none,
-        resolve_control_plane,
-    )
-    from .mission_activity_feed import run_feed
-    try:
-        url = resolve_control_plane(args.control_plane)
-        if args.control_plane and args.host_id:
-            # Fully explicit: runs without host.json; only the ingest key (if
-            # any) follows the config.
-            live = host_config_or_none()
-        else:
-            live = host_config()
-        host_id = args.host_id or live.host_id
-        refresher = None if args.once or live is None else ConfigRefresher(live)
-    except HostConfigUnavailable as exc:
-        return exit_unavailable(exc)
-    return run_feed(url, host_id=host_id,
-                    control_dir=Path(args.control_dir) if args.control_dir else None,
-                    interval=args.interval, once=args.once, refresher=refresher,
-                    follow_url=not args.control_plane)
 
 
 def _cmd_cp_llm_proxy(args) -> int:
