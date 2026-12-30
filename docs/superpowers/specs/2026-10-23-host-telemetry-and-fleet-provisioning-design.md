@@ -1,5 +1,7 @@
 # Host telemetry page and Ansible fleet provisioning — design
 
+> Archived proposal with retired references removed. [Original revision](https://github.com/berlinguyinca/herdr-engineering/blob/05d76ef0873353f9e682710dbe97644f44467d68/docs/superpowers/specs/2026-10-23-host-telemetry-and-fleet-provisioning-design.md).
+
 Status: draft for approval. Date: 2026-10-23.
 
 ## Intent
@@ -55,7 +57,7 @@ ad-hoc work.
 
 - A page that renders green because data is missing. Missing/stale telemetry
   must show as a problem ("no report for 12 min"), never as "Healthy".
-- Updates that silently restart agents mid-mission, or an auth key committed
+- Updates that silently restart agents during active work, or an auth key committed
   to Git.
 
 ## Design
@@ -171,7 +173,7 @@ agents, and package-manager coverage beyond apt/brew.
 ## Calls made without the operator
 
 - Tailnet join uses a runtime-supplied reusable tagged auth key (above).
-- Updates are security-only by default and defer while a mission runs.
+- Updates are security-only by default and defer while work is running.
 - Retention 48 h raw / 7 d rollup; thresholds listed above.
 - Ansible work extends the existing `ansible/` tree rather than the separate
   `fry-ansible` / `cubert-ansible` repos.

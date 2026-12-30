@@ -5477,6 +5477,7 @@ def _cmd_cp_web(args) -> int:
                              decision_schedule=decision_schedule,
                              review_quorum=_review_quorum_config(cp),
                              single_operator=cp.get("single_operator") is True,
+                             watcher_stop_owner=cp.get("watcher_stop_owner"),
                              policy_class_owner=cp.get("policy_class_owner"),
                              history_retention_enabled=cp.get("history_retention_enabled") is True,
                              usage_retention=usage_retention, usage_prices=usage_prices, native_usage=native_usage, evolution=evolution, learning=learning, attention=attention,

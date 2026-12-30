@@ -48,7 +48,7 @@ Per-kind bodies (all fields optional unless stated):
 - `file` — `{path (required), op: "read"|"write"|"edit"|"delete", call_id, diff (unified), additions, deletions}`
 - `test` — `{run_id (required), command, phase: "start"|"end", passed, failed, skipped, duration_ms, failures: [{name, message, file, line}]}`
 - `usage` — `{input_tokens, output_tokens, reasoning_tokens, cache_read_tokens, context_tokens, context_window, model}`
-- `association` — `{mission_id, handoff_id, handoff_from, parent_session_id, worktree, branch, pr: {number, url, repo}, issue: {number, url, repo}}`
+- `association` — `{handoff_id, handoff_from, parent_session_id, worktree, branch, pr: {number, url, repo}, issue: {number, url, repo}}`
 - `model` — `{model, provider, previous_model, reason: "switch"|"handoff"|"fallback"}`
 - `lifecycle` — `{phase: "started"|"restored"|"restarted"|"interrupted"|"ended", restored_from_seq}`
 

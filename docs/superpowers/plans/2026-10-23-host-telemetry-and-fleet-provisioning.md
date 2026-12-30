@@ -1,5 +1,7 @@
 # Host Telemetry Page and Fleet Provisioning Implementation Plan
 
+> Archived proposal with retired references removed. [Original revision](https://github.com/berlinguyinca/herdr-engineering/blob/05d76ef0873353f9e682710dbe97644f44467d68/docs/superpowers/plans/2026-10-23-host-telemetry-and-fleet-provisioning.md).
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Real per-host telemetry (CPU, memory, GPU, disk, uptime, agents, top consumers, outdated packages, problems) with history on the Hosts pages, and Ansible that provisions (Tailscale join, herdr, pi) and keeps the fleet updated from the main host.
@@ -59,7 +61,7 @@
 **Interfaces:**
 - Produces: `parse_nvidia_smi(csv: str) -> list[dict]`, `parse_rocm_smi(json_text: str) -> list[dict]`, `parse_apple_gpu(system_profiler_json: str) -> list[dict]` each returning `{"name","util_pct"|None,"vram_used_b"|None,"vram_total_b"|None,"temp_c"|None}`; `parse_ps(output: str, limit: int = 5) -> dict` → `{"cpu":[...],"mem":[...]}` entries `{"pid","command","user","cpu_pct","mem_pct","owner"}`; `HostSampler.__init__(self, agent_lookup: Callable[[int], str|None] = lambda pid: None, agents_running: Callable[[], int] = lambda: 0)`; `sample()` adds `gpus`, `top`, `agents_running`.
 
-- [ ] **Step 1: Failing tests:** nvidia fixture with two cards → two dicts with `temp_c`; rocm JSON fixture; Apple fixture gives `name` and no `util_pct` when sudo unavailable; `test_parse_ps_top_five_by_cpu_and_mem`; `test_owner_comes_from_agent_lookup` (lookup returns `"pi:mission-1"` for pid 42); `test_gpu_tool_missing_omits_key`; `test_gpu_command_timeout_omits_key_and_sample_still_returns` (patch the runner to raise `subprocess.TimeoutExpired`); `test_huge_ps_output_is_capped_at_five`.
+- [ ] **Step 1: Failing tests:** nvidia fixture with two cards → two dicts with `temp_c`; rocm JSON fixture; Apple fixture gives `name` and no `util_pct` when sudo unavailable; `test_parse_ps_top_five_by_cpu_and_mem`; `test_owner_comes_from_agent_lookup` (lookup returns `"pi:session-1"` for pid 42); `test_gpu_tool_missing_omits_key`; `test_gpu_command_timeout_omits_key_and_sample_still_returns` (patch the runner to raise `subprocess.TimeoutExpired`); `test_huge_ps_output_is_capped_at_five`.
 - [ ] **Step 2: Run** → FAIL.
 - [ ] **Step 3: Implement** the parsers and wire them in; all subprocesses use a shared `_run(cmd, timeout=5.0) -> str | None` helper that returns `None` on any failure. Apple utilization via `sudo -n powermetrics` only when `sudo -n true` succeeds.
 - [ ] **Step 4: Run** → PASS.
