@@ -103,7 +103,7 @@ export function renderDrawer(d) {
   if (d.phase !== 'ok') return head(notice('error', 'alert', 'Could not load', d.message || 'Request failed'));
   const m = d.memory, prov = m.provenance || {};
   const links = provenanceLinks(m);
-  const linkHtml = links.length ? `<ul class="mem-links">${links.map((l) => `<li>${esc(l.label)}: ${l.href ? `<a href="${esc(l.href)}">${esc(clip(l.id, 80))}</a>` : `<code>${esc(clip(l.id, 80))}</code>`}</li>`).join('')}</ul>` : '<p class="mem-note">No linked sessions, missions, commits, pull requests or handoffs are recorded for this memory.</p>';
+  const linkHtml = links.length ? `<ul class="mem-links">${links.map((l) => `<li>${esc(l.label)}: ${l.href ? `<a href="${esc(l.href)}">${esc(clip(l.id, 80))}</a>` : `<code>${esc(clip(l.id, 80))}</code>`}</li>`).join('')}</ul>` : '<p class="mem-note">No linked sessions, commits, pull requests or handoffs are recorded for this memory.</p>';
   const provRows = Object.entries(prov).filter(([k]) => k !== 'evidence_refs').map(([k, v]) => [k, `<code>${esc(v)}</code>`]);
   const evidence = (prov.evidence_refs || []).length ? `<ul>${prov.evidence_refs.map((e) => `<li><code>${esc(e)}</code></li>`).join('')}</ul>` : '<p class="mem-note">None recorded.</p>';
   const revs = Array.isArray(m.revisions) && m.revisions.length

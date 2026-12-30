@@ -46,7 +46,7 @@ test('links only for ids present in provenance; commit stays text; no edges inve
   assert.deepEqual(links.map((l) => [l.label, l.href]), [['Session', '#/herd/session/s-1'],
     ['Pull request', '#/pr/o/r/12'], ['Commit', null], ['Handoff', '#/handoffs?open=h-9']]);
   assert.deepEqual(provenanceLinks(mem({ provenance: {} })), []);
-  assert.match(renderDrawer({ phase: 'ok', memory: mem({ provenance: {} }), retrieval_history: {} }), /No linked sessions/);
+  assert.match(renderDrawer({ phase: 'ok', memory: mem({ provenance: {} }), retrieval_history: {} }), /No linked sessions, commits/);
 });
 
 test('drawer shows revisions only when reported, honest retrieval-history unknown, and escapes', () => {

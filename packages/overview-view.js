@@ -185,7 +185,9 @@ export function weekCardModel(data = {}, states = {}, received = Date.now(), now
   const timeZone = userTimeZone(data), weekStart = userWeekStart(data);
   const loaded = WEEK_SOURCES.filter(key => states[key]?.loaded), missing = WEEK_SOURCES.filter(key => !states[key]?.loaded);
   const items = withWeeklyEvidence(workSummaries({sessions: records(data.sessions), now}), data.weeklyHistory);
-  const week = weeklyActivity({items, now, timeZone, weekStartsOn: WEEK_STARTS[weekStart], historyComplete: false, serverHistory: data.weeklyHistory ?? null});
+  const evidence = states.weekly?.error && data.weeklyHistory
+    ? {...data.weeklyHistory,coverage:{...data.weeklyHistory.coverage,complete:false}} : data.weeklyHistory;
+  const week = weeklyActivity({items, now, timeZone, weekStartsOn: WEEK_STARTS[weekStart], historyComplete: false, serverHistory: evidence ?? null});
   const start = Date.parse(week.window.start), end = Date.parse(week.window.end);
   const inWindow = value => { const ms = Date.parse(text(value)); return ms >= start && ms < end; };
   const visible = items.filter(item => {
@@ -260,7 +262,7 @@ export function renderWeekCard(data = {}, states = {}, received = Date.now(), no
   }
   const m = weekCardModel(data, states, received, now), w = m.week;
   const historyComplete = w.started.coverage === 'complete' && w.finished.coverage === 'complete';
-  const historyNote = historyComplete ? ''
+  const historyNote = m.historyFailed && m.history ? 'History refresh failed. Showing the last available events while retrying. ' : historyComplete ? ''
     : m.history ? `History is read from stored start and finish events since ${w.started.horizon ? esc(dayIn(w.started.horizon, m.timeZone)) : 'the first stored event'}; work before that, or work the control plane never saw start or finish, is not counted, so Started and Finished are lower bounds. `
     : `${m.historyFailed ? 'The weekly history could not be read, so ' : ''}Started and Finished only count work with recorded timestamps in the current snapshot, so they are lower bounds. `;
   const banner = m.partial ? `<p class="ov-warning wk-banner" role="status">Partial data: ${m.missing.length ? `still waiting for ${esc(m.missing.map(key => SOURCE_LABELS[key].toLowerCase()).join(', '))}. ` : ''}${historyNote}Open, Paused and Needs attention are snapshots of right now.</p>` : '';
@@ -505,7 +507,8 @@ export function mountOverview(container, client, { freshness = () => null, workC
       const field={activity:'events'}[key] || key;
       const objectSource=['health','ci','reviews','fleet','attention'].includes(key);
       if (objectSource ? !response || (key==='attention' ? !response.disabled && !Array.isArray(response.items) : key==='health' ? typeof response.status!=='string' : key==='ci' ? typeof response.available!=='boolean' : key==='fleet' ? !Array.isArray(response.components) : !Array.isArray(response.reviews)) : !Array.isArray(response?.[field])) throw new Error('Invalid response');
-      if (key==='sessions' && states.sessions?.loaded && hasNewSessionOutcome(data.sessions,response.sessions)) loadWeekly();
+      if (key==='sessions' && states.sessions?.loaded &&
+          (hasNewSessionOutcome(data.sessions,response.sessions) || Date.now() >= retryHistoryAt)) loadWeekly();
       data[key==='activity' ? 'events' : key]=objectSource ? response : records(response?.[field]);
       if(key==='attention' && response.disabled)data.attention=null;
       states[key]={loaded:true,error:false,...(key==='attention' && response.disabled ? {disabled:true} : {})};
@@ -549,14 +552,15 @@ export function mountOverview(container, client, { freshness = () => null, workC
       applyPreferences();return;
     }
   });
-  // G1: one read of the server's stored lifecycle events for the current week per overview load (no polling). A failed or
-  // malformed read leaves the card on its snapshot-only partial counts; coverage comes only from the server's answer.
-  let weeklyAbort=new AbortController(), weeklySeq=0;
+  // Refresh on a terminal transition or preference change. Use existing session
+  // polls to retry failed history reads without adding a background timer.
+  let weeklyAbort=new AbortController(), weeklySeq=0, retryHistoryAt=Infinity;
   function loadWeekly() {
     if(!workCenter || typeof client.weeklyEvents!=='function')return;
     weeklyAbort.abort();weeklyAbort=new AbortController();
     const signal=weeklyAbort.signal, seq=++weeklySeq;
-    states.weekly={loaded:false,error:false};
+    retryHistoryAt=Infinity;
+    states.weekly={loaded:false,error:states.weekly?.error || false};
     let window_;
     try { const win=weekWindow({now:Date.now(),timeZone:userTimeZone(data),weekStartsOn:WEEK_STARTS[userWeekStart(data)]}); window_={since:new Date(win.start).toISOString(),until:new Date(win.end).toISOString()}; } catch { window_=null; }
     Promise.resolve(window_ && client.weeklyEvents({...window_,limit:500,signal})).then(body=>{
@@ -566,6 +570,7 @@ export function mountOverview(container, client, { freshness = () => null, workC
       states.weekly={loaded:true,error:false};draw();
     }).catch(error=>{
       if(disposed || signal.aborted || seq!==weeklySeq)return;
+      retryHistoryAt=Date.now()+30000;
       states.weekly={loaded:false,error:`Could not read weekly history: ${requestErrorDetail(error)}`};draw();
     });
   }

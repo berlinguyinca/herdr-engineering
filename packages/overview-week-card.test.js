@@ -281,3 +281,9 @@ test('only newly terminal sessions trigger another weekly history read',async()=
  assert.equal(hasNewSessionOutcome([], [active]),false);
  assert.equal(hasNewSessionOutcome([], [done]),true);
 });
+
+test('a failed refresh retains previous timestamps with stale coverage',()=>{
+ const html=render({weeklyHistory:history([startedEv('a','2026-11-03T10:00:00Z')],{complete:true})},{...loaded,weekly:{error:'down'}});
+ assert.match(html,/History refresh failed/);
+ assert.match(html,/at least 1 \(partial\) · history from/);
+});
