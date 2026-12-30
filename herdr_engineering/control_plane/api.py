@@ -363,6 +363,8 @@ class ControlPlaneServer:
         self.history_retention_enabled = history_retention_enabled is True
         # control_plane.usage.prices (validated by the caller; empty = no estimate).
         self.usage_prices = list(usage_prices or [])
+        from .project_planning import PlanningBoard
+        self.planning = PlanningBoard(repo, self.usage_prices)
         # control_plane.evolution (validated; None = defaults): how old a non-terminal status may be and still count as an outcome.
         from .agent_evolution import evolution_config
         self.evolution = evolution_config(evolution)
@@ -3692,6 +3694,11 @@ def _make_handler(server, public=False, operator=False, fabric=False):
 
         def _api_get(self, parts, resource):
             r = server.repo
+            if resource in ("projects", "timeline"):
+                if (not server._keys or len(self.headers.get_all("X-API-Key") or []) != 1
+                        or self._role() not in ("viewer", "operator")):
+                    return self._json({"error": "authenticated planning access required"}, 403)
+                return self._json(server.planning.read(parts[3:], self.path))
             if resource == "fabric" and len(parts) == 5 and parts[4] == "services":
                 return self._fabric_services()
             if resource == "fabric" and len(parts) == 5 and parts[4] == "names":

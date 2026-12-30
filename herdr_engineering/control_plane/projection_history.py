@@ -280,6 +280,13 @@ class PostgresHistory:
             return ordered, [r for r in ordered if id(r) in original]
         return ordered
 
+    def planning_records(self, tenant_id):
+        from .project_planning import read_plan
+
+        async def read():
+            return await read_plan(await self._get_pool(), tenant_id)
+        return self._call(read())
+
     def export_events(self):
         return self._call(self._export_events())
 

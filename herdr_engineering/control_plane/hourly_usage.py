@@ -33,6 +33,9 @@ _SELECT = """
                               THEN mid ELSE source||':'||mid END,
             'session_id',coalesce(nullif(payload->>'session_id',''),session_id),
             'source',coalesce(payload->>'source','llm-proxy'),
+            'usage_known',coalesce(jsonb_typeof(payload->'input_tokens')='number'
+                AND jsonb_typeof(payload->'output_tokens')='number'
+                AND (payload->>'schema' IS DISTINCT FROM '2' OR payload->'usage_known'='true'::jsonb),false),
             'error_class',payload->>'error_class') AS dimensions
     FROM (SELECT *, coalesce(payload->>'mission_id',mission_id) AS mid,
                  row_number() OVER () AS ordinal FROM source_rows) r
