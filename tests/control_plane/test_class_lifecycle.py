@@ -28,7 +28,7 @@ RULE = {
 
 
 @pytest.fixture
-def controls(database):
+def controls(database, request):
     _, conn, run = database
     socket = run(conn.fetchval("SHOW unix_socket_directories"))
     source = PostgresSource(dsn=f"postgresql://t@/postgres?host={socket}")
@@ -36,6 +36,9 @@ def controls(database):
     load_into(repo, source)
     keys = {role: secrets.token_hex(32) for role in ("owner", "operator", "viewer")}
     actor = "key:" + hashlib.sha256(keys["owner"].encode()).hexdigest()[:12]
+    if getattr(request, "param", None) == "no-owner":
+        actor = None
+        keys["empty"] = ""
     server = ControlPlaneServer(
         repo,
         api_keys={k: ("viewer" if r == "viewer" else "operator") for r, k in keys.items()},
@@ -199,3 +202,21 @@ def test_unconfigured_or_invalid_owner_cannot_approve():
     assert check_owner(None, {}) is None
     with pytest.raises(ValueError):
         check_owner("key:invalid", {})
+
+
+@pytest.mark.parametrize("controls", ["no-owner"], indirect=True)
+def test_empty_credentials_and_operator_without_owner_cannot_grant(controls):
+    call, _, _, _ = controls
+    assert call("", RULE, "empty")[0] in (401, 403)
+    assert call("", RULE, "operator")[0] == 201
+    assert call("/read-status/approve", {"version": 1, "confirmed": True}, "operator")[0] == 403
+    assert call("/read-status/revoke", {"version": 1}, "operator")[0] == 403
+
+
+@pytest.mark.parametrize("credential", ["", "  "])
+def test_blank_operator_is_never_an_owner(credential):
+    from herdr_engineering.control_plane.class_lifecycle import check_owner
+
+    owner = "key:" + hashlib.sha256(credential.encode()).hexdigest()[:12]
+    with pytest.raises(ValueError):
+        check_owner(owner, {credential: "operator"})

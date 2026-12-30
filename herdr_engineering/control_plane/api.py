@@ -2204,6 +2204,8 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                 # (Tailnet trust boundary); the fail-closed guard enforces this
                 return "operator"
             supplied = self.headers.get("X-API-Key", "")
+            if not supplied.strip():
+                return None
             # constant-time compare to avoid a timing side channel
             for candidate, role in server._keys.items():
                 if secrets.compare_digest(supplied, candidate):

@@ -25,7 +25,10 @@ def check_owner(owner, keys):
     matches = [
         k
         for k, role in keys.items()
-        if role == "operator" and "key:" + hashlib.sha256(k.encode()).hexdigest()[:12] == owner
+        if isinstance(k, str)
+        and k.strip()
+        and role == "operator"
+        and "key:" + hashlib.sha256(k.encode()).hexdigest()[:12] == owner
     ]
     if len(matches) != 1:
         raise ValueError("policy_class_owner must identify one configured operator")
@@ -178,6 +181,7 @@ def route(handler, server, parts):
     if (
         not server._keys
         or len(handler.headers.get_all("X-API-Key") or []) != 1
+        or not handler.headers.get("X-API-Key", "").strip()
         or handler._role() != "operator"
     ):
         return handler._deny(403, "authenticated operator required")
