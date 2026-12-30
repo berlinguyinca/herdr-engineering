@@ -103,3 +103,7 @@ grant and reserves the charge at dispatch can use it.
 Any change to approval classes, watcher permissions, inbox item types or voice
 confirmation must update this guide in the same pull request. Record the app
 revision and the observed confirmation behavior before marking a voice action available.
+
+
+Changing or removing `policy_class_owner` requires a control-plane restart.
+The previous owner retains authority until the running server restarts.

@@ -261,3 +261,16 @@ def test_independent_database_clients_serialize_approval(controls):
         return await asyncio.gather(approve(), approve())
 
     assert sorted(run(race())) == [0, 2]
+
+
+def test_fixed_protocol_fields_do_not_block_emergency_actions():
+    from herdr_engineering.control_plane.class_lifecycle import _validate
+
+    _validate("suspend", {"version": 1}, {"version": "viewer"})
+    _validate("revoke", {"version": 2}, {"ver": "operator"})
+
+
+def test_changed_owner_requires_a_restart():
+    from herdr_engineering.cli import RESTART_REQUIRED_KEYS
+
+    assert "policy_class_owner" in RESTART_REQUIRED_KEYS

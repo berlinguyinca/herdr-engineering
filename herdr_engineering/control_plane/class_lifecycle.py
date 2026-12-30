@@ -159,9 +159,7 @@ async def _operation(conn, operation, name, actor, body):
 
 def _contains_credential(value, keys):
     if isinstance(value, dict):
-        return any(
-            _contains_credential(k, keys) or _contains_credential(v, keys) for k, v in value.items()
-        )
+        return any(_contains_credential(v, keys) for v in value.values())
     if isinstance(value, list):
         return any(_contains_credential(v, keys) for v in value)
     return isinstance(value, str) and any(key and key in value for key in keys)
