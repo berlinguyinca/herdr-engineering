@@ -157,10 +157,17 @@ def _run_context(row):
             if raw.startswith("//"):
                 raw = "https:" + raw
             if "://" not in raw and "@" not in raw:
-                if raw.lower().startswith(origin.lower() + "/") and raw.rstrip("/").count("/") >= 2:
+                relative = f"https://{origin}/" + raw.lstrip("/")
+                if (link or advertised) == project_links.canonical_repository(relative):
+                    raw = relative
+                elif (
+                    key != "repository"
+                    and raw.lower().startswith(origin.lower() + "/")
+                    and raw.rstrip("/").count("/") >= 2
+                ):
                     raw = "https://" + raw
                 elif not project_links.canonical_repository(raw):
-                    raw = f"https://{origin}/" + raw.lstrip("/")
+                    raw = relative
             resolved = project_links.canonical_repository(raw)
             if (
                 not resolved

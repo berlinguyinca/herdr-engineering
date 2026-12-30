@@ -428,3 +428,30 @@ def test_single_label_forge_does_not_become_a_namespace_in_either_direction():
     assert _ids(relations.related(repo, "ci", "17:4"), "pr") == {"right"}
     assert not _ids(relations.related(repo, "pr", "wrong"), "ci")
     assert _ids(relations.related(repo, "pr", "right"), "ci") == {"17:4"}
+
+
+def test_internal_forge_label_also_names_a_subgroup():
+    repo = ControlPlaneRepo()
+    for num, path in [(1, "forge/org/app"), (2, "org/app")]:
+        url = f"https://forge/{path}/-/merge_requests/7"
+        repo.observe_ci_pipeline(
+            {
+                "repository": "forge/org/app",
+                "forge_url": url,
+                "provider_repo_id": 17,
+                "run_number": num,
+            }
+        )
+    repo.upsert_pull_request(
+        "right",
+        repository="forge/org/app",
+        number=7,
+        url="https://forge/forge/org/app/-/merge_requests/7",
+    )
+    repo.upsert_pull_request(
+        "wrong", repository="org/app", number=7, url="https://forge/org/app/-/merge_requests/7"
+    )
+    assert _ids(relations.related(repo, "ci", "17:1"), "pr") == {"right"}
+    assert not _ids(relations.related(repo, "ci", "17:2"), "pr")
+    assert _ids(relations.related(repo, "pr", "right"), "ci") == {"17:1"}
+    assert not _ids(relations.related(repo, "pr", "wrong"), "ci")
