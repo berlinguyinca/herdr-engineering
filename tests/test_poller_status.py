@@ -40,6 +40,8 @@ def test_inspection_never_disables_installed_timer(offline, args):
     result = subprocess.run(["bash", str(SCRIPT), *args], env=env, text=True, capture_output=True)
     assert link.is_symlink()
     assert result.returncode == 0 and TIMER in result.stdout
+    if "--dry-run" in args:
+        assert f"would retire: {TIMER}" in result.stdout
 
 
 @pytest.mark.parametrize("args", [["retire", "status"], ["status", "retire"], ["retire"]])
@@ -58,3 +60,12 @@ def test_explicit_false_is_not_an_offline_flag(flag):
         env={"SYSTEMD_OFFLINE": flag},
     )
     assert result.returncode == 1
+
+
+def test_unreachable_bus_refuses_when_offline_flag_is_unset(offline):
+    env, link = offline
+    env.pop("SYSTEMD_OFFLINE")
+    result = subprocess.run(
+        ["bash", str(SCRIPT), "retire"], env=env, text=True, capture_output=True
+    )
+    assert link.is_symlink() and result.returncode != 0

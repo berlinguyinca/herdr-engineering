@@ -51,21 +51,6 @@ units=()
 for timer in "${TIMERS[@]}"; do
   units+=("$timer.timer" "$timer.service")
 done
-inventory="$(systemctl --user list-unit-files --no-pager --no-legend "${units[@]}")"
-if [[ "${ACTION:-status}" == status || "$DRY" == 1 ]]; then
-  if [[ -n "$inventory" ]]; then
-    printf '%s\n' "$inventory"
-  else
-    echo "No managed polling unit files installed."
-  fi
-  if [[ "$DRY" == 1 ]]; then
-    echo "Dry run. No units changed."
-  fi
-  exit 0
-fi
-
-# A disconnected manager can remove enablement links before --now fails.
-# Check connectivity before touching any unit. A manager failure is an error.
 offline_mode() {
   local value="${SYSTEMD_OFFLINE:-}"
   case "${value,,}" in
@@ -73,14 +58,43 @@ offline_mode() {
     *) return 0 ;;
   esac
 }
-if offline_mode || ! systemctl --user list-jobs --no-legend --no-pager >/dev/null; then
+inventory=""
+if ! command -v systemctl >/dev/null || ! inventory="$(systemctl --user list-unit-files --no-pager --no-legend "${units[@]}")"; then
+  if [[ "$DRY" == 1 ]]; then
+    echo "Dry run. No systemd user inventory available. No units changed."
+    exit 0
+  fi
+  echo "Cannot read systemd user unit files." >&2
+  exit 1
+fi
+if [[ "${ACTION:-status}" == status && "$DRY" == 0 ]]; then
+  echo "${inventory:-No managed polling unit files installed.}"
+  exit 0
+fi
+
+# Refuse before unlinking enablement files when the manager is disconnected.
+connected=0
+if ! offline_mode && systemctl --user list-jobs --no-legend --no-pager >/dev/null; then
+  connected=1
+elif [[ "$DRY" == 0 ]]; then
   echo "A running systemd user manager is required for retirement." >&2
   exit 1
+else
+  echo "Runtime state unknown. Showing enabled unit files only."
 fi
 changed=0
 for unit in "${units[@]}"; do
   state="$(awk -v name="$unit" '$1 == name {print $2}' <<<"$inventory")"
-  active="$(systemctl --user show --property=ActiveState --value "$unit")"
+  active=unknown
+  if [[ "$connected" == 1 ]]; then
+    active="$(systemctl --user show --property=ActiveState --value "$unit")"
+  fi
+  if [[ "$DRY" == 1 ]]; then
+    if [[ "$state" == enabled || "$state" == enabled-runtime || ( "$connected" == 1 && "$active" != inactive && "$active" != failed ) ]]; then
+      echo "would retire: $unit"
+    fi
+    continue
+  fi
   case "$state" in
     enabled|enabled-runtime)
       flags=()
@@ -96,6 +110,10 @@ for unit in "${units[@]}"; do
       ;;
   esac
 done
+if [[ "$DRY" == 1 ]]; then
+  echo "Dry run. No units changed."
+  exit 0
+fi
 remaining="$(systemctl --user list-unit-files --no-pager --no-legend --state=enabled,enabled-runtime "${units[@]}")"
 running="$(systemctl --user list-units --no-pager --no-legend --state=active,activating,reloading,deactivating "${units[@]}")"
 if [[ -n "$remaining" || -n "$running" ]]; then
