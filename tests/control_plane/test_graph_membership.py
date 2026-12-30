@@ -125,6 +125,30 @@ def test_retired_parent_context_never_grants_lineage_to_members_or_outsiders(fab
     assert not visible(fab,getattr(fab,who),"task:first")
 
 
+@pytest.mark.parametrize("unlinked", [False, True])
+def test_replaying_a_historical_parent_link_grants_no_graph_access(fab, unlinked):
+    """A log written before the removal still replays in full, but its parent links confer nothing."""
+    put(fab.feed, "task:old", "mission", room_id=fab.room, mission_id="m-1")
+    put(fab.feed, "task:r1", "room", room_id=fab.room)
+    common = {"project_id": next(iter(fab.s._projects)), "room_id": fab.room, "mission_id": "m-1"}
+    fab.s._commit("mission_linked", fab.s._actor(fab.alice, members=["alice", "bob"], **common))
+    if unlinked:
+        fab.s._commit("mission_unlinked", fab.s._actor(fab.alice, **common))
+    rows = json.loads(json.dumps(fab.s._log))
+    again = type(fab.s)(fab.s.auth, sink=None, now=fab.s._now)
+    assert again.hydrate_or_degrade(rows) and again.degraded is None
+    assert again._seq == fab.s._seq
+    again.graph_source = lambda: fab.repo.graph
+    for who in (fab.alice, fab.bob):
+        assert again.graph_access(who) == fab.s.graph_access(who)
+        assert "room_missions" not in again.graph_access(who)
+        assert again.graph_read(who, ["nodes", "task:r1"], {})["node"]["id"] == "task:r1"
+        with pytest.raises(CollabError) as hidden:
+            again.graph_read(who, ["nodes", "task:old"], {})
+        assert hidden.value.status == 404
+        assert "missions" not in again.room_state(who, fab.room, -1, 0, 0)
+
+
 # ---------------------------------------------------------------------- workspace links
 def test_an_event_naming_a_workspace_needs_a_viewing_link_from_that_room(fab):
     put(fab.feed, "task:w1", "room", room_id=fab.room, workspace_id="ws-1")

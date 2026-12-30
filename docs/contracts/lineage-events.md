@@ -6,7 +6,8 @@ from chat text, pane layout, or timing.
 
 ## Node ids
 Stable, prefixed, opaque: `<kind>:<id>`. Kinds: `room workspace plan task agent attempt session tab pane handoff
-thread message decision approach worktree commit pr ci review finding artifact gate issue`.
+thread message decision approach worktree commit pr ci review finding artifact gate issue`. The retired kind `mission` is
+still accepted so older emitters and stored events do not fail; new emitters must not use it.
 `issue` ids are repo-qualified: `issue:github.com/<owner>/<repo>#<n>`; `pr` likewise (`pr:github.com/o/r#n`).
 `agent:<id>` is the LOGICAL agent and survives session rollover and host migration; `attempt:<id>` is one worker run;
 `session:<id>` one model session. A rollover adds a new `session` under the same `attempt`/`agent`; it never changes ids.
@@ -299,6 +300,9 @@ A historical parent link cannot grant room access.
   `lineage_forbidden`. Keep the list narrow and avoid wildcard grants.
   For example, under `control_plane.lineage_key_scopes` a writer entry can
   specify `rooms: ["<room id>"]`. The key must be configured in `api_keys`.
+  The retired `missions` list and `mission` scope are still accepted and enforced: a non-operator key needs both a
+  listed `room_id` and a listed `mission_id` to write that scope. What it writes is readable by operators only; no
+  room membership or link opens it to a person.
 
 - **Trust.** The room/workspace named on an event is whatever the (authenticated) ingest key put in its envelope, now
   limited to what the operator listed for that key (above). Residue:
@@ -908,9 +912,12 @@ Explicit Pi lineage reports supply the nodes this reads. The client renderers ar
 ## T16 security hardening (Herdr side)
 Fixes for the T16 security audit. Each has a regression test in `tests/control_plane/test_t16_security.py`.
 
-* **Ingest is an allow-list (H1, M1, M5).** `POST /api/v1/ingest` accepts only `lineage`, `host`, `session`, `service`,
-  `inspector` (each has a handler) and the plain activity types `task`, `note`, `workspace` and Pi's `ledger`, `platform`, `lifecycle` streams. Everything else
-  (`collab`, `ci_observation`, `ci_report`, `ci_telemetry`, `plannotator_review`, `agent_identity`, `token_usage`, ...) belongs to a dedicated
+* **Ingest is an allow-list (H1, M1, M5).** `POST /api/v1/ingest` accepts only the types that have a handler (`lineage`, `host`, `session`,
+  `service`, `inspector`, `test_run`, `build`, `review`, `review_finding`, `pull_request`, `token_usage`, `resource_usage`, `ai_sync`,
+  `fleet_rollout`, and the retired `mission` and `mission_activity`, which an ingest key can still write) and the plain activity types
+  `task`, `note`, `workspace`, `communication`, Pi's `ledger`, `platform`, `lifecycle` streams and the system-graph adapter's
+  `repository`, `request`, `span`. Everything else
+  (`collab`, `ci_observation`, `ci_report`, `ci_telemetry`, `plannotator_review`, `agent_identity`, ...) belongs to a dedicated
   adapter and answers 400. The session receipts `SessionCommandQueued` / `SessionCommandSettled` are server-owned event names and also answer 400.
   Adding a type to `INGEST_ENTITY_TYPES` is a security decision.
 * **Collab log startup (H1).** Only rows the collaboration service itself could have written are replayed: stream `collab/log`, no ingest

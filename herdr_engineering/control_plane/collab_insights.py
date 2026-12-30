@@ -391,7 +391,7 @@ def progress(snap: dict, cfg: dict, room_id: str, now: float, quorum=None, *, ke
     def _times(rows):
         return sorted(t["evidence_at"] for t in rows if t["evidence_at"] is not None and not t["excluded"])
     pool = _times(tasks)
-    out_groups = []
+    out_groups = []      # always empty since room parent links were removed; the field stays so existing clients keep working
     all_summary["estimate"] = estimate(pool, all_summary["tasks"] - all_summary["complete"], k, now, cfg, snap, summary=all_summary)
     by_stage = {"complete": 0, "verified": 1, "none": 2}
     shown = sorted(tasks, key=lambda t: (by_stage[t["stage"]], t["task_id"]))[:MAX_TASKS_SHOWN]

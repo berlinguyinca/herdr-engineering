@@ -324,7 +324,12 @@ def test_every_mutating_call_is_throttled_per_person_and_per_room(w):
 
 def test_one_room_cannot_exceed_its_hourly_change_budget(w):
     w.s._hits["wsroom:" + w.room] = [w.s.clock.t] * 299
+    a = link(w)                                                 # the 300th change of this hour
+    assert code(w.s.set_workspace_grants, w.alice, w.room, a["link_id"], {"grants": ["tabs"]}) == 429
+    assert code(w.s.link_workspace, w.alice, w.room, {"host": "bender", "workspace_id": "ws-2"}) == 429
+    link(w, room=w.room2, ws="ws-2")                            # the same person's other room has its own budget
     w.s.clock.t += 3601
+    link(w, ws="ws-3")
 
 
 # ---------------------------------------------------------------- review fixes: atomic primary
