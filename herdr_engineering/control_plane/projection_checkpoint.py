@@ -42,6 +42,7 @@ from .stream_policy import CORE_TYPES
 # v11 limits public activity to supported event streams.
 # v12 restores journal rows using session identity alone.
 PROJECTION_SCHEMA_VERSION = 12
+# NO_STATE_CHANGE: accept current context metrics before admission without altering replay.
 # NO_STATE_CHANGE: reserved identity attributes constrain new external writes only.
 # NO_STATE_CHANGE: ID validation and the unused report helper do not modify stored streams.
 # NO_STATE_CHANGE: dropped an unused snapshot query column outside inspector event reduction.

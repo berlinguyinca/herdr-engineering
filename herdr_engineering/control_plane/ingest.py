@@ -536,6 +536,8 @@ class IngestService:
                          "repository_id","forge_url","repository_url","repo_url","clone_url","forge_host","commit_sha","worktree_id",
                          "pane_id","terminal_id","herdr_session","machine","agent_session","workspace_id","workspace_name","port","agent_instance_id",
                          "revision","interactive_ready","launch_pending","state_change_seq","transcript","parent_session_id","name","runtime"}
+            if event_type == "context.metric":
+                supported.update({"context_used", "context_limit", "context_source"})
             if any(payload[key] is not None for key in payload.keys() - supported):
                 raise ValueError("unknown or retired session field")
             _git_identity(payload)

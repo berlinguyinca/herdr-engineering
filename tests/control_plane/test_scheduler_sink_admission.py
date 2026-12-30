@@ -8,6 +8,9 @@ import pytest
 
 from herdr_engineering.control_plane.events import V2_COLUMNS
 from herdr_engineering.control_plane.sink import DurableEventSink, EventAlreadyStored
+from tests.control_plane.test_inspector_write_modes import database as private_db
+
+database = private_db
 
 
 class RecordedConnection:
@@ -29,11 +32,6 @@ class RecordedConnection:
             # Give concurrent writers an opportunity to race if the sink lock is removed.
             await asyncio.sleep(0.001)
             return [{"max": maximum}]
-        if sql.startswith("SELECT source, source_sequence"):
-            for row in self.inserts:
-                if row[0] == args[0] and json.loads(row[15])["id"] == args[1]:
-                    return [{"source": row[11], "source_sequence": row[12]}]
-            return []
         if "SELECT DISTINCT ON (entity_id)" in sql:
             if self.fail_on == "read":
                 raise OSError("injected database failure")
@@ -161,8 +159,8 @@ def test_scheduler_sequences_are_allocated_from_durable_stream(sink_and_connecti
     assert connection.inserts[-1][1] == 8
 
 
-def test_scheduler_resequencing_preserves_v2_envelope_and_duplicate_identity(sink_and_connection):
-    sink, connection = sink_and_connection
+def test_scheduler_resequencing_preserves_v2_envelope_and_duplicate_identity(database):
+    sink, connection, run = database
     envelope = {
         "source": "host-source", "source_sequence": 47, "causation_id": "cause",
         "correlation_id": "correlation", "actor": {"id": "operator"},
@@ -174,11 +172,11 @@ def test_scheduler_resequencing_preserves_v2_envelope_and_duplicate_identity(sin
              "event_type": "SchedulerHostObserved", "sequence": 99, "schema_version": 2,
              "payload": {"sample": {"sequence": 47}}, **envelope}
     sink.record_required(event)
-    stored = connection.inserts[0]
-    assert stored[1] == 0
-    assert stored[10] == 2
-    assert json.loads(stored[7]) == event["payload"]
-    saved_envelope = dict(zip(V2_COLUMNS, stored[11:], strict=True))
+    stored = run(connection.fetchrow("SELECT * FROM fabric_events WHERE event_id=$1", event["event_id"]))
+    assert stored["sequence"] == 0
+    assert stored["schema_version"] == 2
+    assert json.loads(stored["payload"]) == event["payload"]
+    saved_envelope = {key: stored[key] for key in V2_COLUMNS}
     for key in ("actor", "evidence_refs"):
         saved_envelope[key] = json.loads(saved_envelope[key])
     assert saved_envelope == envelope
@@ -186,7 +184,7 @@ def test_scheduler_resequencing_preserves_v2_envelope_and_duplicate_identity(sin
     assert sink.stored_identity("v2-event", "operator") == ("host-source", 47)
     with pytest.raises(EventAlreadyStored):
         sink.record_required(event)
-    assert len(connection.inserts) == 1
+    assert run(connection.fetchval("SELECT count(*) FROM fabric_events")) == 1
 
 
 def test_non_scheduler_sequences_and_source_state_are_unchanged(sink_and_connection):
