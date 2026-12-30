@@ -1273,3 +1273,23 @@ def test_explicit_milestone_target_is_its_own_context():
     active = make(scope=proposal.scope, project=proposal.project)
     assert pc.match(active, request(target=target)).matched
     assert not pc.match(active, request(target=target, milestone="another")).matched
+
+
+@pytest.mark.parametrize("kind", ["project", "milestone"])
+def test_implicit_target_context_is_audited(kind):
+    action = request(target=pc.Target(kind, "one"), project=None)
+    decision = pc.evaluate([cls()], action, spend=charges())
+    assert pc.audit_record(decision, action)[kind] == "one"
+
+
+def test_exhausted_cap_refuses_tiny_charge():
+    policy = make(ceiling=pc.Ceiling(1))
+    decision = pc.evaluate([policy], request(estimated_cost=1e-40), spend=charges(1))
+    assert not decision.may_run_without_a_card
+
+
+def test_ledger_never_rounds_below_actual_spend():
+    ledger = pc.SpendLedger(1, 3600)
+    for amount in (1, 1e-40):
+        ledger.record("a", amount, T0)
+    assert ledger.spend("a", T0) > 1

@@ -31,7 +31,7 @@ import math
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from decimal import Decimal
+from fractions import Fraction
 from typing import Any, Final, Literal
 
 # ---------------------------------------------------------------------------------------------------- bounds
@@ -505,13 +505,16 @@ class SpendLedger:
         now = _instant(at, "at")
         total = sum(
             (
-                Decimal(str(v))
+                Fraction(str(v))
                 for timestamp, v in self._entries.get(class_name, ())
                 if self._inside(timestamp, now)
             ),
-            Decimal(0),
+            Fraction(0),
         )
-        return min(float(total), MAX_AMOUNT)
+        rounded = float(total)
+        if Fraction(str(rounded)) < total:
+            rounded = math.nextafter(rounded, math.inf)
+        return min(rounded, MAX_AMOUNT)
 
     def _latest(self, class_name: str) -> float | None:
         rows = self._entries.get(class_name)
@@ -601,7 +604,7 @@ def _ceiling_refusal(
         return "the spend ceiling could not be read"
     if not math.isfinite(cap_value) or cap_value <= 0:
         return "the class ceiling is not a positive number"
-    if Decimal(str(spent)) + Decimal(str(request.estimated_cost)) > Decimal(str(cap_value)):
+    if Fraction(str(spent)) + Fraction(str(request.estimated_cost)) > Fraction(str(cap_value)):
         return (
             f"the class ceiling would be exceeded ({spent:g} recorded + "
             f"{request.estimated_cost:g} is over {cap_value:g})"
@@ -627,8 +630,13 @@ def audit_record(
         "outcome": decision.outcome,
         "cost": request.estimated_cost,
         "currency": request.currency if currency is None else currency,
-        "project": project if project is not None else request.project,
-        "milestone": milestone if milestone is not None else request.milestone,
+        "project": project
+        if project is not None
+        else request.project or (request.target.name if request.target.kind == "project" else None),
+        "milestone": milestone
+        if milestone is not None
+        else request.milestone
+        or (request.target.name if request.target.kind == "milestone" else None),
         "reasons": tuple(decision.reasons),
     }
 
@@ -1097,11 +1105,13 @@ def audit_digest(
     ``seen_targets`` is the operator's record of targets already executed inside each class, so a target appearing for
     the first time can be called out. ``now`` defaults to the newest row, so a digest never reads the wall clock.
     """
-    parsed = [_row(r, f"#{i}") for i, r in enumerate(rows)]
-    if len(parsed) > MAX_DIGEST_ROWS:
-        raise PolicyClassError(
-            f"audit_digest reads at most {MAX_DIGEST_ROWS} rows; page the audit log"
-        )
+    parsed = []
+    for i, row in enumerate(rows):
+        if i >= MAX_DIGEST_ROWS:
+            raise PolicyClassError(
+                f"audit_digest reads at most {MAX_DIGEST_ROWS} rows; page the audit log"
+            )
+        parsed.append(_row(row, f"#{i}"))
     now = max((r.at for r in parsed), default=None) if now is None else _instant(now, "now")
     classes = tuple(classes)
     policies = {policy.name: policy for policy in classes}
@@ -1116,14 +1126,14 @@ def audit_digest(
         currency = policy.ceiling.currency if policy else None
         total = totals.setdefault(
             r.class_name,
-            {"class": r.class_name, "spend": Decimal(0), "currency": currency, "executions": 0},
+            {"class": r.class_name, "spend": Fraction(0), "currency": currency, "executions": 0},
         )
         if r.outcome == ALLOW and (policy is None or policy.window.covers(r.at)):
             if total["currency"] is not None and total["currency"] != r.currency:
                 raise PolicyClassError("currency mismatch for class")
             total["currency"] = r.currency
             total["executions"] += 1
-            total["spend"] += Decimal(str(r.cost))
+            total["spend"] += Fraction(str(r.cost))
         last, streak = streaks.get(r.class_name, (None, 0))
         streak = (streak + 1 if last == r.action else 1) if r.outcome == FALLBACK else 0
         streaks[r.class_name] = r.action, streak
@@ -1180,14 +1190,14 @@ def audit_digest(
             name,
             {
                 "class": name,
-                "spend": Decimal(0),
+                "spend": Fraction(0),
                 "executions": 0,
                 "currency": policy.ceiling.currency,
             },
         )
         if total["currency"] != policy.ceiling.currency:
             raise PolicyClassError("currency mismatch for configured class")
-        near = total["spend"] >= Decimal(str(NEAR_CEILING_SHARE)) * Decimal(str(caps[name]))
+        near = total["spend"] >= Fraction(str(NEAR_CEILING_SHARE)) * Fraction(str(caps[name]))
         if near:
             anomalies.append(f"{name} reached {total['spend']:g} of its {caps[name]:g} ceiling")
         summaries.append({**total, "spend": float(total["spend"]), "near_ceiling": near})
