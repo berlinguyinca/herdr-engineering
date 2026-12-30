@@ -19,6 +19,7 @@ from .stream_policy import COMPACT_TYPES as COMPACT_TYPES
 from .stream_policy import CORE_TYPES
 
 # Projection schema version (W3). The stable build identity for projection
+# NO_STATE_CHANGE: local artifact provenance and CLI options are outside journal replay.
 # checkpoints: bump ONLY when the reducers or the capsule format change in a
 # way that alters restored state. See
 # docs/operations/projection-schema-version.md. A reducer-file change without a
