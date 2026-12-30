@@ -439,3 +439,16 @@ def test_explicit_host_with_matching_dotted_relative_web_link():
     path="team.dev/sub/frontend"
     view["repos"][0].update(forge_host="gitlab.com",repository=path,forge_url=path,clone_url=None)
     assert annotate_ci(view,records())["repos"][0]["repository_id"]=="gitlab.com/"+path
+
+
+def test_repository_only_anchor_rejects_a_contradictory_root_link():
+    view=snapshot()
+    view["repos"][0].update(repository="github.com/org/frontend",clone_url=None,forge_url="/other/frontend")
+    assert annotate_ci(view,records())["repos"][0]["repository_id"] is None
+
+
+def test_repository_group_can_match_the_forge_name():
+    view=snapshot()
+    path="gitlab.com/sub/project"
+    view["repos"][0].update(repository=path,clone_url="https://gitlab.com/"+path+".git",forge_url=None)
+    assert annotate_ci(view,records())["repos"][0]["repository_id"]=="gitlab.com/"+path

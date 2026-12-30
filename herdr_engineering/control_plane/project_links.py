@@ -129,7 +129,7 @@ def _identities(record, *, inventory=None):
         if absolute:
             if field in {"clone_url","repository_id"} or "://" in raw or raw.startswith("//") or "@" in raw:
                 anchors.add(absolute)
-            elif field != "repository":
+            else:
                 fallback.add(absolute)
     if not anchors and not host:
         anchors = fallback
@@ -150,7 +150,8 @@ def _identities(record, *, inventory=None):
         elif field == "repository" and host and isinstance(value,str) and not value.startswith("/"):
             # Inventory repository is the relative forge path, including
             # subgroups. Only a transport URL or explicit repo ID sets origin.
-            if "://" not in value and "@" not in value and not value.startswith(host+"/"):
+            if ("://" not in value and "@" not in value
+                    and (not value.startswith(host+"/") or anchor == host+"/"+value)):
                 value = "https://" + host + "/" + value
         # A previously normalized ID already includes the forge origin.
         # Other fields may legitimately be relative paths starting with the host label.
