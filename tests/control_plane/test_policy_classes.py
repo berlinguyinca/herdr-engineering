@@ -1324,3 +1324,11 @@ def test_scope_constructor_rejects_null_fields(key):
 def test_empty_widening_cannot_advance_revision():
     with pytest.raises(pc.PolicyClassError):
         pc.widen(cls(), "scope", {}, actor="gert", at=T0, reason="no change")
+
+
+def test_underreported_reader_balance_blocks_even_small_charges_and_hides_headroom():
+    policy = make(ceiling=pc.Ceiling(25, spent_before=7))
+    decision = pc.evaluate([policy], request(estimated_cost=1), spend=charges(6))
+    assert not decision.may_run_without_a_card
+    assert pc.class_view(policy, spend=6, at=T0)["remaining"] is None
+    assert pc.class_view(policy, spend=7, at=T0)["remaining"] == 18

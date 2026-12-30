@@ -599,9 +599,9 @@ def _ceiling_refusal(
             return "the caller has no spend cap on record for this class, so none can be enforced"
         cap = policy.ceiling.cap if spend_caps is None else spend_caps[policy.name]
         cap_value = min(policy.ceiling.cap, _amount(cap, "spend ceiling"))
-        spent = max(
-            policy.ceiling.spent_before, _amount(spend(policy.name, at=at), "recorded spend")
-        )
+        spent = _amount(spend(policy.name, at=at), "recorded spend")
+        if spent < policy.ceiling.spent_before:
+            return "the spend reader is missing retained charges"
     except (
         Exception
     ):  # A failed budget source must never authorize an action or leak connection details.
@@ -884,7 +884,10 @@ def class_view(
     revoked class has no budget to speak of."""
     effective = policy.ceiling.cap if cap is None else min(policy.ceiling.cap, _amount(cap, "cap"))
     active = policy.state == STATE_ACTIVE and at is not None and policy.window.covers(at)
-    remaining = None if not active or effective is None else max(0.0, effective - spend)
+    spend = _amount(spend, "recorded spend")
+    remaining = (
+        None if not active or spend < policy.ceiling.spent_before else max(0.0, effective - spend)
+    )
     return {
         "name": policy.name,
         "project": policy.project,
