@@ -216,9 +216,10 @@ class WorkGraphStore:
                     out["duplicates"] += 1
                     continue
                 out["applied"] += 1
-                scope = ev.get("visibility_scope")
-                if scope is not None and (not isinstance(scope, str) or scope not in core.VIS_ORDER):
-                    await c.execute("INSERT INTO wg_gap (kind, source, detail) VALUES ('poison_event', $1, $2)",
+                if core.unsupported_scope(ev):
+                    await c.execute("INSERT INTO wg_gap (kind, source, detail) SELECT 'poison_event', $1::text, $2::jsonb "
+                                    "WHERE NOT EXISTS (SELECT FROM wg_gap WHERE kind='poison_event' AND resolved_at IS NULL "
+                                    "AND source=$1 AND detail=$2::jsonb)",
                                     ev["source"], {"event_key":ev["event_key"], "error":"unsupported visibility scope"})
                 if asserts:
                     await c.executemany(
@@ -693,10 +694,15 @@ class WorkGraphStore:
         lim = self._limit(limit, 100)
         async with self._pool.acquire() as c:
             root = await self._visible_root(c, principal, ref)
+            subject = "agent:" + root["native_id"] if root["kind"]=="agent" else None
+            params = [root["entity_id"],fact_kind,lim+1,subject]
+            predicate = vis_sql(principal,"e",params)
             rows = await c.fetch(
-                "SELECT fact_id, fact_kind, subject_ref, object_id, segments, open, source_event_id FROM wg_fact "
-                "WHERE (object_id = $1 OR subject_ref IN (SELECT 'agent:' || native_id FROM wg_entity WHERE entity_id = $1)) "
-                "AND ($2::text IS NULL OR fact_kind = $2) ORDER BY fact_id LIMIT $3", root["entity_id"], fact_kind, lim + 1)
+                "SELECT f.fact_id,f.fact_kind,f.subject_ref,f.object_id,f.segments,f.open,f.source_event_id "
+                "FROM wg_fact f JOIN wg_entity e ON e.entity_id=f.object_id "
+                "WHERE (f.object_id=$1 OR f.subject_ref=$4::text) "
+                "AND ($2::text IS NULL OR f.fact_kind=$2) AND e.kind IN ('team','room','agent_session') "
+                f"AND e.visibility <> 'artifact' AND {predicate} ORDER BY f.fact_id LIMIT $3", *params)
         items = []
         for r in rows[:lim]:
             segs = r["segments"]

@@ -275,3 +275,32 @@ def test_retired_scope_records_only_one_diagnostic_on_replay(wg):
     wg.run(st.apply_events([row,row]))
     assert wg.run(wg.pool.fetchval("SELECT count(*) FROM wg_gap WHERE kind='poison_event'")) == 1
     assert not wg.run(st.list_entities(OP))["items"]
+
+
+def test_unsupported_scope_cannot_reopen_a_session_and_replay_keeps_one_gap(wg):
+    st = store(wg)
+    s = scenario()
+    before = s.session(305,"restricted","session.started",room_id="r",scope="room")
+    old = s.session(306,"restricted","session.stopped",room_id="r",scope="mission")
+    for events in ([before,old],[old,before]):
+        wg.run(st.clear_projection())
+        for event in events:
+            wg.run(st.apply_events([event]))
+        for who in (OP,member("alice",["r"])):
+            with pytest.raises(wc.NotFoundOrForbidden):
+                wg.run(st.get_entity(who,"agent_session:restricted"))
+    assert wg.run(wg.pool.fetchval("SELECT count(*) FROM wg_gap WHERE kind='poison_event' AND resolved_at IS NULL")) == 1
+
+
+def test_agent_fact_query_cannot_reveal_restricted_session_or_count_it(wg):
+    st = store(wg)
+    s = scenario()
+    visible = s.session(301,"allowed","session.started",agent_instance_id="agent-x",room_id="r",scope="room")
+    earlier = s.session(302,"hidden","session.started",agent_instance_id="agent-x",room_id="r",scope="room")
+    restricted = s.session(303,"hidden","session.stopped",agent_instance_id="agent-x",room_id="r",scope="mission")
+    wg.run(st.apply_events([visible, earlier, restricted]))
+    for who in (OP, member("alice",["r"])):
+        result = wg.run(st.facts(who,"agent:agent-x",limit=1))
+        assert not result["has_more"]
+        assert [r["object_id"] for r in result["items"]] == [wc.urn_for("agent_session","allowed")]
+        assert not wg.run(st.search(who,"hidden",kinds=["agent_session"]))["hits"]
