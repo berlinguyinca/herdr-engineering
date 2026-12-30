@@ -1,0 +1,175 @@
+"""Decision API with a real loopback listener and private PostgreSQL."""
+
+import json
+import secrets
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+import pytest
+
+from herdr_engineering.control_plane.api import ControlPlaneServer
+from herdr_engineering.control_plane.bridge import PostgresSource, load_into
+from herdr_engineering.control_plane.decision_inbox import DecisionDraft, InboxError
+from herdr_engineering.control_plane.repo import ControlPlaneRepo
+from tests.control_plane.test_inspector_write_modes import database as private_database
+
+database = private_database
+
+
+@pytest.fixture
+def decisions(database):
+    _, conn, run = database
+    socket = run(conn.fetchval("SHOW unix_socket_directories"))
+    source = PostgresSource(dsn=f"postgresql://t@/postgres?host={socket}")
+    repo = ControlPlaneRepo()
+    load_into(repo, source)
+    keys = {name: secrets.token_hex(32) for name in ("owner", "other", "viewer")}
+    server = ControlPlaneServer(
+        repo,
+        api_keys={key: "viewer" if who == "viewer" else "operator" for who, key in keys.items()},
+        port=0,
+    )
+    thread = threading.Thread(target=server.serve, daemon=True)
+    thread.start()
+    server.wait_until_ready()
+
+    def call(path="", body=None, who="owner"):
+        headers = {"Content-Type": "application/json"}
+        if who:
+            headers["X-API-Key"] = keys[who]
+        request = Request(
+            f"http://127.0.0.1:{server.port}/api/v1/decisions" + path,
+            data=json.dumps(body).encode() if body is not None else None,
+            headers=headers,
+        )
+        try:
+            with urlopen(request, timeout=5) as response:
+                return response.status, json.load(response)
+        except HTTPError as error:
+            return error.code, json.load(error)
+
+    try:
+        yield server, call, conn, run
+    finally:
+        server.shutdown()
+        thread.join(timeout=5)
+        source.close()
+
+
+def draft(**changes):
+    data = dict(
+        kind="out_of_class",
+        title="Resume worker",
+        one_line_consequence="Resume one session",
+        project_id="agar",
+        milestone_id="enrollment",
+        context={"event": "internal-only"},
+        proposed_class="resume-small",
+    )
+    return DecisionDraft(**{**data, **changes})
+
+
+def test_operator_only_routes_and_durable_decisions(decisions):
+    server, call, conn, run = decisions
+    assert call(who=None)[0] in (401, 403)
+    assert call(who="viewer")[0] == 403
+    assert call("?tenant_id=other")[0] == 400
+    assert call("/count") == (200, {"count": 0})
+    key = server.decisions.submit(draft(), source_ref="item-1")
+    assert key == server.decisions.submit(draft(), source_ref="item-1")
+    with pytest.raises(InboxError):
+        server.decisions.submit(draft(title="different"), source_ref="item-1")
+    status, page = call()
+    assert status == 200 and page["count"] == 1 and page["items"][0]["decision_id"] == key
+    assert "internal-only" not in json.dumps(page)
+    assert call("/voice")[1]["items"][0]["short_title"] == "Resume worker"
+    path = f"/{key}/resolve"
+    payload = {"resolution": "approve_as_class", "via": "tap"}
+    assert call(path, payload, "viewer")[0] == 403
+    assert call(path, {**payload, "actor": "forged"})[0] == 400
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(lambda _: call(path, payload), range(2)))
+    assert sorted(r[0] for r in results) == [200, 409]
+    assert call("/count") == (200, {"count": 0})
+    assert server.decisions.submit(draft(), source_ref="item-1") == key
+    assert call()[1]["items"] == []
+    row = run(conn.fetchrow("SELECT * FROM console_resolution WHERE decision_id=$1", key))
+    assert json.loads(row["snapshot"])["context"]["event"] == "internal-only"
+    assert json.loads(row["handoff"])["proposed_class"] == "resume-small"
+    assert row["actor"].startswith("key:")
+
+
+def test_voice_bound_to_action_and_operator_and_routine_only_audited(decisions):
+    server, call, conn, run = decisions
+    assert (
+        server.decisions.submit(
+            draft(kind="money_decision", amount=3, currency="USD", class_ceiling=4),
+            source_ref="routine",
+        )
+        is None
+    )
+    assert call("/count")[1]["count"] == 0
+    assert run(conn.fetchval("SELECT count(*) FROM console_decision WHERE routine")) == 1
+    key = server.decisions.submit(draft(), source_ref="item-2")
+    path = f"/{key}/resolve"
+    payload = {"resolution": "deny", "via": "voice"}
+    assert call(path, payload)[0] == 409
+    status, shown = call(f"/{key}/show", {"resolution": "deny"})
+    assert status == 200 and shown["decision_id"] == key
+    confirmed = {**payload, "confirmation": shown["confirmation"]}
+    assert call(path, confirmed, "other")[0] == 409
+    assert call(path, {**confirmed, "resolution": "approve"})[0] == 409
+    assert call(path, confirmed)[0] == 200
+    assert call(path, confirmed)[0] == 409
+
+
+def test_scheduled_batch_wakes_the_existing_authenticated_stream_once(decisions):
+    from datetime import UTC, datetime
+
+    from herdr_engineering.control_plane.decision_routes import schedule_from
+
+    server, _, _, _ = decisions
+    server.decisions.schedule = schedule_from(
+        {"tz": "America/Los_Angeles", "times": ["08:00", "18:00"]}
+    )
+    at = datetime(2026, 12, 30, 16, tzinfo=UTC)
+    key = next(k for k, role in server._keys.items() if role == "operator")
+    url = f"http://127.0.0.1:{server.port}/api/v1/events/stream"
+    with urlopen(Request(url, headers={"X-API-Key": key}), timeout=4) as response:
+        assert b"StreamConnected" in response.readline()
+        response.readline()
+        server.decisions.submit(draft(), source_ref="1")
+        assert not server.decisions.tick(at.replace(hour=15))
+        assert server.decisions.tick(at)
+        assert not server.decisions.tick(at)
+        data = response.readline()
+        assert b"DecisionInboxChanged" in data and b"internal-only" not in data
+
+
+def test_expired_confirmation_cannot_resolve(decisions):
+    server, call, conn, run = decisions
+    key = server.decisions.submit(draft(), source_ref="1")
+    _, shown = call(f"/{key}/show", {"resolution": "approve"})
+    run(conn.execute("UPDATE console_voice_challenge SET shown_at=shown_at-interval '6 minutes'"))
+    assert (
+        call(
+            f"/{key}/resolve",
+            {"resolution": "approve", "via": "voice", "confirmation": shown["confirmation"]},
+        )[0]
+        == 409
+    )
+    assert call("/count")[1]["count"] == 1
+
+
+def test_chat_pings_are_audit_only_and_unknown_kinds_are_rejected(decisions):
+    server, call, conn, run = decisions
+    assert (
+        server.decisions.submit(draft(kind="chat_ping", proposed_class=None), source_ref="ping")
+        is None
+    )
+    assert run(conn.fetchval("SELECT count(*) FROM console_decision WHERE routine")) == 1
+    assert call("/count")[1]["count"] == 0
+    with pytest.raises(InboxError):
+        server.decisions.submit(draft(kind="not-a-kind"), source_ref="invalid")
