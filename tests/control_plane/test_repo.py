@@ -412,21 +412,21 @@ def test_recent_events_after_sparse_durable_restore_preserves_order_and_limits()
 def test_recent_events_preserves_distinct_events_with_duplicate_durable_sequences():
     r = repo.ControlPlaneRepo()
     r.import_state({'events': {
-        'mission|one': [
+        'session|one': [
             {'sequence': 0, 'event_id': 'first'},
             {'sequence': 0, 'event_id': 'second'},
             {'sequence': 500, 'event_id': 'third'},
             {'sequence': 500, 'event_id': 'fourth'},
         ],
         'host|two': [{'sequence': 80, 'event_id': 'other'}],
-    }, 'event_order': [('mission', 'one', 0), ('host', 'two', 80),
-                       ('mission', 'one', 0), ('mission', 'one', 500),
-                       ('mission', 'one', 500)]})
+    }, 'event_order': [('session', 'one', 0), ('host', 'two', 80),
+                       ('session', 'one', 0), ('session', 'one', 500),
+                       ('session', 'one', 500)]})
     assert [e['event_id'] for e in r.recent_events(10)] == [
         'fourth', 'third', 'second', 'other', 'first']
     assert [e['event_id'] for e in r.recent_events(2)] == ['fourth', 'third']
     assert len({e['event_id'] for e in r.recent_events(10)}) == 5
-    r.record_event('mission', 'one', 'new')
+    r.record_event('session', 'one', 'new')
     assert r.recent_events(1)[0]['sequence'] == 501
     assert [e['event_id'] for e in r.recent_events(10)[1:]] == [
         'fourth', 'third', 'second', 'other', 'first']
@@ -456,8 +456,8 @@ def test_usage_projection_populated_by_legacy_token_usage_writes():
     clock = {"t": 1_700_000_000.0}
     r = repo.ControlPlaneRepo(now=lambda: clock["t"])
     r.record_token_usage("proj", "gpt-4o", input_tokens=4, output_tokens=2,
-                         request_id="legacy-req", mission_id="pi:m1")
-    a = r.usage_analytics(mission_id="pi:m1")
+                         request_id="legacy-req", session_id="pi:m1")
+    a = r.usage_analytics(session_id="pi:m1")
     assert a["tokens"]["by_model"]["gpt-4o"]["input_tokens"] == 4
     assert a["tokens"]["total"]["output_tokens"] == 2
     # Event-only reload rebuilds the projection from the stored event.
@@ -465,7 +465,7 @@ def test_usage_projection_populated_by_legacy_token_usage_writes():
     state.pop("delivery", None)
     restored = repo.ControlPlaneRepo(now=lambda: clock["t"])
     restored.import_state(state)
-    a2 = restored.usage_analytics(mission_id="pi:m1")
+    a2 = restored.usage_analytics(session_id="pi:m1")
     assert a2["tokens"]["by_model"]["gpt-4o"]["input_tokens"] == 4
     assert a2["tokens"]["total"]["output_tokens"] == 2
 

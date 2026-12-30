@@ -241,8 +241,8 @@ def test_load_into_replays_usage_without_retired_steps():
     ts = "2026-01-01T00:00:00+00:00"
     events = [
         _row(event_id="e1", sequence=0, event_type="token_usage.recorded",
-             entity_type="token_usage", entity_id="req1", mission_id="pi:M1",
-             payload='{"mission_id": "pi:M1", "model": "gpt", "request_id": "req1", "input_tokens": 5, "output_tokens": 3}',
+             entity_type="token_usage", entity_id="req1", session_id="pi:M1",
+             payload='{"session_id": "pi:M1", "model": "gpt", "request_id": "req1", "input_tokens": 5, "output_tokens": 3}',
              source_timestamp=ts, ingest_timestamp=ts, schema_version=1),
         _row(event_id="e2", sequence=1, event_type="MissionStageChanged",
              entity_type="mission", entity_id="pi:M1", mission_id="pi:M1",
@@ -257,14 +257,14 @@ def test_load_into_replays_usage_without_retired_steps():
     src = FakeSource(events=events)
     repo = ControlPlaneRepo()
     load_into(repo, src)
-    ua = repo.usage_analytics(mission_id="pi:M1")
+    ua = repo.usage_analytics(session_id="pi:M1")
     assert ua["tokens"]["total"]["input_tokens"] == 5
     assert ua["tokens"]["by_model"]["gpt"]["output_tokens"] == 3
     assert "stage_runs" not in repo.export_state()["delivery"]
     # Idempotent: reloading the same event log must not double the projections.
     repo2 = ControlPlaneRepo()
     load_into(repo2, src)
-    ua2 = repo2.usage_analytics(mission_id="pi:M1")
+    ua2 = repo2.usage_analytics(session_id="pi:M1")
     assert ua2["tokens"]["total"]["input_tokens"] == 5
     assert "stage_runs" not in repo2.export_state()["delivery"]
 

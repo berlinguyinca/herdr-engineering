@@ -183,7 +183,7 @@ def test_analytics(server):
 
 def test_analytics_tokens_survives_projectless_ingest_row(server):
     c, repo = server
-    repo.add_token_usage({"mission_id": "m1", "model": "gpt",
+    repo.add_token_usage({"session_id": "m1", "model": "gpt",
                           "request_id": "req-np", "input_tokens": 3})
     status, _, body = c.get("/api/v1/analytics/tokens")
     assert status == 200

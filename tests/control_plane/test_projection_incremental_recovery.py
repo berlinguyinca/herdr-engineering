@@ -34,12 +34,12 @@ async def token(conn, n, *, request=None, minute=None):
     request = request or f"req-{n}"
     await put(conn, f"tok-{n}", n, "token_usage", request, "token_usage.recorded",
               {"request_id": request, "model": "m", "input_tokens": n, "output_tokens": 2 * n,
-               "mission_id": "mission-a"}, minute=n if minute is None else minute)
+               "session_id": "session-a"}, minute=n if minute is None else minute)
 
 
-async def resource(conn, n, *, mission="mission-a", kind="cpu"):
-    await put(conn, f"res-{n}", n, "resource_usage", f"{mission}:{kind}:{n}",
-              "resource_usage.recorded", {"mission_id": mission, "kind": kind, "value": n},
+async def resource(conn, n, *, session="session-a", kind="cpu"):
+    await put(conn, f"res-{n}", n, "resource_usage", f"{session}:{kind}:{n}",
+              "resource_usage.recorded", {"session_id": session, "kind": kind, "value": n},
               minute=n)
 
 

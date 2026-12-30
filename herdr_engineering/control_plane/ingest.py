@@ -675,12 +675,10 @@ class IngestService:
             # An already-persisted schema-v2 envelope row must not be recorded a
             # second time by the projection (record_generic is False there), or
             # an event-only reload would replay (and double-count) both records.
-            payload = {**payload, "mission_id": self._delivery_mission_key(payload.get("mission_id"), source)}
             rec = self.repo.add_token_usage(payload, record_event=record_generic)
             return {"entity_type": "token_usage", "entity_id": entity_id,
                     "event_type": event_type, "usage": rec}
         if entity_type == "resource_usage":
-            payload = {**payload, "mission_id": self._delivery_mission_key(payload.get("mission_id"), source)}
             rec = self.repo.add_resource_usage(payload, record_event=record_generic)
             return {"entity_type": "resource_usage", "entity_id": entity_id,
                     "event_type": event_type, "usage": rec}
@@ -694,18 +692,6 @@ class IngestService:
                 "event_type": event_type}
 
     # ------------------------------------------------------ delivery entities
-    def _delivery_mission_key(self, mission_id, source):
-        if mission_id is None:
-            return None
-        if not isinstance(mission_id, str) or not mission_id:
-            raise ValueError("mission_id must be a non-empty string")
-        if ":" in mission_id:
-            namespace, raw = mission_id.split(":", 1)
-            if not raw or ":" in raw or (source != "herdr" and namespace != source):
-                raise ValueError("mission identity conflicts with its source")
-            return mission_id
-        return mission_id if source == "herdr" else f"{source}:{mission_id}"
-
     def _ingest_test_run(self, entity_id, event_type, payload, source, kind="test") -> dict:
         self._validate_test_counts(payload)
         return self.repo.upsert_test_run(

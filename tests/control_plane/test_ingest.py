@@ -578,7 +578,7 @@ def test_delivery_rebuild_preserves_review_findings_and_pr_merge():
 def test_ingest_token_usage_is_idempotent_on_request_id():
     repo = ControlPlaneRepo()
     svc = make_svc(repo)
-    rec = {"mission_id": "m1", "model": "gpt-4o", "request_id": "req-1",
+    rec = {"session_id": "m1", "model": "gpt-4o", "request_id": "req-1",
            "input_tokens": 10, "output_tokens": 5, "total": 0}
     svc.ingest({"entity_type": "token_usage", "entity_id": "req-1",
                 "event_type": "token_usage.recorded", "payload": {**rec, "input_tokens": 10}})
@@ -586,36 +586,36 @@ def test_ingest_token_usage_is_idempotent_on_request_id():
     svc.ingest({"entity_type": "token_usage", "entity_id": "req-1",
                 "event_type": "token_usage.recorded",
                 "payload": {**rec, "input_tokens": 999}})
-    a = repo.usage_analytics(mission_id="m1")
+    a = repo.usage_analytics(session_id="m1")
     assert a["tokens"]["by_model"]["gpt-4o"]["input_tokens"] == 10
     assert a["tokens"]["total"]["input_tokens"] == 10
     # Missing token counts stay None (never 0).
     svc.ingest({"entity_type": "token_usage", "entity_id": "req-2",
                 "event_type": "token_usage.recorded",
-                "payload": {"mission_id": "m2", "model": "gpt-4o", "request_id": "req-2"}})
-    a2 = repo.usage_analytics(mission_id="m2")
+                "payload": {"session_id": "m2", "model": "gpt-4o", "request_id": "req-2"}})
+    a2 = repo.usage_analytics(session_id="m2")
     assert a2["tokens"]["by_model"]["gpt-4o"]["input_tokens"] == 0
     # Scoping: m1 does not see m2.
-    assert repo.usage_analytics(mission_id="m1")["tokens"]["total"]["input_tokens"] == 10
+    assert repo.usage_analytics(session_id="m1")["tokens"]["total"]["input_tokens"] == 10
 
 
-def test_ingest_resource_usage_sums_by_kind_and_scopes_by_mission():
+def test_ingest_resource_usage_sums_by_kind_and_scopes_by_session():
     repo = ControlPlaneRepo()
     svc = make_svc(repo)
     for value in (1.5, 2.5):
         svc.ingest({"entity_type": "resource_usage", "entity_id": f"r-{value}",
                     "event_type": "resource_usage.recorded",
-                    "payload": {"mission_id": "m1", "kind": "cpu_seconds",
+                    "payload": {"session_id": "m1", "kind": "cpu_seconds",
                                 "value": value, "unit": "s"}})
     svc.ingest({"entity_type": "resource_usage", "entity_id": "r-other",
                 "event_type": "resource_usage.recorded",
-                "payload": {"mission_id": "m2", "kind": "cpu_seconds", "value": 99}})
-    a = repo.usage_analytics(mission_id="m1")
+                "payload": {"session_id": "m2", "kind": "cpu_seconds", "value": 99}})
+    a = repo.usage_analytics(session_id="m1")
     assert a["resources"]["cpu_seconds"]["count"] == 2
     assert a["resources"]["cpu_seconds"]["total"] == 4.0
     assert a["resources"]["cpu_seconds"]["unit"] == "s"
-    assert repo.usage_analytics(mission_id="m2")["resources"]["cpu_seconds"]["total"] == 99
-    assert "cpu_seconds" not in repo.usage_analytics(mission_id="m3")["resources"]
+    assert repo.usage_analytics(session_id="m2")["resources"]["cpu_seconds"]["total"] == 99
+    assert "cpu_seconds" not in repo.usage_analytics(session_id="m3")["resources"]
 
 
 def test_ingest_usage_rejects_invalid_shapes():
@@ -662,16 +662,16 @@ def test_usage_and_session_state_survive_export_import():
     svc = make_svc(repo)
     svc.ingest({"entity_type": "token_usage", "entity_id": "req-r1",
                 "event_type": "token_usage.recorded",
-                "payload": {"mission_id": "m1", "model": "gpt-4o",
+                "payload": {"session_id": "m1", "model": "gpt-4o",
                             "request_id": "req-r1", "input_tokens": 7}})
     svc.ingest({"entity_type": "resource_usage", "entity_id": "res-r1",
                 "event_type": "resource_usage.recorded",
-                "payload": {"mission_id": "m1", "kind": "cpu", "value": 2.0}})
+                "payload": {"session_id": "m1", "kind": "cpu", "value": 2.0}})
     mid = repo.create_session()
     repo.upsert_session(mid, status="done")
     restored = ControlPlaneRepo(now=lambda: clock["t"])
     restored.import_state(repo.export_state())
-    a = restored.usage_analytics(mission_id="m1")
+    a = restored.usage_analytics(session_id="m1")
     assert a["tokens"]["by_model"]["gpt-4o"]["input_tokens"] == 7
     assert a["resources"]["cpu"]["total"] == 2.0
     assert restored.get_session(mid)["status"] == "done"
@@ -685,11 +685,11 @@ def test_usage_and_session_state_survive_event_only_reload():
     svc = make_svc(repo)
     svc.ingest({"entity_type": "token_usage", "entity_id": "req-e",
                 "event_type": "token_usage.recorded",
-                "payload": {"mission_id": "m1", "model": "gpt-4o",
+                "payload": {"session_id": "m1", "model": "gpt-4o",
                             "request_id": "req-e", "input_tokens": 5}})
     svc.ingest({"entity_type": "resource_usage", "entity_id": "res-e",
                 "event_type": "resource_usage.recorded",
-                "payload": {"mission_id": "m1", "kind": "cpu", "value": 3.0}})
+                "payload": {"session_id": "m1", "kind": "cpu", "value": 3.0}})
     mid = repo.create_session()
     repo.upsert_session(mid, status="done")
     state = repo.export_state()
@@ -697,29 +697,29 @@ def test_usage_and_session_state_survive_event_only_reload():
     state.pop("delivery", None)
     restored = ControlPlaneRepo(now=lambda: clock["t"])
     restored.import_state(state)
-    a = restored.usage_analytics(mission_id="m1")
+    a = restored.usage_analytics(session_id="m1")
     assert a["tokens"]["by_model"]["gpt-4o"]["input_tokens"] == 5
     assert a["resources"]["cpu"]["total"] == 3.0
     assert restored.get_session(mid)["status"] == "done"
     # Re-run must be idempotent (no stream duplication, no double-counting):
     # importing the same event-only state again must not inflate the counts.
-    a2 = restored.usage_analytics(mission_id="m1")
+    a2 = restored.usage_analytics(session_id="m1")
     assert a2["tokens"]["by_model"]["gpt-4o"]["input_tokens"] == 5
     assert a2["resources"]["cpu"]["count"] == 1
 
 
 def test_export_state_serializes_resource_usage_keys_as_json():
-    """Tuple mission/kind keys must serialize cleanly to JSON (codex P1)."""
+    """Tuple session/kind keys must serialize cleanly to JSON (codex P1)."""
     import json as _json
     clock = {"t": 1_700_000_000.0}
     repo = ControlPlaneRepo(now=lambda: clock["t"])
-    repo.add_resource_usage({"mission_id": "m1", "kind": "cpu", "value": 2.0})
-    repo.add_resource_usage({"mission_id": "m1", "kind": "cpu", "value": 3.0})
+    repo.add_resource_usage({"session_id": "m1", "kind": "cpu", "value": 2.0})
+    repo.add_resource_usage({"session_id": "m1", "kind": "cpu", "value": 3.0})
     dumped = _json.dumps(repo.export_state())  # must not raise TypeError
     reloaded = _json.loads(dumped)
     restored = ControlPlaneRepo(now=lambda: clock["t"])
     restored.import_state(reloaded)
-    a = restored.usage_analytics(mission_id="m1")
+    a = restored.usage_analytics(session_id="m1")
     assert a["resources"]["cpu"]["count"] == 2
     assert a["resources"]["cpu"]["total"] == 5.0
 
@@ -732,10 +732,10 @@ def test_v2_usage_envelope_does_not_duplicate_events():
     env = {"schema_version": 2, "event_id": "pi-usage-1", "source": "pi",
            "source_sequence": 1, "entity_type": "token_usage", "entity_id": "req-u1",
            "event_type": "token_usage.recorded",
-           "payload": {"mission_id": "M1", "model": "gpt", "request_id": "req-u1",
+           "payload": {"session_id": "pi:M1", "model": "gpt", "request_id": "req-u1",
                        "input_tokens": 5}}
     svc.ingest(env, {"id": "agent", "kind": "agent", "authenticated_by": "api_key"})
-    assert repo.usage_analytics(mission_id="pi:M1")["tokens"]["total"]["input_tokens"] == 5
+    assert repo.usage_analytics(session_id="pi:M1")["tokens"]["total"]["input_tokens"] == 5
     # The envelope row is the only durable record for this usage event.
     assert len(repo.stream("token_usage", "req-u1")) == 1
     # Event-only reload must not double-count.
@@ -743,7 +743,7 @@ def test_v2_usage_envelope_does_not_duplicate_events():
     state.pop("delivery", None)
     restored = ControlPlaneRepo()
     restored.import_state(state)
-    assert restored.usage_analytics(mission_id="pi:M1")["tokens"]["total"]["input_tokens"] == 5
+    assert restored.usage_analytics(session_id="pi:M1")["tokens"]["total"]["input_tokens"] == 5
 
 
 def test_v2_resource_usage_envelope_not_double_counted():
@@ -752,9 +752,9 @@ def test_v2_resource_usage_envelope_not_double_counted():
     env = {"schema_version": 2, "event_id": "pi-res-1", "source": "pi",
            "source_sequence": 1, "entity_type": "resource_usage", "entity_id": "res-u1",
            "event_type": "resource_usage.recorded",
-           "payload": {"mission_id": "M1", "kind": "cpu", "value": 2.0}}
+           "payload": {"session_id": "pi:M1", "kind": "cpu", "value": 2.0}}
     svc.ingest(env, {"id": "agent", "kind": "agent", "authenticated_by": "api_key"})
-    a = repo.usage_analytics(mission_id="pi:M1")
+    a = repo.usage_analytics(session_id="pi:M1")
     assert a["resources"]["cpu"]["total"] == 2.0
     assert a["resources"]["cpu"]["count"] == 1
 
@@ -766,7 +766,7 @@ def test_usage_rejects_malformed_occurred_at():
     from herdr_engineering.control_plane.retention import sweep_token_usage
     clock = {"t": _dt.datetime(2026, 10, 23, tzinfo=_dt.UTC).timestamp()}
     repo = ControlPlaneRepo(now=lambda: clock["t"])
-    rec = repo.add_token_usage({"mission_id": "m1", "model": "gpt",
+    rec = repo.add_token_usage({"session_id": "m1", "model": "gpt",
                                 "request_id": "bad-ts", "input_tokens": 1,
                                 "occurred_at": "not-a-timestamp"})
     # The malformed timestamp is normalized away (falls back to the wall clock).
@@ -775,10 +775,8 @@ def test_usage_rejects_malformed_occurred_at():
     sweep_token_usage(repo, raw_retention_days=1)
 
 
-def test_v2_usage_namespaces_mission_and_preserves_envelope_timestamp():
-    """Usage ingested from a non-herdr source is aggregated under the namespaced
-    mission (pi:M1, not bare M1), and a backdated envelope timestamp is kept so
-    retention ages the projection out (codex P2)."""
+def test_v2_usage_preserves_session_and_preserves_envelope_timestamp():
+    """Keep the exact supplied session and backdated envelope time for retention."""
     import datetime as _dt
 
     from herdr_engineering.control_plane.retention import sweep_token_usage
@@ -790,25 +788,24 @@ def test_v2_usage_namespaces_mission_and_preserves_envelope_timestamp():
            "source_sequence": 1, "entity_type": "token_usage", "entity_id": "req-ns",
            "event_type": "token_usage.recorded",
            "occurred_at": backdated,
-           "payload": {"mission_id": "M1", "model": "gpt", "request_id": "req-ns",
+           "payload": {"session_id": "pi:M1", "model": "gpt", "request_id": "req-ns",
                        "input_tokens": 5}}
     svc.ingest(env, {"id": "agent", "kind": "agent", "authenticated_by": "api_key"})
-    # Namespaced: pi:M1, not the bare M1.
-    assert repo.usage_analytics(mission_id="pi:M1")["tokens"]["total"]["input_tokens"] == 5
-    assert repo.usage_analytics(mission_id="M1")["tokens"]["total"] == {}
+    assert repo.usage_analytics(session_id="pi:M1")["tokens"]["total"]["input_tokens"] == 5
+    assert repo.usage_analytics(session_id="M1")["tokens"]["total"] == {}
     # The projection kept the backdated timestamp so a 14-day sweep drops it.
     assert repo._token_usage["req-ns"]["occurred_at"] == backdated
     sweep_token_usage(repo, raw_retention_days=14)
     assert "req-ns" not in repo._token_usage
 
 
-def test_usage_mission_namespacing_matches_delivery():
-    """The repo helper and ingest's _delivery_mission_key namespace identically."""
-    from herdr_engineering.control_plane.repo import _usage_mission_key
-    assert _usage_mission_key("M1", "herdr") == "M1"
-    assert _usage_mission_key("M1", "pi") == "pi:M1"
-    assert _usage_mission_key("pi:M1", "pi") == "pi:M1"
-    assert _usage_mission_key(None, "pi") is None
+def test_usage_does_not_promote_retired_identity_to_session():
+    repo = ControlPlaneRepo()
+    rec = repo.add_token_usage({"request_id": "r", "mission_id": "old", "input_tokens": 2})
+    assert rec["session_id"] is None and "mission_id" not in rec
+    assert repo.usage_analytics(session_id="old")["tokens"]["total"] == {}
+    with pytest.raises(TypeError):
+        repo.usage_analytics(mission_id="old")
 
 
 def test_token_analytics_dedupes_by_request_id_like_usage_projection():
@@ -817,13 +814,13 @@ def test_token_analytics_dedupes_by_request_id_like_usage_projection():
     repo = ControlPlaneRepo()
     # The LLM-proxy path (record_token_usage) is the realistic retry scenario.
     repo.record_token_usage("p", "gpt", input_tokens=9, request_id="req-d1",
-                            mission_id="m1")
+                            session_id="m1")
     repo.record_token_usage("p", "gpt", input_tokens=999, request_id="req-d1",
-                            mission_id="m1")
+                            session_id="m1")
     # Both views agree the request was counted once.
     assert repo.token_analytics()["total"]["requests"] == 1
     assert repo.token_analytics()["total"]["input_tokens"] == 9
-    assert repo.usage_analytics(mission_id="m1")["tokens"]["total"]["input_tokens"] == 9
+    assert repo.usage_analytics(session_id="m1")["tokens"]["total"]["input_tokens"] == 9
 
 
 def test_usage_projection_rebuild_keeps_backdated_timestamp():
@@ -840,7 +837,7 @@ def test_usage_projection_rebuild_keeps_backdated_timestamp():
                 "source_sequence": 1, "entity_type": "token_usage",
                 "entity_id": "req-ts", "event_type": "token_usage.recorded",
                 "occurred_at": backdated,
-                "payload": {"mission_id": "M1", "model": "gpt",
+                "payload": {"session_id": "pi:M1", "model": "gpt",
                             "request_id": "req-ts", "input_tokens": 4}},
                {"id": "agent", "kind": "agent", "authenticated_by": "api_key"})
     # Rebuild from events only (no delivery snapshot).
@@ -859,7 +856,7 @@ def test_usage_rejects_timezone_naive_occurred_at():
     sweep never compares a naive datetime to its aware cutoff (codex P2)."""
     import datetime as _dt
     repo = ControlPlaneRepo(now=lambda: _dt.datetime(2026, 10, 23, tzinfo=_dt.UTC).timestamp())
-    rec = repo.add_token_usage({"mission_id": "m1", "model": "gpt",
+    rec = repo.add_token_usage({"session_id": "m1", "model": "gpt",
                                 "request_id": "naive-ts", "input_tokens": 1,
                                 "occurred_at": "2026-10-01T00:00:00"})
     # Falls back to the (aware) wall clock; never stores a naive timestamp.
@@ -873,9 +870,9 @@ def test_usage_projection_preserves_cache_write_tokens():
     usage projection (codex P1), not report it as zero/unknown."""
     repo = ControlPlaneRepo()
     repo.record_token_usage_row({"project": "p", "model": "gpt", "schema": 2,
-                                 "request_id": "cw-1", "mission_id": "m1",
+                                 "request_id": "cw-1", "session_id": "m1",
                                  "cache_write_tokens": 12, "status": 200})
-    a = repo.usage_analytics(mission_id="m1")
+    a = repo.usage_analytics(session_id="m1")
     assert a["tokens"]["by_model"]["gpt"]["cache_write_tokens"] == 12
     assert a["tokens"]["total"]["cache_write_tokens"] == 12
 
@@ -888,15 +885,15 @@ def test_resource_usage_projection_is_pruned_by_event_retention():
     from herdr_engineering.control_plane.retention import apply_retention
     clock = {"t": _dt.datetime(2026, 10, 23, tzinfo=_dt.UTC).timestamp()}
     repo = ControlPlaneRepo(now=lambda: clock["t"])
-    repo.add_resource_usage({"mission_id": "m1", "kind": "cpu", "value": 1.0,
+    repo.add_resource_usage({"session_id": "m1", "kind": "cpu", "value": 1.0,
                              "occurred_at": repo._stamp()})  # now (fresh)
     clock["t"] -= 40 * 86400  # 40 days ago
-    repo.add_resource_usage({"mission_id": "m1", "kind": "cpu", "value": 9.0,
+    repo.add_resource_usage({"session_id": "m1", "kind": "cpu", "value": 9.0,
                              "occurred_at": repo._stamp()})
     clock["t"] += 40 * 86400
-    assert repo.usage_analytics(mission_id="m1")["resources"]["cpu"]["count"] == 2
+    assert repo.usage_analytics(session_id="m1")["resources"]["cpu"]["count"] == 2
     apply_retention(repo, events_ttl_days=30, now=repo._stamp())
-    a = repo.usage_analytics(mission_id="m1")
+    a = repo.usage_analytics(session_id="m1")
     assert a["resources"]["cpu"]["count"] == 1
     assert a["resources"]["cpu"]["total"] == 1.0
 
@@ -906,7 +903,7 @@ def test_token_analytics_includes_cache_write_tokens():
     cache_write_tokens like the usage projection (codex P1)."""
     repo = ControlPlaneRepo()
     repo.record_token_usage_row({"project": "p", "model": "gpt", "schema": 2,
-                                 "request_id": "cw-2", "mission_id": "m1",
+                                 "request_id": "cw-2", "session_id": "m1",
                                  "cache_write_tokens": 7, "status": 200})
     a = repo.token_analytics()
     assert a["total"]["cache_write_tokens"] == 7
@@ -923,28 +920,41 @@ def test_v2_resource_usage_missing_kind_does_not_consume_sequence():
     bad = {"schema_version": 2, "event_id": "pi-res-kind", "source": "pi",
            "source_sequence": 1, "entity_type": "resource_usage", "entity_id": "res-k",
            "event_type": "resource_usage.recorded",
-           "payload": {"mission_id": "M1", "value": 1.0}}  # no kind
+           "payload": {"session_id": "pi:M1", "value": 1.0}}  # no kind
     with pytest.raises(ValueError, match="kind"):
         svc.ingest(bad, {"id": "agent", "kind": "agent", "authenticated_by": "api_key"})
     # No resource recorded, and the corrected retry is accepted.
-    assert repo.usage_analytics(mission_id="pi:M1")["resources"] == {}
-    good = {**bad, "payload": {"mission_id": "M1", "kind": "cpu", "value": 1.0}}
+    assert repo.usage_analytics(session_id="pi:M1")["resources"] == {}
+    good = {**bad, "payload": {"session_id": "pi:M1", "kind": "cpu", "value": 1.0}}
     svc.ingest(good, {"id": "agent", "kind": "agent", "authenticated_by": "api_key"})
-    assert repo.usage_analytics(mission_id="pi:M1")["resources"]["cpu"]["total"] == 1.0
+    assert repo.usage_analytics(session_id="pi:M1")["resources"]["cpu"]["total"] == 1.0
 
 
 def test_token_analytics_skips_projectless_ingest_rows():
-    """A mission-scoped token_usage envelope (no legacy project field) must not
+    """A session-scoped token_usage envelope (no legacy project field) must not
     crash token_analytics — /api/v1/analytics/tokens returns a 200, not a 500."""
     repo = ControlPlaneRepo()
     svc = make_svc(repo)
     svc.ingest({"entity_type": "token_usage", "entity_id": "req-np",
                 "event_type": "token_usage.recorded",
-                "payload": {"mission_id": "m1", "model": "gpt",
+                "payload": {"session_id": "m1", "model": "gpt",
                             "request_id": "req-np", "input_tokens": 3}})
     a = repo.token_analytics()  # must not raise KeyError on missing 'project'
     assert a["total"]["input_tokens"] == 3
     assert a["by_project"] == {}  # not grouped under a legacy project
     assert a["by_model"]["gpt"]["input_tokens"] == 3
     # And via the API route it returns 200.
-    assert repo.usage_analytics(mission_id="m1")["tokens"]["total"]["input_tokens"] == 3
+    assert repo.usage_analytics(session_id="m1")["tokens"]["total"]["input_tokens"] == 3
+
+
+def test_snapshot_reindexes_resources_by_recorded_session_only():
+    archived = {"delivery": {"resource_usage": {'["old","cpu"]': [
+        {"kind": "cpu", "value": 2, "mission_id": "old", "session_id": "s"},
+        {"kind": "cpu", "value": 3, "mission_id": "old"},
+    ]}}}
+    repo = ControlPlaneRepo()
+    repo.import_state(archived)
+    assert repo.usage_analytics()["resources"]["cpu"]["total"] == 5
+    assert repo.usage_analytics(session_id="s")["resources"]["cpu"]["total"] == 2
+    assert repo.usage_analytics(session_id="old")["resources"] == {}
+    assert "mission_id" not in str(repo.export_state()["delivery"])

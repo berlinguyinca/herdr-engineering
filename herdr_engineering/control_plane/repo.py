@@ -243,7 +243,7 @@ class ControlPlaneRepo:
         self._pull_requests = {}
         self.pull_request_version = 0      # bumped on every change to a PR record: lets a consumer tell cheaply that nothing moved
         self._token_usage = {}  # request_id -> token usage record (issue #36)
-        self._resource_usage = {}  # (mission_id, kind) -> [resource usage record, ...]
+        self._resource_usage = {}  # (session_id, kind) -> [resource usage record, ...]
         self._telemetry = {}  # host_id -> [sample, ...]
         # Derived only. Singletons carry their own sequence and CI has its global high-water mark.
         self._stream_sequences = {}
@@ -3009,7 +3009,7 @@ class ControlPlaneRepo:
     def record_token_usage(self, project, model, input_tokens=0, output_tokens=0, *,
                            reasoning_tokens=0, cache_read_tokens=0, cache_write_tokens=0,
                            duration_ms=None, success=True, request_id=None, session_id=None,
-                           mission_id=None, key_id=None, source="llm-proxy", v2=None):
+                           key_id=None, source="llm-proxy", v2=None):
         """One usage record. ``v2`` (already whitelisted, see ``record_token_usage_row``)
         makes it a schema-2 record whose unreported token fields stay None (unknown);
         a v1 record keeps the old shape, with missing token counts stored as 0."""
@@ -3027,14 +3027,13 @@ class ControlPlaneRepo:
         if v2 is not None:
             payload.update(v2, schema=2, session_id=session_id)
         event = self.record_event("token_usage", project, "token_usage.recorded",
-                                  payload, mission_id=mission_id, session_id=session_id)
-        # The mission-scoped usage projection (issue #36) must reflect the same
+                                  payload, session_id=session_id)
+        # The session-scoped usage projection (issue #36) must reflect the same
         # record so usage_analytics() is populated during normal runtime, not
         # only after an event-only reload. The event above is the single durable
         # record, so the projection is fed without emitting a duplicate event.
         self.add_token_usage({
             "request_id": request_id,
-            "mission_id": mission_id,
             "session_id": session_id,
             "model": payload.get("model"),
             "occurred_at": event.get("source_timestamp"),
@@ -3058,7 +3057,6 @@ class ControlPlaneRepo:
         model = _usage_str(row.get("model"), 256) or "unknown"
         common = {"request_id": _usage_str(row.get("request_id"), 128),
                   "session_id": _usage_id(row.get("session_id")),
-                  "mission_id": _usage_id(row.get("mission_id")),
                   "key_id": _usage_str(row.get("key_id"), 128),
                   "duration_ms": _usage_int(row.get("duration_ms"))}
         # Idempotent on request_id: the proxy retries a POST whose reply it never saw, and the first
@@ -3153,7 +3151,7 @@ class ControlPlaneRepo:
                     p = _payload(ev)
                     request_id = p.get("request_id")
                     if request_id:
-                        # The mission-scoped usage projection is idempotent on request_id;
+                        # The session-scoped usage projection is idempotent on request_id;
                         # keep token_analytics consistent so a retried request is counted once.
                         if request_id in seen_requests:
                             continue
@@ -3162,7 +3160,7 @@ class ControlPlaneRepo:
 
         for p, day, raw in records():
             _accumulate(total, p, grouped=history is not None)
-            # The mission-scoped ingest path may record rows without the legacy
+            # The session-scoped ingest path may record rows without the legacy
             # project field; skip/normalize them here so /analytics/tokens never
             # 500s on a missing key (they still count in total and usage).
             if p.get("project") is not None:
@@ -3189,13 +3187,13 @@ class ControlPlaneRepo:
                 "by_day": dict(sorted(by_day.items())), "by_session": by_session}
 
     # -------------------------------------------------------------- usage (#36)
-    # Mission-scoped token and resource usage, idempotent on request_id, mirroring
+    # Session-scoped token and resource usage, idempotent on request_id, mirroring
     # the token_usage / resource_usage tables. Missing fields stay None (never 0).
     _TOKEN_COUNT_FIELDS = ("input_tokens", "output_tokens", "reasoning_tokens",
                            "cache_read_tokens", "cache_write_tokens")
 
     def add_token_usage(self, rec, record_event=True):
-        """Store one mission-scoped token usage record, idempotent on request_id.
+        """Store one session-scoped token usage record, idempotent on request_id.
 
         ``record_event`` is False when an envelope already persisted the durable
         row (schema-v2 ingest), so the projection does not write a duplicate.
@@ -3206,7 +3204,6 @@ class ControlPlaneRepo:
         if not request_id:
             request_id = uuid4().hex  # a stable key; never a registered entity id
         clean = {"request_id": request_id,
-                 "mission_id": _usage_id(rec.get("mission_id")),
                  "session_id": _usage_id(rec.get("session_id")),
                  "agent_id": _usage_id(rec.get("agent_id")),
                  "host_id": _usage_id(rec.get("host_id")),
@@ -3227,18 +3224,17 @@ class ControlPlaneRepo:
         self._token_usage[request_id] = clean
         if record_event:
             self.record_event("token_usage", request_id, "token_usage.recorded", clean,
-                              mission_id=clean["mission_id"], session_id=clean["session_id"])
+                              session_id=clean["session_id"])
         return clean
 
     def add_resource_usage(self, rec, record_event=True):
-        """Store one mission-scoped resource usage record."""
+        """Store one session-scoped resource usage record."""
         if not isinstance(rec, dict):
             raise ValueError("resource usage must be an object")
-        mission_id = _usage_id(rec.get("mission_id"))
         kind = _usage_str(rec.get("kind"), 128)
         if not kind:
             raise ValueError("resource kind is required")
-        clean = {"mission_id": mission_id, "kind": kind,
+        clean = {"kind": kind,
                  "session_id": _usage_id(rec.get("session_id")),
                  "value": rec.get("value"), "unit": _usage_str(rec.get("unit"), 32),
                  "payload": rec.get("payload"),
@@ -3248,30 +3244,28 @@ class ControlPlaneRepo:
                 or not math.isfinite(value) or value < 0):
             raise ValueError("resource value must be a finite non-negative number")
         with self._event_lock:
-            key = (mission_id, kind)
+            key = (clean["session_id"], kind)
             bucket = self._resource_usage.setdefault(key, [])
             bucket.append(clean)
             if record_event:
                 self.record_event("resource_usage", new_id("event"),
-                                  "resource_usage.recorded", clean, mission_id=mission_id,
+                                  "resource_usage.recorded", clean,
                                   session_id=clean["session_id"])
         return clean
 
-    def usage_analytics(self, mission_id=None, *, session_id=None):
+    def usage_analytics(self, *, session_id=None):
         """Aggregate usage, optionally filtered by the exact recorded session."""
         with self._event_lock:
             tokens = tuple(self._token_usage.values())
             buckets = [(key, tuple(rows)) for key, rows in self._resource_usage.items()
-                       if mission_id is None or key[0] == mission_id]
+                       if session_id is None or key[0] == session_id]
         history = getattr(self._sink, "hourly_usage", None)
         if history is not None:
-            tokens = history.read(mission_id=mission_id)
+            tokens = history.read(session_id=session_id)
         tokens_by_model = {}
         token_totals = {}
         for rec in tokens:
             if session_id is not None and rec.get("session_id") != session_id:
-                continue
-            if mission_id is not None and rec.get("mission_id") != mission_id:
                 continue
             model = rec.get("model") or "unknown"
             b = tokens_by_model.setdefault(model, {k: 0 for k in self._TOKEN_COUNT_FIELDS})
@@ -3280,9 +3274,7 @@ class ControlPlaneRepo:
             for k in self._TOKEN_COUNT_FIELDS:
                 token_totals[k] = token_totals.get(k, 0) + int(rec.get(k) or 0)
         resources = {}
-        for (mid, kind), recs in buckets:
-            if mission_id is not None and mid != mission_id:
-                continue
+        for (_, kind), recs in buckets:
             for rec in recs:
                 if session_id is not None and rec.get("session_id") != session_id:
                     continue
@@ -3591,9 +3583,21 @@ class ControlPlaneRepo:
             if isinstance(pull, dict) and (pull.get("merged_at") or pull.get("closed_at")) and not pull.get("end_count"):
                 pull["end_count"] = 1
         self.pull_request_version += 1
-        self._token_usage = dict(delivery.get("token_usage", {}))
-        self._resource_usage = {tuple(json.loads(k)): [dict(x) for x in v]
-                                for k, v in delivery.get("resource_usage", {}).items()}
+        # Archived bucket keys may identify a different entity. Rebuild from
+        # each recorded session, keeping unattributed rows separate.
+        token_fields = {"request_id", "session_id", "agent_id", "host_id", "model", "provider",
+                        "stage", "occurred_at", "duration_ms", "retry_number", "success", "error_code",
+                        *self._TOKEN_COUNT_FIELDS}
+        self._token_usage = {
+            key: {k: v for k, v in row.items() if k in token_fields}
+            for key, row in delivery.get("token_usage", {}).items()
+        }
+        self._resource_usage = {}
+        for rows in delivery.get("resource_usage", {}).values():
+            for row in rows:
+                key = (_usage_id(row.get("session_id")), row["kind"])
+                current = {k: row.get(k) for k in ("session_id", "kind", "value", "unit", "payload", "occurred_at")}
+                self._resource_usage.setdefault(key, []).append(current)
         self._events = {}
         self._stream_sequences.clear()
         for key, stream in state.get("events", {}).items():
@@ -3844,20 +3848,13 @@ class ControlPlaneRepo:
                 for ev in self._events.get((entity_type, ids), []):
                     payload = dict(_payload(ev))
                     try:
-                        # mission_id/session_id/timestamp live on the event envelope,
-                        # not necessarily in the payload, so merge them back for the
-                        # projection (namespace by the event's source so the rebuild
-                        # matches live ingest; keep the backdated occurred_at so
-                        # retention ages the rebuilt record out correctly).
+                        # Recover the exact recorded session and preserve backdated retention.
                         payload.setdefault("session_id", ev.get("session_id"))
                         occurred = payload.get("occurred_at")
                         if entity_type == "resource_usage":
                             occurred = _normalize_occurred_at(occurred)
                         if not occurred and ev.get("source_timestamp"):
                             payload["occurred_at"] = ev.get("source_timestamp")
-                        payload["mission_id"] = _usage_mission_key(
-                            payload.get("mission_id") or ev.get("mission_id"),
-                            ev.get("source") or "herdr")
                         if entity_type == "token_usage":
                             self.add_token_usage(payload)
                         else:
@@ -4032,20 +4029,6 @@ def _usage_int(value):
         return None
 
 
-def _usage_mission_key(mission_id, source):
-    """Namespace a raw mission_id by its source, mirroring ingest's
-    ``_delivery_mission_key`` so usage projections and their event-only rebuild
-    store the same key (e.g. ``pi:M1``). Already-namespaced ids pass through.
-    """
-    if mission_id is None:
-        return None
-    if not isinstance(mission_id, str) or not mission_id:
-        raise ValueError("mission_id must be a non-empty string")
-    if ":" in mission_id:
-        return mission_id
-    return mission_id if source == "herdr" else f"{source}:{mission_id}"
-
-
 def _normalize_occurred_at(value):
     """Return a valid ISO timestamp string, or None for anything malformed.
 
@@ -4070,7 +4053,7 @@ def _usage_str(value, limit):
 
 
 def _usage_id(value):
-    """Session/agent/mission ids: the gateway's metadata charset, else None."""
+    """Session/agent ids: the gateway's metadata charset, else None."""
     return value if isinstance(value, str) and _USAGE_ID.match(value) else None
 
 

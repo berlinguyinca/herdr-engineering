@@ -1,7 +1,7 @@
 """Retention policy (Spec §96, §99). Expire high-volume, low-value history.
 
 Telemetry samples and raw events are high-volume and are pruned after a TTL.
-Structured entity records (missions, sessions, services, hosts, artifacts
+Structured entity records (sessions, services, hosts, artifacts
 metadata) and their event *streams* are durable and are never auto-deleted —
 only telemetry and old raw event frames are aged out. Artifact *bytes* (the
 in-memory RustFS stand-in) are pruned after a longer TTL.
@@ -42,7 +42,7 @@ def resource_time(value, fallback):
 
 
 def _prune_usage_projection(repo, cutoff, entity_type):
-    """Drop mission-scoped usage projection records whose occurred_at predates the
+    """Drop session-scoped usage projection records whose occurred_at predates the
     retention cutoff, so usage_analytics() never reports swept totals."""
     if entity_type == "token_usage":
         projection = getattr(repo, "_token_usage", None)
@@ -57,13 +57,13 @@ def _prune_usage_projection(repo, cutoff, entity_type):
         projection = getattr(repo, "_resource_usage", None)
         if projection is None:
             return
-        for (mission_id, kind), records in list(projection.items()):
+        for (session_id, kind), records in list(projection.items()):
             kept = [r for r in records
                     if not (_when(r.get("occurred_at")) or cutoff) < cutoff]
             if kept:
-                projection[(mission_id, kind)] = kept
+                projection[(session_id, kind)] = kept
             else:
-                projection.pop((mission_id, kind), None)
+                projection.pop((session_id, kind), None)
 
 
 def apply_retention(repo, *, telemetry_ttl_hours=24, events_ttl_days=30,
@@ -109,7 +109,7 @@ def apply_retention(repo, *, telemetry_ttl_hours=24, events_ttl_days=30,
             if occurrences and occurrences.popleft():
                 order.append(reference)
         repo._event_order = order
-    # The mission-scoped resource_usage projection (issue #36) is swept by the
+    # The session-scoped resource_usage projection (issue #36) is swept by the
     # general event policy above; age its in-memory records at the same cutoff so
     # usage_analytics() never reports resource totals the events already expired.
     _prune_usage_projection(repo, cutoff_ev, "resource_usage")
@@ -201,7 +201,7 @@ def _trim_usage(repo, cutoff, entity_type):
                 if occurrences and occurrences.popleft():
                     order.append(reference)
             repo._event_order = order
-    # The mission-scoped usage projection (issue #36) is keyed by request_id, so
+    # The session-scoped usage projection (issue #36) is keyed by request_id, so
     # its records are not the same rows just swept; prune them by occurred_at so
     # usage_analytics() never reports totals the retention window already dropped.
     with repo._event_lock:
