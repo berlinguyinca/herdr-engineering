@@ -889,6 +889,11 @@ export function mountPersonalAssistant(container, client, { onFreshness = () => 
   const createOneThread = async (assistantId) => {
     if (!pendingCreates.has(assistantId)) {
       pendingCreates.set(assistantId, client.createThread(assistantId, 'New conversation')
+        .then(created => {
+          const live = !disposed && state.selectedId === assistantId && container.querySelector('#pa-runstatus');
+          if (live && live.textContent.startsWith('Could not start a conversation:')) live.textContent = '';
+          return created;
+        })
         .finally(() => {
           pendingCreates.delete(assistantId);
           if (disposed || state.selectedId !== assistantId) return;
@@ -993,7 +998,6 @@ export function mountPersonalAssistant(container, client, { onFreshness = () => 
         if (!currentChat()) return;
         currentThread = created.thread_id;
         threads.unshift(created);
-        if (statusEl.textContent.startsWith("Could not start a conversation:")) statusEl.textContent = "";
       }
       clearLoadNotice();
       threadsEl.innerHTML = `<div class="pa-row">${threads.map(t =>

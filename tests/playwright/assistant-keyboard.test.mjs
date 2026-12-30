@@ -235,6 +235,7 @@ test('a thread created under one assistant is never loaded under another', () =>
   await page.waitForTimeout(300);
   await page.keyboard.press(']');                                            // switch to asst_2
   await page.waitForTimeout(500);
+  await page.waitForFunction(()=>window.__calls.some(c=>c.path.endsWith('/asst_2/threads/thr_b1')));
   const foreign = await page.evaluate(() => window.__calls
     .filter((c) => c.method === 'GET' && /\/threads\/thr_/.test(c.path))
     .map((c) => c.path)
@@ -252,6 +253,7 @@ test('switching assistant while a thread is being created does not load a foreig
   await page.waitForFunction(() => window.__calls.some((c) => c.method === 'POST' && c.path.endsWith('/threads')));
   await page.keyboard.press(']');                                            // switch while the POST is still pending
   await page.waitForTimeout(1200);
+  await page.waitForFunction(()=>window.__calls.some(c=>c.path.endsWith('/asst_2/threads/thr_b1')));
   const foreign = await page.evaluate(() => window.__calls
     .filter((c) => c.method === 'GET' && /\/assistants\/asst_2\/threads\/thr_/.test(c.path))
     .map((c) => c.path)
@@ -500,4 +502,16 @@ test('automatic creation clears a live redraw warning after the list already sel
   assert.match(await page.locator('#pa-runstatus').innerText(),/Creating a conversation/);
   await page.waitForFunction(()=>!document.querySelector('#pa-runstatus').textContent.includes('Creating a conversation'),null,{timeout:3000});
   assert.equal(await input.inputValue(),'Waiting for confirmation');
+}));
+
+test('successful manual retry clears the earlier failure when the list selects its thread first',()=>withPage(async page=>{
+  await page.evaluate(()=>{window.__delay=650;window.__failCreate=true;});
+  await page.locator('[data-atab="asst_2"]').click();
+  await page.locator('[data-newthread]').click();
+  await page.waitForFunction(()=>document.querySelector('#pa-runstatus').textContent.includes('Could not start'));
+  await page.evaluate(()=>{window.__failCreate=false;window.__postResponseDelay=1300;});
+  await page.locator('[data-newthread]').click();
+  await page.waitForFunction(()=>window.__calls.some(c=>c.path.includes('/threads/thr_asst_2_')),null,{timeout:3000});
+  await page.waitForFunction(()=>!document.querySelector('#pa-runstatus').textContent.includes('Could not start'),null,{timeout:3000});
+  assert.equal((await mutations(page)).filter(c=>c.path.endsWith('/threads')).length,2);
 }));
