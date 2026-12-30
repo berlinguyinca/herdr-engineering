@@ -189,8 +189,7 @@ def injection_enabled(cfg: dict[str, Any], *, cli_disable: bool = False) -> bool
     return str(llm_settings(cfg).get("inject", True)).lower() not in ("false", "0", "no", "off")
 
 
-def service_hints(cfg: dict[str, Any], *, project: str, session: str | None,
-                  mission: str | None) -> dict[str, str]:
+def service_hints(cfg: dict[str, Any], *, project: str, session: str | None) -> dict[str, str]:
     """Non-secret context so tools in the session can use the rewriting helpers
     (gateway ``/resolve-loopback`` and ``/rewrite`` with ``from_machine``)."""
     from .fabric import gateway_url_from_config
@@ -203,13 +202,11 @@ def service_hints(cfg: dict[str, Any], *, project: str, session: str | None,
         hints["HERDR_ENGINEERING_FABRIC_URL"] = gw
     if session:
         hints["HERDR_SESSION_ID"] = session
-    if mission:
-        hints["HERDR_MISSION_ID"] = mission
     return {k: _clean(v) for k, v in hints.items() if v}
 
 
 def acquire(cfg: dict[str, Any], *, project: str, session: str | None = None,
-            mission: str | None = None, key_mode: str | None = None) -> SessionKey:
+            key_mode: str | None = None) -> SessionKey:
     """Mint (session mode) or reuse (project mode) a key; return the env to inject."""
     s = llm_settings(cfg)
     mode = key_mode or s["key_mode"]
@@ -232,22 +229,22 @@ def acquire(cfg: dict[str, Any], *, project: str, session: str | None = None,
         return SessionKey({**base, "OPENAI_API_KEY": minted["key"]}, minted["key_id"], False, cp)
     # A dashboard id (herdr:<host>:<server>:<pane%3A..>) cannot pass the proxy's metadata
     # charset; its decoded header form can, and the control plane maps it back.
-    label = "session:" + (header_form(session) or session or mission or f"pid{os.getpid()}")
+    label = "session:" + (header_form(session) or session or f"pid{os.getpid()}")
     minted = mint_key(cp, project, label)
     return SessionKey({**base, "OPENAI_API_KEY": minted["key"]}, minted["key_id"], True, cp)
 
 
 def run_session(cfg: dict[str, Any], *, project: str, command: list[str],
-                session: str | None = None, mission: str | None = None,
+                session: str | None = None,
                 disable: bool = False, require: bool = False,
                 key_mode: str | None = None) -> int:
     """Run ``command`` with the project's LLM env; revoke a per-session key at the end."""
     env = dict(os.environ)
-    env.update(service_hints(cfg, project=project, session=session, mission=mission))
+    env.update(service_hints(cfg, project=project, session=session))
     sk: SessionKey | None = None
     if injection_enabled(cfg, cli_disable=disable):
         try:
-            sk = acquire(cfg, project=project, session=session, mission=mission,
+            sk = acquire(cfg, project=project, session=session,
                          key_mode=key_mode)
             env.update(sk.env)
         except LlmEnvError as exc:

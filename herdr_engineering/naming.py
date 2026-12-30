@@ -7,7 +7,7 @@ provenance of the name source.
 
 Rules:
   - Priority: explicit user name -> AutoSpec spec id/title -> GitHub issue
-    number/title -> Pi Engineering mission title -> initial prompt ->
+    number/title -> initial prompt ->
     <repo>-<short-task> -> <repo>-<short-id>.
   - Only auto-rename workspaces still marked ``automatic``; never overwrite a
     user rename.
@@ -21,7 +21,7 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-SOURCE_PRIORITY = ["auto_prompt", "auto_spec", "auto_issue", "auto_mission", "user"]
+SOURCE_PRIORITY = ["auto_prompt", "auto_spec", "auto_issue", "user"]
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
 _MAX_LEN = 64
 _COLLISION_SUFFIX = "-{}"
@@ -133,7 +133,6 @@ def derive_workspace_identity(
     spec_title: str | None = None,
     issue_number: str | None = None,
     issue_title: str | None = None,
-    mission_title: str | None = None,
     prompt: str | None = None,
     repository: str | None = None,
     short_task: str | None = None,
@@ -155,15 +154,11 @@ def derive_workspace_identity(
             name=_issue_slug(issue_number, issue_title or ""),
             name_source="auto_issue",
             base_input=(str(issue_number or "")) + (issue_title or ""))
-    # 4. Pi Engineering mission title.
-    if mission_title and mission_title.strip():
-        return WorkspaceIdentity(name=_concise(mission_title) or slugify(mission_title),
-                                 name_source="auto_mission", base_input=mission_title)
-    # 5. Initial prompt.
+    # 4. Initial prompt.
     if prompt and prompt.strip():
         return WorkspaceIdentity(name=_concise(prompt) or slugify(prompt),
                                  name_source="auto_prompt", base_input=prompt)
-    # 6/7. <repo>-<short-task> -> <repo>-<short-id>.
+    # 5/6. <repo>-<short-task> -> <repo>-<short-id>.
     repo = slugify(repository or "", 20) if repository else ""
     if short_task and short_task.strip():
         name = f"{repo}-{slugify(short_task, 20)}".strip("-")
