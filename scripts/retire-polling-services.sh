@@ -22,11 +22,16 @@
 # The script is idempotent: retiring an already-retired unit is a no-op.
 set -euo pipefail
 
-ACTION="status"
+ACTION=""
 DRY=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    status|retire) ACTION="$1" ;;
+    status|retire)
+      if [[ -n "$ACTION" ]]; then
+        echo "Supply only one action, status or retire." >&2
+        exit 2
+      fi
+      ACTION="$1" ;;
     --dry-run) DRY=1 ;;
     *) echo "Unknown option: $1" >&2; exit 2 ;;
   esac
@@ -41,55 +46,53 @@ TIMERS=(
   "autospec-fleet-sync"
 )
 
-retired=0
-remaining=0
-
+# Status is the default. Never reach a modifying command from an inspection.
+units=()
 for timer in "${TIMERS[@]}"; do
-  service="${timer}.service"
-  timer_unit="${timer}.timer"
-
-  # Check if the timer is loaded (installed and enabled)
-  if systemctl --user is-enabled --quiet "$timer_unit" 2>/dev/null; then
-    if [ "$DRY" = "1" ]; then
-      echo "would retire: $timer_unit (+ $service)"
-      retired=$((retired + 1))
-    else
-      echo "retiring: $timer_unit"
-      systemctl --user disable --now "$timer_unit" 2>/dev/null || true
-      # Also disable the service if it's still loaded
-      if systemctl --user is-enabled --quiet "$service" 2>/dev/null; then
-        systemctl --user disable --now "$service" 2>/dev/null || true
-      fi
-      retired=$((retired + 1))
-    fi
-  elif [ "$ACTION" = "status" ]; then
-    echo "not installed: $timer_unit"
-  fi
+  units+=("$timer.timer" "$timer.service")
 done
-
-# Check for any remaining polling-related timers
-echo ""
-echo "Remaining polling-related timers:"
-if systemctl --user list-timers --all --no-pager 2>/dev/null | grep -iE "review|automerge|autospec|fleet" | grep -v "^$"; then
-  remaining=1
-else
-  echo "  (none)"
-fi
-
-if [ "$ACTION" = "status" ]; then
+inventory="$(systemctl --user list-unit-files --no-pager --no-legend "${units[@]}")"
+if [[ "${ACTION:-status}" == status || "$DRY" == 1 ]]; then
+  if [[ -n "$inventory" ]]; then
+    printf '%s\n' "$inventory"
+  else
+    echo "No managed polling unit files installed."
+  fi
+  if [[ "$DRY" == 1 ]]; then
+    echo "Dry run. No units changed."
+  fi
   exit 0
 fi
 
-if [ "$DRY" = "1" ]; then
-  echo ""
-  echo "Dry run: $retired unit(s) would be retired."
-  exit 0
-fi
-
-echo ""
-echo "Retired $retired polling service unit(s)."
-if [ "$remaining" = "1" ]; then
-  echo "WARNING: some polling-related timers may still be present (see above)."
+# A disconnected manager can remove enablement links before --now fails.
+# Check connectivity before touching any unit. A manager failure is an error.
+if [[ -n "${SYSTEMD_OFFLINE:-}" || -z "$(systemctl --user show --property=Version --value)" ]]; then
+  echo "A running systemd user manager is required for retirement." >&2
   exit 1
 fi
-exit 0
+changed=0
+for unit in "${units[@]}"; do
+  state="$(awk -v name="$unit" '$1 == name {print $2}' <<<"$inventory")"
+  active="$(systemctl --user show --property=ActiveState --value "$unit")"
+  case "$state" in
+    enabled|enabled-runtime)
+      flags=()
+      if [[ "$state" == enabled-runtime ]]; then flags+=(--runtime); fi
+      systemctl --user disable --now "${flags[@]}" "$unit"
+      ((changed+=1))
+      ;;
+    *)
+      if [[ "$active" != inactive && "$active" != failed ]]; then
+        systemctl --user stop "$unit"
+        ((changed+=1))
+      fi
+      ;;
+  esac
+done
+remaining="$(systemctl --user list-unit-files --no-pager --no-legend --state=enabled,enabled-runtime "${units[@]}")"
+running="$(systemctl --user list-units --no-pager --no-legend --state=active,activating,reloading,deactivating "${units[@]}")"
+if [[ -n "$remaining" || -n "$running" ]]; then
+  echo "Managed polling units remain enabled or active." >&2
+  exit 1
+fi
+echo "Retirement verified. Changed $changed unit(s)."
