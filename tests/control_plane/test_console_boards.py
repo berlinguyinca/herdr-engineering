@@ -219,3 +219,13 @@ def test_registry_takes_precedence_over_colliding_lineage_id():
         "one": {"id": "same", "state": "sent", "role": "source"},
         "two": None,
     }
+
+
+def test_malformed_host_names_preserve_health_and_other_sections(planning):  # noqa: F811
+    read, _, _, repo = planning
+    for host, name in (("one", "alpha"), ("two", ["bad"]), ("three", {"unknown": 1})):
+        repo.upsert_host(host, name, "192.0.2.15")
+    status, board = read("boards")
+    assert status == 200 and board["budget"]["available"]
+    assert {row["host_id"] for row in board["health"]["items"]} == {"one", "two", "three"}
+    assert board["coordination"]["total"] == 0

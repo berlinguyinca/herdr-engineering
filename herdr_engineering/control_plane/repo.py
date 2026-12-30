@@ -1230,6 +1230,9 @@ class ControlPlaneRepo:
     def list_hosts(self):
         """Machines only: container ids with no tailnet address are kept in the store but never listed."""
         hosts = [self._with_problems(h) for h in self._merged_hosts().values() if not self._is_container_id(h)]
+        for host in hosts:
+            if not isinstance(host.get("host_name"), str):
+                host["host_name"] = str(host.get("host_id") or "")
         return _sort_by(hosts, "host_name")
 
     def host_snapshot(self, host_id):
