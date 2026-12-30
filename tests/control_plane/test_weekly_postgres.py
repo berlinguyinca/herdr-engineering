@@ -216,3 +216,27 @@ def test_exact_quota_in_memory():
 
 def test_exact_quota_postgres(planning):  # noqa: F811
     assert_exact_quota(planning[-1])
+
+
+def test_fallback_history_reconnects_between_reads(database):  # noqa: F811
+    from herdr_engineering.control_plane.bridge import PostgresSource, load_into
+    from herdr_engineering.control_plane.repo import ControlPlaneRepo
+
+    sink, conn, run = database
+    socket = run(conn.fetchval("SHOW unix_socket_directories"))
+    repo = ControlPlaneRepo(sink=sink)
+    repo.upsert_session("reconnected", status="working")
+    source = PostgresSource(dsn=f"postgresql://t@/postgres?host={socket}", use_checkpoints=False)
+    restored = ControlPlaneRepo()
+    try:
+        load_into(restored, source)
+        source._run(source._conn.close())
+        assert any(e["entity_id"] == "reconnected" for e in source.recent_events())
+        source._run(source._conn.close())
+        assert source.weekly_session_history()
+        source._run(source._conn.close())
+        assert source.history_stream("session", "reconnected")
+        source._run(source._conn.close())
+        assert source.history_page("session", "reconnected")["events"]
+    finally:
+        source.close()
