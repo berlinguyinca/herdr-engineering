@@ -13,6 +13,9 @@ from herdr_engineering.control_plane.envelope import EnvelopeConflict
 from herdr_engineering.control_plane.ingest import IngestService
 from herdr_engineering.control_plane.repo import ControlPlaneRepo
 from herdr_engineering.control_plane.sink import DurableEventSink
+from tests.control_plane.test_inspector_write_modes import database as private_db
+
+database = private_db
 
 PRINCIPAL = {"kind": "agent", "id": "key:abc", "authenticated_by": "api_key"}
 
@@ -318,20 +321,20 @@ def durable():
     return conn, repo, IngestService(repo)
 
 
-def test_lost_ack_retry_is_a_duplicate_not_a_503():
-    conn, repo, s = durable()
-    s.ingest(body(0), PRINCIPAL)
-    fresh_repo = ControlPlaneRepo(sink=DurableEventSink(conn=conn, run=asyncio.run))  # ledger empty
+def test_lost_ack_retry_is_a_duplicate_not_a_503(database):
+    sink, conn, run = database
+    IngestService(ControlPlaneRepo(sink=sink)).ingest(body(0), PRINCIPAL)
+    fresh_repo = ControlPlaneRepo(sink=sink)
     again = IngestService(fresh_repo).ingest(body(0), PRINCIPAL)
     assert again["envelope"]["duplicate"] is True
     assert fresh_repo.ledger.source_state("pi")["last_sequence"] == 0
-    assert len(conn.rows) == 1
+    assert run(conn.fetchval("SELECT count(*) FROM fabric_events")) == 1
 
 
-def test_lost_ack_with_different_sequence_is_a_conflict():
-    conn, repo, s = durable()
-    s.ingest(body(0), PRINCIPAL)
-    fresh = IngestService(ControlPlaneRepo(sink=DurableEventSink(conn=conn, run=asyncio.run)))
+def test_lost_ack_with_different_sequence_is_a_conflict(database):
+    sink, _, _ = database
+    IngestService(ControlPlaneRepo(sink=sink)).ingest(body(0), PRINCIPAL)
+    fresh = IngestService(ControlPlaneRepo(sink=sink))
     with pytest.raises(EnvelopeConflict):
         fresh.ingest(body(5, event_id="ev-0"), PRINCIPAL)
 
@@ -450,7 +453,7 @@ def test_gaps_and_sources_are_bounded():
 def test_http_sequence_collision_is_409_and_storage_errors_are_not_echoed():
     conn = V2Conn()
     repo = ControlPlaneRepo(sink=DurableEventSink(conn=conn, run=asyncio.run))
-    import hashlib   # the same key's earlier event: the sequence domain is (principal, source)
+    import hashlib  # the same key's earlier event: the sequence domain is (principal, source)
     same_key = {"kind": "ingest", "id": "key:" + hashlib.sha256(b"ing-1").hexdigest()[:12],
                 "authenticated_by": "api_key"}
     IngestService(repo).ingest(body(0, event_id="secret-other-event"), same_key)

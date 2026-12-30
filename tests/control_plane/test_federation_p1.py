@@ -100,7 +100,8 @@ def test_a_peer_cannot_choose_its_room_or_any_local_id(w):
     ev, meta = stored_meta(w, "peer:acme.t")
     assert ev["room_id"] == ROOM
     assert all(ev.get(k) is None for k in ("mission_id", "workspace_id", "org_id", "project_id", "task_id", "agent_id"))
-    assert meta["claimed_ids"]["room_id"] == OTHER_ROOM and meta["claimed_ids"]["mission_id"] == "m-9"
+    assert meta["claimed_ids"]["room_id"] == OTHER_ROOM and meta["claimed_ids"]["workspace_id"] == "ws-1"
+    assert "mission_id" not in meta["claimed_ids"]
 
 
 def test_origin_is_kept_only_as_claimed_provenance(w):

@@ -43,6 +43,7 @@ from .stream_policy import CORE_TYPES
 # v11 limits public activity to supported event streams.
 # v12 restores journal rows using session identity alone.
 PROJECTION_SCHEMA_VERSION = 12
+# NO_STATE_CHANGE: incoming receipts require current content digests. Saved digests and replayed rows are unchanged.
 # NO_STATE_CHANGE: paired attempt counts read the admission ledger outside journal replay.
 # NO_STATE_CHANGE: proposal terms are private decision snapshots outside projection replay.
 # NO_STATE_CHANGE: accept current context metrics before admission without altering replay.

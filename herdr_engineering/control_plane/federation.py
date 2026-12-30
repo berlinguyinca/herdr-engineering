@@ -53,7 +53,7 @@ _MAX_CLAIM = 512
 # asks for ``org`` is narrowed, one that asks for ``private`` lands in the mirror room as the ADR requires.
 CLAMP_SCOPES = {PEER_KIND: "room"}
 # the sender-claimed local ids a clamped event may not carry into the local namespace
-_LOCAL_ID_FIELDS = ("org_id", "project_id", "workspace_id", "mission_id", "task_id", "agent_id",
+_LOCAL_ID_FIELDS = ("org_id", "project_id", "workspace_id", "task_id", "agent_id",
                     "correlation_id", "causation_id")
 
 

@@ -27,7 +27,7 @@ SCHEMA_VERSION = 2
 VISIBILITY_SCOPES = ("private", "room", "org")
 DEFAULT_FRESHNESS_SECONDS = 300
 MAX_EVIDENCE_REFS = 64
-_ID_FIELDS = ("mission_id", "org_id", "project_id", "room_id", "workspace_id",
+_ID_FIELDS = ("org_id", "project_id", "room_id", "workspace_id",
               "task_id", "agent_id", "correlation_id", "causation_id", "trace_id")
 _SOURCE_RE = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 _MAX_STR = 512
@@ -476,12 +476,9 @@ class SourceLedger:
         """``"new"`` or ``"duplicate"``; raises EnvelopeConflict on contradiction."""
         known = self._events.get((_actor_id(env.get("actor")), env["event_id"]))
         if known is not None:
-            # known[0] is None only for rows written before content digests
-            # were stored in the envelope metadata: acknowledge by identity.
-            if known[0] is None and known[1:] == (
-                    env["source"], env["source_sequence"], _actor_id(env.get("actor"))):
-                return "duplicate"
-            if known[0] == env["content_hash"]:
+            # Historical rows can be replayed together. A live retry always
+            # carries a current digest, so a missing or old digest conflicts.
+            if known == (env["content_hash"], env["source"], env["source_sequence"], _actor_id(env.get("actor"))):
                 return "duplicate"
             raise EnvelopeConflict(
                 f"event_id {env['event_id']!r} already stored with different content")
