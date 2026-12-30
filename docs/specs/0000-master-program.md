@@ -25,7 +25,7 @@ HerdR Engineering owns:
 It does not own:
 
 - persistent terminal/runtime implementation — Herdr;
-- agent mission/DAG/review orchestration — Pi Engineering;
+- Pi Engineering schedules workers, manages dependencies and coordinates review.
 - specs/issues workflow — AutoSpec;
 - inference/GPU scheduling — Tern;
 - CI execution — Woodpecker/Pileated;
@@ -41,7 +41,7 @@ An operator launches Pi work on `bender`, closes the laptop, later opens HerdR W
 
 ### 2. Dozens of UI candidates
 
-Pi Engineering fans one mission into isolated worktrees across several hosts. Each candidate launches its existing random-port React/Next/Vite server. HerdR Engineering assigns a fleet-wide lease and exposes each preview through `dev:<port>`, then groups diff/test/CI/review/browser evidence so candidates can be compared without remembering hosts.
+Pi Engineering distributes work on one issue across isolated worktrees on several hosts. Each candidate launches its existing random-port React/Next/Vite server. HerdR Engineering assigns a fleet-wide lease and exposes each preview through `dev:<port>`, then groups diff/test/CI/review/browser evidence so candidates can be compared without remembering hosts.
 
 ### 3. Debug a failed test
 

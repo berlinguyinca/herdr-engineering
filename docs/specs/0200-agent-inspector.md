@@ -12,7 +12,7 @@ them. Pi-side telemetry and the optional terminal split view live in
 
 | Capability | Before | Now |
 |---|---|---|
-| Per-agent identity, host, mission, branch, cwd, attach | ✅ `session` entity, plugin feed | reused unchanged |
+| Per-agent identity, host, branch, cwd, attach | ✅ `session` entity, plugin feed | reused unchanged |
 | Transport / auth / roles / rate limit | ✅ `POST /api/v1/ingest`, `viewer/operator/ingest` | reused; `entity_type=inspector` added |
 | Redaction | ✅ `control_plane/redact.py` | reused (per-field; see below) |
 | Durable event log | ✅ `fabric_events` sink | reused for summary kinds only |
@@ -23,7 +23,7 @@ them. Pi-side telemetry and the optional terminal split view live in
 | File changes + diff inspection | ❌ | **new** |
 | Agent/subagent attribution | ❌ | **new** (`agent_id`, `parent_agent_id`) |
 | Test run + failure reporting | partial (`/api/v1/tests` adapter view) | **new** per-agent runs with failures |
-| Mission / handoff / worktree / PR links | mission+branch only | **new** `association` kind |
+| Handoff / worktree / PR links | branch only | **new** `association` kind |
 | Context & token usage | ✅ fleet analytics | per-agent usage + context % added |
 | Per-agent/global UI prefs, retention | ❌ | **new** (persisted via durable sink) |
 | Responsive layout | ✅ app shell | inspector `auto/split/stacked` |
