@@ -15,7 +15,7 @@ def test_graph_links_you_to_assistants_delegations_and_specialists(world):  # no
     out, nodes = graph(h)
     assert nodes["you"]["kind"] == "you"
     assistant = nodes[d.assistant_id]
-    assert assistant["kind"] == "assistant" and assistant["can_delegate"] is False   # only request_mission was granted
+    assert assistant["kind"] == "assistant" and assistant["can_delegate"] is False   # only propose_handoff was granted
     assert nodes[d.delegation_id]["kind"] == "delegation" and nodes[d.delegation_id]["status"] == "queued"
     edges = {(e["from"], e["to"], e["kind"]) for e in out["edges"]}
     assert ("you", d.assistant_id, "owns") in edges
