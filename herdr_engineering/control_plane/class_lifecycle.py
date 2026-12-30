@@ -216,7 +216,10 @@ def route(handler, server, parts):
     try:
         if operation != "list":
             body = handler._read_json(limit=32768)
-            _validate(operation, body, server._keys)
+            credentials = set(server._keys)
+            if server.ci_fix is not None:
+                credentials.add(server.ci_fix_config["agent_api_key"])
+            _validate(operation, body, credentials)
             if operation == "propose":
                 name = body.get("name")
             if not isinstance(name, str) or not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,63}", name):

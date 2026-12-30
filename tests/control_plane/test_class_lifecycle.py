@@ -39,8 +39,10 @@ def controls(database, request):
     if getattr(request, "param", None) == "no-owner":
         actor = None
         keys["empty"] = ""
+    agent = secrets.token_hex(32)
     server = ControlPlaneServer(
-        repo,
+        ci_fix={"enabled": True, "hosts": ["test"], "agent_api_key": agent},
+        repo=repo,
         api_keys={k: ("viewer" if r == "viewer" else "operator") for r, k in keys.items()},
         policy_class_owner=actor,
         port=0,
@@ -51,7 +53,7 @@ def controls(database, request):
 
     def call(path="", body=None, role="owner"):
         if callable(body):
-            body = body(keys)
+            body = body({**keys, "agent": agent})
         request = Request(
             f"http://127.0.0.1:{server.port}/api/v1/policy-classes" + path,
             headers={"Content-Type": "application/json", "X-API-Key": keys[role]},
@@ -274,3 +276,9 @@ def test_changed_owner_requires_a_restart():
     from herdr_engineering.cli import RESTART_REQUIRED_KEYS
 
     assert "policy_class_owner" in RESTART_REQUIRED_KEYS
+
+
+def test_dedicated_runner_key_cannot_enter_metadata(controls):
+    call, conn, run, _ = controls
+    assert call("", lambda keys: dict(RULE, description="run " + keys["agent"]))[0] == 400
+    assert run(conn.fetchval("SELECT count(*) FROM console_policy_change")) == 0
