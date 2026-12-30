@@ -669,6 +669,16 @@ def apply_recovery(
                         or not transport.probe(target, model)
                     ):
                         raise ValueError("upgraded runtime/model no longer eligible")
+                current = _fresh(transport, target, entry)
+                if (
+                    exclusion(current)
+                    or not any(m["id"] == model["id"] for m in compatible(current))
+                    or (
+                        plan.get("desiredRevision")
+                        and current["runtime"].get("commit") != plan["desiredRevision"]
+                    )
+                ):
+                    raise ValueError("recovery eligibility changed after model probe")
                 transport.command(target, entry["paneId"], "/model metabolomics/" + model["id"])
                 sleep(0.5)
                 current = _fresh(transport, target, entry, settled=False)
@@ -687,7 +697,14 @@ def apply_recovery(
                     raise ValueError("model/provider switch not verified in native transcript")
                 if exclusion(current):
                     raise ValueError("session eligibility changed during model switch")
-                _fresh(transport, target, entry)
+                current = _fresh(transport, target, entry)
+                if (
+                    exclusion(current)
+                    or current.get("model") != model["id"]
+                    or current.get("provider") != "metabolomics"
+                    or not any(m["id"] == model["id"] for m in compatible(current))
+                ):
+                    raise ValueError("session eligibility changed during model switch")
                 transport.command(target, entry["paneId"], CONTINUE)
                 _fresh(transport, target, entry, settled=False)
                 entry["status"] = "accepted"

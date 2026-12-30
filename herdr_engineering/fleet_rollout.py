@@ -1062,12 +1062,12 @@ def _session(plan, state, transport, target, root, save):
         )
         state["instanceId"] = descriptor["instanceId"]
         runtime = data.get("runtime") or {}
-        if runtime.get("commit") != plan["revision"] or runtime.get("pending") is not False:
-            state["status"] = "activation_unverified"
-            return
         if not supported_runtime(data):
             state["status"] = "bootstrap_required"
             state["error"] = "unsupported session maintenance contract after activation"
+            return
+        if runtime.get("commit") != plan["revision"] or runtime.get("pending") is not False:
+            state["status"] = "activation_unverified"
             return
     state["loaded"] = {k: runtime.get(k) for k in ("commit", "hostCommit", "generation")}
     if runtime.get("hostCommit") != plan["revision"]:

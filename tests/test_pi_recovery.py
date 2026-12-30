@@ -587,7 +587,7 @@ def test_upgrade_never_overrides_completed_or_paused_evidence(tmp_path):
     assert plan["sessions"][0]["reason"] == "current UI reports an operator pause"
 
 
-@pytest.mark.parametrize("async_reply", [False, True, "gap", "transport_gap"])
+@pytest.mark.parametrize("async_reply", [False, True, "gap", "transport_gap", "pause_after_reload"])
 def test_opted_in_upgrade_is_fenced_before_interactive_recovery(tmp_path, monkeypatch, async_reply):
     from herdr_engineering import pi_recovery
 
@@ -652,12 +652,24 @@ def test_opted_in_upgrade_is_fenced_before_interactive_recovery(tmp_path, monkey
         return receipt
 
     wire.maintenance = maintenance
+    if async_reply == "pause_after_reload":
+
+        def probe(target, model):
+            if wire.state["runtime"]["commit"] == revision:
+                wire.state["operatorPausedUI"] = True
+            return True
+
+        wire.probe = probe
     monkeypatch.setattr(pi_recovery, "inventory_targets", lambda *args: [TARGET])
     plan = create_plan(
         store, [TARGET], transport=wire, revision=revision, inventory=tmp_path / "inventory"
     )
     assert plan["sessions"][0]["status"] == "eligible"
     report = apply(wire, store, plan)
+    if async_reply == "pause_after_reload":
+        assert wire.state["operatorPausedUI"]
+        assert not wire.events
+        return
     assert report["sessions"][0]["status"] == "accepted"
     mutations = [r for r in requests if r["action"] != "status"]
     assert [r["action"] for r in mutations] == ["prepare", "reload"]

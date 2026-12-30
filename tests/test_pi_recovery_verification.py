@@ -467,3 +467,13 @@ def test_older_accepted_plan_never_asserts_interactive_progress(tmp_path):
     result = verify(store, plan, observer)["sessions"][0]
     assert result["verification"]["state"] == "manual_pending"
     assert not observer.observations
+
+
+def test_previous_verification_cannot_clear_manual_review(tmp_path):
+    store, plan = setup(tmp_path)
+    plan.pop("recoveryMode")
+    plan["sessions"][0]["status"] = "progress_verified"
+    store.write(plan)
+    result = verify(store, plan, Observer())
+    assert result["status"] == "needs_verification"
+    assert result["verificationSummary"]["progressVerified"] == 0

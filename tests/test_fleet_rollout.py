@@ -2964,3 +2964,9 @@ def test_rollout_help_describes_the_supported_contract(capsys):
         _build_parser().parse_args(["fleet", "--help"])
     assert exc.value.code == 0
     assert "verified Pi session rollout" in capsys.readouterr().out
+
+
+def test_malformed_activation_is_scoped_to_the_session(tmp_path):
+    store, plan = setup_rollout(tmp_path)
+    wire = UpgradedWire(lambda data: data.update(runtime=["bad"]))
+    assert _bender(apply(store, plan, wire))["status"] == "bootstrap_required"

@@ -249,18 +249,25 @@ def verify_recovery(
                 entry["verification"]["checkedAt"] = now()
                 checked += 1
                 store.write(plan)
+
+            def verified(entry):
+                return (
+                    plan.get("recoveryMode") == "session"
+                    and not entry.get("request")
+                    and entry.get("status") == "progress_verified"
+                    and entry.get("verification", {}).get("state") != "manual_pending"
+                )
+
             plan["verificationSummary"] = {
                 "checked": checked,
                 "deferred": len(candidates) - checked,
-                "progressVerified": sum(
-                    e.get("status") == "progress_verified" for e in plan["sessions"]
-                ),
+                "progressVerified": sum(verified(e) for e in plan["sessions"]),
                 "inferenceFailed": sum(
                     e.get("status") == "inference_failed" for e in plan["sessions"]
                 ),
             }
             unresolved = any(
-                e.get("status") not in ("excluded", "progress_verified") for e in plan["sessions"]
+                e.get("status") != "excluded" and not verified(e) for e in plan["sessions"]
             )
             plan["status"] = (
                 "needs_verification"
