@@ -35,6 +35,7 @@ from .stream_policy import CORE_TYPES
 # v4 preserves native workspace identity and label on session replay.
 # NO_STATE_CHANGE: the sinfo reader serves placement and capacity views. No cluster reading enters the journal.
 # NO_STATE_CHANGE: publishing in an isolated process uses the identical projection and codec.
+# NO_STATE_CHANGE: the pipeline record command writes only the accounting SQL tables, never the journal.
 # v5 restricts inspector associations to session, checkout, handoff and review context.
 PROJECTION_SCHEMA_VERSION = 5
 # NO_STATE_CHANGE: provider scope validation affects new admissions only. Stored events replay unchanged.
