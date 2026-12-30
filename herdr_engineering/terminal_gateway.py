@@ -1132,6 +1132,11 @@ class Gateway:
             opened = True
             if mode == "observe" and not {"cols", "rows"} & set(query):
                 cols, rows = await self._desktop_size(pane)
+            # The client may leave while the gateway measures a preview.
+            transport = request.transport
+            if transport is None or transport.is_closing():
+                reason = "client left before terminal start"
+                return web.Response(status=499)
             args = ["terminal", "session", mode, pane, "--cols", str(cols), "--rows", str(rows), *(["--takeover"] if takeover else [])]
             try:
                 proc = await asyncio.create_subprocess_exec(
@@ -1140,8 +1145,18 @@ class Gateway:
             except OSError:
                 reason = "herdr could not be started"
                 return web.json_response({"error": reason}, status=502)
-            await ws.prepare(request)
-            await ws.send_json({"type": "ready", "pane": pane, "mode": mode})
+            # WebSocketResponse requires a live transport. The subprocess start
+            # above yields to the loop, so check again before upgrading.
+            transport = request.transport
+            if transport is None or transport.is_closing():
+                reason = "client left during terminal start"
+                return web.Response(status=499)
+            try:
+                await ws.prepare(request)
+                await ws.send_json({"type": "ready", "pane": pane, "mode": mode})
+            except ConnectionError:
+                reason = "client left during terminal upgrade"
+                return ws if ws.prepared else web.Response(status=499)
             tasks = {asyncio.create_task(self._output(proc, ws)), asyncio.create_task(self._input(proc, ws, mode, stats)),
                      asyncio.create_task(self._recheck(request["peer"], mode)), asyncio.create_task(self._stopping())}
             try:
