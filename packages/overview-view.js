@@ -146,7 +146,7 @@ function historyLinks(base, counts) {
 }
 // WC-003: "This week" card. Pure projection of workSummaries + weeklyActivity; it reads the data the overview already loads.
 const WEEK_SOURCES = ['sessions'];
-const LIFECYCLE_LABEL = {running:'running', blocked:'blocked', review:'in review', paused_quota:'paused (quota)', finished:'finished', failed:'failed', unconfirmed:'unconfirmed'};
+const LIFECYCLE_LABEL = {running:'running', blocked:'blocked', review:'in review', paused:'paused', paused_quota:'paused (quota)', finished:'finished', failed:'failed', unconfirmed:'unconfirmed'};
 const NEEDS_ATTENTION = new Set(['blocked', 'review', 'failed']);
 const WEEK_ROW_LIMIT = 5;
 const browserZone = () => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'; } catch { return 'UTC'; } };
@@ -170,7 +170,7 @@ export function saveWeekPreferences(storage, prefs) {
   try { storage.setItem(WEEK_PREFS_KEY, JSON.stringify(sanitizeWeekPreferences(prefs))); } catch { /* The choice then lasts for this page only. */ }
 }
 export const userWeekStart = (data = {}) => sanitizeWeekPreferences({weekStart: data.weekStart}).weekStart;
-const OPEN_LIFECYCLES = new Set(['running', 'blocked', 'review', 'paused_quota']);
+const OPEN_LIFECYCLES = new Set(['running', 'blocked', 'review', 'paused', 'paused_quota']);
 // Row predicates mirror the headline metric rules in work-week.js; they only choose which rows to list.
 const WEEK_FILTERS = {
   started: inWindow => item => inWindow(item.started_at),
@@ -180,7 +180,7 @@ const WEEK_FILTERS = {
   attention: inWindow => item => item.lifecycle === 'blocked' || item.lifecycle === 'review' || (item.lifecycle === 'failed' && inWindow(item.updated_at)),
 };
 const FILTER_LABEL = {started: 'Started', finished: 'Finished', open: 'Open', paused: 'Paused', attention: 'Needs attention'};
-const weekGroup = item => item.lifecycle === 'paused_quota' ? 'paused' : item.lifecycle === 'finished' || item.lifecycle === 'failed' ? 'completed' : item.lifecycle === 'unconfirmed' ? 'unconfirmed' : 'active';
+const weekGroup = item => item.lifecycle === 'paused' ? 'paused_other' : item.lifecycle === 'paused_quota' ? 'paused' : item.lifecycle === 'finished' || item.lifecycle === 'failed' ? 'completed' : item.lifecycle === 'unconfirmed' ? 'unconfirmed' : 'active';
 // The server groups by session identity and decorates events with the current
 // host. A cached response can predate reassignment. Retain events for sessions
 // missing from the snapshot and never guess between duplicate identities.
@@ -223,7 +223,7 @@ export function weekCardModel(data = {}, states = {}, received = Date.now(), now
   const keep = filter ? WEEK_FILTERS[filter](inWindow) : () => true;
   const expandedKeys = new Set(Array.isArray(data.weekExpanded) ? data.weekExpanded : data.weekExpanded instanceof Set ? [...data.weekExpanded] : []);
   const detailIds = new Set(Array.isArray(data.weekDetails) ? data.weekDetails : data.weekDetails instanceof Set ? [...data.weekDetails] : []);
-  const groups = ['active', 'paused', 'completed', 'unconfirmed'].map(key => {
+  const groups = ['active', 'paused', 'paused_other', 'completed', 'unconfirmed'].map(key => {
     const all = sorted.filter(item => weekGroup(item) === key);
     const items = key === 'unconfirmed' ? all : all.filter(keep);
     const expanded = expandedKeys.has(key) && items.length > WEEK_ROW_LIMIT;
@@ -272,7 +272,7 @@ function weekControls(zone, weekStart) {
   if (!zones.includes(zone)) zones = [zone, ...zones];
   return `<div class="wk-controls"><label>Time zone <select data-week-zone>${zones.map(z => `<option value="${esc(z)}"${z === zone ? ' selected' : ''}>${esc(z)}</option>`).join('')}</select></label> <label>Week starts <select data-week-start>${Object.keys(WEEK_STARTS).map(k => `<option value="${k}"${k === weekStart ? ' selected' : ''}>${cap(k)}</option>`).join('')}</select></label></div>`;
 }
-const GROUP_LABEL = {active:'Active', paused:'Paused', completed:'Completed this week', unconfirmed:'Unconfirmed'};
+const GROUP_LABEL = {active:'Active', paused:'Paused by quota', paused_other:'Other pauses', completed:'Completed this week', unconfirmed:'Unconfirmed'};
 export function renderWeekCard(data = {}, states = {}, received = Date.now(), now = Date.now()) {
   const heading = '<div class="ov-heading"><h2 tabindex="-1">This week</h2></div>';
   const failed = WEEK_SOURCES.filter(key => states[key]?.error);

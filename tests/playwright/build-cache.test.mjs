@@ -85,6 +85,7 @@ test('trace links: build id opens the detail view, session links to its page', (
   await open(page, base); await loaded(page);
   const row = page.locator('[data-bc-build="b115"]');
   assert.equal(await row.locator('a[href="#/herd/session/sess-115"]').count(), 1);
+  assert.deepEqual(await row.locator('td a').evaluateAll(links=>links.map(a=>a.getAttribute('href'))),['#/herd/session/sess-115']);
   await row.locator('th a').click();
   await step('detail', () => page.locator('[data-bc-detail]').waitFor({timeout: WAIT}));
   assert.match(await page.locator('[data-bc-detail-id]').innerText(), /b115/);

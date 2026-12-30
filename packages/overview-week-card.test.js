@@ -258,9 +258,10 @@ test('quota pauses require a current report, and paused rows agree with the coun
 
 test('finished rows use the matching stored finish event, never the latest report time', () => {
   const sessions = ['a','b'].map(id=>agent(id,id,{status:'completed',host_id:'h'}));
-  const weeklyHistory = history([startedEv('h/a',iso(now-2000),{kind:'finished'}),startedEv('another/b',iso(now-2000),{kind:'finished'})]);
+  const weeklyHistory = history([startedEv('h/a',iso(now-2000),{kind:'finished',entity_id:'a',host_id:'h'}),startedEv('another/c',iso(now-2000),{kind:'finished',entity_id:'c',host_id:'another'})]);
   const model = weekCardModel({sessions,weeklyHistory,weekFilter:'finished'},loaded,now,now);
   assert.equal(group(model,'completed').items.length,1);
+  assert.equal(group(model,'completed').items[0].work_id,'session:h/a');
   assert.equal(group(model,'completed').items[0].completed_at,iso(now-2000));
 });
 
@@ -316,4 +317,12 @@ test('expanded weekly details have distinct targets for escaped and literal punc
  const controls=[...html.matchAll(/aria-controls="(wk-d-[^"]+)"/g)].map(m=>m[1]);
  assert.equal(new Set(controls).size,2);
  for(const id of controls)assert.equal(html.split('id="'+id+'"').length,2);
+});
+
+test('ordinary pauses stay open without claiming a quota cause or running status',()=>{
+ const sessions=['paused','paused_user','Paused for review'].map(status=>agent(status,status,{status}));
+ const model=weekCardModel({sessions},loaded,now,now);
+ assert.equal(model.week.paused_quota.count,0);
+ assert.equal(model.week.open.count,3);
+ assert.deepEqual(group(model,'paused_other').items.map(item=>item.lifecycle),['paused','paused','paused']);
 });

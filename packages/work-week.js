@@ -62,7 +62,7 @@ function dedupe(items) {
   return [...byId.values()];
 }
 
-const OPEN = new Set(['running', 'blocked', 'review', 'paused_quota']);
+const OPEN = new Set(['running', 'blocked', 'review', 'paused', 'paused_quota']);
 const quotaEvidenced = i => (i.evidence || []).some(e => e && e.kind === 'quota_status');
 const degraded = i => i.coverage !== 'complete' || i.lifecycle === 'unconfirmed' || i._conflict;
 

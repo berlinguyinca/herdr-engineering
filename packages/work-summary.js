@@ -16,6 +16,7 @@ function sessionLifecycle(record, now) {
   if (recordVisibility(record, now) !== 'current') return 'unconfirmed';
   const status = normalize(record.status);
   if (status === 'paused_quota') return 'paused_quota';
+  if (status === 'paused' || status.startsWith('paused_')) return 'paused';
   if (status === 'review') return 'review';
   return ['blocked','stalled'].includes(status) ? 'blocked' : 'running';
 }
