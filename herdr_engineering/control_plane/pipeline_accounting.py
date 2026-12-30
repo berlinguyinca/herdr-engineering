@@ -46,7 +46,7 @@ _FORMATS = {
 }
 # An IPv4 literal (also with a trailing dot, but not a longer version number), or a short or full IPv6 one.
 _ADDRESS = re.compile(
-    r"(?<![0-9.])[0-9]{1,3}(?:\.[0-9]{1,3}){3}(?!\.?[0-9])"
+    r"(?<![0-9])(?<![0-9]\.)[0-9]{1,3}(?:\.[0-9]{1,3}){3}(?!\.?[0-9])"
     r"|::|(?<![0-9A-Fa-f])(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}(?![0-9A-Fa-f])"
 )
 _OPTIONAL = {"cluster", "job_id", "room_ref", "herdr_session", "worktree_ref", "branch", "task_ref", "reservation"}
