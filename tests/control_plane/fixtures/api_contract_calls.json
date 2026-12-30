@@ -8,6 +8,5 @@
   "/api/v1/analytics/hosts",
   "/api/v1/analytics/tokens",
   "/api/v1/analytics/usage",
-  "/api/v1/analytics/stages",
   "/api/v1/analytics/sessions"
 ]

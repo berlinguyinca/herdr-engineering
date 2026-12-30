@@ -3609,8 +3609,8 @@ class ControlPlaneRepo:
                                   session_id=clean["session_id"])
         return clean
 
-    def usage_analytics(self, mission_id=None):
-        """Tokens by model and resources by kind, optionally scoped to a mission."""
+    def usage_analytics(self, mission_id=None, *, session_id=None):
+        """Aggregate usage, optionally filtered by the exact recorded session."""
         with self._event_lock:
             tokens = tuple(self._token_usage.values())
             buckets = [(key, tuple(rows)) for key, rows in self._resource_usage.items()
@@ -3621,6 +3621,8 @@ class ControlPlaneRepo:
         tokens_by_model = {}
         token_totals = {}
         for rec in tokens:
+            if session_id is not None and rec.get("session_id") != session_id:
+                continue
             if mission_id is not None and rec.get("mission_id") != mission_id:
                 continue
             model = rec.get("model") or "unknown"
@@ -3634,6 +3636,8 @@ class ControlPlaneRepo:
             if mission_id is not None and mid != mission_id:
                 continue
             for rec in recs:
+                if session_id is not None and rec.get("session_id") != session_id:
+                    continue
                 b = resources.setdefault(kind, {"count": 0, "total": 0.0, "unit": rec.get("unit")})
                 b["count"] += 1
                 b["total"] += float(rec.get("value") or 0)

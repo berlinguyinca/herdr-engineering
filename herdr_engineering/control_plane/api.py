@@ -3906,11 +3906,12 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                 if kind == "tokens":
                     return self._json(r.token_analytics(
                         project=_q(self.path, "project"), since=_q(self.path, "since")))
-                if kind == "stages":
-                    return self._json(r.stage_analytics())
                 if kind == "usage":
-                    return self._json(r.usage_analytics(
-                        mission_id=_q(self.path, "mission")))
+                    query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
+                    sessions = query.get("session", [])
+                    if set(query) - {"session"} or len(sessions) > 1 or (sessions and not sessions[0].strip()):
+                        return self._json({"error": "expected one non-empty session filter"}, 400)
+                    return self._json(r.usage_analytics(session_id=sessions[0] if sessions else None))
                 return self._json({"error": "unknown analytics kind"}, 404)
             if resource == "work":
                 # G1: read-only cross-entity lifecycle window; same viewer-level read auth as /events, gated by work_center_v1.

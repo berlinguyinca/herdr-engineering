@@ -28,6 +28,7 @@ PROJECTION_SCHEMA_VERSION = 4
 # NO_STATE_CHANGE: removing the standalone Pi collector command leaves all recovery paths unchanged.
 # NO_STATE_CHANGE: private replay rows are released after recovery. Export reconstructs the same private history.
 # NO_STATE_CHANGE: session analytics counts the existing session records without changing stored state.
+# NO_STATE_CHANGE: the usage filter reads existing session IDs without changing records or reducers.
 # NO_STATE_CHANGE: live pruning follows recovery and leaves the checkpoint replay windows intact.
 # NO_STATE_CHANGE: the effective inspector limit already keys both policy fingerprints. Equal limits replay identically.
 # NO_STATE_CHANGE: planning reads separate tables and never enters the capsule.

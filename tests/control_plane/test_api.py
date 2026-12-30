@@ -191,24 +191,21 @@ def test_analytics_tokens_survives_projectless_ingest_row(server):
     assert json.loads(body)["total"]["input_tokens"] == 3
 
 
-def test_analytics_stages_and_usage(server):
+def test_session_usage_is_scoped_without_broadening_invalid_queries(server):
     c, repo = server
-    mid = repo.create_mission("stage-api")
-    repo.set_mission_stage(mid, "implementation")
-    repo.set_mission_stage(mid, "complete")
-    repo.add_token_usage({"mission_id": mid, "model": "gpt-4o",
-                          "request_id": "req-a", "input_tokens": 3})
-    repo.add_resource_usage({"mission_id": mid, "kind": "cpu", "value": 1.0})
-    status, _, body = c.get("/api/v1/analytics/stages")
-    assert status == 200
-    assert json.loads(body)["bottleneck"] == "implementation"
-    status, _, body = c.get("/api/v1/analytics/usage")
-    u = json.loads(body)
-    assert u["tokens"]["by_model"]["gpt-4o"]["input_tokens"] == 3
-    assert u["resources"]["cpu"]["total"] == 1.0
-    # Mission-scoped usage via ?mission=
-    status, _, body = c.get(f"/api/v1/analytics/usage?mission={mid}")
-    assert json.loads(body)["resources"]["cpu"]["total"] == 1.0
+    for sid,n in (("s1", 3), ("s2", 7)):
+        repo.add_token_usage({"session_id": sid, "model": "gpt-4o",
+                              "request_id": sid, "input_tokens": n})
+        repo.add_resource_usage({"session_id": sid, "kind": "cpu", "value": n})
+    for suffix, expected in (("", 10), ("?session=s1", 3), ("?session=s2", 7)):
+        status, _, body = c.get("/api/v1/analytics/usage" + suffix)
+        assert status == 200
+        data = json.loads(body)
+        assert data["tokens"]["by_model"]["gpt-4o"]["input_tokens"] == expected
+        assert data["resources"]["cpu"]["total"] == expected
+    for bad in ("?session=", "?session=s1&session=s2", "?unsupported=s1"):
+        assert c.get("/api/v1/analytics/usage" + bad)[0] == 400
+    assert c.get("/api/v1/analytics/stages")[0] == 404
 
 
 def test_sse_stream_content_type(server):

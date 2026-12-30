@@ -1104,11 +1104,8 @@ test('large Overview attention queues keep cards close and expand within a keybo
  },{BURST:'0',CI_OFFLINE:'1'});
 });
 
-test('analytics stages and usage pages render seeded data', async () => {
+test('analytics usage page renders seeded data', async () => {
   await withApp(async ({page,base}) => {
-    await page.goto(`${base}/#/analytics/stages`);await page.locator('table.hd-table').waitFor();
-    const stageText=await page.locator('body').innerText();
-    assert.ok(stageText.includes('Bottleneck'),'stages page shows bottleneck metric');
     await page.goto(`${base}/#/analytics/usage`);await page.locator('table.hd-table').first().waitFor();
     const usageText=await page.locator('body').innerText();
     assert.ok(usageText.includes('Tokens by model'),'usage page shows token grouping');
