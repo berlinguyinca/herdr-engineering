@@ -9,7 +9,7 @@ import secrets
 import threading
 import uuid
 from collections.abc import Mapping
-from dataclasses import asdict, fields
+from dataclasses import asdict, fields, replace
 from datetime import UTC, datetime, time, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -153,13 +153,14 @@ class DecisionService:
         _label(source_ref, 256)
         raw = _snapshot(draft)
         try:
-            item = DecisionInbox(self.schedule).submit(
+            # Persist eligibility, then apply the operator's current override on every read.
+            item = DecisionInbox(replace(self.schedule, urgency_override_enabled=True)).submit(
                 DecisionDraft(**json.loads(raw)), at=datetime.now(UTC)
             )
         except RoutineItemRejected:
             item = None
         key, created = self._run(self._insert, source_ref, raw, item)
-        if item and created and item.urgent:
+        if item and created and item.urgent and self.schedule.urgency_override_enabled:
             self._changed()
         return key if item else None
 
@@ -194,11 +195,11 @@ class DecisionService:
         now = await conn.fetchval("SELECT clock_timestamp()")
         urgent_only = mode == "digest" and not self.schedule.is_digest_time(now)
         rows = await conn.fetch(
-            """SELECT decision_id,created_at,urgent,snapshot,
+            """SELECT decision_id,created_at,(urgent AND $3::boolean) AS urgent,snapshot,
             count(*) OVER () AS total"""
             + PENDING
             + """ AND (NOT $2::boolean OR (urgent AND $3::boolean))
-            ORDER BY urgent DESC,created_at,decision_id LIMIT 100""",
+            ORDER BY (d.urgent AND $3::boolean) DESC,created_at,decision_id LIMIT 100""",
             TENANT,
             urgent_only,
             self.schedule.urgency_override_enabled,
@@ -241,6 +242,8 @@ class DecisionService:
         ):
             raise InboxError("invalid resolution channel")
         result = self._run(self._change, key, action, actor, choice, body)
+        if result is None:
+            raise VoiceConfirmRequired(key)
         if action == "resolve":
             self._changed()
         return result
@@ -280,6 +283,7 @@ class DecisionService:
             )
             return {
                 **_summary(row),
+                "urgent": row["urgent"] and self.schedule.urgency_override_enabled,
                 "resolution": choice.value,
                 "confirmation": token,
                 "expires_in_seconds": 300,
@@ -288,17 +292,21 @@ class DecisionService:
             token = body.get("confirmation")
             if not isinstance(token, str) or not 1 <= len(token) <= 128:
                 raise VoiceConfirmRequired(key)
-            shown = await conn.fetchval(
-                """SELECT shown_at FROM console_voice_challenge WHERE
-                tenant_id=$1 AND decision_id=$2 AND actor=$3 AND resolution=$4 AND proof=$5""",
+            challenge = await conn.fetchrow(
+                """DELETE FROM console_voice_challenge WHERE tenant_id=$1 AND decision_id=$2
+                   AND actor=$3 AND proof=$4 RETURNING shown_at,resolution""",
                 TENANT,
                 key,
                 actor,
-                choice.value,
                 hashlib.sha256(token.encode()).digest(),
             )
-            if shown is None or not timedelta(0) <= now - shown <= timedelta(minutes=5):
-                raise VoiceConfirmRequired(key)
+            # Return normally so a mismatched choice consumes this proof even
+            # though the HTTP caller receives a conflict after commit.
+            if not challenge or challenge["resolution"] != choice.value:
+                return None
+            shown = challenge["shown_at"]
+            if not timedelta(0) <= now - shown <= timedelta(minutes=5):
+                return None
             inbox.show_voice_confirmation(key, choice, actor=actor, at=shown)
             record = inbox.resolve_by_voice(key, choice, resolved_by=actor, at=now)
         else:

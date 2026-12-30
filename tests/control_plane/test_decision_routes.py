@@ -121,6 +121,9 @@ def test_voice_bound_to_action_and_operator_and_routine_only_audited(decisions):
     confirmed = {**payload, "confirmation": shown["confirmation"]}
     assert call(path, confirmed, "other")[0] == 409
     assert call(path, {**confirmed, "resolution": "approve"})[0] == 409
+    assert call(path, confirmed)[0] == 409
+    _, shown = call(f"/{key}/show", {"resolution": "deny"})
+    confirmed["confirmation"] = shown["confirmation"]
     assert call(path, confirmed)[0] == 200
     assert call(path, confirmed)[0] == 409
 
@@ -225,3 +228,21 @@ def test_show_replaces_the_operators_previous_voice_confirmation(decisions):
     payload = {"resolution": "approve", "via": "voice"}
     assert call(f"/{key}/resolve", {**payload, "confirmation": old})[0] == 409
     assert call(f"/{key}/resolve", {**payload, "confirmation": current})[0] == 200
+
+
+def test_enable_overrides_for_existing_urgent_selections(decisions):
+    from datetime import UTC, datetime, timedelta
+
+    from herdr_engineering.control_plane.decision_routes import schedule_from
+
+    server, call, _, _ = decisions
+    off = (datetime.now(UTC) + timedelta(hours=4)).strftime("%H:%M")
+    server.decisions.schedule = schedule_from({"times": [off]})
+    item = server.decisions.submit(
+        draft(kind="escalation", escalation_reason="emergency_stop", urgent=True),
+        source_ref="emergency",
+    )
+    assert call("/digest")[1]["items"] == []
+    assert not call()[1]["items"][0]["urgent"]
+    server.decisions.schedule = schedule_from({"times": [off], "urgency_override_enabled": True})
+    assert [i["decision_id"] for i in call("/digest")[1]["items"]] == [item]
