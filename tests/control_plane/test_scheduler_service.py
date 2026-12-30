@@ -383,3 +383,20 @@ def test_retry_persists_inherited_session_quota_after_parent_settles():
     assert retried["state"] == "reserved"
     assert retried["request_snapshot"]["session_id"] == "session"
     assert restored.reserve(dict(body("other"),session_id="session"),"bob")["state"] == "queued"
+
+
+def test_ancestor_session_survives_an_old_unscoped_intermediate_reservation():
+    repo = setup_repo()
+    service = SchedulerService(repo, session_concurrency_limit=1)
+    service.reserve(dict(body("root"),session_id="original", project_id="team"),"alice")
+    middle = service.reserve(dict(body("middle"),parent_agent_id="root"),"alice")
+    middle["request_snapshot"].pop("session_id")
+    middle["request_snapshot"].pop("project_id")
+    repo.save_scheduler_reservation(middle)
+    restored = SchedulerService(repo, session_concurrency_limit=1)
+    child = restored.reserve(dict(body("child"),parent_agent_id="middle"),"alice")
+    assert child["state"] == "queued"
+    assert child["request_snapshot"]["session_id"] == "original"
+    assert child["request_snapshot"]["project_id"] == "team"
+    with pytest.raises(PermissionError):
+        restored.reserve(dict(body("escape"),parent_agent_id="middle",session_id="other"),"alice")

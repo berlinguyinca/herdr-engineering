@@ -176,8 +176,12 @@ class Scheduler:
                 raise ValueError("authoritative parent context is unavailable")
             if context.get("owner_id") != request.owner_id:
                 raise PermissionError("parent owner does not authorize this child")
-            if depth == 0:
-                inherited = context
+            for field in ("session_id", "project_id"):
+                value = context.get(field)
+                if value is not None:
+                    if field in inherited and inherited[field] != value:
+                        raise PermissionError(f"conflicting inherited {field}")
+                    inherited[field] = value
             parent = context.get("parent_agent_id")
             depth += 1
         for field in ("session_id", "project_id"):
