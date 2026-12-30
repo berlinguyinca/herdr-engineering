@@ -29,6 +29,7 @@ from __future__ import annotations
 import dataclasses
 import math
 import re
+import sys
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from fractions import Fraction
@@ -102,6 +103,7 @@ def _instant(value: Any, where: str) -> float:
     if (
         isinstance(value, bool)
         or not isinstance(value, (int, float))
+        or abs(value) > sys.float_info.max
         or not math.isfinite(value)
         or value < 0
     ):
@@ -110,7 +112,12 @@ def _instant(value: Any, where: str) -> float:
 
 
 def _amount(value: Any, where: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or abs(value) > sys.float_info.max
+        or not math.isfinite(value)
+    ):
         raise PolicyClassError(f"{where} must be a finite number")
     if not 0.0 <= value <= MAX_AMOUNT:
         raise PolicyClassError(f"{where} must be between 0 and {MAX_AMOUNT:g}")
@@ -560,7 +567,7 @@ def evaluate(
     request: ActionRequest,
     *,
     spend: Callable[..., float],
-    at: float | None = None,
+    at: float,
     spend_caps: Mapping[str, float] | None = None,
 ) -> Decision:
     """Decide one request against ``policies``. Pure: reads spend through ``spend(class_name, at=..., since=...)`` and writes
@@ -572,7 +579,7 @@ def evaluate(
     caller can prove.
     """
     try:
-        at = _instant(request.at if at is None else at, "at")
+        at = _instant(at, "at")
     except (PolicyClassError, OverflowError):
         return Decision(FALLBACK, None, ("execution time could not be verified",), None)
     refusals: list[tuple[str | None, str]] = []
@@ -1183,7 +1190,7 @@ def audit_digest(
                 "class": r.class_name,
                 "project": r.project,
                 "executions": 0,
-                "spend": 0.0,
+                "spend": Fraction(0),
                 "currency": None,
                 "targets": set(),
                 "actions": set(),
@@ -1196,7 +1203,7 @@ def audit_digest(
                 raise PolicyClassError("currency mismatch in audit entries")
             cell["currency"] = r.currency
             cell["executions"] += 1
-            cell["spend"] = min(cell["spend"] + r.cost, MAX_AMOUNT)
+            cell["spend"] = cell["spend"] + Fraction(str(r.cost))
             cell["targets"].add(r.target)
             cell["actions"].add(r.action)
             cell["last_at"] = r.at if cell["last_at"] is None else max(cell["last_at"], r.at)
@@ -1246,6 +1253,7 @@ def audit_digest(
         views.append(
             {
                 **{k: v for k, v in cell.items() if k not in ("targets", "actions")},
+                "spend": float(cell["spend"]),
                 "targets": sorted(cell["targets"]),
                 "actions": sorted(cell["actions"]),
                 "ceiling_cap": cap,

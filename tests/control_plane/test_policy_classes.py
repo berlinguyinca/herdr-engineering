@@ -155,7 +155,7 @@ def test_the_actor_is_not_a_scope_field_but_is_audited():
     """Who asks is recorded on every row; the class covers what is asked for, not who asks."""
     assert pc.match(cls(), request(actor="other-agent")).matched is True
     row = pc.audit_record(
-        pc.evaluate([cls()], request(actor="other-agent"), spend=charges(0.0)),
+        pc.evaluate([cls()], request(actor="other-agent"), at=T0, spend=charges(0.0)),
         request(actor="other-agent"),
     )
     assert row["actor"] == "other-agent"
@@ -212,7 +212,9 @@ def test_the_first_matching_class_wins_and_a_later_one_cannot_rescue_it():
     assert pc.match_all(classes, request())[0].class_name == "narrow"
     # evaluate acts on the first class that covers the action and stops there: a refusal on the narrow one is a
     # refusal, not a reason to fall through to the wider class behind it.
-    decision = pc.evaluate(classes, request(), spend=charges(0.0), spend_caps={"narrow": 5.0})
+    decision = pc.evaluate(
+        classes, request(), at=T0, spend=charges(0.0), spend_caps={"narrow": 5.0}
+    )
     assert decision.class_name == "narrow" and decision.outcome is pc.ALLOW
 
 
@@ -223,7 +225,9 @@ def test_a_class_that_covers_nothing_at_all_is_reported_as_no_class():
 
 def test_a_cap_absent_from_the_callers_table_blocks_the_action():
     """The enforced cap is the one the caller can prove, not the one the class carries."""
-    decision = pc.evaluate([cls()], request(), spend=charges(0.0), spend_caps={"another": 100.0})
+    decision = pc.evaluate(
+        [cls()], request(), at=T0, spend=charges(0.0), spend_caps={"another": 100.0}
+    )
     assert decision.outcome is pc.FALLBACK
     assert "spend cap" in " ".join(decision.reasons)
 
@@ -340,13 +344,13 @@ def test_rolling_totals_are_capped_so_one_bad_row_cannot_blow_up_the_sum():
 
 # ---------------------------------------------------------------------------------------------------- ceiling
 def test_within_ceiling_allows_a_zero_estimate():
-    d = pc.evaluate([cls()], request(estimated_cost=0.0), spend=charges(2.0))
+    d = pc.evaluate([cls()], request(estimated_cost=0.0), at=T0, spend=charges(2.0))
     assert d.outcome is pc.ALLOW and d.reasons == ()
 
 
 def test_an_unknown_estimate_does_not_allow():
     """No price on record is not a price of zero."""
-    d = pc.evaluate([cls()], request(estimated_cost=None), spend=charges(0.0))
+    d = pc.evaluate([cls()], request(estimated_cost=None), at=T0, spend=charges(0.0))
     assert d.outcome is pc.FALLBACK and any("estimate" in r for r in d.reasons)
 
 
@@ -404,7 +408,9 @@ def test_spend_reading_that_fails_falls_back():
 
 
 def test_a_ceiling_that_is_not_a_positive_number_falls_back():
-    d = pc.evaluate([cls()], request(), spend=charges(0.0), spend_caps={"read-only-verify": -5.0})
+    d = pc.evaluate(
+        [cls()], request(), at=T0, spend=charges(0.0), spend_caps={"read-only-verify": -5.0}
+    )
     assert d.outcome is pc.FALLBACK
 
 
@@ -415,12 +421,12 @@ def test_a_ceiling_that_cannot_be_read_falls_back():
         {"read-only-verify": -5.0},
         {"read-only-verify": float("nan")},
     ):
-        d = pc.evaluate([cls()], request(), spend=charges(0.0), spend_caps=caps)
+        d = pc.evaluate([cls()], request(), at=T0, spend=charges(0.0), spend_caps=caps)
         assert d.outcome is pc.FALLBACK
 
 
 def test_decision_never_carries_an_execution():
-    d = pc.evaluate([cls()], request(), spend=charges(0.0))
+    d = pc.evaluate([cls()], request(), at=T0, spend=charges(0.0))
     assert not any(
         f.name in ("executed", "execution_id", "performed") for f in dataclasses.fields(d)
     )
@@ -969,7 +975,11 @@ def test_proposal_cannot_be_activated_via_suspend_and_resume():
 
 def test_external_spend_ceiling_cannot_widen_the_approved_one():
     d = pc.evaluate(
-        [cls()], request(estimated_cost=30), spend=charges(), spend_caps={"read-only-verify": 50}
+        [cls()],
+        request(estimated_cost=30),
+        at=T0,
+        spend=charges(),
+        spend_caps={"read-only-verify": 50},
     )
     assert not d.may_run_without_a_card
 
@@ -982,7 +992,7 @@ def test_broader_class_cannot_rescue_an_exhausted_match():
     narrow = make(ceiling=pc.Ceiling(1))
     assert (
         pc.evaluate(
-            [narrow, make(name="broad")], request(estimated_cost=2), spend=charges()
+            [narrow, make(name="broad")], request(estimated_cost=2), at=T0, spend=charges()
         ).outcome
         == pc.FALLBACK
     )
@@ -1006,7 +1016,7 @@ def test_default_class_has_no_implicit_authority():
         created_at=T0,
     )
     assert policy.state == pc.STATE_PROPOSED
-    assert not pc.evaluate([policy], request(), spend=charges()).may_run_without_a_card
+    assert not pc.evaluate([policy], request(), at=T0, spend=charges()).may_run_without_a_card
 
 
 def test_view_respects_expiration_and_unstarted_window():
@@ -1023,7 +1033,7 @@ def test_every_scope_is_enforced_before_a_card_can_be_suppressed():
 
 
 def test_invalid_class_before_a_match_is_a_refusal():
-    assert not pc.evaluate([{}, cls()], request(), spend=charges()).may_run_without_a_card
+    assert not pc.evaluate([{}, cls()], request(), at=T0, spend=charges()).may_run_without_a_card
 
 
 def test_money_window_cannot_lose_a_charge_after_a_later_read():
@@ -1033,7 +1043,7 @@ def test_money_window_cannot_lose_a_charge_after_a_later_read():
     assert ledger.spend("read-only-verify", T0 + DAY) == 0
     assert ledger.spend("read-only-verify", T0) == 0.3
     assert pc.evaluate(
-        [make(ceiling=pc.Ceiling(0.3))], request(), spend=ledger.spend_now
+        [make(ceiling=pc.Ceiling(0.3))], request(), at=T0, spend=ledger.spend_now
     ).may_run_without_a_card
 
 
@@ -1069,7 +1079,7 @@ def test_audit_execution_time_and_lookup_failure():
 def test_shared_ceiling_aggregates_across_projects_and_recommendations_are_unique():
     rows = [
         pc.audit_record(
-            pc.evaluate([cls()], request(project=p, estimated_cost=11), spend=charges()),
+            pc.evaluate([cls()], request(project=p, estimated_cost=11), at=T0, spend=charges()),
             request(project=p, estimated_cost=11),
         )
         for p in ("p1", "p2")
@@ -1100,14 +1110,14 @@ def test_refusals_separated_by_success_are_not_a_cluster():
 def test_audit_carries_the_matched_currency_and_rejects_missing_cost():
     policy = make(ceiling=pc.Ceiling(3.0, "EUR"))
     asked = request(currency="EUR", estimated_cost=1.5)
-    decision = pc.evaluate([policy], asked, spend=charges())
+    decision = pc.evaluate([policy], asked, at=T0, spend=charges())
     assert decision.may_run_without_a_card
     entry = pc.audit_record(decision, asked)
     assert entry["currency"] == "EUR"
     assert pc.audit_digest([entry], classes=[policy], now=T0)["classes"][0]["spend"] == 1.5
     with pytest.raises(pc.PolicyClassError):
         pc.audit_digest([{**entry, "cost": None}], now=T0)
-    assert not pc.evaluate([policy], request(), spend=charges()).may_run_without_a_card
+    assert not pc.evaluate([policy], request(), at=T0, spend=charges()).may_run_without_a_card
 
 
 def test_whitespace_and_new_restrictions_cannot_widen_a_class():
@@ -1160,7 +1170,7 @@ def test_refused_action_never_sets_the_spend_currency():
     rows = []
     for currency in ("USD", "EUR"):
         asked = request(estimated_cost=4, currency=currency)
-        rows.append(pc.audit_record(pc.evaluate([policy], asked, spend=charges()), asked))
+        rows.append(pc.audit_record(pc.evaluate([policy], asked, at=T0, spend=charges()), asked))
     report = pc.audit_digest(rows, classes=[policy], now=T0 + 100)
     assert report["totals"][0]["currency"] == "EUR"
     assert report["totals"][0]["spend"] == 4
@@ -1170,7 +1180,7 @@ def test_refused_action_never_sets_the_spend_currency():
 def test_previous_window_cannot_trigger_a_current_widening():
     policy = cls()
     entry = pc.audit_record(
-        pc.evaluate([policy], request(estimated_cost=25), spend=charges()),
+        pc.evaluate([policy], request(estimated_cost=25), at=T0, spend=charges()),
         request(estimated_cost=25),
     )
     old = {**entry, "at": T0 - 10}
@@ -1220,7 +1230,7 @@ def test_database_failure_returns_to_the_card():
                 )
                 return cur.fetchone()[0]
 
-        assert pc.evaluate([cls()], request(), spend=spend).outcome == pc.FALLBACK
+        assert pc.evaluate([cls()], request(), at=T0, spend=spend).outcome == pc.FALLBACK
 
 
 @pytest.mark.parametrize("field", ["projects", "milestones", "repos", "hosts", "services"])
@@ -1251,7 +1261,7 @@ def test_only_the_approved_milestone_may_affect_a_proposal():
 def test_first_time_alert_is_unique_across_projects_for_one_target():
     rows = [
         pc.audit_record(
-            pc.evaluate([cls()], request(project=p), spend=charges()), request(project=p)
+            pc.evaluate([cls()], request(project=p), at=T0, spend=charges()), request(project=p)
         )
         for p in ("one", "two")
     ]
@@ -1281,13 +1291,13 @@ def test_explicit_milestone_target_is_its_own_context():
 @pytest.mark.parametrize("kind", ["project", "milestone"])
 def test_implicit_target_context_is_audited(kind):
     action = request(target=pc.Target(kind, "one"), project=None)
-    decision = pc.evaluate([cls()], action, spend=charges())
+    decision = pc.evaluate([cls()], action, at=T0, spend=charges())
     assert pc.audit_record(decision, action)[kind] == "one"
 
 
 def test_exhausted_cap_refuses_tiny_charge():
     policy = make(ceiling=pc.Ceiling(1))
-    decision = pc.evaluate([policy], request(estimated_cost=1e-40), spend=charges(1))
+    decision = pc.evaluate([policy], request(estimated_cost=1e-40), at=T0, spend=charges(1))
     assert not decision.may_run_without_a_card
 
 
@@ -1300,19 +1310,19 @@ def test_ledger_never_rounds_below_actual_spend():
 
 def test_digest_accepts_inferred_project_path():
     action = request(target=pc.Target("project", "Org/Example"), project=None)
-    decision = pc.evaluate([cls()], action, spend=charges())
+    decision = pc.evaluate([cls()], action, at=T0, spend=charges())
     pc.audit_digest([pc.audit_record(decision, action)], now=T0)
 
 
 def test_digest_accepts_full_length_project_name():
     action = request(project="a" * 64)
-    decision = pc.evaluate([cls()], action, spend=charges())
+    decision = pc.evaluate([cls()], action, at=T0, spend=charges())
     pc.audit_digest([pc.audit_record(decision, action)], now=T0)
 
 
 def test_spend_reader_cannot_erase_history_on_widening():
     policy = make(ceiling=pc.Ceiling(25, spent_before=7))
-    decision = pc.evaluate([policy], request(estimated_cost=19), spend=charges(0))
+    decision = pc.evaluate([policy], request(estimated_cost=19), at=T0, spend=charges(0))
     assert not decision.may_run_without_a_card
 
 
@@ -1329,7 +1339,7 @@ def test_empty_widening_cannot_advance_revision():
 
 def test_underreported_reader_balance_blocks_even_small_charges_and_hides_headroom():
     policy = make(ceiling=pc.Ceiling(25, spent_before=7))
-    decision = pc.evaluate([policy], request(estimated_cost=1), spend=charges(6))
+    decision = pc.evaluate([policy], request(estimated_cost=1), at=T0, spend=charges(6))
     assert not decision.may_run_without_a_card
     assert pc.class_view(policy, spend=6, at=T0)["remaining"] is None
     assert pc.class_view(policy, spend=7, at=T0)["remaining"] == 18
@@ -1350,7 +1360,7 @@ def test_spend_does_not_include_previous_window():
     ledger = pc.SpendLedger(25, 3600)
     ledger.record("read-only-verify", 25, T0 - 1)
     assert pc.evaluate(
-        [cls()], request(estimated_cost=1), spend=ledger.spend_now
+        [cls()], request(estimated_cost=1), at=T0, spend=ledger.spend_now
     ).may_run_without_a_card
 
 
@@ -1373,14 +1383,14 @@ def test_all_ledger_readers_require_window_coverage(reader):
 
 def test_invalid_tail_or_conflicting_revision_blocks_even_first_match():
     for tail in ({}, make(state=pc.STATE_REVOKED)):
-        assert pc.evaluate([cls(), tail], request(), spend=charges()).outcome == pc.FALLBACK
+        assert pc.evaluate([cls(), tail], request(), at=T0, spend=charges()).outcome == pc.FALLBACK
 
 
 def test_displayed_headroom_can_be_spent():
     room = pc.class_view(cls(), spend=1e-40, at=T0)["remaining"]
     assert room == 24.999999999999996
     assert pc.evaluate(
-        [cls()], request(estimated_cost=room), spend=charges(1e-40)
+        [cls()], request(estimated_cost=room), at=T0, spend=charges(1e-40)
     ).may_run_without_a_card
 
 
@@ -1388,3 +1398,16 @@ def test_displayed_headroom_can_be_spent():
 def test_scope_fields_require_lists_or_tuples(invalid):
     with pytest.raises(pc.PolicyClassError):
         pc.Scope(projects=invalid, repos=("org/repo",))
+
+
+def test_missing_execution_time_cannot_reuse_creation_time():
+    assert pc.evaluate([cls()], request(), spend=charges(), at=None).outcome == pc.FALLBACK
+
+
+def test_project_and_class_cost_use_identical_exact_arithmetic():
+    rows = []
+    for amount in (0.1, 0.2):
+        action = request(estimated_cost=amount)
+        rows.append(pc.audit_record(pc.evaluate([cls()], action, at=T0, spend=charges()), action))
+    result = pc.audit_digest(rows, classes=[cls()])
+    assert result["classes"][0]["spend"] == result["totals"][0]["spend"] == 0.3
