@@ -254,6 +254,8 @@ test('quota pauses require a current report, and paused rows agree with the coun
   const model = weekCardModel({sessions,weekFilter:'paused'},loaded,now,now);
   assert.equal(model.week.paused_quota.count,1);
   assert.deepEqual(group(model,'paused').items.map(i=>i.title),['Paused']);
+  assert.equal(group(model,"paused_other").items.length,0);
+  assert.match(render({sessions,weekFilter:"paused"}),/Filter: Quota-paused/);
 });
 
 test('finished rows use the matching stored finish event, never the latest report time', () => {
