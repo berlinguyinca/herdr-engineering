@@ -603,7 +603,7 @@ class SpendLedger:
             return False
         return at >= now - self.window_seconds
 
-    def _exact_spend(
+    def spend(
         self, class_name: str, at: float | None = None, *, since: float | None = None
     ) -> Fraction:
         """What ``class_name`` has spent inside the window ending at ``at`` (the newest entry, when omitted).
@@ -633,23 +633,13 @@ class SpendLedger:
         )
         return min(total, Fraction(str(MAX_AMOUNT)))
 
-    def spend(
-        self, class_name: str, at: float | None = None, *, since: float | None = None
-    ) -> float:
-        """Round up only for the floating-point summary, never for execution evidence."""
-        total = self._exact_spend(class_name, at, since=since)
-        rounded = float(total)
-        if Fraction(str(rounded)) < total:
-            rounded = math.nextafter(rounded, math.inf)
-        return min(rounded, MAX_AMOUNT)
-
     def _latest(self, class_name: str) -> float | None:
         rows = self._entries.get(class_name)
         return None if not rows else max(r[0] for r in rows)
 
     def spend_now(self, class_name: str, *, at: float, since: float) -> Fraction:
         """The shape ``evaluate`` calls: spend for one class at one instant."""
-        return self._exact_spend(class_name, at, since=since)
+        return self.spend(class_name, at, since=since)
 
 
 # ---------------------------------------------------------------------------------------------------- evaluation
@@ -1068,8 +1058,8 @@ def parse_policy_classes(raw: Any, *, now: float | None = None) -> tuple[PolicyC
 def class_view(
     policy: PolicyClass,
     *,
-    spend: float | None = None,
-    retained_subtotal: float | None = None,
+    spend: float | Fraction | None = None,
+    retained_subtotal: float | Fraction | None = None,
     at: float | None = None,
     cap: float | None = None,
 ) -> dict:
@@ -1077,22 +1067,21 @@ def class_view(
     revoked class has no budget to speak of."""
     effective = policy.ceiling.cap if cap is None else min(policy.ceiling.cap, _amount(cap, "cap"))
     active = at is not None and policy.in_force(at)
-    spend = None if spend is None else _amount(spend, "recorded spend")
+    spend = None if spend is None else _ledger_amount(spend, "recorded spend")
     remaining = None
     boundary = policy.retained_boundary
+    retained = Fraction(str(policy.ceiling.spent_before))
     verified = (
-        not policy.ceiling.spent_before
+        not retained
         or boundary is None
         or (
             boundary > max(policy.created_at, policy.window.started_at or 0)
             and retained_subtotal is not None
             and spend is not None
-            and policy.ceiling.spent_before
-            <= _amount(retained_subtotal, "retained subtotal")
-            <= spend
+            and retained <= _ledger_amount(retained_subtotal, "retained subtotal") <= spend
         )
     )
-    if active and verified and spend is not None and spend >= policy.ceiling.spent_before:
+    if active and verified and spend is not None and spend >= retained:
         exact = max(0, Fraction(str(effective)) - Fraction(str(spend)))
         remaining = float(exact)
         if Fraction(str(remaining)) > exact:
@@ -1108,7 +1097,7 @@ def class_view(
         "scope": {name: tuple(getattr(policy.scope, name)) for name in SCOPE_FIELDS},
         "ceiling": effective,
         "currency": policy.ceiling.currency,
-        "spend": spend,
+        "spend": float(spend) if spend is not None else None,
         "remaining": remaining,
         "window": {
             "seconds": policy.window.seconds,

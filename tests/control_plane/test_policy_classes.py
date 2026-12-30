@@ -1041,7 +1041,7 @@ def test_money_window_cannot_lose_a_charge_after_a_later_read():
     for v in (0.1, 0.2):
         ledger.record("read-only-verify", v, T0)
     assert ledger.spend("read-only-verify", T0 + DAY) == 0
-    assert ledger.spend("read-only-verify", T0) == 0.3
+    assert ledger.spend("read-only-verify", T0) == pc.Fraction("0.3")
     assert pc.evaluate(
         [make(ceiling=pc.Ceiling(0.3))], request(), at=T0, spend=ledger.spend_now
     ).may_run_without_a_card
@@ -1779,7 +1779,7 @@ def test_retained_proof_never_uses_upward_rounding():
     ledger = pc.SpendLedger(2, 3600)
     for amount in (1, 1e-40):
         ledger.record(policy.name, amount, T0)
-    assert ledger.spend(policy.name, T0) == retained
+    assert ledger.spend(policy.name, T0) == 1 + pc.Fraction("1e-40") < pc.Fraction(str(retained))
     assert not pc.evaluate(
         [policy], request(), at=T0, spend=ledger.spend_now
     ).may_run_without_a_card
@@ -1810,3 +1810,14 @@ def test_repeating_explicit_context_when_adding_repository_is_not_narrowing(cont
             at=T0 + 1,
             reason="changed context",
         )
+
+
+def test_both_ledger_readers_and_view_agree_on_sub_float_retained_gap():
+    policy = make(ceiling=pc.Ceiling(2, spent_before=1.0000000000000002))
+    ledger = pc.SpendLedger(2, 3600)
+    for amount in (1, 1e-40):
+        ledger.record(policy.name, amount, T0)
+    for reader in (ledger.spend, ledger.spend_now):
+        assert not pc.evaluate([policy], request(), at=T0, spend=reader).may_run_without_a_card
+        view = pc.class_view(policy, spend=reader(policy.name, at=T0, since=T0), at=T0)
+        assert view["remaining"] is None
