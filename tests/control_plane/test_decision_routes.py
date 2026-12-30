@@ -246,3 +246,18 @@ def test_enable_overrides_for_existing_urgent_selections(decisions):
     assert not call()[1]["items"][0]["urgent"]
     server.decisions.schedule = schedule_from({"times": [off], "urgency_override_enabled": True})
     assert [i["decision_id"] for i in call("/digest")[1]["items"]] == [item]
+
+
+def test_decision_audit_rejects_credential_bearing_drafts_and_references(decisions):
+    server, _, conn, run = decisions
+    credential = "ghp_" + "P7z2" * 10
+    for field in (
+        {"context": {"notes": [credential]}},
+        {"title": credential},
+        {"context": {credential: "detail"}},
+    ):
+        with pytest.raises(InboxError, match="credential"):
+            server.decisions.submit(draft(**field), source_ref="sensitive")
+    with pytest.raises(InboxError, match="credential"):
+        server.decisions.submit(draft(), source_ref=credential)
+    assert run(conn.fetchval("SELECT count(*) FROM console_decision")) == 0

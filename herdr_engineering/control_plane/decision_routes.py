@@ -28,7 +28,7 @@ from .decision_inbox import (
 )
 from .project_planning import TENANT
 from .projection_history import DurableHistoryUnavailable
-from .redact import redact_payload
+from .redact import redact_payload, redact_text
 
 PENDING = """ FROM console_decision d
     WHERE tenant_id=$1 AND NOT routine AND NOT EXISTS
@@ -65,9 +65,21 @@ def _plain(value):
     return value
 
 
+def _sensitive_key(value):
+    if isinstance(value, dict):
+        return any(
+            redact_text(key) != key or _sensitive_key(nested) for key, nested in value.items()
+        )
+    if isinstance(value, list):
+        return any(_sensitive_key(entry) for entry in value)
+    return False
+
+
 def _snapshot(draft):
     data = {f.name: getattr(draft, f.name) for f in fields(DecisionDraft)}
     data["context"] = _plain(_frozen(data["context"]))
+    if redact_payload(data) != data or _sensitive_key(data):
+        raise InboxError("decision must not contain credentials")
     raw = json.dumps(data, sort_keys=True, allow_nan=False)
     if len(raw) > 65536:
         raise InboxError("decision snapshot too large")
@@ -151,6 +163,8 @@ class DecisionService:
 
     def submit(self, draft: DecisionDraft, *, source_ref: str) -> str | None:
         _label(source_ref, 256)
+        if redact_text(source_ref) != source_ref:
+            raise InboxError("source reference must not contain credentials")
         raw = _snapshot(draft)
         try:
             # Persist eligibility, then apply the operator's current override on every read.
