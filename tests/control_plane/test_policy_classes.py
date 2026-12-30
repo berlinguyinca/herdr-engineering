@@ -1307,3 +1307,20 @@ def test_digest_accepts_full_length_project_name():
     action = request(project="a" * 64)
     decision = pc.evaluate([cls()], action, spend=charges())
     pc.audit_digest([pc.audit_record(decision, action)], now=T0)
+
+
+def test_spend_reader_cannot_erase_history_on_widening():
+    policy = make(ceiling=pc.Ceiling(25, spent_before=7))
+    decision = pc.evaluate([policy], request(estimated_cost=19), spend=charges(0))
+    assert not decision.may_run_without_a_card
+
+
+@pytest.mark.parametrize("key", pc.SCOPE_FIELDS)
+def test_scope_constructor_rejects_null_fields(key):
+    with pytest.raises(pc.PolicyClassError):
+        pc.Scope(**{key: None})
+
+
+def test_empty_widening_cannot_advance_revision():
+    with pytest.raises(pc.PolicyClassError):
+        pc.widen(cls(), "scope", {}, actor="gert", at=T0, reason="no change")

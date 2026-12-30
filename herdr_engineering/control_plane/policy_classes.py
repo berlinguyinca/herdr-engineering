@@ -228,6 +228,8 @@ class Scope:
     def __post_init__(self) -> None:
         for name in SCOPE_FIELDS:
             value = getattr(self, name)
+            if value is None:
+                raise PolicyClassError(f"scope.{name} cannot be null")
             entries = _entries(value, f"scope.{name}", _GLOB)
             object.__setattr__(self, name, entries)
 
@@ -597,7 +599,9 @@ def _ceiling_refusal(
             return "the caller has no spend cap on record for this class, so none can be enforced"
         cap = policy.ceiling.cap if spend_caps is None else spend_caps[policy.name]
         cap_value = min(policy.ceiling.cap, _amount(cap, "spend ceiling"))
-        spent = _amount(spend(policy.name, at=at), "recorded spend")
+        spent = max(
+            policy.ceiling.spent_before, _amount(spend(policy.name, at=at), "recorded spend")
+        )
     except (
         Exception
     ):  # A failed budget source must never authorize an action or leak connection details.
@@ -735,6 +739,8 @@ def widen(
         # scope: only additions, and a scope may never shrink.
         additions = _scope_additions(policy.scope, value)
         changed = dataclasses.replace(policy, scope=_merge_scope(policy.scope, additions))
+        if changed.scope == policy.scope:
+            raise PolicyClassError("a widening must add scope")
     return dataclasses.replace(
         changed, revision=policy.revision + 1, widened_at=at, widened_by=actor, widen_reason=reason
     )
