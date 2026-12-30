@@ -334,7 +334,7 @@ function llmSpend(params, ago) {
 
 // ---- analytics ----------------------------------------------------------------------------------------------------------------------------
 const analytics = (kind) => {
-  if (kind === 'missions') return { total: 38, completed: 24, completion_rate: 63, by_stage: { planning: 3, implementation: 7, verification: 4, review: 3, done: 21 } };
+  if (kind === 'sessions') return { total: 57, by_status: { working: 25, waiting: 19, blocked: 13 } };
   if (kind === 'models') return { total_sessions: 57, models: { 'claude-sonnet-4-5': { sessions: 26, messages: 4180 }, 'qwen3-35b-a3b': { sessions: 15, messages: 2962 }, 'claude-opus-4-1': { sessions: 9, messages: 877 }, 'gpt-5-codex': { sessions: 7, messages: 640 } } };
   if (kind === 'hosts') return { total: 4, healthy: 2, unavailable: 2 };
   if (kind === 'tokens') {

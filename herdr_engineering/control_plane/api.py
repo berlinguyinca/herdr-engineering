@@ -3971,8 +3971,8 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                 return self._json({"events": evs})
             if resource == "analytics":
                 kind = parts[4]
-                if kind == "missions":
-                    return self._json(r.mission_analytics())
+                if kind == "sessions":
+                    return self._json(r.session_analytics())
                 if kind == "models":
                     return self._json(r.model_analytics())
                 if kind == "hosts":

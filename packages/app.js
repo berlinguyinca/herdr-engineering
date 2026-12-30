@@ -267,7 +267,7 @@ const ROUTES = {
   '/activity': viewActivity,
   '/communications': () => mountCommunications(root, client),
   '/analytics': viewAnalytics,
-  '/analytics/missions': viewAnalytics,
+  '/analytics/sessions': viewAnalytics,
   '/analytics/models': viewAnalytics,
   '/analytics/hosts': viewAnalytics,
   '/analytics/tokens': viewAnalytics,
@@ -426,7 +426,7 @@ const BACK_LINK_SKELETON = '<div><span class="hd-skeleton hd-skeleton--line" sty
 function routeSkeleton(match, parts) {
   const back = match.startsWith('/missions/:id') || match === '/herd/session/:id' ? BACK_LINK_SKELETON : match === '/llm/session/:id' || match.startsWith('/analytics') || match.startsWith('/pr/') ? '<p style="font-size:13px"><span class="hd-skeleton hd-skeleton--line" style="display:inline-block;vertical-align:middle">&nbsp;</span></p>' : '';
   const piMission = match === '/missions/:id' && (safeDecode(parts[1]) || '').startsWith('pi:');
-  const rows = piMission ? 1 : match === '/missions/:id/tests' || match === '/analytics/models' || match === '/analytics/hosts' || match === '/deployments' || match === '/ai-sync' ? 2 : match === '/missions/:id/reviews' ? 4 : match === '/missions/:id' || match.startsWith('/llm') || match === '/herd/session/:id' || match === '/analytics' || match === '/analytics/missions' ? 8 : match === '/fabric-services' || match.startsWith('/pr/') ? 2 : match.startsWith('/services') || match.endsWith('-services') ? 7 : 5;
+  const rows = piMission ? 1 : match === '/missions/:id/tests' || match === '/analytics/models' || match === '/analytics/hosts' || match === '/deployments' || match === '/ai-sync' ? 2 : match === '/missions/:id/reviews' ? 4 : match === '/missions/:id' || match.startsWith('/llm') || match === '/herd/session/:id' || match === '/analytics' || match === '/analytics/sessions' ? 8 : match === '/fabric-services' || match.startsWith('/pr/') ? 2 : match.startsWith('/services') || match.endsWith('-services') ? 7 : 5;
   return `<div data-skeleton aria-busy="true" role="status" aria-label="Loading page">${back}<div class="hd-live-head"><div class="hd-skeleton hd-skeleton--title"></div></div>${skeleton('page content', { rows, height: 64, bare: true })}</div>`;
 }
 
@@ -1197,7 +1197,7 @@ async function viewActivity(_parts, revision) {
   return mountActivity(root, client, { data, missionTitles });
 }
 
-// /analytics and /analytics/{missions,models,tokens,hosts}: one mounted view per sub-page.
+// /analytics and /analytics/{sessions,models,tokens,hosts}: one mounted view per sub-page.
 async function viewAnalytics(parts, revision) {
   const sub = parts[1] || '';
   const data = await loadAnalytics(client, sub);

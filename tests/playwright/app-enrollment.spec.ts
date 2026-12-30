@@ -26,6 +26,11 @@ for (const width of [390, 1440]) {
     ).toHaveText("1");
     await expect(page.locator("[data-analytics-links] a")).toHaveCount(4);
     await expect(page.locator('a[href="#/analytics/stages"]')).toHaveCount(0);
+    await page.getByRole("link", { name: "View session status" }).click();
+    await expect(page.locator("[data-session-status]")).toContainText("working");
+    await expect(page.locator('[data-field="sessions.total"]')).toHaveText("1");
+    await page.getByRole("link", { name: "Inspect agents" }).click();
+    await expect(page).toHaveURL(/#\/herd$/);
     await page.goto("/#/settings");
     await page.getByText("Connect the HerdR app").click();
     await page.getByRole("button", { name: "Show enrollment codes" }).click();

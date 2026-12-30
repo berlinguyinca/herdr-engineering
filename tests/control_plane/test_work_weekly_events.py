@@ -252,10 +252,11 @@ def test_workspace_lifecycle_is_not_completed_work(world):
     clock.at("2026-11-03T10:00:00+00:00")
     repo.upsert_mission("herdr-ws:w1", title="Workspace", stage="active")
     repo.set_mission_stage("herdr-ws:w1", "complete")
-    assert repo.mission_analytics()["total"] == 0
+    assert repo.session_analytics()["total"] == 0
     assert not kinds(get(WEEK)[1])
     assert repo.get_mission("herdr-ws:w1")["stage"] == "complete"
     repo.upsert_session("inside", host_id="h", mission_id="herdr-ws:w1")
+    assert repo.session_analytics()["total"] == 1
     _, body = get(WEEK)
     assert kinds(body) == [("session:h/inside", "started")]
     assert not body["events"][0].get("mission_key")

@@ -185,16 +185,14 @@ def test_events_sequenced_and_recent():
     assert r.recent_events(limit=2)[0]["event_type"] == "SessionToolCalled"
 
 
-def test_mission_analytics_counts_by_stage():
+def test_session_analytics_counts_current_status_once_per_session():
     r = repo.ControlPlaneRepo()
-    r.create_mission("a")
-    m2 = r.create_mission("b")
-    r.set_mission_stage(m2, "failed")
-    r.create_mission("c")
-    a = r.mission_analytics()
-    assert a["by_stage"]["ready"] == 2
-    assert a["by_stage"]["failed"] == 1
-    assert a["total"] == 3
+    assert r.session_analytics() == {"total": 0, "by_status": {}}
+    r.upsert_session("a", status="active", workspace_id="same")
+    r.upsert_session("b", status="active", workspace_id="same")
+    r.upsert_session("c", status="blocked")
+    r.upsert_session("c", status="failed")
+    assert r.session_analytics() == {"total": 3, "by_status": {"active": 2, "failed": 1}}
 
 
 def test_health_reports_self_observability():
@@ -612,3 +610,10 @@ def test_record_token_usage_row_concurrent_identical_request_id_writes_one_event
         assert len(events) == 1
         assert len(r._token_usage) == 1
     assert not errors
+
+
+def test_session_analytics_classifies_invalid_status_as_unknown():
+    r = repo.ControlPlaneRepo()
+    for n, status in enumerate(["working", 3, ["failed"], {"value": "pending"}, " ", None]):
+        r.upsert_session(str(n), status=status)
+    assert r.session_analytics() == {"total": 6, "by_status": {"unknown": 5, "working": 1}}

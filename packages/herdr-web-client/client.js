@@ -802,7 +802,7 @@ export class HerdrClient {
     return this.request(`/api/v1/attention/${action}`, { method: 'POST', body });
   }
 
-  analytics(kind = 'missions') {
+  analytics(kind = 'sessions') {
     return this.request(`/api/v1/analytics/${encodeURIComponent(kind)}`);
   }
 

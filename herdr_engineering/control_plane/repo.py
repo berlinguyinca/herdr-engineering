@@ -3820,16 +3820,17 @@ class ControlPlaneRepo:
         return value if isinstance(value, dict) else {}
 
     # ------------------------------------------------------------- analytics
-    def mission_analytics(self):
-        by_stage = {}
-        for key, m in self._missions.items():
-            if key.startswith("herdr-ws:"):
-                continue
-            by_stage[m["stage"]] = by_stage.get(m["stage"], 0) + 1
-        total = sum(by_stage.values())
-        completed = by_stage.get("complete", 0)
-        return {"total": total, "completed": completed,
-                "completion_rate": _pct(completed, total), "by_stage": by_stage}
+    def session_analytics(self):
+        """Count each session once, using its most recent status."""
+        with self._event_lock:
+            rows = tuple(self._sessions.values())
+        counts = {}
+        for row in rows:
+            status = row.get("status")
+            if not isinstance(status, str) or not status.strip():
+                status = "unknown"
+            counts[status] = counts.get(status, 0) + 1
+        return {"total": len(rows), "by_status": dict(sorted(counts.items()))}
 
     def model_analytics(self):
         usage = {}

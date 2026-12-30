@@ -1,4 +1,4 @@
-// Analytics pages as mounted views (/analytics, /analytics/{missions,models,tokens,hosts}).
+// Analytics pages as mounted views (/analytics, /analytics/{sessions,models,tokens,hosts}).
 // Each page is a pure render of its payload morphed into place, so an identical refresh writes
 // nothing and a changed counter writes only its own node (every counter sits in a data-field).
 import { morph } from './patch.js';
@@ -6,7 +6,7 @@ import { liveRefresher } from './refresh-bus.js';
 import { snapshotText, animateChanges } from './motion.js';
 import { escapeHtml as esc } from './herdr-web-components/util.js';
 
-const TITLES = { '': 'Analytics', missions: 'Analytics', models: 'Model analytics', tokens: 'Token usage', hosts: 'Host analytics', stages: 'Stage analytics', usage: 'Usage' };
+const TITLES = { '': 'Analytics', sessions: 'Session status', models: 'Model analytics', tokens: 'Token usage', hosts: 'Host analytics', stages: 'Stage analytics', usage: 'Usage' };
 
 const DASHBOARD_STYLE = `<style>
       .an-dashboard{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));gap:var(--density-gap,16px);align-items:start;width:100%}.an-panel{min-width:0;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:var(--density-panel-padding,16px)}.an-panel h2{font-size:16px;margin:0 0 12px}.an-panel p{font-size:12px;color:var(--text-secondary)}
@@ -17,6 +17,7 @@ const DASHBOARD_STYLE = `<style>
     </style>`;
 
 export async function loadAnalytics(client, sub = '') {
+  if (sub === 'sessions') return { sessions: await client.analytics('sessions') };
   if (sub === 'models') return { models: await client.analytics('models') };
   if (sub === 'tokens') return { tokens: await client.analytics('tokens') };
   if (sub === 'hosts') return { hosts: await client.analytics('hosts') };
@@ -50,7 +51,7 @@ function dashboard({ models, hosts }) {
   const modelEntries = Object.entries(models.models || {});
   return `${DASHBOARD_STYLE}
     <div class="an-dashboard">
-      <section class="an-panel" data-analytics-panel="sessions"><h2>Agent sessions</h2><div class="an-value">${field('models.total_sessions', models.total_sessions)}</div><a href="#/herd">Inspect agents</a></section>
+      <section class="an-panel" data-analytics-panel="sessions"><h2>Agent sessions</h2><div class="an-value">${field('models.total_sessions', models.total_sessions)}</div><a href="#/analytics/sessions">View session status</a></section>
       <section class="an-panel" data-analytics-panel="fleet"><h2>Fleet health</h2><div class="an-pairs"><div>${field('hosts.healthy', hosts.healthy, 'strong')}<span>healthy</span></div><div>${field('hosts.unavailable', hosts.unavailable, 'strong')}<span>unavailable</span></div></div><p>${field('hosts.total', hosts.total, 'span')} hosts reporting</p></section>
       <section class="an-panel" data-analytics-panel="models"><h2>Model coverage</h2><div class="an-value">${field('models.count', modelEntries.length)} <span>models</span></div><ul class="an-model-list">${modelEntries.slice(0, 4).map(([model, usage]) => `<li data-key="${esc(model)}"><span>${esc(model)}</span><strong data-field="model.sessions">${esc(usage.sessions)}</strong></li>`).join('') || '<li><span>No model usage recorded</span></li>'}</ul></section>
       <section class="an-panel" data-analytics-panel="views"><h2>Explore analytics</h2><nav class="an-links" data-analytics-links aria-label="Analytics views"><a href="#/analytics/models"><strong>Models</strong><span>Agent distribution by model</span></a><a href="#/analytics/hosts"><strong>Hosts</strong><span>Reported fleet health</span></a><a href="#/analytics/tokens"><strong>Token usage</strong><span>Requests and tokens by project</span></a><a href="#/analytics/usage"><strong>Usage</strong><span>Tokens by model and resources by kind</span></a></nav></section>
@@ -69,6 +70,14 @@ export function usageStrip({ models = {}, hosts = {} } = {}) {
     ${tile('Hosts healthy', hosts.healthy ?? 0, `${hosts.unavailable ?? 0} unavailable of ${hosts.total ?? 0}`)}
     ${tile('Models in use', modelCount, `${models.total_sessions ?? 0} agent sessions`)}</div>
     <nav class="us-links" aria-label="More usage detail"><a href="#/analytics/models">Models</a><a href="#/analytics/hosts">Hosts</a><a href="#/analytics/tokens">Token usage</a><a href="#/analytics/usage">Resources</a></nav></section>`;
+}
+
+function sessionsPage({ sessions }) {
+  return `${DASHBOARD_STYLE}<section class="an-panel" data-session-status>
+    <h2>Sessions by current status</h2>
+    <p>${field('sessions.total', sessions.total)} total · <a href="#/herd">Inspect agents</a></p>
+    ${sessionBars(sessions.by_status)}
+  </section>`;
 }
 
 function modelsPage({ models: { models, total_sessions } }) {
@@ -122,10 +131,10 @@ function stagesPage({ stages }) {
     <table class="hd-table"><thead><tr><th>Stage</th><th>p50</th><th>p95</th><th>Runs</th></tr></thead>
     <tbody>${rows || '<tr><td colspan="4">No closed stage runs recorded yet.</td></tr>'}</tbody></table>
     <h3 style="margin-top:20px">In progress</h3>
-    ${inProgress.length ? `<ul class="an-model-list">${inProgress.map(([mission, stagesList]) => `<li data-key="${esc(mission)}"><span>${esc(mission)}</span><strong>${esc(stagesList.join(', '))}</strong></li>`).join('')}</ul>` : '<p class="hd-card__sub">No mission is currently mid-stage.</p>'}`;
+    ${inProgress.length ? `<ul class="an-model-list">${inProgress.map(([workId, stagesList]) => `<li data-key="${esc(workId)}"><span>${esc(workId)}</span><strong>${esc(stagesList.join(', '))}</strong></li>`).join('')}</ul>` : '<p class="hd-card__sub">No mission is currently mid-stage.</p>'}`;
 }
 
-// Token counts by model and resource totals by kind (mission-scoped usage).
+// Token counts by model and resource totals by kind.
 function usagePage({ usage }) {
   const tokens = usage.tokens || {};
   const byModel = Object.entries(tokens.by_model || {});
@@ -150,7 +159,7 @@ function usagePage({ usage }) {
     <tbody>${resRows || '<tr><td colspan="4">No resource usage recorded.</td></tr>'}</tbody></table>`;
 }
 
-const PAGES = { '': dashboard, missions: dashboard, models: modelsPage, tokens: tokensPage, hosts: hostsPage, stages: stagesPage, usage: usagePage };
+const PAGES = { '': dashboard, sessions: sessionsPage, models: modelsPage, tokens: tokensPage, hosts: hostsPage, stages: stagesPage, usage: usagePage };
 
 const CHANGING = '[data-field], .hd-table td, herdr-metric .hd-metric__value';
 const changeKey = (el) => el.closest('herdr-metric')?.getAttribute('label') ?? el;
