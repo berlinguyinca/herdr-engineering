@@ -12,10 +12,10 @@ Mode: **local source audit + local host inspection**. No live Hindsight server w
 - No `~/.config/herdr-memory/config.json` on this host; no memory/hindsight containers in local `docker ps`. **Live server health, version, bank inventory, token scopes: UNKNOWN from this host.** Remote hosts (`beast`, `bender`) not yet probed.
 
 ## Existing client facts (from source, `src/herdr_memory/{client,transport,cli}.py`, 639 LOC)
-- Banks: exactly `<project>-facts` and `<project>-summaries`. **No global, infra, or mission scope.** No bank inheritance.
+- Banks: exactly `<project>-facts` and `<project>-summaries`. **Only project scope.** No bank inheritance.
 - Harness allow-list: claude, pi, codex, opencode (matches the supported set).
 - Recall: `POST /memories/recall`, budget low, 2000 tokens, types world+experience; exact-query SQLite cache keyed by credential fingerprint; stale cache served when `Unavailable`; tombstone filter by `document_id`. Result is passed through raw: **no normalized memory_id/revision/status/provenance**.
-- Retain: facts require `explicit=True` or evidence refs; metadata carries project/harness/kind/explicit/evidence only (**no host, session, mission, commit, PR**). Idempotency is by caller-supplied `document_id`; default is a random UUID (not evidence-stable).
+- Retain: facts require `explicit=True` or evidence refs; metadata carries project/harness/kind/explicit/evidence only (**no host, session, commit, PR**). Idempotency is by caller-supplied `document_id`; default is a random UUID (not evidence-stable).
 - Write path: durable SQLite outbox, ordered, per-namespace flock, credential fingerprint pinning, rejected writes removed (not reported as success). Returns `state` of `queued|delivered|cancelled`. Cache cleared on any write/sync (correction invalidation exists, coarse).
 - No supersession/revision: only `forget` (tombstone + DELETE); re-save of forgotten id is refused.
 - Transport: HTTPS required off-loopback, redirects refused, 4 MiB response cap, 429/5xx => `Unavailable`; default timeout 5 s (Pi needs 250 ms; must be per-call).
@@ -43,6 +43,6 @@ Exact hook event names per harness to be confirmed by P02 before any config edit
 - `herdr-fleet` HEAD `bee6f11`: plan/check only; no apply safety (consistent with spec). `herdr-handoff` HEAD `3051d8c` (matches the installer pin).
 
 ## Gaps vs. the spec (drive P01–P05)
-1. No global/infra/mission banks; 2. no normalized record/provenance/revision; 3. no supersession; 4. outcome vocabulary differs (`delivered/queued/cancelled`); 5. per-call timeout; 6. Pi provider not Hindsight-backed; 7. no `herdr-eng memory` commands; 8. handoff packages carry no memory refs; 9. no dashboard memory route; 10. Rakazo pre-outbox drop; 11. herdr_memory not installed or pinned in herdr-engineering.
+1. No global/infra banks; 2. no normalized record/provenance/revision; 3. no supersession; 4. outcome vocabulary differs (`delivered/queued/cancelled`); 5. per-call timeout; 6. Pi provider not Hindsight-backed; 7. no `herdr-eng memory` commands; 8. handoff packages carry no memory refs; 9. no dashboard memory route; 10. Rakazo pre-outbox drop; 11. herdr_memory not installed or pinned in herdr-engineering.
 
 ## Release readiness: **BLOCKED** for live cross-host verification — no reachable Hindsight endpoint or credentials configured on this host.
