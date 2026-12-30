@@ -775,9 +775,9 @@ def test_one_answer_for_every_reason_a_question_cannot_be_asked(cx):
     assert len(seen) == 1 and next(iter(seen))[0] == 404
 
 
-def _mission_with_thread(cx):
-    cx.s.link_mission(cx.alice, cx.room, {"mission_id": "m-1", "members": ["bob", "alice"]})
-    node(cx.feed, "task:m", scope="mission", room_id=cx.room, mission_id="m-1", label="secret mission thing")
+def _workspace_with_thread(cx):
+    cx.thread_grant = link(cx,ws="ws-thread")
+    node(cx.feed, "task:m", scope="room", room_id=cx.room, workspace_id="ws-thread", label="secret subject")
     cx.s.add_member(cx.alice, cx.room, {"user_id": "mallory", "role": "contributor"})
     st, out = ask(cx, target=("user", "alice"), subject="task:m")
     assert st == 201
@@ -789,16 +789,19 @@ def _threads(cx, who):
 
 
 def test_the_consultation_thread_is_visible_exactly_to_those_who_see_the_subject(cx):
-    cid = _mission_with_thread(cx)
-    assert len(_threads(cx, cx.alice)) == 1 and len(_threads(cx, cx.bob)) == 1     # mission members
+    cid = _workspace_with_thread(cx)
+    assert len(_threads(cx, cx.alice)) == 1 and len(_threads(cx, cx.bob)) == 1
+    cx.s.unlink_workspace(cx.alice,cx.room,cx.thread_grant["link_id"])
     m = user(cx.s, "mallory")
-    assert _threads(cx, m) == [] and _threads(cx, cx.carol) == []                  # room members outside the mission
+    assert _threads(cx, m) == [] and _threads(cx, cx.carol) == []
     for who in (m, cx.carol):
         body = json.dumps([lineage(cx, who), cx.s.graph_read(who, ["lineage", "events"], {"room_id": cx.room})])
-        assert cid not in body and "hcn-consult" not in body and "secret mission thing" not in body
+        assert cid not in body and "hcn-consult" not in body and "secret subject" not in body
         assert err(cx.s.graph_read, who, ["nodes", "thread:hcn-consult." + cid], {"room_id": cx.room})[0] == 404
     # a workspace-scoped subject: the thread carries the workspace, so it hides when that grant goes
-    assert any(n["id"].endswith(cid) for n in _threads(cx, cx.alice))
+    assert not _threads(cx,cx.alice)
+    link(cx,ws="ws-thread")
+    assert any(n["id"].endswith(cid) for n in _threads(cx,cx.alice))
 
 
 def test_a_subject_whose_scope_cannot_be_carried_publishes_no_thread(cx):
@@ -826,7 +829,7 @@ def test_a_rebuilt_projection_equals_the_live_one_including_links_and_threads(cx
     node(cx.feed, "task:d", room_id=cx.room, workspace_id="ws-2")
     l2 = mk(cx, "task:a", "task:d")[1]["link"]["link_id"]
     cx.s.revoke_link(cx.bob, cx.room, l2)
-    _mission_with_thread(cx)
+    _workspace_with_thread(cx)
     live = cx.repo.graph.snapshot()
     fresh = ControlPlaneRepo()
     fresh.import_state(json.loads(json.dumps(cx.repo.export_state(), default=str)))

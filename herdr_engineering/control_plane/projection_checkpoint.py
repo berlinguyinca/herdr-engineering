@@ -29,6 +29,7 @@ from .stream_policy import CORE_TYPES
 # NO_STATE_CHANGE: command receipt output changes only. Stored envelopes and replay are unchanged.
 # NO_STATE_CHANGE: decision snapshots and resolutions have their own SQL tables outside journal replay.
 # NO_STATE_CHANGE: architecture reads check workspace grants at request time. Link storage and replay are unchanged.
+# NO_STATE_CHANGE: checkpoints keep the collaboration log rows unchanged. Retired room links are refused when read.
 # NO_STATE_CHANGE: opt-in session graph writes affect future events only. Stored graph replay is unchanged.
 # NO_STATE_CHANGE: offline quarantine preserves the original journal fields and leaves recovery logic unchanged.
 # v4 preserves native workspace identity and label on session replay.

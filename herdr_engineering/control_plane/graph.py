@@ -275,9 +275,8 @@ def validate_lineage(event_type: str, payload: Any, *, strict: bool = True) -> d
 # ------------------------------------------------------------- visibility
 # A scope LABEL is a plain scope string, or for a ``room``/``mission`` scope that names its
 # context the tuple ``(scope, context_id, room_id, workspaces)``: a room label has ``room_id`` None and
-# ``context_id`` the room; a MISSION label is bound to the room that linked it (``room_id`` required,
-# otherwise the label is the bare operator-only ``mission``), so another room's owner linking the same
-# mission id gains nothing. ``workspaces`` is
+# ``context_id`` the room. ``mission`` is a RETIRED scope kept so stored events still get a label: with or
+# without a context only an operator can read it, and no room membership or link grants it to a member. ``workspaces`` is
 # the tuple (the audience's room must also hold links to them) where ``workspaces`` is a sorted tuple
 # of the workspace ids the audience's room must also be linked to (empty = no workspace gate).
 # Labels form a meet-semilattice (narrower = fewer readers):
@@ -320,8 +319,9 @@ def _lrank(label) -> int:
 
 
 def _ctx_visible(principal: dict, label: tuple) -> bool:
-    """Membership check of a contextual label. Operators are trusted for every room/mission (as
-    before); any other principal needs a server-built ``access`` snapshot of HCN membership."""
+    """Membership check of a contextual label. Operators are trusted for every context; any other
+    principal needs a server-built ``access`` snapshot of HCN membership, which covers rooms only. A
+    contextual ``mission`` label (retired) is therefore never visible to a member."""
     if principal.get("kind") == "operator":
         return True
     access = principal.get("access")
@@ -331,8 +331,8 @@ def _ctx_visible(principal: dict, label: tuple) -> bool:
     scope, cid, rid, wss = label
     if scope == "room":
         return cid in access["rooms"] and all((cid, w) in access["room_ws"] for w in wss)
-    # a mission is readable through THE room that linked it, and only by the people that link lists
-    return (rid, cid) in access["room_missions"] and all((rid, w) in access["room_ws"] for w in wss)
+    # Room membership cannot revive a retired scope.
+    return False
 
 
 def _widen_labels(cur: tuple, label) -> tuple:
@@ -365,10 +365,11 @@ def can_see(principal: dict | None, scope, writers: frozenset | None) -> bool:
     * ``org``: any authenticated fleet key (never a ``member`` principal, see below).
     * bare ``room`` / ``mission`` (no context id on the event): only an
       ``operator`` principal. Fail closed.
-    * contextual ``(room|mission, id, workspace?)``: an operator, or a ``member``
+    * contextual ``(room, id, workspace?)``: an operator, or a ``member``
       principal (built by the HCN service for one request) whose current
-      membership covers that room/mission and, when the event names a workspace,
+      membership covers that room and, when the event names a workspace,
       whose room holds a viewing link to it (see ``_ctx_visible``).
+    * contextual ``mission`` (retired): only an ``operator`` principal.
     * ``private``: only the object's writers (owner + operator-set
       ``co_writers``); nobody else, operators included.
     * anything unrecognised or an unauthenticated principal: hidden.
