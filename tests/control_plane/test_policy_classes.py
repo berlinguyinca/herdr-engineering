@@ -1456,3 +1456,15 @@ def test_allowed_rows_require_valid_class_name(name):
 
 def test_empty_segment_does_not_match_scope():
     assert not cls().scope.covers("repo", "acme/")
+
+
+@pytest.mark.parametrize("path", ["acme/.", "acme/.."])
+def test_dot_segments_do_not_match_scope(path):
+    assert not cls().scope.covers("repo", path)
+
+
+def test_incomplete_spend_history_is_flagged_and_has_no_recommendation():
+    policy = make(ceiling=pc.Ceiling(25, spent_before=24))
+    report = pc.audit_digest([], classes=[policy], now=T0)
+    assert report["anomalies"] and report["totals"][0]["near_ceiling"]
+    assert report["recommendations"] == []

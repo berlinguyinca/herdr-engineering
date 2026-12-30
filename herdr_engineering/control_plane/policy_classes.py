@@ -241,7 +241,11 @@ class Scope:
     def covers(self, kind: str, name: str) -> bool:
         """True when ``kind``/``name`` is inside this scope. An unknown kind is never covered."""
         field_name = _SCOPE_FIELD_FOR.get(kind)
-        if field_name is None or not isinstance(name, str) or not _CONCRETE.fullmatch(name):
+        try:
+            _text(name, _CONCRETE, "target name")
+        except PolicyClassError:
+            return False
+        if field_name is None:
             return False
         return _glob_hits(getattr(self, field_name), name)
 
@@ -1229,6 +1233,7 @@ def audit_digest(
     known = set(seen_targets)
     anomalies: list[str] = clusters
     summaries = []
+    incomplete = set()
     for policy in classes:
         name = policy.name
         total = totals.get(
@@ -1242,6 +1247,11 @@ def audit_digest(
         )
         if total["currency"] != policy.ceiling.currency:
             raise PolicyClassError("currency mismatch for configured class")
+        retained = Fraction(str(policy.ceiling.spent_before))
+        if total["spend"] < retained:
+            incomplete.add(name)
+            anomalies.append(f"{name} audit history is missing retained spend")
+            total = {**total, "spend": retained}
         near = total["spend"] >= Fraction(str(NEAR_CEILING_SHARE)) * Fraction(str(caps[name]))
         if near:
             anomalies.append(f"{name} reached {total['spend']:g} of its {caps[name]:g} ceiling")
@@ -1268,7 +1278,7 @@ def audit_digest(
                 if (class_name, target) not in known:
                     known.add((class_name, target))
                     anomalies.append(f"first-time target {target} executed inside {class_name}")
-    recommendations = _recommend(summaries, caps, now)
+    recommendations = _recommend([r for r in summaries if r["class"] not in incomplete], caps, now)
     return {
         "now": now,
         "rows": len(parsed),
