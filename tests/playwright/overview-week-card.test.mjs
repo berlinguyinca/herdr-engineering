@@ -319,3 +319,19 @@ test('visible polling picks up a finish between two running snapshots only once'
  await page.clock.runFor(20000);
  assert.equal(calls,2);
 }));
+
+test('a delayed first activity response can reveal a finish missing from the initial history',async()=>withPage(async(page,base)=>{
+ let calls=0, release;
+ const pending=new Promise(resolve=>{release=resolve});
+ await boot(page,base,'/overview',withFlag(async(p,url)=>{
+  if(p==='/api/v1/activity'){
+   await pending;
+   return {events:[{event_id:'stop',entity_type:'session',entity_id:'s-1',event_type:'SessionTerminated'}]};
+  }
+  if(p===WEEKLY)return {events:++calls===1?[]:[ev('finished','beast/s-1','2025-12-31T12:00:00Z',{entity_id:'s-1',host_id:'beast',evidence:{ref:'stop'}})],coverage:{complete:false,horizon:'2025-12-01T12:00:00Z'}};
+  return rawHandler(p,url);
+ }));
+ await until(async()=>/history from/.test(await page.locator(card).innerText()),'initial history');
+ release();
+ await until(()=>calls===2,'reconcile first activity response',2000);
+}));

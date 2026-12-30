@@ -527,6 +527,11 @@ export function mountOverview(container, client, { freshness = () => null, workC
     container.querySelectorAll('[data-overview-stamp]').forEach(el=>{el.textContent=formatDuration(Math.max(0,now-Date.parse(el.dataset.overviewStamp)));});
   }
   const terminalEvents = new Set();
+  const pendingEvents = new Set();
+  function hasUnrecordedFinish() {
+    const seen = new Set(records(data.weeklyHistory?.events).map(event=>event.evidence?.ref));
+    return [...pendingEvents].some(id=>!seen.has(id));
+  }
   function newTerminalEvent(events) {
     let found=false;
     for (const event of records(events)) {
@@ -537,6 +542,7 @@ export function mountOverview(container, client, { freshness = () => null, workC
             ['finished','failed'].includes(recordOutcome(event.payload || {})));
       if (!terminal) continue;
       terminalEvents.add(key);
+      if (workCenter) pendingEvents.add(key);
       if (terminalEvents.size>500) terminalEvents.delete(terminalEvents.values().next().value);
       found=true;
     }
@@ -550,13 +556,13 @@ export function mountOverview(container, client, { freshness = () => null, workC
       if (objectSource ? !response || (key==='attention' ? !response.disabled && !Array.isArray(response.items) : key==='health' ? typeof response.status!=='string' : key==='ci' ? typeof response.available!=='boolean' : key==='fleet' ? !Array.isArray(response.components) : !Array.isArray(response.reviews)) : !Array.isArray(response?.[field])) throw new Error('Invalid response');
       // Query history after the first successful snapshot, so its finish
       // evidence cannot predate the terminal state we have just observed.
-      const newFinish = key==='activity' && newTerminalEvent(response.events) && !!states.activity?.loaded;
+      const newFinish = key==='activity' && newTerminalEvent(response.events);
       const refreshHistory = key==='sessions' && (reconcileHistory || !states.sessions?.loaded ||
           hasNewSessionOutcome(data.sessions,response.sessions) || Date.now() >= retryHistoryAt);
       data[key==='activity' ? 'events' : key]=objectSource ? response : records(response?.[field]);
       if(key==='attention' && response.disabled)data.attention=null;
       states[key]={loaded:true,error:false,...(key==='attention' && response.disabled ? {disabled:true} : {})};
-      if (newFinish && states.sessions?.loaded) loadWeekly();
+      if (newFinish && !weeklyAbort && hasUnrecordedFinish()) loadWeekly();
       if (refreshHistory) {reconcileHistory=false;loadWeekly();}
       chip.ok(key); draw();
     },
@@ -610,6 +616,7 @@ export function mountOverview(container, client, { freshness = () => null, workC
     const controller=new AbortController();
     weeklyAbort=controller;
     weeklyPending=false;
+    pendingEvents.clear();
     retryHistoryAt=Infinity;
     states.weekly={loaded:false,error:states.weekly?.error || false};
     const timeout=setTimeout(()=>controller.abort(),15000);
@@ -631,7 +638,7 @@ export function mountOverview(container, client, { freshness = () => null, workC
         weeklyAbort=null;
         if(!disposed){
           draw();
-          if(weeklyPending && !states.weekly.error)void loadWeekly();
+          if(!states.weekly.error && (weeklyPending || hasUnrecordedFinish()))void loadWeekly();
         }
       }
     }
