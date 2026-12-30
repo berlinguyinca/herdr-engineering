@@ -404,3 +404,24 @@ def test_scheme_less_clone_still_checks_root_relative_forge_conflict():
     view = snapshot()
     view["repos"][0].update(clone_url="github.com/org/frontend.git",forge_url="/another/app")
     assert annotate_ci(view,records())["repos"][0]["repository_id"] is None
+
+
+def test_protocol_relative_repository_is_checked():
+    view=snapshot()
+    view["repos"][0]["repository"]="//other.test/org/frontend"
+    assert annotate_ci(view,records())["repos"][0]["repository_id"] is None
+
+
+def test_nested_relative_web_link_is_not_a_conflicting_qualified_clone():
+    view=snapshot()
+    path="team.dev/sub/app"
+    view["repos"][0].update(repository=path,forge_url=path,clone_url="https://gitlab.com/"+path+".git")
+    assert annotate_ci(view,records())["repos"][0]["repository_id"]=="gitlab.com/"+path
+
+
+def test_inventory_conflict_survives_reannotation():
+    view=snapshot()
+    view["repos"][0]["forge_host"]="other.example"
+    first=annotate_ci(view,records())
+    assert first["repos"][0]["repository_id"] is None
+    assert annotate_ci(first,records())["repos"][0]["repository_id"] is None

@@ -112,27 +112,35 @@ def _forge_link(value, host, identity=None):
 
 def _identities(record, *, inventory=None):
     result = set()
+    if record.get("repository_identity_conflict"):
+        return {None}
     host = _origin(record.get("forge_host"))
     if record.get("forge_host") is not None and not host:
         return {None}
     fields = ("repository_id", "forge_url", "repository_url", "repo_url", "clone_url", "repository")
     # Resolve the origin before interpreting any relative web link. A nested
     # namespace may contain dots and must not supply a competing hostname.
-    anchors = set()
+    anchors, fallback = set(), set()
     for field in fields:
         raw = record.get(field)
         if not isinstance(raw, str):
             continue
-        if field != "repository" or "://" in raw or raw.startswith("//") or "@" in raw:
-            absolute = canonical_repository(_forge_link(raw, None))
-            if absolute:
+        absolute = canonical_repository(_forge_link(raw, None))
+        if absolute:
+            if field in {"clone_url","repository_id"} or "://" in raw or raw.startswith("//") or "@" in raw:
                 anchors.add(absolute)
+            elif field != "repository":
+                fallback.add(absolute)
+    if not anchors and not host:
+        anchors = fallback
     anchor = inventory or (next(iter(anchors)) if len(anchors) == 1 else None)
     if anchor and not host:
         host = anchor.split("/",1)[0]
     for field in fields:
         value = record.get(field)
-        if field.endswith("_url"):
+        if isinstance(value,str) and value.strip().startswith("//"):
+            value = _forge_link(value,host,anchor)
+        elif field.endswith("_url"):
             value = _forge_link(value, host, anchor)
         elif field == "repository" and host and isinstance(value,str) and not value.startswith("/"):
             # Inventory repository is the relative forge path, including
@@ -250,7 +258,10 @@ def annotate_ci(view, repo, *, repository_languages=None):
     by_id, by_name = defaultdict(list), defaultdict(list)
     projects = defaultdict(set)
     for record in result.get("repos", []):
-        identity = _identity(record)
+        identities = _identities(record)
+        identity = next(iter(identities)) if len(identities)==1 else None
+        if identities and not identity:
+            record["repository_identity_conflict"] = True
         language = repository_language(record.get("language"))
         language_source = "provider_repository" if language else "unknown"
         if language is None and identity and identity.startswith("github.com/"):
