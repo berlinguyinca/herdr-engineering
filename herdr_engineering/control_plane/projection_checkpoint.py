@@ -35,6 +35,7 @@ from .stream_policy import CORE_TYPES
 # NO_STATE_CHANGE: publishing in an isolated process uses the identical projection and codec.
 # v5 restricts inspector associations to session, checkout, handoff and review context.
 PROJECTION_SCHEMA_VERSION = 5
+# NO_STATE_CHANGE: the weekly remediation report folds watcher receipts from SQL on request. Replay never calls it.
 # NO_STATE_CHANGE: provider scope validation affects new admissions only. Stored events replay unchanged.
 # NO_STATE_CHANGE: candidate comparisons are read-only fork views. Tool classification and process discovery run outside replay.
 # NO_STATE_CHANGE: rollout help and local Pi recovery plans do not affect server replay.
@@ -49,7 +50,6 @@ PROJECTION_SCHEMA_VERSION = 5
 # NO_STATE_CHANGE: private replay rows are released after recovery. Export reconstructs the same private history.
 # NO_STATE_CHANGE: the standalone snapshot helper and unused worker step are outside projection checkpoints.
 # NO_STATE_CHANGE: session analytics counts the existing session records without changing stored state.
-# NO_STATE_CHANGE: watcher permissions are stored separately and never enter the journal replay.
 # NO_STATE_CHANGE: optional account exports read existing events without changing replay.
 # NO_STATE_CHANGE: live pruning follows recovery and leaves the checkpoint replay windows intact.
 # NO_STATE_CHANGE: Build tracing uses its own local SQLite registry and is outside control-plane replay.
