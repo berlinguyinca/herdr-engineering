@@ -358,10 +358,18 @@ def test_postgres_duplicate_restores_evicted_receipt_in_ledger(database):
 
 
 def test_stored_session_paths_are_not_decoded_or_stripped_twice():
-    for source, persisted in (("app.git.git","app.git"),("app%252Erepo","app%2Erepo")):
+    from herdr_engineering.control_plane.ci_performance import annotate_performance
+
+    for source, persisted, collision in (("app.git.git","app.git","app"), ("app%252Erepo","app%2Erepo","app.repo")):
         repo = ControlPlaneRepo()
         IngestService(repo).ingest(event("session","s",{"clone_url":"https://git/owner/"+source,"commit_sha":SHA}))
         assert repo.get_session("s")["repository_id"] == "git/owner/"+persisted
-        view = ci_view()
-        view["repos"][0]["forge_url"] = "https://git/owner/app"
-        assert not annotate_ci(view,repo)["pipelines"]["1"][0]["related_sessions"]
+        for path, expected in ((collision,[]), (source,[{"session_id":"s"}])):
+            view = ci_view()
+            view["repos"][0].update(repository="owner/"+path,forge_url="https://git/owner/"+path)
+            view["pipelines"]["1"][0]["repository"] = "owner/"+path
+            run = annotate_ci(view,repo)["pipelines"]["1"][0]
+            assert run["related_sessions"] == expected
+            inputs = {"cache_groups":[],"alerts":[],"execution_trends":[dict(run,samples=[run])]}
+            trend = annotate_performance(inputs,repo,view["repos"],{})["execution_trends"][0]
+            assert trend["related_sessions"] == trend["samples"][0]["related_sessions"] == expected

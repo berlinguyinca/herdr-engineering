@@ -162,6 +162,9 @@ def _identities(record, *, inventory=None):
         host = anchor.split("/",1)[0]
     for field in fields:
         value = record.get(field)
+        if field == "repository_id" and anchor and value == anchor:
+            result.add(anchor)
+            continue
         if isinstance(value,str) and value.strip().startswith("/"):
             value = _forge_link(value,host,anchor)
         elif (field == "repository_id" and host and transports and isinstance(value, str)
