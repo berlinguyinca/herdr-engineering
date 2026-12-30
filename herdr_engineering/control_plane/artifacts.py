@@ -127,7 +127,6 @@ class ArtifactStore(ArtifactContextMixin, ArtifactUploadMixin, ArtifactLifecycle
                              agent_id: str | None = None,
                              host_id: str | None = None,
                              session_id: str | None = None,
-                             mission_id: str | None = None,
                              job_id: str | None = None,
                              idempotency_key: str | None = None,
                              report_descriptor: dict | None = None,
@@ -316,15 +315,15 @@ class ArtifactStore(ArtifactContextMixin, ArtifactUploadMixin, ArtifactLifecycle
                 "INSERT INTO artifact_versions (version_id, artifact_id, version_number, "
                 "parent_version_id, base_version_id, state, source_manifest_blob, "
                 "output_manifest, provenance, created_by, agent_id, host_id, session_id, "
-                "mission_id, job_id, committed_at, report_descriptor, validation, origin_room_id, origin_task_id, "
+                "job_id, committed_at, report_descriptor, validation, origin_room_id, origin_task_id, "
                 "origin_issue_ref, origin_project_id, origin_session_ref, origin_agent_ref, model_id, "
                 "prompt_revision, skill_revision, commit_sha, redacted_inputs, parent_version_ids, created_via, "
                 "collaborator_agent_id) VALUES "
-                "($1,$2,$3,$4,$5,'ready',$6,$7::jsonb,$8::jsonb,$9,$10,$11,$12,$13,$14,now(),$15::jsonb,$16::jsonb,"
-                "$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27::jsonb,$28::text[],$29,$30)",
+                "($1,$2,$3,$4,$5,'ready',$6,$7::jsonb,$8::jsonb,$9,$10,$11,$12,$13,now(),$14::jsonb,$15::jsonb,"
+                "$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26::jsonb,$27::text[],$28,$29)",
                 version_id, artifact_id, version_number, parents[0] if parents else None, base_version_id,
                 source_manifest_blob, output_json, provenance_json, created_by, agent_id,
-                host_id, session_id, mission_id, job_id, report_json, validation_json,
+                host_id, session_id, job_id, report_json, validation_json,
                 origin_columns["origin_room_id"], origin_columns["origin_task_id"],
                 origin_columns["origin_issue_ref"], origin_columns["origin_project_id"],
                 origin_columns["origin_session_ref"], origin_columns["origin_agent_ref"],
@@ -379,7 +378,6 @@ class ArtifactStore(ArtifactContextMixin, ArtifactUploadMixin, ArtifactLifecycle
             "agent_id": agent_id,
             "host_id": host_id,
             "session_id": session_id,
-            "mission_id": mission_id,
             "job_id": job_id,
             "report_descriptor": report_descriptor,
             "validation": validation,
@@ -981,6 +979,18 @@ class ArtifactStore(ArtifactContextMixin, ArtifactUploadMixin, ArtifactLifecycle
                     pass
         return normalized
 
+    @staticmethod
+    def _public_version(row):
+        if row is None:
+            return None
+        fields = ("version_id", "artifact_id", "version_number", "parent_version_id", "base_version_id", "state",
+                  "source_manifest_blob", "output_manifest", "provenance", "validation", "created_by", "agent_id",
+                  "host_id", "session_id", "job_id", "created_at", "committed_at", "report_descriptor", "origin_room_id",
+                  "origin_task_id", "origin_issue_ref", "origin_project_id", "origin_session_ref", "origin_agent_ref",
+                  "model_id", "prompt_revision", "skill_revision", "commit_sha", "redacted_inputs", "purged_at",
+                  "parent_version_ids", "created_via", "collaborator_agent_id")
+        return ArtifactStore._row({key: row[key] for key in fields if key in row})
+
     async def get_version(self, version_id: str,
                           artifact_id: str | None = None) -> dict | None:
         if artifact_id is None:
@@ -990,13 +1000,13 @@ class ArtifactStore(ArtifactContextMixin, ArtifactUploadMixin, ArtifactLifecycle
             row = await self._conn.fetchrow(
                 "SELECT * FROM artifact_versions "
                 "WHERE version_id=$1 AND artifact_id=$2", version_id, artifact_id)
-        return self._row(row)
+        return self._public_version(row)
 
     async def list_versions(self, artifact_id: str) -> list[dict]:
         rows = await self._conn.fetch(
             "SELECT * FROM artifact_versions WHERE artifact_id=$1 "
             "ORDER BY version_number DESC", artifact_id)
-        return [self._row(row) for row in rows]
+        return [self._public_version(row) for row in rows]
 
     async def list_records(self, *, principal_id: str, query: str | None = None,
                            artifact_type: str | None = None, status: str | None = None,
@@ -1257,60 +1267,31 @@ class ArtifactStore(ArtifactContextMixin, ArtifactUploadMixin, ArtifactLifecycle
         rows = await self._conn.fetch("SELECT * FROM artifact_build_jobs")
         return [self._row(row) for row in rows]
 
-    async def ensure_binding_context(self, *, mission: dict | None = None,
-                                     session: dict | None = None) -> None:
-        """Materialize server-observed records needed by artifact binding FKs.
-
-        Callers resolve these records from the trusted repo projection, never
-        from upload fields. Existing durable rows remain authoritative.
-        """
-        if mission is None and session is None:
+    async def ensure_binding_context(self, *, session: dict | None = None) -> None:
+        """Materialize only an observed session. Never invent hosts or replace durable state."""
+        if session is None:
             return
-        mission_key = (mission.get("mission_key") or mission.get("mission_id")) if mission else None
-        session_mission = ((session.get("mission_key") or session.get("mission_id"))
-                           if session else None)
-        if mission is not None and (not mission_key or not mission.get("title")):
-            raise ArtifactError("observed mission identity and title are required")
-        if session is not None and not session.get("session_id"):
+        if not session.get("session_id"):
             raise ArtifactError("observed session identity is required")
-        if mission_key and session_mission and mission_key != session_mission:
-            raise ArtifactError("observed mission and session binding conflict")
+        fields = ("session_id","host_id","workspace_id","pane_id","terminal_id","repository_id",
+                  "commit_sha","worktree_id","agent_role","model","status","branch","created_at","updated_at")
+        payload = {key: session[key] for key in fields if session.get(key) is not None}
         async with _transaction(self._conn):
-            if mission is not None:
-                await self._conn.execute(
-                    "INSERT INTO missions (mission_id, title, purpose, repository, branch, worktree, "
-                    "owner, stage, status, created_at, updated_at, completed_at, cwd) "
-                    "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,COALESCE($10,now()),COALESCE($11,now()),$12,$13) "
-                    "ON CONFLICT (mission_id) DO NOTHING",
-                    mission_key, mission["title"], mission.get("purpose"), mission.get("repository"),
-                    mission.get("branch"), mission.get("worktree"), mission.get("owner"),
-                    mission.get("stage") or "unknown", mission.get("status") or "unknown",
-                    self._sql_timestamp(mission.get("created_at")),
-                    self._sql_timestamp(mission.get("updated_at")),
-                    self._sql_timestamp(mission.get("completed_at")), mission.get("cwd"))
-            if session is not None:
-                # A session's observed host ID alone does not prove a hosts row.
-                # Preserve that provenance in payload without fabricating a host.
-                # A mission may also lag its session in the projection: reference
-                # only an existing SQL row and retain the observed ID in payload.
-                await self._conn.execute(
-                    "INSERT INTO sessions (session_id, mission_id, title, purpose, agent_role, model, "
-                    "status, stage, started_at, last_activity, ended_at, payload, cwd, branch) "
-                    "VALUES ($1,(SELECT mission_id FROM missions WHERE mission_id=$2),"
-                    "$3,$4,$5,$6,$7,$8,COALESCE($9,now()),$10,$11,$12::jsonb,$13,$14) "
-                    "ON CONFLICT (session_id) DO NOTHING",
-                    session["session_id"], session_mission, session.get("title"), session.get("purpose"),
-                    session.get("agent_role"), session.get("model"), session.get("status") or "unknown",
-                    session.get("stage"),
-                    self._sql_timestamp(session.get("started_at") or session.get("created_at")),
-                    self._sql_timestamp(session.get("last_activity") or session.get("updated_at")),
-                    self._sql_timestamp(session.get("ended_at")),
-                    json.dumps(self._jsonable(session)), session.get("cwd"), session.get("branch"))
+            await self._conn.execute(
+                "INSERT INTO sessions (session_id, title, purpose, agent_role, model, "
+                "status, stage, started_at, last_activity, ended_at, payload, cwd, branch) "
+                "VALUES ($1,$2,$3,$4,$5,$6,$7,COALESCE($8,now()),$9,$10,$11::jsonb,$12,$13) "
+                "ON CONFLICT (session_id) DO NOTHING",
+                session["session_id"],session.get("title"),session.get("purpose"),
+                session.get("agent_role"),session.get("model"),session.get("status") or "unknown",session.get("stage"),
+                self._sql_timestamp(session.get("started_at") or session.get("created_at")),
+                self._sql_timestamp(session.get("last_activity") or session.get("updated_at")),
+                self._sql_timestamp(session.get("ended_at")),json.dumps(self._jsonable(payload)),
+                session.get("cwd"),session.get("branch"))
 
     async def register(self, *, original_filename: str, mime_type: str,
                        data: bytes, artifact_type: str = "other",
                        created_by: str | None = None,
-                       mission_id: str | None = None,
                        session_id: str | None = None,
                        retention_class: str = "temporary") -> str:
         digest = hashlib.sha256(data).hexdigest()
@@ -1328,9 +1309,8 @@ class ArtifactStore(ArtifactContextMixin, ArtifactUploadMixin, ArtifactLifecycle
                 "VALUES ($1,$2,$3,$4,$5,$6,$7,'rustfs',$8,'available',$9)",
                 aid, original_filename, mime_type, artifact_type, created_by,
                 len(data), digest, key, retention_class)
-        if mission_id or session_id:
-            await self.attach(aid, mission_id=mission_id,
-                              session_id=session_id, created_by=created_by)
+            if session_id:
+                await self.attach(aid, session_id=session_id, created_by=created_by)
         return aid
 
     async def get(self, artifact_id: str) -> dict | None:
@@ -1343,15 +1323,14 @@ class ArtifactStore(ArtifactContextMixin, ArtifactUploadMixin, ArtifactLifecycle
             raise ArtifactError(f"no artifact {artifact_id}")
         return await asyncio.to_thread(self._rf.get, row["storage_key"], row["sha256"])
 
-    async def attach(self, artifact_id: str, *, mission_id=None,
-                     session_id=None, stage=None, created_by=None,
+    async def attach(self, artifact_id: str, *, session_id=None, stage=None, created_by=None,
                      workspace_id=None, room_id=None, issue_ref=None,
                      commit_sha=None) -> int:
         await self._conn.execute(
-            "INSERT INTO artifact_bindings (artifact_id, mission_id, session_id, "
+            "INSERT INTO artifact_bindings (artifact_id, session_id, "
             " stage, created_by, workspace_id, room_id, issue_ref, commit_sha) "
-            "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
-            artifact_id, mission_id, session_id, stage, created_by,
+            "VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
+            artifact_id, session_id, stage, created_by,
             workspace_id, room_id, issue_ref, commit_sha)
         return 1
 

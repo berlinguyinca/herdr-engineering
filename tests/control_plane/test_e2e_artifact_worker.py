@@ -139,32 +139,24 @@ def test_binding_context_persists_only_observed_canonical_records(isolated_schem
         conn = await isolated_schema()
         try:
             repo = ControlPlaneRepo(now=lambda: 1767225600.0)
-            mission = repo.upsert_mission("shared", title="Observed mission", stage="testing", source="autospec")
-            session = repo.upsert_session("observed-session", mission_id="shared", source="autospec",
+            session = repo.upsert_session("observed-session", workspace_id="shared", source="autospec",
                                           host_id="observed-event-only-host", status="idle")
             store = ArtifactStore(conn, Blobs())
-            await store.ensure_binding_context(mission=mission, session=session)
-            mission_row = await conn.fetchrow("SELECT * FROM missions")
+            await store.ensure_binding_context(session=session)
             session_row = await conn.fetchrow("SELECT * FROM sessions")
-            assert mission_row["mission_id"] == "autospec:shared"
-            assert mission_row["status"] == mission["status"]
-            assert mission_row["created_at"] == mission_row["updated_at"] == datetime(2026, 1, 1, tzinfo=UTC)
-            assert session_row["mission_id"] == "autospec:shared"
             assert session_row["host_id"] is None
             assert session_row["status"] == "idle"
             assert session_row["started_at"] == session_row["last_activity"] == datetime(2026, 1, 1, tzinfo=UTC)
             assert await conn.fetchval("SELECT count(*) FROM hosts") == 0
             aid = await store.register(original_filename="linked.txt", mime_type="text/plain", data=b"bound bytes",
-                                       mission_id="autospec:shared", session_id="observed-session")
+                                       session_id="observed-session")
             assert await store.download(aid) == b"bound bytes"
             assert await conn.fetchval("SELECT session_id FROM artifact_bindings WHERE artifact_id=$1", aid) == "observed-session"
-            await conn.execute("UPDATE missions SET status='completed'")
             await conn.execute("UPDATE sessions SET status='stopped'")
-            await store.ensure_binding_context(mission=mission, session=session)
-            assert await conn.fetchval("SELECT status FROM missions") == "completed"
+            await store.ensure_binding_context(session=session)
             assert await conn.fetchval("SELECT status FROM sessions") == "stopped"
             await store.ensure_binding_context()
-            assert await conn.fetchval("SELECT count(*) FROM missions") == 1
+            assert await conn.fetchval("SELECT count(*) FROM sessions") == 1
         finally:
             await conn.close()
     asyncio.run(main())
@@ -251,34 +243,27 @@ def test_job_event_allowed_source_states_are_enforced_in_sql(isolated_schema):
     asyncio.run(main())
 
 
-def test_session_without_mission_projection_keeps_provenance_and_allows_binding(isolated_schema):
+def test_session_provenance_and_binding_survive_new_workspace_sessions(isolated_schema):
     import json
 
     async def main():
         conn = await isolated_schema()
         try:
             store = ArtifactStore(conn, Blobs())
-            session = {"session_id": "early-session", "mission_id": "not-yet-projected",
-                       "mission_key": "autospec:not-yet-projected", "mission_source": "autospec",
+            session = {"session_id": "early-session", "workspace_id": "shared",
                        "status": "active", "created_at": "2026-01-01T00:00:00+00:00",
                        "updated_at": "2026-01-01T00:00:01+00:00"}
             await store.ensure_binding_context(session=session)
             row = await conn.fetchrow("SELECT * FROM sessions WHERE session_id=$1", session["session_id"])
-            assert row["mission_id"] is None
             assert json.loads(row["payload"]) == session
-            assert await conn.fetchval("SELECT count(*) FROM missions") == 0
             aid = await store.register(original_filename="early.txt", mime_type="text/plain",
                                        data=b"early session upload", session_id=session["session_id"])
             assert await store.download(aid) == b"early session upload"
             assert await conn.fetchval("SELECT session_id FROM artifact_bindings WHERE artifact_id=$1", aid) == session["session_id"]
-            # A subsequent session can reference the exact SQL mission once it exists.
-            await store.ensure_binding_context(mission={"mission_id": "not-yet-projected",
-                "mission_key": "autospec:not-yet-projected", "title": "Now observed",
-                "status": "active", "created_at": session["created_at"], "updated_at": session["updated_at"]})
             later = {**session, "session_id": "later-session"}
             await store.ensure_binding_context(session=later)
-            assert await conn.fetchval("SELECT mission_id FROM sessions WHERE session_id=$1", later["session_id"]) == session["mission_key"]
-            assert await conn.fetchval("SELECT count(*) FROM missions") == 1
+            assert await conn.fetchval("SELECT count(*) FROM sessions") == 2
+            assert await conn.fetchval("SELECT session_id FROM artifact_bindings WHERE artifact_id=$1", aid) == session["session_id"]
         finally:
             await conn.close()
     asyncio.run(main())

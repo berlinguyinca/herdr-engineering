@@ -162,7 +162,7 @@ def safe_filename(name: str) -> str:
 
 
 async def ingest(store, data: bytes, *, declared_type: str | None, filename: str, created_by: str,
-                 mission_id: str | None = None) -> dict:
+                 session_id: str | None = None) -> dict:
     """Triage, then register ONLY accepted bytes with the existing ``ArtifactStore`` (so its ``ArtifactRegistered``
     event feeds the intelligence bridge unchanged). Quarantined and rejected bytes are never written anywhere; the
     caller records the returned metadata (sha256, verdict, reasons) as the evidence that they were seen and refused.
@@ -173,5 +173,5 @@ async def ingest(store, data: bytes, *, declared_type: str | None, filename: str
     if result.verdict == "accept":
         out["artifact_id"] = await store.register(
             original_filename=safe_filename(filename), mime_type=result.sniffed_type, data=data,
-            artifact_type="email_attachment", created_by=created_by, mission_id=mission_id, retention_class="temporary")
+            artifact_type="email_attachment", created_by=created_by, session_id=session_id, retention_class="temporary")
     return out
