@@ -529,3 +529,9 @@ def test_comparison_uses_only_explicit_issue_and_worker_identity(fk):
     assert rows[named]["issue_id"] == "org/project#7"
     assert rows[named]["worker_session_id"] == "worker-03"
     assert rows[unnamed]["issue_id"] is None and rows[unnamed]["worker_session_id"] is None
+
+
+@pytest.mark.parametrize("value", [" worker", "worker ", "work\ner", "a" * 257, 1, None])
+def test_candidate_identity_rejects_malformed_ids(value):
+    from herdr_engineering.control_plane.forks import _identifier
+    assert _identifier(value) is None
