@@ -22,8 +22,8 @@ from .stream_policy import CORE_TYPES
 # checkpoints: bump ONLY when the reducers or the capsule format change in a
 # way that alters restored state. See
 # docs/operations/projection-schema-version.md. A reducer-file change without a
-# NO_STATE_CHANGE: watcher permissions are stored separately and never enter the journal replay.
 # bump or an explicit NO_STATE_CHANGE marker fails the guard test.
+# NO_STATE_CHANGE: watcher permissions are stored separately and never enter the journal replay.
 # NO_STATE_CHANGE: command receipt output changes only. Stored envelopes and replay are unchanged.
 # NO_STATE_CHANGE: decision snapshots and resolutions have their own SQL tables outside journal replay.
 # v4 preserves native workspace identity and label on session replay.
