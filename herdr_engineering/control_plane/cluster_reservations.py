@@ -142,6 +142,13 @@ async def release(conn: asyncpg.Connection, operation: str) -> bool:
         )
 
 
+async def snapshot(conn: asyncpg.Connection) -> dict:
+    """The policy in force and its outstanding holds, read together."""
+    async with conn.transaction(isolation="repeatable_read", readonly=True):
+        revision, policy = await _current(conn)
+        return {"revision": revision, "policy": policy, "usage": await _usage(conn)}
+
+
 async def _view(conn, operator, actor, command):
     async with conn.transaction(isolation="read_committed"):
         await _lock(conn)

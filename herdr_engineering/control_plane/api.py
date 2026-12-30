@@ -569,6 +569,8 @@ class ControlPlaneServer:
                 delegation_adapter_resolver=_resolver)
         else:
             self.assistant = assistant_service
+        from .slurm_capacity import CapacityReader
+        self.capacity_reader = CapacityReader(self.assistant.config["placement"]["slurm"])
         self._build_assistant_apps(assistant_apps_dsn)
         self._build_reminders(assistant_apps_dsn)
         from .ingest import IngestService
@@ -3787,6 +3789,9 @@ def _make_handler(server, public=False, operator=False, fabric=False):
             if resource == "scheduler" and parts[4:] == ["capacity"]:
                 from .cluster_reservations import route as capacity_route
                 return capacity_route(self, server)
+            if resource == "scheduler" and parts[4:] == ["capacity", "report"]:
+                from .slurm_capacity import route as capacity_report_route
+                return capacity_report_route(self, server)
             if resource == "scheduler" and parts[4:] == ["accounting"]:
                 from .pipeline_accounting import route as accounting_route
                 return accounting_route(self, server)
