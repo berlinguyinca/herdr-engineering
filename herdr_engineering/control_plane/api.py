@@ -3717,6 +3717,16 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                 from .watcher_admission import route_stop
                 return route_stop(self, server, parts[4:])
             r = server.repo
+            if resource == "boards":
+                if (not server._keys or len(self.headers.get_all("X-API-Key") or []) != 1
+                        or self._role() not in ("viewer", "operator")):
+                    return self._json({"error": "authenticated board access required"}, 403)
+                if len(parts) != 4:
+                    return self._json({"error": "not found"}, 404)
+                if "?" in self.path:
+                    return self._json({"error": "unsupported board filter"}, 400)
+                from .console_boards import snapshot
+                return self._json(snapshot(server, self._lineage_handoffs()))
             if resource in ("projects", "timeline"):
                 if (not server._keys or len(self.headers.get_all("X-API-Key") or []) != 1
                         or self._role() not in ("viewer", "operator")):

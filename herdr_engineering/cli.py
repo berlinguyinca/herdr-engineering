@@ -653,7 +653,7 @@ def _build_parser(only: str | None = None) -> argparse.ArgumentParser:
     asub = p.add_subparsers(dest="artifacts_command", required=True)
     p2 = asub.add_parser("publish", help="publish bytes to the artifact workspace")
     p2.add_argument("--title", required=True); p2.add_argument("--kind", required=True)
-    p2.add_argument("--project", required=True); p2.add_argument("--mission", required=True)
+    p2.add_argument("--project", required=True); p2.add_argument("--session", required=True)
     p2.add_argument("--media-type"); p2.add_argument("--repo"); p2.add_argument("--worktree")
     p2.add_argument("--machine"); p2.add_argument("--revision"); p2.add_argument("--name")
     p2.add_argument("data", help="path to file to publish")
@@ -664,7 +664,6 @@ def _build_parser(only: str | None = None) -> argparse.ArgumentParser:
     p2.add_argument("--filename", default=None)
     p2.add_argument("--mime", default="application/octet-stream")
     p2.add_argument("--session", default=None)
-    p2.add_argument("--mission", default=None)
     p2.add_argument("--api-key-file", default=None,
                     help="file (mode 0600) holding the X-API-Key; a bare POST /artifacts needs the operator role")
     p2.set_defaults(func=_cmd_art_upload)
@@ -1234,7 +1233,7 @@ def _build_parser(only: str | None = None) -> argparse.ArgumentParser:
     # browser / review -----------------------------------------------------
     p = sub.add_parser("browser", help="browser preview (spec 0070)")
     p.add_argument("url"); p.add_argument("--viewport", default="desktop")
-    p.add_argument("--project", default="preview"); p.add_argument("--mission", default="browser")
+    p.add_argument("--project", default="preview"); p.add_argument("--session")
     p.add_argument("--machine"); p.add_argument("--json", action="store_true")
     p.set_defaults(func=_cmd_browser)
     p = sub.add_parser("review", help="Plannotator review integration (spec 0070)")
@@ -2890,7 +2889,7 @@ def _cmd_art_publish(args) -> int:
     data = Path(args.data).read_bytes()
     res = FilesystemArtifactWorkspace().publish_bytes(
         title=args.title, kind=args.kind, data=data, project=args.project,
-        mission_or_session=args.mission, media_type=args.media_type,
+        producer_session_id=args.session, media_type=args.media_type,
         repository=args.repo, worktree_id=args.worktree, machine_id=args.machine,
         revision=args.revision, rel_name=args.name)
     _print_json({"ok": res.ok, "status": res.status, "error": res.error,
@@ -2942,8 +2941,6 @@ def _cmd_art_upload(args) -> int:
     query = {"filename": args.filename or path.name, "mime": args.mime}
     if args.session:
         query["session_id"] = args.session
-    if args.mission:
-        query["mission_id"] = args.mission
     req = urllib.request.Request(
         f"{base}/api/v1/artifacts?{urlencode(query)}", data=path.read_bytes(),
         method="POST", headers={"Content-Type": args.mime, **({"X-API-Key": key} if key else {})})
@@ -4586,7 +4583,7 @@ def _cmd_browser(args) -> int:
     if not adapter.available:
         adapter = NoopBrowserAdapter(artifacts=artifacts)
     cap = adapter.capture(args.url, viewport=args.viewport, project=args.project,
-                          mission=args.mission, machine_id=args.machine)
+                          session_id=args.session, machine_id=args.machine)
     if args.json:
         _print_json({"ok": cap.ok, "url": cap.url,
                      "artifact": cap.artifact.to_dict() if cap.artifact else None,
