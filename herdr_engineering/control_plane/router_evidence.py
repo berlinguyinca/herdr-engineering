@@ -211,16 +211,26 @@ class Router:
                 and (stamp < prior or (stamp == prior and not locked["visible_until"]))
             ):
                 raise ValueError("outdated authorization")
-            if allowed is not True or stamp + TTL_MS <= int(now.timestamp() * 1000):
+            if allowed is not True:
                 return await self._refresh(key, locked, False, stamp)
             if not locked["registry_fingerprint"]:
                 # Dispatch is durable but registration may still be in flight.
                 return {"state": "unknown"}
+            if stamp + TTL_MS <= int(now.timestamp() * 1000):
+                return await self._refresh(key, locked, False, stamp)
             name = self.handoff_id(key)
             with registry.repo._event_lock:
                 row = registry.get(name)
                 stream = list(registry.repo._events.get(("handoff", name), ()))
-            if not row or not isinstance(principals, dict):
+            if (
+                not isinstance(row, dict)
+                or not isinstance(principals, dict)
+                or not isinstance(row.get("fingerprint"), str)
+                or not all(
+                    isinstance(row.get(field), dict) for field in ("source", "target", "created_by")
+                )
+                or not isinstance(row.get("history"), list)
+            ):
                 return await self._refresh(key, locked, False, stamp)
             principals = dict(principals)
             if not isinstance(principals.get(key.sender), str) or not isinstance(
@@ -248,12 +258,15 @@ class Router:
                 return await self._refresh(key, locked, False, stamp)
             observed = {}
             for seq, event in enumerate(row["history"]):
+                if not isinstance(event, dict) or not isinstance(event.get("state"), str):
+                    return await self._refresh(key, locked, False, stamp)
                 state = event["state"]
                 if not normalize("muse", state):
                     continue
                 actor = event.get("actor") or {}
                 if (
-                    actor.get("id") != principals[key.recipient]
+                    not isinstance(actor, dict)
+                    or actor.get("id") != principals[key.recipient]
                     or actor.get("authenticated_by") != "api_key"
                 ):
                     return await self._refresh(key, locked, False, stamp)

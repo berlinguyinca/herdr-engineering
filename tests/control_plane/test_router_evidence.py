@@ -621,14 +621,17 @@ def test_private_muse_dispatch_refuses_the_viewer_visible_registry(decisions):  
     assert run(conn.fetchval("SELECT count(*) FROM console_router_attempt")) == 0
 
 
-def test_pending_registry_sync_does_not_revoke_dispatch(decisions):  # noqa: F811
+@pytest.mark.parametrize("age", [0, 61000])
+def test_pending_registry_sync_does_not_revoke_dispatch(decisions, age):  # noqa: F811
     _, _, conn, run = decisions
     router = Router(conn)
     key = attempt("muse")
     now = int(time.time() * 1000)
     run(router.send(key, "sent", now, request_fingerprint="a" * 64))
     assert (
-        run(router.sync_muse(key, PrivateMuseRegistry(), allowed=True, authorized_ms=now))["state"]
+        run(router.sync_muse(key, PrivateMuseRegistry(), allowed=True, authorized_ms=now - age))[
+            "state"
+        ]
         == "unknown"
     )
     assert run(conn.fetchval("SELECT checked_ms FROM console_router_attempt")) is None
@@ -678,7 +681,7 @@ def test_registry_replay_requires_complete_history(decisions, fault):  # noqa: F
     )
 
 
-@pytest.mark.parametrize("fault", ["naive", "missing", "garbage", "absent_map", "rebound"])
+@pytest.mark.parametrize("fault", ["naive", "missing", "garbage", "absent_map", "rebound", "actor"])
 def test_untrusted_muse_receipts_withdraw_an_existing_escalation(decisions, fault):  # noqa: F811
     _, call, conn, run = decisions
     key = attempt("muse")
@@ -713,6 +716,8 @@ def test_untrusted_muse_receipts_withdraw_an_existing_escalation(decisions, faul
         del last["source_timestamp"]
     elif fault in ("naive", "garbage"):
         last["source_timestamp"] = "2026-01-01T12:00:00" if fault == "naive" else "bad"
+    elif fault == "actor":
+        last["payload"]["actor"] = "incorrect"
     elif fault == "absent_map":
         principals = None
     else:
