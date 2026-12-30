@@ -1,5 +1,6 @@
 # ruff: noqa: F811  (the public-listener fixture is imported by name)
 """Cross-linking relations (design 2026-10-24, step 2)."""
+
 import json
 import threading
 import urllib.error
@@ -16,13 +17,48 @@ from tests.control_plane.test_collab_public import stack  # noqa: F401
 def _world():
     repo = ControlPlaneRepo()
     repo.upsert_host("beast", "beast", "100.1.1.1")
-    repo.upsert_session("s1", host_id="beast", agent_role="pi", repository_id="github.com/org/app", commit_sha="a"*40, branch="fix/parser")
+    repo.upsert_session(
+        "s1",
+        host_id="beast",
+        agent_role="pi",
+        repository_id="github.com/org/app",
+        commit_sha="a" * 40,
+        branch="fix/parser",
+    )
     repo.upsert_session("s2", host_id="beast", agent_role="pi", parent_session_id="s1")
     repo.upsert_session("s9", host_id="beast", agent_role="pi")
-    repo.upsert_review("r1", repository="github.com/org/app", pull_request_number=214, session_id="s1", reviewer="codex", status="done", verdict="approved")
-    repo.upsert_pull_request("pr1", repository="github.com/org/app", number=214, status="open", branch="fix/parser")
-    repo.observe_ci_pipeline({"repository": "github.com/org/app", "provider_repo_id": 7, "run_number": 12, "revision":"a"*40, "ref":"refs/pull/214/head", "branch": "fix/parser", "state": "success"})
-    repo.observe_ci_pipeline({"repository": "github.com/org/app", "provider_repo_id": 7, "run_number": 13, "branch": "other", "state": "failure"})
+    repo.upsert_review(
+        "r1",
+        repository="github.com/org/app",
+        pull_request_number=214,
+        session_id="s1",
+        reviewer="codex",
+        status="done",
+        verdict="approved",
+    )
+    repo.upsert_pull_request(
+        "pr1", repository="github.com/org/app", number=214, status="open", branch="fix/parser"
+    )
+    repo.observe_ci_pipeline(
+        {
+            "repository": "github.com/org/app",
+            "provider_repo_id": 7,
+            "run_number": 12,
+            "revision": "a" * 40,
+            "ref": "refs/pull/214/head",
+            "branch": "fix/parser",
+            "state": "success",
+        }
+    )
+    repo.observe_ci_pipeline(
+        {
+            "repository": "github.com/org/app",
+            "provider_repo_id": 7,
+            "run_number": 13,
+            "branch": "other",
+            "state": "failure",
+        }
+    )
     svc = repo.register_service("web", "beast", 8080, session_id="s1")
     return repo, svc
 
@@ -37,7 +73,10 @@ def test_session_links_host_parent_child_service_ci_review():
     assert _ids(a, "host") == {"beast"}
     assert {(i["id"], i["relation"]) for i in a["relations"]["agents"]} == {("s2", "child")}
     assert _ids(a, "service") == {svc} and _ids(a, "ci") == {"7:12"} and _ids(a, "review") == {"r1"}
-    assert {(i["id"], i["relation"]) for i in relations.related(repo, "session", "s2")["relations"]["agents"]} == {("s1", "parent")}
+    assert {
+        (i["id"], i["relation"])
+        for i in relations.related(repo, "session", "s2")["relations"]["agents"]
+    } == {("s1", "parent")}
 
 
 def test_host_service_ci_review_pr_project():
@@ -47,13 +86,19 @@ def test_host_service_ci_review_pr_project():
     sv = relations.related(repo, "service", svc)
     assert _ids(sv, "host") == {"beast"} and _ids(sv, "agents") == {"s1"}
     ci = relations.related(repo, "ci", "7:12")
-    assert _ids(ci, "agents") == {"s1"} and _ids(ci, "pr") == {"pr1"} and _ids(ci, "review") == {"r1"}
+    assert (
+        _ids(ci, "agents") == {"s1"} and _ids(ci, "pr") == {"pr1"} and _ids(ci, "review") == {"r1"}
+    )
     rv = relations.related(repo, "review", "r1")
     assert _ids(rv, "agents") == {"s1"} and _ids(rv, "pr") == {"pr1"} and _ids(rv, "ci") == {"7:12"}
     pr = relations.related(repo, "pr", "pr1")
     assert _ids(pr, "review") == {"r1"} and _ids(pr, "ci") == {"7:12"}
     pj = relations.related(repo, "project", "github.com/org/app")
-    assert _ids(pj, "agents") == {"s1"} and _ids(pj, "ci") == {"7:12", "7:13"} and _ids(pj, "pr") == {"pr1"}
+    assert (
+        _ids(pj, "agents") == {"s1"}
+        and _ids(pj, "ci") == {"7:12", "7:13"}
+        and _ids(pj, "pr") == {"pr1"}
+    )
 
 
 def test_unknown_entity_and_bad_input():
@@ -86,9 +131,9 @@ def test_a_failing_source_is_named_partial_not_empty():
 
 def test_labels_are_bounded_and_unprintable_stripped():
     repo = ControlPlaneRepo()
-    repo.upsert_host("h","h","192.0.2.1")
-    repo.upsert_session("s", host_id="h", agent_role="x"*500+"\x00")
-    item=relations.related(repo,"host","h")["relations"]["agents"][0]
+    repo.upsert_host("h", "h", "192.0.2.1")
+    repo.upsert_session("s", host_id="h", agent_role="x" * 500 + "\x00")
+    item = relations.related(repo, "host", "h")["relations"]["agents"][0]
     assert len(item["label"]) <= 120 and "\x00" not in item["label"]
 
 
@@ -112,7 +157,7 @@ def test_route_statuses():
     svr = _serve(repo, allow_open=True)
     try:
         st, body = _get(svr, "/api/v1/related?kind=session&id=s1")
-        assert st == 200 and body["kind"] == "session" and _ids(body,"host")=={"beast"}
+        assert st == 200 and body["kind"] == "session" and _ids(body, "host") == {"beast"}
         assert _get(svr, "/api/v1/related?kind=bogus&id=s1")[0] == 400
         assert _get(svr, "/api/v1/related?kind=session")[0] == 400
         assert _get(svr, "/api/v1/related?kind=session&id=zzz")[0] == 404
@@ -121,38 +166,71 @@ def test_route_statuses():
         svr.shutdown()
 
 
-@pytest.mark.parametrize("path", ["/api/v1/related?kind=session&id=s1", "/entity-links.js", "/entity-refs.js", "/related-panel.js"])
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/api/v1/related?kind=session&id=s1",
+        "/entity-links.js",
+        "/entity-refs.js",
+        "/related-panel.js",
+    ],
+)
 def test_related_does_not_exist_on_the_public_listener(stack, path):
     status, _ = stack.pub.call("GET", path)
     assert status == 404
 
 
 def test_retired_kind_is_not_queryable_even_with_historical_rows():
-    repo=ControlPlaneRepo()
-    repo.upsert_mission("old",title="old")
-    repo.upsert_session("s",mission_id="old")
+    repo = ControlPlaneRepo()
+    repo.upsert_mission("old", title="old")
+    repo.upsert_session("s", mission_id="old")
     with pytest.raises(ValueError):
-        relations.related(repo,"mission","old")
-    assert "mission" not in relations.related(repo,"session","s")["relations"]
+        relations.related(repo, "mission", "old")
+    assert "mission" not in relations.related(repo, "session", "s")["relations"]
 
 
 def test_only_the_explicit_pull_request_reference_links_a_review():
-    repo=ControlPlaneRepo()
-    repo.upsert_session("s",agent_role="pi",repository_id="org/app")
-    repo.upsert_review("r",session_id="s",repository="org/app",pull_request_number=42)
-    for key,slug,num in (("right","org/app",42),("wrong","org/other",42),("next","org/app",43)):
-        repo.upsert_pull_request(key,repository=slug,number=num)
-    assert _ids(relations.related(repo,"review","r"),"pr")=={"right"}
-    assert _ids(relations.related(repo,"pr","right"),"agents")=={"s"}
-    assert not _ids(relations.related(repo,"pr","wrong"),"review")
+    repo = ControlPlaneRepo()
+    repo.upsert_session("s", agent_role="pi", repository_id="org/app")
+    repo.upsert_review("r", session_id="s", repository="org/app", pull_request_number=42)
+    for key, slug, num in (
+        ("right", "org/app", 42),
+        ("wrong", "org/other", 42),
+        ("next", "org/app", 43),
+    ):
+        repo.upsert_pull_request(key, repository=slug, number=num)
+    assert _ids(relations.related(repo, "review", "r"), "pr") == {"right"}
+    assert _ids(relations.related(repo, "pr", "right"), "agents") == {"s"}
+    assert not _ids(relations.related(repo, "pr", "wrong"), "review")
 
 
 def test_bare_repository_cannot_bridge_distinct_forges():
-    repo=ControlPlaneRepo()
-    repo.upsert_session("s",agent_role="pi")
-    repo.upsert_review("r",session_id="s",repository="org/app",pull_request_number=7)
-    for host in ("github.com","gitlab.com"):
-        repo.upsert_pull_request(host,repository=host+"/org/app",number=7)
-    assert not _ids(relations.related(repo,"review","r"),"pr")
-    for host in ("github.com","gitlab.com"):
-        assert not _ids(relations.related(repo,"pr",host),"review")
+    repo = ControlPlaneRepo()
+    repo.upsert_session("s", agent_role="pi")
+    repo.upsert_review("r", session_id="s", repository="org/app", pull_request_number=7)
+    for host in ("github.com", "gitlab.com"):
+        repo.upsert_pull_request(host, repository=host + "/org/app", number=7)
+    assert not _ids(relations.related(repo, "review", "r"), "pr")
+    for host in ("github.com", "gitlab.com"):
+        assert not _ids(relations.related(repo, "pr", host), "review")
+
+
+@pytest.mark.parametrize("suffix", ["pull/42", "commit/" + "a" * 40])
+def test_pipeline_forge_web_links_qualify_session_and_pr(suffix):
+    repo = ControlPlaneRepo()
+    repo.upsert_session("s", repository_id="github.com/org/app", commit_sha="a" * 40)
+    repo.observe_ci_pipeline(
+        {
+            "repository": "org/app",
+            "provider_repo_id": 7,
+            "run_number": 10,
+            "forge_url": "https://github.com/org/app/" + suffix,
+            "revision": "a" * 40,
+            "ref": "refs/pull/42/head",
+        }
+    )
+    for forge in ("github.com", "other.test"):
+        repo.upsert_pull_request(forge, repository=forge + "/org/app", number=42)
+    assert _ids(relations.related(repo, "session", "s"), "ci") == {"7:10"}
+    assert _ids(relations.related(repo, "ci", "7:10"), "pr") == {"github.com"}
+    assert not _ids(relations.related(repo, "pr", "other.test"), "ci")
