@@ -1,7 +1,7 @@
 """Neighbours of one entity (cross-linking design 2026-10-24, step 2).
 
 Computed from the foreign keys the repo already holds (session -> mission/host/branch/
-repository, service -> host/session, test/review/PR -> mission, usage -> session/mission).
+repository, service -> host/session, test/review/PR -> mission, usage -> session).
 The answer carries ids, labels and states only. A source that cannot be read is named in
 ``partial`` instead of showing an empty list that looks like "none".
 """
@@ -146,7 +146,6 @@ def related(repo, kind, entity_id, *, now_llm=True):
             if any(_repo_match(s, row) for s in mine):
                 c.add("ci", _ci_item(row))
         mission_extras(key)
-        extra["llm"] = llm(mission=key)
     elif kind == "session":
         s = by_session.get(entity_id)
         if s is None:
