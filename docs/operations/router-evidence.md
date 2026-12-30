@@ -42,3 +42,9 @@ on `DispatchSnapshotChanged` from the existing event stream. Discard items
 at `expires_at` even without a stream update. The latest 100 visible attempts
 are returned. Missing or conflicting evidence is unknown. See
 [router visibility](router-visibility.md) for the approved sources and thresholds.
+
+Use a dedicated `PrivateMuseRegistry` for this adapter. It is isolated from
+the web repository, viewer lists and generic activity streams. Only opaque
+status references and the reviewed request fingerprint enter that registry.
+Do not attach it to an HTTP listener. On loss of its history, reconcile the
+original delivery from the authoritative owner before refreshing access.

@@ -13,6 +13,7 @@ import asyncpg
 
 from .decision_inbox import DecisionDraft, DecisionInbox, EscalationReason, ItemKind
 from .decision_routes import DecisionService, _snapshot
+from .handoffs import HandoffRegistry
 from .project_planning import TENANT
 from .redact import redact_text
 
@@ -83,6 +84,18 @@ def _time(value, now):
     return value
 
 
+class PrivateMuseRegistry(HandoffRegistry):
+    """Adapter-only status registry. Never shares the web repository or its SSE listeners."""
+
+    def __init__(self, *, snapshot=None, now=None):
+        from .repo import ControlPlaneRepo
+
+        repo = ControlPlaneRepo()
+        if snapshot is not None:
+            repo.import_state(snapshot)
+        super().__init__(repo, now=now)
+
+
 class Router:
     """Server-only. Source adapters resolve current scope and authenticate actors on each call."""
 
@@ -115,6 +128,8 @@ class Router:
 
     async def dispatch_muse(self, key, source_event, sent_ms, registry, request, actor, principals):
         """A trusted adapter supplies the server's current opaque agent-to-principal mapping."""
+        if not isinstance(registry, PrivateMuseRegistry):
+            raise PermissionError("private registry required")
         name = self.handoff_id(key)
         if (
             not principals.get(key.sender)
@@ -134,14 +149,32 @@ class Router:
         fingerprint = handoff_fingerprint(body)
         if not await self.send(key, source_event, sent_ms, request_fingerprint=fingerprint):
             return False
-        row, duplicate = registry.create(body, actor)
-        if duplicate:
-            return False
+        # Keep the reviewed request with its owner. The local registry needs
+        # status identities only, never the actual task body or context.
+        status = {
+            field: body[field]
+            for field in (
+                "handoff_id",
+                "source_agent_id",
+                "target_agent_id",
+                "source_harness",
+                "target_harness",
+            )
+        }
+        status["goal"] = "Private dispatch"
+        status["provenance"] = {"request_fingerprint": fingerprint}
+        with registry.repo._event_lock:
+            if registry.get(name) is not None:
+                return False
+            row, duplicate = registry.create(status, actor)
+            if duplicate:
+                return False
         async with self._write():
             current = await self._current(key)
             if (
                 current["conflicted"]
-                or current["request_fingerprint"] != row["fingerprint"]
+                or current["request_fingerprint"] != fingerprint
+                or current["checked_ms"] is not None
                 or current["registry_fingerprint"] is not None
             ):
                 return False
@@ -154,6 +187,8 @@ class Router:
 
     async def sync_muse(self, key, registry, *, allowed, authorized_ms: int, principals=None):
         """Read an authoritative local registry, never a caller-supplied history."""
+        if not isinstance(registry, PrivateMuseRegistry):
+            raise PermissionError("private registry required")
         async with self._write():
             locked = await self._current(key)
             binding = locked

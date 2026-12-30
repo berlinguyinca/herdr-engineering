@@ -4,7 +4,12 @@ import time
 
 import pytest
 
-from herdr_engineering.control_plane.router_evidence import Attempt, Router, normalize
+from herdr_engineering.control_plane.router_evidence import (
+    Attempt,
+    PrivateMuseRegistry,
+    Router,
+    normalize,
+)
 from tests.control_plane.test_decision_routes import database, decisions  # noqa: F401
 
 
@@ -136,7 +141,7 @@ def test_muse_registry_evidence_requires_an_exact_worker_and_attempt(decisions):
     key = attempt("muse")
     sender = {"kind": "operator", "id": "sender", "authenticated_by": "api_key"}
     actor = {**sender, "id": "worker"}
-    registry = server.handoffs
+    registry = PrivateMuseRegistry()
     name = router.handoff_id(key)
     assert run(
         router.dispatch_muse(
@@ -159,6 +164,7 @@ def test_muse_registry_evidence_requires_an_exact_worker_and_attempt(decisions):
 
 def test_muse_send_commits_before_registry_and_correlates_api_principals(decisions):  # noqa: F811
     server, _, conn, run = decisions
+    registry = PrivateMuseRegistry()
     router = Router(conn)
     key = attempt("muse")
     now = int(time.time() * 1000)
@@ -166,16 +172,16 @@ def test_muse_send_commits_before_registry_and_correlates_api_principals(decisio
     target = {"kind": "agent", "id": "key:0123456789ab", "authenticated_by": "api_key"}
     binding = {"sender": source["id"], "worker": target["id"]}
     request = {"source_harness": "pi", "target_harness": "codex", "goal": "private"}
-    run(router.dispatch_muse(key, "m1", now, server.handoffs, request, source, binding))
+    run(router.dispatch_muse(key, "m1", now, registry, request, source, binding))
     assert run(conn.fetchval("SELECT count(*) FROM console_router_attempt")) == 1
     registry_id = router.handoff_id(key)
-    assert server.handoffs.get(registry_id)["state"] == "queued"
-    server.handoffs.transition(registry_id, "claimed", target)
-    server.handoffs.transition(registry_id, "accepted", target)
+    assert registry.get(registry_id)["state"] == "queued"
+    registry.transition(registry_id, "claimed", target)
+    registry.transition(registry_id, "accepted", target)
     run(
         router.sync_muse(
             key,
-            server.handoffs,
+            registry,
             allowed=True,
             authorized_ms=int(time.time() * 1000),
             principals=binding,
@@ -238,12 +244,11 @@ def test_long_dispatch_and_expired_snapshot_are_not_actionable(decisions):  # no
 
 
 def test_registry_replay_uses_the_same_event_clock(decisions):  # noqa: F811
-    from herdr_engineering.control_plane.handoffs import HandoffRegistry
 
     server, _, conn, run = decisions
     router = Router(conn)
     key = attempt("muse")
-    registry = HandoffRegistry(server.repo, now=lambda: "2025-01-01T00:00:00+00:00")
+    registry = PrivateMuseRegistry(now=lambda: "2025-01-01T00:00:00+00:00")
     name = router.handoff_id(key)
     sender = {"kind": "operator", "id": "sender", "authenticated_by": "api_key"}
     assert run(
@@ -259,7 +264,7 @@ def test_registry_replay_uses_the_same_event_clock(decisions):  # noqa: F811
     )
     registry.transition(name, "claimed", {**sender, "id": "worker"})
     registry.transition(name, "accepted", {**sender, "id": "worker"})
-    for view in (registry, HandoffRegistry(server.repo)):
+    for view in (registry, PrivateMuseRegistry(snapshot=registry.repo.export_state())):
         assert (
             run(router.sync_muse(key, view, allowed=True, authorized_ms=int(time.time() * 1000)))[
                 "state"
@@ -273,10 +278,11 @@ def test_muse_never_redelivers_existing_registry_entries(decisions):  # noqa: F8
     server, _, conn, run = decisions
     key = attempt("muse")
     sender = {"kind": "operator", "id": "sender", "authenticated_by": "api_key"}
+    registry = PrivateMuseRegistry()
     router = Router(conn)
     name = router.handoff_id(key)
     body = {"source_harness": "pi", "target_harness": "codex", "goal": "work"}
-    server.handoffs.create(
+    registry.create(
         {**body, "handoff_id": name, "source_agent_id": "sender", "target_agent_id": "worker"},
         sender,
     )
@@ -285,18 +291,16 @@ def test_muse_never_redelivers_existing_registry_entries(decisions):  # noqa: F8
             key,
             "start",
             int(time.time() * 1000),
-            server.handoffs,
+            registry,
             body,
             sender,
             {"sender": "sender", "worker": "worker"},
         )
     )
     assert (
-        run(
-            router.sync_muse(
-                key, server.handoffs, allowed=True, authorized_ms=int(time.time() * 1000)
-            )
-        )["state"]
+        run(router.sync_muse(key, registry, allowed=True, authorized_ms=int(time.time() * 1000)))[
+            "state"
+        ]
         == "unknown"
     )
 
@@ -354,18 +358,19 @@ def test_conflicting_dispatch_quarantines_and_withdraws_the_original(decisions):
 
 def test_changed_muse_request_invalidates_original_dispatch(decisions):  # noqa: F811
     server, _, conn, run = decisions
+    registry = PrivateMuseRegistry()
     router = Router(conn)
     key = attempt("muse")
     sent = int(time.time() * 1000) - 120000
     body = {"source_harness": "pi", "target_harness": "codex", "goal": "approved task"}
     actor = {"id": "sender", "authenticated_by": "api_key", "kind": "operator"}
     principals = {"sender": "sender", "worker": "worker"}
-    assert run(router.dispatch_muse(key, "new", sent, server.handoffs, body, actor, principals))
-    run(router.sync_muse(key, server.handoffs, allowed=True, authorized_ms=int(time.time() * 1000)))
+    assert run(router.dispatch_muse(key, "new", sent, registry, body, actor, principals))
+    run(router.sync_muse(key, registry, allowed=True, authorized_ms=int(time.time() * 1000)))
     with pytest.raises(ValueError):
         run(
             router.dispatch_muse(
-                key, "new", sent, server.handoffs, {**body, "goal": "different"}, actor, principals
+                key, "new", sent, registry, {**body, "goal": "different"}, actor, principals
             )
         )
     assert run(router.read(key, allowed=True))["state"] == "unknown"
@@ -377,7 +382,7 @@ def test_bad_late_actor_does_not_commit_earlier_receipts(decisions):  # noqa: F8
     router = Router(conn)
     sender = {"kind": "operator", "id": "sender", "authenticated_by": "api_key"}
     actor = {**sender, "id": "worker"}
-    registry = server.handoffs
+    registry = PrivateMuseRegistry()
     name = router.handoff_id(key)
     assert run(
         router.dispatch_muse(
@@ -403,7 +408,6 @@ def test_bad_late_actor_does_not_commit_earlier_receipts(decisions):  # noqa: F8
 
 
 def test_older_registry_cannot_refresh_visible_receipts(decisions):  # noqa: F811
-    from herdr_engineering.control_plane.handoffs import HandoffRegistry
     from herdr_engineering.control_plane.repo import ControlPlaneRepo
 
     server, call, conn, run = decisions
@@ -411,7 +415,7 @@ def test_older_registry_cannot_refresh_visible_receipts(decisions):  # noqa: F81
     router = Router(conn)
     sender = {"kind": "operator", "id": "sender", "authenticated_by": "api_key"}
     actor = {**sender, "id": "worker"}
-    registry = HandoffRegistry(ControlPlaneRepo())
+    registry = PrivateMuseRegistry()
     name = router.handoff_id(key)
     assert run(
         router.dispatch_muse(
@@ -427,7 +431,7 @@ def test_older_registry_cannot_refresh_visible_receipts(decisions):  # noqa: F81
     registry.transition(name, "claimed", actor)
     earlier = ControlPlaneRepo()
     earlier.import_state(registry.repo.export_state())
-    assert HandoffRegistry(earlier).get(name)["state"] == "claimed"
+    assert PrivateMuseRegistry(snapshot=earlier.export_state()).get(name)["state"] == "claimed"
     registry.transition(name, "accepted", actor)
     assert (
         run(router.sync_muse(key, registry, allowed=True, authorized_ms=int(time.time() * 1000)))[
@@ -438,7 +442,10 @@ def test_older_registry_cannot_refresh_visible_receipts(decisions):  # noqa: F81
     assert (
         run(
             router.sync_muse(
-                key, HandoffRegistry(earlier), allowed=True, authorized_ms=int(time.time() * 1000)
+                key,
+                PrivateMuseRegistry(snapshot=earlier.export_state()),
+                allowed=True,
+                authorized_ms=int(time.time() * 1000),
             )
         )["state"]
         == "unknown"
@@ -449,10 +456,11 @@ def test_older_registry_cannot_refresh_visible_receipts(decisions):  # noqa: F81
 def test_generic_writer_cannot_restore_rejected_muse_binding(decisions):  # noqa: F811
     server, call, conn, run = decisions
     key = attempt("muse")
+    registry = PrivateMuseRegistry()
     router = Router(conn)
     now = int(time.time() * 1000)
     run(router.send(key, "unbound", now - 120000))
-    run(router.sync_muse(key, server.handoffs, allowed=True, authorized_ms=int(time.time() * 1000)))
+    run(router.sync_muse(key, registry, allowed=True, authorized_ms=int(time.time() * 1000)))
     with pytest.raises(PermissionError):
         run(router.refresh(key, allowed=True, as_of_ms=int(time.time() * 1000)))
     with pytest.raises(PermissionError):
@@ -463,6 +471,7 @@ def test_generic_writer_cannot_restore_rejected_muse_binding(decisions):  # noqa
 def test_muse_cannot_renew_after_a_later_revocation(decisions):  # noqa: F811
     server, _, conn, run = decisions
     key = attempt("muse")
+    registry = PrivateMuseRegistry()
     router = Router(conn)
     actor = {"kind": "operator", "id": "sender", "authenticated_by": "api_key"}
     stamp = int(time.time() * 1000)
@@ -471,7 +480,7 @@ def test_muse_cannot_renew_after_a_later_revocation(decisions):  # noqa: F811
             key,
             "dispatch",
             stamp - 90000,
-            server.handoffs,
+            registry,
             {"source_harness": "pi", "target_harness": "codex", "goal": "work"},
             actor,
             {"sender": "sender", "worker": "worker"},
@@ -479,7 +488,7 @@ def test_muse_cannot_renew_after_a_later_revocation(decisions):  # noqa: F811
     )
     run(router.refresh(key, allowed=False, as_of_ms=stamp))
     with pytest.raises(ValueError, match="outdated"):
-        run(router.sync_muse(key, server.handoffs, allowed=True, authorized_ms=stamp - 1000))
+        run(router.sync_muse(key, registry, allowed=True, authorized_ms=stamp - 1000))
 
 
 def test_dispatch_source_id_cannot_double_as_a_receipt(decisions):  # noqa: F811
@@ -524,3 +533,24 @@ def test_autospec_threshold_uses_the_half_hour_contract():
         ).threshold_seconds
         == 1800
     )
+
+
+def test_private_muse_dispatch_refuses_the_viewer_visible_registry(decisions):  # noqa: F811
+    server, _, conn, run = decisions
+    router = Router(conn)
+    key = attempt("muse")
+    with pytest.raises(PermissionError):
+        run(
+            router.dispatch_muse(
+                key,
+                "send",
+                int(time.time() * 1000),
+                server.handoffs,
+                {"goal": "private", "source_harness": "pi", "target_harness": "codex"},
+                {"kind": "operator", "id": "sender", "authenticated_by": "api_key"},
+                {"sender": "sender", "worker": "worker"},
+            )
+        )
+    assert not server.handoffs.list()
+    assert not server.repo.stream("handoff", router.handoff_id(key))
+    assert run(conn.fetchval("SELECT count(*) FROM console_router_attempt")) == 0
