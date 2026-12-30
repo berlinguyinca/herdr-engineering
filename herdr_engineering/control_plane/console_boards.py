@@ -1,0 +1,164 @@
+"""Bounded operator board summaries from the development fleet."""
+
+from __future__ import annotations
+
+import heapq
+import math
+from datetime import UTC, datetime
+
+from .project_planning import _stamp
+from .projection_history import DurableHistoryUnavailable
+from .redact import redact_text
+
+LIMIT = 100
+STALE_SECONDS = 900
+_STATES = {
+    "running": "working",
+    "working": "working",
+    "active": "working",
+    "busy": "working",
+    "waiting_decision": "waiting_decision",
+    "waiting_judge": "waiting_judge",
+    "blocked": "blocked",
+    "idle": "idle",
+    "waiting": "waiting",
+    "parked": "parked",
+    "failed": "dead",
+    "crashed": "dead",
+    "error": "dead",
+    "dead": "dead",
+    "done": "finished",
+    "completed": "finished",
+    "finished": "finished",
+    "stopped": "stopped",
+    "paused": "paused",
+    "paused_quota": "paused_quota",
+}
+
+
+def _text(raw):
+    if (
+        isinstance(raw, str)
+        and raw.strip()
+        and raw.isprintable()
+        and len(raw) <= 256
+        and redact_text(raw) == raw
+    ):
+        return raw
+    return None
+
+
+def _age(stamp, now):
+    instant = _stamp(stamp)
+    if instant is None:
+        return None
+    seconds = now - instant.timestamp()
+    return max(0, int(seconds)) if math.isfinite(seconds) and seconds >= -5 else None
+
+
+def _session(record, now):
+    updated = _age(record.get("updated_at"), now)
+    status = (_text(record.get("status")) or "").strip().lower().replace("-", "_").replace(" ", "_")
+    state = _STATES.get(status, "unconfirmed")
+    if state not in {"dead", "finished", "stopped"} and (
+        updated is None or updated > STALE_SECONDS
+    ):
+        state = "unconfirmed"
+    return {
+        "session_id": _text(record.get("session_id")),
+        "host_id": _text(record.get("host_id")),
+        "agent": _text(record.get("agent_role")),
+        "model": _text(record.get("model")),
+        "pane_id": _text(record.get("pane_id")),
+        "state": state,
+        "report_age_seconds": updated,
+        "observed_seconds": _age(record.get("created_at"), now),
+        "blocked_on": _text(record.get("blocked_on"))
+        if state in {"blocked", "waiting_decision", "waiting_judge"}
+        else None,
+        "handoff": None,
+    }
+
+
+def coordination(repo, registry, now):
+    """Use exact session IDs. Only publish the latest handoff's ID and acknowledged state."""
+    with repo._event_lock:
+        current = list(repo._sessions.values())
+        newest = heapq.nlargest(
+            LIMIT, current, key=lambda r: (str(r.get("updated_at") or ""), r["session_id"])
+        )
+        rows = [_session(repo._present_host_id(dict(s)), now) for s in newest]
+        by_session = {r["session_id"]: r for r in rows if r["session_id"] is not None}
+        latest = {}
+        for row in registry._rows.values():
+            for role in ("source", "target"):
+                sid = _text(row[role].get("session_id"))
+                if sid not in by_session:
+                    continue
+                order = (row["updated_at"], row["handoff_id"])
+                if sid in latest and order <= latest[sid]:
+                    continue
+                latest[sid] = order
+                state = {"queued": "sent", "in_progress": "running"}.get(row["state"], row["state"])
+                by_session[sid]["handoff"] = {
+                    "id": _text(row["handoff_id"]),
+                    "state": state,
+                    "role": role,
+                }
+    return {
+        "items": [r for r in rows if r["session_id"]],
+        "total": len(current),
+        "truncated": len(current) > LIMIT or len(by_session) < len(rows),
+    }
+
+
+def _host(record, now):
+    age = _age(record.get("last_seen"), now)
+    reported = _text(record.get("status"))
+    return {
+        "host_id": _text(record["host_id"]),
+        "reported_status": reported,
+        "status": reported
+        if reported and age is not None and age <= STALE_SECONDS
+        else "unconfirmed",
+        "report_age_seconds": age,
+        "problem_count": len(record.get("problems") or []),
+    }
+
+
+def snapshot(server):
+    repo = server.repo
+    now = repo._now()
+    sessions = coordination(repo, server.handoffs, now)
+    machines = repo.list_hosts()
+    hosts = [_host(h, now) for h in machines[:LIMIT] if _text(h.get("host_id"))]
+    health = {"items": hosts, "total": len(machines), "truncated": len(machines) > len(hosts)}
+    try:
+        response = server.planning.read(["projects"], "/api/v1/projects")
+    except DurableHistoryUnavailable:
+        budget = {"available": False, "items": []}
+    else:
+        projects = response["projects"]
+        budget = {
+            "available": True,
+            "currency": "USD",
+            "as_of": response["as_of"],
+            "total": len(projects),
+            "truncated": len(projects) > LIMIT,
+            "items": [
+                {
+                    "project_id": _text(p["project_id"]),
+                    "budget": p["budget"],
+                    "spend": p["spend"],
+                    "over_budget": p["over_budget"],
+                }
+                for p in projects[:LIMIT]
+            ],
+        }
+    return {
+        "as_of": datetime.fromtimestamp(now, UTC).isoformat(),
+        "coordination": sessions,
+        "health": health,
+        "budget": budget,
+        "actions": [],
+    }

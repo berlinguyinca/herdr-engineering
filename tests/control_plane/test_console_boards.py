@@ -1,0 +1,104 @@
+"""Board snapshots over real session and handoff state, PostgreSQL and loopback HTTP."""
+
+import json
+
+from herdr_engineering.control_plane.handoffs import HandoffRegistry
+from herdr_engineering.control_plane.repo import ControlPlaneRepo
+from tests.control_plane.test_project_planning_api import database, planning  # noqa: F401
+
+
+def test_authorized_board_does_not_export_raw_context(planning):  # noqa: F811
+    read, _, _, repo = planning
+    assert read("boards", False)[0] in (401, 403)
+    repo.upsert_host("h", "host", "192.0.2.11", inventory={"note": "private journal"})
+    repo.upsert_session(
+        "one",
+        host_id="h",
+        status="working",
+        model="local",
+        agent_role="pi",
+        pane_id="p",
+        cmdline="private invocation",
+        cwd="/private/work",
+        summary="private details",
+    )
+    status, body = read("boards")
+    assert status == 200
+    assert not any(value in json.dumps(body) for value in ("private", "192.0.2.11"))
+    [session] = body["coordination"]["items"]
+    assert session["state"] == "working" and session["session_id"] == "one"
+    assert session["model"] == "local" and session["host_id"] == "h"
+    assert body["health"]["items"][0]["host_id"] == "h"
+    assert {p["project_id"] for p in body["budget"]["items"]} == {
+        "herdr-platform",
+        "agar",
+        "pi-engineering",
+        "inferweave",
+    }
+    assert all(p["spend"] is None for p in body["budget"]["items"])
+    assert read("boards?tenant_id=other")[0] == 400
+    repo.upsert_session("one", host_id="h", status="failed")
+    assert read("boards")[1]["coordination"]["items"][0]["state"] == "dead"
+
+
+def test_handoff_transitions_do_not_follow_agent_aliases():
+    from herdr_engineering.control_plane.console_boards import coordination
+
+    repo = ControlPlaneRepo()
+    registry = HandoffRegistry(repo)
+    for sid in ("one", "two"):
+        repo.upsert_session(sid, status="running", agent_role="pi")
+    actor = {"kind": "operator", "id": "local", "authenticated_by": "api_key"}
+    registry.create(
+        {
+            "handoff_id": "example",
+            "source_session_id": "one",
+            "source_agent_id": "pi",
+            "source_harness": "pi",
+            "target_harness": "codex",
+            "goal": "never echo this",
+        },
+        actor,
+    )
+    for state, expected in (
+        (None, "sent"),
+        ("claimed", "claimed"),
+        ("accepted", "accepted"),
+        ("in_progress", "running"),
+    ):
+        if state:
+            registry.transition("example", state, actor)
+        feed = coordination(repo, registry, repo._now())
+        rows = {r["session_id"]: r for r in feed["items"]}
+        assert rows["one"]["handoff"]["state"] == expected
+        assert rows["two"]["handoff"] is None
+        assert "never echo" not in json.dumps(rows)
+
+
+def test_no_stale_report_can_claim_live_work():
+    from herdr_engineering.control_plane.console_boards import coordination
+
+    repo = ControlPlaneRepo()
+    registry = HandoffRegistry(repo)
+    repo.upsert_session("s", status="running")
+    assert coordination(repo, registry, repo._now() + 86400)["items"][0]["state"] == "unconfirmed"
+
+
+def test_session_summary_cap_reports_truncation_without_sending_raw_commands():
+    from herdr_engineering.control_plane.console_boards import LIMIT, coordination
+
+    repo = ControlPlaneRepo()
+    registry = HandoffRegistry(repo)
+    for n in range(LIMIT + 1):
+        repo.upsert_session(f"s{n}", agent_role="pi", status="active", summary="private command")
+    board = coordination(repo, registry, repo._now())
+    assert board["truncated"] and board["total"] == LIMIT + 1 and len(board["items"]) == LIMIT
+    assert "private command" not in json.dumps(board)
+
+
+def test_stale_host_status_is_explicitly_marked(planning):  # noqa: F811
+    read, _, _, repo = planning
+    repo.upsert_host("old", "old", "192.0.2.12", status="healthy")
+    repo._now = lambda: 2051222400.0
+    host = read("boards")[1]["health"]["items"][0]
+    assert host["status"] == "unconfirmed" and host["reported_status"] == "healthy"
