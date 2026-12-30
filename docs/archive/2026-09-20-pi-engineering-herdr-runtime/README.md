@@ -6,7 +6,7 @@ Key decisions preserved:
 
 - staged migration, not a rewrite;
 - Herdr is an external dependency owning persistent process/session runtime concerns;
-- Pi Engineering owns mission/DAG/policy/review/repair;
+- Pi Engineering owns DAG/policy/review/repair;
 - all Herdr runtime access in Pi Engineering goes behind `AgentRuntime`;
 - normalized worker state/events and structured `WorkerResult`;
 - strict worktree isolation;
