@@ -2904,14 +2904,14 @@ class ControlPlaneRepo:
             from .projection_history import private_activity
             stream = self._events.get((entity_type, entity_id), ())
             if boundary is not None and (
-                boundary >= len(stream) or private_activity(stream[boundary])
+                boundary >= len(stream) or private_activity(stream[boundary], stream_kind=entity_type)
                 or fingerprint(stream[boundary]) != anchor
             ):
                 raise ValueError("staleHistoryCursor")
 
             def visible_before(end):
                 for index in range(end - 1, -1, -1):
-                    if not private_activity(stream[index]):
+                    if not private_activity(stream[index], stream_kind=entity_type):
                         yield index
 
             # Keep positions in the original stream. Scan backwards only
@@ -2996,7 +2996,7 @@ class ControlPlaneRepo:
                 if not candidates:
                     continue
                 candidate = candidates.pop()
-                if private_activity(candidate):
+                if private_activity(candidate, stream_kind=etype):
                     continue
                 out.append(_copy(candidate))
                 if len(out) >= limit:
@@ -3775,10 +3775,9 @@ class ControlPlaneRepo:
 
         # Historical snapshots are private. Discard their in-memory copies on
         # replay without modifying or pruning the underlying journal.
-        from .projection_history import RETIRED_SNAPSHOT_TYPE
-        for key in [k for k in self._events if k[0] == RETIRED_SNAPSHOT_TYPE]:
+        for key in [k for k in self._events if k[0].casefold().endswith("_store")]:
             self._events.pop(key)
-        self._event_order = [t for t in self._event_order if t[0] != RETIRED_SNAPSHOT_TYPE]
+        self._event_order = [t for t in self._event_order if not t[0].casefold().endswith("_store")]
 
         # Policies are authoritative independently of stream iteration order.
         for (etype, entity_id), stream in self._events.items():

@@ -148,3 +148,28 @@ def test_session_cannot_recreate_removed_bindings(source,field):
         IngestService(repo).ingest({"entity_type":"session","entity_id":"s","event_type":"session.started",
                                     "source":source,"payload":{field:"x"}})
     assert not repo.list_sessions()
+
+
+@pytest.mark.parametrize("kind", ["unknown_store", "mission", "mission_activity", "Unregistered"])
+def test_unregistered_streams_do_not_fill_public_activity(kind):
+    repo = ControlPlaneRepo()
+    repo.upsert_session("active", status="active")
+    repo.record_event(kind, "private", "Captured", {"note": "restricted"})
+    assert hidden_history(kind)
+    assert [e["entity_type"] for e in repo.recent_events(limit=1)] == ["session"]
+
+
+def test_database_filters_unknown_streams_before_limiting(pg):
+    pg.query("TRUNCATE fabric_events")
+    loop = asyncio.new_event_loop()
+    conn = loop.run_until_complete(asyncpg.connect(pg.dsn))
+    history = PostgresHistory(pg.dsn, loop.run_until_complete)
+    try:
+        repo = ControlPlaneRepo(sink=DurableEventSink(conn=conn, run=loop.run_until_complete))
+        repo.record_event("session", "public", "SessionUpdated", {}, require_durable=True)
+        repo.record_event("unknown_store", "private", "Captured", {}, require_durable=True)
+        assert [e["entity_type"] for e in history.recent_events(1)] == ["session"]
+    finally:
+        history.close()
+        loop.run_until_complete(conn.close())
+        loop.close()

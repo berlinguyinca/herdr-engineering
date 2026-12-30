@@ -69,8 +69,8 @@ _LABEL_REDACTIONS = (
 # Entity types whose state is derived by dedicated handlers. Their v2 envelope
 # is stored as an envelope-only row: persisted for idempotency, sequence and
 # replay, but kept out of the global feed and out of state reconstruction.
-ENVELOPE_ONLY_TYPES = frozenset({"host", "session", "mission", "service",
-                                 "inspector", "mission_activity", "lineage"})
+ENVELOPE_ONLY_TYPES = frozenset({"host", "session", "service",
+                                 "inspector", "lineage"})
 MAX_SEQUENCE = 2**63 - 1          # PostgreSQL bigint
 MAX_GAPS_PER_SOURCE = 64
 MAX_SOURCES = 1024

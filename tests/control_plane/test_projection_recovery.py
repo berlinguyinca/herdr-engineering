@@ -32,9 +32,6 @@ class Source(DurableSource):
     def __init__(self, rows):
         self.rows = copy.deepcopy(rows)
 
-    def missions(self):
-        return []
-
     def sessions(self):
         return []
 
@@ -194,7 +191,7 @@ def domain_rows():
             "entity_type": "test_run",
             "entity_id": "run1",
             "event_type": "test_run.started",
-            "payload": {"mission_id": "M1", "status": "running"},
+            "payload": {"repository": "example/project", "status": "running"},
         }
     )
     principal = {"kind": "agent", "id": "key:writer", "authenticated_by": "api_key"}
@@ -288,7 +285,7 @@ def domain_rows():
             "entity_type": "test_run",
             "entity_id": "run1",
             "event_type": "test_run.completed",
-            "payload": {"mission_id": "M1", "passed": 2},
+            "payload": {"repository": "example/project", "passed": 2},
         }
     )
     ingest.ingest(

@@ -7,30 +7,38 @@ import json
 import threading
 from datetime import UTC, datetime, timedelta
 
-# The writer is retired. Previously private event types remain private on replay.
-OUTCOME_EVENT = "MissionOutcome"
-RETIRED_SNAPSHOT_TYPE = "mission_activity_store"
+from .envelope import ENVELOPE_ONLY_TYPES
 
-PRIVATE_TYPES = frozenset({'lineage', 'review_request', 'inspector', 'host_metrics',
-                           'agent_identity', 'agent_summary', 'deployment', 'deployment_plan',
-                           'deployment_request', 'deployment_escalation', RETIRED_SNAPSHOT_TYPE})
-ENVELOPE_ONLY = ('host', 'session', 'mission', 'service', 'inspector', 'mission_activity', 'lineage')
-
-
+# The general activity API admits only streams intended for fleet readers.
+# Dedicated readers keep their separate authorization and raw journal access.
+PUBLIC_TYPES = frozenset("""
+    host session service artifact handoff test_run build review review_finding pull_request
+    task note workspace ledger platform lifecycle repository request span communication
+    ai_sync fleet_rollout token_usage resource_usage skill build_cache
+    ci_fix ci_logtests ci_observation ci_pipeline ci_report ci_telemetry
+    dispatch_failed dispatch_launch dispatch_plan dispatch_refused
+    restart_action restart_escalate restart_failed restart_plan restart_refused restart_skipped
+    scheduler_lease scheduler_observation scheduler_reservation
+    peer_expired peer_outcome peer_reclaimed peer_rejected peer_request peer_response
+    deployment_action deployment_alert plannotator_review
+    llm_key custom_model
+""".split())
+ENVELOPE_ONLY = tuple(ENVELOPE_ONLY_TYPES)
 # These streams remain available to their dedicated readers. Their feed=False
 # writers must stay out of activity even when PostgreSQL serves the feed.
 PRIVATE_FEED_STREAMS = frozenset({"attention", "assistant_audit", "memory_explorer", "pr_trail"})
-PRIVATE_FEED_EVENTS = frozenset({OUTCOME_EVENT, "SummaryReportRequested", "SummaryReportCompleted",
+PRIVATE_FEED_EVENTS = frozenset({"SummaryReportRequested", "SummaryReportCompleted",
                                  "SummaryReportFailed", "DeploymentForceRefused", "DeploymentAckRefused"})
 
 
-def private_activity(event):
-    return (str(event.get("entity_type", "")).casefold() in PRIVATE_FEED_STREAMS
+def private_activity(event, *, stream_kind=None):
+    kind = event.get("entity_type", stream_kind)
+    return (hidden_history(kind) or (stream_kind is not None and stream_kind != kind)
             or event.get("event_type") in PRIVATE_FEED_EVENTS)
 
 
 def hidden_history(kind):
-    return kind.casefold() in PRIVATE_TYPES or kind.casefold().startswith('collab')
+    return not isinstance(kind, str) or kind not in PUBLIC_TYPES
 
 
 def public_event(row):
@@ -323,8 +331,9 @@ class PostgresHistory:
         async with pool.acquire(timeout=5) as conn, conn.transaction(isolation='repeatable_read', readonly=True):
             rows = [dict(row) async for row in conn.cursor(
                 f'SELECT * FROM {self.table} WHERE entity_type<>ALL($1::text[]) '
+                "AND right(lower(entity_type), 6) <> '_store' "
                 'ORDER BY ingest_timestamp,sequence,event_id',
-                ['agent_identity','agent_summary','inspector','host_metrics',RETIRED_SNAPSHOT_TYPE,'collab'], prefetch=1000)]
+                ['agent_identity','agent_summary','inspector','host_metrics','collab'], prefetch=1000)]
         streams, order = _rebuild_events(rows, reuse=True)
         order = [row for row in order if not hidden_history(row[0])]
         return streams, order
@@ -354,10 +363,10 @@ async def recent_public_events(conn, table, limit):
     if type(limit) is not int or limit < 1:
         return []
     predicate = """entity_type <> '' AND entity_id <> ''
-                   AND lower(entity_type)<>ALL($1::text[]) AND lower(entity_type) NOT LIKE 'collab%'
+                   AND entity_type=ANY($1::text[])
                    AND NOT (source_sequence IS NOT NULL AND entity_type=ANY($2::text[]))
                    AND event_type <> ALL($4::text[])"""
-    args = list(PRIVATE_TYPES | PRIVATE_FEED_STREAMS), list(ENVELOPE_ONLY)
+    args = list(PUBLIC_TYPES), list(ENVELOPE_ONLY)
     async with conn.transaction(isolation='repeatable_read', readonly=True):
         rows = list(await conn.fetch(
             f'SELECT * FROM {table} WHERE projection_position IS NOT NULL AND {predicate} '

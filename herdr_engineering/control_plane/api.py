@@ -5996,11 +5996,11 @@ def _make_handler(server, public=False, operator=False, fabric=False):
         def _sse_readable(self, event) -> bool:
             """Artifact events reach only subscribers who may read that artifact (same rule as the per-entity stream)."""
             from .projection_history import private_activity
-            if isinstance(event, dict) and private_activity(event):
-                return False
             if isinstance(event, dict) and event.get("entity_type") == "decision_inbox":
                 from .decision_routes import operator as decision_operator
                 return decision_operator(self, server)
+            if isinstance(event, dict) and event.get("entity_type") != "stream" and private_activity(event):
+                return False
             if not isinstance(event, dict) or event.get("entity_type") != "artifact":
                 return True
             try:

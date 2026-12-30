@@ -140,7 +140,7 @@ def test_summary_internals_stay_off_generic_session_routes(planning):  # noqa: F
 
 
 def test_hidden_outcomes_do_not_reappear_in_postgres_activity(planning):  # noqa: F811
-    from herdr_engineering.control_plane.projection_history import OUTCOME_EVENT as EVENT
+    EVENT = "MissionOutcome"
 
     read, _, _, repo = planning
     repo.record_event(
