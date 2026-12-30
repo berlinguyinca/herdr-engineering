@@ -719,3 +719,24 @@ def test_session_project_uses_internal_authority_for_builds():
             }
         )
     assert _ids(relations.related(repo, "project", "forge/org/app"), "ci") == {"1:1"}
+
+
+def test_clone_disambiguates_repeated_dotted_forge_namespace():
+    repo = ControlPlaneRepo()
+    slug = "forge.test/forge.test/org/app"
+    repo.upsert_session("s", repository_id=slug, commit_sha="a" * 40)
+    repo.upsert_pull_request("p", repository=slug, number=7)
+    repo.observe_ci_pipeline(
+        {
+            "repository": "forge.test/org/app",
+            "provider_repo_id": 7,
+            "run_number": 1,
+            "forge_url": "forge.test/org/app/pull/7",
+            "forge_host": "forge.test",
+            "revision": "a" * 40,
+            "clone_url": "https://forge.test/forge.test/org/app.git",
+        }
+    )
+    for kind, key, group in [("session", "s", "agents"), ("pr", "p", "pr")]:
+        assert _ids(relations.related(repo, kind, key), "ci") == {"7:1"}
+        assert _ids(relations.related(repo, "ci", "7:1"), group) == {key}

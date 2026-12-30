@@ -141,6 +141,9 @@ def _run_context(row):
     ):
         run["repository_identity_conflict"] = True
         return run
+    transport = project_links._identity(
+        {key: row.get(key) for key in ("clone_url", "repo_url", "repository_url")}
+    )
     url = row.get("forge_url")
     if isinstance(url, str) and url.startswith("//"):
         url = "https:" + url
@@ -153,8 +156,9 @@ def _run_context(row):
             and (
                 not project_links.canonical_repository(path)
                 or (
-                    qualified
-                    and qualified == project_links.canonical_repository(f"https://{host}/{path}")
+                    (qualified or transport)
+                    and (qualified or transport)
+                    == project_links.canonical_repository(f"https://{host}/{path}")
                 )
             )
             and (url == path.strip("/") or url.startswith(path.strip("/") + "/"))
@@ -199,9 +203,6 @@ def _run_context(row):
         ):
             run["repository_identity_conflict"] = True
     origin = run.get("forge_host") or host
-    transport = project_links._identity(
-        {key: row.get(key) for key in ("clone_url", "repo_url", "repository_url")}
-    )
     evidence = dict(run)
     if origin:
         for key in ("repository", "repository_id", "clone_url", "repo_url", "repository_url"):
