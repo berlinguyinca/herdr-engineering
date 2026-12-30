@@ -610,3 +610,10 @@ def test_record_token_usage_row_concurrent_identical_request_id_writes_one_event
         assert len(events) == 1
         assert len(r._token_usage) == 1
     assert not errors
+
+
+def test_session_analytics_classifies_invalid_status_as_unknown():
+    r = repo.ControlPlaneRepo()
+    for n, status in enumerate(["working", 3, ["failed"], {"value": "pending"}, " ", None]):
+        r.upsert_session(str(n), status=status)
+    assert r.session_analytics() == {"total": 6, "by_status": {"unknown": 5, "working": 1}}

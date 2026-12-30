@@ -3826,7 +3826,9 @@ class ControlPlaneRepo:
             rows = tuple(self._sessions.values())
         counts = {}
         for row in rows:
-            status = row.get("status") or "unknown"
+            status = row.get("status")
+            if not isinstance(status, str) or not status.strip():
+                status = "unknown"
             counts[status] = counts.get(status, 0) + 1
         return {"total": len(rows), "by_status": dict(sorted(counts.items()))}
 
