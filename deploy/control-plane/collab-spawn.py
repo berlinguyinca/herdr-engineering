@@ -629,7 +629,7 @@ class Runner:
         except Failure:
             pass
 
-    def report_session(self, host: str, pane: str, family: str, name: str, *, workspace_id: str | None) -> None:
+    def report_session(self, host: str, pane: str, family: str, name: str, *, workspace_id: str | None = None) -> None:
         """Tell the fabric about the pane, so the agent shows up with a host and status even before (or
         without) herdr's own plugin reporting an agent in it. Best effort and cosmetic. The host id is the
         fabric's name for this machine, which is what the plugin reports: the herdr label."""
