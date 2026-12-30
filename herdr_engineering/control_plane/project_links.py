@@ -113,7 +113,7 @@ def _forge_link(value, host, identity=None):
 
 
 def _qualified(value,host):
-    return (isinstance(value,str) and host is not None and value.strip().count("/")>=2
+    return (isinstance(value,str) and host is not None and len([part for part in value.strip().split("/") if part]) >= 3
             and _origin(value.strip().split("/",1)[0])==host)
 
 

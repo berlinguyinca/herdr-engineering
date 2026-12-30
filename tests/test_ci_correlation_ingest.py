@@ -262,3 +262,14 @@ def test_evicted_commit_retry_uses_durable_content_identity(database):
         ingest.ingest({**update, "payload": {**update["payload"], "commit_sha": OTHER_SHA}})
     assert ingest.ingest(update)["envelope"]["duplicate"]
     assert repo.get_session("s")["repository_id"] == "other.example/owner/app"
+
+
+def test_internal_origin_also_owner_with_trailing_slash():
+    repo = ControlPlaneRepo()
+    IngestService(repo).ingest(event("session", "s", {"repository_id": "git/app/", "forge_host": "git",
+                                                       "commit_sha": SHA}))
+    assert repo.get_session("s")["repository_id"] == "git/git/app"
+    view = ci_view()
+    view["repos"][0] = {"id": 1, "repository": "git/app/", "forge_host": "git"}
+    view["pipelines"]["1"][0]["repository"] = "git/app/"
+    assert annotate_ci(view, repo)["pipelines"]["1"][0]["related_sessions"] == [{"session_id": "s"}]
