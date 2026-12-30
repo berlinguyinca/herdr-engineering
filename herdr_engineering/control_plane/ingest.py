@@ -1,10 +1,10 @@
 """Ingestion service (Phase 1b): map runtime lifecycle events to the repo.
 
 The control-plane dashboard is populated by tapping the existing herdr system
-(agents, workspaces/sessions, missions, machines) rather than custom per-host
+(agents, workspaces/sessions, machines) rather than custom per-host
 reporters. This service defines the ingestion contract: a generic event
 envelope that any emitter can POST, translated idempotently into stable,
-structured entities (hosts / sessions / missions) plus their event streams —
+structured entities (hosts / sessions) plus their event streams —
 so repeated heartbeats never duplicate a record, and the same external id maps
 to one control-plane entity.
 """
@@ -31,7 +31,6 @@ from .federation import (
 )
 from .graph import validate_lineage
 from .host_metrics_store import STATE_KEYS, clean_metrics, clean_state
-from .ids import validate_mission_id
 from .project_links import canonical_repository
 from .sink import EventAlreadyStored
 
@@ -137,14 +136,14 @@ def validate_fleet_rollout(entity_id, event_type, payload) -> dict:
 
 # Entity types an ingest principal may write. Dispatched types have handlers; the generic ones are
 # plain activity records nothing authoritative reads back. Adding a type here is a security decision.
-DISPATCHED_ENTITY_TYPES = frozenset({"lineage", "host", "session", "mission", "service", "inspector",
+DISPATCHED_ENTITY_TYPES = frozenset({"lineage", "host", "session", "service", "inspector",
                                      "test_run", "build", "review",
                                      "review_finding", "pull_request", "token_usage", "resource_usage",
                                      "ai_sync", "fleet_rollout"})
 # ledger / platform / lifecycle are the Pi envelope adapters' activity streams (envelopeAdapters.ts)
 # repository / request / span are the opt-in system-graph adapter's lifecycle streams (graph_ingest.py, runbook
 # docs/specs/herdr-system-graph-20261020/11-p0-p6-status-and-runbook.md). They were accepted before T16, nothing
-# authoritative reads them back, and like mission/session they are only reflected into lineage when the operator
+# authoritative reads them back, and like session they are only reflected into lineage when the operator
 # turned the adapter on.
 GENERIC_ENTITY_TYPES = frozenset({"task", "note", "workspace", "ledger", "platform", "lifecycle",
                                   "repository", "request", "span", "communication"})
@@ -186,7 +185,7 @@ class IngestService:
         # federation, so no peer event is ever admitted). Read once per ingest; any failure means OFF.
         self.peer_source = None
         # System-graph live-ingest adapter (system-graph spec P2-P4). When enabled,
-        # mission/session/repository/request/span lifecycle events are ALSO emitted
+        # session/repository/request/span lifecycle events are ALSO emitted
         # as lineage envelopes into the running graph. Opt-in; disabled by default.
         self.system_graph = None
         if system_graph:
@@ -483,11 +482,15 @@ class IngestService:
         if entity_type == "communication":
             from .communications import validate_observation
             validate_observation(entity_id, event_type, payload)
-        if entity_type == "mission":
-            validate_mission_id(entity_id, source)
         if entity_type == "lineage":
             validate_lineage(event_type, payload)
-        if entity_type in ("session", "mission"):
+        if entity_type == "session":
+            supported = {"host_id","agent_role","role","model","status","cwd","branch","pid","cmdline","summary","attach",
+                         "repository_id","forge_url","repository_url","repo_url","clone_url","forge_host","commit_sha","worktree_id",
+                         "pane_id","terminal_id","herdr_session","machine","agent_session","workspace_id","workspace_name",
+                         "revision","interactive_ready","launch_pending","state_change_seq","transcript","parent_session_id","name","runtime"}
+            if any(payload[key] is not None for key in payload.keys() - supported):
+                raise ValueError("unknown or retired session field")
             _git_identity(payload)
         if entity_type == "ai_sync":
             validate_ai_sync(entity_id, event_type, payload)
@@ -599,10 +602,6 @@ class IngestService:
             return self._ingest_host(entity_id, event_type, payload, source)
         if entity_type == "session":
             return applied_session
-        if entity_type == "mission":
-            validate_mission_id(entity_id, source)
-            return self._ingest_mission(entity_id, event_type, payload,
-                                        source)
         if entity_type == "service":
             return self._ingest_service(entity_id, event_type, payload)
         if entity_type == "inspector":
@@ -635,7 +634,9 @@ class IngestService:
             rec = self.repo.add_resource_usage(payload, record_event=record_generic)
             return {"entity_type": "resource_usage", "entity_id": entity_id,
                     "event_type": event_type, "usage": rec}
-        # Unknown/other entity types: record the event generically so nothing is
+        if entity_type not in GENERIC_ENTITY_TYPES:
+            raise ValueError("unsupported entity type")
+        # Other entity types: record the event generically so nothing is
         # silently dropped, and the UI still sees it on the activity stream.
         if record_generic:
             self.repo.record_event(entity_type, entity_id, event_type, payload)
@@ -805,7 +806,6 @@ class IngestService:
             status = payload.get("status", "active")
         return self.repo.upsert_session(
             entity_id, host_id=payload.get("host_id"),
-            mission_id=payload.get("mission_id"),
             agent_role=payload.get("agent_role") or payload.get("role") or "",
             model=payload.get("model") or "", status=status,
             cwd=payload.get("cwd"), branch=payload.get("branch"),
@@ -816,22 +816,6 @@ class IngestService:
                 "pane_id", "terminal_id", "herdr_session", "machine", "agent_session", "workspace_id", "workspace_name",
                 "revision", "interactive_ready", "launch_pending", "state_change_seq",
                 "transcript", "parent_session_id", "name", "runtime")})
-
-    def _ingest_mission(self, entity_id, event_type, payload,
-                        source="herdr") -> dict:
-        # The activity source name and the established mission namespace differ.
-        if source == "pi-engineering":
-            source = "pi"
-        if "stop" in event_type.lower():
-            stage = "complete"
-        elif "start" in event_type.lower():
-            stage = "active"
-        else:
-            stage = payload.get("stage", "active")
-        return self.repo.upsert_mission(
-            entity_id, title=payload.get("title") or "",
-            purpose=payload.get("purpose") or "", stage=stage,
-            cwd=payload.get("cwd"), source=source, discipline=payload.get("discipline"), **_git_identity(payload))
 
     def _ingest_service(self, entity_id, event_type, payload) -> dict:
         """A ``service`` envelope maps idempotently to a (host, name) service.

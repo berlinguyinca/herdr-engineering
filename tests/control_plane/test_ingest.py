@@ -100,40 +100,13 @@ def test_session_upsert_start_then_stop():
     assert [e["sequence"] for e in repo.stream("session", "w1H:t1")] == [0, 1, 2]
 
 
-def test_mission_upsert_links_sessions():
-    repo = ControlPlaneRepo()
-    svc = make_svc(repo)
-    svc.ingest({"entity_type": "mission", "entity_id": "MSN-1",
-                "event_type": "mission.started",
-                "payload": {"title": "Control plane", "purpose": "ingest"}})
-    svc.ingest({"entity_type": "session", "entity_id": "sess-a",
-                "event_type": "session.started",
-                "payload": {"host_id": "beast", "mission_id": "MSN-1"}})
-    m = repo.get_mission("MSN-1")
-    assert m is not None
-    assert m["title"] == "Control plane"
-    assert "sess-a" in m["sessions"]
-    # mission update moves stage
-    svc.ingest({"entity_type": "mission", "entity_id": "MSN-1",
-                "event_type": "mission.updated",
-                "payload": {"stage": "testing"}})
-    assert repo.get_mission("MSN-1")["stage"] == "testing"
-    # a subsequent update without a title must NOT clobber the human label
-    svc.ingest({"entity_type": "mission", "entity_id": "MSN-1",
-                "event_type": "mission.updated",
-                "payload": {"cwd": "/work/msn1"}})
-    m = repo.get_mission("MSN-1")
-    assert m["title"] == "Control plane"
-    assert m["cwd"] == "/work/msn1"
-
-
-def test_mission_create_without_title_defaults_to_id():
-    repo = ControlPlaneRepo()
-    svc = make_svc(repo)
-    svc.ingest({"entity_type": "mission", "entity_id": "MSN-9",
-                "event_type": "mission.started",
-                "payload": {"purpose": "no label"}})
-    assert repo.get_mission("MSN-9")["title"] == "MSN-9"
+def test_workspace_reports_update_session_without_erasing_display_name():
+    repo=ControlPlaneRepo()
+    svc=make_svc(repo)
+    for fields in ({"workspace_id":"workspace","workspace_name":"Control plane"},{"cwd":"/work/app"}):
+        svc.ingest({"entity_type":"session","entity_id":"s","event_type":"session.updated","payload":fields})
+    assert repo.get_session("s")["workspace_name"]=="Control plane"
+    assert repo.get_session("s")["cwd"]=="/work/app"
 
 
 def test_service_upsert_is_idempotent_across_ingests():

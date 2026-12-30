@@ -5,13 +5,11 @@ server) with role-scoped API keys:
 
 * RBAC: missing/wrong key -> 401, viewer is read-only (403), ingest is
   ingest-only (403 elsewhere), operator can act.
-* Input validation: spoofed ``source`` values and colon-bearing mission ids
+* Input validation: spoofed ``source`` values and retired identifiers
   are rejected before they touch the repo (400, state unchanged).
-* Source isolation: a pi-sourced session never attaches to a herdr mission
-  that shares the raw id.
+* Source isolation: a session cannot introduce retired bindings.
 * Secret redaction: payloads with secret-shaped values/keys are redacted in
   activity and per-entity events, including events written directly to the repo.
-  Mission title rendering remains covered by its separate API/UI boundary test.
 
 Tests only -- no product code is exercised beyond the public HTTP API and the
 repo it fronts.
@@ -266,47 +264,21 @@ def test_ingest_spoofed_source_rejected(server, index, source):
 
 
 # ---------------------------------------------------------------------------
-# (6) colon-bearing mission entity ids are rejected, repo unchanged
-# ---------------------------------------------------------------------------
+# (6-7) retired writers and bindings are refused before state changes.
 
-def test_ingest_namespaced_mission_id_rejected(server):
+@pytest.mark.parametrize("body", [
+    {"entity_type":"mission", "entity_id":"pi:MSN-1","event_type":"start","payload":{"title":"spoofed"}},
+    {"entity_type":"session","entity_id":"s1","event_type":"start","payload":{"mission_id":"MSN-1"},"source":"pi"},
+])
+def test_removed_bindings_rejected_before_writes(server, body):
     base_url, repo = server
-    pre = repo.upsert_mission("MSN-1", title="original")
-    body = {"entity_type": "mission", "entity_id": "pi:MSN-1",
-            "event_type": "start", "payload": {"title": "spoofed"}}
-    status, parsed, _ = _post(base_url, "/api/v1/ingest", body=body,
-                              key="ingest-key")
-    assert status == 400
-    assert parsed["error"] == "invalid mission id"
-    after = repo.get_mission("MSN-1")
-    assert after["title"] == pre["title"] == "original"
-    assert after["source"] == "herdr"
-    assert after["sessions"] == []
-    assert repo.get_mission("pi:MSN-1") is None
+    before = repo.list_sessions()
+    status, _, _ = _post(base_url,"/api/v1/ingest",key="ingest-key",body=body)
+    assert status==400
+    assert repo.list_sessions()==before
+    assert not repo.stream(body["entity_type"],body["entity_id"])
 
 
-# ---------------------------------------------------------------------------
-# (7) source isolation: pi session does not attach to the herdr mission
-# ---------------------------------------------------------------------------
-
-def test_pi_session_does_not_attach_to_herdr_mission(server):
-    base_url, repo = server
-    status, _, _ = _post(base_url, "/api/v1/ingest", key="ingest-key", body={
-        "entity_type": "mission", "entity_id": "MSN-1",
-        "event_type": "start", "payload": {"title": "m1"},
-    })
-    assert status == 200
-    status, _, _ = _post(base_url, "/api/v1/ingest", key="ingest-key", body={
-        "entity_type": "session", "entity_id": "s1",
-        "event_type": "start",
-        "payload": {"mission_id": "MSN-1"},
-        "source": "pi",
-    })
-    assert status == 200
-    assert repo.get_mission("MSN-1")["sessions"] == []
-
-
-# ---------------------------------------------------------------------------
 # (8) payload redaction on events and activity
 # ---------------------------------------------------------------------------
 
@@ -374,7 +346,7 @@ def test_session_summary_secret_round_trip(server):
     status, _, _ = _post(base_url, "/api/v1/ingest", key="ingest-key", body={
         "entity_type": "session", "entity_id": "M1",
         "event_type": "session.started",
-        "payload": {"summary": "deploy sk-live-xyz", "stage": "planning"},
+        "payload": {"summary": "deploy sk-live-xyz", "status": "active"},
     })
     assert status == 200
 
