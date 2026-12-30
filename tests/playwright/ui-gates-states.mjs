@@ -121,11 +121,11 @@ export const STATES = [
   { id: 'people: the members of the room', scope: '#hcn-p-people', must: ['#hcn-people li'], min: 4, minText: 12,
     open: async (page) => { await openSub(page, 'people'); await page.locator('#hcn-people li').first().waitFor(); } },
   { id: 'progress: evidence, a milestone and the analytics', scope: '#hcn-p-progress', must: ['[aria-label="Milestones"]', '#hcn-analytics table'], min: 0, minText: 28,
-    // the fixture room links no mission, so the server sends no milestone; give the page one the way a linked mission would
+    // the fixture room has no milestone, so the server sends no milestone; give the page one the way a linked group would
     open: async (page) => {
       await page.route('**/api/v1/collab/**/progress*', async (route) => {
         const res = await route.fetch(); const body = await res.json();
-        if (Array.isArray(body.milestones) && !body.milestones.length) body.milestones.push({ ...(body.room || {}), milestone: 'mission:m1', label: 'Milestone one', tasks: 1, complete: 0 });
+        if (Array.isArray(body.milestones) && !body.milestones.length) body.milestones.push({ ...(body.room || {}), milestone: 'milestone:one', label: 'Milestone one', tasks: 1, complete: 0 });
         await route.fulfill({ response: res, json: body });
       });
       await openSub(page, 'progress'); await page.locator('[aria-label="Milestones"]').first().waitFor(); await page.locator('#hcn-analytics table').first().waitFor();
