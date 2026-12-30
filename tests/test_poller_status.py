@@ -47,4 +47,14 @@ def test_ambiguous_or_disconnected_request_refuses_before_mutation(offline, args
     env, link = offline
     result = subprocess.run(["bash", str(SCRIPT), *args], env=env, text=True, capture_output=True)
     assert link.is_symlink()
-    assert result.returncode != 0
+    assert result.returncode == (2 if len(args) == 2 else 1)
+
+
+@pytest.mark.parametrize("flag", ["0", "false", "off", "NO"])
+def test_explicit_false_is_not_an_offline_flag(flag):
+    body = SCRIPT.read_text().split("offline_mode() {", 1)[1].split("\n}", 1)[0]
+    result = subprocess.run(
+        ["bash", "-c", "offline_mode() {" + body + "\n}\noffline_mode"],
+        env={"SYSTEMD_OFFLINE": flag},
+    )
+    assert result.returncode == 1

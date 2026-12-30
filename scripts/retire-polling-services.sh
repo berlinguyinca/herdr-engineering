@@ -66,7 +66,14 @@ fi
 
 # A disconnected manager can remove enablement links before --now fails.
 # Check connectivity before touching any unit. A manager failure is an error.
-if [[ -n "${SYSTEMD_OFFLINE:-}" || -z "$(systemctl --user show --property=Version --value)" ]]; then
+offline_mode() {
+  local value="${SYSTEMD_OFFLINE:-}"
+  case "${value,,}" in
+    ""|0|no|false|off|n|f) return 1 ;;
+    *) return 0 ;;
+  esac
+}
+if offline_mode || ! systemctl --user list-jobs --no-legend --no-pager >/dev/null; then
   echo "A running systemd user manager is required for retirement." >&2
   exit 1
 fi
