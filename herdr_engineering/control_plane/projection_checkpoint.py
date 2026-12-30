@@ -26,6 +26,7 @@ from .stream_policy import CORE_TYPES
 # NO_STATE_CHANGE: command receipt output changes only. Stored envelopes and replay are unchanged.
 # NO_STATE_CHANGE: decision snapshots and resolutions have their own SQL tables outside journal replay.
 # v4 preserves native workspace identity and label on session replay.
+# NO_STATE_CHANGE: publishing in an isolated process uses the identical projection and codec.
 PROJECTION_SCHEMA_VERSION = 4
 # NO_STATE_CHANGE: candidate comparisons are read-only fork views. Tool classification and process discovery run outside replay.
 # NO_STATE_CHANGE: removing the standalone Pi collector command leaves all recovery paths unchanged.
