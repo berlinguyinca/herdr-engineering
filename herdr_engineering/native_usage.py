@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .control_plane import usage_spend
+from .control_plane.repo import _usage_int
 from .native_reports import _account, _label
 
 if TYPE_CHECKING:
@@ -73,10 +74,13 @@ def account_report(
         label = by_scope[scope_key]
         date = at.astimezone(UTC).date().isoformat()
         cell = days.setdefault((label, date), dict(date=date, input=0, output=0, estimated_usd=0.0))
-        tokens = {kind: data.get(kind + "_tokens") for kind in ("input", "output", "cache_read")}
+        tokens = {}
+        for kind in ("input", "output", "cache_read"):
+            raw = data.get(kind + "_tokens")
+            tokens[kind] = raw if type(raw) is int and raw >= 0 else _usage_int(raw)
         for direction in ("input", "output"):
             count = tokens[direction]
-            if type(count) is int and 0 <= count < 2**63:
+            if count is not None:
                 total = cell[direction] + count
                 if total >= 2**63:
                     cell["estimated_usd"] = None
@@ -87,7 +91,7 @@ def account_report(
             cell["estimated_usd"] = None
         model = data.get("model")
         price = usage_spend.price_for(prices, model) if isinstance(model, str) else None
-        if price is None or type(tokens["cache_read"]) is not int or tokens["cache_read"] < 0:
+        if price is None or tokens["cache_read"] is None or tokens["cache_read"] >= 2**63:
             cell["estimated_usd"] = None
         elif cell["estimated_usd"] is not None:
             cell["estimated_usd"] += usage_spend.cost(

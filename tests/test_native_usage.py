@@ -333,3 +333,34 @@ def test_overflow_does_not_discard_an_independent_account():
     assert report["Personal"]["days"][0]["input"] == 42
     assert report["Work"]["days"][0]["estimated_usd"] is None
     assert 0 < report["Work"]["days"][0]["input"] < 2**63
+
+
+def test_single_huge_count_saturates_and_invalid_cache_pricing_is_local():
+    repo = ControlPlaneRepo(now=NOW.timestamp)
+    scopes = [
+        dict(RULE, account=label, key_id="internal-" + label)
+        for label in ("Single", "Cache", "Healthy")
+    ]
+    for _, key, cin, out, cache in [
+        (1, "Single", 2**64, 1, 0),
+        (2, "Cache", 2, 3, 10**306),
+        (3, "Healthy", 1000.0, 500.0, 0.0),
+    ]:
+        repo.record_event(
+            "token_usage",
+            "garden",
+            "TokenUsageRecorded",
+            {
+                "source": "llm-proxy",
+                "project": "garden",
+                "key_id": "internal-" + key,
+                "model": "sample",
+                "input_tokens": cin,
+                "output_tokens": out,
+                "cache_read_tokens": cache,
+            },
+        )
+    report = {a["account"]: a["days"][0] for a in account_report(repo, scopes, PRICES, as_of=NOW)}
+    assert report["Single"]["input"] == 2**63 - 1 and report["Single"]["estimated_usd"] is None
+    assert report["Cache"]["input"] == 2 and report["Cache"]["estimated_usd"] is None
+    assert report["Healthy"]["input"] == 1000 and report["Healthy"]["estimated_usd"] == 0.004
