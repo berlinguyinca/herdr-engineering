@@ -55,3 +55,10 @@ def test_voice_guide_distinguishes_local_status_from_confirmed_terminal_input():
     ):
         assert phrase in text
     assert "VoiceDirectory.swift" in text and "VoiceSettings.swift" in text
+
+
+def test_unaccepted_dispatch_guidance_links_to_receipt_contract():
+    guide = GUIDE.read_text()
+    assert "dispatch_unaccepted" in guide
+    assert "(router-evidence.md)" in guide
+    assert "never retries" in guide

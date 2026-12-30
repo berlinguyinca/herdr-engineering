@@ -96,6 +96,10 @@ _QUEUED_FIELDS = frozenset(
 )
 
 
+def handoff_fingerprint(body):
+    return hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
 class HandoffRegistry:
     def __init__(self, repo, *, now=None):
         self.repo = repo
@@ -137,7 +141,7 @@ class HandoffRegistry:
             hid = str(body.get("handoff_id") or "")
             if not _ID.fullmatch(hid):
                 raise ValueError("handoff_id is required and must be safe")
-            fingerprint = hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+            fingerprint = handoff_fingerprint(body)
             if hid in self._rows:
                 if self._rows[hid].get("fingerprint") == fingerprint:
                     return copy.deepcopy(self._rows[hid]), True

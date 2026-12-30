@@ -39,6 +39,7 @@ class EscalationReason(enum.StrEnum):
     """Permitted escalation reasons (issue #1258 taxonomy)."""
 
     SELF_HEALING_CAP_EXHAUSTED = "self_healing_cap_exhausted"
+    DISPATCH_UNACCEPTED = "dispatch_unaccepted"
     JUDGE_DOUBLE_FAIL = "judge_double_fail"
     SECURITY_SENSITIVE_ACTION = "security_sensitive_action"
     EMERGENCY_STOP = "emergency_stop"
