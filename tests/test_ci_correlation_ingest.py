@@ -466,3 +466,14 @@ def test_qualified_inventory_with_host_still_normalizes_github_owner(slug):
     view=ci_view()
     view["repos"][0]={"id":1,"forge_host":"github.com","repository_id":slug}
     assert annotate_ci(view,repo)["pipelines"]["1"][0]["related_sessions"] == [{"session_id":"s"}]
+
+
+def test_fresh_inventory_with_forge_host_still_decodes_a_transport_suffix():
+    repo = ControlPlaneRepo()
+    for name in ("app","app.git"):
+        IngestService(repo).ingest(event("session",name,{"clone_url":"https://git.example/owner/"+name+".git","commit_sha":SHA}))
+    view = ci_view()
+    view["repos"][0]={"id":1,"forge_host":"git.example","repository_id":"git.example/owner/app.git"}
+    for _ in range(2):
+        view = annotate_ci(view,repo)
+        assert view["pipelines"]["1"][0]["related_sessions"] == [{"session_id":"app"}]

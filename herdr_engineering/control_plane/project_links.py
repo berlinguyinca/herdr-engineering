@@ -162,7 +162,8 @@ def _identities(record, *, inventory=None):
         if not isinstance(raw, str):
             continue
         absolute = canonical_repository(_forge_link(raw, None))
-        if (field == "repository_id" and record.get("forge_host") and "://" not in raw
+        if (field == "repository_id" and record.get("repository_id_format") == "canonical-v1"
+                and record.get("forge_host") and "://" not in raw
                 and raw.startswith(record["forge_host"] + "/") and canonical_repository("https://" + raw)):
             # A normalized ID may contain an actual .git suffix, percent
             # escapes or a port that was nondefault on its original transport.
@@ -337,7 +338,7 @@ def annotate_ci(view, repo, *, repository_languages=None):
                 language_source = "github_primary_language"
         record.update(language=language, language_source=language_source)
         provider_id = str(record["id"]) if record.get("id") is not None else None
-        record.update(repository_id=identity, provider_repo_id=provider_id,
+        record.update(repository_id=identity, repository_id_format="canonical-v1", provider_repo_id=provider_id,
                       forge_host=identity.split("/", 1)[0] if identity else None,
                       project_id=mapping.get(identity, identity))
         if provider_id:
