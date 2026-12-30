@@ -51,3 +51,18 @@ A trusted, in-process watcher passes the server broadcast callback as
 The hint contains no target or log content. Reconnects, out-of-process writers
 and lost hints require a new snapshot. A settled attempt alone does not
 establish that the host recovered.
+
+## Attempt budgets
+
+Operators receive `budget.watchers` in the board response. The status
+endpoint calls the same data `run_budgets`. Both expose at most 100 recent
+agent and target pairs, ordered by their most recent admission. Check
+`truncated` before drawing fleet-wide conclusions. Viewer responses exclude
+the agent details.
+
+Each row carries the limit and window recorded on that pair's latest
+attempt. `agent_attempts` includes that agent's other targets and
+`target_attempts` includes other agents on the same target. Both count
+interrupted attempts. Missing historical limits or an unreliable clock can
+leave counts null. A recorded count below the limit cannot establish
+current authority, policy validity or account quota.

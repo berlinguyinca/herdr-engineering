@@ -209,3 +209,33 @@ def test_approval_cannot_revive_a_previously_revoked_unfinished_attempt(database
     run(gate.resume(key, owner="owner", generation=0))
     assert not run(gate.current(first.attempt_id, rule))
     assert run(gate.reserve(rule, "extra")).reason == "cap_exhausted"
+
+
+def test_agent_budget_spans_targets_and_each_window_uses_its_own_duration(database):
+    from dataclasses import replace
+
+    from herdr_engineering.control_plane.watcher_reports import watcher_status
+    from tests.control_plane.test_watcher_admission import approved
+
+    _, conn, run = database
+    gate = WatcherGate(conn)
+    a = approved(database, services=("pi-launcher", "other-launcher"))
+    b = replace(a, target="other-launcher", window_seconds=60)
+    for i, rule in enumerate([a, b]):
+        row = run(gate.reserve(rule, f"run-{i}"))
+        run(gate.finish(row.attempt_id))
+    run(
+        conn.execute(
+            "UPDATE watcher_attempt SET admitted_at=admitted_at-interval '5 minutes' WHERE operation_id='run-0'"
+        )
+    )
+    report = run(watcher_status(conn))["run_budgets"]
+    entries = {row["target"]: row for row in report["items"]}
+    assert entries[a.target]["agent_attempts"] == 2
+    assert entries[a.target]["target_attempts"] == 1
+    assert entries[b.target]["agent_attempts"] == 1
+    run(conn.execute("UPDATE watcher_attempt SET attempt_limit=NULL,window_seconds=NULL"))
+    assert all(
+        row["agent_attempts"] is None and row["target_attempts"] is None
+        for row in run(watcher_status(conn))["run_budgets"]["items"]
+    )
