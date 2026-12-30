@@ -640,7 +640,7 @@ export function mountCollab(root, { fabricSessions = null, onFreshness = () => {
     const guest = info.role === 'guest';
     let names = new Map((info.members || []).map((m) => [m.user_id, m.email || shortId(m.user_id)]));
     const agentName = new Map();           // agent id -> handle, for rendering task events
-    const S = { agents: [], people: [], tasks: [], flow: null, requests: null, mine: [], links: null, missions: null, tabs: null, tabsAt: 0, tabSel: null, externals: null, deleg: null, props: null, propSel: null, propOne: null, profile: null, allow: [], egress: [], helpers: [], paused: false, entries: null };
+    const S = { agents: [], people: [], tasks: [], flow: null, requests: null, mine: [], links: null, tabs: null, tabsAt: 0, tabSel: null, externals: null, deleg: null, props: null, propSel: null, propOne: null, profile: null, allow: [], egress: [], helpers: [], paused: false, entries: null };
     // Collaboration is where people and agents talk and where work is assigned to agents: those four tabs lead, the rest are
     // supporting views shown quieter (still reachable, still tabs).
     const MAJOR_SUBS = ['chat', 'tasks', 'agents', 'lineage'];
@@ -711,7 +711,7 @@ export function mountCollab(root, { fabricSessions = null, onFreshness = () => {
         <div class="hd-card cx-stack"><div class="hd-card__title">Quarantine</div><div id="hcn-props"></div><div id="hcn-review" aria-live="polite"></div></div></section>` : ''}
       ${guest ? '' : '<section class="hd-card cx-stack cx-panel" id="hcn-p-attention" hidden aria-label="Attention inbox"><div id="hcn-attention" class="cx-stack"></div></section><section class="hd-card cx-stack cx-panel" id="hcn-p-progress" hidden aria-label="Progress and analytics"><h2 class="cx-sr">Progress and analytics</h2><div id="hcn-progress" class="cx-stack"></div><div id="hcn-analytics" class="cx-stack"></div></section>'}
       ${guest ? '' : '<section class="hd-card cx-stack cx-panel" id="hcn-p-lineage" hidden aria-label="Lineage graph, timeline and replay"><h2 class="cx-sr">Lineage</h2><div id="hcn-consults" class="cx-stack"></div><div id="hcn-lineage" class="cx-stack"></div></section>'}
-      ${guest ? '' : '<section class="hd-card cx-stack cx-panel" id="hcn-p-links" hidden aria-label="Linked workspaces and missions"><h2 class="cx-sr">Linked workspaces and missions</h2><div id="hcn-links" role="region" aria-live="polite" tabindex="0"></div></section>'}
+      ${guest ? '' : '<section class="hd-card cx-stack cx-panel" id="hcn-p-links" hidden aria-label="Linked workspaces"><h2 class="cx-sr">Linked workspaces</h2><div id="hcn-links" role="region" aria-live="polite" tabindex="0"></div></section>'}
       ${canInvite ? `<section class="cx-panel cx-cols" id="hcn-p-people" hidden><div class="hd-card cx-stack"><div class="hd-card__title">People</div><div id="hcn-people"></div></div>
         <div class="hd-card cx-stack"><div class="hd-card__title">Invite</div><form id="hcn-invite" class="cx-stack"><label class="cx-field">Invite by email<input name="email" type="email" required placeholder="name@example.org"></label>
           <label class="cx-field">Access<select name="role">${ROLES.map(([v, l]) => `<option value="${v}">${esc(l)}</option>`).join('')}</select></label>
@@ -952,7 +952,7 @@ export function mountCollab(root, { fabricSessions = null, onFreshness = () => {
         prev: flowSig,
         onNode: (n) => {
           const mine = flow.edges.filter((e) => e.from === n.id || e.to === n.id).map((e) => `${esc(flow.nodes.find((x) => x.id === e.from)?.name)} → ${esc(flow.nodes.find((x) => x.id === e.to)?.name)}: ${esc(Object.entries(e.counts).map(([k, v]) => `${v} ${k}`).join(', '))}`);
-          const f = n.fabric ? `<br>Fabric agent ${esc(n.fabric.status || '')}${n.fabric.host ? ` on ${esc(n.fabric.host)}` : ''}${n.fabric.mission_title ? ` · mission ${esc(n.fabric.mission_title)}` : ''}${n.fabric.branch ? ` · ${esc(n.fabric.branch)}` : ''}${n.fabric.parent_session_id ? ` · started by agent ${esc(n.fabric.parent_session_id)}` : ''}${nativeSessionLink(n.fabric.session_id) ? `<br>${nativeSessionLink(n.fabric.session_id)}` : ''}` : '';
+          const f = n.fabric ? `<br>Fabric agent ${esc(n.fabric.status || '')}${n.fabric.host ? ` on ${esc(n.fabric.host)}` : ''}${n.fabric.branch ? ` · ${esc(n.fabric.branch)}` : ''}${n.fabric.parent_session_id ? ` · started by agent ${esc(n.fabric.parent_session_id)}` : ''}${nativeSessionLink(n.fabric.session_id) ? `<br>${nativeSessionLink(n.fabric.session_id)}` : ''}` : '';
           showDetail(`<b>${esc(n.fabric?.display_name || (n.kind === 'agent' ? `@${n.name}` : n.name))}</b> ${n.owner_email ? `(${esc(n.owner_email)}) ` : ''}${n.actions && n.actions.length ? permPills(n.actions) : ''}${n.group ? `<br>herdr workspace ${esc(n.group)}` : ''}${n.coordinator ? `<br>${coordinatorLine(n.coordinator)}` : ''}${n.parent_agent_id ? `<br>started under @${esc((flow.nodes.find((x) => x.agent_id === n.parent_agent_id) || {}).name || 'another agent')}` : ''}${f}${mine.length ? `<br>${mine.join('<br>')}` : ''}${n.kind === 'agent' ? renderHelperTree(n.agent_id, flow, S.helpers, { operator, viewerId: me && me.user_id }) : ''}`);
         },
         onEdge: (e) => {
@@ -978,8 +978,7 @@ export function mountCollab(root, { fabricSessions = null, onFreshness = () => {
       } catch { /* keep what is shown */ } finally { peopleBusy = false; }
     };
 
-    // Tabs and panes come from recorded spawn lineage the server lets this person read in THIS room (room scope
-    // plus its linked missions). A failed or empty read just shows the empty state; nothing is guessed.
+    // Tabs and panes come from recorded spawn lineage the server lets this person read in THIS room. A failed or empty read just shows the empty state; nothing is guessed.
     let tabsBusy = false;
     const loadTabs = async () => {
       if (tabsBusy || Date.now() - S.tabsAt < 8000) return;
@@ -1147,7 +1146,7 @@ export function mountCollab(root, { fabricSessions = null, onFreshness = () => {
       const html = renderInbox({ ...ctxModel(), enabled: CTX.features.consultation });
       if (h.dataset.h !== html) { h.dataset.h = html; handOff(morph(h, html), () => null); }
     }
-    // layout preferences (view, mode, clock) live in this browser only, apart from anything the server holds about the mission
+    // layout preferences (view, mode, clock) live in this browser only, apart from anything the server holds about the room
     const PREF_KEY = 'hcn.lineage.prefs';
     const readPrefs = () => { try { const p = JSON.parse(window.localStorage.getItem(PREF_KEY) || '{}'); return { view: p.view === 'gantt' ? 'gantt' : 'graph', mode: p.mode === 'table' ? 'table' : 'visual', clock: p.clock === 'reported' ? 'reported' : 'recorded' }; } catch { return {}; } };
     const savePrefs = () => { try { window.localStorage.setItem(PREF_KEY, JSON.stringify({ view: LIN.view, mode: LIN.mode, clock: LIN.clock })); } catch { /* storage may be off: the layout is just not remembered */ } };
@@ -1610,7 +1609,7 @@ export function mountCollab(root, { fabricSessions = null, onFreshness = () => {
       setBadge('tasks', S.tasks.filter((t) => ['pending', 'accepted'].includes(t.status)).length);
       if (sub === 'tasks') drawTasks();
       else if (sub === 'flow') drawFlow();
-      else if (sub === 'links') put('hcn-links', renderLinks(S.links, S.missions));
+      else if (sub === 'links') put('hcn-links', renderLinks(S.links));
       else if (sub === 'tabs') drawTabs();
       else if (sub === 'proposals') drawProposals();
       else if (sub === 'lineage') drawLineage();
@@ -1644,7 +1643,7 @@ export function mountCollab(root, { fabricSessions = null, onFreshness = () => {
     const apply = (s) => {
       if (s.agents) { S.agents = s.agents; S.agents.forEach((a) => agentName.set(a.agent_id, a.name)); }
       if (s.people) S.people = s.people;
-      S.links = s.links ?? null; S.missions = s.missions ?? null;
+      S.links = s.links ?? null;
       S.tasks = s.tasks || []; S.flow = s.flow || null; S.requests = s.requests || null;
       S.agents.forEach(a=>agentName.set(a.agent_id,namedAgent(a).display_name || a.name));
       addEvents(s.events || []);
