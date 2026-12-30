@@ -326,6 +326,7 @@ class ControlPlaneServer:
                  public_port=None, public_host=None, collab_only=False,
                  operator_port=None, operator_user=None, operator_email=None,
                  operator_hosts=(), collab_operator_url=None, collab_dashboard_hosts=(),
+                 policy_class_owner=None,
                  summary_config=None, summary_client=None, summary_report_config=None, usage_retention=None, lineage_key_scopes=None, history_retention_enabled=False,
                  review_quorum=None, system_graph: bool = False, evolution=None, learning=None, attention=None, ci_fix=None, missions=None, github_pg_dsn=None, ci_log_tests=None, usage_prices=None, native_usage=None,
                  architecture_enabled=None, architecture_explain=None, architecture_options=None,
@@ -601,6 +602,8 @@ class ControlPlaneServer:
                     for key, role in self._keys.items())):
             raise ValueError("watcher_stop_owner must identify a configured operator")
         self.watcher_stop_owner = watcher_stop_owner
+        from .class_lifecycle import check_owner
+        self.policy_class_owner = check_owner(policy_class_owner, self._keys)
         self.api_key = api_key  # kept for backward compat / introspection
         self.allow_open = allow_open
         # One person on a private tailnet: the open listener's caller is trusted as the operator for the assistant's
@@ -2214,6 +2217,8 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                 # (Tailnet trust boundary); the fail-closed guard enforces this
                 return "operator"
             supplied = self.headers.get("X-API-Key", "")
+            if not supplied.strip():
+                return None
             # constant-time compare to avoid a timing side channel
             for candidate, role in server._keys.items():
                 if secrets.compare_digest(supplied, candidate):
@@ -3367,6 +3372,9 @@ def _make_handler(server, public=False, operator=False, fabric=False):
             if self._rate_limit():
                 return None
             try:
+                if resource == "policy-classes":
+                    from .class_lifecycle import route as policy_route
+                    return policy_route(self, server, parts[4:])
                 if resource == "decisions":
                     from .decision_routes import route
                     return route(self, server, parts[4:])
