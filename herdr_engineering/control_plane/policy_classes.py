@@ -1,9 +1,8 @@
 """Policy classes: a named, bounded class of actions that executes without a per-action approval card (#1256).
 
 A class is data the operator approves once: a name, the action types it covers, a scope (projects, milestones,
-repositories, hosts, services), a spend ceiling, a time window, who created it and its state. When an action matches
-an ACTIVE class the caller may run it without asking; when nothing matches, or when any part of the match cannot be
-verified, the caller falls back to the existing approval card.
+repositories, hosts, services), a spend ceiling, a time window, who created it and its state. Only ALLOW from evaluate at execution time permits
+suppressing the approval card. Matching alone provides no authority.
 
 Three rules hold everywhere in here:
 
@@ -344,6 +343,14 @@ class PolicyClass:
             or self.revision < 0
         ):
             raise PolicyClassError("revision must be a non-negative integer")
+        if self.state != STATE_REVOKED and (
+            self.revoked_at is not None or self.revoked_by is not None
+        ):
+            raise PolicyClassError("revocation metadata requires revoked state")
+        if self.state not in (STATE_REVOKED, STATE_SUSPENDED) and (
+            self.suspended_at is not None or self.suspended_by is not None
+        ):
+            raise PolicyClassError("suspension metadata conflicts with state")
         for stamp in ("widened_at", "suspended_at", "revoked_at"):
             value = getattr(self, stamp)
             if value is not None:
@@ -550,6 +557,7 @@ class Decision:
     There is no field for having done anything: this module never executes.
     """
 
+    request: ActionRequest
     outcome: Literal["allow", "fallback"]
     class_name: str | None
     reasons: tuple[str, ...] = ()
@@ -579,16 +587,16 @@ def evaluate(
     try:
         at = _instant(at, "at")
     except (PolicyClassError, OverflowError):
-        return Decision(FALLBACK, None, ("execution time could not be verified",), None)
+        return Decision(request, FALLBACK, None, ("execution time could not be verified",), None)
     refusals: list[tuple[str | None, str]] = []
     table: dict[str, PolicyClass] = {}
     try:
         for policy in policies:
             if not isinstance(policy, PolicyClass) or policy.name in table:
-                return Decision(FALLBACK, None, ("invalid or duplicate policy class",), at)
+                return Decision(request, FALLBACK, None, ("invalid or duplicate policy class",), at)
             table[policy.name] = policy
     except Exception:
-        return Decision(FALLBACK, None, ("policy table unavailable",), at)
+        return Decision(request, FALLBACK, None, ("policy table unavailable",), at)
     for policy in table.values():
         verdict = match(policy, dataclasses.replace(request, at=at))
         if not verdict.matched:
@@ -596,14 +604,14 @@ def evaluate(
             continue
         refusal = _ceiling_refusal(policy, request, spend, at, spend_caps)
         if refusal is not None:
-            return Decision(FALLBACK, policy.name, (refusal,), at)
-        return Decision(ALLOW, policy.name, (), at)
+            return Decision(request, FALLBACK, policy.name, (refusal,), at)
+        return Decision(request, ALLOW, policy.name, (), at)
     # Nothing matched: the action goes to the operator's card, with every reason collected.
     reasons = tuple(dict.fromkeys(reason for _, reason in refusals)) or (
         "no class covers this action",
     )
     names = tuple(dict.fromkeys(name for name, _ in refusals if name))
-    return Decision(FALLBACK, names[0] if len(names) == 1 else None, reasons, at)
+    return Decision(request, FALLBACK, names[0] if len(names) == 1 else None, reasons, at)
 
 
 def _ceiling_refusal(
@@ -645,6 +653,8 @@ def audit_record(
     request: ActionRequest,
 ) -> dict:
     """The audit row for one decision, allow or fallback. Every execution has one and so does every refusal."""
+    if decision.request != request:
+        raise PolicyClassError("audit request differs from evaluated request")
     return {
         "class": decision.class_name,
         "action": request.action_type,

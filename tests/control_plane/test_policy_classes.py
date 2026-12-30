@@ -1424,3 +1424,23 @@ def test_audit_derived_from_request_only(key):
 def test_window_overflow_is_a_validation_error():
     with pytest.raises(pc.PolicyClassError):
         pc.TimeWindow(10**400, T0)
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        {"revoked_at": T0},
+        {"revoked_by": "operator"},
+        {"suspended_at": T0},
+        {"suspended_by": "operator"},
+    ],
+)
+def test_conflicting_lifecycle_evidence_rejects_active_class(metadata):
+    with pytest.raises(pc.PolicyClassError):
+        make(**metadata)
+
+
+def test_unrelated_request_cannot_replace_audited_action():
+    decision = pc.evaluate([cls()], request(), at=T0, spend=charges())
+    with pytest.raises(pc.PolicyClassError):
+        pc.audit_record(decision, request(estimated_cost=5))
