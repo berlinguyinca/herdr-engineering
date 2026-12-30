@@ -978,6 +978,7 @@ export function mountPersonalAssistant(container, client, { onFreshness = () => 
         if (!currentChat()) return;
         currentThread = created.thread_id;
         threads.unshift(created);
+        if (statusEl.textContent.startsWith("Could not start a conversation:")) statusEl.textContent = "";
       }
       if ([creating, loading].includes(statusEl.textContent)) statusEl.textContent = '';
       threadsEl.innerHTML = `<div class="pa-row">${threads.map(t =>

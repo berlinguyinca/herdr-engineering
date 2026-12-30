@@ -446,3 +446,13 @@ test('redrawing during automatic creation joins the request even when the new li
   assert.equal((await mutations(page)).filter(c=>c.path.endsWith('/asst_2/threads')).length,1);
   assert.equal(await page.locator('#pa-threads [data-t]').count(),1);
 }));
+
+test('automatic recovery removes a failed manual creation warning',()=>withPage(async page=>{
+  await page.evaluate(()=>{window.__emptyAssistant=true;window.__delay=900;window.__failCreate=true;});
+  await page.locator('[data-atab="asst_2"]').click();
+  await page.locator('[data-newthread]').click();
+  await page.waitForFunction(()=>document.querySelector('#pa-runstatus').textContent.includes('Could not start'));
+  await page.evaluate(()=>{window.__failCreate=false;});
+  await page.waitForFunction(()=>window.__calls.some(c=>c.path.includes('/threads/thr_asst_2_')));
+  assert.doesNotMatch(await page.locator('#pa-runstatus').innerText(),/Could not start/);
+}));
