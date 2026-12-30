@@ -164,7 +164,9 @@ def _identities(record, *, inventory=None):
         absolute = canonical_repository(_forge_link(raw, None))
         if (field == "repository_id" and record.get("repository_id_format") == "canonical-v1"
                 and record.get("forge_host") and "://" not in raw
-                and raw.startswith(record["forge_host"] + "/") and canonical_repository("https://" + raw)):
+                and raw.startswith(record["forge_host"] + "/") and raw.count("/") >= 2
+                and all(segment not in {"",".",".."} for segment in raw.split("/"))
+                and not any(c.isspace() or c in "?#\\" for c in raw)):
             # A normalized ID may contain an actual .git suffix, percent
             # escapes or a port that was nondefault on its original transport.
             absolute = raw.strip("/")
@@ -191,7 +193,7 @@ def _identities(record, *, inventory=None):
         host = _anchored_origin(record.get("forge_host"), anchor) or anchor.split("/",1)[0]
     for field in fields:
         value = record.get(field)
-        if field == "repository_id" and anchor and value == anchor:
+        if field == "repository_id" and anchor and value == anchor and record.get("repository_id_format") == "canonical-v1":
             result.add(anchor)
             continue
         if isinstance(value,str) and value.strip().startswith("/"):
@@ -394,7 +396,7 @@ def annotate_ci(view, repo, *, repository_languages=None):
             row.update(language=matched_record.get("language"),
                        language_source=matched_record.get("language_source", "unknown"))
             if record:
-                row.update(repository_id=identity, provider_repo_id=record.get("provider_repo_id"),
+                row.update(repository_id=identity, repository_id_format="canonical-v1", provider_repo_id=record.get("provider_repo_id"),
                            forge_host=record.get("forge_host"), project_id=record.get("project_id"))
             else:
                 # Current inventory may not include a retained historical run's

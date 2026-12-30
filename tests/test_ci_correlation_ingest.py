@@ -477,3 +477,19 @@ def test_fresh_inventory_with_forge_host_still_decodes_a_transport_suffix():
     for _ in range(2):
         view = annotate_ci(view,repo)
         assert view["pipelines"]["1"][0]["related_sessions"] == [{"session_id":"app"}]
+
+
+def test_fresh_qualified_id_matching_literal_suffix_is_still_transport_evidence():
+    repo = ControlPlaneRepo()
+    repo.upsert_session("s",repository_id="git.example/owner/app.git",commit_sha=SHA)
+    view=ci_view()
+    view["repos"][0]={"id":1,"clone_url":"https://git.example/owner/app.git.git","repository_id":"git.example/owner/app.git"}
+    assert annotate_ci(view,repo)["repos"][0]["repository_id"] is None
+
+
+def test_canonical_escaped_path_keeps_literal_escape_across_annotation():
+    view=ci_view()
+    view["repos"][0]={"id":1,"repository_id":"https://git.example/owner/app%253Frepo.git"}
+    for _ in range(3):
+        view=annotate_ci(view,ControlPlaneRepo())
+        assert view["repos"][0]["repository_id"] == "git.example/owner/app%3Frepo"
