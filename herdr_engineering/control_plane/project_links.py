@@ -12,6 +12,7 @@ import re
 from collections import defaultdict
 from urllib.parse import unquote, urlsplit
 
+from .ci_reports import normalize_provider_url
 from .redact import redact_text
 
 _FULL_COMMIT = re.compile(r"(?:[a-fA-F0-9]{40}|[a-fA-F0-9]{64})\Z")
@@ -92,6 +93,25 @@ def _origin(host):
     return authority.split("/",1)[0] if authority else None
 
 
+def _anchored_origin(host, anchor):
+    # Inventory authorities have already applied the transport's default
+    # port. Reapplying HTTPS defaults changes the origin of an SSH clone.
+    if anchor and isinstance(host, str) and host.lower() == anchor.split("/",1)[0]:
+        return host.lower()
+    return _origin(host)
+
+
+def _resolved_path(value, raw, host, anchor):
+    normalized = canonical_repository(value, forge_host=host)
+    if (normalized and anchor and isinstance(raw,str) and "://" not in raw and "@" not in raw
+            and not raw.strip().startswith("//") and host == anchor.split("/",1)[0]
+            and (not canonical_repository(raw) or raw.strip().lower().startswith(host.lower()+"/")
+                 or normalized.split("/",1)[1] == raw.strip().strip("/"))
+            and normalized.split("/",1)[0] == _origin(host)):
+        return host + "/" + normalized.split("/",1)[1]
+    return normalized
+
+
 def _forge_link(value, host, identity=None):
     """Resolve web links without treating a dotted repository owner as a host."""
     if not isinstance(value, str):
@@ -107,45 +127,99 @@ def _forge_link(value, host, identity=None):
         candidate = value.lower() if origin == "github.com" else value
         if candidate == path or candidate.startswith(path + "/"):
             return f"https://{origin}/{value}"
+    if _qualified(value, origin):
+        return "https://" + value
     return value
+
+
+def _owner_path(value, host):
+    """An owner and repository alone cannot include a forge authority."""
+    if host and isinstance(value,str) and re.fullmatch("[^/@:]+/[^/]+", value.strip().rstrip("/")):
+        return "https://" + host + "/" + value.strip()
+    return value
+
+
+def _qualified(value, host):
+    if not isinstance(value, str) or not host:
+        return False
+    parts = value.strip().rstrip("/").split("/")
+    return len(parts) >= 3 and (parts[0].lower() == host or _origin(parts[0]) == host)
 
 
 def _identities(record, *, inventory=None):
     result = set()
+    if record.get("repository_identity_conflict"):
+        return {None}
     host = _origin(record.get("forge_host"))
     if record.get("forge_host") is not None and not host:
         return {None}
     fields = ("repository_id", "forge_url", "repository_url", "repo_url", "clone_url", "repository")
     # Resolve the origin before interpreting any relative web link. A nested
     # namespace may contain dots and must not supply a competing hostname.
-    anchors = set()
+    anchors, fallback, transports = set(), set(), set()
     for field in fields:
         raw = record.get(field)
         if not isinstance(raw, str):
             continue
-        if field == "repository_id" or "://" in raw or raw.startswith("//") or "@" in raw:
-            absolute = canonical_repository(_forge_link(raw, None))
-            if absolute:
+        absolute = canonical_repository(_forge_link(raw, None))
+        if (field == "repository_id" and record.get("repository_id_format") == "canonical-v1"
+                and record.get("forge_host") and "://" not in raw
+                and raw.startswith(record["forge_host"] + "/") and raw.count("/") >= 2
+                and all(segment not in {"",".",".."} for segment in raw.split("/"))
+                and not any(c.isspace() or c in "?#\\" for c in raw)):
+            # A normalized ID may contain an actual .git suffix, percent
+            # escapes or a port that was nondefault on its original transport.
+            absolute = raw.strip("/")
+            if absolute.startswith("github.com/"):
+                absolute = absolute.lower()
+        if absolute:
+            if "://" in raw or raw.startswith("//") or "@" in raw:
+                transports.add(absolute)
+            if field in {"clone_url","repository_id"} or "://" in raw or raw.startswith("//") or "@" in raw:
                 anchors.add(absolute)
+            else:
+                fallback.add(absolute)
+    if not anchors and not host:
+        anchors = fallback
+    path = record.get("repository")
+    if host and not anchors and isinstance(path,str) and "://" not in path and not path.startswith("//") and not _qualified(path,host):
+        relative = canonical_repository("https://" + host + "/" + path.lstrip("/"))
+        if relative:
+            anchors.add(relative)
+    if transports:
+        anchors = transports
     anchor = inventory or (next(iter(anchors)) if len(anchors) == 1 else None)
-    if anchor and not host:
-        host = anchor.split("/",1)[0]
+    if anchor:
+        host = _anchored_origin(record.get("forge_host"), anchor) or anchor.split("/",1)[0]
     for field in fields:
         value = record.get(field)
-        if field.endswith("_url"):
+        if field == "repository_id" and anchor and value == anchor and record.get("repository_id_format") == "canonical-v1":
+            result.add(anchor)
+            continue
+        if isinstance(value,str) and value.strip().startswith("/"):
+            value = _forge_link(value,host,anchor)
+        elif (field == "repository_id" and host and transports and isinstance(value, str)
+              and "://" not in value and "@" not in value
+              and _resolved_path("https://" + host + "/" + value.strip(),value,host,anchor) in transports):
+            value = "https://" + host + "/" + value.strip()
+        elif field.endswith("_url"):
             value = _forge_link(value, host, anchor)
-        elif field == "repository" and anchor and isinstance(value,str) and not value.startswith("/"):
-            value = _forge_link(value, host, anchor)
+        elif field == "repository" and host and isinstance(value,str) and not value.startswith("/"):
+            # Inventory repository is the relative forge path, including
+            # subgroups. Only a transport URL or explicit repo ID sets origin.
+            if ("://" not in value and "@" not in value
+                    and (not _qualified(value,host) or anchor == _resolved_path("https://" + host + "/" + value.strip(),value,host,anchor))):
+                value = "https://" + host + "/" + value
         # A previously normalized ID already includes the forge origin.
         # Other fields may legitimately be relative paths starting with the host label.
-        if (field == "repository_id" and isinstance(host, str) and host and isinstance(value, str)
-                and value.startswith(host + "/") and value.count("/") >= 2):
-            value = "https://" + value
-        if host and isinstance(value, str) and re.fullmatch("[^/@:]+/[^/]+", value):
-            value = "https://" + host + "/" + value
-        identity = canonical_repository(value, forge_host=host)
+        if _qualified(value,host):
+            value = "https://" + value.strip()
+        value = _owner_path(value, host)
+        identity = _resolved_path(value, record.get(field), host, anchor)
         if identity:
             result.add(identity)
+        elif value not in (None, "") and (host or not isinstance(value, str) or "://" in value or value.startswith("//")):
+            return {None}
     if host is not None and result:
         if not isinstance(host, str) or any(r.split("/",1)[0] != host.lower().rstrip(".") for r in result):
             # Preserve an explicit contradiction rather than reinterpreting
@@ -215,8 +289,15 @@ def _related_records(repo):
         persisted = record.get("repository_id")
         if (isinstance(persisted, str) and persisted.count("/") >= 2 and "://" not in persisted
                 and not record.get("forge_host") and _origin(persisted.split("/", 1)[0])):
-            record = {**record, "repository_id": "https://" + persisted}
-        identity = _identity(record)
+            # The stored ID already normalized default ports for the original
+            # transport. Reapplying HTTPS defaults to an SSH ID can change it.
+            authority, path = persisted.split("/",1)
+            identity = persisted.lower() if authority.lower() == "github.com" else authority.lower() + "/" + path
+            other = {**record, "repository_id":None}
+            if _identities(other) - {identity} or record.get("repository_identity_conflict"):
+                identity = None
+        else:
+            identity = _identity(record)
         commit = _commit({"commit_sha": record.get("commit_sha")})
         session_id = record.get("session_id")
         if identity and commit and isinstance(session_id, str) and session_id.strip():
@@ -247,7 +328,10 @@ def annotate_ci(view, repo, *, repository_languages=None):
     by_id, by_name = defaultdict(list), defaultdict(list)
     projects = defaultdict(set)
     for record in result.get("repos", []):
-        identity = _identity(record)
+        identities = _identities(record)
+        identity = next(iter(identities)) if len(identities)==1 else None
+        if identities and not identity:
+            record["repository_identity_conflict"] = True
         language = repository_language(record.get("language"))
         language_source = "provider_repository" if language else "unknown"
         if language is None and identity and identity.startswith("github.com/"):
@@ -256,7 +340,7 @@ def annotate_ci(view, repo, *, repository_languages=None):
                 language_source = "github_primary_language"
         record.update(language=language, language_source=language_source)
         provider_id = str(record["id"]) if record.get("id") is not None else None
-        record.update(repository_id=identity, provider_repo_id=provider_id,
+        record.update(repository_id=identity, repository_id_format="canonical-v1", provider_repo_id=provider_id,
                       forge_host=identity.split("/", 1)[0] if identity else None,
                       project_id=mapping.get(identity, identity))
         if provider_id:
@@ -274,19 +358,26 @@ def annotate_ci(view, repo, *, repository_languages=None):
                 candidates = by_id[str(group)]
             else:
                 candidates = by_name.get(row.get("repository") or group, [])
+            if row.get("provider_url") is not None:
+                try:
+                    provider = normalize_provider_url(row["provider_url"])
+                    candidates = [candidate for candidate in candidates
+                                  if normalize_provider_url(candidate.get("provider_url") or result.get("provider_url")) == provider]
+                except ValueError:
+                    candidates = []
             record = candidates[0] if len(candidates) == 1 else {}
             identity = record.get("repository_id")
             # Woodpecker pipeline forge_url links to the PR or commit, while
             # repository inventory forge_url identifies the repository itself.
             host = row.get("forge_host") or (identity.split("/", 1)[0] if identity else None)
             link = _forge_link(row.get("forge_url"), host, identity)
-            forge_identity = canonical_repository(link, forge_host=host)
+            forge_identity = _resolved_path(link, row.get("forge_url"), host, identity)
             context = re.fullmatch(
                 r"([^/]+/[^/]+/[^/]+)/(?:pull/[1-9][0-9]*|commit/([0-9a-fA-F]{40}|[0-9a-fA-F]{64}))",
                 forge_identity or "") or re.fullmatch(
                 r"([^/]+/[^/]+/.+)/-/(?:merge_requests/[1-9][0-9]*|commit/([0-9a-fA-F]{40}|[0-9a-fA-F]{64}))",
                 forge_identity or "")
-            hint = {**row, "forge_url": None if context else link}
+            hint = {**row, "forge_url": None if context else row.get("forge_url")}
             if identity and not hint.get("forge_host"):
                 hint["forge_host"] = identity.split("/", 1)[0]
             row_identities = _identities(hint, inventory=identity)
@@ -297,7 +388,7 @@ def annotate_ci(view, repo, *, repository_languages=None):
                 row["commit_identity_conflict"] = True
             advertised = row.get("forge_host")
             host_conflict = advertised is not None and (not isinstance(advertised, str) or
-                _origin(advertised) != (identity or "").split("/",1)[0])
+                _anchored_origin(advertised,identity) != (identity or "").split("/",1)[0])
             if identity and (host_conflict or (row_identities and row_identities != {identity})):
                 row["repository_identity_conflict"] = True
             matched_record = record if not row.get("repository_identity_conflict") and (
@@ -305,7 +396,7 @@ def annotate_ci(view, repo, *, repository_languages=None):
             row.update(language=matched_record.get("language"),
                        language_source=matched_record.get("language_source", "unknown"))
             if record:
-                row.update(repository_id=identity, provider_repo_id=record.get("provider_repo_id"),
+                row.update(repository_id=identity, repository_id_format="canonical-v1", provider_repo_id=record.get("provider_repo_id"),
                            forge_host=record.get("forge_host"), project_id=record.get("project_id"))
             else:
                 # Current inventory may not include a retained historical run's

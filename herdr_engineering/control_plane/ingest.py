@@ -31,7 +31,14 @@ from .federation import (
 )
 from .graph import validate_lineage
 from .host_metrics_store import STATE_KEYS, clean_metrics, clean_state
-from .project_links import canonical_repository
+from .project_links import (
+    _anchored_origin,
+    _origin,
+    _owner_path,
+    _qualified,
+    _resolved_path,
+    canonical_repository,
+)
 from .sink import EventAlreadyStored
 
 log = logging.getLogger(__name__)
@@ -51,8 +58,30 @@ def _git_identity(payload):
     """Only explicit forge identity and a dedicated full commit SHA link CI."""
     fields = ("repository_id", "forge_url", "repository_url", "repo_url", "clone_url")
     advertised = [payload[k] for k in fields if payload.get(k) is not None]
-    identities = {canonical_repository(value, forge_host=payload.get("forge_host"))
-                  for value in advertised}
+    advertised = ["https:" + value.strip() if isinstance(value, str) and value.strip().startswith("//") else value
+                  for value in advertised]
+    host = _origin(payload.get("forge_host"))
+    # An absolute transport URL resolves the case where the first
+    # namespace has exactly the same spelling as the forge itself.
+    anchors = {canonical_repository(value) for value in advertised
+               if isinstance(value, str) and ("://" in value or "@" in value)}
+    identities = set()
+    anchor = next(iter(anchors)) if len(anchors)==1 else None
+    if anchor:
+        host = _anchored_origin(payload.get("forge_host"), anchor) or anchor.split("/",1)[0]
+    for value in advertised:
+        raw = value
+        if anchor and value == anchor:
+            identities.add(anchor)
+            continue
+        if host and isinstance(value, str) and "://" not in value and "@" not in value:
+            nested = _resolved_path("https://" + host + "/" + value.strip(),value,host,anchor)
+            if nested and nested in anchors:
+                identities.add(nested)
+                continue
+        if _qualified(value, host):
+            value = "https://" + value.strip()
+        identities.add(_resolved_path(_owner_path(value,host), raw, host, anchor))
     if None in identities or len(identities) > 1:
         raise ValueError("repository identity must identify one explicit forge repository")
     commit_sha = payload.get("commit_sha")
@@ -377,6 +406,10 @@ class IngestService:
             from .communications import validate_observation
             payload = validate_observation(entity_id, event_type, payload)
         if env is None:
+            if entity_type == "session":
+                with self.repo.ledger.lock:
+                    self._check_session_origin(entity_type, entity_id, payload)
+                    return self._dispatch(entity_type, entity_id, event_type, payload, source)
             return self._dispatch(entity_type, entity_id, event_type, payload, source)
         env["entity_type"] = entity_type
         if server_owned and "agent_ops" in env:
@@ -391,6 +424,17 @@ class IngestService:
         with ledger.lock:
             if ledger.check(env) == "duplicate":
                 return {**head, "envelope": {**ack, "duplicate": True}}
+            if entity_type == "session":
+                lookup = getattr(getattr(self.repo, "_sink", None), "stored_envelope_identity", None)
+                if callable(lookup):
+                    receipt = lookup(env["event_id"], (env.get("actor") or {}).get("id") or "")
+                    if receipt is not None:
+                        if (receipt[:2] != (env["source"], env["source_sequence"])
+                                or receipt[2] not in (None, env["content_hash"])):
+                            raise EnvelopeConflict("event_id already stored with different content")
+                        ledger.commit(env)
+                        return {**head, "envelope": {**ack, "duplicate": True}}
+                self._check_session_origin(entity_type, entity_id, payload)
             if entity_type == "lineage":
                 if valid is not None and not valid():
                     raise PermissionError("not permitted to modify this lineage object")
@@ -471,6 +515,13 @@ class IngestService:
         if found is None:
             raise RuntimeError("durable event identity is unavailable")
         return tuple(found)
+
+    def _check_session_origin(self, entity_type, entity_id, payload):
+        if entity_type != "session" or payload.get("forge_host") is None:
+            return
+        identity = _git_identity(payload)["repository_id"] or (self.repo.get_session(entity_id) or {}).get("repository_id")
+        if identity and _anchored_origin(payload["forge_host"],identity) != identity.split("/", 1)[0]:
+            raise ValueError("repository identity conflicts with explicit forge host")
 
     def _prevalidate(self, entity_type, entity_id, payload, event_type="", source="herdr") -> None:
         """Reject what a handler would reject BEFORE the envelope is persisted.

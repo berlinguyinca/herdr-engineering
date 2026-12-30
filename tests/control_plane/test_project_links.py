@@ -392,3 +392,88 @@ def test_nested_dotted_namespaces_inherit_forge_from_clone():
     result = annotate_ci(view, repo)
     assert result["repos"][0]["repository_id"] == identity
     assert result["pipelines"]["org/frontend"][0]["related_sessions"] == [{"session_id": "s"}]
+
+
+def test_dotted_nested_repository_uses_explicit_host_without_other_anchor():
+    view = snapshot()
+    view["repos"]=[{"id":17,"forge_host":"gitlab.com","repository":"group.dev/nested/app"}]
+    assert annotate_ci(view,records())["repos"][0]["repository_id"]=="gitlab.com/group.dev/nested/app"
+
+
+def test_scheme_less_clone_still_checks_root_relative_forge_conflict():
+    view = snapshot()
+    view["repos"][0].update(clone_url="github.com/org/frontend.git",forge_url="/another/app")
+    assert annotate_ci(view,records())["repos"][0]["repository_id"] is None
+
+
+def test_protocol_relative_repository_is_checked():
+    view=snapshot()
+    view["repos"][0]["repository"]="//other.test/org/frontend"
+    assert annotate_ci(view,records())["repos"][0]["repository_id"] is None
+
+
+def test_nested_relative_web_link_is_not_a_conflicting_qualified_clone():
+    view=snapshot()
+    path="team.dev/sub/app"
+    view["repos"][0].update(repository=path,forge_url=path,clone_url="https://gitlab.com/"+path+".git")
+    assert annotate_ci(view,records())["repos"][0]["repository_id"]=="gitlab.com/"+path
+
+
+def test_inventory_conflict_survives_reannotation():
+    view=snapshot()
+    view["repos"][0]["forge_host"]="other.example"
+    first=annotate_ci(view,records())
+    assert first["repos"][0]["repository_id"] is None
+    assert annotate_ci(first,records())["repos"][0]["repository_id"] is None
+
+
+def test_root_relative_identity_fields_are_checked_against_inventory():
+    for field in ("repository","repository_id"):
+        view=snapshot()
+        view["repos"][0][field]="/someone/else"
+        assert annotate_ci(view,records())["repos"][0]["repository_id"] is None
+
+
+def test_explicit_host_with_matching_dotted_relative_web_link():
+    view=snapshot()
+    path="team.dev/sub/frontend"
+    view["repos"][0].update(forge_host="gitlab.com",repository=path,forge_url=path,clone_url=None)
+    assert annotate_ci(view,records())["repos"][0]["repository_id"]=="gitlab.com/"+path
+
+
+def test_repository_only_anchor_rejects_a_contradictory_root_link():
+    view=snapshot()
+    view["repos"][0].update(repository="github.com/org/frontend",clone_url=None,forge_url="/other/frontend")
+    assert annotate_ci(view,records())["repos"][0]["repository_id"] is None
+
+
+def test_repository_group_can_match_the_forge_name():
+    view=snapshot()
+    path="gitlab.com/sub/project"
+    view["repos"][0].update(repository=path,clone_url="https://gitlab.com/"+path+".git",forge_url=None)
+    assert annotate_ci(view,records())["repos"][0]["repository_id"]=="gitlab.com/"+path
+
+
+def test_matching_explicit_forge_does_not_duplicate_qualified_repository():
+    view=snapshot()
+    view["repos"][0].update(forge_host="github.com",repository="github.com/org/frontend",clone_url=None,forge_url=None)
+    assert annotate_ci(view,records())["repos"][0]["repository_id"]=="github.com/org/frontend"
+
+
+def test_host_case_and_default_port_do_not_turn_an_origin_into_a_namespace():
+    for origin in ("GITHUB.COM","github.com:443","GitHub.com.:443"):
+        view=snapshot()
+        view["repos"][0].update(forge_host="github.com",repository=origin+"/org/frontend",clone_url=None,forge_url=None)
+        assert annotate_ci(view,records())["repos"][0]["repository_id"]=="github.com/org/frontend"
+
+
+def test_unresolved_absolute_origin_never_inherits_inventory():
+    from herdr_engineering.control_plane.repo import ControlPlaneRepo
+
+    repo = ControlPlaneRepo()
+    repo.upsert_session("s", repository_id="github.com/org/frontend", commit_sha=SHA)
+    for bad in ("https://gitlab.com/org", "https://gitlab.com/", "//gitlab.com", "https://[broken"):
+        view = snapshot()
+        view["pipelines"]["org/frontend"][0]["forge_url"] = bad
+        run = annotate_ci(view, repo)["pipelines"]["org/frontend"][0]
+        assert not run["related_sessions"] and run["repository_identity_conflict"]

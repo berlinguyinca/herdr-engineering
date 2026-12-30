@@ -330,6 +330,10 @@ class CIMonitor:
                 previous = copy.deepcopy(self._view['pipelines'])
             pipelines, errors = {}, {}
             successful_repos = set()
+            from .ci_reports import normalize_provider_url
+            if repos:
+                origin = normalize_provider_url(provider.base_url)
+                repos = [{**row, "provider_url": origin} for row in repos]
             counts = Counter(row.get('repository') for row in repos)
             from ..ci import _ReadBudgetExceeded
             if repos:
