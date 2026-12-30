@@ -1,5 +1,7 @@
 # Dashboard Space Utilization Implementation Plan
 
+> Archived proposal with retired references removed. [Original revision](https://github.com/berlinguyinca/herdr-engineering/blob/05d76ef0873353f9e682710dbe97644f44467d68/docs/superpowers/plans/2026-10-22-dashboard-space.md).
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Use desktop and mobile space more effectively across HerdR while preserving exact operational evidence, accessibility, routes, and refresh state.
@@ -22,7 +24,7 @@
 
 - A 1920px viewport uses substantially more than the old 1080px inner ceiling while a 390px viewport never overflows.
 - Refresh and route navigation retain filter, focus, selection and expansion state after layout changes.
-- Long repository, mission, model and event values wrap or truncate accessibly without forcing page overflow.
+- Long repository, model and event values wrap or truncate accessibly without forcing page overflow.
 - Sparse/empty pages omit inapplicable controls without implying unavailable data is healthy or complete.
 - Split panes collapse to one column at usable container widths and keep logs/composer/actions reachable.
 
@@ -36,10 +38,10 @@
 - Modify: `tests/playwright/ui.test.mjs`
 
 **Interfaces:**
-- Produces: shell content region that is fluid up to 1600px and an Overview grid with mission, fleet and secondary panels assigned explicit responsive areas.
+- Produces: shell content region that is fluid up to 1600px and an Overview grid with work, fleet and secondary panels assigned explicit responsive areas.
 - Consumes: existing `herdr-app-shell`, `data-overview` panel keys and route behavior.
 
-- [x] Add browser assertions for a content inner width above 1350px at 1920px, no overflow at 390px, mission/fleet/secondary panel placement, and unchanged Overview links.
+- [x] Add browser assertions for a content inner width above 1350px at 1920px, no overflow at 390px, work/fleet/secondary panel placement, and unchanged Overview links.
 - [x] Run the focused test and confirm it fails on the 1080px ceiling/current grid.
 - [x] Implement the fluid shell and three-column Overview composition, retaining readable intro width and mobile single-column behavior.
 - [x] Run focused Overview/UI tests and confirm they pass.
@@ -49,7 +51,6 @@
 
 **Files:**
 - Modify: `packages/sessions-view.js`
-- Modify: `packages/mission-catalog-view.js`
 - Modify: `packages/services-view.js`
 - Modify: `packages/topology-view.js`
 - Modify: `tests/playwright/ui.test.mjs`

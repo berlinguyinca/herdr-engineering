@@ -1,10 +1,12 @@
 # PI Harness Latency Remediation Implementation Plan
 
+> Archived proposal with retired references removed. [Original revision](https://github.com/berlinguyinca/herdr-engineering/blob/05d76ef0873353f9e682710dbe97644f44467d68/docs/superpowers/plans/2026-10-25-pi-harness-latency.md).
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Keep Herdr responsive during PI harness workloads by eliminating orphan helper CPU leaks, coalescing PI snapshot publication, and deduplicating Herdr snapshot reads.
 
-**Architecture:** PI remains the owner of durable mission state and publishes a bounded latest-state snapshot for consumers. Herdr will cache parsed snapshots per unique working directory and reuse them across descriptors and polling cycles. Harness process containment will be implemented at the shared helper lifecycle boundary so cleanup and CPU limits apply to every helper.
+**Architecture:** PI remains the owner of durable execution state and publishes a bounded latest-state snapshot for consumers. Herdr will cache parsed snapshots per unique working directory and reuse them across descriptors and polling cycles. Harness process containment will be implemented at the shared helper lifecycle boundary so cleanup and CPU limits apply to every helper.
 
 **Tech Stack:** TypeScript/Node.js, Python 3, pytest, node:test, POSIX process groups/cgroups where available.
 
@@ -12,7 +14,7 @@
 
 ## Global Constraints
 
-- Preserve the existing PI snapshot schema and Herdr mission-activity wire contract.
+- Preserve the existing PI snapshot schema and former Herdr activity contract.
 - Do not add runtime dependencies.
 - Never let telemetry or cleanup failures break the parent PI session.
 - Keep current repository/worktree isolation and preserve unrelated dirty work.
@@ -21,19 +23,17 @@
 ### Task 1: Herdr snapshot cache and unique-cwd collection
 
 **Files:**
-- Modify: `herdr_engineering/mission_activity_feed.py`
-- Test: `tests/test_mission_activity_feed.py`
 
 **Interfaces:**
 - Add a bounded snapshot cache keyed by absolute snapshot path with `(mtime_ns, size)` validation.
-- `MissionActivityFeed._collect` receives an optional parsed snapshot so a polling cycle reads each unique cwd once.
+- The former collector accepted an optional parsed snapshot so each polling cycle read each distinct working directory once.
 - Existing payload and publication behavior remain unchanged.
 
 - [x] Write failing tests proving one snapshot read per unique cwd in a cycle and cache invalidation after file metadata changes.
 - [x] Run the focused tests and verify they fail for the missing cache behavior.
 - [x] Implement cycle-local grouping plus bounded cross-cycle cache reuse.
 - [x] Run focused tests and verify they pass.
-- [x] Run the complete mission-feed test module.
+- [x] Run the complete historical activity feed tests.
 
 ### Task 2: PI snapshot publication rate limiter
 
@@ -72,7 +72,7 @@
 ### Task 4: Performance instrumentation and verification
 
 **Files:**
-- Modify: the PI snapshot publisher and Herdr mission feed only where existing observability hooks can record bounded counters/timings.
+- Modify: the PI snapshot publisher and former Herdr activity feed only where existing observability hooks can record bounded counters/timings.
 - Test: corresponding PI and Herdr unit tests.
 - Docs: `docs/operations/` performance/runbook note if an existing operations document is the correct home.
 

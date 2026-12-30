@@ -1,9 +1,11 @@
 # Agent communication audit
 
+> Archived proposal with retired references removed. [Original revision](https://github.com/berlinguyinca/herdr-engineering/blob/05d76ef0873353f9e682710dbe97644f44467d68/docs/superpowers/specs/2026-11-13-agent-communications-design.md).
+
 Approved by the operator in the disk investigation conversation on 2026-11-13.
 
 ## Intent
-Operators must see how agents communicate through HerdR, including direct native CLI prompts that currently bypass control-plane receipts. Capture sender/recipient, time, redacted text and truthful delivery status; link the conversation to both sessions. Delivery does not mean acknowledgement, completion or mission progress.
+Operators must see how agents communicate through HerdR, including direct native CLI prompts that currently bypass control-plane receipts. Capture sender/recipient, time, redacted text and truthful delivery status; link the conversation to both sessions. Delivery does not mean acknowledgement, completion or task progress.
 
 ## Approaches
 Requiring every caller to use the dashboard API leaves direct CLI calls invisible. Native delivery events would cover all callers but protocol 22 exposes no prompt event and HerdR is an external binary we must not fork. Use an installed integration shim around the native CLI, with a bounded local SQLite audit outbox and the existing authenticated ingestion/event persistence path. Other native commands pass through unchanged. Raw socket clients and harness-private subagent channels are explicitly not covered.
