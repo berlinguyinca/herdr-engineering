@@ -17,7 +17,7 @@ follows herdr's own event stream.
 | a **workspace** | session metadata | Workspace changes do not start or complete work. |
 | a **pane / agent**      | `session`            | `session.started` / `session.updated` / `session.terminated` |
 
-Every session payload carries `host_id` (the machine) and, when known, `workspace_id` and `workspace_name`. Older `herdr-ws:` records remain readable.
+Every session payload carries `host_id` (the machine) and, when known, `workspace_id` and `workspace_name`. Only native workspace metadata determines workspace identity.
 
 The mapping is a pure function (`mapEvent` in `emit.js`) — unit-tested in
 `emit.test.js` (`node --test emit.test.js`).

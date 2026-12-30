@@ -1,13 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, appendFileSync, rmSync, symlinkSync } from 'node:fs';
+import { realpathSync, mkdtempSync, mkdirSync, writeFileSync, appendFileSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { normalizeRecord, createTranscriptCollector, resolveTranscript } from './session-transcript.js';
 
 const id = '12345678-1234-1234-1234-123456789abc';
 function fixture(t, agent = 'codex') {
-  const home = mkdtempSync(join(tmpdir(), 'transcript-'));
+  const home = mkdtempSync(join(realpathSync(tmpdir()), 'transcript-'));
   t.after(() => rmSync(home, { recursive:true, force:true }));
   const root = join(home, ...({codex:['.codex','sessions'],pi:['.pi','agent','sessions'],claude:['.claude','projects']}[agent]));
   mkdirSync(root, {recursive:true});
