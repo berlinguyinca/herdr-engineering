@@ -22,7 +22,7 @@ writer wins and no reader sees a partial file. The id is a content hash, verifie
 non-zero exit other than 4 as "run the suite", never as "exempt". The pipeline number is mandatory and there is no shared fallback
 path, so two pipelines never touch each other's files.
 
-Where. Every record carries the host, Slurm cluster and filesystem that wrote it, and a missing record is reported with the
+Each shard verdict identifies the writing host, Slurm cluster and filesystem type. A missing verdict is reported with the
 reader's host, cluster, filesystem and the exact path. Hive (Quobyte) and whiteale (BeeGFS) mount DIFFERENT filesystems at the same
 /home/wohlgemuth/woodpecker path, so a workflow on one cluster never sees what a workflow on the other wrote (pipelines 164 and 205):
 every workflow of a group must run on one cluster (the unit workflows carry `egress: whiteale` for that).

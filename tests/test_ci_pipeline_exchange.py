@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -721,6 +722,8 @@ def test_the_store_is_the_filesystem_type_and_source_under_the_path(tmp_path: Pa
         import pipeline_exchange as pe
     finally:
         sys.path.pop(0)
+    if not shutil.which("findmnt"):
+        pytest.skip("findmnt unavailable")
     out = subprocess.run(["findmnt", "-n", "--nofsroot", "-o", "FSTYPE,SOURCE", "--target", str(tmp_path)], capture_output=True, text=True)
     if out.returncode != 0:
         pytest.skip("findmnt unavailable")
