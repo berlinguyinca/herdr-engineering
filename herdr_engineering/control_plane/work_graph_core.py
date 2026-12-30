@@ -29,11 +29,11 @@ from . import workspace_contracts as wc
 
 SCHEMA_VERSION = 1
 MAX_TEXT = 512
-VIS_ORDER = {"private": 0, "mission": 1, "room": 2, "org": 3}
+VIS_ORDER = {"private": 0, "room": 2, "org": 3}
 ENTITY_MODES = ("upsert", "ensure", "scope", "tombstone")
 EDGE_MODES = ("add", "remove")
 FACT_MODES = ("open", "close")
-LIST_FIELDS = ("room_ids", "mission_scope", "grantees")
+LIST_FIELDS = ("room_ids", "grantees")
 SCALAR_FIELDS = ("display_name", "status", "project_id", "visibility")
 # kinds whose visibility is decided by the artifact registry's own ACL gate at read time, never by room linkage
 GATED_KINDS = frozenset({"artifact", "artifact_version"})
@@ -123,14 +123,13 @@ def normalize_event(raw: Mapping[str, Any]) -> dict:
         "visibility_scope": raw.get("visibility_scope"),
         "actor_id": actor_id,
         "trace_id": raw.get("trace_id"),
-        **{k: raw.get(k) for k in ("project_id", "room_id", "workspace_id", "task_id", "agent_id", "mission_id",
+        **{k: raw.get(k) for k in ("project_id", "room_id", "workspace_id", "task_id", "agent_id",
                                    "session_id")},
     }
 
 
 # --------------------------------------------------------------------------- op builders
-def _scope(vis: str | None, *, rooms: Iterable[str] = (), grantees: Iterable[str] = (), project: str | None = None,
-           missions: Iterable[str] = ()) -> dict:
+def _scope(vis: str | None, *, rooms: Iterable[str] = (), grantees: Iterable[str] = (), project: str | None = None) -> dict:
     out: dict[str, Any] = {}
     if vis:
         out["visibility"] = vis
@@ -140,9 +139,6 @@ def _scope(vis: str | None, *, rooms: Iterable[str] = (), grantees: Iterable[str
     grantees = sorted({g for g in grantees if isinstance(g, str) and g})
     if grantees:
         out["grantees"] = grantees
-    missions = sorted({m for m in missions if isinstance(m, str) and m})
-    if missions:
-        out["mission_scope"] = missions
     if project:
         out["project_id"] = project
     return out
@@ -309,14 +305,6 @@ def _collab_ops(ev: dict) -> list[dict]:
                                 expires_at=None, team_id=tid, **sc))
             else:
                 ops.append(fact("agent_grant", holder, ("room", rid), "close", **sc))
-    elif t == "mission_linked" and rid and _text(p.get("mission_id")):
-        mid = _text(p["mission_id"])
-        sc = _scope("room", rooms=[rid], project=pid)
-        ops.append(ent("mission", mid, "ensure", **sc))
-        ops.append(edge("contains", ("room", rid), ("mission", mid), **sc))
-    elif t == "mission_unlinked" and rid and _text(p.get("mission_id")):
-        mid = _text(p["mission_id"])
-        ops.append(edge("contains", ("room", rid), ("mission", mid), "remove", **_scope("room", rooms=[rid], project=pid)))
     return ops
 
 
@@ -331,7 +319,7 @@ def _session_ops(ev: dict) -> list[dict]:
 
     Accepted ids (docs/specs/.../contracts/PI_INGEST_FIELDS.md), each from the envelope column OR the payload, each
     optional: ``room_id``, ``workspace_id``, ``agent_id`` (the HCN agent), ``agent_instance_id`` (the Pi process),
-    ``mission_id``, ``task_id``, ``project_id``.  A derived row carries no scope; it then writes NO scope fields, so it can
+    ``task_id``, ``project_id``.  A derived row carries no scope; it then writes NO scope fields, so it can
     neither widen nor narrow what the envelope row said.  A session no source scoped stays private to its writer."""
     t, p = ev["event_type"], ev["payload"]
     sid = ev["entity_id"] or _text(p.get("session_id"))
@@ -341,11 +329,11 @@ def _session_ops(ev: dict) -> list[dict]:
     def pick(name):
         return _text(ev.get(name)) or _text(p.get(name))
     rid, wid, inst, agent = pick("room_id"), pick("workspace_id"), pick("agent_instance_id"), pick("agent_id")
-    mid, tid, pid = pick("mission_id"), pick("task_id"), pick("project_id")
+    tid, pid = pick("task_id"), pick("project_id")
     actor = ev.get("actor_id")
     scoped = ev.get("visibility_scope") in VIS_ORDER or bool(rid)
     vis = _vis_for(ev, [rid] if rid else [])
-    if vis in ("room", "mission") and not rid:
+    if vis == "room" and not rid:
         vis = "private"
     sc = _scope(vis, rooms=[rid] if rid else (), grantees=[actor] if actor and vis == "private" else (), project=pid) if scoped else \
         _scope(None, grantees=[actor] if actor else (), project=pid)
@@ -354,8 +342,6 @@ def _session_ops(ev: dict) -> list[dict]:
     ops = [ent("agent_session", sid, status=status, display_name=_text(p.get("agent_role")), **sc,
                attrs={"workspace_id": wid, "agent_instance_id": inst, "agent_id": agent, "model": _text(p.get("model"), 128),
                       "agent_role": _text(p.get("agent_role"), 64), "room_id": rid}, aliases=[("pi_session", sid)])]
-    if mid:
-        ops.append(edge("spawned", ("mission", mid), ("agent_session", sid), **sc))
     if tid:
         ops.append(edge("spawned", ("task", tid), ("agent_session", sid), **sc))
     who = (("agent", agent) if agent else None)
@@ -399,7 +385,7 @@ def artifact_ops(art: Mapping[str, Any], version: Mapping[str, Any] | None, bind
             ops.append(edge("derived_from", ("artifact_version", vid), ("artifact_version", pv)))
     for b in bindings:
         room, issue, task, project = (_text(b.get(k)) for k in ("room_id", "issue_ref", "task_id", "project_id"))
-        mission, session = _text(b.get("mission_id")), _text(b.get("session_id"))
+        session = _text(b.get("session_id"))
         # a binding that names a room makes the work objects it links visible to that room; a binding with no room
         # leaves them as they are (fail closed: nothing is widened by an artifact link)
         sc = _scope("room", rooms=[room], project=project) if room else {}
@@ -412,8 +398,6 @@ def artifact_ops(art: Mapping[str, Any], version: Mapping[str, Any] | None, bind
             ops.append(edge("produced", ("task", task), ("artifact", aid), **sc))
         if issue:
             ops.append(edge("contains", ("issue", _split_issue_ref(issue)), ("artifact", aid), **sc))
-        if mission:
-            ops.append(edge("contains", ("mission", mission), ("artifact", aid), **sc))
         if session:
             ops.append(edge("produced", ("agent_session", session), ("artifact", aid), **sc))
     return ops
@@ -430,7 +414,7 @@ def _artifact_ops(ev: dict) -> list[dict]:
         ver = {"version_id": p["version_id"], "version_number": p.get("version_number"), "state": p.get("state"),
                "created_by": p.get("created_by")}
     bindings = list(p.get("bindings") or [])
-    for key in ("room_id", "issue_ref", "task_id", "project_id", "mission_id", "session_id"):
+    for key in ("room_id", "issue_ref", "task_id", "project_id", "session_id"):
         if _text(p.get(key)) or _text(ev.get(key)):
             bindings.append({key: _text(p.get(key)) or _text(ev.get(key))})
     return artifact_ops(art, ver, bindings, parent_version_id=_text(p.get("parent_version_id")))
@@ -466,6 +450,9 @@ def _team_ops(ev: dict) -> list[dict]:
 
 
 def ops_for_event(ev: dict) -> list[dict]:
+    scope = ev.get("visibility_scope")
+    if scope is not None and (not isinstance(scope,str) or scope not in VIS_ORDER):
+        return []
     et = ev["entity_type"]
     if et == "collab":
         return _collab_ops(ev)
@@ -519,7 +506,7 @@ def assertions_for_event(ev: dict, ops: list[dict] | None = None) -> list[dict]:
 
 
 def _ensure_scope(fields: dict) -> dict:
-    return {k: v for k, v in fields.items() if k in ("visibility", "room_ids", "grantees", "mission_scope", "project_id")}
+    return {k: v for k, v in fields.items() if k in ("visibility", "room_ids", "grantees", "project_id")}
 
 
 # --------------------------------------------------------------------------- folds
@@ -537,7 +524,7 @@ def _union(ops: Iterable[dict], name: str) -> list[str]:
 
 def _has_scope(a: dict) -> bool:
     f = a["body"].get("fields") or {}
-    return any(f.get(k) for k in ("visibility", "room_ids", "grantees", "mission_scope"))
+    return any(f.get(k) for k in ("visibility", "room_ids", "grantees"))
 
 
 def fold_entity(entity_id: str, asserts: list[dict]) -> dict:
@@ -571,9 +558,11 @@ def fold_entity(entity_id: str, asserts: list[dict]) -> dict:
         if (a["body"].get("fields") or {}).get("project_id") and "project_id" not in fields:
             fields["project_id"] = a["body"]["fields"]["project_id"]
     vis = _narrowest((a["body"].get("fields") or {}).get("visibility") for a in scoped)
-    if kind in GATED_KINDS:
-        vis = "artifact"
     grantees = _union(scoped, "grantees")
+    if any((a["body"].get("fields") or {}).get("visibility") not in (None,*VIS_ORDER,"artifact") for a in ops):
+        vis, grantees = "private", []
+    elif kind in GATED_KINDS:
+        vis = "artifact"
     live = [a for a in ops if a["mode"] in ("upsert", "tombstone")]
     tomb = bool(live) and live[-1]["mode"] == "tombstone"
     aliases = sorted({tuple(x) for a in ops for x in a["body"].get("aliases", ())})
@@ -582,7 +571,7 @@ def fold_entity(entity_id: str, asserts: list[dict]) -> dict:
         "entity_id": entity_id, "kind": kind, "native_id": native,
         "display_name": fields.get("display_name") or native, "status": fields.get("status") or "unknown",
         "project_id": fields.get("project_id"), "visibility": vis or "private",
-        "room_ids": _union(scoped, "room_ids"), "mission_scope": _union(scoped, "mission_scope"), "grantees": grantees,
+        "room_ids": _union(scoped, "room_ids"), "grantees": grantees,
         "attrs": {k: attrs[k] for k in sorted(attrs)}, "aliases": [list(a) for a in aliases],
         "version": len(changes), "has_upsert": bool(ups),
         "created_at": ops[0]["occurred_at"], "updated_at": (changes[-1] if changes else ops[-1])["occurred_at"],
@@ -597,7 +586,7 @@ def _intervals(ops: list[dict], open_mode: str, close_mode: str, with_attrs: boo
     out: list[list] = []
     for a in ops:
         attrs = a["body"].get("fields") if with_attrs else None
-        attrs = {k: v for k, v in (attrs or {}).items() if k not in ("room_ids", "grantees", "mission_scope", "visibility",
+        attrs = {k: v for k, v in (attrs or {}).items() if k not in ("room_ids", "grantees", "visibility",
                                                                        "project_id")} if with_attrs else None
         if a["mode"] == open_mode:
             if out and out[-1][1] is None:
@@ -653,11 +642,14 @@ FOLDS = {"entity": fold_entity, "edge": fold_edge, "fact": fold_fact}
 def visible(principal: Mapping[str, Any] | None, row: Mapping[str, Any]) -> bool | None:
     """Can ``principal`` see an entity row?  True / False, or ``None`` = "ask the artifact registry's gate" (kind artifact).
 
-    Mirrors ``graph.can_see``: unauthenticated -> no; ``org`` -> any fleet KEY (never a signed-in person); room/mission ->
-    an operator, or a member whose collab ``access`` snapshot covers one of the row's rooms (mission: the (room, mission)
-    pair); ``private`` -> only a named grantee (operators included: nobody else).  A named grantee sees the row whatever
+    Mirrors ``graph.can_see``: unauthenticated -> no; ``org`` -> any fleet KEY (never a signed-in person); room ->
+    an operator, or a member whose collab ``access`` snapshot covers one of the row's rooms; ``private`` -> only a named grantee (operators included: nobody else).  A named grantee sees the row whatever
     its scope (the owner of a project sees it before it has a room)."""
     if not principal or principal.get("authenticated_by") in (None, "none") or principal.get("kind") in (None, "unknown"):
+        return False
+    if row.get("kind") is not None and row["kind"] not in wc.ENTITY_KINDS:
+        return False
+    if row.get("visibility") not in (*VIS_ORDER, "artifact"):
         return False
     pid = principal.get("id")
     if pid and pid in (row.get("grantees") or ()):
@@ -668,16 +660,13 @@ def visible(principal: Mapping[str, Any] | None, row: Mapping[str, Any]) -> bool
         return None
     if vis == "org":
         return kind != "member"
-    if vis in ("room", "mission"):
+    if vis == "room":
         if kind == "operator":
             return True
         access = principal.get("access")
         if kind != "member" or principal.get("authenticated_by") != "collab" or not isinstance(access, Mapping):
             return False
-        if vis == "room":
-            return any(r in access.get("rooms", ()) for r in row.get("room_ids") or ())
-        pairs = access.get("room_missions", ())
-        return any(tuple(x.split("|", 1)) in pairs for x in row.get("mission_scope") or ())
+        return any(r in access.get("rooms", ()) for r in row.get("room_ids") or ())
     return False
 
 
@@ -747,7 +736,7 @@ def artifact_orphans(dump: Mapping[str, Any], registry: Mapping[str, Iterable[Ma
     """Orphans in BOTH directions.  ``registry`` maps artifact_id -> its bindings (the source of truth).
 
     * ``missing``: a registry artifact with no node in the graph.
-    * ``unlinked``: an artifact node lacking the edge a binding implies (project/room/task/issue/mission contains it).
+    * ``unlinked``: an artifact node lacking the edge a binding implies (project/room/task/issue contains it).
     * ``dangling``: an artifact node whose registry artifact does not exist.
     * ``unbound``: registry artifacts with NO binding at all (nothing to link to; reported, not an error)."""
     ents = dump["entities"]
@@ -771,8 +760,6 @@ def artifact_orphans(dump: Mapping[str, Any], registry: Mapping[str, Iterable[Ma
                 need.append(("task", b["task_id"]))
             if _text(b.get("issue_ref")):
                 need.append(("issue", _split_issue_ref(b["issue_ref"])))
-            if _text(b.get("mission_id")):
-                need.append(("mission", b["mission_id"]))
             for kind, native in need:
                 if ("contains", wc.urn_for(kind, native), uid) not in live:
                     unlinked.append(f"{aid}<-{kind}:{native}")

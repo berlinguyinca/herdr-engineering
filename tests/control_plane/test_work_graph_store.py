@@ -16,9 +16,9 @@ from .work_graph_events import scenario
 OP = {"kind": "operator", "id": "key:op", "authenticated_by": "api_key"}
 
 
-def member(uid, rooms, missions=()):
+def member(uid, rooms):
     return {"kind": "member", "id": f"user:{uid}", "authenticated_by": "collab",
-            "access": {"rooms": frozenset(rooms), "room_ws": frozenset(), "room_missions": frozenset(missions)}}
+            "access": {"rooms": frozenset(rooms), "room_ws": frozenset()}}
 
 
 def store(wg, hook=None):
@@ -250,3 +250,19 @@ def test_alias_conflicts_are_reported_and_first_owner_wins(wg):
     # re-applying does not pile up duplicate reports
     wg.run(st.apply_events(s2.events))
     assert wg.run(st.status())["open_gaps"].get("alias_conflict") == 1
+
+
+@pytest.mark.parametrize("column", ["kind","visibility"])
+def test_retired_stored_rows_hidden_even_from_prior_grantees_without_deletion(wg, column):
+    st = store(wg)
+    wg.run(st.apply_events(scenario().events))
+    uid = wc.urn_for("task","p1-r0-t0")
+    assert wg.run(st.get_entity(OP, uid))["id"] == uid
+    sql = ("UPDATE wg_entity SET kind='mission', grantees=$2 WHERE entity_id=$1" if column=="kind" else
+           "UPDATE wg_entity SET visibility='mission', grantees=$2 WHERE entity_id=$1")
+    wg.run(wg.pool.execute(sql,uid,["key:op","user:alice"]))
+    for principal in (OP,member("alice",["p1-r0"])):
+        with pytest.raises(wc.NotFoundOrForbidden):
+            wg.run(st.get_entity(principal,uid))
+        assert uid not in {item["id"] for item in wg.run(st.list_entities(principal))["items"]}
+    assert wg.run(wg.pool.fetchval("SELECT COUNT(*) FROM wg_entity WHERE entity_id=$1",uid)) == 1

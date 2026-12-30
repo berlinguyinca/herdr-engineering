@@ -71,19 +71,18 @@ def vis_sql(principal: Mapping[str, Any] | None, alias: str, params: list) -> st
     if kind != "member":
         parts.append(f"{a}.visibility = 'org'")
     if kind == "operator":
-        parts.append(f"{a}.visibility IN ('room', 'mission')")
+        parts.append(f"{a}.visibility = 'room'")
     access = principal.get("access")
     if kind == "member" and principal.get("authenticated_by") == "collab" and isinstance(access, Mapping):
         rooms = sorted(str(r) for r in access.get("rooms", ()))
         params.append(rooms)
         parts.append(f"({a}.visibility = 'room' AND {a}.room_ids && ${len(params)}::text[])")
-        pairs = sorted(f"{r}|{m}" for r, m in access.get("room_missions", ()))
-        params.append(pairs)
-        parts.append(f"({a}.visibility = 'mission' AND {a}.mission_scope && ${len(params)}::text[])")
-    return "(" + " OR ".join(parts) + ")"
+    params.append(list(wc.ENTITY_KINDS))
+    return (f"({a}.kind = ANY(${len(params)}::text[]) AND {a}.visibility IN ('private','room','org','artifact') AND ("
+            + " OR ".join(parts) + "))")
 
 
-ENTITY_COLS = ("entity_id, kind, native_id, display_name, status, project_id, visibility, room_ids, mission_scope, grantees, "
+ENTITY_COLS = ("entity_id, kind, native_id, display_name, status, project_id, visibility, room_ids, grantees, "
                "attrs, version, has_upsert, created_at, updated_at, tombstoned_at, source_event_id")
 
 
@@ -96,7 +95,7 @@ def _row_entity(r: Mapping[str, Any], aliases: Sequence = ()) -> dict:
     return {
         "entity_id": r["entity_id"], "kind": r["kind"], "native_id": r["native_id"], "display_name": r["display_name"],
         "status": r["status"], "project_id": r["project_id"], "visibility": r["visibility"],
-        "room_ids": list(r["room_ids"]), "mission_scope": list(r["mission_scope"]), "grantees": list(r["grantees"]),
+        "room_ids": list(r["room_ids"]), "grantees": list(r["grantees"]),
         "attrs": dict(r["attrs"] or {}), "aliases": [list(a) for a in aliases], "version": r["version"],
         "has_upsert": r["has_upsert"], "created_at": _ts_out(r["created_at"]), "updated_at": _ts_out(r["updated_at"]),
         "tombstoned_at": _ts_out(r["tombstoned_at"]), "source_event_id": r["source_event_id"],
@@ -255,15 +254,15 @@ class WorkGraphStore:
         if heads:
             await c.executemany(
                 "INSERT INTO wg_entity (entity_id, kind, native_id, display_name, status, project_id, visibility, room_ids, "
-                "mission_scope, grantees, attrs, version, has_upsert, created_at, updated_at, tombstoned_at, source_event_id) "
-                "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) "
+                "grantees, attrs, version, has_upsert, created_at, updated_at, tombstoned_at, source_event_id) "
+                "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) "
                 "ON CONFLICT (entity_id) DO UPDATE SET display_name=EXCLUDED.display_name, status=EXCLUDED.status, "
                 "project_id=EXCLUDED.project_id, visibility=EXCLUDED.visibility, room_ids=EXCLUDED.room_ids, "
-                "mission_scope=EXCLUDED.mission_scope, grantees=EXCLUDED.grantees, attrs=EXCLUDED.attrs, "
+                "grantees=EXCLUDED.grantees, attrs=EXCLUDED.attrs, "
                 "version=EXCLUDED.version, has_upsert=EXCLUDED.has_upsert, created_at=EXCLUDED.created_at, "
                 "updated_at=EXCLUDED.updated_at, tombstoned_at=EXCLUDED.tombstoned_at, source_event_id=EXCLUDED.source_event_id",
                 [(h["entity_id"], h["kind"], h["native_id"], h["display_name"], h["status"], h["project_id"], h["visibility"],
-                  h["room_ids"], h["mission_scope"], h["grantees"], h["attrs"], h["version"], h["has_upsert"],
+                  h["room_ids"], h["grantees"], h["attrs"], h["version"], h["has_upsert"],
                   to_dt(h["created_at"]), to_dt(h["updated_at"]),
                   to_dt(h["tombstoned_at"]) if h["tombstoned_at"] else None, h["source_event_id"]) for h in heads])
             alias_rows = [(s, v, h["entity_id"], h["source_event_id"]) for h in heads for s, v in h["aliases"]]
