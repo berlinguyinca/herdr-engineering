@@ -171,7 +171,11 @@ def _run_context(row):
             evidence[key] = raw
     identity = project_links._identity(evidence)
     if identity:
-        run["repository_id"] = identity
+        # Keep the explicit origin even when the forge is an internal
+        # single-label name. A bare ID could instead denote a subgroup.
+        run["repository_id"] = (
+            identity if project_links.canonical_repository(identity) else "https://" + identity
+        )
     elif origin or project_links._identities(evidence):
         run["repository_identity_conflict"] = True
     else:

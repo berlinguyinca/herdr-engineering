@@ -409,3 +409,22 @@ def test_disagreeing_bare_paths_cannot_link_either_direction():
     )
     assert not _ids(relations.related(repo, "pr", "p"), "ci")
     assert not _ids(relations.related(repo, "ci", "17:4"), "pr")
+
+
+def test_single_label_forge_does_not_become_a_namespace_in_either_direction():
+    repo = ControlPlaneRepo()
+    repo.observe_ci_pipeline(
+        {
+            "repository": "org/app",
+            "forge_url": "https://forge/org/app/pull/7",
+            "provider_repo_id": 17,
+            "run_number": 4,
+        }
+    )
+    repo.upsert_pull_request("wrong", repository="gitlab.com/forge/org/app", number=7)
+    repo.upsert_pull_request(
+        "right", repository="org/app", number=7, url="https://forge/org/app/pull/7"
+    )
+    assert _ids(relations.related(repo, "ci", "17:4"), "pr") == {"right"}
+    assert not _ids(relations.related(repo, "pr", "wrong"), "ci")
+    assert _ids(relations.related(repo, "pr", "right"), "ci") == {"17:4"}
