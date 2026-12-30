@@ -287,3 +287,8 @@ test('a failed refresh retains previous timestamps with stale coverage',()=>{
  assert.match(html,/History refresh failed/);
  assert.match(html,/at least 1 \(partial\) · history from/);
 });
+
+test('an active session moving to a different host invalidates weekly history',async()=>{
+ const {hasNewSessionOutcome}=await import('./overview-view.js');
+ assert.equal(hasNewSessionOutcome([agent('s')],[agent('s','Worker',{host_id:'new'})]),true);
+});

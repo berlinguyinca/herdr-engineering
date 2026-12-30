@@ -363,7 +363,9 @@ const toggled=(list,key)=>{const set=new Set(Array.isArray(list)?list:[]);if(!se
 export function hasNewSessionOutcome(previous, next) {
   const key = s => JSON.stringify([s.host_id,s.session_id]);
   const known = new Map(records(previous).map(s=>[key(s), recordOutcome(s)]));
+  const ids = new Set(records(previous).map(s=>s.session_id));
   return records(next).some(s => {
+    if (ids.has(s.session_id) && !known.has(key(s))) return true;
     const outcome = recordOutcome(s);
     return ['finished','failed'].includes(outcome) && known.get(key(s)) !== outcome;
   });
@@ -507,11 +509,14 @@ export function mountOverview(container, client, { freshness = () => null, workC
       const field={activity:'events'}[key] || key;
       const objectSource=['health','ci','reviews','fleet','attention'].includes(key);
       if (objectSource ? !response || (key==='attention' ? !response.disabled && !Array.isArray(response.items) : key==='health' ? typeof response.status!=='string' : key==='ci' ? typeof response.available!=='boolean' : key==='fleet' ? !Array.isArray(response.components) : !Array.isArray(response.reviews)) : !Array.isArray(response?.[field])) throw new Error('Invalid response');
-      if (key==='sessions' && states.sessions?.loaded &&
-          (hasNewSessionOutcome(data.sessions,response.sessions) || Date.now() >= retryHistoryAt)) loadWeekly();
+      // Query history after the first successful snapshot, so its finish
+      // evidence cannot predate the terminal state we have just observed.
+      const refreshHistory = key==='sessions' && (!states.sessions?.loaded ||
+          hasNewSessionOutcome(data.sessions,response.sessions) || Date.now() >= retryHistoryAt);
       data[key==='activity' ? 'events' : key]=objectSource ? response : records(response?.[field]);
       if(key==='attention' && response.disabled)data.attention=null;
       states[key]={loaded:true,error:false,...(key==='attention' && response.disabled ? {disabled:true} : {})};
+      if (refreshHistory) loadWeekly();
       chip.ok(key); draw();
     },
     onError(key, error) {
@@ -556,7 +561,7 @@ export function mountOverview(container, client, { freshness = () => null, workC
   // polls to retry failed history reads without adding a background timer.
   let weeklyAbort=new AbortController(), weeklySeq=0, retryHistoryAt=Infinity;
   function loadWeekly() {
-    if(!workCenter || typeof client.weeklyEvents!=='function')return;
+    if(!states.sessions?.loaded && !data.sessions || !workCenter || typeof client.weeklyEvents!=='function')return;
     weeklyAbort.abort();weeklyAbort=new AbortController();
     const signal=weeklyAbort.signal, seq=++weeklySeq;
     retryHistoryAt=Infinity;
@@ -574,7 +579,6 @@ export function mountOverview(container, client, { freshness = () => null, workC
       states.weekly={loaded:false,error:`Could not read weekly history: ${requestErrorDetail(error)}`};draw();
     });
   }
-  loadWeekly();
   document.addEventListener('visibilitychange',visibility);visibility();
   return {refresh,dispose(){disposed=true;weeklyAbort.abort();clearInterval(clock);polling.dispose();document.removeEventListener('visibilitychange',visibility);}};
 }
