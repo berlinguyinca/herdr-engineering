@@ -1123,3 +1123,15 @@ def test_unready_current_pin_does_not_consume_attempt(tmp_path):
     assert not wire.events
     assert not store.journal()["attempts"]
     assert report["sessions"][0]["status"] == "blocked"
+
+
+def test_probe_cannot_trigger_maintenance_after_model_becomes_incompatible(tmp_path):
+    wire, store, _ = setup(tmp_path)
+    plan = create_plan(
+        store, [TARGET], transport=wire, revision="b" * 40, inventory=tmp_path / "fleet"
+    )
+    wire.change_on_probe = {"models": []}
+    report = apply(wire, store, plan)
+    assert report["sessions"][0]["status"] == "blocked"
+    assert not store.journal()["attempts"]
+    assert not wire.events

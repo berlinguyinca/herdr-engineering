@@ -652,7 +652,9 @@ def apply_recovery(
                 if model is None:
                     raise ValueError("no compatible model passed live tool-call probe")
                 current = _fresh(transport, target, entry)
-                if exclusion(current, allow_upgrade=bool(plan.get("desiredRevision"))):
+                if exclusion(current, allow_upgrade=bool(plan.get("desiredRevision"))) or not any(
+                    m["id"] == model["id"] for m in compatible(current)
+                ):
                     raise ValueError("recovery eligibility changed after model probe")
                 if (
                     not plan.get("desiredRevision")
