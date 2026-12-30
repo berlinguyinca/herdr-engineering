@@ -1581,3 +1581,12 @@ def test_current_usage_rejects_conflicts_with_granted_authority(changes):
 def test_invalid_actor_cannot_become_operator():
     with pytest.raises(pc.PolicyClassError):
         pc.propose_from_approval(approval(actor=""), history=[], now=T0)
+
+
+@pytest.mark.parametrize("key", ["project", "milestone"])
+@pytest.mark.parametrize("invalid", ["..", "a/b", "", [], False])
+def test_digest_context_has_the_same_validation_as_the_request(key, invalid):
+    action = request()
+    row = pc.audit_record(pc.evaluate([cls()], action, at=T0, spend=charges()), action)
+    with pytest.raises(pc.PolicyClassError):
+        pc.audit_digest([{**row, key: invalid}])

@@ -1173,19 +1173,16 @@ def _row(raw: Any, where: str) -> _Row:
     currency = raw.get("currency", "USD")
     if not isinstance(currency, str) or _CURRENCY.fullmatch(currency) is None:
         raise PolicyClassError(f"audit row {where}.currency must be a three-letter code")
-    project = raw.get("project")
-    if outcome == ALLOW and parsed_target.kind in ("project", "milestone"):
-        explicit = raw.get(parsed_target.kind)
-        if explicit is not None and explicit != parsed_target.name:
-            raise PolicyClassError("audit target conflicts with scope")
-        if parsed_target.kind == "project":
-            project = parsed_target.name
-    if project is not None:
-        project = _text(
-            project,
-            _NAME if isinstance(project, str) and _NAME.fullmatch(project) else _CONCRETE,
-            f"audit row {where}.project",
-        )
+
+    def context(kind: str) -> str | None:
+        explicit = raw.get(kind)
+        if parsed_target.kind == kind:
+            if explicit is None or explicit == parsed_target.name:
+                return parsed_target.name
+            if outcome == ALLOW:
+                raise PolicyClassError("audit target conflicts with scope")
+        return None if explicit is None else _text(explicit, _NAME, f"audit row {where}.{kind}")
+
     return _Row(
         class_name,
         action,
@@ -1196,8 +1193,8 @@ def _row(raw: Any, where: str) -> _Row:
         at,
         tuple(str(r) for r in reasons),
         currency,
-        project,
-        raw.get("milestone"),
+        context("project"),
+        context("milestone"),
     )
 
 
