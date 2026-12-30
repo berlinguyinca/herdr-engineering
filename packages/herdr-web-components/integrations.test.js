@@ -21,9 +21,10 @@ test('filters require exact repository and context while text search spans branc
   assert.equal(selectIntegrations(entries,{search:'spectra feature abc'}).length,1);
   assert.equal(selectIntegrations(entries,{repository:'a/web'}).length,1);
   assert.equal(selectIntegrations(entries,{repository:'web'}).length,0);
-  const reviews=integrationEntries({reviews:[{review_id:'one',mission_id:'pi:m1',session_id:'s1'},{review_id:'two',mission_id:'m1',session_id:'s2'}]},'reviews');
-  assert.equal(selectIntegrations(reviews,{mission:'pi:m1'}).length,1);
+  const reviews=integrationEntries({reviews:[{review_id:'one',session_id:'s1'},{review_id:'two',session_id:'s2'}]},'reviews');
   assert.equal(selectIntegrations(reviews,{session:'s1'}).length,1);
+  assert.equal(selectIntegrations(reviews,{session:'s2'}).length,1);
+  assert.equal(selectIntegrations(reviews,{session:'s3'}).length,0);
 });
 test('provider errors and genuine discovery counts remain distinct from pipeline progress',()=>{
   const html=integrationHealth({status:'auth_error',error:'Credential rejected',stale:true,checked_at:'2026-10-20T12:00:00Z'});
@@ -63,12 +64,22 @@ test('completed review links do not pretend an exited Plannotator process remain
   assert.doesNotMatch(html,/Open in Plannotator/);assert.match(html,/Stored plan/);assert.match(html,/Recorded review/);
 });
 
-test('CI context links require confirmed related records and preserve exact mission namespaces',()=>{
-  const entries=integrationEntries({pipelines:{'o/r':[{run_number:1,related_missions:[{mission_id:'m1',mission_key:'pi:m1'}],related_sessions:[{session_id:'s1'}]}]}});
-  assert.equal(selectIntegrations(entries,{mission:'pi:m1'}).length,1);
-  assert.equal(selectIntegrations(entries,{mission:'m1'}).length,0);
+test('review rows link to agent sessions',()=>{
+  const entries=integrationEntries({reviews:[{review_id:'one',session_id:'s1'}]},'reviews');
+  const html=integrationRow(entries[0],'reviews');
+  assert.match(html,/#\/herd\/session\/s1/);
+});
+
+test('CI context filters use confirmed related session records with exact identity',()=>{
+  const entries=integrationEntries({pipelines:{'o/r':[{run_number:1,related_sessions:[{session_id:'s1'}]}]}});
   assert.equal(selectIntegrations(entries,{session:'s1'}).length,1);
   assert.equal(selectIntegrations(entries,{session:'s2'}).length,0);
+});
+
+test('review search uses recorded session identity',()=>{
+  const entries=integrationEntries({reviews:[{review_id:'one',session_id:'s1'}]},'reviews');
+  assert.equal(selectIntegrations(entries,{search:'pi:m1'}).length,0);
+  assert.equal(selectIntegrations(entries,{search:'s1'}).length,1);
 });
 
 test('real provider detail fields preserve the visible run identity and full revision',()=>{

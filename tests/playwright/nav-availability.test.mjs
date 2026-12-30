@@ -14,9 +14,9 @@ test('a detail route or an optional tab failing never hides its section; only a 
     await boot(page, base, '/handoffs', () => ({ ...defaults, capabilities: [] }));
     await until(() => entries(page).then((e) => e.includes('/reviews')), 'nav listed');
 
-    await go(page, '#/missions/gone');
+    await go(page, '#/herd/session/gone');
     await fail(page, 'HTTP 404 not found');
-    assert.deepEqual(await stored(page), [], 'a missing mission says nothing about the Agents section');
+    assert.deepEqual(await stored(page), [], 'a missing session says nothing about the Agents section');
     assert.ok((await entries(page)).includes('/herd'));
 
     await go(page, '#/review-gate');

@@ -7,7 +7,7 @@ Slurm, or HTML.
 
 ## Modules
 
-- `client.js` — `HerdrClient` (missions, sessions, services, hosts, activity,
+- `client.js` — `HerdrClient` (sessions, services, hosts, activity,
   analytics, message send, session actions, health). `fetch` is injected so it
   is unit-testable with `node --test`.
 - `events.js` — `connectEvents()` SSE live-update helper (injectable
@@ -24,7 +24,6 @@ node --test herdr-web-client/client.test.js
 ```js
 import { HerdrClient } from './client.js';
 const client = new HerdrClient('/');          // same-origin
-const { missions } = await client.listMissions();
 const { sessions } = await client.listSessions();
 await client.sendMessage('session_s1', 'steer: use pytest', ['artifact_a1']);
 ```

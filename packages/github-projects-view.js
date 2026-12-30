@@ -92,7 +92,7 @@ export function mountGithubProjects(container,client,{project='',layout='board',
   <div class="ghp-controls"><label>Project<select data-ghp-project aria-label="Project"></select></label><button type="button" class="hd-btn" data-ghp-layout aria-pressed="${flat}">Flat list</button></div><p class="ghp-note" data-ghp-summary role="status"></p>
   <div class="ghp-board" data-ghp-board role="region" aria-label="Project board"></div><div class="ghp-list" data-ghp-list role="region" aria-label="Project items" hidden></div>`;
  const el=selector=>container.querySelector(selector);
- // Read-only: refs are Herdr-recorded mission/session references handed in by the caller; none are wired today.
+ // Read-only: refs are Herdr-recorded session references handed in by the caller; none are wired today.
  const resolve=row=>resolveBoardLink(row,{refs:herdrRefs,refsFailed:herdrRefsFailed});
  const current=()=>records(projects?.projects).find(p=>p.project_id===selected)||null;
  function placeholder(target,html){

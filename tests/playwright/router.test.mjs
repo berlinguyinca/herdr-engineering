@@ -7,7 +7,7 @@ import {withPage} from './helpers/fixture.mjs';
 
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 
-const events=Array.from({length:50},(_,i)=>({event_id:`evt-${i}`,event_type:i%2?'HostHeartbeat':'MissionStageChanged',sequence:i+1,
+const events=Array.from({length:50},(_,i)=>({event_id:`evt-${i}`,event_type:i%2?'HostHeartbeat':'SessionUpdated',sequence:i+1,
  source_timestamp:'2026-01-01T00:00:00Z',payload:{n:i}}));
 const service={service_id:'svc-1',name:'web',host_id:'beast',status:'running',kind:'service',observed_at:'2026-01-01T00:00:00Z',updated_at:'2026-01-01T00:00:00Z'};
 
@@ -19,7 +19,6 @@ async function boot(page,base,hash){
   if(p==='/api/v1/activity'){reads.activity++;return route.fulfill({json:{events}});}
   if(p==='/api/v1/services'){reads.services++;return route.fulfill({json:{services:[service]}});}
   if(p.startsWith('/api/v1/analytics/')){reads.analytics++;return route.fulfill({json:{total:1,completed:1,completion_rate:100,by_stage:{},models:{},total_sessions:0,healthy:1,unavailable:0}});}
-  if(p==='/api/v1/missions')return route.fulfill({json:{missions:[]}});
   return route.fulfill({json:{}});
  });
  await page.addInitScript(()=>{
@@ -86,7 +85,7 @@ test('a route change renders the new route',async()=>withPage(async(page,base)=>
  await until(()=>page.locator('.ac-row').count().then(n=>n===50),'activity rows');
  await page.evaluate(()=>{location.hash='#/analytics';});
  await until(()=>page.locator('#view h1').innerText().then(t=>t==='Analytics').catch(()=>false),'analytics page');
- assert.ok(reads.analytics>=3);
+ assert.ok(reads.analytics===2);
  assert.equal(await page.locator('.ac-row').count(),0);
 }));
 
@@ -121,7 +120,7 @@ test('Services refreshes in place through its own view on SSE',async()=>withPage
 
 test('a malformed %-escape in the URL shows an error page instead of an uncaught rejection',async()=>withPage(async(page,base)=>{
  const errors=[];page.on('pageerror',e=>errors.push(String(e)));
- await boot(page,base,'/missions/%E0%A4%A');
+ await boot(page,base,'/herd/session/%E0%A4%A');
  await page.locator('#view herdr-error').waitFor();
  for(const hash of ['/llm/session/%ZZ','/services/%','/hosts/%E0']){
   await page.evaluate(h=>{location.hash=h;},hash);

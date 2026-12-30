@@ -177,12 +177,6 @@ export function spendPanel(spend) {
   return `${note}${missing}<h3 class="llm-sub">By model</h3>${byModel}<h3 class="llm-sub">By day</h3>${perDay}`;
 }
 
-function missionsTable(missions) {
-  return table(['Mission', 'Source', 'Requests', 'Output tokens', 'Errors', 'Last seen'],
-    list(missions?.groups).map((g) => [`<a href="${esc(`#/missions/${encodeURIComponent(g.key)}`)}">${esc(g.key)}</a>`, esc(sourceLabel(g)), esc(reqs(g)),
-      esc(`${g.tokens?.lower_bound ? '≥ ' : ''}${compact(g.tokens?.output)}`), esc(count(g.errors)), esc(when(g.last_seen))]),
-    'No request in this window belonged to a mission.');
-}
 
 /** Agents joined by recorded handoffs form a chain; its usage is the sum over the chain's agents that have usage. Only recorded
  *  handoffs join anything: an agent no handoff names is not in a chain, and a chain with no usage in the window is left out. */
@@ -329,7 +323,7 @@ function controls(state, base = '#/llm') {
   const select = (name, label, values) => `<select data-llm-filter="${name}" aria-label="${label}" title="${label}"${state.filters[name] ? ' class="llm-set"' : ''}><option value="">All ${label.toLowerCase()}s</option>${
     values.map((v) => `<option value="${esc(v)}" ${v === state.filters[name] ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select>`;
   const filters = base === '#/llm'
-    ? `${select('project', 'Project', state.projects || [])}${select('model', 'Model', state.modelNames || [])}${(state.missionNames || []).length || state.filters.mission ? select('mission', 'Mission', state.missionNames || []) : ''}` : '';
+    ? `${select('project', 'Project', state.projects || [])}${select('model', 'Model', state.modelNames || [])}` : '';
   return `<div class="llm-controls"><nav class="llm-windows" aria-label="Time window">${WINDOWS.map(link2).join('')}</nav>${filters}</div>`;
 }
 
@@ -362,7 +356,6 @@ export function renderLlm(state, data) {
       list(d.agents?.groups).some((g) => g.partial_source) ? ' Transcript rows cover only the events still retained for each agent, and carry tokens only.' : ''}</p>
     ${tiles(pickTotal(d.total), pickTotal(d.previous), state.window)}${charts(d.series)}
     ${tables('llm-tab', [['Models', list(d.models?.groups).length, modelsTable(d.models)], ['Agents', list(d.agents?.groups).length, agentsTable(d.agents, state.names)],
-      ...(state.filters?.mission ? [['Mission history', list(d.missions?.groups).length, missionsTable(d.missions)]] : []),
       ['Spend (est.)', d.spend?.configured ? list(d.spend.by_model).length + list(d.spend.unpriced).length : 0, spendPanel(d.spend)],
       ['Handoffs', chains.length, chainsTable(chains, state.names)],
       ['Problems', list(d.problems?.problems).length, problemsTable(d.problems, state.names)]])}`;

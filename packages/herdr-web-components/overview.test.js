@@ -4,51 +4,37 @@ import * as overview from '../overview-view.js';
 import { overviewModel, renderOverviewSection, meaningfulEvents } from '../overview-view.js';
 
 const now = Date.parse('2026-10-20T12:00:00Z');
-const live = (key, status = 'EXECUTING', health = 'active') => ({mission_key:key,activity_snapshot_at:new Date(now-1000).toISOString(), mission:{id:key,title:'Decode spectra',status},freshness:{state:'live',age_seconds:1},activity:{health,currentActivity:{summary:'Reading spectra'}}});
-test('overview merges exact mission namespaces and excludes terminal work from current counts', () => {
-  const model = overviewModel({projections:[live('pi:same'),live('pi:failed','FAILED'),live('pi:done','COMPLETE')],missions:[{mission_id:'same',status:'active'},{mission_id:'old',status:'closed'}],sessions:[{session_id:'one',status:'active',updated_at:new Date(now).toISOString()},{session_id:'two',status:'stopped'},{session_id:'three',status:'failed'}]},now,now);
-  assert.equal(model.missions.current.length,1);
-  assert.equal(model.missions.running.length,1);
-  assert.equal(model.missions.failed.length,1);
-  assert.equal(model.missions.finished.length,2);
+test('overview excludes terminal work from current counts', () => {
+  const model = overviewModel({sessions:[{session_id:'one',status:'active',updated_at:new Date(now).toISOString()},{session_id:'two',status:'stopped'},{session_id:'three',status:'failed'}]},now,now);
   assert.equal(model.sessions.current.length,1);
   assert.equal(model.sessions.finished.length,1);
   assert.equal(model.sessions.failed.length,1);
-});
-test('stale mission reports do not count as running or current attention', () => {
-  const model = overviewModel({projections:[live('pi:stalled','EXECUTING','stalled')]},now,now+180000);
-  assert.equal(model.missions.attention.length,0);
-  assert.equal(model.missions.running.length,0);
-  assert.equal(model.missions.unconfirmed.length,1);
 });
 test('sections work independently with missing data and keep failures visible beside retained records', () => {
   const data={sessions:[{session_id:'one',title:'Parser',status:'active',updated_at:'2026-10-20T11:59:00Z'}]};
   const html=renderOverviewSection('sessions',data,{sessions:{loaded:true,error:true}},now,now);
   assert.match(html,/Parser/);assert.match(html,/Could not refresh/);assert.match(html,/Last reported active/);
   assert.doesNotMatch(html,/Reported healthy|Currently running/);
-  assert.equal(renderOverviewSection('missions',data,{},now,now),'');
   assert.match(html,/#\/herd\?tab=finished/);
   assert.match(html,/#\/herd\/session\/one/);
 });
-test('a failed legacy feed cannot bring mission metrics back into overview', () => {
-  const html=renderOverviewSection('missions',{missions:[{mission_id:'one',status:'active'}]},{missions:{loaded:true},projections:{error:true}},now,now);
-  assert.equal(html,'');
-  assert.match(renderOverviewSection('attention',{}, {projections:{error:true}}, now,now),/Partial coverage/);
+test('a failed agent feed makes the overview partial', () => {
+  assert.match(renderOverviewSection('attention',{}, {sessions:{error:true}}, now,now),/Partial coverage/);
 });
 test('event ages use the source timestamp from the control-plane contract', () => {
-  const html=renderOverviewSection('activity',{events:[{event_type:'MissionEnded',source_timestamp:'2026-10-20T11:59:00Z'}]},{activity:{loaded:true}},now,now);
+  const html=renderOverviewSection('activity',{events:[{event_type:'SessionTerminated',source_timestamp:'2026-10-20T11:59:00Z'}]},{activity:{loaded:true}},now,now);
   assert.match(html,/data-overview-stamp="2026-10-20T11:59:00Z">1m 0s/);
   assert.doesNotMatch(html,/time unknown/);
 });
 test('actual repository terminal reports are visible without treating ordinary refreshes as changes', () => {
-  const events=[{event_type:'MissionUpdated',payload:{status:'active'}},{event_type:'SessionUpdated',payload:{status:'active'}},
-    {event_type:'MissionUpdated',payload:{status:'active',stage:'complete'}},{event_type:'MissionStageChanged',payload:{to:'failed'}},{event_type:'SessionUpdated',payload:{status:'stopped'}}];
-  assert.equal(meaningfulEvents(events).length,3);
+  const events=[{event_type:'SessionUpdated',payload:{status:'active'}},
+    {event_type:'SessionUpdated',payload:{status:'failed'}},{event_type:'SessionUpdated',payload:{status:'stopped'}}];
+  assert.equal(meaningfulEvents(events).length,2);
   const html=renderOverviewSection('activity',{events},{activity:{loaded:true}},now,now);
-  assert.match(html,/Mission reported finished/);assert.match(html,/Mission reported failed/);assert.match(html,/Agent reported finished/);
+  assert.match(html,/Agent reported failed/);assert.match(html,/Agent reported finished/);
 });
 test('overview suppresses telemetry noise and bounds untrusted summaries', () => {
-  const events=[{event_type:'HostHeartbeat'},{event_type:'mission_activity.snapshot'},{event_type:'ServiceRegistered'},...Array.from({length:20},()=>({event_type:'MissionEnded',entity_type:'mission',entity_id:'private-id',payload:{title:'<script>'+ 'prompt '.repeat(1000)}}))];
+  const events=[{event_type:'HostHeartbeat'},{event_type:'session.snapshot'},{event_type:'ServiceRegistered'},...Array.from({length:20},()=>({event_type:'SessionTerminated',entity_type:'mission',entity_id:'private-id',payload:{title:'<script>'+ 'prompt '.repeat(1000)}}))];
   assert.equal(meaningfulEvents(events).length,8);
   const html=renderOverviewSection('activity',{events},{activity:{loaded:true}},now,now);
   assert.doesNotMatch(html,/<script>|private-id|HostHeartbeat|ServiceRegistered/);assert.ok(html.length<6000);
@@ -92,25 +78,15 @@ test('cleanTitle strips pasted-prompt markers', async () => {
   assert.equal(cleanTitle('Plain title'), 'Plain title');
 });
 
-test('existing snoozes still suppress old alerts until they expire without restoring the card', () => {
-  const projections = [live('pi:stuck', 'EXECUTING', 'stalled')];
-  const states = { projections: { loaded: true }, missions: { loaded: true } };
-  const render = until => renderOverviewSection('attention', {projections, snoozed:new Map([['pi:stuck',until]])},states,now,now);
-  assert.match(render(0),/pi%3Astuck/);
-  assert.doesNotMatch(render(now+1000),/pi%3Astuck/);
-  assert.match(render(now-1),/pi%3Astuck/);
-  assert.doesNotMatch(render(now-1),/data-snooze=/);
-});
 
 test('attention orders failures before review actions and unconfirmed evidence, deduplicating exact identities', () => {
   const run = {provider_url:'https://ci.example',provider_repo_id:7,repository:'org/repo',run_number:12,state:'failed',updated_at:'2026-10-20T11:59:00Z'};
-  const data = {projections:[live('pi:blocked','EXECUTING','blocked')],ci:{pipelines:{recent:[run,run,{...run,provider_repo_id:8}]}},reviews:{reviews:[{review_id:'r/1',title:'Decision',state:'changes_requested',updated_at:'2026-10-20T12:00:00Z'}]},hosts:[{host_id:'host/1',last_seen:'2026-10-19T12:00:00Z'}]};
+  const data = {ci:{pipelines:{recent:[run,run,{...run,provider_repo_id:8}]}},reviews:{reviews:[{review_id:'r/1',title:'Decision',state:'changes_requested',updated_at:'2026-10-20T12:00:00Z'}]},hosts:[{host_id:'host/1',last_seen:'2026-10-19T12:00:00Z'}]};
   const result=overview.overviewAttention(data,{},now,now);
-  assert.equal(result.items.length,5);
+  assert.equal(result.items.length,4);
   assert.equal(result.items[0].severity,'critical');
-  assert.equal(result.items[2].href,'#/missions/pi%3Ablocked');
-  assert.equal(result.items[3].href,'#/reviews?tab=changes&search=r%2F1');
-  assert.equal(result.items[4].href,'#/hosts/host%2F1');
+  assert.equal(result.items[2].href,'#/reviews?tab=changes&search=r%2F1');
+  assert.equal(result.items[3].href,'#/hosts/host%2F1');
   assert.notEqual(result.items[0].key,result.items[1].key);
 });
 
@@ -135,7 +111,7 @@ test('overview preferences discard unknown and fixed cards and restore omitted c
 });
 
 test('complete attention includes fleet drift and distinguishes an empty complete snapshot from unknown coverage',()=>{
-  const states=Object.fromEntries(['projections','missions','sessions','services','hosts','ci','reviews','health','fleet'].map(key=>[key,{loaded:true}]));
+  const states=Object.fromEntries(['sessions','services','hosts','ci','reviews','health','fleet'].map(key=>[key,{loaded:true}]));
   const data={fleet:{summary:{drifted:2}},health:{status:'ok'}};
   const result=overview.overviewAttention(data,states,now,now);
   assert.equal(result.complete,true);
@@ -152,14 +128,14 @@ test('attention drops superseded failures when the same exact CI run has a newer
 });
 
 test('attention qualifies provider partial coverage even after successful source loading',()=>{
-  const states=Object.fromEntries(['projections','missions','sessions','services','hosts','ci','reviews','health','fleet'].map(key=>[key,{loaded:true}]));
+  const states=Object.fromEntries(['sessions','services','hosts','ci','reviews','health','fleet'].map(key=>[key,{loaded:true}]));
   assert.equal(overview.overviewAttention({ci:{available:true,status:'partial',pipelines:{}}},states,now,now).complete,false);
 });
 
-test('recorded failed missions rank newest first rather than alphabetical title',()=>{
-  const result=overview.overviewAttention({missions:[
-    {mission_id:'a-older',title:'Alpha older failure',status:'failed',updated_at:'2026-10-20T10:00:00Z'},
-    {mission_id:'z-newer',title:'Zulu newer failure',status:'failed',updated_at:'2026-10-20T11:00:00Z'},
+test('recorded failed sessions rank newest first rather than alphabetical title',()=>{
+  const result=overview.overviewAttention({sessions:[
+    {session_id:'a-older',title:'Alpha older failure',status:'failed',updated_at:'2026-10-20T10:00:00Z'},
+    {session_id:'z-newer',title:'Zulu newer failure',status:'failed',updated_at:'2026-10-20T11:00:00Z'},
   ]},{},now,now);
   assert.deepEqual(result.items.map(item=>item.title),['Zulu newer failure','Alpha older failure']);
   assert.equal(result.items[0].updated,Date.parse('2026-10-20T11:00:00Z'));
@@ -176,15 +152,15 @@ test('CI attention destinations retain provider identity when repository IDs and
 });
 
 test('large attention queues show only the three highest ranked items until expanded',()=>{
-  const missions=Array.from({length:196},(_,index)=>({mission_id:`failure-${index}`,title:`Failure ${index}`,status:'failed',updated_at:new Date(now-index*1000).toISOString()}));
-  const data={missions};
+  const sessions=Array.from({length:196},(_,index)=>({session_id:`failure-${index}`,title:`Failure ${index}`,status:'failed',updated_at:new Date(now-index*1000).toISOString()}));
+  const data={sessions};
   const collapsed=renderOverviewSection('attention',data,{},now,now);
   assert.equal(overview.overviewAttention(data,{},now,now).items.length,196);
   assert.equal((collapsed.match(/data-attention-key=/g)||[]).length,3);
   assert.match(collapsed,/Showing 3 of 196 observed items/);
   assert.match(collapsed,/aria-expanded="false" aria-controls="ov-attention-items"/);
-  assert.match(collapsed,/#\/missions\/failure-0/);
-  assert.doesNotMatch(collapsed,/#\/missions\/failure-3/);
+  assert.match(collapsed,/#\/herd\/session\/failure-0/);
+  assert.doesNotMatch(collapsed,/#\/herd\/session\/failure-3/);
   assert.match(collapsed,/Partial coverage/);
   const expanded=renderOverviewSection('attention',{...data,attentionExpanded:true},{},now,now);
   assert.equal((expanded.match(/data-attention-key=/g)||[]).length,196);
@@ -194,7 +170,7 @@ test('large attention queues show only the three highest ranked items until expa
 });
 
 test('short attention queues do not offer a redundant expansion control',()=>{
-  const html=renderOverviewSection('attention',{missions:[{mission_id:'one',title:'Failure',status:'failed'}]}, {},now,now);
+  const html=renderOverviewSection('attention',{sessions:[{session_id:'one',title:'Failure',status:'failed'}]}, {},now,now);
   assert.equal((html.match(/data-attention-key=/g)||[]).length,1);
   assert.doesNotMatch(html,/data-attention-toggle/);
 });

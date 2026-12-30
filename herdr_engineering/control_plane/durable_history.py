@@ -90,6 +90,14 @@ class DurableHistoryReader:
         self._conn = conn
         self._table = f'"{events_table}"'
 
+    async def recent_events(self, limit):
+        from .projection_history import recent_public_events
+        return await recent_public_events(self._conn, self._table, limit)
+
+    async def weekly_session_history(self):
+        from .work_weekly import read_session_history
+        return await read_session_history(self._conn, self._table)
+
     @staticmethod
     def _validate_entity(entity_type, entity_id):
         if (not isinstance(entity_type, str) or entity_type not in _ENTITY_TYPES
@@ -102,8 +110,9 @@ class DurableHistoryReader:
             raise ValueError("limit must be an integer between 1 and 200")
         scope = _digest([entity_type, entity_id])
         anchor = _decode(before, scope) if before is not None else None
-        where = "e.entity_type=$1 AND e.entity_id=$2"
-        args = [entity_type, entity_id]
+        from .projection_history import PRIVATE_FEED_EVENTS
+        where = "e.entity_type=$1 AND e.entity_id=$2 AND e.event_type <> ALL($3::text[])"
+        args = [entity_type, entity_id, list(PRIVATE_FEED_EVENTS)]
         select = f"SELECT e.*, {_ACTOR} AS history_actor_domain FROM {self._table} e"
         async with self._conn.transaction(isolation="repeatable_read", readonly=True):
             latest = await self._conn.fetchrow(
@@ -112,12 +121,12 @@ class DurableHistoryReader:
             if anchor is not None:
                 sequence, stamp, key_hash, event_hash = anchor
                 candidates = await self._conn.fetch(
-                    f"{select} WHERE {where} AND e.sequence=$3 AND e.ingest_timestamp=$4",
+                    f"{select} WHERE {where} AND e.sequence=$4 AND e.ingest_timestamp=$5",
                     *args, sequence, stamp)
                 match = next((row for row in candidates if _key_hash(row) == key_hash), None)
                 if match is None or _event_hash(match) != event_hash:
                     raise ValueError("staleHistoryCursor")
-                where += f" AND ({_KEY}) < ($3::bigint, $4::timestamptz, $5::text, $6::text)"
+                where += f" AND ({_KEY}) < ($4::bigint, $5::timestamptz, $6::text, $7::text)"
                 args.extend((sequence, stamp, match["event_id"], match["history_actor_domain"]))
             args.append(limit + 1)
             rows = await self._conn.fetch(f"{select} WHERE {where} ORDER BY {_DESC} LIMIT ${len(args)}", *args)

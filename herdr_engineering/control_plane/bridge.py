@@ -220,6 +220,7 @@ class PostgresSource(DurableSource):
         self.checkpoint_budgets = checkpoint_budgets  # None = projection_recovery defaults
         self.recovery_info = None
         self._history_provider = None
+        self._history_closed = False
 
     def recover_projection(self, repo):
         from .projection_recovery import CheckpointRebuildRequired, recover_repository
@@ -244,13 +245,17 @@ class PostgresSource(DurableSource):
             return None
 
     def close(self):
-        if self._history_provider is not None:
-            self._history_provider.close()
-        if self._conn is not None and not self._conn.is_closed():
-            self._run(self._conn.close())
-        if self._owned_runner is not None:
-            self._owned_runner._loop.call_soon_threadsafe(self._owned_runner._loop.stop)
-            self._owned_runner._thread.join(timeout=3)
+        with self._query_lock:
+            if self._history_closed:
+                return
+            self._history_closed = True
+            if self._history_provider is not None:
+                self._history_provider.close()
+            if self._conn is not None and not self._conn.is_closed():
+                self._run(self._conn.close())
+            if self._owned_runner is not None:
+                self._owned_runner._loop.call_soon_threadsafe(self._owned_runner._loop.stop)
+                self._owned_runner._thread.join(timeout=3)
 
     def _load(self) -> dict:
         with self._query_lock:
@@ -449,11 +454,17 @@ class PostgresSource(DurableSource):
             self.events()
             return self._cache.pop("events")
 
+    async def _history_connection(self):
+        if self._conn is None or (self._dsn and self._conn.is_closed()):
+            if not self._dsn:
+                raise ValueError("PostgresSource needs a conn or dsn")
+            import asyncpg
+            self._conn = await asyncpg.connect(self._dsn, timeout=5)
+        return self._conn
+
     def history_page(self, entity_type, entity_id, *, limit=50, before=None):
-        from .durable_history import DurableHistoryReader
-        with self._query_lock:
-            return self._run(DurableHistoryReader(self._conn, events_table=self._events_table).page(
-                entity_type, entity_id, limit=limit, before=before))
+        return self._read_history(lambda reader: reader.page(entity_type, entity_id, limit=limit, before=before),
+                                  cursor=True)
 
     def inspector_page(self, session_id, *, limit, before=None, cutoff=None, kinds=None, mode="journal"):
         """One bounded page of durable inspector rows older than the ring (see inspector_history)."""
@@ -461,21 +472,46 @@ class PostgresSource(DurableSource):
         table = '"' + str(self._events_table).replace('"', '""') + '"'
 
         async def read():
-            if self._conn is None or self._conn.is_closed():
-                if self._dsn is None:
-                    raise ValueError("PostgresSource needs a conn or dsn")
-                import asyncpg
-                self._conn = await asyncpg.connect(self._dsn)
+            await self._history_connection()
             return await fetch_page(self._conn, table, session_id, limit=limit, before=before,
                                     cutoff=cutoff, kinds=kinds, mode=mode, archive_table=table[:-1] + '_archive"')
         with self._query_lock:
+            if self._history_closed:
+                from .projection_history import DurableHistoryUnavailable
+                raise DurableHistoryUnavailable("closed")
             return self._run(read())
 
-    def history_stream(self, entity_type, entity_id):
+    def recent_events(self, limit=50):
+        return self._read_history(lambda reader: reader.recent_events(limit))
+
+    def weekly_session_history(self):
+        return self._read_history(lambda reader: reader.weekly_session_history())
+
+    def _read_history(self, read, *, cursor=False):
         from .durable_history import DurableHistoryReader
+        from .projection_history import DurableHistoryUnavailable
+
+        async def query():
+            try:
+                conn = await self._history_connection()
+            except Exception as exc:
+                raise DurableHistoryUnavailable(type(exc).__name__) from None
+            return await read(DurableHistoryReader(conn, events_table=self._events_table))
+
         with self._query_lock:
-            return self._run(DurableHistoryReader(self._conn, events_table=self._events_table).stream(
-                entity_type, entity_id))
+            if self._history_closed:
+                raise DurableHistoryUnavailable("closed")
+            try:
+                return self._run(query())
+            except ValueError as exc:
+                if cursor:
+                    raise
+                raise DurableHistoryUnavailable(type(exc).__name__) from None
+            except Exception as exc:
+                raise DurableHistoryUnavailable(type(exc).__name__) from None
+
+    def history_stream(self, entity_type, entity_id):
+        return self._read_history(lambda reader: reader.stream(entity_type, entity_id))
 
 
 def _v2_value(name: str, value: Any) -> Any:

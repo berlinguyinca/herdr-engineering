@@ -4056,11 +4056,15 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                 if len(parts) > 4 and parts[4] == "stream":
                     return self._sse()
                 if len(parts) == 4:
-                    # per-entity stream: /api/v1/events?entity_type=mission&entity_id=m1
+                    # Per-entity stream for a specific session, host or service.
                     etype = _q(self.path, "entity_type")
                     eid = _q(self.path, "entity_id")
-                    from .projection_history import hidden_history
-                    if etype and hidden_history(etype):
+                    from .projection_history import (
+                        PRIVATE_FEED_STREAMS,
+                        hidden_history,
+                        private_activity,
+                    )
+                    if etype and (hidden_history(etype) or etype.casefold() in PRIVATE_FEED_STREAMS):
                         return self._json({'error':'not found'},404)
                     if etype == "lineage":
                         return self._json({"error": "not found"}, 404)  # read via the scope-checked /api/v1/graph
@@ -4089,8 +4093,8 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                         except ValueError as exc:
                             return self._json({"error": str(exc)},
                                               409 if str(exc) == "staleHistoryCursor" else 400)
-                        return self._json({**page, "events": [_redact_event(event) for event in page["events"]]})
-                    return self._json({"events": [_redact_event(event) for event in r.stream(etype, eid)]})
+                        return self._json({**page, "events": [_redact_event(event) for event in page["events"] if not private_activity(event)]})
+                    return self._json({"events": [_redact_event(event) for event in r.stream(etype, eid) if not private_activity(event)]})
             if resource == "artifacts" and len(parts) > 5 and parts[5] == "download":
                 if not self._registry_read_ok(parts[4]):
                     return self._json({"error": "not found"}, 404)
@@ -6086,6 +6090,9 @@ def _make_handler(server, public=False, operator=False, fabric=False):
             if isinstance(event, dict) and event.get("entity_type") == "watcher_control":
                 from .watcher_admission import can_view
                 return can_view(self, server)
+            from .projection_history import private_activity
+            if isinstance(event, dict) and private_activity(event):
+                return False
             if isinstance(event, dict) and event.get("entity_type") == "decision_inbox":
                 from .decision_routes import operator as decision_operator
                 return decision_operator(self, server)

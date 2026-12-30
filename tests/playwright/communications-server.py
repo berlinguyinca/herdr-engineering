@@ -36,4 +36,10 @@ with tempfile.TemporaryDirectory(prefix="herdr-communications-browser-") as temp
     for row in box.pending(200):
         record_observation(repo, row)
     server = ControlPlaneServer(repo, host="127.0.0.1", port=18765)
+    server.handoffs.create(
+        {"source_harness": "claude", "target_harness": "codex",
+         "source_session_id": "sender", "target_session_id": "recipient",
+         "handoff_id": "browser-link", "goal": "Review the parser"},
+        {"actor_id": "sender", "kind": "agent"},
+    )
     server.serve()

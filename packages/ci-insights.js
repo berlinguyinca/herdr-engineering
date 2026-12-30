@@ -18,10 +18,10 @@ const runKey=r=>JSON.stringify([repoKey(r),r.run_number]);
 const reportTime=r=>stamp(r.reported_at);
 const attemptOrder=(a,b)=>(Number(a.attempt)||1)-(Number(b.attempt)||1)||stamp(a.ingested_at)-stamp(b.ingested_at)||reportTime(a)-reportTime(b);
 const order=(a,b)=>reportTime(a)-reportTime(b)||(Number(a.run_number)||0)-(Number(b.run_number)||0)||(Number(a.attempt)||0)-(Number(b.attempt)||0);
-const searchText=r=>[r.repository,r.repository_id,r.provider_repo_id,r.branch,r.revision,r.run_number,r.title,r.mission_key,r.mission_id,r.session_id,r.state,r.status].filter(v=>v!=null).join(' ').toLowerCase();
+const searchText=r=>[r.repository,r.repository_id,r.provider_repo_id,r.branch,r.revision,r.run_number,r.title,r.session_id,r.state,r.status].filter(v=>v!=null).join(' ').toLowerCase();
 export function filterCiObservations(data={},filters={},now=Date.now()) {
  const terms=str(filters.search).toLowerCase().trim().split(/\s+/).filter(Boolean);
- const match=r=> (!filters.repository||[r.repository,r.repository_id,String(r.provider_repo_id)].includes(filters.repository))&&(!filters.branch||r.branch===filters.branch)&&(!filters.mission||(r.mission_key||r.mission_id)===filters.mission||rows(r.related_missions).some(m=>(m.mission_key||m.mission_id)===filters.mission))&&(!filters.session||r.session_id===filters.session||rows(r.related_sessions).some(s=>s.session_id===filters.session))&&terms.every(t=>searchText(r).includes(t));
+ const match=r=> (!filters.repository||[r.repository,r.repository_id,String(r.provider_repo_id)].includes(filters.repository))&&(!filters.branch||r.branch===filters.branch)&&(!filters.session||r.session_id===filters.session||rows(r.related_sessions).some(s=>s.session_id===filters.session))&&terms.every(t=>searchText(r).includes(t));
  const pipelines=ciSelectRunWindow(rows(data.pipelines).filter(r=>match(r)&&ciRunInScope(r,filters.scope||'all',r)),filters,now);
  const identity=r=>JSON.stringify([str(r.provider_url).replace(/\/$/,''),String(r.provider_repo_id??r.repository_id),r.repository,r.run_number,r.branch,r.revision]);
  const selected=new Set(pipelines.map(identity));

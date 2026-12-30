@@ -15,7 +15,6 @@ const enc = (id) => encodeURIComponent(String(id)).replace(/[!'()*]/g, (c) => `%
 
 // Detail pages take the id in the path; list pages (CI, reviews, projects) take it as a filter.
 export const ENTITY_ROUTES = {
-  mission: (id, p) => `#/missions/${enc(id)}${q(p)}`,
   session: (id, p) => `#/herd/session/${enc(id)}${q(p)}`,
   host: (id, p) => `#/hosts/${enc(id)}${q(p)}`,
   service: (id, p) => `#/services/${enc(id)}${q(p)}`,
@@ -38,7 +37,7 @@ export function entityHref(kind, id, params) {
   return ENTITY_ROUTES[kind](text, params);
 }
 
-const KIND_NAME = { mission: 'Mission', session: 'Agent', host: 'Host', service: 'Service', ci: 'CI run', review: 'Review', pr: 'Pull request', project: 'Project', 'llm-session': 'LLM usage', artifact: 'Artifact' };
+const KIND_NAME = { session: 'Agent', host: 'Host', service: 'Service', ci: 'CI run', review: 'Review', pr: 'Pull request', project: 'Project', 'llm-session': 'LLM usage', artifact: 'Artifact' };
 const clip = (v) => (typeof v === 'string' ? v.trim().slice(0, 120) : '');
 
 // A short human label; the raw id comes last and only when nothing better is known.
@@ -48,7 +47,7 @@ export function entityLabel(kind, record = {}) {
   if (named) return named;
   if (kind === 'ci' && r.repository && r.run_number != null) return `${clip(r.repository)} · run #${r.run_number}`;
   if (kind === 'pr' && r.repository && r.number != null) return `${clip(r.repository)} #${r.number}`;
-  const id = clip(r.id) || clip(r.session_id) || clip(r.mission_id) || clip(r.host_id);
+  const id = clip(r.id) || clip(r.session_id) || clip(r.host_id);
   return id ? `${KIND_NAME[kind] || 'Item'} ${id}` : KIND_NAME[kind] || 'Item';
 }
 

@@ -10,8 +10,8 @@ test('health preferences validate enums and bound persisted filters and disclosu
 
 test('health preferences tolerate invalid and partial storage without carrying route context',()=>{
   for(const value of [null,[],true,'bad']) assert.deepEqual(ciHealthPreferences(value),ciHealthPreferences({}));
-  const prefs=ciHealthPreferences({repository:'private/repo',mission:'secret',session:'agent',selection:{projectKey:'x'},layout:'pipeline'});
-  assert.equal('repository' in prefs,false);assert.equal('mission' in prefs,false);assert.equal('session' in prefs,false);assert.equal('selection' in prefs,false);assert.equal('layout' in prefs,false);
+  const prefs=ciHealthPreferences({repository:'private/repo',session:'agent',selection:{projectKey:'x'},layout:'pipeline'});
+  assert.equal('repository' in prefs,false);assert.equal('session' in prefs,false);assert.equal('selection' in prefs,false);assert.equal('layout' in prefs,false);
 });
 
 

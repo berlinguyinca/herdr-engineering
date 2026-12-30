@@ -1,7 +1,7 @@
 // /api/v1 fixtures: core (attention, activity, events, handoffs, memory, intelligence, architecture, collab, related).
 // See ../dashboard-fixtures.mjs for the contract. Every timestamp comes from ctx.ago(); nothing is random.
 const SHA = ['3f9a1c07d2b84e5a96c0b1d7e8f3a24c5b6d7e80', '9b2e4d61a7c3f058e1d2c4b6a8f09e7d3c5b1a42', 'c4d8e2f6a0b1c3d5e7f9a1b3c5d7e9f1a3b5c7d9'];
-const LONG = 'The reviewer asked for the retry policy to be moved out of the transport layer and into the mission supervisor, ' +
+const LONG = 'The reviewer asked for the retry policy to be moved out of the transport layer and into the worker supervisor, ' +
   'because two call sites now disagree about whether a 429 counts against the attempt budget. '.repeat(2).trim();
 
 // ---------------------------------------------------------------- attention
@@ -9,9 +9,9 @@ function attention(params, ctx) {
   const ago = ctx.ago;
   const act = (label, href) => ({ label, href });
   const all = [
-    { key: 'a1', fingerprint: 'fp-a1', kind: 'mission_failed', severity: 'critical', state: 'open', title: 'Mission M-302 failed at the verify stage',
-      detail: 'pytest exited 1 on tests/test_gateway.py::test_retry_budget; 3 of 212 tests failed.', source: 'missions', href: '#/missions/M-302',
-      first_seen: ago(5400), last_seen: ago(300), count: 3, actions: [act('Open mission', '#/missions/M-302'), act('Open session', '#/sessions/s-102')], handoffs: [], snoozed_until: null },
+    { key: 'a1', fingerprint: 'fp-a1', kind: 'agent_failed', severity: 'critical', state: 'open', title: 'Agent s-102 failed at the verify stage',
+      detail: 'pytest exited 1 on tests/test_gateway.py::test_retry_budget; 3 of 212 tests failed.', source: 'sessions', href: '#/herd/session/s-102',
+      first_seen: ago(5400), last_seen: ago(300), count: 3, actions: [act('Open session', '#/herd/session/s-102')], handoffs: [], snoozed_until: null },
     { key: 'a2', fingerprint: 'fp-a2', kind: 'ci_failed', severity: 'critical', state: 'open', title: 'CI run 412 failed on org/repo',
       detail: 'lint job: 14 errors in packages/overview-view.js', source: 'ci', href: '#/ci/412',
       first_seen: ago(3600), last_seen: ago(3600), count: 1, actions: [act('Open run', '#/ci/412')], handoffs: [], snoozed_until: null },
@@ -31,9 +31,9 @@ function attention(params, ctx) {
       source: 'llm', href: '#/llm', first_seen: ago(1800), last_seen: ago(600), count: 4, actions: [], handoffs: [], snoozed_until: null },
     { key: 'a8', fingerprint: 'fp-a8', kind: 'fleet_drift', severity: 'info', state: 'acknowledged', title: 'Fleet drift: zapp runs an older herdr agent',
       detail: 'zapp 0.41.2, fleet 0.42.0', source: 'fleet', href: '#/fleet', first_seen: ago(86400), last_seen: ago(3000), count: 1, actions: [act('Open fleet', '#/fleet')], handoffs: [], snoozed_until: null },
-    { key: 'a9', fingerprint: 'fp-a9', kind: 'mission_attention', severity: 'warning', state: 'snoozed', title: 'Mission M-304 needs a decision',
-      detail: 'Two plans scored equally; pick one.', source: 'missions', href: '#/missions/M-304', first_seen: ago(43200), last_seen: ago(43000), count: 1,
-      actions: [act('Open mission', '#/missions/M-304')], handoffs: [], snoozed_until: ago(-7200) },
+    { key: 'a9', fingerprint: 'fp-a9', kind: 'agent_blocked', severity: 'warning', state: 'snoozed', title: 'Agent s-104 needs a decision',
+      detail: 'Two plans scored equally; pick one.', source: 'sessions', href: '#/herd/session/s-104', first_seen: ago(43200), last_seen: ago(43000), count: 1,
+      actions: [act('Open session', '#/herd/session/s-104')], handoffs: [], snoozed_until: ago(-7200) },
   ];
   const st = params.get('state') || 'open';
   const items = st === 'all' ? all : all.filter(i => i.state === st);
@@ -50,21 +50,21 @@ function attention(params, ctx) {
 // ---------------------------------------------------------------- activity and events
 function envelopes(ctx) {
   const ago = ctx.ago;
-  const e = (n, type, entity_type, entity_id, secs, payload, mission_id = null) =>
-    ({ event_id: `ev-${n}`, event_type: type, entity_type, entity_id, actor: { id: entity_type === 'host' ? entity_id : 'pi:supervisor' }, source_timestamp: ago(secs), mission_id, payload });
+  const e = (n, type, entity_type, entity_id, secs, payload) =>
+    ({ event_id: `ev-${n}`, event_type: type, entity_type, entity_id, actor: { id: entity_type === 'host' ? entity_id : 'pi:supervisor' }, source_timestamp: ago(secs), payload });
   return [
-    e(1, 'MissionStarted', 'mission', 'M-301', 120, { title: 'Add retry budget to the gateway client', stage: 'plan' }, 'M-301'),
-    e(2, 'SessionStarted', 'session', 's-101', 240, { agent_role: 'implementer', host_id: 'beast', mission_id: 'M-301' }, 'M-301'),
+    e(1, 'SessionStarted', 'session', 's-101', 120, { title: 'Add retry budget to the gateway client', stage: 'plan' }),
+    e(2, 'SessionStarted', 'session', 's-101', 240, { agent_role: 'implementer', host_id: 'beast' }),
     e(3, 'HostHeartbeat', 'host', 'bender', 300, { host_name: 'bender' }),
-    e(4, 'MissionUpdated', 'mission', 'M-302', 600, { title: 'Fix flaky overview poller', stage: 'verify', status: 'failed' }, 'M-302'),
-    e(5, 'SessionTerminated', 'session', 's-102', 660, { agent_role: 'verifier', host_id: 'bender', status: 'failed' }, 'M-302'),
+    e(4, 'SessionUpdated', 'session', 's-102', 600, { title: 'Fix flaky overview poller', stage: 'verify', status: 'failed' }),
+    e(5, 'SessionTerminated', 'session', 's-102', 660, { agent_role: 'verifier', host_id: 'bender', status: 'failed' }),
     e(6, 'HostUnavailable', 'host', 'nibbler', 7200, { host_name: 'nibbler' }),
     e(7, 'ServiceRegistered', 'service', 'svc-1', 9000, { service_name: 'herdr-gateway', url: 'http://beast:8080' }),
-    e(8, 'ArtifactRegistered', 'artifact', 'art-1', 12000, { filename: 'verification-report.html' }, 'M-303'),
+    e(8, 'ArtifactRegistered', 'artifact', 'art-1', 12000, { filename: 'verification-report.html' }),
     e(9, 'HostRegistered', 'host', 'zapp', 90000, { host_name: 'zapp', tailnet_ip: '100.64.0.23' }),
-    e(10, 'MissionEnded', 'mission', 'M-303', 14000, { title: 'Document the attention contract', status: 'completed' }, 'M-303'),
+    e(10, 'SessionTerminated', 'session', 's-103', 14000, { title: 'Document the attention contract', status: 'completed' }),
     e(11, 'CIPipelineFinished', 'ci', 'org/repo#411', 20000, { status: 'success' }),
-    e(12, 'MissionStarted', 'mission', 'M-304', 44000, { title: '', stage: 'plan' }, 'M-304'),
+    e(12, 'SessionStarted', 'session', 's-104', 44000, { title: '', stage: 'plan' }),
   ];
 }
 
@@ -102,20 +102,20 @@ function handoffRows(ctx) {
   const r = (id, state, ws, goal, secs, extra = {}) => ({
     handoff_id: id, state, workspace: ws, source: { harness: 'claude', agent_id: 'claude:planner', session_id: 's-101' },
     target: { harness: 'pi', agent_id: 'pi:implementer', session_id: 's-102', model_hint: 'qwen3-coder' },
-    goal, mission_id: 'M-301', updated_at: ago(secs), created_at: ago(secs + 1800), completed: 2, remaining: 1, attention: false, stalled: false,
+    goal, updated_at: ago(secs), created_at: ago(secs + 1800), completed: 2, remaining: 1, attention: false, stalled: false,
     attention_reason: '', origin: 'registry', ...extra,
   });
   return [
     r('h-1', 'in_progress', 'org/repo', 'Implement the retry budget in the gateway client', 300),
     r('h-2', 'failed', 'org/repo', 'Port the overview poller to the new activity feed', 900, { attention: true, attention_reason: 'target failed', remaining: 3, completed: 0 }),
     r('h-3', 'completed', 'org/repo', 'Write the contract notes for /api/v1/attention', 3600, { remaining: 0, completed: 4 }),
-    r('h-4', 'claimed', 'org/repo', 'Address review comments on PR 7', 5400, { mission_id: 'M-302' }),
+    r('h-4', 'claimed', 'org/repo', 'Address review comments on PR 7', 5400, { }),
     r('h-5', 'queued', 'org/repo', 'Re-run verification on bender', 86400, { attention: true, stalled: true, attention_reason: 'queued for over 24 h', completed: 0 }),
     r('h-6', 'rejected', 'herdr-web', 'Rewrite the diagnostics timeline in Rust', 7200, { attention: true, attention_reason: 'rejected by target', mission_id: '', completed: 0, remaining: 0 }),
     r('h-7', 'completed', 'herdr-web', 'Add a vision phase to the screenshot reviewer', 18000,
       { origin: 'lineage', cause: 'context_limit', from_model: 'claude-opus', to_model: 'qwen3-vl', model_change: 'switched', checkpoint: 'cp-17', vision: { phase: 'back', outcome: 'ok', request_id: 'vr-9' }, remaining: 0, completed: 3 }),
     r('h-8', 'expired', 'herdr-web', 'Triage the stale attention items', 172800, { attention: true, attention_reason: 'expired before it was claimed', mission_id: '', completed: 0 }),
-    r('h-9', 'accepted', 'metabolomics', 'Summarise the batch 14 QC failures', 1200, { mission_id: 'M-303', origin: 'lineage', cause: 'manual', from_model: 'qwen3-coder', to_model: 'qwen3-coder', model_change: 'same', checkpoint: '' }),
+    r('h-9', 'accepted', 'metabolomics', 'Summarise the batch 14 QC failures', 1200, { origin: 'lineage', cause: 'manual', from_model: 'qwen3-coder', to_model: 'qwen3-coder', model_change: 'same', checkpoint: '' }),
   ];
 }
 
@@ -148,7 +148,7 @@ function handoffs(path, params, ctx) {
   if (idx < 0) return undefined;
   if (m[2]) return { handoff_id: m[1], position: idx, more_before: false, more_after: false, chain: rows.slice(0, 4) };
   const x = rows[idx];
-  return { ...x, decisions: ['Keep the retry budget per mission, not per request.', 'Surface budget exhaustion as a failed event.'],
+  return { ...x, decisions: ['Keep the retry budget per session, not per request.', 'Surface budget exhaustion as a failed event.'],
     risks: ['The 429 handling in transport.py still counts a retry twice.'], validation: ['pytest tests/test_gateway.py -q'],
     completed: ['Read the gateway contract', 'Drafted the budget type'], remaining: ['Wire the budget into the supervisor'],
     provenance: { harness: 'claude', model: 'claude-opus' }, artifact_refs: ['art-1'],
@@ -161,11 +161,11 @@ function memories(ctx) {
   const ago = ctx.ago;
   const m = (n, scope, project, kind, status, text, secs, evidence = []) => ({
     memory_id: `mem-${n}`, bank_id: 'bank-main', scope, project, kind, status, text, revision: n % 3 + 1, created_at: ago(secs + 86400), updated_at: ago(secs),
-    provenance: { harness_id: n % 2 ? 'claude' : 'pi', host_id: n % 2 ? 'beast' : 'bender', mission_id: 'M-301', session_id: 's-101', pr_ref: n % 3 ? 'org/repo#7' : '',
+    provenance: { harness_id: n % 2 ? 'claude' : 'pi', host_id: n % 2 ? 'beast' : 'bender', session_id: 's-101', pr_ref: n % 3 ? 'org/repo#7' : '',
       commit_sha: SHA[n % 3], evidence_refs: evidence },
   });
   return [
-    m(1, 'project', 'org/repo', 'decision', 'verified', 'The gateway retry budget is per mission. A 429 counts against the budget exactly once, in the supervisor, never in the transport layer.', 3600, ['handoff:h-1', 'pr:org/repo#7']),
+    m(1, 'project', 'org/repo', 'decision', 'verified', 'The gateway retry budget is per session. A 429 counts against the budget exactly once, in the supervisor, never in the transport layer.', 3600, ['handoff:h-1', 'pr:org/repo#7']),
     m(2, 'project', 'org/repo', 'fact', 'verified', 'Gateway health is served at /api/v1/health and lists capabilities.', 7200),
     m(3, 'project', 'org/repo', 'lesson', 'candidate', LONG, 1800, ['handoff:h-4']),
     m(4, 'global', '', 'preference', 'verified', 'Run the dashboard fixtures with the browser clock pinned to 2026-10-23T10:00:00Z.', 90000),
@@ -204,7 +204,7 @@ function intelligence(path, params, ctx) {
   if (path === '/api/v1/intelligence/projects') return { items: [{ id: 'proj-1', name: 'org/repo' }, { id: 'proj-2', name: 'herdr-web' }] };
   if (path === '/api/v1/intelligence/investigations') return { items: [{ id: 'inv-1', name: 'Flaky overview poller' }, { id: 'inv-2', name: 'Gateway retry budget' }] };
   const ev = (id, title, category, label, secs, extra = {}) => ({ event_id: id, title, category, actor: 'pi:implementer', occurred_at: ago(secs), observed_at: ago(secs - 30), label,
-    late_arrival: false, superseded: false, tombstoned: false, involved_entities: ['pr:org/repo#7', 'mission:M-301'],
+    late_arrival: false, superseded: false, tombstoned: false, involved_entities: ['pr:org/repo#7', 'session:s-101'],
     evidence_refs: [{ source_ref: 'git:org/repo', anchor_type: 'commit', anchor_value: SHA[0].slice(0, 12), git_sha: SHA[0], content_hash: 'sha256:9f2c41' }], ...extra });
   if (/\/projects\/[^/]+\/timeline$/.test(path)) {
     const cat = params.get('category'), src = params.get('source');
@@ -221,13 +221,13 @@ function intelligence(path, params, ctx) {
   if (path === '/api/v1/intelligence/proposals') {
     return { items: [
       { id: 'prop-1', action: 'request_ci_repair', payload: { run: 412, repo: 'org/repo' }, requester: 'pi:supervisor', expires_at: ago(-3600), payload_sha256: 'e3b0c44298fc1c14', resource_version: 4 },
-      { id: 'prop-2', action: 'link_entities', payload: { from: 'pr:org/repo#7', to: 'mission:M-301' }, requester: 'claude:planner', expires_at: ago(-86400), payload_sha256: '9f86d081884c7d65', resource_version: 1 },
+      { id: 'prop-2', action: 'link_entities', payload: { from: 'pr:org/repo#7', to: 'session:s-101' }, requester: 'claude:planner', expires_at: ago(-86400), payload_sha256: '9f86d081884c7d65', resource_version: 1 },
       { id: 'prop-3', action: 'pause_ingestion', payload: {}, requester: 'operator', expires_at: ago(-600), payload_sha256: '2c26b46b68ffc68f', resource_version: 2 },
     ] };
   }
   if (path === '/api/v1/intelligence/relationships') {
     return { items: [
-      { from: 'pr:org/repo#7', to: 'mission:M-301', predicate: 'implements', review_state: 'accepted', derivation: 'commit trailer', confidence: 0.95, evidence_refs: [] },
+      { from: 'pr:org/repo#7', to: 'session:s-101', predicate: 'implements', review_state: 'accepted', derivation: 'commit trailer', confidence: 0.95, evidence_refs: [] },
       { from: 'ci:org/repo#412', to: 'pr:org/repo#7', predicate: 'validates', review_state: 'candidate', derivation: 'branch match', confidence: 0.6, evidence_refs: [] },
     ] };
   }
@@ -246,7 +246,6 @@ function related(params, ctx) {
   return {
     kind, id,
     relations: {
-      mission: [{ id: 'M-301', label: 'Add retry budget to the gateway client', state: 'running' }],
       agents: [{ id: 's-101', label: 'implementer on beast', state: 'active' }, { id: 's-102', label: 'verifier on bender', state: 'failed' }],
       host: [{ id: 'beast', label: 'beast', state: 'ok' }],
       service: [{ id: 'svc-1', label: 'herdr-gateway', state: 'up' }],
@@ -337,7 +336,7 @@ function architecture(path, method, params, ctx) {
       pull_requests: [{ pr_ref: 'org/repo#7', state: 'open', url: 'https://github.com/org/repo/pull/7' }],
       sessions: [{ session_id: 's-101', agent_role: 'implementer', flow: 'authored', parent_session_id: '' }, { session_id: 's-102', agent_role: 'verifier', flow: 'reviewed', parent_session_id: 's-101' }],
       worktree_sessions: [{ session_id: 's-103', agent_role: 'reviewer', commit_sha: SHA[1] }, { session_id: 's-104', agent_role: '', commit_sha: '' }],
-      missions: [{ mission_key: 'M-301' }], issues: [{ issue_ref: 'org/repo#31', evidence: 'mentioned in the mission goal' }] };
+      issues: [{ issue_ref: 'org/repo#31', evidence: 'mentioned in the handoff goal' }] };
   }
   if (tail === 'base') return sid === SNAP ? { base: { snapshot_id: 'snap-9b2e4d61', commit_sha: SHA[1], base_rev: 'origin/main' } } : { reason: 'no analysis asked for a PR base' };
   if (tail === 'correlations') {

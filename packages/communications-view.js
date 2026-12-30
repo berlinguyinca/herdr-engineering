@@ -1,3 +1,4 @@
+import { skeleton } from "./motion.js";
 import { escapeHtml as esc } from "./herdr-web-components/util.js";
 import { formatTimestamp } from "./herdr-web-components/format.js";
 const object = (value) =>
@@ -120,12 +121,13 @@ export function mountCommunications(container, client) {
   let rows = [];
   let signature = "";
   container.innerHTML = `<style>.comm-message{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;max-height:24em;overflow:auto}.comm-meta{color:var(--text-secondary);overflow-wrap:anywhere}.comm-actions{display:flex;gap:12px;margin:12px 0}.comm-history{display:grid;gap:12px}.comm-history dd{margin:0 0 8px;overflow-wrap:anywhere}</style>
-    <h1>Agent communications</h1>
+    <div class="hd-live-head"><h1>Agent communications</h1><herdr-freshness></herdr-freshness></div>
     <p>Messages routed through HerdR. Delivered means accepted by the native transport; it does not mean read or completed. Harness-private channels are not included.</p>
     <div class="comm-actions"><button class="hd-btn" data-comm-latest>Latest</button><button class="hd-btn" data-comm-older hidden>Older messages</button></div>
-    <p data-comm-status role="status" aria-live="polite">Loading communications…</p><section class="comm-history" aria-label="Recorded communications"></section>`;
+    <p data-comm-status role="status" aria-live="polite"></p><section class="comm-history" aria-label="Recorded communications">${skeleton("Communication history", { rows: 2, height: 44 })}</section>`;
   const status = container.querySelector("[data-comm-status]");
   const history = container.querySelector(".comm-history");
+  const chip = container.querySelector("herdr-freshness");
   const older = container.querySelector("[data-comm-older]");
   async function load(append = false) {
     if (disposed || request || document.hidden) return;
@@ -161,10 +163,13 @@ export function mountCommunications(container, client) {
         signature = next;
       }
       status.textContent = `${rows.length} recorded communication${rows.length === 1 ? "" : "s"}.`;
+      chip?.touch?.(true);
       older.hidden = !hasMore;
     } catch (error) {
-      if (!disposed)
-        status.textContent = `Communication history unavailable. ${error instanceof Error ? error.message : "Please retry."}`;
+      if (disposed) return;
+      if (!signature) history.replaceChildren();
+      chip?.touch?.(false, error instanceof Error ? error.message : undefined);
+      status.textContent = `Communication history unavailable. ${error instanceof Error ? error.message : "Please retry."}`;
     } finally {
       clearTimeout(timeout);
       request = null;

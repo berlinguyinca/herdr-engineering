@@ -3279,20 +3279,36 @@ class ControlPlaneRepo:
             boundary, anchor = cursor[1], cursor[3]
 
         with self._event_lock:
-            stream = self._events.get((entity_type, entity_id), [])
-            end = len(stream)
-            if boundary is not None:
-                if boundary >= len(stream) or fingerprint(stream[boundary]) != anchor:
-                    raise ValueError("staleHistoryCursor")
-                end = boundary
-            start = max(0, end - limit)
+            from .projection_history import private_activity
+            stream = self._events.get((entity_type, entity_id), ())
+            if boundary is not None and (
+                boundary >= len(stream) or private_activity(stream[boundary])
+                or fingerprint(stream[boundary]) != anchor
+            ):
+                raise ValueError("staleHistoryCursor")
+
+            def visible_before(end):
+                for index in range(end - 1, -1, -1):
+                    if not private_activity(stream[index]):
+                        yield index
+
+            # Keep positions in the original stream. Scan backwards only
+            # through the requested page and one additional visible event.
+            latest_index = next(visible_before(len(stream)), None)
+            latest = stream[latest_index] if latest_index is not None else {}
+            positions = visible_before(boundary if boundary is not None else len(stream))
+            page = []
+            for index in positions:
+                page.append(index)
+                if len(page) == limit:
+                    break
             next_cursor = None
-            if start:
+            if page and next(positions, None) is not None:
+                start = page[-1]
                 raw = json.dumps([1, start, identity, fingerprint(stream[start])], separators=(",", ":")).encode()
                 next_cursor = base64.urlsafe_b64encode(raw).decode().rstrip("=")
-            latest = stream[-1] if stream else {}
-            return {"events": [_copy(event) for event in stream[start:end]],
-                    "has_more": start > 0, "next_cursor": next_cursor,
+            return {"events": [_copy(stream[index]) for index in reversed(page)],
+                    "has_more": next_cursor is not None, "next_cursor": next_cursor,
                     "latest_sequence": latest.get("sequence"), "last_event_id": latest.get("event_id")}
 
     def list_ai_sync(self, host_id=None):
@@ -3339,6 +3355,7 @@ class ControlPlaneRepo:
                     for e in stream]
 
     def recent_events(self, limit=50):
+        from .projection_history import private_activity
         if callable(getattr(self._durable_history, 'recent_events', None)):
             return self._durable_history.recent_events(limit)
         out = []
@@ -3356,7 +3373,10 @@ class ControlPlaneRepo:
                 candidates = by_sequence[key].get(seq, [])
                 if not candidates:
                     continue
-                out.append(_copy(candidates.pop()))
+                candidate = candidates.pop()
+                if private_activity(candidate):
+                    continue
+                out.append(_copy(candidate))
                 if len(out) >= limit:
                     break
         return out

@@ -47,12 +47,13 @@ test('topology rows escape labels, encode identities and reject unsafe endpoint 
  assert.match(html,/#\/services\/one%2F%23%3F/);
  assert.match(html,/Workspace: home/);assert.match(html,/process.cwd/);
 });
-test('fresh mission attention stays visible and stale mission telemetry is unconfirmed',()=>{
- const projection=(key,age)=>({mission_key:key,host_id:'beast',activity_snapshot_at:new Date(now-age*1000).toISOString(),mission:{id:key,title:key,status:'EXECUTING'},freshness:{state:'live',age_seconds:age},activity:{health:'stalled'}});
- const entries=topologyEntries({projections:[projection('pi:fresh',1),projection('pi:stale',999999)]},{projections:now},now);
- assert.equal(selectTopology(entries).length,1);
- assert.equal(selectTopology(entries,{status:'unconfirmed'}).length,1);
- assert.match(topologyRow(entries[0],now),/#\/missions\/pi%3A/);
+test('a fresh blocked agent needs attention and a stale one is unconfirmed',()=>{
+ const entries=topologyEntries({sessions:[{session_id:'one',status:'blocked',updated_at:new Date(now).toISOString()},{session_id:'two',status:'blocked',updated_at:new Date(now-9999999).toISOString()}]},{},now);
+ assert.deepEqual(selectTopology(entries).map(e=>e.id),['session:one']);
+ assert.deepEqual(selectTopology(entries,{status:'unconfirmed'}).map(e=>e.id),['session:two']);
+ const row=topologyRow(selectTopology(entries)[0],now);
+ assert.match(row,/#\/herd\/session\/one/);
+ assert.match(row,/tx-warning/);
 });
 
 test('CI repository identity shares its default group and explicit mapping bridges separate repositories',()=>{

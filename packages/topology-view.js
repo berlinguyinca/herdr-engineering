@@ -3,7 +3,6 @@ import {escapeHtml as esc} from './herdr-web-components/util.js';
 import {formatDuration} from './herdr-web-components/format.js';
 import {recordVisibility,reportFreshness,reportTimestamp} from './record-state.js';
 import {serviceState,serviceScope,safeServiceUrl} from './services-view.js';
-import {missionEntries} from './mission-catalog-view.js';
 import {integrationOutcome} from './integrations-view.js';
 import {snapshotText,animateChanges,skeleton} from './motion.js';
 import {morph,handOff,patchText,patchAttr} from './patch.js';
@@ -13,7 +12,7 @@ const text=value=>typeof value==='string'?value.trim():'';
 const records=value=>Array.isArray(value)?value.filter(v=>v && typeof v==='object' && !Array.isArray(v)):[];
 const short=(value,length=150)=>text(value).replace(/\s+/g,' ').slice(0,length);
 const human=value=>text(value).toLowerCase().replaceAll('_',' ');
-const TYPES={service:'Services',session:'Agents',mission:'Missions',ci:'CI runs'};
+const TYPES={service:'Services',session:'Agents',ci:'CI runs'};
 const TABS=[['current','Current'],['unconfirmed','Unconfirmed'],['history','History'],['all','All records']];
 const history=new Set(['failed','finished','unavailable','archived']);
 const visible=outcome=>history.has(outcome)?'history':outcome==='current'?'current':'unconfirmed';
@@ -35,13 +34,7 @@ export function topologyEntries(data={},received={},now=Date.now()) {
   for(const s of records(data.sessions)) {
     if(!text(s.session_id))continue;
     const outcome=recordVisibility(s,now);
-    result.push(entry(s,'session',s.session_id,{outcome,visibility:visible(outcome),title:short(s.display_name||s.title||s.summary)||text(s.agent_role)||'Agent',status:outcome==='unconfirmed'?`Unconfirmed · last reported ${human(s.status)||'unknown'}`:`Last reported ${human(s.status)||outcome}`,stamp:s.last_seen_at||s.updated_at,href:`#/herd/session/${encodeURIComponent(s.session_id)}`}));
-  }
-  for(const m of missionEntries(data.projections,data.missions,received.projections||now,now)) {
-    const record={...(m.recorded||{}),...(m.projection?.mission||{}),host_id:m.host};
-    const outcome=['current','unconfirmed','failed','finished'].includes(m.tab)?m.tab:'unconfirmed';
-    result.push(entry(record,'mission',m.key,{outcome,visibility:visible(outcome),title:m.title,status:outcome==='unconfirmed'?'Activity unconfirmed':human(m.health)||human(m.status),attention:m.group==='attention',stamp:m.projection?.activity_snapshot_at||m.projection?.snapshot_at||record.updated_at,
-      description:short(m.projection?.activity?.currentActivity?.summary||record.purpose),href:`#/missions/${encodeURIComponent(m.key)}`}));
+    result.push(entry(s,'session',s.session_id,{outcome,attention:outcome==='current'&&['blocked','stalled'].includes(text(s.status).toLowerCase()),visibility:visible(outcome),title:short(s.display_name||s.title||s.summary)||text(s.agent_role)||'Agent',status:outcome==='unconfirmed'?`Unconfirmed · last reported ${human(s.status)||'unknown'}`:`Last reported ${human(s.status)||outcome}`,stamp:s.last_seen_at||s.updated_at,href:`#/herd/session/${encodeURIComponent(s.session_id)}`}));
   }
   const ci=data.ci||{};
   for(const [repository,runs] of Object.entries(ci.pipelines||{}))for(const r of records(runs)) {
@@ -102,12 +95,12 @@ export function mountTopology(container,client,{status='current'}={}) {
   const data={},received={},sourceStates={},requests=new Map(),timers=new Map(),opened=new Map(),limits=new Map(),toggling=new Map();
   const listeners=new AbortController();
   const chip=freshnessSources(()=>container.querySelector('herdr-freshness'));
-  const sources={hosts:{label:'Hosts',field:'hosts',read:signal=>client.listHosts({signal})},sessions:{label:'Agents',field:'sessions',read:signal=>client.listSessions(undefined,{signal})},services:{label:'Services',field:'services',read:signal=>client.listServices({signal})},missions:{label:'Recorded missions',field:'missions',read:signal=>client.listMissions(undefined,{signal})},projections:{label:'Live missions',field:'activities',read:signal=>client.listMissionActivity({signal})},ci:{label:'CI',read:signal=>client.getCi({signal})}};
+  const sources={hosts:{label:'Hosts',field:'hosts',read:signal=>client.listHosts({signal})},sessions:{label:'Agents',field:'sessions',read:signal=>client.listSessions(undefined,{signal})},services:{label:'Services',field:'services',read:signal=>client.listServices({signal})},ci:{label:'CI',read:signal=>client.getCi({signal})}};
   container.innerHTML=`${styles}<div class="hd-live-head"><h1>Topology</h1><herdr-freshness interval="5000"></herdr-freshness></div><p class="tx-intro">Explore current work and services started through HerdR by host or confirmed project identity. Expand a group to inspect its records. Stopped, finished and unconfirmed records remain in their own views.</p><div data-tx-metrics class="tx-metrics"></div>
     <div class="tx-tabs hd-tabs" role="tablist" aria-label="Topology visibility">${TABS.map(([key,label])=>`<button type="button" id="tx-tab-${key}" role="tab" data-tx-tab="${key}" aria-controls="tx-results" aria-selected="${key===state.status}" tabindex="${key===state.status?0:-1}">${label}<small data-tab-count="${key}">…</small></button>`).join('')}</div>
     <div class="tx-controls"><label>Search topology<input type="search" data-tx-search placeholder="Service, project, agent, repository or host"></label><label>Group by<select data-tx-group><option value="host">Host</option><option value="project">Project / repository</option></select></label><label>Type<select data-tx-type><option value="">All types</option>${Object.entries(TYPES).map(([key,label])=>`<option value="${key}">${label}</option>`).join('')}</select></label><label>Host<select data-tx-host><option value="">All hosts</option></select></label></div>
     <div class="tx-toolbar"><p class="tx-note" data-tx-result role="status"></p><button type="button" class="hd-btn hd-btn--secondary" data-tx-collapse>Collapse groups</button></div><div class="tx-feedback" data-tx-feedback role="status"></div><p class="tx-note" data-tx-policy></p><section id="tx-results" role="tabpanel" aria-labelledby="tx-tab-current"></section><div data-tx-more-groups></div>
-    <nav class="tx-footer" aria-label="Detailed catalogs"><a href="#/hosts">Hosts</a><a href="#/services">HerdR services</a><a href="#/system-services">System services</a><a href="#/herd">Agents</a><a href="#/missions">Missions</a><a href="#/ci">CI</a><a href="#/reviews">Reviews</a></nav><p class="tx-note">Reports refresh independently every 5 seconds. A recent report does not prove a process is currently running.</p>`;
+    <nav class="tx-footer" aria-label="Detailed catalogs"><a href="#/hosts">Hosts</a><a href="#/services">HerdR services</a><a href="#/system-services">System services</a><a href="#/herd">Agents</a><a href="#/ci">CI</a><a href="#/reviews">Reviews</a></nav><p class="tx-note">Reports refresh independently every 5 seconds. A recent report does not prove a process is currently running.</p>`;
   const el=selector=>container.querySelector(selector);
   const allEntries=()=>topologyEntries(data,received);
   const isOpen=(key,otherwise=false)=>opened.has(key)?opened.get(key):otherwise;
@@ -129,7 +122,7 @@ export function mountTopology(container,client,{status='current'}={}) {
     if(disposed||document.hidden)return;
     const now=Date.now(),all=allEntries(),selected=selectTopology(all,state);
     const hosts=records(data.hosts),groups=groupTopology(selected,hosts,{group:state.group,includeEmptyHosts:!state.search&&!state.type&&!state.host});
-    const sourceReady=kind=>kind==='ci'?sourceStates.ci?.loaded && data.ci?.available!==false:kind==='mission'?sourceStates.projections?.loaded&&sourceStates.missions?.loaded:sourceStates[{service:'services',session:'sessions',ci:'ci'}[kind]]?.loaded;
+    const sourceReady=kind=>kind==='ci'?sourceStates.ci?.loaded && data.ci?.available!==false:sourceStates[{service:'services',session:'sessions',ci:'ci'}[kind]]?.loaded;
     // Panels are morphed (groups, subgroups and rows keyed by data-key): unchanged data writes nothing
     // and focus stays. Motion pairs metric tiles by label, rows by data-topology-entry (status change = flash).
     // Motion only for data-driven changes: not while sources are still landing on first load and
@@ -152,7 +145,7 @@ export function mountTopology(container,client,{status='current'}={}) {
     if(data.ci?.stale)notices.push('CI reports are stale; open runs are shown under Unconfirmed.');
     if(data.ci?.project_mapping_error)notices.push(data.ci.project_mapping_error);
     morph(el('[data-tx-feedback]'),notices.map(note=>`<p class="tx-note tx-warning">${esc(note)}</p>`).join(''));
-    patchText(el('[data-tx-policy]'),state.group==='project'?'Only explicit project or repository identities connect records. Inferred workspace folders remain context in Project not established.':state.status==='current'?'Current includes recent positive observations and fresh mission attention. Unavailable, stopped and finished records stay in History; old or unknown reports stay in Unconfirmed.':state.status==='history'?'History includes stopped, failed, finished, unavailable and archived records. Nothing is deleted.':'Unconfirmed reports retain their last known state; missing updates do not mean a process stopped.');
+    patchText(el('[data-tx-policy]'),state.group==='project'?'Only explicit project or repository identities connect records. Inferred workspace folders remain context in Project not established.':state.status==='current'?'Current includes recent positive observations. Unavailable, stopped and finished records stay in History; old or unknown reports stay in Unconfirmed.':state.status==='history'?'History includes stopped, failed, finished, unavailable and archived records. Nothing is deleted.':'Unconfirmed reports retain their last known state; missing updates do not mean a process stopped.');
     const results=el('#tx-results');
     const previousGroups=new Set([...results.children].map(group=>group.dataset.txDisclosure));
     patchAttr(results,'aria-labelledby',`tx-tab-${state.status}`);

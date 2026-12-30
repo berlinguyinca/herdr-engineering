@@ -117,7 +117,7 @@ const TOKEN_NO_LINKS = /`([^`\n]+)`|(\b\B)()|\*\*([^*\n]+)\*\*|\*([^*\n]+)\*|~~(
 // does, and this module imports nothing from the dashboard). A reference is a closed syntax, kind:id, and is
 // linked only when `references.resolve(kind, id)` returns {href, label} for an entity that exists right now;
 // the target comes from the resolver, never from the text, so look-alikes stay plain text.
-const REF_ALTERNATIVE = '|(?<![A-Za-z0-9_/:.%-])(session|mission|host|ci|pr):([A-Za-z0-9_.:%@/#-]{1,300})';
+const REF_ALTERNATIVE = '|(?<![A-Za-z0-9_/:.%-])(session|host|ci|pr):([A-Za-z0-9_.:%@/#-]{1,300})';
 const WITH_REFS = new RegExp(TOKEN_WITH_LINKS.source + REF_ALTERNATIVE, 'g');
 const NO_LINKS_WITH_REFS = new RegExp(TOKEN_NO_LINKS.source + REF_ALTERNATIVE, 'g');
 
@@ -149,7 +149,7 @@ function inline(text, depth = 0, noLinks = false, references = null, urls = null
   // The markdown-link alternative scans up to ~2600 characters per '[': only try it when a link can exist and the
   // text is of chat size, so a 100k-character "[[[[" message cannot make the page stall.
   const links = text.length <= LINK_SYNTAX_MAX && text.includes('](') && text.includes(')');
-  const refs = references && !noLinks && /(?:session|mission|host|ci|pr):/.test(text);
+  const refs = references && !noLinks && /(?:session|host|ci|pr):/.test(text);
   const token = refs ? (links ? WITH_REFS : NO_LINKS_WITH_REFS) : (links ? TOKEN_WITH_LINKS : TOKEN_NO_LINKS);
   let out = '', end = 0;
   for (const m of text.matchAll(token)) {

@@ -22,13 +22,13 @@ def test_visual_archive_contains_only_failed_views(tmp_path):
     git("config", "user.email", "ui@example.org")
     git("commit", "-qm", "base", "--allow-empty", "--no-gpg-sign")
     (tmp_path / "packages").mkdir()
-    (tmp_path / "packages/mission-live-view.js").write_text("export const value = 1;")
+    (tmp_path / "packages/sessions-view.js").write_text("export const value = 1;")
     git("add", "packages")
-    git("commit", "-qm", "mission view", "--no-gpg-sign")
+    git("commit", "-qm", "session view", "--no-gpg-sign")
     reports = tmp_path / "reports"
     reports.mkdir()
     png = next((ROOT / "tests").rglob("*.png")).read_bytes()
-    files = ("dashboard-missions__desktop.actual.png", "collab-chat--logo__desktop-dark.diff.png")
+    files = ("dashboard-agents__desktop.actual.png", "collab-chat--logo__desktop-dark.diff.png")
     for name in (*files, "baseline.png"):
         (reports / name).write_bytes(png)
     (reports / "evil__mobile.actual.png").symlink_to(reports / "baseline.png")

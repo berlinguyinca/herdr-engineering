@@ -11,9 +11,9 @@ def stamp(minutes):
     return (T0 + timedelta(minutes=minutes)).isoformat().replace("+00:00", "Z")
 
 
-def session(sid="s1", *, branch="feat/x", start=0, end=60, status="finished", mission=None, repository="github.com/org/app", commit_sha=None):
+def session(sid="s1", *, branch="feat/x", start=0, end=60, status="finished", workspace=None, repository="github.com/org/app", commit_sha=None):
     return {"commit_sha": commit_sha, "session_id": sid, "repository_id": repository, "branch": branch, "created_at": stamp(start), "updated_at": stamp(end),
-            "status": status, "mission_id": mission, "agent_role": "coder", "runtime": "pi", "model": "gpt-4o", "host_id": "beast"}
+            "status": status, "workspace_id": workspace, "agent_role": "coder", "runtime": "pi", "model": "gpt-4o", "host_id": "beast", "herdr_session":"h"}
 
 
 def pull(number=7, *, branch="feat/x", minutes=30, status="merged"):
@@ -91,11 +91,11 @@ def test_handoff_counts_are_null_when_unreadable_or_cut_off():
     assert cut["handoffs_out"]["rejected"]["value"] is None and "cut off" in cut["handoffs_in"]["reason"]
 
 
-def test_mission_is_a_hint_and_feeds_no_number():
-    other = session("s2", branch="other", mission="m1")
-    out = evolve(sessions=[session(mission="m1"), other], session=session(mission="m1"),
+def test_workspace_is_a_hint_and_feeds_no_number():
+    other = session("s2", branch="other", workspace="m1")
+    out = evolve(sessions=[session(workspace="m1"), other, dict(other, session_id="s3", host_id="other"), dict(other, session_id="s4", herdr_session="different")], session=session(workspace="m1"),
                  handoffs=[handoff("h9", "s2", "s3")])
-    assert [h["session_id"] for h in out["hints"]["same_mission_sessions"]] == ["s2"]
+    assert [h["session_id"] for h in out["hints"]["same_workspace_sessions"]] == ["s2"]
     assert out["learning_record"]["handoffs_in"]["value"] == 0 and out["learning_record"]["handoffs_out"]["total"]["value"] == 0
 
 
@@ -377,3 +377,11 @@ def test_a_ring_that_cannot_be_shown_whole_makes_tool_figures_null():
     rec = lr(tools=bare)["tool_calls"]["total"]
     assert rec["value"] is None and "retention" in rec["reason"]
     assert "restart" in lr(tools=tools())["tool_calls"]["total"]["reason"]
+
+
+def test_workspace_hint_never_links_a_shortened_identifier():
+    primary = session(workspace="w")
+    related = session("s" * 200, workspace="w")
+    too_long = session("t" * 500, workspace="w")
+    out = evolve(sessions=[primary, related, too_long], session=primary)
+    assert [s["session_id"] for s in out["hints"]["same_workspace_sessions"]] == ["s" * 200]
