@@ -160,7 +160,7 @@ def _sources(scopes: list[dict]) -> tuple[dict, dict]:
             raise ValueError("Inconsistent quota for alias")
         output[label] = row
         by_scope[identity] = label
-    identifiers = {key[2].casefold() for key in by_scope}
+    identifiers = {value.casefold() for key in by_scope for value in (key[0], key[2])}
     if any(name.casefold() in identifiers for pair in output for name in pair):
         raise ValueError("Choose a public alias")
     return by_scope, output

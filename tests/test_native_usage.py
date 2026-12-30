@@ -81,9 +81,9 @@ def test_automatic_export_and_retention_disclosure(tmp_path):
     assert NativeUsageExport.configure(None, {}, 14) is None
     config = {"owner": "alice", "path": str(path), "accounts": [RULE]}
     job = NativeUsageExport.configure(config, PRICES, 14)
-    repo = ControlPlaneRepo()
+    repo = ControlPlaneRepo(now=NOW.timestamp)
     repo.record_token_usage("garden", "sample", 123, 20, key_id="private-id")
-    job.refresh(repo)
+    job.refresh(repo, as_of=NOW)
     report = read_report(path, "alice")
     (account,) = report["accounts"]
     assert account["days"][0]["input"] == 123
@@ -91,7 +91,7 @@ def test_automatic_export_and_retention_disclosure(tmp_path):
     assert account["generated_at"].endswith("+00:00")
     assert "private-id" not in path.read_text()
     repo.record_token_usage("garden", "unpriced", 22, 30, key_id="private-id")
-    job.refresh(repo)
+    job.refresh(repo, as_of=NOW)
     assert read_report(path, "alice")["accounts"][0]["days"][0]["input"] == 145
     with pytest.raises(ValueError):
         NativeUsageExport.configure(dict(config, path="relative"), PRICES, 14)
@@ -215,3 +215,12 @@ def test_cost_matches_source_convention_and_ignores_expired_usage(tmp_path):
 
     job.refresh(repo, as_of=NOW + timedelta(days=5, seconds=1))
     assert read_report(job.path, "alice")["accounts"][0]["days"] == []
+
+
+def test_no_public_alias_may_reuse_any_project_identifier():
+    with pytest.raises(ValueError):
+        account_report(
+            ControlPlaneRepo(),
+            [RULE, dict(RULE, project="private-project", account="Garden")],
+            PRICES,
+        )
