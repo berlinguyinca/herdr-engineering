@@ -444,7 +444,7 @@ YYYY-MM-DD. The format follows Keep a Changelog.
 
 - Collaboration: blocked site storage (`window.sessionStorage` throwing) no longer stops `collab-view.js`, and so the whole dashboard, from loading; it falls back to memory. Sign out now also ends the Cognito Hosted-UI session (`/logout?client_id=...&logout_uri=...`, `logout_uri` defaulting to `public_url`, which the user pool must list as an allowed sign-out URL). Every `CollabApi` call now times out after 30 s, so a half-open connection no longer freezes a room silently; `showRoom` removes its `focusout` listener on teardown instead of adding one per visit.
 - Composer: a message delivered after the composer was disposed mid-send no longer survives as the stored draft.
-- Dashboard: mission titles are refreshed after 60 s and a failed load is no longer cached as an empty map (`mission-titles.js`). The nav badge announces "N open, M critical" instead of "true critical".
+- Dashboard: the former title cache refreshed after 60 s and stopped caching failed loads as an empty map. The nav badge announces "N open, M critical" instead of "true critical".
 - Member page: a slow library load no longer repaints over a newer route.
 ### Fix: required `unit-gates` no longer skips PRs that touch untested-by-list paths; Rust module gates fail in CI without cargo
 
@@ -941,7 +941,7 @@ YYYY-MM-DD. The format follows Keep a Changelog.
 - `herdr-eng fleet host-apply` (precheck/apply/health/rollback per repo, D6 checkout gate, idempotent `no_change`, `fleet-auto-update.lock`, atomic Pi `current` switch keeping 3 releases) and `herdr-eng fleet-watch run [--apply]` (serial beast -> bender -> macbook-pro, halt on first failure, durable crash-resume, ssh timeouts, D8 rollback for pointer flips and ff-only, events through the existing emitter/outbox). Output and events carry no free text. No systemd unit (step 5). Tests: `tests/test_fleet_host_apply.py`, `tests/test_fleet_watch_run.py`. See `docs/operations/fleet-rollout-events.md`.
 
 ### Work Command Center: rollout gate `work_center_v1` (off by default)
-- New capability `work_center_v1` in `/api/v1/health`, only when `control_plane.work_center.enabled: true` (YAML, strict `true`, default off). It gates the Overview "This week" card, the session "Work context" header and the GitHub board "Open in Herdr" links; with it off the dashboard is unchanged (the board no longer reads `/api/v1/mission-outcomes`). Rollback is turning the flag off. Nothing is deployed or enabled by merging. See `docs/specs/herdr-work-command-center-wc001/OPERATOR.md`.
+- New capability `work_center_v1` in `/api/v1/health`, only when `control_plane.work_center.enabled: true` (YAML, strict `true`, default off). It gates the Overview "This week" card, the session "Work context" header and the GitHub board "Open in Herdr" links; with it off the dashboard is unchanged (the board stopped reading the former outcomes endpoint). Rollback is turning the flag off. Nothing is deployed or enabled by merging. See `docs/specs/herdr-work-command-center-wc001/OPERATOR.md`.
 
 ### Control-plane client key for the llm services (optional)
 - `ControlPlaneClient` (llm-proxy, `llm-gateway-sync`, `llm-gateway-usage`) sends `X-API-Key` read from an optional key file on every call; no file = no header = unchanged. The file must be mode 0600 (group/other-readable, missing or empty is refused without printing it). Setting: `--control-plane-key-file` on the three commands, plus `control_plane.llm_proxy.control_plane_key_file` for the llm-proxy slice; compose mounts `HERDR_CP_CLIENT_KEY_FILE` read-only when set.
@@ -1322,7 +1322,7 @@ Key files must be mode 0600 and are refused otherwise; the key is never printed.
 
 ### Unified workspace P05 (partial, library only): team templates, task admission, reviewer separation, leases
 - New `herdr_engineering/control_plane/team_tasks.py`: `TeamTemplate` roles (planner, implementer(s), one independent read-only reviewer, optional coordinator) that cannot name a host; `admit` lets a task in only from an authorized human through the P01 broker (`submit_task`), never from a message or tainted content, with role-bounded actions, template budget, deadline, acyclic dependencies and reviewer independence; `LeaseStore` gives one lease per task with monotonic fencing tokens (exactly-once completion, crash takeover fences off the stale worker, abort or expiry authorizes nothing).
-- Nothing calls it yet: no routes, no persistence, no Pi mission admission, no `/assign`/`/tasks`/`/skill` wiring, no scheduler placement. Tests: `tests/control_plane/test_team_tasks.py` (18, each safeguard mutation-checked).
+- Nothing calls it yet: no routes, no persistence, no Pi task admission, no `/assign`/`/tasks`/`/skill` wiring, no scheduler placement. Tests: `tests/control_plane/test_team_tasks.py` (18, each safeguard mutation-checked).
 
 ### Artifact registry: provenance, context lookup, resumable uploads, lifecycle (unified workspace P03 foundation)
 - Migration `0031_artifact_registry_extensions` (additive, idempotent, `-- DOWN:` in the file). Versions gain typed provenance (origin room/task/issue/project, session, agent, model, prompt/skill revision, commit, redacted inputs) with **no foreign keys**, and a trigger makes committed content and provenance immutable and undeletable. Bindings gain task/project/link kind so one artifact can belong to several tasks.
@@ -1367,7 +1367,7 @@ Key files must be mode 0600 and are refused otherwise; the key is never printed.
 - The CI Tests tab bars use these counts and say where they come from; selecting a repository lists its tests (search, filter, sort) and opens a log excerpt with ways to keep investigating.
 
 ### Unified workspace P01: contracts, ids and the capability/action broker (library only, flag off)
-- New `schemas/workspace-v1.schema.json` (JSON Schema 2020-12) for project, team, room, mission, issue, task, agent, agent_session, host, artifact, artifact_version, review, decision, external_action, event and the 14 typed edges, with canonical ids `urn:herdr:<kind>:<uuid>` (uuid5 over the native id, so every host agrees), aliases, scope, version/ETag, trace/correlation/causation ids and reference URIs. Contract table and graph.py mapping: `docs/contracts/unified-workspace-v1.md`.
+- New `schemas/workspace-v1.schema.json` (JSON Schema 2020-12) for project, team, room, issue, task, agent, agent_session, host, artifact, artifact_version, review, decision, external_action, event and the 14 typed edges, with canonical ids `urn:herdr:<kind>:<uuid>` (uuid5 over the native id, so every host agrees), aliases, scope, version/ETag, trace/correlation/causation ids and reference URIs. Contract table and graph.py mapping: `docs/contracts/unified-workspace-v1.md`.
 - New `herdr_engineering/control_plane/workspace_contracts.py`: id/alias canonicalisation, validators, ETag compare-and-swap, idempotency tokens, a discover/authorize/approve/invoke broker (user role, agent delegation, room grant, artifact grant, account grant and risk policy are intersected; room membership never grants shell or external-account access), untrusted-content tainting, ACL re-check hooks for traversal, search, export and subscriptions, and the replay-cursor contract.
 - Capability `unified_workspace_v1` in `/api/v1/health`, only when `control_plane.unified_workspace.enabled: true` (YAML, default off). No existing route, table or graph vocabulary changes; nothing calls the broker yet. `jsonschema` joins the `dev` extra for the contract tests.
 
@@ -1426,7 +1426,7 @@ Key files must be mode 0600 and are refused otherwise; the key is never printed.
 ### T17 / ADR-0008 P2: peer registry, room shares and signed read-only export (default off, YAML only)
 - New: `control_plane.federation` gains the peer registry (`public_key` pinned per peer, per-peer `enabled`, `export_rooms`, `requests_per_minute`, `max_bytes_per_hour`, `key_expires_at`, `rotate_after`, `next_public_key` for rotation overlap) plus `server_id`, `signing_key_file` and the validity knobs. Still default off, hot-reread, no environment variable; an unreadable file, an invalid section or a non-boolean `enabled` is off.
 - New collab events `federation_share_granted` (revocable creation), `federation_share_revoked` (in `SAFETY_EVENTS`, pre-paid), and `federation_peer_enabled` / `federation_peer_disabled` (the YAML change record and its pre-paid revocation). A room owner accepts a share (`POST /api/v1/collab/rooms/<room>/federation/shares`); the operator YAML must also list `{peer, room}`; any owner revokes, and the kill switch never blocks a revocation. Members can see that their room is shared.
-- New `GET /api/v1/federation/shares` and `/shares/<id>/events`: read-only, authenticated by an Ed25519 request signature (pinned FULL key, audience, timestamp window, single-use nonce), answered with exports signed over the exact bytes, a bounded validity window, a per-type FIELD ALLOWLIST (`message` only; a pseudonymous sender, no ids, emails, mentions or context) run through `redact.py`. `org`/`private`/`mission` scope and history from before the grant never leave; every unshared, revoked, unlisted or unauthenticated case is one byte-identical 404.
+- New `GET /api/v1/federation/shares` and `/shares/<id>/events`: read-only, authenticated by an Ed25519 request signature (pinned FULL key, audience, timestamp window, single-use nonce), answered with exports signed over the exact bytes, a bounded validity window, a per-type FIELD ALLOWLIST (`message` only; a pseudonymous sender, no ids, emails, mentions or context) run through `redact.py`. Non-room scopes and history from before the grant never leave; every unshared, revoked, unlisted or unauthenticated case is one byte-identical 404.
 - Fixed (P1 gap): `PeerPolicy.matches` compared only 12 hex characters of the key fingerprint. It now compares all 64 (`hmac.compare_digest`); the peer principal carries the full fingerprint and a peer ingest event is admitted only for the pinned key. `mirror_room` is now optional (an export-only peer needs none; a peer without one can never write). A P1-shaped YAML (a 12-64 hex `key_fingerprint` and no `public_key`) still parses but can no longer authenticate or ingest: add `public_key`.
 - No puller, importer, mirror room or typed write (P3/P4). Signing uses `cryptography` (already installed with the `collab` and `review-gate` extras; new `federation` extra names it), imported lazily: without it federation is off. Contract: `docs/contracts/federation-export.md`. Rollback: revert the PR (kill switch `control_plane.federation.enabled: false`).
 
@@ -1473,7 +1473,7 @@ Key files must be mode 0600 and are refused otherwise; the key is never printed.
 - Round 3: safety events are idempotent (a repeated `revoke_agent`/`external_leave`/user decision commits nothing, so they cannot fill the log); the
   revocation reserve is recomputed from state; `collab-repair --apply` works on a real PostgreSQL (tid binding fixed, tested against a throwaway
   server), refuses to rewrite a log a live server holds, reports a gap tail it cannot fix by default, and also quarantines rows whose
-  timestamps disagree; unauthenticated callers cannot see that collaboration is degraded; a shared-mission event written from another room is shown
+  timestamps disagree; unauthenticated callers cannot see that collaboration is degraded; a shared event written from another room is shown
   to the reader after their join.
 - Round 5 (after merging main): main's panic switch, helper cancel and host Remove work on a nearly full log (`helpers_paused`, `helper_cancelled`,
   `egress_removed` are safety events; helper requests, host approvals/promotions and owner-listed hosts pre-pay their revocation); a degraded start
@@ -1564,16 +1564,16 @@ Key files must be mode 0600 and are refused otherwise; the key is never printed.
   block (endpoint answers 404); no schema or event change.
 
 ### Tabs/panes and membership-scoped lineage (T08, stacked on #165 and #164)
-- Lineage `room`/`mission` scopes now resolve to HCN membership: an event that names its `room_id` / `mission_id`
-  (and optionally `workspace_id`) is readable by that room's non-guest members / that mission's listed members (T07),
+- Contextual lineage scopes gained HCN membership checks. An event naming its room
+  (and optionally `workspace_id`) was readable by eligible members under the T07 rules
   through the new `GET /api/v1/collab/graph/...` routes (node, neighborhood, edge and a per-room type listing);
-  everyone else still gets 404, and a signed-in person never reads `org` lineage. Bare `room`/`mission` stay
+  everyone else still gets 404, and a signed-in person never reads `org` lineage. Bare contextual scopes remained
   operator-only and the keyed `/api/v1/graph` API is unchanged. No migration; reads only.
 - Room workbench: new read-only "Tabs" panel (`packages/collab-tabs.js`): primary agents as tabs, spawned subagents as
   panes, from recorded `spawn` lineage only. Closing a pane never changes the agent.
 - Breaking: `GET /api/v1/collab/graph/nodes` (listing) requires `room_id` (400 otherwise); a key with no
-  `control_plane.lineage_key_scopes` entry can no longer write `room`/`mission` scope (403 `lineage_forbidden`; `"*"` opts in);
-  mission scope needs `room_id`, so stored mission events without it become operator-only after rebuild.
+  `control_plane.lineage_key_scopes` entry can no longer write to contextual scopes (403 `lineage_forbidden`; `"*"` opts in);
+  the former parent scope required a room ID. Rebuilds restricted unbound events to operators.
 - Rollback: see `docs/contracts/lineage-events.md` ("T08 rollout and rollback").
 
 ### Plannotator bridge: digest echo
@@ -1679,7 +1679,7 @@ Key files must be mode 0600 and are refused otherwise; the key is never printed.
 - Enable with `control-plane web --collab-users-file`; see
   `docs/operations/collaboration-network.md` and ADR-0007.
 
-### Fleet mission recovery
+### Fleet session recovery
 - Added pinned Pi runtime staging and `fleet rollout plan/apply/run/status` with
   durable operation IDs, offline retries, bounded online stall detection, loaded
   build checks and preservation of operator pauses.
@@ -1720,7 +1720,7 @@ Key files must be mode 0600 and are refused otherwise; the key is never printed.
 ### Added
 - Agent inspector (spec 0200, ADR-0006): per-session conversation / reasoning /
   tools / files / tests / usage views, streaming tool status, searchable
-  history, diffs, subagent attribution, mission/handoff/worktree/PR
+  history, diffs, subagent attribution, handoff/worktree/PR
   associations, per-agent & global preferences, bounded retention, role-gated
   and redacted bodies. Mounted inside the existing session view.
 - `agent-inspector-event` contract; `entity_type=inspector` on `POST /api/v1/ingest`.
@@ -1798,21 +1798,21 @@ Key files must be mode 0600 and are refused otherwise; the key is never printed.
     (`<herdr-status>`, `<herdr-spinner>`, `<herdr-empty>`, `<herdr-error>`,
     `<herdr-ident>`, `<herdr-metric>`) with DOM-free pure modules
     (`status.js`, `format.js`, `util.js`) unit-tested via `node --test`.
-  - `packages/herdr-web-client/` — structured `/api/v1` `HerdrClient` (missions,
+  - `packages/herdr-web-client/` — structured `/api/v1` `HerdrClient` covering
     sessions, services, hosts, activity, analytics, message send, actions,
-    health) + SSE `connectEvents()` live-update helper; injectable fetch/
+    health + SSE `connectEvents()` live-update helper; injectable fetch/
     EventSource for node tests.
 - **Control Plane — web UI (Phases 3-7, spec 0190 §5, §20-34, §42-47)** —
   `packages/index.html` + `packages/app.js`: a hash-routed SPA that is a pure
-  **client** of the structured API. Implements the full route inventory
-  (`/overview /missions /missions/:id /herd /herd/session/:id /services
+  **client** of the structured API. Implemented the original routes, including
+  (`/overview /herd /herd/session/:id /services
   /services/:id /hosts /hosts/:id /activity /analytics[/*]`), rendering
   loading/empty/error/data states via the design-system Web Components
   (`<herdr-app-shell>` sidebar shell, status badges, metric tiles, idents).
   Live updates are SSE-driven (not polling).
 - **Control Plane — Artifacts API (Phases 5, spec 0190 §56-74, §102)** —
   `POST /api/v1/artifacts` (raw-body upload → stable `artifact_id`, SHA-256,
-  mime, session/mission binding) and `GET /api/v1/artifacts/{id}/download`
+  mime, session binding) and `GET /api/v1/artifacts/{id}/download`
   (streams exact bytes with `Content-Type` + `X-Content-Type-Options: nosniff`).
   Bytes held in the in-memory repo as the RustFS stand-in; the client is
   content-addressed and swap-to-RustFS is config-only (Phase 1 ruling).
@@ -1870,7 +1870,7 @@ Key files must be mode 0600 and are refused otherwise; the key is never printed.
     the UI is populated for local evaluation when no Postgres is present.
 - **Control Plane — Durable bridge (spec 0190 §106, §114-115)** —
   `control_plane/bridge.py`: `load_into(repo, source)` hydrates the in-memory
-  repo from a read-only durable view (Phase-1 Postgres tables: missions,
+  repo from a read-only durable view (selected Phase-1 Postgres tables include
   sessions, services, hosts, fabric_events), so the API/UI can serve real
   persisted state. `PostgresSource` is asyncpg-backed (lazy, graceful
   degradation if asyncpg is absent); the mapping is pure and unit-tested with
@@ -1887,9 +1887,9 @@ Key files must be mode 0600 and are refused otherwise; the key is never printed.
 - **Control Plane — structured repository + API/SSE server (spec 0190 §20-34,
   §42-47, §52, §85, §91-92)** — the UI-is-a-client backbone:
   - `control_plane/repo.py` — in-memory, event-sourced `ControlPlaneRepo`
-    (missions/sessions/services/hosts/artifacts/leases) with stable identity,
+    (sessions/services/hosts/artifacts/leases) with stable identity,
     dynamic location, 0-indexed per-stream event sequencing, replayable
-    `recent_events`, pub/sub `subscribe()`, and mission/model/host analytics.
+    `recent_events`, pub/sub `subscribe()`, and model/host analytics.
   - `control_plane/api.py` — stdlib `ControlPlaneServer` exposing structured
     `GET/POST /api/v1/*` JSON + **SSE** live stream (with initial frame + history
     replay + auto-reconnect), optional `X-API-Key` auth, and static serving of
@@ -1900,7 +1900,7 @@ Key files must be mode 0600 and are refused otherwise; the key is never printed.
   `herdr_engineering/control_plane/` subpackage laying the structured-state
   backbone for the unified `http://dev.lan` control plane:
   - **Stable entity IDs** (`ids.py`) — time-ordered, lexicographically sortable
-    Crockford-base32 ULID-style ids (`new_id(kind)` for mission/session/
+    Crockford-base32 ULID-style ids (`new_id(kind)` for session/
     service/artifact/host/agent/plan/worktree) with a per-process monotonic
     counter so creation order matches string order even within the same
     millisecond. Identity is stable; location is dynamic.
@@ -1908,8 +1908,8 @@ Key files must be mode 0600 and are refused otherwise; the key is never printed.
     `Migrator` (`ensure_schema`/`applied`/`apply`, `schema_migrations` table,
     per-file transactions, filename order).
   - **Phase-1 schema** — `deploy/control-plane/migrations/0001_control_plane.sql`
-    with all Spec §53 tables (hosts, host_samples, missions, mission_events,
-    mission_stage_runs, plans, plan_revisions, sessions, session_events, agents,
+    with the Spec §53 tables (including hosts, host_samples,
+    plans, plan_revisions, sessions, session_events, agents,
     agent_runs, services, service_events, artifacts, artifact_bindings,
     artifact_materializations, token_usage, resource_usage, test_runs,
     test_results, reviews, review_findings, pull_requests, audit_events,
@@ -1918,7 +1918,7 @@ Key files must be mode 0600 and are refused otherwise; the key is never printed.
     `EventStore` with per-stream 0-indexed sequences, exclusive resumable
     `read_stream(after)`, and `INSERT ... ON CONFLICT DO NOTHING RETURNING`
     so a duplicate `event_id` is ignored (idempotency enforced by the PK).
-  - **Mission/Session/Service stores** (`models.py`) — stable-id CRUD with
+  - **Session and service stores** (`models.py`) — stable-id CRUD with
     provenance fields.
   - **State snapshots + replay-after** (`snapshots.py`) — `SnapshotStore.save`/
     `load_latest` and `recover()` folding later event payloads over state, so
