@@ -67,7 +67,7 @@ def account_report(
     prices = usage_spend.usage_prices_config(pricing)
     by_scope, output = _sources(scopes)
     days: dict[tuple, dict] = {}
-    seen: set[tuple] = set()
+    seen: set[str] = set()
     # The token stream key can be a request ID. Only the explicit
     # project/source/key tuple in the record identifies an account.
     with repo._event_lock:
@@ -87,6 +87,13 @@ def account_report(
                 continue
         if not isinstance(data, dict):
             continue
+        # The request ledger is fleet-wide. A duplicate cannot be reassigned
+        # to a different account, even if only the later account is mapped.
+        request = data.get("request_id")
+        if isinstance(request, str) and 0 < len(request) <= 128:
+            if request in seen:
+                continue
+            seen.add(request)
         scope_key = (data.get("project"), data.get("source"), data.get("key_id"))
         if not all(isinstance(x, str) for x in scope_key) or scope_key not in by_scope:
             continue
@@ -99,12 +106,6 @@ def account_report(
             continue
         if not start <= at <= end:
             continue
-        request = data.get("request_id")
-        if isinstance(request, str) and 0 < len(request) <= 128:
-            pair = (scope_key, request)
-            if pair in seen:
-                continue
-            seen.add(pair)
         label = by_scope[scope_key]
         date = at.astimezone(UTC).date().isoformat()
         cell = days.setdefault((label, date), dict(date=date, input=0, output=0, estimated_usd=0.0))

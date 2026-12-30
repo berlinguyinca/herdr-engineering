@@ -405,3 +405,13 @@ def test_malformed_serialized_record_cannot_suppress_a_healthy_account():
     repo.record_token_usage("garden", "sample", 123, 10, key_id="private-id")
     [report] = account_report(repo, [RULE], PRICES, as_of=NOW)
     assert report["days"][0]["input"] == 123
+
+
+def test_request_id_remains_unique_across_project_and_account_retries():
+    repo = ControlPlaneRepo(now=NOW.timestamp)
+    second = dict(RULE, account="Personal", key_id="other-id")
+    for project, key in [("garden", "other-id"), ("garden", "private-id")]:
+        repo.record_token_usage(project, "sample", 120, 10, key_id=key, request_id="one")
+    assert account_report(repo, [RULE], PRICES, as_of=NOW)[0]["days"] == []
+    both = account_report(repo, [RULE, second], PRICES, as_of=NOW)
+    assert sum(d["input"] for row in both for d in row["days"]) == 120
