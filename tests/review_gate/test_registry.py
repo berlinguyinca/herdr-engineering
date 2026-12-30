@@ -32,14 +32,14 @@ def test_matches_session_by_branch_and_records_model():
     assert (a.model, a.host_id, a.pane_id, a.session_id) == ("claude-x", "h1", "p3", "s1")
 
 
-def test_pi_mission_session_is_pi_kind_and_other_repo_cwd_is_skipped():
+def test_pi_session_is_pi_kind_and_other_repo_cwd_is_skipped():
     repo, reg = make()
     repo.upsert_session("o", host_id="h", branch="feat/x", cwd="/work/other", pane_id="1")
     repo.upsert_session(
-        "p", host_id="h", branch="feat/x", cwd="/work/widgets", mission_id="m1", source="pi"
+        "p", host_id="h", branch="feat/x", cwd="/work/widgets", agent_role="pi"
     )
     a = reg.author_of(KEY, "feat/x")
-    assert (a.kind, a.session_id, a.mission_id) == ("pi", "p", "m1")
+    assert (a.kind, a.session_id) == ("pi", "p")
 
 
 def test_two_sessions_same_branch_picks_most_recent():
@@ -131,3 +131,12 @@ def test_first_pin_event_wins_on_read():
         "pr_gate_author", str(KEY), "author_pinned", {"kind": "pi", "model": "second"}
     )
     assert AuthorRegistry(repo).author_of(KEY, "feat/x").model == "first"
+
+
+def test_existing_pin_survives_removed_metadata():
+    from herdr_engineering.review_gate.registry import ENTITY
+
+    repo, reg = make()
+    repo.record_event(ENTITY, str(KEY), "author_pinned",
+                      {"kind": "pi", "session_id": "s", "retired_context": "private"})
+    assert reg.pinned_author(KEY) == Author(kind="pi", session_id="s")
