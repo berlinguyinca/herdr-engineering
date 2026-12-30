@@ -64,6 +64,7 @@ const FAKE_BACKEND = async () => {
     if (method === 'GET' && (m = /\/assistants\/([^/]+)\/threads$/.exec(path))) {
       if (window.__delay) await new Promise((r) => setTimeout(r, window.__delay));
       if (window.__failNextList) { window.__failNextList=false; return reply(500, {error:'list unavailable'}); }
+      if (window.__postResponseDelay) return reply(200, { threads: [...db.threadsByAssistant[m[1]]].reverse() });
       if (window.__emptyAssistant && m[1] === 'asst_2') return reply(200, { threads: [] });
       return reply(200, { threads: db.threadsByAssistant[m[1]] || [] });
     }
@@ -80,6 +81,7 @@ const FAKE_BACKEND = async () => {
       if (window.__failCreate) return reply(500, { error: 'boom' });
       const t = { thread_id: `thr_${m[1]}_${Date.now()}`, assistant_id: m[1], title: 'New conversation', created_at: now, last_activity_at: now };
       (db.threadsByAssistant[m[1]] ||= []).push(t);
+      if (window.__postResponseDelay) await new Promise(r=>setTimeout(r, window.__postResponseDelay));
       return reply(201, t);
     }
     if (method === 'POST' && /\/messages$/.test(path)) return reply(202, { run: { run_id: 'run_1', state: 'completed' } });
@@ -468,4 +470,18 @@ for (const fails of [false,true]) test('an older thread list cannot dismiss the 
   assert.match(await page.locator('#pa-runstatus').innerText(),/Creating a conversation/);
   await page.waitForFunction(()=>window.__calls.some(c=>c.path.includes('/threads/thr_asst_2_')),null,{timeout:4000});
   assert.doesNotMatch(await page.locator('#pa-runstatus').innerText(),/Creating a conversation/);
+}));
+
+test('the list can select the new conversation before the manual response returns',()=>withPage(async page=>{
+  await page.evaluate(()=>{window.__delay=400;window.__postResponseDelay=1100;});
+  await page.locator('[data-atab="asst_2"]').click();
+  await page.locator('[data-newthread]').click();
+  const input=page.locator('[data-msg]');
+  await input.fill('Keep this draft');
+  await input.press('Enter');
+  await page.waitForFunction(()=>window.__calls.some(c=>c.path.includes('/threads/thr_asst_2_')),null,{timeout:3000});
+  assert.match(await page.locator('#pa-runstatus').innerText(),/Creating a conversation/);
+  await page.waitForFunction(()=>!document.querySelector('#pa-runstatus').textContent.includes('Creating a conversation'),null,{timeout:2500});
+  assert.equal(await input.inputValue(),'Keep this draft');
+  assert.equal((await mutations(page)).filter(c=>c.path.endsWith('/messages')).length,0);
 }));

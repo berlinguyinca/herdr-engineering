@@ -934,7 +934,12 @@ export function mountPersonalAssistant(container, client, { onFreshness = () => 
         return;
       }
       // Only the conversation changed. Preserve any edits in Configure.
-      if (disposed || state.selectedId !== a.assistant_id || currentThread === created.thread_id) return;
+      if (disposed || state.selectedId !== a.assistant_id) return;
+      if (currentThread === created.thread_id) {
+        const live = container.querySelector('#pa-runstatus');
+        if (live?.textContent === creating && !pendingCreates.has(a.assistant_id)) live.textContent = '';
+        return;
+      }
       const chat = container.querySelector('[data-pa-chat]');
       if (!chat) return;
       currentThread = created.thread_id;
