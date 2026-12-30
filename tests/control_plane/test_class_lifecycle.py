@@ -28,7 +28,7 @@ RULE = {
 
 
 @pytest.fixture
-def controls(database, request):
+def controls(database, request, tmp_path):
     _, conn, run = database
     socket = run(conn.fetchval("SHOW unix_socket_directories"))
     source = PostgresSource(dsn=f"postgresql://t@/postgres?host={socket}")
@@ -39,10 +39,28 @@ def controls(database, request):
     if getattr(request, "param", None) == "no-owner":
         actor = None
         keys["empty"] = ""
-    agent = secrets.token_hex(32)
+    from herdr_engineering.fleet_config import FleetConfigStore
+
+    keys["viewer"] = "v" + secrets.token_hex(20)
+    agent = "a" + secrets.token_hex(20)
+    host = secrets.token_urlsafe(32)
+    path = tmp_path / "fleet.yaml"
+    path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "sections": {},
+                "hosts": {
+                    "test": {"roles": [], "token_sha256": hashlib.sha256(host.encode()).hexdigest()}
+                },
+            }
+        )
+    )
+    path.chmod(0o600)
     server = ControlPlaneServer(
         ci_fix={"enabled": True, "hosts": ["test"], "agent_api_key": agent},
         repo=repo,
+        fleet_config=FleetConfigStore(path),
         api_keys={k: ("viewer" if r == "viewer" else "operator") for r, k in keys.items()},
         policy_class_owner=actor,
         port=0,
@@ -53,7 +71,7 @@ def controls(database, request):
 
     def call(path="", body=None, role="owner"):
         if callable(body):
-            body = body({**keys, "agent": agent})
+            body = body({**keys, "agent": agent, "host": host})
         request = Request(
             f"http://127.0.0.1:{server.port}/api/v1/policy-classes" + path,
             headers={"Content-Type": "application/json", "X-API-Key": keys[role]},
@@ -281,4 +299,10 @@ def test_changed_owner_requires_a_restart():
 def test_dedicated_runner_key_cannot_enter_metadata(controls):
     call, conn, run, _ = controls
     assert call("", lambda keys: dict(RULE, description="run " + keys["agent"]))[0] == 400
+    assert run(conn.fetchval("SELECT count(*) FROM console_policy_change")) == 0
+
+
+def test_host_access_never_enters_policy_descriptions(controls):
+    call, conn, run, _ = controls
+    assert call("", lambda keys: dict(RULE, description="note: " + keys["host"] + "."))[0] == 400
     assert run(conn.fetchval("SELECT count(*) FROM console_policy_change")) == 0

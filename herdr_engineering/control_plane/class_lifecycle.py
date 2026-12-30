@@ -157,18 +157,29 @@ async def _operation(conn, operation, name, actor, body):
         return _view(changed, version + 1, at.timestamp())
 
 
-def _contains_credential(value, keys):
+def _contains_credential(value, keys, fleet):
     if isinstance(value, dict):
-        return any(_contains_credential(v, keys) for v in value.values())
+        return any(_contains_credential(v, keys, fleet) for v in value.values())
     if isinstance(value, list):
-        return any(_contains_credential(v, keys) for v in value)
-    return isinstance(value, str) and any(key and key in value for key in keys)
+        return any(_contains_credential(v, keys, fleet) for v in value)
+    if not isinstance(value, str):
+        return False
+    if any(key and key in value for key in keys):
+        return True
+    if fleet is None:
+        return False
+    # Look up the complete field and delimited native host credentials using
+    # the same last-good configuration and verifier as the host API.
+    return bool(
+        fleet.host_for_token(value)
+        or any(fleet.host_for_token(part) for part in re.findall(r"[a-zA-Z0-9_-]+", value))
+    )
 
 
-def _validate(operation, body, keys):
+def _validate(operation, body, keys, fleet=None):
     if (
         not isinstance(body, dict)
-        or _contains_credential(body, keys)
+        or _contains_credential(body, keys, fleet)
         or redact_payload(body) != body
         or redact_text(json.dumps(body)) != json.dumps(body)
     ):
@@ -219,7 +230,12 @@ def route(handler, server, parts):
             credentials = set(server._keys)
             if server.ci_fix is not None:
                 credentials.add(server.ci_fix_config["agent_api_key"])
-            _validate(operation, body, credentials)
+            _validate(
+                operation,
+                body,
+                credentials,
+                server.fleet_config.current() if server.fleet_config else None,
+            )
             if operation == "propose":
                 name = body.get("name")
             if not isinstance(name, str) or not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,63}", name):
