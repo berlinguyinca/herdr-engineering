@@ -20,10 +20,11 @@ function observed({ free, nodes, gpus_unconfirmed, skipped_rows, partitions }) {
     </details>`;
 }
 
-function reserved(row, stored) {
+function reserved(row, stored, unreserved) {
   if (!stored) return "<p>Reservation limits are unavailable.</p>";
   if (!row)
-    return "<p>No reservation. The planner cannot use this cluster.</p>";
+    return `<p>No reservation. The planner cannot use this cluster.</p>
+    ${unreserved ? `<p>Still held · ${esc(String(unreserved.jobs))} jobs · ${amount(unreserved)}</p>` : ""}`;
   return `<p><strong>Reservation</strong> · ${row.window === "night" ? "1–5 am Pacific" : "all day"}, ${row.open ? "open" : "closed"} now</p>
     <p>Limit · ${amount(row.limits)}</p>
     <p>Held · ${esc(String(row.held.jobs))} jobs · ${amount(row.held)}</p>
@@ -42,7 +43,7 @@ export function renderCapacityReport({ clusters, reservations, global_jobs }) {
       <h3>${esc(row.label)}</h3>
       <p>${STATUS[row.status] ?? "Free capacity is unknown"}${row.observed_at && row.status !== "fresh" ? ` · last answer ${esc(row.observed_at)}` : ""}</p>
       ${row.observation ? observed(row.observation) : ""}
-      ${reserved(row.reservation, stored)}
+      ${reserved(row.reservation, stored, row.unreserved_holds)}
     </section>`,
         )
         .join("") || "<p>No cluster is configured or reserved.</p>"

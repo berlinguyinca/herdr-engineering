@@ -58,6 +58,14 @@ test("a reservation shows its window, limits, holds and remainder", () => {
   );
 });
 
+test("holds without a reservation are named", () => {
+  const unreserved_holds = { jobs: 2, cpus: 3, gpus: 0, memory_mib: 2048 };
+  const html = render([row({ unreserved_holds })]);
+  assert.match(html, /No reservation/);
+  assert.match(html, /Still held · 2 jobs · 3 CPUs · 0 GPUs · 2048 MiB/);
+  assert.doesNotMatch(render([row()]), /Still held/);
+});
+
 test("doubtful capacity is named and labels are escaped", () => {
   const seen = row().observation;
   const html = render([

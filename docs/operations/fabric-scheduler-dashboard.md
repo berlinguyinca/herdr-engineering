@@ -129,14 +129,16 @@ Open **Scheduling → Slurm capacity** to compare what each cluster reports as f
 with its reservation. The server runs one fixed `sinfo` command over SSH, at most
 once a minute per cluster. It reads the clusters listed under
 `personal_assistant.placement.slurm.clusters` with `assistant_use: true`. Give a
-reservation the same alias as the cluster `id` to see both together.
+reservation the same alias as the cluster `id` to see both together. A cluster `id`
+may have 64 characters but a reservation alias only 32, so keep the `id` of a
+cluster you want to reserve to 32 or fewer.
 
 | Status | Meaning |
 | --- | --- |
 | `fresh` | The cluster answered. A zero means nothing is free |
 | `stale` | The last read failed. The previous answer is shown with its time, for up to 15 minutes |
 | `unavailable` | No answer in the last 15 minutes. Free capacity is unknown |
-| `not_configured` | There is a reservation but no cluster to read |
+| `not_configured` | There is a reservation or an open hold but no cluster to read |
 
 - A node in several partitions counts once in the cluster total.
 - Only responding `idle`, `mixed` and `planned` nodes in an open partition count.
@@ -146,6 +148,9 @@ reservation the same alias as the cluster `id` to see both together.
   does not say which are in use.
 - Memory is what the node's operating system reports as free, capped at the size
   Slurm has for the node. Slurm may still have promised part of it to a job.
+- Removing a cluster from the reservations does not release its holds. They are shown
+  as **Still held** (`unreserved_holds` in the API) and count towards the global job
+  limit until they are released.
 - Rows that cannot be read are left out and counted. If no usable node can be
   confirmed because of them, the read counts as failed.
 

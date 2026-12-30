@@ -125,6 +125,14 @@ def test_free_memory_is_capped_at_the_nodes_size():
     assert row["memory_mb"] == 1000
 
 
+def test_every_gpu_type_of_a_node_counts():
+    lines = ("p|up|n1|idle|0/4/0/4|900|1000|gpu:a100:2(S:0-1),gpu:v100:1(S:0)",
+             "p|up|n2|mixed|2/2/0/4|900|1000|gpu:a100:2,gpu:v100:1")
+    idle, busy = sp.parse_sinfo("\n".join(lines))["p"]["nodes"]
+    assert idle["gpus"] == 3 and idle["gpu_total"] == 3
+    assert busy["gpus"] == 0 and busy["gpu_total"] == 3               # GPU use is unknown on a busy node
+
+
 def test_real_whiteale_output_parses_to_exactly_the_usable_nodes():
     text = (Path(__file__).parent.parent / "fixtures" / "slurm" / "whiteale-sinfo-nodes.txt").read_text()
     info = sp.parse_sinfo(text)
