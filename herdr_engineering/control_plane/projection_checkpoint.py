@@ -23,6 +23,7 @@ from .stream_policy import CORE_TYPES
 # way that alters restored state. See
 # docs/operations/projection-schema-version.md. A reducer-file change without a
 # bump or an explicit NO_STATE_CHANGE marker fails the guard test.
+# NO_STATE_CHANGE: candidate comparisons are read-only fork views. Tool classification and process discovery run outside replay.
 # v4 preserves native workspace identity and label on session replay.
 PROJECTION_SCHEMA_VERSION = 4
 # NO_STATE_CHANGE: removing the standalone Pi collector command leaves all recovery paths unchanged.
