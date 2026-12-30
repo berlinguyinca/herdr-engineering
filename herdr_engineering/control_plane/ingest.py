@@ -58,13 +58,16 @@ def _git_identity(payload):
     anchors = {canonical_repository(value) for value in advertised
                if isinstance(value, str) and ("://" in value or "@" in value)}
     identities = set()
+    if not host and len(anchors) == 1 and None not in anchors:
+        host = next(iter(anchors)).split("/", 1)[0]
     for value in advertised:
-        if _qualified(value, host):
+        if host and isinstance(value, str) and "://" not in value and "@" not in value:
             nested = canonical_repository("https://" + host + "/" + value.strip())
-            value = "https://" + value.strip()
             if nested and nested in anchors:
                 identities.add(nested)
                 continue
+        if _qualified(value, host):
+            value = "https://" + value.strip()
         identities.add(canonical_repository(value, forge_host=payload.get("forge_host")))
     if None in identities or len(identities) > 1:
         raise ValueError("repository identity must identify one explicit forge repository")

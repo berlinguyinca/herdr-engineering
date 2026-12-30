@@ -287,3 +287,21 @@ def test_absolute_clone_disambiguates_repeated_internal_forge_namespace():
     result = annotate_ci(view, repo)
     assert result["repos"][0]["repository_id"] == "git/git/sub/app"
     assert result["pipelines"]["1"][0]["related_sessions"] == [{"session_id": "s"}]
+
+
+def test_dotted_nested_namespace_agrees_with_absolute_clone():
+    repo = ControlPlaneRepo()
+    IngestService(repo).ingest(event("session", "s", {"forge_host": "gitlab.com",
+        "repository_id": "team.dev/sub/app", "clone_url": "https://gitlab.com/team.dev/sub/app.git",
+        "commit_sha": SHA}))
+    assert repo.get_session("s")["repository_id"] == "gitlab.com/team.dev/sub/app"
+
+
+def test_retained_run_cannot_inherit_provider_local_identity_from_new_server():
+    repo = ControlPlaneRepo()
+    repo.upsert_session("s", repository_id="github.com/owner/app", commit_sha=SHA)
+    view = ci_view()
+    view["repos"][0]["provider_url"] = "https://current.test"
+    view["pipelines"]["1"][0]["provider_url"] = "https://previous.test"
+    run = annotate_ci(view, repo)["pipelines"]["1"][0]
+    assert not run["related_sessions"] and run["repository_id"] is None

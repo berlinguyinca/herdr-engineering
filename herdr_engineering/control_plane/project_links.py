@@ -12,6 +12,7 @@ import re
 from collections import defaultdict
 from urllib.parse import unquote, urlsplit
 
+from .ci_reports import normalize_provider_url
 from .redact import redact_text
 
 _FULL_COMMIT = re.compile(r"(?:[a-fA-F0-9]{40}|[a-fA-F0-9]{64})\Z")
@@ -310,6 +311,13 @@ def annotate_ci(view, repo, *, repository_languages=None):
                 candidates = by_id[str(group)]
             else:
                 candidates = by_name.get(row.get("repository") or group, [])
+            if row.get("provider_url") is not None:
+                try:
+                    provider = normalize_provider_url(row["provider_url"])
+                    candidates = [candidate for candidate in candidates
+                                  if normalize_provider_url(candidate.get("provider_url") or result.get("provider_url")) == provider]
+                except ValueError:
+                    candidates = []
             record = candidates[0] if len(candidates) == 1 else {}
             identity = record.get("repository_id")
             # Woodpecker pipeline forge_url links to the PR or commit, while
