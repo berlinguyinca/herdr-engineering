@@ -403,11 +403,12 @@ take the path-based exemption. After fetching origin, run
 `scripts/main-gate-check.sh origin/main`. These commands report UI evidence only.
 Other required checks still apply.
 
-The control-plane launcher checks named main refs and commits equal to the local
-origin/main tip, including a pinned SHA. Before staging the target, it compares
+The control-plane launcher checks named main refs and commits equal to the published
+main tip, including a pinned SHA. Before staging the target, it compares
 that commit with GitHub's published main status via the authenticated GitHub CLI
 and verifies the linked Woodpecker push workflow and UI step directly. A red,
 pending, missing, inaccessible or stale result stops the rollout. A dry run does
-not check deployment readiness. Rollback to a different pinned revision and
-automatic rollback remain available. This check takes effect on the deployment
+not check deployment readiness. Other pins use a read-only remote lookup even
+with `--no-fetch`. An unreachable upstream stops manual rollouts. Automatic
+rollback does not make this lookup. This check takes effect on the deployment
 host when its pinned launcher is updated.

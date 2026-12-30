@@ -43,3 +43,20 @@ def test_current_status_identifies_the_same_pipeline_and_refuses_another_commit(
     assert parse(status, evidence(522)["commit"]) == 522
     with pytest.raises(ValueError):
         parse(status, evidence(335)["commit"])
+
+
+def test_pinned_tip_detected_independently_of_local_tracking_refs(tmp_path, monkeypatch):
+    import subprocess
+
+    from tests.deploy_visual_source import published_main
+
+    needs = runpy.run_path(str(CHECK))["needs_verification"]
+    tip = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    published_main(tmp_path, ROOT, "HEAD")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert needs(tip, tip)
+    assert needs(tip, "HEAD")
+    published_main(tmp_path, ROOT, "HEAD^")
+    assert not needs(tip, tip)
+    for ref in ("main", "origin/main", "refs/heads/main", "refs/remotes/origin/main"):
+        assert needs(tip, ref)

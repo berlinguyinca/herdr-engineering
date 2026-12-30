@@ -66,8 +66,26 @@ def check(commit: str) -> int:
     return number
 
 
-def main(commit: str) -> int:
+def needs_verification(commit: str, ref: str | None) -> bool:
+    if ref in (None, "origin/main", "main", "refs/heads/main", "refs/remotes/origin/main"):
+        return True
+    # Discover main without updating any local refs, even under --no-fetch.
+    line = subprocess.check_output(
+        ["git", "ls-remote", "--exit-code", f"https://github.com/{REPO}.git", "refs/heads/main"],
+        text=True,
+        timeout=20,
+        stderr=subprocess.DEVNULL,
+    )
+    match = re.fullmatch(r"([0-9a-f]{40})\trefs/heads/main\n?", line)
+    if not match:
+        raise ValueError("invalid published main revision")
+    return commit == match.group(1)
+
+
+def main(commit: str, ref: str | None = None) -> int:
     try:
+        if not needs_verification(commit, ref):
+            return 0
         number = check(commit)
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError):
         print(
@@ -81,4 +99,4 @@ def main(commit: str) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main(sys.argv[1]))
+    raise SystemExit(main(*sys.argv[1:]))
