@@ -254,3 +254,22 @@ def test_long_pi_references_do_not_match_a_session_with_a_common_prefix():
     links = {item["session_id"]: item["handoff"] for item in board["items"]}
     assert links[prefix] is None
     assert links[prefix + "a"]["role"] == "source"
+
+
+def test_unrelated_events_do_not_start_the_observation_clock():
+    from herdr_engineering.control_plane.bridge import _reconstruct_from_events
+    from herdr_engineering.control_plane.console_boards import coordination
+
+    now = [1800000000.0]
+    repo = ControlPlaneRepo(now=lambda: now[0])
+    registry = HandoffRegistry(repo)
+    repo.record_event("session", "s", "SessionCommandQueued", {}, session_id="s")
+    repo._sessions = _reconstruct_from_events(repo._events)[1]
+    assert coordination(repo, registry, now[0])["items"][0]["observed_seconds"] is None
+    now[0] += 600
+    repo.upsert_session("s", status="working")
+    now[0] += 300
+    repo.upsert_session("s", status="idle")
+    assert coordination(repo, registry, now[0])["items"][0]["observed_seconds"] == 300
+    repo._events[("session", "s")] = repo._events[("session", "s")][-1:]
+    assert coordination(repo, registry, now[0])["items"][0]["observed_seconds"] is None

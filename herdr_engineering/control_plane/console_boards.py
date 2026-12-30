@@ -56,21 +56,31 @@ def _age(stamp, now):
     return max(0, int(seconds)) if math.isfinite(seconds) and seconds >= -5 else None
 
 
-def _session(record, now, stream):
-    # A command receipt, message or tool event can change updated_at. If
-    # compaction dropped the last report, wait for the next heartbeat.
-    report = next(
-        (
-            event
-            for event in reversed(stream)
-            if event["event_type"] in {"SessionStarted", "SessionUpdated"}
-            and event.get("source_sequence") is None
-            and event.get("schema_version", 1) == 1
-            and isinstance(event.get("payload"), dict)
-            and event.get("payload", {}).get("status") == record.get("status")
-        ),
-        None,
+def _report(event):
+    return (
+        event.get("event_type") in {"SessionStarted", "SessionUpdated"}
+        and event.get("source_sequence") is None
+        and event.get("schema_version", 1) == 1
+        and isinstance(event.get("payload"), dict)
+        and _text(event["payload"].get("status")) is not None
     )
+
+
+def _first_report_age(stream, now):
+    # Compacted streams can retain only a later heartbeat. Require a
+    # contiguous prefix before treating the first retained report as first.
+    for sequence, event in enumerate(stream):
+        if event.get("sequence") != sequence:
+            return None
+        if _report(event):
+            return _age(event.get("ingest_timestamp"), now)
+    return None
+
+
+def _session(record, now, stream):
+    report = next((event for event in reversed(stream) if _report(event)), None)
+    if report and report["payload"]["status"] != record.get("status"):
+        report = None
     updated = _age(report.get("ingest_timestamp"), now) if report else None
     status = (_text(record.get("status")) or "").strip().lower().replace("-", "_").replace(" ", "_")
     state = _STATES.get(status, "unconfirmed")
@@ -86,7 +96,7 @@ def _session(record, now, stream):
         "pane_id": _text(record.get("pane_id")),
         "state": state,
         "report_age_seconds": updated,
-        "observed_seconds": _age(record.get("created_at"), now),
+        "observed_seconds": _first_report_age(stream, now),
         "blocked_on": _text(record.get("blocked_on"))
         if state in {"blocked", "waiting_decision", "waiting_judge"}
         else None,

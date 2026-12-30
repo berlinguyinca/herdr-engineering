@@ -12,7 +12,7 @@ does not include working directories, commands, prompts or the text of
 handoffs. It does not authorize any action.
 
 - Coordination shows the most recently updated sessions. `observed_seconds`
-  is time since the first report. The latest explicitly linked handoff has
+  is time since the first confirmed report, or null when the stream prefix is unavailable. The latest explicitly linked handoff has
   its own state. Sent, claimed, accepted and running are distinct.
 - Health shows the latest host status and problem count. Missing reports,
   clocks ahead by more than five seconds, and nonterminal activity older
