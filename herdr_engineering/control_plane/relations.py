@@ -133,6 +133,15 @@ def _run_context(row):
     return run
 
 
+def _pull_context(row):
+    if not row.get("url"):
+        return row
+    pull = _run_context({**row, "forge_url": row["url"]})
+    if pull.get("pull_request_number") != row.get("number") or not pull.get("repository_id"):
+        pull["repository_identity_conflict"] = True
+    return pull
+
+
 def _repo_match(session, row):
     identity = project_links._identity(session)
     sha = project_links._commit({"commit_sha": session.get("commit_sha")})
@@ -161,6 +170,13 @@ def related(repo, kind, entity_id, *, now_llm=True):
         sessions, partial = [], partial + ["sessions"]
     by_session = {s["session_id"]: s for s in sessions}
 
+    def optional(name, read):
+        try:
+            return read()
+        except Exception:  # noqa: BLE001 - preserve independently readable sources
+            partial.append(name)
+            return []
+
     def pipelines():
         try:
             return [_run_context(row) for row in repo.ci_reports()["pipelines"]]
@@ -187,8 +203,10 @@ def related(repo, kind, entity_id, *, now_llm=True):
         }
 
     if kind in ("ci", "review", "pr", "project"):
-        reviews = repo.list_reviews()
-        pulls = repo.list_pull_requests()
+        reviews = optional("reviews", repo.list_reviews)
+        pulls = optional(
+            "pull_requests", lambda: [_pull_context(p) for p in repo.list_pull_requests()]
+        )
         runs = pipelines()
         origins = defaultdict(set)
         for record in [*sessions, *reviews, *pulls, *runs]:
@@ -207,7 +225,11 @@ def related(repo, kind, entity_id, *, now_llm=True):
             )
 
         def linked(record, pr):
-            if record.get("repository_identity_conflict") or record.get("commit_identity_conflict"):
+            if (
+                pr.get("repository_identity_conflict")
+                or record.get("repository_identity_conflict")
+                or record.get("commit_identity_conflict")
+            ):
                 return False
             number = session_commits._pull_number(record)
             return (
@@ -215,7 +237,8 @@ def related(repo, kind, entity_id, *, now_llm=True):
                 and type(pr.get("number")) is int
                 and pr["number"] == number
                 and matches(
-                    record.get("repository_id") or record.get("repository"), pr.get("repository")
+                    record.get("repository_id") or record.get("repository"),
+                    pr.get("repository_id") or pr.get("repository"),
                 )
             )
 
@@ -249,7 +272,7 @@ def related(repo, kind, entity_id, *, now_llm=True):
         for row in pipelines():
             if _repo_match(s, row):
                 c.add("ci", _ci_item(row))
-        for r in repo.list_reviews():
+        for r in optional("reviews", repo.list_reviews):
             if r.get("session_id") == entity_id:
                 c.add("review", _review_item(r))
         extra["llm"] = llm(session=entity_id)
@@ -317,6 +340,7 @@ def related(repo, kind, entity_id, *, now_llm=True):
         p = repo.get_pull_request(entity_id)
         if p is None:
             return None
+        p = _pull_context(p)
         for review in reviews:
             if linked(review, p):
                 c.add("review", _review_item(review))

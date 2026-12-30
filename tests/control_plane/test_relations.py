@@ -234,3 +234,24 @@ def test_pipeline_forge_web_links_qualify_session_and_pr(suffix):
     assert _ids(relations.related(repo, "session", "s"), "ci") == {"7:10"}
     assert _ids(relations.related(repo, "ci", "7:10"), "pr") == {"github.com"}
     assert not _ids(relations.related(repo, "pr", "other.test"), "ci")
+
+
+def test_pull_urls_disambiguate_bare_repositories_in_both_directions():
+    repo = ControlPlaneRepo()
+    for host in ("github.com", "other.test"):
+        repo.upsert_pull_request(
+            host, repository="org/app", number=7, url=f"https://{host}/org/app/pull/7"
+        )
+    repo.upsert_review("r", repository="github.com/org/app", pull_request_number=7)
+    assert _ids(relations.related(repo, "review", "r"), "pr") == {"github.com"}
+    assert not _ids(relations.related(repo, "pr", "other.test"), "review")
+
+
+@pytest.mark.parametrize("source", ["reviews", "pull_requests"])
+def test_unreadable_optional_index_keeps_project_sessions(source):
+    repo = ControlPlaneRepo()
+    repo.upsert_session("s", repository_id="org/app")
+    getattr(repo, "_" + source)["damaged"] = None
+    result = relations.related(repo, "project", "org/app")
+    assert result["partial"] == [source]
+    assert _ids(result, "agents") == {"s"}
