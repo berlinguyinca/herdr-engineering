@@ -26,7 +26,10 @@ def planning(database, request):
     dsn = f"postgresql://t@/postgres?host={socket}"
     source = PostgresSource(dsn=dsn)
     writer = source._run(asyncpg.connect(dsn))
-    repo = ControlPlaneRepo(sink=DurableEventSink(conn=writer, run=source._run, dsn=dsn))
+    repo = ControlPlaneRepo(
+        host_aliases={"old-host": "canonical-host"},
+        sink=DurableEventSink(conn=writer, run=source._run, dsn=dsn),
+    )
     load_into(repo, source)
     key = secrets.token_hex(32)
     prices = usage_prices_config({"prices": [{"model": "metered", "input": 1, "output": 2}]})
@@ -185,3 +188,28 @@ def test_usage_session_header_joins_only_the_linked_project(planning):
     repo.record_token_usage("pi-engineering", "metered", 4000000, 0, session_id=header_form(sid))
     assert read("projects/agar")[1]["spend"] == 1
     assert read("projects/pi-engineering")[1]["spend"] is None
+
+
+def test_unknown_usage_is_never_priced_as_zero_and_hosts_are_canonical(planning):
+    read, conn, run, repo = planning
+    run(
+        conn.execute("""INSERT INTO console_session_link(tenant_id,project_id,milestone_id,session_id)
+                     VALUES ('dev-fleet','agar','enrollment','s1')""")
+    )
+    repo.upsert_session("s1", host_id="old-host", status="working", pane_id="p1")
+    repo.record_token_usage_row(
+        {
+            "schema": 2,
+            "project": "agar",
+            "model": "metered",
+            "session_id": "s1",
+            "usage_known": False,
+            "status": 200,
+            "input_tokens": 0,
+            "output_tokens": 0,
+        }
+    )
+    detail = read("projects/agar")[1]
+    assert detail["spend"] is None
+    entry = next(m for m in detail["milestones"] if m["milestone_id"] == "enrollment")
+    assert entry["sessions"][0]["host_id"] == "canonical-host"

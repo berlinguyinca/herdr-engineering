@@ -73,7 +73,7 @@ def _spending(repo, prices):
             resolved[raw] = repo.resolve_usage_session(raw)["session_id"] or raw
         key = (row["project"], resolved[raw])
         price = usage_spend.price_for(prices, row["model"] or "")
-        if not price or (key in costs and costs[key] is None):
+        if row.get("usage_known") is not True or not price or (key in costs and costs[key] is None):
             costs[key] = None
             continue
         tokens = {
@@ -121,7 +121,7 @@ class PlanningBoard:
             with self.repo._event_lock:
                 for link in links:
                     sid = link["session_id"]
-                    record = self.repo._sessions.get(sid) or {}
+                    record = self.repo._present_host_id(dict(self.repo._sessions.get(sid) or {}))
                     sessions.append(
                         pt.Session(
                             TENANT,

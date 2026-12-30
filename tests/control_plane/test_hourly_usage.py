@@ -162,3 +162,25 @@ def test_database_matches_the_in_memory_breakdowns_before_and_after_retention(us
         assert repo.token_analytics() == reference.token_analytics()
         assert repo.usage_analytics("M") == reference.usage_analytics("M")
         sweep_token_usage(repo, raw_retention_days=4)
+
+
+def test_unknown_telemetry_and_known_zero_remain_distinct_through_sweep(usage):
+    repo, clock, conn, run = usage
+    for known in (False, True):
+        repo.record_token_usage_row(
+            {
+                "schema": 2,
+                "project": "p",
+                "model": "m",
+                "session_id": "s",
+                "usage_known": known,
+                "status": 200,
+                "input_tokens": 0,
+                "output_tokens": 0,
+            }
+        )
+    clock[0] = NOW
+    for _ in range(2):
+        rows = repo._sink.hourly_usage.read()
+        assert sorted(row["usage_known"] for row in rows) == [False, True]
+        sweep_token_usage(repo, raw_retention_days=4)
