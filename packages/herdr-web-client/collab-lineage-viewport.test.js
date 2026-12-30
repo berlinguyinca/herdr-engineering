@@ -202,7 +202,8 @@ test('selected status, blockers and next action come from attrs and links, and n
   assert.equal(f.nextAction, 'Merge once CI is green');
   assert.deepEqual(f.blockers.map((b) => b.why), ['blocked by', 'reported blocker', 'reported blocker', 'state is blocked']);
   const html = renderInspector(g, 'task:t');
-  assert.match(html, /<dt>Status<\/dt><dd>.*blocked/);
+  assert.match(html, /<dt>Status<\/dt><dd>[^<]* blocked<\/dd>/);
+  assert.match(renderInspector(g,'task:dep'), /<dt>Status<\/dt><dd>[^<]* running<\/dd>/);
   assert.match(html, /Merge once CI is green/);
   assert.ok(!html.includes('<img') && html.includes('&lt;img'));
   assert.ok(!html.includes('"onmouseover="'));
