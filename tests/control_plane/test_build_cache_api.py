@@ -194,7 +194,7 @@ def test_builds_pagination_filters_and_allowlist(served):
     assert call(base, "GET", "/api/v1/build-cache/builds/missing", "k-view")[0] == 404
 
 
-@pytest.mark.parametrize("query", ["limit=0", "limit=201", "limit=x", "cursor=zzz", "cursor=-1", "unsupported=value"])
+@pytest.mark.parametrize("query", ["limit=0", "limit=201", "limit=x", "cursor=zzz", "cursor=-1", "unsupported=value", "unsupported=", "unsupported", "session=", "session=a&session=b"])
 def test_builds_bad_pagination_is_400(served, query):
     base, _, _ = served
     assert call(base, "GET", f"/api/v1/build-cache/builds?{query}", "k-view")[0] == 400

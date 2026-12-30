@@ -451,6 +451,8 @@ class Registry:
         A joined attempt is independently correlated: new attempt id, same build id,
         ``joined=True``. It is only advisory single-flight; the caller still runs.
         """
+        from .build_metrics import sanitize_trace_id
+        owner_session = sanitize_trace_id(owner_session)
         key, excluded = compute_request_key(
             repo_id=repo_id, input_digest=input_digest, toolchain_digest=toolchain_digest,
             profile=profile, features_digest=features_digest, cmd_kind=cmd_kind,
@@ -667,11 +669,15 @@ class Registry:
 
     # -- reads
     def get_build(self, build_id: str) -> dict[str, Any] | None:
-        return self._one(
+        from .build_metrics import sanitize_trace_id
+        row = self._one(
             "SELECT build_id, request_key, repo_id, source_rev, input_digest, toolchain_digest, "
             "target_triple, profile, features_digest, trust_domain, cmd_kind, owner_session, host, "
             "state, created_ts, updated_ts, terminal_reason, cancel_requested_ts, cancel_reason "
             "FROM builds WHERE build_id=?", (build_id,))
+        if row is not None:
+            row["owner_session"] = sanitize_trace_id(row["owner_session"])
+        return row
 
     def get_attempt(self, attempt_id: str) -> dict[str, Any] | None:
         return self._one("SELECT * FROM attempts WHERE attempt_id=?", (attempt_id,))

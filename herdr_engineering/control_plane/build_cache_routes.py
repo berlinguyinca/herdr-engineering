@@ -612,6 +612,9 @@ def route_build_cache(handler, server, parts, resource) -> bool:
             elif tail == ["policies"]:
                 handler._json(service.policies())
             elif tail == ["builds"]:
+                query = parse_qs(urlsplit(handler.path).query, keep_blank_values=True)
+                if any(len(values) != 1 or not values[0] for values in query.values()):
+                    raise ValueError("empty or repeated build filter")
                 if set(query) - {*_FILTERS, "limit", "cursor", "status"}:
                     raise ValueError("unsupported build filter")
                 limit = _parse_int(query, "limit", DEFAULT_LIMIT, 1, MAX_LIMIT)

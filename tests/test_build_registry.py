@@ -678,3 +678,13 @@ def test_session_registry_preserves_prior_optional_columns_and_history(tmp_path)
     with sqlite3.connect(registry.path) as conn:
         assert conn.execute("SELECT version FROM schema_version").fetchone() == (2,)
         assert conn.execute("SELECT retired_context FROM builds").fetchone() == ("preserved",)
+
+
+def test_trace_validation_on_write_and_on_read_of_existing_records(reg):
+    bid = new(reg, owner_session="invalid id").build_id
+    with sqlite3.connect(reg.path) as conn:
+        assert conn.execute("SELECT owner_session FROM builds WHERE build_id=?", (bid,)).fetchone() == (None,)
+        conn.execute("UPDATE builds SET owner_session=? WHERE build_id=?", ("invalid id", bid))
+    assert reg.get_build(bid)["owner_session"] is None
+    with sqlite3.connect(reg.path) as conn:
+        assert conn.execute("SELECT owner_session FROM builds WHERE build_id=?", (bid,)).fetchone() == ("invalid id",)
