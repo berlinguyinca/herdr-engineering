@@ -308,7 +308,10 @@ async def annotation_scenario(rig: Rig, pool, tmp_path) -> None:
         ident = "ann_" + secrets.token_hex(11)
         rec = create(share["share_id"], 1, annotation_id=ident, author_email="Person@X.org",
                      anchor={"kind": "text_quote", "file": "doc.md", "exact": "line 3"}, body="reword line 3")
-        assert await AnnotationStore(conn).ingest(conn, rec, "e2e" + ident, **KW) == "inserted"
+        store = AnnotationStore(conn)
+        assert await store.ingest(conn, rec, "e2e" + ident, **KW) == "not_on_list"
+        admitted = {**rec, "author_email": "A@x.org", "author_identity": "listed-user"}
+        assert await store.ingest(conn, admitted, "e2e" + ident, **KW) == "inserted"
         hk = housekeeper(tmp_path / "hk", mirror=rig.mirror)
         await hk.tick(conn)                                     # the worker publishes through the shared mirror
     listed = rig.ok("artifact_annotations", artifact_id=rig.aid)
