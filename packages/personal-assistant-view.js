@@ -948,6 +948,8 @@ export function mountPersonalAssistant(container, client, { onFreshness = () => 
     sendBtn.addEventListener('click', async () => {
       const content = input.value.trim();
       if (!content) return;
+      if (!currentChat()) return;
+      if (pendingCreates.has(a.assistant_id)) { statusEl.textContent = 'Creating a conversation. Your draft is kept. Send again when ready.'; return; }
       if (!currentThread) { statusEl.textContent = 'Still loading the conversation; your message is kept.'; return; }
       input.value = ''; statusEl.textContent = 'Running…';
       try {

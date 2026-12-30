@@ -404,3 +404,19 @@ test('a delayed conversation creation preserves a focused draft and cursor',()=>
   await page.waitForFunction(()=>window.__calls.some(c=>c.path.includes('/threads/thr_asst_')));
   assert.deepEqual(await input.evaluate(el=>[el.value,el.selectionStart,el.selectionEnd,document.activeElement===el]),['unfinished notes',3,7,true]);
 }));
+
+test('a send while creating a thread keeps the message away from the old conversation',()=>withPage(async page=>{
+  await page.evaluate(()=>{window.__createDelay=700;});
+  await page.locator('[data-newthread]').click();
+  const input=page.locator('[data-msg]');
+  await input.fill('For the next thread');
+  await input.press('Enter');
+  await page.waitForFunction(()=>window.__calls.some(c=>c.path.includes('/threads/thr_asst_')));
+  assert.equal((await mutations(page)).filter(c=>c.path.endsWith('/messages')).length,0);
+  assert.equal(await input.inputValue(),'For the next thread');
+  await input.press('Enter');
+  await page.waitForFunction(()=>window.__calls.some(c=>c.path.endsWith('/messages')));
+  const sends=(await mutations(page)).filter(c=>c.path.endsWith('/messages'));
+  assert.equal(sends.length,1);
+  assert.match(sends[0].path,/\/threads\/thr_asst_1_\d+\/messages$/);
+}));
