@@ -393,3 +393,22 @@ a merge with `main`, so a run measures the branch as it forked. The script there
 the harness files (`.woodpecker`, `scripts/ci`, `tests/playwright/ui-gates-lib.mjs`, `tests/visual`, `package.json`) and prints a NOTICE
 listing what `main` has changed since. When a fix to the harness has merged, merge `main` into your branch and push before trusting a
 red or slow run: Woodpecker does not re-run a pipeline when only `main` moves.
+
+## Main branch and deployment
+
+Woodpecker runs the visual suite for every push to main. Only pull requests can
+take the path-based exemption. After fetching origin, run
+`scripts/main-gate-check.sh HEAD` to check the base of a branch that changes
+`packages/`. To check the main revision itself, use
+`scripts/main-gate-check.sh origin/main`. These commands report UI evidence only.
+Other required checks still apply.
+
+The control-plane launcher checks named main refs and commits equal to the published
+main tip, including a pinned SHA. Before staging the target, it compares
+that commit with GitHub's published main status via the authenticated GitHub CLI
+and verifies the linked Woodpecker push workflow and UI step directly. A red,
+pending, missing, inaccessible or stale result stops the rollout. A dry run does
+not check deployment readiness. Other pins use a read-only remote lookup even
+with `--no-fetch`. An unreachable upstream stops manual rollouts. Automatic
+rollback does not make this lookup. This check takes effect on the deployment
+host when its pinned launcher is updated.

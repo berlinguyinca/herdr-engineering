@@ -35,7 +35,7 @@ reopen a terminal attempt. Conflicting terminal evidence requires reconciliation
 Show blocked separately. Failure, expiry and cancellation end an attempt without
 asserting refusal. Keep missing observations unknown.
 
-When a fresh source confirms the attempt is still sent after its sent time plus
+When a fresh source confirms the attempt is still sent after its first durable sent time plus
 the frozen threshold, upsert one #1258 decision keyed by the group. Include the
 authorized task link, both parties, attempt, path, sent time, deadline, latest
 evidence and available policy-checked actions. Recheck inside the same transaction
@@ -45,7 +45,7 @@ cannot trigger a decision. Never relay the request through an operator chat.
 
 ## Read-only pipeline board
 
-Use stable milestone keys under the pipeline project (#1259). Resolve the
+Use stable milestone keys under their owning planning projects (#1259). Resolve the
 following sources server-side. Restrict evidence links to authorized viewers.
 
 | Key | Issue | Required service evidence |
@@ -55,7 +55,7 @@ following sources server-side. Restrict evidence links to authorized viewers.
 | membership | #1125 §1 | Worker joins both session and room, then leaves or is reaped |
 | reservations | #1125 §2 | Planner enforces current limits, including zero capacity |
 | identity | #1125 §1 | Per-job identity issued and revoked with audit evidence |
-| enrollment | AGAR #350 (D4) | Scoped enrollment delegation succeeds inside scope and rejects outside scope |
+| enrollment-delegation | AGAR #350 (D4) | Scoped enrollment delegation succeeds inside scope and rejects outside scope |
 
 For each row return issue state, service verdict, evidence reference and last
 observation time. Missing, stale or inaccessible inputs yield unknown. A current
@@ -63,3 +63,11 @@ failed check yields blocked. Require a completed issue and passing evidence for
 verified. Otherwise show pending with the outstanding condition. Never infer
 three successful checks from closure of #1125 alone. The board has no status
 write endpoint. D4 tracks scoped delegation only.
+
+The pool and runner keys belong to `pi-engineering`. Membership, reservations
+and identity belong to `herdr-platform`. The `agar` project has two separate
+records. Its existing `enrollment` milestone tracks general access, while
+`enrollment-delegation` tracks D4. Only the latter belongs on this board.
+Migration 0068 adds the missing references without assigning dates. The
+planning state alone does not verify a service. Requeues within one attempt
+keep the first dispatch time.

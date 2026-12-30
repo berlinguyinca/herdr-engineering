@@ -1,0 +1,39 @@
+{
+  "number": 522,
+  "event": "push",
+  "branch": "main",
+  "commit": "7ae7de339c70a42e7b8597c9471a73d9f5a1bfce",
+  "status": "success",
+  "workflows": [
+    {
+      "name": "ui-gates",
+      "state": "success",
+      "children": [
+        {
+          "name": "checkout",
+          "state": "success"
+        },
+        {
+          "name": "freshness",
+          "state": "success"
+        },
+        {
+          "name": "integrate-main",
+          "state": "success"
+        },
+        {
+          "name": "applicability",
+          "state": "success"
+        },
+        {
+          "name": "ui-gates",
+          "state": "success"
+        },
+        {
+          "name": "scope-cleanup",
+          "state": "success"
+        }
+      ]
+    }
+  ]
+}

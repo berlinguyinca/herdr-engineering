@@ -90,7 +90,7 @@ def _dump_env_cmd(out):
 def test_session_gets_env_not_argv_and_key_is_revoked_after(cp, tmp_path, capfd):
     out = tmp_path / "env.json"
     cmd = _dump_env_cmd(out)
-    rc = se.run_session(_cfg(cp), project="proj", command=cmd, session="s1", mission="m1")
+    rc = se.run_session(_cfg(cp), project="proj", command=cmd, session="s1")
     assert rc == 0
     env = json.loads(out.read_text())
     assert env["OPENAI_BASE_URL"] == "http://dev.lan:8088/v1"

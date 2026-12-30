@@ -53,6 +53,8 @@ def env(tmp_path, candidate_ref, monkeypatch):
     monkeypatch.setitem(globals(), "_head", lambda: candidate_ref[:12])
     home = tmp_path / "home"
     home.mkdir()
+    from tests.deploy_visual_source import published_main
+    published_main(home, ROOT, "HEAD^" if candidate_ref == _git("rev-parse", "HEAD") else "HEAD")
     token_dir = home / ".config/herdr-engineering/fabric-gateway"
     token_dir.mkdir(parents=True, mode=0o700)
     (token_dir / "token").write_text(os.urandom(32).hex())

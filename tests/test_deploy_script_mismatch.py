@@ -29,6 +29,8 @@ class Repo:
         self.root = tmp_path / "checkout"
         self.home = tmp_path / "home"
         self.home.mkdir()
+        from tests.deploy_visual_source import published_main
+        published_main(self.home, ROOT, "HEAD")
         self.central = tmp_path / "central" / "fleet-config.yaml"
         self.central.parent.mkdir()
         self.central.write_text("not: validated before the lock\n")
@@ -113,7 +115,7 @@ def test_allow_script_mismatch_continues_with_a_warning(repo):
     target = repo.target()
     r = repo.run("--no-fetch", "--ref", target, "--allow-script-mismatch")
     assert r.returncode == 1 and PAST_THE_CHECK in r.stderr, r.stdout + r.stderr
-    warning = [l for l in r.stderr.splitlines() if "differs from" in l]
+    warning = [entry for entry in r.stderr.splitlines() if "differs from" in entry]
     assert len(warning) == 1 and warning[0].startswith("WARNING") and "--allow-script-mismatch" in warning[0]
 
 
@@ -140,7 +142,7 @@ def test_a_tool_link_to_another_script_does_not_make_this_one_canonical(repo, tm
 def test_dry_run_warns_and_never_refuses(repo):
     target = repo.target()
     r = repo.run("--dry-run", "--ref", target)
-    warning = [l for l in (r.stdout + r.stderr).splitlines() if "differs from" in l]
+    warning = [entry for entry in (r.stdout + r.stderr).splitlines() if "differs from" in entry]
     assert len(warning) == 1 and warning[0].startswith("WARNING") and target[:12] in warning[0]
     assert "overrides" not in r.stdout + r.stderr
     assert not repo.state.exists()  # a dry run never takes the lock
@@ -176,7 +178,7 @@ def test_more_than_five_paths_names_five_and_a_count(repo):
     target = repo.target_with(*names)
     r = repo.run("--no-fetch", "--ref", target)
     assert r.returncode == 1, r.stdout + r.stderr
-    line = next(l for l in r.stderr.splitlines() if "differs from" in l)
+    line = next(entry for entry in r.stderr.splitlines() if "differs from" in entry)
     assert "in 8 path(s):" in line and "and 3 more" in line
     assert sum(n in line for n in names) == 5
 

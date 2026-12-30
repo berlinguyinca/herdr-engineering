@@ -16,7 +16,8 @@ from herdr_engineering.control_plane.repo import ControlPlaneRepo
 def test_seed_demo_populates_repo():
     repo = ControlPlaneRepo()
     _seed_demo(repo)
-    assert len(repo.list_missions()) == 2
+    assert {s["host_id"] for s in repo.list_sessions()} == {h["host_id"] for h in repo.list_hosts()}
+    assert {s["workspace_name"] for s in repo.list_sessions()} == {"Control plane", "Fleet telemetry"}
     assert len(repo.list_sessions()) == 2
     assert len(repo.list_hosts()) == 2
     assert len(repo.list_services()) == 3
@@ -182,3 +183,13 @@ def test_journal_suppression_config_defaults_on_and_rejects_bad_keys():
         _journal_suppression({"journal_suppression": {"sessions_noop": True}})
     with pytest.raises(SystemExit, match="session_heartbeat_seconds"):
         _journal_suppression({"journal_suppression": {"session_heartbeat_seconds": 9999}})
+
+
+def test_reseeding_demo_sessions_keeps_each_history_separate():
+    repo = ControlPlaneRepo()
+    _seed_demo(repo)
+    first = {s["session_id"] for s in repo.list_sessions()}
+    _seed_demo(repo)
+    later = {s["session_id"] for s in repo.list_sessions()}
+    assert len(later - first) == 2
+    assert len(later) == 4

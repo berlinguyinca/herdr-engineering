@@ -34,6 +34,7 @@ PROJECTION_SCHEMA_VERSION = 4
 # NO_STATE_CHANGE: Build tracing uses its own local SQLite registry and is outside control-plane replay.
 # NO_STATE_CHANGE: the effective inspector limit already keys both policy fingerprints. Equal limits replay identically.
 # NO_STATE_CHANGE: planning reads separate tables and never enters the capsule.
+# NO_STATE_CHANGE: session hints and names leave replay unchanged. Demo events use the existing session format and reducer.
 # NO_STATE_CHANGE: optional inspector mirror writes leave the journal and restored state unchanged.
 # NO_STATE_CHANGE: Trails are read projections. Event serialization accepts absent optional context that replay already reads with get().
 # NO_STATE_CHANGE: cli.py checks for legacy artifact ownership on keyed startup without changing projection state.
