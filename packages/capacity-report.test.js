@@ -10,7 +10,7 @@ const row = (changes) => ({
   observed_at: "2026-12-30T00:00:00+00:00",
   observation: {
     free: none,
-    nodes: { usable: 0, total: 8 },
+    nodes: { usable: 0, planned: 0, total: 8 },
     gpus_unconfirmed: 0,
     skipped_rows: 0,
     partitions: [{ name: "low", up: true, usable_nodes: 0, free: none }],
@@ -63,9 +63,17 @@ test("doubtful capacity is named and labels are escaped", () => {
   const html = render([
     row({
       label: "<img src=x>",
-      observation: { ...seen, gpus_unconfirmed: 3, skipped_rows: 2 },
+      observation: {
+        ...seen,
+        nodes: { usable: 4, planned: 4, total: 8 },
+        gpus_unconfirmed: 3,
+        skipped_rows: 2,
+        partitions: [{ name: "gpu", up: true, usable_nodes: 0, free: null }],
+      },
     }),
   ]);
+  assert.match(html, /4 of these nodes are planned/);
+  assert.match(html, /gpu · unknown/);
   assert.match(html, /3 more GPUs/);
   assert.match(html, /2 unreadable rows/);
   assert.doesNotMatch(html, /<img/);

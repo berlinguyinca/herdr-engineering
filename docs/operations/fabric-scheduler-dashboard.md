@@ -122,11 +122,14 @@ reservation the same alias as the cluster `id` to see both together.
 
 - A node in several partitions counts once in the cluster total.
 - Only responding `idle` and `mixed` nodes in an open partition count.
+- A node planned for a queued job (`mixed-`, `idle-`) counts, and the page says how
+  many there are. Their idle CPUs may be taken soon.
 - GPUs on a node with allocated CPUs are listed as unconfirmed, because `sinfo`
   does not say which are in use.
 - Memory is what the node's operating system reports as free, capped at the size
   Slurm has for the node. Slurm may still have promised part of it to a job.
-- Rows that cannot be read are left out and counted.
+- Rows that cannot be read are left out and counted. If no usable node can be
+  confirmed because of them, the read counts as failed.
 
 `GET /api/v1/scheduler/capacity/report` serves viewers and operators. It never
 returns login hosts or node names, and it never submits, holds or releases anything.

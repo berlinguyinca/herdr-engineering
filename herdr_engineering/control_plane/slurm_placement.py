@@ -99,9 +99,8 @@ def sinfo_row(line: str) -> SinfoRow | None:
     if (not _PARTITION_RE.fullmatch(name) or not _HOST_RE.fullmatch(node) or len(counts) != 4
             or not all(c.isdigit() for c in counts)):
         return None
-    gpu = _GPU_RE.search(gres)
     return SinfoRow(name, avail.strip() == "up", node, state.strip(), *(int(c) for c in counts), free_mem, mem,
-                    int(gpu.group(1)) if gpu else 0)
+                    sum(int(count) for count in _GPU_RE.findall(gres)))
 
 
 def parse_sinfo(text: str) -> dict[str, dict[str, Any]]:

@@ -11,11 +11,12 @@ const amount = (row) =>
 
 function observed({ free, nodes, gpus_unconfirmed, skipped_rows, partitions }) {
   return `<p><strong>Free now</strong> · ${amount(free)} on ${esc(String(nodes.usable))} of ${esc(String(nodes.total))} nodes</p>
+    ${nodes.planned ? `<p>${esc(String(nodes.planned))} of these nodes are planned for queued jobs, so their free CPUs may be taken soon.</p>` : ""}
     ${gpus_unconfirmed ? `<p>${esc(String(gpus_unconfirmed))} more GPUs are on busy nodes. Slurm does not report whether they are free.</p>` : ""}
     ${skipped_rows ? `<p>${esc(String(skipped_rows))} unreadable rows were left out, so more may be free.</p>` : ""}
     <details><summary>Partitions</summary>
       <p>A node can belong to several partitions, so these do not add up to the cluster.</p>
-      <ul>${partitions.map((part) => `<li>${esc(part.name)} · ${part.up ? amount(part.free) : "closed"}</li>`).join("")}</ul>
+      <ul>${partitions.map((part) => `<li>${esc(part.name)} · ${!part.up ? "closed" : part.free ? amount(part.free) : "unknown"}</li>`).join("")}</ul>
     </details>`;
 }
 

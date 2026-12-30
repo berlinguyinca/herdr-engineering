@@ -44,45 +44,51 @@ def _total(nodes: dict[str, dict[str, int]]) -> dict[str, int]:
 def observe(text: str) -> dict[str, Any]:
     """Free capacity in one ``sinfo`` answer. A node in several partitions counts once for the cluster.
 
-    Only responding ``idle`` and ``mixed`` nodes in an open partition count. Rows that cannot be read or contradict
-    themselves add nothing and are counted in ``skipped_rows``. Raises ValueError when no row is readable.
+    Only responding ``idle`` and ``mixed`` nodes in an open partition count. The suffix ``-`` marks a node planned for
+    a queued job: its idle CPUs are real and counted, and ``nodes.planned`` says how many. Lines that cannot be read
+    or contradict themselves add nothing and are counted in ``skipped_rows``. Raises ValueError when the answer
+    confirms neither free nor used capacity, because that is not a zero.
     """
     known: set[str] = set()
+    planned: set[str] = set()
     usable: dict[str, dict[str, int]] = {}
     unconfirmed: dict[str, int] = {}
     partitions: dict[str, dict[str, Any]] = {}
-    skipped = 0
+    foreign = 0
     for line in filter(str.strip, text.splitlines()):
         row = sinfo_row(line)
         if row is None:
-            skipped += 1
+            foreign += 1
             continue
-        part = partitions.setdefault(row.partition, {"up": row.up, "nodes": {}})
-        counts = row.up and row.state in ("idle", "mixed")
-        free = _free(row) if counts else None
-        if counts and free is None:
-            skipped += 1
+        part = partitions.setdefault(row.partition, {"up": row.up, "nodes": {}, "doubtful": 0})
+        if not row.up or row.state.removesuffix("-") not in ("idle", "mixed"):
+            known.add(row.node)
+            continue
+        free = _free(row)
+        if free is None:
+            part["doubtful"] += 1
             continue
         known.add(row.node)
-        if free is None:
-            continue
-        part["nodes"][row.node] = free
-        usable[row.node] = free
+        part["nodes"][row.node] = usable[row.node] = free
+        if row.state.endswith("-"):
+            planned.add(row.node)
         if row.allocated:
             unconfirmed[row.node] = row.gpu_total
-    if not partitions:
-        raise ValueError("no readable node in the sinfo answer")
+    doubtful = sum(part["doubtful"] for part in partitions.values())
+    if not known or (doubtful and not usable):
+        raise ValueError("the sinfo answer confirms no capacity")
     return {
         "free": _total(usable),
         "gpus_unconfirmed": sum(unconfirmed.values()),
-        "nodes": {"usable": len(usable), "total": len(known)},
-        "skipped_rows": skipped,
+        "nodes": {"usable": len(usable), "planned": len(planned), "total": len(known)},
+        "skipped_rows": foreign + doubtful,
         "partitions": [
             {
                 "name": name,
                 "up": part["up"],
                 "usable_nodes": len(part["nodes"]),
-                "free": _total(part["nodes"]),
+                "skipped_rows": part["doubtful"],
+                "free": _total(part["nodes"]) if part["nodes"] or not part["doubtful"] else None,
             }
             for name, part in sorted(partitions.items())
         ],

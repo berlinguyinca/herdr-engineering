@@ -38,7 +38,7 @@ def capture(tmp_path):
 
 def test_a_node_shared_by_partitions_counts_once():
     seen = sc.observe(FIXTURE.read_text())
-    assert seen["nodes"] == {"usable": 2, "total": 8}
+    assert seen["nodes"] == {"usable": 2, "planned": 0, "total": 8}
     assert seen["free"] == {"cpus": 32, "memory_mib": 295898, "gpus": 0}
     parts = {part["name"]: part for part in seen["partitions"]}
     assert parts["low"]["free"]["cpus"] == 32 and parts["bigmem"]["free"]["cpus"] == 12
@@ -69,7 +69,29 @@ def test_doubtful_rows_never_add_capacity():
     assert seen["free"] == {"cpus": 6, "memory_mib": 1800, "gpus": 2}
     assert seen["gpus_unconfirmed"] == 3
     assert seen["skipped_rows"] == 2
-    assert seen["nodes"] == {"usable": 2, "total": 4}
+    assert seen["nodes"] == {"usable": 2, "planned": 0, "total": 4}
+
+
+def test_capacity_nobody_could_confirm_is_not_a_zero():
+    doubtful = "p|up|n1|idle|0/4/0/4|N/A|1000|(null)"
+    for text in (doubtful, doubtful + "\nq|up|n2|down*|0/0/4/4|N/A|1000|(null)"):
+        with pytest.raises(ValueError):
+            sc.observe(text)
+    # A login banner is not a node, so a full cluster behind one is still a real zero.
+    full = sc.observe("Welcome\np|up|n1|allocated|4/0/0/4|10|1000|(null)")
+    assert full["free"]["cpus"] == 0 and full["skipped_rows"] == 1
+    parts = sc.observe(doubtful + "\nq|up|n2|idle|0/4/0/4|9|1000|(null)")["partitions"]
+    assert parts[0]["free"] is None and parts[0]["skipped_rows"] == 1
+    assert parts[1]["free"]["cpus"] == 4 and parts[1]["skipped_rows"] == 0
+
+
+def test_planned_nodes_and_every_gpu_type_count():
+    seen = sc.observe(
+        "p|up|n1|mixed-|10/14/0/24|37206|57000|(null)\n"
+        "p|up|n2|idle|0/4/0/4|900|1000|gpu:a100:2(S:0-1),gpu:v100:1"
+    )
+    assert seen["free"] == {"cpus": 18, "memory_mib": 38106, "gpus": 3}
+    assert seen["nodes"] == {"usable": 2, "planned": 1, "total": 2}
 
 
 def test_failed_refresh_is_stale_then_unavailable(capture):
