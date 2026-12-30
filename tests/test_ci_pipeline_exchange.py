@@ -695,7 +695,7 @@ def test_a_missing_verdict_names_the_readers_host_cluster_store_and_exact_path(e
                        env=env.env(sha, SLURM_CLUSTER_NAME="hive", SLURM_JOB_ID="26698248"))
     assert r.returncode == 1
     expected = env.pdir() / "unit-gates-shard-3" / "verdict.json"
-    line = next(l for l in r.stderr.splitlines() if "unit-gates-shard-3: published no verdict" in l)
+    line = next(row for row in r.stderr.splitlines() if "unit-gates-shard-3: published no verdict" in row)
     assert str(expected) in line and "cluster=hive" in line and f"host={socket.gethostname().split('.')[0]}" in line
     assert "store=" in line and "another cluster" in line
     assert f"verify: reading {env.pdir()} from host=" in r.stdout
@@ -745,3 +745,12 @@ def test_a_planted_writer_that_is_not_an_object_is_reported_not_a_traceback(env:
     f.write_text(json.dumps(v))
     r = verify(env, sha)
     assert r.returncode == 0 and "Traceback" not in r.stderr and "written by host=unknown" in r.stdout
+
+
+def test_worker_metadata_is_bounded_and_single_line():
+    from scripts.ci.pipeline_exchange import describe, where
+
+    assert describe({"host":"first\nsecond","cluster":{"nested":"value"},"store":"x"*4096}) == (
+        "host=unknown cluster=unknown store=unknown")
+    facts = where(env={"SLURM_CLUSTER_NAME":"one\ntwo","SLURM_JOB_ID":"wrong value"})
+    assert facts["cluster"]=="unknown" and not facts["slurmJob"]

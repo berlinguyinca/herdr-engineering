@@ -8,7 +8,6 @@ from typing import NamedTuple
 from .envelope import SourceLedger
 from .inspector import InspectorStore
 from .projection_checkpoint import (
-    COMPACT_TYPES,
     FOLDABLE_TYPES,
     PreparedSource,
     actor_id,
@@ -26,6 +25,7 @@ from .projection_store import (
     decode_checkpoint,
     open_checkpoint,
 )
+from .stream_policy import COMPACT_TYPES, CORE_TYPES, SQL_ORDER_TYPES
 
 log = logging.getLogger(__name__)
 RETENTION_TYPES = frozenset({'inspector','host_metrics','token_usage','resource_usage',
@@ -299,9 +299,9 @@ async def _read_prepared_once(source, code, policy):
                 blocked = {}
                 cursors = checkpoint.get('core_cursors', {})
                 checkpoint_events = checkpoint['repo']['events'] if any(
-                    kind in COMPACT_TYPES for kind, _ in pairs) else {}
+                    kind in CORE_TYPES for kind, _ in pairs) else {}
                 for kind, identity in pairs:
-                    if kind not in COMPACT_TYPES:
+                    if kind not in CORE_TYPES:
                         continue
                     key = f'{kind}|{identity}'
                     tail = tail_by_pair.get((kind, identity), [])
@@ -480,7 +480,9 @@ def _recover_repository(repo, source):
     for (kind,_),stream in repo._events.items():
         if kind in COMPACT_TYPES:
             stream[:] = stream[-1:]
-    repo._event_order=[row for row in repo._event_order if row[0] not in COMPACT_TYPES]
+    from .private_replay import release_private_history
+    release_private_history(repo, history, coverage["position"])
+    repo._event_order=[row for row in repo._event_order if row[0] not in SQL_ORDER_TYPES]
     repo._durable_history=history
     repo._durable_public_count=coverage['public_rows']
     repo._durable_row_count=coverage['raw_rows']
@@ -502,7 +504,8 @@ async def _read_complete(source, conn, point, structured, schema):
     """A complete replay of the journal, streamed: memory does not grow with the inspector rows (see projection_replay)."""
     from .projection_replay import stream_complete_replay
     replay = await stream_complete_replay(conn, source._checkpoint_inspector_factory, source._checkpoint_ledger_factory,
-                                          snapshots=bool(getattr(source, '_inspector_snapshots', False)))
+                                          snapshots=bool(getattr(source, '_inspector_snapshots', False)),
+                                          tables=bool(getattr(source, '_inspector_tables', False)))
     rows = replay.pop('rows')
     return dict(checkpoint=None, rows=rows, replay=replay, structured=structured, schema=schema,
                 coverage={**point, 'raw_rows': replay['raw_rows'], 'public_rows': replay['public_rows']},

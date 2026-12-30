@@ -44,8 +44,8 @@ import shutil
 import socket
 import stat
 import sys
-import time
 import tempfile
+import time
 from pathlib import Path
 
 DEFAULT_ROOT = "/home/wohlgemuth/woodpecker/ci/state/herdr/pipeline-exchange"
@@ -107,6 +107,11 @@ def _mount_of(path: Path) -> str:
         return "unknown"
 
 
+def _diagnostic_label(value: object) -> str:
+    """Job metadata is untrusted. Only short labels can enter text logs."""
+    return value if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9._-]{1,96}", value) else "unknown"
+
+
 def where(path: Path | None = None, env: dict[str, str] | None = None) -> dict[str, str]:
     """Who is looking: host, Slurm cluster and job, and the filesystem under the exchange root. Diagnostics only: never raises."""
     env = os.environ if env is None else env
@@ -115,17 +120,19 @@ def where(path: Path | None = None, env: dict[str, str] | None = None) -> dict[s
         probe = path if path is not None else Path(env.get("HERDR_CI_EXCHANGE") or DEFAULT_ROOT)
         while not probe.exists() and probe != probe.parent:
             probe = probe.parent
-        store = _mount_of(probe)
+        store = _diagnostic_label(_mount_of(probe).split(" ",1)[0])
     except (OSError, ValueError):
         pass
-    return {"host": socket.gethostname().split(".")[0], "cluster": env.get("SLURM_CLUSTER_NAME") or "unknown",
-            "slurmJob": env.get("SLURM_JOB_ID") or "", "store": store}
+    job = env.get("SLURM_JOB_ID") or ""
+    return {"host": _diagnostic_label(socket.gethostname().split(".")[0]),
+            "cluster": _diagnostic_label(env.get("SLURM_CLUSTER_NAME")),
+            "slurmJob": job if re.fullmatch(r"[0-9_]{1,48}", job) else "", "store": store}
 
 
 def describe(w: object) -> str:
     """A record's writer as text; anything that is not a dict (the store is writable by PR jobs) reads as unknown."""
     w = w if isinstance(w, dict) else {}
-    return f"host={w.get('host', 'unknown')} cluster={w.get('cluster', 'unknown')} store={w.get('store', 'unknown')}"
+    return " ".join(f"{field}={_diagnostic_label(w.get(field))}" for field in ("host", "cluster", "store"))
 
 
 def missing(what: str, path: Path, env: dict[str, str] | None = None) -> str:

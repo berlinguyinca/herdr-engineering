@@ -28,8 +28,9 @@ CAPABILITIES = {
     "runtime.describe",
     "runtime.prepare",
     "runtime.reload",
-    "mission.resumeAfterMaintenance",
 }
+#: Only a session that still reports a mission needs this one: Pi Engineering no longer has missions.
+MISSION_RESUME = "mission.resumeAfterMaintenance"
 IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:@-]{0,255}\Z")
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 #: Everything the stable Pi Host loads once at extension load (import closure of
@@ -282,7 +283,7 @@ def resolve_plan_revision(explicit: str | None = None, pin: Path | None = None) 
     return pinned
 
 
-def delta_targets(store, revision, targets, *, abandoned_covers=False) -> list:
+def delta_targets(store, revision, targets, *, abandoned_covers=False, inventory=None) -> list:
     """Targets not covered by any settled plan for `revision`.
 
     A host added to the inventory after a plan settled is in none of that plan's hosts, so
@@ -295,6 +296,7 @@ def delta_targets(store, revision, targets, *, abandoned_covers=False) -> list:
         host
         for plan in list_rollouts(store)
         if plan["revision"] == revision and plan.get("status") in settled
+        if inventory is None or (plan.get("inventory") and Path(plan["inventory"]).resolve() == Path(inventory).resolve())
         for host in plan["hosts"]
     }
     return [t for t in targets if t["host"] not in covered]
@@ -967,6 +969,8 @@ def _archive_operation(state, key):
 
 
 def _receipt_reason(receipt):
+    if receipt["status"] == "running":
+        return None
     result = receipt.get("result") or {}
     return str(
         receipt.get("error")
@@ -976,18 +980,34 @@ def _receipt_reason(receipt):
     )[:500]
 
 
+def _owned_missions(data, capabilities, when=""):
+    """The missions a session reports; only a runtime without missions may send no list at all."""
+    if "missions" not in data and MISSION_RESUME in capabilities:
+        raise ValueError("missing owned mission inventory" + when)
+    missions = data.get("missions", [])
+    if not isinstance(missions, list) or any(
+        not isinstance(m, dict) or not m.get("id") for m in missions
+    ):
+        raise ValueError("invalid owned mission inventory" + when)
+    return missions
+
+
 def _session(plan, state, transport, target, root, save):
     descriptor, data = _live_with_retry(transport, target, root, state["sessionId"], state["pid"])
     state["instanceId"] = descriptor["instanceId"]
     runtime = data.get("runtime") or {}
-    if not CAPABILITIES.issubset(set(runtime.get("capabilities") or [])):
+    capabilities = set(runtime.get("capabilities") or [])
+    if not CAPABILITIES.issubset(capabilities):
         state["status"] = "bootstrap_required"
         return
-    missions = data.get("missions")
-    if not isinstance(missions, list) or any(
-        not isinstance(m, dict) or not m.get("id") for m in missions
-    ):
-        raise ValueError("missing owned mission inventory")
+    missions = _owned_missions(data, capabilities)
+    if missions and MISSION_RESUME not in capabilities:
+        state["status"] = "bootstrap_required"
+        return
+    if runtime.get("commit") != plan["revision"] and MISSION_RESUME in capabilities:
+        # The old runtime's latest inventory, saved before the reload because later passes only see
+        # the new runtime's. Replaced, not merged: a mission that ended here was not lost.
+        state["reportedMissions"] = sorted(_identifier(m["id"]) for m in missions)
     activation_needed = (
         runtime.get("commit") != plan["revision"] or runtime.get("pending") is not False
     )
@@ -1027,17 +1047,27 @@ def _session(plan, state, transport, target, root, save):
                 state["status"] = "pending"
             else:
                 state["status"] = "pending" if receipt["status"] == "running" else "blocked"
-                state["error"] = _receipt_reason(receipt)
+                if reason := _receipt_reason(receipt):
+                    state["error"] = reason
             return
         descriptor, data = _live_with_retry(
             transport, target, root, state["sessionId"], state["pid"]
         )
         state["instanceId"] = descriptor["instanceId"]
         runtime = data.get("runtime") or {}
-        missions = data.get("missions")
         if runtime.get("commit") != plan["revision"] or runtime.get("pending") is not False:
             state["status"] = "activation_unverified"
             return
+        capabilities = set(runtime.get("capabilities") or [])
+        missions = _owned_missions(data, capabilities, " after activation")
+    present = {m["id"] for m in missions}
+    owned = {*state.get("reportedMissions", []), *state.get("missions", {})}
+    if not missions and MISSION_RESUME not in capabilities and owned:
+        # The release has no missions, so these are retired by it rather than lost.
+        state["retiredMissions"] = sorted({*state.get("retiredMissions", []), *owned})
+        state.pop("reportedMissions", None)
+        state.pop("missions", None)
+        owned = set()
     state["loaded"] = {k: runtime.get(k) for k in ("commit", "hostCommit", "generation")}
     if runtime.get("hostCommit") != plan["revision"]:
         # A hot reload never changes hostCommit; unchanged Host code is as good as the commit.
@@ -1060,8 +1090,6 @@ def _session(plan, state, transport, target, root, save):
                 "then resume this rollout"
             )
             return
-    if not isinstance(missions, list) or any(not isinstance(m, dict) for m in missions):
-        raise ValueError("missing owned mission inventory after activation")
     outcomes = state.setdefault("missions", {})
     for mission in missions:
         mission_id = _identifier(mission["id"])
@@ -1148,7 +1176,7 @@ def _session(plan, state, transport, target, root, save):
             outcome.update(status="wait_verified", evidence=waiting)
         elif outcome.get("status") != "progress_verified":
             outcome["status"] = "awaiting_progress"
-    if set(outcomes) - {m["id"] for m in missions}:
+    if owned - present:
         state["status"] = "owned_mission_missing"
     elif any(m.get("status") == "blocked" for m in outcomes.values()):
         state["status"] = "blocked"
@@ -1368,7 +1396,8 @@ def apply_rollout(store, rollout_id, *, transport=None, stage=None):
                         if state.get("status") == "ended":
                             # The conversation answers again, possibly in a new process on an
                             # old runtime. Nothing per-process carries over (receipts, prepared,
-                            # loaded, missions, hostAcceptance); only the history does.
+                            # loaded, missions, hostAcceptance); only the history does, including
+                            # the missions a release retired.
                             history = [
                                 *state.get("previousIncarnations", []),
                                 {
@@ -1376,7 +1405,7 @@ def apply_rollout(store, rollout_id, *, transport=None, stage=None):
                                     for key in ("pid", "instanceId", "endedAt", "lastStatus")
                                 },
                             ]
-                            keep = ("sessionId", "native", "identityProof")
+                            keep = ("sessionId", "native", "identityProof", "retiredMissions")
                             for key in [k for k in state if k not in keep]:
                                 del state[key]
                             state.update(

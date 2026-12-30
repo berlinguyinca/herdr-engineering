@@ -176,7 +176,7 @@ class Plane:
     pg_dsn:  durable store (scenario 6); omitted = in-memory repo
     """
 
-    FEATURES = {"delegation_enabled": True,
+    FEATURES = {"legacy_chat": True, "delegation_enabled": True,
                 "steering": {"enabled": True, "self_confirm": False},
                 "contextual": {"enabled": True},
                 "insights": {"enabled": True}}

@@ -322,11 +322,11 @@ class ControlPlaneServer:
                  artifact_job_manager=None, artifact_review_manager=None,
                  artifact_acl=None, handoff_registry=None,
                  collab=None, collab_tls_terminated=False,
-                 collab_require_https=False, fleet_config=None, ci_actions=False, federation_source=None,
+                 collab_require_https=False, fleet_config=None, enrollment_dir=Path("/run/herdr-enrollment"), ci_actions=False, federation_source=None,
                  public_port=None, public_host=None, collab_only=False,
                  operator_port=None, operator_user=None, operator_email=None,
                  operator_hosts=(), collab_operator_url=None, collab_dashboard_hosts=(),
-                 summary_config=None, summary_client=None, summary_report_config=None, usage_retention=None, lineage_key_scopes=None,
+                 summary_config=None, summary_client=None, summary_report_config=None, usage_retention=None, lineage_key_scopes=None, history_retention_enabled=False,
                  review_quorum=None, system_graph: bool = False, evolution=None, learning=None, attention=None, ci_fix=None, missions=None, github_pg_dsn=None, ci_log_tests=None, usage_prices=None,
                  architecture_enabled=None, architecture_explain=None, architecture_options=None,
                  request_workers=128, request_queue=256, single_operator=False,
@@ -360,8 +360,11 @@ class ControlPlaneServer:
         from .retention import usage_retention_config
         # control_plane.llm_proxy raw/rollup retention (validated; None = defaults).
         self.usage_retention = usage_retention_config(usage_retention)
+        self.history_retention_enabled = history_retention_enabled is True
         # control_plane.usage.prices (validated by the caller; empty = no estimate).
         self.usage_prices = list(usage_prices or [])
+        from .project_planning import PlanningBoard
+        self.planning = PlanningBoard(repo, self.usage_prices)
         # control_plane.evolution (validated; None = defaults): how old a non-terminal status may be and still count as an outcome.
         from .agent_evolution import evolution_config
         self.evolution = evolution_config(evolution)
@@ -615,6 +618,7 @@ class ControlPlaneServer:
                 f"{host!r} without collab_tls_terminated (bearer credentials "
                 "require TLS)")
         self.fleet_config = fleet_config
+        self.enrollment_dir = enrollment_dir
         from .memory_explorer import MemoryExplorer
         self.memory = MemoryExplorer(repo, lambda: memory_config if memory_config is not None else self._control_plane_value(fleet_config, "memory"), memory_adapter)
         # callable(urls, source_machine) -> {'resolutions': [...]}; None when no fabric gateway is configured
@@ -1916,6 +1920,7 @@ class ControlPlaneServer:
         """Inspector age retention for idle sessions too (ingest only prunes the active
         one) and token_usage raw retention (control_plane.llm_proxy.raw_retention_days)."""
         from .retention import (
+            sweep_history,
             sweep_lifecycle_events,
             sweep_scheduler_observations,
             sweep_token_usage,
@@ -1930,8 +1935,14 @@ class ControlPlaneServer:
                 consumer.sweep()
             except Exception as exc:
                 log.warning("assistant delegation sweep failed: %s", type(exc).__name__)
+        if self.history_retention_enabled:
+            try:
+                sweep_history(self.repo)
+            except Exception as exc:
+                log.warning("resource history sweep failed: %s", type(exc).__name__)
         try:
-            sweep_token_usage(self.repo, raw_retention_days=self.usage_retention["raw_retention_days"])
+            sweep_token_usage(self.repo, raw_retention_days=self.usage_retention["raw_retention_days"],
+                              rollup_retention_days=self.usage_retention.get("rollup_retention_days", 400))
         except Exception as exc:
             log.warning("token_usage retention sweep failed: %s", type(exc).__name__)
         try:
@@ -2490,14 +2501,12 @@ def _make_handler(server, public=False, operator=False, fabric=False):
             if (len(cl) > 1 or "Transfer-Encoding" in self.headers
                     or (self.command == "GET" and cl and cl[0].strip() not in ("", "0"))):
                 return self._deny(400, "ambiguous request framing")
-            if path == "/.well-known/agent-card.json" and self.command == "GET":
-                return self._agent_card()
             if self.command == "GET" and path.startswith("/api/v1/collab/scripts/"):
                 return self._script(path.rsplit("/", 1)[1])
-            if self._is_collab_path() or path in ("/mcp", "/a2a"):
-                if path == "/mcp":
-                    return self._mcp()
-                return self._a2a() if path == "/a2a" else self._collab()
+            if path == "/mcp":
+                return self._mcp()
+            if self._is_collab_path():
+                return self._collab()
             if self.command == "GET" and path in _PUBLIC_STATIC:
                 name, ctype = _PUBLIC_STATIC[path]
                 target = (server.web_root / name)
@@ -2543,29 +2552,9 @@ def _make_handler(server, public=False, operator=False, fabric=False):
             self.wfile.write(data)
             return None
 
-        def _agent_card(self):
-            from . import collab_a2a
-            if server.collab is None:
-                return self._deny(404, "not found")
-            base = (server.collab.public_config or {}).get("public_url") or ""
-            if not base:
-                return self._deny(404, "not found")
-            self.send_response(200)
-            data = json.dumps(collab_a2a.agent_card(base, delegation=server.collab.delegation_enabled)).encode()
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Cache-Control", "public, max-age=300")
-            self.send_header("Content-Length", str(len(data)))
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.end_headers()
-            self.wfile.write(data)
-
-        def _a2a(self):
-            from . import collab_a2a
-            return self._jsonrpc(collab_a2a.handle, "A2A")
-
         def _mcp(self):
             from . import collab_mcp
-            return self._jsonrpc(collab_mcp.handle, "MCP")
+            return self._jsonrpc(collab_mcp.handle)
 
         def handle_expect_100(self):
             """``Expect: 100-continue`` on POST /mcp is answered only after the large-body gate has decided (see
@@ -2582,7 +2571,7 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                 self.send_response_only(100)
                 self.end_headers()
 
-        def _jsonrpc(self, handle, label):
+        def _jsonrpc(self, handle):
             from .collab import MAX_BODY
             if server.collab is None:
                 return self._deny(404, "not found")
@@ -2594,7 +2583,7 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                     and self.headers.get("X-Forwarded-Proto", "").lower() != "https"):
                 return self._deny(400, "collaboration is only served over https")
             if self.headers.get("Origin"):
-                return self._deny(403, f"browser origins may not call the {label} endpoint")
+                return self._deny(403, "browser origins may not call the MCP endpoint")
             if self.headers.get("Content-Type", "").split(";", 1)[0].strip() != "application/json":
                 return self._deny(415, "application/json required")
             length = _content_length(self.headers.get("Content-Length"))
@@ -2602,8 +2591,6 @@ def _make_handler(server, public=False, operator=False, fabric=False):
             if length is None or length <= 0:
                 return self._deny(413, "request body size not allowed")
             if length > MAX_BODY:
-                if label != "MCP":
-                    return self._deny(413, "request body size not allowed")
                 from . import collab_mcp
                 from .collab_bridge_files import MCP_UPLOAD_MAX_BODY
                 if length > MCP_UPLOAD_MAX_BODY:
@@ -2807,7 +2794,7 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                                     "assistant-external-actions"}
                     or (res == "graph" and len(segs) > 4 and segs[4] == "work")
                     or (res in {"ci", "review-gate"} and len(segs) > 4) or _SUMMARY_FIX.match(dpath)
-                    or _TERMINAL_ATTACH.match(dpath) or _STEER_ACK.match(dpath)
+                    or res == "app-enrollment" or _TERMINAL_ATTACH.match(dpath) or _STEER_ACK.match(dpath)
                     or _is_rereview(path)):
                 if self.headers.get("Content-Type", "").split(";", 1)[0].strip() != "application/json":
                     return self._deny(415, "integration mutations require application/json")
@@ -3707,6 +3694,11 @@ def _make_handler(server, public=False, operator=False, fabric=False):
 
         def _api_get(self, parts, resource):
             r = server.repo
+            if resource in ("projects", "timeline"):
+                if (not server._keys or len(self.headers.get_all("X-API-Key") or []) != 1
+                        or self._role() not in ("viewer", "operator")):
+                    return self._json({"error": "authenticated planning access required"}, 403)
+                return self._json(server.planning.read(parts[3:], self.path))
             if resource == "fabric" and len(parts) == 5 and parts[4] == "services":
                 return self._fabric_services()
             if resource == "fabric" and len(parts) == 5 and parts[4] == "names":
@@ -3986,8 +3978,8 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                 return self._json({"events": evs})
             if resource == "analytics":
                 kind = parts[4]
-                if kind == "missions":
-                    return self._json(r.mission_analytics())
+                if kind == "sessions":
+                    return self._json(r.session_analytics())
                 if kind == "models":
                     return self._json(r.model_analytics())
                 if kind == "hosts":
@@ -4328,6 +4320,16 @@ def _make_handler(server, public=False, operator=False, fabric=False):
 
         def _api_post(self, parts, resource):
             r = server.repo
+            if resource == "app-enrollment" and len(parts) == 4:
+                from .app_enrollment import enrollment
+                if self._read_json() != {}:
+                    return self._json({"error": "no parameters accepted"}, 400)
+                try:
+                    config = server.fleet_config.secure_section("control_plane") if server.fleet_config else {}
+                    items = enrollment(config.get("terminal_gateways"), server.enrollment_dir)
+                except ValueError:
+                    return self._json({"error": "Invalid terminal gateway configuration"}, 503)
+                return self._json({"codes": items})
             if resource == "fabric" and len(parts) == 5 and parts[4] == "resolve-urls":
                 return self._fabric_resolve_urls()
             if resource == "handoffs":

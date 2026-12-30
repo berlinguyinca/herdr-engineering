@@ -732,6 +732,7 @@ def _env_seconds(name: str, default: float) -> float:
 
 # How long the TLS / header-rewrite path waits for the origin's response head.
 RESPONSE_HEAD_TIMEOUT = _env_seconds("HERDR_GATEWAY_RESPONSE_TIMEOUT", 300.0)
+RESPONSE_BODY_TIMEOUT = _env_seconds("HERDR_GATEWAY_BODY_TIMEOUT", 300.0)
 
 
 def _poll_interval(idle: float) -> float:
@@ -756,13 +757,14 @@ def _send_all(dst: socket.socket, data: bytes, act: _Activity, idle: float) -> N
 
 
 def _pump(src: socket.socket, dst: socket.socket, act: _Activity, idle: float,
-          prefix: bytes = b"") -> None:
+          prefix: bytes = b"", *, reset_on_idle: bool = False) -> None:
     """Copy ``src`` -> ``dst``. A recv timeout is NOT an end of stream: the pipe
     ends only when the connection as a whole (either direction) has been idle
     for ``idle`` seconds, so one-way streams (SSE, downloads, a long upload to a
     backend that answers only at the end) keep flowing. A wedged backend (one
     that stops accepting bytes) is caught by write progress: ``_send_all``
     gives up once ``idle`` seconds pass without the socket taking a byte."""
+    expired = False
     try:
         if prefix:
             _send_all(dst, prefix, act, idle)
@@ -773,6 +775,7 @@ def _pump(src: socket.socket, dst: socket.socket, act: _Activity, idle: float,
                 if exc.errno is not None:
                     raise  # ETIMEDOUT from TCP keepalive: the peer is gone
                 if act.expired(idle):
+                    expired = True
                     act.stop.set()
                     break
                 continue
@@ -780,13 +783,21 @@ def _pump(src: socket.socket, dst: socket.socket, act: _Activity, idle: float,
                 break  # orderly half-close: the other direction may continue
             act.touch()
             _send_all(dst, data, act, idle)
+    except TimeoutError:
+        expired = True
     except (OSError, ValueError):
         # This direction is dead; the other one keeps draining (an origin that
         # answered early and closed must still get its response delivered).
         pass
     finally:
         try:
-            dst.shutdown(socket.SHUT_WR)
+            if reset_on_idle and expired:
+                # A FIN would tell close-delimited HTTP readers that this truncated body is complete.
+                import struct
+                dst.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                dst.close()
+            else:
+                dst.shutdown(socket.SHUT_WR)
         except (OSError, ValueError):
             pass
 
@@ -990,7 +1001,7 @@ def _read_head(sock: socket.socket, timeout: float | None = None) -> tuple[bytes
 def rewriting_pipe(client: socket.socket, target: socket.socket, port: int, external: str,
                    *, tls: bool = False, rewrite_head: bool = True, forwarded_for: str | None = None,
                    inactivity_timeout: float = 30.0,
-                   response_timeout: float | None = None) -> None:
+                   response_timeout: float | None = None, body_timeout: float | None = None) -> None:
     """Byte-pipe that filters the headers of the origin's responses.
 
     Each exchange is forced to ``Connection: close`` so every response passes the
@@ -998,7 +1009,10 @@ def rewriting_pipe(client: socket.socket, target: socket.socket, port: int, exte
 
     The origin may take up to ``response_timeout`` (default ``RESPONSE_HEAD_TIMEOUT``,
     env ``HERDR_GATEWAY_RESPONSE_TIMEOUT``) to send its response head, then the
-    client gets a 504; once streaming, ``inactivity_timeout`` applies."""
+    client gets a 504. Streaming uses body_timeout (HERDR_GATEWAY_BODY_TIMEOUT,
+    default 300 seconds). Idle cuts reset the TCP client to signal truncation."""
+    if body_timeout is None:
+        body_timeout = RESPONSE_BODY_TIMEOUT
     if response_timeout is None:
         response_timeout = RESPONSE_HEAD_TIMEOUT
     from .urlrewrite import force_close, inject_request_headers, is_upgrade, rewrite_response_head
@@ -1026,7 +1040,7 @@ def rewriting_pipe(client: socket.socket, target: socket.socket, port: int, exte
                       inactivity_timeout=inactivity_timeout)
         return
     act = _Activity()
-    poll = _poll_interval(inactivity_timeout)
+    poll = _poll_interval(min(inactivity_timeout, body_timeout))
     try:
         target.settimeout(poll)
         client.settimeout(poll)
@@ -1034,7 +1048,7 @@ def rewriting_pipe(client: socket.socket, target: socket.socket, port: int, exte
     except OSError:
         return
     # The upload side must outlive the wait for a slow origin's response head.
-    up = threading.Thread(target=_pump, args=(client, target, act, max(inactivity_timeout, response_timeout)),
+    up = threading.Thread(target=_pump, args=(client, target, act, max(inactivity_timeout, response_timeout, body_timeout) + poll),
                           daemon=True)
     up.start()
     try:
@@ -1060,7 +1074,7 @@ def rewriting_pipe(client: socket.socket, target: socket.socket, port: int, exte
         if rewrite_head and resp_head.endswith(b"\r\n\r\n"):
             resp_head = rewrite_response_head(resp_head[:-4], port, external,
                                               "https" if tls else None) + b"\r\n\r\n"
-        _pump(target, client, act, inactivity_timeout, prefix=resp_head + body)
+        _pump(target, client, act, body_timeout, prefix=resp_head + body, reset_on_idle=True)
     except OSError:
         act.stop.set()
     finally:

@@ -111,6 +111,12 @@ def _approval_path(repo: Path, sha: str) -> Path:
     return store_dir(repo) / f"{sha}.json"
 
 
+def revoke_approval(repo: Path, sha: str) -> None:
+    """A later block must invalidate a cached approval for this commit on any base."""
+    with _locked(repo):
+        _approval_path(repo, sha).unlink(missing_ok=True)
+
+
 def write_approval(repo: Path, a: Approval) -> None:
     path = _approval_path(repo, a.sha)
     with _locked(repo):

@@ -274,7 +274,7 @@ def _sql_blocks(path: Path):
     return up, down
 
 
-@pytest.mark.parametrize("name", ["0033_event_trace_id.sql", "0034_work_graph.sql"])
+@pytest.mark.parametrize("name", ["0033_event_trace_id.sql", "0034_work_graph.sql", "0065_wg_assertion_baseline.sql"])
 def test_migrations_are_idempotent_and_the_down_script_undoes_exactly_the_up(wg, name):
     up, down = _sql_blocks(MIGRATIONS / name)
     assert re.findall(r"CREATE TABLE (?!IF NOT EXISTS)", up) == []
@@ -284,6 +284,9 @@ def test_migrations_are_idempotent_and_the_down_script_undoes_exactly_the_up(wg,
         async with wg.pool.acquire() as c:
             tr = c.transaction()
             await tr.start()
+            if name.startswith("0034"):
+                # Undo the dependent baseline before testing the original graph schema.
+                await c.execute(_sql_blocks(MIGRATIONS / "0065_wg_assertion_baseline.sql")[1])
             await c.execute((MIGRATIONS / name).read_text())            # re-run on the migrated database: no error, no change
             before = await c.fetchval("SELECT count(*) FROM information_schema.tables WHERE table_name LIKE 'wg\\_%'")
             await c.execute(down)
@@ -297,6 +300,8 @@ def test_migrations_are_idempotent_and_the_down_script_undoes_exactly_the_up(wg,
     before, after, col, col2, back = wg.run(go())
     if name.startswith("0034"):
         assert before == 10 and after == 0 and back == 10
+    elif name.startswith("0065"):
+        assert before == 11 and after == 10 and back == 11
     else:
         assert col == 0 and col2 == 1
     created = set(re.findall(r"CREATE TABLE IF NOT EXISTS (\w+)", up))

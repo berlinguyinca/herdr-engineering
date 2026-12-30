@@ -46,7 +46,9 @@ test('a multi-source page stays red while one source fails, and recovers when it
  for(const [hash,failing] of [['/overview','/api/v1/hosts'],['/topology','/api/v1/hosts'],['/ci','/api/v1/ci'],['/herd','/api/v1/missions'],['/missions','/api/v1/missions']])
   await withPage(async(page,base)=>{
    let broken=true;
-   await boot(page,base,hash,p=>p===failing&&broken?{__status:500,json:{error:'one source down'}}:OK);
+   // Only a session with a historical reference needs the second source.
+   const ok=hash==='/herd'?{...OK,sessions:[{session_id:'legacy',mission_key:'pi:msn-1',status:'active'}]}:OK;
+   await boot(page,base,hash,p=>p===failing&&broken?{__status:500,json:{error:'one source down'}}:ok);
    await until(async()=>(await chips(page))[0]?.state==='error',`red chip on ${hash}`,25000);
    // Healthy sources keep answering on their own polls; the failing one must keep the chip red.
    for(let i=0;i<3;i++){await page.clock.runFor(6000);await sleep(80);assert.equal((await chips(page))[0].state,'error',`${hash} stays red`);}

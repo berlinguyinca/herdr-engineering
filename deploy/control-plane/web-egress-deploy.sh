@@ -59,7 +59,7 @@ print(v["cidr"] if v.get("enabled") else "")')" || {
     }
     flags=(--enabled --cidr "$MEMORY_PRIVATE_EGRESS_CIDR" --gateway-ip "$MEMORY_PRIVATE_EGRESS_GATEWAY")
   fi
-  web_egress_cmd preview --current "$WEB_EGRESS_CURRENT" "${flags[@]}" >"$info" || return 1
+  web_egress_cmd preview --current "$WEB_EGRESS_CURRENT" ${flags[@]+"${flags[@]}"} >"$info" || return 1
   WEB_EGRESS_MANAGED="$(python3 -c 'import json,sys; print(int(json.load(open(sys.argv[1]))["managed"]))' "$info")" || return 1
   if [ "$MEMORY_PRIVATE_EGRESS" = 1 ]; then
     [ -r "$WEB_EGRESS_OVERLAY" ] || return 1
@@ -79,7 +79,7 @@ web_egress_snapshot() {
   if [ "$MEMORY_PRIVATE_EGRESS" = 1 ]; then
     flags=(--enabled --cidr "$MEMORY_PRIVATE_EGRESS_CIDR" --gateway-ip "$MEMORY_PRIVATE_EGRESS_GATEWAY")
   fi
-  web_egress_runtime snapshot "${flags[@]}"
+  web_egress_runtime snapshot ${flags[@]+"${flags[@]}"}
 }
 
 web_egress_select() {

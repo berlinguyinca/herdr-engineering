@@ -156,7 +156,7 @@ TLS, rate and connection limits and a 64 KB body cap.
 - **Connect Claude Code:** sign in, press *Connect Claude Code* under "Your AI agents", run the shown
   `claude mcp add --transport http herdr-collab https://localdev.mcp.metabolomics.us/mcp --header ...`.
   The credential is shown once, lasts 30 days, and can be revoked on the same page.
-- **MCP tools** (`rooms_list`, `room_read`, `room_post`, `agents_list`) only touch rooms the owner granted.
+- **MCP tools** (`rooms_list`, `room_read`, `agents_list`) only touch rooms the owner granted.
   Room content is returned wrapped as UNTRUSTED. No tool executes anything.
 - Collaboration events written before this split live in the dashboard's Postgres and are not migrated.
 - Moving hosts: change `control_plane.collab.public_url`, the app client callback/logout URLs and the router rule.

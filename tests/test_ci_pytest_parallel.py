@@ -290,11 +290,11 @@ def test_the_gate_runs_the_parallel_pass_and_a_serial_tail_both_under_the_watchd
     assert "PYTEST_PARALLEL" not in line and "timeout" not in line         # no guessed flat cap on the run
 
 
-def watch(soft: str, hard: str, script: str, **env: str) -> subprocess.CompletedProcess[str]:
+def watch(soft: str, hard: str, script: str, *, stdout_fd: int = subprocess.PIPE, **env: str) -> subprocess.CompletedProcess[str]:
     if not watchdog_runs_here():
         pytest.skip("run-watched.py measures progress through /proc, which this platform does not have")
     return subprocess.run([sys.executable, str(WATCHER), soft, hard, "--", sys.executable, "-u", "-c", script],
-                          capture_output=True, text=True, timeout=60, env={**os.environ, **env})
+                          stdout=stdout_fd, stderr=subprocess.PIPE, text=True, timeout=60, env={**os.environ, **env})
 
 
 def test_the_watchdog_kills_a_silent_idle_hang_with_124() -> None:
@@ -857,7 +857,25 @@ def test_a_flooding_tree_cannot_hold_off_the_sigkill_after_the_grace(tmp_path: P
              "def h(*_):\n    while True: sys.stdout.write('f' * 65536)\n"      # floods only once told to stop, and never exits
              "signal.signal(signal.SIGTERM, h)\ntime.sleep(1234)")
     began = time.monotonic()
-    done = watch("1", "1", flood)
+    # Keep draining at full speed without accumulating gigabytes of flood
+    # output in subprocess.communicate(). Verify the watchdog forwarded it.
+    read_fd, write_fd = os.pipe()
+    received = 0
+
+    def drain():
+        nonlocal received
+        with os.fdopen(read_fd, "rb", buffering=0) as reader:
+            while chunk := reader.read(65536):
+                received += len(chunk)
+
+    thread = threading.Thread(target=drain, daemon=True)
+    thread.start()
+    try:
+        done = watch("1", "1", flood, stdout_fd=write_fd)
+    finally:
+        os.close(write_fd)
+        thread.join(timeout=3)
+    assert not thread.is_alive() and received >= 65536
     assert done.returncode == 124 and time.monotonic() - began < 20, "the drain loop starved the SIGKILL"
 
 

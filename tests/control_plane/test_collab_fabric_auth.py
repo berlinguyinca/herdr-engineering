@@ -428,11 +428,11 @@ def test_http_public_handler_never_accepts_fabric(http_world):
     msg = {"jsonrpc": "2.0", "id": 1, "method": "initialize"}
     a2a = {"jsonrpc": "2.0", "id": 1, "method": "agent/getAuthenticatedExtendedCard"}
     assert req(w, "POST", "/mcp", public=True, headers=auth(info), body=msg)[0] == 401
-    assert req(w, "POST", "/a2a", public=True, headers=auth(info), body=a2a)[0] == 401
+    assert req(w, "POST", "/a2a", public=True, headers=auth(info), body=a2a)[0] == 404
     w.localapi["nodes"][w.lan] = "bender.tail1234.ts.net."
     # the public (internet-facing) handler NEVER accepts Fabric, even from a perfectly valid tailnet peer
     assert req(w, "POST", "/mcp", public=True, headers=auth(info), body=msg)[0] == 401
-    assert req(w, "POST", "/a2a", public=True, headers=auth(info), body=a2a)[0] == 401
+    assert req(w, "POST", "/a2a", public=True, headers=auth(info), body=a2a)[0] == 404
     assert req(w, "GET", f"{BASE}/rooms/{w.room}/events?cursor=0", public=True, headers=auth(info))[0] == 401
     # ...while the same request on the main collab listener is fine
     assert req(w, "GET", f"{BASE}/rooms/{w.room}/events?cursor=0", headers=auth(info))[0] == 200

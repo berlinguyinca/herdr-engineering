@@ -27,6 +27,7 @@ import secrets
 import sys
 import threading
 import time
+import weakref
 from collections import defaultdict
 from datetime import UTC, datetime
 from pathlib import Path
@@ -34,10 +35,10 @@ from typing import Any, NamedTuple, Protocol
 from urllib.parse import urlparse
 
 from ..assistant_packages import ManifestError, agent_package_record
+from . import collab_access, collab_models, ids, logfile_lock, placement
 from . import collab_delegation as dlg
 from . import collab_external as ext
 from . import collab_mentions as mentions
-from . import collab_access, collab_models, ids, logfile_lock, placement
 from .collab_attention import AttentionMixin
 from .collab_cognito import USER_ID_RE as _USER_RE
 from .collab_cognito import members_stale
@@ -381,8 +382,18 @@ class FileEventLog:
         self._fd = self._held.fd
         self.lock_mode = self._held.mode
 
+        self._release = weakref.finalize(self, self._release_writer, self._held, os.getpid())
+
+    @staticmethod
+    def _release_writer(held: logfile_lock.Held, owner: int) -> None:
+        # A forked child may close its copy, but must not unlink the parent's fallback lock.
+        if os.getpid() != owner:
+            held.lockfile = None
+        held.release()
+
     def close(self) -> None:
-        self._held.release()
+        with self._lock:
+            self._release()
 
     def load(self) -> list[dict]:
         rows = []
@@ -401,6 +412,8 @@ class FileEventLog:
     def record_required(self, event: dict) -> None:
         data = (json.dumps(event, separators=(",", ":")) + "\n").encode("utf-8")
         with self._lock:
+            if not self._release.alive:
+                raise OSError("collaboration log is closed")
             if self._broken:
                 raise OSError("collaboration log is in a failed state; restart required")
             start = os.fstat(self._fd).st_size
@@ -447,6 +460,7 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
                  max_log_events: int = 200_000, guest_ttl: float = 7 * 24 * 3600.0,
                  default_grant_ttl: float = 30 * 24 * 3600.0,
                  approval: ApprovalPolicy | None = None, delegation_enabled: bool = False,
+                 legacy_chat: bool = True,
                  summary_fix: dict | None = None, member_group: str | None = None,
                  member_groups_ttl: float = 24 * 3600.0, member_groups_path: Any = None,
                  access_dir: Any = None, access_operator: str | None = None,
@@ -489,7 +503,9 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
         self.degraded: str | None = None     # set when the durable log failed its startup integrity check
         # Kill switch for bounded task delegation and artifact proposals (T11), from the fleet YAML
         # (control_plane.collab.delegation_enabled). Off by default: while off, no delegation can be created,
-        # answered, proposed to or accepted, and the MCP/A2A adapters do not advertise it.
+        # answered, proposed to or accepted, and the MCP adapter does not advertise it.
+        # Embedded users retain their existing behavior. Both server entry points opt out by default.
+        self.legacy_chat = legacy_chat is True
         self._delegation_enabled = bool(delegation_enabled)
         self.delegation_source = None     # optional callable -> raw YAML value, read per request (hot kill switch)
         self.replay_history_source = None
@@ -2010,6 +2026,8 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
             if not pr.is_agent:
                 m = self._member(room, pr.id)
                 out["role"] = m["role"]
+                if not self.legacy_chat:
+                    out["chat_enabled"] = False
                 if m["role"] == "owner":
                     out["members"] = [{"user_id": u, "role": v["role"], "email": self._user_email.get(u)}
                                       for u, v in room["members"].items() if self._member(room, u)]
@@ -4561,7 +4579,7 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
                         "status": "active" if g and a.get("status") == "active" else "removed",
                         "instance_id": a.get("instance_id") if a.get("owner") == pr.id else None,
                         "parent_agent_id": a.get("parent") if a.get("parent") in room["grants"] else None,
-                        "group": _herd_group(a.get("name", "")),
+                        "group": _herd_group(a.get("name", ""), aid),
                         **({"coordinator": _coordinator_view(g)} if g and g.get("coordinate_team") else {})}
                 return nodes[key]
 
@@ -6366,7 +6384,7 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
     # A delegation is a task in the SAME store with a ``bounds`` block, addressed to an external coworker agent
     # invited with ``proposals``. The delegate holds no ``execute`` right and no terminal: its only output is a
     # proposal that sits in quarantine until a room owner accepts it, and even an accepted proposal is only
-    # recorded (graph node + ``produced`` edges), never applied. MCP, A2A and REST call these same methods.
+    # recorded (graph node + ``produced`` edges), never applied. MCP and REST call these same methods.
     def _need_delegation(self) -> None:
         if not self.delegation_enabled:
             self.stats["policy_denied"] += 1
@@ -6965,6 +6983,8 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
     def post_message(self, pr: Principal, room_id: str, body: dict) -> tuple[int, dict]:
         with self._lock:
             room, first = self._authorize(pr, room_id, "post", "message.post")
+            if not self.legacy_chat:
+                raise CollabError(410, "Room chat has moved to AGAR.", code="chat_retired")
             if any(k in body for k in _MESSAGE_DERIVED):     # never trusted: the server resolves the text itself
                 self.stats["derived_fields_dropped"] += 1
                 body = {k: v for k, v in body.items() if k not in _MESSAGE_DERIVED}
@@ -7120,6 +7140,8 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
     def room_people(self, pr: Principal, room_id: str) -> list[dict]:
         """Handles of the people in a room the caller may read (never emails); a guest sees no roster."""
         with self._lock:
+            if pr.external:
+                raise CollabError(403, "forbidden")
             room, _ = self._authorize(pr, room_id, "read", "room.people")
             if not pr.is_agent and (self._member(room, pr.id) or {}).get("role") == "guest":
                 return []
@@ -7864,8 +7886,12 @@ def _int(query: dict, key: str, default: int, lo: int = 0, hi: int = 2**62) -> i
     return min(hi, max(lo, value))
 
 
-def _herd_group(name: str) -> str | None:
-    """`worker-3` belongs to the herdr workspace `herd-worker`: the name prefix is the fleet."""
+def _herd_group(name: str, agent_id: str) -> str | None:
+    """`worker-3` belongs to the herdr workspace `herd-worker`: the name prefix is the fleet. A generated name ends in the
+    last four characters of the agent id (`_default_handle`, external agents); when those are all digits they are no number
+    in a fleet."""
+    if (name or "").endswith(f"-{agent_id[-4:].lower()}"):
+        return None
     m = re.fullmatch(r"([a-z0-9][a-z0-9-]*?)-\d+", name or "")
     return f"herd-{m.group(1)}" if m else None
 

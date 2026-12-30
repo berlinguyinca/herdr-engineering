@@ -129,20 +129,15 @@ def sanitize_trace_id(value: object) -> str | None:
     return value
 
 
-def make_trace(session: object, mission: object = None) -> dict[str, str] | None:
+def make_trace(session: object) -> dict[str, str] | None:
     """Agent trace fields for build events: ids only, never argv/env/secrets.
 
-    A session id is required (without one there is nothing to correlate);
-    an invalid mission id is dropped on its own.
+    A valid session ID is required to correlate a recorded build.
     """
     sid = sanitize_trace_id(session)
     if sid is None:
         return None
-    trace = {"session": sid, "source": "pi"}
-    mid = sanitize_trace_id(mission)
-    if mid is not None:
-        trace["mission"] = mid
-    return trace
+    return {"session": sid, "source": "pi"}
 
 
 def classify_cmd(cmd: list[str]) -> str:
@@ -463,14 +458,14 @@ def run_measured(cmd: list[str], *, state_dir: Path | str | None = None,
     scc0 = _safe(lambda: sccache_snapshot(env=env), None)
     run = None
     extra: dict[str, Any] = {}
+    trace = make_trace(trace.get("session")) if trace else None
     if registry and state_dir is not None:
         from .build_registry import BuildRun
         run = BuildRun.open(
             state_dir, cwd=os.path.realpath(cwd or os.getcwd()), cmd_kind=kind, host=host,
             cmd=cmd, build_id=build_id,
             toolchain_digest=(cache or {}).get("fingerprint"),
-            owner_session=(trace or {}).get("session"),
-            mission_id=(trace or {}).get("mission"))
+            owner_session=(trace or {}).get("session"))
         if run.build_id:
             build_id = run.build_id
             extra = run.ids()

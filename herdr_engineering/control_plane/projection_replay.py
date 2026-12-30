@@ -108,7 +108,7 @@ async def _journal_sql(conn) -> str:
     return f'SELECT {columns} FROM fabric_events ORDER BY {ORDER}'
 
 
-async def _stored_snapshot(conn):
+async def _stored_snapshot(conn, *, tables=False):
     """The inspector snapshot row when the log below its watermark is still the one it consumed, else None.
 
     Same test as a boot's: the live rows at or below the watermark plus the archived ones are the snapshot's count."""
@@ -118,7 +118,12 @@ async def _stored_snapshot(conn):
                                       'FROM inspector_snapshots WHERE id = 1')
             if row is None:
                 return None
+            from .inspector_snapshot import matches_basis, table_count
+            if not matches_basis(row, tables):
+                return None
             watermark = int(row['watermark'])
+            if tables:
+                return dict(row) if await table_count(conn, watermark) == int(row['event_count']) else None
             covered = await conn.fetchval(f'SELECT count(*) FROM fabric_events WHERE {_VALID} AND sequence <= $1', watermark)
             archived = await archived_inspector_count(conn, watermark)
             if int(covered) + archived != int(row['event_count']):
@@ -130,12 +135,16 @@ async def _stored_snapshot(conn):
         return None
 
 
-async def _hydrate_inspector(conn, make_inspector, progress: Progress, batch: int, snapshots: bool):
+async def _hydrate_inspector(conn, make_inspector, progress: Progress, batch: int, snapshots: bool, tables: bool = False):
     """The inspector store a complete replay ends with, and the rows it consumed.
 
     With a usable snapshot the store is loaded from it and only the rows above its watermark are hydrated, the way a boot
-    does. Any doubt (other limits, a delta that orders before it) starts over from every row of the journal and the archive."""
-    snapshot = await _stored_snapshot(conn) if snapshots else None
+    does. Any doubt (other limits, a delta that orders before it) starts over from the selected source.
+    Table mode requires verified detail coverage and includes journal preferences and ledger receipts."""
+    if tables:
+        from .inspector_snapshot import require_table_coverage
+        await require_table_coverage(conn)
+    snapshot = await _stored_snapshot(conn, tables=tables) if snapshots else None
     if snapshot is not None:
         store = make_inspector()
         try:
@@ -145,23 +154,24 @@ async def _hydrate_inspector(conn, make_inspector, progress: Progress, batch: in
                 raise SnapshotStale('snapshot row and body disagree')
             store.load_state(state)
             refuse_clock_dependent(store)                 # before the delta: nothing is hydrated for a snapshot we will drop
-            await _hydrate(conn, store, progress, batch, watermark, store.hydrate_delta)
+            await _hydrate(conn, store, progress, batch, watermark, store.hydrate_delta, tables=tables)
             refuse_clock_dependent(store)                 # the delta may add a preference or an eviction of its own
             log.info('boot inspector replay: snapshot (%d events)', store.replay_count)
             return store
         except (SnapshotStale, OSError, EOFError, ValueError, TypeError, KeyError) as exc:
             log.warning('stored inspector snapshot ignored: %s; replaying every inspector event', exc)
     store = make_inspector()
-    await _hydrate(conn, store, progress, batch, -1, store.hydrate)
+    await _hydrate(conn, store, progress, batch, -1, store.hydrate, tables=tables)
     return store
 
 
-async def _hydrate(conn, store, progress: Progress, batch: int, above: int, apply) -> None:
+async def _hydrate(conn, store, progress: Progress, batch: int, above: int, apply, *, tables=False) -> None:
     """Hydrate ``store`` with the inspector rows above fabric sequence ``above``, in ``InspectorStore.hydrate`` order.
 
     Rows that tie on the replay key keep the order the list-based replay gave them: the session that appeared first in the
     journal first, then the row's fabric sequence."""
-    source = await _source(conn, True)
+    from .inspector_snapshot import TABLE_SOURCE
+    source = TABLE_SOURCE if tables else await _source(conn, True)
     settled = 'sequence > $3'
     first_seen = _FIRST_SEEN.format(source=source, valid=_VALID, settled=settled.replace('$3', '$1'))
     groups = {r['entity_id']: rank for rank, r in enumerate(await conn.fetch(first_seen, above))}
@@ -170,7 +180,7 @@ async def _hydrate(conn, store, progress: Progress, batch: int, above: int, appl
 
 
 async def stream_complete_replay(conn, make_inspector, make_ledger, *, batch: int | None = None,
-                                 snapshots: bool = False) -> dict:
+                                 snapshots: bool = False, tables: bool = False) -> dict:
     """Read the whole journal inside the caller's snapshot.
 
     Returns ``rows`` (every non-inspector row, still to be sorted by the caller), ``ledger`` (a hydrated source ledger),
@@ -197,7 +207,7 @@ async def stream_complete_replay(conn, make_inspector, make_ledger, *, batch: in
         else:
             rows.append(row)
         progress.tick()
-    store = await _hydrate_inspector(conn, make_inspector, progress, batch, snapshots)
+    store = await _hydrate_inspector(conn, make_inspector, progress, batch, snapshots, tables)
     # The list-based replay folded rows sorted by (ingest, sequence, event_id, actor); preferences keep that order.
     preferences.sort(key=lambda row: (row['ingest_timestamp'].isoformat(), row['sequence'], row['event_id'],
                                       str((row.get('actor') or {}).get('id') or '')))

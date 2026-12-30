@@ -1,13 +1,14 @@
 """Real processes and kernel locks; Docker/health stay in disposable fixtures."""
 import fcntl
 import json
-import re
 import os
+import re
 import shutil
 import signal
 import stat
 import subprocess
 import time
+import uuid
 from contextlib import contextmanager
 
 import pytest
@@ -19,6 +20,7 @@ from tests.test_deploy_scripts import (
     _layout_commit,
     _seed_previous,
     candidate_ref,
+    config_snapshot,
     deploy,
     env,
 )
@@ -161,7 +163,7 @@ def test_dry_run_concurrent_does_not_touch_owner_or_host(env):
         result = deploy(env, "--dry-run")
         assert result.returncode == 0, result.stderr
         assert owner.read_bytes() == before
-        assert not (env["home"] / ".config").exists()
+        assert config_snapshot(env["home"]) == env["initial_config"]
         release.touch()
 
 
@@ -291,7 +293,7 @@ def test_interrupt_before_host_mutation_does_not_roll_back(env, signum):
         assert proc.returncode == 128 + signum, out + err
         assert "rolling back" not in err
         assert not list(state(env).glob("attempt-*"))
-        assert not (env["home"] / ".config").exists()
+        assert config_snapshot(env["home"]) == env["initial_config"]
     assert not (state(env) / "rollout-owner.json").exists()
 
 
@@ -358,7 +360,7 @@ exec '{real_git}' "$@"
     assert result.returncode == 0, result.stdout + result.stderr
     assert not forbidden.exists()
     assert not (env["home"] / ".local").exists()
-    assert not (env["home"] / ".config").exists()
+    assert config_snapshot(env["home"]) == env["initial_config"]
 
 
 @pytest.fixture
@@ -369,7 +371,7 @@ def tool_routes(env):
 
     repo = env["tmp"] / "tool-source"
     subprocess.run(["git", "clone", "-q", "--shared", str(ROOT), str(repo)], check=True)
-    for name in ("deploy.sh", "deploy-lock.sh", "deploy-state.py"):
+    for name in ("deploy.sh", "deploy-lock.sh", "deploy-state.py", "main_visual_gate.py"):
         shutil.copy(DEPLOY.parent / name, repo / "deploy/control-plane" / name)
     git(repo, "add", "deploy/control-plane")
     git(repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
@@ -414,7 +416,7 @@ def test_installed_launcher_against_a_different_target_warns_and_proceeds(env, t
                             cwd=caller / "deploy/control-plane", env=env["env"], capture_output=True, text=True,
                             timeout=DEPLOY_TIMEOUT)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert f"WARNING: this deploy/control-plane" in result.stderr and "deploy-state.py" in result.stderr
+    assert "WARNING: this deploy/control-plane" in result.stderr and "deploy-state.py" in result.stderr
     assert "deploying with the pinned tool's own scripts" in result.stderr
     assert (state(env) / f"{target[:12]}.json").exists()
 
@@ -481,7 +483,7 @@ def test_forward_requires_verified_deployed_commit_ancestry(env, tool_routes, re
         assert "--allow-divergent" in result.stderr and "does not descend" in result.stderr
         assert "docker build" not in env["log"].read_text()
         assert " up " not in env["log"].read_text()
-        assert not (env["home"] / ".config").exists()
+        assert config_snapshot(env["home"]) == env["initial_config"]
         assert not list(state(env).glob("attempt-*"))
     assert not (state(env) / "rollout-owner.json").exists()
 
@@ -586,7 +588,7 @@ exec '{original}' "$@"
         assert "schema may have changed" in result.stderr and str(dump) in result.stderr
         assert metadata["outcome"] == "prewarm_failed"
         assert " up " not in log
-        assert not (env["home"] / ".config").exists()
+        assert config_snapshot(env["home"]) == env["initial_config"]
         assert not (state(env) / f'{env["ref"][:12]}.json').exists()
     else:
         assert json.loads(prewarm_log.read_text())["rows_scanned"] == 7
@@ -746,8 +748,8 @@ def test_prewarm_limits_are_validated_and_shown_in_the_dry_run(env):
 
 
 @pytest.mark.parametrize(("flags", "limit"), [
-    ([], "4g"),
-    (["--allow-full-replay"], "4g"),
+    ([], "8g"),
+    (["--allow-full-replay"], "8g"),
     (["--checkpoint-only", "--allow-full-replay"], "48g"),
     (["--checkpoint-memory", "24g", "--checkpoint-only", "--allow-full-replay"], "24g"),
 ])
@@ -818,7 +820,10 @@ def _real_docker():
 def _route_prewarm_to_real_docker(env, real, body):
     """The prewarm `run` and every call naming its container go to the real docker (same name, --init, --memory and
     --memory-swap as deploy.sh passes, the candidate image swapped for a python one running `body`); the rest of the
-    deploy keeps using the stub."""
+    deploy keeps using the stub. The container carries a label unique to this test, and the helpers below only ever
+    look at containers with that label: these tests run on hosts whose real deploy names its prewarm the same way, and
+    a `docker rm -f` by name prefix once removed a live production prewarm mid-replay."""
+    env["prewarm_label"] = f"herdr.test-prewarm={uuid.uuid4().hex}"
     docker = env["tmp"] / "bin/docker"
     original = docker.with_suffix(".real-original")
     docker.rename(original)
@@ -830,7 +835,7 @@ case "$1" in
       shift
     done
     echo "prewarm-run --name $name --memory $memory" >> '{env["log"]}'
-    exec '{real}' run --init --name "$name" --label herdr.ephemeral=1 --memory "$memory" --memory-swap "$memory" \\
+    exec '{real}' run --init --name "$name" --label herdr.ephemeral=1 --label {env["prewarm_label"]} --memory "$memory" --memory-swap "$memory" \\
       {REAL_IMAGE} python -c '{body}' ;;
 esac
 for arg in "$@"; do
@@ -841,14 +846,16 @@ exec '{original}' "$@"
     docker.chmod(0o755)
 
 
-def _prewarm_containers(real):
-    out = subprocess.run([real, "ps", "-a", "--filter", "name=herdr-cp-prewarm-", "--format", "{{.Names}}"],
+def _prewarm_containers(real, env):
+    """This test's prewarm containers only (by its unique label), never another deploy's."""
+    out = subprocess.run([real, "ps", "-a", "--filter", "name=herdr-cp-prewarm-", "--filter",
+                          f"label={env['prewarm_label']}", "--format", "{{.Names}}"],
                          capture_output=True, text=True, timeout=60)
     return out.stdout.split()
 
 
-def _cleanup_prewarm_containers(real):
-    for name in _prewarm_containers(real):
+def _cleanup_prewarm_containers(real, env):
+    for name in _prewarm_containers(real, env):
         subprocess.run([real, "rm", "-f", name], capture_output=True, timeout=60)
 
 
@@ -861,9 +868,9 @@ def test_real_docker_a_runaway_prewarm_is_killed_and_removed_at_the_time_limit(e
                                 env=env["env"], capture_output=True, text=True, timeout=DEPLOY_TIMEOUT)
         assert result.returncode == 1, result.stdout + result.stderr
         assert "wall-clock limit" in result.stderr
-        assert _prewarm_containers(real) == []
+        assert _prewarm_containers(real, env) == []
     finally:
-        _cleanup_prewarm_containers(real)
+        _cleanup_prewarm_containers(real, env)
     metadata = json.loads(next(state(env).glob("attempt-*/metadata.json")).read_text())
     assert metadata["outcome"] == "prewarm_failed"
 
@@ -878,9 +885,9 @@ def test_real_docker_a_prewarm_over_its_memory_limit_is_oom_killed_and_named_in_
         assert result.returncode == 1, result.stdout + result.stderr
         assert "memory limit of 64m" in result.stderr and "--checkpoint-memory" in result.stderr
         assert "wall-clock limit" not in result.stderr
-        assert _prewarm_containers(real) == []
+        assert _prewarm_containers(real, env) == []
     finally:
-        _cleanup_prewarm_containers(real)
+        _cleanup_prewarm_containers(real, env)
 
 
 def test_real_docker_an_interrupted_deploy_leaves_no_prewarm_container(env):
@@ -892,7 +899,7 @@ def test_real_docker_an_interrupted_deploy_leaves_no_prewarm_container(env):
     try:
         deadline = time.monotonic() + DEPLOY_TIMEOUT
         while time.monotonic() < deadline:
-            if _prewarm_containers(real) and "prewarm-run" in env["log"].read_text():
+            if _prewarm_containers(real, env) and "prewarm-run" in env["log"].read_text():
                 break
             time.sleep(0.5)
         else:
@@ -900,8 +907,8 @@ def test_real_docker_an_interrupted_deploy_leaves_no_prewarm_container(env):
         proc.send_signal(signal.SIGTERM)
         proc.communicate(timeout=120)
         assert proc.returncode == 143
-        assert _prewarm_containers(real) == []
+        assert _prewarm_containers(real, env) == []
     finally:
         if proc.poll() is None:
             proc.kill()
-        _cleanup_prewarm_containers(real)
+        _cleanup_prewarm_containers(real, env)

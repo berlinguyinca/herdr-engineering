@@ -52,10 +52,10 @@ the actual deployment scale before cutover. Rebuild offline after bulk repair,
 retention, or a large tail, and when changing the compaction format. Do not lower
 readiness requirements or omit streams to make a deployment appear healthy.
 
-Old generations are retained for readers and rollback. The compaction job prunes
-after each rebuild, keeping the newest `keep_checkpoints` (default 2, the active
-one always included); a manual builder run leaves older generations in place until
-the next job rebuild or `prune_checkpoints()`. Keep the underlying journal for authoritative recovery and audit.
+Old generations remain available for readers and rollback. Only an explicit
+`prune_checkpoints()` call prunes legacy generations. The maintenance jobs
+accept `keep_checkpoints` for configuration compatibility. Keep the underlying
+journal for authoritative recovery and audit.
 
 Projection compaction does not truncate history APIs. Host, session and service
 history reads use the raw PostgreSQL journal: indexed keyset pages for paginated
@@ -80,8 +80,7 @@ Rollout: apply 0035, set `enabled: true` with `dry_run: true` and read the worke
 `chunk_pause_seconds` between chunks, for at most `max_pass_seconds`; a backlog left over is listed again a minute
 later. Chunking keeps ingest writes from queuing behind one huge delete (a single 250,000-row statement stalled the
 control plane for ~8 minutes per batch in October 2026). Deleting rows changes the journal a checkpoint covered, so affected streams replay in full until
-the checkpoint is rebuilt; the job rebuilds it once a drain finishes (`rebuild_checkpoint: false` leaves that to the
-operator, using the builder above).
-`publish_projection_checkpoint: true` (default false) additionally publishes a projection checkpoint after such a
-drain, with `projection_lock_wait_seconds` (default 60) as the wait for the materializer lock; see
-projection-checkpoints.md.
+the checkpoint is rebuilt. Neither maintenance job rebuilds or prunes the legacy tables. Either
+`rebuild_checkpoint: true` or `publish_projection_checkpoint: true` requests one projection
+checkpoint after a drain. Set both to false to suppress that publication.
+The worker waits up to `projection_lock_wait_seconds` (default 60) for the materializer lock.

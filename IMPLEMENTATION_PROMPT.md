@@ -41,7 +41,7 @@ Do not build a custom remote-machine aggregation layer: current Herdr already ha
 
 - **Herdr is external.** Integrate; do not fork/reimplement it.
 - **HerdR Engineering** owns integration/distribution, activity UX, transparent dev services, tests/CI views, doctor/security/update/rollback and fleet packaging.
-- **Pi Engineering** owns missions, workers/subagents, orchestration, engineering lifecycle and repair policy.
+- **Pi Engineering** owns workers/subagents, orchestration, engineering lifecycle and repair policy.
 - **AutoSpec** owns specs/issues workflow.
 - **Tern** (formerly InferWeave) owns model/runtime/GPU routing and queueing. All Pi LLM traffic in this environment goes through `https://llm.metabolomics.us`.
 - **Woodpecker/Pileated** owns CI execution and runner queues; HerdR only observes/controls through supported APIs.

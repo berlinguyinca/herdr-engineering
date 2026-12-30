@@ -675,7 +675,7 @@ class MemberService:
             await self._lock_usage(conn, member)
             await self._owned(conn, member, artifact_id, lock=True, agent=self._agent(actor))
             await conn.execute(
-                "UPDATE artifacts SET lifecycle='retracted', updated_at=now() WHERE artifact_id=$1",
+                "UPDATE artifacts SET lifecycle='retracted', purge_after=now()+interval '30 days', updated_at=now() WHERE artifact_id=$1",
                 artifact_id,
             )
             await conn.execute(

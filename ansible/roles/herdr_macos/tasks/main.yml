@@ -32,29 +32,28 @@
          'Homebrew NOT installed — brew-managed tools skipped (install
          Homebrew interactively, then re-run)' }}
 
-- name: "Install baseline CLI tools (vim, mc, btop)"
-  ansible.builtin.homebrew:
-    name:
-      - vim
-      - mc
-      - btop
-    state: present
+- name: "List installed Homebrew formulae without changing the host"
+  ansible.builtin.command: brew list --formula -1
+  register: installed_formulae
+  changed_when: false
+  check_mode: false
+  become: false
   when:
     - brew_present | bool
-    - herdr_platform_packages | default(true) | bool   # `herdr-eng update` without --os installs no packages
-    - not (fleet_update_live_busy | default(false) | bool)   # and never on a busy host
+    - herdr_platform_packages | default(true) | bool
+    - not (fleet_update_live_busy | default(false) | bool)
 
-- name: "Install git, python@3, curl"
-  ansible.builtin.homebrew:
-    name:
-      - git
-      - python@3.12
-      - curl
-    state: present
+- name: "Install missing Homebrew CLI tools as the fleet user"
+  ansible.builtin.command:
+    argv: "{{ ['brew', 'install'] + missing_formulae }}"
+  vars:
+    missing_formulae: "{{ ['vim', 'mc', 'btop', 'git', 'python@3.12', 'curl'] | difference(installed_formulae.stdout_lines | default([])) }}"
+  become: false
   when:
     - brew_present | bool
-    - herdr_platform_packages | default(true) | bool   # `herdr-eng update` without --os installs no packages
-    - not (fleet_update_live_busy | default(false) | bool)   # and never on a busy host
+    - herdr_platform_packages | default(true) | bool
+    - not (fleet_update_live_busy | default(false) | bool)
+    - missing_formulae | length > 0
 
 - name: "Verify Herdr (pinned compatible version) is present"
   ansible.builtin.shell: |
@@ -93,9 +92,19 @@
     version: main
   ignore_errors: true
 
+# fleet-sync maintains enrolled runtimes separately in ~/autospec-runtime-main.
+- name: "Check for the managed AutoSpec runtime"
+  become: false
+  ansible.builtin.stat:
+    path: "{{ ansible_facts['env']['HOME'] }}/.autospec/bin/autospec"
+    follow: true
+    get_checksum: false
+  register: autospec_managed
+
 - name: "Clone berlinguyinca/autospec"
   ansible.builtin.git:
     repo: "https://github.com/berlinguyinca/autospec.git"
     dest: "{{ ansible_facts['env']['HOME'] }}/autospec"
     version: main
   ignore_errors: true
+  when: not autospec_managed.stat.exists

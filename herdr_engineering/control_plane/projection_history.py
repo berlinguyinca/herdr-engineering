@@ -136,6 +136,20 @@ class PostgresHistory:
         except Exception as exc:
             raise DurableHistoryUnavailable(type(exc).__name__) from None
 
+    def events_of_type(self, kind):
+        from .stream_policy import COMPACT_TYPES
+        if kind not in COMPACT_TYPES:
+            raise ValueError("type does not have compacted public history")
+        return self._call(self._events_of_type(kind))
+
+    async def _events_of_type(self, kind):
+        pool = await self._get_pool()
+        async with pool.acquire(timeout=5) as conn, conn.transaction(readonly=True):
+            query = f"""SELECT * FROM {self.table} WHERE entity_type=$1
+                        ORDER BY entity_id COLLATE "C", sequence, ingest_timestamp,
+                                 event_id COLLATE "C", coalesce(actor->>'id','') COLLATE "C" """
+            return [public_event(row) async for row in conn.cursor(query, kind, prefetch=500)]
+
     def stream(self, kind, identity):
         return self._call(self._stream(kind, identity))
 
@@ -189,16 +203,16 @@ class PostgresHistory:
                 'latest_sequence': latest['sequence'] if latest else None,
                 'last_event_id': latest['event_id'] if latest else None}
 
-    def inspector_page(self, session_id, *, limit, before=None, cutoff=None, kinds=None):
+    def inspector_page(self, session_id, *, limit, before=None, cutoff=None, kinds=None, mode="journal"):
         """One bounded page of durable inspector rows older than the ring (see inspector_history)."""
-        return self._call(self._inspector_page(session_id, limit, before, cutoff, kinds))
+        return self._call(self._inspector_page(session_id, limit, before, cutoff, kinds, mode))
 
-    async def _inspector_page(self, session_id, limit, before, cutoff, kinds):
+    async def _inspector_page(self, session_id, limit, before, cutoff, kinds, mode):
         from .inspector_history import fetch_page
         pool = await self._get_pool()
         async with pool.acquire(timeout=5) as conn:
             return await fetch_page(conn, self.table, session_id, limit=limit, before=before,
-                                    cutoff=cutoff, kinds=kinds, archive_table=self.table + "_archive")
+                                    cutoff=cutoff, kinds=kinds, mode=mode, archive_table=self.table + "_archive")
 
     def entity_ids(self, kind):
         return self._call(self._ids(kind))
@@ -237,6 +251,41 @@ class PostgresHistory:
             ''', stamp, identity, limit)
         return [{**public_event(row), 'communication_started': row['communication_started'].isoformat()}
                 for row in rows]
+
+    def _identity_export(self, position):
+        return self._call(self._read_private("agent_identity", None, prefix=position))
+
+    def _private_events(self, kind, position=None):
+        if kind not in ("collab", "agent_identity"):
+            raise ValueError("unsupported private replay")
+        return self._call(self._read_private(kind, position))
+
+    async def _read_private(self, kind, position, *, prefix=None):
+        from .bridge import _rebuild_events
+        from .projection_replay import decode_row
+
+        pool = await self._get_pool()
+        async with pool.acquire(timeout=5) as conn, conn.transaction(readonly=True):
+            query = f"""SELECT * FROM {self.table}
+                WHERE entity_type=$1 AND ($2::bigint IS NULL OR projection_position IS NULL OR projection_position <= $2)
+                ORDER BY ingest_timestamp,sequence,event_id COLLATE "C",coalesce(actor->>'id','') COLLATE "C" """
+            rows = [decode_row(r) async for r in conn.cursor(query, kind, position, prefetch=500)]
+        # Mark members of the recovered prefix before normalization strips
+        # projection_position. _rebuild_events(reuse=True) keeps object identity.
+        if prefix is not None:
+            original = {id(r) for r in rows if r["projection_position"] is None or r["projection_position"] <= prefix}
+        streams, _ = _rebuild_events(rows, reuse=True)
+        ordered = [r for stream in streams.values() for r in stream]
+        if prefix is not None:
+            return ordered, [r for r in ordered if id(r) in original]
+        return ordered
+
+    def planning_records(self, tenant_id):
+        from .project_planning import read_plan
+
+        async def read():
+            return await read_plan(await self._get_pool(), tenant_id)
+        return self._call(read())
 
     def export_events(self):
         return self._call(self._export_events())

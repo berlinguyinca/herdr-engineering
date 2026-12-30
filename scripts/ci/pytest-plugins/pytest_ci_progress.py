@@ -605,6 +605,14 @@ def pytest_runtest_logreport(report: Any) -> None:
         # The controller counts forwarded reports; the worker's only job here is the state file `pytest_runtest_logstart` writes.
         return
     key = report.nodeid
+    if report.failed and (target := os.environ.get("HERDR_PYTEST_PROGRESS_FAILURES")):
+        # Write as soon as the controller sees the failure. A watchdog may kill
+        # the pass before the summary. Keep tracebacks and captured output out.
+        try:
+            with Path(target).open("a", encoding="utf-8") as artifact:
+                artifact.write(json.dumps({"nodeid": key, "phase": report.when}) + "\n")
+        except OSError as exc:
+            print(f"Cannot write failure names: {exc}", file=sys.stderr, flush=True)
     finalized = False
     with _LOCK:
         if report.when == "setup":

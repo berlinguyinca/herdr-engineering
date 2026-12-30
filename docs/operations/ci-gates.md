@@ -207,3 +207,13 @@ Each shard is its own Woodpecker workflow: own workspace, own `$TMPDIR`-based ve
 the HTTP/socket tests bind port 0; `run-watched.py` kills only processes carrying its own per-run token. Shared and safe: the pip/npm caches
 on pushes to main (content-addressed, concurrent writers safe), the Playwright download (`flock`), and the retry-history file (read-modify-write
 under `flock`, row id = pipeline number plus workflow name, temp file named by host, pid and time). Pull requests use a private cold cache and never read the shared store (the mount is rw to PR jobs and nothing main could sign survives that, so a seed could not be trusted; an earlier seeding attempt was dropped). Trusted runs bound the Playwright store (`herdr_ci_cache_prune`: over `HERDR_CI_PW_CAP_MB`, default 3072, whole old install generations that a trusted run itself recorded in `.main-created` are removed, newest 2 generations and anything touched in the last day kept; pre-ledger builds are never touched). `run-watched.py` ends each pass with a `[run-watched] resources:` line (peak summed RSS of the process tree, peak process count, peak runnable processes): size the workflow `mem` label from that (peak x 1.5) and `cpus` from the runnable peak.
+
+### Shared storage for the unit workflows
+
+The three unit shards and their verifier all require the Whiteale runner
+label. The Hive and Whiteale pools advertise the same capacity labels but
+mount different filesystems at the CI store path. Spreading a single run
+across them can hide successful verdicts from verification or create
+different pins for the same build. Keep the location label consistent
+across all four workflows until these stores share a namespace. A Whiteale
+outage will queue the group. All tests and verification remain mandatory.

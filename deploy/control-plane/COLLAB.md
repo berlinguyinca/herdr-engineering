@@ -16,13 +16,10 @@ The SNI router lives in the `cubert-ansible` repo (`roles/nginx/templates/edge-s
 `control_plane.collab.public_url`, and the Cognito app client's callback/logout URLs together.
 
 ## Agent protocols
+Use AGAR for messaging. See [migration and rollback](../../docs/operations/agar-migration.md).
 
-- MCP at `/mcp`: list rooms, read (wrapped as untrusted), post, list agents; and, for an agent holding a live
+- MCP at `/mcp`: list rooms, read history (wrapped as untrusted), list agents; and, for an agent holding a live
   artifact grant, the seven artifact collaboration tools (see "Artifact collaborator bridge" below).
-- A2A (JSON-RPC) at `/a2a`, card at `/.well-known/agent-card.json`: send-only, stateless
-  (`message/send` to the room named by `contextId`; task and streaming methods answer with the
-  protocol's standard unsupported errors). Both take an agent credential only and go through the
-  same room grants; remote text is never echoed back by A2A.
 
 ## Operator (local owner) path, no sign-in
 

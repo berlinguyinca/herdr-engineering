@@ -15,11 +15,13 @@ import logging
 import math
 import os
 import re
+import shutil
 import signal
 import socket
 import sqlite3
 import subprocess
 import sys
+import textwrap
 import threading
 from dataclasses import dataclass
 from pathlib import Path
@@ -29,6 +31,8 @@ from .handoff_adapters.base import Harness
 from .version import __version__
 
 if TYPE_CHECKING:
+    import asyncio
+
     from .devfabric import DevServiceForwarder, DevServiceLease, DevServiceRegistry
 
 # The central fleet file, alone in its own directory (deploy.sh mounts the directory).
@@ -40,35 +44,131 @@ def _print_json(obj: Any) -> None:
     print(json.dumps(obj, indent=2, sort_keys=True))
 
 
-def _build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+#: `herdr-eng --help` sections. tests/test_cli_startup.py fails when a command is in none or in two of them.
+COMMAND_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("Everyday", ("ship", "handoff", "summary", "panes", "sweep", "review", "ci", "tests", "attention", "artifacts",
+                  "memory", "cleanup", "open-client", "doctor", "update")),
+    ("Views and sessions", ("agent-ops", "side-pane", "agent-pane", "web", "browser", "journal", "session", "name",
+                            "machines", "workspaces", "candidates", "architecture", "graph-artifact")),
+    ("Collaboration and assistant", ("assistant", "rooms", "teams", "collab", "access", "relay", "agar-badge",
+                                     "agar-session", "google", "communications", "corrections")),
+    ("Builds and disk", ("build-coordinate", "build-cleanup", "build-hygiene", "build-cache-report",
+                         "build-cache-inventory", "build-cache-evict", "build-cache-rustfs-provision",
+                         "build-cache-slurm-plan", "cargo-host", "disk-hygiene")),
+    ("Setup and fleet administration", ("settings", "secret", "workflow", "llm-env", "powerpack", "capabilities", "fleet",
+                                        "fleet-watch", "pi-rollout", "supervisor", "handoff-reap", "agent-mine",
+                                        "review-gate", "fabric", "devfabric", "control-plane")),
+)
+_COMMAND_NAMES = frozenset(name for _title, names in COMMAND_GROUPS for name in names)
+
+
+class _TopLevelParser(argparse.ArgumentParser):
+    """``--help`` lists the commands by group instead of as one flat list."""
+
+    def format_help(self) -> str:
+        helps = {a.dest: a.help or "" for action in self._actions if isinstance(action, argparse._SubParsersAction)
+                 for a in action._choices_actions}
+        width = max(shutil.get_terminal_size().columns - 2, 60)
+        lines = [self.format_usage(), self.description or "", ""]
+        for title, names in COMMAND_GROUPS:
+            lines.append(f"{title}:")
+            for name in names:
+                if name in helps:
+                    text = " ".join((helps[name] % {"prog": self.prog}).split())
+                    label, indent = f"  {name}", " " * 24
+                    if len(label) < 24:
+                        label, indent = "", f"{label:<24}"
+                    lines += [label] if label else []
+                    lines += textwrap.wrap(text, width, initial_indent=indent, subsequent_indent=" " * 24,
+                                           break_on_hyphens=False) or [indent.rstrip()]
+            lines.append("")
+        lines += ["options:", "  -h, --help             show this help message and exit",
+                  "  --version              show program's version number and exit", "",
+                  f"Run `{self.prog} <command> --help` for one command."]
+        return "\n".join(lines) + "\n"
+
+
+class _Skipped:
+    """Stands in for the parser of a command that is not being run: accepts every argparse call, records nothing."""
+
+    def __getattr__(self, _name: str) -> _Skipped:
+        return self
+
+    def __call__(self, *_args: Any, **_kwargs: Any) -> _Skipped:
+        return self
+
+
+_SKIPPED = _Skipped()
+
+
+class _Commands:
+    """The top-level subparsers, limited to ``only`` when given.
+
+    Building every command's parser imports about 240 modules and took ~0.45 s of each run, hooks on every tool call
+    included; one command needs only its own.
+    """
+
+    def __init__(self, sub: argparse._SubParsersAction, only: str | None) -> None:
+        self._sub, self._only = sub, only
+
+    def wants(self, name: str) -> bool:
+        return self._only is None or self._only == name
+
+    def add_parser(self, name: str, **kwargs: Any) -> Any:
+        return self._sub.add_parser(name, **kwargs) if self.wants(name) else _SKIPPED
+
+
+def _parse_args(argv: list[str]) -> argparse.Namespace:
+    """Parse with only the invoked command's parser. Help, unknown commands and leftover arguments use the whole tree,
+    so what they print does not depend on this shortcut."""
+    if argv and argv[0] in _COMMAND_NAMES:
+        args, extras = _build_parser(argv[0]).parse_known_args(argv)
+        if not extras:
+            return args
+    return _build_parser().parse_args(argv)
+
+
+def _build_parser(only: str | None = None) -> argparse.ArgumentParser:
+    """The whole command tree or, with ``only``, that one top-level command (every other one is skipped, unimported)."""
+    parser = _TopLevelParser(
         prog="herdr-eng",
         description="Super HerdR / HerdR Engineering — thin curated integration layer over Herdr")
     parser.add_argument("--version", action="version",
                         version=f"herdr-eng {__version__}")
-    sub = parser.add_subparsers(dest="command", required=True)
+    sub = _Commands(parser.add_subparsers(dest="command", required=True, metavar="command",
+                                          parser_class=argparse.ArgumentParser), only)
     sub.add_parser("communications", help="install, sync or inspect native agent communication audit")
 
-    from .assistant_cli import register as register_assistant_cli
-    register_assistant_cli(sub)
+    if sub.wants("assistant"):
+        from .assistant_cli import register
+        register(sub)
 
-    from .agent_ops_tui import register as register_agent_ops_tui
-    register_agent_ops_tui(sub)
+    if sub.wants("agent-ops"):
+        from .agent_ops_tui import register
+        register(sub)
 
-    from .pane_finder import register as register_pane_finder
-    register_pane_finder(sub)
+    if sub.wants("panes"):
+        from .pane_finder import register
+        register(sub)
 
-    from .fabric_update import register as register_fabric_update
-    register_fabric_update(sub)
+    if sub.wants("update"):
+        from .fabric_update import register
+        register(sub)
 
-    from .side_pane.cli import register as register_side_pane
-    register_side_pane(sub)
+    if sub.wants("side-pane"):
+        from .side_pane.cli import register
+        register(sub)
+    if sub.wants("agent-pane"):
+        from .agent_pane import register
+        register(sub)
 
-    from .agar_badge import register as register_agar_badge
-    register_agar_badge(sub)
+    if sub.wants("agar-badge"):
+        from .agar_badge import register
+        register(sub)
 
-    from .agar_session import register as register_agar_session
-    register_agar_session(sub)
+    if sub.wants("agar-session"):
+        from .agar_session import register
+        register(sub)
 
     p = sub.add_parser("build-cleanup", help="reclaim stale Rust build caches")
     cleanup_sub = p.add_subparsers(dest="cleanup_command", required=True)
@@ -79,15 +179,19 @@ def _build_parser() -> argparse.ArgumentParser:
         cp.add_argument("--dry-run", action="store_true")
         cp.set_defaults(func=_cmd_build_cleanup)
 
-    from .cleanup_command import register as register_cleanup_command
-    register_cleanup_command(sub)
-    from .disk_hygiene import register as register_disk_hygiene
-    register_disk_hygiene(sub)
-    from .handoff_reap import register as register_handoff_reap
-    register_handoff_reap(sub)
+    if sub.wants("cleanup"):
+        from .cleanup_command import register
+        register(sub)
+    if sub.wants("disk-hygiene"):
+        from .disk_hygiene import register
+        register(sub)
+    if sub.wants("handoff-reap"):
+        from .handoff_reap import register
+        register(sub)
 
-    from .build_cache_report_cli import register as register_build_cache_report
-    register_build_cache_report(sub)
+    if sub.wants("build-cache-report"):
+        from .build_cache_report_cli import register
+        register(sub)
 
     p = sub.add_parser("cargo-host", help="install or inspect harness-neutral Cargo caching")
     p.add_argument("arguments", nargs=argparse.REMAINDER)
@@ -97,8 +201,9 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("arguments", nargs=argparse.REMAINDER)
     p.set_defaults(func=_cmd_build_hygiene)
 
-    from .open_client import register_parser
-    register_parser(sub)
+    if sub.wants("open-client"):
+        from .open_client import register_parser
+        register_parser(sub)
 
     # build-coordinate ----------------------------------------------------
     # Cross-agent single-flight build gate: bound concurrent cargo/tsc builds
@@ -124,8 +229,6 @@ def _build_parser() -> argparse.ArgumentParser:
                         "run the command directly, ungated and unrecorded (spec 08)")
     p.add_argument("--trace-session", default=None, metavar="ID",
                    help="agent session id to record with --record (validated, non-secret ids only)")
-    p.add_argument("--trace-mission", default=None, metavar="ID",
-                   help="agent mission/task id to record with --record (validated)")
     p.add_argument("--status", action="store_true",
                    help="print current build-gate occupancy (and recorded-build summary) and exit")
     p.add_argument("--json", action="store_true",
@@ -218,8 +321,9 @@ def _build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=_cmd_llm_env)
 
     # secret ---------------------------------------------------------------
-    from .secrets_cli import register as _register_secret
-    _register_secret(sub)
+    if sub.wants("secret"):
+        from .secrets_cli import register
+        register(sub)
 
     # session run ----------------------------------------------------------
     p = sub.add_parser("session", help="run a command as a project session with the fabric "
@@ -227,7 +331,7 @@ def _build_parser() -> argparse.ArgumentParser:
     ssub = p.add_subparsers(dest="session_command", required=True)
     p2 = ssub.add_parser("run", help="herdr-eng session run --project P -- <command...>")
     p2.add_argument("--project", required=True)
-    p2.add_argument("--session", default=None); p2.add_argument("--mission", default=None)
+    p2.add_argument("--session", default=None)
     p2.add_argument("--key-mode", choices=["session", "project"], default=None,
                     help="session (default): mint per session, revoke at end; "
                          "project: reuse the cached project key")
@@ -261,7 +365,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("name", help="derive canonical workspace identity (spec 0010)")
     p.add_argument("--user"); p.add_argument("--spec-id"); p.add_argument("--spec-title")
     p.add_argument("--issue-number"); p.add_argument("--issue-title")
-    p.add_argument("--mission"); p.add_argument("--prompt")
+    p.add_argument("--prompt")
     p.add_argument("--repo"); p.add_argument("--short-task")
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=_cmd_name)
@@ -288,10 +392,12 @@ def _build_parser() -> argparse.ArgumentParser:
     rp.add_argument("--config", required=True)
     rp.set_defaults(func=_cmd_relay_status)
     # collab ---------------------------------------------------------------
-    from .collab_agents_client import add_collab_subparser as add_collab_agents_subparser
-    add_collab_agents_subparser(sub)
-    from .access_cli import add_access_subparser
-    add_access_subparser(sub)
+    if sub.wants("collab"):
+        from .collab_agents_client import add_collab_subparser
+        add_collab_subparser(sub)
+    if sub.wants("access"):
+        from .access_cli import add_access_subparser
+        add_access_subparser(sub)
     # fabric ---------------------------------------------------------------
     p = sub.add_parser("fabric", help="fabric trust helpers (control_plane.collab.fabric_trust)")
     fasub = p.add_subparsers(dest="fabric_command", required=True)
@@ -302,20 +408,26 @@ def _build_parser() -> argparse.ArgumentParser:
                     help="tailscaled LocalAPI socket (default: /var/run/tailscale/tailscaled.sock, /run/tailscale/tailscaled.sock)")
     fp.set_defaults(func=_cmd_fabric_whois_proxy)
     # corrections ----------------------------------------------------------
-    from .corrections_cli import register as _register_corrections
-    _register_corrections(sub)
+    if sub.wants("corrections"):
+        from .corrections_cli import register
+        register(sub)
 
     # google ---------------------------------------------------------------
-    from .google_setup_cli import register as _register_google
-    _register_google(sub)
-    from .fleet_watch.cli import register as _register_fleet_watch
-    _register_fleet_watch(sub)
-    from .pi_rollout_cli import register as _register_pi_rollout
-    _register_pi_rollout(sub)
-    from .supervisor.cli import register as _register_supervisor
-    _register_supervisor(sub)
-    from .settings_cli import register as _register_settings
-    _register_settings(sub)
+    if sub.wants("google"):
+        from .google_setup_cli import register
+        register(sub)
+    if sub.wants("fleet-watch"):
+        from .fleet_watch.cli import register
+        register(sub)
+    if sub.wants("pi-rollout"):
+        from .pi_rollout_cli import register
+        register(sub)
+    if sub.wants("supervisor"):
+        from .supervisor.cli import register
+        register(sub)
+    if sub.wants("settings"):
+        from .settings_cli import register
+        register(sub)
 
     # fleet ----------------------------------------------------------------
     p = sub.add_parser("fleet", help="one-command fleet onboarding + version sync")
@@ -464,6 +576,16 @@ def _build_parser() -> argparse.ArgumentParser:
     pd.add_argument("--json", action="store_true")
     pd.set_defaults(func=_cmd_fleet_drift)
 
+    # Issue #1093: retire the host-side GitHub polling services.
+    prp = fsub.add_parser(
+        "retire-pollers",
+        help="retire the host-side GitHub polling services (always-on review, AI review, "
+             "fleet update, autospec sync) - Issue #1093",
+    )
+    prp.add_argument("--dry-run", action="store_true", help="show what would be retired, retire nothing")
+    prp.add_argument("--json", action="store_true")
+    prp.set_defaults(func=_cmd_fleet_retire_pollers)
+
     recovery = fsub.add_parser("recover", help="plan or apply staggered outage recovery for Pi sessions")
     recovery.add_argument("recovery_command", nargs="?", choices=("plan", "apply", "run", "status"), default="plan")
     recovery.add_argument("--pi-revision", help="opt in to this exact immutable Pi release before recovery (planning only)")
@@ -549,22 +671,25 @@ def _build_parser() -> argparse.ArgumentParser:
     asub.add_parser("list", help="list stored artifacts").set_defaults(func=_cmd_art_list)
     p2 = asub.add_parser("retention", help="enforce retention policy")
     p2.set_defaults(func=_cmd_art_retention)
-    from .artifact_reports_client import add_report_subparser
-    add_report_subparser(asub)
-    from .artifact_shares_client import add_share_subparser
-    add_share_subparser(asub)
-    from .artifact_collab_client import add_collab_subparser
-    add_collab_subparser(asub)
-    from .artifact_members_client import add_members_subparser
-    add_members_subparser(asub)
-    from .artifact_delete_client import add_delete_subparsers
-    add_delete_subparsers(asub)
-    from .artifact_browse_client import add_browse_subparsers
-    add_browse_subparsers(asub)
-    from .teams_client import add_teams_subparser
-    add_teams_subparser(sub)
-    from .rooms_client import add_rooms_subparser
-    add_rooms_subparser(sub)
+    if sub.wants("artifacts"):
+        from .artifact_reports_client import add_report_subparser
+        add_report_subparser(asub)
+        from .artifact_shares_client import add_share_subparser
+        add_share_subparser(asub)
+        from .artifact_collab_client import add_collab_subparser
+        add_collab_subparser(asub)
+        from .artifact_members_client import add_members_subparser
+        add_members_subparser(asub)
+        from .artifact_delete_client import add_delete_subparsers
+        add_delete_subparsers(asub)
+        from .artifact_browse_client import add_browse_subparsers
+        add_browse_subparsers(asub)
+    if sub.wants("teams"):
+        from .teams_client import add_teams_subparser
+        add_teams_subparser(sub)
+    if sub.wants("rooms"):
+        from .rooms_client import add_rooms_subparser
+        add_rooms_subparser(sub)
     # system-graph artifact (P5): deterministic sanitized snapshot renderer.
     ga = sub.add_parser("graph-artifact", help="render a graph snapshot to validated HTML (system-graph P5)")
     gas = ga.add_subparsers(dest="graph_artifact_command", required=True)
@@ -1149,8 +1274,9 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--host", default=None); p.add_argument("--port", type=int, default=None)
     p.set_defaults(func=_cmd_web)
 
-    from .architecture import command as _architecture_command
-    _architecture_command.register(sub)
+    if sub.wants("architecture"):
+        from .architecture.command import register
+        register(sub)
 
     # control-plane --------------------------------------------------------
     p = sub.add_parser("control-plane",
@@ -1296,7 +1422,7 @@ def _build_parser() -> argparse.ArgumentParser:
                     help="dashboard: forward /api/v1/collab/* to the operator listener of the "
                          "isolated collab service (e.g. http://100.64.0.1:8082)")
     # No flag on purpose: the T11 delegation kill switch is YAML only (control_plane.collab.delegation_enabled).
-    p2.set_defaults(collab_delegation_enabled=False, collab_task_lease_seconds=None)
+    p2.set_defaults(collab_legacy_chat=False, collab_delegation_enabled=False, collab_task_lease_seconds=None)
     p2.add_argument("--collab-dashboard-host", action="append", default=[],
                     help="extra DNS name the dashboard may be reached by for collaboration "
                          "(IP literals and localhost always work; repeatable; DNS-rebinding guard)")
@@ -1353,25 +1479,6 @@ def _build_parser() -> argparse.ArgumentParser:
     p2.add_argument("--statement-timeout", type=float, default=_env_float("HERDR_WORKER_STATEMENT_TIMEOUT", 120.0),
                     help="seconds allowed per Postgres statement (default 120, env HERDR_WORKER_STATEMENT_TIMEOUT)")
     p2.set_defaults(func=_cmd_cp_worker)
-    p2 = csub.add_parser("feed-pi", help="publish a read-only Pi orchestration snapshot",
-                         description="Post a Pi snapshot using HERDR_CP_INGEST_KEY (ingest-role API key).")
-    p2.add_argument("--snapshot", required=True, help="path to orchestration-snapshot.json")
-    p2.add_argument("--url", default=None,
-                    help="control-plane base URL (default: host.json control_plane_url)")
-    p2.add_argument("--interval", type=float, default=0,
-                    help="seconds between snapshot reads (default: 0 = once)")
-    p2.add_argument('--allow-open', action='store_true',
-                    help='Allow publication without a key to an intentionally open trusted-network server')
-    p2.set_defaults(func=_cmd_cp_feed_pi)
-    p2 = csub.add_parser("mission-feed", help="publish read-only live Pi mission activity")
-    p2.add_argument("--control-plane", default=None,
-                    help="control plane URL (default: host.json control_plane_url)")
-    p2.add_argument("--host-id", default=None, help="host id (default: host.json host_id)")
-    p2.add_argument("--control-dir", default=None,
-                    help="native Pi control directory (default: Pi runtime directory)")
-    p2.add_argument("--interval", type=float, default=5.0)
-    p2.add_argument("--once", action="store_true")
-    p2.set_defaults(func=_cmd_cp_mission_feed)
     p2 = csub.add_parser("llm-proxy",
                          help="OpenAI-compatible fabric gateway: project keys, token accounting")
     p2.add_argument("--host", default="127.0.0.1")
@@ -1433,79 +1540,6 @@ def collab_approval_policy(args):
     from .control_plane.collab import ApprovalPolicy
     return ApprovalPolicy(auto_groups={args.collab_cognito_group, *(args.collab_approver_group or ())},
                           approver_groups=())
-
-
-def _cmd_cp_feed_pi(args) -> int:
-    import math
-    import time
-    from pathlib import Path
-
-    from .control_plane.pi_snapshot import post_envelopes, snapshot_to_envelopes
-    from .host_config import HostConfigUnavailable, resolve_control_plane
-
-    if not os.environ.get("HERDR_CP_INGEST_KEY", "").strip() and not args.allow_open:
-        print("Set HERDR_CP_INGEST_KEY to an ingest-role API key", file=sys.stderr)
-        return 2
-    if not math.isfinite(args.interval) or args.interval < 0 or args.interval > 2 ** 31 - 1:
-        print("--interval must be a finite non-negative number of seconds", file=sys.stderr)
-        return 2
-    try:
-        url = resolve_control_plane(args.url)
-    except HostConfigUnavailable:
-        print("Set --url or configure host.json control_plane_url", file=sys.stderr)
-        return 2
-    previous_payloads = None
-    while True:
-        try:
-            doc = json.loads(Path(args.snapshot).expanduser().read_text(encoding="utf-8"))
-            envelopes = snapshot_to_envelopes(doc)
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):
-            # File paths and malformed snapshot fields can contain secrets.
-            print("Cannot read a valid Pi snapshot; check --snapshot and its schema", file=sys.stderr)
-            return 2
-        try:
-            payloads = [{key: value for key, value in envelope.items() if key != 'occurred_at'}
-                        for envelope in envelopes]
-            posted = (0 if previous_payloads == payloads else
-                      post_envelopes(url, None, envelopes, allow_open=args.allow_open))
-            previous_payloads = payloads
-        except (ValueError, RuntimeError):
-            print("Snapshot ingest failed; check --url and HERDR_CP_INGEST_KEY", file=sys.stderr)
-            return 1
-        _print_json({"ok": True, "posted": posted})
-        if args.interval == 0:
-            return 0
-        time.sleep(args.interval)
-
-
-def _cmd_cp_mission_feed(args) -> int:
-    from pathlib import Path
-
-    from .host_config import (
-        ConfigRefresher,
-        HostConfigUnavailable,
-        exit_unavailable,
-        host_config,
-        host_config_or_none,
-        resolve_control_plane,
-    )
-    from .mission_activity_feed import run_feed
-    try:
-        url = resolve_control_plane(args.control_plane)
-        if args.control_plane and args.host_id:
-            # Fully explicit: runs without host.json; only the ingest key (if
-            # any) follows the config.
-            live = host_config_or_none()
-        else:
-            live = host_config()
-        host_id = args.host_id or live.host_id
-        refresher = None if args.once or live is None else ConfigRefresher(live)
-    except HostConfigUnavailable as exc:
-        return exit_unavailable(exc)
-    return run_feed(url, host_id=host_id,
-                    control_dir=Path(args.control_dir) if args.control_dir else None,
-                    interval=args.interval, once=args.once, refresher=refresher,
-                    follow_url=not args.control_plane)
 
 
 def _cmd_cp_llm_proxy(args) -> int:
@@ -1641,7 +1675,7 @@ def _cmd_session_run(args) -> int:
         _print_json({"code": "config", "message": str(exc)})
         return 1
     return run_session(cfg, project=args.project, command=command, session=args.session,
-                       mission=args.mission, disable=args.no_llm_env,
+                       disable=args.no_llm_env,
                        require=args.require_llm_env, key_mode=args.key_mode)
 
 
@@ -2395,7 +2429,7 @@ def _cmd_name(args) -> int:
     ident = derive_workspace_identity(
         user_name=args.user, spec_id=args.spec_id, spec_title=args.spec_title,
         issue_number=args.issue_number, issue_title=args.issue_title,
-        mission_title=args.mission, prompt=args.prompt,
+        prompt=args.prompt,
         repository=args.repo, short_task=args.short_task)
     final = WorkspaceNamer().apply(ident)
     if args.json:
@@ -2606,12 +2640,12 @@ def _cmd_fleet_update(args) -> int:
             ok = detail.get("ok", detail.get("rc") == 0)
             print(f"  [{'ok' if ok else 'warn':>4}] {step}: rc={detail.get('rc')}")
         if report.get("error"):
-            print(f"  !! {report["error"]}")
+            print(f"  !! {report['error']}")
         print("  --- fleet parity ---")
         for h in report.get("status", {}).get("hosts", []):
             print(f"  {h['host']:12} herdr-eng={h['herdr_eng']} build-gate={h['build_gate']} "
                   f"agent={h['agent']} revision={h.get('revision', 'unknown')} "
-                  f"cleanup={h.get('cleanup', 'unknown')} summary={h.get('summary', 'unknown')} "
+                  f"cleanup={h.get('cleanup', 'unknown')} summary={h.get('summary', 'unknown')} handoff={h.get('handoff', 'unknown')} "
                   f"rules={h.get('rules', 'unknown')}")
         fs = report.get("steps", {}).get("fleet_sync", {})
         if fs.get("rc") != 0 and fs.get("stderr"):
@@ -2712,6 +2746,50 @@ def _cmd_fleet_rollout(args) -> int:
     return 0 if args.rollout_command not in ("apply", "run") or report["status"] == "complete" else 2
 
 
+def _cmd_fleet_retire_pollers(args) -> int:
+    """Retire the host-side GitHub polling services (Issue #1093).
+
+    These services acted as the operator's GitHub user and shared its 5,000 REST calls/hour,
+    which the fleet exceeded. They are replaced by: local Opus review before push
+    (`herdr-eng ship`), Woodpecker as the only CI, GitHub native auto-merge, and CI deploy.
+
+    The command runs `scripts/retire-polling-services.sh retire` on the local host.
+    """
+    import subprocess
+    from pathlib import Path
+
+    repo_root = Path(__file__).resolve().parents[1]
+    script = repo_root / "scripts" / "retire-polling-services.sh"
+    if not script.exists():
+        print(f"retire-pollers: script not found: {script}", file=sys.stderr)
+        return 1
+
+    cmd = ["bash", str(script), "retire"]
+    if args.dry_run:
+        cmd.append("--dry-run")
+
+    if args.json:
+        # For JSON output, just report the action and let the script's output speak.
+        print(json.dumps({
+            "action": "retire" if not args.dry_run else "dry-run",
+            "script": str(script),
+            "units": [
+                "herdr-always-on-review",
+                "herdr-ai-review",
+                "herdr-eng-fleet-update",
+                "autospec-fleet-sync",
+            ],
+        }))
+        return 0
+
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    if result.stdout:
+        print(result.stdout, end="")
+    if result.stderr:
+        print(result.stderr, end="", file=sys.stderr)
+    return result.returncode
+
+
 def _cmd_fleet_drift(args) -> int:
     import urllib.request
 
@@ -2773,9 +2851,9 @@ def _cmd_fleet_status(args) -> int:
         for h in status.get("hosts", []):
             print(f"{h['host']:12} herdr-eng={h['herdr_eng']} build-gate={h['build_gate']} "
                   f"agent={h['agent']} revision={h.get('revision', 'unknown')} "
-                  f"cleanup={h.get('cleanup', 'unknown')} summary={h.get('summary', 'unknown')}")
+                  f"cleanup={h.get('cleanup', 'unknown')} summary={h.get('summary', 'unknown')} handoff={h.get('handoff', 'unknown')}")
         if not status.get("hosts"):
-            print(f"no hosts reported (playbook rc={status.get("rc")})")
+            print(f"no hosts reported (playbook rc={status.get('rc')})")
     return 0 if status.get("rc") == 0 else 1
 
 
@@ -4013,8 +4091,7 @@ def _cmd_build_coordinate(args) -> int:
             print(f"build-coordinate: could not exec {cmd[0]}: {exc}", file=sys.stderr)
             return 127
     from .build_metrics import make_trace
-    trace = make_trace(getattr(args, "trace_session", None),
-                       getattr(args, "trace_mission", None))
+    trace = make_trace(getattr(args, "trace_session", None))
     if getattr(args, "trace_session", None) and trace is None:
         print("build-coordinate: --trace-session ignored (not a plain non-secret id)",
               file=sys.stderr)
@@ -4847,6 +4924,7 @@ def _cmd_cp_checkpoint(args) -> int:
         result = refresh_checkpoint(dsn, **policy,
                                     **({"require_checkpoint": True} if require_checkpoint else {}),
                                     inspector_snapshots=_inspector_snapshot_settings(cp)[0],
+                                    **_inspector_table_options(cp),
                                     usage_raw_retention_days=_usage_raw_retention_from(cp),
                                     lock_wait=max(0.0, getattr(args, "lock_wait", 0.0) or 0.0))
     except (Exception, SystemExit) as exc:
@@ -5042,6 +5120,18 @@ def _collab_grant_wiring(cp: dict, dsn: str | None):
     return artifact_adapter.SyncArtifactAdapter(create), True
 
 
+def _inspector_write_mode(cp, *, collab_only, dsn):
+    from .control_plane.inspector_store_sql import InspectorWriteMode
+
+    try:
+        mode = InspectorWriteMode("journal" if collab_only else cp.get("inspector_write_mode", "journal"))
+    except ValueError:
+        raise SystemExit("inspector_write_mode must be journal, dual or tables") from None
+    if mode != InspectorWriteMode.JOURNAL and not dsn:
+        raise SystemExit("inspector_write_mode dual and tables require PostgreSQL")
+    return mode
+
+
 def _cmd_cp_web(args) -> int:
     """Serve the control-plane UI + structured /api/v1 + SSE (private-by-default).
 
@@ -5168,7 +5258,9 @@ def _cmd_cp_web(args) -> int:
     except ValueError as exc:
         raise SystemExit(f"fleet config {exc}") from None
     _require_durable_review_gate(cp, dsn)
-    source = _maybe_pg_source(dsn, inspector_snapshots=_inspector_snapshot_settings(cp)[0],
+    write_mode = _inspector_write_mode(cp, collab_only=args.collab_only, dsn=dsn)
+    source = _maybe_pg_source(dsn, inspector_tables=write_mode == "tables",
+                              inspector_snapshots=_inspector_snapshot_settings(cp)[0],
                               checkpoint_budgets=_checkpoint_budgets_from(cp))
     # When durable storage is wired, attach a write-through sink so every
     # ingested event persists to Postgres instead of dying with the in-memory
@@ -5178,6 +5270,7 @@ def _cmd_cp_web(args) -> int:
         from .control_plane.collab import FileEventLog
         sink = FileEventLog(args.collab_log_file)
     repo = ControlPlaneRepo(sink=sink, host_aliases=_host_aliases_from(cp),
+                            inspector_write_mode=write_mode,
                             inspector_limits=inspector_limits, journal_suppression=_journal_suppression(cp),
                             mission_activity_mirror=isinstance(cp.get("work_center"), dict)
                             and cp["work_center"].get("enabled") is True,
@@ -5193,9 +5286,20 @@ def _cmd_cp_web(args) -> int:
         async def create_artifact_store():
             import asyncpg
             conn = await asyncpg.connect(dsn)
+            if api_keys:
+                from .control_plane.open_owner import LEGACY_OWNER
+                try:
+                    legacy = await conn.fetchval(
+                        "SELECT EXISTS (SELECT FROM artifacts WHERE created_by=$1)", LEGACY_OWNER)
+                except BaseException:
+                    await conn.close()
+                    raise
+                if legacy:
+                    print("Warning: artifacts owned by the former open listener require adoption. "
+                          "Run python -m herdr_engineering.control_plane.open_owner --help", file=sys.stderr)
             return ArtifactStore(conn, rustfs)
 
-        artifact_adapter = SyncArtifactAdapter(create_artifact_store)
+        artifact_adapter = SyncArtifactAdapter(create_artifact_store, independent_metadata=True)
     from .control_plane.artifact_acl import ArtifactAcl
     from .control_plane.artifact_jobs import ArtifactJobManager
     from .control_plane.artifact_reviews import ArtifactReviewManager
@@ -5282,7 +5386,8 @@ def _cmd_cp_web(args) -> int:
                                access_dir=access_dir or None, access_operator=args.collab_operator_user,
                                roster_path=(os.path.join(args.collab_sync_dir, "members.json") if args.collab_sync_dir else None),
                                roster_group=args.collab_cognito_group,
-                               delegation_enabled=_delegation_switch(args, cp),
+                               legacy_chat=_collab_switch(args, cp, "legacy_chat"),
+                               delegation_enabled=_collab_switch(args, cp, "delegation_enabled"),
                                summary_fix=getattr(args, "collab_summary_fix", None),
                                **_collab_member_kwargs(cp, state_dir=(
                                    os.path.dirname(os.path.abspath(args.collab_log_file))
@@ -5306,7 +5411,8 @@ def _cmd_cp_web(args) -> int:
             raise SystemExit("collaboration with a durable sink requires the source to load "
                              "existing state; refusing to start empty over an existing log")
         collab = CollabService(StaticTokenAuthenticator(users), sink=sink,
-                               delegation_enabled=_delegation_switch(args, cp))
+                               legacy_chat=_collab_switch(args, cp, "legacy_chat"),
+                               delegation_enabled=_collab_switch(args, cp, "delegation_enabled"))
         collab.task_lease_seconds = _task_lease(args, cp)
     if collab is not None:
         history = getattr(args, "collab_replay_history", None) or "since_join"
@@ -5368,6 +5474,7 @@ def _cmd_cp_web(args) -> int:
                              assistant_config=_assistant_config(cp),
                              review_quorum=_review_quorum_config(cp),
                              single_operator=cp.get("single_operator") is True,
+                             history_retention_enabled=cp.get("history_retention_enabled") is True,
                              usage_retention=usage_retention, usage_prices=usage_prices, evolution=evolution, learning=learning, attention=attention,
                              ci_fix=ci_fix, missions=missions, github_pg_dsn=dsn, ci_log_tests=ci_log_tests,
                              public_port=args.collab_public_port,
@@ -5581,6 +5688,7 @@ COLLAB_CONFIG_KEYS = {
     "approver_groups": ("collab_approver_group", list),
     "dashboard_hosts": ("collab_dashboard_host", list),   # names the private dashboard may be opened by
     # T11 kill switch: bounded task delegation + artifact proposals. Default false = the feature does not exist.
+    "legacy_chat": ("collab_legacy_chat", bool),
     "delegation_enabled": ("collab_delegation_enabled", bool),
     # P05 crash takeover: seconds an accepted task may stay accepted before it is requeued (read once at startup)
     "task_lease_seconds": ("collab_task_lease_seconds", float),
@@ -5681,7 +5789,8 @@ STARTUP_ONLY_COLLAB_KEYS = frozenset(COLLAB_CONFIG_KEYS) - frozenset(HOT_COLLAB_
 
 
 # control_plane keys read ONCE at startup: editing them needs a restart (unlike HOT_COLLAB_SWITCHES)
-RESTART_REQUIRED_KEYS = ("review_quorum", "lineage_key_scopes", "api_keys", "ci_actions", "pg_dsn", "architecture", "gc")
+RESTART_REQUIRED_KEYS = ("review_quorum", "lineage_key_scopes", "api_keys", "ci_actions", "pg_dsn", "architecture", "gc",
+                         "history_retention_enabled")
 
 
 def _wire_collab_switches(collab, store, pinned=frozenset()) -> None:
@@ -5847,15 +5956,15 @@ def _task_lease(args, cp):
     return None if value is None else _task_lease_value(value)
 
 
-def _delegation_switch(args, cp) -> bool:
-    """The T11 kill switch from control_plane.collab.delegation_enabled (YAML only, default off). The
-    collab-only path has already folded it into ``args`` via _apply_collab_config; the combined path reads it here."""
-    if getattr(args, "collab_delegation_enabled", False):
+def _collab_switch(args, cp, key: str) -> bool:
+    """Both combined and collab-only servers honor the same default-off YAML switches."""
+    dest, _ = COLLAB_CONFIG_KEYS[key]
+    if getattr(args, dest, False) is True:
         return True
     collab = cp.get("collab") if isinstance(cp, dict) else None
-    value = collab.get("delegation_enabled", False) if isinstance(collab, dict) else False
+    value = collab.get(key, False) if isinstance(collab, dict) else False
     if not isinstance(value, bool):
-        raise SystemExit("fleet config control_plane.collab.delegation_enabled must be true or false")
+        raise SystemExit(f"fleet config control_plane.collab.{key} must be true or false")
     return value
 
 
@@ -5931,6 +6040,10 @@ def _heap_release_enabled(cp) -> bool:
         return heap_release_enabled(cp)
     except ValueError as exc:
         raise SystemExit(f"fleet config control_plane.{exc}") from None
+
+
+def _inspector_table_options(cp):
+    return {"inspector_tables": True} if cp.get("inspector_write_mode") == "tables" else {}
 
 
 def _inspector_snapshot_settings(cp) -> tuple[bool, float]:
@@ -6101,7 +6214,7 @@ def _worker_fabric_compactor(fleet_config_path):
     if not settings.enabled:
         return None
     publisher = None
-    if settings.publish_projection_checkpoint and cp.get("pg_dsn"):
+    if (settings.rebuild_checkpoint or settings.publish_projection_checkpoint) and cp.get("pg_dsn"):
         from .control_plane.projection_refresh import refresh_checkpoint
         dsn, aliases, limits = cp["pg_dsn"], _host_aliases_from(cp), cp.get("inspector_limits") or {}
         budgets = _checkpoint_budgets_from(cp)
@@ -6111,6 +6224,7 @@ def _worker_fabric_compactor(fleet_config_path):
         def publisher(lock_wait):
             return refresh_checkpoint(dsn, host_aliases=aliases, inspector_limits=limits, lock_wait=lock_wait,
                                       checkpoint_budgets=budgets, inspector_snapshots=snapshots,
+                                      **_inspector_table_options(cp),
                                       usage_raw_retention_days=retention_days)
     return FabricCompactor(settings, projection_publisher=publisher)
 
@@ -6133,7 +6247,7 @@ def _worker_inspector_archiver(fleet_config_path):
     if not settings.enabled:
         return None
     publisher = None
-    if settings.publish_projection_checkpoint and cp.get("pg_dsn"):
+    if (settings.rebuild_checkpoint or settings.publish_projection_checkpoint) and cp.get("pg_dsn"):
         from .control_plane.projection_refresh import refresh_checkpoint
         dsn, aliases, limits = cp["pg_dsn"], _host_aliases_from(cp), cp.get("inspector_limits") or {}
         budgets = _checkpoint_budgets_from(cp)
@@ -6143,6 +6257,7 @@ def _worker_inspector_archiver(fleet_config_path):
         def publisher(lock_wait):
             return refresh_checkpoint(dsn, host_aliases=aliases, inspector_limits=limits, lock_wait=lock_wait,
                                       checkpoint_budgets=budgets, inspector_snapshots=snapshots,
+                                      **_inspector_table_options(cp),
                                       usage_raw_retention_days=retention_days)
     return InspectorArchiver(settings, projection_publisher=publisher)
 
@@ -6200,7 +6315,7 @@ def _checkpoint_budgets_from(cp):
         raise SystemExit(f"fleet config {exc}") from None
 
 
-def _maybe_pg_source(dsn, *, inspector_snapshots=False, checkpoint_budgets=None):
+def _maybe_pg_source(dsn, *, inspector_snapshots=False, inspector_tables=False, checkpoint_budgets=None):
     """Build a PostgresSource from a DSN, or None if not provided."""
     if not dsn:
         return None
@@ -6208,7 +6323,7 @@ def _maybe_pg_source(dsn, *, inspector_snapshots=False, checkpoint_budgets=None)
 
     # Lazy: PostgresSource connects on its own persistent event loop when the
     # server first hydrates from Postgres, so connect+fetch share one loop.
-    return PostgresSource(dsn=dsn, inspector_snapshots=inspector_snapshots,
+    return PostgresSource(dsn=dsn, inspector_snapshots=inspector_snapshots, inspector_tables=inspector_tables,
                           checkpoint_budgets=checkpoint_budgets)
 
 
@@ -6229,7 +6344,8 @@ def _worker_snapshot_writer(fleet_config_path):
     if not enabled:
         return None
     limits = cp.get("inspector_limits") or {}
-    return SnapshotWriter(lambda: InspectorStore.from_config(limits), interval=interval)
+    return SnapshotWriter(lambda: InspectorStore.from_config(limits), interval=interval,
+                          tables=cp.get("inspector_write_mode") == "tables")
 
 
 def _parse_api_keys(single_key, pairs_str):
@@ -6251,25 +6367,24 @@ def _parse_api_keys(single_key, pairs_str):
 
 
 def _seed_demo(repo):
-    """Populate a fresh repo with demo missions/sessions/hosts/services."""
+    """Populate a fresh repo with demo sessions, hosts and services."""
+    from .control_plane.ids import new_id
+
     hid1 = repo.register_host("bender", "100.64.8.6")
     hid2 = repo.register_host("beast", "100.64.8.65")
     repo.record_telemetry(hid1, {"cpu_pct": 12, "mem_pct": 38, "disk_pct": 54})
     repo.record_telemetry(hid2, {"cpu_pct": 3, "mem_pct": 21, "disk_pct": 30})
 
-    mid = repo.create_mission("HerdR control-plane program",
-                              purpose="Spec 0190 — dev fabric control plane",
-                              stage="implementation")
-    sid = repo.create_session(mid, agent_role="orchestrator", model="gpt-4")
+    sid = new_id("session")
+    repo.upsert_session(sid, host_id=hid1, agent_role="orchestrator", model="gpt-4",
+                        workspace_id="w1", workspace_name="Control plane")
     repo.send_message(sid, "steer: focus on the durable Postgres bridge")
     repo.record_tool_call(sid, "edit", "bridge.py")
-    repo.set_mission_stage(mid, "review")
 
-    mid2 = repo.create_mission("Fleet telemetry rollout",
-                               purpose="Host health sampling across the fabric")
-    sid2 = repo.create_session(mid2, agent_role="implementer", model="claude")
+    sid2 = new_id("session")
+    repo.upsert_session(sid2, host_id=hid2, agent_role="implementer", model="claude",
+                        workspace_id="w2", workspace_name="Fleet telemetry")
     repo.send_message(sid2, "add CPU/RAM/disk sampling agent")
-    repo.set_mission_stage(mid2, "testing")
 
     repo.register_service("herdr-control-plane", hid1, 8080,
                           session_id=sid, status="healthy")
@@ -6512,7 +6627,8 @@ def _cmd_cp_worker(args) -> int:
                         checkpoint_budgets=_checkpoint_budgets_from(fleet_cp),
                         usage_raw_retention_days=_usage_raw_retention_from(fleet_cp),
                         heap_release=_heap_release_enabled(fleet_cp),
-                        inspector_snapshots=_inspector_snapshot_settings(fleet_cp)[0])
+                        inspector_snapshots=_inspector_snapshot_settings(fleet_cp)[0],
+                        **_inspector_table_options(fleet_cp))
                     refresh.start()
                 await run_worker(conn, interval=args.interval, stop=stop, worker_id=worker_id,
                                  connect=connect, rebind=rebind,
@@ -6561,13 +6677,12 @@ def main(argv: list[str] | None = None) -> int:
         return communications_main(communication_args[1:])
     if communication_args[:2] == ["handoff", "context-hook"]:
         return _retired_context_hook()  # hidden: not a registered subcommand, so it takes any arguments
-    parser = _build_parser()
     effective_argv = list(sys.argv[1:] if argv is None else argv)
     if effective_argv and effective_argv[0] == "assistant":
         parse_errors = io.StringIO()
         try:
             with contextlib.redirect_stderr(parse_errors):
-                args = parser.parse_args(effective_argv)
+                args = _parse_args(effective_argv)
         except SystemExit as exc:
             if not exc.code:
                 raise
@@ -6577,7 +6692,7 @@ def main(argv: list[str] | None = None) -> int:
                          "error": {"code": "argument_error", "message": reason}})
             return int(exc.code)
     else:
-        args = parser.parse_args(effective_argv)
+        args = _parse_args(effective_argv)
     try:
         return int(args.func(args) or 0)
     except KeyboardInterrupt:

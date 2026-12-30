@@ -6,7 +6,7 @@ version: 1
 dependencies:
   herdr-artifacts:
     source: "berlinguyinca/herdr-artifacts"
-    revision: "c6156ea"
+    revision: "c6156eafea4e3552f915a3e7c6d5a7a86f12c3c0"
     decision: ADOPT
     license: "MIT"
     maintenance: "active; standalone artifact skill"

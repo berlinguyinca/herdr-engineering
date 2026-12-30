@@ -267,9 +267,10 @@ def test_send_message_unknown_session_404(server):
 
 def test_analytics(server):
     c, repo = server
-    repo.create_mission("a")
-    status, _, body = c.get("/api/v1/analytics/missions")
-    assert json.loads(body)["total"] == 1
+    repo.upsert_session("a", status="active")
+    status, _, body = c.get("/api/v1/analytics/sessions")
+    assert status == 200
+    assert json.loads(body) == {"total": 1, "by_status": {"active": 1}}
     status, _, body = c.get("/api/v1/analytics/hosts")
     assert json.loads(body)["total"] == 0
 

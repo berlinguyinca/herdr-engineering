@@ -385,7 +385,11 @@ def test_each_started_agent_is_reported_to_the_fabric_as_a_session_on_its_pane(r
     assert len(ev) == 2 and {e["payload"]["host_id"] for e in ev} == {"bender", "beast"}
     e = ev[0]
     assert e["event_type"] == "session.start" and e["source"] == "collab-spawn"
-    assert e["payload"]["agent_role"] == "claude" and e["payload"]["mission_id"] == e["payload"]["pane_id"].split(":")[0]
+    assert e["payload"]["agent_role"] == "claude"
+    for event in ev:
+        record = event["payload"]
+        assert record["workspace_id"] == record["pane_id"].split(":", 1)[0]
+        assert set(record) == {"agent_role", "host_id", "pane_id", "workspace_id", "status", "summary"}
     assert e["entity_id"] == f"collab:{e['payload']['host_id']}:{e['payload']['pane_id']}"
     assert all("credential" not in json.dumps(x) for x in ev)
 
@@ -653,3 +657,24 @@ def test_link_targets_are_parsed_strictly():
         assert runner.link_target(bad) is None, bad
     assert runner.label_name("Fresh Name!") == "fresh-name" and runner.label_name("  ") is None
     assert runner.label_name("x" * 40) == "x" * 32 and runner.label_name(None) is None
+
+
+@pytest.mark.parametrize("workspace", ["wIndependent", None])
+def test_session_uses_only_the_reported_workspace(tmp_path, workspace):
+    from herdr_engineering.control_plane.api import ControlPlaneServer
+    from herdr_engineering.control_plane.repo import ControlPlaneRepo
+
+    repo = ControlPlaneRepo()
+    server = ControlPlaneServer(repo, host="127.0.0.1", port=0)
+    thread = threading.Thread(target=server.serve, daemon=True)
+    thread.start()
+    server.wait_until_ready()
+    try:
+        client = runner.Runner(f"http://127.0.0.1:{server.port}", tmp_path, "herdr", "ssh", WORKER, "test")
+        client.report_session("test", "wOther:p7", "pi", "worker", workspace_id=workspace)
+        session = repo.get_session("collab:test:wOther:p7")
+        assert session is not None
+        assert session.get("workspace_id") == workspace
+    finally:
+        server.shutdown()
+        thread.join(timeout=5)

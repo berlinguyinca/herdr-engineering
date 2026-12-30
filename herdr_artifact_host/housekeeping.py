@@ -19,10 +19,10 @@
 * **staging**: ``MemberService.sweep_staging``.
 * **blobs**: blob files with no ``artifact_blobs`` row and no manifest reference, older than ``blob_grace``, are
   deleted under the per-sha advisory lock publish holds (try-lock: a sha being published is skipped).
-* **versions**: only a *tombstoned* artifact whose ``purge_after`` hold has passed is collected: its versions are marked
+* **versions**: only a tombstoned or member-deleted artifact whose ``purge_after`` hold has passed is collected: its versions are marked
   ``purged`` and the blobs only they used are deleted (the ``artifact_blobs`` row and the file).  A tombstone with no
   ``purge_after`` (an imported one) is given the standard 30-day hold counted from the first pass that sees it and is
-  not purged on that pass.  Every version of a live (or retracted, archived) artifact is kept, so old versions count
+  not purged on that pass.  An undated retraction is kept, as are live and archived artifacts, so old versions count
   toward the quota.  Never purged: ``legal_hold`` artifacts, a version a pending or live share points at, and any blob a
   kept version's manifest still names.  A version whose blob is mid-publish (per-sha lock held) waits for the next pass.
 * **usage**: ``member_usage.bytes_used`` (current plus kept old versions of live artifacts) is recomputed under the member_usage row lock.
@@ -47,7 +47,7 @@ from .access_registry import AccessSnapshot
 from .blobs import BlobStore
 from .cognito import DirectorySnapshot
 from .db import LOCK_NS_BLOB, LOCK_NS_HOUSEKEEPING
-from .library import retained_bytes_sql
+from .library import retained_bytes_sql, version_bytes
 from .member_api import MemberService
 
 if TYPE_CHECKING:
@@ -424,7 +424,7 @@ class Housekeeper:
         due = await self.pool.fetch(
             "SELECT v.version_id FROM artifact_versions v JOIN artifacts a ON a.artifact_id = v.artifact_id "
             "WHERE v.state <> 'purged' AND NOT a.legal_hold "
-            "AND a.lifecycle = 'tombstoned' AND a.purge_after IS NOT NULL AND a.purge_after < $1 "
+            "AND a.lifecycle IN ('tombstoned','retracted') AND a.purge_after IS NOT NULL AND a.purge_after < $1 "
             "AND NOT EXISTS (SELECT 1 FROM shares s WHERE s.version_id = v.version_id "
             "                AND s.state IN ('pending','live')) "
             "ORDER BY v.created_at LIMIT $2",
@@ -457,23 +457,36 @@ class Housekeeper:
                         return False
                     held.append(sha)
                 async with conn.transaction():
+                    # Match publish/delete lock order. A concurrent purge may have
+                    # already settled this version when this transaction wakes.
                     await conn.execute(
-                        "SELECT 1 FROM artifacts a JOIN artifact_versions v ON v.artifact_id = a.artifact_id "
+                        "SELECT 1 FROM member_usage WHERE member_id=(SELECT a.owner FROM artifacts a "
+                        "JOIN artifact_versions v USING (artifact_id) WHERE v.version_id=$1) FOR UPDATE",
+                        version_id,
+                    )
+                    artifact = await conn.fetchrow(
+                        "SELECT a.owner, a.lifecycle FROM artifacts a JOIN artifact_versions v ON v.artifact_id = a.artifact_id "
                         "WHERE v.version_id=$1 FOR UPDATE OF a",
                         version_id,
                     )
                     done = await conn.execute(
                         "UPDATE artifact_versions v SET state='purged', purged_at=now() FROM artifacts a "
                         "WHERE v.version_id=$1 AND v.state <> 'purged' AND a.artifact_id = v.artifact_id "
-                        "AND NOT a.legal_hold AND a.lifecycle = 'tombstoned' "
+                        "AND NOT a.legal_hold AND a.lifecycle IN ('tombstoned','retracted') "
                         "AND a.purge_after IS NOT NULL AND a.purge_after < $2 "
                         "AND NOT EXISTS (SELECT 1 FROM shares s WHERE s.version_id = v.version_id "
                         "                AND s.state IN ('pending','live'))",
                         version_id,
                         now,
                     )
-                if done.rsplit(" ", 1)[-1] != "1":
-                    return False
+                    if done.rsplit(" ", 1)[-1] != "1":
+                        return False
+                    if artifact and artifact["lifecycle"] == "retracted":
+                        await conn.execute(
+                            "UPDATE member_usage SET bytes_retracted=greatest(bytes_retracted-$2,0), "
+                            "updated_at=now() WHERE member_id=$1",
+                            artifact["owner"], await version_bytes(conn, version_id),
+                        )
                 for sha in shas:
                     await self._drop_unused_blob(conn, sha)
                 return True

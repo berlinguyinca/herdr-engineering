@@ -37,6 +37,10 @@ def up(tree):
 def test_up_creates_the_token_dir_0700_before_compose(tree):
     tmp, _, home = tree
     d = home / ".config/herdr-engineering/fabric-gateway"
+    missing = up(tree)
+    assert missing.returncode != 0 and "0600" in missing.stderr
+    (d / "token").write_text(os.urandom(32).hex())
+    (d / "token").chmod(0o600)
     r = up(tree)
     assert r.returncode == 0, r.stderr
     assert d.is_dir() and (d.stat().st_mode & 0o777) == 0o700

@@ -92,7 +92,9 @@ function indexServerEvents(history) {
     if (!e || typeof e !== 'object' || typeof e.work_id !== 'string' || !e.work_id || !EVENT_KINDS.has(e.kind)) continue;
     const ms = parseTime(e.occurred_at);
     if (ms === null) continue;
-    if (e.source === 'session' && typeof e.mission_key === 'string' && e.mission_key) { ownedSessions.add(e.work_id); continue; }
+    // Old servers also sent workspace lifecycle events as missions. Count only the sessions inside them.
+    if (e.source === 'mission' && e.work_id.startsWith('mission:herdr-ws:')) continue;
+    if (e.source === 'session' && typeof e.mission_key === 'string' && e.mission_key && !e.mission_key.startsWith('herdr-ws:')) { ownedSessions.add(e.work_id); continue; }
     const key = `${e.work_id}\u0000${e.kind}`, prev = byKey.get(key);
     if (!prev) byKey.set(key, {ms, ref: e.evidence?.ref});
     else if (prev.ms !== ms) { conflict = true; if (ms < prev.ms) byKey.set(key, {ms, ref: e.evidence?.ref}); }

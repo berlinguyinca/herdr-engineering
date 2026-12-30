@@ -158,11 +158,13 @@ def test_real_deploy_installs_the_files_and_brings_the_host_up_before_the_contro
     ah = env["home"] / ".config/herdr-engineering/artifact-host"
     assert stat.S_IMODE(ah.stat().st_mode) == 0o700
     names = sorted(p.name for p in ah.iterdir() if p.is_file())
+    assert (ah / "relay-nginx.conf").read_bytes() == (_ds.ROOT / "deploy/artifact-host/relay/nginx.conf").read_bytes()
     assert names == [
         "db-admin-password",
         "internal.json",
         "migrate.json",
         "public.json",
+        "relay-nginx.conf",
         "roles.sql",
     ]
     for p in ah.iterdir():

@@ -274,7 +274,7 @@ if [ "$PATH_LINK" = 1 ] && [ "$SKILLS_ONLY" = 0 ]; then
     [ -x "$candidate" ] && { chosen="$candidate"; break; }
   done
   destination_is_ours() { # whether what sits on PATH came from this script's own installs
-    local probe="${1:-$destination}"
+    local probe="$destination"
     if [ -L "$destination" ]; then
       # Judge a link by where it points: a PATH entry left by an earlier install of ours resolves into the
       # cache or the interpreter's bin, and is not "somebody else's file" however it is spelled.

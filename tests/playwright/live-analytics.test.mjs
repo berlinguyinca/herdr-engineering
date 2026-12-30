@@ -1,5 +1,5 @@
 // Task 9: Analytics pages and non-Pi mission detail refresh in place. Identical
-// data writes nothing, a changed counter writes only its node, stage bars are a
+// data writes nothing, a changed counter writes only its node, model bars are a
 // share of the total, and mission detail keeps open disclosures without a spinner.
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
@@ -8,7 +8,7 @@ import {boot,until,observe,mutationCount,liveRefresh,sleep} from './helpers/live
 
 function analyticsState(){
  return {
-  missions:{total:6,completed:2,completion_rate:33,by_stage:{implementation:1,review:3,done:2}},
+  sessions:{total:4,by_status:{working:3,blocked:1}},
   models:{models:{'gpt-x':{sessions:3,messages:10},'qwen':{sessions:1,messages:2}},total_sessions:4},
   hosts:{total:3,healthy:2,unavailable:1},
   tokens:{total:{requests:10,input_tokens:1000,output_tokens:500},by_project:{herdr:{requests:10,input_tokens:1000,output_tokens:500,reasoning_tokens:0,failed:0}},by_model:{},by_day:{}},
@@ -24,7 +24,7 @@ const api=state=>p=>{
 test('every analytics page refreshes with zero DOM writes when the payload is identical',async()=>withPage(async(page,base)=>{
  const state=analyticsState();
  await boot(page,base,'/analytics',api(state));
- for(const [hash,title] of [['/analytics','Analytics'],['/analytics/tokens','Token usage'],['/analytics/models','Model analytics'],['/analytics/hosts','Host analytics'],['/analytics/missions','Analytics']]){
+ for(const [hash,title] of [['/analytics','Analytics'],['/analytics/tokens','Token usage'],['/analytics/models','Model analytics'],['/analytics/hosts','Host analytics'],['/analytics/sessions','Session status']]){
   await page.evaluate(h=>{if(location.hash!=='#'+h)location.hash=h;},hash);
   await until(()=>page.locator('#view h1').first().innerText().then(t=>t===title).catch(()=>false),`${hash} page`);
   await until(()=>page.locator('#view herdr-freshness').count().then(n=>n===1),`${hash} chip`);
@@ -36,23 +36,24 @@ test('every analytics page refreshes with zero DOM writes when the payload is id
  }
 }));
 
-test('one changed counter mutates only its node; stage bars are a share of the total',async()=>withPage(async(page,base)=>{
+test('one changed counter mutates only its node; model bars are a share of the total',async()=>withPage(async(page,base)=>{
  const state=analyticsState();
  await boot(page,base,'/analytics',api(state));
  await page.locator('.an-stage .hd-stage-bar').first().waitFor();
  const widths=await page.locator('.an-stage .hd-stage-bar > *').evaluateAll(bars=>bars.map(b=>parseFloat(b.style.width)));
- assert.equal(widths.length,3);
- const expected=[1/6*100,3/6*100,2/6*100];
+ assert.equal(widths.length,2);
+ const expected=[3/4*100,1/4*100];
  widths.forEach((w,i)=>assert.ok(Math.abs(w-expected[i])<0.2,`bar ${i}: ${w} vs ${expected[i]}`));
  assert.ok(Math.abs(widths.reduce((a,b)=>a+b,0)-100)<0.5,'bars sum to 100%');
 
  await sleep(50);
- state.missions.completed=3;
+ assert.equal(await page.locator('[data-analytics-panel="completion"]').count(),0);
+ state.hosts.healthy=3;
  await observe(page);
  await liveRefresh(page);
  await page.clock.runFor(400);// the changed counter counts up (about 300 ms) to its new value; the
  // count-up swaps the field's text node, so the replaced (now detached) node's record is the field's own write
- const r=await page.evaluate(()=>{const field=document.querySelector('[data-field="missions.completed"]');return {
+ const r=await page.evaluate(()=>{const field=document.querySelector('[data-field="hosts.healthy"]');return {
   text:field.textContent,count:window.__muts.length,outside:window.__muts.filter(m=>!field.contains(m.target)&&m.target.isConnected).map(m=>`${m.type}:${m.target.nodeName}`)};});
  assert.equal(r.text,'3');
  assert.ok(r.count>0);
@@ -158,14 +159,14 @@ test('analytics dashboard: a changed counter flashes and counts up; a metric til
  const state=analyticsState();
  await page.addInitScript(()=>{localStorage.setItem('herdr.calm','off');});
  await boot(page,base,'/analytics',api(state));
- await page.locator('[data-field="missions.total"]').waitFor();
+ await page.locator('[data-field="models.total_sessions"]').waitFor();
  await sleep(50);
  await watchFlash(page);
- state.missions.total=16;
+ state.models.total_sessions=16;
  await liveRefresh(page);
- assert.deepEqual(await page.evaluate(()=>[...new Set(window.__flashed)]),['undefined|undefined|missions.total']);
+ assert.deepEqual(await page.evaluate(()=>[...new Set(window.__flashed)]),['undefined|undefined|models.total_sessions']);
  await page.clock.runFor(400);
- assert.equal(await page.locator('[data-field="missions.total"]').textContent(),'16');
+ assert.equal(await page.locator('[data-field="models.total_sessions"]').textContent(),'16');
  await page.evaluate(()=>{location.hash='/analytics/hosts';});
  await page.locator('herdr-metric[label="Healthy"] .hd-metric__value').waitFor();
  await sleep(50);

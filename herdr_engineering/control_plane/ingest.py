@@ -431,7 +431,11 @@ class IngestService:
                     # Usage projections must keep the envelope's (possibly backdated)
                     # timestamp so retention ages them out correctly; the durable event
                     # carries it but add_token_usage/add_resource_usage read payload only.
-                    if entity_type in ("token_usage", "resource_usage") and isinstance(payload, dict) \
+                    if entity_type == "resource_usage" and isinstance(payload, dict):
+                        from .repo import _normalize_occurred_at
+                        if not _normalize_occurred_at(payload.get("occurred_at")):
+                            payload = {**payload, "occurred_at": env.get("occurred_at") or env.get("received_at")}
+                    if entity_type == "token_usage" and isinstance(payload, dict) \
                             and not payload.get("occurred_at"):
                         payload = {**payload, "occurred_at": env.get("occurred_at") or env.get("received_at")}
                     result = self._dispatch(entity_type, entity_id, event_type, payload, source,
@@ -813,7 +817,7 @@ class IngestService:
             summary=payload.get("summary"), attach=payload.get("attach"),
             source=source, **_git_identity(payload), worktree_id=_worktree_id(payload),
             **{k: payload.get(k) for k in (
-                "pane_id", "terminal_id", "herdr_session", "machine", "agent_session",
+                "pane_id", "terminal_id", "herdr_session", "machine", "agent_session", "workspace_id", "workspace_name",
                 "revision", "interactive_ready", "launch_pending", "state_change_seq",
                 "transcript", "parent_session_id", "name", "runtime")})
 
@@ -831,7 +835,7 @@ class IngestService:
         return self.repo.upsert_mission(
             entity_id, title=payload.get("title") or "",
             purpose=payload.get("purpose") or "", stage=stage,
-            cwd=payload.get("cwd"), source=source, **_git_identity(payload))
+            cwd=payload.get("cwd"), source=source, discipline=payload.get("discipline"), **_git_identity(payload))
 
     def _ingest_service(self, entity_id, event_type, payload) -> dict:
         """A ``service`` envelope maps idempotently to a (host, name) service.

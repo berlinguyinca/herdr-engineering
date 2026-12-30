@@ -87,7 +87,7 @@ export function renderMembersTable(members) {
 export function renderMemberLinks(links, { empty = 'No links' } = {}) {
   if (!links.length) return `<p>${esc(empty)}</p>`;
   const rows = links.map(row => `<tr><td>${esc(row.created_by)}</td>`
-    + `<td><a href="#/artifacts/${encodeURIComponent(row.artifact_id ?? '')}">${esc(row.title || row.artifact_id)}</a></td>`
+    + `<td data-wrap><a href="#/artifacts/${encodeURIComponent(row.artifact_id ?? '')}">${esc(row.title || row.artifact_id)}</a></td>`
     + `<td>${esc(row.audience)}</td><td>${esc(day(row.created_at))}</td><td>${row.expires_at ? esc(day(row.expires_at)) : 'no expiry'}</td>`
     + `<td><button type="button" class="hd-btn hd-btn--danger" data-members-action="revoke" data-member="${esc(row.created_by)}" data-share-id="${esc(row.share_id)}">Revoke</button></td></tr>`);
   return '<div class="hd-table-wrap"><table class="hd-table"><thead><tr><th>Member</th><th>Artifact</th><th>Audience</th><th>Created</th><th>Expires</th><th></th></tr></thead>'
@@ -107,7 +107,7 @@ function limitsForm(usage) {
 
 function artifactRows(member, artifacts) {
   if (!artifacts.length) return '<p>No artifacts</p>';
-  const rows = artifacts.map(a => `<tr><td>${esc(a.title || a.artifact_id)}<div class="hd-hint">${esc(a.artifact_id)}</div></td>`
+  const rows = artifacts.map(a => `<tr><td data-wrap>${esc(a.title || a.artifact_id)}<div class="hd-hint">${esc(a.artifact_id)}</div></td>`
     + `<td>${esc(a.lifecycle)}</td><td>${esc(humanBytes(a.bytes))}</td><td>`
     + (PURGEABLE.has(a.lifecycle)
       ? `<button type="button" class="hd-btn hd-btn--danger" data-members-action="purge" data-member="${esc(member)}" data-artifact-id="${esc(a.artifact_id)}">Purge</button>`

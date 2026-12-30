@@ -21,7 +21,7 @@
 17 3 * * * timeout -k 30 1800 /opt/herdr-jobs/memory-backup.sh backup --if-present
 
 # control-plane database + object store backup (~/.local/share/herdr-engineering/backups/control-plane)
-47 3 * * * timeout -k 30 3600 /opt/herdr-jobs/memory-backup.sh backup --target control-plane
+47 3 * * * timeout -k 30 3600 /opt/herdr-jobs/memory-backup.sh backup --target control-plane --keep 7
 
 # fabric gateway certificates: Let's Encrypt via Route 53 (dedicated key), `tailscale cert`, the private-CA leaf. The unit was
 # hourly with 5 min of random delay; a fixed minute is enough. Skips itself on a host without the private CA.

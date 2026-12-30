@@ -296,7 +296,8 @@ def test_removed_allow_rule_is_not_drift_and_never_re_added(home):
     assert "permissions" not in json.loads(settings(home).read_text())
 
 
-def test_reminder_says_ci_merges_only_at_mode_on():
+def test_reminder_says_ship_arms_auto_merge_only_at_mode_on():
     text = wh.REMINDER
     assert "mode: on" in text and "gh pr merge --auto --squash" in text
-    assert "CI merges, never merge by hand" not in text
+    assert "does `ship` also arm GitHub auto-merge" in text
+    assert "CI merge" not in text

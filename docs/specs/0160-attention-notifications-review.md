@@ -11,12 +11,12 @@ Normalize actionable conditions such as:
 - agent blocked or awaiting input;
 - explicit approval/review requested;
 - failed tests after worker completion;
-- failed CI for an active mission;
+- failed CI for a linked change;
 - dev preview/browser validation failure;
 - unhealthy host/service that affects active work;
 - completed candidate set ready for comparison.
 
-Attention items link to the exact session/mission/test/CI/review evidence and have lifecycle (`open`, `acknowledged`, `resolved`, `superseded`).
+Attention items link to the exact session, test, CI run or review evidence and follow a lifecycle (`open`, `acknowledged`, `resolved`, `superseded`).
 
 ## Notifications
 

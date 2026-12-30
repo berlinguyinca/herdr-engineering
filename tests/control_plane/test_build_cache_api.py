@@ -171,9 +171,9 @@ def test_builds_pagination_filters_and_allowlist(served):
     base, state, _ = served
     rows = []
     for i in range(1, 8):
-        rows.append(_started(i, trace={"session": "sess-a" if i % 2 else "sess-b", "mission": "m1"}))
+        rows.append(_started(i, trace={"session": "sess-a" if i % 2 else "sess-b", "private": "discard"}))
         rows.append(_finished(i, code=1 if i == 3 else 0, argv=["cargo", f"--token={SECRET}"], env={"X": SECRET},
-                              trace={"session": "sess-a" if i % 2 else "sess-b", "mission": "m1"}))
+                              trace={"session": "sess-a" if i % 2 else "sess-b", "private": "discard"}))
     _write_builds(state, rows)
     page = call(base, "GET", "/api/v1/build-cache/builds?limit=3", "k-view")[1]
     assert [b["build_id"] for b in page["builds"]] == ["b7", "b6", "b5"]      # newest first
@@ -186,7 +186,7 @@ def test_builds_pagination_filters_and_allowlist(served):
     assert {b["build_id"] for b in sess["builds"]} == {"b2", "b4", "b6"}
     failed = call(base, "GET", "/api/v1/build-cache/builds?status=failed", "k-view")[1]
     assert [b["build_id"] for b in failed["builds"]] == ["b3"]
-    assert call(base, "GET", "/api/v1/build-cache/builds?mission=nope", "k-view")[1]["builds"] == []
+    assert call(base, "GET", "/api/v1/build-cache/builds?session=nope", "k-view")[1]["builds"] == []
     raw = json.dumps(page)
     assert SECRET not in raw and "argv" not in raw and '"env"' not in raw
     one = call(base, "GET", "/api/v1/build-cache/builds/b3", "k-view")[1]
@@ -194,7 +194,7 @@ def test_builds_pagination_filters_and_allowlist(served):
     assert call(base, "GET", "/api/v1/build-cache/builds/missing", "k-view")[0] == 404
 
 
-@pytest.mark.parametrize("query", ["limit=0", "limit=201", "limit=x", "cursor=zzz", "cursor=-1"])
+@pytest.mark.parametrize("query", ["limit=0", "limit=201", "limit=x", "cursor=zzz", "cursor=-1", "unsupported=value", "unsupported=", "unsupported", "session=", "session=a&session=b"])
 def test_builds_bad_pagination_is_400(served, query):
     base, _, _ = served
     assert call(base, "GET", f"/api/v1/build-cache/builds?{query}", "k-view")[0] == 400
@@ -261,8 +261,8 @@ def test_new_build_lines_become_redacted_events(served):
     _write_builds(state, [_started(1), _finished(1)])
     call(base, "GET", "/api/v1/build-cache/status", "k-view")               # baseline: history is not replayed
     assert not [e for e in repo.recent_events(limit=100) if e["entity_type"] == "build_cache"]
-    _write_builds(state, [_started(2, trace={"session": "s1", "mission": "m1"}),
-                          _finished(2, trace={"session": "s1", "mission": "m1"}, argv=[SECRET], note=SECRET)])
+    _write_builds(state, [_started(2, trace={"session": "s1", "private": "discard"}),
+                          _finished(2, trace={"session": "s1", "private": "discard"}, argv=[SECRET], note=SECRET)])
     call(base, "GET", "/api/v1/build-cache/builds", "k-view")
     evs = [e for e in repo.recent_events(limit=100) if e["entity_type"] == "build_cache"]
     assert sorted(e["event_type"] for e in evs) == ["build_cache.build_finished", "build_cache.build_started"]
@@ -270,7 +270,7 @@ def test_new_build_lines_become_redacted_events(served):
     assert SECRET not in json.dumps(evs) and "argv" not in json.dumps(evs)
     fin = next(e for e in evs if e["event_type"].endswith("finished"))
     assert fin["payload"]["build_id"] == "b2" and fin["payload"]["exit_code"] == 0
-    assert fin["payload"]["trace"] == {"session": "s1", "mission": "m1"}
+    assert fin["payload"]["trace"] == {"session": "s1"}
     call(base, "GET", "/api/v1/build-cache/builds", "k-view")               # same lines never published twice
     assert len([e for e in repo.recent_events(limit=100) if e["entity_type"] == "build_cache"]) == 2
 
@@ -459,7 +459,7 @@ def test_ingested_builds_show_up_per_host_redacted_and_filterable(tmp_path):
     svr, base, repo = _serve_ingest(tmp_path, {"enabled": True})
     try:
         _write_builds(tmp_path / "state", [_started(1), _finished(1)])        # local host h1
-        sec = _rec("h2", 1, argv=[SECRET], note=SECRET, trace={"session": "s9", "mission": "m9"})
+        sec = _rec("h2", 1, argv=[SECRET], note=SECRET, trace={"session": "s9", "private": "discard"})
         spoof = _rec("h1", 2)                                                  # claims to be the local host
         code, out = call(base, "POST", REPORT, "k-host", {"host_id": "h2", "builds": [sec, spoof]})
         assert code == 200 and out["accepted"] == 2
@@ -469,7 +469,7 @@ def test_ingested_builds_show_up_per_host_redacted_and_filterable(tmp_path):
         only = call(base, "GET", "/api/v1/build-cache/builds?host=h2", "k-view")[1]
         assert {b["host"] for b in only["builds"]} == {"h2"}
         one = call(base, "GET", "/api/v1/build-cache/builds/h2-b1", "k-view")[1]
-        assert one["host"] == "h2" and one["trace"] == {"session": "s9", "mission": "m9"}
+        assert one["host"] == "h2" and one["trace"] == {"session": "s9"}
         assert SECRET not in json.dumps(everything) and "argv" not in json.dumps(everything)
         hosts = call(base, "GET", "/api/v1/build-cache/hosts", "k-view")[1]
         reported = [h for h in hosts["hosts"] if h.get("source") == "reported"]

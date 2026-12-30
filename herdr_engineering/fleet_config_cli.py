@@ -199,7 +199,7 @@ COLLAB_KEYS = frozenset({"cognito_pool", "cognito_clients", "cognito_group", "co
                          "fabric_trust",   # machine short names only, no secret
                          "skills",
                          "summary_fix",   # summary_fix: ids of the operator's summary-fix room and agent, no secret
-                         "delegation_enabled",
+                         "legacy_chat", "delegation_enabled",
                          "access_enforce",  # bool: the artifact host's member web obeys the access registry
                          "access_dir",    # container path of the access registry directory (/access); no secret
                          "members",       # plan 5 member web: carries session_secret (the slice is 0600, collab-public only)

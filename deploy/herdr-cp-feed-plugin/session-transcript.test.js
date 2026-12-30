@@ -1,13 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, appendFileSync, rmSync, symlinkSync } from 'node:fs';
+import { realpathSync, mkdtempSync, mkdirSync, writeFileSync, appendFileSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { normalizeRecord, createTranscriptCollector, resolveTranscript } from './session-transcript.js';
 
 const id = '12345678-1234-1234-1234-123456789abc';
 function fixture(t, agent = 'codex') {
-  const home = mkdtempSync(join(tmpdir(), 'transcript-'));
+  const home = mkdtempSync(join(realpathSync(tmpdir()), 'transcript-'));
   t.after(() => rmSync(home, { recursive:true, force:true }));
   const root = join(home, ...({codex:['.codex','sessions'],pi:['.pi','agent','sessions'],claude:['.claude','projects']}[agent]));
   mkdirSync(root, {recursive:true});
@@ -258,7 +258,7 @@ test('Claude PID descriptors require current process lifetime and machine namesp
   writeFileSync(descriptor,JSON.stringify(evidence));
   assert.equal(await resolveTranscript('claude',null,{...options,platform:'darwin'}),null);
   assert.equal(await resolveTranscript('claude',null,{...options,pids:[43]}),null);
-  const collect=createTranscriptCollector({home:f.home,procRoot,machineIdPath,queryProcess:async()=>({result:{process_info:{foreground_processes:[{pid:42}]}}})});
+  const collect=createTranscriptCollector({home:f.home,procRoot,platform:options.platform,machineIdPath,queryProcess:async()=>({result:{process_info:{foreground_processes:[{pid:42}]}}})});
   const captured=await collect('d',{...f.pane,agent_session:null},'s');
   assert.equal(captured.envelopes[0].payload.events[0].text,'recovered');
 });

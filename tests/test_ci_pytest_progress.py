@@ -756,3 +756,15 @@ def test_an_explicit_progress_dir_is_never_pruned(tmp_path: Path) -> None:
     )
     assert done.returncode == 0, done.stderr
     assert len([p for p in mine.iterdir() if p.is_dir()]) == 4
+
+
+def test_failure_names_survive_a_lost_summary(tmp_path: Path) -> None:
+    _project(tmp_path, {"test_target.py": (
+        "import os\n"
+        "def test_target():\n    assert False\n"
+        "def test_abort_before_summary():\n    os._exit(27)\n"
+    )})
+    artifact = tmp_path / "failures.jsonl"
+    run = _run(tmp_path, env={"HERDR_PYTEST_PROGRESS_FAILURES": str(artifact)}, args=["-p", PLUGIN])
+    assert run.returncode == 27
+    assert json.loads(artifact.read_text()) == {"nodeid": "tests/test_target.py::test_target", "phase": "call"}

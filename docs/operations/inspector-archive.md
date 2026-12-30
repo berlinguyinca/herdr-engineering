@@ -18,8 +18,8 @@ control_plane:
     chunk_rows: 5000          # rows per transaction
     chunk_pause_seconds: 0.25
     max_pass_seconds: 300
-    rebuild_checkpoint: true            # rebuild the recovery checkpoint after a drained pass
-    keep_checkpoints: 2
+    rebuild_checkpoint: true            # request projection publication after a drain
+    keep_checkpoints: 2                # compatibility only, legacy generations stay intact
     publish_projection_checkpoint: true # publish a fresh projection checkpoint after a drained pass
     projection_lock_wait_seconds: 60
 ```
@@ -46,7 +46,7 @@ left. An advisory lock keeps two workers from running it at once.
   archiving does not force a rebuild.
 - **Projection checkpoints:** an inspector delete is logged as a `D` change, and a tail with
   one refuses incremental recovery. After a drained pass the job publishes a new checkpoint
-  (and rebuilds the recovery checkpoint) so the next boot still uses a checkpoint.
+  if either publication flag is true. The legacy cache stays unchanged.
 - **Compaction:** the archive purge no longer deletes inspector rows.
 - **PR 7 on-demand history (`inspector_history.fetch_page`):** it reads `fabric_events` only.
   Until it also reads `fabric_events_archive`, history older than `min_age_days` ends at the

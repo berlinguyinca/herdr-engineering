@@ -345,9 +345,14 @@ Found by the round-3 review's gates (fourth round):
 
 ## CI
 
+A failed visual comparison writes the actual and difference PNGs for each failing viewport or region beside the gate journal.
+Look for the full paths in the step output. The script compares surface names with changed paths to suggest where to start.
+A missing match may indicate a shared layout change. This hint does not establish the cause of a failure.
+When the shared journal volume is unavailable, the fallback is local to the worker and may disappear after the run.
+
 `.woodpecker/ui-gates.yml` runs `bash scripts/ci/ui-gates.sh` (which runs `npm run test:ui-gates`, then `npm run ui-gates:baselines:check`,
 then fails on any change under `docs/assets/screenshots`) on Woodpecker, for pull requests that touch the page, its tests, the control
-plane or the baselines, and by hand. GitHub Actions is disabled organisation-wide and is not used. The definition follows the shape of
+plane or the baselines, on pushes to main and by hand. GitHub Actions is disabled organisation-wide and is not used. The definition follows the shape of
 the organisation's other pipelines that were read (`image: bash`, `skip_clone` plus a plain git checkout, step logic in a script in
 the repository, no docker, apt or sudo on the exec hosts). It has run on a Woodpecker agent: the first run failed
 `baselines:check` on all 88 pages because that host's fontconfig rendering settings differed from the workstation's; `launch()` now pins
@@ -388,3 +393,22 @@ a merge with `main`, so a run measures the branch as it forked. The script there
 the harness files (`.woodpecker`, `scripts/ci`, `tests/playwright/ui-gates-lib.mjs`, `tests/visual`, `package.json`) and prints a NOTICE
 listing what `main` has changed since. When a fix to the harness has merged, merge `main` into your branch and push before trusting a
 red or slow run: Woodpecker does not re-run a pipeline when only `main` moves.
+
+## Main branch and deployment
+
+Woodpecker runs the visual suite for every push to main. Only pull requests can
+take the path-based exemption. After fetching origin, run
+`scripts/main-gate-check.sh HEAD` to check the base of a branch that changes
+`packages/`. To check the main revision itself, use
+`scripts/main-gate-check.sh origin/main`. These commands report UI evidence only.
+Other required checks still apply.
+
+The control-plane launcher checks named main refs and commits equal to the published
+main tip, including a pinned SHA. Before staging the target, it compares
+that commit with GitHub's published main status via the authenticated GitHub CLI
+and verifies the linked Woodpecker push workflow and UI step directly. A red,
+pending, missing, inaccessible or stale result stops the rollout. A dry run does
+not check deployment readiness. Other pins use a read-only remote lookup even
+with `--no-fetch`. An unreachable upstream stops manual rollouts. Automatic
+rollback does not make this lookup. This check takes effect on the deployment
+host when its pinned launcher is updated.

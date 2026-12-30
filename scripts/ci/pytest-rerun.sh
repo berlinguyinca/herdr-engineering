@@ -88,7 +88,7 @@ herdr_pytest_run_fast() {
       echo "== pytest: ${#ids[@]} test(s) failed in the fast pass (${ids[*]}); retrying their ${#files[@]} test file(s) once, serially and whole, so same-module pollution reproduces: ${files[*]} =="
       ids_file="$(mktemp "${TMPDIR:-/tmp}/herdr-pytest-failed.XXXXXX")"
       "$runner" env "PYTHONPATH=$HERDR_PYTEST_PLUGIN_DIR${PYTHONPATH:+:$PYTHONPATH}" "HERDR_PYTEST_FAILED_FILE=$ids_file" \
-        python -m pytest -q -p herdr_flaky_plugin -m "$markexpr" "${files[@]}"
+        python -m pytest -q -p herdr_flaky_plugin -m "$markexpr" ${PYTEST_REPORT[@]+"${PYTEST_REPORT[@]}"} "${files[@]}"
       status=$?
       # 0 only when the retry passed AND settle is satisfied: a failure the retry could not attribute (a hang, an internal error) or
       # a retried test that did not actually pass (skipped) can never come out as a pass.

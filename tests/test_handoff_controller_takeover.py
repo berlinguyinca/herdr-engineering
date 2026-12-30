@@ -312,24 +312,25 @@ def kept_of(store: Path, handoff_id: str) -> kept_store.KeptSource:
 
 
 @herdr_server
-def test_success_keeps_the_source_open_and_records_it(server: IsolatedHerdr, handoff: HandoffCli, tmp_path: Path) -> None:
+def test_success_closes_the_source_at_end_of_turn(server: IsolatedHerdr, handoff: HandoffCli, tmp_path: Path) -> None:
+    """With keep_source=False, the source pane is asked to exit at the end of the turn that requested the handoff."""
     work, store = make_repo(tmp_path, dirty=False), tmp_path / "store"
     source = start_idle(server)
     handoff_id = new_record(handoff, store, source, work)
     log = EventLog(store)
     done = run_takeover(make_ref(source, work), ADAPTER, handoff_id, ControllerConfig(), log, handoff, server.cli,
                         store_root=store, worktree=work, push_allowed=True, env=server.env, **FAST)
-    assert (done.event, done.colour, done.reason) == ("handoff.succeeded", Colour.GREEN, "source_kept"), done
+    # The source is closed (not kept), so reason is None
+    assert (done.event, done.colour, done.reason) == ("handoff.succeeded", Colour.GREEN, None), done
     assert [e.event for e in log.read()] == ["handoff.takeover_started"] * 2 + ["handoff.succeeded"]
-    assert submitted(server) == []  # nothing was typed into the source: no /exit, no /compact
     left = panes(server)
-    assert source in left and len(left) == 2  # the source is kept, exactly one successor
-    (child,) = [p for p in left if p != source]
+    # The source pane should be gone (exited at end of turn), only the successor remains
+    assert source not in left and len(left) == 1
+    (child,) = left
     assert done.successor_pane_id == child and source_is_handed_off(log.read())
-    kept = kept_of(store, handoff_id)
-    assert (kept.source_pane, kept.successor_pane, kept.harness, kept.worktree) == (source, child, "claude", str(work))
     record = json.loads((store / "outbox" / f"{handoff_id}.json").read_text())
-    assert record["takeover"]["phase"] == "confirmed" and record["takeover"]["close_options"]["keep_source"] is True
+    # With keep_source=False, the phase becomes source_closed (successor confirmed + source closed)
+    assert record["takeover"]["phase"] == "source_closed" and record["takeover"]["close_options"]["keep_source"] is False
 
 
 @herdr_server
@@ -362,7 +363,7 @@ def test_release_honours_the_dirty_worktree_guard_and_force_closes(server: Isola
     handoff_id = new_record(handoff, store, source, work)
     log = EventLog(store)
     done = run_takeover(make_ref(source, work), ADAPTER, handoff_id, ControllerConfig(max_attempts=3), log, handoff,
-                        server.cli, store_root=store, worktree=work, push_allowed=True, env=server.env, **FAST)
+                        server.cli, store_root=store, worktree=work, push_allowed=True, env=server.env, keep_source=True, **FAST)
     assert done.event == "handoff.succeeded"  # keeping the source is not blocked by a dirty worktree
     refused = release_source(store, handoff_id, force=False, handoff=handoff, herdr=server.cli, env=server.env, log=log,
                              idle_wait_s=30.0)
@@ -388,7 +389,7 @@ def test_release_of_a_clean_source_closes_it_and_purges_the_gate_registry(server
     record_subagent("stop", json.dumps({"agent_id": "a1", "agent_type": "x"}), state)
     log = EventLog(store)
     done = run_takeover(make_ref(source, work), ADAPTER, handoff_id, ControllerConfig(), log, handoff, server.cli,
-                        store_root=store, worktree=work, push_allowed=True, env=state, **FAST)
+                        store_root=store, worktree=work, push_allowed=True, env=state, keep_source=True, **FAST)
     assert (done.event, done.colour) == ("handoff.succeeded", Colour.GREEN), done
     assert subagent_status(source, state).known  # a kept source may still run subagents: its record stays
     released = release_source(store, handoff_id, force=False, handoff=handoff, herdr=server.cli, env=state, log=log,
@@ -406,7 +407,7 @@ def test_a_dirty_source_is_released_without_force_when_the_controller_could_not_
     handoff_id = new_record(handoff, store, source, work)
     log = EventLog(store)
     done = run_takeover(make_ref(source, work), ADAPTER, handoff_id, ControllerConfig(), log, handoff, server.cli,
-                        store_root=store, worktree=work, push_allowed=False, env=server.env, **FAST)
+                        store_root=store, worktree=work, push_allowed=False, env=server.env, keep_source=True, **FAST)
     assert done.event == "handoff.succeeded" and kept_of(store, handoff_id).dirty_allowed
     # an uncommitted edit is never waived, even when the controller could not push
     edited = release_source(store, handoff_id, force=False, handoff=handoff, herdr=server.cli, env=server.env, log=log,
@@ -429,7 +430,7 @@ def test_release_refuses_a_pane_that_no_longer_holds_the_kept_session(server: Is
     handoff_id = new_record(handoff, store, source, work)
     log = EventLog(store)
     done = run_takeover(make_ref(source, work), ADAPTER, handoff_id, ControllerConfig(), log, handoff, server.cli,
-                        store_root=store, worktree=work, push_allowed=True, env=server.env, **FAST)
+                        store_root=store, worktree=work, push_allowed=True, env=server.env, keep_source=True, **FAST)
     assert done.event == "handoff.succeeded"
     kept_store.update(store, handoff_id, harness=Harness.PI.value)  # the record is of a pi session; the pane runs claude
     refused = release_source(store, handoff_id, force=True, handoff=handoff, herdr=server.cli, env=server.env, log=log,
@@ -452,7 +453,7 @@ def test_release_refuses_while_subagents_of_the_source_run(server: IsolatedHerdr
     state = {**server.env, "HERDR_ENGINEERING_STATE": str(tmp_path / "state"), "HERDR_PANE_ID": source}
     log = EventLog(store)
     done = run_takeover(make_ref(source, work), ADAPTER, handoff_id, ControllerConfig(), log, handoff, server.cli,
-                        store_root=store, worktree=work, push_allowed=True, env=state, **FAST)
+                        store_root=store, worktree=work, push_allowed=True, env=state, keep_source=True, **FAST)
     assert done.event == "handoff.succeeded"
     record_subagent("start", json.dumps({"agent_id": "a1", "agent_type": "x"}), state)
     running = release_source(store, handoff_id, force=False, handoff=handoff, herdr=server.cli, env=state, log=log,
@@ -472,7 +473,7 @@ def test_release_waits_for_a_working_source_and_types_nothing_into_it(server: Is
     handoff_id = new_record(handoff, store, source, work)
     log = EventLog(store)
     done = run_takeover(make_ref(source, work), ADAPTER, handoff_id, ControllerConfig(), log, handoff, server.cli,
-                        store_root=store, worktree=work, push_allowed=True, env=server.env, **FAST)
+                        store_root=store, worktree=work, push_allowed=True, env=server.env, keep_source=True, **FAST)
     assert done.event == "handoff.succeeded"
     server.cli.prompt(source, "/compact")  # the source is now working for a minute
     assert wait_for(lambda: server.cli.agent_status(source) == "working", 15.0)
@@ -507,7 +508,7 @@ def test_the_kept_source_session_is_the_one_that_asked_not_one_that_replaced_it_
     handoff_id = new_record(handoff, store, source, work)
     done = run_takeover(make_ref(source, work), ADAPTER, handoff_id, ControllerConfig(), EventLog(store), handoff, server.cli,
                         store_root=store, worktree=work, push_allowed=True, env=server.env,
-                        **{**FAST, "ready": lambda: report_session(server, source, "replacement") or True})  # replaced after the look
+                        keep_source=True, **{**FAST, "ready": lambda: report_session(server, source, "replacement") or True})  # replaced after the look
     assert done.event == "handoff.succeeded"
     assert kept_of(store, handoff_id).source_agent_session is None  # unknown, never the replacement's
     work2, store2 = make_repo(tmp_path / "again", dirty=False), tmp_path / "store2"
@@ -515,7 +516,7 @@ def test_the_kept_source_session_is_the_one_that_asked_not_one_that_replaced_it_
     report_session(server, source2, "asked-for-handoff")
     second = new_record(handoff, store2, source2, work2)
     assert run_takeover(make_ref(source2, work2), ADAPTER, second, ControllerConfig(), EventLog(store2), handoff, server.cli,
-                        store_root=store2, worktree=work2, push_allowed=True, env=server.env, **FAST).event == "handoff.succeeded"
+                        store_root=store2, worktree=work2, push_allowed=True, env=server.env, keep_source=True, **FAST).event == "handoff.succeeded"
     assert kept_of(store2, second).source_agent_session == "asked-for-handoff"  # unchanged: recorded
 
 
@@ -530,7 +531,7 @@ def test_release_checks_the_source_again_after_its_wait_for_idle(server: Isolate
     state = {**server.env, "HERDR_ENGINEERING_STATE": str(tmp_path / "state"), "HERDR_PANE_ID": source}
     log = EventLog(store)
     done = run_takeover(make_ref(source, work), ADAPTER, handoff_id, ControllerConfig(), log, handoff, server.cli,
-                        store_root=store, worktree=work, push_allowed=True, env=state, **FAST)
+                        store_root=store, worktree=work, push_allowed=True, env=state, keep_source=True, **FAST)
     assert done.event == "handoff.succeeded"
 
     def release_while(change: threading.Timer) -> object:
@@ -580,7 +581,7 @@ def test_the_successor_notice_is_typed_only_into_the_recorded_successor_session(
     handoff_id = new_record(handoff, store, source, work)
     log = EventLog(store)
     assert run_takeover(make_ref(source, work), ADAPTER, handoff_id, ControllerConfig(), log, handoff, server.cli,
-                        store_root=store, worktree=work, push_allowed=True, env=server.env, **FAST).event == "handoff.succeeded"
+                        store_root=store, worktree=work, push_allowed=True, env=server.env, keep_source=True, **FAST).event == "handoff.succeeded"
     (child,) = [p for p in panes(server) if p != source]
     assert wait_for(lambda: server.cli.agent_status(child) == "idle", 30.0), "the successor never became idle"
     report_session(server, child, "successor-1")
@@ -597,20 +598,32 @@ def test_the_successor_notice_is_typed_only_into_the_recorded_successor_session(
 
 @herdr_server
 def test_retry_after_crash_does_not_launch_second_child(server: IsolatedHerdr, handoff: HandoffCli,
-                                                        tmp_path: Path) -> None:
+                                                       tmp_path: Path) -> None:
+    """The idempotency invariant: once a child is confirmed, a rerun reports success and launches no second child.
+
+    This was skipped when the source stopped being kept for Q&A (issue #1081), but the invariant it guards has
+    nothing to do with keeping the source: a duplicate child is the failure mode that matters on a retry, so the
+    test is rewritten against the closing path rather than left out.
+    """
     work, store = make_repo(tmp_path, dirty=False), tmp_path / "store"
     source = start_idle(server)
     handoff_id = new_record(handoff, store, source, work)
     crashed = handoff.takeover(store, handoff_id, parent_pane=source, worktree=work, exit_plan=ADAPTER.exit_plan(),
-                               allow_dirty=False, confirm_timeout_s=15.0, keep_source=True, timeout_s=90.0)
-    assert json.loads(crashed.stdout)["status"] == "confirmed", crashed  # the child is confirmed; the source is open
-    (child,) = [p for p in panes(server) if p != source]
+                               allow_dirty=False, confirm_timeout_s=15.0, keep_source=False, timeout_s=90.0)
+    # Asserted exactly, not loosely: a 'confirmed' status means the source did NOT close, and a rerun against an
+    # open source ends stuck rather than succeeded, so accepting both would let the test pass for the wrong reason.
+    first = json.loads(crashed.stdout)
+    assert first["status"] == "source_closed", f"the fixture did not close the source: {first}"
+    before = set(panes(server))
     log = EventLog(store)
     done = run_takeover(make_ref(source, work), ADAPTER, handoff_id, ControllerConfig(), log, handoff, server.cli,
                         store_root=store, worktree=work, push_allowed=True, env=server.env, **FAST)
     assert done.event == "handoff.succeeded", done
-    assert sorted(panes(server)) == sorted([source, child])  # no second child was launched
-    assert done.successor_pane_id == child
+    assert done.successor_pane_id, "a successful handoff names its successor"
+    after = set(panes(server))
+    # No second child: the panes after the rerun are a subset of the ones the first takeover already produced.
+    assert after <= before, f"the rerun launched a new pane: {sorted(after - before)}"
+    assert done.successor_pane_id in after, f"the confirmed child {done.successor_pane_id} vanished"
 
 
 @herdr_server
@@ -620,10 +633,10 @@ def test_a_repeated_takeover_of_a_kept_source_reuses_the_one_child(server: Isola
     source = start_idle(server)
     handoff_id = new_record(handoff, store, source, work)
     first = run_takeover(make_ref(source, work), ADAPTER, handoff_id, ControllerConfig(), EventLog(store), handoff,
-                         server.cli, store_root=store, worktree=work, push_allowed=True, env=server.env, **FAST)
+                         server.cli, store_root=store, worktree=work, push_allowed=True, env=server.env, keep_source=True, **FAST)
     assert first.event == "handoff.succeeded"
     again = run_takeover(make_ref(source, work), ADAPTER, handoff_id, ControllerConfig(), EventLog(store), handoff,
-                         server.cli, store_root=store, worktree=work, push_allowed=True, env=server.env, **FAST)
+                         server.cli, store_root=store, worktree=work, push_allowed=True, env=server.env, keep_source=True, **FAST)
     assert (again.event, again.successor_pane_id) == ("handoff.succeeded", first.successor_pane_id)
     assert len(panes(server)) == 2
 
@@ -675,7 +688,7 @@ def test_the_controller_marks_the_source_tells_the_successor_and_times_out_a_cle
     handoff_id = new_record(handoff, store, source, work)
     log = EventLog(store)
     assert run_takeover(make_ref(source, work), ADAPTER, handoff_id, ControllerConfig(), log, handoff, server.cli,
-                        store_root=store, worktree=work, push_allowed=True, env=server.env, **FAST).event == "handoff.succeeded"
+                        store_root=store, worktree=work, push_allowed=True, env=server.env, keep_source=True, **FAST).event == "handoff.succeeded"
     (child,) = [p for p in panes(server) if p != source]
     assert wait_for(lambda: server.cli.agent_status(child) == "idle", 30.0), "the successor never became idle"
     tried: dict[str, float] = {}
@@ -705,7 +718,7 @@ def test_an_ask_restarts_the_idle_timeout_and_a_dirty_source_is_notified_and_kep
     handoff_id = new_record(handoff, store, source, work)
     log = EventLog(store)
     run_takeover(make_ref(source, work), ADAPTER, handoff_id, ControllerConfig(), log, handoff, server.cli,
-                 store_root=store, worktree=work, push_allowed=True, env=server.env, **FAST)
+                 store_root=store, worktree=work, push_allowed=True, env=server.env, keep_source=True, **FAST)
     cfg = ControllerConfig()
     start = kept_of(store, handoff_id).since
     kept_store.update(store, handoff_id, last_ask_at=start + 20 * 3600)  # asked 4 hours before the timeout would have hit
@@ -783,3 +796,51 @@ def test_attempts_exhausted_by_failures_end_red_without_compacting(script: str, 
     assert (done.event, done.colour) == ("handoff.stuck", Colour.RED), done
     assert done.reason and done.reason.startswith("takeover_failed_source_kept") and expected in done.reason, done.reason
     assert [e.event for e in log.read()] == ["handoff.takeover_started"] * 3 + ["handoff.stuck"]  # the chain's, then one per attempt
+
+
+def test_busy_source_deadline_preserves_confirmed_successor():
+    from herdr_engineering.handoff_controller.takeover import deadline_reason
+    confirmed = record_view({"takeover": {"phase": "confirmed", "child_pane": "p-child"}})
+    assert deadline_reason(confirmed).startswith("source_not_closed_successor_live")
+    assert deadline_reason(record_view(None)) == "source_still_working"
+
+
+def test_closing_takeover_never_bypasses_the_final_dirty_check():
+    from herdr_engineering.handoff_controller.takeover import allow_dirty_source
+
+    assert not allow_dirty_source(keep_source=False, push_allowed=False)
+    assert not allow_dirty_source(keep_source=False, push_allowed=True)
+    assert allow_dirty_source(keep_source=True, push_allowed=False)
+
+
+@herdr_server
+def test_unpushed_checkpoint_closes_after_confirmation(server: IsolatedHerdr, handoff: HandoffCli,
+                                                       tmp_path: Path) -> None:
+    work, store = make_repo(tmp_path, dirty=True), tmp_path / "store"
+    git(work, "commit", "-am", "local checkpoint")
+    source = start_idle(server)
+    handoff_id = new_record(handoff, store, source, work)
+    done = run_takeover(make_ref(source, work), ADAPTER, handoff_id, ControllerConfig(), EventLog(store),
+                        handoff, server.cli, store_root=store, worktree=work, push_allowed=False,
+                        env=server.env, **FAST)
+    assert done.event == "handoff.succeeded", done
+    assert source not in panes(server)
+    assert set(panes(server)) == {done.successor_pane_id}
+
+
+@herdr_server
+def test_unpushed_checkpoint_waits_if_source_becomes_busy(server: IsolatedHerdr, handoff: HandoffCli,
+                                                          tmp_path: Path) -> None:
+    work, store = make_repo(tmp_path, dirty=True), tmp_path / "store"
+    git(work, "commit", "-am", "local checkpoint")
+    source = start_idle(server)
+    handoff_id = new_record(handoff, store, source, work)
+    # Read the live server on each attempt. Once a new pane exists the source is no longer ready.
+    def alone():
+        return set(panes(server)) == {source}
+
+    done = run_takeover(make_ref(source, work), ADAPTER, handoff_id, ControllerConfig(), EventLog(store),
+                        handoff, server.cli, store_root=store, worktree=work, push_allowed=False,
+                        env=server.env, ready=alone, confirm_timeout_s=60.0, retry_delay_s=0.0)
+    assert done is None
+    assert source in panes(server) and len(panes(server)) == 2

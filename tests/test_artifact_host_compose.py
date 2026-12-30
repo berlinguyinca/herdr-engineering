@@ -8,6 +8,7 @@ every compose call names its own project (-p) and its own network prefix.
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import re
@@ -1025,10 +1026,14 @@ except OSError:
     sys.exit(2)
 """
 
-# Subnets for the throwaway stack: next to (never the same as) the live 172.31.252.0/28 and .16/28.
-_TEST_EDGE_SUBNET = "172.31.253.0/28"
-_TEST_INTERNAL_SUBNET = "172.31.253.16/28"
-_TEST_INTERNAL_IP = "172.31.253.18"
+# Override only the test stack on Docker hosts that already route 172.31.0.0/16.
+_TEST_POOL = ipaddress.IPv4Network(os.environ.get("HERDR_TEST_ARTIFACT_POOL", "172.31.253.0/24"))
+if _TEST_POOL.prefixlen != 24 or not _TEST_POOL.is_private or _TEST_POOL == ipaddress.IPv4Network("172.31.252.0/24"):
+    raise ValueError("HERDR_TEST_ARTIFACT_POOL must be a private /24 separate from the live network")
+_TEST_EDGE_SUBNET, _TEST_INTERNAL_SUBNET, _TEST_CONTROL_SUBNET = [
+    str(net) for net in list(_TEST_POOL.subnets(new_prefix=28))[:3]
+]
+_TEST_INTERNAL_IP = str(_TEST_POOL[18])
 _DASHBOARD_KEY = "k" * 40
 
 
@@ -1055,6 +1060,7 @@ class _Stack:
         internal = json.loads((self.dir / "internal.json").read_text())
         internal["bind"] = _TEST_INTERNAL_IP
         (self.dir / "internal.json").write_text(json.dumps(internal))
+        (self.dir / "relay-nginx.conf").write_bytes(RELAY_CONF.read_bytes())
         self.dir.chmod(0o755)
         for f in self.dir.iterdir():  # Compose ignores secret uid/mode: the host file's own mode decides
             f.chmod(0o644)
@@ -1073,7 +1079,8 @@ class _Stack:
 
     def host(self, *args: str, check: bool = True, input: str | None = None) -> subprocess.CompletedProcess:  # noqa: A002
         return _docker(
-            "compose", "-p", self.project, "-f", str(HOST_COMPOSE), *args, check=check, env=self.env, input=input
+            "compose", "-p", self.project, "-f", str(HOST_COMPOSE), "-f", str(OVERLAY.with_name("relay-mount.yaml")),
+            *args, check=check, env=self.env, input=input
         )
 
     def cp(self, *args: str, check: bool = True) -> subprocess.CompletedProcess:
@@ -1333,9 +1340,9 @@ def test_the_docker_host_has_no_address_on_any_host_network(stack: _Stack, host:
         assert _host_addresses_inside(subnets) == [], f"the Docker host holds an address on {net} {subnets}"
 
     ctrl = f"{stack.project}-ctrl"
-    _docker("network", "create", "--internal", "--subnet", "172.31.253.32/28", ctrl)
+    _docker("network", "create", "--internal", "--subnet", _TEST_CONTROL_SUBNET, ctrl)
     try:
-        assert _host_addresses_inside(_subnets_of(ctrl)) == ["172.31.253.33"], (
+        assert _host_addresses_inside(_subnets_of(ctrl)) == [str(_TEST_POOL[33])], (
             "control: a plain internal network gives the host an address, so this check can see a leak"
         )
     finally:

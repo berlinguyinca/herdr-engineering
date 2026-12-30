@@ -1598,9 +1598,9 @@
       ]
     },
     {
-      "route": "/analytics/missions",
-      "hash": "#/analytics/missions",
-      "title": "Analytics: missions",
+      "route": "/analytics/sessions",
+      "hash": "#/analytics/sessions",
+      "title": "Session status",
       "view": "viewAnalytics",
       "nav": {
         "group": "Fabric",
@@ -1617,11 +1617,11 @@
         "status": "fixture",
         "reason": ""
       },
-      "proof": "[data-analytics-panel]",
+      "proof": "[data-session-status]",
       "surfaces": [
         {
-          "slug": "dashboard-analytics-missions",
-          "hash": "/analytics/missions"
+          "slug": "dashboard-analytics-sessions",
+          "hash": "/analytics/sessions"
         }
       ]
     },

@@ -37,6 +37,7 @@ class StuckReason(StrEnum):
     SOURCE_NOT_CLOSED_SUCCESSOR_LIVE = "source_not_closed_successor_live"  # the successor runs; only the close failed
     LAUNCH_STATE_UNKNOWN = "launch_state_unknown"  # a takeover died mid-launch: a child may or may not exist
     DRAIN_TIMEOUT = "drain_timeout"  # the drain order could not be typed within the drain timeout (never idle with an empty composer)
+    SOURCE_STILL_WORKING = "source_still_working"  # the briefing timeout passed with the session still working: it is never acted on, so the chain ends here for the operator
     DRAIN_PROMPT_UNCERTAIN = "drain_prompt_uncertain"  # typing the order failed in a way that left it unknown whether it landed
     DRAIN_ORDER_TOO_LONG = "drain_order_too_long"  # the drain order exceeds the typed-input limit
     NO_RECORD = "no_record"  # the session's context record stayed unreadable for a whole drain timeout
@@ -72,7 +73,6 @@ TERMINAL = {
 ATTEMPT = "attempt"  # the `reason` of a `handoff.takeover_started` written before each call to herdr-handoff: attempts are counted per chain
 PUSH_FAILED = "push_failed"  # the `reason` of a `handoff.wip_committed` whose push was refused: the local commit stays unpushed
 NOTHING_STAGEABLE = "nothing_stageable"  # the `reason` of a `handoff.wip_committed` for tracked changes that cannot be staged
-SESSION_WORKING = "session_working"  # the `reason` of a `handoff.wip_committed` for a last resort that left the worktree uncommitted
 COMPACTING = "compacting"  # the `reason` of the second `handoff.takeover_started`: the attempts are over, compaction begins
 OVER_CEILING = "over_ceiling"  # the `reason` of the triggered / fallback-briefing event of a last-resort chain
 _REQUIRED_KEYS = frozenset({"event", "at", "chain_id", "pane_id", "harness"})  # every other key reads as None when absent

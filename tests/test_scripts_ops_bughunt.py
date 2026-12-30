@@ -170,6 +170,10 @@ def test_monitor_counts_only_contention_events_inside_each_window(tmp_path):
 
 
 def _stack_tree(tmp_path: Path) -> Path:
+    token = tmp_path / "home/.config/herdr-engineering/fabric-gateway/token"
+    token.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    token.write_text(os.urandom(32).hex())
+    token.chmod(0o600)
     tree = tmp_path / "tree"
     (tree / "scripts").mkdir(parents=True)
     shutil.copy(ROOT / "scripts" / "fabric-stack.sh", tree / "scripts")
@@ -732,3 +736,31 @@ def test_worker_runs_good_tasks_beside_a_non_object_entry_and_a_null_attempt(tmp
     assert "good-2 done" in r.stdout, (r.stdout, r.stderr)
     assert "null-attempt done" not in r.stdout
     assert "not an object" in r.stderr and "null-attempt" in r.stderr
+
+
+def test_macos_platform_tasks_load_with_ansible_core(tmp_path):
+    ansible = shutil.which("ansible-playbook")
+    tasks = yaml.safe_load((ROOT / "ansible/roles/herdr_macos/tasks/main.yml").read_text())
+    assert all("ansible.builtin.homebrew" not in t for t in tasks)
+    if ansible is None:
+        pytest.skip("ansible-playbook unavailable")
+    play = tmp_path / "mac.yml"
+    play.write_text(yaml.safe_dump([{
+        "hosts": "localhost", "connection":"local", "gather_facts":False,
+        "vars":{"herdr_platform_packages":False, "brew_present":True},
+        "tasks":[task for task in tasks if "brew_present | bool" in task.get("when", [])],
+    }]))
+    result = subprocess.run([ansible,"-i","localhost,",str(play),"--check"],
+                            capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "changed=0" in result.stdout and "skipped=2" in result.stdout
+
+
+@pytest.mark.parametrize("role", ["herdr_linux", "herdr_macos"])
+def test_enrolled_host_leaves_legacy_autospec_checkout_alone(role):
+    tasks = yaml.safe_load((ROOT / "ansible" / "roles" / role / "tasks/main.yml").read_text())
+    clone = next(task for task in tasks if task["name"] == "Clone berlinguyinca/autospec")
+    assert clone["when"] == "not autospec_managed.stat.exists"
+    probe = next(task for task in tasks if task.get("register") == "autospec_managed")
+    assert probe["ansible.builtin.stat"]["path"].endswith("/.autospec/bin/autospec")
+    assert tasks.index(probe) < tasks.index(clone)
