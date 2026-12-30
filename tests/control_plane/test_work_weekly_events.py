@@ -295,3 +295,18 @@ def test_explicit_session_termination_is_recorded_without_a_final_snapshot(world
     repo.record_event("session", "gone", "SessionTerminated", {}, session_id="gone")
     repo.record_event("session", "bad", "SessionTerminated", {"status":"failed"}, session_id="bad")
     assert sorted(kinds(get(WEEK)[1])) == [("session:bad","failed"), ("session:gone","finished")]
+
+
+def test_same_timestamp_cursor_keeps_session_identity_after_reassignment(world):
+    repo,clock,get=world
+    clock.at("2026-11-03T00:00:00+00:00")
+    for i in range(12):
+        repo.upsert_session(f"s{i}",host_id=None,status="running")
+    _,first=get(WEEK+"&limit=6")
+    clock.at("2026-11-04T00:00:00+00:00")
+    for i in range(12):
+        repo.upsert_session(f"s{i}",host_id="replacement",status="running")
+    _,second=get(WEEK+"&limit=6&"+urllib.parse.urlencode({"after":first["next_cursor"]}))
+    rows=first["events"]+second["events"]
+    assert len(rows)==12 and {r["entity_id"] for r in rows}=={f"s{i}" for i in range(12)}
+    assert second["next_cursor"] is None

@@ -209,3 +209,14 @@ test('weekly history ignores other event sources and counts each session once', 
   const events = [ev('started','other:x',at,{source:'other'}),ev('started','session:a',at)];
   assert.equal(week(items,{serverHistory:hist(events)}).started.count,3);
 });
+
+test('recovered failures and quota pauses use the latest episode without degrading coverage', () => {
+  const events = ['failed','paused_quota'].flatMap(kind => [
+    ev(kind,'session:a','2026-11-03T10:00:00Z',{evidence:{ref:'new-'+kind}}),
+    ev(kind,'session:a','2026-10-31T12:00:00Z',{evidence:{ref:'old-'+kind}}),
+  ]);
+  const out = week([item('a',{lifecycle:'failed'})],{serverHistory:hist(events,cov({complete:true}))});
+  assert.equal(out.attention_needed.count,1);
+  assert.equal(out.started.coverage,'complete');
+  assert.equal(out.finished.coverage,'complete');
+});

@@ -78,7 +78,6 @@ class ArtifactWorkspaceProvider(ABC):
         kind: str,
         data: bytes,
         project: str,
-        mission_or_session: str,
         producer_system: str = "herdr-engineering",
         producer_session_id: str | None = None,
         machine_id: str | None = None,
@@ -94,7 +93,7 @@ class ArtifactWorkspaceProvider(ABC):
         art_id = f"art_{uuid.uuid4().hex[:20]}"
         sha256 = hashlib.sha256(data).hexdigest()
         safe_rel = _safe_rel(rel_name or f"{art_id}.bin")
-        rel = f"{_safe_rel(project)}/{_safe_rel(mission_or_session)}/{art_id}/{safe_rel}"
+        rel = f"{_safe_rel(project)}/{_safe_rel(producer_session_id or "unassigned")}/{art_id}/{safe_rel}"
         if self.quota_bytes and len(data) > self.quota_bytes:
             return PublishResult(ok=False, status="failed", error="exceeds quota")
         try:

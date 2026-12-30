@@ -351,7 +351,7 @@ def test_delegation_create_list_cancel(server):
     assert dlg["status"] == "queued"
     did = dlg["delegation_id"]
     status, body = server.post(f"/api/v1/assistant-delegations/{did}/artifact",
-                               {"artifact_ref": "artifact://mission/MSN-1"}, headers=_uid())
+                               {"artifact_ref": "artifact://session/s-1"}, headers=_uid())
     assert json.loads(body)["status"] == "running"
     status, body = server.post(f"/api/v1/assistant-delegations/{did}/cancel", {}, headers=_uid())
     assert json.loads(body)["status"] == "cancelled"
@@ -392,9 +392,6 @@ class _FakeRepo:
         return [{"host_name": "bender", "status": "online", "problem_count": 2},
                 {"host_name": "beast", "status": "online"}]
 
-    def list_missions(self):
-        return [{"title": "Add PA", "status": "running", "stage": "implement"}]
-
     def list_sessions(self):
         return [{"display_name": "Clever Iris Amber", "host_id": "beast", "status": "active"}]
 
@@ -410,7 +407,7 @@ def test_fleet_context_provider_is_bounded_redacted_and_framed():
     ctx = FleetContextProvider(_FakeRepo(), max_chars=6000, per_section=10).render()
     assert "INFORMATIONAL ONLY" in ctx          # prompt-injection framing
     assert "host bender" in ctx and "2 problems" in ctx
-    assert "mission Add PA" in ctx and "agent Clever Iris Amber" in ctx
+    assert "[sessions]" in ctx and "agent Clever Iris Amber" in ctx
     assert "session.report: 2" in ctx           # activity summarized, not raw payloads
 
 def test_fleet_context_redacts_secrets_and_truncates():
@@ -427,7 +424,10 @@ def test_fleet_context_redacts_secrets_and_truncates():
 
 def test_http_runner_injects_fleet_context_as_system_message():
     from herdr_engineering.control_plane.assistant import (
-        AssistantService, FleetContextProvider, HttpModelRunnerAdapter)
+        AssistantService,
+        FleetContextProvider,
+        HttpModelRunnerAdapter,
+    )
     seen = {}
 
     def fake_urlopen(url, payload, timeout):
@@ -466,8 +466,7 @@ def test_read_fleet_tool_requires_enabled_fleet_context():
         assert "not enabled" in str(exc)
 
 def test_read_fleet_tool_returns_context_when_enabled():
-    from herdr_engineering.control_plane.assistant import (
-        AssistantService, FleetContextProvider)
+    from herdr_engineering.control_plane.assistant import AssistantService, FleetContextProvider
     service = AssistantService(
         config=assistant_config({"personal_assistant": {
             "enabled": True, "inference": {"endpoint": "http://x.invalid"},
@@ -477,7 +476,7 @@ def test_read_fleet_tool_returns_context_when_enabled():
     out = service.execute_tool(tenant_id="t1", user_id="u1",
                                assistant_id=a.assistant_id,
                                tool_id="read_fleet", payload={"sections": ["hosts"]})
-    assert "host bender" in out["context"] and "[missions]" not in out["context"]
+    assert "host bender" in out["context"] and "[sessions]" not in out["context"]
 
 
 class _FakeStepRunner:
@@ -501,8 +500,7 @@ class _FakeStepRunner:
 
 
 def _tool_service(script, *, tools_enabled=True):
-    from herdr_engineering.control_plane.assistant import (
-        AssistantService, FleetContextProvider)
+    from herdr_engineering.control_plane.assistant import AssistantService, FleetContextProvider
     svc = AssistantService(config=assistant_config({"personal_assistant": {
         "enabled": True, "inference": {"endpoint": "http://x.invalid"},
         "fleet_context": {"enabled": True, "allowed_principals": ["u1"]},

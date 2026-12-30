@@ -786,6 +786,7 @@ export function mountPersonalAssistant(container, client, { onFreshness = () => 
       const group = (x) => x.execution === 'executed' ? 'executed'
         : x.status === 'awaiting_approval' ? 'pending' : x.status === 'approved' ? 'approved' : 'closed';
       const titles = { pending: 'Waiting for approval', approved: 'Approved, not yet run', executed: 'Executed', closed: 'Rejected, expired or failed' };
+      const canDelegate = x => ['propose_branch','propose_handoff'].includes(x.kind);
       const card = (x) => `
         <article class="pa-msg ${x.status === 'awaiting_approval' ? 'pa-approval' : ''}" aria-label="Proposal ${esc(x.title)}">
           <div><strong>${esc(x.title)}</strong> · <span class="pa-badge">${esc(x.kind)}</span> <span class="pa-badge">${esc(x.status)}</span>
@@ -795,13 +796,13 @@ export function mountPersonalAssistant(container, client, { onFreshness = () => 
           ${x.execution_error ? `<div class="pa-muted">Failed: ${esc(x.execution_error)}</div>` : ''}
           <div class="pa-muted" data-preview="${esc(x.proposal_id)}" role="status" aria-live="polite"></div>
           <div class="pa-row" style="margin-top:6px">
-            ${x.kind !== 'ci_repair' ? `<button class="hd-btn hd-btn--ghost hd-btn--sm" data-ppreview="${esc(x.proposal_id)}" aria-label="Preview ${esc(x.title)}">Preview</button>` : ''}
-            ${x.status === 'awaiting_approval' && x.kind !== 'ci_repair' ? `
+            ${canDelegate(x) ? `<button class="hd-btn hd-btn--ghost hd-btn--sm" data-ppreview="${esc(x.proposal_id)}" aria-label="Preview ${esc(x.title)}">Preview</button>` : ''}
+            ${x.status === 'awaiting_approval' && canDelegate(x) ? `
               <button class="hd-btn hd-btn--sm" data-papprove="${esc(x.proposal_id)}" aria-label="Approve ${esc(x.title)}">Approve</button>
               <button class="hd-btn hd-btn--danger hd-btn--sm" data-preject="${esc(x.proposal_id)}" aria-label="Reject ${esc(x.title)}">Reject</button>
               <span class="pa-muted">The approver must differ from the requester.</span>` : ''}
             ${x.status === 'awaiting_approval' && x.kind === 'ci_repair' ? '<span class="pa-muted">CI repairs are decided in the attention queue.</span>' : ''}
-            ${x.status === 'approved' && x.execution === 'not_started' ? `<button class="hd-btn hd-btn--sm" data-prun="${esc(x.proposal_id)}" aria-label="Run approved ${esc(x.title)} now">Run now</button>` : ''}
+            ${canDelegate(x) && x.status === 'approved' && x.execution === 'not_started' ? `<button class="hd-btn hd-btn--sm" data-prun="${esc(x.proposal_id)}" aria-label="Run approved ${esc(x.title)} now">Run now</button>` : ''}
           </div>
         </article>`;
       const groups = ['pending', 'approved', 'executed', 'closed'].map(g => [g, mine.filter(x => group(x) === g)]);
