@@ -262,3 +262,16 @@ def test_weekly_links_use_the_same_host_identity_as_session_list(world):
     repo.upsert_session("s1", host_id="old", status="completed")
     assert repo.list_sessions()[0]["host_id"] == "canonical"
     assert kinds(get(WEEK)[1]) == [("session:canonical/s1", "finished"), ("session:canonical/s1", "started")]
+
+
+def test_escaped_session_components_do_not_merge(world):
+    repo, clock, get = world
+    clock.at("2026-11-03T09:00:00+00:00")
+    repo.upsert_session("a/b")
+    repo.upsert_session("b", host_id="a")
+    repo.upsert_session("a%2Fb")
+    repo.upsert_session("c", host_id="a/b")
+    rows = get(WEEK)[1]["events"]
+    assert sorted(e["work_id"] for e in rows) == sorted([
+        "session:a%2Fb", "session:a/b", "session:a%252Fb", "session:a%2Fb/c"
+    ])

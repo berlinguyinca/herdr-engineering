@@ -55,3 +55,8 @@ test('skip invalid records and retain session identity when host is missing', ()
   const [row] = report(null, [], {}, agent('',{}), agent('x',{host_id:null}));
   assert.equal(row.work_id, 'session:x');
 });
+
+test('host and session components cannot collide with literal separators', () => {
+  const rows = report(agent('a/b',{host_id:null}),agent('b',{host_id:'a'}),agent('a%2Fb',{host_id:null}),agent('c',{host_id:'a/b'}));
+  assert.deepEqual(rows.map(r=>r.work_id),['session:a%2Fb','session:a/b','session:a%252Fb','session:a%2Fb/c']);
+});

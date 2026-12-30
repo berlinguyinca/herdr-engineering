@@ -4,6 +4,8 @@ import { entityHref } from './entity-links.js';
 
 const text = v => typeof v === 'string' ? v.trim() : '';
 const records = v => Array.isArray(v) ? v.filter(x => x && typeof x === 'object' && !Array.isArray(x)) : [];
+// Match work_weekly._component. Only a separator between components is literal.
+const component = value => encodeURIComponent(value).replaceAll('%3A', ':');
 const stamp = v => text(v) || undefined;
 const compact = o => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined && v !== null));
 const link = (kind, id) => { const href = entityHref(kind, id); return href ? {kind, entity_id: String(id), href} : null; };
@@ -32,7 +34,7 @@ export function workSummaries({sessions = [], now = Date.now()} = {}) {
     seen.add(`${text(s.host_id)}\u0000${id}`);
     const ambiguousId = idHosts.get(id).size > 1;
     const pane = paneRef(s);
-    const sref = text(s.host_id) ? `${s.host_id}/${id}` : id;
+    const sref = text(s.host_id) ? `${component(s.host_id)}/${component(id)}` : component(id);
     const lifecycle = sessionLifecycle(s, now);
     const timestamp = stamp(s.last_seen_at ?? s.updated_at);
     const evidence = [{kind:'session_report', ref:id, timestamp}];

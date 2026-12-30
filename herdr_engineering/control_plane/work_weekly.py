@@ -16,6 +16,7 @@ from __future__ import annotations
 import base64
 import re
 from datetime import UTC, datetime, timedelta
+from urllib.parse import quote
 
 MAX_SPAN = timedelta(days=31)
 DEFAULT_LIMIT = 200
@@ -101,6 +102,11 @@ def _record(kind: str, event: dict, when: datetime, work_id: str, source: str, e
             **{k: v for k, v in extra.items() if v is not None}}
 
 
+def _component(value: str) -> str:
+    """Match work-summary.js component encoding, reserving slash for the separator."""
+    return quote(value, safe=":!*'()")
+
+
 def _canonical(repo) -> tuple[list[dict], datetime | None]:
     """One event per (work item, kind): the earliest stored one. Also the earliest lifecycle stamp in the store."""
     out: list[dict] = []
@@ -126,7 +132,7 @@ def _canonical(repo) -> tuple[list[dict], datetime | None]:
         host = sessions.get(eid, {}).get("host_id") or next(
             (_payload(e).get("host_id") for e in stream if _payload(e).get("host_id")), None)
         host = repo._canonical_host(host) if isinstance(host, str) else None
-        work_id = f"session:{host}/{eid}" if host else f"session:{eid}"
+        work_id = f"session:{_component(host)}/{_component(eid)}" if host else f"session:{_component(eid)}"
         for kind, (w, event) in best.items():
             out.append(_record(kind, event, w, work_id, "session", eid, host_id=host))
     return out, horizon
