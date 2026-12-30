@@ -141,6 +141,11 @@ def test_summary_and_detail_use_the_same_cached_cut(planning):
 
 def test_no_raw_storage_details_on_unavailable_usage(planning):
     read, conn, run, _ = planning
+    run(
+        conn.execute(
+            "INSERT INTO console_session_link(tenant_id,project_id,session_id) VALUES ('dev-fleet','agar','s1')"
+        )
+    )
     run(conn.execute("ALTER TABLE llm_usage_hourly RENAME TO unavailable"))
     status, body = read("projects")
     assert status == 503
@@ -171,7 +176,8 @@ def test_pending_link_keeps_failure_evidence_and_unknown_cost(planning):
     assert next(s for s in m["sessions"] if s["session_id"] == "missing")["href"] is None
 
 
-def test_usage_session_header_joins_only_the_linked_project(planning):
+@pytest.mark.parametrize("arrived", [True, False])
+def test_usage_session_header_joins_only_the_linked_project(planning, arrived):
     from herdr_engineering.llm_session_id import header_form
 
     read, conn, run, repo = planning
@@ -183,7 +189,8 @@ def test_usage_session_header_joins_only_the_linked_project(planning):
             sid,
         )
     )
-    repo.upsert_session(sid, host_id="beast", status="working", pane_id="w1:p1")
+    if arrived:
+        repo.upsert_session(sid, host_id="beast", status="working", pane_id="w1:p1")
     repo.record_token_usage("agar", "metered", 1000000, 0, session_id=header_form(sid))
     repo.record_token_usage("pi-engineering", "metered", 4000000, 0, session_id=header_form(sid))
     assert read("projects/agar")[1]["spend"] == 1

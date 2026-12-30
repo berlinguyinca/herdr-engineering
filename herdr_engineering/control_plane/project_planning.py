@@ -9,6 +9,7 @@ from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from urllib.parse import parse_qs, quote, urlsplit
 
+from ..llm_session_id import dashboard_form
 from . import project_timeline as pt
 from . import usage_spend
 from .projection_history import DurableHistoryUnavailable
@@ -55,15 +56,16 @@ def _stamp(value):
         return None
 
 
-def _spending(repo, prices):
+def _spending(repo, prices, links):
     usage = getattr(repo._sink, "hourly_usage", None)
-    if not prices or usage is None:
+    if not links or not prices or usage is None:
         return {}
     costs = {}
     try:
         rows = usage.read()
     except Exception as exc:
         raise DurableHistoryUnavailable(type(exc).__name__) from None
+    linked = {(r["project_id"], r["session_id"]) for r in links}
     resolved = {}
     for row in rows:
         if row["source"] != "llm-proxy":
@@ -72,8 +74,17 @@ def _spending(repo, prices):
         if not raw:
             continue
         if raw not in resolved:
-            resolved[raw] = repo.resolve_usage_session(raw)["session_id"] or raw
-        key = (row["project"], resolved[raw])
+            resolved[raw] = repo.resolve_usage_session(raw)["session_id"]
+        project = row["project"]
+        sid = resolved[raw]
+        if sid is None:
+            candidates = {s for s in (raw, dashboard_form(raw)) if (project, s) in linked}
+            if len(candidates) != 1:
+                continue
+            sid = candidates.pop()
+        key = (project, sid)
+        if key not in linked:
+            continue
         price = usage_spend.price_for(prices, row["model"] or "")
         if row.get("usage_known") is not True or not price or (key in costs and costs[key] is None):
             costs[key] = None
@@ -114,7 +125,7 @@ class PlanningBoard:
             if reader is None:
                 raise DurableHistoryUnavailable("planning storage unavailable")
             projects, milestones, links = reader(TENANT)
-            costs = _spending(self.repo, self.prices)
+            costs = _spending(self.repo, self.prices, links)
             sessions = []
             targets = {}
             # Only explicit links are authoritative. Unassigned sessions stay in the inventory.
