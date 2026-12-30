@@ -31,7 +31,7 @@ function readPage(section, value) {
 
 /**
  * One `/api/v1/events` envelope to an H02 event. The real envelope (see the file header) carries `event_id`,
- * `event_type`, `source_timestamp`/`ingest_timestamp`, `entity_type`, `entity_id`, `mission_id`, `session_id`
+ * `event_type`, `source_timestamp`/`ingest_timestamp`, `entity_type`, `entity_id`, `session_id`
  * and `payload`; `at` is the source instant, or the ingest instant when the row reports no source instant at
  * all — a record with no readable instant cannot be placed on a timeline, so a row whose source instant is
  * present but does not parse returns null and the caller counts it. Identity, type or an absent instant likewise
@@ -45,7 +45,6 @@ export function toTimelineRecord(row) {
   const record = { id, at, eventType };
   if (row.entity_type === 'host' && text(row.entity_id).trim()) record.hostId = row.entity_id;
   if (text(row.session_id).trim()) record.sessionId = row.session_id;
-  if (text(row.mission_id).trim()) record.missionKey = row.mission_id;
   if (plain(row.payload)) record.payload = row.payload;
   return record;
 }
