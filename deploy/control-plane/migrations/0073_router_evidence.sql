@@ -11,6 +11,7 @@ CREATE TABLE IF NOT EXISTS console_router_attempt (
 CREATE TABLE IF NOT EXISTS console_router_receipt (
     tenant text NOT NULL, path text NOT NULL, dispatch text NOT NULL,
     attempt integer NOT NULL, source_event text NOT NULL,
+    conflicted boolean NOT NULL DEFAULT false,
     state text NOT NULL, occurred_ms bigint NOT NULL,
     observed_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     PRIMARY KEY (tenant,path,dispatch,attempt,source_event),

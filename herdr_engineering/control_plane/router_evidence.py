@@ -147,6 +147,16 @@ class Router:
             or row["created_by"].get("id") != principals[key.sender]
         ):
             return await self.refresh(key, allowed=False, as_of_ms=stamp)
+        # The registry uses a separate display clock while live. Replay uses
+        # the durable source timestamp, so use the journal on both paths.
+        with registry.repo._event_lock:
+            events = [
+                e
+                for e in registry.repo._events.get(("handoff", self.handoff_id(key)), ())
+                if e.get("event_type") == "HandoffStateChanged"
+            ]
+        if len(events) != len(row["history"]) - 1:
+            return await self.refresh(key, allowed=False, as_of_ms=stamp)
         for seq, event in enumerate(row["history"]):
             state = event["state"]
             if not normalize("muse", state):
@@ -157,7 +167,10 @@ class Router:
                 or actor.get("authenticated_by") != "api_key"
             ):
                 return await self.refresh(key, allowed=False, as_of_ms=stamp)
-            occurred = datetime.fromisoformat(event["at"])
+            durable = events[seq - 1]
+            if durable["payload"].get("to") != state or durable["payload"].get("actor") != actor:
+                return await self.refresh(key, allowed=False, as_of_ms=stamp)
+            occurred = datetime.fromisoformat(durable["source_timestamp"])
             if occurred.utcoffset() is None:
                 raise ValueError("expected UTC timestamp")
             await self.record(
@@ -250,31 +263,42 @@ class Router:
                 source_event,
             )
             if prev:
-                if (prev["state"], prev["occurred_ms"]) != (state, occurred_ms):
-                    raise ValueError("conflicting evidence")
-                return False
-            await self.conn.execute(
-                """INSERT INTO console_router_receipt
-              (tenant,path,dispatch,attempt,source_event,state,occurred_ms) VALUES($1,$2,$3,$4,$5,$6,$7)""",
-                *key.key,
-                source_event,
-                state,
-                occurred_ms,
-            )
+                if (prev["state"], prev["occurred_ms"]) == (state, occurred_ms):
+                    return False
+                await self.conn.execute(
+                    "UPDATE console_router_receipt SET conflicted=true"
+                    + WHERE
+                    + " AND source_event=$5",
+                    *key.key,
+                    source_event,
+                )
+            else:
+                await self.conn.execute(
+                    """INSERT INTO console_router_receipt
+                  (tenant,path,dispatch,attempt,source_event,state,occurred_ms) VALUES($1,$2,$3,$4,$5,$6,$7)""",
+                    *key.key,
+                    source_event,
+                    state,
+                    occurred_ms,
+                )
             await self._visibility(row["decision_id"], None)
-            return True
+        if prev:
+            raise ValueError("conflicting evidence")
+        return True
 
     async def _state(self, key):
         rows = await self.conn.fetch(
-            """SELECT state,max(occurred_ms) AS ts FROM console_router_receipt"""
+            """SELECT CASE WHEN conflicted THEN 'unknown' ELSE state END AS state,max(occurred_ms) AS ts FROM console_router_receipt"""
             + WHERE
-            + " GROUP BY state",
+            + " GROUP BY 1",
             *key.key,
         )
         return self._fold({r["state"]: r["ts"] for r in rows})
 
     @staticmethod
     def _fold(states):
+        if "unknown" in states:
+            return "unknown"
         ended = TERMINAL.intersection(states)
         if ended:
             return next(iter(ended)) if len(ended) == 1 else "unknown"
@@ -310,7 +334,7 @@ class Router:
             if pending and not decision:
                 draft = DecisionDraft(
                     ItemKind.ESCALATION,
-                    f"Review unaccepted {key.path} dispatch {key.dispatch} (attempt {key.attempt})",
+                    f"Review unaccepted {key.path} dispatch {key.dispatch[:92]} (attempt {key.attempt})",
                     "Decide whether the coordinator should follow up with the assigned worker.",
                     key.project,
                     key.milestone,
@@ -360,9 +384,9 @@ async def snapshot(conn):
       SELECT a.binding,a.sent_ms,a.visible_until,events.states FROM bounded a
       LEFT JOIN LATERAL (
         SELECT json_object_agg(state,ts) states FROM (
-          SELECT state,max(occurred_ms) ts FROM console_router_receipt r
+          SELECT CASE WHEN conflicted THEN 'unknown' ELSE state END AS state,max(occurred_ms) ts FROM console_router_receipt r
           WHERE r.tenant=a.tenant AND r.path=a.path AND r.dispatch=a.dispatch AND r.attempt=a.attempt
-          GROUP BY state
+          GROUP BY 1
         ) latest
       ) events ON true ORDER BY a.sent_ms DESC,a.path,a.dispatch""",
         TENANT,

@@ -189,3 +189,71 @@ def test_access_revocation_is_not_undone_by_same_generation_refresh(decisions): 
     with pytest.raises(ValueError):
         run(router.refresh(key, allowed=True, as_of_ms=stamp))
     assert call("/count")[1]["count"] == 0
+
+
+def test_conflict_quarantines_both_snapshots(decisions):  # noqa: F811
+    _, call, conn, run = decisions
+    router = Router(conn)
+    key = attempt()
+    now = int(time.time() * 1000)
+    run(router.send(key, "first", now - 120_000))
+    run(router.refresh(key, allowed=True, as_of_ms=now))
+    run(router.record(key, "r", "started", now, actor="worker"))
+    with pytest.raises(ValueError):
+        run(router.record(key, "r", "failed", now, actor="worker"))
+    assert run(router.read(key, allowed=True))["state"] == "unknown"
+    assert call("/dispatches")[1]["items"][0]["state"] == "unknown"
+
+
+def test_long_dispatch_and_expired_snapshot_are_not_actionable(decisions):  # noqa: F811
+    from dataclasses import replace
+
+    _, call, conn, run = decisions
+    router = Router(conn)
+    key = replace(attempt(), dispatch="x" * 128)
+    now = int(time.time() * 1000)
+    run(router.send(key, "first", now - 120_000))
+    run(router.refresh(key, allowed=True, as_of_ms=now))
+    [item] = call()[1]["items"]
+    assert len(item["title"]) <= 160
+    run(
+        conn.execute(
+            "UPDATE console_router_attempt SET visible_until=clock_timestamp()-interval '1 second'; UPDATE console_decision SET visible_until=clock_timestamp()-interval '1 second'"
+        )
+    )
+    assert call("/count")[1]["count"] == 0
+    assert not call()[1]["items"]
+    assert not call("/dispatches")[1]["items"]
+    assert (
+        call("/" + item["decision_id"] + "/resolve", {"via": "tap", "resolution": "approve"})[0]
+        == 404
+    )
+
+
+def test_registry_replay_uses_the_same_event_clock(decisions):  # noqa: F811
+    from herdr_engineering.control_plane.handoffs import HandoffRegistry
+
+    server, _, conn, run = decisions
+    router = Router(conn)
+    key = attempt("muse")
+    now = int(time.time() * 1000)
+    run(router.send(key, "start", now - 120000))
+    registry = HandoffRegistry(server.repo, now=lambda: "2025-01-01T00:00:00+00:00")
+    name = router.handoff_id(key)
+    sender = {"kind": "operator", "id": "sender", "authenticated_by": "api_key"}
+    registry.create(
+        {
+            "handoff_id": name,
+            "source_harness": "pi",
+            "target_harness": "codex",
+            "source_agent_id": "sender",
+            "target_agent_id": "worker",
+            "goal": "test",
+        },
+        sender,
+    )
+    registry.transition(name, "claimed", {**sender, "id": "worker"})
+    registry.transition(name, "accepted", {**sender, "id": "worker"})
+    for view in (registry, HandoffRegistry(server.repo)):
+        assert run(router.sync_muse(key, view, allowed=True))["state"] == "accepted"
+    assert run(conn.fetchval("SELECT count(*) FROM console_router_receipt")) == 1
