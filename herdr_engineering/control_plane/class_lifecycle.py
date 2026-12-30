@@ -157,9 +157,20 @@ async def _operation(conn, operation, name, actor, body):
         return _view(changed, version + 1, at.timestamp())
 
 
-def _validate(operation, body):
+def _contains_credential(value, keys):
+    if isinstance(value, dict):
+        return any(
+            _contains_credential(k, keys) or _contains_credential(v, keys) for k, v in value.items()
+        )
+    if isinstance(value, list):
+        return any(_contains_credential(v, keys) for v in value)
+    return isinstance(value, str) and any(key and key in value for key in keys)
+
+
+def _validate(operation, body, keys):
     if (
         not isinstance(body, dict)
+        or _contains_credential(body, keys)
         or redact_payload(body) != body
         or redact_text(json.dumps(body)) != json.dumps(body)
     ):
@@ -207,7 +218,7 @@ def route(handler, server, parts):
     try:
         if operation != "list":
             body = handler._read_json(limit=32768)
-            _validate(operation, body)
+            _validate(operation, body, server._keys)
             if operation == "propose":
                 name = body.get("name")
             if not isinstance(name, str) or not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,63}", name):

@@ -50,6 +50,8 @@ def controls(database, request):
     server.wait_until_ready()
 
     def call(path="", body=None, role="owner"):
+        if callable(body):
+            body = body(keys)
         request = Request(
             f"http://127.0.0.1:{server.port}/api/v1/policy-classes" + path,
             headers={"Content-Type": "application/json", "X-API-Key": keys[role]},
@@ -220,3 +222,42 @@ def test_blank_operator_is_never_an_owner(credential):
     owner = "key:" + hashlib.sha256(credential.encode()).hexdigest()[:12]
     with pytest.raises(ValueError):
         check_owner(owner, {credential: "operator"})
+
+
+def test_operator_metadata_cannot_contain_configured_credentials(controls):
+    call, conn, run, _ = controls
+    assert (
+        call("", lambda keys: dict(RULE, description="report " + keys["owner"]), "operator")[0]
+        == 400
+    )
+    assert call("", lambda keys: dict(RULE, scope={"services": [keys["viewer"]]}))[0] == 400
+    assert run(conn.fetchval("SELECT count(*) FROM console_policy_change")) == 0
+
+
+def test_independent_database_clients_serialize_approval(controls):
+    import asyncio
+
+    import asyncpg
+
+    from herdr_engineering.control_plane.class_lifecycle import VersionConflict, _operation
+
+    call, conn, run, owner = controls
+    assert call("", RULE)[0] == 201
+    socket = run(conn.fetchval("SHOW unix_socket_directories"))
+
+    async def race():
+        async def approve():
+            peer = await asyncpg.connect(f"postgresql://t@/postgres?host={socket}")
+            try:
+                result = await _operation(
+                    peer, "approve", "read-status", owner, {"version": 1, "confirmed": True}
+                )
+                return result["version"]
+            except VersionConflict:
+                return 0
+            finally:
+                await peer.close()
+
+        return await asyncio.gather(approve(), approve())
+
+    assert sorted(run(race())) == [0, 2]
