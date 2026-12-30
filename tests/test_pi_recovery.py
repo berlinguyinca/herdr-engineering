@@ -1153,3 +1153,13 @@ def test_probe_cannot_trigger_maintenance_after_model_becomes_incompatible(tmp_p
     assert report["sessions"][0]["status"] == "blocked"
     assert not store.journal()["attempts"]
     assert not wire.events
+
+
+def test_missing_model_capabilities_fail_closed():
+    from herdr_engineering.pi_recovery import compatible
+
+    for candidates in ([{**MODEL, "input": None}], None, [None]):
+        assert (
+            compatible({"models": candidates, "requiresVision": True, "requiredContext": 1000})
+            == []
+        )

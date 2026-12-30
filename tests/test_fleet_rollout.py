@@ -3037,3 +3037,18 @@ def test_valid_operation_with_invalid_nested_result_is_rejected(tmp_path, result
     _bender(state)["operations"]["prepare"]["receipt"]["result"] = result
     store.write(state)
     assert _bender(apply(store, plan, wire))["status"] == "blocked"
+
+
+def test_preparation_receipt_cannot_carry_to_a_replacement_handler(tmp_path):
+    store, plan = setup_rollout(tmp_path)
+    wire = Wire()
+    state = apply(store, plan, wire)
+    session = _bender(state)
+    del session["operations"]["reload"]
+    session["status"] = "pending"
+    store.write(state)
+    live = wire.rows["bender"]
+    live["reply"]["data"]["runtime"]["commit"] = "c" * 40
+    wire.calls.clear()
+    assert _bender(apply(store, plan, wire))["status"] == "blocked"
+    assert not wire.calls

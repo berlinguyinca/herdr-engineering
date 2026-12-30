@@ -323,14 +323,20 @@ def exclusion(item, *, allow_upgrade=False):
 
 
 def compatible(item):
+    if not isinstance(item.get("models"), list):
+        return []
     return [
         m
         for m in item.get("models", [])
-        if isinstance(m.get("id"), str)
+        if isinstance(m, dict)
+        and isinstance(m.get("id"), str)
         and re.fullmatch(r"[A-Za-z0-9_.:-]+", m["id"])
         and type(m.get("contextWindow")) is int
         and m["contextWindow"] >= item["requiredContext"]
-        and (not item.get("requiresVision") or "image" in m.get("input", []))
+        and (
+            not item.get("requiresVision")
+            or (isinstance(m.get("input"), list) and "image" in m["input"])
+        )
         and (not item.get("requiresReasoning") or m.get("reasoning") is True)
     ]
 

@@ -1081,6 +1081,20 @@ def _session(plan, state, transport, target, root, save):
             return
         state["prepared"] = True
     if activation_needed:
+        preparation = state.get("operations", {}).get("prepare", {})
+        ready = preparation.get("receipt", {})
+        prepared_instance = preparation.get("request", {}).get("expectedInstanceId")
+        pending_reload = state.get("operations", {}).get("reload")
+        if (
+            ready.get("status") != "succeeded"
+            or ready.get("result", {}).get("status") != "ready"
+            or (
+                pending_reload
+                and pending_reload["request"]["expectedInstanceId"] != prepared_instance
+            )
+            or (not pending_reload and prepared_instance != state["instanceId"])
+        ):
+            raise ValueError("runtime preparation no longer matches the active handler")
         receipt = _operation(
             plan,
             state,
