@@ -531,3 +531,18 @@ test('keyboard Send retry stays focused on Send across thread replacement',()=>w
   assert.equal(sent.length,1);
   assert.match(sent[0].path,/\/threads\/thr_asst_1_\d+\/messages$/);
 }));
+
+test('a failed creation cannot redirect the next send to the previous thread',()=>withPage(async page=>{
+  await page.locator('#pa-threads [data-t]').first().waitFor();
+  await page.evaluate(()=>{window.__failCreate=true;});
+  await page.locator('[data-newthread]').click();
+  await page.waitForFunction(()=>document.querySelector('#pa-runstatus').textContent.includes('Could not start'));
+  const input=page.locator('[data-msg]');
+  await input.fill('Private to the new conversation');
+  await input.press('Enter');
+  assert.equal(await input.inputValue(),'Private to the new conversation');
+  assert.equal((await mutations(page)).filter(c=>c.path.endsWith('/messages')).length,0);
+  await page.locator('#pa-threads [data-t="thr_2"]').click();
+  await input.press('Enter');
+  await page.waitForFunction(()=>window.__calls.some(c=>c.path.endsWith('/thr_2/messages')),null,{timeout:3000});
+}));

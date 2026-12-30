@@ -883,6 +883,7 @@ export function mountPersonalAssistant(container, client, { onFreshness = () => 
   // disabled flag set on the old element disappears with it and the next press starts a second request.
   // Measured: two presses of `n` during a slow load produced two POSTs to /threads before this guard existed.
   const pendingCreates = new Map();
+  const needsDestination = new Set();
   const creating = 'Creating a conversation. Your draft is kept. Send again when ready.';
   // Every conversation creation goes through here, so the two callers -- the New thread button and the
   // automatic first thread for an assistant that has none -- cannot race each other into two conversations.
@@ -890,6 +891,7 @@ export function mountPersonalAssistant(container, client, { onFreshness = () => 
     if (!pendingCreates.has(assistantId)) {
       pendingCreates.set(assistantId, client.createThread(assistantId, 'New conversation')
         .then(created => {
+          needsDestination.delete(assistantId);
           const live = !disposed && state.selectedId === assistantId && container.querySelector('#pa-runstatus');
           if (live && live.textContent.startsWith('Could not start a conversation:')) live.textContent = '';
           return created;
@@ -929,6 +931,7 @@ export function mountPersonalAssistant(container, client, { onFreshness = () => 
       // `n` is a keypress a user can repeat, and the redraw below replaces the button, so only a record in
       // this scope spans the request; a disabled button would not survive the redraw. createOneThread
       // returns the in-flight request for this assistant if there is one.
+      needsDestination.add(a.assistant_id);
       let created;
       try { created = await createOneThread(a.assistant_id); }
       catch (error) {
@@ -968,6 +971,10 @@ export function mountPersonalAssistant(container, client, { onFreshness = () => 
       if (!content) return;
       if (!currentChat()) return;
       if (pendingCreates.has(a.assistant_id)) { statusEl.textContent = creating; return; }
+      if (needsDestination.has(a.assistant_id)) {
+        statusEl.textContent = 'Choose a thread or retry New thread before sending. Your draft is kept.';
+        return;
+      }
       if (!currentThread) { statusEl.textContent = loading; return; }
       input.value = ''; statusEl.textContent = 'Running…';
       try {
@@ -1004,6 +1011,9 @@ export function mountPersonalAssistant(container, client, { onFreshness = () => 
       threadsEl.innerHTML = `<div class="pa-row">${threads.map(t =>
         `<button class="hd-btn hd-btn--sm ${t.thread_id === currentThread ? 'pa-tab--active' : ''}" data-t="${esc(t.thread_id)}">${esc(t.title)}</button>`).join('')}</div>`;
       threadsEl.querySelectorAll('[data-t]').forEach(b => b.addEventListener('click', async () => {
+        if (!currentChat() || pendingCreates.has(a.assistant_id)) return;
+        needsDestination.delete(a.assistant_id);
+        statusEl.textContent = '';
         currentThread = b.dataset.t;
         threadsEl.querySelectorAll('[data-t]').forEach(x => x.classList.toggle('pa-tab--active', x === b));
         await loadMessages(client, a, currentThread, messagesEl);
