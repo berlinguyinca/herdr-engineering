@@ -80,6 +80,7 @@ const EVENT_KINDS = new Set(['started', 'finished', 'failed', 'paused_quota']);
 /** Validate and index server lifecycle events by work_id and kind. Malformed rows are ignored, never repaired. */
 function indexServerEvents(history) {
   const byKey = new Map(); // `${work_id}\u0000${kind}` -> {ms, ref, conflict}
+  const receipts = new Map();
   let conflict = false;
   for (const e of Array.isArray(history?.events) ? history.events : []) {
     if (!e || typeof e !== 'object' || typeof e.work_id !== 'string' || !e.work_id || !EVENT_KINDS.has(e.kind)) continue;
@@ -87,6 +88,16 @@ function indexServerEvents(history) {
     if (ms === null) continue;
     if (e.source !== "session" || !e.work_id.startsWith("session:")) continue;
     const key = `${e.work_id}\u0000${e.kind}`, prev = byKey.get(key);
+    if (e.kind === 'failed' || e.kind === 'paused_quota') {
+      const ref = e.evidence?.ref;
+      if (typeof ref === 'string' && ref) {
+        const receipt = JSON.stringify([key, ref]);
+        if (receipts.has(receipt) && receipts.get(receipt) !== ms) conflict = true;
+        receipts.set(receipt, ms);
+      }
+      if (!prev || ms > prev.ms) byKey.set(key, {ms, ref});
+      continue;
+    }
     if (!prev) byKey.set(key, {ms, ref: e.evidence?.ref});
     else if (prev.ms !== ms) { conflict = true; if (ms < prev.ms) byKey.set(key, {ms, ref: e.evidence?.ref}); }
   }

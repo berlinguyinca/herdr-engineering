@@ -63,7 +63,11 @@ def _snapshot(repo, review_id):
     record = {}
     for payload in reversed(patches):
         record.update(copy.deepcopy(payload))
-    return record
+    fields = {"review_id", "kind", "title", "instance_id", "review_url", "plan", "plan_digest",
+              "status", "decision", "feedback", "receipt", "error", "provenance", "created_at",
+              "updated_at", "last_seen_at", "completed_at", "repository", "project_id", "revision",
+              "session_id", "candidate_id", "host_id", "pull_request_number"}
+    return {k: v for k, v in record.items() if k in fields}
 
 
 class ReviewService:
@@ -78,7 +82,7 @@ class ReviewService:
                    if event_type == "PlannotatorHeartbeat" else record)
         self.repo.record_event(
             ENTITY, record["review_id"], event_type, copy.deepcopy(payload),
-            mission_id=record.get("mission_id"), session_id=record.get("session_id"),
+            session_id=record.get("session_id"),
             require_durable=True, publish=event_type != "PlannotatorHeartbeat",
         )
         return self.get(record["review_id"])
@@ -96,13 +100,12 @@ class ReviewService:
         record["stale"] = record["status"] not in TERMINAL and (elapsed is None or elapsed > 90)
         return record
 
-    def list_reviews(self, *, mission_id=None, session_id=None):
+    def list_reviews(self, *, session_id=None):
         with self.repo._event_lock:
             ids = [key for kind, key in self.repo._events if kind == ENTITY]
             records = [self.get(key) for key in ids]
         return sorted(
-            [r for r in records if (mission_id is None or r.get("mission_id") == mission_id)
-             and (session_id is None or r.get("session_id") == session_id)],
+            [r for r in records if session_id is None or r.get("session_id") == session_id],
             key=lambda r: (r["updated_at"], r["review_id"]), reverse=True,
         )
 
@@ -143,7 +146,7 @@ class ReviewService:
             "provenance": "authenticated_host_launcher", "created_at": now,
             "updated_at": now, "last_seen_at": now, "completed_at": None,
         }
-        for key in ("repository", "project_id", "revision", "mission_id", "session_id", "candidate_id", "host_id"):
+        for key in ("repository", "project_id", "revision", "session_id", "candidate_id", "host_id"):
             record[key] = _text(payload.get(key), key)
         # Optional and never guessed: absent means no pull request is named.
         record["pull_request_number"] = review_refs.pull_request_number(payload.get("pull_request_number"))
@@ -154,7 +157,7 @@ class ReviewService:
         with self.repo._event_lock:
             existing = _snapshot(self.repo, rid)
             if existing:
-                fields = ("kind", "instance_id", "plan_digest", "repository", "revision", "project_id", "mission_id", "session_id", "pull_request_number")
+                fields = ("kind", "instance_id", "plan_digest", "repository", "revision", "project_id", "session_id", "pull_request_number")
                 if any(existing.get(k) != record.get(k) for k in fields):
                     raise ValueError("review_id already belongs to another launch or revision")
                 return self.get(rid)

@@ -22,6 +22,11 @@ writer wins and no reader sees a partial file. The id is a content hash, verifie
 non-zero exit other than 4 as "run the suite", never as "exempt". The pipeline number is mandatory and there is no shared fallback
 path, so two pipelines never touch each other's files.
 
+Each shard verdict identifies the writing host, Slurm cluster and filesystem type. A missing verdict is reported with the
+reader's host, cluster, filesystem and the exact path. Hive (Quobyte) and whiteale (BeeGFS) mount DIFFERENT filesystems at the same
+/home/wohlgemuth/woodpecker path, so a workflow on one cluster never sees what a workflow on the other wrote (pipelines 164 and 205):
+every workflow of a group must run on one cluster (the unit workflows carry `egress: whiteale` for that).
+
 Retention. A pipeline that never reached its aggregate (cancelled, superseded, a workflow that died) leaves its directory behind, and the
 ui group's records live in the same directory. `prune`, run by the unit-gates aggregate after its own verification, removes
 <root>/<owner>/<repo>/<N> only when N is all digits, N is not this pipeline, the entry is a real directory (never a symlink) directly
@@ -36,10 +41,11 @@ import json
 import os
 import re
 import shutil
+import socket
 import stat
 import sys
-import time
 import tempfile
+import time
 from pathlib import Path
 
 DEFAULT_ROOT = "/home/wohlgemuth/woodpecker/ci/state/herdr/pipeline-exchange"
@@ -79,6 +85,60 @@ def decision_id(record: dict) -> str:
     keys = ("gate", "targetBranch", "targetSha", "baseSha", "headSha", "verdict", "reason", "files")
     canon = json.dumps([record.get(k) for k in keys], separators=(",", ":"))
     return hashlib.sha256(canon.encode()).hexdigest()[:16]
+
+
+def _mount_of(path: Path) -> str:
+    """'<fstype> <source>' of the mount holding path (longest mount-point prefix in /proc/self/mountinfo), or 'unknown'."""
+    try:
+        target = os.path.realpath(path)
+        best, found = -1, "unknown"
+        with open("/proc/self/mountinfo") as fh:
+            for line in fh:
+                left, _, right = line.partition(" - ")
+                fields, tail = left.split(), right.split()
+                if len(fields) < 5 or len(tail) < 2:
+                    continue
+                mnt = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), fields[4])  # mountinfo octal escapes
+                # >=: of two mounts at one point (autofs with the real filesystem on top) the later, visible one wins.
+                if (target == mnt or target.startswith(mnt.rstrip("/") + "/")) and len(mnt) >= best:
+                    best, found = len(mnt), f"{tail[0]} {tail[1]}"
+        return found
+    except OSError:
+        return "unknown"
+
+
+def _diagnostic_label(value: object) -> str:
+    """Job metadata is untrusted. Only short labels can enter text logs."""
+    return value if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9._-]{1,96}", value) else "unknown"
+
+
+def where(path: Path | None = None, env: dict[str, str] | None = None) -> dict[str, str]:
+    """Who is looking: host, Slurm cluster and job, and the filesystem under the exchange root. Diagnostics only: never raises."""
+    env = os.environ if env is None else env
+    store = "unknown"
+    try:
+        probe = path if path is not None else Path(env.get("HERDR_CI_EXCHANGE") or DEFAULT_ROOT)
+        while not probe.exists() and probe != probe.parent:
+            probe = probe.parent
+        store = _diagnostic_label(_mount_of(probe).split(" ",1)[0])
+    except (OSError, ValueError):
+        pass
+    job = env.get("SLURM_JOB_ID") or ""
+    return {"host": _diagnostic_label(socket.gethostname().split(".")[0]),
+            "cluster": _diagnostic_label(env.get("SLURM_CLUSTER_NAME")),
+            "slurmJob": job if re.fullmatch(r"[0-9_]{1,48}", job) else "", "store": store}
+
+
+def describe(w: object) -> str:
+    """A record's writer as text; anything that is not a dict (the store is writable by PR jobs) reads as unknown."""
+    w = w if isinstance(w, dict) else {}
+    return " ".join(f"{field}={_diagnostic_label(w.get(field))}" for field in ("host", "cluster", "store"))
+
+
+def missing(what: str, path: Path, env: dict[str, str] | None = None) -> str:
+    return (f"{what} missing: {path} does not exist as seen from {describe(where(path, env))}. Either the workflow never published "
+            f"(it failed or was cancelled first), or it ran on another cluster and wrote to that cluster's filesystem (hive Quobyte and "
+            f"whiteale BeeGFS differ at this path); compare the cluster= its publish line printed")
 
 
 def _mkstemp(path: Path) -> tuple[int, str]:
@@ -174,7 +234,8 @@ def _decision_for(group: str, env: dict[str, str] | None) -> tuple[str, dict | N
         return ALWAYS_RUN, None
     record = read_scope(group, env)
     if record is None:
-        raise ExchangeError(f"no scope record for {group}: this pipeline never recorded a decision")
+        raise ExchangeError(f"no scope record for {group}: this pipeline never recorded a decision; "
+                            + missing("scope record", pipeline_dir(env) / f"{group}-scope.json", env))
     return record["id"], record
 
 
@@ -192,7 +253,7 @@ def publish(group: str, workflow: str, status: str, env: dict[str, str] | None =
         raise ExchangeError(f"{workflow} cannot publish exempt: the pipeline's decision is not an exemption")
     path = pipeline_dir(env) / workflow / "verdict.json"
     _write_replace(path, {"group": group, "workflow": workflow, "status": status, "decision": decision,
-                          "headSha": (os.environ if env is None else env).get("CI_COMMIT_SHA", "")})
+                          "headSha": (os.environ if env is None else env).get("CI_COMMIT_SHA", ""), "writer": where(path, env)})
     return path
 
 
@@ -207,16 +268,20 @@ def verify(group: str, workflows: list[str], env: dict[str, str] | None = None) 
         # record). That is a pass only if every shard really published ok; a missing or failed shard is still red.
         print(f"verify: note: no readable decision ({exc}); every shard must have run the suite")
         for wf in workflows:
+            file = base / _name(wf, "workflow") / "verdict.json"
             try:
-                v = _load(base / _name(wf, "workflow") / "verdict.json")
+                v = _load(file)
                 status = v.get("status")
                 commit = (os.environ if env is None else env).get("CI_COMMIT_SHA", "")
                 if commit and v.get("headSha") != commit:
                     status = f"verdict for another commit {v.get('headSha')}"
-            except (OSError, ValueError, ExchangeError):
-                problems.append(f"{wf}: published no verdict (missing: the shard never reported)")
+            except FileNotFoundError:
+                problems.append(f"{wf}: published no verdict: " + missing("verdict", file, env))
                 continue
-            print(f"verify: {wf}: status={status}")
+            except (OSError, ValueError, ExchangeError) as exc:
+                problems.append(f"{wf}: unreadable verdict {file}: {exc}")
+                continue
+            print(f"verify: {wf}: status={status} written by {describe(v.get('writer'))}")
             if status != "ok":
                 problems.append(f"{wf}: {status} without a readable decision")
         return problems
@@ -224,15 +289,18 @@ def verify(group: str, workflows: list[str], env: dict[str, str] | None = None) 
         file = base / _name(wf, "workflow") / "verdict.json"
         try:
             v = _load(file)
-        except (OSError, ValueError, ExchangeError):
-            problems.append(f"{wf}: published no verdict (missing: the shard never reported)")
+        except FileNotFoundError:
+            problems.append(f"{wf}: published no verdict: " + missing("verdict", file, env))
+            continue
+        except (OSError, ValueError, ExchangeError) as exc:
+            problems.append(f"{wf}: unreadable verdict {file}: {exc}")
             continue
         status, decision = v.get("status"), v.get("decision")
         commit = (os.environ if env is None else env).get("CI_COMMIT_SHA", "")
         if commit and v.get("headSha") != commit:
             problems.append(f"{wf}: verdict was published for commit {v.get('headSha')}, this pipeline runs {commit}")
             continue
-        print(f"verify: {wf}: status={status} decision={decision}")
+        print(f"verify: {wf}: status={status} decision={decision} written by {describe(v.get('writer'))}")
         if status == "failed":
             problems.append(f"{wf}: failed")
         elif status not in {"ok", "exempt"}:
@@ -383,10 +451,12 @@ def main(argv: list[str]) -> int:
             r = decide_scope(*args, files)
             print(f"{r['verdict']}\n{r['id']}\n{r['reason']}")
         elif cmd == "publish" and len(args) == 3:
-            print(f"published {args[1]}={args[2]} to {publish(*args)}")
+            path = publish(*args)
+            print(f"published {args[1]}={args[2]} to {path} from {describe(where(path))}")
         elif cmd == "verify" and len(args) >= 2:
             # The shards ran on other hosts: a network filesystem may show a file another node just wrote a moment late. Re-read until
             # everything is there or the grace period ends; a verdict that is really missing, failed or mismatched is still red.
+            print(f"verify: reading {pipeline_dir()} from {describe(where(pipeline_dir()))}")
             deadline = time.monotonic() + float(os.environ.get("HERDR_EXCHANGE_WAIT_SECONDS", "120"))
             while True:
                 problems = verify(args[0], args[1:])

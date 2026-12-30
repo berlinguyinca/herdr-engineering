@@ -1,7 +1,7 @@
 // Read-only overview: lifecycle records and current telemetry are separate evidence.
 import { escapeHtml as esc } from './herdr-web-components/util.js';
 import { formatDuration } from './herdr-web-components/format.js';
-import { recordOutcome, recordVisibility, reportFreshness } from './record-state.js';
+import { normalize, recordOutcome, recordVisibility, reportFreshness } from './record-state.js';
 import { serviceState, serviceScope } from './services-view.js';
 import { integrationEntries, integrationTimestamp } from './integrations-view.js';
 import { isCalm, snapshotText, animateChanges, loadingProgress } from './motion.js';
@@ -382,6 +382,19 @@ const styles = `<style>
 </style>`;
 
 const toggled=(list,key)=>{const set=new Set(Array.isArray(list)?list:[]);if(!set.delete(key))set.add(key);return [...set];};
+function eventKey(event) {
+    return event.event_id && JSON.stringify([event.actor?.id ?? '',event.event_id]);
+  }
+// A recovery and second failure can arrive between session polls. The feed
+// deduplicates the actual receipts. The history reader folds repeated states.
+export function weeklySignal(event) {
+  if (event?.entity_type !== 'session' || !event.event_id) return null;
+  if (['SessionFailed','SessionTerminated'].includes(event.event_type)) return eventKey(event);
+  if (!['SessionStarted','SessionUpdated'].includes(event.event_type)) return null;
+  return ['finished','failed'].includes(recordOutcome(event.payload || {}))
+    || normalize(event.payload?.status)==='paused_quota' ? eventKey(event) : null;
+}
+
 export function hasNewSessionOutcome(previous, next) {
   const key = s => JSON.stringify([s.host_id,s.session_id]);
   const known = new Map(records(previous).map(s=>[key(s), recordOutcome(s)]));
@@ -526,9 +539,6 @@ export function mountOverview(container, client, { freshness = () => null, workC
     const now=Date.now();
     container.querySelectorAll('[data-overview-stamp]').forEach(el=>{el.textContent=formatDuration(Math.max(0,now-Date.parse(el.dataset.overviewStamp)));});
   }
-  function eventKey(event) {
-    return event.event_id && JSON.stringify([event.actor?.id ?? '',event.event_id]);
-  }
   function activityGap(events) {
     // The activity endpoint applies visibility checks after limiting rows.
     // A partial page can lose all previous event IDs just like a full page.
@@ -549,16 +559,9 @@ export function mountOverview(container, client, { freshness = () => null, workC
   function newTerminalEvent(events) {
     let found=false;
     for (const event of records(events)) {
-      const key=eventKey(event);
-      if (!key || event.entity_type!=='session') continue;
-      const terminal=['SessionFailed','SessionTerminated'].includes(event.event_type)
-        || (['SessionStarted','SessionUpdated'].includes(event.event_type) &&
-            ['finished','failed'].includes(recordOutcome(event.payload || {})));
-      if (!terminal) continue;
-      const outcome=event.event_type==='SessionFailed' || recordOutcome(event.payload || {})==='failed' ? 'failed' : 'finished';
-      const identity = event.entity_id ? JSON.stringify([event.entity_id,outcome]) : key;
-      if (terminalEvents.has(identity)) continue;
-      terminalEvents.add(identity);
+      const key=weeklySignal(event);
+      if (!key || terminalEvents.has(key)) continue;
+      terminalEvents.add(key);
       if (workCenter) pendingEvents.add(key);
       if (terminalEvents.size>500) terminalEvents.delete(terminalEvents.values().next().value);
       found=true;
