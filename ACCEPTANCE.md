@@ -81,11 +81,11 @@ product's real loading contract.
   - an assistant with no threads creates exactly one conversation when New thread is pressed while its list
     is still loading. **Proven sensitive**: removing the pending-create reuse fails it with 2. The create
     delay is deliberately longer than the list delay so the auto-create branch is definitely reached.
-  - returning to an assistant whose create is still pending does not start a second one. **Not proven
-    sensitive.** It asserts one `POST` and gets one, but a single-slot version also passes. The reason is
-    not that the second press is ignored -- the listener is bound synchronously and does receive it -- but
-    that the scenario never starts a create under a second assistant, so the in-flight record is never
-    overwritten. It documents the intended behaviour and does not demonstrate the guard.
+  - Returning to an assistant with a pending conversation request joins that request. The current
+    test starts a conversation under assistant 2, switches to assistant 1 and starts another, then
+    returns to assistant 2 and presses New thread again. It checks for one creation per assistant
+    and waits for the new conversation under assistant 2 to load. The earlier single-slot sensitivity
+    experiment used a version without an intervening creation and did not exercise this sequence.
   - switching assistant while the previous thread list is still loading does not load a foreign thread.
     **Proven sensitive**: removing the `state.selectedId !== a.assistant_id` early return in `bindChat`
     fails it with `/api/v1/assistants/asst_1/threads/thr_b1` -- assistant 1 fetching a thread that belongs

@@ -283,9 +283,10 @@ test('returning to an assistant whose create is still pending does not start a s
   await page.keyboard.press('n');
   await page.waitForFunction(() => window.__calls.some(c=>c.method==='POST' && c.path.endsWith('/asst_1/threads')));
   await page.locator('[data-atab="asst_2"]').click();                        // return while it is still pending
-  await page.waitForTimeout(150);
-  await page.keyboard.press('n');                                            // press again under asst_2
-  await page.waitForTimeout(2200);
+  await page.keyboard.press('n');
+  await page.waitForFunction(() => window.__calls.some(c=>c.path.includes('/asst_2/threads/thr_asst_2_')));
+  const other = await page.evaluate(() => window.__calls.filter(c => c.method==='POST' && c.path.endsWith('/asst_1/threads')).length);
+  assert.equal(other, 1);
   const created = await page.evaluate(() => window.__calls.filter((c) => c.method === 'POST' && /asst_2\/threads$/.test(c.path)).length);
   assert.equal(created, 1, 'returning to asst_2 and pressing again creates no second thread');
 }));
