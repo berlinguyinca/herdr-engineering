@@ -57,6 +57,39 @@ async def watcher_digest(conn):
         }
 
 
+async def _run_budgets(conn, now):
+    """Use both admission counters with the last recorded window of each agent-target pair."""
+    rows = await conn.fetch(
+        """WITH latest AS (
+               SELECT DISTINCT ON (agent,target)
+                   agent,target,attempt_limit,window_seconds,admitted_at
+               FROM watcher_attempt
+               ORDER BY agent,target,admitted_at DESC,attempt_id DESC
+           ), page AS (
+               SELECT * FROM latest ORDER BY admitted_at DESC,agent,target LIMIT 101
+           )
+           SELECT p.agent,p.target,p.attempt_limit AS "limit",p.window_seconds,
+               CASE WHEN p.window_seconds IS NOT NULL AND p.admitted_at<=$1 THEN
+                   (SELECT count(*) FROM watcher_attempt a WHERE a.agent=p.agent
+                    AND a.admitted_at>$1::timestamptz-p.window_seconds*interval '1 second'
+                    AND a.admitted_at<=$1)
+               END AS agent_attempts,
+               CASE WHEN p.window_seconds IS NOT NULL AND p.admitted_at<=$1 THEN
+                   (SELECT count(*) FROM watcher_attempt t WHERE t.target=p.target
+                    AND t.admitted_at>$1::timestamptz-p.window_seconds*interval '1 second'
+                    AND t.admitted_at<=$1)
+               END AS target_attempts
+           FROM page p ORDER BY p.admitted_at DESC,p.agent,p.target""",
+        now,
+    )
+    return {
+        "available": True,
+        "as_of": now.isoformat(),
+        "truncated": len(rows) > 100,
+        "items": [dict(row) for row in rows[:100]],
+    }
+
+
 async def watcher_status(conn):
     async with conn.transaction(isolation="repeatable_read", readonly=True):
         now = await conn.fetchval("SELECT transaction_timestamp()")
@@ -95,6 +128,7 @@ async def watcher_status(conn):
         )
         return {
             **dict(state),
+            "run_budgets": await _run_budgets(conn, now),
             "as_of": now.isoformat(),
             "truncated": len(rows) > 100,
             "window_seconds": 86400,
