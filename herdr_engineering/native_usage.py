@@ -19,7 +19,12 @@ if TYPE_CHECKING:
 
 
 def account_report(
-    repo: ControlPlaneRepo, scopes: list[dict], pricing: dict, *, as_of: datetime | None = None
+    repo: ControlPlaneRepo,
+    scopes: list[dict],
+    pricing: dict,
+    *,
+    as_of: datetime | None = None,
+    retention_days: int = 30,
 ) -> list[dict[str, Any]]:
     """Only configured project, source and key triples can contribute to a report."""
     end = as_of or datetime.now(UTC)
@@ -28,6 +33,9 @@ def account_report(
     start = end.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(
         days=29
     )
+    if type(retention_days) is not int or not 1 <= retention_days <= 30:
+        raise ValueError("Invalid report retention")
+    start = max(start, end.astimezone(UTC) - timedelta(days=retention_days))
     prices = usage_spend.usage_prices_config(pricing)
     by_scope, output = _sources(scopes)
     days: dict[tuple, dict] = {}
@@ -79,7 +87,9 @@ def account_report(
             if price is None or type(tokens["cache_read"]) is not int or tokens["cache_read"] < 0:
                 cell["estimated_usd"] = None
             elif cell["estimated_usd"] is not None:
-                cell["estimated_usd"] += usage_spend.cost(price, tokens, cached_in_input=True)
+                cell["estimated_usd"] += usage_spend.cost(
+                    price, tokens, cached_in_input=scope_key[1] == "llm-proxy"
+                )
     for (label, _), cell in sorted(days.items()):
         if cell["estimated_usd"] is not None:
             cell["estimated_usd"] = round(cell["estimated_usd"], 6)
@@ -171,6 +181,8 @@ class NativeUsageExport:
         try:
             if not isinstance(raw, dict) or set(raw) != {"path", "owner", "accounts"}:
                 raise ValueError
+            if type(retention_days) is not int or retention_days < 1:
+                raise ValueError
             path = Path(raw["path"])
             owner = _label(raw["owner"])
             if owner != raw["owner"]:
@@ -205,9 +217,11 @@ class NativeUsageExport:
         except (ValueError, KeyError, TypeError):
             raise ValueError("Invalid control_plane.native_usage mapping") from None
 
-    def refresh(self, repo: ControlPlaneRepo) -> None:
-        now = datetime.now(UTC)
-        rows = account_report(repo, self.scopes, self.pricing, as_of=now)
+    def refresh(self, repo: ControlPlaneRepo, *, as_of: datetime | None = None) -> None:
+        now = as_of or datetime.now(UTC)
+        rows = account_report(
+            repo, self.scopes, self.pricing, as_of=now, retention_days=self.retention_days
+        )
         for row in rows:
             row["generated_at"] = now.isoformat()
             row["retention_days"] = self.retention_days

@@ -190,3 +190,28 @@ def test_owner_and_source_are_exact_identities(tmp_path):
     assert account_report(repo, [RULE], PRICES, as_of=NOW)[0]["days"] == []
     [gateway] = account_report(repo, [dict(RULE, source="llm-gateway")], PRICES, as_of=NOW)
     assert gateway["days"][0]["input"] == 5
+
+
+def test_cost_matches_source_convention_and_ignores_expired_usage(tmp_path):
+    from herdr_engineering.native_usage import NativeUsageExport
+
+    repo = ControlPlaneRepo(now=NOW.timestamp)
+    scope = dict(RULE, source="llm-gateway")
+    repo.record_token_usage(
+        "garden",
+        "sample",
+        1000,
+        500,
+        cache_read_tokens=200,
+        key_id="private-id",
+        source="llm-gateway",
+    )
+    [row] = account_report(repo, [scope], PRICES, as_of=NOW)
+    assert row["days"][0]["estimated_usd"] == 0.0042
+    job = NativeUsageExport.configure(
+        {"owner": "alice", "path": str(tmp_path / "daily"), "accounts": [scope]}, PRICES, 5
+    )
+    from datetime import timedelta
+
+    job.refresh(repo, as_of=NOW + timedelta(days=5, seconds=1))
+    assert read_report(job.path, "alice")["accounts"][0]["days"] == []
