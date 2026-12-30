@@ -86,10 +86,19 @@ def canonical_repository(value, *, forge_host=None):
 
 
 def _identities(record):
-    return {
-        identity for field in ("repository_id", "forge_url", "repository_url", "repo_url", "clone_url", "repository")
-        if (identity := canonical_repository(record.get(field), forge_host=record.get("forge_host")))
-    }
+    result = set()
+    host = record.get("forge_host")
+    for field in ("repository_id", "forge_url", "repository_url", "repo_url", "clone_url", "repository"):
+        value = record.get(field)
+        # A previously normalized ID already includes the forge origin.
+        # Other fields may legitimately be relative paths starting with the host label.
+        if (field == "repository_id" and isinstance(host, str) and host and isinstance(value, str)
+                and value.startswith(host + "/") and value.count("/") >= 2):
+            value = "https://" + value
+        identity = canonical_repository(value, forge_host=host)
+        if identity:
+            result.add(identity)
+    return result
 
 
 def _identity(record):

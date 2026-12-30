@@ -352,3 +352,17 @@ def test_aggregate_commits_use_all_hints_and_normalize_case(commit,linked):
     result=annotate_performance(repo.ci_performance(inventory=inventory), repo, inventory,{})
     for row in result["cache_groups"]+result["execution_trends"]+result["execution_trends"][0]["samples"]:
         assert bool(row["related_sessions"]) == linked
+
+
+def test_self_hosted_forge_identity_survives_reannotation():
+    from herdr_engineering.control_plane.ci_performance import annotate_performance
+
+    repo=ControlPlaneRepo(now=lambda:NOW)
+    inventory=[{"id":17,"repository":"org/app","forge_url":"https://git/org/app"}]
+    repo.upsert_session("s",repository_id="https://git/org/app",commit_sha="a"*40)
+    repo.observe_ci_pipeline(dict(repository="org/app",provider_repo_id=17,run_number=1,
+        branch="main",revision="a"*40,forge_url="https://git/org/app/-/commit/"+"a"*40))
+    ingest(repo,cache(),timing())
+    result=annotate_performance(repo.ci_performance(inventory=inventory), repo, inventory,{})
+    for row in result["cache_groups"]+result["execution_trends"]+result["execution_trends"][0]["samples"]:
+        assert row["related_sessions"]==[{"session_id":"s"}]
