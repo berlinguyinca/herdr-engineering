@@ -883,12 +883,18 @@ export function mountPersonalAssistant(container, client, { onFreshness = () => 
   // disabled flag set on the old element disappears with it and the next press starts a second request.
   // Measured: two presses of `n` during a slow load produced two POSTs to /threads before this guard existed.
   const pendingCreates = new Map();
+  const creating = 'Creating a conversation. Your draft is kept. Send again when ready.';
   // Every conversation creation goes through here, so the two callers -- the New thread button and the
   // automatic first thread for an assistant that has none -- cannot race each other into two conversations.
   const createOneThread = async (assistantId) => {
     if (!pendingCreates.has(assistantId)) {
       pendingCreates.set(assistantId, client.createThread(assistantId, 'New conversation')
-        .finally(() => { pendingCreates.delete(assistantId); }));
+        .finally(() => {
+          pendingCreates.delete(assistantId);
+          if (disposed || state.selectedId !== assistantId) return;
+          const live = container.querySelector('#pa-runstatus');
+          if (live?.textContent === creating) live.textContent = '';
+        }));
     }
     return pendingCreates.get(assistantId);
   };
@@ -903,7 +909,6 @@ export function mountPersonalAssistant(container, client, { onFreshness = () => 
     const threadsEl = container.querySelector('#pa-threads');
     const messagesEl = container.querySelector('#pa-messages');
     const statusEl = container.querySelector('#pa-runstatus');
-    const creating = 'Creating a conversation. Your draft is kept. Send again when ready.';
     const loading = 'Still loading the conversation; your message is kept.';
     const clearLoadNotice = () => {
       if (statusEl.textContent === loading ||
@@ -935,11 +940,7 @@ export function mountPersonalAssistant(container, client, { onFreshness = () => 
       }
       // Only the conversation changed. Preserve any edits in Configure.
       if (disposed || state.selectedId !== a.assistant_id) return;
-      if (currentThread === created.thread_id) {
-        const live = container.querySelector('#pa-runstatus');
-        if (live?.textContent === creating && !pendingCreates.has(a.assistant_id)) live.textContent = '';
-        return;
-      }
+      if (currentThread === created.thread_id) return;
       const chat = container.querySelector('[data-pa-chat]');
       if (!chat) return;
       currentThread = created.thread_id;

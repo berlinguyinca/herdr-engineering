@@ -64,7 +64,7 @@ const FAKE_BACKEND = async () => {
     if (method === 'GET' && (m = /\/assistants\/([^/]+)\/threads$/.exec(path))) {
       if (window.__delay) await new Promise((r) => setTimeout(r, window.__delay));
       if (window.__failNextList) { window.__failNextList=false; return reply(500, {error:'list unavailable'}); }
-      if (window.__postResponseDelay) return reply(200, { threads: [...db.threadsByAssistant[m[1]]].reverse() });
+      if (window.__postResponseDelay && !window.__emptyAssistant) return reply(200, { threads: [...db.threadsByAssistant[m[1]]].reverse() });
       if (window.__emptyAssistant && m[1] === 'asst_2') return reply(200, { threads: [] });
       return reply(200, { threads: db.threadsByAssistant[m[1]] || [] });
     }
@@ -484,4 +484,20 @@ test('the list can select the new conversation before the manual response return
   await page.waitForFunction(()=>!document.querySelector('#pa-runstatus').textContent.includes('Creating a conversation'),null,{timeout:2500});
   assert.equal(await input.inputValue(),'Keep this draft');
   assert.equal((await mutations(page)).filter(c=>c.path.endsWith('/messages')).length,0);
+}));
+
+test('automatic creation clears a live redraw warning after the list already selected it',()=>withPage(async page=>{
+  await page.evaluate(()=>{window.__emptyAssistant=true;window.__postResponseDelay=1400;});
+  const tab=page.locator('[data-atab="asst_2"]');
+  await tab.click();
+  await page.waitForFunction(()=>window.__calls.some(c=>c.method==='POST'&&c.path.endsWith('/asst_2/threads')));
+  await page.evaluate(()=>{window.__emptyAssistant=false;});
+  await tab.click();
+  await page.waitForFunction(()=>window.__calls.some(c=>c.path.includes('/threads/thr_asst_2_')),null,{timeout:3000});
+  const input=page.locator('[data-msg]');
+  await input.fill('Waiting for confirmation');
+  await input.press('Enter');
+  assert.match(await page.locator('#pa-runstatus').innerText(),/Creating a conversation/);
+  await page.waitForFunction(()=>!document.querySelector('#pa-runstatus').textContent.includes('Creating a conversation'),null,{timeout:3000});
+  assert.equal(await input.inputValue(),'Waiting for confirmation');
 }));
