@@ -1479,3 +1479,28 @@ def test_future_grants_have_no_authority_or_usage_recommendations_before_effecti
         assert not pc.class_view(policy, at=T0)["active"]
         assert not pc.audit_digest([], classes=[policy], now=T0)["recommendations"]
         assert pc.evaluate([policy], request(), at=T0 + 10, spend=charges()).may_run_without_a_card
+
+
+def test_backdated_grants_cannot_restore_earlier_authority():
+    widened = pc.widen(cls(), "ceiling", 30, actor="gert", at=T0 + 10, reason="cost increase")
+    with pytest.raises(pc.PolicyClassError):
+        pc.widen(widened, "ceiling", 40, actor="gert", at=T0 + 9, reason="cost increase")
+    suspended = pc.transition(widened, pc.STATE_SUSPENDED, actor="gert", at=T0 + 20)
+    with pytest.raises(pc.PolicyClassError):
+        pc.transition(suspended, pc.STATE_ACTIVE, actor="gert", at=T0 + 19)
+    resumed = pc.transition(suspended, pc.STATE_ACTIVE, actor="gert", at=T0 + 30)
+    assert not pc.match(resumed, request(at=T0 + 25)).matched
+    assert pc.match(resumed, request(at=T0 + 30)).matched
+
+
+def test_future_execution_cannot_affect_current_digest():
+    action = request()
+    row = pc.audit_record(pc.evaluate([cls()], action, at=T0 + 5, spend=charges()), action)
+    with pytest.raises(pc.PolicyClassError):
+        pc.audit_digest([row], now=T0)
+
+
+def test_never_effective_grants_do_not_generate_recommendations():
+    assert not pc.audit_digest([], classes=[make(created_at=T0 + DAY)], now=T0 + DAY)[
+        "recommendations"
+    ]

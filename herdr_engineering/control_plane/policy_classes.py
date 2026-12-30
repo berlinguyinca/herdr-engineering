@@ -317,6 +317,7 @@ class PolicyClass:
     suspended_by: str | None = None
     revoked_at: float | None = None
     revoked_by: str | None = None
+    resumed_at: float | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "name", _text(self.name, _NAME, "policy class name"))
@@ -355,26 +356,29 @@ class PolicyClass:
             self.suspended_at is not None or self.suspended_by is not None
         ):
             raise PolicyClassError("suspension metadata conflicts with state")
-        for stamp in ("widened_at", "suspended_at", "revoked_at"):
+        for stamp in ("widened_at", "suspended_at", "revoked_at", "resumed_at"):
             value = getattr(self, stamp)
             if value is not None:
                 object.__setattr__(self, stamp, _instant(value, stamp))
 
-    def has_started(self, at: float) -> bool:
-        """Usage advice can include completed windows once the grant has taken effect."""
-        return (
-            self.state == STATE_ACTIVE
-            and self.window.started_at is not None
-            and at >= max(self.created_at, self.widened_at or 0, self.window.started_at)
+    @property
+    def last_change(self) -> float:
+        return max(
+            self.created_at,
+            self.widened_at or 0,
+            self.resumed_at or 0,
+            self.suspended_at or 0,
+            self.revoked_at or 0,
         )
+
+    def has_started(self, at: float) -> bool:
+        """Include completed windows only when authority actually took effect."""
+        start = max(self.last_change, self.window.started_at or 0)
+        return self.state == STATE_ACTIVE and at >= start and self.window.covers(start)
 
     def in_force(self, at: float) -> bool:
         instant = _instant(at, "at")
-        return (
-            self.state == STATE_ACTIVE
-            and instant >= max(self.created_at, self.widened_at or 0)
-            and self.window.covers(instant)
-        )
+        return self.has_started(instant) and self.window.covers(instant)
 
 
 @dataclass(frozen=True)
@@ -701,7 +705,8 @@ def transition(policy: PolicyClass, state: str, *, actor: str, at: float) -> Pol
     window and ceiling, so resuming is not a way to reset a class's history.
     """
     _text(actor, _ACTOR, "actor")
-    _instant(at, "at")
+    if _instant(at, "at") < policy.last_change:
+        raise PolicyClassError("cannot backdate a policy change")
     if state not in STATES:
         raise PolicyClassError(f"state must be one of {', '.join(STATES)}")
     if state == policy.state:
@@ -721,7 +726,9 @@ def transition(policy: PolicyClass, state: str, *, actor: str, at: float) -> Pol
     if state == STATE_REVOKED:
         return dataclasses.replace(policy, state=STATE_REVOKED, revoked_at=at, revoked_by=actor)
     # Resume from suspended: the window and the ceiling the class was created (or last widened) with.
-    return dataclasses.replace(policy, state=STATE_ACTIVE, suspended_at=None, suspended_by=None)
+    return dataclasses.replace(
+        policy, state=STATE_ACTIVE, suspended_at=None, suspended_by=None, resumed_at=at
+    )
 
 
 #: The fields ``widen`` may raise. ``state`` is not among them: suspending and revoking are ``transition``.
@@ -737,7 +744,8 @@ def widen(
     here and belongs in ``transition``/recreation, so a widening can never be mistaken for a tightening.
     """
     _text(actor, _ACTOR, "actor")
-    _instant(at, "at")
+    if _instant(at, "at") < policy.last_change:
+        raise PolicyClassError("cannot backdate a policy change")
     if not isinstance(reason, str) or not reason.strip() or _REASON.fullmatch(reason) is None:
         raise PolicyClassError("widen needs a reason of 4 to 200 plain characters")
     if policy.state == STATE_SUSPENDED:
@@ -967,6 +975,7 @@ def class_view(
         "suspended_at": policy.suspended_at,
         "suspended_by": policy.suspended_by,
         "revoked_at": policy.revoked_at,
+        "resumed_at": policy.resumed_at,
         "revoked_by": policy.revoked_by,
         "at": at,
     }
@@ -1178,6 +1187,8 @@ def audit_digest(
             )
         parsed.append(_row(row, f"#{i}"))
     now = max((r.at for r in parsed), default=None) if now is None else _instant(now, "now")
+    if now is not None and any(r.at > now for r in parsed):
+        raise PolicyClassError("future execution in audit history")
     classes = tuple(classes)
     policies = {policy.name: policy for policy in classes}
     if len(policies) != len(classes):
