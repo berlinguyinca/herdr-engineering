@@ -37,6 +37,7 @@ from .stream_policy import CORE_TYPES
 PROJECTION_SCHEMA_VERSION = 5
 # NO_STATE_CHANGE: provider scope validation affects new admissions only. Stored events replay unchanged.
 # NO_STATE_CHANGE: candidate comparisons are read-only fork views. Tool classification and process discovery run outside replay.
+# NO_STATE_CHANGE: rollout help and local Pi recovery plans do not affect server replay.
 # NO_STATE_CHANGE: scope checks constrain memory reads without modifying checkpoint data.
 # NO_STATE_CHANGE: removing the standalone Pi collector command leaves all recovery paths unchanged.
 # NO_STATE_CHANGE: assistant tool grants and proposal visibility do not participate in journal replay.

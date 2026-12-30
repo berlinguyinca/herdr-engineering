@@ -595,7 +595,7 @@ def _build_parser(only: str | None = None) -> argparse.ArgumentParser:
     recovery.add_argument("--session", default="default", help="explicit native HerdR server session")
     recovery.set_defaults(func=_cmd_fleet_recover)
 
-    pr = fsub.add_parser("rollout", help="durable Pi runtime update and mission recovery")
+    pr = fsub.add_parser("rollout", help="verified Pi session rollout")
     rsub = pr.add_subparsers(dest="rollout_command", required=True)
     for action in ("plan", "apply", "run", "status", "latest"):
         rp = rsub.add_parser(action)
