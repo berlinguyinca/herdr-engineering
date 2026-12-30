@@ -342,3 +342,17 @@ test('a very tall PDF page stays under the canvas pixel cap', async () => {
     assert.ok(pixels <= 16e6 + 1e5, String(pixels));
   });
 });
+
+test('report download errors wrap on desktop after the network disconnects', async () => {
+  await withReports(async ({ page, base }) => {
+    await page.goto(`${base}/#/artifacts/report_1`);
+    const button=page.getByRole('button',{name:'Download evidence/timing.csv',exact:true});
+    await button.waitFor();
+    await page.context().setOffline(true);
+    await button.click();
+    const cell=button.locator('..');
+    await cell.getByText(/Download failed/).waitFor({timeout:5000});
+    assert.equal(await cell.evaluate(el=>getComputedStyle(el).whiteSpace),'normal');
+    assert.equal(await button.isEnabled(),true);
+  });
+});
