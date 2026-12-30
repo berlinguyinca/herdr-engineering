@@ -43,7 +43,7 @@ class PlaywrightBrowserAdapter:
         return self._available
 
     def capture(self, url: str, viewport: str = "desktop",
-                *, project: str, mission: str, machine_id: str | None = None) -> BrowserCapture:
+                *, project: str, session_id: str | None = None, machine_id: str | None = None) -> BrowserCapture:
         if not self.available:
             return BrowserCapture(ok=False, url=url,
                                   error="playwright not installed; safe fallback")
@@ -70,7 +70,7 @@ class PlaywrightBrowserAdapter:
             res = self.artifacts.publish_bytes(
                 title=f"screenshot {url}", kind="screenshot", data=png,
                 media_type="image/png", project=project,
-                mission_or_session=mission, machine_id=machine_id, rel_name="shot.png")
+                producer_session_id=session_id, machine_id=machine_id, rel_name="shot.png")
             art = res.artifact
         return BrowserCapture(ok=True, url=url, artifact=art,
                               console_errors=console_errors[:20])

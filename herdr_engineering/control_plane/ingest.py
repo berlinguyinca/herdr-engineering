@@ -439,7 +439,7 @@ class IngestService:
                             and not payload.get("occurred_at"):
                         payload = {**payload, "occurred_at": env.get("occurred_at") or env.get("received_at")}
                     result = self._dispatch(entity_type, entity_id, event_type, payload, source,
-                                            record_generic=False,
+                                            record_generic=False, graph_visible=env.get("visibility_scope") == "org",
                                             admission=(AdmissionContext.from_admitted(env, entity_id)
                                                 if entity_type == "inspector"
                                                 and recorded["durably_acknowledged"] else None))
@@ -559,13 +559,15 @@ class IngestService:
                     not isinstance(r, dict) for r in results):
                 raise ValueError("results must be a list of objects")
     def _dispatch(self, entity_type, entity_id, event_type, payload, source,
-                  record_generic=True, *, admission: AdmissionContext | None = None) -> dict:
+                  record_generic=True, *, graph_visible=False, admission: AdmissionContext | None = None) -> dict:
+        if entity_type == "session":
+            applied_session = self._ingest_session(entity_id, event_type, payload, source)
         # System-graph live-ingest adapter (opt-in): reflect lifecycle events
         # into the running lineage graph as lineage envelopes. Best-effort: a
         # failure here is logged inside the adapter and never breaks the source
         # event's own ingestion.
-        if self.system_graph is not None and entity_type in (
-                "mission", "session", "repository", "request", "span"):
+        if graph_visible and self.system_graph is not None and entity_type in (
+                "session", "repository", "request", "span"):
             # Reflect the lifecycle event into the running graph as lineage
             # envelopes, re-entering the SAME ingest path (admit + persist +
             # apply). Best-effort: failures are logged and swallowed so they
@@ -601,8 +603,7 @@ class IngestService:
         if entity_type == "host":
             return self._ingest_host(entity_id, event_type, payload, source)
         if entity_type == "session":
-            return self._ingest_session(entity_id, event_type, payload,
-                                        source)
+            return applied_session
         if entity_type == "mission":
             validate_mission_id(entity_id, source)
             return self._ingest_mission(entity_id, event_type, payload,

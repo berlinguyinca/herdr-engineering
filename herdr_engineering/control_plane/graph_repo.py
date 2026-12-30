@@ -14,7 +14,8 @@ Mapping:
 from __future__ import annotations
 
 import re
-from typing import Any, Iterable
+from collections.abc import Iterable
+from typing import Any
 
 from .graph import from_stored
 
@@ -86,7 +87,7 @@ class RepositoryGraphEmitter:
         self.seq += 1
         return self.seq
 
-    def _stored(self, etype: str, payload: dict, mission_id: str | None = None) -> dict:
+    def _stored(self, etype: str, payload: dict) -> dict:
         payload = dict(payload)
         payload["_envelope"] = {"lineage_mode": "normal"}
         ev = {
@@ -95,8 +96,6 @@ class RepositoryGraphEmitter:
             "actor": {"id": self.actor, "kind": "agent", "authenticated_by": "api_key"},
             "event_id": f"{self.source}-{self.seq}", "occurred_at": "2026-10-22T10:00:00Z",
         }
-        if mission_id:
-            ev["mission_id"] = mission_id
         return from_stored(ev)
 
     @staticmethod

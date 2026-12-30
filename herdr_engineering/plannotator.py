@@ -88,7 +88,7 @@ def _review_identity(workdir, repository, project_id, revision):
 
 
 def run_review(*, kind, cwd, control_plane, plan_file=None, repository=None,
-               project_id=None, revision=None, mission_id=None, session_id=None,
+               project_id=None, revision=None, session_id=None,
                title=None, url_host=None, pull_request_number=None, binary="plannotator", post=_post):
     executable = shutil.which(binary)
     if not executable:
@@ -110,7 +110,7 @@ def run_review(*, kind, cwd, control_plane, plan_file=None, repository=None,
     binding = {"instance_id": instance, "revision": revision,
                "plan_digest": hashlib.sha256(plan.encode()).hexdigest() if plan is not None else None}
     body = dict(binding, review_id=rid, kind=kind, title=title or f"{kind.title()} review",
-                repository=repository, project_id=project_id, mission_id=mission_id,
+                repository=repository, project_id=project_id,
                 session_id=session_id, host_id=socket.gethostname(), plan=plan)
     if pull_request_number is not None:   # only ever what the operator typed: no pull request is guessed from a branch
         body["pull_request_number"] = pull_request_number
@@ -233,7 +233,7 @@ def main(argv=None):
     parser.add_argument("--cwd", default=os.getcwd())
     parser.add_argument("--control-plane", default=None,
                         help="control plane URL (default: host.json control_plane_url)")
-    for option in ("repository", "project-id", "revision", "mission-id", "session-id", "title", "url-host"):
+    for option in ("repository", "project-id", "revision", "session-id", "title", "url-host"):
         parser.add_argument("--" + option)
     parser.add_argument("--pr", dest="pull_request_number", type=int,
                         help="number of the pull request this review is about (optional; never guessed)")
