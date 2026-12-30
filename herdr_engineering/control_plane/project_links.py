@@ -92,6 +92,24 @@ def _origin(host):
     return authority.split("/",1)[0] if authority else None
 
 
+def _forge_link(value, host, identity=None):
+    """Resolve web links without treating a dotted repository owner as a host."""
+    if not isinstance(value, str):
+        return value
+    value = value.strip()
+    if value.startswith("//"):
+        return "https:" + value
+    origin = _origin(host)
+    if origin and value.startswith("/"):
+        return f"https://{origin}{value}"
+    if origin and identity and "://" not in value:
+        path = identity.split("/", 1)[1]
+        candidate = value.lower() if origin == "github.com" else value
+        if candidate == path or candidate.startswith(path + "/"):
+            return f"https://{origin}/{value}"
+    return value
+
+
 def _identities(record):
     result = set()
     host = _origin(record.get("forge_host"))
@@ -99,6 +117,8 @@ def _identities(record):
         return {None}
     for field in ("repository_id", "forge_url", "repository_url", "repo_url", "clone_url", "repository"):
         value = record.get(field)
+        if field.endswith("_url"):
+            value = _forge_link(value, host)
         # A previously normalized ID already includes the forge origin.
         # Other fields may legitimately be relative paths starting with the host label.
         if (field == "repository_id" and isinstance(host, str) and host and isinstance(value, str)
@@ -242,13 +262,14 @@ def annotate_ci(view, repo, *, repository_languages=None):
             # Woodpecker pipeline forge_url links to the PR or commit, while
             # repository inventory forge_url identifies the repository itself.
             host = row.get("forge_host") or (identity.split("/", 1)[0] if identity else None)
-            forge_identity = canonical_repository(row.get("forge_url"), forge_host=host)
+            link = _forge_link(row.get("forge_url"), host, identity)
+            forge_identity = canonical_repository(link, forge_host=host)
             context = re.fullmatch(
                 r"([^/]+/[^/]+/[^/]+)/(?:pull/[1-9][0-9]*|commit/([0-9a-fA-F]{40}|[0-9a-fA-F]{64}))",
                 forge_identity or "") or re.fullmatch(
                 r"([^/]+/[^/]+/.+)/-/(?:merge_requests/[1-9][0-9]*|commit/([0-9a-fA-F]{40}|[0-9a-fA-F]{64}))",
                 forge_identity or "")
-            hint = {**row, "forge_url": None} if context else dict(row)
+            hint = {**row, "forge_url": None if context else link}
             if identity and not hint.get("forge_host"):
                 hint["forge_host"] = identity.split("/", 1)[0]
             row_identities = _identities(hint)

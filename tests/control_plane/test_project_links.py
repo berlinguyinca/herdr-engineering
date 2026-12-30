@@ -349,3 +349,25 @@ def test_relative_context_inherits_only_the_matching_inventory_origin():
                           (f"other/repo/commit/{SHA}",False),("other/repo/pull/8",False)]:
         view["pipelines"]["org/frontend"][0]["forge_url"]=path
         assert bool(annotate_ci(view,sessions)["pipelines"]["org/frontend"][0]["related_sessions"])==expected
+
+
+def test_pipeline_relative_forge_links_do_not_override_inventory():
+    from herdr_engineering.control_plane.repo import ControlPlaneRepo
+    repo = ControlPlaneRepo()
+    repo.upsert_session("s", repository_id="github.com/org/frontend", commit_sha=SHA)
+    view = snapshot()
+    for path in ("/other/frontend/pull/2", "//elsewhere.test/org/frontend/pull/2",
+                 "/org/frontend/commit/" + "1" * 40, "/other/frontend"):
+        view["pipelines"]["org/frontend"][0]["forge_url"] = path
+        assert not annotate_ci(view, repo)["pipelines"]["org/frontend"][0]["related_sessions"], path
+
+
+def test_relative_dotted_namespace_is_part_of_the_repository():
+    from herdr_engineering.control_plane.repo import ControlPlaneRepo
+    repo = ControlPlaneRepo()
+    repo.upsert_session("s", repository_id="forge.example/team.dev/frontend", commit_sha=SHA)
+    view = snapshot()
+    view["repos"][0].update(repository="team.dev/frontend", forge_url="https://forge.example/team.dev/frontend", clone_url=None)
+    for prefix in ("", "/", "//forge.example/"):
+        view["pipelines"]["org/frontend"][0].update(repository="team.dev/frontend", forge_url=prefix + "team.dev/frontend/commit/" + SHA)
+        assert annotate_ci(view, repo)["pipelines"]["org/frontend"][0]["related_sessions"] == [{"session_id": "s"}]
