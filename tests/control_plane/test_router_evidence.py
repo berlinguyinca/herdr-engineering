@@ -330,3 +330,22 @@ def test_conflicting_dispatch_quarantines_and_withdraws_the_original(decisions):
         run(router.refresh(key, allowed=True, as_of_ms=int(time.time() * 1000)))["state"]
         == "unknown"
     )
+
+
+def test_changed_muse_request_invalidates_original_dispatch(decisions):  # noqa: F811
+    server, _, conn, run = decisions
+    router = Router(conn)
+    key = attempt("muse")
+    sent = int(time.time() * 1000) - 120000
+    body = {"source_harness": "pi", "target_harness": "codex", "goal": "approved task"}
+    actor = {"id": "sender", "authenticated_by": "api_key", "kind": "operator"}
+    principals = {"sender": "sender", "worker": "worker"}
+    assert run(router.dispatch_muse(key, "new", sent, server.handoffs, body, actor, principals))
+    run(router.sync_muse(key, server.handoffs, allowed=True))
+    with pytest.raises(ValueError):
+        run(
+            router.dispatch_muse(
+                key, "new", sent, server.handoffs, {**body, "goal": "different"}, actor, principals
+            )
+        )
+    assert run(router.read(key, allowed=True))["state"] == "unknown"

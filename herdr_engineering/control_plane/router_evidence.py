@@ -126,13 +126,22 @@ class Router:
             "source_agent_id": key.sender,
             "target_agent_id": key.recipient,
         }
-        if not await self.send(key, source_event, sent_ms):
+        from .handoffs import handoff_fingerprint
+
+        fingerprint = handoff_fingerprint(body)
+        if not await self.send(key, source_event, sent_ms, request_fingerprint=fingerprint):
             return False
         row, duplicate = registry.create(body, actor)
         if duplicate:
             return False
         async with self._write():
-            await self._current(key)
+            current = await self._current(key)
+            if (
+                current["conflicted"]
+                or current["request_fingerprint"] != row["fingerprint"]
+                or current["registry_fingerprint"] is not None
+            ):
+                return False
             await self.conn.execute(
                 "UPDATE console_router_attempt SET registry_fingerprint=$5" + WHERE,
                 *key.key,
@@ -224,7 +233,9 @@ class Router:
                 until,
             )
 
-    async def send(self, key: Attempt, source_event: str, sent_ms: int):
+    async def send(
+        self, key: Attempt, source_event: str, sent_ms: int, *, request_fingerprint=None
+    ):
         """Commit before any delivery. Duplicate calls do not authorize another send."""
         if self.conn.is_in_transaction():
             raise RuntimeError("dispatch must commit independently")
@@ -237,6 +248,7 @@ class Router:
                     head["attempt"] == key.attempt
                     and head["source_event"] == source_event
                     and head["sent_ms"] == sent_ms
+                    and head["request_fingerprint"] == request_fingerprint
                     and json.loads(head["binding"]) == asdict(key)
                 ):
                     return False
@@ -256,11 +268,12 @@ class Router:
             if not head or key.attempt != head["attempt"]:
                 await self.conn.execute(
                     """INSERT INTO console_router_attempt
-                    (tenant,path,dispatch,attempt,binding,source_event,sent_ms) VALUES($1,$2,$3,$4,$5,$6,$7)""",
+                    (tenant,path,dispatch,attempt,binding,source_event,sent_ms,request_fingerprint) VALUES($1,$2,$3,$4,$5,$6,$7,$8)""",
                     *key.key,
                     json.dumps(asdict(key)),
                     source_event,
                     sent_ms,
+                    request_fingerprint,
                 )
                 return True
         raise ValueError("conflicting dispatch replay")
