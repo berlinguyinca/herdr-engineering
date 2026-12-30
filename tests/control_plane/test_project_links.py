@@ -330,3 +330,13 @@ def test_relative_names_are_checked_on_nonstandard_ports():
     assert annotate_ci(view,sessions)["pipelines"]["org/frontend"][0]["related_sessions"]
     row["repository"]="other/frontend"
     assert not annotate_ci(view,sessions)["pipelines"]["org/frontend"][0]["related_sessions"]
+
+
+def test_dotted_namespace_conflict_and_default_host_port():
+    view=snapshot()
+    sessions=records([{"session_id":"s","repository_id":"github.com/org/frontend","commit_sha":SHA}])
+    row=view["pipelines"]["org/frontend"][0]
+    row.update(forge_host="github.com:443")
+    assert annotate_ci(view,sessions)["pipelines"]["org/frontend"][0]["related_sessions"]
+    row.update(repository="org.team/frontend")
+    assert not annotate_ci(view,sessions)["pipelines"]["org/frontend"][0]["related_sessions"]

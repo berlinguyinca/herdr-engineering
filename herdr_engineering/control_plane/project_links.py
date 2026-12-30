@@ -85,9 +85,18 @@ def canonical_repository(value, *, forge_host=None):
     return f"{host}/{path}"
 
 
+def _origin(host):
+    if not isinstance(host, str) or not re.fullmatch(r"[A-Za-z0-9.-]+(?::[0-9]{1,5})?", host):
+        return None
+    authority = canonical_repository("https://" + host + "/org/repo")
+    return authority.split("/",1)[0] if authority else None
+
+
 def _identities(record):
     result = set()
-    host = record.get("forge_host")
+    host = _origin(record.get("forge_host"))
+    if record.get("forge_host") is not None and not host:
+        return {None}
     for field in ("repository_id", "forge_url", "repository_url", "repo_url", "clone_url", "repository"):
         value = record.get(field)
         # A previously normalized ID already includes the forge origin.
@@ -95,6 +104,8 @@ def _identities(record):
         if (field == "repository_id" and isinstance(host, str) and host and isinstance(value, str)
                 and value.startswith(host + "/") and value.count("/") >= 2):
             value = "https://" + value
+        if host and isinstance(value, str) and re.fullmatch("[^/@:]+/[^/]+", value):
+            value = "https://" + host + "/" + value
         identity = canonical_repository(value, forge_host=host)
         if identity:
             result.add(identity)
@@ -243,7 +254,7 @@ def annotate_ci(view, repo, *, repository_languages=None):
                 row["commit_identity_conflict"] = True
             advertised = row.get("forge_host")
             host_conflict = advertised is not None and (not isinstance(advertised, str) or
-                advertised.lower().rstrip(".") != (identity or "").split("/",1)[0])
+                _origin(advertised) != (identity or "").split("/",1)[0])
             if identity and (host_conflict or (row_identities and row_identities != {identity})):
                 row["repository_identity_conflict"] = True
             matched_record = record if not row.get("repository_identity_conflict") and (
