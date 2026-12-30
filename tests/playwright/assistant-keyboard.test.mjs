@@ -457,9 +457,12 @@ test('automatic recovery removes a failed manual creation warning',()=>withPage(
   await page.locator('[data-atab="asst_2"]').click();
   await page.locator('[data-newthread]').click();
   await page.waitForFunction(()=>document.querySelector('#pa-runstatus').textContent.includes('Could not start'));
+  await page.locator('[data-msg]').fill('Hold this until ready');
+  await page.locator('[data-msg]').press('Enter');
+  assert.match(await page.locator('#pa-runstatus').innerText(), /Choose a thread/);
   await page.evaluate(()=>{window.__failCreate=false;});
   await page.waitForFunction(()=>window.__calls.some(c=>c.path.includes('/threads/thr_asst_2_')),null,{timeout:4000});
-  assert.doesNotMatch(await page.locator('#pa-runstatus').innerText(),/Could not start/);
+  assert.doesNotMatch(await page.locator('#pa-runstatus').innerText(),/Could not start|Choose a thread/);
 }));
 
 for (const fails of [false,true]) test('an older thread list cannot dismiss the pending-send notice, list fails='+fails,()=>withPage(async page=>{

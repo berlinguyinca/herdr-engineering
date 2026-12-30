@@ -884,6 +884,7 @@ export function mountPersonalAssistant(container, client, { onFreshness = () => 
   // Measured: two presses of `n` during a slow load produced two POSTs to /threads before this guard existed.
   const pendingCreates = new Map();
   const needsDestination = new Set();
+  const chooseDestination = 'Choose a thread or retry New thread before sending. Your draft is kept.';
   const creating = 'Creating a conversation. Your draft is kept. Send again when ready.';
   // Every conversation creation goes through here, so the two callers -- the New thread button and the
   // automatic first thread for an assistant that has none -- cannot race each other into two conversations.
@@ -893,7 +894,7 @@ export function mountPersonalAssistant(container, client, { onFreshness = () => 
         .then(created => {
           needsDestination.delete(assistantId);
           const live = !disposed && state.selectedId === assistantId && container.querySelector('#pa-runstatus');
-          if (live && live.textContent.startsWith('Could not start a conversation:')) live.textContent = '';
+          if (live && (live.textContent === chooseDestination || live.textContent.startsWith('Could not start a conversation:'))) live.textContent = '';
           return created;
         })
         .finally(() => {
@@ -972,7 +973,7 @@ export function mountPersonalAssistant(container, client, { onFreshness = () => 
       if (!currentChat()) return;
       if (pendingCreates.has(a.assistant_id)) { statusEl.textContent = creating; return; }
       if (needsDestination.has(a.assistant_id)) {
-        statusEl.textContent = 'Choose a thread or retry New thread before sending. Your draft is kept.';
+        statusEl.textContent = chooseDestination;
         return;
       }
       if (!currentThread) { statusEl.textContent = loading; return; }
