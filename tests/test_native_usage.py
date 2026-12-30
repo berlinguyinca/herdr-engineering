@@ -174,3 +174,19 @@ def test_unknown_counts_preserve_each_known_direction():
 def test_account_identifiers_cannot_be_trimmed_onto_another_scope(field):
     with pytest.raises(ValueError):
         account_report(ControlPlaneRepo(), [{**RULE, field: " " + RULE[field]}], PRICES)
+
+
+def test_owner_and_source_are_exact_identities(tmp_path):
+    from herdr_engineering.native_usage import NativeUsageExport
+
+    with pytest.raises(ValueError):
+        NativeUsageExport.configure(
+            {"owner": " alice ", "path": str(tmp_path / "usage.json"), "accounts": [RULE]},
+            PRICES,
+            14,
+        )
+    repo = ControlPlaneRepo(now=NOW.timestamp)
+    repo.record_token_usage("garden", "sample", 5, 7, key_id="private-id", source="llm-gateway")
+    assert account_report(repo, [RULE], PRICES, as_of=NOW)[0]["days"] == []
+    [gateway] = account_report(repo, [dict(RULE, source="llm-gateway")], PRICES, as_of=NOW)
+    assert gateway["days"][0]["input"] == 5

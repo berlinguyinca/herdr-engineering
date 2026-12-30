@@ -173,6 +173,8 @@ class NativeUsageExport:
                 raise ValueError
             path = Path(raw["path"])
             owner = _label(raw["owner"])
+            if owner != raw["owner"]:
+                raise ValueError("Owner must match exactly")
             scopes = raw["accounts"]
             if (
                 not path.is_absolute()
