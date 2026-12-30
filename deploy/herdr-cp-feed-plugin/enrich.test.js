@@ -146,7 +146,7 @@ for (const workspaceId of ["w1", "w2", undefined]) {
     const dir = mkdtempSync(join(tmpdir(), "herdr-unavailable-"));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     const envelope = { source: "herdr", entity_type: "session", entity_id: "herdr:beast:eng:w1%3Ap1",
-      payload: { pane_id: "w1:p1", host_id: "beast", herdr_session: "eng", workspace_id: workspaceId } };
+      payload: { pane_id: "w1:p1", host_id: "beast", herdr_session: "eng", project_id: "other", milestone_id: "phase", workspace_id: workspaceId } };
     const result = await enrichSession({ HERDR_BIN: join(dir, "missing-herdr") }, envelope);
     assert.equal(result.payload.workspace_id, workspaceId);
     assert.equal(result.source, "herdr");

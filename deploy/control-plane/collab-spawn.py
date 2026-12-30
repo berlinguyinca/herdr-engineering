@@ -568,13 +568,13 @@ class Runner:
                   f'chmod {mode:o} "$HOME/{AGENT_DIR}/.{name}.new" && mv -f "$HOME/{AGENT_DIR}/.{name}.new" "$HOME/{AGENT_DIR}/{name}"')
         self.run([self.ssh, "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "--", target, script], stdin=text, timeout=45)
 
-    def herd_pane(self, host: str, name: str, prefix: str, parent_pane: str | None) -> tuple[str, str | None]:
+    def herd_pane(self, host: str, name: str, prefix: str, parent_pane: str | None) -> tuple[str, str | None, str | None]:
         """Where an agent lives in herdr: the workspace `herd-PREFIX` (made on first use), one TAB per agent
         named after it, and an agent started under another agent as a SPLIT of its parent's tab. Returns
-        (pane id, tab id)."""
+        (pane id, tab id, workspace id)."""
         def pane_of(res):
             p = res["pane"] if "pane" in res else res["root_pane"]
-            return p["pane_id"], p.get("tab_id")
+            return p["pane_id"], p.get("tab_id"), p.get("workspace_id")
         try:
             if parent_pane is not None:
                 panes, tabs, _ = self.herdr_state(host)
@@ -607,7 +607,7 @@ class Runner:
                 self.put(host, "collab-sandbox.sh", self.sandbox_text, 0o700)
             installed.add(host)
         self.put(host, f"{name}.json", json.dumps({k: agent[k] for k in ("agent_id", "name", "credential", "device_id", "expires_at")}) + "\n", 0o600)
-        pane, tab = self.herd_pane(host, name, prefix, parent_pane)
+        pane, tab, workspace = self.herd_pane(host, name, prefix, parent_pane)
         if not isinstance(pane, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9:_.-]{0,39}", pane):
             raise Failure("herdr returned an unexpected pane id")
         cmd = self.cmds[family]
@@ -620,7 +620,7 @@ class Runner:
             self.ok("POST", f"agents/{agent['agent_id']}/link", {"instance_id": f"pane:{host}:{pane}"})
         except Exception:
             pass    # cosmetic: the agent works without the link
-        self.report_session(host, pane, family, name)
+        self.report_session(host, pane, family, name, workspace_id=workspace)
         try:        # the pane and tab carry the name too; the first sync cycle would do it, this just is not late
             if parent_pane is None and isinstance(tab, str) and PANE_ID.fullmatch(tab):
                 self.run(self.herdr_cmd(host, ["tab", "rename", tab, name]), timeout=20)
@@ -629,14 +629,16 @@ class Runner:
         except Failure:
             pass
 
-    def report_session(self, host: str, pane: str, family: str, name: str) -> None:
+    def report_session(self, host: str, pane: str, family: str, name: str, *, workspace_id: str | None) -> None:
         """Tell the fabric about the pane, so the agent shows up with a host and status even before (or
         without) herdr's own plugin reporting an agent in it. Best effort and cosmetic. The host id is the
         fabric's name for this machine, which is what the plugin reports: the herdr label."""
         env = {"entity_type": "session", "entity_id": f"collab:{host}:{pane}", "event_type": "session.start",
                "source": "collab-spawn",
                "payload": {"host_id": host, "pane_id": pane, "agent_role": FAMILY_ROLE.get(family, ""),
-                           "workspace_id": pane.split(":", 1)[0], "summary": f"collab agent {name}", "status": "active"}}
+                           "summary": f"collab agent {name}", "status": "active"}}
+        if isinstance(workspace_id, str) and PANE_ID.fullmatch(workspace_id):
+            env["payload"]["workspace_id"] = workspace_id
         try:
             req = urllib.request.Request(f"{self.url}/api/v1/ingest", data=json.dumps(env).encode(), method="POST",
                                          headers=self.headers({"Content-Type": "application/json"}))
@@ -1335,7 +1337,7 @@ class Runner:
         if t and t[0] == self.host_id:
             panes, _, _ = self.herdr_state(self.host_id)
             parent = t[1] if t[1] in panes else None
-        pane, tab = self.herd_pane(self.host_id, name, prefix, parent)
+        pane, tab, _ = self.herd_pane(self.host_id, name, prefix, parent)
         if not isinstance(pane, str) or not PANE_ID.fullmatch(pane):
             raise Failure("herdr returned an unexpected pane id")
         return pane, tab, parent is None
