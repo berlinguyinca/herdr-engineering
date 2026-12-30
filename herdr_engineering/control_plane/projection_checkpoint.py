@@ -23,10 +23,11 @@ from .stream_policy import CORE_TYPES
 # way that alters restored state. See
 # docs/operations/projection-schema-version.md. A reducer-file change without a
 # bump or an explicit NO_STATE_CHANGE marker fails the guard test.
-# NO_STATE_CHANGE: assistant tool grants and proposal visibility do not participate in journal replay.
+# NO_STATE_CHANGE: command receipt output changes only. Stored envelopes and replay are unchanged.
 # v4 preserves native workspace identity and label on session replay.
 PROJECTION_SCHEMA_VERSION = 4
 # NO_STATE_CHANGE: removing the standalone Pi collector command leaves all recovery paths unchanged.
+# NO_STATE_CHANGE: assistant tool grants and proposal visibility do not participate in journal replay.
 # NO_STATE_CHANGE: Removing a CLI snapshot publisher changes no ingested event format or replay code.
 # NO_STATE_CHANGE: private replay rows are released after recovery. Export reconstructs the same private history.
 # NO_STATE_CHANGE: session analytics counts the existing session records without changing stored state.

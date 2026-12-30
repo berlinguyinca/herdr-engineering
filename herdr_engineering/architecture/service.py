@@ -16,7 +16,9 @@ from collections import OrderedDict, defaultdict
 from datetime import datetime
 
 from ..control_plane.project_links import canonical_repository
-from . import crossrepo, explain as ex, identity, overlays as ov
+from . import crossrepo, identity
+from . import explain as ex
+from . import overlays as ov
 from .extract import EDGE_KINDS, NODE_KINDS
 
 ENTITY = "architecture_snapshot"
@@ -783,7 +785,7 @@ class ArchitectureService:
             commit = ov.pl._commit({"commit_sha": sess.get("commit_sha")})
             sessions.append({"track": "agents", "at": sess.get("created_at"), "session_id": sess["session_id"],
                              "agent_role": sess.get("agent_role"), "parent_session_id": sess.get("parent_session_id"),
-                             "mission_id": sess.get("mission_key") or sess.get("mission_id"), "host_id": sess.get("host_id"),
+                             "host_id": sess.get("host_id"),
                              "commit_sha": commit, "snapshot_ids": by_commit.get(commit, []) if commit else []})
         sessions.sort(key=lambda r: (str(r["at"]), r["session_id"]))
         arch = [{"track": "architecture", "at": m["created_at"], "snapshot_id": m["snapshot_id"], "commit_sha": m["commit_sha"],

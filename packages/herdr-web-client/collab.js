@@ -150,7 +150,7 @@ export class CollabApi {
   }
   flow(room) { return this.call('GET', `/rooms/${encodeURIComponent(room)}/flow`); }
   // Nodes of one type this person may see in ONE room (server-filtered by membership), with the visible
-  // edges of `edgeType` between them. The room's own scope and its linked missions only.
+  // edges of `edgeType` between them. Only data visible within the room.
   graphList(room, nodeType, edgeType) {
     const q = new URLSearchParams({ node_type: nodeType, room_id: room, limit: '500', ...(edgeType ? { edge_type: edgeType } : {}) });
     return this.call('GET', `/graph/nodes?${q}`);

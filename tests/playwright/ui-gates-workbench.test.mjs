@@ -1,4 +1,4 @@
-// Mission Workbench gates (S5), on the REAL assembled page with the `workbench` fixture: a Pi agent that rolled over through 12 sessions,
+// Session Workbench gates (S5), on the REAL assembled page with the `workbench` fixture: a Pi agent that rolled over through 12 sessions,
 // forked into a Claude branch and a Pi continuation, with a PR, CI, reviews, artifacts, a blocked task and a merge gate.
 //   * the inspector shows only measured facts and says "not reported" otherwise; an artifact never shows where its bytes live;
 //   * pan / zoom / focus / fit work by pointer, wheel with a modifier, and keyboard; live vs replay is a word, not a colour;
@@ -60,7 +60,7 @@ test('inspector: a session shows its handoff from and to, checkpoint sha and cau
   const t = await inspector(page);
   assert.match(t, /Received from[\s\S]*Pi session 11[\s\S]*checkpoint cccccccccccc…[\s\S]*cause context_threshold/);
   assert.match(t, /Handed on to[\s\S]*Pi session 13[\s\S]*checkpoint cccccccccccc…[\s\S]*cause phase_boundary/);
-  assert.match(t, /Mission\s+Parser rewrite mission: ● running/);
+  assert.match(t, /Status\s+● running/);
   assert.match(t, /Artifacts[\s\S]*Checkpoint 11[\s\S]*checkpoint · version #11 · digest bbbbbbbbbbbb…/);
   assert.match(t, /Next action\s+not reported/, 'a session reports no next action');
   assert.ok(!/\d+\s*%/.test(t), 'no percentage is shown');
