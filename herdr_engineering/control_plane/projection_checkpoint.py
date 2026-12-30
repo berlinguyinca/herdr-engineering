@@ -29,6 +29,7 @@ from .stream_policy import CORE_TYPES
 PROJECTION_SCHEMA_VERSION = 4
 # NO_STATE_CHANGE: candidate comparisons are read-only fork views. Tool classification and process discovery run outside replay.
 # NO_STATE_CHANGE: removing the standalone Pi collector command leaves all recovery paths unchanged.
+# NO_STATE_CHANGE: assistant tool grants and proposal visibility do not participate in journal replay.
 # NO_STATE_CHANGE: Removing a CLI snapshot publisher changes no ingested event format or replay code.
 # NO_STATE_CHANGE: calendar deadline and drill-down reads do not alter the stored session projection.
 # NO_STATE_CHANGE: private replay rows are released after recovery. Export reconstructs the same private history.
