@@ -78,7 +78,7 @@ test("pane.agent_detected emits session.started with the agent role", () => {
   assert.equal(s.payload.host_id, HOST);
   assert.equal(s.payload.workspace_id, "wK");
   assert.equal(s.payload.workspace_name, "herdr frontend work");
-  assert.equal(s.payload.mission_id, undefined);
+  assert.deepEqual(Object.keys(s.payload).filter((k) => k.endsWith("_id")).sort(), ["host_id", "pane_id", "workspace_id"]);
   assert.equal(s.payload.agent_role, "pi");
   assert.equal(s.payload.status, "active");
 });
@@ -269,17 +269,17 @@ for (const event of ["pane.agent_detected", "pane.agent_status_changed", "pane.e
       assert.equal(envelope.entity_type, "session");
       assert.equal(envelope.payload.workspace_id, "wK");
       assert.equal(envelope.payload.workspace_name, "herdr frontend work");
-      assert.equal(envelope.payload.mission_id, undefined);
+      assert.deepEqual(Object.keys(envelope.payload).filter((k) => k.endsWith("_id")).sort(), ["host_id", "pane_id", "workspace_id"]);
       assert.equal(envelope.payload.pane_id, "wK:p1");
     }
   });
 }
 
-test("sessions without a workspace do not invent a mission relationship", () => {
+test("sessions without a workspace keep only native identity fields", () => {
   for (const workspace of [undefined, ""]) {
     const [session] = mapEvent({ HERDR_PLUGIN_EVENT: "pane.agent_detected",
       HERDR_WORKSPACE_ID: workspace, HERDR_PANE_ID: "wK:p1" });
-    assert.equal(session.payload.mission_id, undefined);
+    assert.deepEqual(Object.keys(session.payload).filter((k) => k.endsWith("_id")).sort(), ["host_id", "pane_id", "workspace_id"]);
     assert.ok(!session.payload.workspace_id);
   }
 });

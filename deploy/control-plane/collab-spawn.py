@@ -636,7 +636,7 @@ class Runner:
         env = {"entity_type": "session", "entity_id": f"collab:{host}:{pane}", "event_type": "session.start",
                "source": "collab-spawn",
                "payload": {"host_id": host, "pane_id": pane, "agent_role": FAMILY_ROLE.get(family, ""),
-                           "mission_id": pane.split(":", 1)[0], "summary": f"collab agent {name}", "status": "active"}}
+                           "workspace_id": pane.split(":", 1)[0], "summary": f"collab agent {name}", "status": "active"}}
         try:
             req = urllib.request.Request(f"{self.url}/api/v1/ingest", data=json.dumps(env).encode(), method="POST",
                                          headers=self.headers({"Content-Type": "application/json"}))

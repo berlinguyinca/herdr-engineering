@@ -385,7 +385,11 @@ def test_each_started_agent_is_reported_to_the_fabric_as_a_session_on_its_pane(r
     assert len(ev) == 2 and {e["payload"]["host_id"] for e in ev} == {"bender", "beast"}
     e = ev[0]
     assert e["event_type"] == "session.start" and e["source"] == "collab-spawn"
-    assert e["payload"]["agent_role"] == "claude" and e["payload"]["mission_id"] == e["payload"]["pane_id"].split(":")[0]
+    assert e["payload"]["agent_role"] == "claude"
+    for event in ev:
+        record = event["payload"]
+        assert record["workspace_id"] == record["pane_id"].split(":", 1)[0]
+        assert set(record) == {"agent_role", "host_id", "pane_id", "workspace_id", "status", "summary"}
     assert e["entity_id"] == f"collab:{e['payload']['host_id']}:{e['payload']['pane_id']}"
     assert all("credential" not in json.dumps(x) for x in ev)
 
