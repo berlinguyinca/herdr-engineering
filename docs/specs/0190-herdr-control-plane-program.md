@@ -74,7 +74,7 @@ fake-tested; asyncpg lazy/graceful.
 /services            /services/:service_id
 /hosts               /hosts/:host_id
 /activity
-/analytics           /analytics/missions /analytics/models /analytics/hosts
+/analytics           /analytics/sessions /analytics/models /analytics/hosts
 ```
 
 ## Core entity model (Spec §17–19)

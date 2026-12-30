@@ -10,5 +10,5 @@
   "/api/v1/analytics/tokens",
   "/api/v1/analytics/usage",
   "/api/v1/analytics/stages",
-  "/api/v1/analytics/missions"
+  "/api/v1/analytics/sessions"
 ]

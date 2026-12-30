@@ -8,7 +8,7 @@ import {boot,until,observe,mutationCount,liveRefresh,sleep} from './helpers/live
 
 function analyticsState(){
  return {
-  missions:{total:6,completed:2,completion_rate:33,by_stage:{implementation:1,review:3,done:2}},
+  sessions:{total:4,by_status:{working:3,blocked:1}},
   models:{models:{'gpt-x':{sessions:3,messages:10},'qwen':{sessions:1,messages:2}},total_sessions:4},
   hosts:{total:3,healthy:2,unavailable:1},
   tokens:{total:{requests:10,input_tokens:1000,output_tokens:500},by_project:{herdr:{requests:10,input_tokens:1000,output_tokens:500,reasoning_tokens:0,failed:0}},by_model:{},by_day:{}},
@@ -24,7 +24,7 @@ const api=state=>p=>{
 test('every analytics page refreshes with zero DOM writes when the payload is identical',async()=>withPage(async(page,base)=>{
  const state=analyticsState();
  await boot(page,base,'/analytics',api(state));
- for(const [hash,title] of [['/analytics','Analytics'],['/analytics/tokens','Token usage'],['/analytics/models','Model analytics'],['/analytics/hosts','Host analytics'],['/analytics/missions','Analytics']]){
+ for(const [hash,title] of [['/analytics','Analytics'],['/analytics/tokens','Token usage'],['/analytics/models','Model analytics'],['/analytics/hosts','Host analytics'],['/analytics/sessions','Session status']]){
   await page.evaluate(h=>{if(location.hash!=='#'+h)location.hash=h;},hash);
   await until(()=>page.locator('#view h1').first().innerText().then(t=>t===title).catch(()=>false),`${hash} page`);
   await until(()=>page.locator('#view herdr-freshness').count().then(n=>n===1),`${hash} chip`);
