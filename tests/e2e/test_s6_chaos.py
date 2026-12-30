@@ -199,7 +199,7 @@ def cast(tmp_path_factory, postgres):
     tmp = tmp_path_factory.mktemp("s6cast")
     plane = _plane(tmp, "cast", keys={"writer": "ingest", "other": "ingest"},
                    users=["alice", "bob", "carol", "dave", "erin", "mallory", "frank", "zed"],
-                   scopes={"writer": {"rooms": ["*"], "missions": ["*"]}}, pg_dsn=postgres.dsn,
+                   scopes={"writer": {"rooms": ["*"]}}, pg_dsn=postgres.dsn,
                    collab={"steering": {"enabled": True, "proposal_ttl_seconds": 30, "delivery_ttl_seconds": 30}})
     plane.start()
     plane.verify_features("alice")
@@ -231,7 +231,7 @@ def cast(tmp_path_factory, postgres):
 
 # ================================================================================================ D. traversal
 ROOM_PATHS = ["", "/state", "/events", "/flow", "/attention", "/comments", "/steering", "/progress", "/tasks",
-              "/agents", "/workspaces", "/missions", "/xlinks", "/analytics", "/consultations", "/externals",
+              "/agents", "/workspaces", "/xlinks", "/analytics", "/consultations", "/externals",
               "/forks?node_id=agent%3Ab-secret"]
 
 
@@ -258,6 +258,11 @@ class TestRoomTraversal:
         # the same routes DO answer for the room's own member (so the 404s are authorization, not a missing route)
         for path in ROOM_PATHS[:12]:
             assert p.c("GET", f"/rooms/{cast.B}{path}", user="erin").status == 200, path
+
+    def test_retired_listing_is_absent_for_members_and_outsiders(self, cast):
+        for user in ("erin", "bob"):
+            response = cast.plane.c("GET", f"/rooms/{cast.B}/missions", user=user)
+            assert (response.status, response.body) == (404, {"error": "not found"})
 
     def test_guessing_node_ids_cannot_reach_other_rooms_graph(self, cast):
         p = cast.plane

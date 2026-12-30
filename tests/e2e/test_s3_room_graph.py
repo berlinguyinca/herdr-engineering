@@ -1,5 +1,5 @@
 """ACCEPTANCE SCENARIO 3, server-contract half (no Pi): membership-scoped graph reads, workspace-link grants,
-mission links and the T07 primary/multi-room rules, over real HTTP against a real server process.
+retired links and the T07 primary/multi-room rules, over real HTTP against a real server process.
 
 The Pi-driven half (two hosts emitting spawn/handoff/consultation lineage into one room) lives in the Pi repo:
 test/e2e/s3-room-two-workspaces.e2e.test.ts. Raw ingest here stands in for an emitter ONLY to place a node at an exact
@@ -19,7 +19,7 @@ NOT_FOUND = {"error": "not found"}
 @pytest.fixture
 def world(planes):
     plane = planes(keys={"em": "ingest"}, users=["alice", "bob", "viewer", "guest", "mallory", "dave"],
-                   scopes={"em": {"rooms": ["*"], "missions": ["*"]}})
+                   scopes={"em": {"rooms": ["*"]}})
     plane.verify_features("alice")
     _, r1 = plane.make_room("alice", "p", "r1")
     _, r2 = plane.make_room("dave", "q", "r2")
@@ -33,13 +33,13 @@ def world(planes):
     return w
 
 
-def put(w, node_id, scope="room", state="running", **ids):
+def put(w, node_id, scope="room", state="running", expected=200, **ids):
     w.seq += 1
     env = w.plane.envelope(source="e2e-s3-em", seq=w.seq, entity_id=node_id, event_type="node.upsert",
                            payload={"node_type": node_id.split(":")[0], "node_id": node_id, "state": state},
                            scope=scope, **ids)
     r = w.plane.ingest("em", env)
-    assert r.status == 200, r.body
+    assert r.status == expected, r.body
     return r
 
 
@@ -162,7 +162,7 @@ def test_room_access_never_implies_a_terminal(world):
 
 def test_retired_scope_and_link_routes_cannot_grant_room_access(world):
     w = world
-    put(w, "agent:m-agent", scope="mission", room_id=w.r1, mission_id="MSN-x")
+    put(w, "agent:m-agent", scope="mission", expected=403, room_id=w.r1, mission_id="MSN-x")
     assert read(w, "alice", "agent:m-agent").status == 404                    # mission not linked to the room yet
     lk = w.plane.c("POST", f"/rooms/{w.r1}/missions", {"mission_id": "MSN-x", "members": ["alice"]}, user="alice")
     assert lk.status == 404

@@ -58,7 +58,7 @@ PLAN = "# Plan\n\n1. add the endpoint\n2. add the tests\n"
 def register_body(review_id: str, plan: str = PLAN, **over) -> dict:
     return {"review_id": review_id, "kind": "plan", "title": "Plan review", "instance_id": "inst-" + review_id,
             "revision": sha40("rev-" + review_id), "plan": plan, "repository": "github.com/acme/widgets",
-            "mission_id": "M-" + review_id, **over}
+            "session_id": "s-" + review_id, **over}
 
 
 def binding_of(body: dict) -> dict:
@@ -95,6 +95,7 @@ def test_server_binds_each_receipt_to_instance_revision_and_the_sha256_of_the_ex
     stored = _review(p, "rev_bind")
     assert stored["plan_digest"] == good["plan_digest"] == sha_hex(PLAN), "the server hashed the exact plan bytes"
     assert stored["revision"] == body["revision"] and stored["status"] == "starting"
+    assert stored["session_id"] == body["session_id"]
 
     tampered = {
         "wrong plan digest (another plan)": {**good, "plan_digest": sha_hex(PLAN + "\n3. drop the table\n")},
@@ -260,7 +261,7 @@ def test_pi_plan_gate_through_the_real_bridge_stores_pis_digest_and_the_git_head
     assert review["status"] == "approved" and review["decision"] == "approved"
     assert review["plan_digest"] == pi["planDigest"], "the server holds the digest Pi computed for its plan"
     assert review["revision"] == head, "the bridge bound the review to the repository's git HEAD"
-    assert review["mission_id"] == pi["missionId"]
+    assert "mission_id" not in review
     assert bridge.reviewed() == [pi["planDigest"]], "the upstream reviewer saw exactly the plan Pi digested"
 
 

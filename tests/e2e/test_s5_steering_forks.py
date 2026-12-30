@@ -22,7 +22,7 @@ import yaml
 from tests.e2e.harness import Plane
 
 H0, H1, H2, BASE = "a" * 40, "b" * 40, "d" * 40, "c" * 40
-EVERY = {"rooms": ["*"], "missions": ["*"]}
+EVERY = {"rooms": ["*"]}
 
 
 class World:
@@ -103,7 +103,7 @@ def w(planes):
 
 @pytest.fixture
 def failed(w):
-    """A mission attempt at a historical commit H0 whose review at H0 blocked, then advanced to a newer head."""
+    """An attempt at a historical commit H0 whose review at H0 blocked, then advanced to a newer head."""
     w.node("pi", "attempt:a1", state="done", label="attempt 1", head_sha=H0, instance_id="inst-a")
     w.node("rev", "review:r1", state="done", label="review of a1")
     w.edge("rev", "reviewed", "review:r1", "attempt:a1", commit=H0, verdict="changes_requested")
