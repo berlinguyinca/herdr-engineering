@@ -2034,7 +2034,8 @@ def test_revived_session_restarts_maintenance_instead_of_reusing_old_receipts(
 # --- #844: convergence -------------------------------------------------------
 
 
-def test_interactive_busy_reload_skip_retries_next_pass(tmp_path):
+@pytest.mark.parametrize("action", ["prepare", "reload"])
+def test_interactive_busy_skip_retries_next_pass(tmp_path, action):
     """A busy interactive session is a not-yet, not an operator blocker: the next pass
     re-issues the reload with a fresh operation instead of parking the rollout blocked."""
     store, plan = setup_rollout(tmp_path)
@@ -2043,13 +2044,13 @@ def test_interactive_busy_reload_skip_retries_next_pass(tmp_path):
     attempts = []
 
     def interactive_busy_once(target, root, instance, request):
-        if request["action"] == "reload":
+        if request["action"] == action:
             attempts.append(request["operationId"])
             if len(attempts) == 1:
                 return {
                     "maintenance": {
                         "operationId": request["operationId"],
-                        "action": "reload",
+                        "action": action,
                         "status": "skipped",
                         "result": {
                             "status": "skipped",

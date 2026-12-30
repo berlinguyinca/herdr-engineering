@@ -1069,7 +1069,7 @@ def _session(plan, state, transport, target, root, save):
     )
     if activation_needed and not state.get("prepared"):
         receipt = _operation(plan, state, "prepare", "prepare", {}, transport, target, root, save)
-        if receipt["status"] == "skipped" and (receipt.get("result") or {}).get("status") == "busy":
+        if _retryable_skip(receipt):
             state["status"] = "pending"
             state.setdefault("busyReceipts", []).append(state["operations"].pop("prepare"))
             return
