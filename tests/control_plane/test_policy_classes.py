@@ -1301,3 +1301,9 @@ def test_digest_accepts_inferred_project_path():
     action = request(target=pc.Target("project", "Org/Example"), project=None)
     decision = pc.evaluate([cls()], action, spend=charges())
     pc.audit_digest([pc.audit_record(decision, action)], now=T0)
+
+
+def test_digest_accepts_full_length_project_name():
+    action = request(project="a" * 64)
+    decision = pc.evaluate([cls()], action, spend=charges())
+    pc.audit_digest([pc.audit_record(decision, action)], now=T0)
