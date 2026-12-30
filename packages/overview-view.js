@@ -637,6 +637,7 @@ export function mountOverview(container, client, { freshness = () => null, workC
   async function loadWeekly(windowChanged=false) {
     if(disposed || !states.sessions?.loaded || !workCenter || typeof client.weeklyEvents!=='function')return;
     clearTimeout(baselineTimer);baselineTimer=null;
+    if(!windowChanged && retryHistoryAt !== Infinity && Date.now() < retryHistoryAt)return;
     if(weeklyAbort && !windowChanged){weeklyPending=true;return;}
     weeklyAbort?.abort();
     const controller=new AbortController();

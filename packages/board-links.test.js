@@ -76,3 +76,8 @@ test('card and row keep the external GitHub link; Open in Herdr only when verifi
     assert.match(p, /data-herdr-partial[^>]*>Herdr data partial</);
   }
 });
+
+test('session references with distinct whitespace never collapse into a verified link',()=>{
+ const match=resolveBoardLink(issue(),{refs:[ref(),ref({id:' pi:agent-1 '})]});
+ assert.equal(match.state,'ambiguous');
+});
