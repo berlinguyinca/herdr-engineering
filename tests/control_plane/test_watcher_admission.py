@@ -135,9 +135,9 @@ def test_authenticated_stop_and_owner_only_release(database, checkpoints):
     thread.start()
     server.wait_until_ready()
 
-    def call(key, body=None):
+    def call(key, body=None, path="stop"):
         request = Request(
-            f"http://127.0.0.1:{server.port}/api/v1/watchers/stop",
+            f"http://127.0.0.1:{server.port}/api/v1/watchers/{path}",
             data=json.dumps(body).encode() if body is not None else None,
             headers={"Content-Type": "application/json", "X-API-Key": key},
         )
@@ -150,6 +150,13 @@ def test_authenticated_stop_and_owner_only_release(database, checkpoints):
     try:
         assert call("invalid")[0] in (401, 403)
         assert call(viewer)[1]["stopped"] is False
+        for report in ("weekly", "status"):
+            assert call(viewer, path=report)[0] == 403
+            assert call(ingest, path=report)[0] == 403
+            assert call(operator, path=report)[0] == 200
+            assert call(operator, {}, path=report)[0] == 404
+        assert call(operator, path="weekly")[1]["classes"] == []
+        assert call(operator, path="status")[1]["targets"] == []
         assert call(viewer, {"stopped": True})[0] == 403
         if not checkpoints:
             source._run(source._conn.close())

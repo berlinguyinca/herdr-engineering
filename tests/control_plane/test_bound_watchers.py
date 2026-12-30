@@ -47,3 +47,26 @@ def test_repeated_failures_create_one_exception_and_no_routine_cards(database):
         == 1
     )
     assert run(conn.fetchval("SELECT count(*) FROM watcher_escalation")) == 1
+
+
+def test_weekly_audit_uses_only_settled_attempts_and_reports_pauses(database):
+    from herdr_engineering.control_plane.watcher_reports import watcher_digest, watcher_status
+    from tests.control_plane.test_watcher_admission import approved
+
+    _, conn, run = database
+    gate = WatcherGate(conn)
+    rule = approved(database)
+    held = run(gate.reserve(rule, "pending"))
+    assert run(watcher_digest(conn))["classes"] == []
+    assert run(watcher_status(conn))["targets"][0]["state"] == "fixing"
+    run(gate.finish(held.attempt_id, failure_code="timeout"))
+    second = run(gate.reserve(rule, "retry"))
+    run(gate.finish(second.attempt_id, failure_code="timeout"))
+    report = run(watcher_digest(conn))
+    [row] = report["classes"]
+    assert row["executions"] == 2 and row["spend"] == 2
+    assert report["settlements"] == [{"class": "restart-local", "succeeded": 0, "failed": 2}]
+    status = run(watcher_status(conn))
+    assert status["targets"][0]["state"] == "needs_decision"
+    assert status["targets"][0]["attempts"] == 2
+    assert run(conn.fetchval("SELECT count(*) FROM console_decision")) == 1

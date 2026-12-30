@@ -311,9 +311,10 @@ def can_view(handler, server):
 
 def route_stop(handler, server, parts):
     """The switch controls only admission consumers. It never sends shell or scheduler commands."""
-    if parts != ["stop"] or "?" in handler.path:
+    report = handler.command == "GET" and parts in (["weekly"], ["status"])
+    if (not report and parts != ["stop"]) or "?" in handler.path:
         return handler._deny(404, "not found")
-    if not can_view(handler, server):
+    if not can_view(handler, server) or (report and handler._role() != "operator"):
         return handler._deny(403, "authenticated viewer required")
     source = server.repo._durable_history
     from .bridge import PostgresSource
@@ -340,6 +341,10 @@ def route_stop(handler, server, parts):
                 return handler._json({"error": "invalid generation"}, 400)
 
     async def operate(conn):
+        if report:
+            from .watcher_reports import watcher_digest, watcher_status
+
+            return await (watcher_digest(conn) if parts == ["weekly"] else watcher_status(conn))
         gate = WatcherGate(conn)
         if requested is None:
             return await gate.state()

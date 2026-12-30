@@ -121,3 +121,14 @@ A target reaching its rolling cap or failing twice with the same code creates
 one nonurgent remediation decision in the same transaction as the pause.
 Review the interruption and its recorded reason. Routine admissions remain
 in the audit ledger. Resolving the card alone never resumes a paused target.
+
+Operators can read `GET /api/v1/watchers/status` for up to 100 targets.
+Attempts are counted over the last 24 hours. This display window is
+independent of each configured admission cap. A settled command does not
+certify target health. A lapsed, unfinished attempt stays unknown.
+
+`GET /api/v1/watchers/weekly` summarizes settled attempts admitted over
+the last seven days. Compare successful and failed settlements separately
+from estimated spend. Cost is the amount reserved at admission, never an
+invoice. A report with incomplete class history or more than 5,000 rows
+reports unavailable instead of silently dropping observations.
