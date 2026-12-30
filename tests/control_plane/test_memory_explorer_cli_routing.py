@@ -119,7 +119,7 @@ def test_invalid_kind_is_rejected_before_any_cli_call(setup, kind, route):
         {"project": "other"},
         {"project": "personal"},
         {"scope": "infra"},
-        {"scope": "mission:release", "project": "other"},
+        {"scope": "project:release", "project": "other"},
     ],
 )
 @pytest.mark.parametrize("route", ["search", "fixture"])

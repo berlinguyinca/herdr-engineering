@@ -558,9 +558,9 @@ def test_cli_install_dry_run_and_json(home, monkeypatch, capsys):
 
 # ---- MCP / hook --------------------------------------------------------------
 def test_mcp_scope_restricted():
-    for bad in ("personal", "assistant-hub", "rakazo", "mission:", "mission:UP", "project/../x"):
+    for bad in ("personal", "assistant-hub", "rakazo", "project:release", "infra:UP", "project/../x"):
         assert not mcp.valid_scope(bad)
-    for good in ("project", "global", "infra", "mission:abc-1"):
+    for good in ("project", "global", "infra"):
         assert mcp.valid_scope(good)
     with pytest.raises(ValueError):
         mcp.build_argv("memory_recall", {"query": "q", "scope": "personal"}, "claude", "/x")
@@ -737,3 +737,8 @@ def test_updater_installed_without_record_warns(home, tmp_path, monkeypatch):
     unit.parent.mkdir(parents=True, exist_ok=True)
     unit.touch()
     assert inst(home).fleet_update_status()["status"] == "warn"
+
+
+def test_installer_advertises_only_named_engineering_scopes():
+    assert mcp.ALLOWED_SCOPE_PATTERN == r"^(project|global|infra)$"
+    assert not mcp.valid_scope("project\n")
