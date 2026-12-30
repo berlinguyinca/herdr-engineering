@@ -282,7 +282,11 @@ def refresh_interactive(transport, target, entry, current, save, sleep, *, plan,
     transport.command(target, entry["paneId"], "/reload")
     sleep(1)
     fresh = check(after_reload=True)
-    if fresh.get("reloadAck") is not True:
+    if (
+        fresh.get("reloadAck") is not True
+        or not fresh.get("instanceId")
+        or fresh["instanceId"] == expected["instanceId"]
+    ):
         raise ValueError("native reload acknowledgement unavailable")
     entry["identity"] = proof(fresh)
     entry["refreshStage"] = "verified"
@@ -527,6 +531,7 @@ def upgrade_session(plan, entry, current, target, root, transport, save, now, sl
             or fresh.get("lastAssistantId") != entry["baseline"]
             or fresh.get("sessionControl") is not True
             or exclusion(fresh, allow_upgrade=True)
+            or not any(m["id"] == entry["selectedModel"] for m in compatible(fresh))
         ):
             raise ValueError("session no longer eligible for runtime maintenance")
         deadline = now() + 35

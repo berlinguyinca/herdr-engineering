@@ -421,7 +421,9 @@ def test_native_receipt_without_top_level_ok_is_valid():
     assert transport.command(TARGET, "w1:p1", "continue")["type"] == "agent_prompted"
 
 
-@pytest.mark.parametrize("after_reload", [{}, {"failure": None}, {"models": []}])
+@pytest.mark.parametrize(
+    "after_reload", [{}, {"failure": None}, {"models": []}, {"instanceId": "instance1"}]
+)
 @pytest.mark.parametrize("changed_before", [False, True])
 def test_model_picker_refreshes_in_place_once_then_continues(
     tmp_path, after_reload, changed_before
@@ -441,7 +443,9 @@ def test_model_picker_refreshes_in_place_once_then_continues(
         if args[-1] == "/reload":
             wire.events.append((wire.clock.now(), "/reload"))
             refreshed = True
-            wire.state.update(reloadAck=True, instanceId="reloaded-instance", **after_reload)
+            wire.state.update(
+                {"reloadAck": True, "instanceId": "reloaded-instance", **after_reload}
+            )
         else:
             original(*args)
             if args[-1].startswith("/model ") and not refreshed:
@@ -601,7 +605,15 @@ def test_upgrade_never_overrides_completed_or_paused_evidence(tmp_path):
 
 @pytest.mark.parametrize(
     "async_reply",
-    [False, True, "gap", "transport_gap", "pause_after_reload", "pending_after_reload"],
+    [
+        False,
+        True,
+        "gap",
+        "transport_gap",
+        "pause_after_reload",
+        "pending_after_reload",
+        "model_removed",
+    ],
 )
 def test_opted_in_upgrade_is_fenced_before_interactive_recovery(tmp_path, monkeypatch, async_reply):
     from herdr_engineering import pi_recovery
@@ -638,6 +650,8 @@ def test_opted_in_upgrade_is_fenced_before_interactive_recovery(tmp_path, monkey
                 status_failed = True
                 raise ConnectionError("control socket changed after observation")
             return receipts[request["operationId"]]
+        if request["action"] == "prepare" and async_reply == "model_removed":
+            wire.state["models"] = []
         if request["action"] == "reload":
             wire.state["runtime"].update(
                 commit=revision,
@@ -684,6 +698,10 @@ def test_opted_in_upgrade_is_fenced_before_interactive_recovery(tmp_path, monkey
     )
     assert plan["sessions"][0]["status"] == "eligible"
     report = apply(wire, store, plan)
+    if async_reply == "model_removed":
+        assert [r["action"] for r in requests] == ["prepare"]
+        assert not wire.events
+        return
     if async_reply in ("pause_after_reload", "pending_after_reload"):
         assert wire.state.get("operatorPausedUI") or wire.state["runtime"]["pending"]
         assert not wire.events
@@ -949,7 +967,7 @@ def test_scoped_picker_stops_after_verified_reload_without_guessing(tmp_path):
     def command(*args):
         if args[-1] == "/reload":
             wire.events.append((wire.clock.now(), "/reload"))
-            wire.state["reloadAck"] = True
+            wire.state.update(reloadAck=True, instanceId="new-handler")
         else:
             original(*args)
             wire.state.update(
