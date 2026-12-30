@@ -122,22 +122,24 @@ def coordination(repo, registry, now, lineage=()):
         by_session = {r["session_id"]: r for r in rows if r["session_id"] is not None}
         latest = {}
         for row in registry._with(lineage).values():
-            if not _text(row["handoff_id"]):
-                continue
             for role in ("source", "target"):
                 sid = _text(row[role].get("session_id"))
                 if sid not in by_session:
                     continue
                 order = (
                     _stamp(row["updated_at"]) or datetime.min.replace(tzinfo=UTC),
-                    row["handoff_id"],
+                    str(row["handoff_id"]),
                 )
                 if sid in latest and order <= latest[sid]:
                     continue
                 latest[sid] = order
+                identifier = _text(row["handoff_id"])
+                if identifier is None:
+                    by_session[sid]["handoff"] = None
+                    continue
                 state = {"queued": "sent", "in_progress": "running"}.get(row["state"], row["state"])
                 by_session[sid]["handoff"] = {
-                    "id": _text(row["handoff_id"]),
+                    "id": identifier,
                     "state": state
                     if state
                     in {

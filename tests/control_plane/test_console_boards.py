@@ -273,3 +273,26 @@ def test_unrelated_events_do_not_start_the_observation_clock():
     assert coordination(repo, registry, now[0])["items"][0]["observed_seconds"] == 300
     repo._events[("session", "s")] = repo._events[("session", "s")][-1:]
     assert coordination(repo, registry, now[0])["items"][0]["observed_seconds"] is None
+
+
+def test_unpublishable_latest_handoff_does_not_revive_an_older_state():
+    from herdr_engineering.control_plane.console_boards import coordination
+
+    repo = ControlPlaneRepo()
+    repo.upsert_session("s", status="running")
+    previous = {
+        "handoff_id": "old",
+        "updated_at": "2026-12-01T00:00:00Z",
+        "state": "accepted",
+        "source": {"session_id": "s"},
+        "target": {},
+    }
+    latest = {
+        **previous,
+        "handoff_id": "x" * 257,
+        "updated_at": "2026-12-02T00:00:00Z",
+        "state": "failed",
+    }
+    for pair in ([previous, latest], [latest, previous]):
+        [item] = coordination(repo, HandoffRegistry(repo), repo._now(), pair)["items"]
+        assert item["handoff"] is None
