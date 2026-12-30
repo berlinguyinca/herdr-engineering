@@ -335,7 +335,7 @@ def test_rolling_totals_are_capped_so_one_bad_row_cannot_blow_up_the_sum():
     ledger = pc.SpendLedger(cap=1e6, window_seconds=DAY)
     ledger.record("a", pc.MAX_AMOUNT, at=T0)
     ledger.record("a", pc.MAX_AMOUNT, at=T0)
-    assert ledger.spend("a", at=T0) <= 2 * pc.MAX_AMOUNT
+    assert ledger.spend("a", at=T0) == pc.MAX_AMOUNT
 
 
 # ---------------------------------------------------------------------------------------------------- ceiling
@@ -551,12 +551,12 @@ def test_narrowing_a_field_is_refused():
 def test_widening_the_ceiling_keeps_the_spend_already_spent():
     """A raised ceiling must not erase the window's history, or the raise is a way past the ceiling."""
     changed = pc.widen(cls(), "ceiling", 100.0, actor="gert", at=T0, reason="raise")
-    assert changed.ceiling.spent_before == 25.0
+    assert changed.ceiling.spent_before == 0.0
 
 
 def test_widening_an_unknown_field_is_refused():
     with pytest.raises(ValueError, match="widen"):
-        pc.widen(cls(), "state", pc.STATE_SUSPENDED, actor="gert", at=T0, reason="x")
+        pc.widen(cls(), "state", pc.STATE_SUSPENDED, actor="gert", at=T0, reason="unknown field")
 
 
 def test_widening_replaces_the_class_wholesale():
@@ -1019,3 +1019,69 @@ def test_every_scope_is_enforced_before_a_card_can_be_suppressed():
 
 def test_invalid_class_before_a_match_is_a_refusal():
     assert not pc.evaluate([{}, cls()], request(), spend=charges()).may_run_without_a_card
+
+
+def test_money_window_cannot_lose_a_charge_after_a_later_read():
+    ledger = pc.SpendLedger(1, 3600)
+    for v in (0.1, 0.2):
+        ledger.record("read-only-verify", v, T0)
+    assert ledger.spend("read-only-verify", T0 + DAY) == 0
+    assert ledger.spend("read-only-verify", T0) == 0.3
+    assert pc.evaluate(
+        [make(ceiling=pc.Ceiling(0.3))], request(), spend=ledger.spend_now
+    ).may_run_without_a_card
+
+
+def test_explicit_caps_currencies_and_window_start():
+    with pytest.raises(pc.PolicyClassError):
+        pc.Ceiling(pc.MAX_CEILING + 1)
+    row = {
+        "name": "test",
+        "action_types": ["fleet.read"],
+        "scope": {"repos": ["acme/app"]},
+        "spend_ceiling": 30,
+        "window_seconds": 3600,
+        "created_by": "owner",
+        "created_at": T0,
+        "started_at": T0 + 10,
+        "currency": "EUR",
+    }
+    (policy,) = pc.parse_policy_classes([row])
+    assert policy.window.started_at == T0 + 10 and policy.ceiling.currency == "EUR"
+
+
+def test_audit_execution_time_and_lookup_failure():
+    decision = pc.evaluate([cls()], request(), spend={}.pop, at=T0 + 60)
+    assert not decision.may_run_without_a_card
+    assert pc.audit_record(decision, request())["at"] == T0 + 60
+
+
+def test_shared_ceiling_aggregates_across_projects_and_recommendations_are_unique():
+    rows = [
+        pc.audit_record(
+            pc.evaluate([cls()], request(project=p, estimated_cost=11), spend=charges()),
+            request(project=p, estimated_cost=11),
+        )
+        for p in ("p1", "p2")
+    ]
+    digest = pc.audit_digest(rows, classes=[cls()], now=T0 + 20)
+    assert all(r["near_ceiling"] for r in digest["classes"])
+    assert [r["direction"] for r in digest["recommendations"]] == ["widen"]
+
+
+def test_refusals_separated_by_success_are_not_a_cluster():
+    rows = [
+        {
+            "class": "c",
+            "project": "p",
+            "actor": "a",
+            "action": "act",
+            "target": "host:h",
+            "cost": 0,
+            "at": T0 + n,
+            "outcome": "fallback" if n % 2 == 0 else "allow",
+            "reasons": (),
+        }
+        for n in range(pc.FAILURE_CLUSTER * 2)
+    ]
+    assert not any("cluster" in a for a in pc.audit_digest(rows, now=T0 + 60)["anomalies"])

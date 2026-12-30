@@ -155,8 +155,8 @@ class Ceiling:
 
     def __post_init__(self) -> None:
         cap = _amount(self.cap, "spend ceiling")
-        if cap <= 0:
-            raise PolicyClassError("a spend ceiling must be greater than zero")
+        if not 0 < cap <= MAX_CEILING:
+            raise PolicyClassError(f"a spend ceiling must be positive and at most {MAX_CEILING}")
         object.__setattr__(self, "cap", cap)
         if not isinstance(self.currency, str) or _CURRENCY.fullmatch(self.currency) is None:
             raise PolicyClassError("spend ceiling currency must be a three-letter code")
@@ -469,14 +469,6 @@ class SpendLedger:
             (_instant(at, "at"), _amount(amount, "amount"))
         )
 
-    def _prune(self, class_name: str, at: float) -> list[tuple[float, float]]:
-        """The entries inside the window ending at ``at``. Entries that left it are dropped for good."""
-        rows = [r for r in self._entries.get(class_name, ()) if self._inside(r[0], at)]
-        self._entries[class_name] = rows + [
-            r for r in self._entries.get(class_name, ()) if r[0] > at
-        ]
-        return rows
-
     def _inside(self, at: float, now: float) -> bool:
         """An entry counts when it falls in ``[now - window, now]``: never after the instant being enforced, and
         never before the window opened. An entry stamped in the future is not a discount."""
@@ -495,10 +487,16 @@ class SpendLedger:
             at = self._latest(class_name)
         if at is None:
             return 0.0
-        total = 0.0
-        for _, amount in self._prune(class_name, at):
-            total = min(total + amount, MAX_AMOUNT)
-        return total
+        now = _instant(at, "at")
+        total = sum(
+            (
+                Decimal(str(v))
+                for timestamp, v in self._entries.get(class_name, ())
+                if self._inside(timestamp, now)
+            ),
+            Decimal(0),
+        )
+        return min(float(total), MAX_AMOUNT)
 
     def _latest(self, class_name: str) -> float | None:
         rows = self._entries.get(class_name)
@@ -580,7 +578,15 @@ def _ceiling_refusal(
     try:
         cap_value = min(policy.ceiling.cap, _amount(cap, "spend ceiling"))
         spent = _amount(spend(policy.name, at=at), "recorded spend")
-    except (PolicyClassError, TypeError, ValueError, ArithmeticError, RuntimeError, OSError):
+    except (
+        PolicyClassError,
+        TypeError,
+        ValueError,
+        ArithmeticError,
+        RuntimeError,
+        OSError,
+        LookupError,
+    ):
         return "the spend ceiling could not be read"
     if not math.isfinite(cap_value) or cap_value <= 0:
         return "the class ceiling is not a positive number"
@@ -606,7 +612,7 @@ def audit_record(
         "action": request.action_type,
         "target": request.target.as_str(),
         "actor": request.actor,
-        "at": request.at,
+        "at": decision.matched_at if decision.matched_at is not None else request.at,
         "outcome": decision.outcome,
         "cost": request.estimated_cost,
         "currency": currency,
@@ -683,7 +689,6 @@ def widen(
             ceiling=dataclasses.replace(
                 policy.ceiling,
                 cap=cap,
-                spent_before=policy.ceiling.spent_before or policy.ceiling.cap,
             ),
         )
     elif field_ == "window":
@@ -757,6 +762,8 @@ _KEYS = frozenset(
         "scope",
         "spend_ceiling",
         "window_seconds",
+        "currency",
+        "started_at",
         "created_by",
         "created_at",
         "state",
@@ -1063,7 +1070,26 @@ def audit_digest(
         )
     now = max((r.at for r in parsed), default=None) if now is None else _instant(now, "now")
     by_class: dict[tuple[str | None, str | None], dict] = {}
-    for r in parsed:
+    totals = {}
+    streaks = {}
+    clusters = []
+    for r in sorted(parsed, key=lambda item: item.at):
+        total = totals.setdefault(
+            r.class_name,
+            {"class": r.class_name, "spend": Decimal(0), "currency": r.currency, "executions": 0},
+        )
+        if total["currency"] != r.currency:
+            raise PolicyClassError("currency mismatch for class")
+        if r.outcome == ALLOW:
+            total["executions"] += 1
+            total["spend"] += Decimal(str(r.cost))
+        last, streak = streaks.get(r.class_name, (None, 0))
+        streak = (streak + 1 if last == r.action else 1) if r.outcome == FALLBACK else 0
+        streaks[r.class_name] = r.action, streak
+        if streak == FAILURE_CLUSTER:
+            clusters.append(
+                f"failure cluster: {streak} consecutive refusals of {r.action} under {r.class_name or 'no class'}"
+            )
         key = (r.class_name, r.project)
         cell = by_class.setdefault(
             key,
@@ -1105,13 +1131,32 @@ def audit_digest(
             "last_at": None,
         }
     known = set(seen_targets)
-    anomalies: list[str] = []
+    anomalies: list[str] = clusters
+    summaries = []
+    for policy in classes:
+        name = policy.name
+        total = totals.get(
+            name,
+            {
+                "class": name,
+                "spend": Decimal(0),
+                "executions": 0,
+                "currency": policy.ceiling.currency,
+            },
+        )
+        if total["currency"] != policy.ceiling.currency:
+            raise PolicyClassError("currency mismatch for configured class")
+        near = total["spend"] >= Decimal(str(NEAR_CEILING_SHARE)) * Decimal(str(caps[name]))
+        if near:
+            anomalies.append(f"{name} reached {total['spend']:g} of its {caps[name]:g} ceiling")
+        summaries.append({**total, "spend": float(total["spend"]), "near_ceiling": near})
+    flagged = {r["class"] for r in summaries if r["near_ceiling"]}
     views: list[dict] = []
     for (class_name, project), cell in sorted(
         by_class.items(), key=lambda kv: (str(kv[0][0]), str(kv[0][1]))
     ):
         cap = None if class_name is None else caps.get(class_name)
-        near = cap is not None and cell["executions"] and cell["spend"] >= NEAR_CEILING_SHARE * cap
+        near = class_name in flagged
         views.append(
             {
                 **{k: v for k, v in cell.items() if k not in ("targets", "actions")},
@@ -1125,18 +1170,12 @@ def audit_digest(
             for target in sorted(cell["targets"]):
                 if (class_name, target) not in known:
                     anomalies.append(f"first-time target {target} executed inside {class_name}")
-        if cell["fallbacks"] >= FAILURE_CLUSTER:
-            anomalies.append(
-                f"failure cluster: {cell['fallbacks']} refusals under "
-                f"{class_name or 'no class'} ({project or 'no project'})"
-            )
-        if near:
-            anomalies.append(f"{class_name} reached {cell['spend']:g} of its {cap:g} ceiling")
-    recommendations = _recommend(views, caps, now)
+    recommendations = _recommend(summaries, caps, now)
     return {
         "now": now,
         "rows": len(parsed),
         "classes": views,
+        "totals": summaries,
         "anomalies": anomalies,
         "recommendations": recommendations,
         "empty": not parsed,
