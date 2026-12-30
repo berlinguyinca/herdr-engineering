@@ -4538,8 +4538,8 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
         current = arch.room_repositories(workspaces)
         with self._lock:
             room, _ = self._authorize(pr,room_id,"read","architecture.links")
-            if (arch is not self.architecture or not arch.enabled or repos != current
-                    or workspaces != self._architecture_workspaces(room)
+            if (arch is not self.architecture or not arch.enabled or not repos.issubset(current)
+                    or not workspaces.issubset(self._architecture_workspaces(room))
                     or (not guest and not pr.is_agent and (self._member(room,pr.id) or {}).get("role")=="guest")):
                 raise CollabError(404,"not found")
             return result
@@ -4558,7 +4558,7 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
             current = arch.room_repositories(workspaces)
             with self._lock:
                 room, _ = self._authorize(pr, room_id, "post", "architecture.link")
-                if (arch is not self.architecture or not arch.enabled or workspaces != self._architecture_workspaces(room)
+                if (arch is not self.architecture or not arch.enabled or not workspaces.issubset(self._architecture_workspaces(room))
                         or not arch.room_snapshot_allowed(prepared["snapshot_id"], current)):
                     raise CollabError(404,"not found")
                 return arch.record_room_link(room_id, prepared, author=pr.id)
@@ -5013,10 +5013,10 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
             grants, tp = self._grants_body(pr, room, body)
             self._link_budget(pr, room_id)
             extra = {}
-            if "architecture" in grants and (not lk["is_primary"] or self._proof_for(pr,lk["host"]) is None):
-                raise CollabError(403,"architecture requires a verified primary workspace")
             if "terminal" in grants or "architecture" in grants:
                 proof = self._proof_for(pr, lk["host"])
+                if "architecture" in grants and (not lk["is_primary"] or proof is None):
+                    raise CollabError(403,"architecture requires a verified primary workspace")
                 if proof is None:
                     raise CollabError(403, "a terminal grant needs a host registered to you")
                 extra["host_proof"] = proof

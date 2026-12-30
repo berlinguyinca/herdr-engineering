@@ -658,6 +658,7 @@ class ArchitectureService:
         """A workspace ID alone is not unique across hosts."""
         if not workspaces:
             return frozenset()
+        workspaces = {(self.repo._canonical_host(host),workspace) for host,workspace in workspaces}
         return frozenset((sess["host_id"], repo) for sess in self.repo.list_sessions()
                          if isinstance(sess.get("host_id"), str) and isinstance(sess.get("workspace_id"), str)
                          and (sess["host_id"], sess["workspace_id"]) in workspaces
@@ -665,7 +666,7 @@ class ArchitectureService:
 
     def room_snapshot_allowed(self, sid: str, repositories) -> bool:
         meta = self._meta.get(sid)
-        return bool(meta and (meta["host_id"],meta["repository_id"]) in repositories)
+        return bool(meta and (self.repo._canonical_host(meta["host_id"]),meta["repository_id"]) in repositories)
 
     def prepare_room_link(self, body: dict, repositories) -> dict:
         """Validate a link and resolve its target; takes no collaboration lock (it may read a graph artifact).
