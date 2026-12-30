@@ -31,6 +31,7 @@ REASONS = (
 
 SESSION_FINISHED = frozenset({"finished", "complete", "completed", "closed", "stopped", "canceled", "cancelled",
                               "succeeded", "done", "archived", "merged"})
+LIFECYCLE_TYPES = frozenset({"SessionStarted", "SessionUpdated", "SessionTerminated", "SessionFailed"})
 SESSION_FAILED = frozenset({"failed", "error", "crashed"})
 _QUOTA = re.compile(r"quota", re.I)
 _ZONED = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$", re.I)
@@ -124,7 +125,7 @@ async def read_session_history(conn, table: str):
                  replace(lower(regexp_replace(payload->>'status','^\\s+|\\s+$','','g')), '-', '_') AS status,
                  actor->>'id' AS principal
           FROM {table}
-          WHERE entity_type='session' AND entity_id <> '' AND source_sequence IS NULL
+          WHERE entity_type='session' AND entity_id <> '' AND source_sequence IS NULL AND event_type=ANY($3::text[])
         )
         SELECT DISTINCT ON (entity_id, bucket) entity_id,event_type,event_id,source_timestamp,
                host,status,principal,sequence,ingest_timestamp,bucket
@@ -144,7 +145,7 @@ async def read_session_history(conn, table: str):
                  sequence, ingest_timestamp,event_id,principal"""
     selected = {}
     async with conn.transaction(readonly=True):
-        async for row in conn.cursor(query, list(SESSION_FAILED), list(SESSION_FINISHED), prefetch=500):
+        async for row in conn.cursor(query, list(SESSION_FAILED), list(SESSION_FINISHED), list(LIFECYCLE_TYPES), prefetch=500):
             slots = selected.setdefault(("session", row["entity_id"]), {})
             event = {"event_type": row["event_type"], "event_id": row["event_id"],
                      "source_timestamp": row["source_timestamp"], "actor": {"id": row["principal"]},
@@ -160,7 +161,7 @@ def _canonical(repo) -> tuple[list[dict], datetime | None]:
     horizon: datetime | None = None
     with repo._event_lock:
         history = getattr(repo._durable_history, "weekly_session_history", None)
-        streams = [] if history else [(k, [e for e in v if e.get("source_sequence") is None])
+        streams = [] if history else [(k, [e for e in v if e.get("source_sequence") is None and e.get("event_type") in LIFECYCLE_TYPES])
                                    for k, v in repo._events.items() if k[0] == "session" and k[1] and v]
         sessions = {sid: {"host_id": rec.get("host_id")} for sid, rec in repo._sessions.items()}
     if history:

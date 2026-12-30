@@ -147,3 +147,37 @@ def test_hidden_outcomes_do_not_reappear_in_postgres_activity(planning):  # noqa
         "mission", "historical", EVENT, {"note": "restricted"}, feed=False, require_durable=True
     )
     assert read("activity")[1]["events"] == []
+
+
+def assert_weekly_ignores_private_history(repo):
+    repo._now = lambda: 1735689600
+    repo.record_event(
+        "session",
+        "s",
+        "SummaryReportCompleted",
+        {"host_id": "internal"},
+        feed=False,
+        publish=False,
+        require_durable=repo._sink is not None,
+    )
+    repo._now = lambda: 1735776000
+    repo.record_event(
+        "session",
+        "s",
+        "SessionStarted",
+        {"host_id": "public"},
+        require_durable=repo._sink is not None,
+    )
+    body = weekly_events(repo, since="2025-01-01T00:00:00Z", until="2025-01-04T00:00:00Z")
+    assert body["coverage"]["horizon"] == "2025-01-02T00:00:00Z"
+    assert body["events"][0]["host_id"] == "public"
+
+
+def test_weekly_excludes_private_session_reports_in_memory():
+    from herdr_engineering.control_plane.repo import ControlPlaneRepo
+
+    assert_weekly_ignores_private_history(ControlPlaneRepo())
+
+
+def test_weekly_excludes_private_session_reports_on_postgres(planning):  # noqa: F811
+    assert_weekly_ignores_private_history(planning[-1])
