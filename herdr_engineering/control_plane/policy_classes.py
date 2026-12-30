@@ -360,6 +360,22 @@ class PolicyClass:
             if value is not None:
                 object.__setattr__(self, stamp, _instant(value, stamp))
 
+    def has_started(self, at: float) -> bool:
+        """Usage advice can include completed windows once the grant has taken effect."""
+        return (
+            self.state == STATE_ACTIVE
+            and self.window.started_at is not None
+            and at >= max(self.created_at, self.widened_at or 0, self.window.started_at)
+        )
+
+    def in_force(self, at: float) -> bool:
+        instant = _instant(at, "at")
+        return (
+            self.state == STATE_ACTIVE
+            and instant >= max(self.created_at, self.widened_at or 0)
+            and self.window.covers(instant)
+        )
+
 
 @dataclass(frozen=True)
 class ActionRequest:
@@ -457,7 +473,7 @@ def _refusals(policy: PolicyClass, request: ActionRequest) -> tuple[str, ...]:
             return (f"{kind} outside class restriction",)
         if allowed and not _glob_hits(allowed, context):
             return (f"{kind} outside class scope",)
-    if not policy.window.covers(request.at):
+    if not policy.in_force(request.at):
         return (f"the class window does not cover this moment ({request.at:g})",)
     return ()
 
@@ -914,7 +930,7 @@ def class_view(
     """The shape the API and the digest serve. ``remaining`` is ``None`` for anything not in force: a suspended or
     revoked class has no budget to speak of."""
     effective = policy.ceiling.cap if cap is None else min(policy.ceiling.cap, _amount(cap, "cap"))
-    active = policy.state == STATE_ACTIVE and at is not None and policy.window.covers(at)
+    active = at is not None and policy.in_force(at)
     spend = _amount(spend, "recorded spend")
     remaining = None
     if active and spend >= policy.ceiling.spent_before:
@@ -1278,7 +1294,17 @@ def audit_digest(
                 if (class_name, target) not in known:
                     known.add((class_name, target))
                     anomalies.append(f"first-time target {target} executed inside {class_name}")
-    recommendations = _recommend([r for r in summaries if r["class"] not in incomplete], caps, now)
+    recommendations = _recommend(
+        [
+            r
+            for r in summaries
+            if r["class"] not in incomplete
+            and now is not None
+            and policies[r["class"]].has_started(now)
+        ],
+        caps,
+        now,
+    )
     return {
         "now": now,
         "rows": len(parsed),

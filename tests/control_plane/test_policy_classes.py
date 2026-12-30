@@ -1468,3 +1468,14 @@ def test_incomplete_spend_history_is_flagged_and_has_no_recommendation():
     report = pc.audit_digest([], classes=[policy], now=T0)
     assert report["anomalies"] and report["totals"][0]["near_ceiling"]
     assert report["recommendations"] == []
+
+
+def test_future_grants_have_no_authority_or_usage_recommendations_before_effective_date():
+    for policy in (
+        make(created_at=T0 + 10),
+        pc.widen(cls(), "ceiling", 30, actor="gert", at=T0 + 10, reason="cost increase"),
+    ):
+        assert pc.evaluate([policy], request(), at=T0, spend=charges()).outcome == pc.FALLBACK
+        assert not pc.class_view(policy, at=T0)["active"]
+        assert not pc.audit_digest([], classes=[policy], now=T0)["recommendations"]
+        assert pc.evaluate([policy], request(), at=T0 + 10, spend=charges()).may_run_without_a_card
