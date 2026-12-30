@@ -588,3 +588,17 @@ def test_numeric_project_combines_compatible_qualified_and_bare_provider_runs():
             }
         )
     assert _ids(relations.related(repo, "project", "9"), "ci") == {"9:1", "9:2"}
+
+
+def test_explicit_qualified_repository_id_is_not_reassigned_to_a_foreign_clone():
+    row = relations._run_context(
+        {
+            "repository_id": "github.com/org/app",
+            "clone_url": "https://gitlab.com/github.com/org/app.git",
+            "revision": "a" * 40,
+        }
+    )
+    assert row.get("repository_identity_conflict")
+    assert not relations._repo_match(
+        {"repository_id": "gitlab.com/github.com/org/app", "commit_sha": "a" * 40}, row
+    )

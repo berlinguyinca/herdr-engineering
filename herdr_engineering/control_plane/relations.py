@@ -186,7 +186,9 @@ def _run_context(row):
                 raw = "https:" + raw
             if "://" not in raw and "@" not in raw:
                 relative = f"https://{origin}/" + raw.lstrip("/")
-                if (link or transport or advertised) == project_links.canonical_repository(
+                if key == "repository_id" and project_links.canonical_repository(raw):
+                    raw = "https://" + raw
+                elif (link or transport or advertised) == project_links.canonical_repository(
                     relative
                 ):
                     raw = relative
