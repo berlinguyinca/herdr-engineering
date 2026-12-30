@@ -32,7 +32,7 @@ from .federation import (
 from .graph import validate_lineage
 from .host_metrics_store import STATE_KEYS, clean_metrics, clean_state
 from .ids import validate_mission_id
-from .project_links import canonical_repository
+from .project_links import _origin, canonical_repository
 from .sink import EventAlreadyStored
 
 log = logging.getLogger(__name__)
@@ -488,7 +488,10 @@ class IngestService:
         if entity_type == "lineage":
             validate_lineage(event_type, payload)
         if entity_type in ("session", "mission"):
-            _git_identity(payload)
+            identity = _git_identity(payload)["repository_id"]
+            if (entity_type == "session" and identity and payload.get("forge_host") is not None
+                    and _origin(payload["forge_host"]) != identity.split("/", 1)[0]):
+                raise ValueError("repository identity conflicts with explicit forge host")
         if entity_type == "ai_sync":
             validate_ai_sync(entity_id, event_type, payload)
         if entity_type == "fleet_rollout":

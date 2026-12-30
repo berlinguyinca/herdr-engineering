@@ -107,6 +107,8 @@ def _forge_link(value, host, identity=None):
         candidate = value.lower() if origin == "github.com" else value
         if candidate == path or candidate.startswith(path + "/"):
             return f"https://{origin}/{value}"
+    if _qualified(value, origin):
+        return "https://" + value
     return value
 
 

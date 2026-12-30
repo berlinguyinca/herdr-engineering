@@ -189,3 +189,21 @@ def test_single_label_origin_survives_session_ingestion_and_recovery():
         view = {"repos":[{"id":1,"repository":"org/app","forge_url":"https://git/org/app"}],
                 "pipelines":{"1":[{"repository":"org/app","revision":SHA}]}}
         assert annotate_ci(view,reader)["pipelines"]["1"][0]["related_sessions"]==[{"session_id":"s"}]
+
+
+def test_session_rejects_contradictory_explicit_origin_before_storage():
+    repo = ControlPlaneRepo()
+    with pytest.raises(ValueError, match="repository"):
+        IngestService(repo).ingest(event("session", "s", {
+            "repo_url": "https://git/owner/app", "forge_host": "other.test", "commit_sha": SHA}))
+    assert repo.get_session("s") is None
+
+
+def test_scheme_less_qualified_run_link_on_internal_forge():
+    repo = ControlPlaneRepo()
+    IngestService(repo).ingest(event("session", "s", {
+        "repo_url": "https://git/owner/app", "commit_sha": SHA}))
+    view = ci_view()
+    view["repos"][0]["forge_url"] = "https://git/owner/app"
+    view["pipelines"]["1"][0]["forge_url"] = "git/owner/app/commit/" + SHA
+    assert annotate_ci(view, repo)["pipelines"]["1"][0]["related_sessions"] == [{"session_id": "s"}]
