@@ -266,7 +266,7 @@ def refresh_interactive(transport, target, entry, current, save, sleep, *, plan,
         ):
             raise ValueError("same-process reload proof unavailable")
         if not allow_picker:
-            _confirm_recovery(plan, fresh, model)
+            _confirm_recovery(plan, entry, fresh, model)
         return fresh
 
     if current.get("modelPicker") is True:
@@ -322,7 +322,24 @@ def exclusion(item, *, allow_upgrade=False):
     return None
 
 
-def compatible(item):
+def compatible(item, entry=None):
+    if entry is not None:
+        original = entry.get("requirements")
+        if (
+            not isinstance(original, dict)
+            or type(original.get("requiredContext")) is not int
+            or original["requiredContext"] <= 0
+            or type(item.get("requiredContext")) is not int
+        ):
+            return []
+        item = {
+            **item,
+            "requiredContext": max(original["requiredContext"], item["requiredContext"]),
+            "requiresVision": bool(original.get("requiresVision") or item.get("requiresVision")),
+            "requiresReasoning": bool(
+                original.get("requiresReasoning") or item.get("requiresReasoning")
+            ),
+        }
     if not isinstance(item.get("models"), list):
         return []
     return [
@@ -345,8 +362,8 @@ def proof(item):
     return {k: item[k] for k in IDENTITY}
 
 
-def _confirm_recovery(plan, current, model):
-    if exclusion(current) or not any(m["id"] == model["id"] for m in compatible(current)):
+def _confirm_recovery(plan, entry, current, model):
+    if exclusion(current) or not any(m["id"] == model["id"] for m in compatible(current, entry)):
         raise ValueError("recovery eligibility changed after model probe")
     revision = plan.get("desiredRevision")
     if revision and (
@@ -537,7 +554,7 @@ def upgrade_session(plan, entry, current, target, root, transport, save, now, sl
             or fresh.get("lastAssistantId") != entry["baseline"]
             or fresh.get("sessionControl") is not True
             or exclusion(fresh, allow_upgrade=True)
-            or not any(m["id"] == entry["selectedModel"] for m in compatible(fresh))
+            or not any(m["id"] == entry["selectedModel"] for m in compatible(fresh, entry))
         ):
             raise ValueError("session no longer eligible for runtime maintenance")
         deadline = now() + 35
@@ -643,7 +660,7 @@ def apply_recovery(
                 reason = exclusion(current, allow_upgrade=bool(plan.get("desiredRevision")))
                 if reason:
                     raise ValueError(reason)
-                models = compatible(current)
+                models = compatible(current, entry)
                 model = None
                 entry["modelProbes"] = []
                 for candidate in models:
@@ -664,14 +681,14 @@ def apply_recovery(
                     raise ValueError("no compatible model passed live tool-call probe")
                 current = _fresh(transport, target, entry)
                 if exclusion(current, allow_upgrade=bool(plan.get("desiredRevision"))) or not any(
-                    m["id"] == model["id"] for m in compatible(current)
+                    m["id"] == model["id"] for m in compatible(current, entry)
                 ):
                     raise ValueError("recovery eligibility changed after model probe")
                 if (
                     not plan.get("desiredRevision")
                     or current["runtime"].get("commit") == plan["desiredRevision"]
                 ):
-                    _confirm_recovery(plan, current, model)
+                    _confirm_recovery(plan, entry, current, model)
                 journal["attempts"][key] = {"runId": run_id, "status": "attempted", "at": now()}
                 journal["inFlight"] = key
                 journal["nextEligibleAt"] = now() + 60
@@ -699,12 +716,12 @@ def apply_recovery(
                     # The upgraded handler may expose stricter requirements or newer pauses.
                     if (
                         exclusion(current)
-                        or not any(m["id"] == model["id"] for m in compatible(current))
+                        or not any(m["id"] == model["id"] for m in compatible(current, entry))
                         or not transport.probe(target, model)
                     ):
                         raise ValueError("upgraded runtime/model no longer eligible")
                 current = _fresh(transport, target, entry)
-                _confirm_recovery(plan, current, model)
+                _confirm_recovery(plan, entry, current, model)
                 transport.command(target, entry["paneId"], "/model metabolomics/" + model["id"])
                 sleep(0.5)
                 current = _fresh(transport, target, entry, settled=False)
@@ -720,7 +737,7 @@ def apply_recovery(
                         model=model,
                     )
                     current = _fresh(transport, target, entry)
-                    _confirm_recovery(plan, current, model)
+                    _confirm_recovery(plan, entry, current, model)
                     transport.command(target, entry["paneId"], "/model metabolomics/" + model["id"])
                     sleep(0.5)
                     current = _fresh(transport, target, entry, settled=False)
@@ -730,9 +747,9 @@ def apply_recovery(
                     raise ValueError("exact model acknowledgement unavailable; inspect pane")
                 if current.get("model") != model["id"] or current.get("provider") != "metabolomics":
                     raise ValueError("model/provider switch not verified in native transcript")
-                _confirm_recovery(plan, current, model)
+                _confirm_recovery(plan, entry, current, model)
                 current = _fresh(transport, target, entry)
-                _confirm_recovery(plan, current, model)
+                _confirm_recovery(plan, entry, current, model)
                 if current.get("model") != model["id"] or current.get("provider") != "metabolomics":
                     raise ValueError("session eligibility changed during model switch")
                 transport.command(target, entry["paneId"], CONTINUE)

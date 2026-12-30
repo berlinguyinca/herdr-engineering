@@ -1163,3 +1163,29 @@ def test_missing_model_capabilities_fail_closed():
             compatible({"models": candidates, "requiresVision": True, "requiredContext": 1000})
             == []
         )
+
+
+@pytest.mark.parametrize("point", ["before", "after"])
+def test_original_context_and_reasoning_are_required_throughout_recovery(tmp_path, point):
+    wire, store, plan = setup(tmp_path)
+
+    def reduce_requirements():
+        wire.state.update(
+            requiredContext=4096,
+            requiresReasoning=False,
+            models=[{**MODEL, "contextWindow": 4096, "reasoning": False}],
+        )
+
+    if point == "before":
+        reduce_requirements()
+    else:
+        original = wire.command
+
+        def command(*args):
+            original(*args)
+            reduce_requirements()
+
+        wire.command = command
+    result = apply(wire, store, plan)
+    assert result["sessions"][0]["status"] != "accepted"
+    assert len(wire.events) == (0 if point == "before" else 1)
