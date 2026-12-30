@@ -28,4 +28,4 @@ Rules the Pi side can rely on
 * No secret, prompt text or transcript belongs in these payloads (they are stored in `fabric_events` as sent).
 * `trace_id` (new envelope field, migration 0033) may be sent for correlation; it is stored and indexed, nothing depends on it.
 
-Unsupported visibility values are excluded from projection. Check the work graph gap log for the source and event key.
+An unsupported session visibility records a lasting restriction without importing the event payload or links. Later room grants cannot expose that session, including after a rebuild. Check the work graph gap log for the source and event key.

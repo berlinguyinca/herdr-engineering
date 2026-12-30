@@ -275,3 +275,18 @@ def test_retired_scope_records_only_one_diagnostic_on_replay(wg):
     wg.run(st.apply_events([row,row]))
     assert wg.run(wg.pool.fetchval("SELECT count(*) FROM wg_gap WHERE kind='poison_event'")) == 1
     assert not wg.run(st.list_entities(OP))["items"]
+
+
+def test_unsupported_scope_cannot_reopen_a_session_and_replay_keeps_one_gap(wg):
+    st = store(wg)
+    s = scenario()
+    before = s.session(305,"restricted","session.started",room_id="r",scope="room")
+    old = s.session(306,"restricted","session.stopped",room_id="r",scope="mission")
+    for events in ([before,old],[old,before]):
+        wg.run(st.clear_projection())
+        for event in events:
+            wg.run(st.apply_events([event]))
+        for who in (OP,member("alice",["r"])):
+            with pytest.raises(wc.NotFoundOrForbidden):
+                wg.run(st.get_entity(who,"agent_session:restricted"))
+    assert wg.run(wg.pool.fetchval("SELECT count(*) FROM wg_gap WHERE kind='poison_event' AND resolved_at IS NULL")) == 1

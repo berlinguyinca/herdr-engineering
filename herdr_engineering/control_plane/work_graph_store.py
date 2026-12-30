@@ -218,7 +218,9 @@ class WorkGraphStore:
                 out["applied"] += 1
                 scope = ev.get("visibility_scope")
                 if scope is not None and (not isinstance(scope, str) or scope not in core.VIS_ORDER):
-                    await c.execute("INSERT INTO wg_gap (kind, source, detail) VALUES ('poison_event', $1, $2)",
+                    await c.execute("INSERT INTO wg_gap (kind, source, detail) SELECT 'poison_event', $1::text, $2::jsonb "
+                                    "WHERE NOT EXISTS (SELECT FROM wg_gap WHERE kind='poison_event' AND resolved_at IS NULL "
+                                    "AND source=$1 AND detail=$2::jsonb)",
                                     ev["source"], {"event_key":ev["event_key"], "error":"unsupported visibility scope"})
                 if asserts:
                     await c.executemany(
