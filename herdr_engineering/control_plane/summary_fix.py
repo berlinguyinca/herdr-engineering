@@ -156,7 +156,7 @@ def _helper_receipt(repo, session_id, base):
 def _helper_response(receipt, session_id, name, index, replayed):
     return {"ok": True, "status": "helper_started", "delivery": "helper", "helper_id": receipt["helper_id"],
             "operation_id": receipt["operation_id"], "session_id": session_id, "list": name, "index": index,
-            "replayed": replayed, "tools": False, "handoff_type": "summary-fix", "mission_progress_verified": False}
+            "replayed": replayed, "tools": False, "handoff_type": "summary-fix", "progress_verified": False}
 
 
 def helper_fallback(repo, session_id, message, request, *, operation_id, actor, spawner, name, index):
@@ -202,7 +202,7 @@ def _association(repo, session_id):
         return {}
     raw = (page.get("summary") or {}).get("association") or {}
     out = {}
-    for key in ("mission_id", "worktree", "branch", "parent_session_id"):
+    for key in ("worktree", "branch", "parent_session_id"):
         if (value := _clip(raw.get(key), 512)):
             out[key] = value
     for key in ("pr", "issue"):
@@ -289,7 +289,7 @@ def _response(receipt, session_id, name, index, replayed):
     out = {"ok": receipt.get("status") == "delivered", "status": receipt.get("status"),
            "operation_id": receipt.get("operation_id"), "session_id": session_id,
            "list": name, "index": index, "replayed": replayed,
-           "handoff_type": "summary-fix", "mission_progress_verified": False}
+           "handoff_type": "summary-fix", "progress_verified": False}
     if receipt.get("error"):
         out["error"] = receipt["error"]
     return out
