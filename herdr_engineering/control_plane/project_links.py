@@ -146,53 +146,16 @@ def project_for_repository(repository, *, project_index=None):
     return mapping.get(identity, identity)
 
 
-def _mission_ref(record):
-    mission_id, source = record.get("mission_id"), record.get("source", "herdr")
-    if (not isinstance(mission_id, str) or not mission_id or ":" in mission_id
-            or not isinstance(source, str) or not re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", source)):
-        return None
-    key = mission_id if source == "herdr" else f"{source}:{mission_id}"
-    if record.get("mission_key", key) != key:
-        return None
-    return {"mission_id": mission_id, "source": source, "mission_key": key}
-
-
-def _session_mission(repo, session):
-    """Require the session's persisted relationship, never legacy reverse links."""
-    lookup = getattr(repo, "get_mission", None)
-    key, source = session.get("mission_key"), session.get("mission_source")
-    if (not callable(lookup) or not isinstance(key, str) or not key
-            or not isinstance(source, str) or not source or not session.get("mission_id")):
-        return None
-    resolved = lookup(key)
-    if not isinstance(resolved, dict):
-        return None
-    ref = _mission_ref(resolved)
-    if (not ref or ref["mission_key"] != key or ref["source"] != source
-            or session["mission_id"] not in {ref["mission_id"], ref["mission_key"]}):
-        return None
-    return ref
-
-
 def _related_records(repo):
-    indexes = {"sessions": defaultdict(list), "missions": defaultdict(list)}
-    missions = repo.list_missions()
-    for kind, records in (("sessions", repo.list_sessions()), ("missions", missions)):
-        for record in records:
-            identity = _identity(record)
-            commit = _commit({"commit_sha": record.get("commit_sha")})
-            id_field = "session_id" if kind == "sessions" else "mission_id"
-            if not identity or not commit or not record.get(id_field):
-                continue
-            key = (identity, commit)
-            ref = _mission_ref(record) if kind == "missions" else {id_field: record[id_field]}
-            if ref and ref not in indexes[kind][key]:
-                indexes[kind][key].append(ref)
-            if kind == "sessions":
-                mission = _session_mission(repo, record)
-                if mission and mission not in indexes["missions"][key]:
-                    indexes["missions"][key].append(mission)
-    return indexes
+    """Index native sessions by the exact forge and revision advertised by the agent."""
+    sessions = defaultdict(dict)
+    for record in repo.list_sessions():
+        identity = _identity(record)
+        commit = _commit({"commit_sha": record.get("commit_sha")})
+        session_id = record.get("session_id")
+        if identity and commit and isinstance(session_id, str) and session_id.strip():
+            sessions[identity, commit][session_id] = {"session_id": session_id}
+    return sessions
 
 
 def annotate_ci_history(view, repo, *, repository_languages=None):
@@ -208,9 +171,7 @@ def annotate_ci(view, repo, *, repository_languages=None):
 
     Related records need an explicit forge repository and full SHA-1/SHA-256
     commit. Session sequence revisions, branch names, cwd and ports are not
-    evidence of a revision relationship. Missions can also be reached through an
-    exact-matching session and its recorded, namespace-verified membership. No
-    control-plane records are mutated.
+    evidence of a revision relationship. No control-plane records are mutated.
     """
     result = copy.deepcopy(view)
     mapping, status, error = _project_mapping()
@@ -254,9 +215,9 @@ def annotate_ci(view, repo, *, repository_languages=None):
             forge_identity = canonical_repository(row.get("forge_url"), forge_host=row.get("forge_host"))
             context = re.fullmatch(r"(github\.com/[^/]+/[^/]+)/(?:pull/[1-9][0-9]*|commit/(?:[a-f0-9]{40}|[a-f0-9]{64}))", forge_identity or "")
             row_identities = _identities({**row, "forge_url": context.group(1)} if context else row)
-            language_record = record if not row_identities or row_identities == {identity} else {}
-            row.update(language=language_record.get("language"),
-                       language_source=language_record.get("language_source", "unknown"))
+            matched_record = record if not row_identities or row_identities == {identity} else {}
+            row.update(language=matched_record.get("language"),
+                       language_source=matched_record.get("language_source", "unknown"))
             if record:
                 row.update(repository_id=identity, provider_repo_id=record.get("provider_repo_id"),
                            forge_host=record.get("forge_host"), project_id=record.get("project_id"))
@@ -266,8 +227,10 @@ def annotate_ci(view, repo, *, repository_languages=None):
                 for field in ("repository_id", "provider_repo_id", "forge_host", "project_id"):
                     row.setdefault(field, None)
             key = (identity, _commit(row))
-            row["related_sessions"] = related["sessions"].get(key, [])
-            row["related_missions"] = related["missions"].get(key, [])
+            for field in tuple(row):
+                if field.startswith("related_"):
+                    del row[field]
+            row["related_sessions"] = list(related.get(key, {}).values()) if matched_record else []
     result["projects"] = [{"project_id": project, "repositories": sorted(identities)}
                           for project, identities in sorted(projects.items())]
     return result

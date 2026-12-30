@@ -8,8 +8,8 @@ from herdr_engineering.control_plane.project_links import annotate_ci, canonical
 SHA = "abcdef0123456789" * 2 + "abcdef01"
 
 
-def records(sessions=(), missions=()):
-    return SimpleNamespace(list_sessions=lambda: list(sessions), list_missions=lambda: list(missions))
+def records(sessions=()):
+    return SimpleNamespace(list_sessions=lambda: list(sessions))
 
 
 def snapshot():
@@ -81,12 +81,9 @@ def test_only_exact_full_commit_and_explicit_repository_link(monkeypatch):
                 {"session_id": "cwd", "cwd": "/home/user/frontend", "commit_sha": SHA},
                 {"session_id": "different", "repository_id": "github.com/org/frontend", "commit_sha": "f"*40},
                 {"session_id": "branch", "repository_id": "github.com/org/frontend", "branch": "main"}]
-    missions = [{"mission_id": "m1", "source": "pi", "mission_key": "pi:m1",
-                 "repository_id": "github.com/org/frontend", "commit_sha": SHA}]
-    result = annotate_ci(snapshot(), records(sessions, missions))
+    result = annotate_ci(snapshot(), records(sessions))
     row = result["pipelines"]["org/frontend"][0]
     assert row["related_sessions"] == [{"session_id": "good"}]
-    assert row["related_missions"] == [{"mission_id": "m1", "source": "pi", "mission_key": "pi:m1"}]
 
 
 def test_ambiguous_same_name_without_provider_id_fails_closed(monkeypatch):
@@ -142,81 +139,18 @@ def test_project_group_does_not_imply_same_commit_relationship(tmp_path, monkeyp
     assert result["pipelines"]["org/backend"][0]["related_sessions"] == []
 
 
-def test_ingested_session_commit_links_its_resolved_namespaced_mission(monkeypatch):
+def test_ingested_session_commit_links_only_its_exact_repository(monkeypatch):
     from herdr_engineering.control_plane.ingest import IngestService
     from herdr_engineering.control_plane.repo import ControlPlaneRepo
 
     monkeypatch.delenv("HERDR_ENGINEERING_PROJECT_REPOS_FILE", raising=False)
     repo = ControlPlaneRepo()
     ingest = IngestService(repo)
-    for source in ("herdr", "pi"):
-        ingest.ingest({"entity_type": "mission", "entity_id": "MSN-1", "event_type": "mission.started",
-                       "source": source, "payload": {"title": source}})
-    ingest.ingest({"entity_type": "session", "entity_id": "pi-session", "event_type": "session.started",
-                   "source": "pi", "payload": {"mission_id": "MSN-1", "host_id": "lab",
-                   "repository_id": "github.com/org/frontend", "commit_sha": SHA}})
+    for session,host in (("pi-session","github.com"),("unrelated","gitlab.com")):
+        ingest.ingest({"entity_type":"session","entity_id":session,"event_type":"session.started",
+                       "source":"pi","payload":{"host_id":"lab", "repository_id":host+"/org/frontend","commit_sha":SHA}})
     row = annotate_ci(snapshot(), repo)["pipelines"]["org/frontend"][0]
     assert row["related_sessions"] == [{"session_id": "pi-session"}]
-    assert row["related_missions"] == [{"mission_id": "MSN-1", "source": "pi", "mission_key": "pi:MSN-1"}]
-
-
-def test_orphan_session_does_not_infer_mission_from_same_raw_id(monkeypatch):
-    from herdr_engineering.control_plane.ingest import IngestService
-    from herdr_engineering.control_plane.repo import ControlPlaneRepo
-
-    monkeypatch.delenv("HERDR_ENGINEERING_PROJECT_REPOS_FILE", raising=False)
-    repo = ControlPlaneRepo()
-    ingest = IngestService(repo)
-    ingest.ingest({"entity_type": "mission", "entity_id": "MSN-1", "event_type": "mission.started",
-                   "source": "herdr", "payload": {"title": "unrelated"}})
-    ingest.ingest({"entity_type": "session", "entity_id": "pi-orphan", "event_type": "session.started",
-                   "source": "pi", "payload": {"mission_id": "MSN-1",
-                   "repository_id": "github.com/org/frontend", "commit_sha": SHA}})
-    row = annotate_ci(snapshot(), repo)["pipelines"]["org/frontend"][0]
-    assert row["related_sessions"] == [{"session_id": "pi-orphan"}]
-    assert row["related_missions"] == []
-
-
-def test_ambiguous_reverse_membership_cannot_choose_mission_namespace(monkeypatch):
-    monkeypatch.delenv("HERDR_ENGINEERING_PROJECT_REPOS_FILE", raising=False)
-    missions = [{"mission_id": "m", "source": source, "mission_key": f"{source}:m", "sessions": ["s"]}
-                for source in ("pi", "other")]
-    repo = records([{"session_id": "s", "mission_id": "m",
-                     "repository_id": "github.com/org/frontend", "commit_sha": SHA}], missions)
-    repo.get_mission = lambda key: next((m for m in missions if m["mission_key"] == key), None)
-    row = annotate_ci(snapshot(), repo)["pipelines"]["org/frontend"][0]
-    assert row["related_missions"] == []
-
-
-def test_derived_mission_requires_exact_namespace_lookup(monkeypatch):
-    monkeypatch.delenv("HERDR_ENGINEERING_PROJECT_REPOS_FILE", raising=False)
-    mission = {"mission_id": "m", "source": "pi", "mission_key": "pi:m", "sessions": ["s"]}
-    repo = records([{"session_id": "s", "mission_id": "m", "mission_key": "pi:m", "mission_source": "pi",
-                     "repository_id": "github.com/org/frontend", "commit_sha": SHA}], [mission])
-    repo.get_mission = lambda key: dict(mission, source="other", mission_key="other:m")
-    row = annotate_ci(snapshot(), repo)["pipelines"]["org/frontend"][0]
-    assert row["related_missions"] == []
-
-
-def test_persisted_session_namespace_wins_over_legacy_reverse_membership(monkeypatch):
-    monkeypatch.delenv("HERDR_ENGINEERING_PROJECT_REPOS_FILE", raising=False)
-    missions = [{"mission_id": "m", "source": source, "mission_key": f"{source}:m", "sessions": ["s"]}
-                for source in ("pi", "other")]
-    repo = records([{"session_id": "s", "mission_id": "m", "mission_key": "pi:m", "mission_source": "pi",
-                     "repository_id": "github.com/org/frontend", "commit_sha": SHA}], missions)
-    repo.get_mission = lambda key: next((m for m in missions if m["mission_key"] == key), None)
-    row = annotate_ci(snapshot(), repo)["pipelines"]["org/frontend"][0]
-    assert row["related_missions"] == [{"mission_id": "m", "source": "pi", "mission_key": "pi:m"}]
-
-
-def test_legacy_reverse_membership_alone_is_not_namespace_proof(monkeypatch):
-    monkeypatch.delenv("HERDR_ENGINEERING_PROJECT_REPOS_FILE", raising=False)
-    mission = {"mission_id": "m", "source": "pi", "mission_key": "pi:m", "sessions": ["s"]}
-    repo = records([{"session_id": "s", "mission_id": "m",
-                     "repository_id": "github.com/org/frontend", "commit_sha": SHA}], [mission])
-    repo.get_mission = lambda key: mission
-    row = annotate_ci(snapshot(), repo)["pipelines"]["org/frontend"][0]
-    assert row["related_missions"] == []
 
 
 def test_flat_ci_history_keeps_exact_context_links_without_mutating_coverage():
@@ -226,14 +160,10 @@ def test_flat_ci_history_keeps_exact_context_links_without_mutating_coverage():
     view['coverage'] = {'17': {'exhausted': True}}
     original = copy.deepcopy(view)
     result = annotate_ci_history(view, records(
-        sessions=[{'session_id': 's1', 'repository_id': 'github.com/org/frontend', 'commit_sha': SHA}],
-        missions=[{'mission_id': 'm1', 'source': 'pi', 'mission_key': 'pi:m1',
-                   'repository_id': 'github.com/org/frontend', 'commit_sha': SHA}]))
+        sessions=[{'session_id': 's1', 'repository_id': 'github.com/org/frontend', 'commit_sha': SHA}]))
     assert result['repos'][0]['repository_id'] == 'github.com/org/frontend'
     assert result['pipelines'][0]['related_sessions'] == [{'session_id': 's1'}]
-    assert result['pipelines'][0]['related_missions'][0]['mission_key'] == 'pi:m1'
     assert result['pipelines'][1]['related_sessions'] == []
-    assert result['pipelines'][1]['related_missions'] == []
     assert result['coverage'] == original['coverage']
     assert view == original
 
@@ -320,3 +250,21 @@ def test_pipeline_context_normalization_does_not_hide_conflicting_repositories_o
         result = annotate_ci(view, records(), repository_languages={'github.com/org/frontend': 'Rust'})
         assert result['pipelines']['org/frontend'][0]['language'] is None
         assert result['pipelines']['org/frontend'][0]['language_source'] == 'unknown'
+
+
+def test_pipeline_forge_conflict_cannot_create_session_links():
+    from herdr_engineering.control_plane.repo import ControlPlaneRepo
+    repo = ControlPlaneRepo()
+    repo.upsert_session("exact", repository_id="github.com/org/frontend", commit_sha=SHA)
+    view = snapshot()
+    view["pipelines"]["org/frontend"][0]["forge_url"]="https://gitlab.com/org/frontend"
+    row=annotate_ci(view,repo)["pipelines"]["org/frontend"][0]
+    assert row["related_sessions"]==[]
+
+
+def test_only_session_relationships_are_published():
+    from herdr_engineering.control_plane.repo import ControlPlaneRepo
+    repo = ControlPlaneRepo()
+    repo.upsert_session("exact", repository_id="github.com/org/frontend", commit_sha=SHA)
+    row=annotate_ci(snapshot(),repo)["pipelines"]["org/frontend"][0]
+    assert {k:v for k,v in row.items() if k.startswith("related_")} == {"related_sessions":[{"session_id":"exact"}]}

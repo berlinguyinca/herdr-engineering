@@ -62,7 +62,6 @@ def test_actual_ingest_links_exact_ci_repo_commit_and_replays_namespaces():
                                                   "revision": 129, "mission_id": "same-id"}, "pi"))
     before = linked(repo)
     assert before["related_sessions"] == [{"session_id": "host:session"}]
-    assert before["related_missions"] == [{"mission_id": "same-id", "source": "pi", "mission_key": "pi:same-id"}]
     assert repo.get_session("host:session")["revision"] == 129
     assert repo.get_session("host:session")["commit_sha"] == SHA
     # Heartbeats omit identity and must preserve the explicitly advertised pair.
@@ -72,7 +71,6 @@ def test_actual_ingest_links_exact_ci_repo_commit_and_replays_namespaces():
     load_into(restarted, source)
     after = linked(restarted)
     assert after["related_sessions"] == before["related_sessions"]
-    assert after["related_missions"] == before["related_missions"]
     assert restarted.get_mission("pi:same-id")["mission_id"] == "same-id"
     assert restarted.get_session("host:session")["revision"] == 130
     assert restarted.get_session("host:session")["commit_sha"] == SHA
@@ -97,7 +95,7 @@ def test_sha256_updates_replace_identity_without_touching_sequence_revision():
     assert linked(repo, OTHER_SHA)["related_sessions"] == [{"session_id": "s"}]
     restarted = ControlPlaneRepo()
     load_into(restarted, source)
-    assert linked(restarted, OTHER_SHA)["related_missions"] == [{"mission_id": "m", "source": "herdr", "mission_key": "m"}]
+    assert linked(restarted, OTHER_SHA)["related_sessions"] == [{"session_id": "s"}]
     assert restarted.get_session("s")["revision"] == 18
 
 
@@ -136,15 +134,15 @@ def test_repository_change_clears_old_commit_live_and_after_replay(kind):
     ingest.ingest(event(kind, "entity", {"repository_id": "github.com/owner/app"}))
     getter = repo.get_session if kind == "session" else repo.get_mission
     assert getter("entity")["commit_sha"] is None
-    assert not linked(repo)["related_" + ("sessions" if kind == "session" else "missions")]
+    assert not linked(repo)["related_sessions"]
     restarted = ControlPlaneRepo()
     load_into(restarted, source)
     getter = restarted.get_session if kind == "session" else restarted.get_mission
     assert getter("entity")["repository_id"] == "github.com/owner/app"
     assert getter("entity")["commit_sha"] is None
-    assert not linked(restarted)["related_" + ("sessions" if kind == "session" else "missions")]
+    assert not linked(restarted)["related_sessions"]
     ingest.ingest(event(kind, "entity", {"repository_id": "github.com/owner/app", "commit_sha": SHA}))
-    assert linked(repo)["related_" + ("sessions" if kind == "session" else "missions")]
+    assert bool(linked(repo)["related_sessions"]) == (kind == "session")
 
 
 def test_session_namespace_survives_heartbeat_and_explicit_reassignment():

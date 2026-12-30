@@ -149,7 +149,7 @@ def performance(records, pipelines, *, now, persistence, repository=None, branch
     for row in pipelines:
         by_run[(row.get('repository'), row.get('run_number'))].append(row)
     identity_fields = ('provider_repo_id', 'provider_url', 'repository_id', 'forge_host',
-                       'project_id', 'revision', 'related_sessions', 'related_missions')
+                       'project_id', 'revision', 'related_sessions')
     samples = []
     for original in records:
         row = copy.deepcopy(original)
