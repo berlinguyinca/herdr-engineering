@@ -306,6 +306,25 @@ _ASSOCIATION_TEXT = ("handoff_id", "handoff_from", "parent_session_id", "worktre
 _ASSOCIATION_KEYS = frozenset((*_ASSOCIATION_TEXT, "pr", "issue", "_flags"))
 
 
+def association_fields(ev: dict) -> dict:
+    """Use the same bounded scalar projection for live and historic associations."""
+    data = {}
+    for key in _ASSOCIATION_TEXT:
+        if isinstance(ev.get(key), str):
+            value = _s(ev[key], 512)
+            if value is not None:
+                data[key] = redact_text(value)
+    for key in ("pr","issue"):
+        ref = ev.get(key)
+        if isinstance(ref,dict):
+            data[key] = {
+                "number": ref["number"] if type(ref.get("number")) is int and _finite(ref["number"]) else None,
+                "url": redact_text(_s(ref["url"],1024) or "") if isinstance(ref.get("url"),str) else "",
+                "repo": _s(ref["repo"],256) if isinstance(ref.get("repo"),str) else None,
+            }
+    return data
+
+
 def _check_association(row):
     _checkpoint_require(type(row) is dict and row.keys() <= _ASSOCIATION_KEYS)
     if "_flags" in row:
@@ -859,14 +878,7 @@ class InspectorStore:
                     d[k] = v
             sstr("model", 256)
         elif kind == "association":
-            for k in _ASSOCIATION_TEXT:
-                sstr(k, 512)
-            for key in ("pr", "issue"):
-                ref = ev.get(key)
-                if isinstance(ref, dict):
-                    d[key] = {"number": ref["number"] if _finite(ref.get("number")) and isinstance(ref.get("number"), int) else None,
-                              "url": redact_text(_s(ref.get("url"), 1024) or ""),
-                              "repo": _s(ref.get("repo"), 256)}
+            d.update(association_fields(ev))
         elif kind == "model":
             for k in ("model", "provider", "previous_model"):
                 sstr(k, 256)

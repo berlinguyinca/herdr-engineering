@@ -80,3 +80,34 @@ def test_retired_binding_cannot_enter_nested_recovered_references(name, field, d
         with pytest.raises((SnapshotStale, ValueError)):
             read(state)
         assert "mission_id" not in json.dumps(store.query("s", "viewer"))
+
+
+def test_durable_pages_remove_retired_association_fields_including_nested_values():
+    from herdr_engineering.control_plane.inspector_history import entries_from_rows
+
+    data = {
+        "kind": "association",
+        "branch": "feature",
+        "mission_id": "obsolete",
+        "issue": {"number": 3, "repo": "org/app", "url": {"mission_id": "obsolete"}},
+    }
+    [entry] = entries_from_rows(
+        [{"payload": data, "event_id": "old", "source_timestamp": "2026-01-01T00:00:00Z"}]
+    )
+    assert entry["data"]["branch"] == "feature"
+    assert entry["data"]["issue"]["number"] == 3
+    assert "mission_id" not in json.dumps(entry)
+    assert data["mission_id"] == "obsolete"
+
+
+def test_live_reference_fields_do_not_stringify_nested_objects():
+    store = InspectorStore()
+    store.ingest(
+        "s",
+        {
+            "kind": "association",
+            "worktree": {"mission_id": "obsolete"},
+            "pr": {"repo": {"mission_id": "obsolete"}, "number": 7},
+        },
+    )
+    assert "mission_id" not in json.dumps(store.query("s", "operator"))
