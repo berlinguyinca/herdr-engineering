@@ -307,7 +307,7 @@ test('returning to the dashboard reconciles a finish even after the agent restar
 test('visible polling picks up a finish between two running snapshots only once',async()=>withPage(async(page,base)=>{
  let finished=false,calls=0;
  await boot(page,base,'/overview',withFlag((p,url)=>{
-  if(p==='/api/v1/activity')return {events:finished?[{event_id:'changed',entity_type:'session',entity_id:'s-1',event_type:'SessionUpdated',payload:{status:'completed'}}]:[]};
+  if(p==='/api/v1/activity')return {events:[{event_id:'heartbeat',entity_type:'host',event_type:'HostHeartbeat'},...(finished?[{event_id:'changed',entity_type:'session',entity_id:'s-1',event_type:'SessionUpdated',payload:{status:'completed'}}]:[])]};
   if(p!==WEEKLY)return rawHandler(p,url);
   calls++;
   return {events:finished?[ev('finished','beast/s-1','2025-12-31T12:00:00Z',{entity_id:'s-1',host_id:'beast'})]:[],coverage:{complete:false,truncated:false}};

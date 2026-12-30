@@ -529,6 +529,7 @@ export function mountOverview(container, client, { freshness = () => null, workC
   function activityGap(events) {
     // The activity endpoint applies visibility checks after limiting rows.
     // A partial page can lose all previous event IDs just like a full page.
+    if (states.activity?.error) return true;
     if (!states.activity?.loaded) return false;
     const previous = new Set(records(data.events).map(e=>e.event_id).filter(Boolean));
     return (previous.size > 0 || events.length > 0) && !records(events).some(e=>previous.has(e.event_id));
