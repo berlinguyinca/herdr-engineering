@@ -1031,3 +1031,11 @@ def test_blank_handoff_target_uses_the_pi_grant_before_authorization():
     propose(svc, run, "propose_handoff", {"title": "Fix", "task": "Repair", "target_system": ""})
     (proposal,) = svc.store.proposals.values()
     assert proposal.payload["target_system"] == "pi"
+
+
+def test_tool_action_must_authorize_the_payload_handoff_destination():
+    svc, run, _ = build()
+    grant(svc, run, "propose_handoff", "claude")
+    with pytest.raises(AssistantError, match="destination"):
+        request(svc, run, "propose_handoff", {"title": "Fix", "task": "Repair"}, scope="claude")
+    assert not svc.store.proposals

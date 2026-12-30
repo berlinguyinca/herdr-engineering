@@ -1219,6 +1219,18 @@ EXECUTABLE_AFTER_APPROVAL = frozenset({"request_review", "propose_branch", "prop
                                        "create_email_draft", "send_email", "create_calendar_event"})
 
 
+def _validate_handoff_scope(tool_id: str, scope: str, payload: Any) -> None:
+    if tool_id != "propose_handoff":
+        return
+    if not isinstance(payload, dict):
+        raise AssistantError("a handoff destination requires a payload")
+    target = payload.get("target_system")
+    if target is None or target == "":
+        target = "pi"
+    if not isinstance(target, str) or target != scope:
+        raise AssistantForbidden("handoff destination does not match its authorized scope")
+
+
 def _validate_google_write(tool_id: str, payload: Any) -> None:
     """Every route that can raise an approval card refuses invalid draft/event content first (no card, no approval)."""
     if tool_id in GOOGLE_WRITE_TOOLS:
@@ -3084,6 +3096,7 @@ class AssistantService:
         self.store.get_assistant(assistant_id, tenant_id=tenant_id, user_id=user_id)
         if not isinstance(tool_id, str) or tool_id not in TOOL_CATALOG:
             raise AssistantError("unknown tool")
+        _validate_handoff_scope(tool_id, scope, request_payload)
         _validate_google_write(tool_id, request_payload)
         grant = self._active_grant(assistant_id=assistant_id, tool_id=tool_id, scope=scope,
                                    tenant_id=tenant_id, user_id=user_id)
@@ -3146,6 +3159,7 @@ class AssistantService:
         self.store.get_assistant(assistant_id, tenant_id=tenant_id, user_id=user_id)
         if not isinstance(tool_id, str) or tool_id not in TOOL_CATALOG:
             raise AssistantError("unknown tool")
+        _validate_handoff_scope(tool_id, scope, request_payload)
         _validate_google_write(tool_id, request_payload)
 
         request_hash = request_digest(tenant_id=tenant_id, user_id=user_id, assistant_id=assistant_id,
@@ -3416,6 +3430,7 @@ class AssistantService:
                           scope=action.scope, payload=payload) != action.request_hash:
             self.fail_action(action)
             refuse("hash", "the recorded payload no longer matches what was approved")
+        _validate_handoff_scope(action.tool_id, action.scope, payload)
         prior = action.status
         if not self.claim_action(action):
             raise AssistantError("this action is not executable (it was claimed by another caller)")
