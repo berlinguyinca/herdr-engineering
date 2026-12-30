@@ -377,3 +377,11 @@ def test_a_ring_that_cannot_be_shown_whole_makes_tool_figures_null():
     rec = lr(tools=bare)["tool_calls"]["total"]
     assert rec["value"] is None and "retention" in rec["reason"]
     assert "restart" in lr(tools=tools())["tool_calls"]["total"]["reason"]
+
+
+def test_workspace_hint_never_links_a_shortened_identifier():
+    primary = session(workspace="w")
+    related = session("s" * 200, workspace="w")
+    too_long = session("t" * 500, workspace="w")
+    out = evolve(sessions=[primary, related, too_long], session=primary)
+    assert [s["session_id"] for s in out["hints"]["same_workspace_sessions"]] == ["s" * 200]

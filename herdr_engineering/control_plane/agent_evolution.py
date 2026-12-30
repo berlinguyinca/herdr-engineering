@@ -547,8 +547,10 @@ def build(session, *, sessions, view, pull_requests, handoffs, handoffs_truncate
         "outcome": outcome_sig,
     }
 
-    hints = [{"session_id": _text(s.get("session_id"), 160), "name": _text(s.get("name") or s.get("title")), "status": _text(s.get("status"), 40)}
-             for s in sessions if workspace and s.get("session_id") and s.get("session_id") != sid
+    hints = [{"session_id": s["session_id"], "name": _text(s.get("name") or s.get("title")), "status": _text(s.get("status"), 40)}
+             for s in sessions if workspace and isinstance(s.get("session_id"), str)
+             and 0 < len(s["session_id"]) <= 300 and s["session_id"] != sid
+             and _text(s["session_id"], 300) == s["session_id"]
              and all(isinstance(session.get(k), str) and session[k].strip() and s.get(k) == session[k]
                      for k in ("workspace_id", "host_id", "herdr_session"))][:10]
     return {"session_id": _text(sid, 160), "sources": sources, "phases": phases, "learning_record": record_out,

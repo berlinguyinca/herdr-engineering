@@ -43,8 +43,10 @@ test('the catalog carries no retired association fields and no association links
   assert.deepEqual([...html.matchAll(/href="([^"]+)"/g)].map(m=>m[1]),['#/herd/session/s','#/llm/session/s']);
   assert.match(html,/Workspace: w1/);
 });
-test('an unresolved legacy key is not reported as a broken association', () => {
-  const [entry]=sessionEntries([{session_id:'s',status:'active'}],now);
+test('unrecognized association metadata cannot change the published session row', () => {
+  const session={session_id:'s',status:'active'};
+  const [entry]=sessionEntries([{...session,external_key:'archive:old',parent_id:'private'}],now);
+  assert.equal(compactSessionRow(entry,now),compactSessionRow(sessionEntries([session],now)[0],now));
   const html=compactSessionRow(entry,now);
   assert.doesNotMatch(html,/not resolved/i);
   assert.match(html,/#\/herd\/session\/s/);
