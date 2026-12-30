@@ -40,7 +40,7 @@ def world(acknowledged_sink):
     svr.shutdown()
 
 
-def approved_delegation(h, svc, tool="request_mission", args=None, who="alice"):
+def approved_delegation(h, svc, tool="propose_handoff", args=None, who="alice"):
     aid, run = setup_assistant(h, who)
     grant_via_service(svc, who, aid, tool)
     svc._execute_gated(svc.store.runs[run], tool, args or {"title": "T", "task": "do the thing",
@@ -103,7 +103,7 @@ def test_fails_closed_without_an_approved_executed_unmodified_proposal(world):
     h, svc, svr = world
     forged = svc.delegate(tenant_id="acme", user_id=pid("alice"),
                           assistant_id=approved_delegation(h, svc).assistant_id, task="sneak", actor="x")
-    forged.kind = "mission"                                                 # a mission delegation with no proposal
+    forged.kind = "handoff"                                                 # a handoff delegation with no proposal
     st, out = h.call("alice", "POST", f"/api/v1/assistant-delegations/{forged.delegation_id}/dispatch", {})
     assert st == 403 and forged.status == "failed"
     d = approved_delegation(h, svc, args={"title": "U", "task": "another", "target_system": "pi"})
@@ -169,7 +169,7 @@ def test_disabled_by_default_in_yaml(world):
 
 # ---- review findings ------------------------------------------------------------------------------------------
 
-def _approve(h, svc, args, tool="request_mission", who="alice"):
+def _approve(h, svc, args, tool="propose_handoff", who="alice"):
     """Approve a proposal (auto-execute off) and return it, so a test controls when it executes."""
     aid, run = setup_assistant(h, who)
     grant_via_service(svc, who, aid, tool)
@@ -188,7 +188,7 @@ def test_a_sweep_fired_while_the_proposal_is_still_executing_defers_instead_of_f
 
     def put(d):
         real_put(d)
-        if d.kind == "mission" and x.execution == "executing":
+        if d.kind == "handoff" and x.execution == "executing":
             seen.append(svr.delegation_consumer.sweep())                   # the window the review reproduced
     svc.store.put_delegation = put
     done = svc.execute_approved_proposal(x.proposal_id, tenant_id="acme", user_id=pid("alice"), actor="a")
@@ -342,3 +342,127 @@ def test_reconcile_and_cancel_leave_adapter_owned_records_alone(world):
     d.status = "cancelled"
     con.on_cancel(d, "alice")
     assert cancelled == []
+
+
+def test_unrecognized_saved_proposals_are_not_actionable_or_reinterpreted(world):
+    from herdr_engineering.control_plane.assistant import proposal_delegation_fields
+
+    h, svc, _ = world
+    x = _approve(h, svc, {"title": "Test", "task": "review"}, tool="propose_handoff")
+    x.kind = "retired"
+    svc.store.put_proposal(x)
+    with pytest.raises(AssistantError):
+        proposal_delegation_fields(x.kind, x.payload)
+    assert x not in svc.list_proposals(tenant_id=x.tenant_id, user_id=x.user_id)
+    assert h.call("alice", "GET", f"/api/v1/assistant-proposals/{x.proposal_id}/preview")[0] == 404
+    assert not handoffs(h)
+
+
+@pytest.mark.parametrize("claiming", [True, False])
+def test_retired_kind_can_cancel_its_already_dispatched_handoff(world, claiming):
+    h, svc, svr = world
+    d = approved_delegation(h, svc)
+    route = f"/api/v1/assistant-delegations/{d.delegation_id}"
+    assert h.call("alice", "POST", route + "/dispatch", {})[0] == 200
+    d.kind = "obsolete_producer"
+    if claiming:
+        d.status = "queued"
+        d.correlation["dispatch"] = {"state": "claiming"}
+    svc.store.put_delegation(d)
+    active = svc.list_delegations(tenant_id=d.tenant_id, user_id=d.user_id)
+    assert [item.delegation_id for item in active] == [d.delegation_id]
+    assert active[0].kind == "retired"
+    assert h.call("alice", "POST", route + "/dispatch", {})[0] >= 400
+    assert h.call("alice", "POST", route + "/cancel", {})[0] == 200
+    assert svr.handoffs.get(f"assistant.{d.delegation_id}")["state"] == "cancelled"
+    assert not handoffs(h, "queued")
+
+
+def test_retired_cancellation_does_not_cross_owner_boundary(world):
+    h, svc, svr = world
+    d = approved_delegation(h, svc)
+    route = f"/api/v1/assistant-delegations/{d.delegation_id}"
+    assert h.call("alice", "POST", route + "/dispatch", {})[0] == 200
+    d.kind = "obsolete_producer"
+    d.user_id = pid("boss")
+    svc.store.put_delegation(d)
+    svc.cancel_delegation(d.delegation_id, tenant_id=d.tenant_id, user_id=d.user_id)
+    assert svr.handoffs.get(f"assistant.{d.delegation_id}")["state"] == "queued"
+
+
+def test_interrupted_retired_dispatch_recovers_existing_handoff_only(world):
+    h, svc, svr = world
+    d = approved_delegation(h, svc)
+    route = f"/api/v1/assistant-delegations/{d.delegation_id}"
+    assert h.call("alice", "POST", route + "/dispatch", {})[0] == 200
+    d.kind = "obsolete_producer"
+    d.status = "queued"
+    d.correlation["dispatch"] = {"state": "claiming"}
+    d.artifact_refs = []
+    svc.store.put_delegation(d)
+    svr.sweep_once()
+    assert d.status == "running"
+    hid = f"assistant.{d.delegation_id}"
+    assert d.artifact_refs == [f"handoff:{hid}"]
+    for step in ("claim", "accept", "start", "complete"):
+        assert h.call("alice", "POST", f"/api/v1/handoffs/{hid}/{step}", {})[0] == 200
+    svr.sweep_once()
+    assert d.status == "succeeded"
+    assert len(handoffs(h)) == 1
+    assert d not in svc.list_delegations(tenant_id=d.tenant_id, user_id=d.user_id)
+
+
+def test_retired_delegations_resolve_runtime_only_for_existing_external_tasks(world):
+    from herdr_engineering.assistant_pi_delegate import (
+        HcnPiTaskTransport,
+        PiSecretaryBinding,
+        PiSecretaryDelegationAdapter,
+    )
+
+    h, svc, _ = world
+    d = approved_delegation(h, svc)
+    d.kind = "obsolete_producer"
+    d.target_system = "pi-secretary"
+    svc.config["delegation"] = {"binding_scope": {"tenant_id": d.tenant_id, "user_id": d.user_id}}
+    adapter = PiSecretaryDelegationAdapter(PiSecretaryBinding("room", "agent"), HcnPiTaskTransport(h, "agent"))
+    svc.delegation_adapter = adapter
+    assert svc._delegation_adapter_for(d) is None
+    d.external_id = "existing"
+    assert svc._delegation_adapter_for(d) is adapter
+
+
+@pytest.mark.parametrize("durable", [False,True])
+def test_handoff_is_never_submitted_to_the_general_task_adapter(world,tmp_path,durable):
+    from herdr_engineering.assistant_pi_delegate import (
+        HcnPiTaskTransport,
+        PiSecretaryBinding,
+        PiSecretaryDelegationAdapter,
+    )
+
+    h, svc, svr = world
+    x = _approve(h, svc, {"title":"fix","task":"do it","target_system":"pi"})
+    svc.config["delegation"] = {"binding_scope": {"tenant_id": "acme", "user_id": pid("alice")}}
+    svc.delegation_adapter = PiSecretaryDelegationAdapter(PiSecretaryBinding("room","agent"), HcnPiTaskTransport(h,"agent"))
+    if durable:
+        svc.store._persist_path = str(tmp_path / "assistant.json")
+    done = svc.execute_approved_proposal(x.proposal_id,tenant_id="acme",user_id=pid("alice"),actor=pid("boss"))
+    if not durable:
+        assert done.execution == "failed" and not svc.store.delegations
+        assert done.execution_error == "DelegationPersistenceError: delegation persistence unavailable"
+        return
+    d = svc.store.delegations[done.result_ref]
+    assert d.delegation_id in svc.store._durable_delegations
+    assert svc._delegation_adapter_for(d) is None
+    svc.maintain_delegations()
+    assert not d.external_id and d.status == "queued" and not handoffs(h)
+    svr.sweep_once()
+    assert d.status == "running" and len(handoffs(h, "queued")) == 1
+
+
+def test_blank_handoff_cannot_claim_success_or_notify(world):
+    h, svc, _ = world
+    x = _approve(h, svc, {"title":"Test", "task":"    ", "target_system":"pi"})
+    result = svc.execute_approved_proposal(x.proposal_id,tenant_id="acme",user_id=pid("alice"),actor=pid("boss"))
+    assert result.execution == "failed"
+    assert not svc.store.delegations and not handoffs(h)
+    assert not any(n.key == f"proposal-executed:{x.proposal_id}" for n in svc.store.notifications.values())

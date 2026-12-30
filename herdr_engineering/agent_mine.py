@@ -12,34 +12,72 @@ Why: to design better tool calls / tools from observed agent behavior.
 Default output is REDACTED: signatures carry only the program (and subcommand for known CLIs),
 never flags or arguments. --full adds truncated command bodies (sensitive; files are mode 0600).
 """
-import json, os, glob, time, argparse, collections, sys, re, socket
+
+import argparse
+import collections
+import glob
+import json
+import os
+import re
+import socket
+import sys
+import time
 
 HOME = os.path.expanduser("~")
 STORES = {
-    "claude":   os.path.join(HOME, ".claude/projects"),
-    "pi":       os.path.join(HOME, ".pi/agent/sessions"),
-    "codex":    os.path.join(HOME, ".codex/sessions"),
+    "claude": os.path.join(HOME, ".claude/projects"),
+    "pi": os.path.join(HOME, ".pi/agent/sessions"),
+    "codex": os.path.join(HOME, ".codex/sessions"),
     "opencode": os.path.join(HOME, ".local/share/opencode/storage"),
 }
 
 # Coarse tool "family" so we can compare across agents despite different names.
 FAMILY = {
-    "bash": "shell", "shell": "shell", "local_shell": "shell", "exec": "shell",
-    "terminal": "shell", "run": "shell", "run_command": "shell", "exec_command": "shell",
-    "read": "file_read", "read_file": "file_read", "view": "file_read", "cat": "file_read",
-    "grep": "search", "glob": "search", "search": "search", "rg": "search",
-    "toolsearch": "search", "listdir": "search", "ls": "search",
-    "edit": "file_write", "write": "file_write", "apply_patch": "file_write",
-    "patch": "file_write", "edit_file": "file_write", "multiedit": "file_write",
-    "agent": "agent", "mission": "agent", "task": "agent", "agenttool": "agent",
+    "bash": "shell",
+    "shell": "shell",
+    "local_shell": "shell",
+    "exec": "shell",
+    "terminal": "shell",
+    "run": "shell",
+    "run_command": "shell",
+    "exec_command": "shell",
+    "read": "file_read",
+    "read_file": "file_read",
+    "view": "file_read",
+    "cat": "file_read",
+    "grep": "search",
+    "glob": "search",
+    "search": "search",
+    "rg": "search",
+    "toolsearch": "search",
+    "listdir": "search",
+    "ls": "search",
+    "edit": "file_write",
+    "write": "file_write",
+    "apply_patch": "file_write",
+    "patch": "file_write",
+    "edit_file": "file_write",
+    "multiedit": "file_write",
+    "agent": "agent",
+    "task": "agent",
+    "agenttool": "agent",
     "subagent": "agent",
-    "webfetch": "web", "websearch": "web", "web_search": "web", "browser": "web",
-    "sendmessage": "coordination", "monitor": "coordination", "taskstop": "coordination",
+    "webfetch": "web",
+    "websearch": "web",
+    "web_search": "web",
+    "browser": "web",
+    "sendmessage": "coordination",
+    "monitor": "coordination",
+    "taskstop": "coordination",
     "schedulewakeup": "coordination",
 }
+
+
 def family(name):
-    if not name: return "other"
+    if not name:
+        return "other"
     return FAMILY.get(name.lower(), "other")
+
 
 def shell_cmd(tool, args):
     """Pull a shell command string out of a tool's args, if it is a shell tool."""
@@ -53,14 +91,42 @@ def shell_cmd(tool, args):
             return " ".join(v)
     return None
 
+
 # Programs whose first plain-word arguments are subcommands, not data. For every
 # other program only the program name is kept: flags and arguments are where
 # tokens, passwords, hostnames and paths live.
-_SUBCOMMAND_PROGRAMS = frozenset((
-    "git", "gh", "npm", "npx", "pnpm", "yarn", "cargo", "go", "docker", "podman", "kubectl",
-    "systemctl", "journalctl", "pip", "pip3", "uv", "make", "apptainer", "brew", "apt", "apt-get",
-    "sbatch", "squeue", "scontrol", "sacct", "sacctmgr", "ansible-playbook", "herdr-eng",
-))
+_SUBCOMMAND_PROGRAMS = frozenset(
+    (
+        "git",
+        "gh",
+        "npm",
+        "npx",
+        "pnpm",
+        "yarn",
+        "cargo",
+        "go",
+        "docker",
+        "podman",
+        "kubectl",
+        "systemctl",
+        "journalctl",
+        "pip",
+        "pip3",
+        "uv",
+        "make",
+        "apptainer",
+        "brew",
+        "apt",
+        "apt-get",
+        "sbatch",
+        "squeue",
+        "scontrol",
+        "sacct",
+        "sacctmgr",
+        "ansible-playbook",
+        "herdr-eng",
+    )
+)
 _WRAPPERS = frozenset(("sudo", "time", "env", "nohup", "nice", "exec", "command"))
 _ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _PROGRAM = re.compile(r"^[A-Za-z0-9_.+-]{1,40}$")
@@ -73,35 +139,62 @@ def sig_of(cmd):
     Never contains flags, assignments, paths, hosts or other arguments, so it cannot
     carry a secret that was typed into the command line.
     """
-    if not cmd: return None
+    if not cmd:
+        return None
     lines = cmd.strip().splitlines()
     toks = lines[0].split() if lines else []
     while toks and (_ASSIGNMENT.match(toks[0]) or toks[0] in _WRAPPERS):
         toks.pop(0)
-    if not toks: return None
+    if not toks:
+        return None
     prog = os.path.basename(toks[0].strip("'\"")) or "?"
-    if not _PROGRAM.match(prog): return "?"
+    if not _PROGRAM.match(prog):
+        return "?"
     sig = [prog]
     if prog in _SUBCOMMAND_PROGRAMS:
         for t in toks[1:3]:
-            if not _SUBCOMMAND.match(t): break
+            if not _SUBCOMMAND.match(t):
+                break
             sig.append(t)
     return " ".join(sig)
 
-ERR_HINTS = ("command not found", "no such file", "permission denied", "traceback (most recent",
-             "exit status 1", "exit code 1", "error:", "fatal:", "panic:", "segmentation fault",
-             "not found", "syntaxerror", "commanderror", "process exited with")
+
+ERR_HINTS = (
+    "command not found",
+    "no such file",
+    "permission denied",
+    "traceback (most recent",
+    "exit status 1",
+    "exit code 1",
+    "error:",
+    "fatal:",
+    "panic:",
+    "segmentation fault",
+    "not found",
+    "syntaxerror",
+    "commanderror",
+    "process exited with",
+)
+
+
 def looks_failed(text):
-    if not text: return None
+    if not text:
+        return None
     t = str(text).lower()[:4000]
     return any(h in t for h in ERR_HINTS)
 
+
 def result_text(content):
-    if isinstance(content, str): return content
+    if isinstance(content, str):
+        return content
     if isinstance(content, list):
-        return " ".join(b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text")
-    if isinstance(content, dict): return json.dumps(content)[:2000]
+        return " ".join(
+            b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text"
+        )
+    if isinstance(content, dict):
+        return json.dumps(content)[:2000]
     return ""
+
 
 def codex_custom_cmd(inp):
     """Extract a shell command from a codex custom_tool_call input string."""
@@ -110,26 +203,40 @@ def codex_custom_cmd(inp):
     if not isinstance(inp, str):
         return None
     m = re.search(r'(?:cmd|command)\s*:\s*"(.*?)"', inp)
-    if m: return m.group(1)
+    if m:
+        return m.group(1)
     m = re.search(r"(?:cmd|command)\s*:\s*\[([^\]]*)\]", inp)
-    if m: return m.group(1)
+    if m:
+        return m.group(1)
     return inp.strip() or None
 
+
 def codex_out_text(out):
-    if isinstance(out, str): return out
+    if isinstance(out, str):
+        return out
     if isinstance(out, list):
         return " ".join(b.get("text", "") for b in out if isinstance(b, dict))
-    if isinstance(out, dict): return json.dumps(out)[:2000]
+    if isinstance(out, dict):
+        return json.dumps(out)[:2000]
     return ""
+
 
 # ---- per-agent extractors: yield normalized events -----------------------------
 # event = dict(tool, sig, fam, ok(bool|None), dur_ms(int|None), cmd(str|None), ts(str))
 
+
 def ev(agent, tool, cmd, ok, dur=None, ts=None):
-    return {"agent": agent, "tool": tool if isinstance(tool, str) else None, "sig": sig_of(cmd),
-            "fam": family(tool if isinstance(tool, str) else None), "ok": ok,
-            "dur": dur if isinstance(dur, (int, float)) else None, "cmd": cmd,
-            "ts": ts if isinstance(ts, str) else None}
+    return {
+        "agent": agent,
+        "tool": tool if isinstance(tool, str) else None,
+        "sig": sig_of(cmd),
+        "fam": family(tool if isinstance(tool, str) else None),
+        "ok": ok,
+        "dur": dur if isinstance(dur, (int, float)) else None,
+        "cmd": cmd,
+        "ts": ts if isinstance(ts, str) else None,
+    }
+
 
 def _lines(path):
     """Yield a transcript's lines; an unreadable file yields nothing instead of aborting the run."""
@@ -145,15 +252,20 @@ def mine_claude(path):
     for line in _lines(path):
         if '"tool_use"' not in line and '"tool_result"' not in line:
             continue
-        try: d = json.loads(line)
-        except Exception: continue
-        if not isinstance(d, dict): continue
+        try:
+            d = json.loads(line)
+        except Exception:
+            continue
+        if not isinstance(d, dict):
+            continue
         m = d.get("message")
         c = m.get("content") if isinstance(m, dict) else None
-        if not isinstance(c, list): continue
+        if not isinstance(c, list):
+            continue
         ts = d.get("timestamp")
         for b in c:
-            if not isinstance(b, dict): continue
+            if not isinstance(b, dict):
+                continue
             if b.get("type") == "tool_use":
                 cmd = shell_cmd(b.get("name"), b.get("input"))
                 pending[b.get("id")] = (b.get("name"), cmd)
@@ -161,58 +273,86 @@ def mine_claude(path):
                 name, cmd = pending.pop(b.get("tool_use_id"), ("?", None))
                 yield ev("claude", name, cmd, (not b.get("is_error")), ts=ts)
 
+
 def mine_pi(path):
     calls = {}
     for line in _lines(path):
         if '"toolCall"' not in line and '"toolResult"' not in line:
             continue
-        try: d = json.loads(line)
-        except Exception: continue
-        if not isinstance(d, dict): continue
+        try:
+            d = json.loads(line)
+        except Exception:
+            continue
+        if not isinstance(d, dict):
+            continue
         m = d.get("message")
-        if not isinstance(m, dict): continue
+        if not isinstance(m, dict):
+            continue
         ts = d.get("timestamp") or m.get("timestamp")
         if m.get("role") == "assistant":
             c = m.get("content")
             if isinstance(c, list):
                 for b in c:
                     if isinstance(b, dict) and b.get("type") == "toolCall":
-                        calls[b.get("id")] = (b.get("name"), shell_cmd(b.get("name"), b.get("arguments")))
+                        calls[b.get("id")] = (
+                            b.get("name"),
+                            shell_cmd(b.get("name"), b.get("arguments")),
+                        )
         elif m.get("role") == "toolResult":
             tid = m.get("toolCallId")
-            name = m.get("toolName"); cmd = None
+            name = m.get("toolName")
+            cmd = None
             if tid in calls:
                 name, cmd = calls.pop(tid)
             yield ev("pi", name, cmd, (not m.get("isError")), dur=m.get("durationMs"), ts=ts)
 
+
 def mine_codex(path):
-    fifo = collections.deque(); byid = {}
+    fifo = collections.deque()
+    byid = {}
     for line in _lines(path):
-        if "_call" not in line:          # matches function_call(_output) + custom_tool_call(_output)
+        if "_call" not in line:  # matches function_call(_output) + custom_tool_call(_output)
             continue
-        try: d = json.loads(line)
-        except Exception: continue
-        if not isinstance(d, dict): continue
+        try:
+            d = json.loads(line)
+        except Exception:
+            continue
+        if not isinstance(d, dict):
+            continue
         p = d.get("payload", d)
-        if not isinstance(p, dict): continue
-        t = p.get("type"); ts = d.get("timestamp")
+        if not isinstance(p, dict):
+            continue
+        t = p.get("type")
+        ts = d.get("timestamp")
         if t == "function_call":
             args = p.get("arguments")
             if isinstance(args, str):
-                try: args = json.loads(args)
-                except Exception: args = {}
-            cmd = shell_cmd(p.get("name"), args) if isinstance(args, dict) else (args if isinstance(args, str) else None)
+                try:
+                    args = json.loads(args)
+                except Exception:
+                    args = {}
+            cmd = (
+                shell_cmd(p.get("name"), args)
+                if isinstance(args, dict)
+                else (args if isinstance(args, str) else None)
+            )
             fifo.append((p.get("name"), cmd))
         elif t == "custom_tool_call":
             byid[p.get("call_id")] = (p.get("name"), codex_custom_cmd(p.get("input")))
         elif t == "function_call_output":
             name, cmd = fifo.popleft() if fifo else ("?", None)
-            yield ev("codex", name, cmd, (not looks_failed(codex_out_text(p.get("output", "")))), ts=ts)
+            yield ev(
+                "codex", name, cmd, (not looks_failed(codex_out_text(p.get("output", "")))), ts=ts
+            )
         elif t == "custom_tool_call_output":
             name, cmd = byid.pop(p.get("call_id"), ("?", None))
-            yield ev("codex", name, cmd, (not looks_failed(codex_out_text(p.get("output", "")))), ts=ts)
+            yield ev(
+                "codex", name, cmd, (not looks_failed(codex_out_text(p.get("output", "")))), ts=ts
+            )
+
 
 EXTRACTORS = {"claude": mine_claude, "pi": mine_pi, "codex": mine_codex}
+
 
 def discover(agent, days):
     root = STORES.get(agent)
@@ -228,10 +368,13 @@ def discover(agent, days):
     for f in glob.glob(os.path.join(root, "**", "*.jsonl"), recursive=True):
         if days:
             try:
-                if os.path.getmtime(f) < cutoff: continue
-            except OSError: continue
+                if os.path.getmtime(f) < cutoff:
+                    continue
+            except OSError:
+                continue
         out.append(f)
     return out, True
+
 
 # --- HPC-ssh adoption (mirrors ssh_probe.py — keep the regexes in sync) ---------
 HPC_SSH_RE = re.compile(r"hpc-ssh\.sh\s+(?:hive\b|farm\b|franklin\b|fry\.|-)")
@@ -301,8 +444,10 @@ def build_summary(agents, events, stats, days, since_install):
         "window_days": days,
         "window_from": tss[0] if tss else None,
         "window_to": tss[-1] if tss else None,
-        "totals": {"events": len(events),
-                   "agents_with_data": sum(1 for a in per_agent.values() if a["events"])},
+        "totals": {
+            "events": len(events),
+            "agents_with_data": sum(1 for a in per_agent.values() if a["events"]),
+        },
         "per_agent": per_agent,
         "hpc_ssh": {
             "hand_ssh_hpc": hand,
@@ -355,7 +500,16 @@ def fleet_rollup(summaries):
     }
 
 
-def run(agents, days, full, outdir, limit_files=None, json_summary=False, since_install=None, summary_out=None):
+def run(
+    agents,
+    days,
+    full,
+    outdir,
+    limit_files=None,
+    json_summary=False,
+    since_install=None,
+    summary_out=None,
+):
     os.makedirs(outdir, exist_ok=True)
     events = []
     stats = {}
@@ -365,8 +519,12 @@ def run(agents, days, full, outdir, limit_files=None, json_summary=False, since_
             stats[agent] = {"found": False, "files": 0, "events": 0, "note": "store not found"}
             continue
         if agent == "opencode":
-            stats[agent] = {"found": True, "files": len(files), "events": 0,
-                            "note": "no session transcript store at this path (tool-output/logs only)"}
+            stats[agent] = {
+                "found": True,
+                "files": len(files),
+                "events": 0,
+                "note": "no session transcript store at this path (tool-output/logs only)",
+            }
             continue
         fn = EXTRACTORS[agent]
         use = files if limit_files is None else files[:limit_files]
@@ -380,8 +538,16 @@ def run(agents, days, full, outdir, limit_files=None, json_summary=False, since_
             except Exception as exc:  # one odd transcript must not discard the host's other data
                 print(f"  [{agent}] skipped {sess}: {type(exc).__name__}", file=sys.stderr)
             n += 1
-        stats[agent] = {"found": True, "files": len(files), "scanned": n, "events": sum(1 for e in events if e["agent"] == agent)}
-        print(f"  [{agent}] {len(files)} files in window, scanned {n} -> {stats[agent]['events']} tool events", file=sys.stderr)
+        stats[agent] = {
+            "found": True,
+            "files": len(files),
+            "scanned": n,
+            "events": sum(1 for e in events if e["agent"] == agent),
+        }
+        print(
+            f"  [{agent}] {len(files)} files in window, scanned {n} -> {stats[agent]['events']} tool events",
+            file=sys.stderr,
+        )
 
     if json_summary:
         summary = build_summary(agents, events, stats, days, since_install)
@@ -389,7 +555,9 @@ def run(agents, days, full, outdir, limit_files=None, json_summary=False, since_
         if summary_out:
             d = os.path.dirname(os.path.abspath(summary_out))
             os.makedirs(d, exist_ok=True)
-            with os.fdopen(os.open(summary_out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as fh:
+            with os.fdopen(
+                os.open(summary_out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w"
+            ) as fh:
                 fh.write(js + "\n")
             print(f"wrote JSON summary -> {summary_out}", file=sys.stderr)
         else:
@@ -402,8 +570,15 @@ def run(agents, days, full, outdir, limit_files=None, json_summary=False, since_
     with os.fdopen(os.open(tsv, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as fh:
         fh.write("\t".join(cols) + "\n")
         for e in events:
-            row = [e["agent"], e.get("session", ""), e.get("ts") or "", e["tool"] or "", e["fam"],
-                   ("" if e["ok"] is None else ("1" if e["ok"] else "0")), e["sig"] or ""]
+            row = [
+                e["agent"],
+                e.get("session", ""),
+                e.get("ts") or "",
+                e["tool"] or "",
+                e["fam"],
+                ("" if e["ok"] is None else ("1" if e["ok"] else "0")),
+                e["sig"] or "",
+            ]
             if full:
                 c = (e["cmd"] or "").replace("\n", " ").replace("\t", " ")[:240]
                 row.append(c)
@@ -412,29 +587,34 @@ def run(agents, days, full, outdir, limit_files=None, json_summary=False, since_
     report(agents, events, stats, tsv, days)
     return events, stats
 
+
 def report(agents, events, stats, tsv, days):
     line = "=" * 72
     print(line)
-    print(f"AGENT TOOL-USAGE MINER   (window: {'all' if days==0 else str(days)+' days'})")
+    print(f"AGENT TOOL-USAGE MINER   (window: {'all' if days == 0 else str(days) + ' days'})")
     print(line)
     # overview
     print(f"\n{'agent':10} {'files':>7} {'events':>8} {'success%':>9} {'median_ms':>10}")
     per = collections.defaultdict(list)
-    for e in events: per[e["agent"]].append(e)
+    for e in events:
+        per[e["agent"]].append(e)
     for a in agents:
         evs = per.get(a, [])
         ok = [e["ok"] for e in evs if e["ok"] is not None]
         rate = (100.0 * sum(1 for x in ok if x) / len(ok)) if ok else float("nan")
         durs = sorted(e["dur"] for e in evs if isinstance(e.get("dur"), (int, float)))
-        med = durs[len(durs)//2] if durs else None
+        med = durs[len(durs) // 2] if durs else None
         s = stats.get(a, {})
         files = s.get("files", 0)
-        print(f"{a:10} {files:>7} {len(evs):>8} {(f'{rate:.1f}' if ok else '  n/a'):>9} {(f'{med:.0f}' if med is not None else '  -'):>10}")
+        print(
+            f"{a:10} {files:>7} {len(evs):>8} {(f'{rate:.1f}' if ok else '  n/a'):>9} {(f'{med:.0f}' if med is not None else '  -'):>10}"
+        )
 
     # tool mix per agent
     for a in agents:
         evs = per.get(a, [])
-        if not evs: continue
+        if not evs:
+            continue
         c = collections.Counter(e["tool"] for e in evs)
         top = ", ".join(f"{k}={v}" for k, v in c.most_common(8))
         print(f"\n{a} tool mix: {top}")
@@ -443,15 +623,17 @@ def report(agents, events, stats, tsv, days):
     fail = collections.Counter()
     tot = collections.Counter()
     for e in events:
-        if e["ok"] is None: continue
+        if e["ok"] is None:
+            continue
         key = (e["agent"], e["tool"], e["sig"] or "-")
         tot[key] += 1
-        if not e["ok"]: fail[key] += 1
+        if not e["ok"]:
+            fail[key] += 1
     print(f"\n{line}\nTOP FAILURE HOTSPOTS  (agent / tool / command-signature -> failed/total)")
     print(line)
     for (a, tool, sig), nfail in fail.most_common(18):
         t = tot[(a, tool, sig)]
-        print(f"  {nfail:>5}/{t:<5} {100.0*nfail/t:5.1f}%  [{a}] {tool}  `{sig}`")
+        print(f"  {nfail:>5}/{t:<5} {100.0 * nfail / t:5.1f}%  [{a}] {tool}  `{sig}`")
 
     # cross-agent recurring shell signatures -> "build a better tool" candidates
     fam_sig = collections.defaultdict(collections.Counter)
@@ -467,29 +649,49 @@ def report(agents, events, stats, tsv, days):
         print(f"  {sum(cnt.values()):>6}  `{sig}`   ({detail})")
     print(f"\n(redacted events -> {tsv})")
 
+
 def _build_arg_parser():
-    ap = argparse.ArgumentParser(description="mine this host's agent transcripts (redacted by default)")
+    ap = argparse.ArgumentParser(
+        description="mine this host's agent transcripts (redacted by default)"
+    )
     ap.add_argument("--agents", default="claude,pi,codex,opencode")
     ap.add_argument("--days", type=int, default=45, help="0 = all time (slower; codex is 18GB)")
-    ap.add_argument("--full", action="store_true", help="include truncated command bodies (may be sensitive)")
+    ap.add_argument(
+        "--full", action="store_true", help="include truncated command bodies (may be sensitive)"
+    )
     ap.add_argument("--out", default=os.path.join(HOME, ".cache", "agent-mine"))
     ap.add_argument("--limit", type=int, default=None, help="max files per agent (debug)")
-    ap.add_argument("--json-summary", action="store_true",
-                    help="emit a compact JSON summary (for the herdr dashboard); skips the text report and TSV")
-    ap.add_argument("--summary-out", default=None,
-                    help="with --json-summary, write the JSON to this file instead of stdout")
-    ap.add_argument("--since", default=None,
-                    help="since-install date (YYYY-MM-DD or ISO ts) for the adoption-since metric")
+    ap.add_argument(
+        "--json-summary",
+        action="store_true",
+        help="emit a compact JSON summary (for the herdr dashboard); skips the text report and TSV",
+    )
+    ap.add_argument(
+        "--summary-out",
+        default=None,
+        help="with --json-summary, write the JSON to this file instead of stdout",
+    )
+    ap.add_argument(
+        "--since",
+        default=None,
+        help="since-install date (YYYY-MM-DD or ISO ts) for the adoption-since metric",
+    )
     return ap
 
 
 def agent_mine_main(args) -> int:
     """Entry point for `herdr-eng agent-mine` (args is an argparse.Namespace)."""
     agents = [x.strip() for x in args.agents.split(",") if x.strip()]
-    run(agents, args.days, args.full, args.out, args.limit,
+    run(
+        agents,
+        args.days,
+        args.full,
+        args.out,
+        args.limit,
         json_summary=args.json_summary,
         since_install=(args.since or _default_since_install()),
-        summary_out=args.summary_out)
+        summary_out=args.summary_out,
+    )
     return 0
 
 

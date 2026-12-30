@@ -590,8 +590,8 @@ def test_delegation_artifact_and_cancel():
     a = svc.create_assistant(tenant_id="t1", user_id="u1", name="Helper")
     d = svc.delegate(tenant_id="t1", user_id="u1", assistant_id=a.assistant_id, task="t")
     d = svc.register_delegation_artifact(d.delegation_id, tenant_id="t1", user_id="u1",
-                                         artifact_ref="artifact://mission/MSN-1")
-    assert d.status == "running" and "artifact://mission/MSN-1" in d.artifact_refs
+                                         artifact_ref="artifact://session/s-1")
+    assert d.status == "running" and "artifact://session/s-1" in d.artifact_refs
     d = svc.cancel_delegation(d.delegation_id, tenant_id="t1", user_id="u1")
     assert d.status == "cancelled"
 

@@ -82,15 +82,15 @@ const assistantDb = () => ({
       requested_by: 'key:alice', dry_run: 'Ask pi to review pr:o/r#5; records a request only', expires_at: '2026-10-23T11:00:00Z', result: { ok: true, summary: '{"delegation":{"status":"queued"}}' } },
   ],
   proposals: [
-    { proposal_id: 'prop_1', assistant_id: 'asst_1', kind: 'request_mission', title: 'Add health endpoint', status: 'awaiting_approval', execution: 'not_started', requested_by: 'assistant:asst_1', decided_by: '', result_ref: '', execution_error: '' },
+    { proposal_id: 'prop_1', assistant_id: 'asst_1', kind: 'propose_handoff', title: 'Add health endpoint', status: 'awaiting_approval', execution: 'not_started', requested_by: 'assistant:asst_1', decided_by: '', result_ref: '', execution_error: '' },
     { proposal_id: 'prop_2', assistant_id: 'asst_1', kind: 'propose_branch', title: 'Fix flaky test', status: 'approved', execution: 'not_started', requested_by: 'assistant:asst_1', decided_by: 'key:boss', result_ref: '', execution_error: '' },
-    { proposal_id: 'prop_3', assistant_id: 'asst_1', kind: 'request_mission', title: 'Old mission', status: 'approved', execution: 'executed', requested_by: 'assistant:asst_1', decided_by: 'key:boss', result_ref: 'dlg_9', execution_error: '' },
+    { proposal_id: 'prop_3', assistant_id: 'asst_1', kind: 'propose_handoff', title: 'Previous handoff', status: 'approved', execution: 'executed', requested_by: 'assistant:asst_1', decided_by: 'key:boss', result_ref: 'dlg_9', execution_error: '' },
     // hostile text must be shown as inert text
-    { proposal_id: 'prop_4', assistant_id: 'asst_1', kind: 'request_mission', title: '<img src=x onerror="window.pwned=1">', status: 'awaiting_approval', execution: 'not_started', requested_by: 'key:alice', decided_by: '', result_ref: '', execution_error: '' },
+    { proposal_id: 'prop_4', assistant_id: 'asst_1', kind: 'propose_handoff', title: '<img src=x onerror="window.pwned=1">', status: 'awaiting_approval', execution: 'not_started', requested_by: 'key:alice', decided_by: '', result_ref: '', execution_error: '' },
   ],
   notifications: [
     { notification_id: 'ntf_1', key: 'ci-fail:1', priority: 'urgent', text: 'CI failed on main', link: '#/ci', state: 'ready', channel: 'dashboard', external: false, created_at: created },
-    { notification_id: 'ntf_2', key: 'proposal-executed:3', priority: 'normal', text: 'Handed off: Old mission', link: '', state: 'acknowledged', channel: 'dashboard', external: false, created_at: created },
+    { notification_id: 'ntf_2', key: 'proposal-executed:3', priority: 'normal', text: 'Handed off: Previous handoff', link: '', state: 'acknowledged', channel: 'dashboard', external: false, created_at: created },
     { notification_id: 'ntf_3', key: 'approval-waiting:1', priority: 'normal', text: 'An approval is waiting for a second person', link: '#/personal-assistant', state: 'ready', channel: 'dashboard', external: false, created_at: created },
   ],
 });

@@ -277,7 +277,7 @@ personal_assistant:
     enabled: false          # default off; must be a real boolean (a quoted "false" stops startup)
     source_harness: pi      # recorded as the handoff's source (pi|claude|codex|opencode)
 ```
-* An approved `request_mission` / `propose_branch` becomes a `queued` delegation (kind `mission` / `branch`). With the
+* An approved `propose_handoff` / `propose_branch` becomes a `queued` delegation (kind `handoff` / `branch`). With the
   consumer on, `POST /api/v1/assistant-delegations/<id>/dispatch` (owner or tenant approver; 200 on any replay of a handed-off delegation) and the server's periodic
   sweep turn it into one handoff in the existing handoff queue (`GET /api/v1/handoffs?state=queued`), then mirror the
   handoff's state back (`running` -> `succeeded`/`failed`/`cancelled`).
