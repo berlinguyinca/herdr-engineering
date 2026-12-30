@@ -371,3 +371,24 @@ def test_relative_dotted_namespace_is_part_of_the_repository():
     for prefix in ("", "/", "//forge.example/"):
         view["pipelines"]["org/frontend"][0].update(repository="team.dev/frontend", forge_url=prefix + "team.dev/frontend/commit/" + SHA)
         assert annotate_ci(view, repo)["pipelines"]["org/frontend"][0]["related_sessions"] == [{"session_id": "s"}]
+
+
+def test_repository_inventory_must_agree_with_relative_forge_link():
+    view = snapshot()
+    view["repos"][0]["forge_url"] = "/other/repo"
+    assert annotate_ci(view, records())["repos"][0]["repository_id"] is None
+
+
+def test_nested_dotted_namespaces_inherit_forge_from_clone():
+    view = snapshot()
+    path = "team.dev/inner/frontend"
+    identity = "gitlab.com/" + path
+    view["repos"][0].update(repository=path, forge_url="/" + path, clone_url="https://" + identity + ".git")
+    view["pipelines"]["org/frontend"][0].update(repository=path, forge_url=path + "/-/commit/" + SHA)
+    from herdr_engineering.control_plane.repo import ControlPlaneRepo
+
+    repo = ControlPlaneRepo()
+    repo.upsert_session("s", repository_id=identity, commit_sha=SHA)
+    result = annotate_ci(view, repo)
+    assert result["repos"][0]["repository_id"] == identity
+    assert result["pipelines"]["org/frontend"][0]["related_sessions"] == [{"session_id": "s"}]

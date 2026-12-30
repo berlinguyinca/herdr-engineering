@@ -110,15 +110,32 @@ def _forge_link(value, host, identity=None):
     return value
 
 
-def _identities(record):
+def _identities(record, *, inventory=None):
     result = set()
     host = _origin(record.get("forge_host"))
     if record.get("forge_host") is not None and not host:
         return {None}
-    for field in ("repository_id", "forge_url", "repository_url", "repo_url", "clone_url", "repository"):
+    fields = ("repository_id", "forge_url", "repository_url", "repo_url", "clone_url", "repository")
+    # Resolve the origin before interpreting any relative web link. A nested
+    # namespace may contain dots and must not supply a competing hostname.
+    anchors = set()
+    for field in fields:
+        raw = record.get(field)
+        if not isinstance(raw, str):
+            continue
+        if field == "repository_id" or "://" in raw or raw.startswith("//") or "@" in raw:
+            absolute = canonical_repository(_forge_link(raw, None))
+            if absolute:
+                anchors.add(absolute)
+    anchor = inventory or (next(iter(anchors)) if len(anchors) == 1 else None)
+    if anchor and not host:
+        host = anchor.split("/",1)[0]
+    for field in fields:
         value = record.get(field)
         if field.endswith("_url"):
-            value = _forge_link(value, host)
+            value = _forge_link(value, host, anchor)
+        elif field == "repository" and anchor and isinstance(value,str) and not value.startswith("/"):
+            value = _forge_link(value, host, anchor)
         # A previously normalized ID already includes the forge origin.
         # Other fields may legitimately be relative paths starting with the host label.
         if (field == "repository_id" and isinstance(host, str) and host and isinstance(value, str)
@@ -272,7 +289,7 @@ def annotate_ci(view, repo, *, repository_languages=None):
             hint = {**row, "forge_url": None if context else link}
             if identity and not hint.get("forge_host"):
                 hint["forge_host"] = identity.split("/", 1)[0]
-            row_identities = _identities(hint)
+            row_identities = _identities(hint, inventory=identity)
             if context:
                 row_identities.add(context.group(1))
             mismatched_commit = context and context.group(2) and context.group(2).lower() != _commit(row)
