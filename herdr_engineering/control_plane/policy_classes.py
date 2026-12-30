@@ -926,16 +926,35 @@ def widen(
     )
 
 
-def _effective_scope(policy: PolicyClass) -> Scope:
-    """Context patterns cannot grant a target excluded by the fixed class context."""
-    scope = policy.scope
-    for field, fixed in (("projects", policy.project), ("milestones", policy.milestone)):
-        patterns = getattr(scope, field)
-        if fixed is not None and patterns:
-            if not _glob_hits(patterns, fixed):
-                return Scope()
-            scope = dataclasses.replace(scope, **{field: (fixed,)})
-    return scope
+def _effective_scope(policy: PolicyClass) -> dict[str, tuple[tuple[str, ...], ...]]:
+    """Compare reachable targets together with the contexts valid for each target kind.
+
+    A direct project or milestone target supplies its own path. Other requests
+    can only supply a plain contextual name, never a path or a wildcard.
+    """
+    grants = {}
+    for field in SCOPE_FIELDS:
+        targets = getattr(policy.scope, field)
+        if not targets:
+            continue
+        contexts = []
+        for dimension, fixed in (("projects", policy.project), ("milestones", policy.milestone)):
+            patterns = getattr(policy.scope, dimension)
+            if fixed is not None and patterns and not _glob_hits(patterns, fixed):
+                break
+            if field == dimension:
+                if fixed is not None:
+                    targets = (fixed,)
+                continue
+            allowed = (
+                (fixed,) if fixed is not None else tuple(p for p in patterns if _NAME.fullmatch(p))
+            )
+            if patterns and not allowed:
+                break
+            contexts.append(allowed)
+        else:
+            grants[field] = (targets, *contexts)
+    return grants
 
 
 def _scope_additions(policy: PolicyClass, value: Any) -> dict[str, tuple[str, ...]]:
@@ -962,7 +981,7 @@ def _scope_additions(policy: PolicyClass, value: Any) -> dict[str, tuple[str, ..
             name in ("projects", "milestones")
             and added
             and not existing
-            and any(getattr(policy.scope, key) for key in SCOPE_FIELDS)
+            and _effective_scope(policy)
         ):
             explicit = policy.project if name == "projects" else policy.milestone
             if not explicit or not _glob_hits(added, explicit):

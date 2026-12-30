@@ -1918,3 +1918,45 @@ def test_execution_reader_requires_explicit_endpoints(missing):
     ledger.record("policy", 1, T0)
     with pytest.raises(pc.PolicyClassError):
         ledger.spend_now("policy", **{"at": T0, "since": T0, missing: None})
+
+
+def test_only_direct_targets_can_supply_path_context():
+    direct = make(scope=pc.Scope(projects=("Org/*",)))
+    with pytest.raises(pc.PolicyClassError, match="add scope"):
+        pc.widen(
+            direct,
+            "scope",
+            {"hosts": ["worker"]},
+            actor="operator",
+            at=T0,
+            reason="no possible caller",
+        )
+    wider = pc.widen(
+        direct, "scope", {"projects": ["More/*"]}, actor="operator", at=T0, reason="direct target"
+    )
+    assert wider.scope.covers("project", "More/project")
+
+
+def test_first_effective_grant_can_reconcile_conflicting_contexts():
+    policy = make(scope=pc.Scope(projects=("other",)), project="fixed")
+    wider = pc.widen(
+        policy,
+        "scope",
+        {"projects": ["fixed"], "milestones": ["release"]},
+        actor="operator",
+        at=T0,
+        reason="resolve scope",
+    )
+    assert pc.match(
+        wider, request(target=pc.Target("project", "fixed"), project="fixed", milestone="release")
+    ).matched
+    impossible = make(scope=pc.Scope(projects=("Org/*",), milestones=("Team/*",)))
+    with pytest.raises(pc.PolicyClassError, match="add scope"):
+        pc.widen(
+            impossible,
+            "scope",
+            {"projects": ["More/*"]},
+            actor="operator",
+            at=T0,
+            reason="still impossible",
+        )
