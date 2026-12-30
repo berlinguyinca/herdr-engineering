@@ -1238,6 +1238,11 @@ def audit_digest(
         )
         current = policy is not None and r.at >= policy.created_at and policy.window.covers(r.at)
         if r.outcome == ALLOW and (current or policy is None):
+            if policy is not None and any(
+                stop is not None and r.at >= stop
+                for stop in (policy.suspended_at, policy.revoked_at)
+            ):
+                raise PolicyClassError("execution recorded while policy inactive")
             if policy is not None and _scope_refusals(
                 policy, r.action, Target.parse(r.target), r.project, r.milestone
             ):

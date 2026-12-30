@@ -1620,3 +1620,15 @@ def test_unconfigured_history_groups_refusals_with_executions_without_adding_cos
     row = pc.audit_record(pc.evaluate([cls()], action, at=T0, spend=charges()), action)
     [summary] = pc.audit_digest([{**row, "outcome": "fallback"}, row])["classes"]
     assert summary["fallbacks"] == 1 and summary["spend"] == 4
+
+
+@pytest.mark.parametrize("state", [pc.STATE_REVOKED, pc.STATE_SUSPENDED])
+def test_digest_refuses_execution_from_immediate_stop_boundary(state):
+    policy = cls()
+    action = request(estimated_cost=4)
+    row = pc.audit_record(pc.evaluate([policy], action, at=T0, spend=charges()), action)
+    stopped = pc.transition(policy, state, actor="operator", at=T0 + 1)
+    assert pc.audit_digest([row], classes=[stopped], now=T0 + 2)["totals"][0]["spend"] == 4
+    for at in (T0 + 1, T0 + 2):
+        with pytest.raises(pc.PolicyClassError, match="inactive"):
+            pc.audit_digest([row, {**row, "at": at}], classes=[stopped], now=T0 + 2)
