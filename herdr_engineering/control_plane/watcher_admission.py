@@ -100,7 +100,7 @@ class WatcherGate:
         identifier(actor)
         if type(stopped) is not bool:
             raise ValueError("explicit stop state required")
-        async with self.conn.transaction():
+        async with self.conn.transaction(isolation="read_committed"):
             state = await self.state(lock=True)
             if not stopped and (
                 type(expected_generation) is not int or state["generation"] != expected_generation
@@ -122,6 +122,8 @@ class WatcherGate:
             return {"generation": generation, "stopped": stopped}
 
     async def current(self, attempt_id: UUID) -> bool:
+        if self.conn.is_in_transaction():
+            return False
         return await self.conn.fetchval(
             """SELECT EXISTS(SELECT FROM watcher_attempt a JOIN watcher_control c
             ON c.singleton AND a.generation=c.generation WHERE NOT c.stopped AND a.attempt_id=$1
@@ -136,7 +138,7 @@ class WatcherGate:
             return Admission("no_envelope")
         if self.conn.is_in_transaction():
             raise RuntimeError("admission must commit before returning")
-        async with self.conn.transaction():
+        async with self.conn.transaction(isolation="read_committed"):
             state = await self.state(lock=True)
             if state["stopped"]:
                 return Admission("emergency_stop")
@@ -152,18 +154,6 @@ class WatcherGate:
             if pending:
                 return Admission(pending)
             now = await self.conn.fetchval("SELECT clock_timestamp()")
-            cutoff = now - timedelta(seconds=rule.window_seconds)
-            counts = await self.conn.fetchrow(
-                """SELECT count(*) FILTER(WHERE target=$1) AS target_runs,
-                count(*) FILTER(WHERE agent=$2) AS agent_runs FROM watcher_attempt
-                WHERE (target=$1 OR agent=$2) AND admitted_at>$3""",
-                rule.target,
-                rule.agent,
-                cutoff,
-            )
-            if max(counts.values()) >= rule.limit:
-                await self._escalate(rule.target, rule.agent, rule.project, "cap_exhausted", None)
-                return Admission("cap_exhausted")
             policy = rule.policy
             request = rule.request(now.timestamp())
             since = max(policy.created_at, policy.window.started_at or 0)
@@ -188,6 +178,18 @@ class WatcherGate:
             decision = pc.evaluate([policy], request, at=request.at, spend=spend)
             if not decision.may_run_without_a_card:
                 return Admission("outside_policy")
+            cutoff = now - timedelta(seconds=rule.window_seconds)
+            counts = await self.conn.fetchrow(
+                """SELECT count(*) FILTER(WHERE target=$1) AS target_runs,
+                count(*) FILTER(WHERE agent=$2) AS agent_runs FROM watcher_attempt
+                WHERE (target=$1 OR agent=$2) AND admitted_at>$3""",
+                rule.target,
+                rule.agent,
+                cutoff,
+            )
+            if max(counts.values()) >= rule.limit:
+                await self._escalate(rule.target, rule.agent, rule.project, "cap_exhausted", None)
+                return Admission("cap_exhausted")
             attempt = uuid4()
             expires = min(
                 now + timedelta(seconds=rule.window_seconds),
@@ -228,7 +230,7 @@ class WatcherGate:
     async def finish(self, attempt_id: UUID, *, failure_code: str | None = None):
         if failure_code is not None:
             identifier(failure_code)
-        async with self.conn.transaction():
+        async with self.conn.transaction(isolation="read_committed"):
             await self.state(lock=True)
             row = await self.conn.fetchrow(
                 """UPDATE watcher_attempt SET finished_at=clock_timestamp(), failure_code=$2

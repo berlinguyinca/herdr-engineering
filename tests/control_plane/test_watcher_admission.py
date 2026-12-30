@@ -39,7 +39,9 @@ def test_parallel_cap_survives_new_clients_and_replays(database):
     rule = target()
 
     async def attempt(n):
-        client = await asyncpg.connect(dsn)
+        client = await asyncpg.connect(
+            dsn, server_settings={"default_transaction_isolation": "repeatable read"}
+        )
         try:
             return await WatcherGate(client).reserve(rule, f"attempt-{n}")
         finally:
@@ -199,3 +201,33 @@ def test_no_charge_for_replay_and_expired_window_allows_a_new_attempt(database):
     )
     assert not run(gate.current(first.attempt_id))
     assert run(gate.reserve(rule, "after-window")).admitted
+
+
+def test_denied_operation_cannot_escalate_a_full_cap(database):
+    _, conn, run = database
+    rule = target(limit=1)
+    gate = WatcherGate(conn)
+    admitted = run(gate.reserve(rule, "valid"))
+    assert run(gate.reserve(replace(rule, project="wrong"), "wrong")).reason == "outside_policy"
+    assert run(gate.current(admitted.attempt_id))
+    assert run(conn.fetchval("SELECT count(*) FROM watcher_escalation")) == 0
+
+
+def test_an_older_database_snapshot_never_proves_current_permission(database):
+    _, conn, run = database
+    socket = run(conn.fetchval("SHOW unix_socket_directories"))
+    stop = WatcherGate(conn)
+    row = run(stop.reserve(target(), "snapshot"))
+
+    async def race():
+        client = await asyncpg.connect(f"postgresql://t@/postgres?host={socket}")
+        try:
+            async with client.transaction(isolation="repeatable_read"):
+                gate = WatcherGate(client)
+                assert not (await gate.state())["stopped"]
+                await stop.set_stop(True, actor="operator")
+                assert not await gate.current(row.attempt_id)
+        finally:
+            await client.close()
+
+    run(race())
