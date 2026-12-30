@@ -45,9 +45,14 @@ serving process. The default schedule is 08:00 and 18:00 UTC with urgency
 overrides disabled. Use the following optional settings for local delivery.
 
 ```yaml
-control_plane:
-  decision_schedule:
-    tz: America/Los_Angeles
-    times: ["08:00", "18:00"]
-    urgency_override_enabled: false
+version: 1
+hosts: {}
+sections:
+  control_plane:
+    roles: [control-plane]
+    values:
+      decision_schedule:
+        tz: America/Los_Angeles
+        times: ["08:00", "18:00"]
+        urgency_override_enabled: false
 ```

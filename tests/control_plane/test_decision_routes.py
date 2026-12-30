@@ -261,3 +261,18 @@ def test_decision_audit_rejects_credential_bearing_drafts_and_references(decisio
     with pytest.raises(InboxError, match="credential"):
         server.decisions.submit(draft(), source_ref=credential)
     assert run(conn.fetchval("SELECT count(*) FROM console_decision")) == 0
+
+
+def test_operator_schedule_example_loads_through_fleet_config(tmp_path):
+    from pathlib import Path
+
+    from herdr_engineering.control_plane.decision_routes import schedule_from
+    from herdr_engineering.fleet_config import load_fleet_config
+
+    guide = Path(__file__).resolve().parents[2] / "docs/operations/decision-inbox.md"
+    path = tmp_path / "fleet.yaml"
+    path.write_text(guide.read_text().split("```yaml\n")[1].split("```")[0])
+    path.chmod(0o600)
+    config = load_fleet_config(path).section("control_plane")
+    schedule = schedule_from(config["decision_schedule"])
+    assert str(schedule.tz) == "America/Los_Angeles"
