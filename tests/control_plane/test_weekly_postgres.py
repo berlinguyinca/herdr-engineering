@@ -240,3 +240,30 @@ def test_fallback_history_reconnects_between_reads(database):  # noqa: F811
         assert source.history_page("session", "reconnected")["events"]
     finally:
         source.close()
+
+
+def test_failure_after_recovery_is_new_evidence_not_a_repeat(planning):  # noqa: F811
+    from herdr_engineering.control_plane.repo import ControlPlaneRepo
+
+    _, _, _, durable = planning
+    for repo in (ControlPlaneRepo(), durable):
+        for day, state in enumerate(("running", "failed", "failed", "working", "failed", "failed")):
+            repo._now = lambda day=day: 1735689600 + day * 86400
+            repo.record_event(
+                "session",
+                "restarted",
+                "SessionStarted" if not day else "SessionUpdated",
+                {"status": state, "host_id": "host"},
+                require_durable=repo is durable,
+            )
+        rows = weekly_events(repo, since="2025-01-01T00:00:00Z", until="2025-01-08T00:00:00Z")[
+            "events"
+        ]
+        assert [r["occurred_at"] for r in rows if r["kind"] == "failed"] == [
+            "2025-01-02T00:00:00Z",
+            "2025-01-05T00:00:00Z",
+        ]
+        later = weekly_events(repo, since="2025-01-03T00:00:00Z", until="2025-01-08T00:00:00Z")[
+            "events"
+        ]
+        assert [r["occurred_at"] for r in later] == ["2025-01-05T00:00:00Z"]

@@ -1,7 +1,6 @@
 """G1: read-only, cross-entity lifecycle events for a half-open time window (Work Command Center weekly history).
 
-Reads the repo's event streams (session entities only) and returns one canonical started / finished /
-failed / paused_quota event per work item, with an evidence reference to the stored event. It writes nothing and
+Reads session streams and returns the first start and finish plus each distinct failure and quota pause, with an evidence reference to the stored event. It writes nothing and
 exposes no payload content, only ids, kinds and timestamps.
 
 Coverage is deliberately conservative. ``complete`` can only be true when the window starts at or after the
@@ -81,24 +80,28 @@ def _payload(event: dict) -> dict:
     return payload if isinstance(payload, dict) else {}
 
 
-def _session_candidates(stream: list[dict]):
+def _session_candidates(stream):
+    previous = None
     for event in stream:
+        if "_bucket" in event:
+            if event["_bucket"] in {"started","finished","failed","paused_quota"}:
+                yield event["_bucket"], event
+            continue
         kind = event.get("event_type")
         if kind == "SessionStarted":
             yield "started", event
         status = _payload(event).get("status")
         status = status.strip().lower().replace("-", "_").replace(" ", "_") if isinstance(status, str) else None
-        if kind == "SessionFailed" or (kind == "SessionTerminated" and status in SESSION_FAILED):
-            yield "failed", event
-        elif kind == "SessionTerminated":
-            yield "finished", event
-        elif kind in ("SessionStarted", "SessionUpdated") and status:
-            if status in SESSION_FINISHED:
-                yield "finished", event
-            elif status in SESSION_FAILED:
-                yield "failed", event
-            elif status == "paused_quota":
-                yield "paused_quota", event
+        category = None
+        if kind == "SessionFailed" or status in SESSION_FAILED:
+            category = "failed"
+        elif kind == "SessionTerminated" or status in SESSION_FINISHED:
+            category = "finished"
+        elif status == "paused_quota":
+            category = "paused_quota"
+        if category and previous != category:
+            yield category, event
+        previous = category
 
 
 def _record(kind: str, event: dict, when: datetime, work_id: str, source: str, entity_id: str, **extra) -> dict:
@@ -114,7 +117,7 @@ def _component(value: str) -> str:
 
 
 async def read_session_history(conn, table: str):
-    """Read only lifecycle fields, retaining at most one row per kind plus the first stamp and host."""
+    """Retain distinct attention transitions plus the first start, finish, stamp and host."""
     # Keep the earliest report in each lifecycle category, plus the first
     # host observed in stream order. A started report can also be terminal.
     query = f"""
@@ -125,22 +128,25 @@ async def read_session_history(conn, table: str):
                  actor->>'id' AS principal
           FROM {table}
           WHERE entity_type='session' AND entity_id <> '' AND source_sequence IS NULL AND event_type=ANY($3::text[])
+        ), classified AS (
+          SELECT *, CASE WHEN event_type='SessionFailed' OR status=ANY($1::text[]) THEN 'failed'
+               WHEN event_type='SessionTerminated' OR status=ANY($2::text[]) THEN 'finished'
+               WHEN status='paused_quota' THEN 'paused_quota' END AS category
+          FROM reports
+        ), transitions AS (
+          SELECT *,lag(category) OVER (PARTITION BY entity_id ORDER BY source_timestamp,sequence,ingest_timestamp,event_id,principal) AS previous
+          FROM classified
         )
-        SELECT DISTINCT ON (entity_id, bucket) entity_id,event_type,event_id,source_timestamp,
-               host,status,principal,sequence,ingest_timestamp,bucket
-        FROM reports CROSS JOIN LATERAL unnest(ARRAY[
+        SELECT DISTINCT ON (entity_id, bucket, CASE WHEN bucket IN ('failed','paused_quota') THEN source_timestamp END)
+               entity_id,event_type,event_id,source_timestamp,host,status,principal,sequence,ingest_timestamp,bucket
+        FROM transitions CROSS JOIN LATERAL unnest(ARRAY[
           'horizon', CASE WHEN host <> '' THEN 'host' END,
           CASE WHEN event_type='SessionStarted' THEN 'started' END,
-          CASE WHEN event_type='SessionFailed' THEN 'failed'
-               WHEN event_type='SessionTerminated' THEN
-                 CASE WHEN status=ANY($1::text[]) THEN 'failed' ELSE 'finished' END
-               WHEN event_type IN ('SessionStarted','SessionUpdated') THEN
-                 CASE WHEN status=ANY($1::text[]) THEN 'failed'
-                      WHEN status=ANY($2::text[]) THEN 'finished'
-                      WHEN status='paused_quota' THEN 'paused_quota' END END
+          CASE WHEN category IS DISTINCT FROM previous THEN category END
         ]) AS categories(bucket)
         WHERE bucket IS NOT NULL
-        ORDER BY entity_id, bucket, CASE WHEN bucket <> 'host' THEN source_timestamp END,
+        ORDER BY entity_id, bucket, CASE WHEN bucket IN ('failed','paused_quota') THEN source_timestamp END,
+                 CASE WHEN bucket <> 'host' THEN source_timestamp END,
                  sequence, ingest_timestamp,event_id,principal"""
     selected = {}
     async with conn.transaction(readonly=True):
@@ -149,13 +155,15 @@ async def read_session_history(conn, table: str):
             event = {"event_type": row["event_type"], "event_id": row["event_id"],
                      "source_timestamp": row["source_timestamp"], "actor": {"id": row["principal"]},
                      "payload": {"status": row["status"], "host_id": row["host"]}}
-            slots[row["bucket"]] = event
+            bucket=row["bucket"]
+            event["_bucket"]=bucket
+            slots[(bucket,row["source_timestamp"]) if bucket in {"failed","paused_quota"} else bucket]=event
     return [(key, ([slots.pop("host")] if "host" in slots else []) + list(slots.values()))
             for key, slots in selected.items()]
 
 
 def _canonical(repo) -> tuple[list[dict], datetime | None]:
-    """One event per (work item, kind): the earliest stored one. Also the earliest lifecycle stamp in the store."""
+    """Retain recurring attention evidence and the earliest lifecycle stamp."""
     out: list[dict] = []
     horizon: datetime | None = None
     with repo._event_lock:
@@ -171,20 +179,22 @@ def _canonical(repo) -> tuple[list[dict], datetime | None]:
             first = min(w for w, _ in stamped)
             horizon = first if horizon is None or first < horizon else horizon
         when = {id(e): w for w, e in stamped}
-        best: dict[str, tuple[datetime, dict]] = {}
-        for kind, event in _session_candidates(stream):
+        best = {}
+        ordered = (event for _,event in sorted(stamped,key=lambda pair:pair[0]))
+        for kind, event in _session_candidates(ordered):
             w = when.get(id(event))
             if w is None:
                 continue
-            if kind not in best or w < best[kind][0]:
-                best[kind] = (w, event)
+            identity = (kind,w if kind in {"failed","paused_quota"} else None)
+            if identity not in best:
+                best[identity] = (w,event)
         if not best:
             continue
         host = sessions.get(eid, {}).get("host_id") or next(
             (_payload(e).get("host_id") for e in stream if _payload(e).get("host_id")), None)
         host = repo._canonical_host(host) if isinstance(host, str) else None
         work_id = f"session:{_component(host)}/{_component(eid)}" if host else f"session:{_component(eid)}"
-        for kind, (w, event) in best.items():
+        for (kind,_), (w, event) in best.items():
             out.append(_record(kind, event, w, work_id, "session", eid, host_id=host))
     return out, horizon
 
