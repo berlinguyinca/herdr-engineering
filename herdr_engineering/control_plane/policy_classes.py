@@ -495,7 +495,9 @@ class SpendLedger:
             return False
         return at >= now - self.window_seconds
 
-    def spend(self, class_name: str, at: float | None = None) -> float:
+    def spend(
+        self, class_name: str, at: float | None = None, *, since: float | None = None
+    ) -> float:
         """What ``class_name`` has spent inside the window ending at ``at`` (the newest entry, when omitted).
 
         The sum is bounded by ``MAX_AMOUNT``: a nonsense table cannot inflate a ceiling into an overflow.
@@ -509,7 +511,7 @@ class SpendLedger:
             (
                 Fraction(str(v))
                 for timestamp, v in self._entries.get(class_name, ())
-                if self._inside(timestamp, now)
+                if self._inside(timestamp, now) and (since is None or timestamp >= since)
             ),
             Fraction(0),
         )
@@ -528,7 +530,7 @@ class SpendLedger:
             self.started_at is not None and since < self.started_at
         ):
             raise PolicyClassError("spend history does not cover this policy window")
-        return self.spend(class_name, at)
+        return self.spend(class_name, at, since=since)
 
 
 # ---------------------------------------------------------------------------------------------------- evaluation
@@ -567,7 +569,7 @@ def evaluate(
     """
     try:
         at = _instant(request.at if at is None else at, "at")
-    except PolicyClassError:
+    except (PolicyClassError, OverflowError):
         return Decision(FALLBACK, None, ("execution time could not be verified",), None)
     refusals: list[tuple[str | None, str]] = []
     for policy in policies:

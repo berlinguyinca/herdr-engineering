@@ -1344,3 +1344,15 @@ def test_widened_window_requires_spend_covering_the_entire_interval():
 
 def test_invalid_execution_time_sends_request_to_operator():
     assert pc.evaluate([cls()], request(), spend=charges(), at=float("nan")).outcome == pc.FALLBACK
+
+
+def test_spend_does_not_include_previous_window():
+    ledger = pc.SpendLedger(25, 3600)
+    ledger.record("read-only-verify", 25, T0 - 1)
+    assert pc.evaluate(
+        [cls()], request(estimated_cost=1), spend=ledger.spend_now
+    ).may_run_without_a_card
+
+
+def test_timestamp_overflow_refuses_execution():
+    assert pc.evaluate([cls()], request(), spend=charges(), at=10**400).outcome == pc.FALLBACK
