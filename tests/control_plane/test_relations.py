@@ -21,7 +21,7 @@ def _world():
     repo.upsert_session("s9", host_id="beast", agent_role="pi")
     repo.upsert_review("r1", repository="github.com/org/app", pull_request_number=214, session_id="s1", reviewer="codex", status="done", verdict="approved")
     repo.upsert_pull_request("pr1", repository="github.com/org/app", number=214, status="open", branch="fix/parser")
-    repo.observe_ci_pipeline({"repository": "github.com/org/app", "provider_repo_id": 7, "run_number": 12, "revision":"a"*40, "pull_request_number":214, "branch": "fix/parser", "state": "success"})
+    repo.observe_ci_pipeline({"repository": "github.com/org/app", "provider_repo_id": 7, "run_number": 12, "revision":"a"*40, "ref":"refs/pull/214/head", "branch": "fix/parser", "state": "success"})
     repo.observe_ci_pipeline({"repository": "github.com/org/app", "provider_repo_id": 7, "run_number": 13, "branch": "other", "state": "failure"})
     svc = repo.register_service("web", "beast", 8080, session_id="s1")
     return repo, svc
@@ -145,3 +145,14 @@ def test_only_the_explicit_pull_request_reference_links_a_review():
     assert _ids(relations.related(repo,"review","r"),"pr")=={"right"}
     assert _ids(relations.related(repo,"pr","right"),"agents")=={"s"}
     assert not _ids(relations.related(repo,"pr","wrong"),"review")
+
+
+def test_bare_repository_cannot_bridge_distinct_forges():
+    repo=ControlPlaneRepo()
+    repo.upsert_session("s",agent_role="pi")
+    repo.upsert_review("r",session_id="s",repository="org/app",pull_request_number=7)
+    for host in ("github.com","gitlab.com"):
+        repo.upsert_pull_request(host,repository=host+"/org/app",number=7)
+    assert not _ids(relations.related(repo,"review","r"),"pr")
+    for host in ("github.com","gitlab.com"):
+        assert not _ids(relations.related(repo,"pr",host),"review")

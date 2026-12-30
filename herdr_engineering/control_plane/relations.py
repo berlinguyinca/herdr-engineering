@@ -6,7 +6,9 @@ The answer carries ids, labels and states only. A source that cannot be read is 
 """
 from __future__ import annotations
 
-from . import project_links, review_refs
+from collections import defaultdict
+
+from . import pr_trail, project_links, review_refs, session_commits
 
 KINDS = ("session", "host", "service", "ci", "review", "pr", "project")
 CAP = 20
@@ -78,12 +80,6 @@ def _repo_match(session, row):
                 and not row.get("repository_identity_conflict") and not row.get("commit_identity_conflict"))
 
 
-def _review_match(review,pr):
-    number = review.get("pull_request_number")
-    return (type(number) is int and number>0 and type(pr.get("number")) is int and pr["number"]==number
-            and review_refs.same_repository(review.get("repository"),pr.get("repository")))
-
-
 def related(repo, kind, entity_id, *, now_llm=True):
     """``None`` for an unknown entity, else ``{kind, id, relations, more, partial}``."""
     if kind not in KINDS:
@@ -119,6 +115,27 @@ def related(repo, kind, entity_id, *, now_llm=True):
         g = groups[0] if groups else None
         return {"requests": g["requests"] if g else 0, "tokens_out": g["tokens"]["output"] if g else 0,
                 "problems": sum(p.get("count", 0) for p in problems)}
+
+    if kind in ("ci", "review", "pr", "project"):
+        reviews = repo.list_reviews()
+        pulls = repo.list_pull_requests()
+        runs = pipelines()
+        origins = defaultdict(set)
+        for record in [*sessions, *reviews, *pulls, *runs]:
+            for field in ("repository_id", "repository"):
+                ref = pr_trail._key(record.get(field))
+                if ref and ref[0]:
+                    origins[ref[1]].add(ref[0])
+
+        def matches(left,right):
+            a,b = pr_trail._key(left),pr_trail._key(right)
+            return bool(a and b and (a[0] and b[0] or len(origins[a[1]])<=1)
+                        and review_refs.same_repository(left,right))
+
+        def linked(record,pr):
+            number=session_commits._pull_number(record)
+            return (number is not None and type(pr.get("number")) is int and pr["number"]==number
+                    and matches(record.get("repository_id") or record.get("repository"),pr.get("repository")))
 
     extra = {}
     if kind == "session":
@@ -170,19 +187,22 @@ def related(repo, kind, entity_id, *, now_llm=True):
         if s is not None:
             c.add("agents", _session_item(s))
     elif kind == "ci":
-        row = next((r for r in pipelines() if _ci_id(r) == entity_id), None)
+        row = next((r for r in runs if _ci_id(r) == entity_id), None)
         if row is None:
             return None
+        by_agent=defaultdict(list)
+        for review in reviews:
+            if isinstance(review.get("session_id"),str):
+                by_agent[review["session_id"]].append(review)
         for s in sessions:
             if _repo_match(s, row):
                 c.add("agents", _session_item(s))
-                for review in repo.list_reviews():
-                    if review.get("session_id")==s["session_id"]:
-                        c.add("review", _review_item(review))
+                for review in by_agent[s["session_id"]]:
+                    c.add("review", _review_item(review))
                 if s.get("host_id") and row.get("host_id") == s["host_id"]:
                     c.add("host", _item(s["host_id"], s["host_id"]))
-        for p in repo.list_pull_requests():
-            if _review_match(row,p):
+        for p in pulls:
+            if linked(row,p):
                 c.add("pr", _pr_item(p))
     elif kind == "review":
         r = repo.get_review(entity_id)
@@ -190,29 +210,29 @@ def related(repo, kind, entity_id, *, now_llm=True):
             return None
         if r.get("session_id") in by_session:
             c.add("agents", _session_item(by_session[r["session_id"]]))
-        for pr in repo.list_pull_requests():
-            if _review_match(r,pr):
+        for pr in pulls:
+            if linked(r,pr):
                 c.add("pr",_pr_item(pr))
         if r.get("session_id") in by_session:
-            for row in pipelines():
+            for row in runs:
                 if _repo_match(by_session[r["session_id"]],row):
                     c.add("ci",_ci_item(row))
     elif kind == "pr":
         p = repo.get_pull_request(entity_id)
         if p is None:
             return None
-        for review in repo.list_reviews():
-            if _review_match(review,p):
+        for review in reviews:
+            if linked(review,p):
                 c.add("review",_review_item(review))
                 if review.get("session_id") in by_session:
                     c.add("agents",_session_item(by_session[review["session_id"]]))
-        for row in pipelines():
-            if _review_match(row,p):
+        for row in runs:
+            if linked(row,p):
                 c.add("ci",_ci_item(row))
     else:  # project: the repository id
         mine = [s for s in sessions if s.get("repository_id") == entity_id]
-        rows = [r for r in pipelines() if entity_id in (str(r.get("provider_repo_id")), r.get("repository"))]
-        prs = [p for p in repo.list_pull_requests() if p.get("repository") == entity_id]
+        rows = [r for r in runs if entity_id in (str(r.get("provider_repo_id")), r.get("repository"))]
+        prs = [p for p in pulls if p.get("repository") == entity_id]
         if not (mine or rows or prs):
             return None
         for s in mine:
@@ -221,8 +241,8 @@ def related(repo, kind, entity_id, *, now_llm=True):
             c.add("ci", _ci_item(row))
         for p in prs:
             c.add("pr", _pr_item(p))
-        for review in repo.list_reviews():
-            if review_refs.same_repository(review.get("repository"),entity_id):
+        for review in reviews:
+            if matches(review.get("repository"),entity_id):
                 c.add("review",_review_item(review))
 
     out = {"kind": kind, "id": entity_id, "relations": c.out(), "more": c.more, "partial": sorted(set(partial))}
