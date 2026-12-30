@@ -129,7 +129,21 @@ def test_summary_internals_stay_off_generic_session_routes(planning):  # noqa: F
         publish=False,
         require_durable=True,
     )
-    for suffix in ("", "&limit=20"):
+    for suffix in ("", "&limit=20", "&limit=1"):
         status, body = read("events?entity_type=session&entity_id=one" + suffix)
         assert status == 200
         assert [e["event_type"] for e in body["events"]] == ["SessionStarted"]
+        if suffix:
+            assert body["last_event_id"] == body["events"][0]["event_id"]
+            assert body["latest_sequence"] == body["events"][0]["sequence"]
+            assert not body["has_more"] and body["next_cursor"] is None
+
+
+def test_hidden_outcomes_do_not_reappear_in_postgres_activity(planning):  # noqa: F811
+    from herdr_engineering.control_plane.mission_outcome import EVENT
+
+    read, _, _, repo = planning
+    repo.record_event(
+        "mission", "historical", EVENT, {"note": "restricted"}, feed=False, require_durable=True
+    )
+    assert read("activity")[1]["events"] == []

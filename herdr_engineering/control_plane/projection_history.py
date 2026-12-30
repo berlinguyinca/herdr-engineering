@@ -7,6 +7,8 @@ import json
 import threading
 from datetime import UTC, datetime, timedelta
 
+from .mission_outcome import EVENT as OUTCOME_EVENT
+
 PRIVATE_TYPES = frozenset({'lineage', 'review_request', 'inspector', 'host_metrics',
                            'agent_identity', 'agent_summary', 'deployment', 'deployment_plan',
                            'deployment_request', 'deployment_escalation', 'mission_activity_store'})
@@ -16,7 +18,7 @@ ENVELOPE_ONLY = ('host', 'session', 'mission', 'service', 'inspector', 'mission_
 # These streams remain available to their dedicated readers. Their feed=False
 # writers must stay out of activity even when PostgreSQL serves the feed.
 PRIVATE_FEED_STREAMS = frozenset({"attention", "assistant_audit", "memory_explorer", "pr_trail"})
-PRIVATE_FEED_EVENTS = frozenset({"SummaryReportRequested", "SummaryReportCompleted",
+PRIVATE_FEED_EVENTS = frozenset({OUTCOME_EVENT, "SummaryReportRequested", "SummaryReportCompleted",
                                  "SummaryReportFailed", "DeploymentForceRefused", "DeploymentAckRefused"})
 
 
@@ -192,21 +194,21 @@ class PostgresHistory:
         order = 'sequence,ingest_timestamp,event_id COLLATE "C",COALESCE(actor->>\'id\',\'\') COLLATE "C"'
         descending = 'sequence DESC,ingest_timestamp DESC,event_id COLLATE "C" DESC,COALESCE(actor->>\'id\',\'\') COLLATE "C" DESC'
         async with pool.acquire(timeout=5) as conn, conn.transaction(isolation='repeatable_read', readonly=True):
-            latest = await conn.fetchrow(f'SELECT * FROM {self.table} WHERE entity_type=$1 AND entity_id=$2 ORDER BY {descending} LIMIT 1', kind, identity)
-            args = [kind, identity]
+            args = [kind, identity, list(PRIVATE_FEED_EVENTS)]
+            latest = await conn.fetchrow(f'SELECT * FROM {self.table} WHERE entity_type=$1 AND entity_id=$2 AND event_type <> ALL($3::text[]) ORDER BY {descending} LIMIT 1', *args)
             predicate = ''
             if boundary:
                 value, stamp = boundary
                 if value[0]==1:
-                    anchor=await conn.fetchrow(f'SELECT * FROM {self.table} WHERE entity_type=$1 AND entity_id=$2 '
-                        f'ORDER BY {order} OFFSET $3 LIMIT 1',kind,identity,value[1])
+                    anchor=await conn.fetchrow(f'SELECT * FROM {self.table} WHERE entity_type=$1 AND entity_id=$2 AND event_type <> ALL($3::text[]) '
+                        f'ORDER BY {order} OFFSET $4 LIMIT 1',*args,value[1])
                     from .history_cursor import fingerprint
                     matches=anchor is not None and fingerprint(public_event(anchor))==value[3]
                 else:
                     principal = "COALESCE(actor->>'id','')"
                     key = f"sha256(convert_to(length({principal})::text||':'||{principal}||event_id,'UTF8'))"
-                    anchor = await conn.fetchrow(f'SELECT * FROM {self.table} WHERE entity_type=$1 AND entity_id=$2 '
-                        f'AND sequence=$3 AND ingest_timestamp=$4 AND {key}=$5', kind, identity, value[4], stamp, _unb64(value[2]))
+                    anchor = await conn.fetchrow(f'SELECT * FROM {self.table} WHERE entity_type=$1 AND entity_id=$2 AND event_type <> ALL($3::text[]) '
+                        f'AND sequence=$4 AND ingest_timestamp=$5 AND {key}=$6', *args, value[4], stamp, _unb64(value[2]))
                     matches=anchor is not None and _event_digest(anchor)==value[3]
                 if not matches:
                     raise HistoryCursorStale('staleHistoryCursor')
@@ -214,9 +216,9 @@ class PostgresHistory:
                 if isinstance(actor, str):
                     actor = json.loads(actor)
                 args += [anchor['sequence'], anchor['ingest_timestamp'], anchor['event_id'], actor.get('id') or '']
-                predicate = ' AND (sequence,ingest_timestamp,event_id COLLATE "C",COALESCE(actor->>\'id\',\'\') COLLATE "C") < ($3,$4,$5::text COLLATE "C",$6::text COLLATE "C")'
+                predicate = ' AND (sequence,ingest_timestamp,event_id COLLATE "C",COALESCE(actor->>\'id\',\'\') COLLATE "C") < ($4,$5,$6::text COLLATE "C",$7::text COLLATE "C")'
             args.append(limit + 1)
-            rows = await conn.fetch(f'SELECT * FROM {self.table} WHERE entity_type=$1 AND entity_id=$2{predicate} ORDER BY {descending} LIMIT ${len(args)}', *args)
+            rows = await conn.fetch(f'SELECT * FROM {self.table} WHERE entity_type=$1 AND entity_id=$2 AND event_type <> ALL($3::text[]){predicate} ORDER BY {descending} LIMIT ${len(args)}', *args)
         more = len(rows) > limit
         shown = list(reversed(rows[:limit]))
         return {'events': [public_event(row) for row in shown], 'has_more': more,

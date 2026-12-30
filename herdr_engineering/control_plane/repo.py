@@ -3273,7 +3273,8 @@ class ControlPlaneRepo:
             boundary, anchor = cursor[1], cursor[3]
 
         with self._event_lock:
-            stream = self._events.get((entity_type, entity_id), [])
+            from .projection_history import private_activity
+            stream = [e for e in self._events.get((entity_type, entity_id), []) if not private_activity(e)]
             end = len(stream)
             if boundary is not None:
                 if boundary >= len(stream) or fingerprint(stream[boundary]) != anchor:
