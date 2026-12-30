@@ -381,3 +381,15 @@ def test_provider_ref_disagreement_invalidates_explicit_number(extra):
         }
     )
     assert row.get("repository_identity_conflict")
+
+
+def test_nullable_pull_number_cannot_shadow_alternate_number():
+    row = relations._run_context(
+        {
+            "repository": "github.com/org/app",
+            "pull_request_number": None,
+            "pr_number": 42,
+            "forge_url": "https://github.com/org/app/pull/43",
+        }
+    )
+    assert row.get("repository_identity_conflict")

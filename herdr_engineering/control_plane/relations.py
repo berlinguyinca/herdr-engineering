@@ -101,8 +101,14 @@ def _run_context(row):
         for name in ("pull_request_number", "pr_number", "ref")
         if row.get(name) is not None
     }
-    if len(numbers - {None}) > 1:
+    numbers.discard(None)
+    if len(numbers) > 1 or any(
+        row.get(name) is not None and session_commits._pull_number({name: row[name]}) is None
+        for name in ("pull_request_number", "pr_number")
+    ):
         run["repository_identity_conflict"] = True
+    elif numbers:
+        run["pull_request_number"] = next(iter(numbers))
     advertised = project_links._identity({**row, "forge_url": None})
     host = row.get("forge_host") or (advertised.split("/", 1)[0] if advertised else None)
     if host is not None and (
@@ -125,9 +131,7 @@ def _run_context(row):
             if kind == "commit":
                 if ref.lower() != project_links._commit(row):
                     run["commit_identity_conflict"] = True
-            elif not re.fullmatch("[1-9][0-9]{0,9}", ref) or session_commits._pull_number(
-                row
-            ) not in (None, int(ref)):
+            elif not re.fullmatch("[1-9][0-9]{0,9}", ref) or (numbers and numbers != {int(ref)}):
                 run["repository_identity_conflict"] = True
             else:
                 run["pull_request_number"] = int(ref)
