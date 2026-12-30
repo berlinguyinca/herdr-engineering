@@ -1,5 +1,7 @@
 # Audit B: control plane, dashboard, metrics, Slurm, config, CLI (what EXISTS)
 
+> Historical notes edited to remove retired interfaces. See the [original revision](https://github.com/berlinguyinca/herdr-engineering/blob/dda87b91cb4c81e9b415e57be9f680fe15edf79e/docs/specs/herdr-fabric-build-cache-20261104/audit/B-control-plane-ui-slurm.md) for the complete record.
+
 Repo: /home/user/herdr-engineering-wt/fabric-build-cache, branch feat/fabric-build-cache, HEAD 0ab6931c.
 All paths below are relative to that root. Read-only audit; nothing was modified. The untracked
 docs/specs/herdr-fabric-build-cache-20261104/ was ignored.
@@ -33,7 +35,7 @@ flavour; see api.py:2930-2960 `_collab...`).
   `_api_get(parts, resource)` (api.py:3362) or `_api_post(parts, resource)`.
 - A NEW `/api/v1/build-cache/*` family should be a separate module with `route_build_cache(handler, server, parts, resource) -> bool`
   inserted next to those five imports (api.py:3050-3062), NOT more `if resource == ...` blocks inside the 6k-line file.
-- Resource names are kebab-case plural nouns (`assistant-proposals`, `review-gate`, `mission-outcomes`, `ai-sync`, `fabric-services`).
+- Resource names are kebab-case plural nouns (`assistant-proposals`, `review-gate`, `ai-sync`, `fabric-services`).
   Sub-actions are trailing path segments (`.../reservations/commit`, `.../shares/{sid}/approve`).
 - Exceptions raised inside route code are mapped centrally in `_route_api` (api.py:3064-3110): KeyError->404,
   ValueError->400 (`code=="not_found"`->404), PermissionError->403, EnvelopeConflict/SequenceCollision->409,
@@ -117,7 +119,7 @@ flavour; see api.py:2930-2960 `_collab...`).
   `rakazo_bridge.py:1707`, `rakazo_agents.py:202`.
 - Envelope (global stream): each frame is `data: <json>\n\n` only (`_sse_frame`, api.py:5991; no `id:`, no `event:` field) with the
   Event dict: `event_id` (`event_<hex>`), `schema_version`, `source_timestamp`, `ingest_timestamp`, `entity_type`, `entity_id`,
-  `mission_id`, `session_id`, `sequence` (per `(entity_type, entity_id)` stream), `event_type`, `payload` (redacted).
+  `session_id`, `sequence` (per `(entity_type, entity_id)` stream), `event_type`, `payload` (redacted).
   Envelope v2 optional fields in `events.py` Event (source, actor, visibility_scope, correlation_id, trace_id, ...); contract doc
   docs/contracts/event-envelope-v2.md.
 - Bookkeeping frames: `StreamConnected` on open, `StreamKeepalive` every `_SSE_IDLE_SECONDS` on quiet; the client filters both
@@ -127,7 +129,7 @@ flavour; see api.py:2930-2960 `_collab...`).
   500-entry `seenIds` set on `event_id` (events.js:11-26). Slow subscribers (queue maxsize 256) are dropped and must reconnect (api.py:1633-1641).
 - Auth: same gate as any GET (`_require("viewer")` before route). Stream opens are rate-limited separately via `server._stream_limiter`
   (api.py:3017). Inspector stream additionally has a per-session `can_subscribe` cap (429 "too many streams").
-- Publishing: `Repo.record_event(entity_type, entity_id, event_type, payload, mission_id, session_id, require_durable, publish, envelope, feed)`
+- Publishing: `Repo.record_event(entity_type, entity_id, event_type, payload, session_id, require_durable, publish, envelope, feed)`
   (repo.py:2791) assigns the per-stream sequence, writes to the sink (Postgres `fabric_events`), and calls registered listeners;
   `ControlPlaneServer` registers `repo.subscribe(self._broadcast)` (api.py:772; `Repo.subscribe` repo.py:353). So a new
   `BuildCacheEntryRecorded`-style event is `repo.record_event("build_cache", <id>, "<EventType>", {...})`; it reaches the dashboard

@@ -1,5 +1,7 @@
 # Specification: Herdr Cross-Harness Collaboration Network (HCN)
 
+> Historical notes edited to remove retired interfaces. See the [original revision](https://github.com/berlinguyinca/herdr-engineering/blob/dda87b91cb4c81e9b415e57be9f680fe15edf79e/docs/specs/herdr-collaboration-network-2026-10-21/SPEC.md) for the complete record.
+
 ## Product goal
 Enable human users to connect their locally or remotely running Claude Code, Pi and other coding-agent harnesses to permissioned collaboration rooms in Herdr. Agents ask peer agents questions, delegate bounded work, negotiate proposals, review and jointly author durable artifacts. Human participants can read, comment, invite, pause, approve and audit in a web dashboard. No participant automatically gains a shell, files, private context, secrets, model credentials, or access to other participants' machines.
 
@@ -11,7 +13,7 @@ Enable human users to connect their locally or remotely running Claude Code, Pi 
 - No federated cross-organization execution in v1; design contracts for eventual federation.
 
 ## Existing capability audit, mandatory before coding
-Locate the actual owned Herdr + Pi Engineering repositories and default branch. Record component paths and tests for: agent sessions/panes, event store, durable message queue, project/mission model, CLI and socket APIs, task delegation, agent registry, auth/SSO, authorization middleware, artifact storage, versioning, commenting/approvals, Web UI, WebSockets/SSE, telemetry, OpenViking/memory, remote connectivity, current Pi plugins. Mark each REUSE / EXTEND / CONSOLIDATE / NEW with evidence. Public `herdrdev/herdr` already advertises pane control, agent-to-agent prompting, and multi-machine connections; validate actual API contracts in local source. Do not fork public upstream until ownership and integration strategy is determined.
+Locate the actual owned Herdr + Pi Engineering repositories and default branch. Record component paths and tests for: agent sessions/panes, event store, durable message queue, project model, CLI and socket APIs, task delegation, agent registry, auth/SSO, authorization middleware, artifact storage, versioning, commenting/approvals, Web UI, WebSockets/SSE, telemetry, OpenViking/memory, remote connectivity, current Pi plugins. Mark each REUSE / EXTEND / CONSOLIDATE / NEW with evidence. Public `herdrdev/herdr` already advertises pane control, agent-to-agent prompting, and multi-machine connections; validate actual API contracts in local source. Do not fork public upstream until ownership and integration strategy is determined.
 
 ## Architectural boundaries
 ```

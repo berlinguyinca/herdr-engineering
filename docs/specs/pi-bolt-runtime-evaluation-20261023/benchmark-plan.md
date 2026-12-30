@@ -1,5 +1,7 @@
 # Benchmark plan — Pi vs Pi-Bolt (standard, JIT)
 
+> Historical notes edited to remove retired interfaces. See the [original revision](https://github.com/berlinguyinca/herdr-engineering/blob/dda87b91cb4c81e9b415e57be9f680fe15edf79e/docs/specs/pi-bolt-runtime-evaluation-20261023/benchmark-plan.md) for the complete record.
+
 Driver: `bench/pi-runtime-bench` (Rust; pure core with unit tests, thin process layer). Arms: `bench/runtimes.json`.
 Build and test: `cd bench/pi-runtime-bench && cargo test && cargo build --release`.
 Raw rows (one JSON object per run) land in `results/*.jsonl`; the driver prints median, p95 and a bootstrap 95% CI of the median
@@ -23,7 +25,7 @@ Raw rows (one JSON object per run) land in `results/*.jsonl`; the driver prints 
 | Tool-heavy (read 10 files, write sum; quality checked) | `pi-runtime-bench tools …` | see results |
 | Concurrency 1/5/12/24 | `--concurrency N` on noop/tools | see results |
 | Extension load / registration diff | `pi-runtime-bench compat --package P …` | see compatibility-matrix.md |
-| Full Herdr mission, collaboration room, soak, crash recovery | needs Herdr panes + rooms | NOT run here (see decision.md) |
+| Full Herdr run, collaboration room, soak, crash recovery | needs Herdr panes + rooms | NOT run here (see decision.md) |
 
 ## Safety of the harness
 The credential file is copied into a private 0600 temp dir removed on exit (Drop), is never written to results, and the child env is cleared.

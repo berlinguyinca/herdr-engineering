@@ -1,5 +1,7 @@
 # Baseline screenshots (current dashboard, before agent-ops-map)
 
+> Historical notes edited to remove retired interfaces. See the [original revision](https://github.com/berlinguyinca/herdr-engineering/blob/dda87b91cb4c81e9b415e57be9f680fe15edf79e/docs/specs/2026-11-12-agent-operations-map/screenshots/baseline/README.md) for the complete record.
+
 Files: `<page>-<light|dark>-<1440|820|390>.png` (viewports 1440x900, 820x1180, 390x844; viewport-sized, not full page). 72 PNGs.
 
 Seeded server (SPA, hash routes):
@@ -11,7 +13,6 @@ Seeded server (SPA, hash routes):
 | overview | #/overview | Work Command Center is on (WORK_CENTER=1), shown on Overview |
 | attention | #/attention | |
 | agents | #/herd | |
-| missions | #/missions | |
 | handoffs | #/handoffs | |
 | llm-usage | #/llm | Usage / Models |
 | hosts | #/hosts | |

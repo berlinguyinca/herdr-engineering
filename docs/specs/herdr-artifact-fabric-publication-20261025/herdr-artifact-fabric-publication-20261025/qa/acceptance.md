@@ -1,7 +1,9 @@
 # Verifiable acceptance suite
 
+> Historical notes edited to remove retired interfaces. See the [original revision](https://github.com/berlinguyinca/herdr-engineering/blob/dda87b91cb4c81e9b415e57be9f680fe15edf79e/docs/specs/herdr-artifact-fabric-publication-20261025/herdr-artifact-fabric-publication-20261025/qa/acceptance.md) for the complete record.
+
 ## Cross-host artifact
-A on beast publishes an editable web artifact. B on nibbler checks out and changes it. C on donbot reviews output; history shows source/output SHA, actor, host, exact session and mission; dashboard previews both versions. Creator process and origin host can disappear; artifact remains accessible from RustFS. All new commands are tested in authenticated and denied cases.
+A on beast publishes an editable web artifact. B on nibbler checks out and changes it. C on donbot reviews output; history shows source/output SHA, actor, host, exact session and run; dashboard previews both versions. Creator process and origin host can disappear; artifact remains accessible from RustFS. All new commands are tested in authenticated and denied cases.
 
 ## Concurrency/recovery
 Concurrent base-version publish: one succeeds and other gets conflict, zero lost updates. Crash before metadata commit leaves no visible incomplete version; orphan reaper safe with pinned references. Restart control-plane worker and render host; idempotent retry. GC preserves published snapshots, pinned collections, and currently referenced blobs. File size streaming tests prove bounded memory.

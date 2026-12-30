@@ -1,5 +1,7 @@
 # AUDIT — Herdr Project Intelligence & Autonomous Operations v1
 
+> Historical notes edited to remove retired interfaces. See the [original revision](https://github.com/berlinguyinca/herdr-engineering/blob/dda87b91cb4c81e9b415e57be9f680fe15edf79e/docs/specs/herdr-project-intelligence-autonomy-v1-20261028T175102Z-3897266/AUDIT.md) for the complete record.
+
 Run id `20261028T175102Z-3897266`. Branch `feat/project-intelligence-autonomy-20261028T175102Z-3897266`, worktree `~/IdeaProjects/herdr-pia-<run-id>`, cut from `origin/main` @ `ad0aa79`.
 Bundle SHA-256 `a27866b4498da36d825e78fdc17b3d2db1f2f1fbc9dc1226746bbfd43923081b` (Mac `~/Downloads` and bender copy match).
 
@@ -21,7 +23,7 @@ Bundle SHA-256 `a27866b4498da36d825e78fdc17b3d2db1f2f1fbc9dc1226746bbfd43923081b
 | Inbox/outbox | — | missing | New tables (connector inbox, outbox) | exactly-once effect needs idempotent consumers | crash-between-effect-and-ack |
 | Lineage graph | `graph.py` + `docs/contracts/lineage-events.md` | present, in-memory, explicit-only | Explicit links keep flowing through lineage events | Contract forbids inferred edges and a second source of truth | see DECISIONS D1 |
 | Project / investigation / commitment / decision records | `project_links.py` (repo→project), `collab.py` projects (permission container) | missing as records | New tables; consume `project_links.py` | four meanings of "project" | scope isolation |
-| Timeline | `repo.mission_timeline`, `graph.room_timeline`, `journal.py`, `mission-story-view.js` | partial (mission-scoped) | New project read model over events; reuse view style | no as-of queries | as-of, late arrival |
+| Timeline | `graph.room_timeline`, `journal.py` | partial (room-scoped) | New project read model over events; reuse view style | no as-of queries | as-of, late arrival |
 | DB / migrations | `control_plane/db.py`, `deploy/control-plane/migrations` | present | Postgres only; `-- DOWN:` comment convention | no automated down; PR #304 owns 0014–0016 → we use **0020** | migration up/down text test |
 | Auth / RBAC | `api.py` roles viewer/operator/ingest/agent/reviewer | present | New routes via `_require` | only `pa_*` is tenant-scoped; assistant identity = trusted `X-Herdr-User` header | scope isolation |
 | Feature flags / kill switch | `fleet_config.py`, `control_plane.<x>.enabled`, `collab_workbench` hot kill | present | `control_plane.project_intelligence.*`, default off, hot-read | — | flag-off 404 |

@@ -6,4 +6,4 @@ B pi-bolt --continue, SIGKILL 10 s into a streaming reply: session 7 lines, 0 in
 C standard Pi 1.4.0 --continue after the kill:            exit=0, remembered PELICAN-7, session 10 lines, 0 invalid
 D pi-bolt --continue, SIGTERM 8 s into a reply:           exit=143, session 12 lines, 0 invalid
 Result: PASS for session integrity after kill -9 and SIGTERM, and for resume on standard Pi (rollback path).
-Limit: one pass, extension-free, print mode; not a live Herdr mission and no side-effecting tools.
+[Historical output omitted. Original line 9 at https://github.com/berlinguyinca/herdr-engineering/blob/dda87b91cb4c81e9b415e57be9f680fe15edf79e/docs/specs/pi-bolt-runtime-evaluation-20261023/results/cancel-drill.txt#L9]

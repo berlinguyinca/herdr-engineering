@@ -6,4 +6,4 @@ One session, three launches, private agent dir (deleted), extension-free, print 
                                                           fallbackReason="verified version 1.0.0 differs from pinned 9.9.9", exit 0
 Session after all three: 11 JSONL lines, all valid, exactly 3 user turns (no duplicated or replayed turn).
 runtime-selection.jsonl recorded all three decisions. PASS for config rollback, fallback-before-start, and no replay.
-Limit: not a live Herdr mission, no side-effecting tools, one pass.
+[Historical output omitted. Original line 9 at https://github.com/berlinguyinca/herdr-engineering/blob/dda87b91cb4c81e9b415e57be9f680fe15edf79e/docs/specs/pi-bolt-runtime-evaluation-20261023/results/rollback-drill.txt#L9]

@@ -1,8 +1,8 @@
 Checks against the live installation, 2026-10-23 (bender, herdr 0.9.1).
 
 1. Spawner env export, real herdr: split a throwaway pane from the evaluating agent's own pane, ran the exact command
-   RealHerdrCli.exportEnv issues (`herdr pane run <pane> "export PI_ENGINEERING_ROLE=reviewer PI_ENGINEERING_MISSION_ID=m-test1"`),
-   then `echo` in the same pane printed ROLE=reviewer MISSION=m-test1. Pane closed afterwards. PASS.
+[Historical output omitted. Original line 4 at https://github.com/berlinguyinca/herdr-engineering/blob/dda87b91cb4c81e9b415e57be9f680fe15edf79e/docs/specs/pi-bolt-runtime-evaluation-20261023/results/herdr-and-accounting-checks.txt#L4]
+[Historical output omitted. Original line 5 at https://github.com/berlinguyinca/herdr-engineering/blob/dda87b91cb4c81e9b415e57be9f680fe15edf79e/docs/specs/pi-bolt-runtime-evaluation-20261023/results/herdr-and-accounting-checks.txt#L5]
 2. Found while doing (1): the existing RealHerdrCli passed flags herdr 0.9.1 rejects.
    `agent start --pane-id ... --name ...` -> "unknown option: --pane-id" (the name is positional, the flag is --pane).
    `agent wait --until a,b --timeout-ms N` -> herdr takes repeated --until and --timeout. Fixed in pi-engineering 2093f6f with a test that pins the argv.

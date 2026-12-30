@@ -1,4 +1,7 @@
 # Ordered implementation tasks
+
+> Historical notes edited to remove retired interfaces. See the [original revision](https://github.com/berlinguyinca/herdr-engineering/blob/dda87b91cb4c81e9b415e57be9f680fe15edf79e/docs/specs/herdr-codeboarding-native-port-2026-10-23/TASKS.md) for the complete record.
+
 A01 Pin HEAD SHAs for all three repositories and audit upstream licensing/dependencies, network and telemetry behavior.
 A02 Audit Herdr graph UI, routes, migrations, events, artifact and scheduling infrastructure; record exact symbols and tests.
 A03 Audit Pi WorkGraph, worktree/session/runtime and collaboration mapping; produce reuse matrix and integration design.
@@ -11,7 +14,7 @@ C01 Add native Architecture pane using existing Herdr components and navigation;
 C02 Add repository/commit/worktree selector, progress/errors, searchable and accessible graph/list view.
 C03 Add source navigation and bounded lazy graph expansion; light/dark/mobile/4K Playwright tests.
 D01 Implement baseline/head architecture diff and GitHub PR/issue/CI overlays.
-D02 Correlate Pi mission/run/task/worker/parent-worker/worktree events with changed symbols and snapshots.
+D02 Correlate Pi run/task/worker/parent-worker/worktree events with changed symbols and snapshots.
 D03 Link existing collaboration rooms/comments and optional plan reviews; support autospec and non-autospec.
 E01 Benchmark full vs incremental analysis, repair invalidation defects, record parity and speedup.
 E02 Add cross-repo verified dependency resolution, failure diagnostics and performance guardrails.

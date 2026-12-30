@@ -1,6 +1,8 @@
 # Security, reliability and scale
 
-Auth: reuse Herdr identity/RBAC; enforce workspace, repository, mission, and trace ACLs at ingestion, graph query, subscriptions, export and shared artifact links. A graph edge must never leak existence of a hidden node. External collaborators see only explicitly shared projections. Audit access and sharing changes.
+> Historical notes edited to remove retired interfaces. See the [original revision](https://github.com/berlinguyinca/herdr-engineering/blob/dda87b91cb4c81e9b415e57be9f680fe15edf79e/docs/specs/herdr-system-graph-20261020/06-security-scale.md) for the complete record.
+
+Auth: reuse Herdr identity/RBAC; enforce workspace, repository, and trace ACLs at ingestion, graph query, subscriptions, export and shared artifact links. A graph edge must never leak existence of a hidden node. External collaborators see only explicitly shared projections. Audit access and sharing changes.
 
 Secrets and private prompt contents excluded by default; redact logs, environment variables and sensitive source snippets. Per-source provenance and permission filtering. Prevent cross-tenant joins and injection through repository metadata or generated HTML.
 

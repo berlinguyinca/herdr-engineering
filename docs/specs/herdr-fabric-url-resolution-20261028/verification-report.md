@@ -1,5 +1,7 @@
 # Verification report: fabric URL resolution and HTTPS gateway
 
+> Historical notes edited to remove retired interfaces. See the [original revision](https://github.com/berlinguyinca/herdr-engineering/blob/dda87b91cb4c81e9b415e57be9f680fe15edf79e/docs/specs/herdr-fabric-url-resolution-20261028/verification-report.md) for the complete record.
+
 Date: 2026-10-28 · Repo: `berlinguyinca/herdr-engineering` · PRs #321, #323, #325, #326, #328, #329
 Legend: **Automated** = a test in this repo exercises it. **Partial** = automated for the mechanism, not the real-world target.
 **Not verified** = needs devices/hosts this session did not have. **Not built** = out of what shipped.
@@ -32,7 +34,7 @@ Legend: **Automated** = a test in this repo exercises it. **Partial** = automate
 * **Added in the follow-up (branch `feat/fabric-public-certs`):** publicly trusted certificate for `local.metabolomics.us` (Let's Encrypt, DNS-01 on Route 53, no device enrollment),
   A-record publishing (tailnet addresses only), automatic renewal with a daily failure backoff and hot reload, stable `https://<service>.local.metabolomics.us[:port]` URLs,
   `origin_port`, network-namespace matching, legacy-name aliases (`dev.lan`), and `urls` wiring in the composer preview, attention list and agents list. See `docs/operations/fabric-public-names.md`.
-* **Still not built:** Python-side `urlrewrite` text rewriting still produces `http`; `urls` is not wired into mission views, notifications or artifact viewers; `collab-view` is intentionally unwired (public guest surface);
+* **Still not built:** Python-side `urlrewrite` text rewriting still produces `http`; `urls` is not wired into the dashboard, notifications or artifact viewers; `collab-view` is intentionally unwired (public guest surface);
   the dashboard does not yet know a source network namespace to send.
 * **Known behavior limits:** TLS exchanges are one request per connection; same-origin `routes` leases are terminated but not header-rewritten;
   lease target port may differ from the app's loopback port when port-matching fell back (resolves as `unmapped`, never wrongly); a successful resolve is not a guarantee the browser device has enrolled the CA.
