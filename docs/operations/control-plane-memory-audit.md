@@ -17,7 +17,7 @@ or storage use. Record measurements for the same release and workload before clo
 | Workstream | Local evidence | Outstanding proof |
 | --- | --- | --- |
 | W1 inspector | The default is journal mode. The isolated database tests cover table-only writes, rollback on required-write failure, retry, backfill, totals and sampled history. | Verify the cutover on a restored sample, then measure the roughly 90% journal row reduction separately. Changing the writer leaves historical rows intact. |
-| W2 memory | Session, service, scheduler and CI streams have compaction coverage. The inspector defaults to 128 MiB. The worker builds a repository in the default mode. The optional job runs each refresh in a separate process. | Measure worker RSS below 0.5 GiB and account for the child in the aggregate peak and web RSS below 1.5 GiB. Repeat the dashboard response comparison on the approved restore. |
+| W2 memory | Session, service, scheduler and CI streams have compaction coverage. The inspector defaults to 128 MiB. The worker builds a repository in the default mode. The optional job runs each refresh in a separate process. | Verify worker RSS below 0.5 GiB. Verify web RSS below 1.5 GiB. Include the child process in the aggregate peak. Repeat the dashboard response comparison on the approved restore. |
 | W3 checkpoints | Tests cover compatible tail replay, the incompatible fallback, section ownership and a missing previous checkpoint table. | Record normal prewarm duration in minutes, peak increase at most 1 GiB, and restore peak at most 1.5 times steady use. |
 | W4 storage | Compose sets shared buffers to 1 GB and maintenance work memory to 256 MB. The three core container limits default to zero. The duplicate-index migration 0059 is a comment-only template. | Verify PostgreSQL RSS below 1.5 GiB, database size of 10–15 GB after reclamation and explicit nonzero cgroup limits. Verify query plans before any index change. |
 
@@ -41,8 +41,9 @@ count as meeting that budget. The optional Hindsight profile has separate limits
   not perform a rewrite. A deletion count alone does not measure reclaimed disk space.
 * The web process compacts streams and releases private replay state after recovery.
   The optional `control_plane.checkpoint_publisher: job` setting requires a restart and a
-  database DSN. It leaves the running web repository untouched. Each job checks the
-  frontier and fences publication against concurrent writes. The worker remains
+  database DSN. It leaves the running web repository untouched. Periodic jobs skip a current
+  frontier. Compaction and archive hooks request publication unconditionally.
+  The writer fence covers concurrent commits. The worker remains
   the default. No rollout or restart is part of this audit.
 * Before retiring recovery data, verify one successful release on the replacement
   path with no fallback reads, confirm old readers and writers are gone, and require
@@ -51,8 +52,8 @@ count as meeting that budget. The optional Hindsight profile has separate limits
 
 ## Reproduction
 
-The checkpoint follow-up passed all seven job tests, including worker heartbeats during
-contention, competing publishers, and replay after a concurrent commit.
+The checkpoint follow-up passed all seven job tests, including worker heartbeats,
+competing publishers and replay after a concurrent commit.
 
 The two original private PostgreSQL test batches passed 197 and 63 cases respectively. The schema
 change check skipped on unchanged source. Two allocator tests needed Linux and passed
