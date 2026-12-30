@@ -136,6 +136,15 @@ class PostgresHistory:
         except Exception as exc:
             raise DurableHistoryUnavailable(type(exc).__name__) from None
 
+    def weekly_session_history(self):
+        return self._call(self._weekly_session_history())
+
+    async def _weekly_session_history(self):
+        from .work_weekly import read_session_history
+        pool = await self._get_pool()
+        async with pool.acquire(timeout=5) as conn:
+            return await read_session_history(conn, self.table)
+
     def events_of_type(self, kind):
         from .stream_policy import COMPACT_TYPES
         if kind not in COMPACT_TYPES:

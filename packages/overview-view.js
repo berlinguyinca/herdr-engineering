@@ -526,24 +526,27 @@ export function mountOverview(container, client, { freshness = () => null, workC
     const now=Date.now();
     container.querySelectorAll('[data-overview-stamp]').forEach(el=>{el.textContent=formatDuration(Math.max(0,now-Date.parse(el.dataset.overviewStamp)));});
   }
+  function eventKey(event) {
+    return event.event_id && JSON.stringify([event.actor?.id ?? '',event.event_id]);
+  }
   function activityGap(events) {
     // The activity endpoint applies visibility checks after limiting rows.
     // A partial page can lose all previous event IDs just like a full page.
     if (states.activity?.error) return true;
     if (!states.activity?.loaded) return false;
-    const previous = new Set(records(data.events).map(e=>e.event_id).filter(Boolean));
-    return (previous.size > 0 || events.length > 0) && !records(events).some(e=>previous.has(e.event_id));
+    const previous = new Set(records(data.events).map(eventKey).filter(Boolean));
+    return (previous.size > 0 || events.length > 0) && !records(events).some(e=>previous.has(eventKey(e)));
   }
   const terminalEvents = new Set();
   const pendingEvents = new Set();
   function hasUnrecordedFinish() {
-    const seen = new Set(records(data.weeklyHistory?.events).map(event=>event.evidence?.ref));
+    const seen = new Set(records(data.weeklyHistory?.events).map(({evidence})=>eventKey({event_id:evidence?.ref,actor:{id:evidence?.actor_id}})));
     return [...pendingEvents].some(id=>!seen.has(id));
   }
   function newTerminalEvent(events) {
     let found=false;
     for (const event of records(events)) {
-      const key=event.event_id;
+      const key=eventKey(event);
       if (!key || event.entity_type!=='session') continue;
       const terminal=['SessionFailed','SessionTerminated'].includes(event.event_type)
         || (['SessionStarted','SessionUpdated'].includes(event.event_type) &&

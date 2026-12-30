@@ -90,6 +90,10 @@ class DurableHistoryReader:
         self._conn = conn
         self._table = f'"{events_table}"'
 
+    async def weekly_session_history(self):
+        from .work_weekly import read_session_history
+        return await read_session_history(self._conn, self._table)
+
     @staticmethod
     def _validate_entity(entity_type, entity_id):
         if (not isinstance(entity_type, str) or entity_type not in _ENTITY_TYPES

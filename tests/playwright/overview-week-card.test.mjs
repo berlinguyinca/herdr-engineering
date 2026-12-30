@@ -341,7 +341,7 @@ for (const size of [0,3,50]) test('a disjoint activity page ('+size+' visible ev
  await boot(page,base,'/overview',withFlag((p,url)=>{
   if(p==='/api/v1/activity'){
    activityReads++;
-   return {events:Array.from({length:pageNumber===1 ? size : 50},(_,i)=>({event_id:pageNumber+'-'+i,entity_type:'host',event_type:'HostHeartbeat'}))};
+   return {events:Array.from({length:pageNumber===1 ? size : 50},(_,i)=>({entity_id:'node',actor:{id:'actor-'+pageNumber},event_id:size===3?'shared-'+i:pageNumber+'-'+i,entity_type:'host',event_type:'HostHeartbeat'}))};
   }
   if(p===WEEKLY){histories++;return weeklyBody();}
   return rawHandler(p,url);

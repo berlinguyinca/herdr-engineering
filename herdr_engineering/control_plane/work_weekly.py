@@ -103,7 +103,8 @@ def _session_candidates(stream: list[dict]):
 
 def _record(kind: str, event: dict, when: datetime, work_id: str, source: str, entity_id: str, **extra) -> dict:
     return {"_us": int(when.timestamp() * 1_000_000), "kind": kind, "work_id": work_id, "source": source, "entity_id": entity_id,
-            "occurred_at": _iso(when), "evidence": {"ref": event.get("event_id"), "event_type": event.get("event_type")},
+            "occurred_at": _iso(when), "evidence": {"ref": event.get("event_id"), "event_type": event.get("event_type"),
+                **({"actor_id": event["actor"]["id"]} if isinstance(event.get("actor"), dict) and event["actor"].get("id") else {})},
             **{k: v for k, v in extra.items() if v is not None}}
 
 
@@ -112,13 +113,37 @@ def _component(value: str) -> str:
     return quote(value, safe=":!*'()")
 
 
+async def read_session_history(conn, table: str):
+    """Read only lifecycle fields, retaining at most one row per kind plus the first stamp and host."""
+    query = f"""SELECT entity_id, event_type, event_id, source_timestamp,
+                       payload->>'host_id' AS host, payload->>'status' AS status, actor->>'id' AS principal
+                FROM {table} WHERE entity_type='session'
+                ORDER BY entity_id, sequence, ingest_timestamp, event_id, actor->>'id' """
+    selected = {}
+    async with conn.transaction(readonly=True):
+        async for row in conn.cursor(query, prefetch=500):
+            slots = selected.setdefault(("session", row["entity_id"]), {})
+            event = {"event_type": row["event_type"], "event_id": row["event_id"],
+                     "source_timestamp": row["source_timestamp"], "actor": {"id": row["principal"]},
+                     "payload": {"status": row["status"], "host_id": row["host"]}}
+            if row["host"]:
+                slots.setdefault("host", event)
+            for key in ["horizon", *(kind for kind, _ in _session_candidates([event]))]:
+                if key not in slots or row["source_timestamp"] < slots[key]["source_timestamp"]:
+                    slots[key] = event
+    return [(key, list(slots.values())) for key, slots in selected.items()]
+
+
 def _canonical(repo) -> tuple[list[dict], datetime | None]:
     """One event per (work item, kind): the earliest stored one. Also the earliest lifecycle stamp in the store."""
     out: list[dict] = []
     horizon: datetime | None = None
     with repo._event_lock:
-        streams = [(k, list(v)) for k, v in repo._events.items() if k[0] == "session" and v]
-        sessions = {sid: dict(rec) for sid, rec in repo._sessions.items()}
+        history = getattr(repo._durable_history, "weekly_session_history", None)
+        streams = [] if history else [(k, list(v)) for k, v in repo._events.items() if k[0] == "session" and v]
+        sessions = {sid: {"host_id": rec.get("host_id")} for sid, rec in repo._sessions.items()}
+    if history:
+        streams = history()
     for (_, eid), stream in streams:
         stamped = [(w, e) for e in stream if (w := _when(e)) is not None]
         if stamped:
