@@ -172,3 +172,22 @@ def test_sse_keepalives_run_from_the_last_write_even_while_hidden_events_arrive(
             stop.set()
             thread.join(2)
         assert theirs.count("StreamKeepalive") >= 1 and "hidden-artifact" not in theirs
+
+
+def test_version_binding_requires_a_session_seen_by_the_server(registry_pg):
+    with api(registry_pg) as env:
+        env.server.repo.upsert_session("seen", status="working")
+        for session, status in (("unknown", 404), ([], 400), ("", 400), ("seen", 201)):
+            aid = env.adapter("register_logical", original_filename="log", created_by=CREATOR)["artifact_id"]
+            body = {"base_version_id": None, "source_manifest_blob": None,
+                    "output_manifest": [], "session_id": session}
+            req = urllib.request.Request(env.base + f"{ROOT}/{aid}/versions",
+                                         data=json.dumps(body).encode(),
+                                         headers={"X-API-Key": "creator-key", "Content-Type": "application/json"})
+            try:
+                with urllib.request.urlopen(req, timeout=5) as response:
+                    assert response.status == status
+                    assert json.load(response)["session_id"] == session
+            except urllib.error.HTTPError as exc:
+                assert exc.code == status
+                assert not env.adapter("list_versions", aid)

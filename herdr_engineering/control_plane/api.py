@@ -4432,6 +4432,14 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                     return self._json({"error": "report execution validation and context are worker-owned; use report checks for attestations"}, 400)
                 if server.artifact_graph_gate is not None and server.artifact_graph_gate.artifact_retracted(parts[4]):
                     return self._json({"error": "artifact is retracted: commit a new artifact instead"}, 409)
+                session_id = body.get("session_id")
+                if session_id is not None:
+                    if not isinstance(session_id, str) or not session_id.strip():
+                        return self._json({"error": "expected session identifier"}, 400)
+                    session_record = r.get_session(session_id)
+                    if session_record is None:
+                        return self._json({"error": "session not found"}, 404)
+                    self._artifact_call("ensure_binding_context", session=session_record)
                 body["created_by"] = self._resource_principal()
                 body["provenance"] = {**(body.get("provenance") or {}), "principal_id": body["created_by"]}
                 committed = self._artifact_call("commit_version", parts[4], **body)

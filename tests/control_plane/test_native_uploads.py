@@ -64,7 +64,7 @@ def test_binding_parameters_are_explicit_and_do_not_recreate_retired_parents():
             assert error.value.code == 400
         with pytest.raises(HTTPError) as missing:
             upload("session_id=missing")
-        assert missing.value.code==404
+        assert missing.value.code == 404
         assert not repo.list_artifacts()
         record = upload("session_id=s")
         assert record["session_id"] == "s"
@@ -96,3 +96,20 @@ def test_retired_binding_is_absent_from_version_reads(database):
     for record in (row, returned, *listed):
         assert record["session_id"] == "s" and record["job_id"] == "job"
         assert "mission_id" not in record
+
+
+def test_materialization_metadata_survives_the_read_filter():
+    repo = ControlPlaneRepo()
+    repo.register_artifact(
+        session_id=None,
+        artifact_id="file",
+        created_by="writer",
+        original_filename="file.txt",
+        mime_type="text/plain",
+        size_bytes=3,
+        sha256="",
+        storage_key="",
+        data=b"log",
+    )
+    assert repo.materialize_artifact("file", "host", "session", "/path/file")
+    assert repo.get_artifact("file")["last_materialized"]["session_id"] == "session"

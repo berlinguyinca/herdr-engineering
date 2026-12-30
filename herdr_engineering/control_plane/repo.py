@@ -2112,7 +2112,7 @@ class ControlPlaneRepo:
         if record is None:
             return None
         fields = ("artifact_id","session_id","created_by","original_filename","mime_type","size_bytes","sha256",
-                  "artifact_type","storage_key","status","materializations","created_at")
+                  "artifact_type","storage_key","status","materializations","created_at","updated_at","last_materialized")
         return _copy({key:record[key] for key in fields if key in record})
 
     def list_artifacts(self, *, query=None, artifact_type=None, status=None,
