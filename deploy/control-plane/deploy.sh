@@ -513,6 +513,12 @@ SHA="${FULL:0:12}"
 TAG="$SHA"
 check_control_plane_matches_target
 
+# Verify the exact main revision before staging anything. The local
+# tracking ref may be stale even when the caller supplies an exact SHA.
+if [ "$DRY" = 0 ]; then
+  "$PY" "$HERE/main_visual_gate.py" "$FULL" "$REF" || exit 1
+fi
+
 WORK="$(mktemp -d)"
 # Only the tracked build inputs need to be readable by non-root image users.
 # The enclosing directory stays private. Credentials and receipts keep the caller's mask.
