@@ -31,6 +31,7 @@ from .stream_policy import CORE_TYPES
 # v4 preserves native workspace identity and label on session replay.
 # NO_STATE_CHANGE: publishing in an isolated process uses the identical projection and codec.
 PROJECTION_SCHEMA_VERSION = 4
+# NO_STATE_CHANGE: provider scope validation affects new admissions only. Stored events replay unchanged.
 # NO_STATE_CHANGE: candidate comparisons are read-only fork views. Tool classification and process discovery run outside replay.
 # NO_STATE_CHANGE: scope checks constrain memory reads without modifying checkpoint data.
 # NO_STATE_CHANGE: removing the standalone Pi collector command leaves all recovery paths unchanged.
