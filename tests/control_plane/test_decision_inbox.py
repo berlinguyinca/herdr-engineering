@@ -451,3 +451,22 @@ def test_disallow_non_text_context_keys_and_excessive_nesting():
     ):
         with pytest.raises(TaxonomyRejected):
             inbox.submit(_draft(context=bad), at=_at(1, 8))
+
+
+def test_outside_schedule_only_policy_authorized_urgent_events_can_notify():
+    inbox = DecisionInbox(DigestSchedule((MORNING, EVENING), TZ, True))
+    inbox.submit(_draft(), at=_at(1, 7))
+    assert not inbox.build_digest(_at(1, 7, 15)).items
+    urgent = inbox.submit(
+        _draft(escalation_reason=SECURITY_SENSITIVE_ACTION, urgent=True), at=_at(1, 7, 20)
+    )
+    assert inbox.build_digest(_at(1, 7, 30)).items == (urgent,)
+    assert inbox.build_digest(_at(1, 8)).badge_count == 2
+    assert len(inbox.voice_readout(at=_at(1, 7, 30)).items) == 2
+
+
+def test_replay_rejects_boolean_substituted_for_integer_inside_context():
+    inbox = DecisionInbox()
+    inbox.submit(_draft(context={"prices": [1]}), at=_at(1, 7), source_ref="ref")
+    with pytest.raises(InboxError):
+        inbox.submit(_draft(context={"prices": [True]}), at=_at(1, 8), source_ref="ref")

@@ -118,6 +118,18 @@ def _frozen(value: object, depth: int = 0) -> object:
     raise TaxonomyRejected("context must be JSON data")
 
 
+def _same_context(left: object, right: object) -> bool:
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, Mapping) and isinstance(right, Mapping):
+        return left.keys() == right.keys() and all(_same_context(left[k], right[k]) for k in left)
+    if isinstance(left, tuple) and isinstance(right, tuple):
+        return len(left) == len(right) and all(
+            _same_context(a, b) for a, b in zip(left, right, strict=True)
+        )
+    return left == right
+
+
 def _instant(at: dt.datetime):
     if not isinstance(at, dt.datetime) or at.utcoffset() is None:
         raise InboxError("timestamp must include its timezone")
@@ -351,12 +363,9 @@ class DecisionInbox:
                 _label(source_ref, 256)
                 if source_ref in self._sources:
                     existing = self._items[self._sources[source_ref]]
-                    if (
-                        replace(
-                            item, decision_id=existing.decision_id, created_at=existing.created_at
-                        )
-                        != existing
-                    ):
+                    if replace(
+                        item, decision_id=existing.decision_id, created_at=existing.created_at
+                    ) != existing or not _same_context(existing.context, item.context):
                         raise InboxError("source reference already used for a different decision")
                     return existing
                 self._sources[source_ref] = item.decision_id
@@ -379,7 +388,8 @@ class DecisionInbox:
         at = _instant(at)
         pending = tuple(i for i in self.pending_items() if i.created_at <= at)
         urgent = tuple(i for i in pending if i.urgent)
-        return Digest(generated_at=at, items=pending, badge_count=len(pending), urgent_first=urgent)
+        visible = pending if self.is_digest_time(at) else urgent
+        return Digest(generated_at=at, items=visible, badge_count=len(visible), urgent_first=urgent)
 
     # -- resolutions ----------------------------------------------------------
 
@@ -443,7 +453,9 @@ class DecisionInbox:
     # -- voice contract -------------------------------------------------------
 
     def voice_readout(self, *, at: dt.datetime) -> VoiceReadout:
-        pending = self.build_digest(at).items
+        # An operator asking for a readout is distinct from an unsolicited alert.
+        at = _instant(at)
+        pending = tuple(i for i in self.pending_items() if i.created_at <= at)
         entries = tuple(
             VoiceReadoutEntry(
                 decision_id=i.decision_id,
