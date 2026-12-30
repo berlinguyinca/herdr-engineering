@@ -1,5 +1,7 @@
 # HerdR Engineering
 
+See the [project, milestone and session contract](docs/contracts/project-planning.md) for planning and execution identity.
+
 **Repository:** `berlinguyinca/herdr-engineering`  
 **Product:** Super HerdR — a distributed, mobile-capable engineering cockpit built on top of Herdr rather than a fork of it.  
 **Status:** master implementation specification; greenfield repository, integrating existing tools and upstream plugins.
@@ -54,7 +56,7 @@ Ownership is intentionally strict:
 |---|---|
 | **Herdr** | persistent terminals, panes/tabs/workspaces, native worktrees, saved SSH machines, agent state, socket/plugin APIs |
 | **HerdR Engineering** | curated distribution, adapters, session/activity UX, dev-service fabric, test/CI views, integration and fleet operations |
-| **Pi Engineering** | missions, worker/subagent orchestration, engineering lifecycle, policy, review/repair coordination |
+| **Pi Engineering** | worker/subagent orchestration, engineering lifecycle, policy, review/repair coordination |
 | **AutoSpec** | specs → issues → implementation workflow |
 | **Tern** (formerly InferWeave) | model/runtime/GPU routing, capacity, queueing, inference; endpoint `https://llm.metabolomics.us` |
 | **Tailscale** | private network, identity-aware reachability, stable service names |
@@ -69,7 +71,7 @@ Pi Forge is explicitly excluded.
 
 - **Reuse first.** Audit the current Herdr ecosystem before writing replacement code.
 - **Native Herdr first.** Use saved machines, `--machine`, worktrees, integrations, events, and plugin APIs instead of recreating them.
-- **One source of truth per concern.** Session/activity views observe and correlate work; they do not create a second mission/task engine.
+- **One source of truth per concern.** Session/activity views observe and correlate work; they do not create a second task engine.
 - **Private by default.** Web UIs, dev servers, browser debug endpoints, and internal services stay on Tailscale/private interfaces.
 - **Worktrees are local source truth.** Shared storage is for artifacts/handoffs, never a multi-writer replacement for Git worktrees.
 - **Observable activity only.** Never record or display hidden chain-of-thought. Store user-visible summaries, tool actions, tests, Git changes, artifacts, and status.
@@ -320,7 +322,7 @@ hydrated from Postgres) or in the `deploy/control-plane` compose project:
 ```bash
 # standalone UI + API, populated with demo data (no Postgres needed)
 herdr-eng control-plane web --port 8080 --seed-demo
-# then open http://127.0.0.1:8080/ (Overview / Missions / Sessions / Services / Hosts / Activity / Analytics)
+# then open http://127.0.0.1:8080/ (Overview / Agents / Services / Hosts / Activity / Analytics)
 
 # role-based access (X-API-Key): viewer = read-only, operator = read + mutate
 herdr-eng control-plane web --port 8080 --api-keys 'view1=viewer,op1=operator'
@@ -526,8 +528,8 @@ The default suite is pure-in-memory (no live Postgres needed in CI). The one
 suite that touches a real database is `tests/control_plane/test_e2e_live_db.py`;
 it **skips unless** you point it at a throwaway Postgres via `HERDR_E2E_PG_DSN`
 (and `asyncpg` is installed). It exercises the full durable round-trip the
-deployed stack uses: `Migrator` applies `deploy/control-plane/migrations`, rows
-are seeded into `missions`/`sessions`/`services`/`hosts`/`fabric_events`, then
+deployed stack uses: `Migrator` applies `deploy/control-plane/migrations`, the test
+seeds the linked workflow, session, service, host and event records, then
 `PostgresSource`+`load_into` hydrate a `ControlPlaneRepo` and a real
 `ControlPlaneServer` serves it over `/api/v1` (`/health` reports `source: postgres`).
 Teardown drops the schema, so the target database stays reusable and the real
@@ -750,14 +752,14 @@ Secrets in general live at one fixed path, `~/.config/herdr-engineering/secrets/
 
 ### Sessions get the LLM env automatically
 
-`herdr-eng session run --project my-project [--session S] [--mission M] -- <command...>` starts
-`<command>` (an agent, a shell, a mission runner) with, in **its environment only**:
+`herdr-eng session run --project my-project [--session S] -- <command...>` starts
+`<command>` (an agent, a shell, a build tool) with, in **its environment only**:
 
 | Variable | Value |
 | --- | --- |
 | `OPENAI_BASE_URL` | `llm.gateway_url` (default `http://dev.lan:8088/v1`) |
 | `OPENAI_API_KEY` | a key for the project, minted through `POST /api/v1/llm/keys` |
-| `HERDR_PROJECT`, `HERDR_SESSION_ID`, `HERDR_MISSION_ID` | context (non-secret) |
+| `HERDR_PROJECT`, `HERDR_SESSION_ID` | context (non-secret) |
 | `HERDR_ENGINEERING_FABRIC_URL`, `HERDR_ENGINEERING_CONTROL_PLANE_URL`, `HERDR_FABRIC_MACHINE` | service-URL hint: the gateway to call `/resolve-loopback` and `/rewrite` on, and this machine's name for `from_machine` |
 
 Token usage is then attributed to the project with no manual sourcing. Key lifecycle:

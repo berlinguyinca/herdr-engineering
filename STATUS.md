@@ -12,18 +12,18 @@ is a pre-existing flake (14/25 failures on a checkout without this code).
 Blocked on user decisions before real-user enablement: SSO/MFA provider, data
 classification, TLS/bridge topology (see `docs/specs/herdr-collaboration-network-2026-10-21/audit.md`).
 
-## Fleet mission recovery hardening (2026-10-17)
+## Fleet session recovery hardening (2026-10-17)
 
 Pinned runtime staging, exact live-session discovery, durable maintenance receipts,
 and unattended rollout reconciliation are implemented. See
 [`docs/operations/fleet-runtime-rollout.md`](docs/operations/fleet-runtime-rollout.md).
-Completion requires loaded Host/runtime provenance and mission progress or a valid
-named wait; installing files or changing a dashboard status is insufficient.
+Verify the loaded host and runtime revisions. For eligible work resumed by
+the legacy recovery path, also verify progress or a recorded wait reason.
 
 Native message delivery requires acknowledged durable receipt storage. Unsupported
 session lifecycle actions are refused rather than displayed as successful. Existing
 sessions that lack the maintenance Host need controlled bootstrap; ambiguous old
-cancellations remain named repair cases. No live fleet upgrade or mission restart
+cancellations remain named repair cases. No live fleet upgrade or worker restart
 was performed during implementation. The historical release evidence below is
 separate from this rollout readiness work.
 
@@ -48,7 +48,7 @@ collection warnings. Real command + live-fleet snapshots are captured under
 | 0070 Browser preview & Plannotator | COMPLETE (impl); live Chromium `BLOCKED_EXTERNAL` | `browser.py`, `herdr-eng browser`, `herdr-eng review` |
 | 0080 Shared artifact workspace | COMPLETE | `artifacts.py`, `herdr-eng artifacts`, artifact tests |
 | 0090 Session journal & timeline | COMPLETE | `journal.py`, `herdr-eng journal`, journal tests |
-| 0100 Pi Engineering/AutoSpec integration | COMPLETE | `mission_activity_feed.py`, `control_plane/mission_activity.py`, mission activity tests (the unwired `pi_autospec.py` correlator, imported by nothing, was removed) |
+| 0100 Pi Engineering/AutoSpec integration | Session tracking | Native sessions and workspace observations. Planning integration is tracked in #1255. |
 | 0110 Transparent dev fabric | COMPLETE (impl + gateway); cross-host live `BLOCKED_EXTERNAL` | `devfabric.py`, `fabric.py` (gateway/router/probe), `herdr-eng devfabric`, fabric+lease tests |
 | 0120 Unified test explorer | COMPLETE | `tests.py`, `herdr-eng tests`, adapter tests |
 | 0130 Woodpecker/Pileated CI | COMPLETE (impl + live); raw step-log text `BLOCKED_EXTERNAL` (WebSocket-only) | `ci.py`, `herdr-eng ci {repos,agents,pipelines,pipeline,logs,debug}`, CI tests |

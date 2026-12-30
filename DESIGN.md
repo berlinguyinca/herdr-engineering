@@ -10,7 +10,7 @@ Retain light neutral surfaces, green brand actions, restrained borders and seman
 Show more relevant work in the first viewport, prioritize cross-project attention, reduce scanning/scrolling, and keep selected detail beside its context where space permits. Non-goals: new telemetry, metric redefinition, a theme replacement, or free-form drag-and-drop. Success signals: usable content width, actionable first-row content, persistent operator density/layout choices, visible record count and preserved readability.
 
 ## Personas and jobs
-Engineering operators inspect agents/missions, find CI failures, compare hosts and open logs/conversations. Desktop supports parallel inspection; mobile supports triage and focused detail. This prioritization is inferred from current workflows and the user's request to use space better.
+Engineering operators inspect agents and project progress, find CI failures, compare hosts and open logs/conversations. Desktop supports parallel inspection; mobile supports triage and focused detail. This prioritization is inferred from current workflows and the user's request to use space better.
 
 ## Information architecture
 Preserve current routes and deep links. Proposed CI subviews: Health, Runs & pipelines, Tests. Services retain explicit ownership scopes. Navigation grouping and drawer are proposals; do not remove routes. Overview prioritizes attention, current work and CI, with compact fleet context.

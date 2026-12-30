@@ -1,5 +1,7 @@
 # START HERE
 
+See the [project, milestone and session contract](docs/contracts/project-planning.md) for planning and execution identity.
+
 This bundle is the single implementation program for **HerdR Engineering / Super HerdR**.
 
 ## Canonical repository
@@ -25,7 +27,7 @@ The older planned `berlinguyinca/herdr-powerpack` repository is superseded befor
 - Herdr is external. Do not fork or reimplement it.
 - Use current native Herdr multi-machine and Pi integration primitives first.
 - HerdR Engineering is not an agent scheduler.
-- Pi Engineering remains mission/orchestration authority.
+- Pi Engineering owns task execution and orchestration.
 - AutoSpec remains spec/issue workflow authority.
 - Tern remains inference/GPU authority.
 - Woodpecker/Pileated remains CI execution authority.
