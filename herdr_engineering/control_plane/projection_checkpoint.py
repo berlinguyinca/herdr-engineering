@@ -24,14 +24,19 @@ from .stream_policy import CORE_TYPES
 # way that alters restored state. See
 # docs/operations/projection-schema-version.md. A reducer-file change without a
 # bump or an explicit NO_STATE_CHANGE marker fails the guard test.
+# NO_STATE_CHANGE: board summaries are read-only and use existing session and host records.
 # NO_STATE_CHANGE: command receipt output changes only. Stored envelopes and replay are unchanged.
 # NO_STATE_CHANGE: decision snapshots and resolutions have their own SQL tables outside journal replay.
+# NO_STATE_CHANGE: opt-in session graph writes affect future events only. Stored graph replay is unchanged.
 # v4 preserves native workspace identity and label on session replay.
+# NO_STATE_CHANGE: publishing in an isolated process uses the identical projection and codec.
 PROJECTION_SCHEMA_VERSION = 4
-# NO_STATE_CHANGE: the local JSONL journal is independent of database projection recovery.
+# NO_STATE_CHANGE: provider scope validation affects new admissions only. Stored events replay unchanged.
 # NO_STATE_CHANGE: candidate comparisons are read-only fork views. Tool classification and process discovery run outside replay.
+# NO_STATE_CHANGE: scope checks constrain memory reads without modifying checkpoint data.
 # NO_STATE_CHANGE: removing the standalone Pi collector command leaves all recovery paths unchanged.
 # NO_STATE_CHANGE: assistant tool grants and proposal visibility do not participate in journal replay.
+# NO_STATE_CHANGE: the local JSONL journal is independent of database projection recovery.
 # NO_STATE_CHANGE: Removing a CLI snapshot publisher changes no ingested event format or replay code.
 # NO_STATE_CHANGE: calendar deadline and drill-down reads do not alter the stored session projection.
 # NO_STATE_CHANGE: private replay rows are released after recovery. Export reconstructs the same private history.

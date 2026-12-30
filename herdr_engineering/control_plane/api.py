@@ -3707,6 +3707,16 @@ def _make_handler(server, public=False, operator=False, fabric=False):
 
         def _api_get(self, parts, resource):
             r = server.repo
+            if resource == "boards":
+                if (not server._keys or len(self.headers.get_all("X-API-Key") or []) != 1
+                        or self._role() not in ("viewer", "operator")):
+                    return self._json({"error": "authenticated board access required"}, 403)
+                if len(parts) != 4:
+                    return self._json({"error": "not found"}, 404)
+                if "?" in self.path:
+                    return self._json({"error": "unsupported board filter"}, 400)
+                from .console_boards import snapshot
+                return self._json(snapshot(server, self._lineage_handoffs()))
             if resource in ("projects", "timeline"):
                 if (not server._keys or len(self.headers.get_all("X-API-Key") or []) != 1
                         or self._role() not in ("viewer", "operator")):
@@ -3756,6 +3766,9 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                         attention=_q(self.path, "attention") == "1", cursor=_q(self.path, "cursor"),
                         limit=_qint(self.path, "limit", 50), extra=extra))
                 return self._json({"handoffs": server.handoffs.list(state=_q(self.path, "state"))})
+            if resource == "scheduler" and parts[4:] == ["capacity"]:
+                from .cluster_reservations import route as capacity_route
+                return capacity_route(self, server)
             if resource == "scheduler":
                 if len(parts) == 4:
                     return self._json({**server.scheduler.overview(), "admission_enabled": server.scheduler_admission})
@@ -4523,6 +4536,9 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                     else:
                         result = server.publication_controller.revoke(parts[4], actor=self._resource_principal())
                     return self._json(result)
+            if resource == "scheduler" and parts[4:] == ["capacity"]:
+                from .cluster_reservations import route as capacity_route
+                return capacity_route(self, server)
             if resource == "scheduler":
                 body = self._read_json() or {}
                 principal = self._resource_principal()

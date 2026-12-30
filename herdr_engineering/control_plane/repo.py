@@ -636,7 +636,9 @@ class ControlPlaneRepo:
         return self._host_aliases.get(host_id, host_id)
 
     def _present_host_id(self, record):
-        if record and record.get("host_id") in self._host_aliases:
+        if record and record.get("host_id") is not None and not isinstance(record["host_id"], str):
+            record["host_id"] = None
+        elif record and record.get("host_id") in self._host_aliases:
             record["host_id"] = self._host_aliases[record["host_id"]]
         return record
 
@@ -1228,6 +1230,9 @@ class ControlPlaneRepo:
     def list_hosts(self):
         """Machines only: container ids with no tailnet address are kept in the store but never listed."""
         hosts = [self._with_problems(h) for h in self._merged_hosts().values() if not self._is_container_id(h)]
+        for host in hosts:
+            if not isinstance(host.get("host_name"), str):
+                host["host_name"] = str(host.get("host_id") or "")
         return _sort_by(hosts, "host_name")
 
     def host_snapshot(self, host_id):
