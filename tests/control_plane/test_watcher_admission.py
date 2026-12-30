@@ -157,6 +157,34 @@ def test_authenticated_stop_and_owner_only_release(database, checkpoints):
             assert call(operator, {}, path=report)[0] == 404
         assert call(operator, path="weekly")[1]["classes"] == []
         assert call(operator, path="status")[1]["targets"] == []
+
+        def board(key):
+            request = Request(
+                f"http://127.0.0.1:{server.port}/api/v1/boards", headers={"X-API-Key": key}
+            )
+            with urlopen(request, timeout=5) as response:
+                return json.load(response)["health"]["watchers"]
+
+        assert board(viewer)["stopped"] is False
+        assert "targets" not in board(viewer)
+        rule = approved(database)
+        gate = WatcherGate(conn, notify=server._broadcast)
+        stream_url = f"http://127.0.0.1:{server.port}/api/v1/events/stream"
+        with urlopen(Request(stream_url, headers={"X-API-Key": operator}), timeout=5) as stream:
+            assert b"StreamConnected" in stream.readline()
+            stream.readline()
+            held = run(gate.reserve(rule, "from-board"))
+            assert b"WatcherStatusChanged" in stream.readline()
+            stream.readline()
+            [target_row] = board(operator)["targets"]
+            assert target_row["state"] == "fixing"
+            assert target_row["limit"] == 3 and target_row["window_seconds"] == 21600
+            assert target_row["attempts_in_window"] == 1
+            run(gate.finish(held.attempt_id))
+            assert b"WatcherStatusChanged" in stream.readline()
+            assert board(operator)["targets"][0]["state"] == "settled"
+            assert "pi-launcher" not in json.dumps(board(viewer))
+
         assert call(viewer, {"stopped": True})[0] == 403
         if not checkpoints:
             source._run(source._conn.close())

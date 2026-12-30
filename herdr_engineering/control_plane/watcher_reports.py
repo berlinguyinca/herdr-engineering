@@ -60,11 +60,23 @@ async def watcher_digest(conn):
 async def watcher_status(conn):
     async with conn.transaction(isolation="repeatable_read", readonly=True):
         now = await conn.fetchval("SELECT transaction_timestamp()")
+        state = await conn.fetchrow(
+            "SELECT stopped,generation FROM watcher_control WHERE singleton"
+        )
+        if not state:
+            return {"available": False, "stopped": None}
         rows = await conn.fetch(
             """WITH latest AS (
-            SELECT DISTINCT ON (target) target,action,admitted_at,finished_at,failure_code,expires_at,generation
-            FROM watcher_attempt ORDER BY target,admitted_at DESC,settlement_id DESC)
+            SELECT DISTINCT ON (target) target,action,admitted_at,finished_at,failure_code,expires_at,generation,
+                attempt_limit,
+                window_seconds AS duration
+            FROM watcher_attempt ORDER BY target,admitted_at DESC,settlement_id DESC,attempt_id DESC)
             SELECT coalesce(e.target,l.target) AS target,l.action,l.admitted_at,e.reason,
+                l.attempt_limit AS "limit",l.duration AS window_seconds,
+                CASE WHEN l.duration IS NOT NULL THEN
+                  (SELECT count(*) FROM watcher_attempt h WHERE h.target=l.target
+                   AND h.admitted_at>$1::timestamptz-l.duration*interval '1 second' AND h.admitted_at<=$1)
+                END AS attempts_in_window,
                 CASE WHEN e.target IS NOT NULL THEN 'needs_decision'
                      WHEN l.finished_at IS NULL AND (c.stopped OR c.generation<>l.generation) THEN 'stopped'
                      WHEN l.finished_at IS NULL AND l.expires_at>$1 THEN 'fixing'
@@ -72,13 +84,14 @@ async def watcher_status(conn):
                      WHEN l.failure_code IS NOT NULL THEN 'failed'
                      ELSE 'settled' END AS state,
                 (SELECT count(*) FROM watcher_attempt w WHERE w.target=coalesce(e.target,l.target)
-                   AND w.admitted_at>$1-interval '24 hours') AS attempts
+                   AND w.admitted_at>$1::timestamptz-interval '24 hours') AS attempts
             FROM latest l FULL JOIN (SELECT * FROM watcher_escalation WHERE resolved_at IS NULL) e USING(target)
             CROSS JOIN watcher_control c
             ORDER BY (e.target IS NOT NULL) DESC,l.admitted_at DESC,coalesce(e.target,l.target) LIMIT 101""",
             now,
         )
         return {
+            **dict(state),
             "as_of": now.isoformat(),
             "truncated": len(rows) > 100,
             "window_seconds": 86400,

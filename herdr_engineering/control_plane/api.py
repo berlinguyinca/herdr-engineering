@@ -3734,7 +3734,7 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                 if "?" in self.path:
                     return self._json({"error": "unsupported board filter"}, 400)
                 from .console_boards import snapshot
-                return self._json(snapshot(server, self._lineage_handoffs()))
+                return self._json(snapshot(server, self._lineage_handoffs(), operator=self._role()=="operator"))
             if resource in ("projects", "timeline"):
                 if (not server._keys or len(self.headers.get_all("X-API-Key") or []) != 1
                         or self._role() not in ("viewer", "operator")):
@@ -6074,6 +6074,9 @@ def _make_handler(server, public=False, operator=False, fabric=False):
         # ------------------------------------------------------------ SSE
         def _sse_readable(self, event) -> bool:
             """Artifact events reach only subscribers who may read that artifact (same rule as the per-entity stream)."""
+            if isinstance(event,dict) and event.get("entity_type") == "watcher_status":
+                from .watcher_admission import can_view
+                return can_view(self,server) and self._role()=="operator"
             if isinstance(event, dict) and event.get("entity_type") == "watcher_control":
                 from .watcher_admission import can_view
                 return can_view(self, server)

@@ -81,6 +81,7 @@ class Envelope:
 class Admission:
     reason: str
     attempt_id: UUID | None = None
+    escalated: bool = False
 
     @property
     def admitted(self) -> bool:
@@ -94,8 +95,25 @@ class WatcherGate:
     The caller must recheck current() before side effects and during execution.
     """
 
-    def __init__(self, conn: asyncpg.Connection):
+    def __init__(self, conn: asyncpg.Connection, *, notify=None):
         self.conn = conn
+        self.notify = notify
+
+    def _changed(self):
+        if self.notify is not None:
+            try:
+                self.notify(
+                    {
+                        "entity_type": "watcher_status",
+                        "entity_id": "targets",
+                        "event_type": "WatcherStatusChanged",
+                        "sequence": 0,
+                        "payload": {},
+                    }
+                )
+            except Exception:
+                # The transaction already committed. A missing hint requires a snapshot.
+                pass
 
     async def state(self, *, lock=False):
         query = "SELECT stopped,generation FROM watcher_control WHERE singleton"
@@ -150,6 +168,12 @@ class WatcherGate:
             return bool(at and pc.match(rule.policy, rule.request(at.timestamp())).matched)
 
     async def reserve(self, rule: Envelope, operation_id: str) -> Admission:
+        result = await self._reserve(rule, operation_id)
+        if result.admitted or result.escalated:
+            self._changed()
+        return result
+
+    async def _reserve(self, rule: Envelope, operation_id: str) -> Admission:
         identifier(operation_id)
         if not isinstance(rule, Envelope):
             return Admission("no_envelope")
@@ -208,7 +232,7 @@ class WatcherGate:
             )
             if max(counts.values()) >= rule.limit:
                 await self._escalate(rule.target, rule.agent, rule.project, "cap_exhausted", None)
-                return Admission("cap_exhausted")
+                return Admission("cap_exhausted", escalated=True)
             attempt = uuid4()
             expires = min(
                 now + timedelta(seconds=rule.window_seconds),
@@ -216,8 +240,8 @@ class WatcherGate:
             )
             await self.conn.execute(
                 """INSERT INTO watcher_attempt(attempt_id,operation_id,generation,target,agent,
-                project,action,policy_name,currency,cost,admitted_at,expires_at,audit,envelope_digest)
-                VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)""",
+                project,action,policy_name,currency,cost,admitted_at,expires_at,audit,envelope_digest,attempt_limit,window_seconds)
+                VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)""",
                 attempt,
                 operation_id,
                 state["generation"],
@@ -232,6 +256,8 @@ class WatcherGate:
                 expires,
                 json.dumps(pc.audit_record(decision, request)),
                 rule.fingerprint(),
+                rule.limit,
+                rule.window_seconds,
             )
             return Admission("admitted", attempt)
 
@@ -300,6 +326,8 @@ class WatcherGate:
                         failure_code,
                     )
 
+        self._changed()
+
 
 def can_view(handler, server):
     return (
@@ -350,24 +378,8 @@ def route_stop(handler, server, parts):
             return await gate.state()
         return await gate.set_stop(requested, actor=actor, expected_generation=generation)
 
-    async def pooled():
-        pool = await source._get_pool()
-        async with pool.acquire(timeout=5) as conn:
-            return await operate(conn)
-
-    async def fallback():
-        if source._conn is None or source._conn.is_closed():
-            if not source._dsn:
-                raise RuntimeError("watcher storage unavailable")
-            source._conn = await asyncpg.connect(source._dsn, timeout=5)
-        return await operate(source._conn)
-
     try:
-        if isinstance(source, PostgresSource):
-            with source._query_lock:
-                result = source._run(fallback())
-        else:
-            result = source.run(pooled())
+        result = _query(source, operate)
     except ValueError:
         return handler._json({"error": "refresh watcher control state"}, 409)
     except Exception:
@@ -389,3 +401,38 @@ def route_stop(handler, server, parts):
             "release_configured": bool(server.watcher_stop_owner),
         }
     )
+
+
+def _query(source, operate):
+    from .bridge import PostgresSource
+
+    async def pooled():
+        pool = await source._get_pool()
+        async with pool.acquire(timeout=5) as conn:
+            return await operate(conn)
+
+    async def fallback():
+        if source._conn is None or source._conn.is_closed():
+            if not source._dsn:
+                raise RuntimeError("watcher storage unavailable")
+            source._conn = await asyncpg.connect(source._dsn, timeout=5)
+        return await operate(source._conn)
+
+    if isinstance(source, PostgresSource):
+        with source._query_lock:
+            return source._run(fallback())
+    return source.run(pooled())
+
+
+def board_health(server, *, operator):
+    async def read(conn):
+        if operator:
+            from .watcher_reports import watcher_status
+
+            return await watcher_status(conn)
+        return await WatcherGate(conn).state()
+
+    try:
+        return {"available": True, **_query(server.repo._durable_history, read)}
+    except Exception:
+        return {"available": False, "stopped": None}

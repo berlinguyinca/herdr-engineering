@@ -123,8 +123,9 @@ Review the interruption and its recorded reason. Routine admissions remain
 in the audit ledger. Resolving the card alone never resumes a paused target.
 
 Operators can read `GET /api/v1/watchers/status` for up to 100 targets.
-Attempts are counted over the last 24 hours. This display window is
-independent of each configured admission cap. A settled command does not
+The 24-hour total is separate from the last admitted limit and rolling
+attempt count. Earlier receipts show an unknown limit. Check the
+[board access rules](console-boards.md) for stop state and refresh behavior. A settled command does not
 certify target health. A lapsed, unfinished attempt stays unknown.
 
 `GET /api/v1/watchers/weekly` summarizes settled attempts admitted over
