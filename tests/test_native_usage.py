@@ -254,3 +254,24 @@ def test_preexisting_oversize_or_foreign_files_are_never_replaced(tmp_path):
         with pytest.raises(ValueError):
             publish_report(path, "alice", [])
         assert path.read_text() == original
+
+
+def test_concurrent_new_publishers_cannot_replace_another_owner(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    barrier = Barrier(6)
+    path = tmp_path / "usage.json"
+
+    def publish(owner):
+        barrier.wait(timeout=10)
+        try:
+            publish_report(path, owner, [])
+            return owner
+        except ValueError:
+            return None
+
+    with ThreadPoolExecutor(6) as pool:
+        successes = [v for v in pool.map(publish, [f"owner{i}" for i in range(6)]) if v]
+    assert successes == [json.loads(path.read_text())["owner"]]
+    assert list(tmp_path.iterdir()) == [path]

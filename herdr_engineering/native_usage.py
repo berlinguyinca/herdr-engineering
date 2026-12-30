@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import stat
@@ -104,8 +105,20 @@ def publish_report(path: Path, owner: str, accounts: list[dict]) -> None:
     parent = path.parent.lstat()
     if not stat.S_ISDIR(parent.st_mode) or parent.st_uid != os.getuid() or parent.st_mode & 0o077:
         raise ValueError("Expected an owner-only directory")
+    fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        if not os.path.samestat(parent, os.fstat(fd)):
+            raise ValueError("Report directory changed")
+        _publish_locked(path, owner, accounts)
+    finally:
+        os.close(fd)
+
+
+def _publish_locked(path: Path, owner: str, accounts: list[dict]) -> None:
     if path.is_symlink():
         raise ValueError("Expected dedicated report")
+    meta = None
     if path.exists():
         with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
             meta = os.fstat(stream.fileno())
@@ -139,7 +152,18 @@ def publish_report(path: Path, owner: str, accounts: list[dict]) -> None:
             stream.write(raw)
             stream.flush()
             os.fsync(stream.fileno())
-            os.replace(temp, path)
+            if meta is None:
+                try:
+                    os.link(temp, path)
+                except FileExistsError as exc:
+                    raise ValueError("Report destination appeared during export") from exc
+            else:
+                if (
+                    not os.path.samestat(path.lstat(), meta)
+                    or path.lstat().st_ctime_ns != meta.st_ctime_ns
+                ):
+                    raise ValueError("Report destination changed during export")
+                os.replace(temp, path)
         finally:
             temp.unlink(missing_ok=True)
 
