@@ -246,16 +246,17 @@ class RecoveryTransport(PiTransport):
         return reply["result"]
 
 
-def refresh_interactive(transport, target, entry, current, save, sleep):
+def refresh_interactive(transport, target, entry, current, save, sleep, *, plan, model):
     """SDK reload preserves original flags/tools; adopt only a same-process new handler."""
     expected = entry["identity"]
 
-    def check(allow_picker=False):
+    def check(allow_picker=False, after_reload=False):
         fresh = transport.observe(target, entry["paneId"])
         if (
             any(fresh.get(k) != expected[k] for k in IDENTITY if k != "instanceId")
             or fresh.get("lastAssistantId") != entry["baseline"]
             or fresh.get("sessionControl") is not True
+            or (not after_reload and fresh.get("instanceId") != expected["instanceId"])
             or fresh.get("currentTool")
             or fresh.get("agentStatus") not in ("idle", "done")
             or fresh.get("runtime", {}).get("interactiveIdle") is False
@@ -264,6 +265,8 @@ def refresh_interactive(transport, target, entry, current, save, sleep):
             or (not allow_picker and fresh.get("promptReady") is not True)
         ):
             raise ValueError("same-process reload proof unavailable")
+        if not allow_picker:
+            _confirm_recovery(plan, fresh, model)
         return fresh
 
     if current.get("modelPicker") is True:
@@ -278,7 +281,7 @@ def refresh_interactive(transport, target, entry, current, save, sleep):
     save()
     transport.command(target, entry["paneId"], "/reload")
     sleep(1)
-    fresh = check()
+    fresh = check(after_reload=True)
     if fresh.get("reloadAck") is not True:
         raise ValueError("native reload acknowledgement unavailable")
     entry["identity"] = proof(fresh)
@@ -689,7 +692,14 @@ def apply_recovery(
                 current = _fresh(transport, target, entry, settled=False)
                 if current.get("modelPicker") is True:
                     current = refresh_interactive(
-                        transport, target, entry, current, lambda: store.write(plan), sleep
+                        transport,
+                        target,
+                        entry,
+                        current,
+                        lambda: store.write(plan),
+                        sleep,
+                        plan=plan,
+                        model=model,
                     )
                     current = _fresh(transport, target, entry)
                     _confirm_recovery(plan, current, model)

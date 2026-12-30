@@ -422,7 +422,10 @@ def test_native_receipt_without_top_level_ok_is_valid():
 
 
 @pytest.mark.parametrize("after_reload", [{}, {"failure": None}, {"models": []}])
-def test_model_picker_refreshes_in_place_once_then_continues(tmp_path, after_reload):
+@pytest.mark.parametrize("changed_before", [False, True])
+def test_model_picker_refreshes_in_place_once_then_continues(
+    tmp_path, after_reload, changed_before
+):
     wire, store, plan = setup(tmp_path)
     original = wire.command
     refreshed = False
@@ -430,6 +433,8 @@ def test_model_picker_refreshes_in_place_once_then_continues(tmp_path, after_rel
     def keys(target, pane, key):
         wire.events.append((wire.clock.now(), key))
         wire.state.update(modelPicker=False, promptReady=True)
+        if changed_before:
+            wire.state["runtime"]["pending"] = True
 
     def command(*args):
         nonlocal refreshed
@@ -445,6 +450,9 @@ def test_model_picker_refreshes_in_place_once_then_continues(tmp_path, after_rel
     wire.keys = keys
     wire.command = command
     report = apply(wire, store, plan)
+    if changed_before:
+        assert [e[1] for e in wire.events] == ["/model metabolomics/working", "esc"]
+        return
     if after_reload:
         assert [e[1] for e in wire.events] == ["/model metabolomics/working", "esc", "/reload"]
         return
