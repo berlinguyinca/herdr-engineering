@@ -234,8 +234,13 @@ class DelegationConsumer:
     def on_cancel(self, d: DelegationRequest, actor: str) -> None:
         """Called by ``cancel_delegation`` after the delegation is ``cancelled``. A queued/claimed/accepted handoff is
         cancelled too. If a hand-off is in flight, the dispatcher sees ``cancelled`` and cancels it itself."""
-        if d.kind in KINDS and not adapter_owned(d) and (d.correlation or {}).get("dispatch"):
-            self._cancel_handoff(handoff_id_for(d.delegation_id), actor)
+        dispatch = (d.correlation or {}).get("dispatch") or {}
+        hid = handoff_id_for(d.delegation_id)
+        # A retired producer cannot dispatch new work. Preserve the owner's
+        # ability to stop a handoff already issued for this exact record.
+        issued = dispatch.get("state") == "handed_off" and dispatch.get("handoff_id") == hid
+        if dispatch and not adapter_owned(d) and (d.kind in KINDS or issued):
+            self._cancel_handoff(hid, actor)
 
     # -- background ----------------------------------------------------------------------------------------
     def sweep(self, *, limit: int = 50) -> dict[str, int]:

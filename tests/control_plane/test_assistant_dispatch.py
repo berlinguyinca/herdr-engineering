@@ -356,3 +356,15 @@ def test_unrecognized_saved_proposals_are_not_actionable_or_reinterpreted(world)
     assert x not in svc.list_proposals(tenant_id=x.tenant_id, user_id=x.user_id)
     assert h.call("alice", "GET", f"/api/v1/assistant-proposals/{x.proposal_id}/preview")[0] == 404
     assert not handoffs(h)
+
+
+def test_retired_kind_can_cancel_its_already_dispatched_handoff(world):
+    h, svc, svr = world
+    d = approved_delegation(h, svc)
+    route = f"/api/v1/assistant-delegations/{d.delegation_id}"
+    assert h.call("alice", "POST", route + "/dispatch", {})[0] == 200
+    d.kind = "retired"
+    svc.store.put_delegation(d)
+    assert h.call("alice", "POST", route + "/cancel", {})[0] == 200
+    assert svr.handoffs.get(f"assistant.{d.delegation_id}")["state"] == "cancelled"
+    assert not handoffs(h, "queued")
