@@ -527,9 +527,11 @@ export function mountOverview(container, client, { freshness = () => null, workC
     container.querySelectorAll('[data-overview-stamp]').forEach(el=>{el.textContent=formatDuration(Math.max(0,now-Date.parse(el.dataset.overviewStamp)));});
   }
   function activityGap(events) {
-    if (!states.activity?.loaded || events.length < 50) return false;
+    // The activity endpoint applies visibility checks after limiting rows.
+    // A partial page can lose all previous event IDs just like a full page.
+    if (!states.activity?.loaded) return false;
     const previous = new Set(records(data.events).map(e=>e.event_id).filter(Boolean));
-    return !records(events).some(e=>previous.has(e.event_id));
+    return previous.size > 0 && !records(events).some(e=>previous.has(e.event_id));
   }
   const terminalEvents = new Set();
   const pendingEvents = new Set();
