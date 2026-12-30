@@ -386,3 +386,57 @@ def test_performance_preserves_normalized_session_paths(path,stored):
         assert result["cache_groups"]
     for row in result["cache_groups"]+result["execution_trends"]+result["execution_trends"][0]["samples"]:
         assert row["related_sessions"]==[{"session_id":"s"}]
+
+
+def _mixed_provider_view(matched, *, urls=None, inventory_url="https://ci"):
+    """Two runs of one repository; only the runs in `matched` have a retained provider pipeline."""
+    from herdr_engineering.control_plane.ci_performance import annotate_performance
+
+    repo = ControlPlaneRepo(now=lambda: NOW)
+    inventory = [{"id": 17, "repository": "org/app", "provider_url": inventory_url,
+                  "forge_url": "https://github.com/org/app"}]
+    for n in matched:
+        repo.observe_ci_pipeline(dict(repository="org/app", provider_repo_id=17, run_number=n, branch="main",
+                                      revision="a" * 40, provider_url=(urls or {}).get(n, "https://ci"),
+                                      forge_url="https://github.com/org/app"))
+    repo.upsert_session("s", repository_id="github.com/org/app", commit_sha="a" * 40)
+    for n in (1, 2):
+        ingest(repo, cache(n, pipeline=str(n), wall_seconds=90), timing(n))
+    return annotate_performance(repo.ci_performance(inventory=inventory), repo, inventory, {"org/app": "Python"})
+
+
+@pytest.mark.parametrize("matched", [1, 2])
+def test_telemetry_without_a_retained_pipeline_is_not_a_provider_conflict(matched):
+    result = _mixed_provider_view([matched])
+    group, = result["cache_groups"]
+    assert group["sample_count"] == 2
+    assert group["provider_url"] == "https://ci"
+    assert group["repository_id"] == "github.com/org/app"
+    assert not group["repository_identity_conflict"]
+    # One run has no known commit, so the group as a whole still cannot claim a session.
+    assert group["revision"] is None and group["related_sessions"] == []
+
+
+def test_distinct_provider_urls_remain_a_conflict():
+    result = _mixed_provider_view([1, 2], urls={2: "https://other-ci"}, inventory_url=None)
+    group, = result["cache_groups"]
+    assert group["provider_url"] is None
+    assert group["repository_identity_conflict"] is True
+    assert group["related_sessions"] == []
+
+
+@pytest.mark.parametrize("conflicted", [1, 2])
+def test_group_does_not_borrow_a_forge_identity_withheld_by_a_conflicted_run(conflicted):
+    from herdr_engineering.control_plane.ci_performance import performance
+
+    pipelines = [dict(repository="org/app", provider_repo_id=17, run_number=n, branch="main", project_id="p",
+                      provider_url="https://ci", repository_identity_conflict=n == conflicted,
+                      repository_id=None if n == conflicted else "github.com/org/app",
+                      forge_host=None if n == conflicted else "github.com") for n in (1, 2)]
+    records = [dict(record_type="cache-operation-v1", repository="org/app", run_number=n, kind="uv",
+                    operation="restore", outcome="hit", ingested_at=datetime.fromtimestamp(NOW, UTC).isoformat())
+               for n in (1, 2)]
+    group, = performance(records, pipelines, now=NOW, persistence="durable")["cache_groups"]
+    assert group["repository_identity_conflict"] is True
+    assert group["repository_id"] is None and group["forge_host"] is None
+    assert group["provider_url"] == "https://ci"

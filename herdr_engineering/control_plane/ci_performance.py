@@ -200,11 +200,19 @@ def performance(records, pipelines, *, now, persistence, repository=None, branch
 
     def group_metadata(rows):
         result = metadata(rows[0])
-        conflict = any(row.get("repository_identity_conflict") for row in rows)
+        withheld = conflict = any(row.get("repository_identity_conflict") for row in rows)
         for key in ("provider_url", "repository_id", "forge_host"):
-            if any(row.get(key) != result[key] for row in rows):
+            # Telemetry without a retained pipeline lacks these fields; only two different values disagree.
+            known = [row for row in rows if row.get(key) is not None]
+            # A conflicted row withheld its forge identity, so the group must not take one from another row.
+            if len({row[key] for row in known}) > 1 or (
+                    withheld and key != "provider_url" and len(known) < len(rows)):
                 conflict = True
                 result[key] = None
+            elif known:
+                result[key] = known[0][key]
+                if key == "repository_id":
+                    result["repository_id_format"] = known[0].get("repository_id_format")
         if conflict:
             result["repository_identity_conflict"] = True
         revisions = {None if row.get("commit_identity_conflict") else _commit(row) for row in rows}
