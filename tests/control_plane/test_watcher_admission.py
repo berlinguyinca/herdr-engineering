@@ -114,7 +114,10 @@ def test_authenticated_stop_and_owner_only_release(database, checkpoints):
         dsn=f"postgresql://t@/postgres?host={socket}", use_checkpoints=checkpoints
     )
     repo = ControlPlaneRepo()
+    from herdr_engineering.control_plane.projection_history import PostgresHistory
+
     load_into(repo, source)
+    assert isinstance(repo._durable_history, PostgresHistory if checkpoints else PostgresSource)
     owner, operator, viewer = (secrets.token_hex(32) for _ in range(3))
     owner_id = "key:" + hashlib.sha256(owner.encode()).hexdigest()[:12]
     server = ControlPlaneServer(
@@ -287,3 +290,25 @@ def test_settlement_order_survives_wall_clock_changes(database):
         assert attempt.admitted
         run(gate.finish(attempt.attempt_id, failure_code="timeout"))
     assert run(conn.fetchval("SELECT reason FROM watcher_escalation")) == "repeated_failure"
+
+
+def test_mutations_cannot_report_success_inside_an_outer_transaction(database):
+    _, conn, run = database
+    socket = run(conn.fetchval("SHOW unix_socket_directories"))
+    gate = WatcherGate(conn)
+    row = run(gate.reserve(target(), "before"))
+
+    async def check():
+        client = await asyncpg.connect(f"postgresql://t@/postgres?host={socket}")
+        try:
+            async with conn.transaction():
+                with pytest.raises(RuntimeError):
+                    await gate.set_stop(True, actor="operator")
+                with pytest.raises(RuntimeError):
+                    await gate.finish(row.attempt_id)
+                assert not (await WatcherGate(client).state())["stopped"]
+                assert await client.fetchval("SELECT finished_at IS NULL FROM watcher_attempt")
+        finally:
+            await client.close()
+
+    run(check())

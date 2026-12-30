@@ -105,6 +105,8 @@ class WatcherGate:
         identifier(actor)
         if type(stopped) is not bool:
             raise ValueError("explicit stop state required")
+        if self.conn.is_in_transaction():
+            raise RuntimeError("watcher mutations must commit before returning")
         async with self.conn.transaction(isolation="read_committed"):
             state = await self.state(lock=True)
             if not stopped and (
@@ -146,7 +148,7 @@ class WatcherGate:
         if not isinstance(rule, Envelope):
             return Admission("no_envelope")
         if self.conn.is_in_transaction():
-            raise RuntimeError("admission must commit before returning")
+            raise RuntimeError("watcher mutations must commit before returning")
         async with self.conn.transaction(isolation="read_committed"):
             state = await self.state(lock=True)
             if state["stopped"]:
@@ -240,6 +242,8 @@ class WatcherGate:
     async def finish(self, attempt_id: UUID, *, failure_code: str | None = None):
         if failure_code is not None:
             identifier(failure_code)
+        if self.conn.is_in_transaction():
+            raise RuntimeError("watcher mutations must commit before returning")
         async with self.conn.transaction(isolation="read_committed"):
             await self.state(lock=True)
             row = await self.conn.fetchrow(
