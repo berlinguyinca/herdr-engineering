@@ -111,7 +111,10 @@ def publish_report(path: Path, owner: str, accounts: list[dict]) -> None:
             meta = os.fstat(stream.fileno())
             if not stat.S_ISREG(meta.st_mode) or meta.st_uid != os.getuid() or meta.st_mode & 0o077:
                 raise ValueError("Expected a private report")
-            prior = json.loads(stream.read(1000001))
+            previous = stream.read(1_000_001)
+            if meta.st_size > 1_000_000 or len(previous) > 1_000_000:
+                raise ValueError("Existing report exceeds the size limit")
+            prior = json.loads(previous)
             if (
                 not isinstance(prior, dict)
                 or set(prior) != {"owner", "accounts"}

@@ -240,3 +240,17 @@ def test_documented_mapping_loads_in_the_real_fleet_schema(tmp_path):
     assert (
         NativeUsageExport.configure(config["native_usage"], config["usage"], 14).owner == "operator"
     )
+
+
+def test_preexisting_oversize_or_foreign_files_are_never_replaced(tmp_path):
+    path = tmp_path / "report"
+    valid = json.dumps({"owner": "alice", "accounts": []})
+    for original in (
+        valid.ljust(1000001) + "other data",
+        json.dumps({"owner": "bob", "accounts": []}),
+    ):
+        path.write_text(original)
+        path.chmod(0o600)
+        with pytest.raises(ValueError):
+            publish_report(path, "alice", [])
+        assert path.read_text() == original
