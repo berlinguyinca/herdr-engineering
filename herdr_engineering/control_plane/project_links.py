@@ -139,9 +139,11 @@ def _owner_path(value, host):
     return value
 
 
-def _qualified(value,host):
-    return (isinstance(value,str) and host is not None and len([part for part in value.strip().split("/") if part]) >= 3
-            and _origin(value.strip().split("/",1)[0])==host)
+def _qualified(value, host):
+    if not isinstance(value, str) or not host:
+        return False
+    parts = value.strip().rstrip("/").split("/")
+    return len(parts) >= 3 and (parts[0].lower() == host or _origin(parts[0]) == host)
 
 
 def _identities(record, *, inventory=None):
