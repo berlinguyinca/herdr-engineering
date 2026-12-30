@@ -207,3 +207,16 @@ def test_label_regex_cost_is_bounded(raw):
 def test_retired_visibility_is_private_for_untrusted_lifecycle_events():
     env = normalize_envelope(body(visibility_scope="mission", session_id="s"), PRINCIPAL, NOW)
     assert env["visibility_scope"] == "private"
+
+
+def test_retired_scope_is_rejected_without_invalidating_old_receipt():
+    from herdr_engineering.control_plane.envelope import SourceLedger, _content_hash
+
+    raw = body(visibility_scope="mission", session_id="s")
+    event = normalize_envelope(raw, PRINCIPAL, NOW)
+    prior = dict(event, visibility_scope=raw["visibility_scope"])
+    prior["content_hash"] = _content_hash(raw, prior)
+    ledger = SourceLedger()
+    ledger.commit(prior)
+    assert event["visibility_scope"] == "private"
+    assert ledger.check(event) == "duplicate"
