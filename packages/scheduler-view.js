@@ -1,4 +1,5 @@
 import { bindCapacity } from './cluster-capacity.js';
+import { bindCapacityReport } from './capacity-report.js';
 import { escapeHtml as esc } from './herdr-web-components/util.js';
 import { formatTimestamp } from './herdr-web-components/format.js';
 import { skeleton } from './motion.js';
@@ -21,7 +22,7 @@ const capturePolicy = host => host && ['allow_tags', 'deny_tags'].every(key =>
   ? { host_uid: host.host_uid, allow_tags: [...host.policy.allow_tags], deny_tags: [...host.policy.deny_tags] } : null;
 
 export function mountScheduling(container, client, { freshness = () => null } = {}) {
-  let disposeCapacity;
+  let disposeCapacity, disposeReport;
   let disposed = false, controller = null, planController = null, policyController = null, loaded = false;
   let reading = null, epoch = 0, latest = { hosts: [] }, reloadBusy = false, requiresReload = false, policyBase = null;
   container.innerHTML = '<p data-scheduler-status role="status"></p><div data-scheduler-content></div><button type="button" data-scheduler-retry hidden>Retry</button>';
@@ -83,6 +84,7 @@ export function mountScheduling(container, client, { freshness = () => null } = 
       if (!loaded) {
         content.innerHTML = renderSchedulingView(data);
         disposeCapacity = bindCapacity(content.querySelector('[data-cluster-capacity]'),client);
+        disposeReport = bindCapacityReport(content.querySelector('[data-capacity-report]'), client);
       }
       else {
         const template = container.ownerDocument.createElement('template');
@@ -184,7 +186,7 @@ export function mountScheduling(container, client, { freshness = () => null } = 
   retry.addEventListener('click', refresh);
   const stop = pollWhileVisible(refresh, 30000);
   void refresh();
-  return { refresh, dispose() { disposed = true; disposeCapacity?.(); stop(); controller?.abort(); planController?.abort(); policyController?.abort();
+  return { refresh, dispose() { disposed = true; disposeCapacity?.(); disposeReport?.(); stop(); controller?.abort(); planController?.abort(); policyController?.abort();
     container.removeEventListener('submit', submit); container.removeEventListener('input', edit);
     container.removeEventListener('change', edit); container.removeEventListener('click', click); } };
 }
@@ -267,6 +269,12 @@ export function renderSchedulingView(payload) {
         <thead><tr><th scope="col">Request</th><th scope="col">Family</th><th scope="col">State</th><th scope="col">Host</th><th scope="col">Requested</th><th scope="col">Explanation</th></tr></thead>
         <tbody data-scheduler-history>${historyRows(payload?.history || [])}</tbody></table></div>
     </section>
+    <details data-capacity-report class="hd-card">
+      <summary>Slurm capacity</summary>
+      <p>What each cluster reports as free, next to the nightly planner's reservation. Reading starts no jobs.</p>
+      <div data-report></div><p role="status" data-report-status></p>
+      <button type="button" class="hd-btn hd-btn--ghost" data-report-refresh>Refresh capacity</button>
+    </details>
     <details data-cluster-capacity class="hd-card">
       <summary>Slurm reservations</summary>
       <p>Set limits for the nightly planner. Zero jobs pauses all new reservations. Zero CPUs or memory pauses a cluster. Existing holds continue until released.</p>

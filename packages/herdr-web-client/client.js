@@ -579,6 +579,10 @@ export class HerdrClient {
     return this.request('/api/v1/scheduler/capacity', body ? { method: 'POST', body, signal } : { signal });
   }
 
+  schedulerCapacityReport({ signal } = {}) {
+    return this.request('/api/v1/scheduler/capacity/report', { signal });
+  }
+
   schedulerOverview({ signal } = {}) {
     return this.request('/api/v1/scheduler', { signal });
   }

@@ -104,3 +104,30 @@ connection. Only a new successful hold permits a first attempt. After an
 uncertain submission, reconcile the actual job before releasing its hold
 or issuing another operation. Use `release` only after confirming the work
 ended or never started. No external launcher is enabled by this change.
+
+## Slurm capacity
+
+Open **Scheduling → Slurm capacity** to compare what each cluster reports as free
+with its reservation. The server runs one fixed `sinfo` command over SSH, at most
+once a minute per cluster. It reads the clusters listed under
+`personal_assistant.placement.slurm.clusters` with `assistant_use: true`. Give a
+reservation the same alias as the cluster `id` to see both together.
+
+| Status | Meaning |
+| --- | --- |
+| `fresh` | The cluster answered. A zero means nothing is free |
+| `stale` | The last read failed. The previous answer is shown with its time, for up to 15 minutes |
+| `unavailable` | No answer in the last 15 minutes. Free capacity is unknown |
+| `not_configured` | There is a reservation but no cluster to read |
+
+- A node in several partitions counts once in the cluster total.
+- Only responding `idle` and `mixed` nodes in an open partition count.
+- GPUs on a node with allocated CPUs are listed as unconfirmed, because `sinfo`
+  does not say which are in use.
+- Memory is what the node's operating system reports as free, capped at the size
+  Slurm has for the node. Slurm may still have promised part of it to a job.
+- Rows that cannot be read are left out and counted.
+
+`GET /api/v1/scheduler/capacity/report` serves viewers and operators. It never
+returns login hosts or node names, and it never submits, holds or releases anything.
+If the reservation storage is down, observed capacity is still returned.
