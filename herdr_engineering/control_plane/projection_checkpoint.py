@@ -31,6 +31,7 @@ PROJECTION_SCHEMA_VERSION = 4
 # NO_STATE_CHANGE: Removing a CLI snapshot publisher changes no ingested event format or replay code.
 # NO_STATE_CHANGE: calendar deadline and drill-down reads do not alter the stored session projection.
 # NO_STATE_CHANGE: private replay rows are released after recovery. Export reconstructs the same private history.
+# NO_STATE_CHANGE: the standalone snapshot helper and unused worker step are outside projection checkpoints.
 # NO_STATE_CHANGE: session analytics counts the existing session records without changing stored state.
 # NO_STATE_CHANGE: live pruning follows recovery and leaves the checkpoint replay windows intact.
 # NO_STATE_CHANGE: Build tracing uses its own local SQLite registry and is outside control-plane replay.
