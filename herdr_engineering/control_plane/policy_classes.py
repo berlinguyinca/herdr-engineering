@@ -576,9 +576,15 @@ def evaluate(
     except (PolicyClassError, OverflowError):
         return Decision(FALLBACK, None, ("execution time could not be verified",), None)
     refusals: list[tuple[str | None, str]] = []
-    for policy in policies:
-        if not isinstance(policy, PolicyClass):
-            return Decision(FALLBACK, None, ("invalid policy class",), at)
+    table: dict[str, PolicyClass] = {}
+    try:
+        for policy in policies:
+            if not isinstance(policy, PolicyClass) or policy.name in table:
+                return Decision(FALLBACK, None, ("invalid or duplicate policy class",), at)
+            table[policy.name] = policy
+    except Exception:
+        return Decision(FALLBACK, None, ("policy table unavailable",), at)
+    for policy in table.values():
         verdict = match(policy, dataclasses.replace(request, at=at))
         if not verdict.matched:
             refusals.extend((policy.name, reason) for reason in verdict.reasons)
@@ -898,11 +904,12 @@ def class_view(
     effective = policy.ceiling.cap if cap is None else min(policy.ceiling.cap, _amount(cap, "cap"))
     active = policy.state == STATE_ACTIVE and at is not None and policy.window.covers(at)
     spend = _amount(spend, "recorded spend")
-    remaining = (
-        None
-        if not active or spend < policy.ceiling.spent_before
-        else float(max(0, Fraction(str(effective)) - Fraction(str(spend))))
-    )
+    remaining = None
+    if active and spend >= policy.ceiling.spent_before:
+        exact = max(0, Fraction(str(effective)) - Fraction(str(spend)))
+        remaining = float(exact)
+        if Fraction(str(remaining)) > exact:
+            remaining = math.nextafter(remaining, 0.0)
     return {
         "name": policy.name,
         "project": policy.project,

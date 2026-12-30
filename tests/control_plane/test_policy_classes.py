@@ -1369,3 +1369,16 @@ def test_all_ledger_readers_require_window_coverage(reader):
         ).outcome
         == pc.FALLBACK
     )
+
+
+def test_invalid_tail_or_conflicting_revision_blocks_even_first_match():
+    for tail in ({}, make(state=pc.STATE_REVOKED)):
+        assert pc.evaluate([cls(), tail], request(), spend=charges()).outcome == pc.FALLBACK
+
+
+def test_displayed_headroom_can_be_spent():
+    room = pc.class_view(cls(), spend=1e-40, at=T0)["remaining"]
+    assert room < 25
+    assert pc.evaluate(
+        [cls()], request(estimated_cost=room), spend=charges(1e-40)
+    ).may_run_without_a_card
