@@ -1602,3 +1602,21 @@ def test_recreated_class_does_not_mix_prior_currency_with_current_utilization():
     assert result["totals"][0]["spend"] == 5
     with pytest.raises(pc.PolicyClassError):
         pc.audit_digest([{**past, "at": T0}], classes=[current])
+
+
+@pytest.mark.parametrize("costs", [(26,), (16, 10), (25, 1e-40)])
+def test_over_budget_is_an_anomaly_never_a_recommendation(costs):
+    action = request()
+    row = pc.audit_record(pc.evaluate([cls()], action, at=T0, spend=charges()), action)
+    report = pc.audit_digest(
+        [{**row, "cost": cost} for cost in costs], classes=[cls()], now=T0 + 60
+    )
+    assert report["recommendations"] == []
+    assert any("exceeded" in reason for reason in report["anomalies"])
+
+
+def test_unconfigured_history_groups_refusals_with_executions_without_adding_cost():
+    action = request(estimated_cost=4)
+    row = pc.audit_record(pc.evaluate([cls()], action, at=T0, spend=charges()), action)
+    [summary] = pc.audit_digest([{**row, "outcome": "fallback"}, row])["classes"]
+    assert summary["fallbacks"] == 1 and summary["spend"] == 4

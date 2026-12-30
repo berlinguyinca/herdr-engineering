@@ -1254,7 +1254,7 @@ def audit_digest(
             clusters.append(
                 f"failure cluster: {streak} consecutive refusals of {r.action} under {r.class_name or 'no class'}"
             )
-        group_currency = currency if current else (r.currency if r.outcome == ALLOW else None)
+        group_currency = currency if current else r.currency
         key = (r.class_name, r.project, group_currency, current)
         cell = by_class.setdefault(
             key,
@@ -1318,7 +1318,10 @@ def audit_digest(
             anomalies.append(f"{name} audit history is missing retained spend")
             total = {**total, "spend": retained}
         near = total["spend"] >= Fraction(str(NEAR_CEILING_SHARE)) * Fraction(str(caps[name]))
-        if near:
+        if total["spend"] > Fraction(str(caps[name])):
+            incomplete.add(name)
+            anomalies.append(f"{name} exceeded its approved ceiling. Check the execution history.")
+        elif near:
             anomalies.append(f"{name} reached {total['spend']:g} of its {caps[name]:g} ceiling")
         summaries.append({**total, "spend": float(total["spend"]), "near_ceiling": near})
     flagged = {r["class"] for r in summaries if r["near_ceiling"]}
