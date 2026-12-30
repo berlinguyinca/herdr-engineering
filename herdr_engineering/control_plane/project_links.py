@@ -162,6 +162,11 @@ def _identities(record, *, inventory=None):
         if not isinstance(raw, str):
             continue
         absolute = canonical_repository(_forge_link(raw, None))
+        if (field == "repository_id" and record.get("forge_host") and "://" not in raw
+                and raw.startswith(record["forge_host"] + "/") and canonical_repository("https://" + raw)):
+            # A normalized ID may contain an actual .git suffix, percent
+            # escapes or a port that was nondefault on its original transport.
+            absolute = raw
         if absolute:
             if "://" in raw or raw.startswith("//") or "@" in raw:
                 transports.add(absolute)

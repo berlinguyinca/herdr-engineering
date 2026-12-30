@@ -445,3 +445,15 @@ def test_dotted_ssh_namespace_with_nondefault_port_matches_inventory():
     view["repos"][0] = {"id":1,**fields}
     view["pipelines"]["1"][0]["repository"] = "team.dev/sub/app"
     assert annotate_ci(view,repo)["pipelines"]["1"][0]["related_sessions"] == [{"session_id":"s"}]
+
+
+@pytest.mark.parametrize("source",["ssh://git@git.example:443/owner/app.git","https://git.example/owner/app.git.git"])
+def test_repeated_annotation_does_not_collapse_an_inventory_only_id(source):
+    repo = ControlPlaneRepo()
+    repo.upsert_session("s",repository_id="git.example/owner/app",commit_sha=SHA)
+    view=ci_view()
+    view["repos"][0]={"id":1,"repository_id":source}
+    view["pipelines"]["1"][0].pop("repository")
+    for _ in range(3):
+        view = annotate_ci(view,repo)
+        assert not view["pipelines"]["1"][0]["related_sessions"]
