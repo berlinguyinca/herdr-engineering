@@ -72,9 +72,19 @@
     version: main
   ignore_errors: true
 
+# fleet-sync maintains enrolled runtimes separately in ~/autospec-runtime-main.
+- name: "Check for the managed AutoSpec runtime"
+  become: false
+  ansible.builtin.stat:
+    path: "{{ ansible_facts['env']['HOME'] }}/.autospec/bin/autospec"
+    follow: true
+    get_checksum: false
+  register: autospec_managed
+
 - name: "Clone berlinguyinca/autospec"
   ansible.builtin.git:
     repo: "https://github.com/berlinguyinca/autospec.git"
     dest: "{{ ansible_facts['env']['HOME'] }}/autospec"
     version: main
   ignore_errors: true
+  when: not autospec_managed.stat.exists

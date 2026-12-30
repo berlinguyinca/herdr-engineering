@@ -12,6 +12,7 @@ import json
 import logging
 import threading
 from collections.abc import Callable, Mapping
+from concurrent.futures import CancelledError
 from typing import Any
 
 from . import workspace_contracts as wc
@@ -33,67 +34,123 @@ class WorkGraphService:
         self.interval = interval
         self._lock = threading.Lock()
         self._loop: asyncio.AbstractEventLoop | None = None
+        self._thread: threading.Thread | None = None
+        self._closed = False
+        self._connect_lock = asyncio.Lock()
         self._pool = None
         self.store: WorkGraphStore | None = None
         self.worker: WorkGraphWorker | None = None
         self._task = None
         self._error: str | None = None
         if autostart and dsn:
-            threading.Thread(target=self._boot, name="herdr-work-graph-boot", daemon=True).start()
+            self._task = self._submit(self._boot())
 
     # ---- lifecycle ---------------------------------------------------------------------------------------------
-    def _start_loop(self) -> asyncio.AbstractEventLoop:
+    def _submit(self, coro):
+        # Closing the service and scheduling its last request share a boundary.
         with self._lock:
+            if self._closed:
+                coro.close()
+                raise Unavailable("work graph closed")
             if self._loop is None:
-                loop = asyncio.new_event_loop()
-                threading.Thread(target=loop.run_forever, name="herdr-work-graph-loop", daemon=True).start()
-                self._loop = loop
-            return self._loop
+                self._loop = asyncio.new_event_loop()
+                self._thread = threading.Thread(target=self._serve, args=(self._loop,),
+                                                name="herdr-work-graph-loop", daemon=True)
+                self._thread.start()
+            return asyncio.run_coroutine_threadsafe(coro, self._loop)
+
+    def _serve(self, loop):
+        asyncio.set_event_loop(loop)
+        try:
+            loop.run_forever()
+        finally:
+            try:
+                loop.run_until_complete(self._shutdown())
+                loop.run_until_complete(loop.shutdown_asyncgens())
+            finally:
+                loop.close()
+                asyncio.set_event_loop(None)
+
+    async def _shutdown(self):
+        if self.worker:
+            self.worker.stop()
+        # This loop belongs only to this service. Cancel pending requests
+        # before closing their pool so checked-out connections can return.
+        pending = asyncio.all_tasks() - {asyncio.current_task()}
+        for task in pending:
+            task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
+        if self._pool is not None:
+            try:
+                await asyncio.wait_for(self._pool.close(), timeout=8)
+            except Exception as exc:
+                log.warning("work graph pool close failed (%s)", type(exc).__name__)
+                self._pool.terminate()
+            self._pool = None
+        self.store = None
 
     def _run(self, coro, timeout: float = 60.0):
-        return asyncio.run_coroutine_threadsafe(coro, self._start_loop()).result(timeout)
+        try:
+            return self._submit(coro).result(timeout)
+        except CancelledError as exc:
+            raise Unavailable("work graph request cancelled") from exc
 
     async def _connect(self) -> None:
-        import asyncpg
-        self._pool = await asyncpg.create_pool(self.dsn, min_size=1, max_size=6, init=init_connection, command_timeout=30)
-        have = await self._pool.fetchval("SELECT to_regclass('wg_entity') IS NOT NULL")
-        if not have:
-            await self._pool.close()
-            self._pool = None
-            raise Unavailable("work graph tables are not migrated (apply migration 0034)")
-        self.store = WorkGraphStore(self._pool, artifact_ok=self.artifact_ok)
+        async with self._connect_lock:
+            if self.store is None:
+                await self._open_pool()
 
-    def _boot(self) -> None:
+    async def _open_pool(self) -> None:
+        import asyncpg
+        pool = await asyncpg.create_pool(self.dsn, min_size=1, max_size=6, init=init_connection, command_timeout=30)
         try:
-            self._run(self._connect())
+            if not await pool.fetchval("SELECT to_regclass('wg_entity') IS NOT NULL"):
+                raise Unavailable("work graph tables are not migrated (apply migration 0034)")
+            store = WorkGraphStore(pool, artifact_ok=self.artifact_ok)
+        except BaseException:
+            pool.terminate()
+            raise
+        self._pool, self.store = pool, store
+
+    async def _boot(self) -> None:
+        try:
+            await self._connect()
             self.worker = WorkGraphWorker(self.store, PgSources(self._pool), interval=self.interval)
-            self._task = asyncio.run_coroutine_threadsafe(self.worker.run(), self._start_loop())
+            await self.worker.run()
         except Exception as exc:                                      # noqa: BLE001
             self._error = f"{type(exc).__name__}: {exc}"[:200]
             log.warning("work graph unavailable: %s", self._error)
 
     def available(self) -> bool:
-        return self.store is not None
+        return not self._closed and self.store is not None
 
     def close(self) -> None:
-        if self.worker:
-            self.worker.stop()
-        if self._pool is not None and self._loop is not None:
-            try:
-                self._run(self._pool.close(), 10)
-            except Exception:                                         # noqa: BLE001
-                pass
+        with self._lock:
+            thread = self._thread
+            if not self._closed:
+                self._closed = True
+                if self._loop is not None:
+                    self._loop.call_soon_threadsafe(self._loop.stop)
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=10)
+            if thread.is_alive():
+                log.warning("work graph shutdown still in progress")
 
     def _store(self) -> WorkGraphStore:
+        if self._closed:
+            raise Unavailable("work graph closed")
         if self.store is None:
-            if self.dsn and self._pool is None and self._error is None:
+            if self.dsn and self._error is None:
                 try:
                     self._run(self._connect())
                 except Exception as exc:                              # noqa: BLE001
                     self._error = f"{type(exc).__name__}: {exc}"[:200]
-            if self.store is None:
-                raise Unavailable(self._error or "no database configured (control_plane.pg_dsn)")
-        return self.store
+        store = self.store
+        if self._closed:
+            raise Unavailable("work graph closed")
+        if store is None:
+            raise Unavailable(self._error or "no database configured (control_plane.pg_dsn)")
+        return store
 
     # ---- operations (sync) ---------------------------------------------------------------------------------------
     def call(self, name: str, *args, **kwargs):

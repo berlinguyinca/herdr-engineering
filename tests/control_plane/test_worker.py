@@ -1,5 +1,6 @@
 # ruff: noqa: F811  (pytest fixtures are imported by name further down)
 import asyncio
+import hashlib
 from datetime import UTC, datetime, timedelta
 
 from herdr_engineering.control_plane import worker
@@ -530,7 +531,9 @@ def test_a_five_second_mirror_refresh_does_not_hold_back_a_revoke(registry_pg, s
             blobs.get_delay = 5.0                                                     # every new download takes 5 s
             await rig.grant(ay, a)                                                    # a new artifact to mirror slowly
             await until(lambda: rig.grants() and ay in rig.grants()["agents"].get(a.id, {}), timeout=4)
-            assert not list((rig.mirror_root / "artifacts" / ay / "blobs").glob("*"))    # its download is still running
+            # A staging file can exist before the download is fully published.
+            published = rig.mirror_root / "artifacts" / ay / "blobs" / hashlib.sha256(BASE.encode()).hexdigest()
+            assert not published.exists()
             before = rig.grants()["generated_at"]
             await rig.revoke(ax, a)
             t0 = time.monotonic()
@@ -538,7 +541,8 @@ def test_a_five_second_mirror_refresh_does_not_hold_back_a_revoke(registry_pg, s
             assert time.monotonic() - t0 < 2.5
             await until(lambda: rig.grants()["generated_at"] > before + 0.3, timeout=3)
             blobs.get_delay = 0.0
-            await until(lambda: list((rig.mirror_root / "artifacts" / ay / "blobs").glob("*")), timeout=15)
+            await until(published.is_file, timeout=15)
+            assert published.read_bytes() == BASE.encode()
     loop_run(go())
 
 

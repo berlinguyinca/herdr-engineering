@@ -30,9 +30,11 @@ def fake_run(argv, timeout=5.0):
 
 
 @pytest.fixture
-def home(tmp_path):
+def home(tmp_path, monkeypatch):
     h = tmp_path / "home"
     h.mkdir()
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(h / ".config"))
+    monkeypatch.setenv("HERDR_LAUNCH_AGENT_DIR", str(h / "Library/LaunchAgents"))
     return h
 
 
@@ -295,7 +297,7 @@ def _check(doctor, name):
 def test_doctor_does_not_invent_an_unattended_update(home, tmp_path, monkeypatch):
     _state_env(tmp_path, monkeypatch)
     d = inst(home).doctor(["claude"])
-    assert _check(d, "fleet_update")["status"] == "unknown"
+    assert _check(d, "fleet_update")["status"] == "ok"
     assert "no unattended fleet update" in _check(d, "fleet_update")["detail"]
 
 
@@ -726,3 +728,12 @@ def test_repair_upgrades_old_timeout_3_entries_in_place(home):
     for ev in GUARDED:
         assert [e["hooks"][0]["timeout"] for e in s["hooks"][ev]] == [mi.HOOK_TIMEOUT_S]
         assert len(s["hooks"][ev]) == 1
+
+
+def test_updater_installed_without_record_warns(home, tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
+    _state_env(tmp_path, monkeypatch)
+    unit = home / ".config/systemd/user/herdr-eng-fleet-update.timer"
+    unit.parent.mkdir(parents=True, exist_ok=True)
+    unit.touch()
+    assert inst(home).fleet_update_status()["status"] == "warn"

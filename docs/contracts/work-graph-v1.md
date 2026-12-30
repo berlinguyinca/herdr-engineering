@@ -19,6 +19,7 @@ Sources (all read, none copied): `fabric_events` (`entity_type` `collab`, `sessi
 |---|---|
 | `wg_event` | ledger of source events already projected (idempotence; the reconciler's anti-join) |
 | `wg_assertion` | immutable evidence linkage: one row per statement an event made about a subject, with a total-order `rank` |
+| `wg_assertion_baseline` | older evidence with the same subject, rank and payload. Refolds and counts include both tables. Only an explicit maintenance run moves evidence. |
 | `wg_entity` / `wg_alias` | canonical `urn:herdr:<kind>:<uuid5(kind:native)>` + aliases (`collab_task`, `collab_room`, `github_issue`, `pi_session`, `artifact`, `artifact_version`) |
 | `wg_edge` / `wg_edge_interval` | typed edges, unique `(edge_type, from_id, to_id)`, every edge has `source_event_id`; validity intervals (tombstone = closed interval, never a DELETE) |
 | `wg_fact` | historical facts: `team_role` (user in room), `agent_session`, `agent_grant`; closed, never deleted |

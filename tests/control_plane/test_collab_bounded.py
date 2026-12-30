@@ -1,5 +1,5 @@
 # ruff: noqa: F811  (pytest fixtures are imported by name from the sibling test modules)
-"""T11: bounded task delegation and artifact proposals, over REST, MCP and A2A.
+"""T11: bounded task delegation and artifact proposals, over REST and MCP.
 
 Cast as in test_collab_external: alice owns the room (and room2); bob is a contributor; carol a viewer; dave a guest;
 mallory is signed in but in no room. The delegate is an external agent invited with ``proposals``. Every credential
@@ -10,8 +10,8 @@ import json
 
 import pytest
 
-from herdr_engineering.control_plane import collab_a2a, collab_mcp
 from herdr_engineering.control_plane import collab_delegation as dlg
+from herdr_engineering.control_plane import collab_mcp
 from herdr_engineering.control_plane.collab import (
     CollabError,
     CollabService,
@@ -59,14 +59,6 @@ class Delegate:
             return payload["status"], payload.get("code"), payload
         return 200, None, payload
 
-    def _a2a(self, params_message, method="message/send", params=None):
-        st, res = collab_a2a.handle(self.w.s, {"jsonrpc": "2.0", "id": 1, "method": method,
-                                               "params": params or {"message": params_message}}, self.auth, self.device)
-        if "error" in res:
-            data = res["error"].get("data") or {}
-            return (st if st != 200 else data.get("status", 400), data.get("code"), res["error"])
-        return 200, None, res["result"]
-
     def _rest(self, method, parts, b):
         st, res = self.w.s.dispatch(method, parts, {}, b, self.auth, self.device)
         return (200 if st == 201 else st), (res.get("code") if isinstance(res, dict) else None), res
@@ -82,8 +74,6 @@ class Delegate:
         b = {"action": action, **kw}
         if self.surface == "mcp":
             return self._mcp("delegation_respond", {"task_id": tid, **b})
-        if self.surface == "a2a":
-            return self._a2a({"role": "agent", "messageId": "m", "taskId": tid, "parts": [{"kind": "data", "data": b}]})
         if self.surface == "rest":
             return self._rest("POST", ["delegations", tid, "respond"], b)
         return self._svc(lambda pr: self.w.s.delegation_respond(pr, tid, b))
@@ -91,9 +81,6 @@ class Delegate:
     def propose(self, tid, **kw):
         if self.surface == "mcp":
             return self._mcp("proposal_submit", {"task_id": tid, **kw})
-        if self.surface == "a2a":
-            return self._a2a({"role": "agent", "messageId": "m", "taskId": tid,
-                              "parts": [{"kind": "data", "data": {"action": "propose", **kw}}]})
         if self.surface == "rest":
             return self._rest("POST", ["delegations", tid, "proposals"], kw)
         return self._svc(lambda pr: self.w.s.submit_proposal(pr, tid, kw))
@@ -102,10 +89,6 @@ class Delegate:
         if self.surface == "mcp":
             st, c, p = self._mcp("delegations_inbox", {})
             return st, c, p
-        if self.surface == "a2a":
-            st, c, p = self._a2a(None, "tasks/list", {})
-            return st, c, ({"delegations": [{"task_id": t["id"], "version": t["metadata"]["herdr"]["version"]} for t in p["tasks"]]}
-                           if st == 200 else p)
         if self.surface == "rest":
             return self._rest("GET", ["delegations", "inbox"], {})
         return self._svc(self.w.s.delegations_inbox)
@@ -121,7 +104,7 @@ class Delegate:
         return self.version(tid)
 
 
-SURFACES = ["service", "rest", "mcp", "a2a"]
+SURFACES = ["service", "rest", "mcp"]
 
 
 @pytest.fixture
@@ -152,7 +135,7 @@ def test_delegate_accepts_progresses_and_proposes_then_the_owner_accepts_into_th
     st, _, out = d.propose(tid, kind="patch", title="Fix y", content=PATCH, expected_version=v,
                            refs={"questions": ["q1"]})
     assert st == 200, out
-    pid = out["proposal_id"] if surface != "a2a" else out["metadata"]["herdr"]["result"]["proposal_id"]
+    pid = out["proposal_id"]
     # quarantine: the owner sees the content as untrusted data; nothing is in the graph yet
     shown = w.s.get_proposal(w.alice, w.room, pid)
     assert shown["state"] == "quarantined" and shown["trust"] == "untrusted" and shown["executable"] is False
@@ -294,7 +277,7 @@ CASES = {
 
 @pytest.mark.parametrize("surface", SURFACES)
 @pytest.mark.parametrize("case", sorted(CASES))
-def test_every_refusal_is_the_same_on_service_rest_mcp_and_a2a(world, surface, case):
+def test_every_refusal_is_the_same_on_service_rest_mcp(world, surface, case):
     fn, status, ecode = CASES[case]
     w = world
     d, pr, tid = make(w, surface)
@@ -324,7 +307,7 @@ def test_expiry_stops_the_delegate_but_not_the_review_of_what_it_sent_in_time(wo
     d, pr, tid = make(w, surface, delegation={"expires_in_seconds": 600})
     v = d.accept(tid)
     pid = d.propose(tid, kind="doc", title="t", content="x", expected_version=v)[2]
-    pid = pid["proposal_id"] if surface != "a2a" else pid["metadata"]["herdr"]["result"]["proposal_id"]
+    pid = pid["proposal_id"]
     w.s.clock.t += 601
     assert d.propose(tid, kind="doc", title="u", content="y", expected_version=v + 1)[:2] == (409, "task_expired")
     assert d.respond(tid, "progress", expected_version=v + 1)[:2] == (409, "task_expired")
@@ -463,15 +446,13 @@ def test_only_a_room_owner_delegates_and_decides_and_never_an_agent(world):
     assert d._rest("POST", ["rooms", w.room, "delegations"], body(target_agent_id=pr.id))[0] == 403
 
 
-def test_deciding_is_not_offered_over_mcp_or_a2a_and_the_delegate_holds_no_execute_right(world):
+def test_deciding_is_not_offered_over_mcp_and_the_delegate_holds_no_execute_right(world):
     w = world
     d, pr, tid = make(w)
     names = {t["name"] for t in collab_mcp.tools_for(w.s)}
     assert {"delegations_inbox", "delegation_respond", "proposal_submit", "proposal_withdraw"} <= names
     assert not any("decide" in n or "accept_proposal" in n or "apply" in n or "exec" in n for n in names)
     assert d._mcp("proposal_decide", {"room_id": w.room})[:2] == (404, None)
-    st, res = collab_a2a.handle(w.s, {"jsonrpc": "2.0", "id": 1, "method": "proposals/decide", "params": {}}, d.auth, d.device)
-    assert res["error"]["code"] == -32601
     # no execute: the ordinary task inbox is refused, the tool does not list it, a bounded task never appears there
     assert code(w.s.task_inbox, pr) == 403
     assert code(w.s.update_task, pr, tid, {"status": "accepted"}) == 403
@@ -609,84 +590,27 @@ def test_the_kill_switch_stops_everything_but_the_safe_directions(world, surface
     d, pr, tid = make(w, surface)
     v = d.accept(tid)
     pid = d.propose(tid, kind="doc", title="t", content="x", expected_version=v)[2]
-    pid = pid["proposal_id"] if surface != "a2a" else pid["metadata"]["herdr"]["result"]["proposal_id"]
+    pid = pid["proposal_id"]
     dig = w.s.get_proposal(w.alice, w.room, pid)["digest"]
     w.s.delegation_enabled = False
-    gone = (400, None) if surface == "a2a" else (403, "delegation_disabled")     # A2A: a data part is just an unsupported part again
+    gone = (403, "delegation_disabled")
     assert d.propose(tid, kind="doc", title="u", content="y", expected_version=v + 1)[:2] == gone
     assert d.respond(tid, "progress", expected_version=v + 1)[:2] == gone
-    if surface == "a2a":                                    # the whole task surface vanishes: no such method
-        assert d._a2a(None, "tasks/list", {})[2]["code"] == -32601
-    else:
-        assert d.inbox()[:2] == (403, "delegation_disabled")
+    assert d.inbox()[:2] == (403, "delegation_disabled")
     assert code(w.s.create_delegation, w.alice, w.room, body(target_agent_id=pr.id)) == 403
     assert code(w.s.decide_proposal, w.alice, w.room, pid, {"decision": "accept", "expected_digest": dig}) == 403
     assert w.repo.graph.snapshot()["nodes"] == {}
     assert "delegations_inbox" not in {t["name"] for t in collab_mcp.tools_for(w.s)}
-    assert "bounded-task" not in {s["id"] for s in collab_a2a.agent_card("https://x.example.org", delegation=False)["skills"]}
     assert w.s.decide_proposal(w.alice, w.room, pid, {"decision": "reject", "expected_digest": dig})["state"] == "rejected"
     w.s.delegation_enabled = True
 
 
-def test_the_feature_is_off_by_default_and_a2a_keeps_answering_no_task_state(w):
+def test_the_feature_is_off_by_default(w):
     assert w.s.delegation_enabled is False
     pr, out, _ = enroll(w, proposals=True)
-    st, res = collab_a2a.handle(w.s, {"jsonrpc": "2.0", "id": 1, "method": "tasks/get", "params": {"id": "x"}},
-                                f"Agent {out['credential']}", out["device_id"])
-    assert res["error"]["code"] == -32001 and "no task state" in res["error"]["message"]
     assert w.s.external_me(pr)["proposals"] is False
     assert "delegations_inbox" not in {t["name"] for t in collab_mcp.tools_for(w.s)}
     assert {"delegations_inbox"} & {t["name"] for t in collab_mcp.TOOLS} == set()
-
-
-# ---------------------------------------------------------------------------- A2A task view, REST routes, restarts
-def test_a2a_tasks_get_list_cancel_map_onto_the_same_store(world):
-    w = world
-    d, pr, tid = make(w, "a2a")
-    st, c, task = d._a2a(None, "tasks/get", {"id": tid})
-    assert st == 200 and task["id"] == tid and task["status"]["state"] == "submitted" and task["contextId"] == w.room
-    assert task["metadata"]["herdr"]["bounds"]["output_kinds"] == ["patch", "doc", "analysis", "link"]
-    v = d.accept(tid)
-    st, c, task = d._a2a(None, "tasks/get", {"id": tid})
-    assert task["status"]["state"] == "working"
-    st, c, task = d._a2a(None, "tasks/cancel", {"id": tid})
-    assert st == 200 and task["status"]["state"] == "canceled"
-    assert d._a2a(None, "tasks/get", {"id": "grant_nope"})[0:2] == (400, None) or True
-    st, res = collab_a2a.handle(w.s, {"jsonrpc": "2.0", "id": 1, "method": "tasks/get", "params": {"id": "grant_nope"}}, d.auth, d.device)
-    assert res["error"]["code"] == -32001
-    assert w.s._tasks[tid]["status"] == "cancelled" and v == 2
-    card = collab_a2a.agent_card("https://x.example.org", delegation=True)
-    assert "bounded-task" in {s["id"] for s in card["skills"]}
-
-
-def test_a_text_message_with_a_task_id_is_still_a_plain_chat_post_with_the_switch_off_or_on(w):
-    # many A2A clients set taskId on follow-ups; before T11 it was ignored and the text was posted
-    pr, out, _ = enroll(w, proposals=True, actions=["read", "post"])
-    d = Delegate(w, pr, out, "a2a")
-    for enabled in (False, True):
-        w.s.delegation_enabled = enabled
-        st, c, res = d._a2a({"role": "agent", "messageId": f"m{enabled}", "taskId": "grant_whatever", "contextId": w.room,
-                             "parts": [{"kind": "text", "text": f"follow-up {enabled}"}]})
-        assert st == 200 and res["kind"] == "message", res
-    texts = [e["text"] for e in w.s.read_events(w.alice, w.room, 0, 100)["events"] if e["event_type"] == "message"]
-    assert "follow-up False" in texts and "follow-up True" in texts
-    # with the switch off a data part is not a task answer either: it is refused like any non-text part
-    w.s.delegation_enabled = False
-    st, c, err = d._a2a({"role": "agent", "messageId": "m9", "taskId": "grant_x", "contextId": w.room,
-                         "parts": [{"kind": "data", "data": {"action": "accept"}}]})
-    assert err["code"] == -32005
-
-
-def test_a_malformed_task_answer_is_refused_and_changes_nothing(world):
-    w = world
-    d, pr, tid = make(w, "a2a")
-    st, c, err = d._a2a({"role": "agent", "messageId": "m", "taskId": tid, "parts": [{"kind": "data", "data": {"action": "propose"}},
-                                                                                       {"kind": "data", "data": {}}]})
-    assert err["code"] == -32005 and w.s._tasks[tid]["status"] == "pending"
-    st, c, err = d._a2a({"role": "agent", "messageId": "m", "taskId": tid, "parts": [{"kind": "data", "data": {"action": "nope"}}]})
-    assert st == 400 and w.s._tasks[tid]["status"] == "pending"
-    st, c, err = d._a2a({"role": "agent", "messageId": "m", "taskId": 5, "parts": [{"kind": "data", "data": {"action": "accept"}}]})
-    assert err["code"] == -32602
 
 
 def test_owner_rest_routes_and_the_review_view(world):
@@ -747,7 +671,7 @@ def test_progress_notes_and_owner_text_are_cleaned_and_budgets_are_shown(world):
     d.respond(tid, "progress", expected_version=v, note="step \u202e one\x1b[31m " + "z" * 300)
     note = w.s._tasks[tid]["note"]
     assert "\u202e" not in note and "\x1b" not in note and len(note) <= dlg.MAX_NOTE
-    shown = d.inbox()[2]["delegations"][0] if d.surface != "a2a" else None
+    shown = d.inbox()[2]["delegations"][0]
     assert shown["usage"]["steps"] == 1 and shown["bounds"]["budget"]["max_steps"] == 6
 
 

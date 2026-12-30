@@ -346,7 +346,7 @@ export async function resolveTranscript(agent, evidence, {home=homedir(),env=pro
   return candidates.size===1 ? [...candidates][0] : null;
 }
 
-export function createTranscriptCollector({home=homedir(),env=process.env,queryProcess,procRoot='/proc',machineIdPath='/etc/machine-id',maxBytes=MAX_BYTES,maxEvents=100,maxEntries=256}={}) {
+export function createTranscriptCollector({home=homedir(),env=process.env,queryProcess,platform=process.platform,procRoot='/proc',machineIdPath='/etc/machine-id',maxBytes=MAX_BYTES,maxEvents=100,maxEntries=256}={}) {
   const states=new Map();
   const checkpoint=join(home,'.cache','herdr-engineering','transcript-offsets.json');
   const saved=new Map();
@@ -377,7 +377,7 @@ export function createTranscriptCollector({home=homedir(),env=process.env,queryP
       const info=await queryProcess(server,pane.pane_id).catch(()=>null);
       pids=(info?.result?.process_info?.foreground_processes ?? []).map(p=>p?.pid);
     }
-    const path=await resolveTranscript(pane.agent,pane.agent_session,{home,env,pids,procRoot,machineIdPath,paneId:pane.pane_id});
+    const path=await resolveTranscript(pane.agent,pane.agent_session,{home,env,pids,procRoot,platform,machineIdPath,paneId:pane.pane_id});
     if(!path) return empty('identity_unavailable');
     const key=hash(`${sessionId}:${path}${agentId==='main'?'':`:${agentId}`}`);
     let state=states.get(key) || saved.get(key);

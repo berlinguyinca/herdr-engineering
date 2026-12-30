@@ -1,5 +1,7 @@
 # HerdR Engineering — Complete Master Specification
 
+See the [project, milestone and session contract](docs/contracts/project-planning.md) for planning and execution identity.
+
 **Canonical repository:** `berlinguyinca/herdr-engineering`  
 **Generated:** 2026-09-23  
 **Purpose:** single-file concatenation of every current normative implementation spec, in dependency/implementation order. The decomposed files under `docs/specs/` remain the easiest units for implementation and review.
@@ -35,7 +37,7 @@ HerdR Engineering owns:
 It does not own:
 
 - persistent terminal/runtime implementation — Herdr;
-- agent mission/DAG/review orchestration — Pi Engineering;
+- agent task scheduling and review orchestration — Pi Engineering;
 - specs/issues workflow — AutoSpec;
 - inference/GPU scheduling — Tern;
 - CI execution — Woodpecker/Pileated;
@@ -51,7 +53,7 @@ An operator launches Pi work on `bender`, closes the laptop, later opens HerdR W
 
 ### 2. Dozens of UI candidates
 
-Pi Engineering fans one mission into isolated worktrees across several hosts. Each candidate launches its existing random-port React/Next/Vite server. HerdR Engineering assigns a fleet-wide lease and exposes each preview through `dev:<port>`, then groups diff/test/CI/review/browser evidence so candidates can be compared without remembering hosts.
+Pi Engineering fans one task into isolated worktrees across several hosts. Each candidate launches its existing random-port React/Next/Vite server. HerdR Engineering assigns a fleet-wide lease and exposes each preview through `dev:<port>`, then groups diff/test/CI/review/browser evidence so candidates can be compared without remembering hosts.
 
 ### 3. Debug a failed test
 
@@ -410,7 +412,7 @@ Implement an abstract artifact workspace provider first. The initial concrete pr
 Recommended logical hierarchy:
 
 ```text
-<root>/<project>/<mission-or-session>/<artifact-id>/...
+<root>/<project>/<session>/<artifact-id>/...
 ```
 
 Use metadata/provenance, content hashes and `ArtifactRef`; do not make human-readable path layout the only index.
@@ -458,7 +460,7 @@ Adapters should be independently retryable and idempotent.
 
 ## Session discovery and search
 
-Provide a recent-session view scoped by repository/directory as well as global search. Operators should be able to find sessions without copy/pasting old session IDs or prompts. Index at least repository, worktree, branch, machine, session start/end time, current status, explicit mission/issue identity, and bounded summary text. Selecting a historical session opens its retained timeline/evidence and, when still live, offers native reattach.
+Provide a recent-session view scoped by repository/directory as well as global search. Operators should be able to find sessions without copy/pasting old session IDs or prompts. Index at least repository, worktree, branch, machine, session start/end time, current status, explicit milestone/issue identity, and bounded summary text. Selecting a historical session opens its retained timeline/evidence and, when still live, offers native reattach.
 
 This is a projection over native Herdr/Pi session identity, not a second session runtime.
 
@@ -469,7 +471,7 @@ Each session gets four primary views:
 1. **CURRENT** — current observable state, task, repo/worktree/machine, blocking/attention state.
 2. **TIMELINE** — newest first; filterable by source/type/severity.
 3. **SUMMARY** — Started / Completed / Current / Next, incrementally maintained from explicit structured facts.
-4. **RELATED** — artifacts, dev previews, tests, CI, PR/review, mission/issue, sibling candidates.
+4. **RELATED** — artifacts, dev previews, tests, CI, PR/review, milestone/issue, sibling candidates.
 
 Do not expose hidden reasoning. Large logs are artifacts, not giant timeline events.
 
@@ -491,7 +493,7 @@ Make HerdR Engineering understand the engineering workflow semantically without 
 
 ## Ownership
 
-Pi Engineering remains mission/worker/DAG/policy/review/repair authority. AutoSpec remains spec/issue workflow authority. HerdR Engineering consumes typed lifecycle/state and offers navigation/actions back through documented interfaces.
+Pi Engineering remains worker/DAG/policy/review/repair authority. AutoSpec remains spec/issue workflow authority. HerdR Engineering consumes typed lifecycle/state and offers navigation/actions back through documented interfaces.
 
 ## Pi Engineering integration requirements
 
@@ -509,7 +511,7 @@ HerdR Engineering should consume these semantic events and expose deep links to 
 
 ## AutoSpec correlation
 
-Correlate spec → issue → mission → worker/session → worktree → commit/PR/test/CI/review through stable identifiers. Do not infer issue ownership from branch names when an explicit identifier exists.
+Correlate project → milestone → issue → worker/session → worktree → commit/PR/test/CI/review through stable identifiers. Do not infer issue ownership from branch names when an explicit identifier exists.
 
 ## Cross-repository changes
 
@@ -517,7 +519,7 @@ If Pi Engineering/AutoSpec lacks a needed event/endpoint, add the smallest compa
 
 ## Exit gate
 
-A real AutoSpec/Pi Engineering mission with multiple workers is represented correctly in HerdR: workers map to their native sessions/worktrees; mission/issue status comes from the owner; restarts/recovery do not create duplicate workers; and runtime migration/canary state remains visible but controlled by Pi Engineering.
+A real AutoSpec/Pi Engineering task with multiple workers is represented correctly in HerdR: workers map to their native sessions/worktrees; milestone/issue status comes from the owner; restarts/recovery do not create duplicate workers; and runtime migration/canary state remains visible but controlled by Pi Engineering.
 
 ---
 
@@ -592,7 +594,7 @@ The Tests surface must support:
 - cancel when native runner supports it;
 - filters for failed/running/flaky/recent;
 - historical duration/failure signals;
-- correlation to session/mission/commit/CI.
+- correlation to session/milestone/commit/CI.
 
 ## Adapter architecture
 
@@ -638,7 +640,7 @@ Implement a Woodpecker-compatible provider contract using `CIEvent`. Pileated ex
 - queue order/wait time where exposed;
 - runner inventory/state/labels/capacity where exposed;
 - commit/PR links;
-- correlation back to HerdR session/mission/worktree/test evidence when reliable.
+- correlation back to HerdR session/milestone/worktree/test evidence when reliable.
 
 ## Actions
 
@@ -649,7 +651,7 @@ When supported and authorized:
 - open provider UI;
 - create a “Debug with Pi” handoff containing revision, failing step, bounded log summary and artifact references.
 
-“Debug with Pi” starts/targets the owning Pi workflow through its API; it does not make HerdR the mission orchestrator.
+“Debug with Pi” starts/targets the owning Pi workflow through its API; it does not make HerdR the execution engine.
 
 ## Freshness
 
@@ -672,7 +674,7 @@ Turn parallel Pi Engineering candidates into an understandable comparison worksp
 A candidate is a projection over existing ownership identifiers, not a new executor:
 
 ```text
-mission/issue
+milestone/issue
   -> worker/session
   -> machine
   -> repository/worktree/revision
@@ -686,7 +688,7 @@ mission/issue
 
 ## UX
 
-For one mission/issue, show candidate cards/table with:
+For one milestone/issue, show candidate cards/table with:
 
 - current status/attention;
 - machine/session/worktree/branch;
@@ -705,7 +707,7 @@ Candidate cleanup must coordinate with the owner: close dev leases, materialize 
 
 ## Exit gate
 
-A test mission with at least six concurrent isolated worktrees across multiple hosts can be grouped correctly, each preview/evidence set remains distinct, comparisons remain usable on desktop and reduced mobile view, and cleanup cannot remove another candidate's resources.
+A test project with at least six concurrent isolated worktrees across multiple hosts can be grouped correctly, each preview/evidence set remains distinct, comparisons remain usable on desktop and reduced mobile view, and cleanup cannot remove another candidate's resources.
 
 ---
 
@@ -721,7 +723,7 @@ Primary navigation should converge on:
 
 - **Fleet** — machines, connection/health/capabilities;
 - **Sessions** — agents and CURRENT/TIMELINE/SUMMARY/RELATED;
-- **Missions** — semantic Pi/AutoSpec grouping and candidates;
+- **Projects** — milestones, target dates, linked sessions and evidence;
 - **Previews** — dev services/browser evidence;
 - **Tests** — local/worktree test tree/history;
 - **CI** — pipelines/queues/runners;
@@ -732,11 +734,11 @@ Avoid duplicating the same session list in unrelated plugin pages. Existing plug
 
 ## Shared context bar
 
-Where space allows, show machine → repository → worktree/branch → session/mission, with direct navigation. On phone, collapse progressively while retaining identity and attention state.
+Where space allows, show machine → repository → worktree/branch → session/milestone, with direct navigation. On phone, collapse progressively while retaining identity and attention state.
 
 ## Search/goto
 
-Provide cross-surface search/goto by machine, repo, issue/mission, session, worktree, branch, test, CI run and artifact. Search results navigate to canonical owning views.
+Provide cross-surface search/goto by machine, repo, issue/milestone, session, worktree, branch, test, CI run and artifact. Search results navigate to canonical owning views.
 
 ## Performance
 
@@ -768,12 +770,12 @@ Normalize actionable conditions such as:
 - agent blocked or awaiting input;
 - explicit approval/review requested;
 - failed tests after worker completion;
-- failed CI for an active mission;
+- failed CI for an active project;
 - dev preview/browser validation failure;
 - unhealthy host/service that affects active work;
 - completed candidate set ready for comparison.
 
-Attention items link to the exact session/mission/test/CI/review evidence and have lifecycle (`open`, `acknowledged`, `resolved`, `superseded`).
+Attention items link to the exact session/milestone/test/CI/review evidence and have lifecycle (`open`, `acknowledged`, `resolved`, `superseded`).
 
 ## Notifications
 
@@ -806,7 +808,7 @@ Make the complete system diagnosable and safely operable before calling it produ
 
 ## Observability
 
-Use correlated IDs across machine/session/mission/worktree/dev lease/test/CI/artifact. Expose metrics/logs for:
+Use correlated IDs across machine/session/milestone/worktree/dev lease/test/CI/artifact. Expose metrics/logs for:
 
 - machine/API connectivity and reconnects;
 - plugin capability health;

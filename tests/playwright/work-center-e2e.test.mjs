@@ -110,7 +110,7 @@ test('flag off (default server): the pages behave exactly as before the Work Com
  assert.equal(await page.locator(card).count(),0,'no This week card');
  assert.equal(await page.locator('.wk-row, .wk-banner').count(),0);
  const order=await page.evaluate(()=>[...document.querySelectorAll('[data-overview]')].map(e=>e.dataset.overview));
- assert.deepEqual(order,['attention','sessions','missions','fleet','ci','reviews','services','hosts','activity','health']);
+ assert.deepEqual(order,['attention','sessions','fleet','ci','reviews','services','hosts','activity','health']);
  assert.doesNotMatch(await page.locator('.ov-customize').innerText(),/This week/);
  // Session page: no Work Context slot, the legacy mission line is untouched.
  await page.goto(`${base}/index.html#/herd/session/s-1`);
@@ -197,7 +197,8 @@ test('XSS: hostile mission, session and issue text stays inert on every Work Com
  await boot(page,base,'/overview',handler);
  await page.locator(`${card} .wk-row`).first().waitFor({timeout:8000});
  await page.goto(`${base}/index.html#/herd/session/s-evil`);
- await page.locator(`${ctx}[data-state="unlinked"]`).waitFor({timeout:8000});
+ await page.locator('[data-session-head]').waitFor({timeout:8000});
+ assert.equal(await page.locator(ctx).count(),0);
  await sleep(200);
  // s-2's sibling list shows a hostile label from the Work Context header of its mission peers.
  await page.goto(`${base}/index.html#/herd/session/s-1`);

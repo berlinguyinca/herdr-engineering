@@ -14,8 +14,8 @@ Steps marked **untested** have not been run against a real control-plane host; s
 
 | what | files | made by | kept |
 |---|---|---|---|
-| database, daily | `controlplane-<UTC>.dump` | the `herdr-jobs` container (supercronic, daily 03:47 in `America/Los_Angeles`); `herdr-controlplane-backup.timer` only on a host without that container | newest 14 |
-| object store, daily | `controlplane-objects-<UTC>.tar` | the same run | newest 14 |
+| database, daily | `controlplane-<UTC>.dump` | the `herdr-jobs` container (supercronic, daily 03:47 in `America/Los_Angeles`); `herdr-controlplane-backup.timer` only on a host without that container | newest 7 |
+| object store, daily | `controlplane-objects-<UTC>.tar` | the same run | newest 3 |
 | database, before a migration | `predeploy-controlplane-<UTC>.dump` | every `deploy.sh` that has a previous release, before the checkpoint prewarm applies migrations; a failed dump stops the deploy | newest 5 |
 
 The `herdr-jobs` container is part of the control-plane compose stack and is built from the same commit as the rest, so

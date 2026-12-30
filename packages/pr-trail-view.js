@@ -12,7 +12,7 @@ const when = (iso) => { const t = Date.parse(iso); return Number.isFinite(t) ? n
 
 export const RULE_TEXT = {
   commit: 'the commit the agent reported', branch_window: 'its branch, while it worked', pull_request_record: 'the pull request record on its branch',
-  mission: 'the same mission', session: 'a linked agent', pull_request: 'its pull request number', branch: 'the pull request branch',
+  session: 'a linked agent', pull_request: 'its pull request number', branch: 'the pull request branch',
 };
 
 const SIGNALS = [
@@ -43,7 +43,7 @@ export function trailModel(data) {
     state: text(d.state) || 'unknown', reason: text(d.reason),
     sources: d.sources && typeof d.sources === 'object' ? d.sources : {},
     omitted: d.omitted && typeof d.omitted === 'object' ? d.omitted : {},
-    sessions: list(d.sessions), inferred: list(d.inferred_sessions), ambiguous: list(d.ambiguous), handoffs: list(d.handoffs), reviews: list(d.reviews), runs: list(d.ci_runs),
+    sessions: list(d.sessions), ambiguous: list(d.ambiguous), handoffs: list(d.handoffs), reviews: list(d.reviews), runs: list(d.ci_runs),
     timeline: list(d.timeline), signals: signalCards(d.signals),
   };
 }
@@ -73,9 +73,8 @@ export function renderTrail(data) {
   const omitted = Object.entries(m.omitted).filter(([, n]) => Number.isInteger(n) && n > 0).map(([k, n]) => `${n} more ${k.replaceAll('_', ' ')}`);
   const more = omitted.length ? `<p class="pt-note" data-pt-omitted>Not listed: ${esc(omitted.join(', '))}.</p>` : '';
   const agents = m.sessions.length ? `<h2>Agents</h2><ul class="pt-line" aria-label="Agents on this pull request">${m.sessions.map((s) => `<li data-kind="session"><time>${esc(when(s.started_at))}</time><a href="#/herd/session/${encodeURIComponent(text(s.session_id))}">${esc(text(s.name) || text(s.role) || text(s.session_id))}</a> <small>${esc([text(s.runtime), text(s.model), text(s.host_id)].filter(Boolean).join(' · '))} · via ${esc(RULE_TEXT[s.rule] || text(s.rule))}</small></li>`).join('')}</ul>` : '';
-  const hints = m.inferred.length ? `<h2>Possibly involved</h2><p class="pt-note" data-pt-inferred>These agents share this pull request's mission but nothing links them to its branch or commits. They are not counted in any figure above.</p><ul class="pt-line" aria-label="Agents that share the mission">${m.inferred.map((s) => `<li data-kind="session" data-inferred="true"><time>${esc(when(s.started_at))}</time><a href="#/herd/session/${encodeURIComponent(text(s.session_id))}">${esc(text(s.name) || text(s.role) || text(s.session_id))}</a> <small>inferred · same mission</small></li>`).join('')}</ul>` : '';
   const steps = m.timeline.length ? `<h2>In order</h2><ol class="pt-line" aria-label="What happened, in order">${m.timeline.map(line).join('')}</ol>` : '';
-  return `${STYLE}${head}${cards}${sources}${state}${ambiguous}${more}${agents}${hints}${steps}`;
+  return `${STYLE}${head}${cards}${sources}${state}${ambiguous}${more}${agents}${steps}`;
 }
 
 export function mountPrTrail(container, client, { owner, repo, number, host = '', freshness = () => null } = {}) {

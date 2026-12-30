@@ -128,7 +128,7 @@ rss_mb=` every 500,000 rows or 30 s.
 ### Prewarm limits in deploy.sh
 
 The prewarm container runs with `--init`, `--memory` (and equal `--memory-swap`) and a wall-clock limit:
-`deploy.sh --checkpoint-memory LIMIT` (default `4g`) and `--checkpoint-timeout SECONDS` (default 21600, 6 h: the measured full replay of 24.4M rows is ~9,700 s after this change, 11,157 s before; 2x headroom for growth).
+`deploy.sh --checkpoint-memory LIMIT` (default `8g`) and `--checkpoint-timeout SECONDS` (default 21600, 6 h: the measured full replay of 24.4M rows is ~9,700 s after this change, 11,157 s before; 2x headroom for growth).
 
 Deploy prewarm requires a verified checkpoint for the candidate projection schema and policy. The candidate checks its
 recovery plan in PostgreSQL before applying migrations. If no candidate can be used, deploy reports
@@ -139,7 +139,7 @@ candidate's actual checkpoint. Pass `--allow-full-replay` on a regular deploy on
 rebuild from the journal. Older targets without the compatibility check require this override. The dedicated job
 (`--checkpoint-only --allow-full-replay`) defaults to `48g` because the 81 GB Bender rehearsal
 hit the 4 GiB limit during journal replay and exceeded 31 GiB on a larger run. Regular deploys
-use `4g` by default. Set `--checkpoint-memory` explicitly to match the host and measured workload.
+use `8g` by default. Set `--checkpoint-memory` explicitly to match the host and measured workload.
 
 The limit is enforced by polling the backgrounded `docker run` (bash defers signals while waiting on a
 foreground child, so `timeout` could not stop it), then `docker kill`. Exceeding either limit takes the
@@ -181,15 +181,11 @@ frontier and domain validation still apply. Any Python or compatibility-policy
 change disables those aliases until explicitly reviewed. Do not regenerate this
 binding for reducer changes: let preparation replay retained history instead.
 
-When complete projection checkpoints are active, set
-`control_plane.fabric_compaction.rebuild_checkpoint: false` in the central fleet
-configuration. This stops rebuilding the redundant legacy row-selection cache;
-ordinary journal archival and the complete projection refresh continue. Keep
-the last valid legacy cache for fallback. Rebuilding/pruning the large legacy
-coverage tables can saturate database storage and queue synchronous ingestion
-writes; the rollout investigation observed approximately 19 GB across those
-legacy tables. Apply the setting under deployment ownership and restart only
-the worker on its existing image after making a validated private config backup.
+Compaction and inspector archiving leave the legacy cache untouched.
+Keep the last valid legacy cache for fallback. For each job,
+either `rebuild_checkpoint` or `publish_projection_checkpoint` enables one
+post-drain projection publication. Disable both to rely on periodic refresh.
+
 
 Fabric compaction deletes interior `service` observation rows (archiving them
 first). Those deletes do not invalidate a checkpoint: the loader rebuilds each
@@ -247,10 +243,11 @@ result, so the published checkpoint advances without a complete replay.
 
 While compaction drains a large backlog, one pass can touch thousands of streams
 and exceed that budget, so an older checkpoint is rejected and web boot replays
-everything. Set `control_plane.fabric_compaction.publish_projection_checkpoint: true`
-(default `false`, YAML only) to have the worker publish a fresh projection
-checkpoint after every drained pass that moved rows, so the next boot finds one
-that already covers the deletes. It uses the same publish path as
+everything. When compaction is enabled and applies changes, its default
+`rebuild_checkpoint: true` publishes a fresh projection after a drain.
+Explicit `publish_projection_checkpoint: true` requests the same publication
+even if the rebuild flag is off. Configure `control_plane.pg_dsn` so the worker
+can open the publisher connection. It uses the same publish path as
 `herdr-eng control-plane checkpoint` and waits up to
 `projection_lock_wait_seconds` (default 60) for the materializer lock the
 refresh thread holds. The compaction advisory lock is released before the

@@ -3,6 +3,7 @@ stand-in (owner-approved) from shiphelp."""
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from herdr_engineering.ship import approval
@@ -114,7 +115,49 @@ def test_the_next_step_comes_from_the_base_file_at_mode_on(
     good, _ = make_stand_in(tmp_path, "good", {"answer": verdict()})
     done = ship(repo, good, gh)
     assert done.returncode == ShipExit.OK, done.stderr
-    assert "CI merges this pull request once its checks are green" in done.stdout
+    assert "Native auto-merge is armed" in done.stdout
+    # Issue #1093: ship arms GitHub's native auto-merge itself at mode on. Arming is the GraphQL
+    # mutation, addressed by the pull request's node id; REST has no write for it.
+    prs = gh.data()["prs"]
+    assert prs and prs[0]["auto_merge"] == {"merge_method": "squash"}
+    mutations = [
+        json.loads(c["stdin"]) for c in gh.calls() if c["argv"][:2] == ["api", "graphql"]
+    ]
+    assert len(mutations) == 1
+    assert "enablePullRequestAutoMerge" in mutations[0]["query"]
+    assert "mergeMethod: SQUASH" in mutations[0]["query"]
+    assert mutations[0]["variables"] == {"id": prs[0]["node_id"]}
+
+
+def test_arming_that_github_accepts_but_does_not_apply_is_reported_not_claimed(
+    tmp_path: Path, repo: Path, gh: Gh
+) -> None:
+    """The earlier REST PATCH answered 200 and armed nothing, and ship printed "armed". The arming is
+    now read back from the pull request, so an accepted request that left it un-armed is a warning."""
+    _pipeline_file(repo, "main", "on")
+    git(repo, "push", "-q", "origin", "main")
+    git(repo, "checkout", "-q", "feat/x")
+    good, _ = make_stand_in(tmp_path, "good", {"answer": verdict()})
+    done = ship(repo, good, gh, env={"STAND_IN_AUTO_MERGE_NOOP": "1"})
+    assert done.returncode == ShipExit.OK, done.stderr
+    assert "could not arm auto-merge" in done.stderr and "is not armed" in done.stderr
+    assert "Native auto-merge is armed" not in done.stdout
+    assert not gh.data()["prs"][0]["auto_merge"]
+
+
+def test_a_second_ship_of_an_armed_pull_request_does_not_arm_it_again(
+    tmp_path: Path, repo: Path, gh: Gh
+) -> None:
+    _pipeline_file(repo, "main", "on")
+    git(repo, "push", "-q", "origin", "main")
+    git(repo, "checkout", "-q", "feat/x")
+    good, _ = make_stand_in(tmp_path, "good", {"answer": verdict()})
+    assert ship(repo, good, gh).returncode == ShipExit.OK
+    commit(repo, "second.txt")
+    again = ship(repo, good, gh)
+    assert again.returncode == ShipExit.OK, again.stderr
+    assert "Native auto-merge is armed" in again.stdout
+    assert sum(c["argv"][:2] == ["api", "graphql"] for c in gh.calls()) == 1
 
 
 def test_a_branch_that_says_on_does_not_make_the_base_on(
@@ -126,10 +169,11 @@ def test_a_branch_that_says_on_does_not_make_the_base_on(
     assert done.returncode == ShipExit.OK, done.stderr
     assert "not at pipeline mode on" in done.stdout
     assert "arm `gh pr merge --auto --squash`" in done.stdout
-    assert "CI merges" not in done.stdout
+    assert "Native auto-merge is armed" not in done.stdout
     assert not any(
         "merge" in c["argv"] for c in gh.calls() if c["argv"][0] != "api"
     )  # ship never arms it
+    assert not any(p.get("auto_merge") for p in gh.data()["prs"])  # and never PATCHes auto-merge on
 
 
 def test_an_unreadable_base_file_is_reported_and_never_advises_auto_merge(
@@ -143,7 +187,8 @@ def test_an_unreadable_base_file_is_reported_and_never_advises_auto_merge(
     assert done.returncode == ShipExit.OK, done.stderr
     assert "could not read the base pipeline file; check its mode before merging" in done.stdout
     assert "arm `gh pr merge --auto --squash`" not in done.stdout
-    assert "CI merges" not in done.stdout
+    assert "Native auto-merge is armed" not in done.stdout
+    assert not any(p.get("auto_merge") for p in gh.data()["prs"])  # never arms it on an unreadable base
 
 
 def test_wip_pushes_without_review_and_posts_nothing(tmp_path: Path, repo: Path, gh: Gh) -> None:
@@ -166,6 +211,42 @@ def test_wip_still_applies_refusal(tmp_path: Path, repo: Path, gh: Gh) -> None:
     script, _ = make_stand_in(tmp_path, "opus", {"answer": verdict()})
     git(repo, "checkout", "-q", "main")
     assert ship(repo, script, gh, "--wip").returncode == ShipExit.REFUSED
+
+
+def test_wip_never_arms_auto_merge_even_at_mode_on(tmp_path: Path, repo: Path, gh: Gh) -> None:
+    """Issue #1093: a `--wip` push is never reviewed and never gets a PR, so it never arms auto-merge,
+    even when the base is enrolled at pipeline mode on."""
+    _pipeline_file(repo, "main", "on")
+    git(repo, "push", "-q", "origin", "main")
+    git(repo, "checkout", "-q", "feat/x")
+    script, _ = make_stand_in(tmp_path, "opus", {"answer": verdict()})
+    done = ship(repo, script, gh, "--wip")
+    assert done.returncode == ShipExit.OK, done.stderr
+    assert "Native auto-merge is armed" not in done.stdout
+    assert not gh.log.exists()  # no GitHub call at all: no PR, no status, no auto-merge PATCH
+
+
+def test_an_auto_merge_arming_failure_is_a_warning_and_the_publish_still_succeeds(
+    tmp_path: Path, repo: Path, gh: Gh
+) -> None:
+    """Issue #1093: arming is best-effort. A GitHub that refuses (no admin scope, a race) must not
+    fail the ship: the review, push, status and PR comment are already published."""
+    _pipeline_file(repo, "main", "on")
+    git(repo, "push", "-q", "origin", "main")
+    git(repo, "checkout", "-q", "feat/x")
+    good, _ = make_stand_in(tmp_path, "good", {"answer": verdict()})
+    done = ship(repo, good, gh, env={"STAND_IN_FAIL_AUTO_MERGE": "1"})
+    assert done.returncode == ShipExit.OK, done.stderr
+    assert "could not arm auto-merge" in done.stderr
+    assert "Native auto-merge is armed" not in done.stdout
+    assert "run `herdr-eng ship` again" in done.stdout and "tell the owner" in done.stdout
+    assert "gh pr merge" not in done.stdout  # never advises the merge by hand that AGENTS.md forbids
+    st = gh.data()
+    assert len(st["prs"]) == 1 and not st["prs"][0]["auto_merge"]  # the PR exists, un-armed
+    sha = git(repo, "rev-parse", "HEAD")
+    assert [(s["context"], s["state"]) for s in st["statuses"][sha]] == [
+        ("Opus local review", "success")
+    ]
 
 
 def test_publish_posts_status_and_report_comment_for_the_head(
@@ -215,7 +296,9 @@ def test_findings_post_nothing_and_push_nothing(tmp_path: Path, repo: Path, gh: 
     )
     done = ship(repo, bad, gh)
     assert done.returncode == ShipExit.FINDINGS
-    assert not gh.log.exists()
+    # A remote status lookup is necessary even when this clone has never published.
+    assert gh.calls()
+    assert all("/statuses?" in " ".join(c["argv"]) and "-X" not in c["argv"] for c in gh.calls())
     ls = git(repo, "ls-remote", "origin", "refs/heads/feat/x")
     assert ls == ""
 
@@ -360,7 +443,9 @@ def test_a_plain_push_after_ship_does_not_stale_the_lease_for_a_fast_forward(
     assert ship(repo, good, gh).returncode == ShipExit.OK
     first = git(repo, "rev-parse", "HEAD")
     manual = commit(repo, "manual.txt")
-    git(repo, "push", "-q", "origin", "HEAD:refs/heads/feat/x")  # outside ship: pushed.json still says `first`
+    git(
+        repo, "push", "-q", "origin", "HEAD:refs/heads/feat/x"
+    )  # outside ship: pushed.json still says `first`
     assert approval.read_pushed(repo, "feat/x") == first and origin_tip(repo) == manual
     newest = commit(repo, "newest.txt")
     trace = tmp_path / "trace.txt"
@@ -371,3 +456,39 @@ def test_a_plain_push_after_ship_does_not_stale_the_lease_for_a_fast_forward(
     assert approval.read_pushed(repo, "feat/x") == newest
     pushes = [x for x in trace.read_text().splitlines() if " push " in x and "built-in" in x]
     assert pushes and not any("--force-with-lease" in x for x in pushes), pushes
+
+
+def test_block_revokes_cached_and_published_success(tmp_path: Path, repo: Path, gh: Gh) -> None:
+    good, _ = make_stand_in(tmp_path, "good", {"answer": verdict()})
+    bad, _ = make_stand_in(
+        tmp_path, "bad", {"answer": verdict(verdict="block", findings=[blocker()])}
+    )
+    git(repo, "branch", "other", "main")
+    git(repo, "push", "-q", "origin", "other")
+    assert ship(repo, good, gh).returncode == ShipExit.OK
+    sha = git(repo, "rev-parse", "HEAD")
+    original = approval.read_approval(repo, sha)
+    assert original is not None
+    assert ship(repo, bad, gh, "--base", "origin/other").returncode == ShipExit.FINDINGS
+    assert approval.read_approval(repo, sha) is None
+    assert gh.data()["statuses"][sha][0]["state"] == "failure"
+    approval.write_approval(repo, original)
+    git(repo, "push", "origin", "--delete", "feat/x")
+    before = len(gh.calls())
+    assert ship(repo, bad, gh).returncode != ShipExit.OK
+    assert all("-X" not in c["argv"] for c in gh.calls()[before:])
+    assert not git(repo, "ls-remote", "origin", "refs/heads/feat/x")
+    assert gh.data()["statuses"][sha][0]["state"] == "failure"
+    assert approval.read_approval(repo, sha) is None
+
+
+def test_block_of_already_pushed_head_revokes_even_without_status(
+    tmp_path: Path, repo: Path, gh: Gh
+) -> None:
+    git(repo, "push", "origin", "HEAD:refs/heads/feat/x")
+    bad, _ = make_stand_in(
+        tmp_path, "bad", {"answer": verdict(verdict="block", findings=[blocker()])}
+    )
+    assert ship(repo, bad, gh).returncode == ShipExit.FINDINGS
+    sha = git(repo, "rev-parse", "HEAD")
+    assert gh.data()["statuses"][sha][0]["state"] == "failure"

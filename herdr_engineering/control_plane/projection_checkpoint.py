@@ -15,21 +15,45 @@ from .envelope import SourceLedger
 from .host_metrics_store import ENTITY_TYPE as HOST_METRICS_ENTITY
 from .inspector import InspectorStore
 from .projection_store import CheckpointInvalid
-
-# Host history is small and carries ordered operator-policy edits. Keep it whole
-# rather than introducing a second policy reducer just to save ~2 MB of payload.
-COMPACT_TYPES = frozenset({'service', 'session'})
+from .stream_policy import COMPACT_TYPES as COMPACT_TYPES
+from .stream_policy import CORE_TYPES
 
 # Projection schema version (W3). The stable build identity for projection
 # checkpoints: bump ONLY when the reducers or the capsule format change in a
 # way that alters restored state. See
 # docs/operations/projection-schema-version.md. A reducer-file change without a
 # bump or an explicit NO_STATE_CHANGE marker fails the guard test.
-PROJECTION_SCHEMA_VERSION = 3
+# v4 preserves native workspace identity and label on session replay.
+PROJECTION_SCHEMA_VERSION = 4
+# NO_STATE_CHANGE: removing the standalone Pi collector command leaves all recovery paths unchanged.
+# NO_STATE_CHANGE: Removing a CLI snapshot publisher changes no ingested event format or replay code.
+# NO_STATE_CHANGE: private replay rows are released after recovery. Export reconstructs the same private history.
+# NO_STATE_CHANGE: session analytics counts the existing session records without changing stored state.
+# NO_STATE_CHANGE: live pruning follows recovery and leaves the checkpoint replay windows intact.
+# NO_STATE_CHANGE: Build tracing uses its own local SQLite registry and is outside control-plane replay.
+# NO_STATE_CHANGE: the effective inspector limit already keys both policy fingerprints. Equal limits replay identically.
+# NO_STATE_CHANGE: planning reads separate tables and never enters the capsule.
+# NO_STATE_CHANGE: optional inspector mirror writes leave the journal and restored state unchanged.
+# NO_STATE_CHANGE: Trails are read projections. Event serialization accepts absent optional context that replay already reads with get().
+# NO_STATE_CHANGE: cli.py checks for legacy artifact ownership on keyed startup without changing projection state.
+# NO_STATE_CHANGE: cli.py builds only the invoked command's argument parser and groups --help. No reducer or captured value changes.
+# NO_STATE_CHANGE: post-drain publication uses the existing projection writer. Its format and policy stay unchanged.
+# NO_STATE_CHANGE: The collaboration log finalizer only releases file descriptors. Replay data and projection state are unchanged.
+# NO_STATE_CHANGE: The Migrator skips comment-only held-back migration files (0059) before they
+# reach the driver. Migration bookkeeping only; no reducer, captured value or restored state changes.
+# NO_STATE_CHANGE: fleet fingerprints add a CLI-only handoff status.
+# NO_STATE_CHANGE: table snapshots change only the full replay input. The checkpoint format and reducers are unchanged.
+# NO_STATE_CHANGE: stream counters are derived from restored rows and never enter the capsule.
+# NO_STATE_CHANGE: hourly usage history lives in PostgreSQL. Retained raw events and capsule fields are unchanged.
+# NO_STATE_CHANGE: agent-pane registers a local CLI command only.
+# NO_STATE_CHANGE: artifact SQL read connections in cli.py do not change projected state.
+# NO_STATE_CHANGE: Legacy chat gates new writes at startup. Stored messages and replay are unchanged.
+# NO_STATE_CHANGE: optional resource expiry keeps stream keys opaque and the same checkpoint fields.
 # NO_STATE_CHANGE: Gate deployment replay without changing checkpoint contents.
 # NO_STATE_CHANGE: Read the same verified checkpoint values one section at a time.
 # NO_STATE_CHANGE: Transfer decoded checkpoint ownership while preserving restored state.
 # NO_STATE_CHANGE: cli.py only registers the agar-badge subcommand; no restored state changes.
+# NO_STATE_CHANGE: The mission story reads optional Pi report fields directly from events. No checkpoint reducer changes.
 # NO_STATE_CHANGE: cli.py only registers the agar-session subcommand; no restored state changes.
 # NO_STATE_CHANGE: cli.py only registers the sweep subcommand; no restored state changes.
 # NO_STATE_CHANGE: cli.py only adds the sweep inbox/ack/done/reopen subcommands and store options; the sweep store is separate from projection state, so no restored state changes.
@@ -63,7 +87,7 @@ PRIVATE_REPLAY_TYPES = frozenset({'deployment', 'deployment_plan', 'deployment_r
 #   * ci_report/ci_observation/ci_telemetry/ci_logtests: ``_trim_ci_history`` evicts across streams.
 #   * inspector/host_metrics/collab/deployment*/agent_*: private owners, not kept in the capsule streams.
 #   * host/mission/artifact: ordered reducers over partial fields (``dirty_core`` refolds them).
-#   * service/session (COMPACT_TYPES): own append path with the ingest-clock cursor.
+#   * service/session (CORE_TYPES): own append path with the ingest-clock cursor.
 FOLDABLE_TYPES = frozenset({'token_usage', 'resource_usage'})
 CORE_FIELDS = ('missions', 'sessions', 'hosts', 'services', 'artifacts')
 
@@ -143,7 +167,7 @@ def capture_projection(repo, event_core, *, coverage):
             'core_cursors': copy.deepcopy(getattr(repo, '_checkpoint_core_cursors', {})),
             'operator_policies': copy.deepcopy(getattr(repo, '_checkpoint_operator_policies', {})),
             'private_streams': copy.deepcopy(getattr(repo, '_checkpoint_private_streams', {})),
-            'collab': copy.deepcopy(repo._collab_replay + repo.collab_quarantine)}
+            'collab': copy.deepcopy(list(repo._pending_collab_replay or repo._collab_replay) + repo.collab_quarantine)}
 
 
 def _event_streams(rows):
@@ -239,7 +263,7 @@ def restore_projection(repo, checkpoint, *, full_streams, tail_rows, structured,
     policies = checkpoint.get('operator_policies', {})  # Ownership transfer
     # Late/backdated rows can carry partial fields; recompute the entire affected
     # core stream instead of incorrectly overlaying only the last tail payload.
-    dirty_core = {key: rows for key, rows in full_streams.items() if key[0] in COMPACT_TYPES or key[0] in {'host', 'mission', 'artifact'}}
+    dirty_core = {key: rows for key, rows in full_streams.items() if key[0] in CORE_TYPES or key[0] in {'host', 'mission', 'artifact'}}
     if dirty_core:
         rebuilt = _reconstruct_from_events({f'{kind}|{identity}': rows for (kind, identity), rows in dirty_core.items()})
         by_type = {'mission': 'missions', 'session': 'sessions', 'host': 'hosts', 'service': 'services', 'artifact': 'artifacts'}
@@ -248,7 +272,7 @@ def restore_projection(repo, checkpoint, *, full_streams, tail_rows, structured,
         for name, records in zip(CORE_FIELDS, rebuilt):
             event_core[name].update(records)
 
-    append_rows = [row for row in tail_rows if row.get('entity_type') in COMPACT_TYPES
+    append_rows = [row for row in tail_rows if row.get('entity_type') in CORE_TYPES
                    and (row['entity_type'], row['entity_id']) not in full_streams]
     appended = _event_streams(append_rows)
     for key, stream in appended.items():
@@ -288,7 +312,7 @@ def restore_projection(repo, checkpoint, *, full_streams, tail_rows, structured,
         if kind in {'inspector', HOST_METRICS_ENTITY}:
             continue
         if rows:
-            if kind in COMPACT_TYPES:
+            if kind in CORE_TYPES:
                 latest = max(rows, key=lambda row: (row.get('sequence') or 0,
                              row.get('ingest_timestamp') or '', row.get('event_id') or '',
                              str((row.get('actor') or {}).get('id') or '')))
@@ -297,7 +321,7 @@ def restore_projection(repo, checkpoint, *, full_streams, tail_rows, structured,
                 streams[key] = copy.deepcopy(rows)
         else:
             streams.pop(key, None)
-        if kind in COMPACT_TYPES:
+        if kind in CORE_TYPES:
             if rows:
                 cursors[key] = max(event_time(row) for row in rows)
             else:

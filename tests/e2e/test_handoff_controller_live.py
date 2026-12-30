@@ -54,7 +54,6 @@ from herdr_engineering.handoff_controller.herdr_cli import (
     HerdrCli,
     harness_for_agent_name,
 )
-from herdr_engineering.handoff_controller.qa import release_source
 from herdr_engineering.handoff_controller.run import build_controller, default_locate, run_once
 from herdr_engineering.herdr_pane_client import HerdrPaneClient
 
@@ -331,16 +330,16 @@ def test_a_real_session_at_its_limit_is_handed_to_a_successor_below_it(live: Pat
     assert child and child != source, f"the succeeded event names no successor pane: {last}"
     assert child in sampler.below, f"the pane below {source} was never {child}; saw {sorted(sampler.below)}"
     assert child in _pane_ids_of(tab.tab_id), "the successor pane is not in the source's tab"
-    # the source is kept open to answer questions (never compacted, never closed by the takeover) ...
-    assert last.reason == "source_kept", last
-    assert source in _pane_ids_of(tab.tab_id), f"the source pane {source} was closed by the takeover"
-    assert kept_store.read(ctl.store_root, last.handoff_id) is not None, "no kept-source record"
-    # ... and closes on release: its process ends and its pane goes away
-    released = release_source(ctl.store_root, last.handoff_id, force=True, handoff=ctl.handoff, herdr=ctl.herdr,
-                              env=ctl.env, log=ctl.log)
-    assert released.ok, released
-    assert _wait(lambda: source not in _pane_ids_of(tab.tab_id), 60.0, 1.0), f"the source pane {source} is still open"
-    assert not [pid for pid in sampler.pids if _alive(pid)], f"processes of the source pane still run: {sorted(sampler.pids)}"
+    # the source pane exits at the end of its turn: the takeover runs without --keep-source, so herdr-handoff
+    # sends --source-exit-text/--source-exit-key and the pane closes itself. It is no longer kept to answer
+    # questions, so there is no kept-source record and nothing to release.
+    assert last.reason is None, last
+    assert kept_store.read(ctl.store_root, last.handoff_id) is None, \
+        "a kept-source record exists, but this takeover closed the source"
+    assert _wait(lambda: source not in _pane_ids_of(tab.tab_id), 60.0, 1.0), \
+        f"the source pane {source} is still open after a successful handoff"
+    assert not [pid for pid in sampler.pids if _alive(pid)], \
+        f"processes of the source pane still run: {sorted(sampler.pids)}"
 
 
 _HARNESSES = list(Harness)

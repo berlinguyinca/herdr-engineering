@@ -57,7 +57,7 @@ export const ROUTE_NOTES = {
   '/llm': { title: 'Usage (LLM)', fixture: { status: 'fixture', reason: '' }, proof: '.llm-tiles', query: { window: '1h|6h|24h|7d|30d', project: 'filter', model: 'filter', mission: 'filter' }, surfaces: [{ slug: 'dashboard-llm', hash: '/llm' }] },
   '/llm/session/:id': { title: 'Usage: one session', fixture: { status: 'fixture', reason: '' }, proof: '.llm-tiles', params: { id: { example: 's-101', how: 'a session_id from GET /api/v1/sessions' } }, surfaces: [{ slug: 'dashboard-llm-session', hash: '/llm/session/s-101' }] },
   '/analytics': { title: 'Analytics', fixture: { status: 'fixture', reason: '' }, proof: '[data-analytics-panel]', surfaces: [{ slug: 'dashboard-analytics', hash: '/analytics' }] },
-  '/analytics/missions': { title: 'Analytics: missions', fixture: { status: 'fixture', reason: '' }, proof: '[data-analytics-panel]', surfaces: [{ slug: 'dashboard-analytics-missions', hash: '/analytics/missions' }] },
+  '/analytics/sessions': { title: 'Session status', fixture: { status: 'fixture', reason: '' }, proof: '[data-session-status]', surfaces: [{ slug: 'dashboard-analytics-sessions', hash: '/analytics/sessions' }] },
   '/analytics/models': { title: 'Analytics: models', fixture: { status: 'fixture', reason: '' }, proof: '.hd-card', surfaces: [{ slug: 'dashboard-analytics-models', hash: '/analytics/models' }] },
   '/analytics/hosts': { title: 'Analytics: hosts', fixture: { status: 'fixture', reason: '' }, proof: 'herdr-metric', surfaces: [{ slug: 'dashboard-analytics-hosts', hash: '/analytics/hosts' }] },
   '/analytics/tokens': { title: 'Analytics: tokens', fixture: { status: 'fixture', reason: '' }, proof: 'table.hd-table', surfaces: [{ slug: 'dashboard-analytics-tokens', hash: '/analytics/tokens' }] },

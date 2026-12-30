@@ -16,7 +16,6 @@ from tests.control_plane.test_postgres_recovery import (
     _snapshot,
 )
 
-
 asyncpg = pytest.importorskip("asyncpg")
 
 # The disposable-database fixtures live with the checkpoint tests; re-export them for this module.
@@ -106,7 +105,7 @@ def test_an_archive_that_lacks_a_journal_column_is_repaired_and_the_move_still_w
     assert len(_ids(db, "fabric_events_archive")) == 7
 
 
-def test_batches_drain_over_several_ticks_and_then_rebuild_the_checkpoint(db):
+def test_batches_drain_before_requesting_a_projection_checkpoint(db):
     _seed(db)
     _build(db)
     expected, _ = _reference(db)
@@ -114,7 +113,7 @@ def test_batches_drain_over_several_ticks_and_then_rebuild_the_checkpoint(db):
     outcomes = _run(db, settings, ticks=4)
     assert [o.split(";")[0] for o in outcomes] == [
         "archived 2 rows, purged 0 from the archive"] * 3 + ["archived 1 rows, purged 0 from the archive"]
-    assert "checkpoint rebuilt" not in " ".join(outcomes[:3]) and "checkpoint rebuilt" in outcomes[3]
+    assert "checkpoint" not in " ".join(outcomes[:3]) and "projection checkpoint deferred" in outcomes[3]
     assert len(_ids(db, "fabric_events_archive")) == 7
     recovered, _, metrics = _checkpoint_source(db)
     assert metrics["mode"] != "full" and metrics["tail_events"] == 0
@@ -225,10 +224,10 @@ def test_pruning_keeps_the_newest_generations_and_the_active_one_and_boot_still_
     assert _projections(recovered) == _projections(expected)
 
 
-def test_a_drain_prunes_after_it_rebuilds(db):
+def test_a_drain_preserves_existing_legacy_generations(db):
     _seed(db)
     for _ in range(3):
         _build(db)
     [outcome] = _run(db, CompactionSettings(enabled=True, dry_run=False, keep_checkpoints=2))
-    assert "checkpoint rebuilt" in outcome and "pruned 2 old generations" in outcome
-    assert db.query("SELECT count(*) AS n FROM recovery_checkpoint_manifests")[0]["n"] == 2
+    assert "projection checkpoint deferred (no publisher)" in outcome
+    assert db.query("SELECT count(*) AS n FROM recovery_checkpoint_manifests")[0]["n"] == 3

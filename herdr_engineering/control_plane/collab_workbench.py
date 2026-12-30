@@ -8,7 +8,7 @@ Two separate things, deliberately never mixed:
 
 * **Comments** are discussion. They are anchored to a graph node or edge, scoped to ONE room, readable only by
   non-guest members of that room who can still see the anchor, append-only (an edit is a new revision), bounded,
-  and **never delivered to any agent**. They are not in the room feed, so `room_read` / MCP / A2A cannot see them.
+  and **never delivered to any agent**. They are not in the room feed, so `room_read` / MCP cannot see them.
 * **Steering** is an explicit, typed request to change what one running attempt does. Two steps: a person with the
   room's `task` right PROPOSES; a different person who is the room owner CONFIRMS (single use). The confirmed request
   is delivered only to the graph principal that created the target node (the emitter that reported it), through the

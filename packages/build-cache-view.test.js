@@ -39,7 +39,7 @@ test('server strings are escaped in the page and the preview', () => {
   const evil = '<img src=x onerror=alert(1)>';
   const html = renderBuildCache({
     status: { data: { summary: {} } }, hosts: { data: { hosts: [{ host_id: evil }] } },
-    builds: [{ build_id: evil, status: 'completed', trace: { session: evil, mission: evil }, cache: { reasons: [evil] } }], more: false,
+    builds: [{ build_id: evil, status: 'completed', trace: { session: evil }, cache: { reasons: [evil] } }], more: false,
   });
   assert.ok(!html.includes('<img'));
   const prev = renderPreview({ status: evil, reason: evil, plan: { candidates: [{ id: evil, bytes: 1, reason: evil }] } });

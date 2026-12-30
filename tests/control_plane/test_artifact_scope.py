@@ -226,3 +226,18 @@ def test_retraction_by_a_non_committing_writer_is_reported_not_silently_ignored(
     out = emit_retraction(w.svc, "art_1", "ver_1", READER, "mine", scope=w.scope, graph=w.repo.graph)
     assert out["error"] and "only the committing writer" in out["error"]
     assert emit_retraction(w.svc, "art_1", "ver_1", OWNER, "ok", scope=w.scope, graph=w.repo.graph)["error"] is None
+
+
+def test_accepted_room_proposal_namespace_is_service_only_and_never_a_registry_version():
+    world = World()
+    gate = world.gate
+    proposal = "artifact:hcn-proposal.prp_" + "a" * 32
+    room = {"kind": "collab", "id": "collab:room:room-1", "authenticated_by": "collab"}
+    assert gate.may_write(room, proposal)
+    assert not gate.may_write(room, proposal + "@version")
+    assert not gate.may_write(room, "artifact:art_1")
+    assert not gate.may_write(dict(room, authenticated_by="api_key"), proposal)
+    assert not gate.may_write(STRANGER, proposal)
+    world.acl.grant(artifact_id_of(proposal), ACL_OWNER, {"read", "edit"})
+    assert not gate.may_write(room, proposal)
+    assert gate.may_write(OWNER, proposal)

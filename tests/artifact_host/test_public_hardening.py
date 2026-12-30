@@ -610,7 +610,7 @@ def test_half_closed_clients_still_get_full_answers_for_known_shares(host: Host)
         "injected html": (
             f"GET /s/{s.token}/f/index.html HTTP/1.1\r\nHost: x\r\n\r\n",
             b"200 OK",
-            b"hello",
+            b"</iframe>",
         ),
         "range": (
             f"GET /s/{s.token}/f/notes.txt HTTP/1.1\r\nHost: x\r\nRange: bytes=0-4\r\n\r\n",

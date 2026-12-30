@@ -157,7 +157,7 @@ class ArtifactUploadMixin:
                 raise ArtifactConflict(artifact_id, None)
             return {"part_number": part_number, "sha256": digest, "size_bytes": len(data), "replayed": True}
         key = staging_key(upload_id, part_number)
-        self._rf.put_at(key, data)
+        await asyncio.to_thread(self._rf.put_at, key, data)
         await self._conn.execute(
             "INSERT INTO artifact_upload_parts (upload_id, part_number, size_bytes, sha256, storage_key) "
             "VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING", upload_id, part_number, len(data), digest, key)
@@ -216,7 +216,7 @@ class ArtifactUploadMixin:
             key = part["storage_key"]
             if key.startswith("staging/uploads/"):        # never a shared, content-addressed key
                 try:
-                    self._rf.delete(key)
+                    await asyncio.to_thread(self._rf.delete, key)
                 except Exception:                          # noqa: BLE001 - leftover staging is swept by expiry
                     pass
         await self._conn.execute("DELETE FROM artifact_upload_parts WHERE upload_id=$1", upload_id)

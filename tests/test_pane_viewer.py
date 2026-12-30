@@ -2,6 +2,7 @@
 import fcntl
 import os
 import pty
+import resource
 import selectors
 import struct
 import sys
@@ -14,7 +15,7 @@ import pytest
 REPO = str(Path(__file__).resolve().parents[1])
 
 CHILD = r'''
-import os, sys, termios
+import os, sys, termios, fcntl
 sys.path.insert(0, {repo!r})
 from herdr_engineering.pane_viewer import run_viewer
 log = open({log!r}, "a")
@@ -26,6 +27,10 @@ def render(w, h):
     return [f"L{{i:03d}} w{{w}} " + "x" * max(w - 12, 0) for i in range(N)]
 before = termios.tcgetattr(0)
 rc = run_viewer(render, scroll=os.environ.get("SCROLL", "1") == "1")
+# Darwin marks PENDIN while returning to canonical mode. Let the kernel
+# process pending input without consuming it before comparing all flags.
+if sys.platform == "darwin":
+    fcntl.ioctl(0, termios.FIONREAD, bytes(4))
 open({result!r}, "w").write(f"{{rc}} {{termios.tcgetattr(0) == before}}")
 sys.exit(rc)
 '''
@@ -73,6 +78,7 @@ class Session:
         while time.time() < end:
             pid, status = os.waitpid(self.pid, os.WNOHANG)
             if pid:
+                self.pid = None
                 self.read_until(b"\0", timeout=0.2)          # drain what is left
                 return os.waitstatus_to_exitcode(status)
             self.read_until(b"\0", timeout=0.1)
@@ -94,10 +100,13 @@ def make(tmp_path):
     yield start
     for s in made:
         try:
-            os.kill(s.pid, 9)
-            os.waitpid(s.pid, 0)
+            if s.pid is not None:
+                os.kill(s.pid, 9)
+                os.waitpid(s.pid, 0)
         except (ProcessLookupError, ChildProcessError):
             pass
+        finally:
+            os.close(s.fd)
 
 
 def test_draws_to_the_current_size_and_quits_on_q(make):
@@ -182,15 +191,25 @@ def test_non_scrolling_document_ignores_scroll_keys(make):
     assert s.finish() == 0
 
 
-def test_session_helper_works_when_the_test_process_holds_over_a_thousand_descriptors(tmp_path):
+def test_session_helper_works_when_the_test_process_holds_over_a_thousand_descriptors(make):
     held = []
+    # Only this stress case intentionally allocates beyond FD_SETSIZE.
+    # Use available headroom for its duration and restore the suite limit.
+    limits = resource.getrlimit(resource.RLIMIT_NOFILE)
+    soft, hard = limits
     try:
+        if soft != resource.RLIM_INFINITY and soft < 2048:
+            target = 2048 if hard == resource.RLIM_INFINITY else min(2048, hard)
+            resource.setrlimit(resource.RLIMIT_NOFILE, (target, hard))
         while len(held) < 1100:                              # a long suite leaks enough to push new fds past FD_SETSIZE
             held.append(os.dup(2))
-        s = Session(tmp_path)
+        s = make()
         assert s.read_until(b"q closes this pane")
         s.send(b"q")
         assert s.finish() == 0
     finally:
-        for fd in held:
-            os.close(fd)
+        try:
+            for fd in held:
+                os.close(fd)
+        finally:
+            resource.setrlimit(resource.RLIMIT_NOFILE, limits)

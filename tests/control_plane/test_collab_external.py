@@ -611,8 +611,8 @@ def test_only_an_allow_list_of_routes_answers_an_external_agent(w):
     assert w.s.dispatch("GET", ["agents", "external", "me"], {}, {}, hdr2, dev)[0] == 401
 
 
-def test_mcp_and_a2a_for_an_external_agent_reach_only_its_room_chat(w):
-    from herdr_engineering.control_plane import collab_a2a, collab_mcp
+def test_mcp_for_an_external_agent_reads_only_its_room_history(w):
+    from herdr_engineering.control_plane import collab_mcp
     rw, out, _ = enroll(w, actions=["read", "post"])
     hdr, dev = f"Agent {out['credential']}", out["device_id"]
 
@@ -624,17 +624,10 @@ def test_mcp_and_a2a_for_an_external_agent_reach_only_its_room_chat(w):
     assert call("task_create", {"room_id": w.room, "target_agent_id": rw.id, "text": "x"})[1]["status"] == 403
     assert call("room_read", {"room_id": w.room2})[1]["status"] == 404
     assert call("rooms_list", {})[1]["rooms"][0]["room_id"] == w.room
-    assert call("room_post", {"room_id": w.room, "text": "from mcp"})[1]["posted"] is True
+    assert call("room_post", {"room_id": w.room, "text": "from mcp"})[1]["status"] == 404
     assert call("tasks_inbox", {})[1]["status"] == 403
-    def send(room, mid):
-        return collab_a2a.handle(w.s, {"jsonrpc": "2.0", "id": 1, "method": "message/send", "params": {
-            "message": {"role": "user", "messageId": mid, "contextId": room,
-                        "parts": [{"kind": "text", "text": "hi"}]}}}, hdr, dev)[1]
-    refused = send(w.room2, "m1")                           # not its room
-    assert "error" in refused and "result" not in refused
-    assert send(w.room, "m2")["result"]["contextId"] == w.room
     texts = [e["text"] for e in w.s.read_events(w.alice, w.room, 0, 100)["events"] if e["event_type"] == "message"]
-    assert "hi" in texts
+    assert "from mcp" not in texts
     assert [e for e in w.s.read_events(w.alice, w.room2, 0, 100)["events"] if e["event_type"] == "message"] == []
 
 

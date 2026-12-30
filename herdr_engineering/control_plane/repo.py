@@ -53,11 +53,13 @@ from .host_metrics_store import STATE_KEYS as HOST_STATE_KEYS
 from .host_metrics_store import HostMetricsStore, clean_metrics, clean_state
 from .host_problems import compute_problems
 from .ids import new_id, validate_mission_id
-from .inspector import REQUIRED_DURABLE_KINDS, InspectorStore
+from .inspector import DURABLE_KINDS, REQUIRED_DURABLE_KINDS, InspectorStore
+from .inspector_store_sql import InspectorWriteMode
 from .journal_suppression import JournalSuppression
 from .mission_activity import ENTITY_TYPE as MISSION_ACTIVITY_ENTITY
 from .mission_activity import RETENTION_SECONDS as MISSION_ACTIVITY_RETENTION_S
 from .mission_activity import MissionActivityStore
+from .private_replay import identity_export
 from .redact import redact_payload
 from .service_catalog import (
     INACTIVE,
@@ -73,6 +75,8 @@ from .service_catalog import (
     track_availability,
     validate_archive_days,
 )
+from .stream_policy import CI_TYPES as _CI_EVENT_KINDS
+from .stream_policy import COMPACT_TYPES, CORE_TYPES, SQL_ORDER_TYPES
 
 #: Hard bound on one durable deployment write made under a store lock (seconds).
 DEPLOYMENT_DURABLE_WRITE_TIMEOUT_S = 10
@@ -80,7 +84,6 @@ DEPLOYMENT_DURABLE_WRITE_TIMEOUT_S = 10
 # build_cache events arrive per build on every host; keep a bounded recent window
 # per host stream (older ones stay in the durable sink). Trimmed at 2x to amortise.
 BUILD_CACHE_STREAM_MAX = 500
-_CI_EVENT_KINDS = frozenset({"ci_report", "ci_observation", "ci_telemetry", "ci_logtests"})
 
 _STAGES = {
     "planning", "specification", "ready", "implementation", "testing",
@@ -209,7 +212,7 @@ class ControlPlaneRepo:
 
     def __init__(self, *, now=None, sink=None, service_archive_days=7, host_aliases=None,
                  inspector_limits=None, journal_suppression=None, mission_activity_mirror=False,
-                 usage_raw_retention_days=None):
+                 usage_raw_retention_days=None, inspector_write_mode="journal"):
         """``journal_suppression`` (:class:`.journal_suppression.JournalSuppression`, default all on) keeps no-op writes
         out of a durable sink; it never changes the in-memory state or what listeners see.
 
@@ -225,6 +228,9 @@ class ControlPlaneRepo:
         ``host_aliases`` maps an alternate host name to the canonical one (one
         machine that reports under two names). Stored records keep what was
         reported; every read presents the canonical name."""
+        self.inspector_write_mode = InspectorWriteMode(inspector_write_mode)
+        if self.inspector_write_mode != InspectorWriteMode.JOURNAL and not callable(getattr(sink, "record_inspector", None)):
+            raise ValueError("inspector_write_mode requires a PostgreSQL sink")
         self.usage_raw_retention_days = usage_raw_retention_days
         self._host_aliases = {str(k): str(v) for k, v in (host_aliases or {}).items() if k and v and k != v}
         self._command_lock = threading.RLock()
@@ -233,6 +239,9 @@ class ControlPlaneRepo:
         self._usage_row_lock = threading.RLock()  # request_id dedupe + write must be atomic
         self._agent_projection_lock = threading.RLock()
         self._agent_records = {}
+        self._identity_audit = None
+        self._agent_identity_counts = {}
+        self._identity_prefix = {}
         self._agent_identity_history = []
         self._agent_sequence = 0
         self._sink = sink
@@ -262,6 +271,9 @@ class ControlPlaneRepo:
         self._token_usage = {}  # request_id -> token usage record (issue #36)
         self._resource_usage = {}  # (mission_id, kind) -> [resource usage record, ...]
         self._telemetry = {}  # host_id -> [sample, ...]
+        # Derived only. Singletons carry their own sequence and CI has its global high-water mark.
+        self._stream_sequences = {}
+        self._pending_sequences = {}
         self._events = {}  # (entity_type, entity_id) -> [event, ...]
         self._event_order = []  # (entity_type, entity_id, seq) chronological
         self._durable_history = None
@@ -279,6 +291,8 @@ class ControlPlaneRepo:
         self._listeners = set()  # pub/sub for the SSE live stream (Spec §52)
         self.collab_quarantine_reasons = []
         self.collab_quarantine = []  # foreign 'collab' rows found at startup (never replayed)
+        self._collab_count = 0
+        self._pending_collab_replay = None
         self._collab_replay = []  # durable HCN events diverted out of the shared streams
         self.agent_identities = AgentIdentityRegistry(persist=self._persist_agent_projection,
             verify_noop=bool(getattr(self._sink, "verify_agent_identity_noop", False)))
@@ -399,7 +413,11 @@ class ControlPlaneRepo:
         ev.setdefault("schema_version", 1)
         ev["ingest_timestamp"] = self._stamp()
         ev["sequence"] = int(time.time() * 1000)
-        if ev.get("event_type") in {f"inspector.{kind}" for kind in REQUIRED_DURABLE_KINDS}:
+        kind = ev["event_type"].removeprefix("inspector.")
+        if self.inspector_write_mode != InspectorWriteMode.JOURNAL and kind in DURABLE_KINDS:
+            self._sink.record_inspector(ev, self.inspector_write_mode)
+            return
+        if kind in REQUIRED_DURABLE_KINDS:
             required = getattr(self._sink, "record_required", None)
             if not callable(required):
                 raise RuntimeError("inspector persistence requires an acknowledged sink")
@@ -683,8 +701,14 @@ class ControlPlaneRepo:
 
     def _remember_agent_projection(self, event):
         self._agent_sequence = max(self._agent_sequence, int(event["sequence"]))
-        self._agent_records[(event["entity_type"], event["entity_id"])] = event
+        key = event["entity_type"], event["entity_id"]
+        previous = self._agent_records.get(key)
+        self._agent_records[key] = event
         if event["entity_type"] == "agent_identity":
+            if self._identity_audit is not None:
+                if not previous or previous.get("event_id") != event.get("event_id"):
+                    self._agent_identity_counts[key[1]] += 1
+                return
             if not any(old.get("event_id") == event.get("event_id") for old in self._agent_identity_history):
                 self._agent_identity_history.append(copy.deepcopy(event))
 
@@ -1331,9 +1355,10 @@ class ControlPlaneRepo:
     def record_telemetry(self, host_id, sample):
         """Record a telemetry sample (cpu/mem/disk/network/gpu) for a host."""
         rec = {"host_id": host_id, "at": self._stamp(), **dict(sample or {})}
-        samples = self._telemetry.setdefault(host_id, [])
-        samples.append(rec)
-        del samples[:-500]  # a day of 2-minute samples is plenty; keep memory bounded
+        with self._event_lock:
+            samples = self._telemetry.setdefault(host_id, [])
+            samples.append(rec)
+            del samples[:-500]  # a day of 2-minute samples is plenty; keep memory bounded
         return True
 
     def list_telemetry(self, host_id, limit=100):
@@ -1439,7 +1464,7 @@ class ControlPlaneRepo:
                        agent_role="", model="", status="active",
                        cwd=None, branch=None, pid=None, cmdline=None,
                        summary=None, attach=None, source="herdr", pane_id=None,
-                       terminal_id=None, herdr_session=None, machine=None,
+                       terminal_id=None, herdr_session=None, machine=None, workspace_id=None, workspace_name=None,
                        agent_session=None, revision=None, interactive_ready=None,
                        launch_pending=None, state_change_seq=None,
                        repository_id=None, commit_sha=None,
@@ -1465,6 +1490,7 @@ class ControlPlaneRepo:
                    if mission_id is not None or existing is None else
                    {field: existing.get(field) for field in ("mission_key", "mission_source")})
         detail = {"cwd": cwd, "branch": branch, "pid": pid, **binding,
+                  "workspace_id": _label(workspace_id), "workspace_name": _label(workspace_name),
                   "cmdline": cmdline, "summary": summary, "attach": attach,
                   "pane_id": pane_id, "terminal_id": terminal_id,
                   "herdr_session": herdr_session, "machine": machine,
@@ -1510,6 +1536,8 @@ class ControlPlaneRepo:
         if model:
             existing["model"] = model
         existing["status"] = status
+        if detail["workspace_id"] and detail["workspace_id"] != existing.get("workspace_id"):
+            existing["workspace_name"] = None
         if repository_id is not None and repository_id != existing.get("repository_id") and commit_sha is None:
             existing["commit_sha"] = None
         for k, v in detail.items():
@@ -1520,7 +1548,7 @@ class ControlPlaneRepo:
         payload = {"commit_sha": existing.get("commit_sha"), **{k: existing[k] for k in (
             "host_id", "mission_id", "mission_key", "mission_source", "agent_role", "model",
             "status", "cwd", "branch", "pid", "cmdline",
-            "summary", "attach", "pane_id", "terminal_id", "herdr_session",
+            "summary", "attach", "pane_id", "terminal_id", "herdr_session", "workspace_id", "workspace_name",
             "machine", "agent_session", "revision", "interactive_ready",
             "launch_pending", "state_change_seq", "repository_id", "commit_sha", "worktree_id",
             "transcript", "parent_session_id", "name", "runtime") if existing.get(k) is not None}}
@@ -1552,8 +1580,13 @@ class ControlPlaneRepo:
         return False
 
     def upsert_mission(self, mission_id, *, title, purpose="", stage="active",
-                       cwd=None, source="herdr", repository_id=None, commit_sha=None):
+                       cwd=None, source="herdr", repository_id=None, commit_sha=None, discipline=None):
         validate_mission_id(mission_id, source)
+        extra = {}
+        if source == "pi" and discipline is not None:
+            from .pi_discipline import project
+            if panel := project(discipline, mission_id):
+                extra["discipline"] = panel
         key = mission_id if source == "herdr" else f"{source}:{mission_id}"
         stamp = self._stamp()
         existing = self._missions.get(key)
@@ -1571,7 +1604,7 @@ class ControlPlaneRepo:
                               {"title": title, "purpose": purpose,
                                "stage": stage, "cwd": cwd,
                                "source": source, "repository_id": repository_id,
-                               "commit_sha": commit_sha},
+                               "commit_sha": commit_sha, **extra},
                               mission_id=mission_id)
             return _copy(rec)
         existing["updated_at"] = stamp
@@ -1596,7 +1629,7 @@ class ControlPlaneRepo:
                            "status": existing["status"],
                            "cwd": existing.get("cwd"), "source": source,
                            "repository_id": existing.get("repository_id"),
-                           "commit_sha": existing.get("commit_sha")},
+                           "commit_sha": existing.get("commit_sha"), **extra},
                           mission_id=mission_id)
         if stage:
             self._transition_stage(key, previous_stage, stage)
@@ -1958,7 +1991,7 @@ class ControlPlaneRepo:
             pr_id,
             "PullRequestUpdated",
             {
-                k: existing[k]
+                k: existing.get(k)
                 for k in (
                     "mission_id",
                     "repository",
@@ -1974,7 +2007,7 @@ class ControlPlaneRepo:
                     "end_count",
                 )
             },
-            mission_id=existing["mission_id"],
+            mission_id=existing.get("mission_id"),
         )
         if existing["status"] == "merged" and old_status != "merged":
             self._record_pr_merged(pr_id, existing)
@@ -2017,12 +2050,12 @@ class ControlPlaneRepo:
             "PullRequestMerged",
             {
                 "pr_id": pr_id,
-                "mission_id": rec["mission_id"],
+                "mission_id": rec.get("mission_id"),
                 "repository": rec["repository"],
                 "number": rec["number"],
                 "status": rec["status"],
             },
-            mission_id=rec["mission_id"],
+            mission_id=rec.get("mission_id"),
         )
 
     def get_pull_request(self, pr_id):
@@ -2818,6 +2851,7 @@ class ControlPlaneRepo:
                         finally:
                             self._pending_scheduler_observations = None
                             self._pending_scheduler_events = None
+                            self._pending_sequences.clear()
                 except BaseException:
                     # An acknowledged INSERT can still be rolled back by COMMIT.
                     if before is not None:
@@ -2832,11 +2866,12 @@ class ControlPlaneRepo:
                     self._apply_scheduler_observation(host_id, observation)
                 for event, feed, publish in pending_events:
                     key = (event["entity_type"], event["entity_id"])
-                    self._events.setdefault(key, []).append(event)
+                    stream = self._events.setdefault(key, [])
+                    stream.append(event)
+                    self._advance_sequence(key, stream)
                     if event["entity_type"] in _CI_EVENT_KINDS:
                         self._ci_sequence = max(self._ci_sequence, event["sequence"] + 1)
-                    if feed:
-                        self._event_order.append((*key, event["sequence"]))
+                    self._retain_stream_head(key, stream, feed)
                 for host_id in {event["entity_id"] for event, _, _ in pending_events
                                 if event["entity_type"] == "scheduler_observation"}:
                     self.trim_scheduler_observations(host_id, slack=SCHEDULER_TRIM_SLACK)
@@ -2879,6 +2914,7 @@ class ControlPlaneRepo:
                     dropped[reference] = dropped.get(reference, 0) + 1
                 removed += len(stream) - limit
                 self._events[key] = stream[-limit:]
+                self._reindex_sequence(key)
             if not dropped:
                 return 0
             order = []
@@ -2923,6 +2959,7 @@ class ControlPlaneRepo:
                     self._events[key] = kept
                 else:
                     self._events.pop(key, None)
+                self._reindex_sequence(key)
             order = []
             for reference in self._event_order:
                 reference = tuple(reference)
@@ -2990,6 +3027,34 @@ class ControlPlaneRepo:
         return [_deep_copy(row) for row in self._scheduler_leases.values()]
 
     # --------------------------------------------------------------- events
+    def _reindex_sequence(self, key):
+        """Recompute after a restore or retention pass, which can remove even the largest sequence."""
+        stream = self._events.get(key, ())
+        if len(stream) > 1 and key[0] not in _CI_EVENT_KINDS:
+            self._stream_sequences[key] = max(event.get("sequence", -1) for event in stream) + 1
+        else:
+            self._stream_sequences.pop(key, None)
+
+    def _advance_sequence(self, key, stream):
+        if len(stream) > 1 and key[0] not in _CI_EVENT_KINDS:
+            self._stream_sequences[key] = stream[-1]["sequence"] + 1
+
+    def _retain_stream_head(self, key, stream, feed):
+        kind, identity = key
+        history = self._durable_history
+        # The legacy reader only serves core history. Never trim other streams
+        # until the full PostgreSQL history provider can serve their pages.
+        if history is not None and kind in COMPACT_TYPES and (
+                kind in CORE_TYPES or callable(getattr(history, "events_of_type", None))):
+            if kind in _CI_EVENT_KINDS and len(stream) > 1:
+                # Keep exactly one arrival reference to break timestamp ties.
+                self._event_order = [r for r in self._event_order if (r[0], r[1]) != key]
+            stream[:] = stream[-1:]
+            if kind in SQL_ORDER_TYPES:
+                return
+        if feed:
+            self._event_order.append((kind, identity, stream[-1]["sequence"]))
+
     def record_event(self, entity_type, entity_id, event_type, payload=None,
                      mission_id=None, session_id=None, require_durable=False, publish=True,
                      envelope=None, feed=True, journal=True):
@@ -3003,10 +3068,11 @@ class ControlPlaneRepo:
             key = (entity_type, entity_id)
             stream = (self._events.setdefault(key, []) if self._pending_scheduler_events is None
                       else self._events.get(key, []))
-            seq = max((e.get("sequence", -1) for e in stream), default=-1) + 1
+            seq = self._stream_sequences.get(key)
+            if seq is None:
+                seq = stream[-1].get("sequence", -1) + 1 if stream else 0
             if self._pending_scheduler_events is not None:
-                seq = max(seq, max((e["sequence"] + 1 for e, _, _ in self._pending_scheduler_events
-                                   if (e["entity_type"], e["entity_id"]) == key), default=seq))
+                seq = self._pending_sequences.get(key, seq)
             if entity_type in _CI_EVENT_KINDS:
                 seq = max(seq, self._ci_sequence)
             ev = {
@@ -3061,18 +3127,17 @@ class ControlPlaneRepo:
                     except Exception:
                         pass
                 self._pending_scheduler_events.append((ev, feed, publish))
+                self._pending_sequences[key] = seq + 1
                 return {**_copy(ev), "durably_acknowledged": acknowledged} if env is not None else _copy(ev)
             if entity_type in _CI_EVENT_KINDS:
                 self._ci_sequence = seq + 1
             stream.append(ev)
+            self._advance_sequence(key, stream)
             if feed:
                 if self._durable_history is not None and journal:
                     self._durable_public_count += 1
                     self._durable_row_count += 1
-                if self._durable_history is None or entity_type not in {'service','session'}:
-                    self._event_order.append((entity_type, entity_id, seq))
-            if self._durable_history is not None and entity_type in {'service','session'}:
-                stream[:] = stream[-1:]
+            self._retain_stream_head(key, stream, feed)
             if entity_type == "build_cache" and len(stream) > 2 * BUILD_CACHE_STREAM_MAX:
                 cutoff = stream[-BUILD_CACHE_STREAM_MAX]["sequence"]
                 del stream[:-BUILD_CACHE_STREAM_MAX]
@@ -3154,7 +3219,7 @@ class ControlPlaneRepo:
             raise LookupError("durable inspector history is not available")
         kinds = self.inspector.view_kinds(view)
         cutoff = None if before is not None else self.inspector.oldest_recv(session_id)
-        page = reader(session_id, limit=limit, before=before, cutoff=cutoff, kinds=kinds)
+        page = reader(session_id, limit=limit, before=before, cutoff=cutoff, kinds=kinds, mode=self.inspector_write_mode)
         return {"session_id": session_id, "view": view, "source": "postgres",
                 "events": self.inspector.render_history(entries_from_rows(page["rows"]), role),
                 "has_more": page["has_more"], "next_cursor": page["next_cursor"]}
@@ -3261,6 +3326,8 @@ class ControlPlaneRepo:
     def events_of_type(self, entity_type):
         """Every stored event of one entity type, oldest stream first (a copy). Used to read back append-only logs
         that a service writes through ``record_event`` (e.g. the assistant audit log) after a restart."""
+        if entity_type in COMPACT_TYPES and callable(getattr(self._durable_history, "events_of_type", None)):
+            return self._durable_history.events_of_type(entity_type)
         with self._event_lock:
             return [_copy(e) for (etype, _), stream in sorted(self._events.items()) if etype == entity_type
                     for e in stream]
@@ -3417,50 +3484,59 @@ class ControlPlaneRepo:
         by_project, by_model, by_day, by_session = {}, {}, {}, {}
         resolved = {}
 
+        history = getattr(self._sink, "hourly_usage", None)
+
         def add(bucket, key, p):
             b = bucket.setdefault(key, {k: 0 for k in total})
-            _accumulate(b, p)
+            _accumulate(b, p, grouped=history is not None)
 
-        seen_requests = set()
-        for (etype, eid), stream in self._events.items():
-            if etype != "token_usage" or (project and eid != project):
-                continue
-            for ev in stream:
-                if since and ev["source_timestamp"] < since:
+        def records():
+            if history is not None:
+                for record in history.read(project=project, since=since):
+                    yield record, record["day"], record.get("session_id")
+                return
+            seen_requests = set()
+            for (etype, eid), stream in self._events.items():
+                if etype != "token_usage" or (project and eid != project):
                     continue
-                p = _payload(ev)
-                request_id = p.get("request_id")
-                if request_id:
-                    # The mission-scoped usage projection is idempotent on request_id;
-                    # keep token_analytics consistent so a retried request is counted once.
-                    if request_id in seen_requests:
+                for ev in stream:
+                    if since and ev["source_timestamp"] < since:
                         continue
-                    seen_requests.add(request_id)
-                _accumulate(total, p)
-                # The mission-scoped ingest path may record rows without the legacy
-                # project field; skip/normalize them here so /analytics/tokens never
-                # 500s on a missing key (they still count in total and usage).
-                if p.get("project") is not None:
-                    add(by_project, p["project"], p)
-                if p.get("model") is not None:
-                    add(by_model, p["model"], p)
-                add(by_day, ev["source_timestamp"][:10], p)
-                raw = p.get("session_id") or ev.get("session_id")  # v1 rows: envelope only
-                if not raw:
-                    continue
-                if raw not in resolved:
-                    resolved[raw] = self.resolve_usage_session(raw)
-                hit = resolved[raw]
-                key = hit["session_id"] or f"unmatched:{raw}"
-                b = by_session.get(key)
-                if b is None:
-                    b = by_session[key] = {**{k: 0 for k in total}, "session_id": hit["session_id"],
-                                           "matched_by": [], "raw_session_ids": []}
-                _accumulate(b, p)
-                if hit["match"] not in b["matched_by"]:
-                    b["matched_by"] = sorted([*b["matched_by"], hit["match"]])
-                if raw not in b["raw_session_ids"]:
-                    b["raw_session_ids"] = sorted([*b["raw_session_ids"], raw])
+                    p = _payload(ev)
+                    request_id = p.get("request_id")
+                    if request_id:
+                        # The mission-scoped usage projection is idempotent on request_id;
+                        # keep token_analytics consistent so a retried request is counted once.
+                        if request_id in seen_requests:
+                            continue
+                        seen_requests.add(request_id)
+                    yield p, ev["source_timestamp"][:10], p.get("session_id") or ev.get("session_id")
+
+        for p, day, raw in records():
+            _accumulate(total, p, grouped=history is not None)
+            # The mission-scoped ingest path may record rows without the legacy
+            # project field; skip/normalize them here so /analytics/tokens never
+            # 500s on a missing key (they still count in total and usage).
+            if p.get("project") is not None:
+                add(by_project, p["project"], p)
+            if p.get("model") is not None:
+                add(by_model, p["model"], p)
+            add(by_day, day, p)
+            if not raw:
+                continue
+            if raw not in resolved:
+                resolved[raw] = self.resolve_usage_session(raw)
+            hit = resolved[raw]
+            key = hit["session_id"] or f"unmatched:{raw}"
+            b = by_session.get(key)
+            if b is None:
+                b = by_session[key] = {**{k: 0 for k in total}, "session_id": hit["session_id"],
+                                       "matched_by": [], "raw_session_ids": []}
+            _accumulate(b, p, grouped=history is not None)
+            if hit["match"] not in b["matched_by"]:
+                b["matched_by"] = sorted([*b["matched_by"], hit["match"]])
+            if raw not in b["raw_session_ids"]:
+                b["raw_session_ids"] = sorted([*b["raw_session_ids"], raw])
         return {"total": total, "by_project": by_project, "by_model": by_model,
                 "by_day": dict(sorted(by_day.items())), "by_session": by_session}
 
@@ -3523,20 +3599,28 @@ class ControlPlaneRepo:
         if (isinstance(value, bool) or not isinstance(value, (int, float))
                 or not math.isfinite(value) or value < 0):
             raise ValueError("resource value must be a finite non-negative number")
-        key = (mission_id, kind)
-        bucket = self._resource_usage.setdefault(key, [])
-        bucket.append(clean)
-        if record_event:
-            self.record_event("resource_usage", f"{mission_id}:{kind}:{len(bucket) - 1}",
-                              "resource_usage.recorded", clean, mission_id=mission_id,
-                              session_id=clean["session_id"])
+        with self._event_lock:
+            key = (mission_id, kind)
+            bucket = self._resource_usage.setdefault(key, [])
+            bucket.append(clean)
+            if record_event:
+                self.record_event("resource_usage", new_id("event"),
+                                  "resource_usage.recorded", clean, mission_id=mission_id,
+                                  session_id=clean["session_id"])
         return clean
 
     def usage_analytics(self, mission_id=None):
         """Tokens by model and resources by kind, optionally scoped to a mission."""
+        with self._event_lock:
+            tokens = tuple(self._token_usage.values())
+            buckets = [(key, tuple(rows)) for key, rows in self._resource_usage.items()
+                       if mission_id is None or key[0] == mission_id]
+        history = getattr(self._sink, "hourly_usage", None)
+        if history is not None:
+            tokens = history.read(mission_id=mission_id)
         tokens_by_model = {}
         token_totals = {}
-        for request_id, rec in self._token_usage.items():
+        for rec in tokens:
             if mission_id is not None and rec.get("mission_id") != mission_id:
                 continue
             model = rec.get("model") or "unknown"
@@ -3546,7 +3630,7 @@ class ControlPlaneRepo:
             for k in self._TOKEN_COUNT_FIELDS:
                 token_totals[k] = token_totals.get(k, 0) + int(rec.get(k) or 0)
         resources = {}
-        for (mid, kind), recs in self._resource_usage.items():
+        for (mid, kind), recs in buckets:
             if mission_id is not None and mid != mission_id:
                 continue
             for rec in recs:
@@ -3736,15 +3820,17 @@ class ControlPlaneRepo:
         return value if isinstance(value, dict) else {}
 
     # ------------------------------------------------------------- analytics
-    def mission_analytics(self):
-        by_stage = {}
-        for m in self._missions.values():
-            by_stage[m["stage"]] = by_stage.get(m["stage"], 0) + 1
-        total = len(self._missions)
-        completed = sum(1 for m in self._missions.values()
-                        if m["stage"] == "complete")
-        return {"total": total, "completed": completed,
-                "completion_rate": _pct(completed, total), "by_stage": by_stage}
+    def session_analytics(self):
+        """Count each session once, using its most recent status."""
+        with self._event_lock:
+            rows = tuple(self._sessions.values())
+        counts = {}
+        for row in rows:
+            status = row.get("status")
+            if not isinstance(status, str) or not status.strip():
+                status = "unknown"
+            counts[status] = counts.get(status, 0) + 1
+        return {"total": len(rows), "by_status": dict(sorted(counts.items()))}
 
     def model_analytics(self):
         usage = {}
@@ -3766,11 +3852,14 @@ class ControlPlaneRepo:
     def export_state(self, *, include_history=True):
         """Serialize the full structured state for backup/restore (Spec §102)."""
         # Do not hold the event lock while exporting the source ledger/graph:
-        # ingestion takes those locks before writing events. Capture only the
-        # scheduler projections here, after any in-flight admission commits.
+        # ingestion takes those locks before writing events. Snapshot the scheduler and retention-sensitive
+        # collections before encoding larger values outside the lock.
         with self._event_lock:
             if self._pending_scheduler_events is not None:
                 raise RuntimeError("backup requires completed scheduler admission")
+            blobs = dict(self._blobs)
+            telemetry = {k: tuple(v) for k, v in self._telemetry.items()}
+            resource_usage = {k: tuple(v) for k, v in self._resource_usage.items()}
             scheduler_state = {
                 "hosts": _deep_copy(self._hosts),
                 "reservations": _deep_copy(self._scheduler_reservations),
@@ -3795,20 +3884,20 @@ class ControlPlaneRepo:
             "hosts": scheduler_state["hosts"],
             "artifacts": _copy(self._artifacts),
             "blobs": {k: __import__("base64").b64encode(v).decode()
-                      for k, v in self._blobs.items()},
+                      for k, v in blobs.items()},
             "leases": _copy(self._leases),
             "scheduler_reservations": scheduler_state["reservations"],
             "scheduler_leases": scheduler_state["leases"],
             "scheduler_observations": scheduler_state["observations"],
             "telemetry": {k: [dict(s) for s in v]
-                          for k, v in self._telemetry.items()},
+                          for k, v in telemetry.items()},
             "delivery": {
                 "test_runs": _copy(self._test_runs),
                 "reviews": _copy(self._reviews),
                 "pull_requests": _copy(self._pull_requests),
                 "token_usage": _copy(self._token_usage),
                 "resource_usage": {json.dumps(list(k)): [dict(x) for x in v]
-                                    for k, v in self._resource_usage.items()},
+                                    for k, v in resource_usage.items()},
                 "stage_runs": _copy(self._stage_runs),
             },
             "events": events,
@@ -3817,12 +3906,14 @@ class ControlPlaneRepo:
             "ci_history_truncated": sorted(self._ci_history_truncated),
             "agent_projections": copy.deepcopy([self._agent_records[key]
                                                 for key in sorted(self._agent_records)]),
-            "agent_identity_history": copy.deepcopy(self._agent_identity_history),
+            "agent_identity_history": identity_export(self),
         }
 
     def import_state(self, state):
         """Restore state from an export (used by restore tests / recovery)."""
         self._durable_history = None
+        self._collab_count = 0
+        self._pending_collab_replay = None
         self._collab_replay = []
         self.collab_quarantine = []
         self.collab_quarantine_reasons = []
@@ -3856,6 +3947,7 @@ class ControlPlaneRepo:
                                 for k, v in delivery.get("resource_usage", {}).items()}
         self._stage_runs = dict(delivery.get("stage_runs", {}))
         self._events = {}
+        self._stream_sequences.clear()
         for key, stream in state.get("events", {}).items():
             t, i = key.split("|")
             self._events[(t, i)] = [dict(e) for e in stream]
@@ -3917,6 +4009,9 @@ class ControlPlaneRepo:
         # Summary continuity lives outside transcript retention and public feeds.
         projections = list(state.get("agent_identity_history", [])) + list(state.get("agent_projections", []))
         self._agent_records = {}
+        self._identity_audit = None
+        self._agent_identity_counts = {}
+        self._identity_prefix = {}
         self._agent_identity_history = []
         self._agent_sequence = 0
         private_types = {"agent_identity", "agent_summary"}
@@ -3983,7 +4078,7 @@ class ControlPlaneRepo:
                 "were NOT replayed; see `collab-repair`", len(self.collab_quarantine),
                 ", ".join(sorted(set(self.collab_quarantine_reasons))))
         self._event_order = [t for t in self._event_order if t[0] not in ("collab", "review_request")]
-        if durable:
+        if durable or state.get("inspector_snapshot") is not None:
             from .inspector_snapshot import apply_to_store
             outcome = apply_to_store(self.inspector, state.get("inspector_snapshot"), durable,
                                     backfill=state.get("inspector_backfill"))
@@ -4049,6 +4144,9 @@ class ControlPlaneRepo:
                 host = self._hosts.setdefault(entity_id, {"host_id": entity_id, "host_name": entity_id})
                 if policy.get("revision", -1) >= (host.get("scheduler_policy") or {}).get("revision", -1):
                     host["scheduler_policy"] = _deep_copy(policy)
+        # Only surviving public streams need counters. Imported rows may be out of order.
+        for key in self._events:
+            self._reindex_sequence(key)
         phase("agent, inspector and host projections")
 
     def _rebuild_graph(self):
@@ -4107,7 +4205,10 @@ class ControlPlaneRepo:
                         # matches live ingest; keep the backdated occurred_at so
                         # retention ages the rebuilt record out correctly).
                         payload.setdefault("session_id", ev.get("session_id"))
-                        if not payload.get("occurred_at") and ev.get("source_timestamp"):
+                        occurred = payload.get("occurred_at")
+                        if entity_type == "resource_usage":
+                            occurred = _normalize_occurred_at(occurred)
+                        if not occurred and ev.get("source_timestamp"):
                             payload["occurred_at"] = ev.get("source_timestamp")
                         payload["mission_id"] = _usage_mission_key(
                             payload.get("mission_id") or ev.get("mission_id"),
@@ -4219,7 +4320,9 @@ class ControlPlaneRepo:
 
     def take_collab_replay(self):
         """Hand the diverted durable HCN events to the collaboration service (once)."""
-        out, self._collab_replay = self._collab_replay, []
+        out = self._pending_collab_replay or self._collab_replay
+        self._pending_collab_replay = None
+        self._collab_replay = []
         return out
 
     # --------------------------------------------------------------- health
@@ -4371,7 +4474,13 @@ def _percentile(sorted_values, pct):
     return sorted_values[idx]
 
 
-def _accumulate(bucket, p):
+def _accumulate(bucket, p, *, grouped=False):
+    if grouped:
+        for field in bucket:
+            if field in ("requests", "input_tokens", "output_tokens", "cache_read_tokens",
+                         "cache_write_tokens", "reasoning_tokens", "failed"):
+                bucket[field] += p[field]
+        return
     bucket["requests"] += 1
     for k in ("input_tokens", "output_tokens", "reasoning_tokens", "cache_read_tokens",
               "cache_write_tokens"):

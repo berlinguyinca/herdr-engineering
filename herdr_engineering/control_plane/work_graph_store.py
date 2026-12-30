@@ -229,13 +229,19 @@ class WorkGraphStore:
             await self._refold(c, touched)
         return out
 
+    # _refold needs every assertion, including the oldest visibility restriction,
+    # tombstone, alias and interval. status counts all evidence. The retention
+    # report measures only rows still in the hot table. No finite TTL applies
+    # to the evidence used by readers.
     async def _load_asserts(self, c, kind: str, ids: Sequence[str]) -> dict[str, list[dict]]:
         by: dict[str, list[dict]] = {}
         if not ids:
             return by
         rows = await c.fetch(
             "SELECT aid, event_key, source, source_sequence, occurred_at, rank, subject_kind, subject_id, mode, body "
-            "FROM wg_assertion WHERE subject_kind = $1 AND subject_id = ANY($2::text[])", kind, list(ids))
+            "FROM wg_assertion WHERE subject_kind = $1 AND subject_id = ANY($2::text[]) UNION ALL "
+            "SELECT aid, event_key, source, source_sequence, occurred_at, rank, subject_kind, subject_id, mode, body "
+            "FROM wg_assertion_baseline WHERE subject_kind = $1 AND subject_id = ANY($2::text[])", kind, list(ids))
         for r in rows:
             by.setdefault(r["subject_id"], []).append({
                 "aid": r["aid"], "event_key": r["event_key"], "source": r["source"], "source_sequence": r["source_sequence"],
@@ -340,8 +346,9 @@ class WorkGraphStore:
     async def status(self) -> dict:
         c = self._pool
         counts = {k: await c.fetchval(f"SELECT count(*) FROM {t}") for k, t in
-                  (("entities", "wg_entity"), ("edges", "wg_edge"), ("facts", "wg_fact"), ("events", "wg_event"),
-                   ("assertions", "wg_assertion"))}
+                  (("entities", "wg_entity"), ("edges", "wg_edge"), ("facts", "wg_fact"), ("events", "wg_event"))}
+        counts["assertions"] = await c.fetchval(
+            "SELECT (SELECT count(*) FROM wg_assertion) + (SELECT count(*) FROM wg_assertion_baseline)")
         gaps = {r["kind"]: r["n"] for r in await c.fetch(
             "SELECT kind, count(*) AS n FROM wg_gap WHERE resolved_at IS NULL GROUP BY kind")}
         return {"counts": counts, "open_gaps": gaps, "snapshot_required": bool(gaps.get("retention_gap"))}

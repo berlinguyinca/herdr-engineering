@@ -421,7 +421,7 @@ def test_the_mcp_menu_lists_only_what_the_caller_may_call(world):
     w = world
     d_pr, _, _ = enroll(world, proposals=True, label="Dana's Claude")
     e_pr, _, _ = enroll(world, proposals=False, label="Erin's Pi")
-    base = {"rooms_list", "room_read", "room_post"}
+    base = {"rooms_list", "room_read"}
     dana_menu, erin_menu = names(w, d_pr), names(w, e_pr)
     assert dana_menu == base | collab_mcp.DELEGATION_TOOL_NAMES                  # proposals: the delegation tools
     assert erin_menu == base                                                     # none: not even those she is refused
@@ -692,7 +692,7 @@ def test_the_rereview_window_is_yaml_config_with_a_one_hour_default():
 def _tool_args(w, pr_room):
     """Plausible arguments per tool: enough that a refusal is about WHO calls, not a malformed call."""
     fake = "x" * 26
-    return {"rooms_list": {}, "room_read": {"room_id": pr_room}, "room_post": {"room_id": pr_room, "text": "hi"},
+    return {"rooms_list": {}, "room_read": {"room_id": pr_room},
             "agents_list": {"room_id": pr_room}, "tasks_inbox": {}, "tasks_wait": {"seconds": 0},
             "task_create": {"room_id": pr_room, "target_agent_id": "agent_" + fake, "text": "x"},
             "task_update": {"task_id": "task_" + fake, "status": "done"},

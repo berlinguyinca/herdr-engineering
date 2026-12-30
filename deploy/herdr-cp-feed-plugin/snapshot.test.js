@@ -24,7 +24,7 @@ function reader(sessions, agents, calls = []) {
 test("snapshot uses explicit registry server and native identities, preserves terminal outcomes", async () => {
   const calls = [], directories = [];
   const result = await collect({ HERDR_BIN: "/fixture/herdr", HOSTNAME: "beast" }, {
-    queryNative: reader([server("eng")], [{ ...pane(), agent_status: "failed", foreground_cwd: "/work/foreground" }], calls),
+    queryNative: reader([server("eng")], [{ ...pane(), workspace_id: "w1", agent_status: "failed", foreground_cwd: "/work/foreground" }], calls),
     metadata: async cwd => { directories.push(cwd); return { repository_id: "github.com/team/app", commit_sha: "a".repeat(40) }; },
   });
   assert.deepEqual(calls, [["session", "list", "--json"], ["--session", "eng", "api", "snapshot"]]);
@@ -34,7 +34,8 @@ test("snapshot uses explicit registry server and native identities, preserves te
   assert.equal(result.envelopes[0].payload.revision, 5);
   assert.equal(result.envelopes[0].payload.agent_session, undefined);
   assert.equal(result.envelopes[0].payload.interactive_ready, undefined);
-  assert.equal(result.envelopes[0].payload.mission_id, undefined);
+  const ids = Object.keys(result.envelopes[0].payload).filter(k => k.endsWith("_id"));
+  assert.deepEqual(ids.sort(), ["host_id", "pane_id", "repository_id", "terminal_id", "workspace_id"]);
   assert.deepEqual(result.summary, { servers: 1, sessions: 1, linked: 1, skipped: 0, errors: 0, truncated: false });
 });
 

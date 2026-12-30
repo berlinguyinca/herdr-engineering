@@ -1,6 +1,7 @@
 """Checkpoint a worktree before handoff: commit tracked changes on a feature branch, push when allowed."""
 from __future__ import annotations
 
+import os
 import subprocess
 from dataclasses import dataclass
 from enum import StrEnum
@@ -55,6 +56,18 @@ def _describe(proc: subprocess.CompletedProcess[str]) -> str:
     # A rejected push opens with "To <url>", which says nothing: take the first line that is not that header
     # (a hook's own output, "remote: ...", "! [rejected] ...", "error: ..."), else the last line.
     return f"{what}: {detail_line(stderr, skip_prefix='To ')}"
+
+
+def outside_repository(worktree: Path, timeout_s: float = 30.0) -> bool:
+    """True only when git finds no repository and no `.git` exists here or above. A worktree whose `.git` points
+    nowhere gets the same words from git but may hold unsaved work, so it is not "outside"; nor is a missing directory."""
+    if not worktree.is_dir():
+        return False
+    found = _git(worktree, timeout_s, "rev-parse", "--git-dir")
+    if found.returncode == 0 or "not a git repository" not in found.stderr:
+        return False
+    here = worktree.resolve()
+    return not any(os.path.lexists(folder / ".git") for folder in (here, *here.parents))
 
 
 def unpushed_commits(worktree: Path, timeout_s: float) -> tuple[tuple[str, ...], str | None]:

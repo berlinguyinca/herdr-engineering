@@ -68,21 +68,21 @@ function envelopes(ctx) {
   ];
 }
 
-// diagnostics-source.js readPage(): exactly {id, missionKey, at (ms), eventType, hostId?, sessionId?, payload?} per row.
+// diagnostics-source.js readPage(): exactly {id, at (ms), eventType, hostId?, sessionId?, payload?} per row.
 function diagnosticsEvents(ctx) {
   const t = secs => ctx.now - secs * 1000;
-  const row = (id, mission, secs, eventType, extra = {}) => ({ id, missionKey: mission, at: t(secs), eventType, ...extra });
+  const row = (id, secs, eventType, extra = {}) => ({ id, at: t(secs), eventType, ...extra });
   return {
     items: [
-      row('d1', 'M-302', 1800, 'MissionStarted', { hostId: 'bender' }),
-      row('d2', 'M-302', 1700, 'SessionStarted', { hostId: 'bender', sessionId: 's-102', payload: { step: 'plan' } }),
-      row('d3', 'M-302', 1500, 'ToolCallStarted', { hostId: 'bender', sessionId: 's-102', payload: { step: 'edit packages/overview-view.js' } }),
-      row('d4', 'M-302', 1300, 'ToolCallFailed', { hostId: 'bender', sessionId: 's-102', payload: { step: 'pytest -q', input_error: 'exit status 1' } }),
-      row('d5', 'M-302', 1100, 'SessionTerminated', { hostId: 'bender', sessionId: 's-102', payload: { step: 'verify' } }),
-      row('d6', 'M-301', 900, 'MissionStarted', { hostId: 'beast' }),
-      row('d7', 'M-301', 800, 'SessionStarted', { hostId: 'beast', sessionId: 's-101', payload: { step: 'plan' } }),
-      row('d8', 'M-301', 500, 'ToolCallStarted', { hostId: 'beast', sessionId: 's-101', payload: { step: 'read docs/contracts/gateway.md' } }),
-      row('d9', 'M-303', 7000, 'MissionEnded', { hostId: 'zapp' }),
+      row('d1', 1800, 'HostRegistered', { hostId: 'bender' }),
+      row('d2', 1700, 'SessionStarted', { hostId: 'bender', sessionId: 's-102', payload: { step: 'plan' } }),
+      row('d3', 1500, 'ToolCallStarted', { hostId: 'bender', sessionId: 's-102', payload: { step: 'edit packages/overview-view.js' } }),
+      row('d4', 1300, 'ToolCallFailed', { hostId: 'bender', sessionId: 's-102', payload: { step: 'pytest -q', input_error: 'exit status 1' } }),
+      row('d5', 1100, 'SessionTerminated', { hostId: 'bender', sessionId: 's-102', payload: { step: 'verify' } }),
+      row('d6', 900, 'HostRegistered', { hostId: 'beast' }),
+      row('d7', 800, 'SessionStarted', { hostId: 'beast', sessionId: 's-101', payload: { step: 'plan' } }),
+      row('d8', 500, 'ToolCallStarted', { hostId: 'beast', sessionId: 's-101', payload: { step: 'read docs/contracts/gateway.md' } }),
+      row('d9', 7000, 'HostHeartbeat', { hostId: 'zapp' }),
     ],
     truncated: false,
   };

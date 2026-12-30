@@ -374,16 +374,17 @@ def test_it_is_a_noop_when_the_snapshot_table_is_missing_message_is_clear(db):
         db.query("ALTER TABLE fabric_events_archive_x RENAME TO fabric_events_archive")
 
 
-def test_the_recovery_checkpoint_is_rebuilt_after_a_drained_pass_that_moved_rows(db):
+def test_a_drained_pass_without_publisher_defers_without_a_legacy_rebuild(db):
     _seed(db)
     db.query("TRUNCATE recovery_checkpoint_manifests CASCADE")
     archiver = InspectorArchiver(InspectorArchiveSettings(**{**SETTINGS, "rebuild_checkpoint": True}),
                                  clock=iter(range(0, 10**6, 10**5)).__next__)
     [outcome] = _run(db, archiver=archiver)
-    assert outcome.startswith("archived 3 inspector rows; checkpoint rebuilt"), outcome
-    assert db.query("SELECT count(*) AS n FROM recovery_checkpoint_manifests")[0]["n"] >= 1
+    assert outcome.startswith("archived 3 inspector rows; projection checkpoint deferred"), outcome
+    assert db.query("SELECT count(*) AS n FROM recovery_checkpoint_manifests")[0]["n"] == 0
     archiver._last = None
-    assert _run(db, archiver=archiver) == ["archived 0 inspector rows"]          # nothing moved: nothing rebuilt
+    assert _run(db, archiver=archiver) == ["archived 0 inspector rows; projection checkpoint deferred (no publisher)"]
+    assert db.query("SELECT count(*) AS n FROM recovery_checkpoint_manifests")[0]["n"] == 0
 
 
 # ---------------------------------------------------------------- the real snapshot writer and the boot's count

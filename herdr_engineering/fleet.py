@@ -274,7 +274,7 @@ def fleet_join(*, ssh_target: str, label: str | None = None, os_name: str = "lin
             report["steps"]["config"] = {"ok": True, "skipped": f"{fleet_config} does not exist"}
         else:
             try:
-                rep = fcc.issue_host_credentials(Path(fleet_config), host, ssh_target,
+                fcc.issue_host_credentials(Path(fleet_config), host, ssh_target,
                                                  roles=roles,
                                                  control_plane_url=control_plane_url)
                 report["steps"]["config"] = {"ok": True, "host": host, "token": fcc.TOKEN_PLACEHOLDER}
@@ -602,6 +602,7 @@ def fleet_status(*, inventory: Path | None = None, host: str | None = None) -> d
                           "pi_revision": _clean(parts[6]).removeprefix("pi-revision=") if len(parts) > 6 else "unknown",
                           "pi_path": _clean(parts[7]).removeprefix("pi-path=") if len(parts) > 7 else "",
                           "summary": _summary_state(parts, root),
+                          "handoff": _handoff_state(parts),
                           "rules": _rules_revision(line)})
     return {"rc": rc, "hosts": hosts, "stderr": err.strip()[-300:] or None}
 
@@ -628,6 +629,13 @@ def _playbook_vars(fleet_config: Path | None = None) -> dict[str, str]:
         print(f"note: no agent-rules pin (control_plane.agent_rules) in {path}; shared agent rules are not converged",
               file=sys.stderr)
     return found
+
+
+def _handoff_state(parts: list[str]) -> str:
+    for part in parts:
+        if part.strip().startswith("handoff="):
+            return part.strip().rstrip('"').removeprefix("handoff=") or "unknown"
+    return "unknown"
 
 
 def _summary_state(parts: list[str], root: Path) -> str:

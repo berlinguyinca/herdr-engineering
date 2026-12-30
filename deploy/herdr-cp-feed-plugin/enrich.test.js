@@ -41,7 +41,7 @@ function sessionEnvelope(overrides = {}) {
     entity_type: "session",
     entity_id: "w1H:p5",
     event_type: "session.updated",
-    payload: { host_id: "bender", mission_id: "w1H", agent_role: "pi", status: "active", ...overrides },
+    payload: { host_id: "bender", workspace_id: "w1H", agent_role: "pi", status: "active", ...overrides },
   };
 }
 
@@ -76,7 +76,7 @@ test("mergeDetail ignores null/undefined/empty detail fields", () => {
 });
 
 test("mergeDetail leaves non-session envelopes untouched", () => {
-  const m = { entity_type: "mission", entity_id: "w1H", payload: { title: "t" } };
+  const m = { entity_type: "host", entity_id: "w1H", payload: { title: "t" } };
   const out = mergeDetail(m, { cwd: "/x" });
   assert.equal(out, m);
   assert.equal(out.payload.cwd, undefined);
@@ -127,13 +127,12 @@ console.log(JSON.stringify({ok:true,result:{pane:{terminal_id:'terminal-1',revis
 `);
   chmodSync(binary, 0o755);
   try {
-    const envelope = { entity_type: "session", entity_id: "herdr:beast:eng:w1%3Ap1", source: "herdr", payload: { pane_id: "w1:p1", host_id: "beast", herdr_session: "eng", mission_id: "herdr-ws:w1" } };
+    const envelope = { entity_type: "session", entity_id: "herdr:beast:eng:w1%3Ap1", source: "herdr", payload: { pane_id: "w1:p1", host_id: "beast", herdr_session: "eng", workspace_id: "w1" } };
     const result = await enrichSession({ HERDR_BIN: binary, HERDR_SESSION_NAME: "eng" }, envelope);
     const args = readFileSync(log, "utf8").trim().split("\n").map(JSON.parse);
     assert.ok(args.some(a => JSON.stringify(a) === JSON.stringify(["--session", "eng", "pane", "get", "w1:p1"])));
     assert.ok(args.every(a => !a.includes(envelope.entity_id)));
     assert.equal(result.source, "herdr");
-    assert.equal(result.payload.mission_id, "herdr-ws:w1");
     assert.equal(result.payload.workspace_id, "w1");
     assert.equal(result.payload.terminal_id, "terminal-1");
     assert.equal(result.payload.agent_session.value, "/tmp/conversation.jsonl");
@@ -142,25 +141,30 @@ console.log(JSON.stringify({ok:true,result:{pane:{terminal_id:'terminal-1',revis
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-for (const [missionId, workspaceId] of [["herdr-ws:w1", "w1"], ["w1", "w1"], [undefined, undefined]]) {
-  test(`enrichment preserves workspace identity when CLI is unavailable (${missionId})`, async (t) => {
+for (const workspaceId of ["w1", "w2", undefined]) {
+  test(`enrichment preserves workspace identity when CLI is unavailable (${workspaceId})`, async (t) => {
     const dir = mkdtempSync(join(tmpdir(), "herdr-unavailable-"));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     const envelope = { source: "herdr", entity_type: "session", entity_id: "herdr:beast:eng:w1%3Ap1",
-      payload: { pane_id: "w1:p1", host_id: "beast", herdr_session: "eng", mission_id: missionId } };
+      payload: { pane_id: "w1:p1", host_id: "beast", herdr_session: "eng", project_id: "other", milestone_id: "phase", workspace_id: workspaceId } };
     const result = await enrichSession({ HERDR_BIN: join(dir, "missing-herdr") }, envelope);
     assert.equal(result.payload.workspace_id, workspaceId);
-    assert.equal(result.payload.mission_id, missionId);
     assert.equal(result.source, "herdr");
     assert.equal(result.payload.cwd, undefined);
     assert.equal(result.payload.attach, `ssh -t beast "bash -lc 'herdr --session eng agent attach w1:p1'"`);
-    assert.equal(envelope.payload.workspace_id, undefined);
+    assert.equal(envelope.payload.workspace_id, workspaceId);
   });
 }
 
-test("namespaced mission does not enable attach without a known server", async () => {
+test("workspace identity does not enable attach without a known server", async () => {
   const envelope = { entity_type: "session", entity_id: "herdr:beast:unknown:w1%3Ap1",
-    payload: { pane_id: "w1:p1", host_id: "beast", mission_id: "herdr-ws:w1" } };
+    payload: { pane_id: "w1:p1", host_id: "beast", workspace_id: "w1" } };
   assert.equal(await enrichSession({}, envelope), envelope);
   assert.equal(envelope.payload.attach, undefined);
+});
+
+
+test("optional enrichment cannot replace the workspace selected by the session feed", () => {
+  const source = sessionEnvelope({workspace_id: "w1"});
+  assert.equal(mergeDetail(source, {workspace_id: "wrong"}).payload.workspace_id, "w1");
 });

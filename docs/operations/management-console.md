@@ -1,0 +1,72 @@
+# Management console operator guide
+
+Use the native app for session questions and the control plane for fleet-wide
+exceptions. This guide tracks [#1255](https://github.com/berlinguyinca/herdr-engineering/issues/1255).
+Before relying on a management action, check that the connected server and
+app both expose it. A spoken message sent to a terminal can start real work.
+
+## Voice commands available in the inspected app
+
+The reviewed [Talk.swift](https://github.com/berlinguyinca/herdr-ios/blob/045cd5d/HerdrKit/Sources/HerdrKit/Talk.swift)
+revision `045cd5d` dispatches a message or an answer to a pane after a two-second
+countdown. Speaking during the countdown restarts it. The words **cancel**,
+**wait** or **stop** can cancel the pending send. Saying **stop** in this
+context does not halt the fleet. The session answer carries the question
+screen. Verify the target session before confirming.
+
+The following phrases have no dedicated management effect in that revision.
+There is no management confirmation prompt for them. Avoid dictating them
+into a live pane as a substitute for an operator action.
+
+| Intended flow | Dedicated voice action | What to use now |
+| --- | --- | --- |
+| Inbox batch | Unavailable | Inspect the attention list for individual session questions. |
+| Fleet status | Unavailable | Inspect connected hosts and sessions in the native app. |
+| Watcher report | Unavailable | Read the affected service's latest health check and logs. |
+| Emergency STOP | Unavailable | Use the owning service's documented pause controls and verify each target stopped. |
+| Approve as class | Unavailable | Review the individual request. A single approval creates no standing authority. |
+| Move milestone | Unavailable | Change the target date in the owning tracker and verify the recorded change. |
+
+## Board definitions and rollout checks
+
+These are the intended contracts for #1256–1261. Check each capability in the
+deployed build before treating a missing value as a healthy state.
+
+| Board | Source and interpretation |
+| --- | --- |
+| Projects and timeline | Project and milestone records provide the target dates. Explicit session links establish membership. Count blocked sessions and overdue open work separately. An undated item stays in project detail. |
+| Coordination | Current session records and accepted handoff receipts identify the host, agent and waiting reason. A sent handoff needs an acceptance receipt before it can count as running. |
+| Health | The latest successful probe and persisted remediation attempts determine healthy, fixing or needs decision. An unavailable probe gives no evidence of recovery. |
+| Budget | Price recorded input, output and cached tokens using configured provider rates. Unknown prices and absent caps stay unknown. A displayed estimate cannot authorize spending. |
+| Inbox | Count unresolved exceptions by stable `decision_id`. Use `session_id` for context. A session question, failure or completion stays in native [#41](https://github.com/berlinguyinca/herdr-ios/issues/41). |
+| Weekly audit | Group execution receipts by approval class. Check targets, results and spend against the allowed scope, time window and ceiling. Investigate first-time targets, repeated failures and near-limit spend before considering a wider class. |
+
+## Controls to verify before enabling automation
+
+1. A new approval class requires explicit owner confirmation. Review exact actions,
+   repositories, hosts, services, spend limit and expiry. Approve as class prepares
+   a narrow proposal. Activation is a separate decision.
+2. Suspend a class to stop its next queued action. Verify the next execution checks
+   current authority. Revoke a class that must remain disabled.
+3. Watchers may use only a documented restart, reauthentication or requeue action
+   for a configured target within an active class and run cap. They cannot grant
+   themselves permission, widen the scope or reset a cap.
+4. Emergency STOP must halt watcher remediation and new session launches.
+   Confirm the halt across targets. Only the owner may release it after reviewing
+   the cause. Verify the recorded release before permitting a new launch.
+5. Check the morning and evening exception batches for policy proposals,
+   out-of-class actions, escalations and spending above a ceiling. Immediate
+   notification is limited to enabled security and emergency overrides.
+
+## Failure playbook
+
+| Condition | Signal | One recovery step |
+| --- | --- | --- |
+| Cap exhausted | Attempts reach the configured window limit | Open the linked escalation and resolve the cause before retrying. |
+| Judge double failure | Two failed evaluations on the same work | Review both verdicts and return the item for a scoped repair. |
+| Stop left engaged | New launches remain halted after an incident | Have the owner verify recovery and explicitly release the stop. |
+| Digest anomaly | A new target, unexpected spend or repeated failure appears | Suspend the affected class while investigating the receipts. |
+
+Any change to approval classes, watcher permissions, inbox item types or voice
+confirmation must update this guide in the same pull request. Record the app
+revision and the observed confirmation behavior before marking a voice action available.

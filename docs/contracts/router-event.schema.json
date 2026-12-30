@@ -1,0 +1,93 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Scoped handoff evidence v1",
+  "type": "object",
+  "additionalProperties": false,
+  "$defs": {
+    "reference": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9_-]+$",
+      "not": {
+        "pattern": "[^A-Za-z0-9_-]"
+      }
+    }
+  },
+  "required": [
+    "version",
+    "tenant",
+    "dispatch",
+    "source_event",
+    "task_ref",
+    "sender",
+    "recipient",
+    "attempt",
+    "path",
+    "state",
+    "occurred_ms",
+    "observed_ms",
+    "threshold_seconds"
+  ],
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "tenant": {
+      "$ref": "#/$defs/reference"
+    },
+    "dispatch": {
+      "$ref": "#/$defs/reference"
+    },
+    "source_event": {
+      "$ref": "#/$defs/reference"
+    },
+    "task_ref": {
+      "$ref": "#/$defs/reference"
+    },
+    "sender": {
+      "$ref": "#/$defs/reference"
+    },
+    "recipient": {
+      "$ref": "#/$defs/reference"
+    },
+    "attempt": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "path": {
+      "enum": [
+        "agar",
+        "autospec",
+        "github",
+        "muse"
+      ]
+    },
+    "state": {
+      "enum": [
+        "sent",
+        "accepted",
+        "running",
+        "done",
+        "declined",
+        "blocked",
+        "failed",
+        "expired",
+        "cancelled"
+      ]
+    },
+    "occurred_ms": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "observed_ms": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "threshold_seconds": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 86400
+    }
+  }
+}
