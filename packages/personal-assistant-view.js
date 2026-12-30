@@ -950,7 +950,8 @@ export function mountPersonalAssistant(container, client, { onFreshness = () => 
       if (!chat) return;
       currentThread = created.thread_id;
       const composer = chat.querySelector('[data-msg]');
-      const editing = document.activeElement === composer;
+      const focusedSelector = ['[data-msg]', '[data-send]', '[data-voice]', '[data-speak]', '[data-newthread]']
+        .find(selector=>document.activeElement?.matches(selector));
       const restore = chat.contains(document.activeElement);
       chat.outerHTML = renderChat(a);
       void bindChat(container, a);
@@ -959,7 +960,7 @@ export function mountPersonalAssistant(container, client, { onFreshness = () => 
         fresh.value = composer.value;
         fresh.setSelectionRange(composer.selectionStart,composer.selectionEnd,composer.selectionDirection);
       }
-      if (restore) (editing ? fresh : container.querySelector('[data-newthread]'))?.focus({preventScroll:true});
+      if (restore) container.querySelector(focusedSelector || '[data-newthread]')?.focus({preventScroll:true});
     });
     input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendBtn.click(); } });
     sendBtn.addEventListener('click', async () => {

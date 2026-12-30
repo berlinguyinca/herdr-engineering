@@ -515,3 +515,19 @@ test('successful manual retry clears the earlier failure when the list selects i
   await page.waitForFunction(()=>!document.querySelector('#pa-runstatus').textContent.includes('Could not start'),null,{timeout:3000});
   assert.equal((await mutations(page)).filter(c=>c.path.endsWith('/threads')).length,2);
 }));
+
+test('keyboard Send retry stays focused on Send across thread replacement',()=>withPage(async page=>{
+  await page.evaluate(()=>{window.__createDelay=750;});
+  await page.locator('[data-newthread]').click();
+  await page.locator('[data-msg]').fill('Try again');
+  const send=page.locator('[data-send]');
+  await send.focus();
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(()=>window.__calls.some(c=>c.path.includes('/threads/thr_asst_1_')));
+  assert.equal(await send.evaluate(el=>document.activeElement===el),true);
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(()=>window.__calls.some(c=>c.path.endsWith('/messages')));
+  const sent=(await mutations(page)).filter(c=>c.path.endsWith('/messages'));
+  assert.equal(sent.length,1);
+  assert.match(sent[0].path,/\/threads\/thr_asst_1_\d+\/messages$/);
+}));
