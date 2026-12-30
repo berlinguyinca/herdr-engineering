@@ -358,13 +358,33 @@ def test_unrecognized_saved_proposals_are_not_actionable_or_reinterpreted(world)
     assert not handoffs(h)
 
 
-def test_retired_kind_can_cancel_its_already_dispatched_handoff(world):
+@pytest.mark.parametrize("claiming", [True, False])
+def test_retired_kind_can_cancel_its_already_dispatched_handoff(world, claiming):
     h, svc, svr = world
     d = approved_delegation(h, svc)
     route = f"/api/v1/assistant-delegations/{d.delegation_id}"
     assert h.call("alice", "POST", route + "/dispatch", {})[0] == 200
-    d.kind = "retired"
+    d.kind = "obsolete_producer"
+    if claiming:
+        d.status = "queued"
+        d.correlation["dispatch"] = {"state": "claiming"}
     svc.store.put_delegation(d)
+    active = svc.list_delegations(tenant_id=d.tenant_id, user_id=d.user_id)
+    assert [item.delegation_id for item in active] == [d.delegation_id]
+    assert active[0].kind == "retired"
+    assert h.call("alice", "POST", route + "/dispatch", {})[0] >= 400
     assert h.call("alice", "POST", route + "/cancel", {})[0] == 200
     assert svr.handoffs.get(f"assistant.{d.delegation_id}")["state"] == "cancelled"
     assert not handoffs(h, "queued")
+
+
+def test_retired_cancellation_does_not_cross_owner_boundary(world):
+    h, svc, svr = world
+    d = approved_delegation(h, svc)
+    route = f"/api/v1/assistant-delegations/{d.delegation_id}"
+    assert h.call("alice", "POST", route + "/dispatch", {})[0] == 200
+    d.kind = "obsolete_producer"
+    d.user_id = pid("boss")
+    svc.store.put_delegation(d)
+    svc.cancel_delegation(d.delegation_id, tenant_id=d.tenant_id, user_id=d.user_id)
+    assert svr.handoffs.get(f"assistant.{d.delegation_id}")["state"] == "queued"

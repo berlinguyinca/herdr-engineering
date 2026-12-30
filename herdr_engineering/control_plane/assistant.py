@@ -4541,8 +4541,14 @@ class AssistantService:
     def list_delegations(self, *, tenant_id: str, user_id: str) -> list[DelegationRequest]:
         self._require_enabled()
         self.maintain_delegations(tenant_id=tenant_id, user_id=user_id)
-        return [d for d in self.store.list_delegations(tenant_id=tenant_id, user_id=user_id)
-                if d.kind in {"task", "review", "branch", "handoff"}]
+        visible = []
+        for d in self.store.list_delegations(tenant_id=tenant_id, user_id=user_id):
+            if d.kind in {"task", "review", "branch", "handoff"}:
+                visible.append(d)
+            elif d.status in ("queued", "running"):
+                # Retain the cancellation control without rewriting the stored kind.
+                visible.append(replace(d, kind="retired"))
+        return visible
 
     def get_delegation(self, delegation_id: str, *, tenant_id: str, user_id: str) -> DelegationRequest:
         self._require_enabled()
