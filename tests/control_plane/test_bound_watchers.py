@@ -1,0 +1,49 @@
+"""The live policy registry is authoritative, including for queued actions."""
+
+from herdr_engineering.control_plane import class_lifecycle as lifecycle
+from herdr_engineering.control_plane.watcher_admission import WatcherGate
+from tests.control_plane.test_inspector_write_modes import database as private_database
+from tests.control_plane.test_watcher_admission import target
+
+database = private_database
+
+
+def test_unregistered_class_cannot_authorize_a_watcher(database):
+    _, conn, run = database
+    gate = WatcherGate(conn)
+    assert not run(gate.reserve(target(), "missing")).admitted
+    assert run(conn.fetchval("SELECT count(*) FROM watcher_attempt")) == 0
+
+
+def test_suspension_invalidates_existing_and_future_admission(database):
+    from tests.control_plane.test_watcher_admission import approved
+
+    _, conn, run = database
+    gate = WatcherGate(conn)
+    rule = approved(database)
+    queued = run(gate.reserve(rule, "queued"))
+    assert queued.admitted
+    assert run(gate.current(queued.attempt_id, rule))
+    run(lifecycle._operation(conn, "suspend", rule.policy.name, "owner", {"version": 2}))
+    assert not run(gate.current(queued.attempt_id, rule))
+    assert not run(gate.reserve(rule, "stale")).admitted
+    assert run(conn.fetchval("SELECT count(*) FROM watcher_attempt")) == 1
+
+
+def test_repeated_failures_create_one_exception_and_no_routine_cards(database):
+    from tests.control_plane.test_watcher_admission import approved
+
+    _, conn, run = database
+    gate = WatcherGate(conn)
+    rule = approved(database)
+    first = run(gate.reserve(rule, "one"))
+    run(gate.finish(first.attempt_id, failure_code="lost"))
+    assert run(conn.fetchval("SELECT count(*) FROM console_decision")) == 0
+    second = run(gate.reserve(rule, "two"))
+    run(gate.finish(second.attempt_id, failure_code="lost"))
+    assert run(gate.reserve(rule, "three")).reason == "repeated_failure"
+    assert (
+        run(conn.fetchval("SELECT count(*) FROM console_decision WHERE NOT routine AND NOT urgent"))
+        == 1
+    )
+    assert run(conn.fetchval("SELECT count(*) FROM watcher_escalation")) == 1

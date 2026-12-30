@@ -15,6 +15,9 @@ from uuid import UUID, uuid4
 import asyncpg
 
 from . import policy_classes as pc
+from .class_lifecycle import load_class
+from .decision_inbox import DecisionDraft, DecisionInbox, EscalationReason, ItemKind
+from .decision_routes import DecisionService, _snapshot
 from .redact import redact_text
 
 
@@ -132,16 +135,19 @@ class WatcherGate:
         """Check the latest trusted envelope, including changes to cap, spend and authorization."""
         if self.conn.is_in_transaction() or not isinstance(rule, Envelope):
             return False
-        at = await self.conn.fetchval(
-            """SELECT clock_timestamp() FROM watcher_attempt a JOIN watcher_control c
-            ON c.singleton AND a.generation=c.generation WHERE NOT c.stopped AND a.attempt_id=$1
-            AND a.envelope_digest=$2 AND a.finished_at IS NULL
-            AND NOT EXISTS(SELECT FROM watcher_escalation e WHERE e.target=a.target AND e.resolved_at IS NULL)
-            AND clock_timestamp() >= a.admitted_at AND clock_timestamp()<a.expires_at""",
-            attempt_id,
-            rule.fingerprint(),
-        )
-        return bool(at and pc.match(rule.policy, rule.request(at.timestamp())).matched)
+        async with self.conn.transaction(isolation="read_committed"):
+            if await load_class(self.conn, rule.policy.name) != rule.policy:
+                return False
+            at = await self.conn.fetchval(
+                """SELECT clock_timestamp() FROM watcher_attempt a JOIN watcher_control c
+                ON c.singleton AND a.generation=c.generation WHERE NOT c.stopped AND a.attempt_id=$1
+                AND a.envelope_digest=$2 AND a.finished_at IS NULL
+                AND NOT EXISTS(SELECT FROM watcher_escalation e WHERE e.target=a.target AND e.resolved_at IS NULL)
+                AND clock_timestamp() >= a.admitted_at AND clock_timestamp()<a.expires_at""",
+                attempt_id,
+                rule.fingerprint(),
+            )
+            return bool(at and pc.match(rule.policy, rule.request(at.timestamp())).matched)
 
     async def reserve(self, rule: Envelope, operation_id: str) -> Admission:
         identifier(operation_id)
@@ -164,8 +170,10 @@ class WatcherGate:
             )
             if pending:
                 return Admission(pending)
+            policy = await load_class(self.conn, rule.policy.name)
+            if policy != rule.policy:
+                return Admission("outside_policy")
             now = await self.conn.fetchval("SELECT clock_timestamp()")
-            policy = rule.policy
             request = rule.request(now.timestamp())
             since = max(policy.created_at, policy.window.started_at or 0)
             boundary = policy.retained_boundary
@@ -228,9 +236,9 @@ class WatcherGate:
             return Admission("admitted", attempt)
 
     async def _escalate(self, target, agent, project, reason, failure):
-        await self.conn.execute(
+        escalation = await self.conn.fetchval(
             """INSERT INTO watcher_escalation(escalation_id,target,agent,project,reason,failure_code)
-            VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING""",
+            VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING RETURNING escalation_id""",
             uuid4(),
             target,
             agent,
@@ -238,6 +246,28 @@ class WatcherGate:
             reason,
             failure,
         )
+
+        if escalation:
+            draft = DecisionDraft(
+                ItemKind.ESCALATION,
+                "Review paused remediation for " + target,
+                "The watcher will stay paused pending investigation.",
+                project,
+                "remediation",
+                context={
+                    "escalation": str(escalation),
+                    "reason": reason,
+                    "agent": agent,
+                    "target": target,
+                },
+                escalation_reason=EscalationReason.SELF_HEALING_CAP_EXHAUSTED,
+            )
+            item = DecisionInbox().submit(
+                draft, at=await self.conn.fetchval("SELECT clock_timestamp()")
+            )
+            await DecisionService._insert(
+                self.conn, "watcher:" + str(escalation), _snapshot(draft), item
+            )
 
     async def finish(self, attempt_id: UUID, *, failure_code: str | None = None):
         if failure_code is not None:
