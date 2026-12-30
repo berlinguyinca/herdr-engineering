@@ -28,7 +28,7 @@ fleet-wide use until acceptance runs with REAL harness sessions on two hosts. Ne
   canary keys ~/.config/herdr-memory/keys/canary-{project,global,infra}.key (0600). Project name "canary" (synthetic).
 - Mac (this machine): same layout (client at b3c5074); canary keys scp'd from bender.
 - CLI shape: `herdr-memory --project canary --harness <claude|codex|pi|opencode> <status|recall|retain|correct|get|forget> ...`
-  (`--project` is TOP-LEVEL, before the action; `--scope project|global|infra|mission:ID`; correct needs `--evidence`).
+  (`--project` is TOP-LEVEL, before the action; `--scope project|global|infra`; correct needs `--evidence`).
 - Worktrees under ~/IdeaProjects/.worktrees/ (spec: herdr-unified-memory; pi: pi-hindsight).
 
 ## Pi test — DONE at provider level AND in a real Pi session (live, 2026-11-03)

@@ -158,7 +158,8 @@ def test_launcher_registers_discovered_identity_without_flags(tmp_path, monkeypa
     assert calls[0][1]["repository"] == "github.com/owner/app"
     assert calls[0][1]["project_id"] == "github.com/owner/app"
     assert calls[0][1]["revision"] == sha
-    assert calls[0][1]["mission_id"] is None
+    assert set(calls[0][1]) == {"instance_id","revision","plan_digest","review_id","kind","title",
+                               "repository","project_id","session_id","host_id","plan"}
     assert calls[0][1]["session_id"] is None
 
 

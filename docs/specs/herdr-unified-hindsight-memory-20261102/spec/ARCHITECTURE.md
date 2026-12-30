@@ -4,7 +4,7 @@
 Hindsight is canonical persistent **engineering** knowledge. Existing `herdr-memory` is preferred API/client and durable outbox. Pi owns engineering workflow/worker execution and its session-memory logic. Herdr Engineering owns distribution, identity mapping, API access policy, lifecycle event integration, and dashboard. `herdr-handoff` owns handoff packages. `herdr-fleet` owns declarative installation. Rakazo owns personal-assistant source memory and never implicitly shares it with engineering.
 
 ## End-to-end flows
-1. Agent starts => harness adapter emits identity and task scope to Herdr memory capability => resolve allowed global/project/mission banks => recall bounded ranked evidence with provenance => inject clearly labeled, untrusted reference context.
+1. Agent starts => harness adapter emits identity and task scope to Herdr memory capability => resolve allowed global/project/infra banks => recall bounded ranked evidence with provenance => inject clearly labeled, untrusted reference context.
 2. During task => explicit `memory.search` tool optional; automatic recalls only at supported hooks, bounded by latency and context budgets.
 3. Significant discovery => candidate evidence event (no raw hidden reasoning) => verification/PR/test => promote fact/decision/lesson via canonical client; idempotency key stable per evidence+scope; acknowledge only on durable receipt/outbox commit.
 4. Handoff => existing handoff package references memory IDs, revision, bank scope and retrieval snapshot digest; do not copy secret or full memory contents. If offline, write durable local checkpoint and mark remote sync pending.
@@ -12,7 +12,7 @@ Hindsight is canonical persistent **engineering** knowledge. Existing `herdr-mem
 
 ## Stable contracts (version 1, proposed)
 - Memory identity: `memory_id`, `bank_id`, `revision`, `kind` (verified_fact|decision|preference|hypothesis|failure|procedure), `status` (candidate|verified|superseded|retracted), timestamps, `valid_as_of`, `supersedes_id` optional.
-- Provenance: `source_system`, `actor_id`, `harness_id`, `host_id`, `repo_id`, `mission_id`, `session_id`, `execution_id`, `commit_sha`, `pr_ref`, `evidence_refs` (sparse optional fields). Do not invent missing IDs or infer graph edges.
+- Provenance: `source_system`, `actor_id`, `harness_id`, `host_id`, `repo_id`, `session_id`, `execution_id`, `commit_sha`, `pr_ref`, `evidence_refs` (sparse optional fields). Do not invent missing IDs or infer graph edges.
 - Recall request: `query`, `scope_context`, `max_results`, `max_tokens`, `include_candidates=false`, `as_of` optional; response contains source bank/ID/revision, text, provenance, record status, filter/ranking explanation if server can provide, and timing.
 - Retain request: typed content, source evidence and explicit target bank; outcome `persisted | queued_durable | rejected`; never claim persisted for queued or rejected.
 - Correction: versioned supersession/tombstone with ACL and provenance, and cache invalidation.
@@ -22,7 +22,6 @@ Hindsight is canonical persistent **engineering** knowledge. Existing `herdr-mem
 - Global: non-sensitive broadly reusable engineering policies; promotion restricted.
 - Infrastructure: verified time-sensitive host facts, `valid_as_of` and revalidation.
 - Project: repo/project decisions and recurring lessons.
-- Mission: work-in-progress and bounded durable mission checkpoints.
 - Session: private/candidate context, not automatically globally shareable.
 - Personal-assistant/Rakazo: separate identity/store; no cross-domain browse or default promotion.
 Bank hierarchy is implemented by Herdr scoped query composition, not assumed native Hindsight inheritance.
