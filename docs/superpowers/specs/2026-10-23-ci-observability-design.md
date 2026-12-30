@@ -1,5 +1,7 @@
 # CI observability design
 
+> Archived proposal with retired references removed. [Original revision](https://github.com/berlinguyinca/herdr-engineering/blob/05d76ef0873353f9e682710dbe97644f44467d68/docs/superpowers/specs/2026-10-23-ci-observability-design.md).
+
 ## Goal
 
 Measure whether persistent CI caching improves real pipeline execution and make regressions visible in HerdR. The feature covers cache hit/miss behavior, restore/save cost, rolling p50/p95 execution trends, and bounded regression indicators.
@@ -16,7 +18,7 @@ No commands, arguments, environment values, filesystem paths, credentials, cache
 2. `wpci-cache` emits one sanitized cache-operation summary per restore/save operation. It includes schema version, repository and pipeline identifiers when supplied, phase, cache kind, operation, outcome (`hit`, `miss`, `cold`, `saved`, or `failed`), wall seconds, compressed bytes, expanded bytes, and entry count. A cache operation never blocks the wrapped command beyond its existing bounded maintenance timeout.
 3. A host-side relay reads completed records from the Quobyte CI timing area, validates and deduplicates them, and uploads a bounded summary bundle through an existing HerdR CI ingest route. The relay is retryable and idempotent; it does not delete source evidence after upload.
 4. HerdR stores summaries in the existing durable CI event stream. Memory-only deployments identify that limitation in the API and UI.
-5. The API exposes validated cache observations and rolling aggregates. The UI applies existing repository, branch, period, mission, and session filters and keeps partial, stale, and retention disclosures visible.
+5. The API exposes validated cache observations and rolling aggregates. The UI applies existing repository, branch, period and session filters and keeps partial, stale, and retention disclosures visible.
 
 ## Aggregates and alerts
 

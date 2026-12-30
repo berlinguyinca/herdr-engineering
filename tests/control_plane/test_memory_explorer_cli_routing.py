@@ -119,7 +119,7 @@ def test_invalid_kind_is_rejected_before_any_cli_call(setup, kind, route):
         {"project": "other"},
         {"project": "personal"},
         {"scope": "infra"},
-        {"scope": "mission:release", "project": "other"},
+        {"scope": "project:release", "project": "other"},
     ],
 )
 @pytest.mark.parametrize("route", ["search", "fixture"])
@@ -242,3 +242,18 @@ def test_selected_auth_failure_never_becomes_not_found(setup, route):
         [route], {"q": "x", "scope": "project", "project": "canary"}
     )
     assert code == 503 and body["state"] == "unavailable" and len(calls) == 1
+
+
+@pytest.mark.parametrize("route", ["search", "fixture"])
+def test_explicit_subscope_cannot_reach_cli_even_with_a_readable_project(setup,route):
+    build,calls,_=setup
+    code,_=build(lambda argv: pytest.fail("unsupported scope reached CLI"))(
+        [route],{"q":"x","scope":"mission:release","project":"canary"})
+    assert code==400 and calls==[]
+
+
+def test_the_entire_scope_allowlist_matches_the_installed_client():
+    from herdr_engineering.control_plane.memory_explorer import ENGINEERING_SCOPES
+    from herdr_engineering.memory_mcp import valid_scope
+    assert set(ENGINEERING_SCOPES) == {"project", "global", "infra"}
+    assert all(valid_scope(name) for name in ENGINEERING_SCOPES)

@@ -136,7 +136,6 @@ for (const [status, red] of [[403, false], [404, false], [503, false], [500, tru
 for (const row of [
   mem({ kind: 'summary', bank_id: 'other-summaries', project: 'other', scope: 'project' }),
   mem({ kind: 'decision', bank_id: 'other-facts', project: 'other', scope: 'project' }),
-  mem({ kind: 'summary', bank_id: 'other-subscope-release', project: 'other', scope: 'subscope:release' }),
   mem({ kind: 'decision', bank_id: 'herdr-global', project: 'origin-metadata', scope: 'global' }),
   mem({ kind: 'fact', bank_id: 'herdr-infra', project: 'origin-metadata', scope: 'infra' }),
 ]) {
@@ -157,7 +156,7 @@ for (const row of [
     const params = new URL(request.url, 'http://fixture.test').searchParams;
     assert.equal(params.get('kind'), row.kind === 'summary' ? 'summary' : 'fact');
     assert.equal(params.get('scope'), row.scope);
-    if (row.scope === 'project' || row.scope.includes(':')) assert.equal(params.get('project'), 'other');
+    if (row.scope === 'project') assert.equal(params.get('project'), 'other');
     else assert.equal(params.has('project'), false);
     assert.match(nodes['[data-mem-drawer]'].innerHTML, /Linked work/);
     view.dispose();

@@ -9,7 +9,7 @@ architecture. It does not constitute complete phase acceptance or fleet rollout.
 
 - Reuse PostgreSQL event storage and one admission advisory lock for shared
   reservations, queue limits, policy checks, leases, and execution claims.
-- Derive child scope/depth from persisted parent context. Owner/project/mission,
+- Derive child scope/depth from persisted parent context. Owner and project limits,
   resource, workspace, fan-out, and burst constraints apply across reloads.
 - Host-token resource observations carry stable identity and capture time.
   Generic ingest cannot grant scheduler authority or forge policy receipts.

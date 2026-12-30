@@ -34,6 +34,11 @@ npx tsc --noEmit            # typecheck:core includes test/e2e
 The runner fails on: any failure, zero tests in a suite, fewer tests than `tests/e2e/manifest.yaml`, strict-xfail
 count above `max_xfail`, Pi `GAP:` tests above `max_gap`, an xfail that is not `strict=True`, non-xfail skips, todo, or an unlisted e2e file (guarded by `test_runner_guards.py`).
 
+Pi filenames for S1 and S2 follow the [suite selectors](../../tests/e2e/manifest.yaml).
+Each must match exactly one file in the Pi checkout. The runner refuses ambiguous
+or missing matches and records the actual path. The [original run manifest](https://github.com/berlinguyinca/herdr-engineering/blob/771266577c524a9c34f46e302863ef4d1c740039/tests/e2e/manifest.yaml#L16-L17)
+preserves the exact filenames used for the historical evidence below.
+
 ## Result of the full run (2026-10-23, after the review round)
 
 `scripts/run-acceptance.sh` exit 0, wall clock 7-10 min, load dependent (Herdr side dominated by the Postgres chaos suite). The runner prints
@@ -51,8 +56,8 @@ not counted as a pass.
 | s6 | pytest | test_s6_chaos.py | 27 | 27 | 0 | - |
 | s7 | pytest | test_s7_integrity.py | 23 | 23 | 0 | - |
 | harness | node | smoke-plane.e2e.test.ts | 2 | 2 | - | 0 |
-| s1 | node | s1-standalone-mission | 16 | 14 | - | 2 |
-| s2 | node | s2-autospec-mission | 20 | 15 | - | 5 |
+| s1 | node | s1-standalone-*.e2e.test.ts | 16 | 14 | - | 2 |
+| s2 | node | s2-autospec-*.e2e.test.ts | 20 | 15 | - | 5 |
 | s3 | node | s3-room-two-workspaces | 13 | 12 | - | 1 |
 | s4 | node | s4-external-bridge | 2 | 1 | - | 1 |
 | s5 | node | s5-fork-compare-promote | 19 | 16 | - | 3 |
@@ -99,12 +104,12 @@ credential and `hard_expiry` expiry (see "Expiry coverage" below). These remain 
 Rules: every refusal is paired with a positive control; `Plane.verify_features` proves the feature is on; sequences and
 `gaps` are checked so refused events do not advance state.
 
-* **S1 standalone mission (Pi alone, no AutoSpec)** - Pi `s1-standalone-mission` (16): real `plan --store` CLI, real
-  mission ownership, lineage into a real plane, standalone merge-gate refusals, fake Plannotator approver.
-  GAPs: plan CLI wires no emitter (plan/mission absent from graph); worker-review verdicts never emitted as `reviewed`
+* **S1 standalone plan (Pi alone, no AutoSpec)** - Pi `s1-standalone-*.e2e.test.ts` (16): real `plan --store` CLI, real
+  plan ownership, lineage into a real plane, standalone merge-gate refusals, fake Plannotator approver.
+  GAPs: plan CLI wires no emitter (plan absent from graph); worker-review verdicts never emitted as `reviewed`
   edges; plan revision/digest/Plannotator decision not projected.
-* **S2 AutoSpec mission with quorum** - Herdr `test_s2_quorum` (19) with the real `autospec review-quorum
-  publish|request|verify-report`; Pi `s2-autospec-mission` (20): DAG executor boundary, PR creation via fake `gh`,
+* **S2 AutoSpec plan with quorum** - Herdr `test_s2_quorum` (19) with the real `autospec review-quorum
+  publish|request|verify-report`; Pi `s2-autospec-*.e2e.test.ts` (20): DAG executor boundary, PR creation via fake `gh`,
   quorum verdict mapping. Covers author-exclusion/self-approval, an untrusted key setting or blanking the PR `author` (and the `unknown_author` fail-closed state), scope-limited approvers, stale evidence, a green check pinned to the previous head.
   GAPs: no CI `validated`/dependency edges from any runtime path; DAG issue ids not projected as issue nodes; Pi never
   calls `reconcileGithubLinks` nor reacts to `github.evidence_stale`; `decideMerge` has no runtime caller or quorum
@@ -144,7 +149,7 @@ Rules: every refusal is paired with a positive control; `Plane.verify_features` 
 2. Same file: the `sk-` secret pattern matched inside words (`task-s6lease` stored as `ta[REDACTED]`); now anchored
    with `(?<![A-Za-z0-9])`. Unit tests in `tests/control_plane/test_hardening.py`.
 3. Pi glue (earlier commit `83b4bfb` and `dca36f3`): global-YAML `herdr:` block accepts `lineage`, `visibility`,
-   `room_id`, `workspace_id`, `mission_id`; `createIngestFromConnection`, `createLineageFromConnection`,
+   `room_id`, `workspace_id`; `createIngestFromConnection`, `createLineageFromConnection`,
    `loadLineageEmitter({agentDir})` prefer YAML; `resolveAttentionIngest` in `extensions/index.ts`; lineage nodes are
    stamped with `attrs.instance_id`.
 
@@ -184,3 +189,13 @@ is a text scan. Behavioural GAPs (plan CLI writes nothing, review verdict never 
   unrelated test files (e.g. `test/unit/attach-inspector.test.ts`); T16 files are clean.
 * No flake campaign beyond the runs reported here; the Herdr regression has a known flaky telemetry test.
 * Local-only: none of this ran in CI; Woodpecker integration of `run-acceptance.sh` is not part of this change.
+
+## Current replay limits
+
+The original run used the source revisions recorded above. On the later Pi
+revision `b40e893d`, the S1 and S2 selectors each still identify exactly one
+suite. The S6 stale-lease file was removed in Pi change #867. A full run
+against that revision must remain incomplete until equivalent stale-owner,
+takeover and identity-fencing evidence is available. The runner still requires
+all five cases and retains the original S1 minimum. The historical results do
+not certify a run against a different checkout.

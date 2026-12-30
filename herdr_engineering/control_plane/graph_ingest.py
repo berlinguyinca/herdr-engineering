@@ -1,6 +1,6 @@
 """P2-P4 live-ingest wiring: translate lifecycle events into lineage envelopes.
 
-This adapter routes existing mission/session/repo/trace lifecycle events into
+This adapter routes existing session/repo/trace lifecycle events into
 the running lineage ``GraphProjection`` through the SAME, fully-tested ingest
 path as any other lineage write: it builds a clean lineage envelope and calls
 ``repo.ingest`` (which runs ``repo.graph.admit`` under the ledger lock, persists
@@ -10,7 +10,7 @@ disabled nothing changes and no lineage events are produced.
 
 The adapter is read-only with respect to the source stores: it reads the
 incoming envelope and emits lineage envelopes; it never mutates
-missions/sessions/repos/traces.
+sessions/repos/traces.
 
 Why route through ``repo.ingest`` instead of calling ``graph.admit/apply``
 directly? The core path assigns the server-side ``event_id``/``source_sequence``
@@ -23,9 +23,7 @@ from __future__ import annotations
 
 import logging
 import time
-from typing import Any
 
-from .graph_mission import MissionGraphEmitter
 from .graph_repo import RepositoryGraphEmitter
 from .graph_trace import TraceGraphEmitter
 
@@ -57,15 +55,8 @@ class GraphIngestAdapter:
     # -- envelope -> emitter record mapping --------------------------------
     def _records_for(self, entity_type: str, entity_id: str,
                      event_type: str, payload: dict) -> list[dict]:
-        if entity_type == "mission":
-            return [{"kind": "mission", "id": entity_id,
-                     "state": self._mission_state(event_type, payload),
-                     "stage": payload.get("stage"),
-                     "progress": payload.get("progress"),
-                     "blocked_by": payload.get("blocked_by")}]
         if entity_type == "session":
             return [{"kind": "session", "id": entity_id,
-                     "mission_id": payload.get("mission_id"),
                      "state": self._session_state(event_type, payload)}]
         if entity_type == "repository":
             return [{"kind": "repository", "name": entity_id,
@@ -87,29 +78,12 @@ class GraphIngestAdapter:
         return []
 
     @staticmethod
-    def _mission_state(event_type: str, payload: dict) -> str | None:
-        # Lifecycle event types are dotted (mission.created, mission.completed).
-        # Map the terminal verb to a graph state when known; otherwise fall back
-        # to an explicit payload state.
-        verb = event_type.split(".")[-1].lower()
-        mapping = {
-            "created": None, "started": "running", "running": "running",
-            "queued": "queued", "completed": "done", "done": "done",
-            "failed": "failed", "cancelled": "cancelled", "canceled": "cancelled",
-            "blocked": "blocked", "superseded": "superseded",
-        }
-        state = mapping.get(verb)
-        if state is not None:
-            return state
-        return payload.get("state")
-
-    @staticmethod
     def _session_state(event_type: str, payload: dict) -> str | None:
-        if "stop" in event_type:
+        if "stop" in event_type.lower():
             return "stopped"
-        if "start" in event_type:
+        if "start" in event_type.lower():
             return "active"
-        return payload.get("status")
+        return payload.get("status", "active")
 
     # -- emission ----------------------------------------------------------
     def _lineage_envelopes(self, entity_type: str, entity_id: str,
@@ -122,18 +96,12 @@ class GraphIngestAdapter:
         # Collect the raw lineage ops (node.upsert / edge.add) with a fresh
         # per-emitter sequence so each envelope gets a unique source_sequence.
         raw: list[tuple[str, dict]] = []  # (event_type, payload)
-        if entity_type in ("mission", "session"):
-            em = MissionGraphEmitter(source="pi", actor=self.actor, scope=self.scope)
-            for r in records:
-                if r["kind"] == "mission":
-                    for ev in em.mission_upsert(r["id"], state=r.get("state"),
-                                                stage=r.get("stage"), progress=r.get("progress"),
-                                                blocked_by=r.get("blocked_by")):
-                        raw.append((ev["event_type"], ev["payload"]))
-                else:
-                    for ev in em.session(r["id"], mission_id=r.get("mission_id"),
-                                         state=r.get("state")):
-                        raw.append((ev["event_type"], ev["payload"]))
+        if entity_type == "session":
+            for record in records:
+                node = {"node_type": "session", "node_id": f"session:{record['id']}"}
+                if record.get("state"):
+                    node["state"] = record["state"]
+                raw.append(("node.upsert", node))
         elif entity_type == "repository":
             em = RepositoryGraphEmitter(source="git", actor=self.actor, scope=self.scope)
             for r in records:
