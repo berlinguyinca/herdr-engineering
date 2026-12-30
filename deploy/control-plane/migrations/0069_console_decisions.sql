@@ -7,7 +7,7 @@ CREATE TABLE IF NOT EXISTS console_decision (
     created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     routine boolean NOT NULL,
     urgent boolean NOT NULL,
-    snapshot jsonb NOT NULL CHECK (jsonb_typeof(snapshot)='object'),
+    snapshot json NOT NULL CHECK (json_typeof(snapshot)='object'),
     PRIMARY KEY(tenant_id,decision_id),
     UNIQUE(tenant_id,source_ref)
 );
@@ -20,7 +20,7 @@ CREATE TABLE IF NOT EXISTS console_resolution (
     actor text NOT NULL,
     resolution text NOT NULL CHECK (resolution IN ('approve','deny','approve_as_class')),
     via_voice boolean NOT NULL,
-    snapshot jsonb NOT NULL,
+    snapshot json NOT NULL,
     handoff jsonb,
     PRIMARY KEY(tenant_id,decision_id),
     FOREIGN KEY(tenant_id,decision_id) REFERENCES console_decision(tenant_id,decision_id),

@@ -194,13 +194,14 @@ class DecisionService:
         now = await conn.fetchval("SELECT clock_timestamp()")
         urgent_only = mode == "digest" and not self.schedule.is_digest_time(now)
         rows = await conn.fetch(
-            """SELECT decision_id,created_at,urgent,snapshot - 'context' AS snapshot,
+            """SELECT decision_id,created_at,urgent,snapshot::jsonb - 'context' AS snapshot,
             count(*) OVER () AS total"""
             + PENDING
-            + """ AND (NOT $2::boolean OR urgent)
+            + """ AND (NOT $2::boolean OR (urgent AND $3::boolean))
             ORDER BY urgent DESC,created_at,decision_id LIMIT 100""",
             TENANT,
             urgent_only,
+            self.schedule.urgency_override_enabled,
         )
         items = [_summary(row) for row in rows]
         count = rows[0]["total"] if rows else 0

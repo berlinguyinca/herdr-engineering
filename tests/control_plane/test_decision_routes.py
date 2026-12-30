@@ -173,3 +173,24 @@ def test_chat_pings_are_audit_only_and_unknown_kinds_are_rejected(decisions):
     assert call("/count")[1]["count"] == 0
     with pytest.raises(InboxError):
         server.decisions.submit(draft(kind="not-a-kind"), source_ref="invalid")
+
+
+def test_replays_preserve_number_types_and_current_digest_policy(decisions):
+    from datetime import UTC, datetime, timedelta
+
+    from herdr_engineering.control_plane.decision_routes import schedule_from
+
+    server, call, _, _ = decisions
+    off = (datetime.now(UTC) + timedelta(hours=5)).strftime("%H:%M")
+    server.decisions.schedule = schedule_from({"times": [off], "urgency_override_enabled": True})
+    normal = draft(context={"amount": 1e20})
+    key = server.decisions.submit(normal, source_ref="a")
+    assert server.decisions.submit(normal, source_ref="a") == key
+    with pytest.raises(InboxError):
+        server.decisions.submit(draft(context={"amount": 10**20}), source_ref="a")
+    urgent = draft(kind="escalation", escalation_reason="emergency_stop", urgent=True)
+    stop = server.decisions.submit(urgent, source_ref="b")
+    assert [item["decision_id"] for item in call("/digest")[1]["items"]] == [stop]
+    server.decisions.schedule = schedule_from({"times": [off]})
+    assert call("/digest")[1]["items"] == []
+    assert call("/count")[1]["count"] == 2
