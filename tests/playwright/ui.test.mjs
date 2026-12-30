@@ -873,6 +873,7 @@ async function openFailedRun(page,base) {
 
 test('failed CI run: Fix in sandbox becomes a status card that follows the fix to a draft PR',async()=>{
   await withApp(async({page,base})=>{
+    await page.context().grantPermissions(["clipboard-write"], {origin:base});
     const state=await seedFailedRun(page);
     await openFailedRun(page,base);
     const button=page.getByRole('button',{name:'Fix in sandbox',exact:true});

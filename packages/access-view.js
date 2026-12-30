@@ -1,3 +1,4 @@
+import { skeleton } from './motion.js';
 // Operator Access page: who is waiting, who has access through which door, and the operator's decisions (Access API).
 //
 // createAccessController holds the page state and talks to the client; renderAccess turns that state into HTML built only
@@ -202,7 +203,7 @@ function everyoneSection(state) {
 
 export function renderAccess(state) {
   if (state.phase === 'hidden') return '';
-  if (state.phase === 'loading') return '<p role="status">Loading access…</p>';
+  if (state.phase === 'loading') return skeleton('Access',{rows:4,height:64});
   if (state.phase === 'error') return `<p role="status" data-access-state>${esc(state.message)}</p>`;
   const page = `${banner(state)}<p role="status" data-access-state>${esc(state.message)}</p>`
     + `<div class="hd-card" data-access-waiting><div class="hd-card__title">Waiting for you</div>${waitingTable(state.data.waiting || [])}</div>`

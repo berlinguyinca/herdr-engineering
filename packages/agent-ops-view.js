@@ -1,3 +1,4 @@
+import { skeleton } from "./motion.js";
 // Agent Operations Activity Map (web): the animated map of who is working with whom. All geometry and meaning live in
 // agent-ops-model.js; this file turns a scene into SVG/HTML strings (pure, runs under node) and mountAgentOps wires the live
 // stream, the replay scrubber, filters and the inspector. Everything the picture says also exists as text (inspector + a visually
@@ -293,7 +294,7 @@ export function mountAgentOps(container, client, opts = {}) {
     root.dataset.aoPhase = state.phase; root.dataset.aoMode = state.mode; root.classList.toggle('ao--replay', state.index != null || state.mode === 'replay');
     if (state.phase !== 'ok') {
       state.sig = '';
-      stageEl.innerHTML = state.phase === 'loading' ? '<div class="ao-state" role="status">Loading agent activity…</div>'
+      stageEl.innerHTML = state.phase === 'loading' ? skeleton("Agent activity",{rows:3,height:64})
         : state.phase === 'off' ? '<div class="ao-state" role="status"><h2>Agent Operations is not turned on</h2><p>An administrator can enable control_plane.agent_ops in the server configuration.</p></div>'
           : `<div class="ao-state" role="alert"><h2>The map could not be loaded</h2><p>${esc(state.message)}</p><button type="button" class="ao-btn" data-ao-retry>Try again</button></div>`;
       setInspector(''); setHosts('');

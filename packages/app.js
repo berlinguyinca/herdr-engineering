@@ -406,7 +406,7 @@ function statusPage(html, ok, message) {
 const BACK_LINK_SKELETON = '<div><span class="hd-skeleton hd-skeleton--line" style="display:inline-block;vertical-align:middle">&nbsp;</span></div>';
 function routeSkeleton(match, parts) {
   const back = match === '/herd/session/:id' ? BACK_LINK_SKELETON : match === '/llm/session/:id' || match.startsWith('/analytics') || match.startsWith('/pr/') ? '<p style="font-size:13px"><span class="hd-skeleton hd-skeleton--line" style="display:inline-block;vertical-align:middle">&nbsp;</span></p>' : '';
-  const rows = match === '/analytics/models' || match === '/analytics/hosts' || match === '/deployments' || match === '/ai-sync' ? 2 : match.startsWith('/llm') || match === '/herd/session/:id' || match === '/analytics' || match === '/analytics/sessions' ? 8 : match === '/fabric-services' || match.startsWith('/pr/') ? 2 : match.startsWith('/services') || match.endsWith('-services') ? 7 : 5;
+  const rows = match === '/analytics/sessions' || match === '/analytics/models' || match === '/analytics/hosts' || match === '/deployments' || match === '/ai-sync' ? 2 : match.startsWith('/llm') || match === '/herd/session/:id' || match === '/analytics' ? 8 : match === '/fabric-services' || match.startsWith('/pr/') ? 2 : match.startsWith('/services') || match.endsWith('-services') ? 7 : 5;
   return `<div data-skeleton aria-busy="true" role="status" aria-label="Loading page">${back}<div class="hd-live-head"><div class="hd-skeleton hd-skeleton--title"></div></div>${skeleton('page content', { rows, height: 64, bare: true })}</div>`;
 }
 
@@ -788,14 +788,14 @@ async function viewHosts(_parts, revision) {
 // each feed once. The two calls below are feeds that already exist — the event stream and the host list — so no endpoint is invented here, and the
 // mount writes into this route's own node, so a read that finishes after the operator navigated away cannot write over the page they moved to.
 async function viewDiagnostics(_parts, revision) {
-  root.innerHTML = '<div data-diagnostics></div>';
+  root.innerHTML = `<div data-diagnostics>${liveHead('<h1>Diagnostics</h1>')}${skeleton('Diagnostics',{rows:7,height:64})}</div>`;
   // Only feeds that exist: the host list, then one event page per host through the adapter's own path builder.
   // The bare events endpoint answers 400 (it requires both entity parameters), so that query lives in
   // hostEventsPath beside the adapter that maps the answer, and this page names no URL of its own.
   const source = createHostDiagnosticsSource({ request: (path) => client.request(path), listHosts: () => client.listHosts(), now: Date.now() });
   await mountDiagnostics(root.querySelector('[data-diagnostics]'), { source });
   if (revision !== renderRevision) return NO_REFRESH;
-  addSnapshotChip();
+  addSnapshotChip(!root.querySelector('[data-diagnostics-hosts-unavailable], [data-tl-unavailable]'));
   return NO_REFRESH;
 }
 
@@ -829,12 +829,12 @@ async function viewAnalytics(parts, revision) {
 
 // The LLM pages fetch ~10 series per render and hold filter focus: they are snapshots, refreshed
 // only by navigation (a filter change rewrites the hash), never by live events.
-function addSnapshotChip() {
+function addSnapshotChip(ok = true) {
   const title = root.querySelector('h1');
   const head = document.createElement('div'); head.className = 'hd-live-head';
   if (title) { title.before(head); head.append(title); } else root.prepend(head);
   head.insertAdjacentHTML('beforeend', CHIP());
-  head.querySelector('herdr-freshness').touch(true);
+  head.querySelector('herdr-freshness').touch(ok, ok ? '' : 'Diagnostics unavailable');
 }
 
 async function viewLlm(_parts, revision) {
