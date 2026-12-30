@@ -228,11 +228,14 @@ def annotate_ci(view, repo, *, repository_languages=None):
             # repository inventory forge_url identifies the repository itself.
             forge_identity = canonical_repository(row.get("forge_url"), forge_host=row.get("forge_host"))
             context = re.fullmatch(
-                r"(github\.com/[^/]+/[^/]+)/(?:pull/[1-9][0-9]*|commit/([0-9a-fA-F]{40}|[0-9a-fA-F]{64}))",
+                r"([^/]+/[^/]+/[^/]+)/(?:pull/[1-9][0-9]*|commit/([0-9a-fA-F]{40}|[0-9a-fA-F]{64}))",
                 forge_identity or "") or re.fullmatch(
                 r"([^/]+/[^/]+/.+)/-/(?:merge_requests/[1-9][0-9]*|commit/([0-9a-fA-F]{40}|[0-9a-fA-F]{64}))",
                 forge_identity or "")
-            row_identities = _identities({**row, "forge_url": None} if context else row)
+            hint = {**row, "forge_url": None} if context else dict(row)
+            if identity and not hint.get("forge_host"):
+                hint["forge_host"] = identity.split("/", 1)[0]
+            row_identities = _identities(hint)
             if context:
                 row_identities.add(context.group(1))
             mismatched_commit = context and context.group(2) and context.group(2).lower() != _commit(row)

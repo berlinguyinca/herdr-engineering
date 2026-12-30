@@ -305,3 +305,18 @@ def test_explicit_forge_host_conflict_cannot_be_overwritten():
     first=annotate_ci(view,repo)
     for result in (first, annotate_ci(first,repo)):
         assert result["pipelines"]["org/frontend"][0]["related_sessions"]==[]
+
+
+def test_relative_run_names_cannot_contradict_inventory():
+    view=snapshot()
+    view["pipelines"]["org/frontend"][0]["repository"]="other/repo"
+    row=annotate_ci(view,records([{"session_id":"s","repository_id":"github.com/org/frontend","commit_sha":SHA}]))["pipelines"]["org/frontend"][0]
+    assert row["related_sessions"]==[]
+
+
+def test_self_hosted_commit_layout_preserves_same_repository():
+    view=snapshot()
+    view["repos"][0].update(forge_url="https://forge.example/org/frontend",clone_url="https://forge.example/org/frontend.git")
+    view["pipelines"]["org/frontend"][0]["forge_url"]=f"https://forge.example/org/frontend/commit/{SHA}"
+    row=annotate_ci(view,records([{"session_id":"s","repository_id":"forge.example/org/frontend","commit_sha":SHA}]))["pipelines"]["org/frontend"][0]
+    assert row["related_sessions"]==[{"session_id":"s"}]
