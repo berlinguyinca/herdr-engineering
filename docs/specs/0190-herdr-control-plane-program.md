@@ -87,13 +87,15 @@ stable ID (Spec §18: `session_id`, `service_id`,
 
 ## Event protocol (Spec §48–51)
 
-Session events such as `SessionStarted` carry a versioned envelope with
-`event_id`, `schema_version`, source and ingest timestamps, entity type and
-ID, optional `session_id`, sequence, event type and payload. The authoritative
-wire definitions live in `herdr_engineering/control_plane/events.py`. Existing
-journals can include additional legacy fields. Ingestion deduplicates event
-IDs per authenticated principal and orders each logical stream independently.
-Timestamps use UTC.
+The [v2 ingestion contract](../contracts/event-envelope-v2.md) specifies
+the fields validated by `herdr_engineering/control_plane/envelope.py`.
+Emitters supply `source`, `source_sequence` and `occurred_at`. The server
+assigns `received_at` and authenticates the principal. Retries must reuse
+the same event ID within that principal's scope.
+
+The stored event model in `herdr_engineering/control_plane/events.py` uses
+`source_timestamp` and `ingest_timestamp` for the two timestamps. Historical
+events can include additional legacy fields.
 
 ## Storage (Spec §4, §53–57)
 
