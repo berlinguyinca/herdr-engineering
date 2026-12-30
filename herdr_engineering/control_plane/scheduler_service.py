@@ -338,6 +338,16 @@ class SchedulerService:
                 if row.get("state") in {"reserved", "committed"}:
                     project = (row.get("request_snapshot") or {}).get("project_id")
                     active[project] = active.get(project, 0) + 1
+            def eligible_for_retry(row):
+                snapshot = current_snapshot(row.get("request_snapshot"))
+                if snapshot is None:
+                    return False
+                try:
+                    self.scheduler.contextualize(PlacementRequest(**snapshot))
+                except (PermissionError, ValueError, TypeError):
+                    return False
+                return True
+
             def order(row):
                 request = row.get("request_snapshot") or {}
                 try:
@@ -347,7 +357,7 @@ class SchedulerService:
                 rank = {"owner-interactive": 0, "normal": 1, "background": 2}.get(request.get("priority"), 1)
                 return (max(0, rank - int(age // 300)), active.get(request.get("project_id"), 0),
                         row.get("queued_at") or "", row["reservation_id"])
-            queued = [row for row in rows if row.get("state") == "queued" and current_snapshot(row.get("request_snapshot"))]
+            queued = [row for row in rows if row.get("state") == "queued" and eligible_for_retry(row)]
             admitted = []
             for _ in range(max(0, min(int(limit), 100))):
                 if not queued:

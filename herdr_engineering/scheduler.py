@@ -171,9 +171,9 @@ class Scheduler:
             visited.add(parent)
             reservation_id = self._by_request.get(parent)
             ancestor = self._reservations.get(reservation_id)
-            if ancestor is None or ancestor.request_snapshot is None:
+            context = current_snapshot(ancestor.request_snapshot) if ancestor else None
+            if context is None:
                 raise ValueError("authoritative parent context is unavailable")
-            context = ancestor.request_snapshot
             if context.get("owner_id") != request.owner_id:
                 raise PermissionError("parent owner does not authorize this child")
             if depth == 0:
@@ -230,7 +230,7 @@ class Scheduler:
         snapshots = [(snapshot, self._capacity(snapshot, capacity))
                      for snapshot, capacity in self._snapshot()]
         legacy_context = any(reservation.state in {"reserved", "committed"}
-                             and not reservation.request_snapshot
+                             and not current_snapshot(reservation.request_snapshot)
                              for reservation in self._reservations.values())
         workspace_busy = request.workspace_id is not None and any(
             reservation.request_id != request.request_id
@@ -344,9 +344,10 @@ class Scheduler:
             reservation = self._reservations[reservation_id]
             if reservation.state != "queued":
                 raise RuntimeError("only queued reservations can be retried")
-            if reservation.request_snapshot is None:
+            snapshot = current_snapshot(reservation.request_snapshot)
+            if snapshot is None:
                 raise RuntimeError("queued request context is unavailable")
-            request = PlacementRequest(**reservation.request_snapshot)
+            request = PlacementRequest(**snapshot)
             decision = self.plan(request)
             reservation.decision = decision
             reservation.host_uid = decision.selected_host_uid
@@ -359,7 +360,7 @@ class Scheduler:
     def commit(self, reservation_id: str) -> Reservation:
         with self._lock:
             reservation = self._reservations[reservation_id]
-            if not reservation.request_snapshot:
+            if not current_snapshot(reservation.request_snapshot):
                 raise RuntimeError("legacy reservation requires operator reconciliation")
             if reservation.state == "committed":
                 return reservation
@@ -442,7 +443,7 @@ class Scheduler:
                         expires_at=datetime.fromisoformat(row["expires_at"]), state=str(row.get("state", "queued")),
                         lease_id=row.get("lease_id"),
                         lease_token=row.get("lease_token"),
-                        request_snapshot=current_snapshot(row.get("request_snapshot")),
+                        request_snapshot=row.get("request_snapshot"),
                         queued_at=row.get("queued_at"),
                         decision=PlacementDecision(
                             request_id=str(decision.get("request_id", row["request_id"])),

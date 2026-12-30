@@ -344,3 +344,26 @@ def test_malformed_retained_scope_never_becomes_a_launchable_request():
     repo.save_scheduler_reservation(row)
     with pytest.raises(RuntimeError, match="reconciliation"):
         SchedulerService(repo).commit(row["reservation_id"])
+
+
+def test_release_preserves_incompatible_snapshot():
+    repo = setup_repo()
+    first = SchedulerService(repo).reserve(body("preserve"), "alice")
+    first["request_snapshot"]["other_scope"] = "held"
+    repo.save_scheduler_reservation(first)
+    SchedulerService(repo).release(first["reservation_id"])
+    with repo.scheduler_admission() as rows:
+        assert rows[0]["request_snapshot"] == first["request_snapshot"]
+
+
+def test_incompatible_ancestor_holds_child_but_does_not_stop_queue():
+    repo = setup_repo()
+    repo.upsert_host("beast","beast",None,scheduler_capacity={"total_cpu":0,"total_memory_gib":0})
+    service = SchedulerService(repo)
+    parent = service.reserve(body("root"),"alice")
+    service.reserve(dict(body("child"),parent_agent_id="root"),"alice")
+    ready = service.reserve(body("independent"),"bob")
+    parent["request_snapshot"]["unsupported_constraint"] = "private"
+    repo.save_scheduler_reservation(parent)
+    repo.upsert_host("beast","beast",None,scheduler_capacity={"total_cpu":8,"total_memory_gib":16,"total_disk_gib":100})
+    assert [r["reservation_id"] for r in SchedulerService(repo).drain_queue()] == [ready["reservation_id"]]

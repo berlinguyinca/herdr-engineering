@@ -108,6 +108,8 @@ does not certify interactive harness checkpoint/resume or enable migration.
 
 
 
+Before upgrading, remove the previous work-group concurrency key from
+`scheduler_limits`. The service rejects unknown options at startup.
 Session quotas apply across owners and follow child reservations along with
 the project. Set `scheduler_limits.session_concurrency_limit` before starting
 the service if the default of 20 is unsuitable. Older unscoped snapshots
