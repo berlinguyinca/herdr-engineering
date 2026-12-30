@@ -25,6 +25,7 @@ from .stream_policy import CORE_TYPES
 # bump or an explicit NO_STATE_CHANGE marker fails the guard test.
 # v4 preserves native workspace identity and label on session replay.
 PROJECTION_SCHEMA_VERSION = 4
+# NO_STATE_CHANGE: removing the standalone Pi collector command leaves all recovery paths unchanged.
 # NO_STATE_CHANGE: private replay rows are released after recovery. Export reconstructs the same private history.
 # NO_STATE_CHANGE: live pruning follows recovery and leaves the checkpoint replay windows intact.
 # NO_STATE_CHANGE: the effective inspector limit already keys both policy fingerprints. Equal limits replay identically.

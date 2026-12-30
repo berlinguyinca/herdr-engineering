@@ -313,3 +313,12 @@ def test_current_activity_cannot_expose_private_reasoning_by_type():
     assert 'private chain of thought' not in json.dumps(repo.mission_activity.get(KEY))
     assert 'private chain of thought' not in json.dumps(repo.mission_activity.list_summaries())
     assert repo.mission_activity.get(KEY)['activity']['currentObjective'] == 'Public task'
+
+
+def test_summary_preserves_the_next_action_timestamp_and_fallback_text():
+    repo = ControlPlaneRepo(now=lambda: NOW)
+    action = {'nextAction': 'No further action is scheduled', 'nextActionAt': stamp(NOW - 120)}
+    IngestService(repo).ingest(envelope(activity=action))
+    summary = repo.mission_activity.list_summaries()[0]['activity']
+    assert summary['nextAction'] == action['nextAction']
+    assert summary['nextActionAt'] == action['nextActionAt']
