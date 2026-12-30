@@ -1513,3 +1513,24 @@ def test_earlier_grants_cannot_contribute_to_current_class_total():
     report = pc.audit_digest([row], classes=[policy], now=T0 + 20)
     assert report["totals"][0]["spend"] == 0
     assert not any(r["direction"] == "widen" for r in report["recommendations"])
+
+
+def test_spend_starts_with_grant_and_survives_widening():
+    policy = make(created_at=T0 + 10)
+    ledger = pc.SpendLedger(25, 3600)
+    ledger.record(policy.name, 25, T0)
+    assert pc.evaluate(
+        [policy], request(estimated_cost=10), at=T0 + 12, spend=ledger.spend_now
+    ).may_run_without_a_card
+    ledger.record(policy.name, 23, T0 + 14)
+    policy = pc.widen(policy, "ceiling", 30, actor="gert", at=T0 + 20, reason="higher cost")
+    assert not pc.evaluate(
+        [policy], request(estimated_cost=10), at=T0 + 21, spend=ledger.spend_now
+    ).may_run_without_a_card
+
+
+def test_proposals_ignore_future_costs_and_refuse_future_approval():
+    future = approval(cost=99, at=T0 + 10)
+    assert pc.propose_from_approval(approval(), history=[future], now=T0).ceiling.cap == 1.5
+    with pytest.raises(pc.PolicyClassError):
+        pc.propose_from_approval(future, history=[], now=T0)

@@ -655,7 +655,10 @@ def _ceiling_refusal(
             return "the caller has no spend cap on record for this class, so none can be enforced"
         cap = policy.ceiling.cap if spend_caps is None else spend_caps[policy.name]
         cap_value = min(policy.ceiling.cap, _amount(cap, "spend ceiling"))
-        spent = _amount(spend(policy.name, at=at, since=policy.window.started_at), "recorded spend")
+        spent = _amount(
+            spend(policy.name, at=at, since=max(policy.created_at, policy.window.started_at or 0)),
+            "recorded spend",
+        )
         if spent < policy.ceiling.spent_before:
             return "the spend reader is missing retained charges"
     except (
@@ -1020,6 +1023,8 @@ def propose_from_approval(
     target have actually cost so far, so confirming the proposal does not hand out budget nobody asked for.
     """
     at = _instant(now, "now")
+    if _instant(approval.get("at"), "approval time") > at:
+        raise PolicyClassError("future approval")
     approval_id = _text(approval.get("id"), _NAME, "approval id")
     action_type = _text(approval.get("action_type"), _ACTION_TYPE, "approval action_type")
     target = approval.get("target")
@@ -1054,6 +1059,8 @@ def propose_from_approval(
             and row.get("action_type") == action_type
             and row.get("currency", "USD") == approval.get("currency", "USD")
             and row.get("cost") is not None
+            and row.get("at") is not None
+            and _instant(row["at"], "history time") <= at
         ):
             total = max(total, _amount(row["cost"], "history cost"))
     total = min(total, MAX_CEILING)
